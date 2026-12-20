@@ -85,7 +85,7 @@ describe('referrals.reads selection', () => {
   });
 
   it('enabled but no DatabaseService wired: throws, never silent Prisma', async () => {
-    const svc = new ReferralsService(attachSqlFake({} as never), undefined, attachSqlFake({} as never) as never, enabled());
+    const svc = new ReferralsService({} as never, undefined, undefined, enabled());
     await expect(inTenant(() => svc.getSettings())).rejects.toThrow(
       /not wired/,
     );

@@ -89,10 +89,12 @@ describe('returns.writes dual-path (packet20g)', () => {
     const { svc, prisma, calls } = makeHarness(true);
     const out = await inTenant(() => svc.setReturnTransit('ret-1', 'in-transit'));
     expect(prisma.return.update).not.toHaveBeenCalled();
-    expect(calls).toHaveLength(1);
-    expect(calls[0].text).toContain('UPDATE "Return" AS r');
-    expect(calls[0].text).toContain('r.tenant_id = $1');
-    expect(calls[0].params).toEqual([TENANT_ID, 'ret-1', 'IN_TRANSIT', 'in-transit']);
+    const updates = calls.filter((c) => c.text.startsWith('UPDATE'));
+    expect(updates).toHaveLength(1);
+    expect(updates[0].text).toContain('UPDATE "Return" AS r');
+    expect(updates[0].text).toContain('r.tenant_id = $1');
+    expect(updates[0].text).toContain('"courierStatus" = $3');
+    expect(updates[0].params).toEqual([TENANT_ID, 'ret-1', 'in-transit']);
     expect((out as { status: string }).status).toBe('IN_TRANSIT');
   });
 
@@ -103,18 +105,20 @@ describe('returns.writes dual-path (packet20g)', () => {
     );
     await inTenant(() => svc.close('ret-1'));
     await inTenant(() => svc.linkRefund('ret-1', { refundId: 'ref-1' }));
-    expect(calls[0].params).toEqual([TENANT_ID, 'ret-1', 'CLOSED']);
-    expect(calls[1].text).toContain('"refundId" = $3');
-    expect(calls[1].params).toEqual([TENANT_ID, 'ret-1', 'ref-1']);
+    const updates = calls.filter((c) => c.text.startsWith('UPDATE'));
+    expect(updates[0].params).toEqual([TENANT_ID, 'ret-1', 'CLOSED']);
+    expect(updates[1].text).toContain('"refundId" = $3');
+    expect(updates[1].params).toEqual([TENANT_ID, 'ret-1', 'ref-1']);
   });
 
   it('flag on: recordCourierParcelBack advances pre-receipt stage', async () => {
     const { svc, calls } = makeHarness(true);
     await inTenant(() => svc.recordCourierParcelBack('ret-1', 'returned'));
-    expect(calls[0].params).toEqual([TENANT_ID, 'ret-1', 'DELIVERED', 'returned']);
+    const updates = calls.filter((c) => c.text.startsWith('UPDATE'));
+    expect(updates[0].params).toEqual([TENANT_ID, 'ret-1', 'DELIVERED', 'returned']);
   });
 
-  it('missing row -> P2025', async () => {
+  it('missing row -> NotFound', async () => {
     const { svc, database } = makeHarness(true);
     (database.withTenant as jest.Mock).mockImplementation(
       async (_t: string, fn: never) =>
@@ -122,8 +126,8 @@ describe('returns.writes dual-path (packet20g)', () => {
           query: async () => [],
         }),
     );
-    await expect(inTenant(() => svc.close('ret-1'))).rejects.toMatchObject({
-      code: 'P2025',
-    });
+    await expect(inTenant(() => svc.close('ret-1'))).rejects.toThrow(
+      'Return not found: ret-1',
+    );
   });
 });

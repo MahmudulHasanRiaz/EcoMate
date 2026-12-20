@@ -85,7 +85,7 @@ const makeService = (prisma: unknown, database: unknown, flags: ClosureFlagsServ
 const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT_ID, slug: 'test' }, fn);
 
-const happy: Handler = (text) => {
+const happy: Handler = (text, params) => {
   if (text.includes('count(*)')) return [{ count: 0 }];
   if (text.startsWith('SELECT pu.id, pu.status')) return [{ id: 'po-1', status: 'ordered' }];
   if (text.startsWith('SELECT pu.id FROM')) return [{ id: 'po-1' }];
@@ -94,6 +94,24 @@ const happy: Handler = (text) => {
   if (text.startsWith('DELETE FROM "Purchase"')) return [purchaseRow];
   if (text.startsWith('INSERT INTO "PurchaseEvent"')) return [{ id: 'ev-1' }];
   if (text.includes('FROM "Supplier" s')) return [supplierRow];
+  if (text.startsWith('SELECT p.id, p.type')) return [{ id: 'p', type: 'simple' }];
+  if (text.startsWith('SELECT pu.id, pu."supplierId"'))
+    return [{ id: 'po-1', supplierId: 'sup-1', status: 'ordered' }];
+  if (text.startsWith('SELECT w.id')) return [{ id: 'w' }];
+  if (text.startsWith('INSERT INTO "PurchaseCounter"')) return [{ seq: 1 }];
+  if (text.startsWith('INSERT INTO "Purchase"')) return [purchaseRow];
+  if (text.startsWith('INSERT INTO "PurchaseItem"'))
+    return [{
+      tenantId: TENANT_ID, id: params?.[1], purchaseId: params?.[2],
+      productId: params?.[3], variantId: params?.[4], description: null,
+      quantity: params?.[5], unitPrice: params?.[6], totalPrice: params?.[7],
+      totalBill: params?.[7], receivedQty: 0, shortClosedQty: 0,
+      shortCloseReason: null,
+    }];
+  if (text.startsWith('DELETE FROM "PurchaseItem"')) return [{ id: 'pi-1' }];
+  if (text.startsWith('UPDATE "PurchaseItem"')) return [{ id: 'pi-1' }];
+  if (text.includes('FROM "PurchaseItem"')) return [];
+  if (text.includes('FROM "Purchase"')) return [purchaseRow];
   return [];
 };
 
@@ -160,7 +178,7 @@ describe('PurchasesService writes closure (packet20h)', () => {
       .rejects.toThrow('Cannot delete purchase with existing GRNs. Cancel it instead.');
   });
 
-  it('PIN writes-only ON: items update/create + GRN/shortClose/cancel (own keys OFF) stay Prisma', async () => {
+  it('flags retired: items update/create + GRN/shortClose/cancel are SQL', async () => {
     const prisma = makePrisma();
     const { database, withTenant } = makeDatabase(happy);
     const svc = makeService(prisma, database, enabled());
@@ -169,7 +187,7 @@ describe('PurchasesService writes closure (packet20h)', () => {
     await inTenant(() => svc.cancel('po-1', { reason: 'r' } as never)).catch(() => undefined);
     await inTenant(() => svc.shortClose('po-1', { items: [] } as never)).catch(() => undefined);
     await inTenant(() => svc.createGrn('po-1', { warehouseId: 'w', items: [] } as never)).catch(() => undefined);
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(prisma.purchase.findFirst).toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalled();
+    expect(prisma.purchase.findFirst).not.toHaveBeenCalled();
   });
 });

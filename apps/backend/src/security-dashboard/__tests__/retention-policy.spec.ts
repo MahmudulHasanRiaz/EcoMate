@@ -5,6 +5,7 @@ import { DashboardQueryService } from '../services/dashboard-query.service';
 import { getTenantContext } from '../../tenancy/tenant-context';
 
 jest.mock('../../tenancy/tenant-context', () => ({
+  ...jest.requireActual('../../tenancy/tenant-context'),
   getTenantContext: jest.fn(),
 }));
 
@@ -74,7 +75,6 @@ describe('DashboardQueryService — retention policy bounds', () => {
           },
         },
         create: expect.objectContaining({
-          tenantId: TENANT_ID,
           tenant: TENANT_ID,
           retentionDays: 30,
         }),

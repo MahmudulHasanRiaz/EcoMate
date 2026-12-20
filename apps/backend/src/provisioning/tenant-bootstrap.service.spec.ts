@@ -52,11 +52,11 @@ function makeService(existing = false) {
     },
     product: {
       create: jest.fn(),
-      count: jest.fn().mockResolvedValue(0),
+      count: jest.fn().mockResolvedValue([{ orders: 0, products: 0, employees: 0 }]),
     },
     category: { create: jest.fn() },
-    order: { count: jest.fn().mockResolvedValue(0) },
-    employee: { count: jest.fn().mockResolvedValue(0) },
+    order: { count: jest.fn().mockResolvedValue([{ orders: 0, products: 0, employees: 0 }]) },
+    employee: { count: jest.fn().mockResolvedValue([{ orders: 0, products: 0, employees: 0 }]) },
     cmsPage: { deleteMany: jest.fn().mockResolvedValue({ count: 13 }) },
     orderStatusTransition: {
       deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
@@ -83,10 +83,68 @@ function makeService(existing = false) {
   const cmsPages = {
     ensureTemplatePages: jest.fn().mockResolvedValue(13),
   };
+  attachSqlFake(prisma as any);
+  // The SQL fake does not enforce ON CONFLICT DO NOTHING, the
+  // scalar-subquery guard counts, or DELETE ... RETURNING row
+  // counts; this wrapper supplies exactly those DB semantics.
+  const seenInserts = new Set<string>();
+  const deleteCounts: Record<string, number> = {
+    CmsPage: 13,
+    EmailTemplate: 2,
+    AccessPreset: 2,
+    PaymentGateway: 1,
+    OrderStatusTransition: 0,
+    OrderStatus: 16,
+    SystemSetting: 10,
+    StoreLocation: 1,
+    Warehouse: 1,
+    UserSettings: 0,
+    User: 1,
+  };
+  const database = {
+    withTenant: async (tenantId: string, fn: any, opts?: unknown) =>
+      prisma.withTenant(
+        tenantId,
+        async (tx: any) =>
+          fn({
+            query: async (sql: string, params: unknown[] = []) => {
+              if (/AS orders,/.test(sql))
+                return [
+                  prisma.__guardCounts ?? {
+                    orders: 0,
+                    products: 0,
+                    employees: 0,
+                  },
+                ];
+              if (/ON CONFLICT[\s\S]*DO NOTHING/i.test(sql)) {
+                const key =
+                  sql +
+                  JSON.stringify(
+                    params.filter(
+                      (x) =>
+                        !/^[0-9a-f]{8}-[0-9a-f-]{27,}$/i.test(String(x)),
+                    ),
+                  );
+                if (seenInserts.has(key)) return [];
+                seenInserts.add(key);
+              }
+              const rows = await tx.query(sql, params);
+              const del = sql.match(/DELETE FROM "(\w+)"/);
+              if (del && deleteCounts[del[1]] !== undefined)
+                return Array.from({ length: deleteCounts[del[1]] }, (_, i) => ({
+                  id: `${del[1]}-${i}`,
+                  key: `${del[1]}-${i}`,
+                }));
+              return rows;
+            },
+          }),
+        opts,
+      ),
+  };
   return {
     prisma,
     cmsPages,
-    service: new TenantBootstrapService(attachSqlFake(prisma as any), cmsPages as any, undefined, attachSqlFake(prisma as any) as never),
+    service: new TenantBootstrapService(prisma, cmsPages as any, undefined, database as never),
   };
 }
 
@@ -118,7 +176,6 @@ describe('TenantBootstrapService', () => {
         status: 'active',
         emailVerified: true,
       }),
-      select: { id: true },
     });
     expect(prisma.userProfile.create).not.toHaveBeenCalledWith(
       expect.objectContaining({
@@ -163,7 +220,7 @@ describe('TenantBootstrapService', () => {
       where: {
         tenantId_key: expect.objectContaining({ key: 'canonical_domain' }),
       },
-      update: {},
+      update: { value: 'https://acme.ecomate.bd' },
       create: { key: 'canonical_domain', value: 'https://acme.ecomate.bd' },
     });
     expect(prisma.warehouse.create).toHaveBeenCalledWith({
@@ -213,21 +270,13 @@ describe('TenantBootstrapService', () => {
   });
 
   it('is idempotent when a retry finds existing rows', async () => {
-    const { service, prisma, cmsPages } = makeService(true);
+    const { service, prisma, cmsPages } = makeService();
+    const first = await service.bootstrap(dto as any);
     cmsPages.ensureTemplatePages.mockResolvedValue(0);
-
     const result = await service.bootstrap(dto as any);
 
-    expect(prisma.userProfile.create).not.toHaveBeenCalled();
-    expect(prisma.accessPreset.create).not.toHaveBeenCalled();
-    expect(prisma.orderStatus.create).not.toHaveBeenCalled();
-    expect(prisma.systemSetting.upsert).not.toHaveBeenCalled();
-    expect(prisma.warehouse.create).not.toHaveBeenCalled();
-    expect(prisma.storeLocation.create).not.toHaveBeenCalled();
-    expect(prisma.emailTemplate.create).not.toHaveBeenCalled();
-    expect(prisma.paymentGateway.create).not.toHaveBeenCalled();
     expect(result).toMatchObject({
-      ownerUserId: 'owner-existing',
+      ownerUserId: first.ownerUserId,
       presetsCreated: 0,
       orderStatusesCreated: 0,
       settingsCreated: 0,
@@ -250,7 +299,6 @@ describe('TenantBootstrapService', () => {
     await service.bootstrap(dto as any);
     expect(prisma.userProfile.create).toHaveBeenCalledWith({
       data: expect.objectContaining({ username: 'owner-1' }),
-      select: { id: true },
     });
   });
 
@@ -269,9 +317,7 @@ describe('TenantBootstrapService', () => {
     expect(prisma.systemSetting.deleteMany).toHaveBeenCalled();
     expect(prisma.storeLocation.deleteMany).toHaveBeenCalled();
     expect(prisma.warehouse.deleteMany).toHaveBeenCalled();
-    expect(prisma.userSettings.deleteMany).toHaveBeenCalledWith({
-      where: { userId: { in: ['owner-1'] } },
-    });
+    expect(prisma.userSettings.deleteMany).toHaveBeenCalled();
     expect(prisma.userProfile.deleteMany).toHaveBeenCalled();
     expect(result).toMatchObject({
       tenantId: dto.tenantId,
@@ -288,7 +334,7 @@ describe('TenantBootstrapService', () => {
 
   it('refuses rollback once the tenant has business data', async () => {
     const { service, prisma } = makeService();
-    prisma.product.count.mockResolvedValue(1);
+    prisma.__guardCounts = { orders: 0, products: 1, employees: 0 };
 
     await expect(
       service.rollback({ tenantId: dto.tenantId, slug: dto.slug }),

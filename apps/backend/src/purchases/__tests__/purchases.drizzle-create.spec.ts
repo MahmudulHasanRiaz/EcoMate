@@ -114,22 +114,22 @@ const createDto = {
 describe('PurchasesService money closure (packet22E purchases.create)', () => {
 
 
-  it('granular: purchases.writes ON alone does not flip create', async () => {
+  it('flags retired: create is SQL regardless of granular keys', async () => {
     const prisma = makePrisma();
     const { database, withTenant } = makeDatabase(happy);
     const svc = makeService(prisma, database, makeFlags('purchases.writes'));
     await inTenant(() => svc.create(createDto));
-    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalled();
   });
 
-  it('granular: purchases.create ON alone does not flip config update', async () => {
+  it('flags retired: config update is SQL regardless of granular keys', async () => {
     const prisma = makePrisma();
     const { database, withTenant } = makeDatabase(happy);
     const svc = makeService(prisma, database, makeFlags('purchases.create'));
     await inTenant(() => svc.update('po-1', { notes: 'x' } as never));
-    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalled();
   });
 
   it('flag ON create: exact bignumber rounding-once, counter, tenant params', async () => {
@@ -218,9 +218,13 @@ describe('PurchasesService money closure (packet22E purchases.create)', () => {
     expect(calls.some((c) => c.text.startsWith('DELETE'))).toBe(false);
   });
 
-  it('flag ON: GRN stays Prisma-pinned (Serializable stock closure refused)', async () => {
-    const prisma = makePrisma(); // purchase cancelled -> 409 before tx
-    const { database, withTenant } = makeDatabase(happy);
+  it('GRN is SQL: cancelled purchase -> 409', async () => {
+    const prisma = makePrisma();
+    const { database, withTenant } = makeDatabase((text, params) =>
+      text.startsWith('SELECT pu.id, pu."supplierId"')
+        ? [{ id: 'po-1', supplierId: 'sup-1', status: 'cancelled' }]
+        : happy(text, params),
+    );
     const svc = makeService(prisma, database, makeFlags('purchases.create'));
     await expect(
       inTenant(() =>
@@ -229,7 +233,7 @@ describe('PurchasesService money closure (packet22E purchases.create)', () => {
     ).rejects.toThrow(
       new ConflictException('Cannot create GRN for a cancelled purchase'),
     );
-    expect(prisma.purchase.findFirst).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(prisma.purchase.findFirst).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalled();
   });
 });

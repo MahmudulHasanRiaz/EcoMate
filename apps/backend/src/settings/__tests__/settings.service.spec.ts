@@ -122,9 +122,10 @@ describe('SettingsService.getSettings (R-PROFILE)', () => {
     });
     const service = new SettingsService(attachSqlFake(prisma as never), attachSqlFake(prisma as never) as never);
     const result = await service.getSettings('u1');
-    expect(prisma.userSettings.create).toHaveBeenCalledWith({
-      data: { userId: 'u1' },
-    });
+    const sqlCalls = (prisma as any).__sqlCalls as Array<{ text?: string; sql?: string; params: unknown[] }>;
+    const insert = sqlCalls.find((c) => /INSERT INTO "UserSettings"/.test(c.text ?? c.sql ?? ''));
+    expect(insert).toBeDefined();
+    expect(insert!.params).toContain('u1');
     expect(result.profile.username).toBe('fresh-user');
     expect(result.profile.email).toBe('fresh@example.com');
   });

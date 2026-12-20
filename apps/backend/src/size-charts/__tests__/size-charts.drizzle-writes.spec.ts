@@ -99,7 +99,7 @@ function inTenant<T>(fn: () => Promise<T>, tenantId = TENANT_ID): Promise<T> {
 describe('SizeChartsService writes closure selection', () => {
 
 
-  it('master off / cohort mismatch: Prisma; cohort match: Drizzle', async () => {
+  it('cohort flags retired: always Drizzle for any tenant', async () => {
     const prisma = makePrisma();
     const { database, withTenant } = makeDatabase(() => [rawRow]);
     const service = new SizeChartsService(
@@ -112,10 +112,11 @@ describe('SizeChartsService writes closure selection', () => {
       }),
     );
     await inTenant(() => service.create({ name: 'Panjabi' }));
-    expect(prisma.sizeChart.create).toHaveBeenCalledTimes(1);
+    expect(prisma.sizeChart.create).not.toHaveBeenCalled();
     await inTenant(() => service.create({ name: 'Panjabi' }), OTHER_TENANT_ID);
-    expect(withTenant).toHaveBeenCalledTimes(1);
-    expect(withTenant.mock.calls[0][0]).toBe(OTHER_TENANT_ID);
+    expect(withTenant).toHaveBeenCalledTimes(2);
+    expect(withTenant.mock.calls[0][0]).toBe(TENANT_ID);
+    expect(withTenant.mock.calls[1][0]).toBe(OTHER_TENANT_ID);
   });
 
   it('enabled: create binds tableData as JSON text ::jsonb, tenant_id=$1', async () => {
@@ -207,7 +208,7 @@ describe('SizeChartsService writes closure selection', () => {
 
   it('enabled but DatabaseService unwired: throws, no Prisma fallback', async () => {
     const prisma = makePrisma();
-    const service = new SizeChartsService(attachSqlFake(prisma as never), attachSqlFake(prisma as never) as never, writesEnabled());
+    const service = new SizeChartsService(prisma as never, undefined, writesEnabled());
     await expect(
       inTenant(() => service.create({ name: 'Panjabi' })),
     ).rejects.toThrow('size-charts.writes');

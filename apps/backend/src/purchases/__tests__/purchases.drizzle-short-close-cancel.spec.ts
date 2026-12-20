@@ -97,14 +97,15 @@ const happy: Handler = (text) => {
 describe('packet23E purchases.short-close/cancel dual-path', () => {
 
 
-  it('granular: writes/create ON alone flips neither; each key flips only its own', async () => {
+  it('flags retired: shortClose + cancel are SQL regardless of keys', async () => {
     for (const closures of ['purchases.writes', 'purchases.create']) {
       const prisma = makePrisma();
       const { database, withTenant } = makeDatabase(happy);
       const svc = makeService(prisma, database, makeFlags(closures));
       await inTenant(() => svc.shortClose('po-1', { items: [] } as never));
       await inTenant(() => svc.cancel('po-1', { reason: 'r' } as never));
-      expect(withTenant).not.toHaveBeenCalled();
+      expect(withTenant).toHaveBeenCalledTimes(2);
+      expect(prisma.$transaction).not.toHaveBeenCalled();
     }
     const prisma = makePrisma();
     const { database, withTenant } = makeDatabase(happy);
@@ -116,8 +117,8 @@ describe('packet23E purchases.short-close/cancel dual-path', () => {
     );
     expect(withTenant).toHaveBeenCalledTimes(1);
     await inTenant(() => svc.cancel('po-1', { reason: 'r' } as never));
-    expect(withTenant).toHaveBeenCalledTimes(1); // cancel still Prisma
-    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(withTenant).toHaveBeenCalledTimes(2);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 
   it('flag ON shortClose: increment+reason trim, status, event, summary, tenant params', async () => {
@@ -189,17 +190,21 @@ describe('packet23E purchases.short-close/cancel dual-path', () => {
       .rejects.toThrow('A reason is required to cancel a purchase');
   });
 
-  it('PIN: GRN stays Prisma with short-close/cancel ON (own key OFF)', async () => {
+  it('GRN is SQL: cancelled purchase -> 409', async () => {
     const prisma = {
       ...makePrisma('cancelled'),
       goodsReceiptNote: { findFirst: jest.fn() },
     };
-    const { database, withTenant } = makeDatabase(happy);
+    const { database, withTenant } = makeDatabase((text, params) =>
+      text.startsWith('SELECT pu.id, pu."supplierId"')
+        ? [{ id: 'po-1', supplierId: 'sup-1', status: 'cancelled' }]
+        : happy(text, params),
+    );
     const svc = makeService(prisma, database,
       makeFlags('purchases.short-close,purchases.cancel'));
     await expect(inTenant(() =>
       svc.createGrn('po-1', { warehouseId: 'w', items: [] } as never),
     )).rejects.toThrow('Cannot create GRN for a cancelled purchase');
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalled();
   });
 });

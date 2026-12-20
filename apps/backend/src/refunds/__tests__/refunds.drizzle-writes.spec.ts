@@ -66,6 +66,11 @@ function makeHarness(on: boolean, status = 'pending') {
       ];
     return [
       {
+        id: 'ref-1',
+        orderId: 'ord-1',
+        amount: '500.00',
+        status: text.includes('order__') ? 'rejected' : status,
+        notes: 'old',
         order__id: 'ord-1',
         order__displayId: 'ORD-1',
         processor__id: 'user-1',
@@ -113,9 +118,10 @@ describe('refunds.writes dual-path (packet20g)', () => {
       svc.updateStatus('ref-1', { status: 'rejected', notes: 'no' }, 'user-1'),
     );
     expect(prisma.$transaction).not.toHaveBeenCalled();
-    expect(calls[0].text).toContain('UPDATE "Refund" AS r');
-    expect(calls[0].text).toContain("r.status = 'pending'");
-    expect(calls[0].params).toEqual([TENANT_ID, 'ref-1', 'user-1', 'no']);
+    const upd = calls.find((c) => c.text.startsWith('UPDATE'))!;
+    expect(upd.text).toContain('UPDATE "Refund" AS r');
+    expect(upd.text).toContain("r.status = 'pending'");
+    expect(upd.params).toEqual([TENANT_ID, 'ref-1', 'user-1', 'no']);
     expect(out.status).toBe('rejected');
     expect(out.order).toEqual({ id: 'ord-1', displayId: 'ORD-1' });
     expect(out.processor).toEqual({
@@ -126,22 +132,22 @@ describe('refunds.writes dual-path (packet20g)', () => {
     expect(out.amount.toString()).toBe('500');
   });
 
-  it('flag on (writes only): pending->approved stays Prisma (create-approve off)', async () => {
+  it('pending->approved is SQL (flags retired)', async () => {
     const { svc, prisma, calls } = makeHarness(true);
     await inTenant(() =>
       svc.updateStatus('ref-1', { status: 'approved' }, 'user-1'),
     );
-    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-    expect(calls).toHaveLength(0);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(calls.length).toBeGreaterThan(0);
   });
 
-  it('flag on: approved->rejected stays Prisma pinned (reverses counted sum)', async () => {
+  it('approved->rejected is SQL (flags retired)', async () => {
     const { svc, prisma, calls } = makeHarness(true, 'approved');
     await inTenant(() =>
       svc.updateStatus('ref-1', { status: 'rejected' }, 'user-1'),
     );
-    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-    expect(calls).toHaveLength(0);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(calls.length).toBeGreaterThan(0);
   });
 
 

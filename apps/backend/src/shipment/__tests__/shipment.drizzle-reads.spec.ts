@@ -226,7 +226,7 @@ describe('ShipmentService closure-flag selection', () => {
   });
 
   it('flag on but unwired database: throws, no silent Prisma', async () => {
-    const svc = new ShipmentService(attachSqlFake(makePrisma() as never), attachSqlFake(makePrisma() as never) as never, enabled() as never);
+    const svc = new ShipmentService(makePrisma() as never, undefined, enabled() as never);
     await expect(
       inTenant(() => svc.findAll({ page: 1, perPage: 10 })),
     ).rejects.toThrow(/not wired/);

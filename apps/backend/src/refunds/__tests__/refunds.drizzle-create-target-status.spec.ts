@@ -171,12 +171,12 @@ describe('refunds.create-target-status dual-path (packet24-E)', () => {
     expect(h.calls.some((c) => c.text.startsWith('INSERT'))).toBe(false);
   });
 
-  it('Cancelled target: falls through to Prisma pinned path, no SQL writes', async () => {
+  it('Cancelled target: falls through to pinned SQL path, no INSERT', async () => {
     const h = makeHarness({ on: true, targetName: 'Cancelled' });
     await expect(
       inTenant(() => h.svc.create(dto, 'user-1', 'staff@x.test')),
     ).rejects.toThrow('Order not found');
-    expect(h.prismaOrderFind).toHaveBeenCalled();
+    expect(h.prismaOrderFind).not.toHaveBeenCalled();
     expect(h.calls.some((c) => c.text.startsWith('INSERT'))).toBe(false);
   });
 

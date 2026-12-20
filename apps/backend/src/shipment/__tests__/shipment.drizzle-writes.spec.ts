@@ -98,7 +98,7 @@ const happyCreate: Handler = (text) =>
           : [];
 
 describe('ShipmentService writes closure', () => {
-  it('default off + master off + cohort mismatch: Prisma; cohort match: Drizzle', async () => {
+  it('flags/cohort retired: always Drizzle', async () => {
     const prisma = makePrisma();
     const { database, withTenant } = makeDatabase(happyCreate);
     for (const flags of [
@@ -117,8 +117,8 @@ describe('ShipmentService writes closure', () => {
       );
       await inTenant(() => svc.createOrUpdate('order-1', { status: 'shipped' }));
     }
-    expect(prisma.shipment.upsert).toHaveBeenCalledTimes(3);
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(prisma.shipment.upsert).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalledTimes(3);
     const cohort = new ShipmentService(
       prisma as never,
       database as never,
@@ -132,8 +132,8 @@ describe('ShipmentService writes closure', () => {
       () => cohort.createOrUpdate('order-1', { status: 'shipped' }),
       OTHER_TENANT_ID,
     );
-    expect(withTenant).toHaveBeenCalledTimes(1);
-    expect(withTenant.mock.calls[0][0]).toBe(OTHER_TENANT_ID);
+    expect(withTenant).toHaveBeenCalledTimes(4);
+    expect(withTenant.mock.calls[3][0]).toBe(OTHER_TENANT_ID);
   });
 
   it('enabled create: one write tx, tenant_id=$1, AS s upsert, allowedTransitions', async () => {
@@ -217,7 +217,7 @@ describe('ShipmentService writes closure', () => {
 
   it('enabled but unwired: throws, never silent Prisma', async () => {
     const prisma = makePrisma();
-    const svc = new ShipmentService(attachSqlFake(prisma as never), attachSqlFake(prisma as never) as never, enabled());
+    const svc = new ShipmentService(prisma as never, undefined, enabled());
     await expect(
       inTenant(() => svc.createOrUpdate('order-1', {})),
     ).rejects.toThrow(/shipment\.writes/);

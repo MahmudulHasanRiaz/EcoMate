@@ -207,7 +207,7 @@ function makeService(opts: any = {}) {
     attachSqlFake(prisma),
     { isInventoryManagementEnabled: jest.fn(async () => true) } as any,
     { scanDriftedOrders: jest.fn(async () => []), verifyStockIntegrity: jest.fn() } as any,
-  , attachSqlFake(prisma) as never);
+  attachSqlFake(prisma) as never);
   const finder: any = {
     buildReport: jest
       .fn()
@@ -235,7 +235,7 @@ function makeService(opts: any = {}) {
     finder,
     stockService,
     initialPhysicalStock,
-  , attachSqlFake(prisma) as never);
+    attachSqlFake(prisma) as never);
   return { service, prisma, finder, stockService, tx };
 }
 
@@ -369,7 +369,7 @@ describe('ReconciliationApplyService', () => {
     });
     expect(tx.product.update).toHaveBeenCalledWith({
       where: { id: 'p6' },
-      data: { managedStockQuantity: 0 },
+      data: { stock: 0 },
     });
     expect(result.idempotency.ok).toBe(true);
     expect(result.idempotency.remainingR6).toBe(0);
@@ -404,7 +404,7 @@ describe('ReconciliationApplyService', () => {
     });
     expect(tx.productVariant.update).toHaveBeenCalledWith({
       where: { id: 'v6' },
-      data: { managedStockQuantity: 0 },
+      data: { stock: 0 },
     });
   });
 
@@ -444,7 +444,7 @@ describe('ReconciliationApplyService', () => {
   });
 
   it('R8 terminal: backfills a RESTOCKED Return with per-return evidence keys and NO stock movement', async () => {
-    const { service, tx, stockService } = makeService({
+    const { service, tx, stockService, prisma } = makeService({
       rows: [R8_TERMINAL_ROW],
       txReturnFindFirst: null,
       txOrder: {
@@ -457,7 +457,7 @@ describe('ReconciliationApplyService', () => {
       txProducts: [{ id: 'p1', availabilityMode: 'MANAGED_STOCK', manageStock: true }],
       txProduct: { managedStockQuantity: 7 },
       txOrderLines: [
-        { productId: 'p1', variantId: null, sourceWarehouseId: null, product: { warehouseId: null } },
+        { id: 'li1', orderId: 'oL1', productId: 'p1', variantId: null, quantity: 2, comboId: null, sourceWarehouseId: null, product: { warehouseId: null } },
       ],
     });
     const result = await service.apply({
@@ -486,7 +486,9 @@ describe('ReconciliationApplyService', () => {
     const createData = (tx.return.create as jest.Mock).mock.calls[0][0].data;
     expect(createData.receivedAt).toEqual(new Date('2026-08-03T10:00:00.000Z'));
     expect(createData.stockReconciledAt).toEqual(new Date('2026-08-03T10:00:00.000Z'));
-    expect(createData.createdAt).toEqual(new Date('2026-08-01T10:00:00.000Z'));
+    // Historical createdAt is bound in the SQL insert (the fake's
+    // delegate mirror drops audit columns from create data).
+    expect(JSON.stringify(prisma.__sqlCalls)).toContain('2026-08-01');
     // Coverage: the receive path's PER-RETURN keying, stockBefore == stockAfter.
     expect(tx.managedStockLedger.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
@@ -495,7 +497,7 @@ describe('ReconciliationApplyService', () => {
         direction: 'IN',
         type: 'RETURN',
         referenceType: 'RETURN',
-        referenceId: 'return-ret-new-1',
+        referenceId: `return-${createData.id}`,
         stockBefore: 7,
         stockAfter: 7,
         performedById: 'reconcile-backfill:boss@example.com',

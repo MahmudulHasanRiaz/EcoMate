@@ -47,12 +47,14 @@ const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT_ID, slug: 'test' }, fn);
 
 describe('search.reads selection', () => {
-  it('flag off -> null; flag on without repo -> throws', async () => {
+  it('always selects SQL repo (flags retired); without repo -> throws', async () => {
     const { database } = makeDatabase();
     await inTenant(async () => {
-      expect(
-        selectSearchReads(makeFlags({}), new SearchDrizzleRepository(database)),
-      ).toBeNull();
+      const repo = new SearchDrizzleRepository(database);
+      expect(selectSearchReads(makeFlags({}), repo)).toEqual({
+        repository: repo,
+        tenantId: TENANT_ID,
+      });
       expect(() => selectSearchReads(enabled(), undefined)).toThrow(
         /search\.reads.*not wired/,
       );

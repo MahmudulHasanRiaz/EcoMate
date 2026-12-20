@@ -181,7 +181,7 @@ describe('RefundsService closure-flag selection', () => {
     );
   });
 
-  it('flag on: updateStatus pre-read stays Prisma pinned', async () => {
+  it('updateStatus pre-read is SQL; completed->approved rejected', async () => {
     const prisma = makePrisma();
     prisma.refund.findFirst.mockResolvedValue({
       id: 'refund-1',
@@ -189,14 +189,16 @@ describe('RefundsService closure-flag selection', () => {
       orderId: 'order-1',
       notes: null,
     });
-    const { database, withTenant } = makeDatabase(() => []);
+    const { database, withTenant } = makeDatabase(() => [
+      { id: 'refund-1', orderId: 'order-1', status: 'completed', notes: null },
+    ]);
     const svc = makeService(prisma, database, enabled());
     await expect(
       inTenant(() =>
         svc.updateStatus('refund-1', { status: 'approved' } as never, 'u1'),
       ),
     ).rejects.toThrow('Cannot transition');
-    expect(prisma.refund.findFirst).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(prisma.refund.findFirst).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalled();
   });
 });

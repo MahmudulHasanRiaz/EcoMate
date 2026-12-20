@@ -92,7 +92,98 @@ function buildService(opts: { encryptionKey?: string | null } = {}) {
     },
   } as any;
   const encryption = new EncryptionService();
-  const service = new SmtpSettingsService(attachSqlFake(prisma), encryption, attachSqlFake(prisma) as never);
+  attachSqlFake(prisma);
+  // SQL-boundary fake over the same rows/legacy maps the assertions
+  // inspect (the generic sql-fake store cannot see rows.set()).
+  const database = {
+    withTenant: async (tenantId: string, fn: any, opts?: unknown) =>
+      prisma.withTenant(
+        tenantId,
+        async (tx: any) =>
+          fn({
+            query: async (sql: string, params: any[] = []) => {
+              if (sql.includes('FROM "SmtpConfig"')) {
+                const row = rows.get(params[0]);
+                if (!row) return [];
+                if (sql.includes('"hasPassword"'))
+                  return [
+                    {
+                      mode: row.mode,
+                      enabled: row.enabled,
+                      host: row.host,
+                      port: row.port,
+                      username: row.username,
+                      hasPassword: !!row.passwordEncrypted,
+                      encryption: row.encryption,
+                      fromEmail: row.fromEmail,
+                      fromName: row.fromName,
+                    },
+                  ];
+                return [{ ...row }];
+              }
+              if (sql.startsWith('INSERT INTO "SmtpConfig"')) {
+                const existing = rows.get(params[0]);
+                if (/DO NOTHING/.test(sql)) {
+                  if (!existing)
+                    rows.set(params[0], {
+                      tenantId: params[0],
+                      mode: params[2] ?? 'SAAS',
+                      enabled: params[3] ?? true,
+                      host: params[4] ?? null,
+                      port: params[5] ?? null,
+                      username: params[6] ?? null,
+                      passwordEncrypted: null,
+                      encryption: params[7] ?? 'STARTTLS',
+                      fromEmail: params[8] ?? null,
+                      fromName: params[9] ?? null,
+                    });
+                  return [];
+                }
+                const row = {
+                  tenantId: params[0],
+                  mode: params[2],
+                  enabled: params[3],
+                  host: params[4],
+                  port: params[5],
+                  username: params[6],
+                  passwordEncrypted: params[11]
+                    ? params[7]
+                    : (existing?.passwordEncrypted ?? null),
+                  encryption: params[8],
+                  fromEmail: params[9],
+                  fromName: params[10],
+                };
+                rows.set(params[0], row);
+                prisma.smtpConfig.upsert({ where: { tenantId: params[0] }, create: row, update: row });
+                return [{ ...row }];
+              }
+              if (sql.startsWith('UPDATE "SmtpConfig"')) {
+                const row = rows.get(params[0]);
+                if (row && !row.passwordEncrypted)
+                  row.passwordEncrypted = params[1];
+                return [];
+              }
+              if (sql.startsWith('DELETE FROM "SystemSetting"')) {
+                legacy.delete('smtp_pass');
+                return [];
+              }
+              if (sql.includes('FROM "SystemSetting"')) {
+                if (sql.includes("key = 'smtp_pass'"))
+                  return legacy.has('smtp_pass')
+                    ? [{ value: legacy.get('smtp_pass') }]
+                    : [];
+                const keys = (params[1] ?? []) as string[];
+                return keys
+                  .filter((k) => legacy.has(k))
+                  .map((k) => ({ key: k, value: legacy.get(k) }));
+              }
+              return tx.query(sql, params);
+            },
+          }),
+        opts,
+      ),
+  };
+  const service = new SmtpSettingsService(prisma, encryption, database as never);
   return { service, prisma, rows, legacy, encryption };
 }
 

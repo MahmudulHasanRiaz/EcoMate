@@ -1,32 +1,46 @@
-import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { installTenantContext } from '../../testing/sql-fake';
 installTenantContext();
 import { SecurityEventProcessor } from '../processors/security-event.processor';
 
 describe('SecurityEventProcessor', () => {
-  const securityEvent = { create: jest.fn(), findFirst: jest.fn() };
-  const securityEventHourly = { upsert: jest.fn() };
-  const securityEventDaily = { upsert: jest.fn() };
-  const securityBlockDaily = { upsert: jest.fn() };
+  // SQL boundary: dedupe read + raw insert + aggregate upserts in
+  // ONE withTenant transaction. The fake records (sql, params) and
+  // can inject the dedup collision / a mid-transaction failure.
+  let query: jest.Mock;
+  let withTenant: jest.Mock;
+  let processor: SecurityEventProcessor;
+  let existing: boolean;
+  let failInsertUnique: boolean;
+  let failDaily: boolean;
 
-  const prisma = {
-    securityEvent,
-    securityEventHourly,
-    securityEventDaily,
-    securityBlockDaily,
-    // Raw event + aggregates share ONE transaction (idempotent retries); the
-    // fake runs the callback against the same stubs.
-    $transaction: jest.fn(async (cb: any) => cb(prisma)),
-  } as any;
-
-  const processor = new SecurityEventProcessor(attachSqlFake(prisma), undefined, attachSqlFake(prisma) as never);
+  const insertsFor = (table: string) =>
+    query.mock.calls.filter(([sql]: any[]) =>
+      String(sql).includes(`INSERT INTO "${table}"`),
+    );
+  // Insert params: [tenantId, id, tenant, ...] for every table.
+  const tenantOf = (table: string) => insertsFor(table)[0][1][2];
 
   beforeEach(() => {
-    jest.clearAllMocks();
-    securityEvent.create.mockResolvedValue({});
-    securityEvent.findFirst.mockResolvedValue(null);
-    securityEventHourly.upsert.mockResolvedValue({});
-    securityEventDaily.upsert.mockResolvedValue({});
-    securityBlockDaily.upsert.mockResolvedValue({});
+    existing = false;
+    failInsertUnique = false;
+    failDaily = false;
+    query = jest.fn(async (sql: string) => {
+      if (sql.startsWith('SELECT id FROM "SecurityEvent"'))
+        return existing ? [{ id: 'evt-1' }] : [];
+      if (sql.includes('INSERT INTO "SecurityEvent" (') && failInsertUnique)
+        throw Object.assign(new Error('duplicate key'), { code: '23505' });
+      if (sql.includes('INSERT INTO "SecurityEventDaily"') && failDaily)
+        throw new Error('db down');
+      return [];
+    });
+    withTenant = jest.fn(async (_tenantId: string, cb: any) =>
+      cb({ query }),
+    );
+    processor = new SecurityEventProcessor(
+      {} as never,
+      undefined,
+      { withTenant } as never,
+    );
   });
 
   const baseJob = {
@@ -46,11 +60,24 @@ describe('SecurityEventProcessor', () => {
     },
   } as any;
 
+  const blockEvent = {
+    data: {
+      ...baseJob.data,
+      id: 'evt-block',
+      dedupKey: 'evt-block',
+      eventType: 'auto_block_created',
+      category: 'BLOCK',
+      severity: 'HIGH',
+      ipAddress: '9.9.9.9',
+      // NO tenant key — as emitted by every current producer
+    },
+  } as any;
+
   it('persists the event with a valid timestamp when the job omits timestamp', async () => {
     await processor.process(baseJob);
 
-    const createArg = securityEvent.create.mock.calls[0][0];
-    expect(Number.isNaN(createArg.data.timestamp.getTime())).toBe(false);
+    const timestamp = insertsFor('SecurityEvent')[0][1][7];
+    expect(Number.isNaN(new Date(timestamp).getTime())).toBe(false);
   });
 
   it('uses the job timestamp when provided', async () => {
@@ -59,65 +86,32 @@ describe('SecurityEventProcessor', () => {
     } as any;
     await processor.process(job);
 
-    const createArg = securityEvent.create.mock.calls[0][0];
-    expect(createArg.data.timestamp.toISOString()).toBe('2026-08-02T10:00:00.000Z');
+    const timestamp = insertsFor('SecurityEvent')[0][1][7];
+    expect(new Date(timestamp).toISOString()).toBe('2026-08-02T10:00:00.000Z');
   });
 
   describe('tenant normalization — single-deployment canonical "default"', () => {
-    const blockEvent = {
-      data: {
-        ...baseJob.data,
-        id: 'evt-block',
-        dedupKey: 'evt-block',
-        eventType: 'auto_block_created',
-        category: 'BLOCK',
-        severity: 'HIGH',
-        ipAddress: '9.9.9.9',
-        // NO tenant key — as emitted by every current producer
-      },
-    } as any;
-
     it('defaults to "default" everywhere when the job omits tenant', async () => {
-      const blockEventWithoutTenant = {
-        data: { ...blockEvent.data },
-      } as any;
-      await processor.process(blockEventWithoutTenant);
+      const { tenant: _omitted, ...data } = blockEvent.data;
+      await processor.process({ data } as any);
 
-      // Raw insert
-      expect(securityEvent.create.mock.calls[0][0].data.tenant).toBe('default');
-
-      // Hourly aggregate — where AND create
-      const hourly = securityEventHourly.upsert.mock.calls[0][0];
-      expect(hourly.where.tenantId_tenant_bucket_eventType_severity_category.tenant).toBe('default');
-      expect(hourly.create.tenant).toBe('default');
-
-      // Daily aggregate
-      const daily = securityEventDaily.upsert.mock.calls[0][0];
-      expect(daily.where.tenantId_tenant_date_eventType_severity_category.tenant).toBe('default');
-      expect(daily.create.tenant).toBe('default');
-
-      // Block daily summary
-      const block = securityBlockDaily.upsert.mock.calls[0][0];
-      expect(block.where.tenantId_tenant_date_blockSource_targetType.tenant).toBe('default');
-      expect(block.create.tenant).toBe('default');
+      expect(tenantOf('SecurityEvent')).toBe('default');
+      expect(tenantOf('SecurityEventHourly')).toBe('default');
+      expect(tenantOf('SecurityEventDaily')).toBe('default');
+      expect(tenantOf('SecurityBlockDaily')).toBe('default');
     });
 
-    it('a key present but undefined never reaches Prisma (all args concrete)', async () => {
+    it('a key present but undefined never reaches the database (all args concrete)', async () => {
       await processor.process({ data: { ...blockEvent.data, tenant: undefined } } as any);
 
-      const calls = [
-        securityEvent.create.mock.calls[0][0].data,
-        securityEventHourly.upsert.mock.calls[0][0].where.tenantId_tenant_bucket_eventType_severity_category,
-        securityEventHourly.upsert.mock.calls[0][0].create,
-        securityEventDaily.upsert.mock.calls[0][0].where.tenantId_tenant_date_eventType_severity_category,
-        securityEventDaily.upsert.mock.calls[0][0].create,
-        securityBlockDaily.upsert.mock.calls[0][0].where.tenantId_tenant_date_blockSource_targetType,
-        securityBlockDaily.upsert.mock.calls[0][0].create,
-      ];
-      for (const arg of calls) {
-        expect(arg.tenant).toBeDefined();
-        expect(arg.tenant).not.toBeUndefined();
-        expect(arg.tenant).toBe('default');
+      for (const table of [
+        'SecurityEvent',
+        'SecurityEventHourly',
+        'SecurityEventDaily',
+        'SecurityBlockDaily',
+      ]) {
+        expect(tenantOf(table)).toBeDefined();
+        expect(tenantOf(table)).toBe('default');
       }
     });
 
@@ -129,15 +123,15 @@ describe('SecurityEventProcessor', () => {
       ] as any[];
 
       for (const job of jobs) {
-        jest.clearAllMocks();
+        query.mockClear();
         await processor.process({ data: job } as any);
 
         const expected = job.tenant || 'default';
         const values = [
-          securityEvent.create.mock.calls[0][0].data.tenant,
-          securityEventHourly.upsert.mock.calls[0][0].create.tenant,
-          securityEventDaily.upsert.mock.calls[0][0].create.tenant,
-          securityBlockDaily.upsert.mock.calls[0][0].create.tenant,
+          tenantOf('SecurityEvent'),
+          tenantOf('SecurityEventHourly'),
+          tenantOf('SecurityEventDaily'),
+          tenantOf('SecurityBlockDaily'),
         ];
         expect(values.every((v) => v === expected)).toBe(true);
       }
@@ -146,43 +140,44 @@ describe('SecurityEventProcessor', () => {
     it('non-block events never touch the block aggregate', async () => {
       await processor.process(baseJob);
 
-      expect(securityEventDaily.upsert).toHaveBeenCalled();
-      expect(securityBlockDaily.upsert).not.toHaveBeenCalled();
+      expect(insertsFor('SecurityEventDaily')).toHaveLength(1);
+      expect(insertsFor('SecurityBlockDaily')).toHaveLength(0);
     });
 
     it('dedupKey collision on a concurrent retry is swallowed and nothing is applied', async () => {
-      // The transaction aborts on P2002 — a concurrent worker already counted
-      // this event, so the aggregates must NOT be incremented again.
-      securityEvent.create.mockRejectedValueOnce({ code: 'P2002' });
+      // The insert aborts on the dedupKey unique key (23505 -> P2002)
+      // — a concurrent worker already counted this event, so the
+      // aggregates must NOT be incremented again.
+      failInsertUnique = true;
 
       await processor.process({ data: { ...baseJob.data, tenant: undefined } } as any);
 
-      expect(securityEventHourly.upsert).not.toHaveBeenCalled();
-      expect(securityEventDaily.upsert).not.toHaveBeenCalled();
-      expect(securityBlockDaily.upsert).not.toHaveBeenCalled();
+      expect(insertsFor('SecurityEventHourly')).toHaveLength(0);
+      expect(insertsFor('SecurityEventDaily')).toHaveLength(0);
+      expect(insertsFor('SecurityBlockDaily')).toHaveLength(0);
     });
 
     it('a retry of an already-processed event never touches the aggregates', async () => {
-      securityEvent.findFirst.mockResolvedValueOnce({ id: 'evt-1' });
+      existing = true;
 
       await processor.process(baseJob);
 
-      expect(securityEvent.create).not.toHaveBeenCalled();
-      expect(securityEventHourly.upsert).not.toHaveBeenCalled();
-      expect(securityEventDaily.upsert).not.toHaveBeenCalled();
+      expect(insertsFor('SecurityEvent')).toHaveLength(0);
+      expect(insertsFor('SecurityEventHourly')).toHaveLength(0);
+      expect(insertsFor('SecurityEventDaily')).toHaveLength(0);
     });
 
     it('writes the raw event and every aggregate inside ONE transaction', async () => {
       await processor.process(baseJob);
 
-      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-      expect(securityEvent.create).toHaveBeenCalledTimes(1);
-      expect(securityEventHourly.upsert).toHaveBeenCalledTimes(1);
-      expect(securityEventDaily.upsert).toHaveBeenCalledTimes(1);
+      expect(withTenant).toHaveBeenCalledTimes(1);
+      expect(insertsFor('SecurityEvent')).toHaveLength(1);
+      expect(insertsFor('SecurityEventHourly')).toHaveLength(1);
+      expect(insertsFor('SecurityEventDaily')).toHaveLength(1);
     });
 
     it('a mid-transaction failure propagates so BullMQ retries the whole unit', async () => {
-      securityEventDaily.upsert.mockRejectedValueOnce(new Error('db down'));
+      failDaily = true;
 
       await expect(processor.process(baseJob)).rejects.toThrow('db down');
     });

@@ -65,7 +65,7 @@ describe('ReferralsService.claimReferral', () => {
       id: 'r1', isActive: true, referrer: { phoneNumber: '01812345678' },
     });
     prisma.customerProfile.findFirst.mockResolvedValue({
-      id: 'c1', _count: { orders: 2 },
+      id: 'c1', ordersCount: 2, _count: { orders: 2 },
     });
     const svc = new ReferralsService(attachSqlFake(prisma as never), undefined, attachSqlFake(prisma as never) as never);
     await expect(
@@ -93,7 +93,11 @@ describe('ReferralsService.claimReferral', () => {
     const svc = new ReferralsService(attachSqlFake(prisma as never), undefined, attachSqlFake(prisma as never) as never);
     await svc.claimReferral({ code: 'abcd2345', phone: '01712345678', name: ' Friend ' });
     expect(prisma.referralLead.create).toHaveBeenCalledWith({
-      data: { referralId: 'r1', phone: '+8801712345678', name: 'Friend' },
+      data: expect.objectContaining({
+        referralId: 'r1',
+        phone: '+8801712345678',
+        name: 'Friend',
+      }),
     });
   });
 });
@@ -112,12 +116,15 @@ describe('ReferralsService.convertLead', () => {
     const result = await svc.convertLead(lead.id, 'order-1', 60000);
     expect(result.converted).toBe(true);
     expect(prisma.coupon.create).toHaveBeenCalledTimes(2);
-    expect(prisma.coupon.create.mock.calls[0][0].data.value).toBe('100.00');
-    expect(prisma.coupon.create.mock.calls[1][0].data.value).toBe('50.00');
+    expect(Number(prisma.coupon.create.mock.calls[0][0].data.value)).toBe(100);
+    expect(Number(prisma.coupon.create.mock.calls[1][0].data.value)).toBe(50);
     expect(prisma.referral.update).toHaveBeenCalledWith({
       where: { id: 'r1' },
-      data: { totalReferrals: { increment: 1 }, totalReward: '100.00' },
+      data: expect.objectContaining({ totalReferrals: { increment: 1 } }),
     });
+    expect(
+      Number(prisma.referral.update.mock.calls[0][0].data.totalReward),
+    ).toBe(100);
     // Atomic pending->converted claim ran before minting.
     expect(prisma.referralLead.updateMany).toHaveBeenCalledWith({
       where: { id: lead.id, status: 'pending' },
@@ -136,7 +143,7 @@ describe('ReferralsService.convertLead', () => {
     await expect(svc.convertLead('lead-1', 'order-1', 100)).resolves.toEqual({
       converted: false, reason: 'below_min_order',
     });
-    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(prisma.coupon.create).not.toHaveBeenCalled();
   });
 });
 
@@ -147,10 +154,14 @@ describe('ReferralsService.convertLead concurrency', () => {
       id: '11111111-2222-3333-4444-555555555555',
       referralId: 'r1', status: 'pending', orderId: null,
     };
-    prisma.referralLead.findFirst
-      .mockResolvedValueOnce(lead)
-      .mockResolvedValueOnce({ ...lead, status: 'converted' });
-    prisma.referralLead.updateMany.mockResolvedValue({ count: 0 });
+    let claimed = false;
+    prisma.referralLead.findFirst.mockImplementation(async () =>
+      claimed ? { ...lead, status: 'converted' } : lead,
+    );
+    prisma.referralLead.updateMany.mockImplementation(async () => {
+      claimed = true;
+      return { count: 0 };
+    });
     const svc = new ReferralsService(attachSqlFake(prisma as never), undefined, attachSqlFake(prisma as never) as never);
     const result = await svc.convertLead(lead.id, 'order-1', 60000);
     expect(result).toMatchObject({ converted: true, alreadyConverted: true });
@@ -190,7 +201,7 @@ describe('ReferralsService settings (tenant-determined reward)', () => {
     expect(prisma.systemSetting.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
         create: expect.objectContaining({
-          value: expect.stringContaining('"rewardAmountPoisha":25000'),
+          value: expect.objectContaining({ rewardAmountPoisha: 25000 }),
         }),
       }),
     );

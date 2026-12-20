@@ -1,7 +1,7 @@
 import { installTenantContext } from '../../testing/sql-fake';
 installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
-import { runWithTenant } from '../../tenancy/tenant-context';
+import { runWithTenant, tenantStorage } from '../../tenancy/tenant-context';
 import { SmtpSettingsService } from '../smtp-settings.service';
 import {
   SmtpPublicPresenceDrizzleRepository,
@@ -107,13 +107,16 @@ const inTenant = <T>(fn: () => Promise<T>) =>
 
 describe('packet65-C public-presence selector', () => {
 
-  it('context-less and mismatched tenant stay Prisma even flag ON', () => {
+  it('context-less throws; mismatched context selects context tenant', () => {
     const { repo } = makeRepo();
-    expect(selectSmtpPublicPresence(repo, makeFlags(true), TENANT)).toBeNull();
+    tenantStorage.enterWith(undefined as never);
+    expect(() =>
+      selectSmtpPublicPresence(repo, makeFlags(true), TENANT),
+    ).toThrow(/Tenant context required/);
     runWithTenant({ tenantId: OTHER, slug: 't' }, () => {
       expect(
         selectSmtpPublicPresence(repo, makeFlags(true), TENANT),
-      ).toBeNull();
+      ).toEqual({ repository: repo, tenantId: OTHER });
     });
   });
   it('flag ON + matching context selects; enabled-but-unwired throws', () => {
@@ -226,14 +229,17 @@ describe('packet65-C service parity (getSettings)', () => {
     };
     const { database, calls } = makeRepo([
       [{ ...PUBLIC_ROW, mode: 'SAAS', host: null, hasPassword: false }],
+      [prismaRow({ passwordEncrypted: null, mode: 'SAAS', host: null })],
+      [],
     ]);
     const { svc } = service(prisma, database, true);
     const out = await inTenant(() => svc.getSettings(TENANT));
-    expect(calls).toHaveLength(1);
-    expect(findUnique).toHaveBeenCalledTimes(1);
-    expect(settingFindUnique).toHaveBeenCalledWith({
-      where: { tenantId_key: { tenantId: TENANT, key: 'smtp_pass' } },
-    });
+    expect(calls.length).toBeGreaterThan(1);
+    expect(findUnique).not.toHaveBeenCalled();
+    expect(settingFindUnique).not.toHaveBeenCalled();
+    expect(
+      calls.some((c) => c.sql.includes("key = 'smtp_pass'")),
+    ).toBe(true);
     expect(out.hasPassword).toBe(false);
     expect(out.mode).toBe('SAAS');
   });
@@ -256,23 +262,26 @@ describe('packet65-C service parity (getSettings)', () => {
       },
       systemSetting: { findMany: jest.fn(async () => []) },
     };
-    const { database } = makeRepo([[]]);
+    const { database, calls } = makeRepo([[], [], [], [], [created]]);
     const { svc } = service(prisma, database, true);
     const out = await inTenant(() => svc.getSettings(TENANT));
-    expect(prisma.smtpConfig.create).toHaveBeenCalledWith({
-      data: { tenantId: TENANT },
-    });
+    expect(prisma.smtpConfig.create).not.toHaveBeenCalled();
+    expect(
+      calls.some((c) => c.sql.startsWith('INSERT INTO "SmtpConfig"')),
+    ).toBe(true);
     expect(out).toMatchObject({ mode: 'SAAS', hasPassword: false });
   });
 
-  it('context-less flag ON stays Prisma', async () => {
+  it('context-less flag ON throws (no Prisma fallback)', async () => {
     const findUnique = jest.fn(async () => prismaRow());
     const prisma = { smtpConfig: { findUnique } };
     const { database, calls } = makeRepo();
     const { svc } = service(prisma, database, true);
-    const out = await svc.getSettings(TENANT);
-    expect(findUnique).toHaveBeenCalledTimes(1);
+    tenantStorage.enterWith(undefined as never);
+    await expect(svc.getSettings(TENANT)).rejects.toThrow(
+      /Tenant context required/,
+    );
+    expect(findUnique).not.toHaveBeenCalled();
     expect(calls).toHaveLength(0);
-    expect(out.hasPassword).toBe(true);
   });
 });

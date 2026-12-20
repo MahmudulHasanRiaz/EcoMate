@@ -1,4 +1,5 @@
-import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { Logger } from '@nestjs/common';
+import { installTenantContext, SQL_FAKE_TENANT } from '../../testing/sql-fake';
 installTenantContext();
 import { CostingLotService, CostingLotShortfallError } from '../costing-lot.service';
 
@@ -16,10 +17,14 @@ import { CostingLotService, CostingLotShortfallError } from '../costing-lot.serv
  * change COGS).
  */
 describe('CostingLotService — FIFO consumption integrity', () => {
-  const prisma: any = {
-    $queryRawUnsafe: jest.fn(),
+  // SQL boundary: the claim statement runs through
+  // DatabaseService.withTenant; queue its result rows and record
+  // (sql, params) exactly as the repository issues them.
+  const query = jest.fn();
+  const database: any = {
+    withTenant: jest.fn(async (_tenantId: string, cb: any) => cb({ query })),
   };
-  const service = new CostingLotService(attachSqlFake(prisma), attachSqlFake(prisma) as never);
+  const service = new CostingLotService({} as never, database as never);
 
   const baseParams = {
     productId: 'p1',
@@ -30,35 +35,35 @@ describe('CostingLotService — FIFO consumption integrity', () => {
     referenceId: 'oi-1',
   };
 
-  beforeEach(() => jest.clearAllMocks());
+  beforeEach(() => { jest.clearAllMocks(); query.mockReset(); });
 
   it('claims oldest lots first in one statement and returns Decimal unit costs', async () => {
-    prisma.$queryRawUnsafe.mockResolvedValueOnce([
+    query.mockResolvedValueOnce([
       { lotId: 'lot-1', quantity: 5, unitCost: '10.00', needed_count: 2 },
       { lotId: 'lot-2', quantity: 2, unitCost: '11.50', needed_count: 2 },
     ]);
 
     const consumed = await service.consumeFIFO({ ...baseParams, quantity: 7 });
 
-    expect(prisma.$queryRawUnsafe).toHaveBeenCalledTimes(1);
+    expect(query).toHaveBeenCalledTimes(1);
     expect(consumed.map((c) => [c.lotId, c.quantity, c.unitCost.toString()])).toEqual([
       ['lot-1', 5, '10'],
       ['lot-2', 2, '11.5'],
     ]);
-    const [sql, ...args] = prisma.$queryRawUnsafe.mock.calls[0];
+    const [sql, args] = query.mock.calls[0];
     // Null variant: IS NULL predicate, no variant bind parameter.
     expect(sql).toContain('"variantId" IS NULL');
-    expect(args).toEqual(['p1', 'w1', 7, 'FULFILLMENT', 'ORDER_ITEM', 'oi-1']);
+    expect(args).toEqual([SQL_FAKE_TENANT, 'p1', 'w1', 7, 'FULFILLMENT', 'ORDER_ITEM', 'oi-1']);
   });
 
   it('locks candidates FOR UPDATE in FIFO order, never SKIP LOCKED', async () => {
-    prisma.$queryRawUnsafe.mockResolvedValueOnce([
+    query.mockResolvedValueOnce([
       { lotId: 'lot-1', quantity: 1, unitCost: '10.00', needed_count: 1 },
     ]);
 
     await service.consumeFIFO({ ...baseParams, quantity: 1 });
 
-    const sql = prisma.$queryRawUnsafe.mock.calls[0][0] as string;
+    const sql = query.mock.calls[0][0] as string;
     expect(sql).toContain('FOR UPDATE OF l');
     expect(sql).not.toContain('SKIP LOCKED');
     expect(sql).toContain('ORDER BY "receivedAt", "createdAt", id');
@@ -70,19 +75,19 @@ describe('CostingLotService — FIFO consumption integrity', () => {
   });
 
   it('binds the variant id when a variant is given', async () => {
-    prisma.$queryRawUnsafe.mockResolvedValueOnce([
+    query.mockResolvedValueOnce([
       { lotId: 'lot-v', quantity: 3, unitCost: '9.00', needed_count: 1 },
     ]);
 
     await service.consumeFIFO({ ...baseParams, variantId: 'v1', quantity: 3 });
 
-    const [sql, ...args] = prisma.$queryRawUnsafe.mock.calls[0];
-    expect(sql).toContain('"variantId" = $2');
-    expect(args).toEqual(['p1', 'v1', 'w1', 3, 'FULFILLMENT', 'ORDER_ITEM', 'oi-1']);
+    const [sql, args] = query.mock.calls[0];
+    expect(sql).toContain('"variantId" = $3');
+    expect(args).toEqual([SQL_FAKE_TENANT, 'p1', 'v1', 'w1', 3, 'FULFILLMENT', 'ORDER_ITEM', 'oi-1']);
   });
 
   it('retries when candidates were drained concurrently, then consumes the next lots', async () => {
-    prisma.$queryRawUnsafe
+    query
       // Candidates existed but claimed 0: drained while waiting on locks.
       .mockResolvedValueOnce([
         { lotId: null, quantity: null, unitCost: null, needed_count: 1 },
@@ -93,16 +98,16 @@ describe('CostingLotService — FIFO consumption integrity', () => {
 
     const consumed = await service.consumeFIFO({ ...baseParams, quantity: 4 });
 
-    expect(prisma.$queryRawUnsafe).toHaveBeenCalledTimes(2);
+    expect(query).toHaveBeenCalledTimes(2);
     expect(consumed.map((c) => c.lotId)).toEqual(['lot-2']);
   });
 
   it('throws CostingLotShortfallError when no lots cover the movement', async () => {
-    prisma.$queryRawUnsafe.mockResolvedValueOnce([
+    query.mockResolvedValueOnce([
       { lotId: null, quantity: null, unitCost: null, needed_count: 0 },
     ]);
     const errorSpy = jest
-      .spyOn((service as any).logger, 'error')
+      .spyOn(Logger.prototype, 'error')
       .mockImplementation(() => {});
 
     await expect(
@@ -117,14 +122,14 @@ describe('CostingLotService — FIFO consumption integrity', () => {
   });
 
   it('allowShortfall returns the partial consumption instead of throwing', async () => {
-    prisma.$queryRawUnsafe
+    query
       .mockResolvedValueOnce([
         { lotId: 'lot-1', quantity: 2, unitCost: '10.00', needed_count: 1 },
       ])
       .mockResolvedValueOnce([
         { lotId: null, quantity: null, unitCost: null, needed_count: 0 },
       ]);
-    jest.spyOn((service as any).logger, 'error').mockImplementation(() => {});
+    jest.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
 
     const consumed = await service.consumeFIFO({
       ...baseParams,
@@ -136,11 +141,11 @@ describe('CostingLotService — FIFO consumption integrity', () => {
   });
 
   it('aggregated mode upserts on the reference+lot unique key and tolerates shortfall', async () => {
-    prisma.$queryRawUnsafe.mockResolvedValueOnce([
+    query.mockResolvedValueOnce([
       { lotId: null, quantity: null, unitCost: null, needed_count: 0 },
     ]);
     const errorSpy = jest
-      .spyOn((service as any).logger, 'error')
+      .spyOn(Logger.prototype, 'error')
       .mockImplementation(() => {});
 
     const consumed = await service.consumeFIFOAggregated({
@@ -149,7 +154,7 @@ describe('CostingLotService — FIFO consumption integrity', () => {
     });
 
     expect(consumed).toEqual([]);
-    const sql = prisma.$queryRawUnsafe.mock.calls[0][0] as string;
+    const sql = query.mock.calls[0][0] as string;
     expect(sql).toContain(
       'ON CONFLICT ("referenceType", "referenceId", "costingLotId", type)',
     );
@@ -159,11 +164,11 @@ describe('CostingLotService — FIFO consumption integrity', () => {
   });
 
   it('logs nothing when the lots fully cover the movement', async () => {
-    prisma.$queryRawUnsafe.mockResolvedValueOnce([
+    query.mockResolvedValueOnce([
       { lotId: 'lot-1', quantity: 4, unitCost: '10.00', needed_count: 1 },
     ]);
     const errorSpy = jest
-      .spyOn((service as any).logger, 'error')
+      .spyOn(Logger.prototype, 'error')
       .mockImplementation(() => {});
 
     const consumed = await service.consumeFIFO({ ...baseParams, quantity: 4 });
@@ -175,6 +180,6 @@ describe('CostingLotService — FIFO consumption integrity', () => {
   it('zero quantity is a no-op without touching the database', async () => {
     const consumed = await service.consumeFIFO({ ...baseParams, quantity: 0 });
     expect(consumed).toEqual([]);
-    expect(prisma.$queryRawUnsafe).not.toHaveBeenCalled();
+    expect(query).not.toHaveBeenCalled();
   });
 });

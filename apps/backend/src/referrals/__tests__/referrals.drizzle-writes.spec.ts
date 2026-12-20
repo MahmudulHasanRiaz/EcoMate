@@ -198,7 +198,7 @@ describe('referrals.writes closure', () => {
     ).toBe(false);
   });
 
-  it('enabled setActive missing -> NotFound; convertLead stays Prisma-pinned', async () => {
+  it('enabled setActive missing -> NotFound; convertLead is SQL', async () => {
     const missing = makeDatabase(() => []);
     const svc = makeService(makePrisma(), missing.database, enabled());
     await expect(inTenant(() => svc.setActive('nope', true))).rejects.toThrow(
@@ -215,12 +215,15 @@ describe('referrals.writes closure', () => {
         },
       }),
     );
-    const { database, withTenant } = makeDatabase(happy);
+    const { database, withTenant } = makeDatabase((text, params) =>
+      text.startsWith('SELECT') && text.includes('"ReferralLead"')
+        ? [{ ...leadRow, status: 'converted' }]
+        : happy(text, params),
+    );
     const svc2 = makeService(prisma, database, enabled());
     const result: any = await inTenant(() => svc2.convertLead('lead-1'));
     expect(result.alreadyConverted).toBe(true);
-    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-    // getSettings read is Prisma here (reads flag off); no write tx.
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalled();
   });
 });

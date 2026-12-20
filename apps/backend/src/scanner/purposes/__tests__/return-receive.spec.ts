@@ -51,6 +51,40 @@ describe('ReturnReceivePurpose — return/exchange scan resolution (hardening 3)
     variants?: any[];
   }) {
     const order = opts.order ?? saleOrder();
+    // SQL path reads Product/ProductVariant tables separately; derive
+    // those fixtures from the nested order-line relations.
+    const derivedProducts = new Map<string, any>();
+    const derivedVariants = new Map<string, any>();
+    const collect = (items: any[] = []) => {
+      for (const item of items) {
+        const prod = item.product;
+        if (prod?.id && (!derivedProducts.has(prod.id) || prod.images || prod.sku))
+          derivedProducts.set(prod.id, prod);
+        const variant = item.variant;
+        if (variant?.id) {
+          derivedVariants.set(variant.id, variant);
+          if (variant.product?.id && !derivedProducts.has(variant.product.id))
+            derivedProducts.set(variant.product.id, variant.product);
+        }
+      }
+    };
+    collect(order?.items);
+    for (const ex of opts.exchanges ?? []) collect(ex.items);
+    const products = opts.products ?? [...derivedProducts.values()];
+    const variants = opts.variants ?? [...derivedVariants.values()];
+    const orderItems: any[] = [];
+    const collectItems = (orderId: string, items: any[] = []) => {
+      items.forEach((item, i) =>
+        orderItems.push({
+          id: item.id ?? item.variantId ?? item.productId ?? `${orderId}-item-${i}`,
+          orderId,
+          price: item.price ?? 0,
+          ...item,
+        }),
+      );
+    };
+    if (order) collectItems(order.id, order.items);
+    for (const ex of opts.exchanges ?? []) collectItems(ex.id, ex.items);
     prisma = {
       orderStatus: { findMany: async () => [{ id: 'st-shipping', name: 'Shipping' }] },
       order: {
@@ -62,13 +96,20 @@ describe('ReturnReceivePurpose — return/exchange scan resolution (hardening 3)
       },
       product: {
         findMany: async ({ where }: any) =>
-          (opts.products ?? []).filter((p: any) => where?.id?.in?.includes(p.id)),
+          products.filter((p: any) => !where?.id?.in || where.id.in.includes(p.id)),
       },
       productVariant: {
         findMany: async ({ where }: any) =>
-          (opts.variants ?? []).filter((v: any) => where?.id?.in?.includes(v.id)),
+          variants.filter((v: any) => !where?.id?.in || where.id.in.includes(v.id)),
       },
       dispatch: { findMany: async () => [] },
+      orderItem: {
+        findMany: async ({ where }: any) =>
+          orderItems.filter(
+            (it) =>
+              !where?.orderId?.in || where.orderId.in.includes(it.orderId),
+          ),
+      },
       return: {
         findMany: async () => opts.returns ?? [],
         findFirst: async ({ where }: any) =>

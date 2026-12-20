@@ -92,13 +92,13 @@ describe('security-dashboard.reads selection', () => {
   });
 
   it('enabled but no DatabaseService wired: throws, never silent Prisma', async () => {
-    const svc = new DashboardQueryService(attachSqlFake({} as never), attachSqlFake({} as never) as never, enabled());
+    const svc = new DashboardQueryService({} as never, undefined, enabled());
     await expect(inTenant(() => svc.getRetentionConfig())).rejects.toThrow(
       /not wired/,
     );
   });
 
-  it('updateRetentionPolicy stays Prisma even when enabled (write)', async () => {
+  it('updateRetentionPolicy writes via SQL (Prisma path retired)', async () => {
     const prisma = {
       securityRetentionPolicy: {
         upsert: jest.fn().mockResolvedValue({
@@ -110,19 +110,31 @@ describe('security-dashboard.reads selection', () => {
         }),
       },
     };
-    const { database, withTenant } = makeDatabase();
+    const { database, withTenant, query } = makeDatabase([
+      [
+        {
+          id: 'p1',
+          category: 'AUTH',
+          severity: 'HIGH',
+          retentionDays: 30,
+          criticalRetentionDays: null,
+        },
+      ],
+    ]);
     const svc = new DashboardQueryService(
       prisma as never,
       database as never,
       enabled(),
     );
-    await inTenant(() =>
+    const res = await inTenant(() =>
       svc.updateRetentionPolicy('AUTH' as never, 'HIGH' as never, {
         retentionDays: 30,
       }),
     );
-    expect(prisma.securityRetentionPolicy.upsert).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(res.retentionDays).toBe(30);
+    expect(prisma.securityRetentionPolicy.upsert).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalled();
+    expect(query.mock.calls[0][0]).toMatch(/INSERT INTO|UPDATE/i);
   });
 });
 

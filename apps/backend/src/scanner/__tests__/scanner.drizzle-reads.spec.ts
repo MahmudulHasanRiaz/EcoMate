@@ -62,12 +62,14 @@ const orderRow = {
 };
 
 describe('scanner.reads selection', () => {
-  it('flag off -> null; flag on without repo -> throws', async () => {
+  it('always selects SQL repo (flags retired); without repo -> throws', async () => {
     const { database } = makeDatabase();
     await inTenant(async () => {
-      expect(
-        selectScannerReads(makeFlags({}), new ScannerDrizzleRepository(database)),
-      ).toBeNull();
+      const repo = new ScannerDrizzleRepository(database);
+      expect(selectScannerReads(makeFlags({}), repo)).toEqual({
+        repository: repo,
+        tenantId: TENANT_ID,
+      });
       expect(() => selectScannerReads(enabled(), undefined)).toThrow(
         /scanner\.reads.*not wired/,
       );

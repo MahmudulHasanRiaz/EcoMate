@@ -197,7 +197,7 @@ describe('mapUserSettingsRow', () => {
 describe('SettingsService closure-flag write selection (updateDisplay)', () => {
 
 
-  it('registered key (shipped registry), master on but closure off: fails to Prisma', async () => {
+  it('closure flags retired: SQL even when closure not enabled', async () => {
     const prisma = makePrisma();
     const { database, withTenant } = makeDatabase();
     // Shipped registry contains 'settings.writes'; master on but the
@@ -209,8 +209,8 @@ describe('SettingsService closure-flag write selection (updateDisplay)', () => {
     );
 
     await inTenant(() => service.updateDisplay('user-1', { items: ['x'] }));
-    expect(prisma.userSettings.upsert).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(prisma.userSettings.upsert).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalled();
   });
 
 
@@ -234,14 +234,15 @@ describe('SettingsService closure-flag write selection (updateDisplay)', () => {
     expect(result.appearance).toEqual({ theme: 'light', font: 'inter' });
     expect(prisma.userSettings.upsert).not.toHaveBeenCalled();
 
-    expect(withTenant).toHaveBeenCalledTimes(1);
+    // write tx + getSettings read tx (both SQL now)
+    expect(withTenant).toHaveBeenCalledTimes(2);
     expect(withTenant.mock.calls[0][0]).toBe(TENANT_ID);
     expect(withTenant.mock.calls[0][2]).toEqual({
       accessMode: 'read-write',
       operationClass: 'write',
     });
 
-    expect(query).toHaveBeenCalledTimes(1);
+    expect(query).toHaveBeenCalledTimes(3); // upsert + getSettings legs
     const [sqlText, params] = query.mock.calls[0];
     expect(sqlText).toContain('INSERT INTO "UserSettings"');
     expect(sqlText).toContain('ON CONFLICT ("userId") DO UPDATE SET');
@@ -277,7 +278,7 @@ describe('SettingsService closure-flag write selection (updateDisplay)', () => {
 
   it('enabled but DatabaseService unwired: throws, no silent Prisma', async () => {
     const prisma = makePrisma();
-    const service = new SettingsService(attachSqlFake(prisma as never), attachSqlFake(prisma as never) as never, enabledFlags());
+    const service = new SettingsService(prisma as never, undefined, enabledFlags());
     await expect(
       inTenant(() => service.updateDisplay('user-1', { items: ['x'] })),
     ).rejects.toThrow(/settings\.writes.*DatabaseService is not wired/);
@@ -319,7 +320,7 @@ describe('SettingsService closure-flag write selection (updateDisplay)', () => {
       service.updateAccount('user-1', { language: 'bn' }),
     );
     expect(prisma.userSettings.upsert).not.toHaveBeenCalled();
-    expect(withTenant).toHaveBeenCalledTimes(4);
+    expect(withTenant).toHaveBeenCalledTimes(8); // write+read per preference
     const [sqlText, params] = query.mock.calls[0];
     expect(sqlText).toContain('INSERT INTO "UserSettings" AS us');
     expect(sqlText).toContain('ON CONFLICT ("userId") DO UPDATE SET');

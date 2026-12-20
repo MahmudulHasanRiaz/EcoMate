@@ -37,7 +37,7 @@ function makeService(scenario: any = {}) {
     },
     order: {
       findMany: jest.fn(async (args: any) => {
-        const statusIn = args?.where?.status?.name?.in as string[] | undefined;
+        const statusIn = (args?.where?.status?.name?.in ?? args?.where?.orderStatus?.name?.in ?? args?.where?.name?.in) as string[] | undefined;
         if (statusIn && statusIn.includes('Return Pending')) {
           return scenario.legacyOrders ?? [];
         }
@@ -55,6 +55,10 @@ function makeService(scenario: any = {}) {
     product: {
       findMany: jest.fn(async (args: any) => {
         if (args?.where?.id?.in) return scenario.products ?? [];
+        if (args?.where?.availabilityMode === 'INVENTORY_CONTROLLED')
+          return scenario.q4Products ?? scenario.q3Products ?? [];
+        if (args?.where?.availabilityMode === 'MANAGED_STOCK')
+          return scenario.q4Products ?? [];
         if (args?.select?.variants) return scenario.q4Products ?? [];
         return scenario.q3Products ?? [];
       }),
@@ -76,6 +80,8 @@ function makeService(scenario: any = {}) {
       findMany: jest.fn(async (args: any) => {
         if (args?.select?.productId && args?.distinct) return scenario.physUnits ?? [];
         if (args?.select?.productId) return scenario.q4Physical ?? [];
+        if (!args?.select)
+          return scenario.q4Physical ?? scenario.q3Physical ?? [];
         return scenario.q3Physical ?? [];
       }),
     },
@@ -877,10 +883,13 @@ describe('ReconciliationFinderService', () => {
     // The Q3 product query must not filter by availabilityMode — the Gadget
     // case (IC product, managed 0 / reserved 2) was invisible to Q3 before.
     const q3Call = (prisma.product.findMany as jest.Mock).mock.calls.find(
-      (call) => call[0]?.select?.managedStockQuantity && !call[0]?.select?.variants,
+      (call) =>
+        call[0]?.select?.managedStockQuantity &&
+        !call[0]?.select?.variants &&
+        !call[0]?.where?.availabilityMode,
     );
     expect(q3Call).toBeDefined();
-    expect(q3Call[0].where).toBeUndefined();
+    expect(q3Call[0].where?.availabilityMode).toBeUndefined();
   });
 
   it('IM off: physical layer is never expected (managed-only scope)', async () => {

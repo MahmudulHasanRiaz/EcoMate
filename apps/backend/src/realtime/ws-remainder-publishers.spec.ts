@@ -36,7 +36,7 @@ function eventsHarness() {
 }
 
 const inTenant = <T>(fn: () => Promise<T>): Promise<T> =>
-  runWithTenant({ tenantId: 'tenant-a', slug: 'a' }, fn);
+  runWithTenant({ tenantId: '11111111-2222-4333-8444-555555555555', slug: 'a' }, fn);
 
 describe('WS remainder publishers (stock + expenses)', () => {
   describe('StockService allocated reservation trio', () => {
@@ -111,13 +111,13 @@ describe('WS remainder publishers (stock + expenses)', () => {
       );
       expect(events.published).toEqual([
         {
-          tenantId: 'tenant-a',
+          tenantId: '11111111-2222-4333-8444-555555555555',
           topic: 'inventory',
           type: 'inventory.updated',
           data: { action: 'physical:fulfill-reservation', id: undefined },
         },
         {
-          tenantId: 'tenant-a',
+          tenantId: '11111111-2222-4333-8444-555555555555',
           topic: 'dashboard',
           type: 'dashboard.updated',
           data: { action: 'physical:fulfill-reservation' },
@@ -242,13 +242,13 @@ describe('WS remainder publishers (stock + expenses)', () => {
         }),
       );
       expect(events.published).toContainEqual({
-        tenantId: 'tenant-a',
+        tenantId: '11111111-2222-4333-8444-555555555555',
         topic: 'inventory',
         type: 'inventory.updated',
         data: { action: 'stock_restored:cancel', id: 'o1' },
       });
       expect(events.published).toContainEqual({
-        tenantId: 'tenant-a',
+        tenantId: '11111111-2222-4333-8444-555555555555',
         topic: 'dashboard',
         type: 'dashboard.updated',
         data: { action: 'stock_restored:cancel' },
@@ -276,6 +276,7 @@ describe('WS remainder publishers (stock + expenses)', () => {
         journalEntryLine: { findMany: jest.fn().mockResolvedValue([]) },
       };
       mockPrisma.expense_categories = mockPrisma.expenseCategory;
+      mockPrisma.expenseCategories = mockPrisma.expenseCategory;
       const module: TestingModule = await Test.createTestingModule({
         providers: [
           ExpensesService,
@@ -307,7 +308,7 @@ describe('WS remainder publishers (stock + expenses)', () => {
       );
       expect(events.published).toEqual([
         {
-          tenantId: 'tenant-a',
+          tenantId: '11111111-2222-4333-8444-555555555555',
           topic: 'dashboard',
           type: 'dashboard.updated',
           data: { action: 'expense_created' },
@@ -374,7 +375,7 @@ describe('WS remainder publishers (stock + expenses)', () => {
       await inTenant(() => service.postCompensationExpense(input));
       expect(events.published).toEqual([
         {
-          tenantId: 'tenant-a',
+          tenantId: '11111111-2222-4333-8444-555555555555',
           topic: 'dashboard',
           type: 'dashboard.updated',
           data: { action: 'expense_created' },

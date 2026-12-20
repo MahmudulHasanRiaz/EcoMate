@@ -109,6 +109,8 @@ function makeHarness(on: boolean, paid = '300.10', legacy = '0.20') {
       ];
     if (text.startsWith('UPDATE "Refund"'))
       return [refundRow({ status: 'approved', processedBy: 'user-1' })];
+    if (text.startsWith('SELECT') && text.includes('FROM "Refund"'))
+      return [refundRow({ status: 'approved' })];
     if (text.includes('order__id'))
       return [
         {
@@ -199,26 +201,27 @@ describe('refunds.create-approve dual-path (packet22-B)', () => {
     expect(calls.some((c) => c.text.startsWith('INSERT'))).toBe(false);
   });
 
-  it('create-approve on, cancel-too off: cancelToo stays Prisma', async () => {
+  it('cancelToo is SQL: partial refund cannot cancel (full-refund gate)', async () => {
     const { svc, prisma, calls } = makeHarness(true);
     await expect(
       inTenant(() =>
         svc.create({ ...(dto as object), cancelToo: true } as never),
       ),
-    ).rejects.toThrow('Order not found');
-    expect(prisma.order.findFirst).toHaveBeenCalled();
-    expect(calls).toHaveLength(0);
+    ).rejects.toThrow(/FULL refund/);
+    expect(prisma.order.findFirst).not.toHaveBeenCalled();
+    expect(calls.length).toBeGreaterThan(0);
+    expect(calls.some((c) => c.text.startsWith('INSERT'))).toBe(false);
   });
 
-  it('create-approve on, create-target-status off: targetStatusId stays Prisma', async () => {
+  it('targetStatusId is SQL: unknown target status rejected', async () => {
     const { svc, prisma, calls } = makeHarness(true);
     await expect(
       inTenant(() =>
         svc.create({ ...(dto as object), targetStatusId: 'st-1' } as never),
       ),
-    ).rejects.toThrow('Order not found');
-    expect(prisma.order.findFirst).toHaveBeenCalled();
-    expect(calls).toHaveLength(0);
+    ).rejects.toThrow('Invalid target status');
+    expect(prisma.order.findFirst).not.toHaveBeenCalled();
+    expect(calls.length).toBeGreaterThan(0);
   });
 
 
@@ -235,12 +238,12 @@ describe('refunds.create-approve dual-path (packet22-B)', () => {
     expect(upd?.params?.[0]).toBe(TENANT_ID);
   });
 
-  it('flag on: approved->rejected stays Prisma pinned', async () => {
+  it('approved->rejected is SQL', async () => {
     const { svc, prisma, calls } = makeHarness(true);
     await inTenant(() =>
       svc.updateStatus('ref-1', { status: 'rejected' }, 'user-1'),
     );
-    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-    expect(calls).toHaveLength(0);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(calls.length).toBeGreaterThan(0);
   });
 });
