@@ -1441,7 +1441,7 @@ function countedSessionCookies(
   }
   if (new Set(entries.map((e) => e.name)).size !== entries.length) {
     throw new Error(
-      'counted response returned duplicate session cookies; state kept',
+      `counted response returned duplicate session cookies [${entries.map((e) => e.name).join(',')}]; state kept`,
     );
   }
   return entries;

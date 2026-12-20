@@ -311,3 +311,5 @@ jobs:
 # retry diag portainer exec run121
 # retry diag exec run125
 # logs tail60
+
+# adapter retry diag cookie names
