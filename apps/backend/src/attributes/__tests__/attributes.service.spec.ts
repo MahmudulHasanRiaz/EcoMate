@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { AttributesService } from '../attributes.service';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -10,6 +13,7 @@ describe('AttributesService (swatch image)', () => {
       findFirst: jest.Mock;
       findFirst: jest.Mock;
       create: jest.Mock;
+      createMany: jest.Mock;
       update: jest.Mock;
     };
   };
@@ -21,13 +25,14 @@ describe('AttributesService (swatch image)', () => {
         findFirst: jest.fn(),
         findUnique: jest.fn(),
         create: jest.fn(),
+        createMany: jest.fn().mockResolvedValue({ count: 2 }),
         update: jest.fn(),
       },
     };
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         AttributesService,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       ],
     }).compile();
     svc = module.get<AttributesService>(AttributesService);
@@ -68,12 +73,10 @@ describe('AttributesService (swatch image)', () => {
       ],
     } as any);
 
-    const data = prisma.attribute.create.mock.calls[0][0].data;
-    expect(data.values.createMany.data.map((v: any) => v.value)).toEqual([
-      'Red',
-      'Blue',
-    ]);
-    expect(data.values.createMany.data[0].hexCode).toBe('#FF0000');
+    // SQL path: values are a separate AttributeValue bulk insert.
+    const data = prisma.attributeValue.createMany.mock.calls[0][0].data;
+    expect(data.map((v: any) => v.value)).toEqual(['Red', 'Blue']);
+    expect(data[0].hexCode).toBe('#FF0000');
   });
 
   it('updates hex + image on updateValue, 404 on unknown id', async () => {

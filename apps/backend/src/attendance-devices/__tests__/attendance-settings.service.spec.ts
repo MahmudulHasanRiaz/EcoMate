@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test } from '@nestjs/testing';
 import { AttendanceSettingsService } from '../attendance-settings.service';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -16,7 +19,7 @@ describe('AttendanceSettingsService', () => {
     const module = await Test.createTestingModule({
       providers: [
         AttendanceSettingsService,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       ],
     }).compile();
     service = module.get(AttendanceSettingsService);
@@ -30,9 +33,9 @@ describe('AttendanceSettingsService', () => {
         updatedAt: new Date('2026-08-24T10:00:00.000Z'),
       });
       const res = await service.getSettings();
-      expect(prisma.attendanceSettings.findFirst).toHaveBeenCalledWith({
-        where: { id: 'global' },
-      });
+      expect(prisma.attendanceSettings.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 'global' } }),
+      );
       expect(res.mode).toBe('MACHINE');
     });
 
@@ -55,7 +58,7 @@ describe('AttendanceSettingsService', () => {
       expect(prisma.attendanceSettings.upsert).toHaveBeenCalledWith({
         where: {
           tenantId_id: {
-            tenantId: '00000000-0000-4000-8000-000000000000',
+            tenantId: '11111111-1111-4111-8111-111111111111',
             id: 'global',
           },
         },

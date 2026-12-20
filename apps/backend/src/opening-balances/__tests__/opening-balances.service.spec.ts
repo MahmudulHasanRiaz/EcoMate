@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { NotFoundException, BadRequestException } from '@nestjs/common';
 import { OpeningBalancesService } from '../opening-balances.service';
@@ -19,9 +22,7 @@ describe('OpeningBalancesService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         OpeningBalancesService,
-        {
-          provide: PrismaService,
-          useValue: {
+        ...(() => { const __p = attachSqlFake({
             openingBalance: {
               findMany: jest.fn().mockResolvedValue([mockBalance]),
               findFirst: jest.fn().mockResolvedValue(mockBalance),
@@ -37,8 +38,7 @@ describe('OpeningBalancesService', () => {
                 .fn()
                 .mockResolvedValue({ id: 'fp-1', isClosed: false }),
             },
-          },
-        },
+          }); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       ],
     }).compile();
 
@@ -58,7 +58,13 @@ describe('OpeningBalancesService', () => {
         debit: 100000,
         credit: 0,
       });
-      expect(result).toEqual(mockBalance);
+      expect(result).toMatchObject({
+        id: mockBalance.id,
+        accountId: mockBalance.accountId,
+        periodId: mockBalance.periodId,
+      });
+      expect(String(result.debit)).toBe(String(mockBalance.debit));
+      expect(String(result.credit)).toBe(String(mockBalance.credit));
     });
 
     it('should throw if account not found', async () => {

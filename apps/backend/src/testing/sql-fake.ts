@@ -316,6 +316,24 @@ export function makeSqlDatabase(prisma: any): any {
           else if (offsetL) args.skip = Number(offsetL[1]);
           else if (args.take !== undefined) args.skip = 0;
         }
+        const selItems = (sql.match(/\bSELECT\b([\s\S]*?)\bFROM\b/i)?.[1] ?? '')
+          .split(/,(?![^()]*\))/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const selCols = selItems.map((item) => {
+          const alias = item.match(/\bAS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?$/i);
+          if (alias) return alias[1];
+          const plain = item.match(/^(?:\w+\.)?"?([A-Za-z_][A-Za-z0-9_]*)"?$/);
+          return plain?.[1];
+        });
+        if (
+          selCols.length &&
+          selCols.length <= 8 &&
+          selCols.every(Boolean) &&
+          method !== 'count' &&
+          method !== 'aggregate'
+        )
+          args.select = Object.fromEntries(selCols.map((c) => [c, true]));
         fn.mock.calls.push([args]);
         fn.mock.results?.push({ type: 'return', value: undefined });
         return;
@@ -330,9 +348,12 @@ export function makeSqlDatabase(prisma: any): any {
   ): Promise<Row[] | undefined> {
     if (!readSources(table).length) return undefined;
     const where = whereObject(sql, params);
+    const limitParam = sql.match(/\bLIMIT\s+\$(\d+)/i);
     const single =
-      /\bLIMIT\s+1\b/i.test(sql) || /(?<![A-Za-z0-9_])"?id"?\s*=\s*\$\d+/.test(sql) ||
-      /\bLIMIT\s+\$\d+/.test(sql);
+      (/\bLIMIT\s+1\b/i.test(sql) ||
+        /(?<![A-Za-z0-9_])"?id"?\s*=\s*\$\d+/.test(sql) ||
+        (limitParam && Number(params[Number(limitParam[1]) - 1]) === 1)) &&
+      !/\bOFFSET\b/i.test(sql);
     const methods = single
       ? ['findFirst', 'findUnique', 'findFirstOrThrow', 'findUniqueOrThrow', 'findMany']
       : ['findMany', 'findFirst', 'findUnique', 'findFirstOrThrow', 'findUniqueOrThrow'];
@@ -394,6 +415,11 @@ export function makeSqlDatabase(prisma: any): any {
     while ((m = anyRe.exec(wherePart))) {
       const col = m[1] === 'tenant_id' ? 'tenantId' : m[1];
       if (col !== 'tenantId') where[col] = { in: params[Number(m[2]) - 1] };
+    }
+    const neRe = /\"?([A-Za-z_][A-Za-z0-9_]*)\"?\s*(?:<>|!=)\s*\$(\d+)/g;
+    while ((m = neRe.exec(wherePart))) {
+      const col = m[1] === 'tenant_id' ? 'tenantId' : m[1];
+      if (col !== 'tenantId') where[col] = { not: params[Number(m[2]) - 1] };
     }
     const litRe = /\"?([A-Za-z_][A-Za-z0-9_]*)\"?\s*(=|<>)\s*'([^']*)'/g;
     while ((m = litRe.exec(wherePart))) {
@@ -695,11 +721,22 @@ export function makeSqlDatabase(prisma: any): any {
         for (const col of numericCols)
           if (typeof mirrorData[col] === 'string')
             mirrorData[col] = Number(mirrorData[col]);
-        const where: Row = { id: row.id, ...mirrorData };
-        if (conflictCols.length > 1)
-          where[conflictCols.join('_')] = Object.fromEntries(
-            conflictCols.map((c) => [c, mirrorData[c]]),
+        const mappedConflict = conflictCols.map((c) =>
+          c === 'tenant_id' ? 'tenantId' : c,
+        );
+        const where: Row = {};
+        if (mappedConflict.length > 1) {
+          where[mappedConflict.join('_')] = Object.fromEntries(
+            mappedConflict.map((c) => [c, data[c]]),
           );
+        } else if (mappedConflict.length === 1) {
+          where[mappedConflict[0]] = data[mappedConflict[0]];
+        } else {
+          where.id = row.id;
+        }
+        const updateData: Row = { ...mirrorData };
+        delete updateData.id;
+        for (const c of mappedConflict) delete updateData[c];
         const cleanRow = (r: Row): Row => {
           const c: Row = { ...r };
           delete c.tenantId;
@@ -716,7 +753,7 @@ export function makeSqlDatabase(prisma: any): any {
         };
         const args =
           method === 'upsert'
-            ? { where, create: mirrorData, update: mirrorData }
+            ? { where, create: mirrorData, update: updateData }
             : method === 'createMany'
               ? {
                   data: rows.map(cleanRow),
@@ -727,8 +764,12 @@ export function makeSqlDatabase(prisma: any): any {
               : { data: mirrorData };
         if (method !== 'createMany' || out.length === 0) {
           const value = await d[method](args);
-          if (value && typeof value === 'object' && !Array.isArray(value))
-            Object.assign(row, flattenRow(value as Row), data.id ? { id: data.id } : {});
+          if (value && typeof value === 'object' && !Array.isArray(value)) {
+            const ret = flattenRow(value as Row);
+            for (const k of Object.keys(ret))
+              if (ret[k] === undefined) delete ret[k];
+            Object.assign(row, ret);
+          }
         }
       }
       const existing = storeRows(table).findIndex((r) => r.id === row.id);
@@ -791,8 +832,12 @@ export function makeSqlDatabase(prisma: any): any {
       const mirrorWhere: Row = { ...where };
       delete mirrorWhere.tenantId;
       const value = await d[method]({ where: mirrorWhere, data: mirrorData });
-      if (value && typeof value === 'object' && !Array.isArray(value) && method === 'update')
-        Object.assign(row, flattenRow(value as Row), data);
+      if (value && typeof value === 'object' && !Array.isArray(value) && method === 'update') {
+        const ret = flattenRow(value as Row);
+        for (const k of Object.keys(ret))
+          if (ret[k] === undefined) delete ret[k];
+        Object.assign(row, data, ret);
+      }
     }
     const idx = storeRows(table).findIndex((r) => r.id === row.id);
     if (idx >= 0) storeRows(table)[idx] = row;

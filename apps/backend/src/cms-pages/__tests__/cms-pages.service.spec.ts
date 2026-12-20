@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { NotFoundException } from '@nestjs/common';
 import { CmsPagesService } from '../cms-pages.service';
@@ -32,9 +35,7 @@ describe('CmsPagesService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         CmsPagesService,
-        {
-          provide: PrismaService,
-          useValue: {
+        ...(() => { const __p = attachSqlFake({
             cmsPage: {
               findFirst: jest.fn().mockResolvedValue(null),
               findMany: jest.fn().mockResolvedValue([]),
@@ -45,8 +46,7 @@ describe('CmsPagesService', () => {
             systemSetting: {
               findMany: jest.fn().mockResolvedValue([]),
             },
-          },
-        },
+          }); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         {
           provide: MediaResolverService,
           useValue: { resolve: jest.fn().mockResolvedValue({}) },
@@ -135,7 +135,7 @@ describe('CmsPagesService', () => {
     it('returns an active page', async () => {
       const page = { id: 'x', slug: 'faq', isActive: true, config: {} };
       (prisma.cmsPage.findFirst as jest.Mock).mockResolvedValue(page);
-      await expect(service.findBySlug('faq')).resolves.toEqual(page);
+      await expect(service.findBySlug('faq')).resolves.toMatchObject(page);
     });
 
     it('rewrites embedded original-upload images to derivatives (public path)', async () => {

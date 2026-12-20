@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { PaymentsService } from '../payments.service';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -12,7 +15,7 @@ describe('PaymentsService.findAll — recorder resolution (B)', () => {
   let service: PaymentsService;
   const mockPrisma: any = {
     payment: { findMany: jest.fn(), count: jest.fn() },
-    userProfile: { findMany: jest.fn() },
+    user: { findMany: jest.fn() },
   };
 
   beforeEach(async () => {
@@ -20,7 +23,7 @@ describe('PaymentsService.findAll — recorder resolution (B)', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         PaymentsService,
-        { provide: PrismaService, useValue: mockPrisma },
+        ...(() => { const __p = attachSqlFake(mockPrisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       ],
     }).compile();
     service = module.get(PaymentsService);
@@ -33,7 +36,7 @@ describe('PaymentsService.findAll — recorder resolution (B)', () => {
       { id: 'pay-3', recordedBy: null }, // customer / gateway row
     ]);
     mockPrisma.payment.count.mockResolvedValue(3);
-    mockPrisma.userProfile.findMany.mockResolvedValue([
+    mockPrisma.user.findMany.mockResolvedValue([
       { id: 'user-1', firstName: 'Rafi', lastName: 'Hossain' },
       { id: 'user-2', firstName: 'Mina', lastName: 'Akter' },
     ]);
@@ -41,8 +44,8 @@ describe('PaymentsService.findAll — recorder resolution (B)', () => {
     const result = await service.findAll({});
 
     // One batched lookup for the distinct staff ids — not N+1.
-    expect(mockPrisma.userProfile.findMany).toHaveBeenCalledTimes(1);
-    expect(mockPrisma.userProfile.findMany).toHaveBeenCalledWith({
+    expect(mockPrisma.user.findMany).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.user.findMany).toHaveBeenCalledWith({
       where: { id: { in: ['user-1', 'user-2'] } },
       select: { id: true, firstName: true, lastName: true },
     });
@@ -61,7 +64,7 @@ describe('PaymentsService.findAll — recorder resolution (B)', () => {
       { id: 'pay-1', recordedBy: 'staff:ghost-user' },
     ]);
     mockPrisma.payment.count.mockResolvedValue(1);
-    mockPrisma.userProfile.findMany.mockResolvedValue([]);
+    mockPrisma.user.findMany.mockResolvedValue([]);
 
     const result = await service.findAll({});
 
@@ -77,6 +80,6 @@ describe('PaymentsService.findAll — recorder resolution (B)', () => {
 
     await service.findAll({});
 
-    expect(mockPrisma.userProfile.findMany).not.toHaveBeenCalled();
+    expect(mockPrisma.user.findMany).not.toHaveBeenCalled();
   });
 });

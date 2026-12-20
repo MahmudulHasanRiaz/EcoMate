@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+import { DATABASE_SERVICE } from '../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { PrismaService } from '../prisma/prisma.service';
 import { CourierCustomerHistoryService, CourierReport } from './courier-customer-history.service';
@@ -67,7 +70,7 @@ describe('CourierCustomerHistoryService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         CourierCustomerHistoryService,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       ],
     }).compile();
     service = module.get(CourierCustomerHistoryService);
