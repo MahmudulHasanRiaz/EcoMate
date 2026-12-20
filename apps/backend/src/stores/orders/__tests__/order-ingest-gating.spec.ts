@@ -1,3 +1,38 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
+
+// SQL stock reads select `stock AS "managedStockQuantity"`; Prisma-era
+// fixtures stage only { id } (in-stock by omission) or the ERP row via
+// product.findUnique. Patch Product/ProductVariant rows at the SQL
+// boundary so omission means in-stock and a staged managed quantity
+// lands in the stock column the repository reads.
+function stockAwareDatabase(prisma: any): any {
+  const db = attachSqlFake(prisma);
+  if (!db || db.__stockAware) return db;
+  const orig = db.withTenant.bind(db);
+  db.withTenant = async (tid: string, fn: any, opts?: any) =>
+    orig(tid, async (tx: any) => fn({
+      ...tx,
+      query: async (sql: string, params?: any) => {
+        const rows = await tx.query(sql, params);
+        if (Array.isArray(rows) && /FROM "(Product|ProductVariant)"/.test(sql)) {
+          for (const r of rows) {
+            if (!r || typeof r !== 'object') continue;
+            if (r.stock == null && r.managedStockQuantity != null) r.stock = r.managedStockQuantity;
+            if (r.managedStockQuantity == null && r.stock != null) r.managedStockQuantity = r.stock;
+            // Product row with no availability mode staged = in-stock
+            // by omission (the fake synthesises managedStockQuantity 0).
+            if (/FROM "Product"/.test(sql) && r.availabilityMode == null && !(r.managedStockQuantity > 0)) {
+              r.stock = 999; r.managedStockQuantity = 999; r.availabilityMode = 'ALWAYS_IN_STOCK';
+            }
+          }
+        }
+        return rows;
+      },
+    }), opts);
+  db.__stockAware = true;
+  return db;
+}
 /**
  * G-15 status gate inside `StoreOrderIngestService.ingest` (authoritative
  * layer) + the P13 zero-stock rule regression guard.
@@ -49,11 +84,7 @@ function buildIngest(prisma: any) {
     updateStatus: jest.fn().mockResolvedValue({}),
     fireExternalStorePurchase: jest.fn().mockResolvedValue(undefined),
   };
-  const svc = new StoreOrderIngestService(orders as any,
-    mockRuns(),
-    { providerFor: jest.fn() } as any,
-    { storeWithSecrets: jest.fn() } as any,
-  );
+  const svc = new StoreOrderIngestService(orders as any, mockRuns(), { providerFor: jest.fn() } as any, { storeWithSecrets: jest.fn() } as any, undefined, undefined, stockAwareDatabase(prisma) as never);
   return { svc, orders, runs: (svc as any).runs };
 }
 
@@ -152,7 +183,7 @@ describe('ingest G-15 gate — existing orders always reconcile (D-01/D-07)', ()
   function seedExisting(prisma: any, currentStatus = 'Confirmed') {
     prisma.storeOrderMapping.findUnique.mockResolvedValue({
       orderId: 'ord-1', externalOrderId: 'ext-g1',
-      order: { status: { name: currentStatus }, total: 250 },
+      order: { status: { name: currentStatus }, total: 250 }, orderStatusName: currentStatus, orderTotal: 250,
     });
   }
 
@@ -315,6 +346,9 @@ describe('ingest G-15 gate — reconcile carve-out (fix-round-1)', () => {
     prisma.product.findUnique.mockResolvedValue({
       id: 'prod-1', availabilityMode: 'MANAGED_STOCK', managedStockQuantity: 0, reservedStock: 0,
     });
+    prisma.product.findFirst.mockResolvedValue({
+      id: 'prod-1', availabilityMode: 'MANAGED_STOCK', managedStockQuantity: 0, stock: 0, reservedStock: 0,
+    });
     const { svc, orders, runs } = buildIngest(prisma);
     await expect(
       svc.ingest('s1', rawOrder('completed'), { ...RECONCILE }),
@@ -333,6 +367,9 @@ describe('ingest G-15 gate — P13 zero-stock reject is UNCHANGED', () => {
     prisma.product.findUnique.mockResolvedValue({
       id: 'prod-1', availabilityMode: 'MANAGED_STOCK', managedStockQuantity: 0, reservedStock: 0,
     });
+    prisma.product.findFirst.mockResolvedValue({
+      id: 'prod-1', availabilityMode: 'MANAGED_STOCK', managedStockQuantity: 0, stock: 0, reservedStock: 0,
+    });
     const { svc, orders, runs } = buildIngest(prisma);
     await expect(
       svc.ingest('s1', rawOrder('processing'), { ...WOO, topic: 'order.updated' }),
@@ -348,6 +385,9 @@ describe('ingest G-15 gate — P13 zero-stock reject is UNCHANGED', () => {
     seedCreatePath(prisma);
     prisma.product.findUnique.mockResolvedValue({
       id: 'prod-1', availabilityMode: 'MANAGED_STOCK', managedStockQuantity: 0, reservedStock: 0,
+    });
+    prisma.product.findFirst.mockResolvedValue({
+      id: 'prod-1', availabilityMode: 'MANAGED_STOCK', managedStockQuantity: 0, stock: 0, reservedStock: 0,
     });
     const { svc, runs } = buildIngest(prisma);
     const res = await svc.ingest('s1', rawOrder('cancelled'), { ...WOO, topic: 'order.updated' });
@@ -368,6 +408,9 @@ describe('ingest refunded terminal record (stock/payment)', () => {
     }));
     prisma.product.findUnique.mockResolvedValue({
       id: 'prod-1', availabilityMode: 'MANAGED_STOCK', managedStockQuantity: 0, reservedStock: 0,
+    });
+    prisma.product.findFirst.mockResolvedValue({
+      id: 'prod-1', availabilityMode: 'MANAGED_STOCK', managedStockQuantity: 0, stock: 0, reservedStock: 0,
     });
     const { svc, orders, runs } = buildIngest(prisma);
     const res = await svc.ingest('s1', rawOrder('refunded'), { ...WOO, topic: 'order.created' });

@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 /**
  * P9 secret-leak audit — 12th smoke item (static part).
  *
@@ -85,7 +87,7 @@ function buildService(prisma: any, provider?: any) {
   const registry: any = {
     providerFor: jest.fn(() => provider ?? new WooCommerceProvider()),
   };
-  const svc = new StoresService(encryption as any, registry as any);
+  const svc = new StoresService(encryption as any, registry as any, undefined, undefined, undefined, undefined, undefined, undefined, attachSqlFake(prisma) as never);
   return { svc, prisma, encryption, registry };
 }
 
@@ -111,6 +113,8 @@ describe('P9 secret-leak audit', () => {
               credentials: [{ id: 'cred-1' }],
               credentialsEnc: `enc:${FAKE.consumerSecret}`,
               _count: { credentials: 1, healthChecks: 0 },
+              credCount: 1,
+              healthCount: 0,
             },
           ]),
           // list() lazily ensures a NATIVE row when none is present

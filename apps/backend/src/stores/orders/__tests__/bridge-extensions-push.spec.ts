@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 /**
  * Bridge v1 extensions slice C — widened order-status targets (§7),
  * config payload building (§1/§2), payment verdict + review helpers
@@ -152,7 +154,7 @@ function buildWorker(provider: any, order: any, mappingOverrides = {}) {
       .fn()
       .mockResolvedValue({ id: 's1', kind: 'CUSTOM', settings: {}, secrets: {} }),
   } as any;
-  const svc = new StoreOrderPushService(registry, mockRuns(), queues, stores);
+  const svc = new StoreOrderPushService(registry, mockRuns(), queues, stores, attachSqlFake(prisma) as never);
   return { svc, prisma, queues };
 }
 
@@ -339,6 +341,17 @@ describe('§3/§5 helpers (best-effort, custom-only)', () => {
           .fn()
           .mockResolvedValue({ displayId: 'ORD-260101-0001' }),
       },
+      reviews: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 'r1',
+          customerName: 'Ayesha',
+          rating: 5,
+          text: 'Great',
+          approved: true,
+          product: { sku: 'SKU-1' },
+          productSku: 'SKU-1',
+        }),
+      },
       review: {
         findFirst: jest.fn().mockResolvedValue({
           id: 'r1',
@@ -347,6 +360,7 @@ describe('§3/§5 helpers (best-effort, custom-only)', () => {
           text: 'Great',
           approved: true,
           product: { sku: 'SKU-1' },
+          productSku: 'SKU-1',
         }),
       },
     } as any;
@@ -356,7 +370,7 @@ describe('§3/§5 helpers (best-effort, custom-only)', () => {
         .fn()
         .mockResolvedValue({ id: 's1', kind: storeKind, settings: {}, secrets: {} }),
     } as any;
-    return new BridgeConfigPushService(registry, stores);
+    return new BridgeConfigPushService(registry, stores, attachSqlFake(prisma) as never);
   }
 
   it('pushPaymentVerdict calls pushOrderPayment for a mapped custom order', async () => {

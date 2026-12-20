@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 /**
  * Shopify credential writer — StoresService level (roadmap
  * 2026-12-05).
@@ -26,7 +28,9 @@ function buildPrisma(storeRow: any) {
   const prisma: any = {
     credRows,
     store: {
-      findFirst: jest.fn(async () => null),
+      findFirst: jest.fn(async ({ where }: any = {}) =>
+        where?.id === store.id ? { ...store } : null,
+      ),
       findUnique: jest.fn(async () => ({ ...store })),
       create: jest.fn(async ({ data }: any) => {
         Object.assign(store, data);
@@ -88,9 +92,7 @@ describe('Shopify credential writer (rotated pair persistence)', () => {
       encrypt: jest.fn((s: string) => `enc:${s}`),
       decrypt: jest.fn((s: string) => String(s).replace(/^enc:/, '')),
     };
-    const svc = new StoresService(enc as any,
-      registry as any,
-    );
+    const svc = new StoresService(enc as any, registry as any, undefined, undefined, undefined, undefined, undefined, undefined, attachSqlFake(prisma) as never);
     return { prisma, svc, shopifyProvider, encryption: enc };
   }
 
@@ -153,7 +155,7 @@ describe('Shopify credential writer (rotated pair persistence)', () => {
       providerFor: jest.fn(),
       providerBySlug: jest.fn(() => new ShopifyProvider()),
     };
-    const svc = new StoresService(encryption as any, registry as any);
+    const svc = new StoresService(encryption as any, registry as any, undefined, undefined, undefined, undefined, undefined, undefined, attachSqlFake(prisma) as never);
     await svc.persistRotatedShopifyTokens('store-woo-rot', {
       oauthAccessToken: 'x',
       oauthAccessTokenExpiresAt: '2026-12-05T01:00:00.000Z',
@@ -164,7 +166,7 @@ describe('Shopify credential writer (rotated pair persistence)', () => {
   it('wiring survives a registry without the shopify slug (logged, no boot failure)', () => {
     const prisma = buildPrisma(SHOP_STORE);
     const registry: any = {}; // no providerBySlug
-    const svc = new StoresService(encryption as any, registry as any);
+    const svc = new StoresService(encryption as any, registry as any, undefined, undefined, undefined, undefined, undefined, undefined, attachSqlFake(prisma) as never);
     expect(() => svc.onModuleInit()).not.toThrow();
   });
 });

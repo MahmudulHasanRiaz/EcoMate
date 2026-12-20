@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 /**
  * StoreOrderIngestProcessor — manual replay + ingest retry (Phase 9 G-12/G-16).
  *
@@ -54,9 +56,9 @@ function makeProcessor(opts: {
     queues as any,
     ingest as any,
     undefined,
-    undefined,
     opts.withFailures === false ? undefined : (failures as any),
     opts.withReconcile === false ? undefined : (reconcile as any),
+    attachSqlFake({} as any) as never,
   );
   return { processor, runs, queues, ingest, failures, reconcile };
 }

@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 /**
  * Dual-number tracking write-back (Boss 2026-12-15): EcoMate order
  * number (Order.displayId) written onto the platform order at ingest
@@ -74,7 +76,7 @@ function build(provider: any, orderOverrides: Record<string, unknown> = {}) {
       .fn()
       .mockResolvedValue({ id: 's1', kind: 'CUSTOM', settings: {}, secrets: {} }),
   } as any;
-  const svc = new StoreOrderPushService(registry, runs, queues, stores);
+  const svc = new StoreOrderPushService(registry, runs, queues, stores, attachSqlFake(prisma) as never);
   return { svc, prisma, runs, queues };
 }
 
@@ -224,12 +226,18 @@ describe('custom webhook ack — ecomate_order_number (dual-number)', () => {
           kind: 'CUSTOM',
           status: 'CONNECTED',
           name: 'Bridge Store',
+          autoSyncEnabled: true,
         }),
       },
       storeWebhookDelivery: {
-        create: duplicate
-          ? jest.fn().mockRejectedValue(Object.assign(new Error('dup'), { code: 'P2002' }))
-          : jest.fn().mockResolvedValue({}),
+        // Claim is INSERT ... ON CONFLICT DO UPDATE RETURNING
+        // occurrences, (xmax = 0) AS inserted.
+        upsert: jest.fn().mockResolvedValue(
+          duplicate
+            ? { occurrences: 2, inserted: false }
+            : { occurrences: 1, inserted: true },
+        ),
+        create: jest.fn().mockResolvedValue({}),
         update: jest.fn().mockResolvedValue({}),
       },
       storeOrderMapping: { findUnique: jest.fn().mockResolvedValue(mapping) },
@@ -255,14 +263,7 @@ describe('custom webhook ack — ecomate_order_number (dual-number)', () => {
       isReadOnly: jest.fn().mockReturnValue(false),
     };
     const failures: any = { recordFailureSafe: jest.fn().mockResolvedValue({}) };
-    const svc = new StoreWebhookService(registry,
-      stores,
-      runs,
-      queues,
-      undefined,
-      entitlements,
-      failures,
-    );
+    const svc = new StoreWebhookService(registry, stores, runs, queues, undefined, entitlements, failures, undefined, undefined, undefined, attachSqlFake(prisma) as never);
     return { svc, prisma, queues };
   }
 

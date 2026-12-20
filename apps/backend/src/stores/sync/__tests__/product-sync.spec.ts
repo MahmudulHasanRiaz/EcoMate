@@ -1,5 +1,5 @@
 import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
-installTenantContext();
+installTenantContext('tenant-1');
 /**
  * Ownership/override + product-sync engine suite — central-commerce §8.3,
  * §8.8, §8.11 Table B, BR-02/BR-03/BR-04/BR-05/BR-09/BR-22/BR-23/BR-26 (P4).
@@ -29,6 +29,7 @@ import { MockFetch, buildStoreUnit, jsonResponse } from '../../providers/__tests
 import { ProductsService } from '../../../products/products.service';
 import { hashFieldValue } from '../../providers/field-snapshot';
 import { ProviderErrorCategory } from '../../../marketing/ad-provider.adapter';
+import { runWithTenant } from '../../../tenancy/tenant-context';
 
 const STORE_ID = 'store-1';
 const PRODUCT_ID = 'prod-1';
@@ -71,6 +72,34 @@ function mockPrisma() {
     },
     storeCredential: { findMany: jest.fn(async () => []) },
     product: { findUnique: jest.fn() },
+    // Deep-load reads variant attribute links as their own SQL table;
+    // derive them from the staged product fixture's nested variants.
+    productVariant: {
+      // Deep-load reads variants as their own SQL table; derive rows
+      // from the staged product fixture (pool rows would duplicate
+      // across pushes).
+      findMany: jest.fn(async ({ where }: any = {}) => {
+        const p: any = await prisma.product.findUnique({ where: { id: PRODUCT_ID } });
+        const rows = (p?.variants ?? []).map((v: any) => ({ productId: PRODUCT_ID, ...v }));
+        return rows.filter((v: any) =>
+          ['id', 'sku', 'productId'].every(
+            (k) => where?.[k] === undefined || String(v[k]) === String(where[k]),
+          ),
+        );
+      }),
+    },
+    productVariantAttributeValue: {
+      findMany: jest.fn(async () => {
+        const p: any = await prisma.product.findUnique({ where: { id: PRODUCT_ID } });
+        return (p?.variants ?? []).flatMap((v: any) =>
+          (v.attributeValues ?? []).map((av: any) => ({
+            id: `${v.id}:${av.attributeValueId}`,
+            variantId: v.id,
+            attributeValueId: av.attributeValueId,
+          })),
+        );
+      }),
+    },
     category: { findUnique: jest.fn(async () => null), findMany: jest.fn(async () => []) },
     productStoreAssignment: { findMany: jest.fn(async () => []) },
     storeAvailabilityRule: { findMany: jest.fn(async () => []) },
@@ -80,11 +109,11 @@ function mockPrisma() {
         return all.filter((s) => (!where?.storeId || s.storeId === where.storeId) && (!where?.productId || s.productId === where.productId));
       }),
       findUnique: jest.fn(async ({ where }: any) => {
-        const k = where?.storeId_productId_field;
+        const k = where?.storeId_productId_field ?? where;
         return (k ? fieldStates.get(`${k.storeId}:${k.productId}:${k.field}`) : null) ?? null;
       }),
       upsert: jest.fn(async ({ where, create, update }: any) => {
-        const k = where.storeId_productId_field;
+        const k = where.storeId_productId_field ?? where;
         const key = `${k.storeId}:${k.productId}:${k.field}`;
         const next = { ...(fieldStates.get(key) ?? {}), ...create, ...update };
         fieldStates.set(key, next);
@@ -93,8 +122,14 @@ function mockPrisma() {
     },
     storeProductMapping: {
       findUnique: jest.fn(async ({ where }: any) => {
-        const k = where?.storeId_productId;
+        const k = where?.storeId_productId ?? where;
         return (k ? productMappings.get(`${k.storeId}:${k.productId}`) : null) ?? null;
+      }),
+      upsert: jest.fn(async ({ create, update }: any) => {
+        const key = `${create.storeId}:${create.productId}`;
+        const row = { ...(productMappings.get(key) ?? {}), ...create, ...update };
+        productMappings.set(key, row);
+        return row;
       }),
       create: jest.fn(async ({ data }: any) => {
         // Real uniques: (storeId, productId) + (storeId, externalId).
@@ -137,7 +172,7 @@ function mockPrisma() {
     },
     storeCategoryMapping: {
       findUnique: jest.fn(async ({ where }: any) => {
-        const k = where?.storeId_categoryId;
+        const k = where?.storeId_categoryId ?? where;
         return (k ? categoryMappings.get(`${k.storeId}:${k.categoryId}`) : null) ?? null;
       }),
       create: jest.fn(async ({ data }: any) => {
@@ -146,6 +181,12 @@ function mockPrisma() {
         return row;
       }),
       update: jest.fn(async ({ where, data }: any) => ({ id: where.id, ...data })),
+      upsert: jest.fn(async ({ create, update }: any) => {
+        const key = `${create.storeId}:${create.categoryId}`;
+        const row = { ...(categoryMappings.get(key) ?? {}), ...create, ...update };
+        categoryMappings.set(key, row);
+        return row;
+      }),
     },
     storeMediaMapping: {
       findUnique: jest.fn(async () => null),
@@ -244,15 +285,8 @@ function setup(ecoOverrides: Record<string, unknown> = {}, seedRemote: Record<st
   const fake = new FakeProvider();
   (prisma.product.findUnique as jest.Mock).mockResolvedValue(ecoProduct(ecoOverrides));
   const registry: any = { providerFor: () => fake };
-  const runs = new SyncRunService();
-  const svc = new ProductSyncService(registry,
-    new FieldOwnershipService(),
-    new DistributionService(new StoreAvailabilityService()),
-    runs,
-    new CategorySyncService(runs),
-    undefined,
-    stockStatus,
-  );
+  const runs = new SyncRunService(undefined, undefined, attachSqlFake(prisma) as never);
+  const svc = new ProductSyncService(registry, new FieldOwnershipService(), new DistributionService(new StoreAvailabilityService(), attachSqlFake(prisma) as never), runs, new CategorySyncService(runs, attachSqlFake(prisma) as never), undefined, stockStatus, undefined, attachSqlFake(prisma) as never);
   const runId = 'run-1';
   if (seedRemote) {
     fake.directSeed('remote-1', { sku: 'ECO-TEE-1', ...(seedRemote as Record<string, unknown>) }, 'IN_STOCK', 'draft');
@@ -286,7 +320,7 @@ function setupWithMedia(
     if (opts.headOk && !opts.headOk(url)) throw new Error('Remote server responded 404');
     return { statusCode: 200, contentType: 'image/jpeg', finalUrl: url };
   });
-  const runs = new SyncRunService();
+  const runs = new SyncRunService(undefined, undefined, attachSqlFake(prisma) as never);
   const pushMedia = new PushMediaService(
       registry,
       runs,
@@ -294,15 +328,7 @@ function setupWithMedia(
       mockStorage() as any,
     );
   const registrySvc: any = { providerFor: () => fake };
-  const svc = new ProductSyncService(registrySvc,
-    new FieldOwnershipService(),
-    new DistributionService(new StoreAvailabilityService()),
-    runs,
-    new CategorySyncService(runs),
-    undefined,
-    undefined,
-    pushMedia,
-  );
+  const svc = new ProductSyncService(registrySvc, new FieldOwnershipService(), new DistributionService(new StoreAvailabilityService(), attachSqlFake(prisma) as never), runs, new CategorySyncService(runs, attachSqlFake(prisma) as never), undefined, undefined, pushMedia, attachSqlFake(prisma) as never);
   const runId = 'run-1';
   if (seedRemote) {
     fake.directSeed('remote-1', { sku: 'ECO-TEE-1', ...(seedRemote as Record<string, unknown>) }, 'IN_STOCK', 'draft');
@@ -354,7 +380,7 @@ describe('product sync engine (P4)', () => {
     );
     (prisma as any).attributeValue = {
       findMany: jest.fn(async () => [
-        { id: 'av-size-m', value: 'M', attribute: { name: 'Size' } },
+        { id: 'av-size-m', value: 'M', attribute: { name: 'Size' }, attributeName: 'Size' },
       ]),
     };
     await svc.syncProduct(STORE_ID, PRODUCT_ID, runId);
@@ -466,11 +492,8 @@ describe('product sync engine (P4)', () => {
     };
     (prisma.product.findUnique as jest.Mock).mockResolvedValue(ecoProduct());
     const registry: any = { providerFor: () => fake };
-    const runs = new SyncRunService();
-    const svc = new ProductSyncService(registry, new FieldOwnershipService(),
-      new DistributionService(new StoreAvailabilityService()), runs,
-      new CategorySyncService(runs),
-    );
+    const runs = new SyncRunService(undefined, undefined, attachSqlFake(prisma) as never);
+    const svc = new ProductSyncService(registry, new FieldOwnershipService(), new DistributionService(new StoreAvailabilityService(), attachSqlFake(prisma) as never), runs, new CategorySyncService(runs, attachSqlFake(prisma) as never), undefined, undefined, undefined, attachSqlFake(prisma) as never);
     const before = fake.calls.filter((c) => c.method === 'upsertProduct').length;
     await svc.syncProduct(STORE_ID, PRODUCT_ID, 'run-1');
     // Adopted, not overwritten: zero upserts over the adopted name.
@@ -605,7 +628,9 @@ describe('push media (P0)', () => {
       null,
       { seedRegistry: false },
     );
-    await svc.syncProduct(STORE_ID, PRODUCT_ID, runId);
+    await runWithTenant({ tenantId: TENANT_ID, slug: 'queue' } as never, () =>
+      svc.syncProduct(STORE_ID, PRODUCT_ID, runId),
+    );
     // The relative entry is gone, so the absolute one becomes primary.
     expect(fake.findBySku('ECO-TEE-1')?.fields.primaryImage).toBe(cdn);
     expect(issues.some((i) => i.code === 'MEDIA_ORIGIN_UNRESOLVED')).toBe(true);
@@ -635,8 +660,8 @@ describe('push media (P0)', () => {
 
 describe('variable variant images (GAP 3, 2026-11-25)', () => {
   const SIZE_ROWS = [
-    { id: 'av-size-s', value: 'S', attribute: { name: 'Size' } },
-    { id: 'av-size-m', value: 'M', attribute: { name: 'Size' } },
+    { id: 'av-size-s', value: 'S', attribute: { name: 'Size' }, attributeName: 'Size' },
+    { id: 'av-size-m', value: 'M', attribute: { name: 'Size' }, attributeName: 'Size' },
   ];
 
   function variableWithImages(variants: Array<Record<string, unknown>>) {
@@ -742,7 +767,7 @@ describe('variant image staleness repair (2026-11-25)', () => {
   const OLD_IMG = '/uploads/var-s-old.webp';
   const NEW_IMG = '/uploads/var-s-new.jpg';
   const SIZE_ROWS = [
-    { id: 'av-size-s', value: 'S', attribute: { name: 'Size' } },
+    { id: 'av-size-s', value: 'S', attribute: { name: 'Size' }, attributeName: 'Size' },
   ];
 
   /** Minimal fake Woo: product create/update + variation create/update. */
@@ -852,16 +877,16 @@ describe('variant image staleness repair (2026-11-25)', () => {
     (prisma.product.findUnique as jest.Mock).mockImplementation(async () => product);
     // This file's mockPrisma defines only product.findUnique — the
     // updateVariant path also needs findFirst/update (syncEffectivePrice).
+    // Full row: the SQL deep-load may answer the Product select from
+    // findFirst, so a partial row would null the SKU gate.
     (prisma as any).product.findFirst = jest.fn(async () => ({
-      type: 'variable',
-      basePrice: 100,
-      salePrice: null,
+      ...product,
       effectivePrice: 100,
     }));
     (prisma as any).product.update = jest.fn(async () => product);
     (prisma as any).productVariant = {
       findFirst: jest.fn(async () => variant),
-      findMany: jest.fn(async () => [{ price: 100, salePrice: null }]),
+      findMany: jest.fn(async () => [variant]),
       update: jest.fn(async ({ data }: any) => {
         Object.assign(variant, data);
         return variant;
@@ -895,7 +920,7 @@ describe('variant image staleness repair (2026-11-25)', () => {
       contentType: 'image/jpeg',
       finalUrl: url,
     }));
-    const runs = new SyncRunService();
+    const runs = new SyncRunService(undefined, undefined, attachSqlFake(prisma) as never);
     const pushMedia = new PushMediaService(
       registry,
       runs,
@@ -906,15 +931,7 @@ describe('variant image staleness repair (2026-11-25)', () => {
     const storesStub: any = {
       storeWithSecrets: async () => buildStoreUnit('WOOCOMMERCE'),
     };
-    const svc = new ProductSyncService(registrySvc,
-      new FieldOwnershipService(),
-      new DistributionService(new StoreAvailabilityService()),
-      runs,
-      new CategorySyncService(runs),
-      storesStub,
-      undefined,
-      pushMedia,
-    );
+    const svc = new ProductSyncService(registrySvc, new FieldOwnershipService(), new DistributionService(new StoreAvailabilityService(), attachSqlFake(prisma) as never), runs, new CategorySyncService(runs, attachSqlFake(prisma) as never), storesStub, undefined, pushMedia, attachSqlFake(prisma) as never);
     return { prisma, productsSvc, svc, mock, variant, fieldStates, productMappings, issues, items, attempts, head };
   }
 
@@ -1028,6 +1045,12 @@ describe('category id resolution (Woo 400 fix, 2026-11-25)', () => {
       async ({ where }: any) =>
         rows[where?.id] ? { id: where.id, name: rows[where.id], parentId: null } : null,
     );
+    // Recursive chain CTE resolves FROM chain in the SQL fake.
+    prisma.chain = {
+      findMany: jest.fn(async ({ where }: any = {}) =>
+        rows[where?.id] ? [{ id: where.id, name: rows[where.id], parentId: null }] : [],
+      ),
+    };
   };
 
   it('create pushes the MAPPED remote id, never the tenant UUID', async () => {
@@ -1077,11 +1100,8 @@ describe('category id resolution (Woo 400 fix, 2026-11-25)', () => {
     );
     mockCategories(prisma, { 'cat-1': 'Rule Test' });
     const registry: any = { providerFor: () => fake };
-    const runs = new SyncRunService();
-    const svc = new ProductSyncService(registry, new FieldOwnershipService(),
-      new DistributionService(new StoreAvailabilityService()), runs,
-      new CategorySyncService(runs),
-    );
+    const runs = new SyncRunService(undefined, undefined, attachSqlFake(prisma) as never);
+    const svc = new ProductSyncService(registry, new FieldOwnershipService(), new DistributionService(new StoreAvailabilityService(), attachSqlFake(prisma) as never), runs, new CategorySyncService(runs, attachSqlFake(prisma) as never), undefined, undefined, undefined, attachSqlFake(prisma) as never);
     const upsertsBefore = fake.calls.filter((c) => c.method === 'upsertProduct').length;
     await svc.syncProduct(STORE_ID, PRODUCT_ID, 'run-1');
     // Adopted, not overwritten: the matched category is not pushed at all.
@@ -1183,7 +1203,7 @@ describe('remote-deleted product recovery', () => {
     });
     const varMapping = variantMappings.get(`${STORE_ID}:v1`) as any;
     expect(varMapping.externalId).not.toBe('dead-var');
-    expect(varMapping.externalImageId).toBeUndefined();
+    expect(varMapping.externalImageId ?? undefined).toBeUndefined();
     const variantSlot = fake.getProduct(mapping.externalId)?.variants.get('V-1');
     expect(variantSlot?.data).not.toHaveProperty('__externalVariantId');
   });

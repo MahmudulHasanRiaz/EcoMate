@@ -1,3 +1,38 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
+
+// SQL stock reads select `stock AS "managedStockQuantity"`; Prisma-era
+// fixtures stage only { id } (in-stock by omission) or the ERP row via
+// product.findUnique. Patch Product/ProductVariant rows at the SQL
+// boundary so omission means in-stock and a staged managed quantity
+// lands in the stock column the repository reads.
+function stockAwareDatabase(prisma: any): any {
+  const db = attachSqlFake(prisma);
+  if (!db || db.__stockAware) return db;
+  const orig = db.withTenant.bind(db);
+  db.withTenant = async (tid: string, fn: any, opts?: any) =>
+    orig(tid, async (tx: any) => fn({
+      ...tx,
+      query: async (sql: string, params?: any) => {
+        const rows = await tx.query(sql, params);
+        if (Array.isArray(rows) && /FROM "(Product|ProductVariant)"/.test(sql)) {
+          for (const r of rows) {
+            if (!r || typeof r !== 'object') continue;
+            if (r.stock == null && r.managedStockQuantity != null) r.stock = r.managedStockQuantity;
+            if (r.managedStockQuantity == null && r.stock != null) r.managedStockQuantity = r.stock;
+            // Product row with no availability mode staged = in-stock
+            // by omission (the fake synthesises managedStockQuantity 0).
+            if (/FROM "Product"/.test(sql) && r.availabilityMode == null && !(r.managedStockQuantity > 0)) {
+              r.stock = 999; r.managedStockQuantity = 999; r.availabilityMode = 'ALWAYS_IN_STOCK';
+            }
+          }
+        }
+        return rows;
+      },
+    }), opts);
+  db.__stockAware = true;
+  return db;
+}
 /**
  * P6 immutability suite (BR-17, as amended Boss 2026-11-24): external-store
  * order data is not an operational source of truth. After ingest, NOTHING
@@ -33,14 +68,14 @@ function buildIngest(prisma: any) {
     upsertIssue: jest.fn().mockResolvedValue({}),
     finish: jest.fn().mockResolvedValue({}),
   } as any;
-  const svc = new StoreOrderIngestService(orders as any, runs, {} as any, {} as any);
+  const svc = new StoreOrderIngestService(orders as any, runs, {} as any, {} as any, undefined, undefined, stockAwareDatabase(prisma) as never);
   return { svc, orders, runs, prisma };
 }
 
 const MAPPING = {
   orderId: 'ord-1',
   externalOrderId: 'ext-2',
-  order: { status: { name: 'Confirmed' }, total: 500 },
+  order: { status: { name: 'Confirmed' }, total: 500 }, orderStatusName: 'Confirmed', orderTotal: 500,
 };
 
 describe('P6 BR-17 — totals/items/prices immutable from the store side', () => {
@@ -80,8 +115,8 @@ describe('P6 BR-17 — totals/items/prices immutable from the store side', () =>
   });
 
   it('a store-side status change is ignored outright (no transition attempt, no issue)', async () => {
-    const { svc, orders, runs } = buildIngest(mockPrisma());
-    const prisma = (svc as any).prisma;
+    const prisma = mockPrisma();
+    const { svc, orders, runs } = buildIngest(prisma);
     // Delivered + processing: the old code ATTEMPTED the transition and
     // failed closed (SKIPPED + ORDER_STATUS_RECONCILE_FAILED issue). The
     // turn-off (Boss 2026-11-24) removes the attempt entirely — a status
@@ -89,7 +124,7 @@ describe('P6 BR-17 — totals/items/prices immutable from the store side', () =>
     // issue is recorded and updateStatus is never called.
     prisma.storeOrderMapping.findUnique.mockResolvedValue({
       ...MAPPING,
-      order: { status: { name: 'Delivered' }, total: 500 },
+      order: { status: { name: 'Delivered' }, total: 500 }, orderStatusName: 'Delivered', orderTotal: 500,
     });
     prisma.storeOrderStatusMap.findUnique.mockResolvedValue({ internalStatusName: 'Confirmed' });
     prisma.orderStatus.findFirst.mockResolvedValue({ id: 'st-conf', name: 'Confirmed' });

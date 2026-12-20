@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 /**
  * G-08/G-09 at the ingest processor (J-09 defense in depth, second layer).
  *
@@ -41,14 +43,32 @@ function makeProcessor(storeRow: any = { autoSyncEnabled: true, settings: {} }, 
           : {}),
       }
     : undefined;
-  // 4th ctor arg is tenantRegistry (undefined here); Prisma is the 5th.
-  const processor = new StoreOrderIngestProcessor(
-    runs as any,
-    queues as any,
-    ingest as any,
-    undefined,
-    prisma,
-  );
+  // Ctor: runs, queues, ingest, tenantRegistry, failures, reconcile, database.
+  // The SQL fake synthesises boolean columns as false; a null/unset
+  // autoSyncEnabled must stay null (defaults = enabled), so restore
+  // the staged value at the SQL boundary.
+  const database: any = prisma ? attachSqlFake(prisma) : undefined;
+  if (database && !database.__gatePatched) {
+    const orig = database.withTenant.bind(database);
+    database.withTenant = async (tid: string, fn: any, opts?: any) =>
+      orig(tid, async (tx: any) => fn({
+        ...tx,
+        query: async (sql: string, params?: any) => {
+          const rows = await tx.query(sql, params);
+          if (Array.isArray(rows) && sql.includes('"autoSyncEnabled"')) {
+            for (const r of rows) {
+              if (r && typeof r === 'object') {
+                r.autoSyncEnabled = storeRow?.autoSyncEnabled ?? null;
+                if (r.settings == null) r.settings = storeRow?.settings ?? null;
+              }
+            }
+          }
+          return rows;
+        },
+      }), opts);
+    database.__gatePatched = true;
+  }
+  const processor = new StoreOrderIngestProcessor(runs as any, queues as any, ingest as any, undefined, undefined, undefined, database as never);
   return { processor, runs, queues, ingest, prisma };
 }
 
@@ -151,7 +171,7 @@ describe('StoreOrderIngestProcessor gating (G-08/G-09)', () => {
     const ingest: any = {
       ingest: jest.fn(async () => ({ orderId: 'o1', created: true, status: 'Pending', statusChanged: true })),
     };
-    const processor = new StoreOrderIngestProcessor(runs, queues, ingest);
+    const processor = new StoreOrderIngestProcessor(runs, queues, ingest, undefined, undefined, undefined, attachSqlFake({} as any) as never);
     await (processor as any).handle(job());
     expect(ingest.ingest).toHaveBeenCalledTimes(1);
   });

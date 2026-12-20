@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 /**
  * Store-order ingest: Shopify buyer IP / user-agent pass-through.
  * create(dto, clientIp, user, userAgent, internal) must receive the
@@ -51,11 +53,7 @@ function makeSvc() {
     upsertIssue: jest.fn(async () => undefined),
     recordItem: jest.fn(async () => undefined),
   };
-  const svc = new StoreOrderIngestService(orders,
-    runs,
-    {} as any,
-    {} as any,
-  );
+  const svc = new StoreOrderIngestService(orders, runs, {} as any, {} as any, undefined, undefined, attachSqlFake(prisma) as never);
   return { svc, orders };
 }
 

@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 /**
  * V1 variation-duplication regression suite (Phase 1).
  *
@@ -121,6 +123,34 @@ function mockPrisma() {
     },
     storeCredential: { findMany: jest.fn(async () => []) },
     product: { findUnique: jest.fn() },
+    // Deep-load reads variant attribute links as their own SQL table;
+    // derive them from the staged product fixture's nested variants.
+    productVariant: {
+      // Deep-load reads variants as their own SQL table; derive rows
+      // from the staged product fixture (pool rows would duplicate
+      // across pushes).
+      findMany: jest.fn(async ({ where }: any = {}) => {
+        const p: any = await prisma.product.findUnique({ where: { id: PRODUCT_ID } });
+        const rows = (p?.variants ?? []).map((v: any) => ({ productId: PRODUCT_ID, ...v }));
+        return rows.filter((v: any) =>
+          ['id', 'sku', 'productId'].every(
+            (k) => where?.[k] === undefined || String(v[k]) === String(where[k]),
+          ),
+        );
+      }),
+    },
+    productVariantAttributeValue: {
+      findMany: jest.fn(async () => {
+        const p: any = await prisma.product.findUnique({ where: { id: PRODUCT_ID } });
+        return (p?.variants ?? []).flatMap((v: any) =>
+          (v.attributeValues ?? []).map((av: any) => ({
+            id: `${v.id}:${av.attributeValueId}`,
+            variantId: v.id,
+            attributeValueId: av.attributeValueId,
+          })),
+        );
+      }),
+    },
     category: { findUnique: jest.fn(async () => null), findMany: jest.fn(async () => []) },
     productStoreAssignment: { findMany: jest.fn(async () => []) },
     storeAvailabilityRule: { findMany: jest.fn(async () => []) },
@@ -135,11 +165,11 @@ function mockPrisma() {
         );
       }),
       findUnique: jest.fn(async ({ where }: any) => {
-        const k = where?.storeId_productId_field;
+        const k = where?.storeId_productId_field ?? where;
         return (k ? fieldStates.get(`${k.storeId}:${k.productId}:${k.field}`) : null) ?? null;
       }),
       upsert: jest.fn(async ({ where, create, update }: any) => {
-        const k = where.storeId_productId_field;
+        const k = where.storeId_productId_field ?? where;
         const key = `${k.storeId}:${k.productId}:${k.field}`;
         const next = { ...(fieldStates.get(key) ?? {}), ...create, ...update };
         fieldStates.set(key, next);
@@ -148,8 +178,14 @@ function mockPrisma() {
     },
     storeProductMapping: {
       findUnique: jest.fn(async ({ where }: any) => {
-        const k = where?.storeId_productId;
+        const k = where?.storeId_productId ?? where;
         return (k ? productMappings.get(`${k.storeId}:${k.productId}`) : null) ?? null;
+      }),
+      upsert: jest.fn(async ({ create, update }: any) => {
+        const key = `${create.storeId}:${create.productId}`;
+        const row = { ...(productMappings.get(key) ?? {}), ...create, ...update };
+        productMappings.set(key, row);
+        return row;
       }),
       create: jest.fn(async ({ data }: any) => {
         const row = { id: `map-${productMappings.size + 1}`, ...data };
@@ -159,7 +195,7 @@ function mockPrisma() {
     },
     storeCategoryMapping: {
       findUnique: jest.fn(async ({ where }: any) => {
-        const k = where?.storeId_categoryId;
+        const k = where?.storeId_categoryId ?? where;
         return (k ? categoryMappings.get(`${k.storeId}:${k.categoryId}`) : null) ?? null;
       }),
       create: jest.fn(async ({ data }: any) => {
@@ -168,6 +204,12 @@ function mockPrisma() {
         return row;
       }),
       update: jest.fn(async ({ where, data }: any) => ({ id: where.id, ...data })),
+      upsert: jest.fn(async ({ create, update }: any) => {
+        const key = `${create.storeId}:${create.categoryId}`;
+        const row = { ...(categoryMappings.get(key) ?? {}), ...create, ...update };
+        categoryMappings.set(key, row);
+        return row;
+      }),
     },
     storeMediaMapping: {
       findUnique: jest.fn(async () => null),
@@ -188,7 +230,7 @@ function mockPrisma() {
         );
       }),
       upsert: jest.fn(async ({ where, create, update }: any) => {
-        const k = where?.storeId_variantId;
+        const k = where?.storeId_variantId ?? where;
         const key = k ? `${k.storeId}:${k.variantId}` : `${create.storeId}:${create.variantId}`;
         const prev = variantMappings.get(key);
         const row = {
@@ -280,8 +322,8 @@ function variableProduct(
 
 function attributeValueRows() {
   return [
-    { id: 'av-size-s', value: 'S', attribute: { name: 'Size' } },
-    { id: 'av-size-m', value: 'M', attribute: { name: 'Size' } },
+    { id: 'av-size-s', value: 'S', attribute: { name: 'Size' }, attributeName: 'Size' },
+    { id: 'av-size-m', value: 'M', attribute: { name: 'Size' }, attributeName: 'Size' },
   ];
 }
 
@@ -298,13 +340,8 @@ function setup(variants: Array<{ id: string; sku: string }>) {
   const provider = new WooLikeProvider();
   (prisma.product.findUnique as jest.Mock).mockResolvedValue(variableProduct(variants));
   const registry: any = { providerFor: () => provider };
-  const runs = new SyncRunService();
-  const svc = new ProductSyncService(registry,
-    new FieldOwnershipService(),
-    new DistributionService(new StoreAvailabilityService()),
-    runs,
-    new CategorySyncService(runs),
-  );
+  const runs = new SyncRunService(undefined, undefined, attachSqlFake(prisma) as never);
+  const svc = new ProductSyncService(registry, new FieldOwnershipService(), new DistributionService(new StoreAvailabilityService(), attachSqlFake(prisma) as never), runs, new CategorySyncService(runs, attachSqlFake(prisma) as never), undefined, undefined, undefined, attachSqlFake(prisma) as never);
   const mappingExternalId = () =>
     (productMappings.get(`${STORE_ID}:${PRODUCT_ID}`) as any)?.externalId as string | undefined;
   return { prisma, provider, svc, productMappings, variantMappings, mappingExternalId, items };

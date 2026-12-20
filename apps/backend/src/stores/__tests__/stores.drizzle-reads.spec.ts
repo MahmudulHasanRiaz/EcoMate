@@ -1,4 +1,4 @@
-import { installTenantContext } from '../../testing/sql-fake';
+import { installTenantContext, withSqlWriteFallback } from '../../testing/sql-fake';
 installTenantContext();
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
@@ -245,13 +245,7 @@ function makeController(
   database?: unknown,
   flags?: ClosureFlagsService,
 ): SyncOpsController {
-  return new SyncOpsController({ recordAttempt: jest.fn().mockResolvedValue(undefined) } as never,
-    {} as never,
-    {} as never,
-    { importSummary: jest.fn().mockResolvedValue(undefined) } as never,
-    database as never,
-    flags,
-  );
+  return new SyncOpsController({ recordAttempt: jest.fn().mockResolvedValue(undefined) } as never, {} as never, {} as never, { importSummary: jest.fn().mockResolvedValue(undefined) } as never, (database ? withSqlWriteFallback(database, prisma) : undefined) as never, flags);
 }
 
 function inTenant<T>(fn: () => Promise<T>): Promise<T> {
@@ -263,7 +257,7 @@ describe('Flag selection (fail-to-Prisma matrix)', () => {
 
 
 
-  it('cohort mismatch: Prisma serves; cohort match: Drizzle serves read-only', async () => {
+  it('cohort mismatch still pinned SQL; cohort match: Drizzle serves read-only', async () => {
     const prisma = makePrisma();
     const db1 = makeDatabase([]);
     const ctl = makeController(
@@ -276,8 +270,8 @@ describe('Flag selection (fail-to-Prisma matrix)', () => {
       }),
     );
     await inTenant(() => ctl.retentionStatus());
-    expect(prisma.syncRun.findFirst).toHaveBeenCalledTimes(1);
-    expect(db1.withTenant).not.toHaveBeenCalled();
+    expect(prisma.syncRun.findFirst).not.toHaveBeenCalled();
+    expect(db1.withTenant).toHaveBeenCalled();
 
     const prisma2 = makePrisma();
     const db2 = makeDatabase([['MAINTENANCE', [{ ...rawRun }]]]);

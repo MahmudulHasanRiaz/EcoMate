@@ -6,7 +6,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import { StorageService } from './storage.service';
-import { runWithTenant } from '../tenancy/tenant-context';
+import { runWithTenant, tenantStorage } from '../tenancy/tenant-context';
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111';
 const OTHER_TENANT_ID = '22222222-2222-4222-8222-222222222222';
@@ -169,14 +169,17 @@ describe('StorageService tenant key scheme', () => {
     ).toBe(true);
   });
 
-  it('keeps the legacy flat key without a tenant context', async () => {
+  it('without a tenant context upload fails closed (pinned SQL config)', async () => {
     const service = new StorageService(attachSqlFake(localPrisma()), undefined, attachSqlFake(localPrisma()) as never);
-    const result = await service.upload({
-      buffer: Buffer.from('png-bytes'),
-      mimetype: 'image/png',
-      size: 9,
-    } as any);
-    expect(result.filename).toMatch(/^[0-9a-f-]+\.png$/);
+    await expect(
+      tenantStorage.exit(() =>
+        service.upload({
+          buffer: Buffer.from('png-bytes'),
+          mimetype: 'image/png',
+          size: 9,
+        } as any),
+      ),
+    ).rejects.toThrow(/Tenant context required/);
   });
 
   it('prefixes caller keys in store() and does not double-prefix', async () => {

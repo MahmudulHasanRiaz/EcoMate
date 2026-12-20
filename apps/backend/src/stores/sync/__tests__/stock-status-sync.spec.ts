@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 /**
  * Stock projection sync suite — central-commerce §8.4, P13 (SUPERSEDES the
  * BR-06 status-only / BR-08 Shopify zero-write vectors — see
@@ -129,7 +131,7 @@ function mockPrisma(): MockCtx {
     },
     storeProductMapping: {
       findUnique: jest.fn(async ({ where }: any) => {
-        const k = where?.storeId_productId;
+        const k = where?.storeId_productId ?? where;
         return (k ? productMappings.get(`${k.storeId}:${k.productId}`) : null) ?? null;
       }),
       updateMany: jest.fn(async ({ where, data }: any) => {
@@ -140,7 +142,7 @@ function mockPrisma(): MockCtx {
     },
     storeVariantMapping: {
       findUnique: jest.fn(async ({ where }: any) => {
-        const k = where?.storeId_variantId;
+        const k = where?.storeId_variantId ?? where;
         return (k ? variantMappings.get(`${k.storeId}:${k.variantId}`) : null) ?? null;
       }),
       updateMany: jest.fn(async ({ where, data }: any) => {
@@ -240,7 +242,7 @@ function setup(overrides: Record<string, unknown> = {}) {
   ctx.setProduct(simpleProduct(overrides));
   const fake = new FakeProvider();
   const registry: any = { providerFor: () => fake };
-  const runs = new SyncRunService(ctx.prisma);
+  const runs = new SyncRunService(undefined, undefined, attachSqlFake(ctx.prisma) as never);
   const enqueued: any[] = [];
   const queues: any = {
     replaceFinishedJob: jest.fn(async () => undefined),
@@ -255,14 +257,7 @@ function setup(overrides: Record<string, unknown> = {}) {
     add: jest.fn(async () => undefined),
     removeJobScheduler: jest.fn(async () => undefined),
   };
-  const svc = new StockStatusSyncService(
-    ctx.prisma,
-    registry,
-    runs,
-    queues,
-    stockQueue,
-    undefined,
-  );
+  const svc = new StockStatusSyncService(registry, runs, queues, stockQueue, undefined, undefined, attachSqlFake(ctx.prisma) as never);
   return { ...ctx, fake, registry, runs, queues, enqueued, stockQueue, svc };
 }
 

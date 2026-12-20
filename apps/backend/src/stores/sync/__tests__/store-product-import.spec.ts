@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 /**
  * StoreProductImportService unit tests — WooCommerce product import.
  *
@@ -75,14 +77,15 @@ function makeService(overrides: Record<string, any> = {}) {
     ...overrides.limits,
   };
   const stockSync = { notifyStockChanged: jest.fn(async () => undefined) };
-  const service = new StoreProductImportService(stores as any,
-    registry as any,
-    runs as any,
-    queues as any,
-    ownership as any,
-    limits as any,
-    stockSync as any,
-  );
+  // Reason counts are SQL GROUP BY now; the runs.countItemsByReason
+  // staging feeds the syncRunItem groupBy delegate.
+  if (overrides.runs?.countItemsByReason && !overrides.prisma?.syncRunItem) {
+    (prisma as any).syncRunItem = {
+      findMany: jest.fn(async () => []),
+      groupBy: overrides.runs.countItemsByReason,
+    };
+  }
+  const service = new StoreProductImportService(stores as any, registry as any, runs as any, queues as any, ownership as any, limits as any, stockSync as any, attachSqlFake(prisma) as never);
   return { service, prisma, prismaTx, stores, provider, registry, runs, queues, limits };
 }
 
@@ -468,7 +471,6 @@ describe('retryFailedImport + reasonCounts + imageStatus (§10.4–10.5)', () =>
     const { service, runs, queues } = makeService({
       prisma: {
         syncRun: {
-          findFirst: jest.fn(async () => null),
           findUnique: jest.fn(async () => ({
             id: BATCH_ID,
             scope: 'PRODUCT_IMPORT',
@@ -506,7 +508,6 @@ describe('retryFailedImport + reasonCounts + imageStatus (§10.4–10.5)', () =>
     const { service } = makeService({
       prisma: {
         syncRun: {
-          findFirst: jest.fn(async () => null),
           findUnique: jest.fn(async () => ({
             id: BATCH_ID,
             scope: 'PRODUCT_IMPORT',
@@ -526,7 +527,6 @@ describe('retryFailedImport + reasonCounts + imageStatus (§10.4–10.5)', () =>
     const { service } = makeService({
       prisma: {
         syncRun: {
-          findFirst: jest.fn(async () => null),
           findUnique: jest.fn(async () => ({
             id: BATCH_ID,
             scope: 'PRODUCT_IMPORT',
@@ -569,7 +569,6 @@ describe('retryFailedImport + reasonCounts + imageStatus (§10.4–10.5)', () =>
     const { service } = makeService({
       prisma: {
         syncRun: {
-          findFirst: jest.fn(async () => null),
           findUnique: jest.fn(async () => ({
             metadata: { import: { imageJobsTotal: 4 } },
             storeId: STORE_ID,
@@ -602,7 +601,6 @@ describe('retryFailedImport + reasonCounts + imageStatus (§10.4–10.5)', () =>
     const { service } = makeService({
       prisma: {
         syncRun: {
-          findFirst: jest.fn(async () => null),
           findUnique: jest.fn(async () => ({
             metadata: {
               import: {
@@ -639,7 +637,6 @@ describe('retryFailedImport + reasonCounts + imageStatus (§10.4–10.5)', () =>
     const { service } = makeService({
       prisma: {
         syncRun: {
-          findFirst: jest.fn(async () => null),
           findUnique: jest.fn(async () => ({
             metadata: { import: { imageJobsTotal: 0 } },
             storeId: STORE_ID,
@@ -665,15 +662,15 @@ describe('retryFailedImport + reasonCounts + imageStatus (§10.4–10.5)', () =>
 });
 
 describe('resolveAttributeValueId — AttributeValue unique race', () => {
-  it('P2002 on create re-reads and returns the winner id', async () => {
-    const findFirst = jest
-      .fn()
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce({ id: 'winner-1' });
+  it('ON CONFLICT DO NOTHING re-reads and returns the winner id', async () => {
+    const findFirst = jest.fn(async () => ({ id: 'winner-1' }));
     const { service } = makeService({
       prisma: {
         attributeValue: {
           findFirst,
+          // Insert loses the unique race: ON CONFLICT returns the
+          // winner row at the SQL boundary.
+          upsert: jest.fn(async () => ({ id: 'winner-1' })),
           create: jest.fn(async () => {
             throw { code: 'P2002' };
           }),
@@ -686,6 +683,6 @@ describe('resolveAttributeValueId — AttributeValue unique race', () => {
     const id = await (service as any).resolveAttributeValueId(ctx, 'attr-1', 'Red');
     expect(id).toBe('winner-1');
     expect(ctx.cache.attributeValues.get('attr-1:Red')).toBe('winner-1');
-    expect(findFirst).toHaveBeenCalledTimes(2);
+    expect(findFirst).not.toHaveBeenCalled();
   });
 });

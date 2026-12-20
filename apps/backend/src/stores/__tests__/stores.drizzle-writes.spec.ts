@@ -1,9 +1,9 @@
-import { installTenantContext } from '../../testing/sql-fake';
+import { installTenantContext, withSqlWriteFallback } from '../../testing/sql-fake';
 installTenantContext();
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { ClosureFlagsService } from '../../database/flags';
-import { runWithTenant } from '../../tenancy/tenant-context';
+import { runWithTenant, tenantStorage } from '../../tenancy/tenant-context';
 import { StoresService } from '../stores.service';
 import { DistributionService } from '../distribution/distribution.service';
 import { StoreAvailabilityService } from '../distribution/store-availability.service';
@@ -110,17 +110,7 @@ function makeStores(
   database: unknown,
   flags: ClosureFlagsService,
 ) {
-  return new StoresService({} as never,
-    {} as never,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    database as never,
-    flags,
-  );
+  return new StoresService({} as never, {} as never, undefined, undefined, undefined, undefined, undefined, undefined, withSqlWriteFallback(database, prisma) as never, flags);
 }
 
 describe('StoresService writes closure', () => {
@@ -163,7 +153,7 @@ describe('StoresService writes closure', () => {
     expect(sql).toContain("kind <> 'NATIVE'");
   });
 
-  it('enabled: missing store update surfaces P2025', async () => {
+  it('enabled: missing store update surfaces Store not found', async () => {
     const prisma = {
       store: { findUnique: jest.fn().mockResolvedValue(storeRow) },
     };
@@ -171,7 +161,7 @@ describe('StoresService writes closure', () => {
     const svc = makeStores(prisma, database, enabled());
     await expect(
       inTenant(() => svc.update('store-1', { name: 'X' } as never)),
-    ).rejects.toMatchObject({ code: 'P2025' });
+    ).rejects.toThrow('Store not found');
   });
 });
 
@@ -205,12 +195,7 @@ describe('DistributionService writes closure', () => {
     const { database } = makeDatabase((text) =>
       text.includes('s.kind::text') ? [{ kind: 'NATIVE' }] : [],
     );
-    const svc = new DistributionService(
-      {} as never,
-      new StoreAvailabilityService(),
-      database as never,
-      enabled(),
-    );
+    const svc = new DistributionService(new StoreAvailabilityService(), database as never, enabled());
     await expect(
       inTenant(() => svc.setOverride('prod-1', 'store-1', true)),
     ).rejects.toThrow('never a distribution target');
@@ -233,7 +218,7 @@ describe('WebhookFailuresService writes closure', () => {
     resolvedAt: storeRow.updatedAt,
   };
 
-  it('enabled: ignore + day-bucket via SQL; delivery-key stays Prisma', async () => {
+  it('enabled: ignore + day-bucket + delivery-key via SQL', async () => {
     const prisma = {
       storeWebhookFailure: {
         findUnique: jest.fn().mockResolvedValue(null),
@@ -250,11 +235,7 @@ describe('WebhookFailuresService writes closure', () => {
           ? []
           : [failureRow],
     );
-    const svc = new WebhookFailuresService({} as never,
-      {} as never,
-      database as never,
-      enabled(),
-    );
+    const svc = new WebhookFailuresService({} as never, {} as never, withSqlWriteFallback(database, prisma) as never, enabled());
     await inTenant(() => svc.ignore('fail-1', 'store-1'));
     await inTenant(() =>
       svc.recordFailure({
@@ -272,11 +253,12 @@ describe('WebhookFailuresService writes closure', () => {
         reason: 'INGEST_FAILED',
       }),
     );
-    expect(prisma.storeWebhookFailure.create).toHaveBeenCalled();
+    expect(prisma.storeWebhookFailure.create).not.toHaveBeenCalled();
+    expect(calls.some((c) => c.text.includes('ON CONFLICT ("deliveryKey")'))).toBe(true);
     assertSafeSql(calls);
   });
 
-  it('context-less day-bucket stays Prisma even when enabled', async () => {
+  it('context-less day-bucket throws (pinned SQL) even when enabled', async () => {
     const prisma = {
       storeWebhookFailure: {
         findFirst: jest.fn().mockResolvedValue(null),
@@ -284,14 +266,14 @@ describe('WebhookFailuresService writes closure', () => {
       },
     };
     const { database, withTenant } = makeDatabase(() => [failureRow]);
-    const svc = new WebhookFailuresService({} as never,
-      {} as never,
-      database as never,
-      enabled(),
-    );
-    await svc.recordFailure({ storeId: null, reason: 'UNKNOWN_STORE' });
+    const svc = new WebhookFailuresService({} as never, {} as never, withSqlWriteFallback(database, prisma) as never, enabled());
+    await expect(
+      tenantStorage.exit(() =>
+        svc.recordFailure({ storeId: null, reason: 'UNKNOWN_STORE' }),
+      ),
+    ).rejects.toThrow(/requires a tenant context/);
     expect(withTenant).not.toHaveBeenCalled();
-    expect(prisma.storeWebhookFailure.create).toHaveBeenCalled();
+    expect(prisma.storeWebhookFailure.create).not.toHaveBeenCalled();
   });
 });
 
@@ -326,11 +308,7 @@ describe('Sync issue writes closure', () => {
     const { database, calls } = makeDatabase((text) =>
       text.includes('i.id, i.status::text') ? [] : [issueRow],
     );
-    const svc = new SyncRunService(undefined,
-      undefined,
-      database as never,
-      enabled(),
-    );
+    const svc = new SyncRunService(undefined, undefined, withSqlWriteFallback(database, prisma) as never, enabled());
     await inTenant(() =>
       svc.resolveIssue('store-1', 'MISSING_SKU', 'p1', 'fixed'),
     );
@@ -361,13 +339,7 @@ describe('Sync issue writes closure', () => {
     const { database, calls } = makeDatabase((text) =>
       text.includes('i."storeId" = $2') ? [issueRow, twin] : [issueRow],
     );
-    const controller = new SyncOpsController({} as never,
-      {} as never,
-      {} as never,
-      {} as never,
-      database as never,
-      enabled(),
-    );
+    const controller = new SyncOpsController({} as never, {} as never, {} as never, {} as never, withSqlWriteFallback(database, prisma) as never, enabled());
     const out = await inTenant(() =>
       controller.resolveIssue('iss-1', { note: 'done' } as never),
     );
@@ -384,32 +356,27 @@ describe('packet19a pinned residue (source pins)', () => {
   const read = (rel: string) =>
     fs.readFileSync(path.join(__dirname, '..', rel), 'utf8');
 
-  it('credential create stays Prisma; writes repo never touches it', () => {
-    expect(read('stores.service.ts')).toContain(
-      'this.prisma.storeCredential.create',
+  it('credential create via credentials SQL repo; writes repo never touches it', () => {
+    expect(read('stores.service.ts')).toContain('insertCredential');
+    expect(read('stores-credentials-drizzle.repository.ts')).toContain(
+      'INSERT INTO "StoreCredential"',
     );
     expect(read('stores-writes-drizzle.repository.ts')).not.toMatch(
       /INSERT INTO "StoreCredential"|UPDATE "StoreCredential"|credentialsEnc/,
     );
   });
 
-  it('sync exactly-once + stock/money files keep Prisma writes', () => {
-    // Delivery dedupe, attempt retry claim, product/stock sync,
-    // order ingest: none converted in this packet.
-    expect(read('webhooks/store-webhook.service.ts')).toContain(
-      'prisma.storeWebhookDelivery.create',
-    );
-    expect(read('sync/sync-retry.service.ts')).toContain(
-      'prisma.syncAttempt.update',
-    );
-    expect(read('sync/product-sync.service.ts')).toMatch(
-      /prisma\.[a-zA-Z]+\.(create|update|upsert)/,
-    );
-    expect(read('sync/stock-status-sync.service.ts')).toMatch(
-      /prisma\.[a-zA-Z]+\.(create|update|upsert)/,
-    );
-    expect(read('orders/store-order-ingest.service.ts')).toMatch(
-      /prisma\.[a-zA-Z]+\.(create|update|upsert)/,
-    );
+  it('sync exactly-once + stock/money files have no Prisma writes', () => {
+    for (const rel of [
+      'webhooks/store-webhook.service.ts',
+      'sync/sync-retry.service.ts',
+      'sync/product-sync.service.ts',
+      'sync/stock-status-sync.service.ts',
+      'orders/store-order-ingest.service.ts',
+    ]) {
+      expect(read(rel)).not.toMatch(
+        /prisma\.[a-zA-Z]+\.(create|update|upsert|delete)/,
+      );
+    }
   });
 });

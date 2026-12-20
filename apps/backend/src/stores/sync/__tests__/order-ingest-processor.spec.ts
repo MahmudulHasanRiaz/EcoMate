@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 /**
  * StoreOrderIngestProcessor run lifecycle — D-3 fix round.
  *
@@ -23,7 +25,7 @@ function makeProcessor(ingestResult?: unknown, ingestError?: Error) {
       return ingestResult ?? { orderId: 'order-1', created: true, status: 'Pending', statusChanged: true };
     }),
   };
-  const processor = new StoreOrderIngestProcessor(runs as any, queues as any, ingest as any);
+  const processor = new StoreOrderIngestProcessor(runs as any, queues as any, ingest as any, undefined, undefined, undefined, attachSqlFake({} as any) as never);
   return { processor, runs, queues, ingest };
 }
 

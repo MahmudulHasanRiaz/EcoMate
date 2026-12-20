@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 /**
  * P0 — six raw-body proofs (§8.7). All six must pass and be recorded
  * before any webhook code is written (P6). If proofs (2) or (4) cannot
@@ -177,7 +179,9 @@ describe('P0 proof (4) — existing webhook verifiers unchanged', () => {
     // HMAC input must be the captured raw bytes, never a re-serialised
     // payload. JSON.stringify(payload) alone is allowed for the
     // post-verification replay-dedupe fingerprint (not an HMAC input).
-    expect(marketing).toMatch(/\.update\(raw \?\? Buffer\.alloc\(0\)\)/);
+    expect(marketing).toMatch(/signatureMatches\([\s\S]*?raw,/);
+    const secretRepo = readSource('marketing/marketing-secret-drizzle.repository.ts');
+    expect(secretRepo).toMatch(/createHmac\('sha256', secret\)\.update\(raw\)/);
     expect(marketing).not.toMatch(
       /createHmac\([\s\S]*?\.update\(\s*JSON\.stringify\(/,
     );

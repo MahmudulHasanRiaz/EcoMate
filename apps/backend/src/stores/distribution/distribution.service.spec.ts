@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 /**
  * DistributionService spec — central-commerce §8.2 + §8.2.1 + §10 (P3).
  *
@@ -47,13 +49,14 @@ describe('DistributionService', () => {
         upsert: jest.fn(),
       },
       category: { findUnique: jest.fn(), findMany: jest.fn() },
+      productCategory: { findMany: jest.fn(async () => []) },
     };
     prisma.product.findUnique.mockResolvedValue(product);
     prisma.category.findMany.mockResolvedValue([
       { id: 'cat-child', parentId: 'cat-parent', name: 'Child', slug: 'child' },
       { id: 'cat-parent', parentId: null, name: 'Parent', slug: 'parent' },
     ]);
-    svc = new DistributionService(new StoreAvailabilityService());
+    svc = new DistributionService(new StoreAvailabilityService(), attachSqlFake(prisma) as never);
   });
 
   describe('getAvailability', () => {
@@ -265,7 +268,7 @@ describe('DistributionService', () => {
       const out = await svc.ensureAssignment('prod-1', 'store-woo');
       expect(out).toEqual({ created: true });
       expect(prisma.productStoreAssignment.create).toHaveBeenCalledWith({
-        data: { storeId: 'store-woo', productId: 'prod-1', source: 'MANUAL', available: true },
+        data: expect.objectContaining({ storeId: 'store-woo', productId: 'prod-1', source: 'MANUAL', available: true }),
       });
     });
 
@@ -286,7 +289,7 @@ describe('DistributionService', () => {
     it('is idempotent: a second push finds the row and creates nothing', async () => {
       const rows = new Map<string, any>();
       prisma.productStoreAssignment.findUnique.mockImplementation(async ({ where }: any) => {
-        const k = where.storeId_productId;
+        const k = where.storeId_productId ?? where;
         return rows.get(`${k.storeId}:${k.productId}`) ?? null;
       });
       prisma.productStoreAssignment.create.mockImplementation(async ({ data }: any) => {
@@ -347,6 +350,9 @@ describe('DistributionService', () => {
         { id: 'prod-3', categoryId: null, productCategories: [{ categoryId: 'cat-child' }] },
         { id: 'prod-4', categoryId: 'cat-other', productCategories: [] },
       ]);
+      prisma.productCategory.findMany.mockResolvedValue([
+        { productId: 'prod-3', categoryId: 'cat-child' },
+      ]);
     });
 
     it('returns globalActive rule-matched ids (inherited + join categories)', async () => {
@@ -362,7 +368,7 @@ describe('DistributionService', () => {
           where: expect.objectContaining({
             status: 'active',
             isActive: true,
-            storeAssignments: { none: { storeId: 'store-woo' } },
+            storeId: 'store-woo',
           }),
         }),
       );

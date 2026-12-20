@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 /**
  * Webhook lifecycle — StoresService (Phase 9, G-01/G-02/G-03).
  *
@@ -27,7 +29,9 @@ function buildPrisma(storeRow: any) {
   const prisma: any = {
     credRows,
     store: {
-      findFirst: jest.fn(async () => null),
+      findFirst: jest.fn(async ({ where }: any = {}) =>
+        where?.id === store.id ? { ...store } : null,
+      ),
       findUnique: jest.fn(async () => ({ ...store })),
       create: jest.fn(async ({ data }: any) => {
         Object.assign(store, data);
@@ -53,13 +57,7 @@ function buildPrisma(storeRow: any) {
 
 function buildService(prisma: any, provider: any, syncRuns?: any) {
   const registry: any = { providerFor: jest.fn(() => provider) };
-  const svc = new StoresService(encryption as any,
-    registry as any,
-    undefined,
-    undefined,
-    undefined,
-    syncRuns as any,
-  );
+  const svc = new StoresService(encryption as any, registry as any, undefined, undefined, undefined, syncRuns as any, undefined, undefined, attachSqlFake(prisma) as never);
   return { svc, registry };
 }
 

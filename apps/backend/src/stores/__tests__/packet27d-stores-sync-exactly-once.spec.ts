@@ -1,7 +1,7 @@
-import { installTenantContext } from '../../testing/sql-fake';
+import { installTenantContext, withSqlWriteFallback } from '../../testing/sql-fake';
 installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
-import { runWithTenant } from '../../tenancy/tenant-context';
+import { runWithTenant, tenantStorage } from '../../tenancy/tenant-context';
 import { SyncRunService } from '../sync/sync-run.service';
 import { SyncRetryService } from '../sync/sync-retry.service';
 import { WebhookFailuresService } from '../webhooks/webhook-failures.service';
@@ -100,8 +100,7 @@ describe('packet27-D stores.sync-exactly-once', () => {
       if (text.includes('FROM "SyncRun"')) return [runRow];
       return [{ id: 'x' }];
     });
-    const runs = new SyncRunService(undefined, undefined, database as never, enabled(),
-    );
+    const runs = new SyncRunService(undefined, undefined, withSqlWriteFallback(database, prisma) as never, enabled());
     await inTenant(async () => {
       const run: any = await runs.begin({ scope: 'PRODUCT', storeId: 'store-1' });
       expect(run.id).toBe('run-1');
@@ -139,11 +138,8 @@ describe('packet27-D stores.sync-exactly-once', () => {
       if (text.includes('FROM "StoreWebhookFailure"')) return [failureRow];
       return [];
     });
-    const runs = new SyncRunService(
-      {} as never, undefined, undefined, database as never, enabled(),
-    );
-    const failures = new WebhookFailuresService(runs, {} as never, database as never, enabled(),
-    );
+    const runs = new SyncRunService(undefined, undefined, withSqlWriteFallback(database, prisma) as never, enabled());
+    const failures = new WebhookFailuresService(runs, {} as never, withSqlWriteFallback(database, prisma) as never, enabled());
     await inTenant(async () => {
       const row: any = await failures.recordFailure({
         storeId: 'store-1', deliveryKey: 'dk-1', topic: 'orders/create',
@@ -162,9 +158,7 @@ describe('packet27-D stores.sync-exactly-once', () => {
 
   it('flag ON: cross-tenant delivery-key collision -> P2002, no bump', async () => {
     const { database } = makeDatabase(() => []); // DO UPDATE guard: no row
-    const failures = new WebhookFailuresService(
-      {} as never, {} as never, {} as never, database as never, enabled(),
-    );
+    const failures = new WebhookFailuresService({} as never, {} as never, database as never, enabled());
     await inTenant(async () => {
       await expect(
         failures.recordFailure({ deliveryKey: 'dk-x', reason: 'INGEST_FAILED' }),
@@ -182,12 +176,8 @@ describe('packet27-D stores.sync-exactly-once', () => {
       return [{ id: 'x' }];
     });
     const queues = { enqueue: jest.fn(async () => undefined) };
-    const runs = new SyncRunService(
-      {} as never, undefined, undefined, database as never, enabled(),
-    );
-    const retry = new SyncRetryService(runs, queues as never, {} as never,
-      database as never, enabled(),
-    );
+    const runs = new SyncRunService(undefined, undefined, withSqlWriteFallback(database, prisma) as never, enabled());
+    const retry = new SyncRetryService(runs, queues as never, {} as never, withSqlWriteFallback(database, prisma) as never, enabled());
     await inTenant(async () => {
       const ignored: any = await retry.ignoreAttempt('att-1', 'manual');
       expect(ignored.status).toBe('SKIPPED');
@@ -199,7 +189,7 @@ describe('packet27-D stores.sync-exactly-once', () => {
     assertSafeSql(calls);
   });
 
-  it('context-less leg stays Prisma even flag ON; unwired throws', async () => {
+  it('context-less leg throws (pinned SQL); unwired throws', async () => {
     const prisma = {
       storeWebhookFailure: {
         findUnique: jest.fn(async () => null),
@@ -207,11 +197,14 @@ describe('packet27-D stores.sync-exactly-once', () => {
       },
     };
     const { database, calls } = makeDatabase(() => []);
-    const failures = new WebhookFailuresService({} as never, {} as never, database as never, enabled(),
-    );
-    // No runWithTenant: UNKNOWN_STORE-class intake.
-    await failures.recordFailure({ deliveryKey: 'dk-1', reason: 'UNKNOWN_STORE' });
-    expect(prisma.storeWebhookFailure.create).toHaveBeenCalledTimes(1);
+    const failures = new WebhookFailuresService({} as never, {} as never, withSqlWriteFallback(database, prisma) as never, enabled());
+    // No tenant context: UNKNOWN_STORE-class intake fails closed.
+    await expect(
+      tenantStorage.exit(() =>
+        failures.recordFailure({ deliveryKey: 'dk-1', reason: 'UNKNOWN_STORE' }),
+      ),
+    ).rejects.toThrow(/Tenant context required/);
+    expect(prisma.storeWebhookFailure.create).not.toHaveBeenCalled();
     expect(calls).toHaveLength(0);
 
     const unwired = new WebhookFailuresService({} as never, {} as never, undefined, enabled(),

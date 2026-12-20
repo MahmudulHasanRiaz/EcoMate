@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 /**
  * Outbound per-product push (P1) + rule-matched sweep (D-4).
  *
@@ -210,13 +212,7 @@ describe('StoreProductSyncProcessor per-product push + D-4 sweep', () => {
     const distribution = {
       ruleMatchedProductIds: jest.fn(async () => opts.ruleIds ?? []),
     };
-    const processor = new StoreProductSyncProcessor(products as any,
-      runs as any,
-      queues as any,
-      breaker as any,
-      undefined,
-      opts.withDistribution === false ? undefined : (distribution as any),
-    );
+    const processor = new StoreProductSyncProcessor(products as any, runs as any, queues as any, breaker as any, undefined, opts.withDistribution === false ? undefined : (distribution as any), attachSqlFake(prisma) as never);
     return { processor, prisma, syncProduct, runs, queues, breaker, distribution };
   }
 
@@ -340,13 +336,7 @@ describe('StoreReconcileProcessor product safety net (D-4)', () => {
     const distribution = {
       ruleMatchedProductIds: jest.fn(async () => ['prod-rule-only']),
     };
-    const processor = new StoreReconcileProcessor({ syncProduct } as any,
-      runs as any,
-      queues as any,
-      {} as any,
-      undefined,
-      distribution as any,
-    );
+    const processor = new StoreReconcileProcessor({ syncProduct } as any, runs as any, queues as any, {} as any, undefined, distribution as any, attachSqlFake(prisma) as never);
     const out = await (processor as any).handle({
       name: 'product-safety-net',
       data: { runId: RUN_ID, storeId: STORE_ID },
@@ -407,11 +397,11 @@ function mockPrisma() {
         return all.filter((s) => (!where?.storeId || s.storeId === where.storeId) && (!where?.productId || s.productId === where.productId));
       }),
       findUnique: jest.fn(async ({ where }: any) => {
-        const k = where?.storeId_productId_field;
+        const k = where?.storeId_productId_field ?? where;
         return (k ? fieldStates.get(`${k.storeId}:${k.productId}:${k.field}`) : null) ?? null;
       }),
       upsert: jest.fn(async ({ where, create, update }: any) => {
-        const k = where.storeId_productId_field;
+        const k = where.storeId_productId_field ?? where;
         const key = `${k.storeId}:${k.productId}:${k.field}`;
         const next = { ...(fieldStates.get(key) ?? {}), ...create, ...update };
         fieldStates.set(key, next);
@@ -420,8 +410,14 @@ function mockPrisma() {
     },
     storeProductMapping: {
       findUnique: jest.fn(async ({ where }: any) => {
-        const k = where?.storeId_productId;
+        const k = where?.storeId_productId ?? where;
         return (k ? productMappings.get(`${k.storeId}:${k.productId}`) : null) ?? null;
+      }),
+      upsert: jest.fn(async ({ create, update }: any) => {
+        const key = `${create.storeId}:${create.productId}`;
+        const row = { ...(productMappings.get(key) ?? {}), ...create, ...update };
+        productMappings.set(key, row);
+        return row;
       }),
       create: jest.fn(async ({ data }: any) => {
         const row = { id: `map-${productMappings.size + 1}`, ...data };
@@ -440,7 +436,7 @@ function mockPrisma() {
     },
     storeCategoryMapping: {
       findUnique: jest.fn(async ({ where }: any) => {
-        const k = where?.storeId_categoryId;
+        const k = where?.storeId_categoryId ?? where;
         return (k ? categoryMappings.get(`${k.storeId}:${k.categoryId}`) : null) ?? null;
       }),
       create: jest.fn(async ({ data }: any) => {
@@ -449,6 +445,12 @@ function mockPrisma() {
         return row;
       }),
       update: jest.fn(async ({ where, data }: any) => ({ id: where.id, ...data })),
+      upsert: jest.fn(async ({ create, update }: any) => {
+        const key = `${create.storeId}:${create.categoryId}`;
+        const row = { ...(categoryMappings.get(key) ?? {}), ...create, ...update };
+        categoryMappings.set(key, row);
+        return row;
+      }),
     },
     storeMediaMapping: {
       findUnique: jest.fn(async () => null),
@@ -543,7 +545,7 @@ describe('per-product job absolutizes images (P0 path through the processor)', (
     const head = jest.fn(async (url: string) => ({
       statusCode: 200, contentType: 'image/jpeg', finalUrl: url,
     }));
-    const runs = new SyncRunService();
+    const runs = new SyncRunService(undefined, undefined, attachSqlFake(prisma) as never);
     const pushMedia = new PushMediaService(
       registry,
       runs,
@@ -554,26 +556,12 @@ describe('per-product job absolutizes images (P0 path through the processor)', (
         ),
       } as any,
     );
-    const svc = new ProductSyncService({ providerFor: () => fake } as any,
-      new FieldOwnershipService(),
-      new DistributionService(new StoreAvailabilityService()),
-      runs,
-      new CategorySyncService(runs),
-      undefined,
-      undefined,
-      pushMedia,
-    );
-    const processor = new StoreProductSyncProcessor(svc as any,
-      runs as any,
-      { serializeStore: (_s: string, fn: () => unknown) => fn() } as any,
-      {
+    const svc = new ProductSyncService({ providerFor: () => fake } as any, new FieldOwnershipService(), new DistributionService(new StoreAvailabilityService(), attachSqlFake(prisma) as never), runs, new CategorySyncService(runs, attachSqlFake(prisma) as never), undefined, undefined, pushMedia, attachSqlFake(prisma) as never);
+    const processor = new StoreProductSyncProcessor(svc as any, runs as any, { serializeStore: (_s: string, fn: () => unknown) => fn() } as any, {
         allow: async () => true,
         success: async () => undefined,
         failure: async () => undefined,
-      } as any,
-      undefined,
-      undefined,
-    );
+      } as any, undefined, undefined, attachSqlFake(prisma) as never);
 
     const out = await (processor as any).handle({
       name: 'store-sync',

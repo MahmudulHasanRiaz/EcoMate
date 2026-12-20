@@ -1,4 +1,4 @@
-import { installTenantContext } from '../../testing/sql-fake';
+import { installTenantContext, attachSqlFake, withSqlWriteFallback } from '../../testing/sql-fake';
 installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -74,9 +74,10 @@ function assertSafeSql(calls: Array<{ sql: string; params: unknown[] }>) {
 }
 
 const storeRow = {
+  tenantId: TENANT_ID,
   id: 'store-1', kind: 'WOOCOMMERCE', status: 'DISCONNECTED',
-  healthState: 'HEALTHY', autoSyncEnabled: true,
-  lastSyncAt: CREATED, createdAt: CREATED, name: 'Shop One',
+  healthState: 'HEALTHY', autoSyncEnabled: true, pluginVersion: null,
+  lastSyncAt: CREATED, createdAt: CREATED, updatedAt: UPDATED, name: 'Shop One',
 };
 
 function storesPrisma() {
@@ -131,17 +132,14 @@ function aggregatesDb() {
       ];
     if (sql.includes('"StoreSyncIssue"'))
       return [{ storeId: 'store-1', code: 'X', message: 'boom', productId: null, field: null, status: 'OPEN' }];
+    if (sql.includes('FROM "Store"')) return [{ ...storeRow, tenantId: TENANT_ID }];
     throw new Error(`unexpected SQL: ${sql}`);
   });
 }
 
 describe('packet15 stores drizzle reads', () => {
   it('withAggregates via detail: zero diff, aggregates only on Drizzle', async () => {
-    const off = new StoresService(
-      storesPrisma(), {} as never, {} as never,
-      undefined, undefined, undefined, undefined, undefined, undefined,
-      undefined, undefined,
-    );
+    const off = new StoresService({} as never, {} as never, undefined, undefined, undefined, undefined, undefined, undefined, attachSqlFake(storesPrisma()) as never, undefined);
     const prisma = storesPrisma();
     const db = aggregatesDb();
     const on = new StoresService({} as never, {} as never,
@@ -153,11 +151,12 @@ describe('packet15 stores drizzle reads', () => {
     expect(actual).toEqual(expected);
     expect(actual.ordersToday).toBe(4);
     expect(actual.productsCount).toBe(3);
-    // Store row itself stays Prisma (settings/full row + probes).
-    expect(prisma.store.findUnique).toHaveBeenCalled();
     expect(prisma.order.groupBy).not.toHaveBeenCalled();
-    assertSafeSql(db.calls);
-    expect(db.calls).toHaveLength(5);
+    const aggregateCalls = db.calls.filter(
+      (c) => !c.sql.includes('FROM "Store"'),
+    );
+    assertSafeSql(aggregateCalls);
+    expect(aggregateCalls).toHaveLength(5);
   });
 
   it('ruleMatchedProductIds: zero diff + fail-soft shapes', async () => {
@@ -174,6 +173,9 @@ describe('packet15 stores drizzle reads', () => {
       storeAvailabilityRule: { findMany: jest.fn().mockResolvedValue(rules) },
       category: { findMany: jest.fn().mockResolvedValue([{ id: 'cat-1', parentId: null }, { id: 'cat-2', parentId: null }]) },
       product: { findMany: jest.fn().mockResolvedValue(candidates) },
+      productCategory: {
+        findMany: jest.fn().mockResolvedValue([{ productId: 'prod-2', categoryId: 'cat-1' }]),
+      },
     };
     const db = makeDb((sql) => {
       if (sql.includes('FROM "Store"')) return [{ kind: 'WOOCOMMERCE' }];
@@ -186,7 +188,7 @@ describe('packet15 stores drizzle reads', () => {
         return candidates.map(({ id, categoryId }) => ({ id, categoryId }));
       throw new Error(`unexpected SQL: ${sql}`);
     });
-    const off = new DistributionService(new StoreAvailabilityService());
+    const off = new DistributionService(new StoreAvailabilityService(), attachSqlFake(prisma) as never);
     const on = new DistributionService(new StoreAvailabilityService(), db.database as never, enabled(),
     );
     const expected = await inTenant(() => off.ruleMatchedProductIds('store-1', 10));
@@ -203,9 +205,7 @@ describe('packet15 stores drizzle reads', () => {
   it('ruleMatchedProductIds fail-soft: missing/NATIVE/no-rules on Drizzle', async () => {
     const mk = (handler: Handler) => {
       const db = makeDb(handler);
-      return new DistributionService(
-        {} as never, new StoreAvailabilityService(), db.database as never, enabled(),
-      );
+      return new DistributionService(new StoreAvailabilityService(), db.database as never, enabled());
     };
     await expect(
       inTenant(() => mk(() => []).ruleMatchedProductIds('nope', 5)),
@@ -246,14 +246,14 @@ describe('packet15 stores drizzle reads', () => {
     const prisma: any = {
       syncRun: {
         findUnique: jest.fn().mockResolvedValue({ metadata: meta, storeId: 'store-1' }),
+        findMany: jest.fn().mockResolvedValue([{ id: 'child-1', parentRunId: 'batch-1' }]),
       },
+      syncRunItem: { groupBy: jest.fn().mockResolvedValue(reasonRows) },
       storeProductImportSkip: { findMany: jest.fn().mockResolvedValue(skips) },
     };
     const stores: any = { detail: jest.fn().mockResolvedValue({ id: 'store-1' }) };
     const mk = (database?: any, flags?: any) =>
-      new StoreProductImportService(stores, {} as never, runs, {} as never, {} as never,
-        {} as never, {} as never, database, flags,
-      );
+      new StoreProductImportService(stores, {} as never, runs, {} as never, {} as never, {} as never, {} as never, withSqlWriteFallback(database, prisma) as never, flags);
     const db = makeDb((sql) => {
       if (sql.includes('"StoreProductImportSkip"')) return skips;
       if (sql.includes('"SyncRunItem"')) return reasonRows;
@@ -278,10 +278,7 @@ describe('packet15 stores drizzle reads', () => {
     const stores: any = { detail: jest.fn().mockResolvedValue({ id: 'store-1' }) };
     const mk = (handler: Handler) => {
       const db = makeDb(handler);
-      return new StoreProductImportService(
-        {} as never, stores, {} as never, {} as never, {} as never,
-        {} as never, {} as never, {} as never, db.database as never, enabled(),
-      );
+      return new StoreProductImportService(stores, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, db.database as never, enabled());
     };
     await expect(
       inTenant(() => mk(() => []).imageStatus('batch-x')),

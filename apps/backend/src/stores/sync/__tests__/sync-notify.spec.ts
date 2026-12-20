@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 /**
  * Repeated-failure notification suite — central-commerce P11 (§12).
  *
@@ -38,7 +40,7 @@ describe('SyncNotifyService (P11)', () => {
     delete process.env['SYNC_FAILURE_NOTIFY_EMAIL'];
     delete process.env['ADMIN_EMAIL'];
     const prisma: any = { store: { findUnique: jest.fn(async () => ({ id: 's1', name: 'S' })) }, user: { findFirst: jest.fn(async () => null) } };
-    const svc = new SyncNotifyService({ send: jest.fn() } as any);
+    const svc = new SyncNotifyService({ send: jest.fn() } as any, attachSqlFake(prisma) as never);
     expect(await svc.notifyIfRepeated('s1', issue(5))).toBe(false);
   });
 
@@ -46,7 +48,7 @@ describe('SyncNotifyService (P11)', () => {
     process.env['SYNC_FAILURE_NOTIFY_EMAIL'] = 'ops@example.com';
     const send = jest.fn(async () => undefined);
     const prisma: any = { store: { findUnique: jest.fn(async () => ({ id: 's1', name: 'Woo' })) } };
-    const svc = new SyncNotifyService({ send } as any);
+    const svc = new SyncNotifyService({ send } as any, attachSqlFake(prisma) as never);
     try {
       expect(await svc.notifyIfRepeated('s1', issue(5))).toBe(true);
       expect(send).toHaveBeenCalledTimes(1);
@@ -61,7 +63,7 @@ describe('SyncNotifyService (P11)', () => {
     process.env['SYNC_FAILURE_NOTIFY_EMAIL'] = 'ops@example.com';
     const send = jest.fn(async () => { throw new Error('smtp down'); });
     const prisma: any = { store: { findUnique: jest.fn(async () => ({ id: 's1', name: 'Woo' })) } };
-    const svc = new SyncNotifyService({ send } as any);
+    const svc = new SyncNotifyService({ send } as any, attachSqlFake(prisma) as never);
     try {
       expect(await svc.notifyIfRepeated('s1', issue(5))).toBe(false);
     } finally {

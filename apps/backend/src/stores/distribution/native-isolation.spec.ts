@@ -79,7 +79,7 @@ describe('P3 native isolation (BR-20)', () => {
       },
     };
     registry = new ProviderRegistryService({} as any, {} as any, {} as any);
-    const distribution = new DistributionService(new StoreAvailabilityService());
+    const distribution = new DistributionService(new StoreAvailabilityService(), attachSqlFake(prisma) as never);
     availability = new ProductStoreAvailabilityController(distribution);
     rules = new StoreAvailabilityRulesController(distribution);
     products = new ProductsService(
@@ -88,7 +88,8 @@ describe('P3 native isolation (BR-20)', () => {
       { get: jest.fn(), set: jest.fn(), invalidateByPrefix: jest.fn() } as any,
       { isInventoryManagementEnabled: jest.fn(async () => false) } as any,
       { resolve: jest.fn(async () => ({})) } as any,
-    , undefined, undefined, undefined, undefined, attachSqlFake(prisma) as never);
+      undefined, undefined, undefined, undefined, attachSqlFake(prisma) as never,
+    );
   });
 
   afterEach(() => {

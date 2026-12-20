@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 /**
  * Sales Channels final deviations: server-side Products sync-state
  * filter (counts + pagination agree) and Orders Failed/Pending rows
@@ -51,7 +53,7 @@ function makeService(overrides: Record<string, any> = {}) {
     },
     ...overrides,
   };
-  return new StoresService({} as any, {} as any);
+  return new StoresService({} as any, {} as any, undefined, undefined, undefined, undefined, undefined, undefined, attachSqlFake(prisma) as never);
 }
 
 describe('storeProducts (server-side sync-state filter)', () => {

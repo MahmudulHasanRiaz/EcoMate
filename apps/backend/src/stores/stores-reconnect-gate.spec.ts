@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 /**
  * Reconnect gating parity with connect(): the per-provider entitlement
  * and the read-only workspace gate apply to StoresService.reconnect,
@@ -35,14 +37,7 @@ function build(entitlements: any) {
   };
   const registry: any = { providerFor: jest.fn(() => ({})) };
   const limits: any = { assertWithinLimit: jest.fn(async () => undefined) };
-  const svc = new StoresService(encryption as any,
-    registry as any,
-    undefined,
-    undefined,
-    limits as any,
-    undefined,
-    entitlements as any,
-  );
+  const svc = new StoresService(encryption as any, registry as any, undefined, undefined, limits as any, undefined, entitlements as any, undefined, attachSqlFake(prisma) as never);
   return { svc, prisma, limits };
 }
 

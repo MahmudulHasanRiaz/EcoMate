@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 /**
  * Backfill probe: existing PENDING stores with credentials get probed
  * from list() (bounded/throttled), flip to CONNECTED on an authenticated
@@ -12,15 +14,20 @@ function build(provider: any, storeOver: any = {}) {
     status: 'PENDING', healthState: 'DISCONNECTED',
     lastHealthCheckAt: new Date('2026-12-04T02:14:00+06:00'),
     _count: { credentials: 1, healthChecks: 1 },
+    credCount: storeOver._count?.credentials ?? 1,
+    healthCount: storeOver._count?.healthChecks ?? 1,
     ...storeOver,
   };
-  const native = { id: 'native-1', kind: 'NATIVE', name: 'Native Website', status: 'CONNECTED', healthState: 'HEALTHY', _count: { credentials: 0, healthChecks: 0 } };
+  const native = { id: 'native-1', kind: 'NATIVE', name: 'Native Website', status: 'CONNECTED', healthState: 'HEALTHY', _count: { credentials: 0, healthChecks: 0 }, credCount: 0, healthCount: 0 };
   const prisma: any = {
     store: {
       findMany: jest.fn(async () => [store, native]),
       findUnique: jest.fn(async () => store),
-      findFirst: jest.fn(async () => native),
+      findFirst: jest.fn(async ({ where }: any = {}) =>
+        where?.id === store.id ? store : native,
+      ),
       update: jest.fn(async ({ data }: any) => Object.assign(store, data)),
+      updateMany: jest.fn(async ({ data }: any) => { Object.assign(store, data); return { count: 1 }; }),
     },
     storeCredential: {
       findFirst: jest.fn(async () => ({ credentialsEnc: 'enc:{"consumerKey":"k"}' })),
@@ -38,7 +45,7 @@ function build(provider: any, storeOver: any = {}) {
   // Webhook ensure after a successful probe runs best-effort through the
   // provider; give it a benign ensureWebhooks.
   provider.ensureWebhooks ??= jest.fn(async () => ({ ok: true, topics: [], created: [], recreated: [], deleted: 0 }));
-  const svc = new StoresService(encryption, registry);
+  const svc = new StoresService(encryption, registry, undefined, undefined, undefined, undefined, undefined, undefined, attachSqlFake(prisma) as never);
   return { svc, prisma, store };
 }
 

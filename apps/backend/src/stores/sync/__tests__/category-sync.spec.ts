@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 /**
  * Category lifecycle suite — central-commerce §8.9 (P4).
  *
@@ -15,7 +17,26 @@ function mockPrisma() {
   const issues: any[] = [];
   const items: any[] = [];
   const prisma: any = {
+    // Recursive category-chain CTE: FROM chain resolves to this delegate.
+    chain: {
+      findMany: jest.fn(async () => [
+        { id: 'cat-parent', name: 'Men', parentId: null },
+        { id: 'cat-leaf', name: 'Shirts', parentId: 'cat-parent' },
+      ]),
+    },
     category: {
+      // Recursive chain CTE is answered as a list, parent-first.
+      findMany: jest.fn(async () => [
+        { id: 'cat-parent', name: 'Men', parentId: null },
+        { id: 'cat-leaf', name: 'Shirts', parentId: 'cat-parent' },
+      ]),
+      findFirst: jest.fn(async ({ where }: any) => {
+        const cats: Record<string, any> = {
+          'cat-leaf': { id: 'cat-leaf', name: 'Shirts', parentId: 'cat-parent' },
+          'cat-parent': { id: 'cat-parent', name: 'Men', parentId: null },
+        };
+        return cats[where.id] ?? null;
+      }),
       findUnique: jest.fn(async ({ where }: any) => {
         const cats: Record<string, any> = {
           'cat-leaf': { id: 'cat-leaf', name: 'Shirts', parentId: 'cat-parent' },
@@ -26,7 +47,7 @@ function mockPrisma() {
     },
     storeCategoryMapping: {
       findUnique: jest.fn(async ({ where }: any) => {
-        const k = where?.storeId_categoryId;
+        const k = where?.storeId_categoryId ?? where;
         return (k ? mappings.get(`${k.storeId}:${k.categoryId}`) : null) ?? null;
       }),
       create: jest.fn(async ({ data }: any) => {
@@ -35,6 +56,12 @@ function mockPrisma() {
         return row;
       }),
       update: jest.fn(async ({ where, data }: any) => ({ id: where.id, ...data })),
+      upsert: jest.fn(async ({ create, update }: any) => {
+        const key = `${create.storeId}:${create.categoryId}`;
+        const row = { ...(mappings.get(key) ?? {}), ...create, ...update };
+        mappings.set(key, row);
+        return row;
+      }),
     },
     syncRun: { create: jest.fn(async ({ data }: any) => ({ id: 'run-1', ...data })), update: jest.fn(async () => ({})) },
     syncRunItem: { create: jest.fn(async ({ data }: any) => { items.push(data); return data; }) },
@@ -54,8 +81,8 @@ const SWS = { id: 'store-1', kind: 'WOOCOMMERCE', settings: {}, secrets: {} };
 describe('category lifecycle §8.9 (P4)', () => {
   it('ensurePath creates parent-first and writes one mapping per level', async () => {
     const { prisma, mappings } = mockPrisma();
-    const runs = new SyncRunService();
-    const svc = new CategorySyncService(runs);
+    const runs = new SyncRunService(undefined, undefined, attachSqlFake(prisma) as never);
+    const svc = new CategorySyncService(runs, attachSqlFake(prisma) as never);
     const fake = new FakeProvider();
     const ref = await svc.ensurePath(STORE as any, fake as any, SWS as any, 'cat-leaf', 'run-1');
     expect(ref?.providerId).toBeDefined();
@@ -66,8 +93,8 @@ describe('category lifecycle §8.9 (P4)', () => {
 
   it('re-sync is idempotent: mapped levels make zero provider calls', async () => {
     const { prisma } = mockPrisma();
-    const runs = new SyncRunService();
-    const svc = new CategorySyncService(runs);
+    const runs = new SyncRunService(undefined, undefined, attachSqlFake(prisma) as never);
+    const svc = new CategorySyncService(runs, attachSqlFake(prisma) as never);
     const fake = new FakeProvider();
     await svc.ensurePath(STORE as any, fake as any, SWS as any, 'cat-leaf', 'run-1');
     const callsAfterFirst = fake.calls.length;
@@ -77,8 +104,8 @@ describe('category lifecycle §8.9 (P4)', () => {
 
   it('rename updates the mapped term (never a second term)', async () => {
     const { prisma, mappings } = mockPrisma();
-    const runs = new SyncRunService();
-    const svc = new CategorySyncService(runs);
+    const runs = new SyncRunService(undefined, undefined, attachSqlFake(prisma) as never);
+    const svc = new CategorySyncService(runs, attachSqlFake(prisma) as never);
     const fake = new FakeProvider();
     await svc.ensurePath(STORE as any, fake as any, SWS as any, 'cat-leaf', 'run-1');
     const before = mappings.get('store-1:cat-leaf').externalTermId;
@@ -89,8 +116,8 @@ describe('category lifecycle §8.9 (P4)', () => {
 
   it('move failure raises an actionable issue instead of duplicating', async () => {
     const { prisma, issues } = mockPrisma();
-    const runs = new SyncRunService();
-    const svc = new CategorySyncService(runs);
+    const runs = new SyncRunService(undefined, undefined, attachSqlFake(prisma) as never);
+    const svc = new CategorySyncService(runs, attachSqlFake(prisma) as never);
     const fake = new FakeProvider();
     await svc.ensurePath(STORE as any, fake as any, SWS as any, 'cat-leaf', 'run-1');
     fake.injectFailure({ method: 'moveCategory', times: 99, category: ProviderErrorCategory.INVALID_REQUEST, message: 'cannot re-parent' });
@@ -100,8 +127,8 @@ describe('category lifecycle §8.9 (P4)', () => {
 
   it('unsupported categoryModel → CATEGORY_UNSUPPORTED notice, null ref (products proceed)', async () => {
     const { prisma, issues, items } = mockPrisma();
-    const runs = new SyncRunService();
-    const svc = new CategorySyncService(runs);
+    const runs = new SyncRunService(undefined, undefined, attachSqlFake(prisma) as never);
+    const svc = new CategorySyncService(runs, attachSqlFake(prisma) as never);
     const noCats = { declaredCapabilities: { categories: false, categoryModel: 'unsupported' } };
     const ref = await svc.ensurePath(STORE as any, noCats as any, SWS as any, 'cat-leaf', 'run-1');
     expect(ref).toBeNull();

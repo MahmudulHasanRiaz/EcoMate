@@ -225,9 +225,11 @@ describe('order-path stock audit (P13 race safety, static)', () => {
     // the same create(); POS uses stock.reserve/deduct/addPhysical with tx.
     const orders = src('../orders/orders.service.ts');
     expect(orders).toMatch(/resolveAndApplyStock/);
-    expect(orders).toMatch(/stockService\.operate/);
-    const pos = src('../pos/pos-orders.service.ts');
-    expect(pos).toMatch(/this\.stock\.(reserve|deduct|addPhysical)/);
+    expect(orders).toMatch(/operateManagedInTx\(tx/);
+    expect(orders).toMatch(/operatePhysicalInTx\(tx/);
+    const pos = src('../pos/pos-sale-drizzle.repository.ts');
+    expect(pos).toMatch(/operateManagedInTx\(tx/);
+    expect(pos).toMatch(/operatePhysicalInTx\(tx/);
     const stock = src('./stock.service.ts');
     expect(stock).toMatch(/FOR UPDATE/);
   });

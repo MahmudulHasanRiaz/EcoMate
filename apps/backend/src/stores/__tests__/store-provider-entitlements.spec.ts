@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 /**
  * Per-provider connect gating (Boss D1/D10/D16/D11).
  *
@@ -48,14 +50,7 @@ function makeService(opts: {
       }
     }),
   };
-  const service = new StoresService({} as any,
-    {} as any,
-    undefined,
-    undefined,
-    limits as any,
-    undefined,
-    entitlements as any,
-  );
+  const service = new StoresService({} as any, {} as any, undefined, undefined, limits as any, undefined, entitlements as any, undefined, attachSqlFake(prisma) as never);
   // Webhook ensure is best-effort in production; stub it out so the
   // connect test stays about the gating, not the webhook machinery.
   jest

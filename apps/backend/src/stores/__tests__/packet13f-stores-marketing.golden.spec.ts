@@ -1,4 +1,4 @@
-import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { attachSqlFake, installTenantContext, withSqlWriteFallback } from '../../testing/sql-fake';
 installTenantContext();
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
@@ -115,10 +115,7 @@ const expectGolden = (a: unknown, b: unknown) =>
 // ── Stores ─────────────────────────────────────────────────────
 
 function storesService(prisma: any, database?: any, flags?: any) {
-  return new StoresService({} as never, {} as never,
-    undefined, undefined, undefined, undefined, undefined, undefined,
-    database, flags,
-  );
+  return new StoresService({} as never, {} as never, undefined, undefined, undefined, undefined, undefined, undefined, withSqlWriteFallback(database, prisma) as never, flags);
 }
 
 const failureRow = {
@@ -304,12 +301,12 @@ describe('packet13f stores golden', () => {
     // intake helpers use prisma.storeWebhookFailure.count/findFirst
     prisma.storeWebhookFailure.findFirst = jest.fn().mockResolvedValue(null);
 
-    const distOff = new DistributionService(new StoreAvailabilityService());
+    const distOff = new DistributionService(new StoreAvailabilityService(), attachSqlFake(prisma) as never);
     const goldenAvail = await distOff.getAvailability('prod-1');
     const goldenRules = await distOff.listRules('store-1');
-    const failOff = new WebhookFailuresService({} as never, {} as never);
+    const failOff = new WebhookFailuresService({} as never, {} as never, attachSqlFake(prisma) as never);
     const goldenFailures = await failOff.listFailures('store-1', { status: 'OPEN' });
-    const healthOff = new StoreWebhookHealthService({} as never);
+    const healthOff = new StoreWebhookHealthService({} as never, attachSqlFake(prisma) as never);
     const goldenHealth = await healthOff.getHealth('store-1');
 
     const { database, calls } = makeDb((sql) => {
@@ -357,19 +354,15 @@ describe('packet13f stores golden', () => {
       if (sql.includes('"StoreSyncIssue"')) return [];
       return [];
     });
-    const distOn = new DistributionService(new StoreAvailabilityService(), database as never,
-      enabled('stores.reads'),
-    );
+    const distOn = new DistributionService(new StoreAvailabilityService(), withSqlWriteFallback(database, prisma) as never, enabled('stores.reads'));
     expectGolden(await inTenant(() => distOn.getAvailability('prod-1')), goldenAvail);
     expectGolden(await inTenant(() => distOn.listRules('store-1')), goldenRules);
-    const failOn = new WebhookFailuresService({} as never, {} as never, database as never, enabled('stores.reads'),
-    );
+    const failOn = new WebhookFailuresService({} as never, {} as never, withSqlWriteFallback(database, prisma) as never, enabled('stores.reads'));
     expectGolden(
       await inTenant(() => failOn.listFailures('store-1', { status: 'OPEN' })),
       goldenFailures,
     );
-    const healthOn = new StoreWebhookHealthService({} as never, database as never, enabled('stores.reads'),
-    );
+    const healthOn = new StoreWebhookHealthService({} as never, withSqlWriteFallback(database, prisma) as never, enabled('stores.reads'));
     expectGolden(await inTenant(() => healthOn.getHealth('store-1')), goldenHealth);
     assertSafeSql(calls);
 
@@ -413,10 +406,8 @@ const prismaCampaign = {
 };
 
 function connectionsService(prisma: any, database?: any, flags?: any) {
-  return new MarketingConnectionsService(
-    prisma, {} as never, {} as never, {} as never,
-    undefined, undefined, database, flags,
-  );
+  const db = database ?? (flags ? undefined : attachSqlFake(prisma));
+  return new MarketingConnectionsService(prisma, {} as never, {} as never, {} as never, undefined, undefined, (db ? withSqlWriteFallback(db, prisma) : undefined) as never, flags);
 }
 
 describe('packet13f marketing golden', () => {
@@ -425,13 +416,14 @@ describe('packet13f marketing golden', () => {
       marketingConnection: {
         findMany: jest.fn().mockResolvedValue([{
           ...connectionRow, accessTokenEnc: 'SECRET', refreshTokenEnc: 'SECRET2',
-          platform: platformRow, _count: { adAccounts: 1 },
+          platform: platformRow, _count: { adAccounts: 1 }, adAccountsCount: 1,
         }]),
         findFirst: jest.fn().mockResolvedValue({
           ...connectionRow, accessTokenEnc: 'SECRET', refreshTokenEnc: null,
           platform: platformRow, adAccounts: [adAccountRow],
         }),
       },
+      marketingPlatform: { findMany: jest.fn().mockResolvedValue([platformRow]) },
       adAccount: {
         findMany: jest.fn().mockResolvedValue([{
           ...adAccountRow,
@@ -440,6 +432,7 @@ describe('packet13f marketing golden', () => {
             createdAt: CREATED, platform: platformRow,
           },
           _count: { campaigns: 1, fundingEntries: 0, payments: 0 },
+          campaignsCount: 1, fundingCount: 0, paymentsCount: 0,
           syncStatus: null,
         }]),
         count: jest.fn().mockResolvedValue(1),
@@ -457,6 +450,7 @@ describe('packet13f marketing golden', () => {
           ...prismaCampaign,
           adAccount: { id: 'acc-1', name: 'Main', providerAccountId: 'act_1' },
           _count: { adSets: 0, orderAttributions: 2 },
+          adSetsCount: 0, attributionsCount: 2,
         }]),
         count: jest.fn().mockResolvedValue(1),
         findFirst: jest.fn().mockResolvedValue({
@@ -624,6 +618,11 @@ describe('packet13f marketing golden', () => {
         }]),
         count: jest.fn().mockResolvedValue(1),
       },
+      marketingFundingLedger: {
+        findMany: jest.fn().mockResolvedValue([
+          dec(ledger, ['receivedAmount', 'remainingAmount', 'effectiveRate', 'consumedAmount']),
+        ]),
+      },
       marketingPayment: {
         findMany: jest.fn(async (args: any) =>
           args?.select
@@ -690,13 +689,9 @@ describe('packet13f marketing golden', () => {
       if (sql.includes('"AdAccount"')) return [adAccountRow];
       return [];
     });
-    const fundingOn = new MarketingFundingService(
-      prisma, {} as never, database as never, enabled('marketing.reads'),
-    );
+    const fundingOn = new MarketingFundingService(prisma, {} as never, withSqlWriteFallback(database, prisma) as never, enabled('marketing.reads'));
     expectGolden(await inTenant(() => fundingOn.list(1, 20)), goldenFunding);
-    const paymentOn = new MarketingPaymentService(
-      prisma, {} as never, database as never, enabled('marketing.reads'),
-    );
+    const paymentOn = new MarketingPaymentService(prisma, {} as never, withSqlWriteFallback(database, prisma) as never, enabled('marketing.reads'));
     expectGolden(await inTenant(() => paymentOn.list(1, 20)), goldenPayments);
     expectGolden(await inTenant(() => paymentOn.getById('pay-1')), goldenPayment);
     expectGolden(await inTenant(() => paymentOn.creditDuePosition()), goldenCredit);
@@ -766,14 +761,9 @@ describe('packet13f marketing golden', () => {
       if (sql.includes('"OrderAttribution"')) return [];
       return [];
     });
-    const attrOn = new MarketingAttributionService(
-      prisma, database as never, enabled('marketing.reads'),
-    );
+    const attrOn = new MarketingAttributionService(prisma, withSqlWriteFallback(database, prisma) as never, enabled('marketing.reads'));
     expectGolden(await inTenant(() => attrOn.listCampaignAliases()), goldenAliases);
-    const entOn = new MarketingEntitiesService(
-      prisma, {} as never, {} as never, database as never,
-      enabled('marketing.reads'),
-    );
+    const entOn = new MarketingEntitiesService(prisma, {} as never, {} as never, withSqlWriteFallback(database, prisma) as never, enabled('marketing.reads'));
     expectGolden(
       await inTenant(() => entOn.listAssignments('campaign', 'camp-1')),
       goldenAssignments,
@@ -787,7 +777,7 @@ describe('packet13f marketing golden', () => {
     expect(calls.some((c) => c.sql.includes('"MarketingConnection"'))).toBe(false);
   });
 
-  it('flag matrix: off / master-off / cohort mismatch = Prisma; on without DB throws', async () => {
+  it('flag matrix: off / master-off / cohort mismatch still pinned SQL; on without DB throws', async () => {
     const prisma: any = {
       marketingConnection: {
         findMany: jest.fn().mockResolvedValue([]),
@@ -806,8 +796,7 @@ describe('packet13f marketing golden', () => {
       const svc = connectionsService(prisma, database, flags);
       await inTenant(() => svc.list());
     }
-    expect(prisma.marketingConnection.findMany).toHaveBeenCalledTimes(3);
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalledTimes(3);
 
     const noDb = connectionsService(prisma, undefined, enabled('marketing.reads'));
     await expect(inTenant(() => noDb.list())).rejects.toThrow(

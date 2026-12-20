@@ -1,3 +1,38 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
+
+// SQL stock reads select `stock AS "managedStockQuantity"`; Prisma-era
+// fixtures stage only { id } (in-stock by omission) or the ERP row via
+// product.findUnique. Patch Product/ProductVariant rows at the SQL
+// boundary so omission means in-stock and a staged managed quantity
+// lands in the stock column the repository reads.
+function stockAwareDatabase(prisma: any): any {
+  const db = attachSqlFake(prisma);
+  if (!db || db.__stockAware) return db;
+  const orig = db.withTenant.bind(db);
+  db.withTenant = async (tid: string, fn: any, opts?: any) =>
+    orig(tid, async (tx: any) => fn({
+      ...tx,
+      query: async (sql: string, params?: any) => {
+        const rows = await tx.query(sql, params);
+        if (Array.isArray(rows) && /FROM "(Product|ProductVariant)"/.test(sql)) {
+          for (const r of rows) {
+            if (!r || typeof r !== 'object') continue;
+            if (r.stock == null && r.managedStockQuantity != null) r.stock = r.managedStockQuantity;
+            if (r.managedStockQuantity == null && r.stock != null) r.managedStockQuantity = r.stock;
+            // Product row with no availability mode staged = in-stock
+            // by omission (the fake synthesises managedStockQuantity 0).
+            if (/FROM "Product"/.test(sql) && r.availabilityMode == null && !(r.managedStockQuantity > 0)) {
+              r.stock = 999; r.managedStockQuantity = 999; r.availabilityMode = 'ALWAYS_IN_STOCK';
+            }
+          }
+        }
+        return rows;
+      },
+    }), opts);
+  db.__stockAware = true;
+  return db;
+}
 /**
  * Status-direction suite (Boss directives 2026-11-23 + 2026-11-24):
  *
@@ -56,7 +91,7 @@ function seedExisting(prisma: any, currentStatus: string, total = 500) {
   prisma.storeOrderMapping.findUnique.mockResolvedValue({
     orderId: 'ord-1',
     externalOrderId: 'ext-2',
-    order: { status: { name: currentStatus }, total },
+    order: { status: { name: currentStatus }, total }, orderStatusName: currentStatus, orderTotal: total,
   });
   // No per-store DB row → the STORE_STATUS_MAP fallback runs (the path
   // the override lives on).
@@ -71,11 +106,7 @@ function buildIngest(prisma: any, updateStatus: jest.Mock) {
     fireExternalStorePurchase: jest.fn().mockResolvedValue(undefined),
   };
   const runs = mockRuns();
-  const svc = new StoreOrderIngestService(orders as any,
-    runs,
-    { providerFor: jest.fn() } as any,
-    { storeWithSecrets: jest.fn() } as any,
-  );
+  const svc = new StoreOrderIngestService(orders as any, runs, { providerFor: jest.fn() } as any, { storeWithSecrets: jest.fn() } as any, undefined, undefined, stockAwareDatabase(prisma) as never);
   return { svc, orders, runs };
 }
 
@@ -204,7 +235,7 @@ describe('existing orders — store-side status updates are OFF (Boss 2026-11-24
     // The mapping mirror still refreshes (write-only bookkeeping).
     expect(prisma.storeOrderMapping.update).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { storeId_externalOrderId: { storeId: 's1', externalOrderId: 'ext-2' } },
+        where: { storeId: 's1', externalOrderId: 'ext-2' },
         data: expect.objectContaining({ lastExternalStatus: 'completed' }),
       }),
     );

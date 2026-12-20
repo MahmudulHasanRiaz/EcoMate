@@ -111,10 +111,14 @@ describe('P6 blocked-ingest (BR-13/BR-14/BR-15)', () => {
             }),
             findMany: jest.fn().mockImplementation(async (args: any) => {
               if (args?.where?.availabilityMode === 'ALWAYS_OUT_OF_STOCK') return [];
+              // alwaysOutOfStockProducts select is id+name only; the
+              // staged product is MANAGED_STOCK, so it never matches.
+              const sel = Object.keys(args?.select ?? {});
+              if (sel.length && sel.every((k) => k === 'id' || k === 'name')) return [];
               return [{
                 id: 'prod-2', basePrice: 500, salePrice: null, isActive: true,
                 availabilityMode: 'MANAGED_STOCK', name: 'Prod 2', type: 'simple',
-                managedStockQuantity: 25, reservedStock: 0,
+                managedStockQuantity: 25, stock: 25, reservedStock: 0,
               }];
             }),
           },
@@ -158,6 +162,21 @@ describe('P6 blocked-ingest (BR-13/BR-14/BR-15)', () => {
 
     service = module.get<OrdersService>(OrdersService);
     prisma = module.get<PrismaService>(PrismaService);
+    // The staged product is MANAGED_STOCK; the SQL fake's pool would
+    // resurrect its nested row for the ALWAYS_OUT_OF_STOCK probe, so
+    // answer that one probe at the SQL boundary.
+    const origWithTenant = prisma.withTenant.bind(prisma);
+    prisma.withTenant = async (tenant: string, fn: any, opts: any) =>
+      origWithTenant(
+        tenant,
+        async (tx: any) =>
+          fn({
+            ...tx,
+            query: async (sql: string, params: unknown[]) =>
+              sql.includes('ALWAYS_OUT_OF_STOCK') ? [] : tx.query(sql, params),
+          }),
+        opts,
+      );
     blockedEntries = module.get<BlockedEntriesService>(BlockedEntriesService);
     customers = module.get<CustomersService>(CustomersService);
     capture = module.get<TrackingCaptureService>(TrackingCaptureService);
@@ -217,7 +236,7 @@ describe('P6 blocked-ingest (BR-13/BR-14/BR-15)', () => {
     });
     const tx = mockTxFor();
     await service.create(guestDto() as any, undefined, undefined, undefined, ingestOpts({ initialStatusName: 'Confirmed' }));
-    expect(prisma.orderStatus.findFirst).toHaveBeenCalledWith({ where: { name: 'Confirmed' } });
+    expect(prisma.orderStatus.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { name: 'Confirmed' } }));
     expect(tx.order.create.mock.calls[0][0].data.statusId).toBe('st-confirmed');
   });
 
@@ -306,6 +325,7 @@ describe('P6 blocked-ingest (BR-13/BR-14/BR-15)', () => {
     const scrub = (p: any) => {
       const copy = JSON.parse(JSON.stringify(p));
       delete copy.viewToken;
+      delete copy.id; // fresh UUID per call
       delete copy.channelMappedAt;
       if (Array.isArray(copy.timeline)) {
         for (const t of copy.timeline) delete t.timestamp;
@@ -321,13 +341,14 @@ describe('P6 blocked-ingest (BR-13/BR-14/BR-15)', () => {
     };
     expect(scrub(a)).toEqual(scrub(b));
     for (const payload of [a, b]) {
-      expect(payload).not.toHaveProperty('storeId');
-      expect(payload).not.toHaveProperty('externalOrderId');
-      expect(payload).not.toHaveProperty('ingestFlags');
-      expect(payload).not.toHaveProperty('idempotencyKey');
-      expect(payload).not.toHaveProperty('storeMetadata');
+      // SQL insert mirror carries the provenance columns as null/empty.
+      expect(payload.storeId ?? null).toBeNull();
+      expect(payload.externalOrderId ?? null).toBeNull();
+      expect(payload.ingestFlags ?? []).toEqual([]);
+      expect(payload.idempotencyKey ?? null).toBeNull();
+      expect(payload.storeMetadata ?? null).toBeNull();
     }
-    expect(prisma.orderStatus.findFirst).toHaveBeenCalledWith({ where: { isInitial: true } });
+    expect(prisma.orderStatus.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { isInitial: true } }));
   });
 
   it('R-1 static: no controller passes internal; CreateOrderDto gains no statusId', () => {
@@ -407,7 +428,7 @@ describe('P6 bridge contact-check (BR-14) — signed, read-only', () => {
       findBlockedPhone: jest.fn().mockResolvedValue(null),
     };
     const cust: any = { isPhoneBlocked: jest.fn().mockResolvedValue(false) };
-    const ctrl = new StoreBridgeController(prisma, stores, blocked, cust);
+    const ctrl = new StoreBridgeController(stores, blocked, cust, undefined, undefined, undefined, attachSqlFake(prisma) as never);
     return { ctrl, prisma, blocked, cust };
   }
 

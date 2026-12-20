@@ -10,7 +10,7 @@ import {
   StoresCredentialsDrizzleRepository,
   storesDrizzleCredentials,
 } from './stores-credentials-drizzle.repository';
-import { runWithTenant } from '../tenancy/tenant-context';
+import { runWithTenant, tenantStorage } from '../tenancy/tenant-context';
 
 const TENANT = '11111111-2222-4333-8444-555555555555';
 const SENTINEL = 'SENTINEL-CIPHERTEXT-DO-NOT-LEAK';
@@ -34,8 +34,15 @@ function fakeDb(rows: unknown[] = []) {
 describe('storesDrizzleCredentials selector', () => {
   const repo = new StoresCredentialsDrizzleRepository(fakeDb().database);
 
-  it('no flags wired -> Prisma (null)', () => {
-    expect(storesDrizzleCredentials(undefined, repo)).toBeNull();
+  it('no flags wired -> still pinned SQL repository + tenant', () => {
+    const sel = storesDrizzleCredentials(undefined, repo);
+    expect(sel.repository).toBe(repo);
+    expect(sel.tenantId).toBeTruthy();
+    tenantStorage.exit(() => {
+      expect(() => storesDrizzleCredentials(undefined, repo)).toThrow(
+        /Tenant context is required/,
+      );
+    });
   });
 
 

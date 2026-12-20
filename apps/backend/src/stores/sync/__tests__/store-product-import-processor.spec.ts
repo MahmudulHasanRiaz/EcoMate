@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 /**
  * Product-import processors (§10.2–10.3, R5).
  *
@@ -97,7 +99,6 @@ function makePageProcessor(overrides: Record<string, any> = {}) {
     serializeStore: jest.fn((_storeId: string, fn: () => unknown) => fn()),
   };
   const processor = new StoreProductImportProcessor(
-    {} as any,
     imports as any,
     runs as any,
     queues as any,
@@ -388,12 +389,7 @@ describe('StoreProductImportImagesProcessor (R5)', () => {
     const queues = {
       serializeStore: jest.fn((_storeId: string, fn: () => unknown) => fn()),
     };
-    const processor = new StoreProductImportImagesProcessor(
-      prisma as any,
-      media as any,
-      runs as any,
-      queues as any,
-    );
+    const processor = new StoreProductImportImagesProcessor(media as any, runs as any, queues as any, undefined, attachSqlFake(prisma) as never);
     return { processor, prisma, media, runs };
   }
 

@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 /**
  * Truthfulness fixes: overrides external values (human-readable, honest
  * null), issue dedupe + UUID/hash stripping, resolve/ignore note.
@@ -74,7 +76,7 @@ describe('issue message hygiene', () => {
 });
 
 function controller(prisma: any) {
-  return new SyncOpsController({} as any, {} as any, {} as any, {} as any);
+  return new SyncOpsController({} as any, {} as any, {} as any, {} as any, attachSqlFake(prisma) as never);
 }
 
 describe('SyncOpsController issues/overrides', () => {

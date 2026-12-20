@@ -66,9 +66,9 @@ describe('StoreLocationsService', () => {
       await expect(service.findOnePublic('a2')).rejects.toBeInstanceOf(
         NotFoundException,
       );
-      expect(prisma.storeLocation.findFirst).toHaveBeenCalledWith({
-        where: { id: 'a2', isActive: true },
-      });
+      expect(prisma.storeLocation.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 'a2', isActive: true } }),
+      );
     });
   });
 

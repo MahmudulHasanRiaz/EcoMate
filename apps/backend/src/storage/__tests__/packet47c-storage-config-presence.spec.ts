@@ -1,7 +1,7 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
 installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
-import { runWithTenant } from '../../tenancy/tenant-context';
+import { runWithTenant, tenantStorage } from '../../tenancy/tenant-context';
 import {
   STORAGE_CONFIG_PRESENCE_KEYS,
   StorageConfigPresenceDrizzleRepository,
@@ -91,9 +91,13 @@ function makeRepo(rows: unknown[] = [presenceRow]) {
 describe('packet47-C storage.config-presence selector', () => {
 
 
-  it('context-less stays Prisma even with flag ON', () => {
+  it('context-less throws (pinned SQL, no Prisma fallback)', () => {
     const { repo } = makeRepo();
-    expect(selectStorageConfigPresence(makeFlags(true), repo)).toBeNull();
+    tenantStorage.exit(() => {
+      expect(() => selectStorageConfigPresence(makeFlags(true), repo)).toThrow(
+        /Tenant context required/,
+      );
+    });
   });
 
   it('flag ON + context selects; enabled-but-unwired throws', () => {

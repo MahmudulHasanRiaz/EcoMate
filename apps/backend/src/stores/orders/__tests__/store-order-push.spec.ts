@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 /**
  * P7 order-status-push suite (§8.6, BR-17).
  *
@@ -68,7 +70,7 @@ function buildPush(prisma: any, provider: any, queues?: any) {
   const q = queues ?? mockQueues();
   const registry = { providerFor: jest.fn().mockReturnValue(provider) };
   const stores = mockStores();
-  const svc = new StoreOrderPushService(registry as any, runs, q, stores);
+  const svc = new StoreOrderPushService(registry as any, runs, q, stores, attachSqlFake(prisma) as never);
   return { svc, runs, queues: q, registry, stores };
 }
 
