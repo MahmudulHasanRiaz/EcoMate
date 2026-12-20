@@ -140,6 +140,8 @@ describe('feature-content', () => {
         'feed_meta',
         'feed_google',
         'feed_tiktok',
+        // Store migration (Boss 2026-12-21): explicit-only add-on.
+        'store_migration',
       ].sort(),
     );
   });
