@@ -117,6 +117,9 @@ function flattenRow(input: Row): Row {
         if (out[k2] === undefined) out[k2] = v2;
         out[`${key}__${k2}`] = v2;
         out[`${key}_${k2}`] = v2;
+        if (v2 && typeof v2 === 'object' && !(v2 instanceof Date) && !Array.isArray(v2))
+          for (const [k3, v3] of Object.entries(v2 as Row))
+            out[`${key}__${k2}__${k3}`] = v3;
       }
       // Nested relation fixture { status: { id } } implies the FK.
       if ((value as Row).id !== undefined && out[`${key}Id`] === undefined)
@@ -162,8 +165,19 @@ export function makeSqlDatabase(prisma: any): any {
   let txDelegates: any = undefined;
   let seq = 0;
 
-  const delegate = (table: string): any =>
-    txDelegates?.[delegateName(table)] ?? prisma?.[delegateName(table)];
+  const delegate = (table: string): any => {
+    const name = delegateName(table);
+    const txD = txDelegates?.[name];
+    const baseD = prisma?.[name];
+    if (!txD || txD === baseD) return baseD ?? txD;
+    if (!baseD) return txD;
+    // Tx double may only stub some methods (e.g. packingLock
+    // deleteMany); fall back per-method to the prisma fixture.
+    return new Proxy(txD, {
+      get: (target, prop) =>
+        prop in target ? target[prop] : baseD[prop],
+    });
+  };
 
   // Reads: the spec's prisma fixture is authoritative; the
   // $transaction tx fake is often a narrower in-memory double
@@ -263,6 +277,7 @@ export function makeSqlDatabase(prisma: any): any {
     orderstatus: ['status', 'orderstatus', 'statuses'],
     product: ['product', 'products', 'prod'],
     productvariant: ['variant', 'variants', 'productvariant'],
+    productvariantattributevalue: ['attributevalues', 'productvariantattributevalue'],
     customerprofile: ['customer', 'customerprofile', 'profile'],
     employee: ['employee', 'employees', 'assignee', 'assignedto'],
     user: ['user', 'userprofile', 'profile', 'performedbyuser'],
@@ -301,7 +316,12 @@ export function makeSqlDatabase(prisma: any): any {
     let m: RegExpExecArray | null;
     while ((m = aliasRe.exec(sql))) {
       const [, col, cast, alias] = m;
-      if (row[alias] === undefined && row[col] !== undefined) row[alias] = row[col];
+      if (
+        row[alias] === undefined &&
+        row[col] !== undefined &&
+        !(col === 'id' && alias.includes('__'))
+      )
+        row[alias] = row[col];
       if (cast && row[alias] !== undefined && row[alias] !== null) {
         const v = row[alias];
         if (v instanceof Date)
@@ -313,6 +333,47 @@ export function makeSqlDatabase(prisma: any): any {
         else if (typeof v === 'object' && typeof v.toString === 'function')
           row[alias] = v.toString();
       }
+    }
+    for (const alias of [...sql.matchAll(/\bAS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/gi)].map((x) => x[1])) {
+      if (row[alias] !== undefined) continue;
+      const keys = Object.keys(row);
+      let hit = keys.find((k) => k.endsWith(`__${alias}`));
+      if (!hit && alias.includes('__')) {
+        const [prefix, ...rest] = alias.split('__');
+        const field = rest.join('__');
+        const synonyms: Record<string, string[]> = {
+          lock: ['packinglock', 'lock'],
+          emp: ['employee', 'emp'],
+          packer: ['packer'],
+          assignee: ['assignee'],
+          status: ['status'],
+        };
+        const wanted = synonyms[prefix.toLowerCase()] ?? [prefix.toLowerCase()];
+        const candidates = keys.filter((k) =>
+          k.toLowerCase().endsWith(`__${field.toLowerCase()}`),
+        );
+        hit =
+          candidates.find((k) =>
+            wanted.some((w) => k.toLowerCase().includes(w)),
+          ) ?? (candidates.length === 1 ? candidates[0] : undefined);
+      }
+      if (!hit) {
+        const camel = alias.match(
+          /^(lock|status|packer|emp|assignee)([A-Z].*)$/,
+        );
+        if (camel) {
+          const field =
+            camel[2].charAt(0).toLowerCase() + camel[2].slice(1);
+          const candidates = keys.filter((k) =>
+            k.toLowerCase().endsWith(`__${field.toLowerCase()}`),
+          );
+          hit =
+            candidates.find((k) =>
+              k.toLowerCase().includes(camel[1].toLowerCase()),
+            ) ?? (candidates.length === 1 ? candidates[0] : undefined);
+        }
+      }
+      if (hit) row[alias] = row[hit];
     }
     const castAliasRe = /\)::text\s+AS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/gi;
     while ((m = castAliasRe.exec(sql))) {
@@ -410,8 +471,10 @@ export function makeSqlDatabase(prisma: any): any {
     const single = isSingleQuery(sql, params);
     const method = /\bGROUP BY\b/i.test(sql)
       ? 'groupBy'
-      : /\bcount\s*\(/i.test(sql) && !/\b(sum|avg|min|max)\s*\(/i.test(sql)
-        ? 'count'
+      : /\bcount\s*\([^)]*\)\s+FILTER\b/i.test(sql)
+        ? 'aggregate'
+        : /\bcount\s*\(/i.test(sql) && !/\b(sum|avg|min|max)\s*\(/i.test(sql)
+          ? 'count'
         : /\b(sum|avg|min|max)\s*\(/i.test(sql)
           ? 'aggregate'
           : single
@@ -473,6 +536,15 @@ export function makeSqlDatabase(prisma: any): any {
     const methods = single
       ? ['findFirst', 'findUnique', 'findFirstOrThrow', 'findUniqueOrThrow', 'findMany']
       : ['findMany', 'findFirst', 'findUnique', 'findFirstOrThrow', 'findUniqueOrThrow'];
+    if (!single) {
+      const fm = await readDelegate(table, 'findMany', { where });
+      if (fm.found && Array.isArray(fm.value)) {
+        for (const r of fm.value) addToPool(r, undefined, table);
+        const rows = (fm.value as Row[]).map((r) => flattenRow(r));
+        if (!rows.length) (rows as any).__fixtureEmpty = true;
+        return rows;
+      }
+    }
     // findFirst-only fakes + WHERE name IN (...): collect per value.
     const inEntry = Object.entries(where).find(
       ([, v]) => v && typeof v === 'object' && Array.isArray((v as Row).in),
@@ -519,11 +591,20 @@ export function makeSqlDatabase(prisma: any): any {
 
   function whereObject(sql: string, params: unknown[]): Row {
     const where: Row = {};
-    for (const [col, value] of equalities(sql, params))
-      if (col !== 'tenantId') where[col] = asDateIfIso(value);
-    const wherePart = sql.split(/\bWHERE\b/i)[1] ?? '';
+    for (const [col, value] of equalities(sql, params)) {
+      if (col === 'tenantId') continue;
+      const v = asDateIfIso(value);
+      if (where[col] === undefined) where[col] = v;
+      else if (JSON.stringify(where[col]) !== JSON.stringify(v)) {
+        const cur = where[col] as Row;
+        if (cur && typeof cur === 'object' && Array.isArray(cur.in))
+          cur.in.push(v);
+        else where[col] = { in: [where[col], v] };
+      }
+    }
+    const wherePart = sql.slice(Math.max(0, sql.search(/\bWHERE\b/i)));
     let m: RegExpExecArray | null;
-    const cmpRe = /\"?([A-Za-z_][A-Za-z0-9_]*)\"?\s*(>=|<=|>|<)\s*\$(\d+)/g;
+    const cmpRe = /\"?([A-Za-z_][A-Za-z0-9_]*)\"?\s*(>=|<=|>|<)\s*\(?\$(\d+)/g;
     const opMap: Record<string, string> = { '>=': 'gte', '<=': 'lte', '>': 'gt', '<': 'lt' };
     while ((m = cmpRe.exec(wherePart))) {
       const col = m[1] === 'tenant_id' ? 'tenantId' : m[1];
@@ -559,9 +640,27 @@ export function makeSqlDatabase(prisma: any): any {
     const nullRe = /\"?([A-Za-z_][A-Za-z0-9_]*)\"?\s+IS\s+(NOT\s+)?NULL/gi;
     while ((m = nullRe.exec(wherePart))) {
       const col = m[1] === 'tenant_id' ? 'tenantId' : m[1];
-      if (col !== 'tenantId' && where[col] === undefined)
+      if (col === 'tenantId') continue;
+      if (where[col] === undefined)
         where[col] = m[2] ? { not: null } : null;
+      else if (m[2] && where[col] && typeof where[col] === 'object')
+        (where[col] as Row).not = null;
     }
+    // col ILIKE $n with %term% param -> Prisma contains/insensitive;
+    // several ILIKE cols OR-ed together -> where.OR.
+    const ilikeRe =
+      /(?:\w+\.)?"?([A-Za-z_][A-Za-z0-9_]*)"?\s+ILIKE\s+\$(\d+)/gi;
+    const ilikes: Array<[string, string]> = [];
+    while ((m = ilikeRe.exec(wherePart))) {
+      const raw = String(params[Number(m[2]) - 1] ?? '');
+      ilikes.push([m[1], raw.replace(/^%|%$/g, '').replace(/\\([%_\\])/g, '$1')]);
+    }
+    if (ilikes.length === 1)
+      where[ilikes[0][0]] = { contains: ilikes[0][1], mode: 'insensitive' };
+    else if (ilikes.length > 1)
+      where.OR = ilikes.map(([col, term]) => ({
+        [col]: { contains: term, mode: 'insensitive' },
+      }));
     const inRe = /\"?([A-Za-z_][A-Za-z0-9_]*)\"?\s+IN\s*\(([^)]*)\)/gi;
     while ((m = inRe.exec(wherePart))) {
       const col = m[1] === 'tenant_id' ? 'tenantId' : m[1];
@@ -576,7 +675,7 @@ export function makeSqlDatabase(prisma: any): any {
     const out: Array<[string, any]> = [];
     const re = /"?([A-Za-z_][A-Za-z0-9_]*)"?\s*=\s*\$(\d+)/g;
     let m: RegExpExecArray | null;
-    const wherePart = sql.split(/\bWHERE\b/i)[1] ?? '';
+    const wherePart = sql.slice(Math.max(0, sql.search(/\bWHERE\b/i)));
     while ((m = re.exec(wherePart))) {
       const col = m[1] === 'tenant_id' ? 'tenantId' : m[1];
       out.push([col, params[Number(m[2]) - 1]]);
@@ -771,9 +870,11 @@ export function makeSqlDatabase(prisma: any): any {
     let rows =
       fixture && fixture.length
         ? fixture
-        : storeRows(table).length
-          ? storeRows(table).map((r) => ({ ...r }))
-          : (fixture ?? []);
+        : (fixture as any)?.__fixtureEmpty
+          ? []
+          : storeRows(table).length
+            ? storeRows(table).map((r) => ({ ...r }))
+            : (fixture ?? []);
     if (!rows.length && pool.length) {
       // Child/relation rows that only exist nested in a fixture
       // (order.status, order.items) answer by equality / IN / ANY.
@@ -794,6 +895,13 @@ export function makeSqlDatabase(prisma: any): any {
       if (conds.length)
         rows = pool.filter(
           (r) =>
+            // Top-level fixture rows of this same table must not
+            // resurrect when the findMany fixture is explicitly
+            // empty; only nested relation rows answer child queries.
+            !(
+              r.__poolParentKey === undefined &&
+              String(r.__poolKey ?? '').toLowerCase() === table.toLowerCase()
+            ) &&
             poolKeyMatches(r, table) &&
             conds.every(
             ([col, vals]) =>
@@ -876,7 +984,9 @@ export function makeSqlDatabase(prisma: any): any {
         const token = tuple[i] ?? '';
         const p = token.match(/\$(\d+)/);
         if (p) row[col === 'tenant_id' ? 'tenantId' : col] = params[Number(p[1]) - 1];
-        else if (/^'.*'$/.test(token)) row[col] = token.slice(1, -1);
+        else if (/^'([^']*)'(::.*)?$/.test(token))
+          row[col] = token.match(/^'([^']*)'/)![1];
+        else if (/now\(\)|CURRENT_TIMESTAMP/i.test(token)) row[col] = new Date();
         else if (/^(true|false)$/i.test(token)) row[col] = /^true$/i.test(token);
         else if (/^-?\d+(\.\d+)?$/.test(token)) row[col] = Number(token);
         else if (/^NULL$/i.test(token)) row[col] = null;

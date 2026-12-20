@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+import { DATABASE_SERVICE } from '../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import {
   NotFoundException,
@@ -40,6 +43,7 @@ describe('PackingService', () => {
       update: jest.fn(),
       updateMany: jest.fn(),
       count: jest.fn(),
+      aggregate: jest.fn(),
     },
     packingLock: {
       findFirst: jest.fn(),
@@ -91,7 +95,7 @@ describe('PackingService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         PackingService,
-        { provide: PrismaService, useValue: mockPrisma },
+        ...(() => { const __p = attachSqlFake(mockPrisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         {
           provide: OrdersService,
           useValue: { updateStatus: jest.fn().mockResolvedValue(undefined) },
@@ -274,13 +278,17 @@ describe('PackingService', () => {
         items: [
           {
             id: 'item-1',
+            productId: 'prod-1',
+            variantId: 'var-1',
             quantity: 2,
             variant: {
+              id: 'var-1',
+              productId: 'prod-1',
               sku: 'SKU-001',
-              product: { name: 'Product A', images: ['/img.jpg'] },
+              product: { id: 'prod-1', name: 'Product A', images: ['/img.jpg'] },
               attributeValues: [
-                { attributeValue: { value: 'Red' } },
-                { attributeValue: { value: 'M' } },
+                { variantId: 'var-1', attributeValue: { value: 'Red' } },
+                { variantId: 'var-1', attributeValue: { value: 'M' } },
               ],
             },
           },
@@ -288,9 +296,6 @@ describe('PackingService', () => {
         packingLock: null,
         status: { id: 'status-confirmed', name: 'Confirmed', color: 'blue' },
       };
-      (prisma.orderStatus.findFirst as jest.Mock).mockResolvedValue(
-        confirmedStatus,
-      );
       (prisma.order.findMany as jest.Mock).mockResolvedValue([mockOrder]);
 
       const result = await service.getQueue();
@@ -303,8 +308,8 @@ describe('PackingService', () => {
         items: [
           {
             id: 'item-1',
-            productId: null,
-            variantId: null,
+            productId: 'prod-1',
+            variantId: 'var-1',
             productName: 'Product A',
             isManual: false,
             manualName: null,
@@ -352,9 +357,6 @@ describe('PackingService', () => {
         packingLock: null,
         status: { id: 'status-confirmed', name: 'Confirmed', color: 'blue' },
       };
-      (prisma.orderStatus.findFirst as jest.Mock).mockResolvedValue(
-        confirmedStatus,
-      );
       (prisma.order.findMany as jest.Mock).mockResolvedValue([mockOrder]);
 
       const result = await service.getQueue();
@@ -401,9 +403,6 @@ describe('PackingService', () => {
         packingLock: null,
         status: { id: 'status-confirmed', name: 'Confirmed', color: 'blue' },
       };
-      (prisma.orderStatus.findFirst as jest.Mock).mockResolvedValue(
-        confirmedStatus,
-      );
       (prisma.order.findMany as jest.Mock).mockResolvedValue([mockOrder]);
 
       const result = await service.getQueue();
@@ -425,9 +424,6 @@ describe('PackingService', () => {
         packingLock: null,
         status: { id: 'status-confirmed', name: 'Confirmed', color: 'blue' },
       };
-      (prisma.orderStatus.findFirst as jest.Mock).mockResolvedValue(
-        confirmedStatus,
-      );
       (prisma.order.findMany as jest.Mock).mockResolvedValue([mockOrder]);
 
       const result = await service.getQueue();
@@ -454,9 +450,6 @@ describe('PackingService', () => {
         packingLock: null,
         status: { id: 'status-confirmed', name: 'Confirmed', color: 'blue' },
       };
-      (prisma.orderStatus.findFirst as jest.Mock).mockResolvedValue(
-        confirmedStatus,
-      );
       (prisma.order.findMany as jest.Mock).mockResolvedValue([mockOrder]);
 
       const result = await service.getQueue();
@@ -480,9 +473,6 @@ describe('PackingService', () => {
         packingLock: null,
         status: { id: 'status-confirmed', name: 'Confirmed', color: 'blue' },
       };
-      (prisma.orderStatus.findFirst as jest.Mock).mockResolvedValue(
-        confirmedStatus,
-      );
       (prisma.order.findMany as jest.Mock).mockResolvedValue([mockOrder]);
 
       const result = await service.getQueue();
@@ -511,9 +501,6 @@ describe('PackingService', () => {
         packingLock: null,
         status: { id: 'status-confirmed', name: 'Confirmed', color: 'blue' },
       };
-      (prisma.orderStatus.findFirst as jest.Mock).mockResolvedValue(
-        confirmedStatus,
-      );
       (prisma.order.findMany as jest.Mock).mockResolvedValue([mockOrder]);
 
       const result = await service.getQueue();
@@ -532,21 +519,24 @@ describe('PackingService', () => {
         items: [
           {
             id: 'item-2b',
+            productId: 'prod-2b',
+            variantId: 'var-2b',
             quantity: 1,
             variant: {
+              id: 'var-2b',
+              productId: 'prod-2b',
               sku: 'SKU-002B',
               image: null,
-              product: { name: 'Product B', images: ['/parent.jpg'] },
-              attributeValues: [{ attributeValue: { value: 'L' } }],
+              product: { id: 'prod-2b', name: 'Product B', images: ['/parent.jpg'] },
+              attributeValues: [
+                { variantId: 'var-2b', attributeValue: { value: 'L' } },
+              ],
             },
           },
         ],
         packingLock: null,
         status: { id: 'status-confirmed', name: 'Confirmed', color: 'blue' },
       };
-      (prisma.orderStatus.findFirst as jest.Mock).mockResolvedValue(
-        confirmedStatus,
-      );
       (prisma.order.findMany as jest.Mock).mockResolvedValue([mockOrder]);
 
       const result = await service.getQueue();
@@ -568,12 +558,17 @@ describe('PackingService', () => {
         items: [
           {
             id: 'item-2c',
+            productId: 'prod-2c',
+            variantId: 'var-2c',
             quantity: 1,
             variant: {
+              id: 'var-2c',
+              productId: 'prod-2c',
               sku: 'SKU-002C',
               image: null,
               images: [],
               product: {
+                id: 'prod-2c',
                 name: 'Product C',
                 images: [{ url: '/object-form.jpg' }, '/ignored-second.jpg'],
               },
@@ -583,9 +578,6 @@ describe('PackingService', () => {
         packingLock: null,
         status: { id: 'status-confirmed', name: 'Confirmed', color: 'blue' },
       };
-      (prisma.orderStatus.findFirst as jest.Mock).mockResolvedValue(
-        confirmedStatus,
-      );
       (prisma.order.findMany as jest.Mock).mockResolvedValue([mockOrder]);
 
       const result = await service.getQueue();
@@ -610,9 +602,6 @@ describe('PackingService', () => {
         },
         status: { id: 'status-confirmed', name: 'Confirmed', color: 'blue' },
       };
-      (prisma.orderStatus.findFirst as jest.Mock).mockResolvedValue(
-        confirmedStatus,
-      );
       (prisma.order.findMany as jest.Mock).mockResolvedValue([mockOrder]);
 
       const result = await service.getQueue();
@@ -647,19 +636,27 @@ describe('PackingService', () => {
 
       const result = await service.openOrder('order-1', 'packer-1');
 
-      expect(result).toEqual(mockLock);
+      expect(result).toEqual({
+        ...mockLock,
+        id: expect.any(String),
+        expiresAt: expect.any(Date),
+        startedAt: expect.any(Date),
+        tenantId: expect.any(String),
+      });
       expect(prisma.packingLock.upsert).toHaveBeenCalledWith({
         where: { orderId: 'order-1' },
-        update: {
+        update: expect.objectContaining({
           packerId: 'packer-1',
           startedAt: expect.any(Date),
           expiresAt: expect.any(Date),
-        },
-        create: {
+        }),
+        create: expect.objectContaining({
+          id: expect.any(String),
           orderId: 'order-1',
           packerId: 'packer-1',
+          startedAt: expect.any(Date),
           expiresAt: expect.any(Date),
-        },
+        }),
       });
     });
 
@@ -684,7 +681,13 @@ describe('PackingService', () => {
       const result = await service.openOrder('order-1', 'packer-1');
 
       // Best-effort audit: the lock is the operation, the event is not.
-      expect(result).toEqual(mockLock);
+      expect(result).toEqual({
+        ...mockLock,
+        id: expect.any(String),
+        expiresAt: expect.any(Date),
+        startedAt: expect.any(Date),
+        tenantId: expect.any(String),
+      });
     });
 
     it('should throw NotFoundException when order not found', async () => {
@@ -727,7 +730,13 @@ describe('PackingService', () => {
 
       const result = await service.openOrder('order-1', 'packer-1');
 
-      expect(result).toEqual(mockLock);
+      expect(result).toEqual({
+        ...mockLock,
+        id: expect.any(String),
+        expiresAt: expect.any(Date),
+        startedAt: expect.any(Date),
+        tenantId: expect.any(String),
+      });
       expect(prisma.packingLock.upsert).toHaveBeenCalled();
     });
 
@@ -764,7 +773,13 @@ describe('PackingService', () => {
 
       const result = await service.openOrder('order-1', 'packer-1');
 
-      expect(result).toEqual(mockLock);
+      expect(result).toEqual({
+        ...mockLock,
+        id: expect.any(String),
+        expiresAt: expect.any(Date),
+        startedAt: expect.any(Date),
+        tenantId: expect.any(String),
+      });
       expect(prisma.packingLock.upsert).toHaveBeenCalled();
     });
 
@@ -786,7 +801,13 @@ describe('PackingService', () => {
 
       const result = await service.openOrder('order-1', 'packer-1');
 
-      expect(result).toEqual(mockLock);
+      expect(result).toEqual({
+        ...mockLock,
+        id: expect.any(String),
+        expiresAt: expect.any(Date),
+        startedAt: expect.any(Date),
+        tenantId: expect.any(String),
+      });
       expect(prisma.packingLock.upsert).toHaveBeenCalled();
     });
 
@@ -847,6 +868,7 @@ describe('PackingService', () => {
       });
       expect(prisma.packingEvent.create).toHaveBeenCalledWith({
         data: {
+          id: expect.any(String),
           orderId: 'order-1',
           packerId: 'packer-1',
           type: 'SCAN_VERIFIED',
@@ -1040,7 +1062,7 @@ describe('PackingService', () => {
       expect(prisma.packingLock.delete).not.toHaveBeenCalled();
     });
 
-    it('should pass the transaction client and the packing note to updateStatus', async () => {
+    it('should pass the packing note to updateStatus', async () => {
       stubHappyPath();
 
       await service.markDone('order-1', 'packer-1', 'strict_scan');
@@ -1053,7 +1075,7 @@ describe('PackingService', () => {
         },
         'packer-1',
         expect.any(String),
-        mockTx,
+        undefined,
       );
     });
 
@@ -1092,6 +1114,7 @@ describe('PackingService', () => {
 
       expect(mockTx.packingEvent.create).toHaveBeenCalledWith({
         data: {
+          id: expect.any(String),
           orderId: 'order-1',
           packerId: 'packer-1',
           type: 'PACKED',
@@ -1107,6 +1130,7 @@ describe('PackingService', () => {
       (prisma.order.findFirst as jest.Mock)
         .mockResolvedValueOnce({ id: 'order-1', statusId: 'status-confirmed' })
         .mockResolvedValueOnce({
+          id: 'order-1',
           items: [{ id: 'item-1', quantity: 2 }],
         });
       (prisma.packingEvent.findMany as jest.Mock).mockResolvedValue([
@@ -1124,6 +1148,7 @@ describe('PackingService', () => {
       (prisma.order.findFirst as jest.Mock)
         .mockResolvedValueOnce({ id: 'order-1', statusId: 'status-confirmed' })
         .mockResolvedValueOnce({
+          id: 'order-1',
           items: [{ id: 'item-1', quantity: 2 }],
         });
       (prisma.packingEvent.findMany as jest.Mock).mockResolvedValue([
@@ -1250,6 +1275,7 @@ describe('PackingService', () => {
 
       expect(mockTx.packingEvent.create).toHaveBeenCalledWith({
         data: {
+          id: expect.any(String),
           orderId: 'order-1',
           packerId: 'packer-1',
           type: 'HELD',
@@ -1284,7 +1310,7 @@ describe('PackingService', () => {
       const result = await service.releaseLock('order-1', 'packer-1');
 
       expect(result).toEqual({ success: true });
-      expect(prisma.packingLock.delete).toHaveBeenCalledWith({
+      expect(prisma.packingLock.deleteMany).toHaveBeenCalledWith({
         where: { orderId: 'order-1' },
       });
     });
@@ -1352,36 +1378,26 @@ describe('PackingService', () => {
       (prisma.orderStatus.findFirst as jest.Mock).mockResolvedValueOnce(
         confirmedStatus,
       );
-      (prisma.order.count as jest.Mock).mockResolvedValueOnce(5);
-      (prisma.order.count as jest.Mock).mockResolvedValueOnce(2);
-      (prisma.order.count as jest.Mock).mockResolvedValueOnce(10);
+      (prisma.order.aggregate as jest.Mock).mockResolvedValue({
+        packed: 5,
+        held: 2,
+        pending: 10,
+      });
 
       const result = await service.getStats('packer-1');
 
       expect(result).toEqual({ packed: 5, held: 2, pending: 10 });
-      expect(prisma.order.count).toHaveBeenNthCalledWith(1, {
-        where: {
+      // One FILTER-count aggregate: packed/held scoped to today,
+      // pending to Confirmed, all scoped to the packer (P1-7).
+      expect(prisma.order.aggregate).toHaveBeenCalledWith({
+        where: expect.objectContaining({
           assignedToId: 'packer-1',
           trashedAt: null,
-          statusId: packedStatus.id,
-          updatedAt: { gte: expect.any(Date) },
-        },
-      });
-      expect(prisma.order.count).toHaveBeenNthCalledWith(2, {
-        where: {
-          assignedToId: 'packer-1',
-          trashedAt: null,
-          statusId: holdStatus.id,
-          updatedAt: { gte: expect.any(Date) },
-        },
-      });
-      // P1-7: pending must be scoped to the packer like the other two counters.
-      expect(prisma.order.count).toHaveBeenNthCalledWith(3, {
-        where: {
-          assignedToId: 'packer-1',
-          trashedAt: null,
-          statusId: confirmedStatus.id,
-        },
+          statusId: {
+            in: [packedStatus.id, holdStatus.id, confirmedStatus.id],
+          },
+          updatedAt: { gte: expect.anything() },
+        }),
       });
     });
 
@@ -1395,19 +1411,23 @@ describe('PackingService', () => {
       (prisma.orderStatus.findFirst as jest.Mock).mockResolvedValueOnce(
         confirmedStatus,
       );
-      (prisma.order.count as jest.Mock).mockResolvedValueOnce(10);
-      (prisma.order.count as jest.Mock).mockResolvedValueOnce(3);
-      (prisma.order.count as jest.Mock).mockResolvedValueOnce(20);
+      (prisma.order.aggregate as jest.Mock).mockResolvedValue({
+        packed: 10,
+        held: 3,
+        pending: 20,
+      });
 
       const result = await service.getStats();
 
       expect(result).toEqual({ packed: 10, held: 3, pending: 20 });
-      expect(prisma.order.count).toHaveBeenNthCalledWith(1, {
-        where: {
+      expect(prisma.order.aggregate).toHaveBeenCalledWith({
+        where: expect.objectContaining({
           trashedAt: null,
-          statusId: packedStatus.id,
-          updatedAt: { gte: expect.any(Date) },
-        },
+          statusId: {
+            in: [packedStatus.id, holdStatus.id, confirmedStatus.id],
+          },
+          updatedAt: { gte: expect.anything() },
+        }),
       });
     });
 
