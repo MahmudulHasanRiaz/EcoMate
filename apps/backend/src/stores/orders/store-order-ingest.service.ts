@@ -16,8 +16,10 @@
  * (3) SKU resolution via StoreSkuMapping → variant SKU → product SKU →
  * product-less + UNMATCHED_SKU issue + one-click map action; (4) external
  * status → internal status via StoreOrderStatusMap (seeded from the
- * store-effective STORE_STATUS_MAP) — creation only; (5) ordersService.create(dto, undefined,
- * undefined, undefined, internal); (6) mapping + provenance + ingestFlags
+ * store-effective STORE_STATUS_MAP) — creation only; (5) ordersService.create(dto, buyerIp,
+ * undefined, buyerUserAgent, internal) — buyerIp/userAgent from the
+ * Shopify payload (browser_ip/client_details) so ipAddress is stored
+ * and the BLOCKED_IP flag can fire; undefined when the store sent none; (6) mapping + provenance + ingestFlags
  * + SyncRunItem; (7) ingest-time Hold push (best-effort, never fails the
  * ingest): a newly ingested Confirmed order is put on hold remotely.
  *
@@ -29,7 +31,7 @@
  * store only (push service); the store side may only refresh the mapping's
  * external-status mirror (lastExternalStatus) and note ignored deltas.
  */
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { PrismaService } from '../../prisma/prisma.service';
 import { OrdersService } from '../../orders/orders.service';
@@ -44,8 +46,18 @@ import {
   buildStoreOrderIdentity,
   type NormalizedIngestOrder,
 } from './normalize-order';
-import { isOrderDeleteTopic, shouldImportWooEvent } from './webhook-status-gate';
+import {
+  isOrderDeleteTopic,
+  shouldImportWooEvent,
+} from './webhook-status-gate';
 import { attributionIdentifierKeys } from './external-attribution';
+import { DATABASE_SERVICE } from '../../database/database.module';
+import type { DatabaseService } from '../../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
+import {
+  StoresOrderSyncDrizzleRepository,
+  storesOrderIngest,
+} from './stores-order-sync-drizzle.repository';
 
 export type IngestTrigger = 'WEBHOOK' | 'RECONCILE' | 'MANUAL';
 
@@ -235,12 +247,33 @@ export class StoreOrderIngestService {
     // (ingest → push); the push service never injects ingest, so no
     // DI cycle.
     @Optional() private readonly push?: StoreOrderPushService,
-  ) {}
+    // Packet31-C ('stores.order-ingest', flag OFF, requires
+    // orders.create): ingest legs dual-path; orders.create
+    // composed via OrdersService.create selection, provider/
+    // queue calls outside any tx. Trailing @Optional so
+    // positional spec constructions keep working.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleRepo = database
+      ? new StoresOrderSyncDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly drizzleRepo?: StoresOrderSyncDrizzleRepository;
+
+  private drizzle() {
+    return storesOrderIngest(this.flags, this.drizzleRepo);
+  }
 
   private ordersSvc(): OrdersService {
     if (this.ordersServiceOrNull) return this.ordersServiceOrNull;
     if (!this.moduleRef) {
-      throw new Error('OrdersService unavailable (no direct instance, no ModuleRef)');
+      throw new Error(
+        'OrdersService unavailable (no direct instance, no ModuleRef)',
+      );
     }
     return this.moduleRef.get(OrdersService, { strict: false });
   }
@@ -257,6 +290,28 @@ export class StoreOrderIngestService {
    * not here (this method never overwrites).
    */
   async ensureStatusMaps(storeId: string): Promise<number> {
+    const drizzle = this.drizzle();
+    if (drizzle) {
+      const state = await drizzle.repository
+        .statusMapState(drizzle.tenantId, storeId)
+        .catch(() => null);
+      const isWoo = isWooProvider(state?.kind);
+      const existing = new Set(state?.existing ?? []);
+      const missing = Object.entries(STORE_STATUS_MAP)
+        .filter(([externalStatus]) => !existing.has(externalStatus))
+        .map(([externalStatus, internalStatusName]) => ({
+          externalStatus,
+          internalStatusName:
+            externalStatus === 'processing' && !isWoo
+              ? 'Confirmed'
+              : internalStatusName,
+        }));
+      return drizzle.repository.seedStatusMaps(
+        drizzle.tenantId,
+        storeId,
+        missing,
+      );
+    }
     const store = await Promise.resolve(
       this.prisma.store.findUnique({
         where: { id: storeId },
@@ -265,7 +320,9 @@ export class StoreOrderIngestService {
     ).catch(() => null);
     const isWoo = isWooProvider((store as any)?.kind);
     let seeded = 0;
-    for (const [externalStatus, internalStatusName] of Object.entries(STORE_STATUS_MAP)) {
+    for (const [externalStatus, internalStatusName] of Object.entries(
+      STORE_STATUS_MAP,
+    )) {
       const existing = await this.prisma.storeOrderStatusMap.findUnique({
         where: { storeId_externalStatus: { storeId, externalStatus } },
       });
@@ -294,10 +351,19 @@ export class StoreOrderIngestService {
     externalStatus: string,
     provider?: string,
   ): Promise<string | null> {
-    const row = await this.prisma.storeOrderStatusMap.findUnique({
-      where: { storeId_externalStatus: { storeId, externalStatus } },
-    });
-    if (row) return row.internalStatusName;
+    const drizzle = this.drizzle();
+    const mapped = drizzle
+      ? await drizzle.repository.statusMapName(
+          drizzle.tenantId,
+          storeId,
+          externalStatus,
+        )
+      : (
+          await this.prisma.storeOrderStatusMap.findUnique({
+            where: { storeId_externalStatus: { storeId, externalStatus } },
+          })
+        )?.internalStatusName;
+    if (mapped) return mapped;
     const lower = (externalStatus ?? '').toLowerCase();
     // Woo-only `processing → Pending` (Boss 2026-11-25): the bridge also
     // emits `processing` for fresh orders, but its landing rule was never
@@ -327,6 +393,10 @@ export class StoreOrderIngestService {
     if (!sku) return { resolved: false };
     const batched = ctx?.resolutions.get(sku);
     if (batched) return batched;
+    const drizzle = this.drizzle();
+    if (drizzle) {
+      return drizzle.repository.resolveSku(drizzle.tenantId, storeId, sku);
+    }
     const mapped = await this.prisma.storeSkuMapping.findUnique({
       where: { storeId_sku: { storeId, sku } },
     });
@@ -346,7 +416,11 @@ export class StoreOrderIngestService {
       select: { id: true, productId: true },
     });
     if (variant) {
-      return { productId: variant.productId, variantId: variant.id, resolved: true };
+      return {
+        productId: variant.productId,
+        variantId: variant.id,
+        resolved: true,
+      };
     }
     const product = await this.prisma.product.findFirst({
       where: { sku },
@@ -364,27 +438,43 @@ export class StoreOrderIngestService {
    * semantics match `findFirst` (first row per SKU in returned order —
    * the same order `findFirst` sees, so no behavior change).
    */
-  async buildSkuResolutionContext(storeId: string, skus: string[]): Promise<SkuResolutionContext> {
+  async buildSkuResolutionContext(
+    storeId: string,
+    skus: string[],
+  ): Promise<SkuResolutionContext> {
     const resolutions = new Map<string, SkuResolution>();
     const unique = [...new Set((skus ?? []).filter(Boolean))];
     if (unique.length === 0) return { resolutions };
+    const drizzle = this.drizzle();
+    if (drizzle) {
+      return {
+        resolutions: await drizzle.repository.skuBatch(
+          drizzle.tenantId,
+          storeId,
+          unique,
+        ),
+      };
+    }
     const mappings = (await this.prisma.storeSkuMapping.findMany({
       where: { storeId, sku: { in: unique } },
     })) as any[];
     const mappingBySku = new Map<string, any>();
-    for (const m of mappings) if (!mappingBySku.has(m.sku)) mappingBySku.set(m.sku, m);
+    for (const m of mappings)
+      if (!mappingBySku.has(m.sku)) mappingBySku.set(m.sku, m);
     const variants = (await this.prisma.productVariant.findMany({
       where: { sku: { in: unique } },
       select: { id: true, productId: true, sku: true },
     })) as any[];
     const variantBySku = new Map<string, any>();
-    for (const v of variants) if (!variantBySku.has(v.sku)) variantBySku.set(v.sku, v);
+    for (const v of variants)
+      if (!variantBySku.has(v.sku)) variantBySku.set(v.sku, v);
     const products = (await this.prisma.product.findMany({
       where: { sku: { in: unique } },
       select: { id: true, sku: true },
     })) as any[];
     const productBySku = new Map<string, any>();
-    for (const p of products) if (!productBySku.has(p.sku)) productBySku.set(p.sku, p);
+    for (const p of products)
+      if (!productBySku.has(p.sku)) productBySku.set(p.sku, p);
     for (const sku of unique) {
       const mapped = mappingBySku.get(sku);
       if (mapped && (mapped.productId || mapped.variantId)) {
@@ -397,7 +487,11 @@ export class StoreOrderIngestService {
       }
       const variant = variantBySku.get(sku);
       if (variant) {
-        resolutions.set(sku, { productId: variant.productId, variantId: variant.id, resolved: true });
+        resolutions.set(sku, {
+          productId: variant.productId,
+          variantId: variant.id,
+          resolved: true,
+        });
         continue;
       }
       const product = productBySku.get(sku);
@@ -421,6 +515,14 @@ export class StoreOrderIngestService {
     variantId: string | undefined,
   ): Promise<ErpStockLevel | null> {
     if (!productId && !variantId) return null;
+    const drizzle = this.drizzle();
+    if (drizzle) {
+      return drizzle.repository.erpStock(
+        drizzle.tenantId,
+        productId,
+        variantId,
+      );
+    }
     const product = productId
       ? await this.prisma.product.findUnique({
           where: { id: productId },
@@ -435,57 +537,91 @@ export class StoreOrderIngestService {
     // A variant-only reference resolves its parent for the mode.
     let mode: string | null = (product as any)?.availabilityMode ?? null;
     if (!product && variantId) {
-      const parent = await this.prisma.productVariant.findUnique({
-        where: { id: variantId },
-        select: {
-          productId: true,
-          product: {
-            select: { availabilityMode: true, managedStockQuantity: true, reservedStock: true },
+      const parent = (await this.prisma.productVariant
+        .findUnique({
+          where: { id: variantId },
+          select: {
+            productId: true,
+            product: {
+              select: {
+                availabilityMode: true,
+                managedStockQuantity: true,
+                reservedStock: true,
+              },
+            },
           },
-        },
-      }).catch(() => null) as any;
+        })
+        .catch(() => null)) as any;
       if (!parent) return null;
       mode = parent?.product?.availabilityMode ?? null;
       if (mode === 'INVENTORY_CONTROLLED') {
-        const rows = await this.prisma.physicalInventory.findMany({
-          where: { productId: parent.productId, variantId },
-          select: { quantity: true, reservedQuantity: true },
-        }).catch(() => null);
+        const rows = await this.prisma.physicalInventory
+          .findMany({
+            where: { productId: parent.productId, variantId },
+            select: { quantity: true, reservedQuantity: true },
+          })
+          .catch(() => null);
         if (!rows) return null;
-        const qty = rows.reduce((s: number, r: any) => s + ((r.quantity ?? 0) - (r.reservedQuantity ?? 0)), 0);
+        const qty = rows.reduce(
+          (s: number, r: any) =>
+            s + ((r.quantity ?? 0) - (r.reservedQuantity ?? 0)),
+          0,
+        );
         return { qty, mode };
       }
-      const v = await this.prisma.productVariant.findUnique({
-        where: { id: variantId },
-        select: { managedStockQuantity: true, reservedStock: true },
-      }).catch(() => null) as any;
+      const v = (await this.prisma.productVariant
+        .findUnique({
+          where: { id: variantId },
+          select: { managedStockQuantity: true, reservedStock: true },
+        })
+        .catch(() => null)) as any;
       if (!v) return null;
-      return { qty: (v.managedStockQuantity ?? 0) - (v.reservedStock ?? 0), mode };
+      return {
+        qty: (v.managedStockQuantity ?? 0) - (v.reservedStock ?? 0),
+        mode,
+      };
     }
     if (!product) return null;
-    if (mode === 'ALWAYS_IN_STOCK') return { qty: Number.POSITIVE_INFINITY, mode };
+    if (mode === 'ALWAYS_IN_STOCK')
+      return { qty: Number.POSITIVE_INFINITY, mode };
     if (mode === 'ALWAYS_OUT_OF_STOCK') return { qty: 0, mode };
     if (mode === 'INVENTORY_CONTROLLED') {
-      const rows = await this.prisma.physicalInventory.findMany({
-        where: { productId: (product as any).id, variantId: variantId ?? null },
-        select: { quantity: true, reservedQuantity: true },
-      }).catch(() => null);
+      const rows = await this.prisma.physicalInventory
+        .findMany({
+          where: {
+            productId: (product as any).id,
+            variantId: variantId ?? null,
+          },
+          select: { quantity: true, reservedQuantity: true },
+        })
+        .catch(() => null);
       if (!rows) return null;
-      const qty = rows.reduce((s: number, r: any) => s + ((r.quantity ?? 0) - (r.reservedQuantity ?? 0)), 0);
+      const qty = rows.reduce(
+        (s: number, r: any) =>
+          s + ((r.quantity ?? 0) - (r.reservedQuantity ?? 0)),
+        0,
+      );
       return { qty, mode };
     }
     // MANAGED_STOCK and any other mode (fail-closed to managed fields —
     // same rule as the projection's desiredState).
     if (variantId) {
-      const v = await this.prisma.productVariant.findUnique({
-        where: { id: variantId },
-        select: { managedStockQuantity: true, reservedStock: true },
-      }).catch(() => null) as any;
+      const v = (await this.prisma.productVariant
+        .findUnique({
+          where: { id: variantId },
+          select: { managedStockQuantity: true, reservedStock: true },
+        })
+        .catch(() => null)) as any;
       if (!v) return null;
-      return { qty: (v.managedStockQuantity ?? 0) - (v.reservedStock ?? 0), mode };
+      return {
+        qty: (v.managedStockQuantity ?? 0) - (v.reservedStock ?? 0),
+        mode,
+      };
     }
     return {
-      qty: ((product as any).managedStockQuantity ?? 0) - ((product as any).reservedStock ?? 0),
+      qty:
+        ((product as any).managedStockQuantity ?? 0) -
+        ((product as any).reservedStock ?? 0),
       mode,
     };
   }
@@ -504,21 +640,29 @@ export class StoreOrderIngestService {
     if (!target.productId && !target.variantId) {
       throw new Error('productId or variantId is required');
     }
-    const row = await this.prisma.storeSkuMapping.upsert({
-      where: { storeId_sku: { storeId, sku } },
-      create: {
-        storeId,
-        sku,
-        productId: target.productId ?? null,
-        variantId: target.variantId ?? null,
-        lastVerifiedAt: new Date(),
-      },
-      update: {
-        productId: target.productId ?? null,
-        variantId: target.variantId ?? null,
-        lastVerifiedAt: new Date(),
-      },
-    });
+    const drizzle = this.drizzle();
+    const row = drizzle
+      ? await drizzle.repository.mapSkuUpsert(
+          drizzle.tenantId,
+          storeId,
+          sku,
+          target,
+        )
+      : await this.prisma.storeSkuMapping.upsert({
+          where: { storeId_sku: { storeId, sku } },
+          create: {
+            storeId,
+            sku,
+            productId: target.productId ?? null,
+            variantId: target.variantId ?? null,
+            lastVerifiedAt: new Date(),
+          },
+          update: {
+            productId: target.productId ?? null,
+            variantId: target.variantId ?? null,
+            lastVerifiedAt: new Date(),
+          },
+        });
     await this.runs.upsertIssue({
       storeId,
       code: 'UNMATCHED_SKU',
@@ -539,7 +683,10 @@ export class StoreOrderIngestService {
     trigger: IngestOptions,
   ): Promise<IngestResult> {
     const normalized = normalizeOrder(rawOrder);
-    const { idempotencyKey, objectKey } = buildStoreOrderIdentity(storeId, normalized.externalId);
+    const { idempotencyKey, objectKey } = buildStoreOrderIdentity(
+      storeId,
+      normalized.externalId,
+    );
 
     // G-15: a delete/trashed event carries the order's pre-delete status
     // (or none — normalizeOrder then defaults to `pending`). Force the
@@ -556,12 +703,29 @@ export class StoreOrderIngestService {
     // as amended 2026-11-24: totals/items never rewritten, ignored deltas
     // recorded as a note, and the status is NEVER applied from the store
     // side — EcoMate is the source of truth).
-    const existing = await this.prisma.storeOrderMapping.findUnique({
-      where: { storeId_externalOrderId: { storeId, externalOrderId: normalized.externalId } },
-      include: { order: { include: { status: true } } },
-    });
+    const drizzle = this.drizzle();
+    const existing = drizzle
+      ? await drizzle.repository.mappingWithOrder(
+          drizzle.tenantId,
+          storeId,
+          normalized.externalId,
+        )
+      : await this.prisma.storeOrderMapping.findUnique({
+          where: {
+            storeId_externalOrderId: {
+              storeId,
+              externalOrderId: normalized.externalId,
+            },
+          },
+          include: { order: { include: { status: true } } },
+        });
     if (existing) {
-      return this.recordExistingOrder(storeId, existing as any, normalized, trigger);
+      return this.recordExistingOrder(
+        storeId,
+        existing as any,
+        normalized,
+        trigger,
+      );
     }
 
     // G-15 status gate (J-08, keeping reconcile): new orders only — the
@@ -615,19 +779,44 @@ export class StoreOrderIngestService {
     // P2002 race net (BR-12): two funnels racing past the lookup collide on
     // the idempotency UNIQUE — the loser reconciles instead of erroring.
     try {
-      return await this.createIngested(storeId, normalized, idempotencyKey, objectKey, trigger);
+      return await this.createIngested(
+        storeId,
+        normalized,
+        idempotencyKey,
+        objectKey,
+        trigger,
+      );
     } catch (err: any) {
       const isConflict =
         err?.code === 'P2002' ||
         /unique|idempotency|already exists/i.test(err?.message ?? '');
       if (!isConflict) throw err;
-      const raced = await this.prisma.storeOrderMapping.findUnique({
-        where: { storeId_externalOrderId: { storeId, externalOrderId: normalized.externalId } },
-        include: { order: { include: { status: true } } },
-      });
+      const racedDrizzle = this.drizzle();
+      const raced = racedDrizzle
+        ? await racedDrizzle.repository.mappingWithOrder(
+            racedDrizzle.tenantId,
+            storeId,
+            normalized.externalId,
+          )
+        : await this.prisma.storeOrderMapping.findUnique({
+            where: {
+              storeId_externalOrderId: {
+                storeId,
+                externalOrderId: normalized.externalId,
+              },
+            },
+            include: { order: { include: { status: true } } },
+          });
       if (!raced) throw err;
-      this.logger.warn(`ingest race on ${objectKey} — refreshing metadata for the existing order`);
-      return this.recordExistingOrder(storeId, raced as any, normalized, trigger);
+      this.logger.warn(
+        `ingest race on ${objectKey} — refreshing metadata for the existing order`,
+      );
+      return this.recordExistingOrder(
+        storeId,
+        raced as any,
+        normalized,
+        trigger,
+      );
     }
   }
 
@@ -640,7 +829,10 @@ export class StoreOrderIngestService {
     objectKey: string,
     trigger: IngestOptions,
   ): Promise<IngestResult> {
-    const store = await this.prisma.store.findUnique({ where: { id: storeId } });
+    const drizzle = this.drizzle();
+    const store = drizzle
+      ? await drizzle.repository.storeGate(drizzle.tenantId, storeId)
+      : await this.prisma.store.findUnique({ where: { id: storeId } });
     const storeKind = (store as any)?.kind ?? 'CUSTOM';
     const storeName = (store as any)?.name ?? storeId;
 
@@ -654,8 +846,15 @@ export class StoreOrderIngestService {
     );
     let initialStatusName: string | undefined;
     if (statusName) {
-      const statusRow = await this.prisma.orderStatus.findFirst({ where: { name: statusName } });
-      if (statusRow) initialStatusName = statusName;
+      const statusExists = drizzle
+        ? await drizzle.repository.orderStatusExists(
+            drizzle.tenantId,
+            statusName,
+          )
+        : !!(await this.prisma.orderStatus.findFirst({
+            where: { name: statusName },
+          }));
+      if (statusExists) initialStatusName = statusName;
     }
 
     // (3) SKU resolution per item.
@@ -671,7 +870,11 @@ export class StoreOrderIngestService {
       const hit = await this.resolveSku(storeId, li.sku, trigger.skuContext);
       if (!hit.resolved) {
         if (li.sku) unmatchedSkus.push(li.sku);
-        items.push({ quantity: li.quantity, price: li.price, skuSnapshot: li.sku || undefined });
+        items.push({
+          quantity: li.quantity,
+          price: li.price,
+          skuSnapshot: li.sku || undefined,
+        });
         continue;
       }
       items.push({
@@ -701,7 +904,12 @@ export class StoreOrderIngestService {
       if (!it.productId && !it.variantId) continue;
       const erp = await this.erpStockForItem(it.productId, it.variantId);
       if (erp && erp.qty <= 0) {
-        zeroSkus.push(normalized.items[i]?.sku || it.variantId || it.productId || `line ${i + 1}`);
+        zeroSkus.push(
+          normalized.items[i]?.sku ||
+            it.variantId ||
+            it.productId ||
+            `line ${i + 1}`,
+        );
       }
     }
     if (zeroSkus.length > 0) {
@@ -745,6 +953,75 @@ export class StoreOrderIngestService {
       ? normalizePhone(normalized.customerPhone)
       : null;
 
+    // Packet32-B ('stores.order-ingest', flag OFF, requires
+    // orders.create): bridge extras + mapping + attribution
+    // snapshot join the orders.create tx via its
+    // tx-composable postCreateLeaf — order and mapping commit
+    // or roll back together (no orphan order on a mapping
+    // race; the P2002 net above reconciles the loser).
+    // Bridge/attribution stay best-effort (savepoint-isolated
+    // in the leaf, errors logged below); issues/run-item,
+    // Purchase fire and hold push stay post-commit. Flag OFF
+    // = today's post-commit legs, byte-identical.
+    const bridgeInput = this.bridgeExtrasInput(normalized);
+    const attributionInput = normalized.attribution
+      ? {
+          eventTimeSeconds: Math.floor(Date.now() / 1000),
+          payload: {
+            source: 'external_store',
+            storeId,
+            externalOrderId: normalized.externalId,
+            identifiers: attributionIdentifierKeys(normalized.attribution),
+          },
+        }
+      : null;
+    let leafResult: {
+      bridgeError: string | null;
+      attributionError: string | null;
+    } | null = null;
+    const postCreateLeaf = drizzle
+      ? async (
+          tx: {
+            query: (
+              text: string,
+              params?: unknown[],
+            ) => Promise<Array<Record<string, unknown>>>;
+          },
+          tenantId: string,
+          order: Record<string, unknown>,
+        ) => {
+          const result = await drizzle.repository.ingestPostCreateInTx(
+            tx,
+            tenantId,
+            {
+              orderId: order.id as string,
+              storeId,
+              externalOrderId: normalized.externalId,
+              lastExternalStatus: normalized.externalStatus,
+              externalUpdatedAt: normalized.externalUpdatedAt,
+              bridge: bridgeInput,
+              attribution: attributionInput
+                ? {
+                    eventId: `attribution_intake_${order.id as string}`,
+                    ...attributionInput,
+                  }
+                : null,
+            },
+          );
+          leafResult = result;
+          // Keep the returned order shape truthful post-extras
+          // (exact strings; callers Number() them as today).
+          if (result.total !== null) order.total = result.total;
+          if (result.appliedDiscount !== null) {
+            order.discount = result.appliedDiscount;
+            order.discountType = 'flat';
+          }
+          if (bridgeInput?.proofPatch) {
+            order.paymentProof = result.paymentProof;
+          }
+        }
+      : undefined;
+
     // NOTE: create(dto, clientIp, user, userAgent, internal) — internal is
     // the FIFTH positional arg (userAgent is 4th on main). Passing internal
     // fourth lands in `userAgent` and silently disables the entire
@@ -783,9 +1060,13 @@ export class StoreOrderIngestService {
         sourceType: `EXTERNAL_STORE:${storeKind}`,
         sourceEntity: storeName,
       } as any,
+      // Buyer IP (Shopify browser_ip/client_details) — was hardcoded
+      // undefined, so ingested orders carried no ipAddress and the
+      // BLOCKED_IP flag / IP restriction count could never fire.
+      // Undefined only when the store payload carried no valid IP.
+      normalized.buyerIp ?? undefined,
       undefined,
-      undefined,
-      undefined,
+      normalized.buyerUserAgent ?? undefined,
       {
         ingest: 'external_store',
         storeId,
@@ -815,12 +1096,15 @@ export class StoreOrderIngestService {
                 )
               ? 'CANCELLED'
               : null),
+        postCreateLeaf,
         storeMetadata: {
           externalStatus: normalized.externalStatus,
           currency: normalized.currency,
           externalTotal: normalized.externalTotal,
-          externalCreatedAt: normalized.externalCreatedAt?.toISOString() ?? null,
-          externalUpdatedAt: normalized.externalUpdatedAt?.toISOString() ?? null,
+          externalCreatedAt:
+            normalized.externalCreatedAt?.toISOString() ?? null,
+          externalUpdatedAt:
+            normalized.externalUpdatedAt?.toISOString() ?? null,
           rawPhone: normalized.customerPhone,
           itemCount: normalized.items.length,
           unmatchedSkus,
@@ -840,20 +1124,58 @@ export class StoreOrderIngestService {
       },
     );
 
-    // Bridge extensions §1/§3: persist discount + manual-payment proof
-    // on the created order (existing fields only, best-effort — BR-13).
-    await this.applyBridgeOrderExtras((order as any).id, order, normalized, objectKey);
+    if (leafResult) {
+      // Leaf already persisted extras + mapping + snapshot in
+      // the create tx; surface its best-effort failures with
+      // the same wording as the post-commit path.
+      const leaf = leafResult as {
+        bridgeError: string | null;
+        attributionError: string | null;
+      };
+      if (leaf.bridgeError) {
+        this.logger.warn(
+          `bridge order extras persist failed for ${objectKey} (order ingested, provenance kept in storeMetadata): ${leaf.bridgeError}`,
+        );
+      }
+      if (leaf.attributionError) {
+        this.logger.warn(
+          `attribution intake ledger failed for ${objectKey}: ${leaf.attributionError}`,
+        );
+      }
+    } else {
+      // Bridge extensions §1/§3: persist discount + manual-payment proof
+      // on the created order (existing fields only, best-effort — BR-13).
+      await this.applyBridgeOrderExtras(
+        (order as any).id,
+        order,
+        normalized,
+        objectKey,
+      );
+    }
 
-    // (6) Mapping + issues + run item.
-    await this.prisma.storeOrderMapping.create({
-      data: {
+    // (6) Mapping + issues + run item. (Mapping already written
+    // in-tx when the packet32-B leaf ran.)
+    if (leafResult) {
+      // in-tx mapping — nothing to do post-commit
+    } else if (drizzle) {
+      await drizzle.repository.createOrderMapping(drizzle.tenantId, {
         storeId,
         externalOrderId: normalized.externalId,
         orderId: (order as any).id,
         lastExternalStatus: normalized.externalStatus,
         externalUpdatedAt: normalized.externalUpdatedAt,
-      },
-    });
+      });
+    } else {
+      await this.prisma.storeOrderMapping.create({
+        data: {
+          storeId,
+          externalOrderId: normalized.externalId,
+          orderId: (order as any).id,
+          lastExternalStatus: normalized.externalStatus,
+          externalUpdatedAt: normalized.externalUpdatedAt,
+        },
+      });
+    }
 
     // Attribution-intake metering (tracking model §3, Option C hybrid):
     // ONE tracked unit per order carrying attribution, deduped by the
@@ -862,26 +1184,41 @@ export class StoreOrderIngestService {
     // pre-purchase volume never multiply it, and Purchase metering stays
     // per-platform with no intake double-charge. Ledger row only: no
     // outbox/dispatch (nothing is sent to a platform for intake itself).
-    if (normalized.attribution) {
+    if (normalized.attribution && !leafResult) {
       try {
-        await this.prisma.trackingSnapshot.create({
-          data: {
+        if (drizzle) {
+          await drizzle.repository.createAttributionSnapshot(drizzle.tenantId, {
             eventId: `attribution_intake_${(order as any).id}`,
-            eventType: 'AttributionIntake',
             orderId: (order as any).id,
-            eventTime: BigInt(Math.floor(Date.now() / 1000)),
-            actionSource: 'website',
+            eventTimeSeconds: Math.floor(Date.now() / 1000),
             payload: {
               source: 'external_store',
               storeId,
               externalOrderId: normalized.externalId,
               identifiers: attributionIdentifierKeys(normalized.attribution),
-            } as any,
-          },
-        });
+            },
+          });
+        } else
+          await this.prisma.trackingSnapshot.create({
+            data: {
+              eventId: `attribution_intake_${(order as any).id}`,
+              eventType: 'AttributionIntake',
+              orderId: (order as any).id,
+              eventTime: BigInt(Math.floor(Date.now() / 1000)),
+              actionSource: 'website',
+              payload: {
+                source: 'external_store',
+                storeId,
+                externalOrderId: normalized.externalId,
+                identifiers: attributionIdentifierKeys(normalized.attribution),
+              } as any,
+            },
+          });
       } catch (err: any) {
         if (err?.code !== 'P2002') {
-          this.logger.warn(`attribution intake ledger failed for ${objectKey}: ${err?.message ?? err}`);
+          this.logger.warn(
+            `attribution intake ledger failed for ${objectKey}: ${err?.message ?? err}`,
+          );
         }
       }
     }
@@ -954,6 +1291,45 @@ export class StoreOrderIngestService {
    *   fabricated — verification stays an EcoMate-side admin action
    *   (extensions §3 verdict push is the outbound slice).
    */
+  /**
+   * Pure bridge-extras input (packet32-B): exact discount
+   * string + payment-proof patch, or null when neither leg
+   * applies. Shared by the in-tx leaf and the post-commit
+   * Prisma path so both persist identical values.
+   */
+  private bridgeExtrasInput(normalized: NormalizedIngestOrder): {
+    discountTotal: string | null;
+    proofPatch: Record<string, unknown> | null;
+  } | null {
+    const discountTotal = normalized.discountTotal;
+    const payment = normalized.externalPayment;
+    const hasDiscount = discountTotal !== null && discountTotal > 0;
+    const hasPayment = !!payment && Object.values(payment).some(Boolean);
+    if (!hasDiscount && !hasPayment) return null;
+    return {
+      // Exact-money leg (DEC-13): discountTotal arrives as a
+      // JS number from normalize; String() of it is the
+      // shortest-roundtrip decimal, bound as ::numeric —
+      // no float arithmetic anywhere in this path.
+      discountTotal: hasDiscount ? String(discountTotal) : null,
+      proofPatch:
+        hasPayment && payment
+          ? {
+              ...(payment.transactionId
+                ? { transactionId: payment.transactionId }
+                : {}),
+              ...(payment.gateway ? { gateway: payment.gateway } : {}),
+              ...(payment.senderNumber
+                ? { senderNumber: payment.senderNumber }
+                : {}),
+              ...(payment.method ? { method: payment.method } : {}),
+              ...(payment.status ? { status: payment.status } : {}),
+              source: 'external_store',
+            }
+          : null,
+    };
+  }
+
   private async applyBridgeOrderExtras(
     orderId: string,
     createdOrder: unknown,
@@ -966,6 +1342,17 @@ export class StoreOrderIngestService {
     const hasPayment = !!payment && Object.values(payment).some(Boolean);
     if (!hasDiscount && !hasPayment) return;
     try {
+      const drizzle = this.drizzle();
+      if (drizzle) {
+        const input = this.bridgeExtrasInput(normalized);
+        if (!input) return;
+        await drizzle.repository.applyBridgeExtras(
+          drizzle.tenantId,
+          orderId,
+          input,
+        );
+        return;
+      }
       const data: Record<string, unknown> = {};
       if (hasDiscount) {
         let total = Number((createdOrder as any)?.total);
@@ -984,10 +1371,12 @@ export class StoreOrderIngestService {
         }
       }
       if (hasPayment && payment) {
-        const row = await this.prisma.order.findUnique({
-          where: { id: orderId },
-          select: { paymentProof: true },
-        }).catch(() => null);
+        const row = await this.prisma.order
+          .findUnique({
+            where: { id: orderId },
+            select: { paymentProof: true },
+          })
+          .catch(() => null);
         const existingProof =
           (row as any)?.paymentProof &&
           typeof (row as any).paymentProof === 'object' &&
@@ -996,16 +1385,23 @@ export class StoreOrderIngestService {
             : {};
         data.paymentProof = {
           ...existingProof,
-          ...(payment.transactionId ? { transactionId: payment.transactionId } : {}),
+          ...(payment.transactionId
+            ? { transactionId: payment.transactionId }
+            : {}),
           ...(payment.gateway ? { gateway: payment.gateway } : {}),
-          ...(payment.senderNumber ? { senderNumber: payment.senderNumber } : {}),
+          ...(payment.senderNumber
+            ? { senderNumber: payment.senderNumber }
+            : {}),
           ...(payment.method ? { method: payment.method } : {}),
           ...(payment.status ? { status: payment.status } : {}),
           source: 'external_store',
         };
       }
       if (Object.keys(data).length === 0) return;
-      await this.prisma.order.update({ where: { id: orderId }, data: data as any });
+      await this.prisma.order.update({
+        where: { id: orderId },
+        data: data as any,
+      });
     } catch (err) {
       this.logger.warn(
         `bridge order extras persist failed for ${objectKey} (order ingested, provenance kept in storeMetadata): ${err instanceof Error ? err.message : String(err)}`,
@@ -1055,15 +1451,36 @@ export class StoreOrderIngestService {
         ? ` external total ${normalized.externalTotal} differs from ingested ${(mapping.order as any)?.total} — kept ingested values (BR-17).`
         : '';
 
-    await this.prisma.storeOrderMapping.update({
-      where: { storeId_externalOrderId: { storeId, externalOrderId: normalized.externalId } },
-      data: {
-        lastExternalStatus: normalized.externalStatus,
-        externalUpdatedAt: normalized.externalUpdatedAt,
-      },
-    });
+    const drizzle = this.drizzle();
+    if (drizzle) {
+      await drizzle.repository.updateMappingMirror(
+        drizzle.tenantId,
+        storeId,
+        normalized.externalId,
+        normalized.externalStatus,
+        normalized.externalUpdatedAt,
+      );
+    } else {
+      await this.prisma.storeOrderMapping.update({
+        where: {
+          storeId_externalOrderId: {
+            storeId,
+            externalOrderId: normalized.externalId,
+          },
+        },
+        data: {
+          lastExternalStatus: normalized.externalStatus,
+          externalUpdatedAt: normalized.externalUpdatedAt,
+        },
+      });
+    }
 
-    if (deltaNote) await this.appendTimelineNote(mapping.orderId, currentName, `Reconcile note:${deltaNote}`);
+    if (deltaNote)
+      await this.appendTimelineNote(
+        mapping.orderId,
+        currentName,
+        `Reconcile note:${deltaNote}`,
+      );
     if (trigger.runId) {
       await this.runs.recordItem(trigger.runId, {
         storeId,
@@ -1083,7 +1500,21 @@ export class StoreOrderIngestService {
     };
   }
 
-  private async appendTimelineNote(orderId: string, statusName: string, note: string): Promise<void> {
+  private async appendTimelineNote(
+    orderId: string,
+    statusName: string,
+    note: string,
+  ): Promise<void> {
+    const drizzle = this.drizzle();
+    if (drizzle) {
+      await drizzle.repository.appendTimelineNote(
+        drizzle.tenantId,
+        orderId,
+        statusName,
+        note,
+      );
+      return;
+    }
     const order = await this.prisma.order.findUnique({
       where: { id: orderId },
       select: { timeline: true },
@@ -1100,7 +1531,11 @@ export class StoreOrderIngestService {
     // it is not appended twice. The note content and BR-17 wording are
     // unchanged.
     if (timeline.some((entry: any) => entry?.note === note)) return;
-    timeline.push({ status: statusName, timestamp: new Date().toISOString(), note });
+    timeline.push({
+      status: statusName,
+      timestamp: new Date().toISOString(),
+      note,
+    });
     await this.prisma.order.update({
       where: { id: orderId },
       data: { timeline: timeline as any },

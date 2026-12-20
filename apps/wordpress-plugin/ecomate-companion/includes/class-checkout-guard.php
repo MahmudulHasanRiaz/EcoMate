@@ -236,12 +236,17 @@ final class EcoMate_Companion_Checkout_Guard {
 			(string) $order->get_payment_method(),
 			(float) $order->get_total()
 		);
-		if ( '' !== $reason && class_exists( '\\Automattic\\WooCommerce\\StoreApi\\Exceptions\\RouteException' ) ) {
-			throw new \Automattic\WooCommerce\StoreApi\Exceptions\RouteException(
-				'ecomate_companion_blocked',
-				esc_html( $reason ),
-				400
-			);
+		if ( '' !== $reason ) {
+			if ( class_exists( '\\Automattic\\WooCommerce\\StoreApi\\Exceptions\\RouteException' ) ) {
+				throw new \Automattic\WooCommerce\StoreApi\Exceptions\RouteException(
+					'ecomate_companion_blocked',
+					esc_html( $reason ),
+					400
+				);
+			}
+			// No RouteException (unexpected Woo version): still refuse —
+			// a guard decision must never silently allow the order.
+			throw new Exception( esc_html( $reason ) ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- message escaped above.
 		}
 	}
 }

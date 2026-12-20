@@ -1,7 +1,51 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, Optional } from '@nestjs/common';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+  mintOperatorContext,
+  type PlatformClosureKey,
+  type PlatformPurpose,
+  type PlatformRole,
+  type PlatformTx,
+} from '../database';
 import { BillingJobsService, type JobName } from '../jobs/billing-jobs.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import { ROLE_MATRIX } from '../users/role-matrix';
+import {
+  searchAuditRows,
+  searchCouponRows,
+  searchCreditNoteRows,
+  searchDomainRows,
+  searchInvoiceRows,
+  searchInviteRows,
+  searchLandingRows,
+  searchLeadRows,
+  searchMethodRows,
+  searchPaymentRows,
+  searchPlanRows,
+  searchProofRows,
+  searchSubscriptionRows,
+  searchTenantRows,
+  searchUserRows,
+} from './search.drizzle';
+
+/** Authenticated operator identity for dual-path context minting. */
+export interface SearchActor {
+  id: string;
+  role: string;
+}
+
+// Coordinator integration (P3): register 'search.reads' in
+// closure-flags.registry.ts and 'search.read' in PLATFORM_PURPOSES /
+// PLATFORM_PURPOSE_ROLES (PLATFORM_READ_ROLES — search is
+// READ_ROLES-guarded; per-type area gating stays in this service) /
+// PLATFORM_PURPOSE_DEFAULT_OPERATION_CLASS, plus
+// PLATFORM_DRIZZLE_CLOSURE_SEARCH_READS env pass-throughs. Casts
+// drop once registered; until then the flag cannot enable.
+const SEARCH_READS = 'search.reads' as PlatformClosureKey;
+const SEARCH_READ_PURPOSE = 'search.read' as PlatformPurpose;
 
 export const SEARCH_MIN_LENGTH = 2;
 export const SEARCH_MAX_LENGTH = 100;
@@ -174,7 +218,36 @@ export class SearchService {
   constructor(
     private readonly prisma: PlatformPrismaService,
     private readonly jobs: BillingJobsService,
+    // Platform P3-A dual-path (flag OFF = Prisma byte-identical).
+    // Optional for direct-construction specs; Nest injects via
+    // SearchModule's PlatformDatabaseModule + ClosureFlagsModule.
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
+
+  private readsEnabled(): boolean {
+    return !!(
+      this.platformDb && this.closureFlags?.isEnabled(SEARCH_READS)
+    );
+  }
+
+  private operatorCtx(actor: SearchActor | undefined) {
+    if (!actor?.id || !actor?.role) {
+      throw new BadRequestException(
+        'Operator identity is required for this read',
+      );
+    }
+    return mintOperatorContext({
+      operatorId: actor.id,
+      role: actor.role as PlatformRole,
+      purpose: SEARCH_READ_PURPOSE,
+      operationClass: 'read',
+    });
+  }
 
   private canRead(role: string, area: string): boolean {
     const entry = ROLE_MATRIX.find((row) => row.role === role);
@@ -186,6 +259,7 @@ export class SearchService {
     rawQuery: string,
     role: string,
     opts: { types?: string[]; status?: string; limit?: number } = {},
+    actor?: SearchActor,
   ): Promise<SearchResponse> {
     const q = rawQuery.trim();
     if (q.length < SEARCH_MIN_LENGTH || q.length > SEARCH_MAX_LENGTH) {
@@ -223,31 +297,55 @@ export class SearchService {
       .filter((def) => this.canRead(role, def.area))
       .filter((def) => !status || def.statuses?.includes(status));
 
-    const runners: Record<SearchType, (limit: number) => Promise<SearchResultItem[]>> = {
-      tenant: (n) => this.searchTenants(q, upper, status, n),
-      user: (n) => this.searchUsers(q, upper, status, n),
-      plan: (n) => this.searchPlans(q, upper, status, n),
-      invoice: (n) => this.searchInvoices(q, upper, status, n),
-      payment: (n) => this.searchPayments(q, n),
-      proof: (n) => this.searchProofs(q, upper, status, n),
-      subscription: (n) => this.searchSubscriptions(q, upper, status, n),
-      coupon: (n) => this.searchCoupons(q, upper, status, n),
-      'credit-note': (n) => this.searchCreditNotes(q, n),
-      method: (n) => this.searchMethods(q, upper, status, n),
+    // Every Prisma orderBy below carries the same unique id
+    // tiebreaker as its search.drizzle.ts ORDER BY (same
+    // direction), so tied createdAt/sortOrder rows order
+    // identically on both legs instead of DB-plan chance.
+    const runners: Record<
+      SearchType,
+      (limit: number, tx?: PlatformTx) => Promise<SearchResultItem[]>
+    > = {
+      tenant: (n, tx) => this.searchTenants(q, upper, status, n, tx),
+      user: (n, tx) => this.searchUsers(q, upper, status, n, tx),
+      plan: (n, tx) => this.searchPlans(q, upper, status, n, tx),
+      invoice: (n, tx) => this.searchInvoices(q, upper, status, n, tx),
+      payment: (n, tx) => this.searchPayments(q, n, tx),
+      proof: (n, tx) => this.searchProofs(q, upper, status, n, tx),
+      subscription: (n, tx) =>
+        this.searchSubscriptions(q, upper, status, n, tx),
+      coupon: (n, tx) => this.searchCoupons(q, upper, status, n, tx),
+      'credit-note': (n, tx) => this.searchCreditNotes(q, n, tx),
+      method: (n, tx) => this.searchMethods(q, upper, status, n, tx),
       job: (n) => this.searchJobs(q, upper, status, n),
-      lead: (n) => this.searchLeads(q, upper, status, n),
-      domain: (n) => this.searchDomains(q, upper, status, n),
-      audit: (n) => this.searchAudit(q, n),
-      invite: (n) => this.searchInvites(q, status, n),
-      landing: (n) => this.searchLanding(q, n),
+      lead: (n, tx) => this.searchLeads(q, upper, status, n, tx),
+      domain: (n, tx) => this.searchDomains(q, upper, status, n, tx),
+      audit: (n, tx) => this.searchAudit(q, n, tx),
+      invite: (n, tx) => this.searchInvites(q, status, n, tx),
+      landing: (n, tx) => this.searchLanding(q, n, tx),
     };
 
-    const results = await Promise.all(
-      defs.map(async (def) => ({
-        def,
-        items: await runners[def.type](limit),
-      })),
-    );
+    // SQL path: every DB type sequentially on ONE read-only tx (one
+    // snapshot; the job type is in-memory and ignores the tx). No
+    // DB types wanted (all gated / job only) = no tx minted.
+    // Prisma path: parallel, exactly as before.
+    const results =
+      this.readsEnabled() && defs.some((def) => def.type !== 'job')
+        ? await this.platformDb!.withPlatform(
+            this.operatorCtx(actor),
+            async (tx) => {
+              const out: { def: TypeDef; items: SearchResultItem[] }[] = [];
+              for (const def of defs) {
+                out.push({ def, items: await runners[def.type](limit, tx) });
+              }
+              return out;
+            },
+          )
+        : await Promise.all(
+            defs.map(async (def) => ({
+              def,
+              items: await runners[def.type](limit),
+            })),
+          );
 
     const groups: SearchGroup[] = results
       .filter((r) => r.items.length > 0)
@@ -269,6 +367,7 @@ export class SearchService {
     upper: string,
     status: string | undefined,
     limit: number,
+    tx?: PlatformTx,
   ): Promise<SearchResultItem[]> {
     const or: any[] = [
       { name: this.contains(q) },
@@ -285,9 +384,18 @@ export class SearchService {
     // System tenant (console inbox) never appears in tenant search.
     const where: any = { OR: or, isSystem: false };
     if (status) where.status = status;
-    const rows = await this.prisma.tenant.findMany({
+    const rows = tx
+      ? await searchTenantRows(
+          tx,
+          q,
+          upper,
+          status,
+          TYPE_DEF_BY_ID.tenant.statuses!,
+          limit,
+        )
+      : await this.prisma.tenant.findMany({
       where,
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: limit,
       select: { id: true, name: true, slug: true, ownerEmail: true, status: true },
     });
@@ -306,6 +414,7 @@ export class SearchService {
     upper: string,
     status: string | undefined,
     limit: number,
+    tx?: PlatformTx,
   ): Promise<SearchResultItem[]> {
     const or: any[] = [
       { name: this.contains(q) },
@@ -319,9 +428,18 @@ export class SearchService {
     }
     const where: any = { OR: or };
     if (status) where.status = status;
-    const rows = await this.prisma.platformUser.findMany({
+    const rows = tx
+      ? await searchUserRows(
+          tx,
+          q,
+          upper,
+          status,
+          TYPE_DEF_BY_ID.user.statuses!,
+          limit,
+        )
+      : await this.prisma.platformUser.findMany({
       where,
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: limit,
       select: { id: true, name: true, email: true, role: true, status: true },
     });
@@ -340,6 +458,7 @@ export class SearchService {
     upper: string,
     status: string | undefined,
     limit: number,
+    tx?: PlatformTx,
   ): Promise<SearchResultItem[]> {
     // Plans have no status column — ACTIVE/INACTIVE derives from isActive.
     const or: any[] = [
@@ -351,9 +470,11 @@ export class SearchService {
     if (upper === 'INACTIVE') or.push({ isActive: false });
     const where: any = { OR: or };
     if (status) where.isActive = status === 'ACTIVE';
-    const rows = await this.prisma.plan.findMany({
+    const rows = tx
+      ? await searchPlanRows(tx, q, upper, status, limit)
+      : await this.prisma.plan.findMany({
       where,
-      orderBy: { sortOrder: 'asc' },
+      orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
       take: limit,
       select: { id: true, name: true, slug: true, isActive: true, isPublic: true },
     });
@@ -372,6 +493,7 @@ export class SearchService {
     upper: string,
     status: string | undefined,
     limit: number,
+    tx?: PlatformTx,
   ): Promise<SearchResultItem[]> {
     const or: any[] = [
       { number: this.contains(q) },
@@ -383,9 +505,18 @@ export class SearchService {
     if (statusMatch) or.push(statusMatch);
     const where: any = { OR: or };
     if (status) where.status = status;
-    const rows = await this.prisma.invoice.findMany({
+    const rows = tx
+      ? await searchInvoiceRows(
+          tx,
+          q,
+          upper,
+          status,
+          TYPE_DEF_BY_ID.invoice.statuses!,
+          limit,
+        )
+      : await this.prisma.invoice.findMany({
       where,
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: limit,
       include: { tenant: { select: { name: true, slug: true } } },
     });
@@ -399,8 +530,14 @@ export class SearchService {
     }));
   }
 
-  private async searchPayments(q: string, limit: number): Promise<SearchResultItem[]> {
-    const rows = await this.prisma.payment.findMany({
+  private async searchPayments(
+    q: string,
+    limit: number,
+    tx?: PlatformTx,
+  ): Promise<SearchResultItem[]> {
+    const rows = tx
+      ? await searchPaymentRows(tx, q, limit)
+      : await this.prisma.payment.findMany({
       where: {
         OR: [
           { reference: this.contains(q) },
@@ -410,7 +547,7 @@ export class SearchService {
           { tenant: { slug: this.contains(q) } },
         ],
       },
-      orderBy: { receivedAt: 'desc' },
+      orderBy: [{ receivedAt: 'desc' }, { id: 'desc' }],
       take: limit,
       include: {
         invoice: { select: { number: true } },
@@ -431,6 +568,7 @@ export class SearchService {
     upper: string,
     status: string | undefined,
     limit: number,
+    tx?: PlatformTx,
   ): Promise<SearchResultItem[]> {
     const or: any[] = [
       { transactionId: this.contains(q) },
@@ -444,9 +582,18 @@ export class SearchService {
     if (statusMatch) or.push(statusMatch);
     const where: any = { OR: or };
     if (status) where.status = status;
-    const rows = await this.prisma.paymentProof.findMany({
+    const rows = tx
+      ? await searchProofRows(
+          tx,
+          q,
+          upper,
+          status,
+          TYPE_DEF_BY_ID.proof.statuses!,
+          limit,
+        )
+      : await this.prisma.paymentProof.findMany({
       where,
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: limit,
       include: {
         invoice: { select: { number: true, currency: true } },
@@ -469,6 +616,7 @@ export class SearchService {
     upper: string,
     status: string | undefined,
     limit: number,
+    tx?: PlatformTx,
   ): Promise<SearchResultItem[]> {
     const or: any[] = [
       { id: this.contains(q) },
@@ -483,9 +631,18 @@ export class SearchService {
     if (statusMatch) or.push(statusMatch);
     const where: any = { OR: or };
     if (status) where.status = status;
-    const rows = await this.prisma.subscription.findMany({
+    const rows = tx
+      ? await searchSubscriptionRows(
+          tx,
+          q,
+          upper,
+          status,
+          TYPE_DEF_BY_ID.subscription.statuses!,
+          limit,
+        )
+      : await this.prisma.subscription.findMany({
       where,
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: limit,
       include: {
         tenant: { select: { name: true, slug: true } },
@@ -507,6 +664,7 @@ export class SearchService {
     upper: string,
     status: string | undefined,
     limit: number,
+    tx?: PlatformTx,
   ): Promise<SearchResultItem[]> {
     const or: any[] = [{ code: this.contains(q) }, { id: this.contains(q) }];
     if (upper === 'ACTIVE') or.push({ isActive: true });
@@ -514,9 +672,11 @@ export class SearchService {
     if (['PERCENT', 'FIXED'].includes(upper)) or.push({ type: upper });
     const where: any = { OR: or };
     if (status) where.isActive = status === 'ACTIVE';
-    const rows = await this.prisma.coupon.findMany({
+    const rows = tx
+      ? await searchCouponRows(tx, q, upper, status, limit)
+      : await this.prisma.coupon.findMany({
       where,
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: limit,
       select: {
         id: true,
@@ -537,8 +697,14 @@ export class SearchService {
     }));
   }
 
-  private async searchCreditNotes(q: string, limit: number): Promise<SearchResultItem[]> {
-    const rows = await this.prisma.creditNote.findMany({
+  private async searchCreditNotes(
+    q: string,
+    limit: number,
+    tx?: PlatformTx,
+  ): Promise<SearchResultItem[]> {
+    const rows = tx
+      ? await searchCreditNoteRows(tx, q, limit)
+      : await this.prisma.creditNote.findMany({
       where: {
         OR: [
           { reason: this.contains(q) },
@@ -548,7 +714,7 @@ export class SearchService {
           { appliedInvoice: { number: this.contains(q) } },
         ],
       },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: limit,
       include: {
         tenant: { select: { name: true } },
@@ -569,6 +735,7 @@ export class SearchService {
     upper: string,
     status: string | undefined,
     limit: number,
+    tx?: PlatformTx,
   ): Promise<SearchResultItem[]> {
     const or: any[] = [
       { name: this.contains(q) },
@@ -583,9 +750,11 @@ export class SearchService {
     }
     const where: any = { OR: or };
     if (status) where.isActive = status === 'ACTIVE';
-    const rows = await this.prisma.paymentMethod.findMany({
+    const rows = tx
+      ? await searchMethodRows(tx, q, upper, status, limit)
+      : await this.prisma.paymentMethod.findMany({
       where,
-      orderBy: { sortOrder: 'asc' },
+      orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
       take: limit,
       select: { id: true, name: true, type: true, accountNumber: true, isActive: true },
     });
@@ -638,6 +807,7 @@ export class SearchService {
     upper: string,
     status: string | undefined,
     limit: number,
+    tx?: PlatformTx,
   ): Promise<SearchResultItem[]> {
     const or: any[] = [
       { name: this.contains(q) },
@@ -649,9 +819,18 @@ export class SearchService {
     if (statusMatch) or.push(statusMatch);
     const where: any = { OR: or };
     if (status) where.status = status;
-    const rows = await this.prisma.lead.findMany({
+    const rows = tx
+      ? await searchLeadRows(
+          tx,
+          q,
+          upper,
+          status,
+          TYPE_DEF_BY_ID.lead.statuses!,
+          limit,
+        )
+      : await this.prisma.lead.findMany({
       where,
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: limit,
       select: { id: true, name: true, contact: true, contactType: true, status: true },
     });
@@ -670,6 +849,7 @@ export class SearchService {
     upper: string,
     status: string | undefined,
     limit: number,
+    tx?: PlatformTx,
   ): Promise<SearchResultItem[]> {
     const or: any[] = [
       { host: this.contains(q) },
@@ -682,9 +862,18 @@ export class SearchService {
     if (['SUBDOMAIN', 'CUSTOM'].includes(upper)) or.push({ type: upper });
     const where: any = { OR: or };
     if (status) where.status = status;
-    const rows = await this.prisma.tenantDomain.findMany({
+    const rows = tx
+      ? await searchDomainRows(
+          tx,
+          q,
+          upper,
+          status,
+          TYPE_DEF_BY_ID.domain.statuses!,
+          limit,
+        )
+      : await this.prisma.tenantDomain.findMany({
       where,
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: limit,
       include: { tenant: { select: { name: true, slug: true } } },
     });
@@ -698,8 +887,14 @@ export class SearchService {
     }));
   }
 
-  private async searchAudit(q: string, limit: number): Promise<SearchResultItem[]> {
-    const rows = await this.prisma.auditLog.findMany({
+  private async searchAudit(
+    q: string,
+    limit: number,
+    tx?: PlatformTx,
+  ): Promise<SearchResultItem[]> {
+    const rows = tx
+      ? await searchAuditRows(tx, q, limit)
+      : await this.prisma.auditLog.findMany({
       where: {
         OR: [
           { action: this.contains(q) },
@@ -713,7 +908,7 @@ export class SearchService {
           { tenant: { slug: this.contains(q) } },
         ],
       },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: limit,
       include: {
         actor: { select: { name: true, email: true } },
@@ -733,12 +928,15 @@ export class SearchService {
     q: string,
     status: string | undefined,
     limit: number,
+    tx?: PlatformTx,
   ): Promise<SearchResultItem[]> {
     // Invite status is derived (usedAt / expiresAt vs now), so it cannot
     // filter in Prisma — fetch a few extra rows and filter in memory.
     // The invites table is tiny (a handful of pending rows), so the
     // over-fetch is negligible.
-    const rows = await this.prisma.platformUserInvite.findMany({
+    const rows = tx
+      ? await searchInviteRows(tx, q, limit)
+      : await this.prisma.platformUserInvite.findMany({
       where: {
         OR: [
           { email: this.contains(q) },
@@ -746,7 +944,7 @@ export class SearchService {
           { id: this.contains(q) },
         ],
       },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: limit * 5,
       select: {
         id: true,
@@ -779,14 +977,26 @@ export class SearchService {
       }));
   }
 
-  private async searchLanding(q: string, limit: number): Promise<SearchResultItem[]> {
+  private async searchLanding(
+    q: string,
+    limit: number,
+    tx?: PlatformTx,
+  ): Promise<SearchResultItem[]> {
     // Landing content is a small table (~70 rows); the copy lives in a
     // Json value column, so the match runs in memory over key, section,
     // locale and the stringified value.
     const needle = q.toLowerCase();
-    const rows = await this.prisma.landingContent.findMany({
+    const rows = tx
+      ? await searchLandingRows(tx, limit)
+      : await this.prisma.landingContent.findMany({
       select: { id: true, section: true, key: true, locale: true, value: true, isActive: true },
-      orderBy: [{ section: 'asc' }, { sortOrder: 'asc' }],
+      orderBy: [
+        { section: 'asc' },
+        { sortOrder: 'asc' },
+        { locale: 'asc' },
+        { key: 'asc' },
+        { id: 'asc' },
+      ],
     });
     return rows
       .filter((row: any) => {

@@ -1,8 +1,12 @@
 import type { TenantJobData } from '../tenancy/tenant-job';
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { TrackingContext } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import type { ClosureFlagsService } from '../database/flags';
+import { trackingDrizzleDispatcher } from './tracking-dispatcher-drizzle.repository';
 import {
   buildAdapterRegistry,
   DispatchResult,
@@ -140,7 +144,14 @@ export class TrackingDispatcherService {
     private readonly dlq: DlqService,
     private readonly replay: ReplayService,
     private readonly identity: IdentityResolutionService,
+    // Packet39-B 'tracking.dispatcher' dual-path (flag OFF).
+    @Optional() @Inject(DATABASE_SERVICE) private readonly database?: DatabaseService,
+    @Optional() private readonly flags?: ClosureFlagsService,
   ) {}
+
+  private drizzle() {
+    return trackingDrizzleDispatcher(this.database, this.flags);
+  }
 
   /**
    * Entry point. Runs the dispatch pipeline and, on any unexpected throw, does a
@@ -159,9 +170,12 @@ export class TrackingDispatcherService {
 
   /** The actual dispatch pipeline (see class docstring); process() wraps it with crash-safety. */
   private async run(job: DispatchJob, queueJobId?: string): Promise<void> {
-    const snapshot = await this.prisma.trackingSnapshot.findFirst({
-      where: { id: job.snapshotId },
-    });
+    const d0 = this.drizzle();
+    const snapshot = d0
+      ? await d0.repository.snapshotById(d0.tenantId, job.snapshotId)
+      : await this.prisma.trackingSnapshot.findFirst({
+          where: { id: job.snapshotId },
+        });
 
     // Resolve the canonical dispatch source: the live snapshot, or — after the
     // 90-day retention purge (Phase 7) — the PII-stripped replay archive, so a
@@ -188,9 +202,11 @@ export class TrackingDispatcherService {
       actionSource = snapshot.actionSource ?? undefined;
       basePayload = (snapshot.payload ?? {}) as unknown as TrackingSnapshotPayload;
     } else {
-      const archive = await this.prisma.trackingReplayArchive.findFirst({
-        where: { snapshotId: job.snapshotId },
-      });
+      const archive = d0
+        ? await d0.repository.archiveBySnapshotId(d0.tenantId, job.snapshotId)
+        : await this.prisma.trackingReplayArchive.findFirst({
+            where: { snapshotId: job.snapshotId },
+          });
       if (!archive) {
         throw new Error(
           `Tracking snapshot ${job.snapshotId} not found (and no replay archive)`,
@@ -209,9 +225,11 @@ export class TrackingDispatcherService {
       basePayload = (archive.archivedPayload ?? {}) as unknown as TrackingSnapshotPayload;
     }
 
-    const outbox = await this.prisma.trackingOutbox.findFirst({
-      where: { id: job.outboxId },
-    });
+    const outbox = d0
+      ? await d0.repository.outboxById(d0.tenantId, job.outboxId)
+      : await this.prisma.trackingOutbox.findFirst({
+          where: { id: job.outboxId },
+        });
     if (!outbox) throw new Error(`Tracking outbox ${job.outboxId} not found`);
 
     // Terminal outbox rows are never re-dispatched (relay only claims PENDING anyway).
@@ -511,6 +529,15 @@ export class TrackingDispatcherService {
    */
   private async releaseStuckOutbox(job: DispatchJob): Promise<void> {
     try {
+      const d = this.drizzle();
+      if (d) {
+        await d.repository.releaseStuckOutbox(
+          d.tenantId,
+          job.outboxId,
+          (next) => new Date(Date.now() + getRetryBackoffMs(next)),
+        );
+        return;
+      }
       const outbox = await this.prisma.trackingOutbox.findFirst({
         where: { id: job.outboxId },
       });
@@ -576,10 +603,7 @@ export class TrackingDispatcherService {
         return { status: dispatch.status };
       }
 
-      await this.prisma.trackingDispatch.update({
-        where: { id: dispatch.id },
-        data: { status: 'SENDING' },
-      });
+      await this.updateDispatch(dispatch.id, { status: 'SENDING' });
       await this.appendDispatchEvent(
         source,
         provider,
@@ -592,9 +616,9 @@ export class TrackingDispatcherService {
 
       const built = adapter.build(payload, contextView, this.normalizer);
       if (!built) {
-        await this.prisma.trackingDispatch.update({
-          where: { id: dispatch.id },
-          data: { status: 'SKIPPED', errorMsg: 'build refused' },
+        await this.updateDispatch(dispatch.id, {
+          status: 'SKIPPED',
+          errorMsg: 'build refused',
         });
         await this.appendDispatchEvent(
           source,
@@ -612,9 +636,9 @@ export class TrackingDispatcherService {
       // 2804050 — empty user_data). Record a terminal SKIPPED row with the
       // reason — observable in monitoring, never a doomed POST.
       if (built.skipReason) {
-        await this.prisma.trackingDispatch.update({
-          where: { id: dispatch.id },
-          data: { status: 'SKIPPED', errorMsg: built.skipReason },
+        await this.updateDispatch(dispatch.id, {
+          status: 'SKIPPED',
+          errorMsg: built.skipReason,
         });
         await this.appendDispatchEvent(
           source,
@@ -645,17 +669,14 @@ export class TrackingDispatcherService {
       // and credentials travel in the URL/headers, never in the payload body.
       const sanitizedPayload = sanitizeDispatchPayload(built);
 
-      await this.prisma.trackingDispatch.update({
-        where: { id: dispatch.id },
-        data: {
-          status,
-          attemptCount: dispatch.attemptCount + 1,
-          providerEventId: result.providerEventId ?? dispatch.providerEventId,
-          httpStatus: result.httpStatus ?? null,
-          responseBody: result.rawResponse ?? null,
-          payloadSnapshot: sanitizedPayload as any,
-          errorMsg,
-        },
+      await this.updateDispatch(dispatch.id, {
+        status,
+        attemptCount: dispatch.attemptCount + 1,
+        providerEventId: result.providerEventId ?? dispatch.providerEventId,
+        httpStatus: result.httpStatus ?? null,
+        responseBody: result.rawResponse ?? null,
+        payloadSnapshot: sanitizedPayload as any,
+        errorMsg,
       });
       await this.appendDispatchEvent(
         source,
@@ -687,17 +708,25 @@ export class TrackingDispatcherService {
       this.logger.error(`Dispatch to ${provider} failed: ${message}`);
       // Best-effort: record the unexpected failure on the row so a retry/replay can see it.
       try {
-        const row = await this.prisma.trackingDispatch.findFirst({
-          where: {
-            snapshotId: source.snapshotId,
-            provider,
-            destinationId,
-          },
-        });
+        const d = this.drizzle();
+        const row = d
+          ? await d.repository.dispatchByTarget(
+              d.tenantId,
+              source.snapshotId,
+              provider,
+              destinationId,
+            )
+          : await this.prisma.trackingDispatch.findFirst({
+              where: {
+                snapshotId: source.snapshotId,
+                provider,
+                destinationId,
+              },
+            });
         if (row) {
-          await this.prisma.trackingDispatch.update({
-            where: { id: row.id },
-            data: { status: 'FAILED', errorMsg: message },
+          await this.updateDispatch(row.id, {
+            status: 'FAILED',
+            errorMsg: message,
           });
         }
       } catch {
@@ -737,6 +766,30 @@ export class TrackingDispatcherService {
       provider,
       destinationId,
     };
+    const d = this.drizzle();
+    if (d) {
+      return d.repository.ensureDispatchRow(d.tenantId, {
+        snapshotId: source.snapshotId,
+        eventId: source.eventId,
+        orderId: source.orderId ?? null,
+        ctxId: source.ctxId ?? null,
+        queueJobId,
+        provider,
+        destinationId,
+        pixelId: opts.pixelId ?? null,
+        status: opts.status,
+        adapterVersion:
+          opts.status === 'PENDING' ? opts.adapterVersion ?? null : null,
+        providerApiVersion:
+          opts.status === 'PENDING' ? opts.providerApiVersion ?? null : null,
+        payloadVersion:
+          opts.status === 'PENDING'
+            ? opts.payloadVersion ?? SCHEMA_VERSION
+            : null,
+        normalizerVersion:
+          opts.status === 'PENDING' ? opts.normalizerVersion ?? null : null,
+      });
+    }
     const existing = await this.prisma.trackingDispatch.findFirst({ where });
     if (existing) return { row: existing, created: false };
 
@@ -849,10 +902,7 @@ export class TrackingDispatcherService {
       );
     } else if (row.status !== 'SKIPPED' && row.status !== 'SENT') {
       // A non-terminal row that is now ineligible is parked as SKIPPED (audit only).
-      await this.prisma.trackingDispatch.update({
-        where: { id: row.id },
-        data: { status: 'SKIPPED', errorMsg: reason },
-      });
+      await this.updateDispatch(row.id, { status: 'SKIPPED', errorMsg: reason });
       await this.appendDispatchEvent(
         source,
         provider,
@@ -940,16 +990,12 @@ export class TrackingDispatcherService {
         );
         return;
       }
-      await this.prisma.trackingOutbox.update({
-        where: { id: outbox.id },
-        data: {
-          status: 'PENDING',
-          attemptCount: nextAttempt,
-          nextAttemptAt: new Date(Date.now() + getRetryBackoffMs(nextAttempt)),
-          lockedAt: null,
-          lockedBy: null,
-          lastError: firstError,
-        },
+      await this.updateOutbox(outbox.id, {
+        status: 'PENDING',
+        attemptCount: nextAttempt,
+        nextAttemptAt: new Date(Date.now() + getRetryBackoffMs(nextAttempt)),
+        clearLock: true,
+        lastError: firstError,
       });
       await this.appendDispatchEvent(
         source,
@@ -1025,13 +1071,10 @@ export class TrackingDispatcherService {
       adapter: TrackingProviderAdapter;
     }>,
   ): Promise<void> {
-    await this.prisma.trackingOutbox.update({
-      where: { id: outbox.id },
-      data: {
-        status,
-        ...(status === 'SENT' ? { dispatchedAt: new Date() } : {}),
-        ...(lastError ? { lastError } : {}),
-      },
+    await this.updateOutbox(outbox.id, {
+      status,
+      ...(status === 'SENT' ? { dispatchedAt: new Date() } : {}),
+      ...(lastError ? { lastError } : {}),
     });
     await this.appendDispatchEvent(
       source,
@@ -1254,6 +1297,51 @@ export class TrackingDispatcherService {
     );
   }
 
+  /** Packet39-B dual-path dispatch update (flag OFF = Prisma). */
+  private async updateDispatch(
+    id: string,
+    data: {
+      status: string;
+      errorMsg?: string | null;
+      attemptCount?: number;
+      providerEventId?: string | null;
+      httpStatus?: number | null;
+      responseBody?: string | null;
+      payloadSnapshot?: unknown;
+    },
+  ): Promise<void> {
+    const d = this.drizzle();
+    if (d) return d.repository.updateDispatch(d.tenantId, id, data);
+    await this.prisma.trackingDispatch.update({
+      where: { id },
+      data: data as any,
+    });
+  }
+
+  /** Packet39-B dual-path outbox update (flag OFF = Prisma). */
+  private async updateOutbox(
+    id: string,
+    data: {
+      status: string;
+      attemptCount?: number;
+      nextAttemptAt?: Date;
+      dispatchedAt?: Date;
+      lastError?: string | null;
+      clearLock?: boolean;
+    },
+  ): Promise<void> {
+    const d = this.drizzle();
+    if (d) return d.repository.updateOutbox(d.tenantId, id, data);
+    const { clearLock, ...rest } = data;
+    await this.prisma.trackingOutbox.update({
+      where: { id },
+      data: {
+        ...rest,
+        ...(clearLock ? { lockedAt: null, lockedBy: null } : {}),
+      } as any,
+    });
+  }
+
   private async appendDispatchEvent(
     source: DispatchSource,
     provider: string | null,
@@ -1263,19 +1351,20 @@ export class TrackingDispatcherService {
     attempt?: number,
     message?: string | null,
   ): Promise<void> {
-    await this.prisma.trackingDispatchEvent.create({
-      data: {
-        snapshotId: source.snapshotId,
-        eventId: source.eventId,
-        orderId: source.orderId ?? null,
-        ctxId: source.ctxId ?? null,
-        provider,
-        queueJobId,
-        fromStatus,
-        toStatus,
-        attempt,
-        message: message ?? null,
-      },
-    });
+    const input = {
+      snapshotId: source.snapshotId,
+      eventId: source.eventId,
+      orderId: source.orderId ?? null,
+      ctxId: source.ctxId ?? null,
+      provider,
+      queueJobId,
+      fromStatus,
+      toStatus,
+      attempt,
+      message: message ?? null,
+    };
+    const d = this.drizzle();
+    if (d) return d.repository.appendDispatchEvent(d.tenantId, input);
+    await this.prisma.trackingDispatchEvent.create({ data: input });
   }
 }

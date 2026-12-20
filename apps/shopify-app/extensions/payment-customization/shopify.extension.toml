@@ -1,7 +1,8 @@
 name = "EcoMate COD ceiling"
 handle = "ecomate-cod-ceiling"
 type = "function"
-uid = "PLACEHOLDER_GENERATED_BY_SHOPIFY_CLI"
+# uid intentionally absent: Shopify CLI generates it from handle on
+# first `shopify app deploy` and writes it back; commit that value.
 
 [[extensions.targeting]]
 target = "purchase.payment-customization.run"
@@ -11,3 +12,4 @@ export = "run"
 [extensions.build]
 command = "npm run build:function"
 path = "dist/function.wasm"
+

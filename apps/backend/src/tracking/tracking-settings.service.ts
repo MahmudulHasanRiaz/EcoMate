@@ -1,7 +1,20 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { FeatureFlagsService } from '@ecomate/feature-flags';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import { getTenantContext } from '../tenancy/tenant-context';
+import {
+  TrackingSettingsDrizzleRepository,
+  selectTrackingSettingsRead,
+} from './tracking-settings-drizzle.repository';
 import { TrackingNormalizer } from './tracking.normalizer';
 import {
   META_DESTINATIONS_SETTING_KEY,
@@ -45,6 +58,68 @@ export const CLARITY_PROJECT_ID_KEY = 'tracking_clarity_project_id';
  */
 export const CONSENT_REQUIRED_KEY = 'tracking_consent_required';
 
+/**
+ * Google Ads conversion settings. `tracking_google_ads_conversion_label`
+ * is the PURCHASE label: EcoMate sends Purchase itself (external-site
+ * model), so that label must never reach a site/app pre-purchase beacon.
+ * The per-event keys below are the pre-purchase labels a companion
+ * (Woo plugin / Shopify app) may fire directly from the site for the
+ * matching browser event. Each is a separate tenant setting so a
+ * merchant can enable only the conversions they created in Google Ads;
+ * an absent/blank key means that event simply has no Google Ads
+ * conversion (never fall back to the Purchase label).
+ */
+export const GOOGLE_ADS_CONVERSION_ID_KEY =
+  'tracking_google_ads_conversion_id';
+export const GOOGLE_ADS_PURCHASE_LABEL_KEY =
+  'tracking_google_ads_conversion_label';
+
+/** Pre-purchase event (snake_case, companion shape) → setting key. */
+export const GOOGLE_ADS_PRE_PURCHASE_LABEL_KEYS = {
+  page_view: 'tracking_google_ads_label_page_view',
+  view_content: 'tracking_google_ads_label_view_content',
+  add_to_cart: 'tracking_google_ads_label_add_to_cart',
+  initiate_checkout: 'tracking_google_ads_label_initiate_checkout',
+  add_payment_info: 'tracking_google_ads_label_add_payment_info',
+  search: 'tracking_google_ads_label_search',
+} as const;
+
+export type GoogleAdsPrePurchaseEvent =
+  keyof typeof GOOGLE_ADS_PRE_PURCHASE_LABEL_KEYS;
+
+export type GoogleAdsPrePurchaseLabels = Partial<
+  Record<GoogleAdsPrePurchaseEvent, string>
+>;
+
+/** Google Ads conversion labels are short URL-safe tokens. */
+const GOOGLE_ADS_LABEL_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
+/**
+ * Resolve raw per-event label settings into the bridge-config `labels`
+ * map. Defence in depth for the Purchase rule: a value equal to the
+ * stored Purchase label is dropped even if a merchant pasted it into a
+ * pre-purchase field, and unknown event keys (above all `purchase`)
+ * can never enter the map. Invalid/blank values are dropped, never
+ * repaired by guessing.
+ */
+export function resolveGoogleAdsPrePurchaseLabels(
+  raw: Partial<Record<string, string | null | undefined>> | null | undefined,
+  purchaseLabel?: string | null,
+): GoogleAdsPrePurchaseLabels {
+  const out: GoogleAdsPrePurchaseLabels = {};
+  if (!raw || typeof raw !== 'object') return out;
+  const purchase = purchaseLabel?.trim();
+  for (const event of Object.keys(
+    GOOGLE_ADS_PRE_PURCHASE_LABEL_KEYS,
+  ) as GoogleAdsPrePurchaseEvent[]) {
+    const value = raw[event]?.trim();
+    if (!value || !GOOGLE_ADS_LABEL_RE.test(value)) continue;
+    if (purchase && value === purchase) continue;
+    out[event] = value;
+  }
+  return out;
+}
+
 /** GA4 measurement ids look like `G-XXXXXXXXXX` (alphanumeric suffix). */
 export function isValidGa4MeasurementId(value: string | null | undefined): boolean {
   return !!value && /^G-[A-Za-z0-9]{4,20}$/.test(value.trim());
@@ -72,7 +147,24 @@ export class TrackingSettingsService {
     // tests / standalone construction keep working (absent = no entitlement
     // gate, matching the pre-gating behaviour of the other providers).
     @Optional() private readonly featureFlags?: FeatureFlagsService,
-  ) {}
+    // Packet42-B dual-path ('tracking.settings-read', flag OFF).
+    // TrackingModule already imports DatabaseModule +
+    // ClosureFlagsModule; optional so unit construction stays Prisma.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private readonly flags?: ClosureFlagsService,
+    // Packet60-G shadow (OFF): settings-read dual-read.
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private readonly shadow?: ShadowCompareService,
+  ) {
+    this.drizzle = database
+      ? new TrackingSettingsDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly drizzle?: TrackingSettingsDrizzleRepository;
 
   /** Paid-feature gate; absent service (tests) never blocks. */
   private hasFeature(key: string): boolean {
@@ -161,6 +253,30 @@ export class TrackingSettingsService {
     return null;
   }
 
+  /**
+   * Per-event Google Ads pre-purchase labels from tenant settings.
+   * `purchaseLabel` is passed only so a copy-pasted Purchase label is
+   * dropped (see resolveGoogleAdsPrePurchaseLabels); it is never
+   * returned. Labels are public conversion identifiers (they fire from
+   * the browser), unlike server tokens.
+   */
+  async getGoogleAdsPrePurchaseLabels(
+    purchaseLabel?: string | null,
+  ): Promise<GoogleAdsPrePurchaseLabels> {
+    const events = Object.keys(
+      GOOGLE_ADS_PRE_PURCHASE_LABEL_KEYS,
+    ) as GoogleAdsPrePurchaseEvent[];
+    const values = await Promise.all(
+      events.map((event) =>
+        this.get(GOOGLE_ADS_PRE_PURCHASE_LABEL_KEYS[event], null),
+      ),
+    );
+    return resolveGoogleAdsPrePurchaseLabels(
+      Object.fromEntries(events.map((event, i) => [event, values[i]])),
+      purchaseLabel,
+    );
+  }
+
   /** Browser-safe platform config for the public /tracking/config endpoint. */
   async getPublicPlatforms(): Promise<PublicTrackingPlatforms> {
     const [ga4, clarity] = await Promise.all([
@@ -172,11 +288,35 @@ export class TrackingSettingsService {
 
   /** Read a system setting, falling back to an env var when the setting is absent or unreadable. */
   async get(systemKey: string, envKey: string | null): Promise<string | null> {
+    // Packet42-B 'tracking.settings-read' (flag OFF): selection
+    // before the try so enabled-but-unwired throws instead of
+    // being swallowed into the env fallback below.
+    const drizzle = selectTrackingSettingsRead(this.flags, this.drizzle);
     try {
-      const setting = await this.prisma.systemSetting.findFirst({
-        where: { key: systemKey },
-      });
-      if (setting?.value) return setting.value;
+      // Packet60-G shadow (OFF): setting value dual-read
+      // compare on the Prisma path (diffs hashed only, raw
+      // value never logged — secret-bearing keys funnel
+      // through here too); dispatch never dual-executed.
+      const prismaLeg = async (): Promise<string | null> =>
+        (
+          await this.prisma.systemSetting.findFirst({
+            where: { key: systemKey },
+          })
+        )?.value ?? null;
+      const tenantId = getTenantContext()?.tenantId;
+      const repo = this.drizzle;
+      const value = drizzle
+        ? await drizzle.repository.settingValue(drizzle.tenantId, systemKey)
+        : ((await shadowReadOrNull(
+            this.shadow,
+            'tracking.settings-read',
+            tenantId,
+            prismaLeg,
+            repo && tenantId
+              ? () => repo.settingValue(tenantId, systemKey)
+              : null,
+          )) ?? (await prismaLeg()));
+      if (value) return value;
     } catch (err) {
       this.logger.warn(`Failed to read setting ${systemKey}: ${err}`);
     }

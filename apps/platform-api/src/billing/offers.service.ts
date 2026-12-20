@@ -7,7 +7,37 @@ import {
 } from '@nestjs/common';
 import { AuditService } from '../common/audit.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PLATFORM_PURPOSE_SYSTEM_JOBS,
+  PlatformDatabaseService,
+} from '../database';
+import {
+  billingReadsEnabled,
+  couponValidationRows,
+  listOffers as listOfferRows,
+  withBillingRead,
+  type BillingActor,
+  type BillingReadDeps,
+} from './billing.drizzle';
+import {
+  billingWritesEnabled,
+  createCouponWholeOpRow,
+  moneyText,
+  runBillingWrite,
+} from './billing.writes.drizzle';
 import { BillingService } from './billing.service';
+import { SettingsService } from '../settings/settings.service';
+import {
+  applyOfferToInvoiceRow,
+  billingMoneyEnabled,
+  recordRedemptionWholeOpRow,
+  runBillingMoney,
+  type BillingMoneyIdentity,
+  type RecordRedemptionWholeOpResult,
+} from './billing.money.drizzle';
 import { InvoiceService } from './invoice.service';
 
 /**
@@ -46,6 +76,18 @@ function round2(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 
+/**
+ * Packet45-E standalone recordRedemption options: dual-path
+ * identity plus the audit fields only the caller knows
+ * (discount granted, invoice status after creation). Code is
+ * read in-tx on the SQL path; the Prisma path uses audit.code
+ * (jobs always threads it — exact Packet34-D audit shape).
+ */
+export interface RecordRedemptionStandaloneOptions {
+  identity?: BillingMoneyIdentity;
+  audit?: { code?: string; discount?: number; invoiceStatus?: string };
+}
+
 @Injectable()
 export class OffersService {
   constructor(
@@ -57,9 +99,48 @@ export class OffersService {
     // the zero-total rule: a coupon that settles an invoice PAID must
     // run the same activation effects as a payment.
     @Optional() private readonly billing?: BillingService,
+    // billing.reads dual-path (flag OFF = Prisma byte-identical).
+    // Optional for direct-construction specs / unwired modules.
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
+    // Tax + paid-effects settings snapshots for the billing.money
+    // whole-op (SettingsModule is @Global). Optional for specs.
+    @Optional() private readonly settings?: SettingsService,
   ) {}
 
-  async listOffers(activeOnly = false) {
+  private readDeps(): BillingReadDeps {
+    return { platformDb: this.platformDb, closureFlags: this.closureFlags };
+  }
+
+  /**
+   * Packet45-E: standalone (no caller tx) dual-path gate, same
+   * registration guard as InvoiceService.moneyIdentity — operator
+   * actor, or a system job already registered for billing.money
+   * (unregistered jobs keep Prisma, never a mint throw).
+   */
+  private moneyIdentity(
+    identity?: BillingMoneyIdentity,
+  ): BillingMoneyIdentity | null {
+    if (!identity || !billingMoneyEnabled(this.readDeps())) return null;
+    if ('systemJob' in identity) {
+      const jobs = PLATFORM_PURPOSE_SYSTEM_JOBS[
+        'billing.money'
+      ] as readonly string[];
+      return jobs.includes(identity.systemJob) ? identity : null;
+    }
+    return identity.actor?.id && identity.actor?.role ? identity : null;
+  }
+
+  async listOffers(activeOnly = false, actor?: BillingActor) {
+    if (billingReadsEnabled(this.readDeps())) {
+      return withBillingRead(this.readDeps(), actor, 'listOffers', (tx) =>
+        listOfferRows(tx, activeOnly),
+      );
+    }
     return this.prisma.coupon.findMany({
       where: activeOnly ? { isActive: true } : {},
       orderBy: { createdAt: 'desc' },
@@ -67,7 +148,7 @@ export class OffersService {
     });
   }
 
-  async createOffer(input: CreateOfferInput, actorId?: string) {
+  async createOffer(input: CreateOfferInput, actorId?: string, actor?: BillingActor) {
     const code = input.code.trim().toUpperCase();
     if (!code) throw new BadRequestException('Offer code is required');
     if (input.kind === 'free_months') {
@@ -103,6 +184,52 @@ export class OffersService {
     if (expiresAt && expiresAt <= new Date()) {
       throw new BadRequestException('expiresAt must be in the future');
     }
+    const duration =
+      input.kind === 'free_months'
+        ? 'MONTHS'
+        : input.durationMonths
+          ? 'MONTHS'
+          : 'ONCE';
+    // Packet53-E whole-op: per-code advisory lock serialises
+    // the pre-check, exact valueText shared by row and D1 audit
+    // in one tx (fail-closed). Prisma leg below unchanged.
+    if (billingWritesEnabled(this.readDeps())) {
+      const { coupon } = await runBillingWrite(
+        this.readDeps(),
+        { actor },
+        (result) => ({
+          action: 'billing.offer.create',
+          entity: 'Coupon',
+          entityId: result.coupon.id,
+          after: {
+            code,
+            kind: input.kind,
+            type: input.type,
+            value: result.valueText,
+          },
+        }),
+        (tx) =>
+          createCouponWholeOpRow(
+            tx,
+            {
+              code,
+              type: input.type,
+              value: input.value,
+              duration,
+              durationMonths: input.durationMonths ?? null,
+              planIds: input.planIds ?? [],
+              maxRedemptions: input.maxRedemptions ?? null,
+              expiresAt,
+              isActive: true,
+            },
+            {
+              preCheckExisting: true,
+              conflictMessage: 'An offer with this code already exists',
+            },
+          ),
+      );
+      return coupon;
+    }
     const existing = await this.prisma.coupon.findUnique({
       where: { code },
       select: { id: true },
@@ -110,12 +237,6 @@ export class OffersService {
     if (existing) {
       throw new ConflictException('An offer with this code already exists');
     }
-    const duration =
-      input.kind === 'free_months'
-        ? 'MONTHS'
-        : input.durationMonths
-          ? 'MONTHS'
-          : 'ONCE';
     const coupon = await this.prisma.coupon.create({
       data: {
         code,
@@ -156,9 +277,22 @@ export class OffersService {
   ) {
     const normalized = code.trim().toUpperCase();
     if (!normalized) throw new BadRequestException('Coupon code is required');
-    const coupon = await this.prisma.coupon.findUnique({
-      where: { code: normalized },
-    });
+    let prefetchedAlreadyRedeemed: boolean | undefined;
+    let coupon: any;
+    if (billingReadsEnabled(this.readDeps())) {
+      const rows = await withBillingRead(
+        this.readDeps(),
+        undefined,
+        'validateCoupon',
+        (tx) => couponValidationRows(tx, normalized, tenantId),
+      );
+      coupon = rows.coupon;
+      prefetchedAlreadyRedeemed = rows.alreadyRedeemed;
+    } else {
+      coupon = await this.prisma.coupon.findUnique({
+        where: { code: normalized },
+      });
+    }
     if (!coupon) throw new NotFoundException('Coupon code not found');
     if (!coupon.isActive) {
       throw new BadRequestException('This coupon is not active');
@@ -180,10 +314,15 @@ export class OffersService {
     ) {
       throw new BadRequestException('This coupon does not apply to this plan');
     }
-    const already = await this.prisma.couponRedemption.findUnique({
-      where: { couponId_tenantId: { couponId: coupon.id, tenantId } },
-      select: { id: true },
-    });
+    const already =
+      prefetchedAlreadyRedeemed !== undefined
+        ? prefetchedAlreadyRedeemed
+          ? { id: 'redeemed' }
+          : null
+        : await this.prisma.couponRedemption.findUnique({
+            where: { couponId_tenantId: { couponId: coupon.id, tenantId } },
+            select: { id: true },
+          });
     if (already) {
       throw new ConflictException('This tenant has already redeemed this coupon');
     }
@@ -205,13 +344,80 @@ export class OffersService {
    * creation / plan change): redemption row + counter increment.
    * The (couponId, tenantId) unique constraint is the backstop
    * against double redemption under concurrency.
+   *
+   * Packet45-E standalone whole-op (tx=null): billing.money
+   * dual-path when identity threaded + flag ON (coupon FOR
+   * UPDATE + cap-conditional counter + D1 audit in-tx
+   * fail-closed; duplicate/cap refusal rolls back, no audit);
+   * flag OFF / no identity = Prisma $transaction + post-commit
+   * audit, exact Packet34-D jobs shape. Caller-tx legs (tx
+   * non-null, e.g. applyToInvoice/tenants/provisioning) keep
+   * the Prisma primitive byte-identical — never split across
+   * pools; converted SQL callers compose recordRedemptionRow.
+   * Audit discount is exact bignumber HALF_UP 2dp once
+   * (moneyText) on both standalone paths — Prisma jobs leg
+   * passed the raw number (invalid-input-only divergence).
    */
   async recordRedemption(
-    tx: any,
+    tx: any | null,
     couponId: string,
     tenantId: string,
     invoiceId: string | null,
+    standalone?: RecordRedemptionStandaloneOptions,
   ) {
+    if (!tx) {
+      const discount =
+        standalone?.audit?.discount === undefined
+          ? undefined
+          : Number(moneyText(standalone.audit.discount));
+      const money = this.moneyIdentity(standalone?.identity);
+      if (money) {
+        await runBillingMoney(
+          this.readDeps(),
+          money,
+          (r: RecordRedemptionWholeOpResult) => ({
+            tenantId,
+            action: 'billing.offer.redeemed',
+            entity: 'Coupon',
+            entityId: couponId,
+            after: {
+              code: standalone?.audit?.code ?? r.code,
+              invoiceId,
+              discount,
+              invoiceStatus: standalone?.audit?.invoiceStatus,
+            },
+          }),
+          (sqlTx) =>
+            recordRedemptionWholeOpRow(sqlTx, {
+              couponId,
+              tenantId,
+              invoiceId,
+              now: new Date(),
+            }),
+        );
+        return;
+      }
+      await this.prisma.$transaction(async (ptx: any) => {
+        await this.recordRedemption(ptx, couponId, tenantId, invoiceId);
+      });
+      await this.audit.record({
+        actorId:
+          standalone?.identity && 'actor' in standalone.identity
+            ? standalone.identity.actor?.id
+            : undefined,
+        tenantId,
+        action: 'billing.offer.redeemed',
+        entity: 'Coupon',
+        entityId: couponId,
+        after: {
+          code: standalone?.audit?.code,
+          invoiceId,
+          discount,
+          invoiceStatus: standalone?.audit?.invoiceStatus,
+        },
+      });
+      return;
+    }
     await tx.couponRedemption.create({
       data: { couponId, tenantId, invoiceId },
     });
@@ -237,8 +443,64 @@ export class OffersService {
     code: string,
     actorId?: string,
     expectedTenantId?: string,
+    actor?: BillingActor,
   ) {
     const normalized = code.trim().toUpperCase();
+    // billing.money whole-op (P9-D): validation + discount +
+    // redemption claim + settle + paid effects in one tx, D1 audit
+    // in-tx. Operator path mints the guard actor; tenant
+    // self-service (expectedTenantId from the backend proxy, no
+    // operator) mints SYSTEM — expected-tenant scope enforced
+    // in-tx either way. Flag OFF = Prisma path byte-identical.
+    if (billingMoneyEnabled(this.readDeps())) {
+      if (!this.settings) {
+        throw new BadRequestException(
+          'Settings service is required for this write',
+        );
+      }
+      const settings = this.settings;
+      const result = await runBillingMoney(
+        this.readDeps(),
+        expectedTenantId && !actor
+          ? { systemJob: 'billing.offer-tenant-redeem' }
+          : { actor },
+        (r) => ({
+          tenantId: r.tenantId,
+          action: 'billing.offer.redeemed',
+          entity: 'Coupon',
+          entityId: r.coupon.id,
+          after: {
+            code: normalized,
+            invoiceId,
+            discount: r.discount,
+            invoiceStatus: r.invoiceStatus,
+            zeroTotalActivated: r.activated,
+            reactivated: r.reactivated,
+            discountBefore: r.discountBefore,
+            totalBefore: r.totalBefore,
+            totalAfter: r.totalAfter,
+          },
+        }),
+        (tx) =>
+          applyOfferToInvoiceRow(tx, {
+            invoiceId,
+            code: normalized,
+            expectedTenantId,
+            tax: settings.getTax(),
+            settings: {
+              email: settings.getSaasSmtp(),
+              sms: settings.getSaasSms(),
+            },
+          }),
+      );
+      return {
+        invoice: result.invoice,
+        coupon: result.coupon,
+        discount: result.discount,
+        invoiceStatus: result.invoiceStatus,
+        activated: result.activated,
+      };
+    }
     const invoice = await this.prisma.invoice.findUnique({
       where: { id: invoiceId },
       include: {

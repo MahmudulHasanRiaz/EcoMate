@@ -99,3 +99,45 @@ func TestMemoryQueueSemantics(t *testing.T) {
 		t.Error("promoted job not dequeued")
 	}
 }
+
+// Packet43-D: sweep force re-enqueue replaces the 24h
+// dedupe marker (Node GO_SEND_REENQUEUE_LUA parity) —
+// plain Enqueue no-ops on a lost job, ForceEnqueue heals.
+func TestForceEnqueueReplacesDedupe(t *testing.T) {
+	ctx := context.Background()
+	mr := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	for _, q := range []struct {
+		name  string
+		queue Queue
+		force ForceQueue
+	}{
+		{"redis", NewRedisQueue(client), NewRedisQueue(client)},
+		{"memory", NewMemoryQueue(), nil},
+	} {
+		if q.force == nil {
+			q.force = q.queue.(*MemoryQueue)
+		}
+		if added, err := q.queue.Enqueue(ctx, testJob("m-force")); err != nil || !added {
+			t.Fatalf("%s enqueue = %v %v", q.name, added, err)
+		}
+		if _, raw, ok, _ := q.queue.Dequeue(ctx, time.Second); !ok {
+			t.Fatalf("%s drain failed", q.name)
+		} else {
+			_ = q.queue.Ack(ctx, raw)
+		}
+		if added, _ := q.queue.Enqueue(ctx, testJob("m-force")); added {
+			t.Fatalf("%s plain re-enqueue landed despite dedupe", q.name)
+		}
+		if err := q.force.ForceEnqueue(ctx, testJob("m-force")); err != nil {
+			t.Fatalf("%s force = %v", q.name, err)
+		}
+		job, _, ok, err := q.queue.Dequeue(ctx, time.Second)
+		if err != nil || !ok || job.MessageID != "m-force" {
+			t.Fatalf("%s forced job = %+v ok=%v err=%v", q.name, job, ok, err)
+		}
+		if err := q.force.ForceEnqueue(ctx, Job{}); err == nil {
+			t.Fatalf("%s force empty job accepted", q.name)
+		}
+	}
+}

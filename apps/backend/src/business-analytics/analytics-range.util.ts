@@ -124,9 +124,7 @@ export function resolveAnalyticsRange(
       const s = dhakaDayRange(input.startDate);
       const e = dhakaDayRange(input.endDate);
       const pair = [s.start, s.end, e.start, e.end];
-      if (
-        pair.some((d) => !(d instanceof Date) || Number.isNaN(d.getTime()))
-      ) {
+      if (pair.some((d) => !(d instanceof Date) || Number.isNaN(d.getTime()))) {
         throw new Error(
           `unresolvable custom range dates: startDate=${input.startDate} ` +
             `endDate=${input.endDate}`,

@@ -17,7 +17,7 @@
  * carry tenantId and go through the normal path).
  */
 import { Processor } from '@nestjs/bullmq';
-import { Logger, Optional } from '@nestjs/common';
+import { Inject, Logger, Optional } from '@nestjs/common';
 import { Job, UnrecoverableError } from 'bullmq';
 import { PrismaService } from '../../prisma/prisma.service';
 import { TenantRegistryService } from '../../tenancy/tenant-registry.service';
@@ -49,6 +49,19 @@ import {
   stockSyncEnabled,
   storesEnabled,
 } from '../store-flags';
+import { DATABASE_SERVICE } from '../../database/database.module';
+import type { DatabaseService } from '../../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
+import {
+  SyncProcessorReadsDrizzleRepository,
+  storesDrizzleSyncProcessorReads,
+} from './sync-processor-reads-drizzle.repository';
+import { getTenantContext } from '../../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../../database/shadow';
 
 async function boundedMap<T, R>(items: T[], limit: number, fn: (t: T) => Promise<R>): Promise<R[]> {
   const out: R[] = new Array(items.length);
@@ -85,11 +98,13 @@ export async function sweepProductIds(
   distribution: DistributionService | undefined,
   storeId: string,
   cap: number,
+  dual?: { repository: SyncProcessorReadsDrizzleRepository; tenantId: string } | null,
 ): Promise<string[]> {
-  const assignments = await prisma.productStoreAssignment.findMany({
-    where: { storeId }, select: { productId: true }, take: cap,
-  });
-  const ids = (assignments as any[]).map((a) => a.productId as string);
+  const ids = dual
+    ? await dual.repository.sweepAssignmentProductIds(dual.tenantId, storeId, cap)
+    : ((await prisma.productStoreAssignment.findMany({
+        where: { storeId }, select: { productId: true }, take: cap,
+      })) as any[]).map((a) => a.productId as string);
   if (distribution && ids.length < cap) {
     const ruleIds = await distribution.ruleMatchedProductIds(storeId, cap - ids.length);
     const seen = new Set(ids);
@@ -106,6 +121,7 @@ export async function sweepProductIds(
 @Processor('store-product-sync', { concurrency: 5, limiter: { max: 20, duration: 1000 } })
 export class StoreProductSyncProcessor extends TenantWorkerHost {
   private readonly logger = new Logger(StoreProductSyncProcessor.name);
+  private readonly syncReadsRepo?: SyncProcessorReadsDrizzleRepository;
   constructor(
     private readonly prisma: PrismaService,
     private readonly products: ProductSyncService,
@@ -117,8 +133,18 @@ export class StoreProductSyncProcessor extends TenantWorkerHost {
     // the processor positionally keep working; production always wires
     // it via StoresModule. Without it the sweep is assignments-only.
     @Optional() private readonly distribution?: DistributionService,
+    @Optional() @Inject(DATABASE_SERVICE) private database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+    // Packet62-G shadow (OFF): fanOut store-list dual-read
+    // compare only; StoresModule already imports ShadowModule.
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     super(tenantRegistry);
+    this.syncReadsRepo = database
+      ? new SyncProcessorReadsDrizzleRepository(database)
+      : undefined;
   }
 
   protected async handle(job: Job): Promise<unknown> {
@@ -150,7 +176,7 @@ export class StoreProductSyncProcessor extends TenantWorkerHost {
         } else {
           // Store sweep (D-4): assignment rows + rule-matched products,
           // deduped, capped at 500 total (assignments first).
-          const ids = await sweepProductIds(this.prisma, this.distribution, storeId, 500);
+          const ids = await sweepProductIds(this.prisma, this.distribution, storeId, 500, storesDrizzleSyncProcessorReads(this.database, this.flags));
           if (ids.length === 0) {
             // G-8: an empty sweep says so — one SKIPPED item, skipped: 1,
             // status stays SUCCESS (finish() maps failed:0 → SUCCESS).
@@ -220,7 +246,36 @@ export class StoreProductSyncProcessor extends TenantWorkerHost {
   private async fanOut(job: Job): Promise<unknown> {
     const { batchRunId, scope } = job.data as { batchRunId: string; scope: string };
     // Tenant-scoped by the worker's tenant context (Prisma middleware).
-    const stores = await this.prisma.store.findMany({ where: { status: { not: 'DISCONNECTED' } } });
+    const dual = storesDrizzleSyncProcessorReads(this.database, this.flags);
+    // Packet62-G shadow (OFF): fanOut id/kind dual-read
+    // compare only (Prisma leg projected/sorted before
+    // compare, store credentials/settings never compared);
+    // sweep/gate reads + sync enqueue/run writes never
+    // dual-executed.
+    const prismaLeg = async () => {
+      const rows = await this.prisma.store.findMany({
+        where: { status: { not: 'DISCONNECTED' } },
+      });
+      return rows
+        .map((s) => ({ id: s.id, kind: s.kind as string }))
+        .sort((a, b) => a.id.localeCompare(b.id));
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.syncReadsRepo;
+    const stores = dual
+      ? await dual.repository.fanOutStores(dual.tenantId)
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'stores.sync-processor-reads',
+          tenantId,
+          prismaLeg,
+          repo && tenantId
+            ? async () =>
+                (await repo.fanOutStores(tenantId)).sort((a, b) =>
+                  a.id.localeCompare(b.id),
+                )
+            : null,
+        )) ?? (await prismaLeg()));
     const external = (stores as any[]).filter((s) => s.kind !== 'NATIVE');
     const excludedNativeCount = (stores as any[]).length - external.length;
     const limit = fanoutConcurrency() || SYNC_FANOUT_CONCURRENCY_DEFAULT;
@@ -353,6 +408,8 @@ export class StoreOrderIngestProcessor extends TenantWorkerHost {
     // Production always wires both.
     @Optional() private readonly failures?: WebhookFailuresService,
     @Optional() private readonly reconcile?: StoreOrderReconcileService,
+    @Optional() @Inject(DATABASE_SERVICE) private database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
   ) { super(tenantRegistry); }
 
   /**
@@ -364,12 +421,15 @@ export class StoreOrderIngestProcessor extends TenantWorkerHost {
    * case, and a transient DB error here would otherwise drop the job).
    */
   private async orderSyncSkip(storeId: string): Promise<OrderSyncSkipReason | null> {
-    if (!this.prisma) return null;
+    const dual = storesDrizzleSyncProcessorReads(this.database, this.flags);
+    if (!dual && !this.prisma) return null;
     try {
-      const store = await this.prisma.store.findUnique({
-        where: { id: storeId },
-        select: { autoSyncEnabled: true, settings: true },
-      });
+      const store = dual
+        ? await dual.repository.orderSyncGateStore(dual.tenantId, storeId)
+        : await this.prisma!.store.findUnique({
+            where: { id: storeId },
+            select: { autoSyncEnabled: true, settings: true },
+          });
       return orderSyncSkipReason(store);
     } catch (err) {
       this.logger.warn(
@@ -633,6 +693,8 @@ export class StoreReconcileProcessor extends TenantWorkerHost {
     // D-4 rule-matched safety net (same helper as the manual sweep).
     // Trailing @Optional — see StoreProductSyncProcessor.
     @Optional() private readonly distribution?: DistributionService,
+    @Optional() @Inject(DATABASE_SERVICE) private database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
   ) { super(tenantRegistry); }
 
   override async process(job: Job): Promise<unknown> {
@@ -686,7 +748,7 @@ export class StoreReconcileProcessor extends TenantWorkerHost {
       // D-4: same assignment + rule-matched union as the manual sweep
       // (cap 200). No EMPTY_SWEEP item here — the safety net runs
       // unattended and an empty net is the normal idle state.
-      const ids = await sweepProductIds(this.prisma, this.distribution, storeId, 200);
+      const ids = await sweepProductIds(this.prisma, this.distribution, storeId, 200, storesDrizzleSyncProcessorReads(this.database, this.flags));
       let failed = 0;
       let updated = 0;
       for (const pid of ids) {

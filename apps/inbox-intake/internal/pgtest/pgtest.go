@@ -527,6 +527,14 @@ func findPGBin() string {
 	if path, err := exec.LookPath("initdb"); err == nil {
 		return filepath.Dir(path)
 	}
+	// Same embedded dist the Node golden harness uses
+	// (apps/backend/test/golden/embedded-pg.ts).
+	if home, err := os.UserHomeDir(); err == nil {
+		dir := filepath.Join(home, "workspace/ecomate-review/pg/dist/bin")
+		if _, err := os.Stat(filepath.Join(dir, "initdb")); err == nil {
+			return dir
+		}
+	}
 	matches, _ := filepath.Glob("/usr/lib/postgresql/*/bin/initdb")
 	if len(matches) == 0 {
 		return ""
@@ -535,13 +543,29 @@ func findPGBin() string {
 	return filepath.Dir(matches[len(matches)-1])
 }
 
-// runPG runs a postgres binary, dropping to the postgres user when
-// the test process is root (the server refuses to run as root).
+// pgRunUser is the unprivileged user server processes drop to
+// when tests run as root: postgres where it exists (CI/system
+// installs), else nobody (this VM — same fallback as the Node
+// golden harness). Empty when not root.
+func pgRunUser() string {
+	if os.Geteuid() != 0 {
+		return ""
+	}
+	for _, user := range []string{"postgres", "nobody"} {
+		if exec.Command("id", "-u", user).Run() == nil {
+			return user
+		}
+	}
+	return ""
+}
+
+// runPG runs a postgres binary, dropping privileges when the
+// test process is root (the server refuses to run as root).
 func runPG(binDir, name string, args ...string) *exec.Cmd {
 	bin := filepath.Join(binDir, name)
-	if os.Geteuid() == 0 {
+	if user := pgRunUser(); user != "" {
 		if _, err := exec.LookPath("runuser"); err == nil {
-			return exec.Command("runuser", append([]string{"-u", "postgres", "--", bin}, args...)...)
+			return exec.Command("runuser", append([]string{"-u", user, "--", bin}, args...)...)
 		}
 	}
 	return exec.Command(bin, args...)
@@ -560,13 +584,13 @@ func provisionThrowaway(t *testing.T, binDir string) (string, string) {
 	// denies chown even to root — so when running as root, let the
 	// postgres user create the directory itself under the 0777 base.
 	dir := filepath.Join(base, "cluster-"+strings.ReplaceAll(uuid.NewString()[:8], "-", ""))
-	if os.Geteuid() == 0 {
+	if user := pgRunUser(); user != "" {
 		_ = os.Chmod(base, 0o777)
-		if out, err := exec.Command("runuser", "-u", "postgres", "--", "mkdir", "-p", dir).CombinedOutput(); err != nil {
-			t.Fatalf("mkdir cluster dir as postgres: %v: %s", err, out)
+		if out, err := exec.Command("runuser", "-u", user, "--", "mkdir", "-p", dir).CombinedOutput(); err != nil {
+			t.Fatalf("mkdir cluster dir as %s: %v: %s", user, err, out)
 		}
 		t.Cleanup(func() {
-			_ = exec.Command("runuser", "-u", "postgres", "--", "rm", "-rf", dir).Run()
+			_ = exec.Command("runuser", "-u", user, "--", "rm", "-rf", dir).Run()
 		})
 	} else {
 		if err := os.MkdirAll(dir, 0o755); err != nil {

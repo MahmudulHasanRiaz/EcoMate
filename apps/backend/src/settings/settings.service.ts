@@ -1,5 +1,14 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+  type ClosureKey,
+} from '../database/flags';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import { SettingsDrizzleRepository } from './settings-drizzle.repository';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 import { UpdateAccountDto } from './dto/update-account.dto';
 import { UpdateAppearanceDto } from './dto/update-appearance.dto';
@@ -8,12 +17,98 @@ import { UpdateDisplayDto } from './dto/update-display.dto';
 
 @Injectable()
 export class SettingsService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly drizzleWrites?: SettingsDrizzleRepository;
+
+  /**
+   * DatabaseService and ClosureFlagsService are optional so existing
+   * tests and any boot without those modules keep working on the
+   * Prisma path (fail-to-Prisma). SettingsModule imports both;
+   * construction never connects (lazy pool), so flag-off boot is
+   * unchanged.
+   */
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleWrites = database
+      ? new SettingsDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path write selection (T2-prep write spike): the closure-flag
+   * system is the only enable path — 'settings.writes' via
+   * DRIZZLE_CLOSURES / DRIZZLE_CLOSURE_SETTINGS_WRITES (+ optional
+   * tenant cohort), gated by the DRIZZLE_DATABASE_ENABLED master
+   * switch. Anything else — flags unwired, default off, master off,
+   * cohort mismatch — is the Prisma path. Rollback is flipping the
+   * closure flag off.
+   *
+   * The updateDisplay upsert and (packet21-D) the four preference
+   * upserts (profile/account/appearance/notifications) are
+   * converted; getSettings' create-if-missing leg and all reads
+   * stay on Prisma. The cohort check uses
+   * the tenant from request context when one is present (cohort
+   * configured + no tenant = off, per closure-flag semantics);
+   * requireTenantId() runs only once Drizzle is selected, for the
+   * query itself, so the Prisma path never gains a tenant-context
+   * requirement it did not have. Enabled but no DatabaseService
+   * wired is a misconfiguration and throws — silently serving Prisma
+   * would mask it, and a Drizzle error likewise surfaces instead of
+   * falling back.
+   */
+  private drizzleWrite(): {
+    repository: SettingsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags?.isClosureEnabled('settings.writes', tenantId)) {
+      return null;
+    }
+    if (!this.drizzleWrites) {
+      throw new Error(
+        'Closure "settings.writes" is enabled but DatabaseService ' +
+          'is not wired into SettingsModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleWrites, tenantId: requireTenantId() };
+  }
+
+  /** Packet27-A dual-path read selection ('settings.reads', flag OFF). */
+  private drizzleRead(): {
+    repository: SettingsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags?.isClosureEnabled('settings.reads' as ClosureKey, tenantId)
+    ) {
+      return null;
+    }
+    if (!this.drizzleWrites) {
+      throw new Error(
+        'Closure "settings.reads" is enabled but DatabaseService ' +
+          'is not wired into SettingsModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleWrites, tenantId: requireTenantId() };
+  }
 
   async getSettings(userId: string) {
-    let settings = await this.prisma.userSettings.findFirst({
-      where: { userId },
-    });
+    const drizzle = this.drizzleRead();
+    const legs = drizzle
+      ? await drizzle.repository.getSettingsLegs(drizzle.tenantId, userId)
+      : null;
+    let settings = legs
+      ? legs.settings
+      : await this.prisma.userSettings.findFirst({
+          where: { userId },
+        });
 
     if (!settings) {
       settings = await this.prisma.userSettings.create({
@@ -28,10 +123,12 @@ export class SettingsService {
     // required there), so the form shows the operator's real identity.
     // An explicitly saved UserSettings value still wins. Bio has no
     // account-level source and stays empty until set.
-    const account = await this.prisma.userProfile.findFirst({
-      where: { id: userId },
-      select: { username: true, email: true },
-    });
+    const account = legs
+      ? legs.account
+      : await this.prisma.userProfile.findFirst({
+          where: { id: userId },
+          select: { username: true, email: true },
+        });
 
     return {
       profile: {
@@ -70,11 +167,20 @@ export class SettingsService {
     if (dto.bio !== undefined) data.bio = dto.bio;
     if (dto.urls !== undefined) data.urls = JSON.stringify(dto.urls);
 
-    await this.prisma.userSettings.upsert({
-      where: { userId },
-      create: { userId, ...data },
-      update: data,
-    });
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      await drizzle.repository.upsertPreferences(
+        drizzle.tenantId,
+        userId,
+        data,
+      );
+    } else {
+      await this.prisma.userSettings.upsert({
+        where: { userId },
+        create: { userId, ...data },
+        update: data,
+      });
+    }
 
     return this.getSettings(userId);
   }
@@ -85,11 +191,20 @@ export class SettingsService {
     if (dto.dob !== undefined) data.accountDob = dto.dob;
     if (dto.language !== undefined) data.accountLanguage = dto.language;
 
-    await this.prisma.userSettings.upsert({
-      where: { userId },
-      create: { userId, ...data },
-      update: data,
-    });
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      await drizzle.repository.upsertPreferences(
+        drizzle.tenantId,
+        userId,
+        data,
+      );
+    } else {
+      await this.prisma.userSettings.upsert({
+        where: { userId },
+        create: { userId, ...data },
+        update: data,
+      });
+    }
 
     return this.getSettings(userId);
   }
@@ -99,11 +214,20 @@ export class SettingsService {
     if (dto.theme !== undefined) data.theme = dto.theme;
     if (dto.font !== undefined) data.font = dto.font;
 
-    await this.prisma.userSettings.upsert({
-      where: { userId },
-      create: { userId, ...data },
-      update: data,
-    });
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      await drizzle.repository.upsertPreferences(
+        drizzle.tenantId,
+        userId,
+        data,
+      );
+    } else {
+      await this.prisma.userSettings.upsert({
+        where: { userId },
+        create: { userId, ...data },
+        update: data,
+      });
+    }
 
     return this.getSettings(userId);
   }
@@ -121,21 +245,45 @@ export class SettingsService {
     if (dto.security_emails !== undefined)
       data.notificationSecurityEmail = dto.security_emails;
 
-    await this.prisma.userSettings.upsert({
-      where: { userId },
-      create: { userId, ...data },
-      update: data,
-    });
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      await drizzle.repository.upsertPreferences(
+        drizzle.tenantId,
+        userId,
+        data,
+      );
+    } else {
+      await this.prisma.userSettings.upsert({
+        where: { userId },
+        create: { userId, ...data },
+        update: data,
+      });
+    }
 
     return this.getSettings(userId);
   }
 
   async updateDisplay(userId: string, dto: UpdateDisplayDto) {
-    await this.prisma.userSettings.upsert({
-      where: { userId },
-      create: { userId, displayItems: JSON.stringify(dto.items) },
-      update: { displayItems: JSON.stringify(dto.items) },
-    });
+    // JSON.stringify(undefined) is undefined: Prisma strips it
+    // (insert NULL / update untouched, @updatedAt still bumps). The
+    // Drizzle repository reproduces exactly that (see its file doc).
+    const displayItems =
+      dto.items === undefined ? undefined : JSON.stringify(dto.items);
+
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      await drizzle.repository.upsertDisplay(
+        drizzle.tenantId,
+        userId,
+        displayItems,
+      );
+    } else {
+      await this.prisma.userSettings.upsert({
+        where: { userId },
+        create: { userId, displayItems },
+        update: { displayItems },
+      });
+    }
 
     return this.getSettings(userId);
   }

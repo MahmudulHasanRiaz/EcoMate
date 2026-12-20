@@ -23,6 +23,17 @@ import type { AuthServiceConfig } from './config.js';
 import type { TenantRegistry } from './tenant-registry.js';
 import { logger } from './logger.js';
 import { forwardedClientIp, trustedProxyRanges } from './client-ip.js';
+import {
+  claimImpersonationHandoff,
+  resolveServiceTableDeps,
+  sweepImpersonationHandoffs,
+  type ServiceTableDeps,
+} from './database/service-tables.js';
+import {
+  directReadDeps,
+  findMember,
+  findOrganizationById,
+} from './database/direct-reads.js';
 
 /** Roles whose holders may never be impersonated (design §1.4/§4.3). */
 export const ADMIN_ROLES = ['operator'] as const;
@@ -74,15 +85,18 @@ export async function decryptAdminSessionToken(
 /** Daily sweeper: retain handoff rows 30 days for audit, then purge. */
 export async function handoffSweeper(
   prisma: PrismaClient,
+  serviceTables?: ServiceTableDeps,
 ): Promise<{ deleted: number }> {
   const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-  const res = await prisma.impersonationHandoff.deleteMany({
-    where: { createdAt: { lt: cutoff } },
-  });
-  if (res.count > 0) {
-    logger.info('auth.impersonation.swept', { deleted: res.count });
+  // Closure auth.impersonation-handoff (packet 33 D, OFF = exact Prisma).
+  const deleted = await sweepImpersonationHandoffs(
+    resolveServiceTableDeps(prisma, serviceTables),
+    cutoff,
+  );
+  if (deleted > 0) {
+    logger.info('auth.impersonation.swept', { deleted });
   }
-  return { deleted: res.count };
+  return { deleted };
 }
 
 const TOKEN_FORMAT = /^[0-9a-f]{64}$/i;
@@ -99,12 +113,15 @@ export interface HandoffPluginDeps {
    * registered host OF THIS ORG, anything else fails closed.
    */
   registry?: TenantRegistry | null;
+  /** Boot-snapshot service-table deps (packet 33 D); absent = Prisma. */
+  serviceTables?: ServiceTableDeps;
 }
 
 export function createImpersonationHandoffPlugin(
   deps: HandoffPluginDeps,
 ): BetterAuthPlugin {
   const { prisma, config, registry } = deps;
+  const serviceTables = resolveServiceTableDeps(prisma, deps.serviceTables);
 
   const consume = createAuthEndpoint(
     '/impersonation/consume',
@@ -152,10 +169,13 @@ export function createImpersonationHandoffPlugin(
         ) ?? 'unknown';
       const consumedUserAgent = ctx.headers?.get('user-agent') ?? null;
 
-      // 2. Atomic single-use claim.
-      const claimed = await prisma.impersonationHandoff.updateMany({
-        where: { tokenHash, usedAt: null, expiresAt: { gt: now } },
-        data: { usedAt: now, consumedIp, consumedUserAgent },
+      // 2. Atomic single-use claim via closure
+      // auth.impersonation-handoff (OFF = exact updateMany+findUnique).
+      const claimed = await claimImpersonationHandoff(serviceTables, {
+        tokenHash,
+        now,
+        consumedIp,
+        consumedUserAgent,
       });
       if (claimed.count === 0) {
         // Double-consume / expired / unknown — a signal, not routine.
@@ -165,9 +185,7 @@ export function createImpersonationHandoffPlugin(
         });
         throw fail('already_used_or_expired');
       }
-      const row = await prisma.impersonationHandoff.findUnique({
-        where: { tokenHash },
-      });
+      const row = claimed.row;
       if (!row) throw fail('already_used_or_expired');
 
       const logBase = {
@@ -186,12 +204,10 @@ export function createImpersonationHandoffPlugin(
       }
 
       // 4. Target is still an `owner` member of the org.
-      const ownerMember = await prisma.member.findFirst({
-        where: {
-          organizationId: row.organizationId,
-          userId: row.targetUserId,
-          role: 'owner',
-        },
+      const ownerMember = await findMember(directReadDeps(prisma, serviceTables), {
+        organizationId: row.organizationId,
+        userId: row.targetUserId,
+        role: 'owner',
       });
       if (!ownerMember) throw fail('target_unavailable', logBase);
 
@@ -248,9 +264,10 @@ export function createImpersonationHandoffPlugin(
       const suffix = primaryBase ? `.${primaryBase}` : '';
       if (suffix && bareHost.endsWith(suffix)) {
         const slug = bareHost.slice(0, -suffix.length);
-        const org = await prisma.organization.findUnique({
-          where: { id: row.organizationId },
-        });
+        const org = await findOrganizationById(
+          directReadDeps(prisma, serviceTables),
+          row.organizationId,
+        );
         if (!org || org.slug !== slug) {
           throw fail('wrong_host', { ...logBase, host: bareHost });
         }

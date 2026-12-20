@@ -2,11 +2,39 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { Prisma } from '../generated/prisma/client';
 import { AuditService } from '../common/audit.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import { SettingsService } from '../settings/settings.service';
+import {
+  PLATFORM_PURPOSE_SYSTEM_JOBS,
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+} from '../database';
+import {
+  billingReadsEnabled,
+  invoiceBalanceRows,
+  withBillingRead,
+  type BillingActor,
+  type BillingReadDeps,
+} from './billing.drizzle';
+import {
+  NoCreditAppliedError,
+  NoSettleTransitionError,
+  applyDiscountRow,
+  applyOpenCreditWholeOpRow,
+  billingMoneyEnabled,
+  createInvoiceGeneralRow,
+  runBillingMoney,
+  settleInvoiceWholeOpRow,
+  type ApplyOpenCreditWholeOpResult,
+  type BillingMoneyIdentity,
+  type SettleInvoiceWholeOpResult,
+} from './billing.money.drizzle';
 
 export interface InvoiceLineInput {
   description: string;
@@ -70,10 +98,57 @@ export class InvoiceService {
     private readonly prisma: PlatformPrismaService,
     private readonly audit: AuditService,
     private readonly settings: SettingsService,
+    // billing.reads dual-path (flag OFF = Prisma byte-identical).
+    // Optional for direct-construction specs / unwired modules.
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
 
+  private readDeps(): BillingReadDeps {
+    return { platformDb: this.platformDb, closureFlags: this.closureFlags };
+  }
+
+  /**
+   * Packet32-D: standalone (no caller tx) dual-path gate. Caller
+   * must thread an identity: operator actor, or a system job
+   * already registered for billing.money (registration-guarded —
+   * unregistered jobs keep Prisma, never a mint throw). Caller-tx
+   * legs always keep the Prisma primitive (never split a tx);
+   * converted SQL callers compose the PlatformTx leaves in
+   * billing.money.drizzle directly.
+   */
+  private moneyIdentity(
+    identity?: BillingMoneyIdentity,
+  ): BillingMoneyIdentity | null {
+    if (!identity || !billingMoneyEnabled(this.readDeps())) return null;
+    if ('systemJob' in identity) {
+      const jobs = PLATFORM_PURPOSE_SYSTEM_JOBS[
+        'billing.money'
+      ] as readonly string[];
+      return jobs.includes(identity.systemJob) ? identity : null;
+    }
+    return identity.actor?.id && identity.actor?.role ? identity : null;
+  }
+
   /** Amount still owed on an invoice: total minus payments minus applied credit. */
-  async balance(invoiceId: string): Promise<InvoiceBalance> {
+  async balance(
+    invoiceId: string,
+    actor?: BillingActor,
+  ): Promise<InvoiceBalance> {
+    if (billingReadsEnabled(this.readDeps())) {
+      const invoice = await withBillingRead(
+        this.readDeps(),
+        actor,
+        'invoiceBalance',
+        (tx) => invoiceBalanceRows(tx, invoiceId),
+      );
+      if (!invoice) throw new NotFoundException('Invoice not found');
+      return this.balanceOf(invoice);
+    }
     const invoice = await this.prisma.invoice.findUnique({
       where: { id: invoiceId },
       include: {
@@ -113,10 +188,86 @@ export class InvoiceService {
    * send mail) without re-querying.
    */
   async settleInvoice(
-    tx: Tx,
+    tx: Tx | null,
     invoiceId: string,
     now: Date,
+    identity?: BillingMoneyIdentity,
   ): Promise<InvoiceBalance & { status: string; total: number }> {
+    // Packet42-E standalone whole-op (tx=null): billing.money
+    // dual-path when identity threaded + flag ON (gated audit,
+    // no-transition sentinel = no audit row); flag OFF / no
+    // identity = Prisma $transaction, audit post-commit only
+    // on an actual OPEN->PAID transition. Caller-tx legs
+    // (tx non-null) keep the Prisma primitive byte-identical —
+    // never split across pools; converted SQL callers compose
+    // settleInvoiceRow/settleInvoiceWholeOpRow in their tx.
+    if (!tx) {
+      const strip = (r: SettleInvoiceWholeOpResult) => ({
+        paidAmount: r.paidAmount,
+        creditAmount: r.creditAmount,
+        remaining: r.remaining,
+        status: r.status,
+        total: r.total,
+      });
+      const money = this.moneyIdentity(identity);
+      if (money) {
+        try {
+          const result = await runBillingMoney(
+            this.readDeps(),
+            money,
+            (r: SettleInvoiceWholeOpResult) => ({
+              action: 'billing.invoice.settled',
+              entity: 'Invoice',
+              entityId: invoiceId,
+              tenantId: r.tenantId,
+              before: { status: r.statusBefore },
+              after: {
+                status: r.status,
+                total: r.total,
+                paidAmount: r.paidAmount,
+                creditAmount: r.creditAmount,
+              },
+            }),
+            (sqlTx) => settleInvoiceWholeOpRow(sqlTx, invoiceId, now),
+          );
+          return strip(result);
+        } catch (err) {
+          if (err instanceof NoSettleTransitionError) {
+            return strip(err.result);
+          }
+          throw err;
+        }
+      }
+      let statusBefore = '';
+      let tenantId = '';
+      const settled = await this.prisma.$transaction(async (ptx) => {
+        const invoice = await ptx.invoice.findUnique({
+          where: { id: invoiceId },
+          select: { status: true, tenantId: true },
+        });
+        statusBefore = invoice?.status ?? '';
+        tenantId = invoice?.tenantId ?? '';
+        return this.settleInvoice(ptx as Tx, invoiceId, now);
+      });
+      if (statusBefore === 'OPEN' && settled.status === 'PAID') {
+        await this.audit.record({
+          actorId:
+            identity && 'actor' in identity ? identity.actor?.id : undefined,
+          tenantId,
+          action: 'billing.invoice.settled',
+          entity: 'Invoice',
+          entityId: invoiceId,
+          before: { status: statusBefore },
+          after: {
+            status: settled.status,
+            total: settled.total,
+            paidAmount: settled.paidAmount,
+            creditAmount: settled.creditAmount,
+          },
+        });
+      }
+      return settled;
+    }
     const invoice = await tx.invoice.findUnique({
       where: { id: invoiceId },
       include: {
@@ -145,10 +296,61 @@ export class InvoiceService {
    * over-application. Returns the credit applied.
    */
   async applyOpenCredit(
-    tx: Tx,
+    tx: Tx | null,
     tenantId: string,
     invoiceId: string,
+    identity?: BillingMoneyIdentity,
   ): Promise<{ applied: number }> {
+    // Packet43-E standalone whole-op (tx=null): billing.money
+    // dual-path when identity threaded + flag ON (gated audit,
+    // no-credit sentinel = no audit row); flag OFF / no identity
+    // = Prisma $transaction, audit post-commit only when credit
+    // was actually applied. No standalone caller existed before
+    // this packet, so the audit row is new on BOTH paths alike.
+    // Caller-tx legs (tx non-null, e.g. createInvoice) keep the
+    // Prisma primitive byte-identical — never split across
+    // pools; converted SQL callers compose applyOpenCreditRow.
+    if (!tx) {
+      const money = this.moneyIdentity(identity);
+      if (money) {
+        try {
+          const result = await runBillingMoney(
+            this.readDeps(),
+            money,
+            (r: ApplyOpenCreditWholeOpResult) => ({
+              action: 'billing.invoice.credit-applied',
+              entity: 'Invoice',
+              entityId: invoiceId,
+              tenantId: r.tenantId,
+              // Exact Prisma standalone audit shape (after.applied).
+              after: { applied: r.applied },
+            }),
+            (sqlTx) => applyOpenCreditWholeOpRow(sqlTx, tenantId, invoiceId),
+          );
+          return { applied: result.applied };
+        } catch (err) {
+          if (err instanceof NoCreditAppliedError) {
+            return { applied: err.result.applied };
+          }
+          throw err;
+        }
+      }
+      const applied = await this.prisma.$transaction(async (ptx) =>
+        this.applyOpenCredit(ptx as Tx, tenantId, invoiceId),
+      );
+      if (applied.applied > 0) {
+        await this.audit.record({
+          actorId:
+            identity && 'actor' in identity ? identity.actor?.id : undefined,
+          tenantId,
+          action: 'billing.invoice.credit-applied',
+          entity: 'Invoice',
+          entityId: invoiceId,
+          after: { applied: applied.applied },
+        });
+      }
+      return applied;
+    }
     const invoice = await tx.invoice.findUnique({
       where: { id: invoiceId },
       include: {
@@ -243,7 +445,30 @@ export class InvoiceService {
     discount: number,
     actorId?: string,
     tx?: Tx,
+    identity?: BillingMoneyIdentity,
   ) {
+    const money = tx ? null : this.moneyIdentity(identity);
+    if (money) {
+      const result = await runBillingMoney(
+        this.readDeps(),
+        money,
+        (r: Awaited<ReturnType<typeof applyDiscountRow>>) => ({
+          action: 'billing.invoice.discount',
+          entity: 'Invoice',
+          entityId: invoiceId,
+          tenantId: r.tenantId,
+          before: { discount: r.discountBefore, total: r.totalBefore },
+          after: { discount: r.discountAfter, total: r.totalAfter },
+        }),
+        (sqlTx) =>
+          applyDiscountRow(sqlTx, {
+            invoiceId,
+            discount,
+            tax: this.settings.getTax(),
+          }),
+      );
+      return result.invoice as any;
+    }
     const client = tx ?? (this.prisma as unknown as Tx);
     const invoice = await client.invoice.findUnique({
       where: { id: invoiceId },
@@ -319,7 +544,36 @@ export class InvoiceService {
    * audit written here would survive a caller rollback and claim an
    * invoice exists that does not.
    */
-  async createInvoice(input: CreateInvoiceInput, actorId?: string, tx?: Tx) {
+  async createInvoice(
+    input: CreateInvoiceInput,
+    actorId?: string,
+    tx?: Tx,
+    identity?: BillingMoneyIdentity,
+  ): Promise<any> {
+    const money = tx ? null : this.moneyIdentity(identity);
+    if (money) {
+      return runBillingMoney(
+        this.readDeps(),
+        money,
+        (invoice: Record<string, any>) => ({
+          action: 'billing.invoice.create',
+          entity: 'Invoice',
+          entityId: invoice.id as string,
+          tenantId: input.tenantId,
+          after: {
+            number: invoice.number,
+            total: invoice.total,
+            status: invoice.status,
+            kind: invoice.kind,
+          },
+        }),
+        (sqlTx) =>
+          createInvoiceGeneralRow(sqlTx, {
+            ...input,
+            tax: this.settings.getTax(),
+          }),
+      ) as Promise<any>;
+    }
     if (!input.lines?.length) {
       throw new BadRequestException('An invoice needs at least one line');
     }

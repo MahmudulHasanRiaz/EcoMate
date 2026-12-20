@@ -9,6 +9,7 @@
 // (already imported) and is treated as success.
 
 import { Processor } from '@nestjs/bullmq';
+import { Inject } from '@nestjs/common';
 import { Logger, Optional } from '@nestjs/common';
 import type { Job } from 'bullmq';
 import type { CourierSettlementInvoiceState } from '@prisma/client';
@@ -17,6 +18,10 @@ import { ConflictException } from '@nestjs/common';
 import { CourierSettlementImportService } from './courier-settlement-import.service';
 import { TenantJobData, TenantWorkerHost } from '../tenancy/tenant-job';
 import { TenantRegistryService } from '../tenancy/tenant-registry.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { courierSettlementImportCommitDrizzle } from './courier-settlement-import-drizzle.repository';
 
 export interface CourierSettlementImportJob extends TenantJobData {
   invoiceId: string;
@@ -32,6 +37,9 @@ export class CourierSettlementImportProcessor extends TenantWorkerHost<CourierSe
     private readonly prisma: PrismaService,
     private readonly imports: CourierSettlementImportService,
     @Optional() tenantRegistry?: TenantRegistryService,
+    // Packet24-D import-commit closure (flag OFF), appended.
+    @Optional() @Inject(DATABASE_SERVICE) private database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
   ) {
     super(tenantRegistry);
   }
@@ -51,18 +59,40 @@ export class CourierSettlementImportProcessor extends TenantWorkerHost<CourierSe
       }
       // Release the claim so the operator can retry from the UI; BullMQ keeps
       // retrying this job (attempts/backoff from the root queue config).
-      await this.prisma.courierSettlementInvoice
-        .updateMany({
-          where: { id: invoiceId, state: 'IMPORTING' },
-          data: { state: previousState, importProgress: 0, importStage: 'failed' },
-        })
-        .catch(() => undefined);
+      const drizzle = courierSettlementImportCommitDrizzle(
+        this.database,
+        this.flags,
+      );
+      await (drizzle
+        ? drizzle.repository.releaseImportClaim(
+            drizzle.tenantId,
+            invoiceId,
+            previousState,
+          )
+        : this.prisma.courierSettlementInvoice.updateMany({
+            where: { id: invoiceId, state: 'IMPORTING' },
+            data: { state: previousState, importProgress: 0, importStage: 'failed' },
+          })
+      ).catch(() => undefined);
       this.logger.error(`Background import failed for ${invoiceId}: ${(e as Error).message}`);
       throw e;
     }
   }
 
   private async stage(invoiceId: string, progress: number, stage: string): Promise<void> {
+    const drizzle = courierSettlementImportCommitDrizzle(
+      this.database,
+      this.flags,
+    );
+    if (drizzle) {
+      await drizzle.repository.stageImport(
+        drizzle.tenantId,
+        invoiceId,
+        progress,
+        stage,
+      );
+      return;
+    }
     await this.prisma.courierSettlementInvoice.updateMany({
       where: { id: invoiceId },
       data: { importProgress: progress, importStage: stage },

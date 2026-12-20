@@ -32,23 +32,23 @@ export class BillingController {
 
   @Get('summary')
   @Roles(...READ_ROLES)
-  summary() {
-    return this.billing.summary();
+  summary(@CurrentPlatformUser() user?: { id: string; role: string }) {
+    return this.billing.summary(user);
   }
 
   @Get('methods')
   @Roles(...READ_ROLES)
-  methods() {
-    return this.billing.methods();
+  methods(@CurrentPlatformUser() user?: { id: string; role: string }) {
+    return this.billing.methods(user);
   }
 
   @Post('methods')
   @Roles('SUPERADMIN', 'BILLING')
   createMethod(
     @Body() dto: CreatePaymentMethodDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.billing.createMethod(dto, user?.id);
+    return this.billing.createMethod(dto, user?.id, user);
   }
 
   @Patch('methods/:id')
@@ -56,18 +56,18 @@ export class BillingController {
   updateMethod(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdatePaymentMethodDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.billing.updateMethod(id, dto, user?.id);
+    return this.billing.updateMethod(id, dto, user?.id, user);
   }
 
   @Delete('methods/:id')
   @Roles('SUPERADMIN', 'BILLING')
   deleteMethod(
     @Param('id', ParseUUIDPipe) id: string,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.billing.deleteMethod(id, user?.id);
+    return this.billing.deleteMethod(id, user?.id, user);
   }
 
   @Get('proofs')
@@ -78,23 +78,27 @@ export class BillingController {
     @Query('search') search?: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.billing.proofQueue({ status, tenantId, search, page, limit });
+    return this.billing.proofQueue({ status, tenantId, search, page, limit }, user);
   }
 
   @Get('proofs/:id')
   @Roles(...READ_ROLES)
-  proof(@Param('id', ParseUUIDPipe) id: string) {
-    return this.billing.proofDetail(id);
+  proof(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.billing.proofDetail(id, user);
   }
 
   @Post('proofs/:id/approve')
   @Roles('SUPERADMIN', 'BILLING', 'SUPPORT')
   approve(
     @Param('id', ParseUUIDPipe) id: string,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.billing.approveProof(id, user?.id);
+    return this.billing.approveProof(id, user?.id, user);
   }
 
   @Post('proofs/:id/reject')
@@ -102,9 +106,9 @@ export class BillingController {
   reject(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: RejectProofDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.billing.rejectProof(id, dto.reason, user?.id);
+    return this.billing.rejectProof(id, dto.reason, user?.id, user);
   }
 
   @Get('invoices')
@@ -116,36 +120,49 @@ export class BillingController {
     @Query('search') search?: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.billing.invoices({ status, kind, tenantId, search, page, limit });
+    return this.billing.invoices(
+      { status, kind, tenantId, search, page, limit },
+      user,
+    );
   }
 
   @Post('invoices')
   @Roles('SUPERADMIN', 'BILLING')
   createInvoice(
     @Body() dto: CreateInvoiceDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.billing.createInvoice(dto, user?.id);
+    return this.billing.createInvoice(dto, user?.id, user);
   }
 
   @Get('invoices/:id')
   @Roles(...READ_ROLES)
-  invoice(@Param('id', ParseUUIDPipe) id: string) {
-    return this.billing.invoiceDetail(id);
+  invoice(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.billing.invoiceDetail(id, user);
   }
 
   @Get('invoices/:id/breakdown')
   @Roles(...READ_ROLES)
-  invoiceBreakdown(@Param('id', ParseUUIDPipe) id: string) {
-    return this.billing.invoiceBreakdown(id);
+  invoiceBreakdown(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.billing.invoiceBreakdown(id, user);
   }
 
   @Get('invoices/:id/pdf')
   @Roles(...READ_ROLES)
   @Header('Content-Type', 'application/pdf')
-  async invoicePdf(@Param('id', ParseUUIDPipe) id: string) {
-    const { buffer, filename } = await this.billing.invoicePdf(id);
+  async invoicePdf(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    const { buffer, filename } = await this.billing.invoicePdf(id, user);
     return new StreamableFile(buffer, {
       type: 'application/pdf',
       disposition: `attachment; filename="${filename}"`,
@@ -159,8 +176,9 @@ export class BillingController {
     @Query('search') search?: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.billing.payments({ tenantId, search, page, limit });
+    return this.billing.payments({ tenantId, search, page, limit }, user);
   }
 
   @Get('subscriptions')
@@ -170,8 +188,9 @@ export class BillingController {
     @Query('search') search?: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.billing.subscriptions({ status, search, page, limit });
+    return this.billing.subscriptions({ status, search, page, limit }, user);
   }
 
   @Get('credit-notes')
@@ -181,17 +200,18 @@ export class BillingController {
     @Query('search') search?: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.billing.creditNotes({ tenantId, search, page, limit });
+    return this.billing.creditNotes({ tenantId, search, page, limit }, user);
   }
 
   @Post('credit-notes')
   @Roles('SUPERADMIN', 'BILLING')
   createCreditNote(
     @Body() dto: CreateCreditNoteDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.billing.createCreditNote(dto, user?.id);
+    return this.billing.createCreditNote(dto, user?.id, user);
   }
 
   @Get('coupons')
@@ -201,17 +221,18 @@ export class BillingController {
     @Query('search') search?: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.billing.coupons({ active, search, page, limit });
+    return this.billing.coupons({ active, search, page, limit }, user);
   }
 
   @Post('coupons')
   @Roles('SUPERADMIN', 'BILLING')
   createCoupon(
     @Body() dto: CreateCouponDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.billing.createCoupon(dto, user?.id);
+    return this.billing.createCoupon(dto, user?.id, user);
   }
 
   @Patch('coupons/:id')
@@ -219,8 +240,8 @@ export class BillingController {
   updateCoupon(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateCouponDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.billing.updateCoupon(id, dto, user?.id);
+    return this.billing.updateCoupon(id, dto, user?.id, user);
   }
 }

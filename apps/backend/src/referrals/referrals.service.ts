@@ -1,16 +1,30 @@
 import {
+  Inject,
   Injectable,
   NotFoundException,
   BadRequestException,
   ConflictException,
   Optional,
 } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  ReferralsDrizzleRepository,
+  selectReferralsReads,
+  selectReferralsWrites,
+} from './referrals-drizzle.repository';
 import { FeatureFlagsService } from '@ecomate/feature-flags';
 import type { Prisma } from '@prisma/client';
 import { randomInt } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { normalizePhone, phoneVariants } from '../common/utils/phone-utils';
-import { tenantCompound } from '../tenancy/tenant-context';
+import { getTenantContext, tenantCompound } from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { ClaimReferralDto } from './dto/claim-referral.dto';
 import { ReferralSettingsDto } from './dto/referral-settings.dto';
 
@@ -67,25 +81,42 @@ export class ReferralsService {
     // is flag-conditional there. Unwired = allowed, mirroring
     // TrackingSettingsService's convention.
     @Optional() private readonly featureFlags?: FeatureFlagsService,
-  ) {}
+    // Drizzle read path (packet12-B, 'referrals.reads', flag-off).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.drizzleReads = database
+      ? new ReferralsDrizzleRepository(database)
+      : undefined;
+  }
+  private readonly drizzleReads?: ReferralsDrizzleRepository;
+  private drizzleRead() {
+    return selectReferralsReads(this.flags, this.drizzleReads);
+  }
+  /**
+   * Dual-path write selection (packet18-D): 'referrals.writes' via
+   * DRIZZLE_CLOSURES / DRIZZLE_CLOSURE_REFERRALS_WRITES (+ optional
+   * _TENANTS cohort), gated by DRIZZLE_DATABASE_ENABLED. Default
+   * off = Prisma; rollback is flipping the flag off. Registry
+   * entry + env companions land in the packet18 integration
+   * packet. convertLead/convertForOrder stay Prisma-pinned
+   * (exactly-once coupon minting + money arithmetic).
+   */
+  private drizzleWrite() {
+    return selectReferralsWrites(this.flags, this.drizzleReads);
+  }
 
   async getSettings(): Promise<ReferralSettings> {
-    const row = await this.prisma.systemSetting.findFirst({
-      where: { key: SETTINGS_KEY },
-    });
-    if (!row) return { ...DEFAULT_REFERRAL_SETTINGS };
-    try {
-      const parsed = JSON.parse(row.value) as Partial<ReferralSettings>;
-      return {
-        enabled: parsed.enabled !== false,
-        rewardAmountPoisha: Math.min(intOr(parsed.rewardAmountPoisha, 0), MAX_REWARD_POISHA),
-        friendRewardAmountPoisha: Math.min(intOr(parsed.friendRewardAmountPoisha, 0), MAX_REWARD_POISHA),
-        minOrderPoisha: Math.min(intOr(parsed.minOrderPoisha, 0), MAX_MIN_ORDER_POISHA),
-        rewardTrigger: parsed.rewardTrigger === 'placed' ? 'placed' : 'delivered',
-      };
-    } catch {
-      return { ...DEFAULT_REFERRAL_SETTINGS };
-    }
+    const d = this.drizzleRead();
+    const row = d
+      ? await d.repository.settingsValue(d.tenantId, SETTINGS_KEY)
+      : await this.prisma.systemSetting.findFirst({
+          where: { key: SETTINGS_KEY },
+        });
+    return parseSettingsValue(row?.value ?? null);
   }
 
   async updateSettings(dto: ReferralSettingsDto): Promise<ReferralSettings> {
@@ -93,15 +124,43 @@ export class ReferralsService {
     // invariant if the DTO is ever bypassed). 0 = no reward, always valid.
     for (const [field, value, max] of [
       ['rewardAmountPoisha', dto.rewardAmountPoisha, MAX_REWARD_POISHA],
-      ['friendRewardAmountPoisha', dto.friendRewardAmountPoisha, MAX_REWARD_POISHA],
+      [
+        'friendRewardAmountPoisha',
+        dto.friendRewardAmountPoisha,
+        MAX_REWARD_POISHA,
+      ],
       ['minOrderPoisha', dto.minOrderPoisha, MAX_MIN_ORDER_POISHA],
     ] as const) {
-      if (value !== undefined && (!Number.isInteger(value) || value < 0 || value > max)) {
-        throw new BadRequestException(`${field} must be an integer between 0 and ${max} poisha`);
+      if (
+        value !== undefined &&
+        (!Number.isInteger(value) || value < 0 || value > max)
+      ) {
+        throw new BadRequestException(
+          `${field} must be an integer between 0 and ${max} poisha`,
+        );
       }
     }
-    if (dto.rewardTrigger !== undefined && dto.rewardTrigger !== 'delivered' && dto.rewardTrigger !== 'placed') {
-      throw new BadRequestException("rewardTrigger must be 'delivered' or 'placed'");
+    if (
+      dto.rewardTrigger !== undefined &&
+      dto.rewardTrigger !== 'delivered' &&
+      dto.rewardTrigger !== 'placed'
+    ) {
+      throw new BadRequestException(
+        "rewardTrigger must be 'delivered' or 'placed'",
+      );
+    }
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      let next: ReferralSettings | undefined;
+      await drizzle.repository.upsertSettings(
+        drizzle.tenantId,
+        SETTINGS_KEY,
+        (currentValue) => {
+          next = { ...parseSettingsValue(currentValue), ...definedOnly(dto) };
+          return JSON.stringify(next);
+        },
+      );
+      return next!;
     }
     const next = { ...(await this.getSettings()), ...definedOnly(dto) };
     await this.prisma.systemSetting.upsert({
@@ -114,10 +173,22 @@ export class ReferralsService {
 
   async getOrCreateReferral(userId: string) {
     const settings = await this.getSettings();
-    let referral = await this.prisma.referral.findFirst({
-      where: { referrerId: userId },
-      include: { rewards: { orderBy: { givenAt: 'desc' }, take: 20 } },
-    });
+    const d = this.drizzleRead();
+    const w = this.drizzleWrite();
+    // Writes path folds existence + code loop + create into one
+    // tx (candidate codes generated here, 5 attempts as Prisma).
+    let referral: any = w
+      ? await w.repository.getOrCreateReferral(
+          w.tenantId,
+          userId,
+          Array.from({ length: 5 }, () => randomReferralCode()),
+        )
+      : d
+        ? await d.repository.referralWithRewards(d.tenantId, userId)
+        : await this.prisma.referral.findFirst({
+            where: { referrerId: userId },
+            include: { rewards: { orderBy: { givenAt: 'desc' }, take: 20 } },
+          });
     if (!referral) {
       const code = await this.generateUniqueCode();
       referral = await this.prisma.referral.create({
@@ -125,14 +196,19 @@ export class ReferralsService {
         include: { rewards: true },
       });
     }
-    const [pending, converted] = await Promise.all([
-      this.prisma.referralLead.count({
-        where: { referralId: referral.id, status: 'pending' },
-      }),
-      this.prisma.referralLead.count({
-        where: { referralId: referral.id, status: 'converted' },
-      }),
-    ]);
+    const { pending, converted } = d
+      ? await d.repository.leadCounts(d.tenantId, referral.id)
+      : await (async () => {
+          const [p, c] = await Promise.all([
+            this.prisma.referralLead.count({
+              where: { referralId: referral.id, status: 'pending' },
+            }),
+            this.prisma.referralLead.count({
+              where: { referralId: referral.id, status: 'converted' },
+            }),
+          ]);
+          return { pending: p, converted: c };
+        })();
     return {
       ...referral,
       totalReward: String(referral.totalReward),
@@ -157,10 +233,16 @@ export class ReferralsService {
   async validateCode(code: string) {
     const settings = await this.getSettings();
     if (!settings.enabled) return { valid: false as const };
-    const referral = await this.prisma.referral.findFirst({
-      where: { code: code.trim().toUpperCase() },
-      select: { isActive: true },
-    });
+    const d = this.drizzleRead();
+    const referral = d
+      ? await d.repository.referralActiveByCode(
+          d.tenantId,
+          code.trim().toUpperCase(),
+        )
+      : await this.prisma.referral.findFirst({
+          where: { code: code.trim().toUpperCase() },
+          select: { isActive: true },
+        });
     if (!referral?.isActive) return { valid: false as const };
     return {
       valid: true as const,
@@ -177,6 +259,19 @@ export class ReferralsService {
     }
     const phone = normalizePhone(dto.phone);
     if (!phone) throw new BadRequestException('Enter a valid mobile number');
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.claimReferral(drizzle.tenantId, {
+        code: dto.code.trim().toUpperCase(),
+        phone,
+        variants: phoneVariants(phone),
+        name: dto.name?.trim() || null,
+        since: new Date(Date.now() - 24 * 60 * 60 * 1000),
+        maxLeadsPerDay: MAX_LEADS_PER_DAY,
+        isSelfPhone: (referrerPhoneNumber) =>
+          phoneVariants(referrerPhoneNumber).includes(phone),
+      });
+    }
     const referral = await this.prisma.referral.findFirst({
       where: { code: dto.code.trim().toUpperCase() },
       include: { referrer: { select: { phoneNumber: true } } },
@@ -194,7 +289,9 @@ export class ReferralsService {
       where: { phone: { in: phoneVariants(phone) } },
     });
     if (existing) {
-      throw new ConflictException('This number has already used a referral code');
+      throw new ConflictException(
+        'This number has already used a referral code',
+      );
     }
     // Referred friends must be new customers: a phone that already ordered
     // cannot be attributed (prevents retroactive/fraudulent attribution).
@@ -219,11 +316,18 @@ export class ReferralsService {
   }
 
   /**
+   * PINNED Prisma (packet18-D): atomic claim + coupon/reward
+   * minting + totalReward arithmetic — exactly-once money closure.
+   *
    * Convert a pending lead on a qualifying order and issue coupon rewards.
    * Idempotent: a converted/rewarded lead is returned unchanged, so order
    * hooks may retry safely. Money in/out is integer poisha.
    */
-  async convertLead(leadId: string, orderId?: string, orderTotalPoisha?: number) {
+  async convertLead(
+    leadId: string,
+    orderId?: string,
+    orderTotalPoisha?: number,
+  ) {
     const settings = await this.getSettings();
     if (
       orderTotalPoisha !== undefined &&
@@ -239,7 +343,11 @@ export class ReferralsService {
         return { converted: true as const, alreadyConverted: true, lead };
       }
       if (lead.status !== 'pending') {
-        return { converted: false as const, reason: 'not_pending' as const, lead };
+        return {
+          converted: false as const,
+          reason: 'not_pending' as const,
+          lead,
+        };
       }
       // Atomic claim: flip pending -> converted BEFORE minting, guarded on
       // the old status. Two concurrent hooks (status re-entry, webhook +
@@ -251,12 +359,22 @@ export class ReferralsService {
         data: { status: 'converted', orderId: orderId ?? lead.orderId },
       });
       if (claimed.count === 0) {
-        const current = await tx.referralLead.findFirst({ where: { id: lead.id } });
+        const current = await tx.referralLead.findFirst({
+          where: { id: lead.id },
+        });
         return current?.status === 'converted'
           ? { converted: true as const, alreadyConverted: true, lead: current }
-          : { converted: false as const, reason: 'not_pending' as const, lead: current ?? lead };
+          : {
+              converted: false as const,
+              reason: 'not_pending' as const,
+              lead: current ?? lead,
+            };
       }
-      const rewards: { couponCode: string; amountPoisha: number; for: string }[] = [];
+      const rewards: {
+        couponCode: string;
+        amountPoisha: number;
+        for: string;
+      }[] = [];
       let referrerTotalPoisha = 0;
       for (const [kind, amountPoisha] of [
         ['referrer', settings.rewardAmountPoisha],
@@ -305,7 +423,12 @@ export class ReferralsService {
           totalReward: poishaToBdt(priorPoisha + referrerTotalPoisha),
         },
       });
-      return { converted: true as const, alreadyConverted: false, lead: updatedLead, rewards };
+      return {
+        converted: true as const,
+        alreadyConverted: false,
+        lead: updatedLead,
+        rewards,
+      };
     });
   }
 
@@ -338,7 +461,8 @@ export class ReferralsService {
       return { converted: false as const, reason: 'trigger_mismatch' as const };
     }
     const normalized = normalizePhone(phone);
-    if (!normalized) return { converted: false as const, reason: 'invalid_phone' as const };
+    if (!normalized)
+      return { converted: false as const, reason: 'invalid_phone' as const };
     const lead = await this.prisma.referralLead.findFirst({
       where: { phone: { in: phoneVariants(normalized) }, status: 'pending' },
       orderBy: { createdAt: 'asc' },
@@ -352,6 +476,10 @@ export class ReferralsService {
   }
 
   async setActive(id: string, isActive: boolean) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.setActive(drizzle.tenantId, id, isActive);
+    }
     const referral = await this.prisma.referral.findFirst({ where: { id } });
     if (!referral) throw new NotFoundException('Referral not found');
     return this.prisma.referral.update({ where: { id }, data: { isActive } });
@@ -360,76 +488,220 @@ export class ReferralsService {
   async findAll(page = 1, perPage = 20) {
     const take = Math.min(Math.max(perPage, 1), 100);
     const skip = (Math.max(page, 1) - 1) * take;
-    const [data, total] = await Promise.all([
-      this.prisma.referral.findMany({
-        skip,
-        take,
-        orderBy: { createdAt: 'desc' },
-        include: {
-          referrer: {
-            select: { id: true, firstName: true, lastName: true, email: true, phoneNumber: true },
-          },
-          _count: { select: { leads: true } },
+    const d = this.drizzleRead();
+    if (d) {
+      const r = await d.repository.listReferrals(d.tenantId, skip, take);
+      return {
+        data: r.data.map((x: any) => ({
+          ...x,
+          totalReward: String(x.totalReward),
+        })),
+        meta: {
+          total: r.total,
+          page,
+          perPage: take,
+          totalPages: Math.ceil(r.total / take),
         },
-      }),
-      this.prisma.referral.count(),
-    ]);
-    return {
+      };
+    }
+    // Packet49-G shadow dual-read (referrals.reads), OFF default;
+    // claim/convert/settings writes never shadowed. Assembled
+    // shape compared (totalReward stringified both sides).
+    const assemble = ([data, total]: [any[], number]) => ({
       data: data.map((r) => ({ ...r, totalReward: String(r.totalReward) })),
       meta: { total, page, perPage: take, totalPages: Math.ceil(total / take) },
-    };
+    });
+    const prismaRead = async () =>
+      assemble(
+        (await Promise.all([
+          this.prisma.referral.findMany({
+            skip,
+            take,
+            orderBy: { createdAt: 'desc' },
+            include: {
+              referrer: {
+                select: {
+                  id: true,
+                  firstName: true,
+                  lastName: true,
+                  email: true,
+                  phoneNumber: true,
+                },
+              },
+              _count: { select: { leads: true } },
+            },
+          }),
+          this.prisma.referral.count(),
+        ])) as [any[], number],
+      );
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'referrals.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async () =>
+              assemble(
+                await repo
+                  .listReferrals(tenantId, skip, take)
+                  .then((r) => [r.data, r.total] as [any[], number]),
+              )
+          : null,
+      ) ?? prismaRead()
+    );
   }
 
   async findOne(id: string) {
-    const referral = await this.prisma.referral.findFirst({
-      where: { id },
-      include: {
-        referrer: {
-          select: { id: true, firstName: true, lastName: true, email: true, phoneNumber: true },
-        },
-        leads: { orderBy: { createdAt: 'desc' }, take: 50 },
-      },
-    });
+    const d = this.drizzleRead();
+    if (d) {
+      const referral: any = await d.repository.referralDetail(d.tenantId, id);
+      if (!referral) throw new NotFoundException('Referral not found');
+      return { ...referral, totalReward: String(referral.totalReward) };
+    }
+    // Packet49-G: compare assembled row/null; NotFound after.
+    const assemble = (referral: any) =>
+      referral
+        ? { ...referral, totalReward: String(referral.totalReward) }
+        : null;
+    const prismaRead = async () =>
+      assemble(
+        await this.prisma.referral.findFirst({
+          where: { id },
+          include: {
+            referrer: {
+              select: {
+                id: true,
+                firstName: true,
+                lastName: true,
+                email: true,
+                phoneNumber: true,
+              },
+            },
+            leads: { orderBy: { createdAt: 'desc' }, take: 50 },
+          },
+        }),
+      );
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    const referral = await (shadowReadOrNull(
+      this.shadow,
+      'referrals.reads',
+      tenantId,
+      prismaRead,
+      repo && tenantId
+        ? async () => assemble(await repo.referralDetail(tenantId, id))
+        : null,
+    ) ?? prismaRead());
     if (!referral) throw new NotFoundException('Referral not found');
-    return { ...referral, totalReward: String(referral.totalReward) };
+    return referral;
   }
 
   async findLeads(referralId: string, page = 1, perPage = 20) {
     const take = Math.min(Math.max(perPage, 1), 100);
     const skip = (Math.max(page, 1) - 1) * take;
-    const [data, total] = await Promise.all([
-      this.prisma.referralLead.findMany({
-        where: { referralId },
-        skip,
-        take,
-        orderBy: { createdAt: 'desc' },
-        include: {
-          order: {
-            select: { id: true, displayId: true, total: true, statusId: true, createdAt: true },
-          },
-        },
-      }),
-      this.prisma.referralLead.count({ where: { referralId } }),
-    ]);
-    return {
+    const d = this.drizzleRead();
+    const assemble = ([data, total]: [any[], number]) => ({
       data: data.map((l) => ({
         ...l,
         rewardAmount: l.rewardAmount == null ? null : String(l.rewardAmount),
       })),
       meta: { total, page, perPage: take, totalPages: Math.ceil(total / take) },
-    };
+    });
+    if (d) {
+      const r = await d.repository.listLeads(
+        d.tenantId,
+        referralId,
+        skip,
+        take,
+      );
+      return assemble([r.data, r.total] as [any[], number]);
+    }
+    const prismaRead = async () =>
+      assemble(
+        (await Promise.all([
+          this.prisma.referralLead.findMany({
+            where: { referralId },
+            skip,
+            take,
+            orderBy: { createdAt: 'desc' },
+            include: {
+              order: {
+                select: {
+                  id: true,
+                  displayId: true,
+                  total: true,
+                  statusId: true,
+                  createdAt: true,
+                },
+              },
+            },
+          }),
+          this.prisma.referralLead.count({ where: { referralId } }),
+        ])) as [any[], number],
+      );
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'referrals.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async () =>
+              assemble(
+                await repo
+                  .listLeads(tenantId, referralId, skip, take)
+                  .then((r) => [r.data, r.total] as [any[], number]),
+              )
+          : null,
+      ) ?? prismaRead()
+    );
   }
 
   private async generateUniqueCode(): Promise<string> {
-    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
     for (let attempt = 0; attempt < 5; attempt++) {
-      let code = '';
-      for (let i = 0; i < 8; i++) code += chars[randomInt(chars.length)];
+      const code = randomReferralCode();
       const exists = await this.prisma.referral.findFirst({ where: { code } });
       if (!exists) return code;
     }
     throw new Error('Unable to generate unique referral code after 5 attempts');
   }
+}
+
+function parseSettingsValue(value: string | null): ReferralSettings {
+  if (!value) return { ...DEFAULT_REFERRAL_SETTINGS };
+  try {
+    const parsed = JSON.parse(value) as Partial<ReferralSettings>;
+    return {
+      enabled: parsed.enabled !== false,
+      rewardAmountPoisha: Math.min(
+        intOr(parsed.rewardAmountPoisha, 0),
+        MAX_REWARD_POISHA,
+      ),
+      friendRewardAmountPoisha: Math.min(
+        intOr(parsed.friendRewardAmountPoisha, 0),
+        MAX_REWARD_POISHA,
+      ),
+      minOrderPoisha: Math.min(
+        intOr(parsed.minOrderPoisha, 0),
+        MAX_MIN_ORDER_POISHA,
+      ),
+      rewardTrigger: parsed.rewardTrigger === 'placed' ? 'placed' : 'delivered',
+    };
+  } catch {
+    return { ...DEFAULT_REFERRAL_SETTINGS };
+  }
+}
+
+function randomReferralCode(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let code = '';
+  for (let i = 0; i < 8; i++) code += chars[randomInt(chars.length)];
+  return code;
 }
 
 function intOr(value: unknown, fallback: number): number {
@@ -441,8 +713,10 @@ function intOr(value: unknown, fallback: number): number {
 function definedOnly(dto: ReferralSettingsDto): Partial<ReferralSettings> {
   const out: Partial<ReferralSettings> = {};
   if (dto.enabled !== undefined) out.enabled = dto.enabled;
-  if (dto.rewardAmountPoisha !== undefined) out.rewardAmountPoisha = dto.rewardAmountPoisha;
-  if (dto.friendRewardAmountPoisha !== undefined) out.friendRewardAmountPoisha = dto.friendRewardAmountPoisha;
+  if (dto.rewardAmountPoisha !== undefined)
+    out.rewardAmountPoisha = dto.rewardAmountPoisha;
+  if (dto.friendRewardAmountPoisha !== undefined)
+    out.friendRewardAmountPoisha = dto.friendRewardAmountPoisha;
   if (dto.minOrderPoisha !== undefined) out.minOrderPoisha = dto.minOrderPoisha;
   if (dto.rewardTrigger !== undefined) out.rewardTrigger = dto.rewardTrigger;
   return out;

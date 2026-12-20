@@ -1,12 +1,22 @@
 import {
   BadRequestException,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { EncryptionService } from '../common/utils/encryption';
 import { verifyRawHmacSha256Hex } from './webhook-verifier';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  CourierSecretAccountsDrizzleRepository,
+  selectCourierSecretAccounts,
+  type SecretAccountPatch,
+} from './courier-secret-accounts-drizzle.repository';
 
 /**
  * Task 8 (owner-locked hybrid, Steadfast-only): MULTIPLE credential accounts.
@@ -66,10 +76,30 @@ function toMeta(row: any): SteadfastSetMeta {
 export class SteadfastCredentialSetsService {
   private readonly logger = new Logger(SteadfastCredentialSetsService.name);
 
+  private readonly secretRepo?: CourierSecretAccountsDrizzleRepository;
+
+  /**
+   * Packet37-D: masked set CRUD dual-paths under
+   * 'courier-manager.secret-accounts' (flag OFF = Prisma below;
+   * meta/presence only, ciphertext internal, plaintext never
+   * logged/returned). Reveal/resolve/verify stay Prisma.
+   */
   constructor(
     private readonly prisma: PrismaService,
     private readonly encryption: EncryptionService,
-  ) {}
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.secretRepo = database
+      ? new CourierSecretAccountsDrizzleRepository(database)
+      : undefined;
+  }
+
+  private drizzleSecret() {
+    return selectCourierSecretAccounts(this.secretRepo, this.flags);
+  }
 
   private get sets(): any {
     return (this.prisma as any).courierCredentialSet;
@@ -126,6 +156,18 @@ export class SteadfastCredentialSetsService {
 
   /** Labels + flags only — keys NEVER leave the server. */
   async listSets(): Promise<SteadfastSetMeta[]> {
+    // Selector before try: enabled-but-unwired must throw, not degrade.
+    const drizzle = this.drizzleSecret();
+    if (drizzle) {
+      try {
+        return await drizzle.repository.listSteadfastSets(drizzle.tenantId);
+      } catch (err) {
+        this.logger.warn(
+          `credential-sets list degraded to []: ${(err as Error)?.message}`,
+        );
+        return [];
+      }
+    }
     // Hardening (5a): zero/unavailable sets → [], never an unhandled 500.
     // A missing model (legacy DB / unwired provider surface) or a failing
     // query degrades to "no accounts configured" so settings UI renders
@@ -182,6 +224,27 @@ export class SteadfastCredentialSetsService {
     if (!label) throw new BadRequestException('Set label is required');
     if (!input.apiKey || !input.secretKey)
       throw new BadRequestException('Api-Key and Secret-Key are required');
+    const drizzle = this.drizzleSecret();
+    if (drizzle) {
+      const row = await drizzle.repository.createAccount(
+        drizzle.tenantId,
+        {
+          courier: STEADFAST,
+          label,
+          enabled: true,
+          mode: 'production',
+          isDefaultRequested: input.isDefault === true,
+          credentialsEnc: null,
+          apiKeyEnc: this.encryption.encrypt(input.apiKey),
+          secretKeyEnc: this.encryption.encrypt(input.secretKey),
+          webhookSecretEnc: input.webhookSecret
+            ? this.encryption.encrypt(input.webhookSecret)
+            : null,
+        },
+        () => undefined,
+      );
+      return toMeta(row);
+    }
     // MEDIUM race fix: check-then-write runs INSIDE one $transaction, and
     // the default-clear happens AFTER the create (not before). Two
     // concurrent first-creates both see "empty", both insert default=true,
@@ -219,6 +282,36 @@ export class SteadfastCredentialSetsService {
       webhookSecret?: string | null;
     },
   ): Promise<SteadfastSetMeta> {
+    const drizzle = this.drizzleSecret();
+    if (drizzle) {
+      const updated = await drizzle.repository.updateAccount(
+        drizzle.tenantId,
+        id,
+        'Credential set not found',
+        () => {
+          const patch: SecretAccountPatch = {};
+          if (input.label !== undefined) {
+            const label = String(input.label).trim();
+            if (!label) throw new BadRequestException('Set label is required');
+            patch.label = label;
+          }
+          if (input.apiKey !== undefined && input.apiKey !== '')
+            patch.apiKeyEnc = input.apiKey
+              ? this.encryption.encrypt(input.apiKey)
+              : null;
+          if (input.secretKey !== undefined && input.secretKey !== '')
+            patch.secretKeyEnc = input.secretKey
+              ? this.encryption.encrypt(input.secretKey)
+              : null;
+          if (input.webhookSecret !== undefined && input.webhookSecret !== '')
+            patch.webhookSecretEnc = input.webhookSecret
+              ? this.encryption.encrypt(input.webhookSecret)
+              : null;
+          return patch;
+        },
+      );
+      return toMeta(updated);
+    }
     const row = await this.sets.findFirst({ where: { id } });
     if (!row) throw new NotFoundException('Credential set not found');
     const data: Record<string, unknown> = {};
@@ -243,6 +336,24 @@ export class SteadfastCredentialSetsService {
   }
 
   async deleteSet(id: string): Promise<{ deleted: boolean }> {
+    const drizzle = this.drizzleSecret();
+    if (drizzle) {
+      return drizzle.repository.deleteAccount(
+        drizzle.tenantId,
+        id,
+        'Credential set not found',
+        (row, counts) => {
+          if (counts.dispatchCount > 0)
+            throw new BadRequestException(
+              `Cannot delete this account: ${counts.dispatchCount} dispatch(es) were booked with it.`,
+            );
+          if (row.isDefault && counts.courierCount > 1)
+            throw new BadRequestException(
+              `Cannot delete the default Steadfast account '${row.label}' — make another account default first.`,
+            );
+        },
+      );
+    }
     // LOW delete-guard + MEDIUM race fix: the reference check, the delete,
     // and the default-promotion share one $transaction scope.
     return this.inTx(async (tx) => {
@@ -274,6 +385,16 @@ export class SteadfastCredentialSetsService {
   }
 
   async setDefault(id: string): Promise<SteadfastSetMeta> {
+    const drizzle = this.drizzleSecret();
+    if (drizzle) {
+      const updated = await drizzle.repository.setDefault(
+        drizzle.tenantId,
+        id,
+        'Credential set not found',
+        () => undefined,
+      );
+      return toMeta(updated);
+    }
     // MEDIUM race fix: the read-then-clear-then-set sequence runs INSIDE one
     // $transaction so two concurrent make-default calls cannot both leave
     // isDefault=true (single-default enforcement is tx-scoped).
@@ -367,6 +488,11 @@ export class SteadfastCredentialSetsService {
 
   /** True when the order picker must show (>1 configured). */
   async isMultiSet(): Promise<boolean> {
+    const drizzle = this.drizzleSecret();
+    if (drizzle)
+      return (
+        (await drizzle.repository.countSteadfastSets(drizzle.tenantId)) > 1
+      );
     const all = (await this.sets.findMany({ where: { courier: STEADFAST } })) ?? [];
     return all.length > 1;
   }

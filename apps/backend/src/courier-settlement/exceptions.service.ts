@@ -6,6 +6,15 @@
 // is on. RED exceptions can never be acknowledged away.
 
 import { Injectable, NotFoundException } from '@nestjs/common';
+import { Inject, Optional } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  courierSettlementDrizzleRead,
+  courierSettlementDrizzleWrite,
+} from './courier-settlement-drizzle.repository';
+
 import { PrismaService } from '../prisma/prisma.service';
 import { CourierSettlementActivityService } from './activity.service';
 import {
@@ -29,12 +38,18 @@ export class CourierSettlementExceptionsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly activity: CourierSettlementActivityService,
+    @Optional() @Inject(DATABASE_SERVICE) private database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
   ) {}
 
   /** Replace the open exceptions for a row/invoice with the current findings.
    * Acknowledged exceptions are preserved so a re-analysis never silently
    * un-acknowledges a warning the operator already accepted. */
   async materialize(input: MaterializeInput): Promise<void> {
+    const drizzle = courierSettlementDrizzleWrite(this.database, this.flags);
+    if (drizzle) {
+      return drizzle.repository.materializeExceptions(drizzle.tenantId, input);
+    }
     const where = input.rowId
       ? { invoiceId: input.invoiceId, rowId: input.rowId }
       : { invoiceId: input.invoiceId, rowId: null as string | null, orderId: input.orderId ?? null };
@@ -86,6 +101,14 @@ export class CourierSettlementExceptionsService {
   }
 
   async acknowledge(invoiceId: string, exceptionId: string, actor?: string | null) {
+    const drizzle = courierSettlementDrizzleWrite(this.database, this.flags);
+    if (drizzle) {
+      const updated = await drizzle.repository.acknowledgeException(
+        drizzle.tenantId, invoiceId, exceptionId, actor,
+      );
+      await this.refreshInvoiceState(invoiceId, actor);
+      return updated;
+    }
     const ex = await this.prisma.courierSettlementException.findFirst({
       where: { id: exceptionId, invoiceId },
     });
@@ -112,6 +135,22 @@ export class CourierSettlementExceptionsService {
    * are never touched by an exception refresh.
    */
   async refreshInvoiceState(invoiceId: string, actor?: string | null): Promise<string | null> {
+    const drizzle = courierSettlementDrizzleWrite(this.database, this.flags);
+    if (drizzle) {
+      const result = await drizzle.repository.refreshInvoiceState(
+        drizzle.tenantId, invoiceId,
+      );
+      if (result.kind === 'missing') return null;
+      if (result.kind === 'unchanged') return result.state;
+      await this.activity.record({
+        invoiceId,
+        action: 'EFFECTIVE_STATE_CHANGED',
+        actor: actor ?? null,
+        detail: { from: result.from, to: result.to, reason: 'exception re-evaluation' },
+        dedupeKey: `state-refresh:${invoiceId}:${result.from}:${result.to}`,
+      });
+      return result.to;
+    }
     const invoice = await this.prisma.courierSettlementInvoice.findFirst({
       where: { id: invoiceId },
       select: { state: true },
@@ -158,6 +197,12 @@ export class CourierSettlementExceptionsService {
    * `resolved` / `waived`).
    */
   async list(invoiceId?: string, status?: string, take = 500, severity?: string) {
+    const drizzle = courierSettlementDrizzleRead(this.database, this.flags);
+    if (drizzle) {
+      return drizzle.repository.listExceptions(
+        drizzle.tenantId, invoiceId, status, take, severity,
+      );
+    }
     // Cross-invoice work queue (Q6): every finding carries enough context to
     // drill straight to the invoice/row it belongs to — never a bare count.
     return this.prisma.courierSettlementException.findMany({
@@ -191,6 +236,10 @@ export class CourierSettlementExceptionsService {
   }
 
   async openForInvoice(invoiceId: string) {
+    const drizzle = courierSettlementDrizzleRead(this.database, this.flags);
+    if (drizzle) {
+      return drizzle.repository.openExceptionsForInvoice(drizzle.tenantId, invoiceId);
+    }
     return this.prisma.courierSettlementException.findMany({
       where: { invoiceId, status: 'open' },
     });

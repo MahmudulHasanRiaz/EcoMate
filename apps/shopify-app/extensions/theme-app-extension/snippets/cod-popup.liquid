@@ -1,0 +1,124 @@
+{% comment %}
+  EcoMate COD popup markup, shared by the section block (product context)
+  and the app embed (cart context). Merchant choices live in block
+  settings: checkout mode fallback, district/thana required/optional/
+  disabled, optional upsell variant. EcoMate config (app server
+  /api/cod/config) is authoritative for mode when reachable; the server
+  re-validates everything and prices from the Admin API — prices in this
+  markup are display-only.
+{% endcomment %}
+{%- assign s = block.settings -%}
+<div
+  class="ecomate-cod"
+  data-app-server-url="{{ s.app_server_url | escape }}"
+  data-shop="{{ shop.permanent_domain }}"
+  data-mode-setting="{{ s.checkout_mode }}"
+  data-district-mode="{{ s.district_field }}"
+  data-thana-mode="{{ s.thana_field }}"
+  data-upsell-enabled="{{ s.upsell_enabled }}"
+  data-upsell-variant-id="{{ s.upsell_variant_id | escape }}"
+  data-upsell-label="{{ s.upsell_label | escape }}"
+  data-currency="{{ shop.currency }}"
+>
+  {%- if product -%}
+    {%- if product.variants.size > 1 -%}
+      <label class="ecomate-cod-variant-label">
+        <span>{{ 'Variant' }}</span>
+        <select class="ecomate-cod-variant" aria-label="Variant">
+          {%- for variant in product.variants -%}
+            <option
+              value="{{ variant.id }}"
+              data-price="{{ variant.price }}"
+              data-title="{{ product.title | escape }} - {{ variant.title | escape }}"
+              {% unless variant.available %}disabled{% endunless %}
+              {% if variant.id == product.selected_or_first_available_variant.id %}selected{% endif %}
+            >
+              {{ variant.title }} - {{ variant.price | money }}{% unless variant.available %} (sold out){% endunless %}
+            </option>
+          {%- endfor -%}
+        </select>
+      </label>
+    {%- else -%}
+      <input
+        type="hidden" class="ecomate-cod-variant"
+        value="{{ product.selected_or_first_available_variant.id }}"
+        data-price="{{ product.selected_or_first_available_variant.price }}"
+        data-title="{{ product.title | escape }}"
+      >
+    {%- endif -%}
+    <label class="ecomate-cod-qty-label">
+      <span>Quantity</span>
+      <input type="number" class="ecomate-cod-qty" value="1" min="1" max="99" inputmode="numeric">
+    </label>
+  {%- else -%}
+    <script type="application/json" class="ecomate-cod-cart-items">
+      [
+        {%- for item in cart.items -%}
+          {
+            "variantId": {{ item.variant_id | json }},
+            "quantity": {{ item.quantity | json }},
+            "title": {{ item.title | json }},
+            "price": {{ item.final_price | json }}
+          }{% unless forloop.last %},{% endunless %}
+        {%- endfor -%}
+      ]
+    </script>
+  {%- endif -%}
+
+  <div class="ecomate-cod-actions">
+    <button type="button" class="ecomate-cod-open">{{ s.button_label | default: 'Cash on Delivery - Order Now' }}</button>
+    <button type="button" class="ecomate-cod-native" hidden>{{ s.native_label | default: 'Checkout' }}</button>
+  </div>
+
+  <div class="ecomate-cod-overlay" hidden>
+    <div class="ecomate-cod-modal" role="dialog" aria-modal="true" aria-label="{{ s.heading | default: 'Cash on Delivery' | escape }}">
+      <button type="button" class="ecomate-cod-close" aria-label="Close">&times;</button>
+      <h2 class="ecomate-cod-heading">{{ s.heading | default: 'Cash on Delivery' }}</h2>
+      <div class="ecomate-cod-summary" aria-live="polite"></div>
+      <form class="ecomate-cod-form" novalidate>
+        <label>
+          <span>Your name *</span>
+          <input type="text" name="name" autocomplete="name" required maxlength="100">
+          <small class="ecomate-cod-error" data-error-for="name"></small>
+        </label>
+        <label>
+          <span>Mobile number *</span>
+          <input type="tel" name="phone" autocomplete="tel" inputmode="tel" placeholder="01XXXXXXXXX" required maxlength="20">
+          <small class="ecomate-cod-error" data-error-for="phone"></small>
+        </label>
+        <label>
+          <span>Full address *</span>
+          <textarea name="address" autocomplete="street-address" rows="2" required maxlength="500"></textarea>
+          <small class="ecomate-cod-error" data-error-for="address"></small>
+        </label>
+        <div class="ecomate-cod-row">
+          <label class="ecomate-cod-district-wrap" {% if s.district_field == 'disabled' %}hidden{% endif %}>
+            <span>District{% if s.district_field == 'required' %} *{% endif %}</span>
+            <select name="district" {% if s.district_field == 'required' %}required{% endif %}>
+              <option value="">Select district</option>
+            </select>
+            <small class="ecomate-cod-error" data-error-for="district"></small>
+          </label>
+          <label class="ecomate-cod-thana-wrap" {% if s.thana_field == 'disabled' %}hidden{% endif %}>
+            <span>Thana / Upazila{% if s.thana_field == 'required' %} *{% endif %}</span>
+            <select name="thana" {% if s.thana_field == 'required' %}required{% endif %}>
+              <option value="">Select thana</option>
+            </select>
+            <small class="ecomate-cod-error" data-error-for="thana"></small>
+          </label>
+        </div>
+        <label class="ecomate-cod-upsell" hidden>
+          <input type="checkbox" name="upsell">
+          <span class="ecomate-cod-upsell-label"></span>
+        </label>
+        <p class="ecomate-cod-form-error" role="alert" hidden></p>
+        <button type="submit" class="ecomate-cod-submit">{{ s.submit_label | default: 'Place COD Order' }}</button>
+      </form>
+      <div class="ecomate-cod-success" hidden>
+        <p class="ecomate-cod-success-title">Order placed successfully.</p>
+        <p class="ecomate-cod-success-detail"></p>
+        <button type="button" class="ecomate-cod-done">Done</button>
+      </div>
+    </div>
+  </div>
+</div>

@@ -15,7 +15,12 @@ import { StockService } from '../stock/stock.service';
 import { StockRouterService } from '../stock/stock-router.service';
 import { CreatePosOrderDto } from './dto/create-pos-order.dto';
 import { HoldCartDto } from './dto/hold-cart.dto';
-import { ValidateStockDto, StockValidationResult, StockValidationItemResult, AlternativeSourceDto } from './dto/validate-stock.dto';
+import {
+  ValidateStockDto,
+  StockValidationResult,
+  StockValidationItemResult,
+  AlternativeSourceDto,
+} from './dto/validate-stock.dto';
 import { CreatePosTransferRequestDto } from './dto/create-transfer-request.dto';
 import { MediaResolverService } from '../media/media-resolver.service';
 import { TrackingCaptureService } from '../tracking/tracking-capture.service';
@@ -31,9 +36,28 @@ import {
   resolveGatewayAccountId,
 } from '../payments/payment-account';
 import { PaymentJournalService } from '../accounting/payment-journal.service';
+import { CentralAuthClient } from '../auth/central-auth.client';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
-  CentralAuthClient,
-} from '../auth/central-auth.client';
+  PosDrizzleRepository,
+  selectPosReads,
+  selectPosCustomerLookupCreate,
+  selectPosTransferRequest,
+} from './pos-drizzle.repository';
+import {
+  PosSaleDrizzleRepository,
+  selectPosSaleCreate,
+} from './pos-sale-drizzle.repository';
+import { CacheService } from '../cache/cache.service';
+import { getTenantContext } from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import { StockStatusSyncService } from '../stores/sync/stock-status-sync.service';
 
 export interface PosActor {
   role?: string | null;
@@ -84,7 +108,28 @@ export class PosOrdersService {
     // list. @Optional so unit specs keep working.
     @Optional()
     private readonly centralAuth?: CentralAuthClient,
-  ) {}
+    // Drizzle read path (packet11-E, 'pos.reads', flag-off).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+    // Packet24-C 'pos.sale-create': post-commit cache/notify twins of
+    // the StockService legs (global CacheModule / StoresModule).
+    @Optional() private readonly cache?: CacheService,
+    @Optional() private readonly stockStatus?: StockStatusSyncService,
+    @Optional() @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.drizzleReads = database
+      ? new PosDrizzleRepository(database)
+      : undefined;
+    this.drizzleSale = database
+      ? new PosSaleDrizzleRepository(database)
+      : undefined;
+  }
+  private readonly drizzleReads?: PosDrizzleRepository;
+  private readonly drizzleSale?: PosSaleDrizzleRepository;
+  private drizzleRead() {
+    return selectPosReads(this.flags, this.drizzleReads);
+  }
 
   private mediaUrls(value: unknown): string[] {
     if (typeof value === 'string') {
@@ -156,7 +201,12 @@ export class PosOrdersService {
 
     return this.prisma.$transaction(async (tx) => {
       const counter = await tx.orderCounter.upsert({
-        where: { tenantId_date_family: tenantCompound({   date: dateStr, family: 'POS'   }) },
+        where: {
+          tenantId_date_family: tenantCompound({
+            date: dateStr,
+            family: 'POS',
+          }),
+        },
         create: { date: dateStr, family: 'POS', seq: 1 },
         update: { seq: { increment: 1 } },
       });
@@ -200,13 +250,13 @@ export class PosOrdersService {
       ),
     ];
     const variantIds = [
-      ...new Set(
-        dto.items.filter((i) => i.variantId).map((i) => i.variantId!),
-      ),
+      ...new Set(dto.items.filter((i) => i.variantId).map((i) => i.variantId!)),
     ];
     const comboIds = [
       ...new Set(
-        dto.items.filter((i) => i.comboId && !i.variantId).map((i) => i.comboId!),
+        dto.items
+          .filter((i) => i.comboId && !i.variantId)
+          .map((i) => i.comboId!),
       ),
     ];
 
@@ -264,9 +314,15 @@ export class PosOrdersService {
         : (Promise.resolve([]) as Promise<any[]>),
     ]);
 
-    const productMap: Map<string, any> = new Map(products.map((p: any) => [p.id, p]));
-    const variantMap: Map<string, any> = new Map(variants.map((v: any) => [v.id, v]));
-    const comboMap: Map<string, any> = new Map(combos.map((c: any) => [c.id, c]));
+    const productMap: Map<string, any> = new Map(
+      products.map((p: any) => [p.id, p]),
+    );
+    const variantMap: Map<string, any> = new Map(
+      variants.map((v: any) => [v.id, v]),
+    );
+    const comboMap: Map<string, any> = new Map(
+      combos.map((c: any) => [c.id, c]),
+    );
 
     return dto.items.map((item) => {
       if (!item.productId && !item.variantId && !item.comboId) {
@@ -286,9 +342,7 @@ export class PosOrdersService {
       if (item.variantId) {
         const variant = variantMap.get(item.variantId);
         if (!variant) {
-          throw new BadRequestException(
-            `Variant ${item.variantId} not found`,
-          );
+          throw new BadRequestException(`Variant ${item.variantId} not found`);
         }
         if (!variant.isActive) {
           throw new BadRequestException(
@@ -317,9 +371,7 @@ export class PosOrdersService {
       } else if (item.productId) {
         const product = productMap.get(item.productId);
         if (!product) {
-          throw new BadRequestException(
-            `Product ${item.productId} not found`,
-          );
+          throw new BadRequestException(`Product ${item.productId} not found`);
         }
         if (!product.isActive) {
           throw new BadRequestException(
@@ -340,9 +392,7 @@ export class PosOrdersService {
           throw new BadRequestException(`Combo ${item.comboId} not found`);
         }
         if (!combo.isActive) {
-          throw new BadRequestException(
-            `Combo ${item.comboId} is inactive`,
-          );
+          throw new BadRequestException(`Combo ${item.comboId} is inactive`);
         }
 
         effectivePrice = Number(combo.salePrice ?? combo.basePrice);
@@ -644,23 +694,17 @@ export class PosOrdersService {
 
     if (discountType === 'percentage') {
       if (discount < 0) {
-        throw new BadRequestException(
-          'Percentage discount cannot be negative',
-        );
+        throw new BadRequestException('Percentage discount cannot be negative');
       }
       if (discount > 100) {
-        throw new BadRequestException(
-          'Percentage discount cannot exceed 100',
-        );
+        throw new BadRequestException('Percentage discount cannot exceed 100');
       }
     } else {
       if (discount < 0) {
         throw new BadRequestException('Flat discount cannot be negative');
       }
       if (discount > subtotal) {
-        throw new BadRequestException(
-          'Flat discount cannot exceed subtotal',
-        );
+        throw new BadRequestException('Flat discount cannot exceed subtotal');
       }
     }
   }
@@ -712,14 +756,28 @@ export class PosOrdersService {
       if (item.discount) {
         // Validate item-level discount against its own line total
         if (!Number.isFinite(item.discount)) {
-          throw new BadRequestException('Item discount must be a finite number');
+          throw new BadRequestException(
+            'Item discount must be a finite number',
+          );
         }
         if (item.discountType === 'percentage') {
-          if (item.discount < 0) throw new BadRequestException('Item percentage discount cannot be negative');
-          if (item.discount > 100) throw new BadRequestException('Item percentage discount cannot exceed 100');
+          if (item.discount < 0)
+            throw new BadRequestException(
+              'Item percentage discount cannot be negative',
+            );
+          if (item.discount > 100)
+            throw new BadRequestException(
+              'Item percentage discount cannot exceed 100',
+            );
         } else {
-          if (item.discount < 0) throw new BadRequestException('Item flat discount cannot be negative');
-          if (item.discount > lineTotal) throw new BadRequestException('Item flat discount cannot exceed line total');
+          if (item.discount < 0)
+            throw new BadRequestException(
+              'Item flat discount cannot be negative',
+            );
+          if (item.discount > lineTotal)
+            throw new BadRequestException(
+              'Item flat discount cannot exceed line total',
+            );
         }
         totalItemDiscount +=
           item.discountType === 'percentage'
@@ -744,6 +802,8 @@ export class PosOrdersService {
   private async getDescendantCategoryIds(
     categoryId: string,
   ): Promise<string[]> {
+    const d = this.drizzleRead();
+    if (d) return d.repository.descendantCategoryIds(d.tenantId, categoryId);
     const children = await this.prisma.category.findMany({
       where: { parentId: categoryId, isActive: true },
       select: { id: true },
@@ -759,10 +819,20 @@ export class PosOrdersService {
     // Identity collapse (2026-12-07): the profile stores no role —
     // a "customer" is a profile with NO org membership. A staff member
     // sharing the phone must not match as the customer.
-    const candidates = await this.prisma.userProfile.findMany({
-      where: { phoneNumber: phone },
-      select: { id: true, firstName: true, lastName: true, phoneNumber: true, betterAuthUserId: true },
-    });
+    // Packet40-D 'pos.customer-lookup-create' dual-path (flag OFF).
+    const dCust = selectPosCustomerLookupCreate(this.flags, this.drizzleReads);
+    const candidates = dCust
+      ? await dCust.repository.customerCandidatesByPhone(dCust.tenantId, phone)
+      : await this.prisma.userProfile.findMany({
+          where: { phoneNumber: phone },
+          select: {
+            id: true,
+            firstName: true,
+            lastName: true,
+            phoneNumber: true,
+            betterAuthUserId: true,
+          },
+        });
     if (candidates.length === 0) return null;
     if (!this.centralAuth) return candidates[0] ?? null;
     const members = await this.centralAuth.listOrganizationMembersInternal(
@@ -785,6 +855,15 @@ export class PosOrdersService {
     // Identity collapse (2026-12-07): the profile stores no password
     // and no role — a walk-in customer is a thin profile with no org
     // membership (their central account, if any, is linked on sign-in).
+    const dCust = selectPosCustomerLookupCreate(this.flags, this.drizzleReads);
+    if (dCust) {
+      return dCust.repository.quickCreateCustomerProfile(dCust.tenantId, {
+        firstName: name || phone,
+        username: `cust_${phone.replace(/[^0-9]/g, '')}`,
+        email: `${phone.replace(/[^0-9]/g, '')}@${domain}`,
+        phoneNumber: phone,
+      });
+    }
     return this.prisma.userProfile.create({
       data: {
         firstName: name || phone,
@@ -798,15 +877,14 @@ export class PosOrdersService {
     });
   }
 
-
   /**
- * Canonical attribution for a POS sale.
- *
- * The showroom comes from the session context, so staff never select it.
- * Acquisition is deliberately left NULL — a POS sale is never inferred to be
- * organic, because that would assert a marketing fact nobody established.
- */
-private async resolveCanonicalPos(
+   * Canonical attribution for a POS sale.
+   *
+   * The showroom comes from the session context, so staff never select it.
+   * Acquisition is deliberately left NULL — a POS sale is never inferred to be
+   * organic, because that would assert a marketing fact nobody established.
+   */
+  private async resolveCanonicalPos(
     dto: CreatePosOrderDto,
     session: any,
   ): Promise<Record<string, unknown>> {
@@ -848,6 +926,60 @@ private async resolveCanonicalPos(
         'A full discount needs an admin or the Apply Discounts permission',
       );
     }
+    // Packet24-C owning closure (flag OFF = Prisma below, untouched):
+    // whole sale in one withTenant tx; see pos-sale-drizzle.repository.
+    const sale = selectPosSaleCreate(this.flags, this.drizzleSale);
+    if (sale) {
+      // Tracking config is read off-tx on the Prisma path too
+      // (separate connections mid-tx); precompute, failure skips
+      // the capture leg exactly as the Prisma try/catch does.
+      let trackingConfig: Record<string, unknown> | null = null;
+      try {
+        trackingConfig =
+          await this.trackingSettings.buildConfigSnapshot('offline');
+      } catch (err) {
+        this.logger.error('Failed to build tracking config snapshot:', err);
+      }
+      const { year, month, day } = dhakaDateParts();
+      const dateStr = `${String(year).slice(2)}${String(month).padStart(2, '0')}${String(day).padStart(2, '0')}`;
+      const outcome = await sale.repository.createSale(sale.tenantId, {
+        dto,
+        sessionId,
+        cashierId,
+        idempotencyKey,
+        dateStr,
+        trackingConfig,
+        resolveStock: (mode, op, im) =>
+          this.stockRouter.resolve(mode, op, im),
+      });
+      const order = outcome.order as any;
+      if (!outcome.replayed) {
+        if (outcome.notify.length > 0) {
+          await this.cache?.invalidateByPrefix('product:');
+          for (const n of outcome.notify) {
+            try {
+              void this.stockStatus
+                ?.notifyStockChanged(n.productId, n.variantId, n.reason)
+                .catch(() => undefined);
+            } catch {
+              // never propagate into the hot mutation path
+            }
+          }
+        }
+        for (const payment of (order.payments ?? []) as { id: string }[]) {
+          await this.paymentJournal?.tryPostOrderPayment(payment.id);
+        }
+        try {
+          await this.commissionsService.processOrderCommissions(order.id);
+        } catch (err) {
+          this.logger.error(
+            `Commission hook failed for POS order ${order.id}:`,
+            err,
+          );
+        }
+      }
+      return order;
+    }
     const session = await this.prisma.posSession.findFirst({
       where: { id: sessionId },
       include: { showroom: true },
@@ -859,9 +991,7 @@ private async resolveCanonicalPos(
       throw new BadRequestException('POS session is not active');
     }
     if (session.cashierId !== cashierId) {
-      throw new BadRequestException(
-        'Session does not belong to this cashier',
-      );
+      throw new BadRequestException('Session does not belong to this cashier');
     }
 
     // D6: every payment method in this sale must be usable on the POS
@@ -895,15 +1025,13 @@ private async resolveCanonicalPos(
     // Prisma transaction to close the TOCTOU (time-of-check-time-of-use) window.
     const order = await this.prisma.$transaction(async (tx) => {
       // Server-authoritative pricing and item validation INSIDE transaction
-      const authItems =
-        await this.validateAndFetchAuthoritativeItems(dto, tx);
+      const authItems = await this.validateAndFetchAuthoritativeItems(dto, tx);
 
       // Server-side availability gate (mode-aware): a sale the stock
       // layers cannot cover — or whose mode forbids selling at all — is
       // rejected here, before any order/payment/stock write, instead of
       // depending on the deduction to throw (or silently skip).
-      const imEnabled =
-        await this.stockRouter.isInventoryManagementEnabled();
+      const imEnabled = await this.stockRouter.isInventoryManagementEnabled();
       await this.enforcePosAvailability(
         tx,
         authItems,
@@ -992,7 +1120,8 @@ private async resolveCanonicalPos(
           customerEmail: null,
           customerPhone: dto.guestPhone || null,
           customerFirstName: dto.guestName?.split(' ')[0] || null,
-          customerLastName: dto.guestName?.split(' ').slice(1).join(' ') || null,
+          customerLastName:
+            dto.guestName?.split(' ').slice(1).join(' ') || null,
           // Canonical attribution. The showroom is resolved from the POS session — the
           // user is never asked to pick it. Acquisition stays NULL: a POS sale
           // is never assumed to be organic.
@@ -1033,7 +1162,10 @@ private async resolveCanonicalPos(
         await tx.customerProfile.updateMany({
           where: {
             id: dto.customerId,
-            OR: [{ lastOrderAt: null }, { lastOrderAt: { lt: order.createdAt } }],
+            OR: [
+              { lastOrderAt: null },
+              { lastOrderAt: { lt: order.createdAt } },
+            ],
           },
           data: { lastOrderAt: order.createdAt, lastOrderIp: null },
         });
@@ -1106,18 +1238,20 @@ private async resolveCanonicalPos(
         });
         if (!pi) return;
         if (params.componentId) {
-          const reservation = await tx.comboComponentPhysicalReservation.create({
-            data: {
-              componentId: params.componentId,
-              orderId: order.id,
-              cycleId,
-              productId: params.productId,
-              variantId: params.variantId ?? null,
-              warehouseId,
-              quantity: params.quantity,
-              status: 'CONSUMED',
+          const reservation = await tx.comboComponentPhysicalReservation.create(
+            {
+              data: {
+                componentId: params.componentId,
+                orderId: order.id,
+                cycleId,
+                productId: params.productId,
+                variantId: params.variantId ?? null,
+                warehouseId,
+                quantity: params.quantity,
+                status: 'CONSUMED',
+              },
             },
-          });
+          );
           await tx.comboComponentPhysicalReservationAllocation.create({
             data: {
               reservationId: reservation.id,
@@ -1172,7 +1306,10 @@ private async resolveCanonicalPos(
               where: { id: ci.productId },
               select: { availabilityMode: true, manageStock: true },
             });
-            const compVariantId = ci.variantId || (item.comboSelection as any)?.[ci.productId] || null;
+            const compVariantId =
+              ci.variantId ||
+              (item.comboSelection as any)?.[ci.productId] ||
+              null;
             const compQty = ci.quantity * item.quantity;
             const compDecision = this.stockRouter.resolve(
               compProduct?.availabilityMode,
@@ -1180,7 +1317,8 @@ private async resolveCanonicalPos(
               imEnabled,
             );
 
-            const compPhysicalDeducted = imEnabled && compDecision.pi !== 'skip';
+            const compPhysicalDeducted =
+              imEnabled && compDecision.pi !== 'skip';
             // The managed leg only "happened" when the product actually
             // tracks stock — with manageStock off the engine no-ops, so
             // the flags must stay false too (they drive later restores).
@@ -1463,10 +1601,7 @@ private async resolveCanonicalPos(
     return order;
   }
 
-  private async fireOfflinePurchase(
-    order: any,
-    tx?: Prisma.TransactionClient,
-  ) {
+  private async fireOfflinePurchase(order: any, tx?: Prisma.TransactionClient) {
     try {
       let email = '';
       let phone = '';
@@ -1499,9 +1634,7 @@ private async resolveCanonicalPos(
           eventType: 'Purchase',
           orderId: order.displayId || order.id,
           ctxId: order.trackingSessionId || undefined,
-          eventTime: Math.floor(
-            new Date(order.createdAt).getTime() / 1000,
-          ),
+          eventTime: Math.floor(new Date(order.createdAt).getTime() / 1000),
           actionSource: resolveActionSource(order),
           payload: {
             triggerMode: 'offline',
@@ -1542,10 +1675,26 @@ private async resolveCanonicalPos(
   }
 
   async getSessionShowroom(sessionId: string): Promise<{ showroomId: string }> {
-    const session = await this.prisma.posSession.findFirst({
-      where: { id: sessionId },
-      select: { showroomId: true },
-    });
+    const d = this.drizzleRead();
+    const prismaRead = () =>
+      this.prisma.posSession.findFirst({
+        where: { id: sessionId },
+        select: { showroomId: true },
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    // Packet40-B shadow dual-read (pos.reads). OFF = direct Prisma.
+    const session = d
+      ? await d.repository.getSessionShowroom(d.tenantId, sessionId)
+      : await (shadowReadOrNull(
+          this.shadow,
+          'pos.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId
+            ? () => repo.getSessionShowroom(tenantId, sessionId)
+            : null,
+        ) ?? prismaRead());
     if (!session) {
       throw new BadRequestException('POS session not found');
     }
@@ -1589,7 +1738,10 @@ private async resolveCanonicalPos(
     }
 
     const page = query.page || 1;
-    const perPage = Math.min(100, Math.max(1, Math.floor(query.perPage ?? 50) || 50));
+    const perPage = Math.min(
+      100,
+      Math.max(1, Math.floor(query.perPage ?? 50) || 50),
+    );
 
     const [data, total] = await Promise.all([
       this.prisma.product.findMany({
@@ -1629,7 +1781,10 @@ private async resolveCanonicalPos(
         (p.variants || []).map((v: any) => v.id),
       );
 
-      const physicalMap = new Map<string, { stock: number; reserved: number }>();
+      const physicalMap = new Map<
+        string,
+        { stock: number; reserved: number }
+      >();
       const networkMap = new Map<string, { stock: number; reserved: number }>();
 
       const accumulate = (
@@ -1658,25 +1813,36 @@ private async resolveCanonicalPos(
       if (imEnabled) {
         // Fetched ONCE for the whole page — the network query used to run
         // inside the per-product loop (N identical queries per request).
-        const [showroomRecords, networkRecords] = await Promise.all([
-          this.prisma.physicalInventory.findMany({
-            where: {
-              warehouseId: query.showroomId,
-              OR: [
-                { productId: { in: productIds }, variantId: null },
-                { variantId: { in: variantIds } },
-              ],
-            },
-          }),
-          this.prisma.physicalInventory.findMany({
-            where: {
-              OR: [
-                { productId: { in: productIds }, variantId: null },
-                { variantId: { in: variantIds } },
-              ],
-            },
-          }),
-        ]);
+        const d = this.drizzleRead();
+        const { showroomRecords, networkRecords } = d
+          ? await d.repository.physicalForProducts(
+              d.tenantId,
+              productIds,
+              variantIds,
+              query.showroomId,
+            )
+          : await (async () => {
+              const [showroomRecords, networkRecords] = await Promise.all([
+                this.prisma.physicalInventory.findMany({
+                  where: {
+                    warehouseId: query.showroomId,
+                    OR: [
+                      { productId: { in: productIds }, variantId: null },
+                      { variantId: { in: variantIds } },
+                    ],
+                  },
+                }),
+                this.prisma.physicalInventory.findMany({
+                  where: {
+                    OR: [
+                      { productId: { in: productIds }, variantId: null },
+                      { variantId: { in: variantIds } },
+                    ],
+                  },
+                }),
+              ]);
+              return { showroomRecords, networkRecords };
+            })();
         showroomRecords.forEach((rec) => accumulate(physicalMap, rec));
         networkRecords.forEach((rec) => accumulate(networkMap, rec));
       }
@@ -1750,9 +1916,18 @@ private async resolveCanonicalPos(
             // the parent row carries no managedStockQuantity of its own,
             // so reading it directly reported 0 network-wide even when
             // variants had stock.
-            product._showroomStock = product.variants.reduce((s: number, v: any) => s + (v._showroomStock ?? 0), 0);
-            product._showroomAvailable = product.variants.reduce((s: number, v: any) => s + (v._showroomAvailable ?? 0), 0);
-            product._networkAvailable = product.variants.reduce((s: number, v: any) => s + (v._networkAvailable ?? 0), 0);
+            product._showroomStock = product.variants.reduce(
+              (s: number, v: any) => s + (v._showroomStock ?? 0),
+              0,
+            );
+            product._showroomAvailable = product.variants.reduce(
+              (s: number, v: any) => s + (v._showroomAvailable ?? 0),
+              0,
+            );
+            product._networkAvailable = product.variants.reduce(
+              (s: number, v: any) => s + (v._networkAvailable ?? 0),
+              0,
+            );
           }
         } else {
           setFigures(
@@ -1781,9 +1956,7 @@ private async resolveCanonicalPos(
     // their parent product.
     const variantProductMap = new Map<string, string>();
     const itemProductIds = [
-      ...new Set(
-        dto.items.map((i) => i.productId).filter(Boolean) as string[],
-      ),
+      ...new Set(dto.items.map((i) => i.productId).filter(Boolean) as string[]),
     ];
     const variantOnlyIds = [
       ...new Set(
@@ -1793,10 +1966,13 @@ private async resolveCanonicalPos(
       ),
     ];
     if (variantOnlyIds.length) {
-      const vs = await this.prisma.productVariant.findMany({
-        where: { id: { in: variantOnlyIds } },
-        select: { id: true, productId: true },
-      });
+      const dVs = this.drizzleRead();
+      const vs = dVs
+        ? await dVs.repository.variantProducts(dVs.tenantId, variantOnlyIds)
+        : await this.prisma.productVariant.findMany({
+            where: { id: { in: variantOnlyIds } },
+            select: { id: true, productId: true },
+          });
       for (const v of vs ?? []) {
         variantProductMap.set(v.id, v.productId);
         if (!itemProductIds.includes(v.productId)) {
@@ -1806,10 +1982,13 @@ private async resolveCanonicalPos(
     }
     const modeByProduct = new Map<string, string>();
     if (itemProductIds.length) {
-      const products = await this.prisma.product.findMany({
-        where: { id: { in: itemProductIds } },
-        select: { id: true, availabilityMode: true },
-      });
+      const dModes = this.drizzleRead();
+      const products = dModes
+        ? await dModes.repository.productModes(dModes.tenantId, itemProductIds)
+        : await this.prisma.product.findMany({
+            where: { id: { in: itemProductIds } },
+            select: { id: true, availabilityMode: true },
+          });
       for (const p of products ?? []) {
         modeByProduct.set(p.id, p.availabilityMode ?? 'MANAGED_STOCK');
       }
@@ -1877,13 +2056,20 @@ private async resolveCanonicalPos(
           quantity: { gt: 0 },
         };
 
-        const otherLocations = await this.prisma.physicalInventory.findMany({
-          where: wherePhysical,
-          include: {
-            warehouse: { select: { id: true, name: true, type: true } },
-          },
-          orderBy: { quantity: 'desc' },
-        });
+        const dOther = this.drizzleRead();
+        const otherLocations = dOther
+          ? await dOther.repository.otherLocations(
+              dOther.tenantId,
+              productId!,
+              showroomId,
+            )
+          : await this.prisma.physicalInventory.findMany({
+              where: wherePhysical,
+              include: {
+                warehouse: { select: { id: true, name: true, type: true } },
+              },
+              orderBy: { quantity: 'desc' },
+            });
 
         // Deduplicate by warehouse
         const warehouseMap = new Map<string, AlternativeSourceDto>();
@@ -1943,10 +2129,13 @@ private async resolveCanonicalPos(
     // an INVENTORY_CONTROLLED product under IM-off reported its managed
     // counters (oversell) and a MANAGED_STOCK product under IM-on
     // reported physical rows from other warehouses as its "network".
-    const product = await this.prisma.product.findFirst({
-      where: { id: productId },
-      select: { availabilityMode: true },
-    });
+    const dMode = this.drizzleRead();
+    const product = dMode
+      ? await dMode.repository.productMode(dMode.tenantId, productId)
+      : await this.prisma.product.findFirst({
+          where: { id: productId },
+          select: { availabilityMode: true },
+        });
     const mode = product?.availabilityMode ?? 'MANAGED_STOCK';
 
     if (mode === 'ALWAYS_IN_STOCK') {
@@ -2035,13 +2224,20 @@ private async resolveCanonicalPos(
       quantity: { gt: 0 },
     };
 
-    const networkRecords = await this.prisma.physicalInventory.findMany({
-      where: wherePhysical,
-      include: {
-        warehouse: { select: { id: true, name: true, type: true } },
-      },
-      orderBy: { quantity: 'desc' },
-    });
+    const dNet = this.drizzleRead();
+    const networkRecords = dNet
+      ? await dNet.repository.otherLocations(
+          dNet.tenantId,
+          productId,
+          showroomId,
+        )
+      : await this.prisma.physicalInventory.findMany({
+          where: wherePhysical,
+          include: {
+            warehouse: { select: { id: true, name: true, type: true } },
+          },
+          orderBy: { quantity: 'desc' },
+        });
 
     const warehouseMap = new Map<string, any>();
     for (const rec of networkRecords) {
@@ -2084,7 +2280,8 @@ private async resolveCanonicalPos(
         warehouseId: showroomId,
         stock: currentShowroom.currentStock ?? currentShowroom.stock ?? 0,
         reserved: currentShowroom.reserved ?? 0,
-        available: currentShowroom.availableStock ?? currentShowroom.available ?? 0,
+        available:
+          currentShowroom.availableStock ?? currentShowroom.available ?? 0,
       },
       network: Array.from(warehouseMap.values()).filter((w) => w.available > 0),
     };
@@ -2095,6 +2292,17 @@ private async resolveCanonicalPos(
     cashierId: string,
     showroomId: string,
   ) {
+    // Packet34-A 'pos.transfer-request' whole-op closure (flag
+    // OFF = Prisma below, untouched; context-less stays Prisma).
+    const transfer = selectPosTransferRequest(this.flags, this.drizzleReads);
+    if (transfer) {
+      return transfer.repository.initiateTransfer(
+        transfer.tenantId,
+        dto,
+        cashierId,
+        showroomId,
+      );
+    }
     if (!dto.items?.length) {
       throw new BadRequestException(
         'Transfer request requires at least one item',

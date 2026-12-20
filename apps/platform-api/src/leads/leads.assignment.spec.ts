@@ -126,7 +126,12 @@ describe('LeadsService — assign', () => {
     );
     expect(prisma.lead.update).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: 'lead-1' },
+        // Claim guard (D5): conditional UPDATE also requires
+        // unclaimed / expired / held-by-caller.
+        where: expect.objectContaining({
+          id: 'lead-1',
+          OR: expect.arrayContaining([{ claimedById: 'user-1' }]),
+        }),
         data: { assignedToId: OPERATOR_ID },
         include: expect.objectContaining({
           assignedTo: { select: { id: true, name: true, email: true } },
@@ -464,37 +469,40 @@ describe('LeadsController — assignment endpoints', () => {
     };
   }
 
-  it('passes the actor id through on assign / follow-up / notes', async () => {
+  it('passes the actor id and role through on assign / follow-up / notes', async () => {
     const { controller, leads } = makeController();
     await controller.assign(
       'lead-1',
       { assignedToId: OPERATOR_ID },
-      { id: 'user-1' },
+      { id: 'user-1', role: 'SUPPORT' },
     );
     expect(leads.assign).toHaveBeenCalledWith(
       'lead-1',
       { assignedToId: OPERATOR_ID },
       'user-1',
+      { id: 'user-1', role: 'SUPPORT' },
     );
     await controller.updateFollowUp(
       'lead-1',
       { followUpAt: '2026-11-25T10:00:00.000Z' },
-      { id: 'user-1' },
+      { id: 'user-1', role: 'SUPPORT' },
     );
     expect(leads.updateFollowUp).toHaveBeenCalledWith(
       'lead-1',
       { followUpAt: '2026-11-25T10:00:00.000Z' },
       'user-1',
+      { id: 'user-1', role: 'SUPPORT' },
     );
     await controller.updateNotes(
       'lead-1',
       { internalNotes: 'note' },
-      { id: 'user-1' },
+      { id: 'user-1', role: 'SUPPORT' },
     );
     expect(leads.updateNotes).toHaveBeenCalledWith(
       'lead-1',
       { internalNotes: 'note' },
       'user-1',
+      { id: 'user-1', role: 'SUPPORT' },
     );
     await expect(controller.assignees()).resolves.toHaveLength(1);
   });

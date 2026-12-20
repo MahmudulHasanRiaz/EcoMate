@@ -25,6 +25,58 @@ import { CreatePaymentMethodDto } from './dto/create-payment-method.dto';
 import { SubmitProofDto } from './dto/submit-proof.dto';
 import { UpdateCouponDto } from './dto/update-coupon.dto';
 import { UpdatePaymentMethodDto } from './dto/update-payment-method.dto';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PLATFORM_PURPOSE_SYSTEM_JOBS,
+  PlatformDatabaseService,
+} from '../database';
+import {
+  billingReadsEnabled,
+  billingSummary,
+  invoiceDetail as invoiceDetailRows,
+  listCoupons,
+  listCreditNotes,
+  listInvoices,
+  listPaymentMethods,
+  listPayments,
+  listProofQueue,
+  listSubscriptions,
+  proofDetail as proofDetailRows,
+  withBillingRead,
+  type BillingActor,
+  type BillingReadDeps,
+} from './billing.drizzle';
+import {
+  billingWritesEnabled,
+  createCouponWholeOpRow,
+  createPaymentMethod,
+  deletePaymentMethodWholeOpRow,
+  rejectProofWholeOpRow,
+  runBillingWrite,
+  submitProofRow,
+  updateCouponWholeOpRow,
+  updatePaymentMethod,
+} from './billing.writes.drizzle';
+import {
+  NoPaidInvoiceEffectsError,
+  NoPurchaseEffectError,
+  applyOneTimePurchaseEffectWholeOpRow,
+  applyPaidInvoiceEffectsWholeOpRow,
+  approveProofRow,
+  billingMoneyEnabled,
+  createAppliedCreditNoteWholeOpRow,
+  createInvoiceRow,
+  createOpenCreditNoteWholeOpRow,
+  perOrderRateText,
+  runBillingMoney,
+  type ApplyOneTimePurchaseEffectWholeOpResult,
+  type ApplyPaidInvoiceEffectsWholeOpResult,
+  type BillingMoneyIdentity,
+  type MissingGrantApply,
+  type PaidEffectsSettings,
+} from './billing.money.drizzle';
 import { BillingModeService } from './billing-mode.service';
 import { InvoicePdfService } from './invoice-pdf.service';
 import { InvoiceService } from './invoice.service';
@@ -78,6 +130,15 @@ export class BillingService {
     // @Optional so older specs constructing BillingService without
     // it keep working; BillingModule always provides it in the app.
     @Optional() private readonly billingMode?: BillingModeService,
+    // billing.reads dual-path (flag OFF = Prisma byte-identical).
+    // Optional for direct-construction specs; Nest injects via
+    // BillingModule imports.
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
     // Re-warm on reactivation (global TenantRefreshModule). A
     // PAYMENT_PENDING tenant was probed at provisioning, possibly days
     // earlier — pool/cache warmth (10-min idle eviction) is long gone
@@ -116,13 +177,68 @@ export class BillingService {
     };
   }
 
-  async proofQueue(query: {
-    status?: string;
-    tenantId?: string;
-    search?: string;
-    page?: string;
-    limit?: string;
-  }) {
+  private readDeps(): BillingReadDeps {
+    return { platformDb: this.platformDb, closureFlags: this.closureFlags };
+  }
+
+  /**
+   * Packet46-E: standalone (no caller tx) dual-path gate, same
+   * registration guard as InvoiceService.moneyIdentity — operator
+   * actor, or a system job already registered for billing.money
+   * (unregistered jobs keep Prisma, never a mint throw).
+   */
+  private moneyIdentity(
+    identity?: BillingMoneyIdentity,
+  ): BillingMoneyIdentity | null {
+    if (!identity || !billingMoneyEnabled(this.readDeps())) return null;
+    if ('systemJob' in identity) {
+      const jobs = PLATFORM_PURPOSE_SYSTEM_JOBS[
+        'billing.money'
+      ] as readonly string[];
+      return jobs.includes(identity.systemJob) ? identity : null;
+    }
+    return identity.actor?.id && identity.actor?.role ? identity : null;
+  }
+
+  /** Settings snapshots for the SQL paid-effects top-up credit. */
+  private paidEffectsSettings(): PaidEffectsSettings {
+    return {
+      email: this.settings.getSaasSmtp(),
+      sms: this.settings.getSaasSms(),
+    };
+  }
+
+  /** Post-commit log parity for SQL paid-effects side notes. */
+  private logPaidEffectsNotes(notes: {
+    missingGrantApplies: MissingGrantApply[];
+    skippedUnlimitedLimits: Array<{
+      purchaseId: string;
+      key: string;
+      delta: number;
+    }>;
+  }): void {
+    for (const item of notes.missingGrantApplies) {
+      this.logger.error(
+        `Trusted deposit ${Number(item.amountText)} on invoice ${item.invoiceId} has no '*' grant for tenant ${item.tenantId} — flagged applied without a held increment`,
+      );
+    }
+    for (const item of notes.skippedUnlimitedLimits) {
+      this.logger.warn(
+        `Purchase ${item.purchaseId}: limit "${item.key}" is unlimited on the plan; skipping the +${item.delta} increase`,
+      );
+    }
+  }
+
+  async proofQueue(
+    query: {
+      status?: string;
+      tenantId?: string;
+      page?: string;
+      limit?: string;
+      search?: string;
+    },
+    actor?: BillingActor,
+  ) {
     const page = pageArgs(query.page, query.limit);
     const status = (query.status || 'PENDING').toUpperCase();
     if (!PROOF_STATUSES.includes(status)) {
@@ -140,6 +256,31 @@ export class BillingService {
       ];
     }
 
+    // Search is served by the Prisma path; the shadow read does not
+    // take a search term yet (migration chat owns that file).
+    if (!query.search?.trim() && billingReadsEnabled(this.readDeps())) {
+      const { data, total } = await withBillingRead(
+        this.readDeps(),
+        actor,
+        'proofQueue',
+        (tx) =>
+          listProofQueue(tx, {
+            status,
+            tenantId: query.tenantId,
+            skip: page.skip,
+            take: page.take,
+          }),
+      );
+      return {
+        data,
+        meta: {
+          page: page.current,
+          limit: page.size,
+          total,
+          totalPages: Math.ceil(total / page.size),
+        },
+      };
+    }
     const [data, total] = await this.prisma.$transaction([
       this.prisma.paymentProof.findMany({
         where,
@@ -177,7 +318,17 @@ export class BillingService {
     };
   }
 
-  async proofDetail(id: string) {
+  async proofDetail(id: string, actor?: BillingActor) {
+    if (billingReadsEnabled(this.readDeps())) {
+      const proof = await withBillingRead(
+        this.readDeps(),
+        actor,
+        'proofDetail',
+        (tx) => proofDetailRows(tx, id),
+      );
+      if (!proof) throw new NotFoundException('Payment proof not found');
+      return proof;
+    }
     const proof = await this.prisma.paymentProof.findUnique({
       where: { id },
       include: {
@@ -204,7 +355,77 @@ export class BillingService {
    * A partial payment settles nothing: the invoice stays OPEN and the
    * subscription is untouched.
    */
-  async approveProof(id: string, actorId?: string) {
+  async approveProof(id: string, actorId?: string, actor?: BillingActor) {
+    // billing.money whole-op (P8-A): claim + payment + settle +
+    // paid effects + overpayment credit in one tx, D1 audit
+    // in-tx. Mail/refresh stay post-commit below the branch.
+    // Flag OFF = Prisma path byte-identical.
+    if (billingMoneyEnabled(this.readDeps())) {
+      const result = await runBillingMoney(
+        this.readDeps(),
+        { actor },
+        (r) => ({
+          tenantId: r.tenantId,
+          action: 'billing.proof.approve',
+          entity: 'PaymentProof',
+          entityId: r.proofId,
+          after: {
+            invoiceId: r.invoiceId,
+            paymentId: r.paymentId,
+            amount: r.proofAmountText,
+            invoiceStatus: r.invoiceStatus,
+            overpaymentCredit: r.overpaymentCredit,
+            reactivated: r.reactivated,
+            purchaseApplied: r.purchaseApplied,
+          },
+        }),
+        (tx) =>
+          approveProofRow(tx, id, actorId, this.paidEffectsSettings()),
+      );
+      this.logPaidEffectsNotes(result);
+      let warmup: Awaited<
+        ReturnType<BillingService['rewarmIfReactivated']>
+      > = null;
+      if (result.invoiceStatus === 'PAID') {
+        const pushed = await this.refresh.pushRefresh(result.tenantSlug);
+        if (!pushed.ok) {
+          this.logger.warn(
+            `Entitlement refresh push failed for ${result.tenantSlug}: ${pushed.error}`,
+          );
+        }
+        warmup = await this.rewarmIfReactivated(
+          result.tenantSlug,
+          result.reactivated,
+        );
+        try {
+          await this.mail.sendPaymentApproved({
+            to: result.ownerEmail,
+            tenantName: result.tenantName,
+            invoiceNumber: result.invoiceNumber,
+            amount: Number(result.proofAmountText),
+            currency: result.invoiceCurrency,
+          });
+        } catch (error) {
+          this.logger.warn(
+            `Payment-approved email failed for ${result.invoiceNumber}: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+      }
+      return {
+        warmup,
+        proofId: result.proofId,
+        invoiceId: result.invoiceId,
+        paymentId: result.paymentId,
+        paidAmount: result.paidAmount,
+        appliedAmount: result.appliedAmount,
+        invoiceTotal: result.invoiceTotal,
+        invoiceStatus: result.invoiceStatus,
+        overpaymentCredit: result.overpaymentCredit,
+        reactivated: result.reactivated,
+        currentPeriodEnd: result.currentPeriodEnd,
+        purchaseApplied: result.purchaseApplied,
+      };
+    }
     const proof = await this.prisma.paymentProof.findUnique({
       where: { id },
       include: {
@@ -459,8 +680,184 @@ export class BillingService {
    * invoice never extends twice. The purchase/top-up hooks carry
    * their own status claims and stay idempotent either way.
    * ONE_TIME and TOPUP invoices never extend the subscription.
+   *
+   * Packet47-E standalone whole-op (tx=null): billing.money
+   * dual-path when identity threaded + flag ON (invoice re-read
+   * FOR UPDATE in-tx, must be PAID, gated audit
+   * billing.invoice.paid_effects, no-mutation sentinel = no
+   * audit row); flag OFF / no identity = Prisma $transaction
+   * over DB-refreshed snapshots with the same PAID guard, audit
+   * post-commit only when a leg actually mutated. No standalone
+   * caller existed before this packet, so the audit row is new
+   * on BOTH paths alike (exact same shape; deposit exact
+   * bignumber HALF_UP 2dp once on SQL, Prisma float round2
+   * pinned — invalid-metadata-only divergence). Caller-tx legs
+   * (tx non-null) keep the Prisma primitive byte-identical —
+   * never split across pools; converted SQL callers compose
+   * applyPaidInvoiceEffectsRow. Standalone `transitioned=true`
+   * asserts the caller performed the PAID transition (extension
+   * leg is not replay-safe under it, same as caller-tx).
    */
   async applyPaidInvoiceEffects(
+    tx: any | null,
+    invoice: {
+      id: string;
+      number: string;
+      kind: string;
+      subscriptionId: string | null;
+      periodStart: Date | null;
+      periodEnd: Date | null;
+    },
+    tenant: { id: string; slug: string; status: string },
+    now: Date,
+    transitioned: boolean,
+    identity?: BillingMoneyIdentity,
+  ): Promise<{
+    purchaseApplied: { id: string; type: string } | null;
+    extended: { currentPeriodStart: Date; currentPeriodEnd: Date } | null;
+    reactivated: boolean;
+  }> {
+    if (!tx) {
+      const none = {
+        purchaseApplied: null,
+        extended: null,
+        reactivated: false,
+      };
+      const money = this.moneyIdentity(identity);
+      if (money) {
+        try {
+          const result = await runBillingMoney(
+            this.readDeps(),
+            money,
+            (r: ApplyPaidInvoiceEffectsWholeOpResult) => ({
+              action: 'billing.invoice.paid_effects',
+              entity: 'Invoice',
+              entityId: r.invoiceId,
+              tenantId: r.tenantId,
+              after: {
+                invoiceNumber: r.invoiceNumber,
+                kind: r.kind,
+                transitioned: r.transitioned,
+                purchaseApplied: r.purchaseApplied,
+                extended: r.extended
+                  ? {
+                      currentPeriodStart:
+                        r.extended.currentPeriodStart.toISOString(),
+                      currentPeriodEnd:
+                        r.extended.currentPeriodEnd.toISOString(),
+                    }
+                  : null,
+                reactivated: r.reactivated,
+                emailTopUp: r.emailTopUp,
+                smsTopUp: r.smsTopUp,
+                depositApplied: r.depositApplied,
+              },
+            }),
+            (sqlTx) =>
+              applyPaidInvoiceEffectsWholeOpRow(
+                sqlTx,
+                invoice.id,
+                now,
+                transitioned,
+                this.paidEffectsSettings(),
+              ),
+          );
+          this.logPaidEffectsNotes(result);
+          return {
+            purchaseApplied: result.purchaseApplied,
+            extended: result.extended,
+            reactivated: result.reactivated,
+          };
+        } catch (err) {
+          if (err instanceof NoPaidInvoiceEffectsError) return none;
+          throw err;
+        }
+      }
+      const fresh = await this.prisma.invoice.findUnique({
+        where: { id: invoice.id },
+        select: {
+          id: true,
+          tenantId: true,
+          number: true,
+          status: true,
+          kind: true,
+          subscriptionId: true,
+          periodStart: true,
+          periodEnd: true,
+        },
+      });
+      if (!fresh || fresh.status !== 'PAID') return none;
+      const freshTenant = await this.prisma.tenant.findUnique({
+        where: { id: fresh.tenantId },
+        select: { id: true, slug: true, status: true },
+      });
+      if (!freshTenant) return none;
+      const applied = await this.prisma.$transaction((ptx) =>
+        this.applyPaidInvoiceEffectsTx(
+          ptx,
+          fresh,
+          freshTenant,
+          now,
+          transitioned,
+        ),
+      );
+      const mutated =
+        applied.purchaseApplied !== null ||
+        applied.extended !== null ||
+        applied.reactivated ||
+        applied.emailTopUp !== null ||
+        applied.smsTopUp !== null ||
+        applied.depositApplied > 0;
+      if (mutated) {
+        await this.audit.record({
+          actorId:
+            identity && 'actor' in identity ? identity.actor?.id : undefined,
+          tenantId: fresh.tenantId,
+          action: 'billing.invoice.paid_effects',
+          entity: 'Invoice',
+          entityId: fresh.id,
+          after: {
+            invoiceNumber: fresh.number,
+            kind: fresh.kind,
+            transitioned,
+            purchaseApplied: applied.purchaseApplied,
+            extended: applied.extended
+              ? {
+                  currentPeriodStart:
+                    applied.extended.currentPeriodStart.toISOString(),
+                  currentPeriodEnd:
+                    applied.extended.currentPeriodEnd.toISOString(),
+                }
+              : null,
+            reactivated: applied.reactivated,
+            emailTopUp: applied.emailTopUp,
+            smsTopUp: applied.smsTopUp,
+            depositApplied: applied.depositApplied,
+          },
+        });
+      }
+      return {
+        purchaseApplied: applied.purchaseApplied,
+        extended: applied.extended,
+        reactivated: applied.reactivated,
+      };
+    }
+    const applied = await this.applyPaidInvoiceEffectsTx(
+      tx,
+      invoice,
+      tenant,
+      now,
+      transitioned,
+    );
+    return {
+      purchaseApplied: applied.purchaseApplied,
+      extended: applied.extended,
+      reactivated: applied.reactivated,
+    };
+  }
+
+  /** Caller-tx Prisma primitive; leg returns captured for audit gating. */
+  private async applyPaidInvoiceEffectsTx(
     tx: any,
     invoice: {
       id: string;
@@ -477,6 +874,9 @@ export class BillingService {
     purchaseApplied: { id: string; type: string } | null;
     extended: { currentPeriodStart: Date; currentPeriodEnd: Date } | null;
     reactivated: boolean;
+    emailTopUp: { topUpId: string; emailsGranted: number } | null;
+    smsTopUp: { topUpId: string; smsGranted: number } | null;
+    depositApplied: number;
   }> {
     const purchaseApplied = await this.applyOneTimePurchaseEffect(
       tx,
@@ -486,12 +886,12 @@ export class BillingService {
     // Top-up hooks: credit a paid email/SMS top-up (no-op unless the
     // invoice backs a PENDING top-up). Same transaction, same
     // atomicity as the purchase effect above.
-    await this.emailBalance.creditTopUp(tx, {
+    const emailTopUp = await this.emailBalance.creditTopUp(tx, {
       id: invoice.id,
       status: 'PAID',
       number: invoice.number,
     });
-    await this.smsBalance.creditTopUp(tx, {
+    const smsTopUp = await this.smsBalance.creditTopUp(tx, {
       id: invoice.id,
       status: 'PAID',
       number: invoice.number,
@@ -500,9 +900,14 @@ export class BillingService {
     // top-up invoice moves its deposit amount into the held balance,
     // in this same transaction. Only on the PAID transition;
     // applyPaidDeposit is itself idempotent (metadata flag), so a
-    // replay can never double-hold.
+    // replay can never double-hold. (billingMode absent in
+    // direct-construction specs only; BillingModule always
+    // provides it — SQL path always runs the leg, pinned.)
+    let depositApplied = 0;
     if (transitioned && this.billingMode) {
-      await this.billingMode.applyPaidDeposit(tx, invoice.id);
+      depositApplied = (
+        await this.billingMode.applyPaidDeposit(tx, invoice.id)
+      ).applied;
     }
 
     let extended: {
@@ -598,7 +1003,14 @@ export class BillingService {
       });
       reactivated = true;
     }
-    return { purchaseApplied, extended, reactivated };
+    return {
+      purchaseApplied,
+      extended,
+      reactivated,
+      emailTopUp,
+      smsTopUp,
+      depositApplied,
+    };
   }
 
   /**
@@ -630,10 +1042,90 @@ export class BillingService {
    * runtime within the refresh window.
    */
   async applyOneTimePurchaseEffect(
-    tx: Prisma.TransactionClient,
+    tx: Prisma.TransactionClient | null,
     invoiceId: string,
     now: Date,
+    identity?: BillingMoneyIdentity,
   ): Promise<{ id: string; type: string } | null> {
+    // Packet46-E standalone whole-op (tx=null): billing.money
+    // dual-path when identity threaded + flag ON (gated audit,
+    // no-effect sentinel = no audit row); flag OFF / no identity
+    // = Prisma $transaction, audit post-commit only when an
+    // effect was actually applied. No standalone caller existed
+    // before this packet, so the audit row is new on BOTH paths
+    // alike (exact same shape; RATE_TIER rate exact bignumber
+    // HALF_UP 4dp once via perOrderRateText). Caller-tx legs
+    // (tx non-null, e.g. applyPaidInvoiceEffects/purchases) keep
+    // the Prisma primitive byte-identical — never split across
+    // pools; converted SQL callers compose the PlatformTx leaf.
+    if (!tx) {
+      const money = this.moneyIdentity(identity);
+      if (money) {
+        try {
+          const result = await runBillingMoney(
+            this.readDeps(),
+            money,
+            (r: ApplyOneTimePurchaseEffectWholeOpResult) => ({
+              action: 'billing.purchase.applied',
+              entity: 'TenantPurchase',
+              entityId: r.id,
+              tenantId: r.tenantId,
+              after: {
+                invoiceId,
+                type: r.type,
+                feeKey: r.feeKey,
+                ...(r.perOrderRate === null
+                  ? {}
+                  : { perOrderRate: r.perOrderRate }),
+              },
+            }),
+            (sqlTx) =>
+              applyOneTimePurchaseEffectWholeOpRow(sqlTx, invoiceId, now),
+          );
+          this.logPaidEffectsNotes({
+            missingGrantApplies: [],
+            skippedUnlimitedLimits: result.skippedUnlimitedLimits,
+          });
+          return { id: result.id, type: result.type };
+        } catch (err) {
+          if (err instanceof NoPurchaseEffectError) return null;
+          throw err;
+        }
+      }
+      const applied = await this.prisma.$transaction((ptx) =>
+        this.applyOneTimePurchaseEffect(ptx, invoiceId, now),
+      );
+      if (applied) {
+        const purchase = await this.prisma.tenantPurchase.findUnique({
+          where: { id: applied.id },
+          select: { tenantId: true, feeKey: true, effect: true },
+        });
+        const rateText =
+          applied.type === 'RATE_TIER'
+            ? perOrderRateText(
+                ((purchase?.effect ?? {}) as Record<string, unknown>)
+                  .perOrderRate,
+              )
+            : null;
+        await this.audit.record({
+          actorId:
+            identity && 'actor' in identity ? identity.actor?.id : undefined,
+          tenantId: purchase?.tenantId,
+          action: 'billing.purchase.applied',
+          entity: 'TenantPurchase',
+          entityId: applied.id,
+          after: {
+            invoiceId,
+            type: applied.type,
+            feeKey: purchase?.feeKey,
+            ...(rateText === null
+              ? {}
+              : { perOrderRate: Number(rateText) }),
+          },
+        });
+      }
+      return applied;
+    }
     const purchase = await tx.tenantPurchase.findUnique({
       where: { invoiceId },
     });
@@ -761,10 +1253,53 @@ export class BillingService {
     return { id: purchase.id, type: purchase.type };
   }
 
-  async rejectProof(id: string, reason: string, actorId?: string) {
+  async rejectProof(id: string, reason: string, actorId?: string, actor?: BillingActor) {
     const cleanReason = String(reason || '').trim();
     if (cleanReason.length < 3) {
       throw new BadRequestException('A rejection reason is required');
+    }
+    if (billingWritesEnabled(this.readDeps())) {
+      // Packet56-E whole-op: proof FOR UPDATE, exact amountText
+      // from the locked row shared by row and D1 audit in one tx
+      // (fail-closed); no transactionId/senderNumber selected.
+      // Prisma leg below unchanged.
+      const rejected = await runBillingWrite(
+        this.readDeps(),
+        { actor },
+        (rejected) => ({
+          tenantId: rejected.tenantId,
+          action: 'billing.proof.reject',
+          entity: 'PaymentProof',
+          entityId: id,
+          before: {
+            status: 'PENDING',
+            amount: rejected.amountText,
+            invoiceId: rejected.invoiceId,
+            invoiceNumber: rejected.invoiceNumber,
+          },
+          after: {
+            status: 'REJECTED',
+            reason: cleanReason,
+            amount: rejected.amountText,
+            invoiceId: rejected.invoiceId,
+            invoiceNumber: rejected.invoiceNumber,
+          },
+        }),
+        (tx) => rejectProofWholeOpRow(tx, id, cleanReason, actorId),
+      );
+      try {
+        await this.mail.sendPaymentRejected({
+          to: rejected.ownerEmail,
+          tenantName: rejected.tenantName,
+          invoiceNumber: rejected.invoiceNumber,
+          reason: cleanReason,
+        });
+      } catch (error) {
+        this.logger.warn(
+          `Payment-rejected email failed for ${rejected.invoiceNumber}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      return { proofId: rejected.proofId, status: 'REJECTED' };
     }
     const proof = await this.prisma.paymentProof.findUnique({
       where: { id },
@@ -812,14 +1347,17 @@ export class BillingService {
     return { proofId: proof.id, status: 'REJECTED' };
   }
 
-  async invoices(query: {
-    status?: string;
-    kind?: string;
-    tenantId?: string;
-    search?: string;
-    page?: string;
-    limit?: string;
-  }) {
+  async invoices(
+    query: {
+      status?: string;
+      kind?: string;
+      tenantId?: string;
+      search?: string;
+      page?: string;
+      limit?: string;
+    },
+    actor?: BillingActor,
+  ) {
     const page = pageArgs(query.page, query.limit);
     const where: any = {};
     if (query.status) {
@@ -846,6 +1384,38 @@ export class BillingService {
       ];
     }
 
+    if (billingReadsEnabled(this.readDeps())) {
+      const { data, total } = await withBillingRead(
+        this.readDeps(),
+        actor,
+        'invoices',
+        (tx) =>
+          listInvoices(tx, {
+            status: where.status,
+            kind: where.kind,
+            tenantId: query.tenantId,
+            search: query.search,
+            skip: page.skip,
+            take: page.take,
+          }),
+      );
+      return {
+        data: data.map((invoice) => {
+          const paidAmount = invoice.payments.reduce(
+            (sum: number, payment: any) => sum + Number(payment.amount),
+            0,
+          );
+          const { payments: _payments, ...rest } = invoice;
+          return { ...rest, paidAmount };
+        }),
+        meta: {
+          page: page.current,
+          limit: page.size,
+          total,
+          totalPages: Math.ceil(total / page.size),
+        },
+      };
+    }
     const [data, total] = await this.prisma.$transaction([
       this.prisma.invoice.findMany({
         where,
@@ -879,7 +1449,20 @@ export class BillingService {
     };
   }
 
-  async invoiceDetail(id: string) {
+  async invoiceDetail(id: string, actor?: BillingActor) {
+    if (billingReadsEnabled(this.readDeps())) {
+      const invoice = await withBillingRead(
+        this.readDeps(),
+        actor,
+        'invoiceDetail',
+        (tx) => invoiceDetailRows(tx, id),
+      );
+      if (!invoice) throw new NotFoundException('Invoice not found');
+      const balance = this.invoiceService.balanceOf(invoice as any);
+      // BillingRow is Record<string, any>; cast keeps invoiceDetail's
+      // inferred return the Prisma shape for breakdown/pdf callers.
+      return { ...invoice, ...balance } as any;
+    }
     const invoice = await this.prisma.invoice.findUnique({
       where: { id },
       include: {
@@ -914,8 +1497,8 @@ export class BillingService {
    * directly; `trace` carries the engine's per-meter usage/rate detail
    * (and any E4 mid-cycle credit) for operators who need the maths.
    */
-  async invoiceBreakdown(id: string) {
-    const detail = await this.invoiceDetail(id);
+  async invoiceBreakdown(id: string, actor?: BillingActor) {
+    const detail = await this.invoiceDetail(id, actor);
     const metadata =
       detail.metadata && typeof detail.metadata === 'object'
         ? (detail.metadata as Record<string, unknown>)
@@ -958,7 +1541,63 @@ export class BillingService {
     };
   }
 
-  async createInvoice(dto: CreateInvoiceDto, actorId?: string) {
+  async createInvoice(
+    dto: CreateInvoiceDto,
+    actorId?: string,
+    actor?: BillingActor,
+  ) {
+    // billing.money whole-op (P8-A): numbering + lines + open
+    // credit + settle + paid effects in one tx, D1 audit in-tx.
+    if (billingMoneyEnabled(this.readDeps())) {
+      const { invoice, effects, tenantSlug } = await runBillingMoney(
+        this.readDeps(),
+        { actor },
+        (r) => ({
+          tenantId: dto.tenantId,
+          action: 'billing.invoice.create',
+          entity: 'Invoice',
+          entityId: r.invoice.id,
+          after: {
+            number: r.invoice.number,
+            total: r.invoice.total,
+            status: r.invoice.status,
+            kind: r.invoice.kind,
+            zeroTotalActivated: !!r.effects?.extended,
+            reactivated: r.effects?.reactivated ?? false,
+          },
+        }),
+        (tx) =>
+          createInvoiceRow(tx, {
+            tenantId: dto.tenantId,
+            subscriptionId: dto.subscriptionId,
+            lines: dto.lines,
+            discount: dto.discount,
+            taxRatePercent: dto.taxRatePercent,
+            dueAt: dto.dueAt ? new Date(dto.dueAt) : undefined,
+            periodStart: dto.periodStart
+              ? new Date(dto.periodStart)
+              : undefined,
+            periodEnd: dto.periodEnd ? new Date(dto.periodEnd) : undefined,
+            notes: dto.notes,
+            tax: this.settings.getTax(),
+            settings: this.paidEffectsSettings(),
+          }),
+      );
+      if (effects) this.logPaidEffectsNotes(effects);
+      if (invoice.status === 'PAID') {
+        const pushed = await this.refresh.pushRefresh(tenantSlug);
+        if (!pushed.ok) {
+          this.logger.warn(
+            `Entitlement refresh push failed for ${tenantSlug}: ${pushed.error}`,
+          );
+        }
+        await this.rewarmIfReactivated(
+          tenantSlug,
+          effects?.reactivated ?? false,
+        );
+      }
+      return invoice;
+    }
     // One transaction: invoice creation (open credit auto-applies and
     // a zero-total / fully credit-covered invoice settles PAID at
     // creation) plus the paid-invoice effects, so such an invoice
@@ -1041,8 +1680,8 @@ export class BillingService {
     return invoice;
   }
 
-  async invoicePdf(id: string) {
-    const detail = await this.invoiceDetail(id);
+  async invoicePdf(id: string, actor?: BillingActor) {
+    const detail = await this.invoiceDetail(id, actor);
     const branding = this.settings.getBranding();
     const buffer = await this.pdf.render({
       number: detail.number,
@@ -1085,6 +1724,30 @@ export class BillingService {
    * this method (the partial unique index enforces the same rule).
    */
   async submitProof(tenantId: string, dto: SubmitProofDto) {
+    // Packet50-E whole-op: invoice FOR UPDATE + exact amountText
+    // shared by row and D1 audit in one tx (fail-closed); no
+    // unlocked status read, no raw-float audit amount. Prisma
+    // leg below unchanged.
+    if (billingWritesEnabled(this.readDeps())) {
+      const { proof } = await runBillingWrite(
+        this.readDeps(),
+        { systemJob: 'billing.proof-submit' },
+        (result) => ({
+          tenantId,
+          action: 'billing.proof.submit',
+          entity: 'PaymentProof',
+          entityId: result.proof.id,
+          after: {
+            invoiceId: dto.invoiceId,
+            invoiceNumber: result.invoiceNumber,
+            amount: result.amountText,
+            transactionId: dto.transactionId.trim(),
+          },
+        }),
+        (tx) => submitProofRow(tx, tenantId, dto),
+      );
+      return proof;
+    }
     const invoice = await this.prisma.invoice.findUnique({
       where: { id: dto.invoiceId },
       select: { id: true, tenantId: true, status: true, number: true },
@@ -1154,12 +1817,15 @@ export class BillingService {
     return proof;
   }
 
-  async payments(query: {
-    tenantId?: string;
-    search?: string;
-    page?: string;
-    limit?: string;
-  }) {
+  async payments(
+    query: {
+      tenantId?: string;
+      page?: string;
+      limit?: string;
+      search?: string;
+    },
+    actor?: BillingActor,
+  ) {
     const page = pageArgs(query.page, query.limit);
     const where: any = {};
     if (query.tenantId) where.tenantId = query.tenantId;
@@ -1173,6 +1839,28 @@ export class BillingService {
       ];
     }
 
+    if (!query.search?.trim() && billingReadsEnabled(this.readDeps())) {
+      const { data, total } = await withBillingRead(
+        this.readDeps(),
+        actor,
+        'payments',
+        (tx) =>
+          listPayments(tx, {
+            tenantId: query.tenantId,
+            skip: page.skip,
+            take: page.take,
+          }),
+      );
+      return {
+        data,
+        meta: {
+          page: page.current,
+          limit: page.size,
+          total,
+          totalPages: Math.ceil(total / page.size),
+        },
+      };
+    }
     const [data, total] = await this.prisma.$transaction([
       this.prisma.payment.findMany({
         where,
@@ -1201,13 +1889,42 @@ export class BillingService {
   }
 
   /** Console list: EVERY method, active or not, public or admin-only. */
-  async methods() {
+  async methods(actor?: BillingActor) {
+    if (billingReadsEnabled(this.readDeps())) {
+      return withBillingRead(this.readDeps(), actor, 'methods', (tx) =>
+        listPaymentMethods(tx),
+      );
+    }
     return this.prisma.paymentMethod.findMany({
       orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
     });
   }
 
-  async createMethod(dto: CreatePaymentMethodDto, actorId?: string) {
+  async createMethod(dto: CreatePaymentMethodDto, actorId?: string, actor?: BillingActor) {
+    if (billingWritesEnabled(this.readDeps())) {
+      return runBillingWrite(
+        this.readDeps(),
+        { actor },
+        (method) => ({
+          action: 'billing.method.create',
+          entity: 'PaymentMethod',
+          entityId: method.id,
+          after: method as any,
+        }),
+        (tx) =>
+          createPaymentMethod(tx, {
+            type: dto.type,
+            name: dto.name.trim(),
+            accountName: dto.accountName?.trim() || null,
+            accountNumber: dto.accountNumber?.trim() || null,
+            instructions: dto.instructions?.trim() || null,
+            qrMediaUrl: dto.qrMediaUrl?.trim() || null,
+            isActive: dto.isActive ?? true,
+            visibility: dto.visibility ?? 'PUBLIC',
+            sortOrder: dto.sortOrder ?? 0,
+          }),
+      );
+    }
     const method = await this.prisma.paymentMethod.create({
       data: {
         type: dto.type as any,
@@ -1235,7 +1952,37 @@ export class BillingService {
     id: string,
     dto: UpdatePaymentMethodDto,
     actorId?: string,
+    actor?: BillingActor,
   ) {
+    if (billingWritesEnabled(this.readDeps())) {
+      const data: any = {};
+      if (dto.type !== undefined) data.type = dto.type;
+      if (dto.name !== undefined) data.name = dto.name.trim();
+      if (dto.accountName !== undefined)
+        data.accountName = dto.accountName.trim() || null;
+      if (dto.accountNumber !== undefined)
+        data.accountNumber = dto.accountNumber.trim() || null;
+      if (dto.instructions !== undefined)
+        data.instructions = dto.instructions.trim() || null;
+      if (dto.qrMediaUrl !== undefined)
+        data.qrMediaUrl = dto.qrMediaUrl.trim() || null;
+      if (dto.isActive !== undefined) data.isActive = dto.isActive;
+      if (dto.visibility !== undefined) data.visibility = dto.visibility;
+      if (dto.sortOrder !== undefined) data.sortOrder = dto.sortOrder;
+      const { row } = await runBillingWrite(
+        this.readDeps(),
+        { actor },
+        (result) => ({
+          action: 'billing.method.update',
+          entity: 'PaymentMethod',
+          entityId: result.row.id,
+          before: result.before as any,
+          after: result.row as any,
+        }),
+        (tx) => updatePaymentMethod(tx, id, data),
+      );
+      return row;
+    }
     const before = await this.prisma.paymentMethod.findUnique({
       where: { id },
     });
@@ -1269,7 +2016,28 @@ export class BillingService {
     return method;
   }
 
-  async deleteMethod(id: string, actorId?: string) {
+  async deleteMethod(id: string, actorId?: string, actor?: BillingActor) {
+    if (billingWritesEnabled(this.readDeps())) {
+      // Packet55-E whole-op: method FOR UPDATE, proof/payment/
+      // deposit reference counts, narrowed locked snapshot (no
+      // accountNumber) + exact counts in the D1 audit in one tx
+      // (fail-closed). Prisma leg below unchanged.
+      await runBillingWrite(
+        this.readDeps(),
+        { actor },
+        (result) => ({
+          action: 'billing.method.delete',
+          entity: 'PaymentMethod',
+          entityId: id,
+          before: {
+            ...result.before,
+            referenceCounts: result.referenceCounts,
+          } as any,
+        }),
+        (tx) => deletePaymentMethodWholeOpRow(tx, id),
+      );
+      return { id, deleted: true };
+    }
     const before = await this.prisma.paymentMethod.findUnique({
       where: { id },
     });
@@ -1294,12 +2062,15 @@ export class BillingService {
     return { id, deleted: true };
   }
 
-  async subscriptions(query: {
-    status?: string;
-    search?: string;
-    page?: string;
-    limit?: string;
-  }) {
+  async subscriptions(
+    query: {
+      status?: string;
+      page?: string;
+      limit?: string;
+      search?: string;
+    },
+    actor?: BillingActor,
+  ) {
     const page = pageArgs(query.page, query.limit);
     const where: any = {};
     if (query.status) {
@@ -1318,6 +2089,28 @@ export class BillingService {
       ];
     }
 
+    if (!query.search?.trim() && billingReadsEnabled(this.readDeps())) {
+      const { data, total } = await withBillingRead(
+        this.readDeps(),
+        actor,
+        'subscriptions',
+        (tx) =>
+          listSubscriptions(tx, {
+            status: where.status,
+            skip: page.skip,
+            take: page.take,
+          }),
+      );
+      return {
+        data,
+        meta: {
+          page: page.current,
+          limit: page.size,
+          total,
+          totalPages: Math.ceil(total / page.size),
+        },
+      };
+    }
     const [data, total] = await this.prisma.$transaction([
       this.prisma.subscription.findMany({
         where,
@@ -1346,12 +2139,15 @@ export class BillingService {
     };
   }
 
-  async creditNotes(query: {
-    tenantId?: string;
-    search?: string;
-    page?: string;
-    limit?: string;
-  }) {
+  async creditNotes(
+    query: {
+      tenantId?: string;
+      page?: string;
+      limit?: string;
+      search?: string;
+    },
+    actor?: BillingActor,
+  ) {
     const page = pageArgs(query.page, query.limit);
     const where: any = {};
     if (query.tenantId) where.tenantId = query.tenantId;
@@ -1365,6 +2161,28 @@ export class BillingService {
       ];
     }
 
+    if (!query.search?.trim() && billingReadsEnabled(this.readDeps())) {
+      const { data, total } = await withBillingRead(
+        this.readDeps(),
+        actor,
+        'creditNotes',
+        (tx) =>
+          listCreditNotes(tx, {
+            tenantId: query.tenantId,
+            skip: page.skip,
+            take: page.take,
+          }),
+      );
+      return {
+        data,
+        meta: {
+          page: page.current,
+          limit: page.size,
+          total,
+          totalPages: Math.ceil(total / page.size),
+        },
+      };
+    }
     const [data, total] = await this.prisma.$transaction([
       this.prisma.creditNote.findMany({
         where,
@@ -1390,7 +2208,79 @@ export class BillingService {
     };
   }
 
-  async createCreditNote(dto: CreateCreditNoteDto, actorId?: string) {
+  async createCreditNote(
+    dto: CreateCreditNoteDto,
+    actorId?: string,
+    actor?: BillingActor,
+  ) {
+    // billing.money dual-path: OPEN mint (P6-A) and APPLIED
+    // branch (P8-A: mint + settle + paid effects whole-op).
+    if (billingMoneyEnabled(this.readDeps())) {
+      if (!dto.appliedInvoiceId) {
+        // Packet63-E whole-op: tenant FOR UPDATE narrowed cols,
+        // exact amountText row=audit + currency in one tx
+        // (fail-closed). Prisma leg below unchanged.
+        const { note } = await runBillingMoney(
+          this.readDeps(),
+          { actor },
+          (result) => ({
+            tenantId: dto.tenantId,
+            action: 'billing.credit_note.create',
+            entity: 'CreditNote',
+            entityId: result.note.id,
+            after: {
+              amount: result.amountText,
+              currency: result.currency,
+              appliedInvoiceId: null,
+              purchaseApplied: null,
+              zeroTotalActivated: false,
+              reactivated: false,
+            },
+          }),
+          (tx) => createOpenCreditNoteWholeOpRow(tx, dto),
+        );
+        return note;
+      }
+      const appliedInvoiceId = dto.appliedInvoiceId;
+      // Packet64-E whole-op: invoice FOR UPDATE narrowed cols,
+      // exact amountText row=audit + currency in one tx
+      // (fail-closed). Prisma leg below unchanged.
+      const result = await runBillingMoney(
+        this.readDeps(),
+        { actor },
+        (r) => ({
+          tenantId: dto.tenantId,
+          action: 'billing.credit_note.create',
+          entity: 'CreditNote',
+          entityId: r.note.id,
+          after: {
+            amount: r.amountText,
+            currency: r.currency,
+            appliedInvoiceId,
+            purchaseApplied: r.purchaseApplied,
+            zeroTotalActivated: r.extended,
+            reactivated: r.reactivated,
+          },
+        }),
+        (tx) =>
+          createAppliedCreditNoteWholeOpRow(
+            tx,
+            { ...dto, appliedInvoiceId },
+            this.paidEffectsSettings(),
+          ),
+      );
+      this.logPaidEffectsNotes(result);
+      if (result.purchaseApplied || result.extended) {
+        const pushed = await this.refresh.pushRefresh(result.tenantSlug);
+        if (!pushed.ok) {
+          this.logger.warn(
+            `Entitlement refresh push failed for ${result.tenantSlug}: ${pushed.error}`,
+          );
+        }
+        await this.rewarmIfReactivated(result.tenantSlug, result.reactivated);
+      }
+      return result.note;
+    }
     const tenant = await this.prisma.tenant.findUnique({
       where: { id: dto.tenantId },
       select: { id: true, name: true, slug: true, status: true },
@@ -1511,12 +2401,15 @@ export class BillingService {
     return note;
   }
 
-  async coupons(query: {
-    active?: string;
-    search?: string;
-    page?: string;
-    limit?: string;
-  }) {
+  async coupons(
+    query: {
+      active?: string;
+      page?: string;
+      limit?: string;
+      search?: string;
+    },
+    actor?: BillingActor,
+  ) {
     const page = pageArgs(query.page, query.limit);
     const where: any = {};
     if (query.active === 'true') where.isActive = true;
@@ -1525,6 +2418,28 @@ export class BillingService {
       where.code = { contains: query.search.trim(), mode: 'insensitive' };
     }
 
+    if (!query.search?.trim() && billingReadsEnabled(this.readDeps())) {
+      const { data, total } = await withBillingRead(
+        this.readDeps(),
+        actor,
+        'coupons',
+        (tx) =>
+          listCoupons(tx, {
+            active: where.isActive,
+            skip: page.skip,
+            take: page.take,
+          }),
+      );
+      return {
+        data,
+        meta: {
+          page: page.current,
+          limit: page.size,
+          total,
+          totalPages: Math.ceil(total / page.size),
+        },
+      };
+    }
     const [data, total] = await this.prisma.$transaction([
       this.prisma.coupon.findMany({
         where,
@@ -1547,7 +2462,7 @@ export class BillingService {
     };
   }
 
-  async createCoupon(dto: CreateCouponDto, actorId?: string) {
+  async createCoupon(dto: CreateCouponDto, actorId?: string, actor?: BillingActor) {
     if (dto.type === 'PERCENT' && dto.value > 100) {
       throw new BadRequestException('Percent coupons cannot exceed 100');
     }
@@ -1558,6 +2473,43 @@ export class BillingService {
     }
 
     const code = dto.code.trim().toUpperCase();
+    // Packet53-E whole-op: per-code advisory lock, exact
+    // valueText shared by row and D1 audit in one tx
+    // (fail-closed); no raw-float audit value. Prisma leg below
+    // unchanged.
+    if (billingWritesEnabled(this.readDeps())) {
+      try {
+        const { coupon } = await runBillingWrite(
+          this.readDeps(),
+          { actor },
+          (result) => ({
+            action: 'billing.coupon.create',
+            entity: 'Coupon',
+            entityId: result.coupon.id,
+            after: { code, type: dto.type, value: result.valueText },
+          }),
+          (tx) =>
+            createCouponWholeOpRow(tx, {
+              code,
+              type: dto.type,
+              value: dto.value,
+              duration: dto.duration,
+              durationMonths:
+                dto.duration === 'MONTHS' ? (dto.durationMonths ?? null) : null,
+              planIds: dto.planIds ?? [],
+              maxRedemptions: dto.maxRedemptions ?? null,
+              expiresAt: dto.expiresAt ? new Date(dto.expiresAt) : null,
+              isActive: dto.isActive ?? true,
+            }),
+        );
+        return coupon;
+      } catch (err: any) {
+        if (err?.code === 'P2002') {
+          throw new ConflictException('A coupon with this code already exists');
+        }
+        throw err;
+      }
+    }
     try {
       const coupon = await this.prisma.coupon.create({
         data: {
@@ -1589,7 +2541,48 @@ export class BillingService {
     }
   }
 
-  async updateCoupon(id: string, dto: UpdateCouponDto, actorId?: string) {
+  async updateCoupon(
+    id: string,
+    dto: UpdateCouponDto,
+    actorId?: string,
+    actor?: BillingActor,
+  ) {
+    if (billingWritesEnabled(this.readDeps())) {
+      const data: any = {};
+      if (dto.isActive !== undefined) data.isActive = dto.isActive;
+      if (dto.maxRedemptions !== undefined) {
+        data.maxRedemptions = dto.maxRedemptions;
+      }
+      if (dto.expiresAt !== undefined) data.expiresAt = new Date(dto.expiresAt);
+      // Packet54-E whole-op: coupon FOR UPDATE vs redemption,
+      // exact valueText + locked before/stored after in the D1
+      // audit in one tx (fail-closed). Prisma leg below unchanged.
+      const { row } = await runBillingWrite(
+        this.readDeps(),
+        { actor },
+        (result) => ({
+          action: 'billing.coupon.update',
+          entity: 'Coupon',
+          entityId: id,
+          before: {
+            isActive: result.before.isActive,
+            maxRedemptions: result.before.maxRedemptions,
+            expiresAt: result.before.expiresAt,
+            redeemedCount: result.before.redeemedCount,
+            value: result.valueText,
+          },
+          after: {
+            isActive: result.row.isActive,
+            maxRedemptions: result.row.maxRedemptions,
+            expiresAt: result.row.expiresAt,
+            redeemedCount: result.row.redeemedCount,
+            value: result.valueText,
+          },
+        }),
+        (tx) => updateCouponWholeOpRow(tx, id, data),
+      );
+      return row;
+    }
     const coupon = await this.prisma.coupon.findUnique({ where: { id } });
     if (!coupon) throw new NotFoundException('Coupon not found');
     if (
@@ -1624,8 +2617,23 @@ export class BillingService {
     return updated;
   }
 
-  async summary() {
+  async summary(actor?: BillingActor) {
     const now = new Date();
+    if (billingReadsEnabled(this.readDeps())) {
+      const summary = await withBillingRead(
+        this.readDeps(),
+        actor,
+        'summary',
+        (tx) => billingSummary(tx, now),
+      );
+      return {
+        pendingProofs: summary.pendingProofs,
+        openInvoices: summary.openInvoices,
+        overdueInvoices: summary.overdueInvoices,
+        collectedAmount: Number(summary.collectedAmountText),
+        collectedCurrency: summary.collectedCurrency,
+      };
+    }
     const [pendingProofs, openInvoices, overdueInvoices, collected] =
       await Promise.all([
         this.prisma.paymentProof.count({ where: { status: 'PENDING' } }),

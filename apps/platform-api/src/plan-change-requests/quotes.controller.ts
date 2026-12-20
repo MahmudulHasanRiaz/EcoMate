@@ -53,27 +53,27 @@ export class QuotesController {
   create(
     @Param('tenantId', ParseUUIDPipe) tenantId: string,
     @Body() dto: CreateQuoteDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.quotes.create(tenantId, dto, user?.id);
+    return this.quotes.create(tenantId, dto, user?.id, user);
   }
 
   @Post(':id/send')
   @Roles('SUPERADMIN', 'BILLING')
   send(
     @Param('id', ParseUUIDPipe) id: string,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.quotes.send(id, user?.id);
+    return this.quotes.send(id, user?.id, user);
   }
 
   @Post(':id/accept')
   @Roles('SUPERADMIN', 'BILLING')
   accept(
     @Param('id', ParseUUIDPipe) id: string,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.quotes.accept(id, user?.id);
+    return this.quotes.accept(id, user?.id, user);
   }
 
   @Post(':id/decline')
@@ -81,8 +81,8 @@ export class QuotesController {
   decline(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: DeclineQuoteDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.quotes.decline(id, dto.reason, user?.id);
+    return this.quotes.decline(id, dto.reason, user?.id, user);
   }
 }

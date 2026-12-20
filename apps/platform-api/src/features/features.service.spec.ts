@@ -327,9 +327,12 @@ describe('FeaturesService.convertToAddOn', () => {
     );
 
     expect(result).toEqual({ dryRun: true, featureKey: 'admin_email_campaigns' });
+    // Bare string actor: no mintable operator identity threaded
+    // (P11-B pricing.money legs are actor-conditional).
     expect(addOns.convertFromFeature).toHaveBeenCalledWith(
       { featureKey: 'admin_email_campaigns', price: 99, dryRun: true },
       'actor-1',
+      undefined,
     );
   });
 

@@ -44,17 +44,20 @@ describe('LeadsController', () => {
   it('lists with the query params and returns the detail row', async () => {
     const { controller, leads } = makeController();
     await controller.list('2', '10', 'NEW', 'ayesha', 'true');
-    expect(leads.list).toHaveBeenCalledWith({
-      page: '2',
-      limit: '10',
-      status: 'NEW',
-      search: 'ayesha',
-      overdue: 'true',
-    });
+    expect(leads.list).toHaveBeenCalledWith(
+      {
+        page: '2',
+        limit: '10',
+        status: 'NEW',
+        search: 'ayesha',
+        overdue: 'true',
+      },
+      undefined,
+    );
     await expect(controller.detail('lead-1')).resolves.toEqual({
       id: 'lead-1',
     });
-    expect(leads.detail).toHaveBeenCalledWith('lead-1');
+    expect(leads.detail).toHaveBeenCalledWith('lead-1', undefined);
   });
 
   it('exports CSV as a downloadable file and audits it', async () => {
@@ -71,11 +74,14 @@ describe('LeadsController', () => {
       },
       'true',
     );
-    expect(leads.exportRows).toHaveBeenCalledWith({
-      status: 'WON',
-      search: undefined,
-      overdue: 'true',
-    });
+    expect(leads.exportRows).toHaveBeenCalledWith(
+      {
+        status: 'WON',
+        search: undefined,
+        overdue: 'true',
+      },
+      { id: 'user-1', role: undefined },
+    );
     expect(leads.toCsv).toHaveBeenCalledWith([{ id: 'lead-1' }]);
     expect(result.options.type).toBe('text/csv; charset=utf-8');
     expect(result.options.disposition).toMatch(
@@ -92,11 +98,12 @@ describe('LeadsController', () => {
 
   it('converts a lead and declares the convert/export roles', async () => {
     const { controller, leads } = makeController();
-    await controller.convert('lead-1', { tenantId: 'tenant-1' }, { id: 'user-1' });
+    await controller.convert('lead-1', { tenantId: 'tenant-1' }, { id: 'user-1', role: 'SUPPORT' });
     expect(leads.convert).toHaveBeenCalledWith(
       'lead-1',
       { tenantId: 'tenant-1' },
       'user-1',
+      { id: 'user-1', role: 'SUPPORT' },
     );
     const reflector = new Reflector();
     const rolesOf = (handler: any) =>
@@ -115,17 +122,18 @@ describe('LeadsController', () => {
     ]);
   });
 
-  it('passes the actor id through on status updates', async () => {
+  it('passes the actor id and role through on status updates', async () => {
     const { controller, leads } = makeController();
     await controller.updateStatus(
       'lead-1',
       { status: 'CLOSED' },
-      { id: 'user-1' },
+      { id: 'user-1', role: 'SUPPORT' },
     );
     expect(leads.updateStatus).toHaveBeenCalledWith(
       'lead-1',
       { status: 'CLOSED' },
       'user-1',
+      { id: 'user-1', role: 'SUPPORT' },
     );
   });
 

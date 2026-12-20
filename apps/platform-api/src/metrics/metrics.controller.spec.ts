@@ -13,7 +13,7 @@ describe('MetricsController', () => {
 
     const result = await controller.overview();
 
-    expect(metrics.overview).toHaveBeenCalledWith(undefined);
+    expect(metrics.overview).toHaveBeenCalledWith(undefined, undefined);
     expect(result).toEqual({ windowDays: 30 });
   });
 
@@ -22,7 +22,7 @@ describe('MetricsController', () => {
 
     await controller.overview('90');
 
-    expect(metrics.overview).toHaveBeenCalledWith(90);
+    expect(metrics.overview).toHaveBeenCalledWith(90, undefined);
   });
 
   it('never forwards a raw non-numeric window to the service', async () => {

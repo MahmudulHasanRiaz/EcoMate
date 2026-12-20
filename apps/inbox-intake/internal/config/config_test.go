@@ -271,3 +271,39 @@ func TestCourierConfigDarkDefaultsAndFailClosed(t *testing.T) {
 		t.Error("enabled with invalid fallback URL loaded ok")
 	}
 }
+
+// Packet43-D: Go reads Node's INBOX_GO_SEND_TENANT_IDS for
+// the D4 sweep tenant list. Invalid entry is fatal only
+// when the sender is enabled (dark typo must not down
+// inbox); "*" parses as all-tenants (sweep gap logged in
+// main, sends unaffected).
+func TestGoSendTenantIDsConfig(t *testing.T) {
+	t.Setenv("OAUTH_STATE_SECRET", "secret")
+	t.Setenv("TENANT_DATABASE_URL", "postgres://u:p@h:5432/db")
+	t.Setenv("INBOX_SENDER_ENABLED", "")
+	t.Setenv("INBOX_GO_SEND_TENANT_IDS", "11111111-1111-4111-8111-111111111111, 22222222-2222-4222-8222-222222222222")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.GoSendTenantIDs) != 2 || cfg.GoSendAllTenants {
+		t.Fatalf("go send tenants = %v all=%v", cfg.GoSendTenantIDs, cfg.GoSendAllTenants)
+	}
+	t.Setenv("INBOX_GO_SEND_TENANT_IDS", "*")
+	cfg, err = Load()
+	if err != nil || !cfg.GoSendAllTenants || len(cfg.GoSendTenantIDs) != 0 {
+		t.Fatalf("star = %v all=%v err=%v", cfg.GoSendTenantIDs, cfg.GoSendAllTenants, err)
+	}
+	// Invalid while dark: loads (sweep list empty).
+	t.Setenv("INBOX_GO_SEND_TENANT_IDS", "not-a-uuid")
+	if cfg, err = Load(); err != nil || len(cfg.GoSendTenantIDs) != 0 {
+		t.Fatalf("dark invalid = %v err=%v", cfg.GoSendTenantIDs, err)
+	}
+	// Invalid with sender enabled: fail closed.
+	t.Setenv("INBOX_SENDER_ENABLED", "true")
+	t.Setenv("APP_ENCRYPTION_KEY", "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+	t.Setenv("REDIS_HOST", "redis")
+	if _, err := Load(); err == nil {
+		t.Error("sender enabled with invalid INBOX_GO_SEND_TENANT_IDS loaded ok")
+	}
+}

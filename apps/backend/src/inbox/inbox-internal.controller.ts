@@ -60,6 +60,8 @@ import {
   Delete,
   Get,
   Headers,
+  Inject,
+  Optional,
   Param,
   Patch,
   Post,
@@ -73,8 +75,23 @@ import { PlatformServiceTokenGuard } from '../entitlements/platform-service-toke
 import { PrismaService } from '../prisma/prisma.service';
 import { SkipSubscription } from '../tenancy/skip-subscription.decorator';
 import { SkipTenant } from '../tenancy/skip-tenant.decorator';
-import { runWithTenant } from '../tenancy/tenant-context';
+import { getTenantContext, runWithTenant } from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+} from '../database/flags';
 import { InboxChannelsService } from './inbox-channels.service';
+import {
+  InboxInternalStartConnectionPresenceDrizzleRepository,
+  selectInboxInternalStartConnectionPresence,
+} from './inbox-internal-start-connection-presence-drizzle.repository';
 import { InboxService } from './inbox.service';
 import {
   ConnectIntentDto,
@@ -136,11 +153,46 @@ function splitName(name: string): { firstName: string; lastName: string } {
 @UseGuards(PlatformServiceTokenGuard)
 @Controller('internal/console-inbox')
 export class InboxInternalController {
+  private readonly drizzleInternalStartPresenceRepo?: InboxInternalStartConnectionPresenceDrizzleRepository;
+
   constructor(
     private readonly svc: InboxService,
     private readonly channels: InboxChannelsService,
     private readonly prisma: PrismaService,
-  ) {}
+    // Packet62-C presence probe (flag OFF, fail-to-Prisma);
+    // InboxModule already imports both modules, construction
+    // never connects (lazy pool).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+    // Packet64-G shadow (OFF): CONNECTED-WhatsApp probe
+    // dual-read compare only; InboxModule imports ShadowModule.
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.drizzleInternalStartPresenceRepo = database
+      ? new InboxInternalStartConnectionPresenceDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Packet62-C 'inbox.internal-start-connection-presence'
+   * (flag OFF, fail-to-Prisma): operator startConversation
+   * CONNECTED-WhatsApp connection probe only — id/channel/
+   * status + token-presence booleans in SQL, ciphertext
+   * never selected. Operator-profile mapping and the
+   * conversation find-or-create/reopen legs stay Prisma
+   * either way. See
+   * inbox-internal-start-connection-presence-drizzle.repository.ts.
+   */
+  private drizzleInternalStartPresence() {
+    return selectInboxInternalStartConnectionPresence(
+      this.drizzleInternalStartPresenceRepo,
+      this.flags,
+    );
+  }
 
   // ── Request scoping ────────────────────────────────────────────────
 
@@ -417,19 +469,58 @@ export class InboxInternalController {
       }
       const phone = this.startPhone(body?.phone ?? '');
 
-      const connection = body?.connectionId
-        ? await this.prisma.inboxChannelConnection.findFirst({
-            where: {
-              tenantId,
-              id: body.connectionId,
-              channel: 'WHATSAPP',
-              status: 'CONNECTED',
-            },
-          })
-        : await this.prisma.inboxChannelConnection.findFirst({
-            where: { tenantId, channel: 'WHATSAPP', status: 'CONNECTED' },
-            orderBy: { createdAt: 'asc' },
-          });
+      // Packet62-C probe leg (flag OFF = Prisma findFirst,
+      // projected to the probe shape before compare).
+      const presence = this.drizzleInternalStartPresence();
+      // Packet64-G shadow (OFF): CONNECTED-WhatsApp probe
+      // dual-read compare only (token ciphertext projected
+      // to presence booleans, never compared; earliest
+      // tie id ASC pinned); operator-profile mapping and
+      // conversation create/reopen are never dual-executed.
+      const prismaLeg = async () => {
+        const row = body?.connectionId
+          ? await this.prisma.inboxChannelConnection.findFirst({
+              where: {
+                tenantId,
+                id: body.connectionId,
+                channel: 'WHATSAPP',
+                status: 'CONNECTED',
+              },
+            })
+          : await this.prisma.inboxChannelConnection.findFirst({
+              where: { tenantId, channel: 'WHATSAPP', status: 'CONNECTED' },
+              orderBy: { createdAt: 'asc' },
+            });
+        return row
+          ? {
+              id: row.id,
+              channel: row.channel as string,
+              status: row.status as string,
+              hasAccessToken: Boolean((row as any).accessTokenEnc),
+              hasRefreshToken: Boolean((row as any).refreshTokenEnc),
+            }
+          : null;
+      };
+      const shadowTenantId = getTenantContext()?.tenantId;
+      const repo = this.drizzleInternalStartPresenceRepo;
+      const connection = presence
+        ? await presence.repository.findConnectedWhatsAppConnection(
+            presence.tenantId,
+            body?.connectionId,
+          )
+        : ((await shadowReadOrNull(
+            this.shadow,
+            'inbox.internal-start-connection-presence',
+            shadowTenantId,
+            prismaLeg,
+            repo && shadowTenantId
+              ? () =>
+                  repo.findConnectedWhatsAppConnection(
+                    shadowTenantId,
+                    body?.connectionId,
+                  )
+              : null,
+          )) ?? (await prismaLeg()));
       if (!connection) {
         throw new ConflictException(
           'WhatsApp is not connected for EcoMate Support; connect it in channel settings before starting a chat',

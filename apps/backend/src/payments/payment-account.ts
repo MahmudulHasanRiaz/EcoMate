@@ -3,6 +3,13 @@ import { BadRequestException, NotFoundException } from '@nestjs/common';
 /**
  * Strategy A (Phase 1) — shared account eligibility + gateway resolution.
  *
+ * Packet26-C: SQL InTx twins of every READ helper below live in
+ * payment-account-drizzle.ts (orders.create leg 19 leaf, no key,
+ * no live caller, flag OFF = this Prisma form). Shared pure logic
+ * (gatewayKey/COD_ALIASES/surface maps) is exported for the leaf
+ * so the paths cannot drift. ensureGatewaySettlementAccount
+ * (write) has no twin yet.
+ *
  * Eligible money-location accounts are exactly the expense idiom, tightened
  * to the directive: active, non-group, type = asset (a leaf Cash/Bank account).
  * Nothing here writes journals — this branch is identity only.
@@ -97,7 +104,7 @@ const CONFIGURED_GATEWAY_SELECT = {
 
 /** Case-insensitive, separator-insensitive comparison key (mirrors the admin
  * gateway-normalize helper). */
-function gatewayKey(value: string | null | undefined): string {
+export function gatewayKey(value: string | null | undefined): string {
   return String(value ?? '')
     .toLowerCase()
     .replace(/[^a-z0-9]/g, '');
@@ -105,7 +112,7 @@ function gatewayKey(value: string | null | undefined): string {
 
 /** Every spelling of "cash on delivery" ever stored (checkout enum, older
  * storefront label, short staff code). */
-const COD_ALIASES = new Set(['cashondelivery', 'cash', 'cod']);
+export const COD_ALIASES = new Set(['cashondelivery', 'cash', 'cod']);
 
 /**
  * Resolves a stored/legacy gateway string to a CONFIGURED gateway code.
@@ -252,7 +259,7 @@ export async function resolveGatewayAccountId(
 
 export type GatewaySurface = 'storefront' | 'admin' | 'pos';
 
-const SURFACE_FLAG: Record<
+export const SURFACE_FLAG: Record<
   GatewaySurface,
   'showOnStorefront' | 'showOnAdmin' | 'showOnPos'
 > = {
@@ -261,7 +268,7 @@ const SURFACE_FLAG: Record<
   pos: 'showOnPos',
 };
 
-const SURFACE_LABEL: Record<GatewaySurface, string> = {
+export const SURFACE_LABEL: Record<GatewaySurface, string> = {
   storefront: 'the website',
   admin: 'the admin panel',
   pos: 'POS',

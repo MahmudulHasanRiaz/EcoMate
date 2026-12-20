@@ -31,8 +31,11 @@ export class AdDispatchController {
   /** Per-platform sync status for a lead (lead drawer). */
   @Get('leads/:leadId')
   @Roles(...READ_ROLES)
-  listForLead(@Param('leadId', ParseUUIDPipe) leadId: string) {
-    return this.dispatches.listForLead(leadId);
+  listForLead(
+    @Param('leadId', ParseUUIDPipe) leadId: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.dispatches.listForLead(leadId, user);
   }
 
   /** Requeue a terminal `failed` dispatch (lead drawer Retry button). */
@@ -40,9 +43,9 @@ export class AdDispatchController {
   @Roles('SUPERADMIN', 'BILLING', 'SUPPORT')
   retry(
     @Param('id', ParseUUIDPipe) id: string,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.dispatches.retry(id, user?.id);
+    return this.dispatches.retry(id, user?.id, user);
   }
 
   /** Run the processor once now (ops + verification). Audited. */

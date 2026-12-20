@@ -1,4 +1,5 @@
 import {
+  Inject,
   Injectable,
   Logger,
   OnModuleDestroy,
@@ -13,6 +14,10 @@ import { schedulersEnabled } from '../common/worker-mode';
 import { TrackingSettingsService } from './tracking-settings.service';
 import { runPerTenant, tenantJobPayload } from '../tenancy/tenant-job';
 import { TenantRegistryService } from '../tenancy/tenant-registry.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { trackingDrizzleOutboxRelay } from './outbox-relay-drizzle.repository';
 
 /** A row claimed by the raw SQL UPDATE ... RETURNING. */
 export interface ClaimedOutboxRow {
@@ -76,6 +81,8 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
     private readonly settings: TrackingSettingsService,
     @Optional()
     private readonly tenantRegistry?: TenantRegistryService,
+    @Optional() @Inject(DATABASE_SERVICE) private database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
   ) {}
 
   /**
@@ -99,7 +106,10 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
 
       let claimed: ClaimedOutboxRow[];
       try {
-        claimed = await this.prisma.$queryRaw<ClaimedOutboxRow[]>(Prisma.sql`
+        const dual = trackingDrizzleOutboxRelay(this.database, this.flags);
+        claimed = dual
+          ? await dual.repository.claim(dual.tenantId, batchSize, instanceId)
+          : await this.prisma.$queryRaw<ClaimedOutboxRow[]>(Prisma.sql`
           UPDATE "TrackingOutbox" SET status='CLAIMED', "lockedAt"=now(), "lockedBy"=${instanceId}
           WHERE id IN (
             SELECT id FROM "TrackingOutbox"
@@ -232,6 +242,13 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
    */
   private async releaseLock(id: string): Promise<void> {
     try {
+      const dual = trackingDrizzleOutboxRelay(this.database, this.flags);
+      if (dual) {
+        await dual.repository.releaseLock(dual.tenantId, id, (nextAttempt) =>
+          new Date(Date.now() + getRetryBackoffMs(nextAttempt)),
+        );
+        return;
+      }
       const row = await this.prisma.trackingOutbox.findFirst({
         where: { id },
         select: { attemptCount: true },

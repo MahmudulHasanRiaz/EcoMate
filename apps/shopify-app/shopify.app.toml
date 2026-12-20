@@ -1,22 +1,56 @@
-# EcoMate Shopify app — CUSTOM APP first (Boss decision path: fast install
-# for connected tenants, public App Store later with the same codebase).
-# Replace PLACEHOLDER values from the Shopify Partner/custom-app creation
-# step; never commit real secrets here (api secret lives in env only).
+# EcoMate Shopify app — PUBLIC App Store app (Boss decision 2026-12-13:
+# public distribution, not custom-app-first). Create the app in the
+# Shopify Partner/Dev dashboard, replace PLACEHOLDER values, deploy
+# extensions with Shopify CLI (`shopify app deploy`). Never commit real
+# secrets here (api secret lives in env only).
+#
+# Plan limits that shape this app (verified decisions, 2026-12-13):
+# - Checkout UI extensions on information/shipping/payment steps:
+#   Shopify PLUS only. The live block/restriction verdict guard is
+#   therefore the Plus path.
+# - Thank-you page UI extensions: all plans EXCEPT Starter.
+# - Public-app Functions (cart/checkout validation, payment
+#   customization): run on NON-Plus plans — the synced hashed
+#   phone-blocklist validation Function is the non-Plus native
+#   checkout guard, and the COD-ceiling function hides COD there too.
+# - COD popup form (theme extension + draft orders): live EcoMate
+#   check on all plans.
 name = "EcoMate"
 handle = "ecomate"
 client_id = "PLACEHOLDER_CLIENT_ID"
-application_url = "https://PLACEHOLDER_APP_HOST"
+application_url = "https://shopifyapp.commercians.com"
 embedded = true
 
 [access_scopes]
-# read_orders: site_only restriction count + attribution read-back
-# read_checkouts: incomplete-checkout capture (protected customer data
-#   approval required before Shopify releases email/phone)
+# Least-privilege set; keep in sync with SCOPES in app/lib/shopify.mjs
+# (tested). Purpose per scope (App Store review):
+# read_orders: site_only restriction count + attribution read-back +
+#   dual-number order tracking lookup (phone match, status read)
+# read_draft_orders + write_draft_orders: COD popup form creates,
+#   reads back (dedupe) and completes draft orders
+# read_products: COD form variant/SKU/price lookup
+# read_checkouts: incomplete-checkout capture
 # write_pixels + read_customer_events: web pixel extension activation
-scopes = "read_orders,read_checkouts,write_pixels,read_customer_events"
+# read_script_tags: duplicate-pixel detection warnings on onboarding
+# Deliberately NOT requested: write_orders (order sync/status push is
+# the EcoMate backend Shopify provider with its own credentials),
+# read_customers (buyer phone arrives via checkout/webhooks; no
+# customer lookup is needed).
+#
+# PROTECTED CUSTOMER DATA: read_orders / read_checkouts expose name,
+# email, phone, address and order details. A public app must be
+# approved for protected customer data access in the Partner dashboard
+# (purpose, minimisation, retention, encryption, staff access) BEFORE
+# Shopify releases those fields; without approval they arrive
+# redacted/null and incomplete capture + site_only phone counting
+# degrade (fail-open, never fabricated). The hashed phone-blocklist
+# snapshot synced to the shop metafield is also personal data and is
+# covered by the same approval/retention posture. GDPR mandatory
+# webhooks are subscribed below.
+scopes = "read_orders,read_draft_orders,write_draft_orders,read_products,read_checkouts,write_pixels,read_customer_events,read_script_tags"
 
 [auth]
-redirect_urls = ["https://PLACEHOLDER_APP_HOST/auth/callback"]
+redirect_urls = ["https://shopifyapp.commercians.com/auth/callback"]
 
 [webhooks]
 api_version = "2025-10"
@@ -27,9 +61,19 @@ api_version = "2025-10"
 # only; checkouts/* feeds incomplete capture.
 [[webhooks.subscriptions]]
 topics = ["orders/create", "checkouts/create", "checkouts/update", "app/uninstalled"]
-uri = "https://PLACEHOLDER_APP_HOST/webhooks"
+uri = "https://shopifyapp.commercians.com/webhooks"
 
 [[webhooks.subscriptions]]
 topics = ["customers/data_request", "customers/redact", "shop/redact"]
-uri = "https://PLACEHOLDER_APP_HOST/webhooks"
+uri = "https://shopifyapp.commercians.com/webhooks"
 compliance_topics = ["customers/data_request", "customers/redact", "shop/redact"]
+
+
+# Order tracking (dual number + phone): theme page posts to
+# /apps/ecomate/track, Shopify forwards signed to <app host>/proxy/track.
+# Merchant may rename prefix/subpath in admin; theme endpoint setting
+# (Theme settings -> Order tracking endpoint) must match the result.
+[app_proxy]
+url = "https://shopifyapp.commercians.com/proxy"
+prefix = "apps"
+subpath = "ecomate"

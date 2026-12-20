@@ -48,8 +48,13 @@ then enter them under Settings → EcoMate Companion and run "Test connection".
 Credentials: the bridge secret plus your own platform server tokens
 (pulled from EcoMate config) are stored server-side only, never shown
 in admin or sent to the browser, and all API traffic is HTTPS. Note:
-GA4 has no browser/server event deduplication; the shared event_id is
-carried as an event parameter for reporting joins.
+GA4 has no browser/server event deduplication, so when GA4 server
+events are on in EcoMate the server send is the only GA4 copy and the
+browser GA4 events are suppressed (gtag still loads for Google Ads);
+when server events are off, GA4 is browser-only. Google Ads
+pre-purchase conversions are browser-only and only fire when EcoMate
+config supplies per-event labels; there is no Google Ads server upload
+from this site.
 
 HPOS (High-Performance Order Storage) and Cart/Checkout Blocks compatible.
 
@@ -79,6 +84,14 @@ privacy policies. Purchase events are sent by EcoMate, not by this plugin.
 == Changelog ==
 
 = 0.3.1 =
+* GA4 double-count fix: with GA4 server events on, the direct server
+  send is the only GA4 copy (browser GA4 events incl. auto page_view
+  suppressed; GA4 has no dedup). Browser-only when server events off.
+* Entitlement guard (explicit entitled=false never runs), canonical
+  GA4 credentials imply server events, duplicate-pixel detection now
+  includes network-activated plugins, config fetch failures are
+  negative-cached for a minute, block checkout never silently allows
+  a refused order, honest GA4/Google Ads status lines in settings.
 * Dual-number order tracking contract: EcoMate order number saved on
   the Woo order as `_ecomate_order_number` (single writer
   EcoMate_Companion_Order_Link, `ecomate_companion_order_linked`

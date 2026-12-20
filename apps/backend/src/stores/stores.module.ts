@@ -97,8 +97,15 @@ import { StoreBridgeCompanionService } from './webhooks/store-bridge-companion.s
 import { TrackingModule } from '../tracking/tracking.module';
 import { StoreWebhookRawBodyProvider } from './webhooks/store-webhook-rawbody.provider';
 import { WEBHOOK_PRIORITY } from './sync/webhook-priority';
+import { DatabaseModule } from '../database/database.module';
+import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
-const SYNC_QUEUE_DEFAULTS = { removeOnComplete: 100, removeOnFail: 1000, attempts: 1 };
+const SYNC_QUEUE_DEFAULTS = {
+  removeOnComplete: 100,
+  removeOnFail: 1000,
+  attempts: 1,
+};
 /** Image downloads retry (transient CDN/origin failures are common); the
  *  processor records IMAGE_DOWNLOAD_FAILED only on the final attempt. */
 const IMPORT_IMAGES_QUEUE_DEFAULTS = {
@@ -139,6 +146,18 @@ export const RECONCILE_QUEUE_DEFAULTS = {
 @Module({
   imports: [
     PrismaModule,
+    // Packet10: closure-flag-gated Drizzle read path for the
+    // sync-ops GET cluster ('stores.reads' via DRIZZLE_CLOSURES /
+    // DRIZZLE_CLOSURE_STORES_READS, gated by the
+    // DRIZZLE_DATABASE_ENABLED master switch). Safe while flags
+    // are off: DatabaseService construction never connects — the
+    // pg pool is created lazily on the first withTenant call,
+    // which only happens when the closure is enabled. The
+    // 'stores.reads' registry entry + env companions land in the
+    // packet10 integration packet; defaults off (fail-to-Prisma).
+    DatabaseModule,
+    ClosureFlagsModule,
+    ShadowModule,
     // SaaS: CacheModule (Redis locks + circuit breaker), EntitlementsModule
     // (TenantLimitsService for the per-provider store caps), ExternalStoresModule
     // (platform binding client + tenant resolver).
@@ -157,7 +176,10 @@ export const RECONCILE_QUEUE_DEFAULTS = {
       { name: 'store-reconcile', defaultJobOptions: RECONCILE_QUEUE_DEFAULTS },
       { name: 'store-maintenance', defaultJobOptions: SYNC_QUEUE_DEFAULTS },
       { name: 'store-product-import', defaultJobOptions: SYNC_QUEUE_DEFAULTS },
-      { name: 'store-product-import-images', defaultJobOptions: IMPORT_IMAGES_QUEUE_DEFAULTS },
+      {
+        name: 'store-product-import-images',
+        defaultJobOptions: IMPORT_IMAGES_QUEUE_DEFAULTS,
+      },
     ),
   ],
   controllers: [

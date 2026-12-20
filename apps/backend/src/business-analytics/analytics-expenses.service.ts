@@ -15,8 +15,15 @@
  * construction). Cache TTL is 60s live / 15min closed via
  * analyticsCacheTtlMs, like every sibling service.
  */
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  BusinessAnalyticsDrizzleRepository,
+  selectBusinessAnalyticsReads,
+} from './business-analytics-drizzle.repository';
 import { CacheService } from '../cache/cache.service';
 import {
   AnalyticsFilterService,
@@ -26,10 +33,7 @@ import {
   AnalyticsPnlService,
   summariseExpenses,
 } from './analytics-pnl.service';
-import {
-  bucketEdges,
-  fittingGranularity,
-} from './analytics-overview.service';
+import { bucketEdges, fittingGranularity } from './analytics-overview.service';
 import type { ExpensesQueryDto } from './analytics-expenses.dto';
 import { expensesPagination } from './analytics-expenses.dto';
 import {
@@ -246,7 +250,18 @@ export class AnalyticsExpensesService {
     private readonly filters: AnalyticsFilterService,
     private readonly cache: CacheService,
     private readonly pnl: AnalyticsPnlService,
-  ) {}
+    // Drizzle read path (packet12-A, 'business-analytics.reads', flag-off).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new BusinessAnalyticsDrizzleRepository(database)
+      : undefined;
+  }
+  private readonly drizzleReads?: BusinessAnalyticsDrizzleRepository;
+  private drizzleRead() {
+    return selectBusinessAnalyticsReads(this.flags, this.drizzleReads);
+  }
 
   private respond<T>(
     data: T,
@@ -260,13 +275,20 @@ export class AnalyticsExpensesService {
         costCoverage: { expenses: coverage },
         // Operating Expenses is the always-actual ladder line (§2.3).
         ladderState: 'actual',
-        thresholds: { budgetVsActual: 'unavailable', trendBucketCap: EXPENSES_TREND_BUCKET_CAP },
+        thresholds: {
+          budgetVsActual: 'unavailable',
+          trendBucketCap: EXPENSES_TREND_BUCKET_CAP,
+        },
         dateBasis: `${EXPENSE_DATE_BASIS} · revenue ${REVENUE_DATE_BASIS}`,
       }),
     };
   }
 
-  private async cacheSet(key: string, value: unknown, ttlMs: number): Promise<void> {
+  private async cacheSet(
+    key: string,
+    value: unknown,
+    ttlMs: number,
+  ): Promise<void> {
     try {
       await this.cache.set(key, value, ttlMs);
     } catch {
@@ -279,9 +301,7 @@ export class AnalyticsExpensesService {
    * trash filter exists or is needed. Kind narrows through the category
    * relation (staff-classified, never inferred).
    */
-  private narrowWhere(
-    query: ExpensesQueryDto,
-  ): Record<string, unknown> {
+  private narrowWhere(query: ExpensesQueryDto): Record<string, unknown> {
     const where: any = {};
     if (query.expenseCategoryId) where.categoryId = query.expenseCategoryId;
     if (query.expenseKind || query.search) {
@@ -323,19 +343,34 @@ export class AnalyticsExpensesService {
 
     // One round-trip for current + previous windows (prevStart → end), so
     // growth foots from a single fetch; revenue reuses the cached P2 ladder.
+    const d = this.drizzleRead();
     const [rows, pnl] = await Promise.all([
-      this.prisma.expense.findMany({
-        where: {
-          ...this.narrowWhere(query),
-          expenseDate: { gte: range.comparison.prevStart, lte: range.end },
-        },
-        select: {
-          amount: true,
-          taxAmount: true,
-          expenseDate: true,
-          category: { select: { id: true, name: true, expenseKind: true } },
-        },
-      }),
+      (d
+        ? d.repository.expenseRows(
+            d.tenantId,
+            {
+              ...this.narrowWhere(query),
+              expenseDate: { gte: range.comparison.prevStart, lte: range.end },
+            },
+            'summary',
+          )
+        : this.prisma.expense.findMany({
+                where: {
+                  ...this.narrowWhere(query),
+                  expenseDate: {
+                    gte: range.comparison.prevStart,
+                    lte: range.end,
+                  },
+                },
+                select: {
+                  amount: true,
+                  taxAmount: true,
+                  expenseDate: true,
+                  category: {
+                    select: { id: true, name: true, expenseKind: true },
+                  },
+                },
+              })) as any,
       this.pnl.getPnl(query),
     ]);
 
@@ -424,13 +459,23 @@ export class AnalyticsExpensesService {
       granularity,
     );
 
-    const rows: any[] = await this.prisma.expense.findMany({
-      where: {
-        ...this.narrowWhere(query),
-        expenseDate: { gte: range.start, lte: range.end },
-      },
-      select: { amount: true, taxAmount: true, expenseDate: true },
-    });
+    const d = this.drizzleRead();
+    const rows: any[] = (await (d
+      ? d.repository.expenseRows(
+          d.tenantId,
+          {
+            ...this.narrowWhere(query),
+            expenseDate: { gte: range.start, lte: range.end },
+          },
+          'trend',
+        )
+      : this.prisma.expense.findMany({
+          where: {
+            ...this.narrowWhere(query),
+            expenseDate: { gte: range.start, lte: range.end },
+          },
+          select: { amount: true, taxAmount: true, expenseDate: true },
+        }))) as any;
     const points = bucketExpenseTrend(
       rows.map((r: any) => ({
         amount: Number(r.amount),
@@ -463,35 +508,55 @@ export class AnalyticsExpensesService {
     const { range } = ctx;
     const { page, pageSize } = expensesPagination(query);
 
+    const d = this.drizzleRead();
     const [categories, rows] = await Promise.all([
-      this.prisma.expenseCategory.findMany({
-        where: {
-          ...(query.expenseCategoryId ? { id: query.expenseCategoryId } : {}),
-          ...(query.expenseKind ? { expenseKind: query.expenseKind } : {}),
-          ...(query.search
-            ? { name: { contains: query.search, mode: 'insensitive' } }
-            : {}),
-        },
-        select: { id: true, name: true, expenseKind: true },
-      }),
-      this.prisma.expense.findMany({
-        where: {
-          ...this.narrowWhere(query),
-          expenseDate: { gte: range.start, lte: range.end },
-        },
-        select: {
-          amount: true,
-          taxAmount: true,
-          expenseDate: true,
-          category: { select: { id: true, name: true, expenseKind: true } },
-        },
-      }),
+      (d
+        ? d.repository.expenseCategoriesFiltered(d.tenantId, {
+            id: query.expenseCategoryId,
+            expenseKind: query.expenseKind,
+            search: query.search,
+          })
+        : this.prisma.expenseCategory.findMany({
+            where: {
+              ...(query.expenseCategoryId
+                ? { id: query.expenseCategoryId }
+                : {}),
+              ...(query.expenseKind ? { expenseKind: query.expenseKind } : {}),
+              ...(query.search
+                ? { name: { contains: query.search, mode: 'insensitive' } }
+                : {}),
+            },
+            select: { id: true, name: true, expenseKind: true },
+          })) as any,
+      (d
+        ? d.repository.expenseRows(
+            d.tenantId,
+            {
+              ...this.narrowWhere(query),
+              expenseDate: { gte: range.start, lte: range.end },
+            },
+            'summary',
+          )
+        : this.prisma.expense.findMany({
+            where: {
+              ...this.narrowWhere(query),
+              expenseDate: { gte: range.start, lte: range.end },
+            },
+            select: {
+              amount: true,
+              taxAmount: true,
+              expenseDate: true,
+              category: {
+                select: { id: true, name: true, expenseKind: true },
+              },
+            },
+          })) as any,
     ]);
 
     const summary = summariseExpenses(this.toSummaryRows(rows as any[]), range);
     const byId = new Map(summary.byCategory.map((c) => [c.categoryId, c]));
     const counts = new Map<string, number>();
-    for (const r of (rows as any[])) {
+    for (const r of rows as any[]) {
       const id = r.category.id;
       counts.set(id, (counts.get(id) ?? 0) + 1);
     }
@@ -561,34 +626,49 @@ export class AnalyticsExpensesService {
     };
     if (query.expenseKind) {
       // Kind lives on the category — narrow through the relation.
-      where.category = { ...(where.category ?? {}), expenseKind: query.expenseKind };
+      where.category = {
+        ...(where.category ?? {}),
+        expenseKind: query.expenseKind,
+      };
     }
     const sort = query.sort ?? 'expenseDate';
     const dir = query.dir ?? 'desc';
 
-    const [total, rows] = await Promise.all([
-      this.prisma.expense.count({ where }),
-      this.prisma.expense.findMany({
-        where,
-        select: {
-          id: true,
-          description: true,
-          amount: true,
-          taxAmount: true,
-          expenseDate: true,
-          referenceNo: true,
-          category: { select: { id: true, name: true, expenseKind: true } },
-        },
-        orderBy:
-          sort === 'total'
-            ? { amount: dir as 'asc' | 'desc' }
-            : sort === 'name'
-              ? { description: dir as 'asc' | 'desc' }
-              : { expenseDate: dir as 'asc' | 'desc' },
-        skip: (page - 1) * pageSize,
-        take: pageSize,
-      }),
-    ]);
+    const d = this.drizzleRead();
+    const [total, rows]: any[] = d
+      ? await d.repository
+          .expenseList(
+            d.tenantId,
+            where,
+            sort,
+            dir,
+            (page - 1) * pageSize,
+            pageSize,
+          )
+          .then((r) => [r.total, r.rows])
+      : await Promise.all([
+          this.prisma.expense.count({ where }),
+          this.prisma.expense.findMany({
+            where,
+            select: {
+              id: true,
+              description: true,
+              amount: true,
+              taxAmount: true,
+              expenseDate: true,
+              referenceNo: true,
+              category: { select: { id: true, name: true, expenseKind: true } },
+            },
+            orderBy:
+              sort === 'total'
+                ? { amount: dir as 'asc' | 'desc' }
+                : sort === 'name'
+                  ? { description: dir as 'asc' | 'desc' }
+                  : { expenseDate: dir as 'asc' | 'desc' },
+            skip: (page - 1) * pageSize,
+            take: pageSize,
+          }),
+        ]);
 
     const totalPages = Math.max(1, Math.ceil(total / pageSize));
     const data: ExpensesListData = {

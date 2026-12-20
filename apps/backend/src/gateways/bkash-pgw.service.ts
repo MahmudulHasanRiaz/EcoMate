@@ -1,17 +1,45 @@
-import { Injectable, Logger, BadRequestException } from '@nestjs/common';
+import { Inject, Injectable, Logger, BadRequestException, Optional } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  PgwClaimDrizzleRepository,
+  gatewaysDrizzlePgwClaim,
+} from './pgw-claim-drizzle.repository';
+
 import { PrismaService } from '../prisma/prisma.service';
 import { decryptGatewayCredentials } from './gateway-credentials';
 
 @Injectable()
 export class BkashPgwService {
   private readonly logger = new Logger(BkashPgwService.name);
+  private readonly drizzleClaim?: PgwClaimDrizzleRepository;
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    // Packet38-C 'gateways.pgw-claim' dual-path (flag OFF,
+    // fail-to-Prisma; registry/env coordinator-owned).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleClaim = database
+      ? new PgwClaimDrizzleRepository(database)
+      : undefined;
+  }
+
+  private drizzle() {
+    return gatewaysDrizzlePgwClaim(this.flags, this.drizzleClaim);
+  }
 
   private async getCredentials() {
-    const config = await this.prisma.paymentGateway.findFirst({
-      where: { code: 'bkash_pgw' },
-    });
+    const selected = this.drizzle();
+    const config: any = selected
+      ? await selected.repository.gatewayConfig(selected.tenantId, 'bkash_pgw')
+      : await this.prisma.paymentGateway.findFirst({
+          where: { code: 'bkash_pgw' },
+        });
     if (!config || !config.enabled)
       throw new BadRequestException('bKash PGW is not enabled');
 

@@ -2,16 +2,53 @@ import {
   Injectable,
   BadRequestException,
   NotFoundException,
+  Optional,
+  Inject,
 } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  PosDrizzleRepository,
+  selectPosReads,
+  selectPosSessionClose,
+  selectPosSessionOpen,
+} from './pos-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
+import { getTenantContext } from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { OpenSessionDto } from './dto/open-session.dto';
 import { CloseSessionDto } from './dto/close-session.dto';
 
 @Injectable()
 export class SessionsService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly drizzleReads?: PosDrizzleRepository;
+  constructor(
+    private readonly prisma: PrismaService,
+    // Drizzle read path (packet11-E, 'pos.reads', flag-off).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+    @Optional() @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.drizzleReads = database
+      ? new PosDrizzleRepository(database)
+      : undefined;
+  }
+  private drizzleRead() {
+    return selectPosReads(this.flags, this.drizzleReads);
+  }
 
   async open(dto: OpenSessionDto, cashierId: string) {
+    // Packet23-C 'pos.session-open' money closure (flag OFF).
+    const money = selectPosSessionOpen(this.flags, this.drizzleReads);
+    if (money) {
+      return money.repository.openSession(money.tenantId, dto, cashierId);
+    }
     const active = await this.prisma.posSession.findFirst({
       where: { cashierId, showroomId: dto.showroomId, status: 'open' },
     });
@@ -39,13 +76,42 @@ export class SessionsService {
   }
 
   async getActive(cashierId: string, showroomId: string) {
-    return this.prisma.posSession.findFirst({
-      where: { cashierId, showroomId, status: 'open' },
-      include: { showroom: true },
-    });
+    const d = this.drizzleRead();
+    if (d)
+      return d.repository.getActiveSession(d.tenantId, cashierId, showroomId);
+    // Packet40-B shadow dual-read (pos.reads; session open/close and
+    // sale-create money closures never dual-execute). OFF = Prisma.
+    const prismaRead = () =>
+      this.prisma.posSession.findFirst({
+        where: { cashierId, showroomId, status: 'open' },
+        include: { showroom: true },
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'pos.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? () => repo.getActiveSession(tenantId, cashierId, showroomId)
+          : null,
+      ) ?? prismaRead()
+    );
   }
 
   async close(id: string, dto: CloseSessionDto, cashierId: string) {
+    // Packet23-C 'pos.session-close' money closure (flag OFF).
+    const money = selectPosSessionClose(this.flags, this.drizzleReads);
+    if (money) {
+      return money.repository.closeSession(
+        money.tenantId,
+        id,
+        dto,
+        cashierId,
+      );
+    }
     const session = await this.prisma.posSession.findFirst({
       where: { id, cashierId, status: 'open' },
       include: { orders: { where: { paymentStatus: 'PAID' } } },

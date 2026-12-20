@@ -202,6 +202,26 @@ func run(log *slog.Logger) error {
 				log.Error("go-api sender stopped", "error", err)
 			}
 		}()
+		// D4 stuck-QUEUED sweep (Packet43-D, Node sweep
+		// parity): only inside the sender flag, only for
+		// explicit Go-send tenants (their single target is
+		// this queue). "*" cannot be enumerated without a
+		// tenant registry sync — loud gap, never silent.
+		if sweepStore, ok := st.(store.SweepStore); ok {
+			if forceQueue, ok := queue.(sendqueue.ForceQueue); ok && len(cfg.GoSendTenantIDs) > 0 {
+				sweeper := &sender.Sweeper{
+					Store: sweepStore, Queue: forceQueue,
+					TenantIDs: cfg.GoSendTenantIDs, Log: log,
+				}
+				go func() { _ = sweeper.Run(senderCtx) }()
+				log.Info("go-api stuck-QUEUED sweep: ENABLED (D4, 5m, force re-enqueue)",
+					"tenants", len(cfg.GoSendTenantIDs))
+			} else if cfg.GoSendAllTenants {
+				log.Error("go-api stuck-QUEUED sweep: DISABLED — INBOX_GO_SEND_TENANT_IDS=* cannot be enumerated without tenant registry sync; stuck QUEUED rows have no Go recovery until explicit tenant list or registry sync")
+			} else {
+				log.Info("go-api stuck-QUEUED sweep: no explicit Go-send tenants configured (INBOX_GO_SEND_TENANT_IDS empty)")
+			}
+		}
 		log.Info("go-api sender: ENABLED (Go provider sends; BullMQ drain/rollback per SENDS.md)",
 			"concurrency", cfg.SenderConcurrency, "perTenantCap", cfg.SenderPerTenantCap)
 	} else {

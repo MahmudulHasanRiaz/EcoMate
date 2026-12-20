@@ -622,6 +622,11 @@ export interface Subscription {
     /** True when the row was attached by the trial attach — never
      * billed until confirmedAt is set (trial-end design 2026-11-22). */
     trialGranted?: boolean;
+  priceOverride?: string | number | null;
+  intervalOverride?: string | null;
+  intervalDaysOverride?: number | null;
+  meteringOverride?: MeteringConfig | null;
+  effectivePricing?: Record<string, unknown> | null;
     confirmedAt?: string | null;
     addOn?: { id: string; name: string; price: string | number };
   }>;
@@ -1320,8 +1325,33 @@ export interface Lead {
   followUpAt?: string | null;
   /** Operator-only working notes (Batch 2, item 12). */
   internalNotes?: string | null;
+  /** Claim lock holder (D5): operator working this lead right now.
+   * Id + name only; null/absent or past claimExpiresAt = unclaimed. */
+  claimedById?: string | null;
+  claimedBy?: { id: string; name: string } | null;
+  claimedAt?: string | null;
+  claimExpiresAt?: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+/** One pending Notify request (D5), visible to the claim holder. */
+export interface LeadClaimRequest {
+  id: string;
+  requestedById: string;
+  requestedByName: string;
+  createdAt: string;
+}
+
+/** Claim state from POST /leads/:id/claim, heartbeat, force-open and
+ * GET /leads/:id/claim (D5). */
+export interface LeadClaimState {
+  claimedById: string | null;
+  holderName: string | null;
+  claimedAt: string | null;
+  claimExpiresAt: string | null;
+  isHolder: boolean;
+  pendingRequests: LeadClaimRequest[];
 }
 
 /** One row of the GET /leads/assignees roster (Batch 2, item 12). */

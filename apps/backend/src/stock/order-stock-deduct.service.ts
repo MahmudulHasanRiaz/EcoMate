@@ -38,6 +38,18 @@ export interface DeductForOrderResult {
  *
  * Supported targets: standalone OrderItems and combo OrderItemComboComponent snapshots.
  */
+/**
+ * Packet24-E census REFUSED (no SQL leaf yet): deductForOrder
+ * only runs inside a caller Prisma tx — dispatch updateStatus
+ * (HANDED_OVER strict / IN_TRANSIT recheck), orders status-
+ * transition Delivered leg, stock-reconciliation healOrder —
+ * never orders-create. Legs: stockRouter read outside tx,
+ * cycle/item/combo/reservation reads, stockService.
+ * fulfillPhysicalReservation + deduct (own-tx operate legs),
+ * costing-consumption cost capture, item flag updates. Needs a
+ * tx-scoped SQL deduct leaf + one owning closure converting
+ * with it; a leaf alone has no flag-on caller.
+ */
 @Injectable()
 export class OrderStockDeductService {
   private readonly logger = new Logger(OrderStockDeductService.name);

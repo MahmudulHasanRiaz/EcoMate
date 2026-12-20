@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"encoding/json"
 
 	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/domain"
@@ -75,6 +76,13 @@ func metadataJSON(m *domain.Message) ([]byte, error) {
 // realtimeMessage allow-list.
 func applyMetadata(m *domain.Message, raw []byte) error {
 	if len(raw) == 0 {
+		return nil
+	}
+	// Packet48-D: non-object metadata (array/scalar
+	// corruption) is no metadata — Node asRecord parity;
+	// strict decode wedged lockMessageTx/claim forever.
+	if trimmed := bytes.TrimSpace(raw); len(trimmed) == 0 ||
+		trimmed[0] != '{' {
 		return nil
 	}
 	var meta struct {

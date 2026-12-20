@@ -1746,7 +1746,7 @@ kbd,
    own rules own the layout (without the exclusion the 32px inline-flex
    treatment crushes the thumbnail card into a one-line strip — and the
    picker dialog renders INSIDE a .card section, so it is hit too). */
-.card button:not(.button):not(.link-button):not(.plan-title):not(.table-link):not(.media-card):not(.media-card-body):not(.sx-toggle):not(.sx-copy-btn):not(.tabs-scroll-btn):not(.tab):not(.rte-menu-btn),
+.card button:not(.button):not(.link-button):not(.plan-title):not(.table-link):not(.media-card):not(.media-card-body):not(.sx-toggle):not(.sx-copy-btn):not(.tabs-scroll-btn):not(.tab):not(.rte-menu-btn):not(.collapsible-head),
 .detail-panel button:not(.button):not(.sx-toggle):not(.sx-copy-btn),
 .pagination button:not(.button),
 .form-actions button:not(.button),
@@ -1766,7 +1766,7 @@ kbd,
   white-space: nowrap;
 }
 
-.card button:not(.button):not(.link-button):not(.plan-title):not(.table-link):not(.media-card):not(.media-card-body):not(.sx-toggle):not(.sx-copy-btn):not(.tabs-scroll-btn):not(.tab):not(.rte-menu-btn):hover:not(:disabled),
+.card button:not(.button):not(.link-button):not(.plan-title):not(.table-link):not(.media-card):not(.media-card-body):not(.sx-toggle):not(.sx-copy-btn):not(.tabs-scroll-btn):not(.tab):not(.rte-menu-btn):not(.collapsible-head):hover:not(:disabled),
 .detail-panel button:not(.button):hover:not(:disabled),
 .pagination button:not(.button):hover:not(:disabled),
 .form-actions button:not(.button):hover:not(:disabled),
@@ -1774,7 +1774,7 @@ kbd,
   background: var(--em-surface-muted);
 }
 
-.card button:not(.button):not(.link-button):not(.plan-title):not(.table-link):not(.media-card):not(.media-card-body):not(.sx-toggle):not(.sx-copy-btn):not(.tabs-scroll-btn):not(.tab):not(.rte-menu-btn):disabled,
+.card button:not(.button):not(.link-button):not(.plan-title):not(.table-link):not(.media-card):not(.media-card-body):not(.sx-toggle):not(.sx-copy-btn):not(.tabs-scroll-btn):not(.tab):not(.rte-menu-btn):not(.collapsible-head):disabled,
 .detail-panel button:not(.button):disabled,
 .pagination button:not(.button):disabled,
 .form-actions button:not(.button):disabled,
@@ -4944,6 +4944,122 @@ th{background:var(--em-surface-raised)}
 .td-bar{height:6px;border-radius:999px;background:var(--em-surface-muted);overflow:hidden}
 .td-bar i{display:block;height:100%;border-radius:999px;background:var(--em-accent-gradient,var(--em-accent));transition:width .6s ease}
 @media(prefers-reduced-motion:reduce){.td-kpi,.td-bar i{transition:none}}
+
+/* ===== Tenant detail glanceability optimize (2026-12-19) =====
+   Semantic colour everywhere (green ok / amber warn / red bad),
+   cooling-gradient KPI washes from brand stat tokens, 4px radius. */
+
+/* Sticky header clip: bleed over .main padding so scrolled content
+   never shows in the gutters or above the bar, and the ⋯ menu and
+   tab badges are never cut by the sticky box. */
+.td-sticky{
+  margin:-20px -24px 12px;
+  padding:12px 24px 0;
+  border-bottom:1px solid var(--em-border);
+  box-shadow:0 6px 14px -12px rgba(0,0,0,.45);
+  overflow:visible;
+}
+.td-tabs{overflow-x:auto;overflow-y:visible;padding-bottom:1px}
+.td-menu-list{z-index:60;border-radius:4px}
+.td-menu-list button:disabled{opacity:.45;cursor:not-allowed;color:var(--em-text-muted)}
+@media(max-width:900px){.td-sticky{margin:-18px -16px 12px;padding:10px 16px 0}}
+@media(max-width:640px){.td-sticky{margin:-16px -12px 12px;padding:10px 12px 0}.td-identity{flex-wrap:wrap}}
+
+/* Tab count badges carry severity, not neutral grey. */
+.td-tab-badge{min-width:20px;border-radius:999px;font-size:11px;font-weight:700;padding:1px 6px;text-align:center}
+.td-tab-badge--danger{background:var(--em-danger-bg);color:var(--em-danger-text)}
+.td-tab-badge--warning{background:var(--em-warning-bg);color:var(--em-warning-text)}
+
+/* Disabled must LOOK disabled on every variant (ghost/danger were
+   transparent, so a disabled button read as enabled). */
+.button:disabled,.button--ghost:disabled,.button--danger:disabled,
+.button--primary:disabled,.button--accent:disabled{
+  opacity:.45;cursor:not-allowed;filter:saturate(.3);
+  background:var(--em-surface-muted);color:var(--em-text-muted);
+  border-color:var(--em-border);box-shadow:none;
+}
+button:disabled{cursor:not-allowed}
+input:disabled,select:disabled{opacity:.55;background:var(--em-surface-muted);color:var(--em-text-muted);cursor:not-allowed}
+input[type='checkbox']:disabled{opacity:.45;cursor:not-allowed}
+
+/* Operations accordion regression: .collapsible-head is a <button>
+   inside .card, so the generic card-button rule (32px height,
+   inline-flex, centered, nowrap) crushed/clipped it. Restore a
+   full-width left-aligned head; body content left, never clipped. */
+.card .collapsible-head{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  width:100%;height:auto;min-height:0;padding:2px 0;
+  background:none;border:0;border-radius:4px;color:inherit;
+  text-align:left;white-space:normal;cursor:pointer;font:inherit;
+}
+.card .collapsible-head:hover:not(:disabled){background:none}
+.collapsible-head>span:first-child{min-width:0;text-align:left}
+.collapsible-title,.collapsible-desc{overflow-wrap:anywhere}
+.collapsible-body{text-align:left;min-width:0;overflow:visible}
+.collapsible-body .action-grid{width:100%;text-align:left}
+.action-block{min-width:0;overflow:visible}
+.action-block .searchable-select{width:100%;min-width:0}
+.action-block .button{white-space:normal;text-align:center}
+@media(max-width:760px){.action-grid{grid-template-columns:1fr}}
+
+/* Semantic text + KPI tones (green/amber/red) over cooling washes. */
+.td-sem{font-weight:650}
+.td-sem--success{color:var(--em-success-text)}
+.td-sem--warning{color:var(--em-warning-text)}
+.td-sem--danger{color:var(--em-danger-text)}
+.td-kpi-label{display:inline-flex;align-items:center;gap:6px}
+.td-kpi[data-tone='success'] strong{color:var(--em-success-text)}
+.td-kpi[data-tone='warning'] strong{color:var(--em-warning-text)}
+.td-kpi[data-tone='danger'] strong{color:var(--em-danger-text)}
+.td-kpi[data-tone='success'] .td-bar i{background:var(--em-success-text)}
+.td-kpi[data-tone='warning'] .td-bar i{background:var(--em-warning-text)}
+.td-kpi[data-tone='danger'] .td-bar i{background:var(--em-danger-text)}
+.tenant-summary>div{border-radius:4px;background:linear-gradient(135deg,var(--em-stat-1-wash) 0%,transparent 75%),var(--em-surface)}
+.badge{display:inline-flex;align-items:center;gap:5px;border-radius:999px}
+@media(max-width:640px){.td-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.td-kpi strong{font-size:19px}}
+@media(max-width:380px){.td-kpis{grid-template-columns:1fr}}
+
+/* Needs attention: severity stripe + icon + jump-to-tab. */
+.td-attention-list{list-style:none;padding:0}
+.td-attention-item{
+  display:flex;align-items:center;gap:9px;padding:8px 10px;
+  border:1px solid var(--em-border);border-left:3px solid var(--em-border-strong);
+  border-radius:4px;background:var(--em-surface);
+}
+.td-attention-item span{flex:1;min-width:0;overflow-wrap:anywhere}
+.td-attention-item--danger{border-left-color:var(--em-danger-text);background:var(--em-danger-bg);color:var(--em-danger-text)}
+.td-attention-item--warning{border-left-color:var(--em-warning-text);background:var(--em-warning-bg);color:var(--em-warning-text)}
+.td-attention-item--info{border-left-color:var(--em-info-text);background:var(--em-info-bg);color:var(--em-info-text)}
+.td-attention-item .button{flex:none}
+.td-healthy{display:flex;align-items:center;gap:8px;color:var(--em-success-text);font-weight:600;font-size:13.5px}
+
+/* Loading label + spinner (activity / add-ons / usage). */
+.td-loading{display:flex;align-items:center;gap:8px;color:var(--em-text-muted);font-size:13px;font-weight:600;padding:8px 0}
+.td-spin{animation:td-spin 1s linear infinite;flex:none}
+@keyframes td-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.td-spin{animation:none}}
+.td-activity-error{display:flex;align-items:center;gap:9px;flex-wrap:wrap;padding:10px 12px;border:1px solid var(--em-danger-border);background:var(--em-danger-bg);color:var(--em-danger-text);border-radius:4px;font-size:13.5px;font-weight:600}
+
+/* Add-ons search / groups / bulk confirm. */
+.td-addon-toolbar{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:12px}
+.td-search{display:inline-flex;align-items:center;gap:7px;flex:1 1 240px;max-width:420px;height:36px;padding:0 10px;border:1px solid var(--em-border-strong);border-radius:4px;background:var(--em-surface);color:var(--em-text-muted)}
+.td-search input{flex:1;min-width:0;border:0;background:none;color:var(--em-text);outline:none;font:inherit}
+.td-addon-select-all{display:inline-flex;align-items:center;gap:7px;font-size:13px;font-weight:600;cursor:pointer}
+.td-addon-bulk{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:9px 12px;margin-bottom:12px;border:1px solid var(--em-warning-border,var(--em-border));background:linear-gradient(135deg,var(--em-stat-3-wash) 0%,transparent 75%),var(--em-surface);border-radius:4px;font-size:13px;font-weight:600}
+.td-addon-group{margin-top:14px}
+.td-addon-group:first-of-type{margin-top:0}
+.td-addon-group-head{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin-bottom:6px;font-size:13px}
+
+/* Usage summary + collapsed unlimited group. */
+.td-usage-summary{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.td-usage-summary .badge{white-space:normal;overflow-wrap:anywhere}
+.td-unlimited{margin-top:12px;border:1px solid var(--em-border);border-radius:4px;padding:10px 12px;background:linear-gradient(135deg,var(--em-stat-2-wash) 0%,transparent 75%),var(--em-surface)}
+.td-unlimited summary{cursor:pointer;font-size:13px;font-weight:650;color:var(--em-success-text)}
+.td-unlimited .table-wrap{margin-top:10px}
+
+/* Billing add-on summary strip (link, not a duplicate table). */
+.td-billing-addons{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:10px 12px;margin-bottom:12px;border:1px solid var(--em-border);border-radius:4px;background:linear-gradient(135deg,var(--em-stat-2-wash) 0%,transparent 75%),var(--em-surface);font-size:13.5px}
+.td-billing-addons>span{display:inline-flex;align-items:center;gap:7px;flex-wrap:wrap;min-width:0}
 
 /* Deep-audit console round: info popovers instead of subtitles,
    disabled states for tabs/link-buttons/searchable options. */

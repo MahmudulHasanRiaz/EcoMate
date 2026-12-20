@@ -4,7 +4,8 @@
 name = "EcoMate tracking pixel"
 handle = "ecomate-web-pixel"
 type = "web_pixel_extension"
-uid = "PLACEHOLDER_GENERATED_BY_SHOPIFY_CLI"
+# uid intentionally absent: Shopify CLI generates it from handle on
+# first `shopify app deploy` and writes it back; commit that value.
 
 [runtime]
 type = "sandbox"
@@ -19,3 +20,4 @@ type = "single_line_text_field"
 key = "settings"
 name = "EcoMate config (managed by app server)"
 description = "JSON written by EcoMate app server. Do not edit manually."
+

@@ -130,10 +130,23 @@ final class EcoMate_Companion_Settings {
 			$lines[] = sprintf( 'TikTok %s (browser%s)', $p['tiktok']['pixelCode'], '' !== $p['tiktok']['accessToken'] ? ' + server' : ', server token not in EcoMate config yet' );
 		}
 		if ( '' !== $p['ga4']['measurementId'] ) {
-			$lines[] = sprintf( 'GA4 %s (browser%s)', $p['ga4']['measurementId'], '' !== $p['ga4']['apiSecret'] ? ' + server' : ', server secret not in EcoMate config yet' );
+			$ga4_server = '' !== $p['ga4']['apiSecret'] && ! empty( $p['ga4']['serverEvents'] );
+			$lines[] = sprintf(
+				'GA4 %s (%s)',
+				$p['ga4']['measurementId'],
+				$ga4_server
+					? 'server events direct from this site; browser GA4 events suppressed so nothing double-counts (GA4 has no dedup)'
+					: 'browser only; server events off or secret not in EcoMate config yet'
+			);
 		}
 		if ( '' !== $p['google_ads']['conversionId'] ) {
-			$lines[] = sprintf( 'Google Ads %s (browser conversions)', $p['google_ads']['conversionId'] );
+			$lines[] = sprintf(
+				'Google Ads %s (%s)',
+				$p['google_ads']['conversionId'],
+				array() !== $p['google_ads']['labels']
+					? 'browser pre-purchase conversions; no server upload (EcoMate config supplies no Google Ads server credentials)'
+					: 'tag only — no pre-purchase conversion labels in EcoMate config yet, and no server upload (EcoMate config supplies no Google Ads server credentials)'
+			);
 		}
 		if ( '' !== $p['clarity'] ) {
 			$lines[] = sprintf( 'Microsoft Clarity %s (browser)', $p['clarity'] );

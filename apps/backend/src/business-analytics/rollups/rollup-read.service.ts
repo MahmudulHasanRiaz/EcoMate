@@ -17,8 +17,15 @@
  * values are 2dp Decimals; summation is done in integer cents and
  * rounded back to 2dp so a range sum foots exactly (see sumRollupRows).
  */
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../../database/database.module';
+import type { DatabaseService } from '../../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
+import {
+  BusinessAnalyticsDrizzleRepository,
+  selectBusinessAnalyticsReads,
+} from '../business-analytics-drizzle.repository';
 import {
   dhakaDayDateFromKey,
   sumRollupRows,
@@ -49,21 +56,43 @@ export interface RollupCoverage {
 
 @Injectable()
 export class AnalyticsDailyRollupReadService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    // Drizzle read path (packet12-A, 'business-analytics.reads', flag-off).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new BusinessAnalyticsDrizzleRepository(database)
+      : undefined;
+  }
+  private readonly drizzleReads?: BusinessAnalyticsDrizzleRepository;
+  private drizzleRead() {
+    return selectBusinessAnalyticsReads(this.flags, this.drizzleReads);
+  }
 
   /** Per-day rollup rows in range (one row per status × channel). */
   async getDailyRollups(query: RollupReadQuery): Promise<DailyRollupRow[]> {
-    const rows = await this.prisma.analyticsDailyRollup.findMany({
-      where: {
-        date: {
-          gte: dhakaDayDateFromKey(query.startDay),
-          lte: dhakaDayDateFromKey(query.endDay),
-        },
-        ...(query.status ? { status: query.status } : {}),
-        ...(query.channel ? { channel: query.channel } : {}),
-      },
-      orderBy: [{ date: 'asc' }, { status: 'asc' }, { channel: 'asc' }],
-    });
+    const d = this.drizzleRead();
+    const rows = (await (d
+      ? d.repository.dailyRollups(
+          d.tenantId,
+          dhakaDayDateFromKey(query.startDay),
+          dhakaDayDateFromKey(query.endDay),
+          query.status,
+          query.channel,
+        )
+      : this.prisma.analyticsDailyRollup.findMany({
+              where: {
+                date: {
+                  gte: dhakaDayDateFromKey(query.startDay),
+                  lte: dhakaDayDateFromKey(query.endDay),
+                },
+                ...(query.status ? { status: query.status } : {}),
+                ...(query.channel ? { channel: query.channel } : {}),
+              },
+              orderBy: [{ date: 'asc' }, { status: 'asc' }, { channel: 'asc' }],
+            }))) as any;
     return rows.map((r: any): DailyRollupRow => {
       const out: any = {
         date: r.date,
@@ -71,12 +100,19 @@ export class AnalyticsDailyRollupReadService {
         channel: r.channel,
       };
       for (const k of Object.keys(r)) {
-        if (k === 'id' || k === 'tenantId' || k === 'createdAt' || k === 'updatedAt') {
+        if (
+          k === 'id' ||
+          k === 'tenantId' ||
+          k === 'createdAt' ||
+          k === 'updatedAt'
+        ) {
           continue;
         }
         const v = r[k];
         out[k] =
-          v !== null && typeof v === 'object' && typeof v.toNumber === 'function'
+          v !== null &&
+          typeof v === 'object' &&
+          typeof v.toNumber === 'function'
             ? v.toNumber()
             : v;
       }
@@ -96,16 +132,23 @@ export class AnalyticsDailyRollupReadService {
    * to the live path for missingDays.
    */
   async coverage(query: RollupReadQuery): Promise<RollupCoverage> {
-    const rows = await this.prisma.analyticsDailyRollup.findMany({
-      where: {
-        date: {
-          gte: dhakaDayDateFromKey(query.startDay),
-          lte: dhakaDayDateFromKey(query.endDay),
-        },
-      },
-      select: { date: true },
-      distinct: ['date'],
-    });
+    const d = this.drizzleRead();
+    const rows = (await (d
+      ? d.repository.rollupDates(
+          d.tenantId,
+          dhakaDayDateFromKey(query.startDay),
+          dhakaDayDateFromKey(query.endDay),
+        )
+      : this.prisma.analyticsDailyRollup.findMany({
+          where: {
+            date: {
+              gte: dhakaDayDateFromKey(query.startDay),
+              lte: dhakaDayDateFromKey(query.endDay),
+            },
+          },
+          select: { date: true },
+          distinct: ['date'],
+        }))) as any;
     const covered = new Set(
       rows.map((r: any) =>
         r.date instanceof Date

@@ -8,6 +8,8 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ConsoleAuthModeGuard } from '../auth/console-auth-mode.guard';
+import { CurrentPlatformUser } from '../auth/current-platform-user.decorator';
+import type { PlatformRequestUser } from '../auth/current-platform-user.decorator';
 import { READ_ROLES, Roles } from '../auth/roles.decorator';
 import { RolesGuard } from '../auth/roles.guard';
 import { AuditQueryService } from './audit-query.service';
@@ -22,18 +24,27 @@ export class AuditController {
 
   @Get()
   @Roles(...READ_ROLES)
-  list(@Query() query: AuditQuery) {
-    return this.audit.list(query);
+  list(
+    @Query() query: AuditQuery,
+    @CurrentPlatformUser() user: PlatformRequestUser,
+  ) {
+    return this.audit.list(query, { id: user.id, role: user.role });
   }
 
   @Get('export')
   @Roles(...EXPORT_ROLES)
-  async export(@Query() query: AuditQuery & { format?: string }) {
+  async export(
+    @Query() query: AuditQuery & { format?: string },
+    @CurrentPlatformUser() user?: PlatformRequestUser,
+  ) {
     const format = (query.format ?? 'csv').toLowerCase();
     if (format !== 'csv' && format !== 'json') {
       throw new BadRequestException('format must be csv or json');
     }
-    const { rows, truncated } = await this.audit.exportRows(query);
+    const { rows, truncated } = await this.audit.exportRows(
+      query,
+      user ? { id: user.id, role: user.role } : undefined,
+    );
     const stamp = new Date()
       .toISOString()
       .replace(/[-:T]/g, '')
@@ -55,7 +66,10 @@ export class AuditController {
 
   @Get(':id')
   @Roles(...READ_ROLES)
-  detail(@Param('id') id: string) {
-    return this.audit.detail(id);
+  detail(
+    @Param('id') id: string,
+    @CurrentPlatformUser() user: PlatformRequestUser,
+  ) {
+    return this.audit.detail(id, { id: user.id, role: user.role });
   }
 }

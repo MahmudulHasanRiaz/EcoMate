@@ -138,6 +138,20 @@ register(({ analytics, browser, init, settings }) => {
         beacon(`https://www.google-analytics.com/g/collect?${q}`);
       }
 
+      // Google Ads pre-purchase conversion (label-gated; sandbox cannot
+      // load gtag.js, so the conversion-tag beacon is used). No label in
+      // EcoMate config = no send; the Purchase label never reaches here.
+      const gaLabelKey = { PageView: 'page_view', ViewContent: 'view_content', AddToCart: 'add_to_cart', InitiateCheckout: 'initiate_checkout', AddPaymentInfo: 'add_payment_info', Search: 'search' }[eventName];
+      const gaLabel = cfg.googleAds?.labels?.[gaLabelKey];
+      const gaId = String(cfg.googleAds?.conversionId || '').replace(/^AW-/i, '');
+      if (gaLabel && /^\d+$/.test(gaId)) {
+        const q = new URLSearchParams({
+          label: gaLabel, guid: 'ON', script: '0', oid: eventId,
+          ...(value ? { value: String(value), currency_code: currency } : {}),
+        });
+        beacon(`https://www.googleadservices.com/pagead/conversion/${gaId}/?${q}`);
+      }
+
       // Server mirror via app server (direct-to-platform there; same event_id).
       if (cfg.appServerUrl) {
         fetch(`${cfg.appServerUrl}/api/pixel-event`, {

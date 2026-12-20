@@ -43,8 +43,21 @@
  * `storeWebhookFailure` delegate) degrades to zeros instead of
  * failing the endpoint.
  */
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import {
+  Inject,
+  Injectable,
+  Logger,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../../database/database.module';
+import type { DatabaseService } from '../../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
+import {
+  StoresDrizzleRepository,
+  storesDrizzleRead,
+} from '../stores-drizzle.repository';
 import { SyncRunService } from '../sync/sync-run.service';
 
 /** Issue codes that count as webhook/ingest health signals. */
@@ -150,9 +163,34 @@ export class StoreWebhookHealthService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly runs: SyncRunService,
-  ) {}
+    // Drizzle read path (packet13f, 'stores.reads'): getHealth
+    // only; evaluateAndAlert (issue upsert) stays Prisma.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new StoresDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly drizzleReads?: StoresDrizzleRepository;
 
   async getHealth(storeId: string): Promise<StoreWebhookHealth> {
+    const now = Date.now();
+    const oneHourAgo = new Date(now - 3600_000);
+    const oneDayAgo = new Date(now - 24 * 3600_000);
+    const drizzle = storesDrizzleRead(this.flags, this.drizzleReads);
+    if (drizzle) {
+      const inputs = await drizzle.repository.webhookHealthInputs(
+        drizzle.tenantId, storeId, oneHourAgo, oneDayAgo, WEBHOOK_ISSUE_CODES,
+      );
+      if (!inputs.store) {
+        throw new NotFoundException(`Store ${storeId} not found`);
+      }
+      return this.shapeHealth(storeId, inputs.store, now, inputs);
+    }
     const store = await this.prisma.store.findUnique({
       where: { id: storeId },
     });
@@ -160,9 +198,6 @@ export class StoreWebhookHealthService {
       throw new NotFoundException(`Store ${storeId} not found`);
     }
     const s = store as any;
-    const now = Date.now();
-    const oneHourAgo = new Date(now - 3600_000);
-    const oneDayAgo = new Date(now - 24 * 3600_000);
 
     const [deliveriesLastHour, deliveriesLast24h, lastDelivery, runsLastHour, lastRun, openIssues, intakeFailures24h, lastIntakeFailure] =
       await Promise.all([
@@ -226,7 +261,35 @@ export class StoreWebhookHealthService {
         this.lastIntakeFailure(storeId),
       ]);
 
-    const ingestTotals = (runsLastHour as any[]).reduce(
+    return this.shapeHealth(storeId, s, now, {
+      deliveriesLastHour,
+      deliveriesLast24h,
+      lastDelivery,
+      runsLastHour,
+      lastRun,
+      openIssues,
+      intakeFailures24h,
+      lastIntakeFailure,
+    });
+  }
+
+  /** Shared getHealth shaping for both paths (packet13f). */
+  private shapeHealth(
+    storeId: string,
+    s: any,
+    now: number,
+    inputs: {
+      deliveriesLastHour: number;
+      deliveriesLast24h: number;
+      lastDelivery: any;
+      runsLastHour: any[];
+      lastRun: any;
+      openIssues: any[];
+      intakeFailures24h: number;
+      lastIntakeFailure: any;
+    },
+  ): StoreWebhookHealth {
+    const ingestTotals = (inputs.runsLastHour as any[]).reduce(
       (acc, r) => ({
         created: acc.created + (r.createdCount ?? 0),
         updated: acc.updated + (r.updatedCount ?? 0),
@@ -245,14 +308,14 @@ export class StoreWebhookHealthService {
     const alertTriggered =
       failureRate !== null && failureRate >= threshold;
 
-    const lastDeliveryAt = (lastDelivery as any)?.firstSeenAt ?? null;
+    const lastDeliveryAt = (inputs.lastDelivery as any)?.firstSeenAt ?? null;
     const intake = {
-      openLast24h: intakeFailures24h,
-      lastSeenAt: (lastIntakeFailure as any)?.lastSeenAt ?? null,
-      lastReason: (lastIntakeFailure as any)?.reason ?? null,
+      openLast24h: inputs.intakeFailures24h,
+      lastSeenAt: (inputs.lastIntakeFailure as any)?.lastSeenAt ?? null,
+      lastReason: (inputs.lastIntakeFailure as any)?.reason ?? null,
     };
     const hooks = this.hookStatus(
-      (openIssues as any[]).length > 0,
+      (inputs.openIssues as any[]).length > 0,
       intake.openLast24h > 0,
       lastDeliveryAt ? new Date(lastDeliveryAt).getTime() : null,
       now,
@@ -266,10 +329,10 @@ export class StoreWebhookHealthService {
       healthState: String(s.healthState ?? 'DISCONNECTED'),
       lastHealthCheckAt: s.lastHealthCheckAt ?? null,
       deliveries: {
-        lastHour: deliveriesLastHour,
-        last24h: deliveriesLast24h,
+        lastHour: inputs.deliveriesLastHour,
+        last24h: inputs.deliveriesLast24h,
         lastSeenAt: lastDeliveryAt,
-        lastTopic: (lastDelivery as any)?.topic ?? null,
+        lastTopic: (inputs.lastDelivery as any)?.topic ?? null,
       },
       ingest: {
         lastHour: {
@@ -277,19 +340,19 @@ export class StoreWebhookHealthService {
           ...ingestTotals,
           failureRate,
         },
-        lastRun: lastRun
+        lastRun: inputs.lastRun
           ? {
-              id: (lastRun as any).id,
-              status: String((lastRun as any).status),
-              startedAt: (lastRun as any).startedAt,
-              finishedAt: (lastRun as any).finishedAt ?? null,
-              failedCount: (lastRun as any).failedCount ?? 0,
+              id: (inputs.lastRun as any).id,
+              status: String((inputs.lastRun as any).status),
+              startedAt: (inputs.lastRun as any).startedAt,
+              finishedAt: (inputs.lastRun as any).finishedAt ?? null,
+              failedCount: (inputs.lastRun as any).failedCount ?? 0,
             }
           : null,
       },
       issues: {
-        openCount: (openIssues as any[]).length,
-        recent: (openIssues as any[]).map((i) => ({
+        openCount: (inputs.openIssues as any[]).length,
+        recent: (inputs.openIssues as any[]).map((i) => ({
           code: i.code,
           message: i.message,
           occurrences: i.occurrences,
@@ -301,6 +364,7 @@ export class StoreWebhookHealthService {
       alert: { triggered: alertTriggered, threshold, minVolume },
     };
   }
+
 
   /**
    * Failure-rate alert (J-12): structured log + ONE upserted issue row

@@ -30,6 +30,7 @@ import {
   SHOPIFY_API_VERSION,
   SHOPIFY_WEBHOOK_TOPICS,
   ShopifyProvider,
+  extractShopifyBuyerIp,
   shopifyExcerpt,
   shopifyFieldToPayload,
   shopifyImageSrcHash,
@@ -1525,9 +1526,71 @@ describe('ShopifyProvider live HTTP (P9)', () => {
         page: 1,
         pageSize: 10,
       });
-      for (const field of ['shipping_address', 'billing_address', 'note', 'shipping_lines']) {
+      for (const field of [
+        'shipping_address',
+        'billing_address',
+        'note',
+        'shipping_lines',
+        // Buyer IP + attribution parity with webhook payloads.
+        'browser_ip',
+        'client_details',
+        'note_attributes',
+      ]) {
         expect(seen).toContain(field);
       }
+    });
+
+    it('extractShopifyBuyerIp: browser_ip, client_details fallback, invalid rejected', () => {
+      expect(extractShopifyBuyerIp({ browser_ip: '203.0.113.9' })).toBe(
+        '203.0.113.9',
+      );
+      expect(
+        extractShopifyBuyerIp({
+          browser_ip: null,
+          client_details: { browser_ip: '198.51.100.2', user_agent: 'x' },
+        }),
+      ).toBe('198.51.100.2');
+      expect(extractShopifyBuyerIp({ browser_ip: '::ffff:192.0.2.5' })).toBe(
+        '192.0.2.5',
+      );
+      expect(
+        extractShopifyBuyerIp({ browser_ip: '2001:db8::1' }),
+      ).toBe('2001:db8::1');
+      expect(extractShopifyBuyerIp({ browser_ip: '999.1.1.1' })).toBeUndefined();
+      expect(extractShopifyBuyerIp({ browser_ip: 'not-an-ip' })).toBeUndefined();
+      expect(extractShopifyBuyerIp({})).toBeUndefined();
+      expect(extractShopifyBuyerIp(null)).toBeUndefined();
+    });
+
+    it('fetchOrders annotates buyerIp for normalize/ingest', async () => {
+      const mock = new MockFetch();
+      mockShopifyTokenEndpoint(mock);
+      mock.setFallback((url) => {
+        if (url.includes('/orders.json?')) {
+          return jsonResponse(200, {
+            orders: [
+              {
+                id: 5001,
+                line_items: [],
+                client_details: { browser_ip: '203.0.113.7' },
+              },
+              { id: 5002, line_items: [] },
+            ],
+          });
+        }
+        return jsonResponse(200, {});
+      });
+      const { orders } = await new ShopifyProvider(mock.fetch).fetchOrders(
+        STORE(),
+        {
+          since: new Date('2026-09-20T00:00:00.000Z'),
+          until: new Date('2026-09-24T00:00:00.000Z'),
+          page: 1,
+          pageSize: 10,
+        },
+      );
+      expect((orders[0] as any).buyerIp).toBe('203.0.113.7');
+      expect((orders[1] as any).buyerIp).toBeUndefined();
     });
 
     it('markIngestedOrder tags EcoMate, preserving existing tags', async () => {

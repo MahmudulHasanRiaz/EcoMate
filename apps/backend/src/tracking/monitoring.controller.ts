@@ -1,4 +1,11 @@
-import { BadRequestException, Controller, Get, Query } from '@nestjs/common';
+import {
+  BadRequestException,
+  Controller,
+  Get,
+  Inject,
+  Optional,
+  Query,
+} from '@nestjs/common';
 import { RequiresFeature } from '@ecomate/feature-flags';
 import { Roles } from '../common/decorators/roles.decorator';
 import { PrismaService } from '../prisma/prisma.service';
@@ -10,6 +17,14 @@ import {
   buildPresetRange,
 } from './dto/monitoring.dto';
 import { dhakaDateString } from '../common/utils/dhaka-time';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+} from '../database/flags';
+import { TrackingDrizzleRepository } from './tracking-drizzle.repository';
+import { selectTrackingReads } from './tracking-drizzle-selection';
 
 /** Ops-dashboard window cap: a week back, anything more is a misconfigured query. */
 const MAX_HOURS = 168;
@@ -29,10 +44,25 @@ const MAX_LIMIT = 100;
 @Roles('admin')
 @RequiresFeature('admin_tracking')
 export class MonitoringController {
+  private readonly drizzleReads?: TrackingDrizzleRepository;
+
+  /**
+   * DatabaseService/ClosureFlagsService optional (appended last,
+   * fail-to-Prisma) — only the timeline read rides the
+   * 'tracking.reads' closure. See tracking-drizzle-selection.ts.
+   */
   constructor(
     private readonly monitoring: MonitoringService,
     private readonly prisma: PrismaService,
-  ) {}
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new TrackingDrizzleRepository(database)
+      : undefined;
+  }
 
   /**
    * Resolve the date range from query parameters.
@@ -288,6 +318,10 @@ export class MonitoringController {
   @Get('timeline')
   async timeline(@Query('eventId') eventId?: string) {
     if (!eventId) throw new BadRequestException('eventId is required');
+    const drizzle = selectTrackingReads(this.flags, this.drizzleReads);
+    if (drizzle) {
+      return drizzle.repository.timeline(drizzle.tenantId, eventId);
+    }
     const snapshot = await this.prisma.trackingSnapshot.findFirst({
       where: { eventId },
       select: { id: true, eventType: true },

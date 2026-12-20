@@ -1,4 +1,5 @@
 import { Controller, Get, Query, UseGuards } from '@nestjs/common';
+import { CurrentPlatformUser } from '../auth/current-platform-user.decorator';
 import { ConsoleAuthModeGuard } from '../auth/console-auth-mode.guard';
 import { READ_ROLES, Roles } from '../auth/roles.decorator';
 import { RolesGuard } from '../auth/roles.guard';
@@ -18,10 +19,14 @@ export class MetricsController {
    */
   @Get('overview')
   @Roles(...READ_ROLES)
-  overview(@Query('window') window?: string) {
+  overview(
+    @Query('window') window?: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
     const days = window === undefined ? undefined : Number(window);
     return this.metrics.overview(
       days === undefined || Number.isFinite(days) ? days : undefined,
+      user,
     );
   }
 }

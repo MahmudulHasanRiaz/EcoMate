@@ -6,6 +6,24 @@ import {
   Optional,
 } from '@nestjs/common';
 import { DomainConfigService } from '../config/domain-config.service';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+  mintSystemContext,
+  type PlatformClosureKey,
+  type PlatformPurpose,
+} from '../database';
+import {
+  applyTlsProbeResults,
+  type TlsProbeApplyInput,
+} from './jobs.writes.drizzle';
+import {
+  jobsReadsEnabled,
+  runJobsRead,
+  tlsDomains,
+} from './jobs.reads.drizzle';
 import { AlertsService } from '../observability/alerts.service';
 import { MetricsService } from '../observability/metrics.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
@@ -104,7 +122,79 @@ export class TlsHealthService implements OnModuleInit, OnModuleDestroy {
     @Optional() private readonly alerts?: AlertsService,
     @Optional() private readonly metrics?: MetricsService,
     @Optional() private readonly prober: TlsProber = new NodeTlsProber(),
+    // Platform P5-D dual-path (flag OFF = Prisma byte-identical).
+    // Optional for direct-construction specs; Nest injects via
+    // JobsModule's PlatformDatabaseModule + ClosureFlagsModule.
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
+
+  // Platform P9-A: domain scan dual-path under jobs.reads
+  // (registered, flag OFF = Prisma; snapshot guard fail-to-Prisma).
+  private readsEnabled(): boolean {
+    return jobsReadsEnabled({
+      platformDb: this.platformDb,
+      closureFlags: this.closureFlags,
+    });
+  }
+
+  // Coordinator integration (P5-D): register 'jobs.writes' +
+  // PLATFORM_DRIZZLE_CLOSURE_JOBS_WRITES env pass-throughs OFF and
+  // purpose 'jobs.write' (NO operator roles — system-only; default
+  // operationClass 'write'; context.ts allowlist ['write']). Casts
+  // drop once registered; pre-registration the flag fails to Prisma
+  // in production and the purpose mint throws.
+  private writesEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags?.isEnabled('jobs.writes' as PlatformClosureKey)
+    );
+  }
+
+  /** Transition bookkeeping + ops alert (shared by both paths). */
+  private async recordTransition(
+    result: TlsHealthRunResult,
+    domain: { host: string; tlsStatus: string | null },
+    next: TlsStatusValue,
+    probe: TlsProbeResult,
+  ): Promise<void> {
+    result.transitions.push({
+      host: domain.host,
+      from: domain.tlsStatus,
+      to: next,
+    });
+    this.logger.log(
+      `TLS status ${domain.host}: ${domain.tlsStatus ?? 'PENDING'} -> ${next} ` +
+        `(expiryDays=${probe.expiryDays ?? '?'}, http=${probe.httpStatus ?? '?'})`,
+    );
+    if (
+      next === 'EXPIRING_SOON' ||
+      next === 'EXPIRED' ||
+      next === 'UNREACHABLE'
+    ) {
+      const attempt = await this.alerts?.sendAlert({
+        kind: `tls-${domain.host}`,
+        subject:
+          next === 'EXPIRING_SOON'
+            ? `TLS certificate for ${domain.host} expires in ${probe.expiryDays} day(s)`
+            : next === 'EXPIRED'
+              ? `TLS certificate for ${domain.host} has EXPIRED`
+              : `Custom domain ${domain.host} is UNREACHABLE`,
+        text:
+          `Domain: ${domain.host}\n` +
+          `Status: ${next}\n` +
+          `Certificate expires: ${probe.expiresAt ?? 'unknown'} ` +
+          `(${probe.expiryDays ?? '?'} days)\n` +
+          `TLS error: ${probe.tlsError ?? 'none'}\n` +
+          `HTTP status: ${probe.httpStatus ?? 'none'} (${probe.httpError ?? 'no error'})\n`,
+      });
+      if (attempt?.sent) result.alertsSent += 1;
+    }
+  }
 
   onModuleInit(): void {
     if (process.env.TLS_PROBE_ENABLED === 'false') {
@@ -187,15 +277,33 @@ export class TlsHealthService implements OnModuleInit, OnModuleDestroy {
       errors: [],
     };
     try {
-      const domains = await this.prisma.tenantDomain.findMany({
-        where: {
-          type: 'CUSTOM',
-          status: { in: ['VERIFIED', 'ACTIVE'] },
-        },
-        select: { id: true, host: true, tlsStatus: true },
-      });
+      const domains = this.readsEnabled()
+        ? await runJobsRead(
+            { platformDb: this.platformDb, closureFlags: this.closureFlags },
+            'tls-health',
+            (tx) => tlsDomains(tx),
+          )
+        : await this.prisma.tenantDomain.findMany({
+            where: {
+              type: 'CUSTOM',
+              status: { in: ['VERIFIED', 'ACTIVE'] },
+            },
+            select: { id: true, host: true, tlsStatus: true },
+          });
       result.domainsChecked = domains.length;
       const alertDays = this.expiryAlertDays();
+      // jobs.writes dual-path: probes (external) run first with no
+      // tx open; intents apply in one tx + one D1 audit row after
+      // the loop (see jobs.writes.drizzle.ts header). Flag OFF =
+      // Prisma per-domain update + alert, byte-identical.
+      const sqlWrites = this.writesEnabled();
+      const pending: Array<{
+        input: TlsProbeApplyInput;
+        domain: (typeof domains)[number];
+        next: TlsStatusValue;
+        probe: TlsProbeResult;
+        changed: boolean;
+      }> = [];
       for (const domain of domains) {
         try {
           const probe = await this.prober.probe(domain.host);
@@ -205,43 +313,26 @@ export class TlsHealthService implements OnModuleInit, OnModuleDestroy {
             probe.ok,
             probe.expiryDays,
           );
-          if ((domain.tlsStatus ?? 'PENDING') !== next) {
+          const changed = (domain.tlsStatus ?? 'PENDING') !== next;
+          if (sqlWrites) {
+            pending.push({
+              input: {
+                id: domain.id,
+                host: domain.host,
+                tlsStatus: changed ? next : undefined,
+                checkedAt: new Date(),
+              },
+              domain,
+              next,
+              probe,
+              changed,
+            });
+          } else if (changed) {
             await this.prisma.tenantDomain.update({
               where: { id: domain.id },
               data: { tlsStatus: next, lastCheckedAt: new Date() },
             });
-            result.transitions.push({
-              host: domain.host,
-              from: domain.tlsStatus,
-              to: next,
-            });
-            this.logger.log(
-              `TLS status ${domain.host}: ${domain.tlsStatus ?? 'PENDING'} -> ${next} ` +
-                `(expiryDays=${probe.expiryDays ?? '?'}, http=${probe.httpStatus ?? '?'})`,
-            );
-            if (
-              next === 'EXPIRING_SOON' ||
-              next === 'EXPIRED' ||
-              next === 'UNREACHABLE'
-            ) {
-              const attempt = await this.alerts?.sendAlert({
-                kind: `tls-${domain.host}`,
-                subject:
-                  next === 'EXPIRING_SOON'
-                    ? `TLS certificate for ${domain.host} expires in ${probe.expiryDays} day(s)`
-                    : next === 'EXPIRED'
-                      ? `TLS certificate for ${domain.host} has EXPIRED`
-                      : `Custom domain ${domain.host} is UNREACHABLE`,
-                text:
-                  `Domain: ${domain.host}\n` +
-                  `Status: ${next}\n` +
-                  `Certificate expires: ${probe.expiresAt ?? 'unknown'} ` +
-                  `(${probe.expiryDays ?? '?'} days)\n` +
-                  `TLS error: ${probe.tlsError ?? 'none'}\n` +
-                  `HTTP status: ${probe.httpStatus ?? 'none'} (${probe.httpError ?? 'no error'})\n`,
-              });
-              if (attempt?.sent) result.alertsSent += 1;
-            }
+            await this.recordTransition(result, domain, next, probe);
           } else {
             await this.prisma.tenantDomain.update({
               where: { id: domain.id },
@@ -253,6 +344,79 @@ export class TlsHealthService implements OnModuleInit, OnModuleDestroy {
             error instanceof Error ? error.message : String(error);
           result.errors.push(`${domain.host}: ${message}`);
           this.logger.error(`TLS probe failed for ${domain.host}: ${message}`);
+        }
+      }
+      if (sqlWrites && pending.length > 0) {
+        try {
+          const applied = await this.platformDb!.withPlatform(
+            mintSystemContext({
+              job: 'tls-health',
+              purpose: 'jobs.write' as PlatformPurpose,
+              operationClass: 'write',
+            }),
+            (tx) =>
+              applyTlsProbeResults(
+                tx,
+                pending.map((entry) => entry.input),
+              ),
+            {
+              audit: (r) => ({
+                action: 'jobs.tls-health.apply',
+                entity: 'TenantDomain',
+                entityId: null,
+                after: {
+                  applied: r.applied.length,
+                  missing: r.missing.map((entry) => entry.host),
+                  transitions: pending
+                    .filter(
+                      (entry) =>
+                        entry.changed &&
+                        r.applied.some((a) => a.id === entry.input.id),
+                    )
+                    .map((entry) => ({
+                      host: entry.domain.host,
+                      from: entry.domain.tlsStatus,
+                      to: entry.next,
+                    })),
+                },
+              }),
+            },
+          );
+          const missingIds = new Set(applied.missing.map((m) => m.id));
+          for (const entry of pending) {
+            if (missingIds.has(entry.input.id)) {
+              const message = 'TLS domain row no longer exists';
+              result.errors.push(`${entry.domain.host}: ${message}`);
+              this.logger.error(
+                `TLS probe failed for ${entry.domain.host}: ${message}`,
+              );
+            } else if (entry.changed) {
+              try {
+                await this.recordTransition(
+                  result,
+                  entry.domain,
+                  entry.next,
+                  entry.probe,
+                );
+              } catch (error) {
+                const message =
+                  error instanceof Error ? error.message : String(error);
+                result.errors.push(`${entry.domain.host}: ${message}`);
+                this.logger.error(
+                  `TLS probe failed for ${entry.domain.host}: ${message}`,
+                );
+              }
+            }
+          }
+        } catch (error) {
+          const message =
+            error instanceof Error ? error.message : String(error);
+          for (const entry of pending) {
+            result.errors.push(`${entry.domain.host}: ${message}`);
+            this.logger.error(
+              `TLS probe failed for ${entry.domain.host}: ${message}`,
+            );
+          }
         }
       }
 

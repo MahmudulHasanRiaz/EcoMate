@@ -14,6 +14,13 @@ import { mapCourierReturnSignal, mapSteadfastReturnStatus } from './courier-stat
 import { normalizeInvoiceForCompare } from './courier-settle-guard';
 import { impliesPickup } from '../dispatch/dispatch-timestamps';
 import { ReturnsService } from '../returns/returns.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  CourierManagerDrizzleRepository,
+  selectCourierManagerDrizzle,
+} from './courier-manager-drizzle.repository';
 
 const ORDER_TRANSITIONS: Record<string, string[]> = {
   'Pending': ['Payment Pending', 'Hold', 'Confirmed', 'Cancelled'],
@@ -260,6 +267,8 @@ const REDX_DISPATCH_TO_ORDER: Record<string, string | null> = {
 export class CourierWebhookService {
   private readonly logger = new Logger(CourierWebhookService.name);
 
+  private readonly drizzleRepo?: CourierManagerDrizzleRepository;
+
   constructor(
     private readonly prisma: PrismaService,
     @Inject(forwardRef(() => OrdersService))
@@ -268,7 +277,22 @@ export class CourierWebhookService {
     private readonly cancelReturnStock: CancelReturnStockService,
     @Optional() private readonly codMismatch?: CodMismatchService,
     @Optional() private readonly returns?: ReturnsService,
-  ) {}
+    // 'courier-manager.reads' dual-path (packet11-C reads only:
+    // order/dispatch resolution + probes; every status/money
+    // write stays Prisma). See courier-manager-drizzle.repository.ts.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleRepo = database
+      ? new CourierManagerDrizzleRepository(database)
+      : undefined;
+  }
+
+  private drizzle() {
+    return selectCourierManagerDrizzle(this.drizzleRepo, this.flags);
+  }
 
   /**
    * Task 4 status discipline: malformed payloads throw 400, unknown
@@ -458,14 +482,22 @@ export class CourierWebhookService {
     consignmentId: string,
     body: Record<string, unknown>,
   ) {
-    const prev = await this.prisma.dispatch.findFirst({
-      where: {
-        orderId,
-        courier: 'steadfast' as any,
-        consignmentId,
-      },
-      select: { id: true, status: true },
-    });
+    const drizzlePrev = this.drizzle();
+    const prev = drizzlePrev
+      ? await drizzlePrev.repository.dispatchByOrderConsignment(
+          drizzlePrev.tenantId,
+          orderId,
+          'steadfast',
+          consignmentId,
+        )
+      : await this.prisma.dispatch.findFirst({
+          where: {
+            orderId,
+            courier: 'steadfast' as any,
+            consignmentId,
+          },
+          select: { id: true, status: true },
+        });
     if (prev) {
       await this.prisma.dispatch.update({
         where: { id: prev.id },
@@ -515,13 +547,20 @@ export class CourierWebhookService {
       data: { courierStatus: 'unknown', courierService: 'steadfast' },
     });
 
-    const existing = await this.prisma.dispatch.findFirst({
-      where: {
-        courier: 'steadfast' as any,
-        consignmentId,
-      },
-      select: { id: true },
-    });
+    const drizzleExisting = this.drizzle();
+    const existing = drizzleExisting
+      ? await drizzleExisting.repository.dispatchByConsignment(
+          drizzleExisting.tenantId,
+          'steadfast',
+          consignmentId,
+        )
+      : await this.prisma.dispatch.findFirst({
+          where: {
+            courier: 'steadfast' as any,
+            consignmentId,
+          },
+          select: { id: true },
+        });
     if (existing) {
       await this.prisma.dispatch.update({
         where: { id: (existing as any).id },
@@ -581,7 +620,15 @@ export class CourierWebhookService {
     // Address change → merge into the order-owned shippingAddress snapshot.
     const addressKey = changed.find((k) => ['cus_address', 'recipient_address', 'address'].includes(k));
     if (addressKey && values[addressKey] != null) {
-      const full = await this.prisma.order.findFirst({ where: { id: (order as any).id } });
+      const drizzleFull = this.drizzle();
+      const full = drizzleFull
+        ? await drizzleFull.repository.orderShippingAddress(
+            drizzleFull.tenantId,
+            (order as any).id,
+          )
+        : await this.prisma.order.findFirst({
+            where: { id: (order as any).id },
+          });
       const existingAddr = (full as any)?.shippingAddress;
       const base =
         typeof existingAddr === 'object' && existingAddr !== null ? existingAddr : {};
@@ -598,10 +645,17 @@ export class CourierWebhookService {
     const codKey = changed.find((k) => ['cod_amount', 'cod', 'collectable_amount'].includes(k));
     if (codKey && values[codKey] != null && !Number.isNaN(Number(values[codKey]))) {
       if (consignmentId) {
-        const dispatch = await this.prisma.dispatch.findFirst({
-          where: { courier: 'steadfast' as any, consignmentId },
-          select: { id: true },
-        });
+        const drizzleDispatch = this.drizzle();
+        const dispatch = drizzleDispatch
+          ? await drizzleDispatch.repository.dispatchByConsignment(
+              drizzleDispatch.tenantId,
+              'steadfast',
+              consignmentId,
+            )
+          : await this.prisma.dispatch.findFirst({
+              where: { courier: 'steadfast' as any, consignmentId },
+              select: { id: true },
+            });
         if (dispatch) {
           await this.prisma.dispatch.update({
             where: { id: (dispatch as any).id },
@@ -1014,23 +1068,41 @@ export class CourierWebhookService {
     consignmentId: string,
     invoice?: string,
   ): Promise<{ id: string } | null> {
-    const direct = await this.prisma.order.findFirst({
-      where: { courierConsignmentId: consignmentId, trashedAt: null },
-    });
+    const drizzle = this.drizzle();
+    const direct = drizzle
+      ? await drizzle.repository.orderByConsignmentId(
+          drizzle.tenantId,
+          consignmentId,
+          true,
+        )
+      : await this.prisma.order.findFirst({
+          where: { courierConsignmentId: consignmentId, trashedAt: null },
+        });
     if (direct) return direct;
 
-    const dispatch = await this.prisma.dispatch.findFirst({
-      where: {
-        courier: 'steadfast' as any,
-        consignmentId,
-        order: { trashedAt: null },
-      },
-      select: { orderId: true },
-    });
+    const dispatch = drizzle
+      ? await drizzle.repository.dispatchOrderId(
+          drizzle.tenantId,
+          'steadfast',
+          consignmentId,
+        )
+      : await this.prisma.dispatch.findFirst({
+          where: {
+            courier: 'steadfast' as any,
+            consignmentId,
+            order: { trashedAt: null },
+          },
+          select: { orderId: true },
+        });
     if (dispatch?.orderId) {
-      const viaDispatch = await this.prisma.order.findFirst({
-        where: { id: dispatch.orderId },
-      });
+      const viaDispatch = drizzle
+        ? await drizzle.repository.orderById(
+            drizzle.tenantId,
+            dispatch.orderId,
+          )
+        : await this.prisma.order.findFirst({
+            where: { id: dispatch.orderId },
+          });
       if (viaDispatch && !viaDispatch.trashedAt) return viaDispatch;
     }
 
@@ -1068,50 +1140,73 @@ export class CourierWebhookService {
     // compare the cut form (dispatch sends the truncated invoice, so this
     // matches what the courier holds).
     const cutId = normalizeInvoiceForCompare(invoice);
-    const original = await this.prisma.order.findFirst({
-      where: {
-        displayId: cutId,
-        courierService: courier as any,
-        trashedAt: null,
-      },
-    });
+    const drizzle = this.drizzle();
+    const original = drizzle
+      ? await drizzle.repository.orderByDisplayId(drizzle.tenantId, cutId, {
+          trashedNull: true,
+          courierService: courier,
+        })
+      : await this.prisma.order.findFirst({
+          where: {
+            displayId: cutId,
+            courierService: courier as any,
+            trashedAt: null,
+          },
+        });
     if (!original) return null;
 
     // Only a dispatch WITH a consignment counts as "the original's own
     // booking is linked" — a manual row with a NULL consignment is still
     // waiting for its own booking and must not divert the original's
     // consignment to an exchange.
-    const originalDispatchCount = await this.prisma.dispatch.count({
-      where: {
-        orderId: original.id,
-        courier: courier as any,
-        consignmentId: { not: null },
-      },
-    });
-
-    if (exchangeSignal || originalDispatchCount > 0) {
-      const exchanges = await this.prisma.order.findMany({
-        where: {
-          kind: 'EXCHANGE',
-          exchangeOfOrderId: original.id,
-          trashedAt: null,
-          status: {
-            name: { notIn: ['Delivered', 'Cancelled', 'Returned', 'Return Pending'] },
-          },
-        },
-        orderBy: { createdAt: 'desc' },
-      });
-      for (const ex of exchanges) {
-        // An exchange whose only dispatch row is a manual NULL-consignment
-        // row is still unbooked — the incoming consignment is its booking
-        // (fillManualDispatchIdentifiers completes that row downstream).
-        const exDispatchCount = await this.prisma.dispatch.count({
+    const originalDispatchCount = drizzle
+      ? await drizzle.repository.dispatchCountWithConsignment(
+          drizzle.tenantId,
+          original.id,
+          courier,
+        )
+      : await this.prisma.dispatch.count({
           where: {
-            orderId: ex.id,
+            orderId: original.id,
             courier: courier as any,
             consignmentId: { not: null },
           },
         });
+
+    if (exchangeSignal || originalDispatchCount > 0) {
+      const exchanges = drizzle
+        ? await drizzle.repository.exchangeOrders(
+            drizzle.tenantId,
+            original.id,
+          )
+        : await this.prisma.order.findMany({
+            where: {
+              kind: 'EXCHANGE',
+              exchangeOfOrderId: original.id,
+              trashedAt: null,
+              status: {
+                name: { notIn: ['Delivered', 'Cancelled', 'Returned', 'Return Pending'] },
+              },
+            },
+            orderBy: { createdAt: 'desc' },
+          });
+      for (const ex of exchanges) {
+        // An exchange whose only dispatch row is a manual NULL-consignment
+        // row is still unbooked — the incoming consignment is its booking
+        // (fillManualDispatchIdentifiers completes that row downstream).
+        const exDispatchCount = drizzle
+          ? await drizzle.repository.dispatchCountWithConsignment(
+              drizzle.tenantId,
+              ex.id,
+              courier,
+            )
+          : await this.prisma.dispatch.count({
+              where: {
+                orderId: ex.id,
+                courier: courier as any,
+                consignmentId: { not: null },
+              },
+            });
         if (exDispatchCount === 0) return ex;
       }
     }
@@ -1153,15 +1248,21 @@ export class CourierWebhookService {
   }
 
   private async resolveCancelledStatus(orderId: string): Promise<string> {
-    const hasProgress = await this.prisma.dispatch.findFirst({
-      where: {
-        orderId,
-        // Task 3 (owner-locked F7): ASSIGNED_TO_HUB counts as progress (the
-        // parcel reached the last-mile hub → cancel becomes RETURN_PENDING);
-        // PICKUP_FAILED counts as NO progress (pickup never happened).
-        status: { in: ['HANDED_OVER', 'PICKED_UP', 'IN_TRANSIT', 'ASSIGNED_TO_HUB', 'ASSIGNED_TO_RIDER', 'DELIVERED', 'PARTIAL'] },
-      },
-    });
+    // Task 3 (owner-locked F7): ASSIGNED_TO_HUB counts as progress (the
+    // parcel reached the last-mile hub → cancel becomes RETURN_PENDING);
+    // PICKUP_FAILED counts as NO progress (pickup never happened).
+    const drizzleProgress = this.drizzle();
+    const hasProgress = drizzleProgress
+      ? await drizzleProgress.repository.hasProgressDispatch(
+          drizzleProgress.tenantId,
+          orderId,
+        )
+      : await this.prisma.dispatch.findFirst({
+          where: {
+            orderId,
+            status: { in: ['HANDED_OVER', 'PICKED_UP', 'IN_TRANSIT', 'ASSIGNED_TO_HUB', 'ASSIGNED_TO_RIDER', 'DELIVERED', 'PARTIAL'] },
+          },
+        });
     return hasProgress ? 'RETURN_PENDING' : 'CANCELLED';
   }
 
@@ -1178,16 +1279,29 @@ export class CourierWebhookService {
     trackingCode?: string,
   ): Promise<void> {
     if (!consignmentId) return;
-    const owned = await this.prisma.dispatch.findFirst({
-      where: { courier: courier as any, consignmentId },
-      select: { id: true },
-    });
+    const drizzleFill = this.drizzle();
+    const owned = drizzleFill
+      ? await drizzleFill.repository.dispatchByConsignment(
+          drizzleFill.tenantId,
+          courier,
+          consignmentId,
+        )
+      : await this.prisma.dispatch.findFirst({
+          where: { courier: courier as any, consignmentId },
+          select: { id: true },
+        });
     if (owned) return;
-    const manual = await this.prisma.dispatch.findFirst({
-      where: { orderId, courier: courier as any, consignmentId: null },
-      orderBy: { createdAt: 'asc' },
-      select: { id: true },
-    });
+    const manual = drizzleFill
+      ? await drizzleFill.repository.manualDispatchForOrder(
+          drizzleFill.tenantId,
+          orderId,
+          courier,
+        )
+      : await this.prisma.dispatch.findFirst({
+          where: { orderId, courier: courier as any, consignmentId: null },
+          orderBy: { createdAt: 'asc' },
+          select: { id: true },
+        });
     if (!manual) return;
     await this.prisma.dispatch.update({
       where: { id: manual.id },
@@ -1222,8 +1336,14 @@ export class CourierWebhookService {
     // re-delivery is a NEW consignment with its own dispatch row.
     // Return-family events are never blocked by delivery states — the
     // asymmetry is deliberate and deterministic.
-    const existing =
-      typeof this.prisma.dispatch.findUnique === 'function'
+    const drizzleUpsert = this.drizzle();
+    const existing = drizzleUpsert
+      ? await drizzleUpsert.repository.dispatchByConsignment(
+          drizzleUpsert.tenantId,
+          courier,
+          consignmentId,
+        )
+      : typeof this.prisma.dispatch.findUnique === 'function'
         ? await this.prisma.dispatch.findFirst({
             where: {
                courier: courier as any, consignmentId ,
@@ -1300,10 +1420,16 @@ export class CourierWebhookService {
     targetName: string,
     opts?: { confirmedPartial?: boolean; courier?: string },
   ) {
-    const order = await this.prisma.order.findFirst({
-      where: { id: orderId },
-      include: { status: true },
-    });
+    const drizzleAdvance = this.drizzle();
+    const order = drizzleAdvance
+      ? await drizzleAdvance.repository.orderWithStatusName(
+          drizzleAdvance.tenantId,
+          orderId,
+        )
+      : await this.prisma.order.findFirst({
+          where: { id: orderId },
+          include: { status: true },
+        });
     if (!order || order.trashedAt) return;
 
     // Task 5 (Fix 9, owner-locked Rule 15.4): the ONLY automated Partial →
@@ -1356,8 +1482,12 @@ export class CourierWebhookService {
     // from even attempting (and stepping toward) the transition.
     if (targetName === 'Delivered') {
       const db = this.prisma as any;
-      const openReturn =
-        typeof db?.return?.findFirst === 'function'
+      const openReturn = drizzleAdvance
+        ? await drizzleAdvance.repository.openReturnForOrder(
+            drizzleAdvance.tenantId,
+            orderId,
+          )
+        : typeof db?.return?.findFirst === 'function'
           ? await db.return.findFirst({
               where: { orderId, status: { not: 'CLOSED' } },
               select: { id: true },
@@ -1383,9 +1513,14 @@ export class CourierWebhookService {
     if (currentIdx < 0 || targetIdx < 0) return;
     if (currentIdx >= targetIdx) return;
 
-    const targetStatus = await this.prisma.orderStatus.findFirst({
-      where: { name: targetName },
-    });
+    const targetStatus = drizzleAdvance
+      ? await drizzleAdvance.repository.orderStatusByName(
+          drizzleAdvance.tenantId,
+          targetName,
+        )
+      : await this.prisma.orderStatus.findFirst({
+          where: { name: targetName },
+        });
     if (!targetStatus) return;
 
     try {
@@ -1424,14 +1559,24 @@ export class CourierWebhookService {
 
     const path = this.findTransitionPath(order.status.name, targetName);
     for (const step of path) {
-      const current = await this.prisma.order.findFirst({
-        where: { id: orderId },
-        include: { status: true },
-      });
+      const current = drizzleAdvance
+        ? await drizzleAdvance.repository.orderWithStatusName(
+            drizzleAdvance.tenantId,
+            orderId,
+          )
+        : await this.prisma.order.findFirst({
+            where: { id: orderId },
+            include: { status: true },
+          });
       if (!current || current.status.name === targetName) break;
-      const stepStatus = await this.prisma.orderStatus.findFirst({
-        where: { name: step },
-      });
+      const stepStatus = drizzleAdvance
+        ? await drizzleAdvance.repository.orderStatusByName(
+            drizzleAdvance.tenantId,
+            step,
+          )
+        : await this.prisma.orderStatus.findFirst({
+            where: { name: step },
+          });
       if (!stepStatus) continue;
       const allowed = ORDER_TRANSITIONS[current.status.name] || [];
       if (!allowed.includes(step)) continue;
@@ -1476,9 +1621,16 @@ export class CourierWebhookService {
     status: string,
     extra?: Record<string, unknown>,
   ) {
-    const order = await this.prisma.order.findFirst({
-      where: { id: orderId, trashedAt: null },
-    });
+    const drizzleTimeline = this.drizzle();
+    const order = drizzleTimeline
+      ? await drizzleTimeline.repository.orderTimeline(
+          drizzleTimeline.tenantId,
+          orderId,
+          true,
+        )
+      : await this.prisma.order.findFirst({
+          where: { id: orderId, trashedAt: null },
+        });
     if (!order) return;
     const entry: Record<string, unknown> = {
       type: 'courier',
@@ -1594,13 +1746,20 @@ export class CourierWebhookService {
         data: { courierStatus: event, courierService: 'pathao' },
       });
 
-      const existing = await this.prisma.dispatch.findFirst({
-        where: {
-          courier: 'pathao' as any,
-          consignmentId,
-        },
-        select: { id: true, status: true },
-      });
+      const drizzleExisting = this.drizzle();
+      const existing = drizzleExisting
+        ? await drizzleExisting.repository.dispatchByConsignment(
+            drizzleExisting.tenantId,
+            'pathao',
+            consignmentId,
+          )
+        : await this.prisma.dispatch.findFirst({
+            where: {
+              courier: 'pathao' as any,
+              consignmentId,
+            },
+            select: { id: true, status: true },
+          });
       if (!existing) {
         await this.fillManualDispatchIdentifiers(
           order.id,
@@ -1731,23 +1890,41 @@ export class CourierWebhookService {
     consignmentId: string,
     merchantOrderId?: string,
   ): Promise<{ id: string } | null> {
-    const direct = await this.prisma.order.findFirst({
-      where: { courierConsignmentId: consignmentId, trashedAt: null },
-    });
+    const drizzle = this.drizzle();
+    const direct = drizzle
+      ? await drizzle.repository.orderByConsignmentId(
+          drizzle.tenantId,
+          consignmentId,
+          true,
+        )
+      : await this.prisma.order.findFirst({
+          where: { courierConsignmentId: consignmentId, trashedAt: null },
+        });
     if (direct) return direct;
 
-    const dispatch = await this.prisma.dispatch.findFirst({
-      where: {
-        courier: 'pathao' as any,
-        consignmentId,
-        order: { trashedAt: null },
-      },
-      select: { orderId: true },
-    });
+    const dispatch = drizzle
+      ? await drizzle.repository.dispatchOrderId(
+          drizzle.tenantId,
+          'pathao',
+          consignmentId,
+        )
+      : await this.prisma.dispatch.findFirst({
+          where: {
+            courier: 'pathao' as any,
+            consignmentId,
+            order: { trashedAt: null },
+          },
+          select: { orderId: true },
+        });
     if (dispatch?.orderId) {
-      const viaDispatch = await this.prisma.order.findFirst({
-        where: { id: dispatch.orderId },
-      });
+      const viaDispatch = drizzle
+        ? await drizzle.repository.orderById(
+            drizzle.tenantId,
+            dispatch.orderId,
+          )
+        : await this.prisma.order.findFirst({
+            where: { id: dispatch.orderId },
+          });
       if (viaDispatch && !viaDispatch.trashedAt) return viaDispatch;
     }
 
@@ -1777,10 +1954,18 @@ export class CourierWebhookService {
       courierTrackingCode: string | null;
       courierConsignmentId: string | null;
     } | null = null;
-    if (trackingNumber)
-      order = await this.prisma.order.findFirst({
-        where: { courierTrackingCode: trackingNumber, courierService: 'redx', trashedAt: null },
-      });
+    if (trackingNumber) {
+      const drizzleRedx = this.drizzle();
+      order = drizzleRedx
+        ? await drizzleRedx.repository.orderByTrackingCode(
+            drizzleRedx.tenantId,
+            trackingNumber,
+            'redx',
+          )
+        : await this.prisma.order.findFirst({
+            where: { courierTrackingCode: trackingNumber, courierService: 'redx', trashedAt: null },
+          });
+    }
     if (!order && invoiceNumber) {
       // Exchange-aware invoice fallback (resolveInvoiceTarget): a RedX
       // exchange parcel carries delivery_type exchange-delivery /
@@ -2109,13 +2294,20 @@ export class CourierWebhookService {
     }
 
     const cutId = normalizeInvoiceForCompare(merchantOrderId);
-    const order = await this.prisma.order.findFirst({
-      where: {
-        displayId: cutId,
-        courierService: 'carrybee',
-        trashedAt: null,
-      },
-    });
+    const drizzleOrder = this.drizzle();
+    const order = drizzleOrder
+      ? await drizzleOrder.repository.orderByDisplayId(
+          drizzleOrder.tenantId,
+          cutId,
+          { trashedNull: true, courierService: 'carrybee' },
+        )
+      : await this.prisma.order.findFirst({
+          where: {
+            displayId: cutId,
+            courierService: 'carrybee',
+            trashedAt: null,
+          },
+        });
     if (!order) {
       this.logger.warn(
         `Carrybee create-failed UNMATCHED — no order for merchant_order_id ${merchantOrderId} (courier=carrybee). Leaving identifiers blank; create the dispatch from admin or stamp the Order row.`,
@@ -2128,10 +2320,17 @@ export class CourierWebhookService {
       data: { courierStatus: 'order.create-failed', courierService: 'carrybee' },
     });
 
-    const optimistic = await this.prisma.dispatch.findFirst({
-      where: { orderId: (order as any).id, courier: 'carrybee' as any },
-      orderBy: { createdAt: 'asc' },
-    });
+    const drizzleOptimistic = this.drizzle();
+    const optimistic = drizzleOptimistic
+      ? await drizzleOptimistic.repository.oldestDispatchForOrder(
+          drizzleOptimistic.tenantId,
+          (order as any).id,
+          'carrybee',
+        )
+      : await this.prisma.dispatch.findFirst({
+          where: { orderId: (order as any).id, courier: 'carrybee' as any },
+          orderBy: { createdAt: 'asc' },
+        });
     if (optimistic) {
       await this.prisma.dispatch.update({
         where: { id: (optimistic as any).id },
@@ -2182,10 +2381,17 @@ export class CourierWebhookService {
       data: { courierStatus: event, courierService: 'carrybee' },
     });
 
-    const existing = await this.prisma.dispatch.findFirst({
-      where: { courier: 'carrybee' as any, consignmentId },
-      select: { id: true },
-    });
+    const drizzleExisting = this.drizzle();
+    const existing = drizzleExisting
+      ? await drizzleExisting.repository.dispatchByConsignment(
+          drizzleExisting.tenantId,
+          'carrybee',
+          consignmentId,
+        )
+      : await this.prisma.dispatch.findFirst({
+          where: { courier: 'carrybee' as any, consignmentId },
+          select: { id: true },
+        });
     if (existing) {
       await this.prisma.dispatch.update({
         where: { id: existing.id },
@@ -2221,23 +2427,41 @@ export class CourierWebhookService {
     merchantOrderId?: string,
     exchangeSignal = false,
   ): Promise<{ id: string } | null> {
-    const direct = await this.prisma.order.findFirst({
-      where: { courierConsignmentId: consignmentId, trashedAt: null },
-    });
+    const drizzle = this.drizzle();
+    const direct = drizzle
+      ? await drizzle.repository.orderByConsignmentId(
+          drizzle.tenantId,
+          consignmentId,
+          true,
+        )
+      : await this.prisma.order.findFirst({
+          where: { courierConsignmentId: consignmentId, trashedAt: null },
+        });
     if (direct) return direct;
 
-    const dispatch = await this.prisma.dispatch.findFirst({
-      where: {
-        courier: 'carrybee' as any,
-        consignmentId,
-        order: { trashedAt: null },
-      },
-      select: { orderId: true },
-    });
+    const dispatch = drizzle
+      ? await drizzle.repository.dispatchOrderId(
+          drizzle.tenantId,
+          'carrybee',
+          consignmentId,
+        )
+      : await this.prisma.dispatch.findFirst({
+          where: {
+            courier: 'carrybee' as any,
+            consignmentId,
+            order: { trashedAt: null },
+          },
+          select: { orderId: true },
+        });
     if (dispatch?.orderId) {
-      const viaDispatch = await this.prisma.order.findFirst({
-        where: { id: dispatch.orderId },
-      });
+      const viaDispatch = drizzle
+        ? await drizzle.repository.orderById(
+            drizzle.tenantId,
+            dispatch.orderId,
+          )
+        : await this.prisma.order.findFirst({
+            where: { id: dispatch.orderId },
+          });
       if (viaDispatch && !viaDispatch.trashedAt) return viaDispatch;
     }
 

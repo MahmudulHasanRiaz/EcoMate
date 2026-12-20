@@ -7,17 +7,26 @@ import {
   adDispatchTone,
   adPlatformLabel,
 } from '../lib/ad-dispatch';
-import { errorMessage, readJson } from '../lib/api';
+import { ApiError, errorMessage, readJson } from '../lib/api';
 import { formatDate, formatDateTime } from '../lib/format';
 import {
+  isLeadClaimActive,
   isLeadOverdue,
+  leadHolderInitials,
   leadContactLabel,
   LEAD_STATUSES,
   LEAD_TRIAGE_STATUSES,
   leadStatusLabel,
   leadsQueryString,
 } from '../lib/leads';
-import type { AdDispatch, Lead, LeadAssignee, LeadStatus, Page } from '../types';
+import type {
+  AdDispatch,
+  Lead,
+  LeadAssignee,
+  LeadClaimState,
+  LeadStatus,
+  Page,
+} from '../types';
 import {
   EmptyState,
   ErrorNote,
@@ -38,6 +47,28 @@ function toLocalInputValue(value?: string | null): string {
   return (
     `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
     `T${pad(date.getHours())}:${pad(date.getMinutes())}`
+  );
+}
+
+/** Holder chip (D5): avatar initials + name + working badge. */
+function LeadClaimChip({ lead, myId }: { lead: Lead; myId: string }) {
+  if (!isLeadClaimActive(lead) || !lead.claimedBy) return null;
+  const mine = lead.claimedById === myId;
+  return (
+    <span
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 6,
+        marginTop: 2,
+      }}
+    >
+      <span className="account-avatar" aria-hidden="true">
+        {leadHolderInitials(lead.claimedBy.name)}
+      </span>
+      <span>{mine ? 'You' : lead.claimedBy.name}</span>
+      <span className="badge badge--warning">Working on it</span>
+    </span>
   );
 }
 
@@ -78,6 +109,15 @@ export function LeadsPage() {
   const [draftFollowUp, setDraftFollowUp] = useState('');
   const [draftNotes, setDraftNotes] = useState('');
   const [savingFollowUp, setSavingFollowUp] = useState(false);
+  // Claim lock (D5): opening a lead is work-mode entry — the console
+  // claims it, heartbeats every 30s, releases on close. A lead held
+  // by another operator opens read-only with a Notify button; losing
+  // the claim mid-edit (force-open / expiry) flips to read-only with
+  // a banner instead of silently overwriting.
+  const [claim, setClaim] = useState<LeadClaimState | null>(null);
+  const [claimLost, setClaimLost] = useState(false);
+  const [notifySent, setNotifySent] = useState(false);
+  const [claimBusy, setClaimBusy] = useState(false);
 
   // Export is SUPERADMIN/BILLING-only on the API (bulk PII, same rule
   // as the audit export); convert is SUPERADMIN/BILLING/SUPPORT.
@@ -86,6 +126,8 @@ export function LeadsPage() {
   const canExport = role === 'SUPERADMIN' || role === 'BILLING';
   const canConvert =
     role === 'SUPERADMIN' || role === 'BILLING' || role === 'SUPPORT';
+  const myId = session?.user.id ?? '';
+  const claimReadOnly = claim !== null && !claim.isHolder;
 
   const load = () => {
     setLoading(true);
@@ -207,6 +249,136 @@ export function LeadsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected]);
 
+  /** Claim state carried by a 409 LEAD_CLAIMED body, if present. */
+  function claimFromConflict(err: unknown): LeadClaimState | null {
+    if (!(err instanceof ApiError) || err.status !== 409) return null;
+    const body = err.body as
+      | { code?: string; claim?: Partial<LeadClaimState> | null }
+      | undefined;
+    if (body?.code !== 'LEAD_CLAIMED' || !body.claim) return null;
+    return {
+      claimedById: body.claim.claimedById ?? null,
+      holderName: body.claim.holderName ?? null,
+      claimedAt: body.claim.claimedAt ?? null,
+      claimExpiresAt: body.claim.claimExpiresAt ?? null,
+      isHolder: false,
+      pendingRequests: [],
+    };
+  }
+
+  /** Work-mode entry: open the lead and claim it (D5). */
+  function openLead(lead: Lead) {
+    setSelected(lead);
+    setClaim(null);
+    setClaimLost(false);
+    setNotifySent(false);
+    if (!canConvert) return;
+    api(`/leads/${lead.id}/claim`, { method: 'POST' })
+      .then((response) => readJson<LeadClaimState>(response))
+      .then((result) => setClaim(result))
+      .catch((err) => {
+        const conflict = claimFromConflict(err);
+        if (conflict) {
+          setClaim(conflict);
+          load();
+          if (view === 'kanban') loadKanban();
+        } else {
+          setError(errorMessage(err));
+        }
+      });
+  }
+
+  /** Close = release the claim (best effort; expiry is the backstop). */
+  function closeLead() {
+    if (selected && claim?.isHolder) {
+      void api(`/leads/${selected.id}/claim/release`, {
+        method: 'POST',
+      }).catch(() => undefined);
+    }
+    setSelected(null);
+    setClaim(null);
+    setClaimLost(false);
+    setNotifySent(false);
+    load();
+    if (view === 'kanban') loadKanban();
+  }
+
+  // Heartbeat every 30s while holding the open lead (90s window).
+  // A 409 means the claim is gone (force-opened or expired and
+  // retaken): flip to read-only with the claim-lost banner.
+  useEffect(() => {
+    if (!selected || !claim?.isHolder) return;
+    const leadId = selected.id;
+    const timer = window.setInterval(() => {
+      api(`/leads/${leadId}/claim/heartbeat`, { method: 'POST' })
+        .then((response) => readJson<LeadClaimState>(response))
+        .then((result) => setClaim(result))
+        .catch((err) => {
+          const conflict = claimFromConflict(err);
+          if (conflict) {
+            setClaim(conflict);
+            setClaimLost(true);
+          }
+        });
+    }, 30_000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [api, selected?.id, claim?.isHolder]);
+
+  /** Notify: ask the holder for this lead (in-console, D5). */
+  async function notifyHolder() {
+    if (!selected) return;
+    setClaimBusy(true);
+    try {
+      await api(`/leads/${selected.id}/claim-request`, {
+        method: 'POST',
+      }).then((response) => readJson(response));
+      setNotifySent(true);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setClaimBusy(false);
+    }
+  }
+
+  /** SUPERADMIN force-open: take the claim, audited server-side. */
+  async function forceOpen() {
+    if (!selected) return;
+    setClaimBusy(true);
+    setError(null);
+    try {
+      const result = await api(`/leads/${selected.id}/claim/force-open`, {
+        method: 'POST',
+      }).then((response) => readJson<LeadClaimState>(response));
+      setClaim(result);
+      setClaimLost(false);
+      setNotifySent(false);
+      setNotice(`You took over the lead from ${selected.name}.`);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setClaimBusy(false);
+    }
+  }
+
+  /** Holder hands the lead over voluntarily (from a Notify request). */
+  async function releaseForRequester() {
+    if (!selected) return;
+    setClaimBusy(true);
+    try {
+      await api(`/leads/${selected.id}/claim/release`, {
+        method: 'POST',
+      }).then((response) => readJson(response));
+      setClaim(null);
+      setNotice('Lead released — the requesting operator can claim it now.');
+      closeLead();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setClaimBusy(false);
+    }
+  }
+
   async function retryDispatch(dispatch: AdDispatch) {
     if (!selected) return;
     setRetryingId(dispatch.id);
@@ -247,6 +419,11 @@ export function LeadsPage() {
       load();
       if (view === 'kanban') loadKanban();
     } catch (err) {
+      const conflict = claimFromConflict(err);
+      if (conflict && selected?.id === lead.id) {
+        setClaim(conflict);
+        setClaimLost(true);
+      }
       setError(errorMessage(err));
     } finally {
       setBusy(false);
@@ -295,6 +472,11 @@ export function LeadsPage() {
       load();
       if (view === 'kanban') loadKanban();
     } catch (err) {
+      const conflict = claimFromConflict(err);
+      if (conflict) {
+        setClaim(conflict);
+        setClaimLost(true);
+      }
       setError(errorMessage(err));
     } finally {
       setSavingFollowUp(false);
@@ -529,10 +711,11 @@ export function LeadsPage() {
                         <button
                           type="button"
                           className="table-link"
-                          onClick={() => setSelected(lead)}
+                          onClick={() => openLead(lead)}
                         >
                           {lead.name}
                         </button>
+                        <LeadClaimChip lead={lead} myId={myId} />
                       </td>
                       <td>
                         {lead.contact}
@@ -607,10 +790,11 @@ export function LeadsPage() {
                             <button
                               type="button"
                               className="table-link kanban-card-name"
-                              onClick={() => setSelected(lead)}
+                              onClick={() => openLead(lead)}
                             >
                               {lead.name}
                             </button>
+                            <LeadClaimChip lead={lead} myId={myId} />
                             <span className="sub">{lead.contact}</span>
                             {lead.assignedTo ? (
                               <span className="sub">
@@ -635,7 +819,11 @@ export function LeadsPage() {
                                 <select
                                   value=""
                                   aria-label={`Move ${lead.name} to another status`}
-                                  disabled={busy}
+                                  disabled={
+                                    busy ||
+                                    (isLeadClaimActive(lead) &&
+                                      lead.claimedById !== myId)
+                                  }
                                   onChange={(event) => {
                                     const next = event.target
                                       .value as LeadStatus;
@@ -678,10 +866,70 @@ export function LeadsPage() {
         open={selected !== null}
         title={selected ? `Lead — ${selected.name}` : 'Lead'}
         wide
-        onClose={() => setSelected(null)}
+        onClose={closeLead}
       >
         {selected ? (
           <>
+            {claimReadOnly ? (
+              <div className="notice notice--warning" role="alert">
+                {claimLost
+                  ? `Your claim was taken over by ${claim?.holderName ?? 'another operator'}. This lead is now read-only — unsaved edits were not saved.`
+                  : `${claim?.holderName ?? 'Another operator'} is working on this lead. You can read it, but not edit it.`}
+                <span
+                  style={{
+                    display: 'inline-flex',
+                    gap: 8,
+                    marginLeft: 12,
+                    verticalAlign: 'middle',
+                  }}
+                >
+                  <button
+                    type="button"
+                    className="button"
+                    disabled={claimBusy || notifySent}
+                    onClick={() => void notifyHolder()}
+                  >
+                    {notifySent ? 'Request sent' : 'Notify holder'}
+                  </button>
+                  {role === 'SUPERADMIN' ? (
+                    <button
+                      type="button"
+                      className="button"
+                      disabled={claimBusy}
+                      onClick={() => void forceOpen()}
+                    >
+                      Force open
+                    </button>
+                  ) : null}
+                </span>
+              </div>
+            ) : null}
+            {claim?.isHolder && claim.pendingRequests.length > 0 ? (
+              <div className="notice notice--warning" role="status">
+                {claim.pendingRequests
+                  .map((request) => request.requestedByName)
+                  .join(', ')}{' '}
+                {claim.pendingRequests.length === 1 ? 'wants' : 'want'} this
+                lead.
+                <span
+                  style={{
+                    display: 'inline-flex',
+                    gap: 8,
+                    marginLeft: 12,
+                    verticalAlign: 'middle',
+                  }}
+                >
+                  <button
+                    type="button"
+                    className="button"
+                    disabled={claimBusy}
+                    onClick={() => void releaseForRequester()}
+                  >
+                    Release lead
+                  </button>
+                </span>
+              </div>
+            ) : null}
             <dl className="facts">
               <div>
                 <dt>Received</dt>
@@ -767,7 +1015,7 @@ export function LeadsPage() {
             <div className="inline-form">
               <label>
                 Assigned to
-                <SearchableSelect value={draftAssignee} onChange={setDraftAssignee} disabled={savingFollowUp || assignees === null} ariaLabel="Assign lead to operator" placeholder="Unassigned" options={(assignees ?? []).map((operator) => ({ value: operator.id, label: `${operator.name} (${operator.email})` }))} />
+                <SearchableSelect value={draftAssignee} onChange={setDraftAssignee} disabled={savingFollowUp || assignees === null || claimReadOnly} ariaLabel="Assign lead to operator" placeholder="Unassigned" options={(assignees ?? []).map((operator) => ({ value: operator.id, label: `${operator.name} (${operator.email})` }))} />
               </label>
               <label>
                 Follow-up date
@@ -775,7 +1023,7 @@ export function LeadsPage() {
                   type="datetime-local"
                   value={draftFollowUp}
                   onChange={(event) => setDraftFollowUp(event.target.value)}
-                  disabled={savingFollowUp}
+                  disabled={savingFollowUp || claimReadOnly}
                   aria-label="Follow-up date and time"
                 />
               </label>
@@ -785,7 +1033,7 @@ export function LeadsPage() {
               <textarea
                 value={draftNotes}
                 onChange={(event) => setDraftNotes(event.target.value)}
-                disabled={savingFollowUp}
+                disabled={savingFollowUp || claimReadOnly}
                 rows={4}
                 maxLength={5000}
                 placeholder="Operator-only working notes — never shown to the lead."
@@ -797,6 +1045,7 @@ export function LeadsPage() {
                 type="button"
                 className="button button--accent"
                 disabled={
+                  claimReadOnly ||
                   savingFollowUp ||
                   ((draftAssignee || null) ===
                     (selected.assignedToId ?? null) &&
@@ -870,7 +1119,7 @@ export function LeadsPage() {
                       <button
                         type="button"
                         className="button"
-                        disabled={retryingId === dispatch.id}
+                        disabled={retryingId === dispatch.id || claimReadOnly}
                         onClick={() => void retryDispatch(dispatch)}
                       >
                         {retryingId === dispatch.id
@@ -890,7 +1139,7 @@ export function LeadsPage() {
                   onChange={(event) =>
                     setNextStatus(event.target.value as LeadStatus)
                   }
-                  disabled={busy}
+                  disabled={busy || claimReadOnly}
                 >
                   {LEAD_TRIAGE_STATUSES.map((value) => (
                     <option key={value} value={value}>
@@ -907,7 +1156,10 @@ export function LeadsPage() {
                 type="button"
                 className="button button--accent"
                 disabled={
-                  busy || !nextStatus || nextStatus === selected.status
+                  busy ||
+                  claimReadOnly ||
+                  !nextStatus ||
+                  nextStatus === selected.status
                 }
                 onClick={() =>
                   nextStatus &&
@@ -920,9 +1172,9 @@ export function LeadsPage() {
                 <button
                   type="button"
                   className="button"
-                  disabled={busy}
+                  disabled={busy || claimReadOnly}
                   onClick={() => {
-                    setSelected(null);
+                    closeLead();
                     void navigate({
                       to: '/tenants/new',
                       search: { leadId: selected.id },
@@ -935,7 +1187,7 @@ export function LeadsPage() {
               <button
                 type="button"
                 className="button button--ghost"
-                onClick={() => setSelected(null)}
+                onClick={closeLead}
               >
                 Close
               </button>

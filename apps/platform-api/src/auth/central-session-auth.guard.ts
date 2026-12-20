@@ -2,10 +2,18 @@ import {
   CanActivate,
   ExecutionContext,
   Injectable,
+  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
 import { CentralAuthClient, CentralSession } from './central-auth.client';
+import {
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  type ClosureFlagsService,
+  type PlatformDatabaseService,
+} from '../database';
 import { PlatformPrismaService } from '../prisma/prisma.service';
+import { loadGuardIdentity } from './guard-identity.drizzle';
 
 // Phase 4 central-auth cutover — the central-BA session guard.
 //
@@ -36,6 +44,13 @@ export class CentralSessionAuthGuard {
   constructor(
     private readonly centralAuth: CentralAuthClient,
     private readonly prisma: PlatformPrismaService,
+    // P12-D auth.identity dual-path (flag OFF = Prisma identical).
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -60,16 +75,28 @@ export class CentralSessionAuthGuard {
       throw new UnauthorizedException('Platform role is missing');
     }
 
-    const user = await this.prisma.platformUser.findUnique({
-      where: { id: session.user.id },
-      select: {
-        id: true,
-        email: true,
-        name: true,
-        role: true,
-        status: true,
-      },
-    });
+    // Identity minted/read only AFTER central-session verification
+    // above. SQL leg: role/status from the DB row (P12-D design);
+    // Prisma leg unchanged (role from session platformRole) until
+    // the flag flips — divergence stated in guard-identity.drizzle.
+    const sqlUser = await loadGuardIdentity(
+      { platformDb: this.platformDb, closureFlags: this.closureFlags },
+      'auth-guard-central',
+      session.user.id,
+    );
+    const user =
+      sqlUser !== undefined
+        ? sqlUser
+        : await this.prisma.platformUser.findUnique({
+            where: { id: session.user.id },
+            select: {
+              id: true,
+              email: true,
+              name: true,
+              role: true,
+              status: true,
+            },
+          });
     if (!user || user.status !== 'ACTIVE') {
       throw new UnauthorizedException('Platform account is not active');
     }
@@ -78,7 +105,7 @@ export class CentralSessionAuthGuard {
       id: user.id,
       email: user.email,
       name: user.name,
-      role: platformRole,
+      role: sqlUser !== undefined ? user.role : platformRole,
     };
     request.centralSession = session;
     return true;

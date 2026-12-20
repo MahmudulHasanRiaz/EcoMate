@@ -47,9 +47,9 @@ function rolesOf(handler: any): string[] | undefined {
 }
 
 describe('BlogController', () => {
-  it('delegates list/getOne/create/update/remove with the actor id on writes', async () => {
+  it('delegates list/getOne/create/update/remove with actor {id, role} on writes (Packet38-E)', async () => {
     const { controller, blog } = makeController();
-    await controller.list('2', '10', 'draft', 'hello', 'cat-1', 'tag-1', 'true');
+    await controller.list('2', '10', 'draft', 'hello', 'cat-1', 'tag-1', 'true', { id: 'user-1', role: 'SUPERADMIN' });
     expect(blog.list).toHaveBeenCalledWith({
       page: '2',
       limit: '10',
@@ -58,62 +58,62 @@ describe('BlogController', () => {
       categoryId: 'cat-1',
       tagId: 'tag-1',
       includeDeleted: 'true',
-    });
-    await controller.getOne('post-1');
-    expect(blog.getOne).toHaveBeenCalledWith('post-1');
-    await controller.create({ titleEn: 'T' } as any, { id: 'user-1' });
+    }, { id: 'user-1', role: 'SUPERADMIN' });
+    await controller.getOne('post-1', { id: 'user-1', role: 'SUPERADMIN' });
+    expect(blog.getOne).toHaveBeenCalledWith('post-1', { id: 'user-1', role: 'SUPERADMIN' });
+    await controller.create({ titleEn: 'T' } as any, { id: 'user-1', role: 'SUPERADMIN' });
     expect(blog.create).toHaveBeenCalledWith(
       expect.objectContaining({ titleEn: 'T' }),
       'user-1',
+      { id: 'user-1', role: 'SUPERADMIN' },
     );
-    await controller.update('post-1', { titleEn: 'N' } as any, {
-      id: 'user-1',
-    });
+    await controller.update('post-1', { titleEn: 'N' } as any, { id: 'user-1', role: 'SUPERADMIN' });
     expect(blog.update).toHaveBeenCalledWith(
       'post-1',
       expect.objectContaining({ titleEn: 'N' }),
       'user-1',
+      { id: 'user-1', role: 'SUPERADMIN' },
     );
-    await controller.remove('post-1', { id: 'user-1' });
-    expect(blog.remove).toHaveBeenCalledWith('post-1', 'user-1');
+    await controller.remove('post-1', { id: 'user-1', role: 'SUPERADMIN' });
+    expect(blog.remove).toHaveBeenCalledWith('post-1', 'user-1', { id: 'user-1', role: 'SUPERADMIN' });
   });
 
-  it('delegates category + tag CRUD with the actor id on writes', async () => {
+  it('delegates category + tag CRUD with actor {id, role} on writes (Packet38-E)', async () => {
     const { controller, blog } = makeController();
-    await controller.listCategories();
-    expect(blog.listCategories).toHaveBeenCalled();
-    await controller.createCategory({ nameEn: 'G' } as any, { id: 'user-1' });
+    await controller.listCategories({ id: 'user-1', role: 'SUPERADMIN' });
+    expect(blog.listCategories).toHaveBeenCalledWith({ id: 'user-1', role: 'SUPERADMIN' });
+    await controller.createCategory({ nameEn: 'G' } as any, { id: 'user-1', role: 'SUPERADMIN' });
     expect(blog.createCategory).toHaveBeenCalledWith(
       expect.objectContaining({ nameEn: 'G' }),
       'user-1',
+      { id: 'user-1', role: 'SUPERADMIN' },
     );
-    await controller.updateCategory('cat-1', { nameEn: 'H' } as any, {
-      id: 'user-1',
-    });
+    await controller.updateCategory('cat-1', { nameEn: 'H' } as any, { id: 'user-1', role: 'SUPERADMIN' });
     expect(blog.updateCategory).toHaveBeenCalledWith(
       'cat-1',
       expect.objectContaining({ nameEn: 'H' }),
       'user-1',
+      { id: 'user-1', role: 'SUPERADMIN' },
     );
-    await controller.deleteCategory('cat-1', { id: 'user-1' });
-    expect(blog.deleteCategory).toHaveBeenCalledWith('cat-1', 'user-1');
-    await controller.listTags();
-    expect(blog.listTags).toHaveBeenCalled();
-    await controller.createTag({ nameEn: 'T' } as any, { id: 'user-1' });
+    await controller.deleteCategory('cat-1', { id: 'user-1', role: 'SUPERADMIN' });
+    expect(blog.deleteCategory).toHaveBeenCalledWith('cat-1', 'user-1', { id: 'user-1', role: 'SUPERADMIN' });
+    await controller.listTags({ id: 'user-1', role: 'SUPERADMIN' });
+    expect(blog.listTags).toHaveBeenCalledWith({ id: 'user-1', role: 'SUPERADMIN' });
+    await controller.createTag({ nameEn: 'T' } as any, { id: 'user-1', role: 'SUPERADMIN' });
     expect(blog.createTag).toHaveBeenCalledWith(
       expect.objectContaining({ nameEn: 'T' }),
       'user-1',
+      { id: 'user-1', role: 'SUPERADMIN' },
     );
-    await controller.updateTag('tag-1', { nameEn: 'U' } as any, {
-      id: 'user-1',
-    });
+    await controller.updateTag('tag-1', { nameEn: 'U' } as any, { id: 'user-1', role: 'SUPERADMIN' });
     expect(blog.updateTag).toHaveBeenCalledWith(
       'tag-1',
       expect.objectContaining({ nameEn: 'U' }),
       'user-1',
+      { id: 'user-1', role: 'SUPERADMIN' },
     );
-    await controller.deleteTag('tag-1', { id: 'user-1' });
-    expect(blog.deleteTag).toHaveBeenCalledWith('tag-1', 'user-1');
+    await controller.deleteTag('tag-1', { id: 'user-1', role: 'SUPERADMIN' });
+    expect(blog.deleteTag).toHaveBeenCalledWith('tag-1', 'user-1', { id: 'user-1', role: 'SUPERADMIN' });
   });
 
   it('declares READ_ROLES on reads and SUPERADMIN/BILLING on writes', () => {

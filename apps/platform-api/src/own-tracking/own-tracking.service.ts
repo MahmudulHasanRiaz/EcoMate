@@ -3,11 +3,34 @@ import {
   Injectable,
   Logger,
   OnModuleInit,
+  Optional,
 } from '@nestjs/common';
 import { createHash } from 'crypto';
 import { EncryptionService } from '../common/encryption.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import { SettingsService } from '../settings/settings.service';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PLATFORM_CLOSURE_REGISTRY,
+  PlatformDatabaseService,
+  mintOperatorContext,
+  mintSystemContext,
+  type PlatformClosureKey,
+  type PlatformPurpose,
+  type PlatformRole,
+} from '../database';
+import {
+  ownTrackingSettingValue,
+  upsertOwnTrackingSetting,
+} from './own-tracking.drizzle';
+
+/** P12-C audit context threaded from the controller (public views). */
+export interface OwnTrackingWriteContext {
+  actor?: { id: string; role: string };
+  before?: unknown;
+}
 
 /**
  * EcoMate's OWN product tracking (Boss, 2026-12-09): the SaaS landing
@@ -169,19 +192,57 @@ export class OwnTrackingService implements OnModuleInit {
     private readonly prisma: PlatformPrismaService,
     private readonly encryption: EncryptionService,
     private readonly settings: SettingsService,
+    // P12-C settings.secret dual-path (flag OFF/unregistered
+    // = Prisma below; lazy pool, construction never connects).
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
+
+  private secretEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags &&
+      'settings.secret' in PLATFORM_CLOSURE_REGISTRY &&
+      this.closureFlags.isEnabled(
+        'settings.secret' as PlatformClosureKey,
+      )
+    );
+  }
+
+  secretWritesEnabled(): boolean {
+    return this.secretEnabled();
+  }
 
   async onModuleInit(): Promise<void> {
     await this.load();
   }
 
   private async load(): Promise<void> {
+    // P12-C: secret-bearing load under settings.secret /
+    // 'settings.secret.read' (system job own-tracking);
+    // Prisma fallback when OFF/unregistered. Decrypt-at-load
+    // below is unchanged on both paths.
     let stored: unknown = null;
     try {
-      const row = await this.prisma.platformSetting.findUnique({
-        where: { key: OWN_TRACKING_SETTING_KEY },
-      });
-      stored = row?.value ?? null;
+      if (this.secretEnabled()) {
+        stored = await this.platformDb!.withPlatform(
+          mintSystemContext({
+            job: 'own-tracking',
+            purpose: 'settings.secret.read' as PlatformPurpose,
+            operationClass: 'read',
+          }),
+          (tx) => ownTrackingSettingValue(tx),
+        );
+      } else {
+        const row = await this.prisma.platformSetting.findUnique({
+          where: { key: OWN_TRACKING_SETTING_KEY },
+        });
+        stored = row?.value ?? null;
+      }
     } catch (err) {
       this.logger.warn(
         `PlatformSetting.${OWN_TRACKING_SETTING_KEY} unavailable; ` +
@@ -232,10 +293,14 @@ export class OwnTrackingService implements OnModuleInit {
 
   /** Operator view: ids + set-indicators, never a secret value. */
   getPublic(): OwnTrackingPublic {
+    return this.publicView(this.config);
+  }
+
+  private publicView(config: OwnTrackingInternal): OwnTrackingPublic {
     const ad = this.settings.getAdTracking();
-    const { ga4, clarity, googleAds } = this.config;
+    const { ga4, clarity, googleAds } = config;
     return {
-      consentRequired: this.config.consentRequired,
+      consentRequired: config.consentRequired,
       ga4: {
         measurementId: ga4.measurementId,
         hasApiSecret: Boolean(ga4.apiSecret),
@@ -310,7 +375,7 @@ export class OwnTrackingService implements OnModuleInit {
     googleAdsLeadLabel?: string;
     googleAdsEnabled?: boolean;
     consentRequired?: boolean;
-  }): Promise<OwnTrackingPublic> {
+  }, writeCtx?: OwnTrackingWriteContext): Promise<OwnTrackingPublic> {
     const next: OwnTrackingInternal = {
       consentRequired: this.config.consentRequired,
       ga4: { ...this.config.ga4 },
@@ -391,11 +456,40 @@ export class OwnTrackingService implements OnModuleInit {
       clarity: { ...next.clarity },
       googleAds: { ...next.googleAds },
     };
-    await this.prisma.platformSetting.upsert({
-      where: { key: OWN_TRACKING_SETTING_KEY },
-      update: { value: stored as never },
-      create: { key: OWN_TRACKING_SETTING_KEY, value: stored as never },
-    });
+    if (this.secretEnabled()) {
+      // P12-C secret write, D1 audit in-tx with public
+      // before/after views only (secret never audited).
+      if (!writeCtx?.actor?.id || !writeCtx.actor.role) {
+        throw new BadRequestException(
+          'Operator identity with role is required for this write',
+        );
+      }
+      const after = this.publicView(next);
+      await this.platformDb!.withPlatform(
+        mintOperatorContext({
+          operatorId: writeCtx.actor.id,
+          role: writeCtx.actor.role as PlatformRole,
+          purpose: 'settings.secret.write' as PlatformPurpose,
+          operationClass: 'write',
+        }),
+        (tx) => upsertOwnTrackingSetting(tx, stored, new Date()),
+        {
+          audit: {
+            action: 'settings.own-tracking.update',
+            entity: 'PlatformSetting',
+            entityId: OWN_TRACKING_SETTING_KEY,
+            before: writeCtx.before,
+            after,
+          },
+        },
+      );
+    } else {
+      await this.prisma.platformSetting.upsert({
+        where: { key: OWN_TRACKING_SETTING_KEY },
+        update: { value: stored as never },
+        create: { key: OWN_TRACKING_SETTING_KEY, value: stored as never },
+      });
+    }
     this.config = next;
     return this.getPublic();
   }

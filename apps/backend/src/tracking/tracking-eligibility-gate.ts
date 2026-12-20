@@ -11,8 +11,21 @@
  * are NOT gated by this policy because they occur before the order exists.
  */
 
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import type { ClosureFlagsService } from '../database/flags';
+import {
+  TrackingDispatcherDrizzleRepository,
+  trackingDrizzleEligibilityGate,
+} from './tracking-dispatcher-drizzle.repository';
+import { getTenantContext } from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import {
   OrderSourcePolicyService,
   resolveOrderSourceCategory,
@@ -77,11 +90,25 @@ const BROWSER_PRE_ORDER_EVENT_TYPES = new Set([
 @Injectable()
 export class TrackingEligibilityGate {
   private readonly logger = new Logger(TrackingEligibilityGate.name);
+  private readonly eligibilityGateRepo?: TrackingDispatcherDrizzleRepository;
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly sourcePolicy: OrderSourcePolicyService,
-  ) {}
+    // Packet39-B 'tracking.eligibility-gate' dual-path (flag OFF).
+    @Optional() @Inject(DATABASE_SERVICE) private readonly database?: DatabaseService,
+    @Optional() private readonly flags?: ClosureFlagsService,
+    // Packet62-G shadow (OFF): eligibility order-read
+    // dual-read compare only; TrackingModule already
+    // imports ShadowModule.
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.eligibilityGateRepo = database
+      ? new TrackingDispatcherDrizzleRepository(database)
+      : undefined;
+  }
 
   /**
    * Check if an order-originated tracking event should be sent.
@@ -120,22 +147,70 @@ export class TrackingEligibilityGate {
 
     // Fetch order metadata for source classification (P8: canonical
     // columns ride along for the dual-read policy; legacy set unchanged).
-    const order = await this.prisma.order.findFirst({
-      where: { id: orderId },
-      select: {
-        id: true,
-        source: true,
-        salesChannel: true,
-        sourcePlatform: true,
-        sourceType: true,
-        posSessionId: true,
-        idempotencyKey: true,
-        salesChannelType: true,
-        marketingChannel: true,
-        storeId: true,
-        showroomId: true,
-      },
-    });
+    const d = trackingDrizzleEligibilityGate(this.database, this.flags);
+    // Packet62-G shadow (OFF): order source-fields dual-read
+    // compare only. Snapshot redacts idempotencyKey to the
+    // 'store:' prefix the policy tests (or 'present'/null),
+    // so the raw key is never compared; capture/dispatch
+    // send legs never dual-executed.
+    const project = (
+      row: Record<string, unknown> | null,
+    ): Record<string, any> | null =>
+      row
+        ? {
+            ...row,
+            idempotencyKey:
+              typeof row.idempotencyKey === 'string' &&
+              row.idempotencyKey.startsWith('store:')
+                ? 'store:'
+                : row.idempotencyKey
+                  ? 'present'
+                  : null,
+          }
+        : null;
+    const prismaLeg = async () =>
+      project(
+        (await this.prisma.order.findFirst({
+          where: { id: orderId },
+          select: {
+            id: true,
+            source: true,
+            salesChannel: true,
+            sourcePlatform: true,
+            sourceType: true,
+            posSessionId: true,
+            idempotencyKey: true,
+            salesChannelType: true,
+            marketingChannel: true,
+            storeId: true,
+            showroomId: true,
+          },
+        })) as Record<string, unknown> | null,
+      );
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.eligibilityGateRepo;
+    const order = d
+      ? project(
+          (await d.repository.eligibilityOrder(
+            d.tenantId,
+            orderId,
+          )) as Record<string, unknown> | null,
+        )
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'tracking.eligibility-gate',
+          tenantId,
+          prismaLeg,
+          repo && tenantId
+            ? async () =>
+                project(
+                  (await repo.eligibilityOrder(
+                    tenantId,
+                    orderId,
+                  )) as Record<string, unknown> | null,
+                )
+            : null,
+        )) ?? (await prismaLeg()));
 
     if (!order) {
       // Order not found - allow tracking (will fail at dispatch anyway)

@@ -7,9 +7,16 @@
  * accounting period mapping) and returns warn with an explicit reason —
  * never a silent pass.
  */
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { PaymentStatus, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  BusinessAnalyticsDrizzleRepository,
+  selectBusinessAnalyticsReads,
+} from './business-analytics-drizzle.repository';
 import { CacheService } from '../cache/cache.service';
 import {
   recognitionGroup,
@@ -100,7 +107,10 @@ export function computeCompensationOverlap(
     if (!row.categorySlug || !COMPENSATION_CATEGORIES.has(row.categorySlug)) {
       continue;
     }
-    const d = row.expenseDate instanceof Date ? row.expenseDate : new Date(row.expenseDate);
+    const d =
+      row.expenseDate instanceof Date
+        ? row.expenseDate
+        : new Date(row.expenseDate);
     if (Number.isNaN(d.getTime())) continue;
     const month = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
     const key = `${month}|${row.categorySlug}`;
@@ -176,7 +186,11 @@ export interface ReconciliationInput {
     scoped: boolean;
     parents: { productId: string; parentNet: number; variantNetSum: number }[];
   };
-  marketingIdentity: { allTimeCost: number; datedCost: number; undatedCost: number };
+  marketingIdentity: {
+    allTimeCost: number;
+    datedCost: number;
+    undatedCost: number;
+  };
   marketingPeriodTotal: number;
   /**
    * R7 (P7): independent re-aggregation of the attribution basis —
@@ -339,7 +353,11 @@ export const CHECK_REGISTRY: CheckDef[] = [
     run: (i) => {
       const p = i.partition;
       const parts =
-        p.recognised + p.inFulfilment + p.cancelled + p.returnedBeforeDelivery + p.undatedDeliveries;
+        p.recognised +
+        p.inFulfilment +
+        p.cancelled +
+        p.returnedBeforeDelivery +
+        p.undatedDeliveries;
       return result(
         'R6',
         p.total === parts ? 'pass' : 'fail',
@@ -351,7 +369,8 @@ export const CHECK_REGISTRY: CheckDef[] = [
   },
   {
     id: 'R7',
-    title: 'Marketing date-basis divergence: P&L (spend-date) vs attribution allocations, delta with cause',
+    title:
+      'Marketing date-basis divergence: P&L (spend-date) vs attribution allocations, delta with cause',
     run: (i) => {
       const pnl = i.ladder.marketingCost;
       const alloc = i.marketingAllocationTotal;
@@ -379,7 +398,8 @@ export const CHECK_REGISTRY: CheckDef[] = [
   },
   {
     id: 'R8',
-    title: 'Marketing identity (date-independent): Σ ProductMarketingCost == Σ consumptions by campaign, all-time',
+    title:
+      'Marketing identity (date-independent): Σ ProductMarketingCost == Σ consumptions by campaign, all-time',
     run: (i) => {
       const identity = i.marketingCampaignIdentity;
       const bad = identity.campaigns
@@ -411,7 +431,8 @@ export const CHECK_REGISTRY: CheckDef[] = [
   },
   {
     id: 'R9',
-    title: 'Settlement identity (online only): collected − refunded == retained',
+    title:
+      'Settlement identity (online only): collected − refunded == retained',
     run: (i) => {
       const s = i.settlementOnline;
       return result(
@@ -430,7 +451,9 @@ export const CHECK_REGISTRY: CheckDef[] = [
       const f = i.fulfillmentOnline;
       return result(
         'R10',
-        eq(f.margin, f.deliveryChargeRetained - f.courierCost) ? 'pass' : 'fail',
+        eq(f.margin, f.deliveryChargeRetained - f.courierCost)
+          ? 'pass'
+          : 'fail',
         f.margin,
         f.deliveryChargeRetained - f.courierCost,
         'online fulfillment identity',
@@ -451,7 +474,8 @@ export const CHECK_REGISTRY: CheckDef[] = [
   },
   {
     id: 'R12',
-    title: 'Double-reversal guard: no order in both Returns and Refunds (reversal)',
+    title:
+      'Double-reversal guard: no order in both Returns and Refunds (reversal)',
     run: (i) =>
       result(
         'R12',
@@ -463,7 +487,8 @@ export const CHECK_REGISTRY: CheckDef[] = [
   },
   {
     id: 'R14',
-    title: 'Bridge identity: TBC == Contribution Profit + Delivery Charge Retained',
+    title:
+      'Bridge identity: TBC == Contribution Profit + Delivery Charge Retained',
     run: (i) =>
       result(
         'R14',
@@ -510,7 +535,8 @@ export const CHECK_REGISTRY: CheckDef[] = [
   },
   {
     id: 'R17',
-    title: 'Marketing strictness: dated + undated identity; undated contributes 0',
+    title:
+      'Marketing strictness: dated + undated identity; undated contributes 0',
     run: (i) => {
       const m = i.marketingIdentity;
       const identity = eq(m.allTimeCost, m.datedCost + m.undatedCost);
@@ -554,33 +580,90 @@ const WARNING_DEFS: {
   id: string;
   pick: (w: ReconciliationWarnings) => { count: number; detail: string };
 }[] = [
-  { id: 'W1', pick: (w) => ({ count: w.cogsUnavailableUnits, detail: `${w.cogsUnavailableUnits} unit(s) without costSnapshot` }) },
-  { id: 'W2', pick: (w) => ({ count: w.ordersMissingShippingCost, detail: `${w.ordersMissingShippingCost} recognised order(s) missing shippingCost` }) },
-  { id: 'W3', pick: (w) => ({ count: w.paymentsMissingFee, detail: `${w.paymentsMissingFee} PAID payment(s) missing feeAmount` }) },
-  { id: 'W4', pick: (w) => ({ count: w.timelineLessDeliveries, detail: `${w.timelineLessDeliveries} deliverie(s) dated via Dispatch fallback or undated` }) },
-  { id: 'W5', pick: (w) => ({ count: w.partialFlagged, detail: `${w.partialFlagged} Partial order(s) still unrecognised (no dated Partial transition) — kept value not invented` }) },
-  { id: 'W6', pick: (w) => ({ count: w.returnPendingInFlight, detail: `${w.returnPendingInFlight} Return Pending order(s) in flight` }) },
-  { id: 'W7', pick: (w) => ({ count: w.unmappedLocations, detail: `${w.unmappedLocations} order(s) with no city/state/zip snapshot` }) },
+  {
+    id: 'W1',
+    pick: (w) => ({
+      count: w.cogsUnavailableUnits,
+      detail: `${w.cogsUnavailableUnits} unit(s) without costSnapshot`,
+    }),
+  },
+  {
+    id: 'W2',
+    pick: (w) => ({
+      count: w.ordersMissingShippingCost,
+      detail: `${w.ordersMissingShippingCost} recognised order(s) missing shippingCost`,
+    }),
+  },
+  {
+    id: 'W3',
+    pick: (w) => ({
+      count: w.paymentsMissingFee,
+      detail: `${w.paymentsMissingFee} PAID payment(s) missing feeAmount`,
+    }),
+  },
+  {
+    id: 'W4',
+    pick: (w) => ({
+      count: w.timelineLessDeliveries,
+      detail: `${w.timelineLessDeliveries} deliverie(s) dated via Dispatch fallback or undated`,
+    }),
+  },
+  {
+    id: 'W5',
+    pick: (w) => ({
+      count: w.partialFlagged,
+      detail: `${w.partialFlagged} Partial order(s) still unrecognised (no dated Partial transition) — kept value not invented`,
+    }),
+  },
+  {
+    id: 'W6',
+    pick: (w) => ({
+      count: w.returnPendingInFlight,
+      detail: `${w.returnPendingInFlight} Return Pending order(s) in flight`,
+    }),
+  },
+  {
+    id: 'W7',
+    pick: (w) => ({
+      count: w.unmappedLocations,
+      detail: `${w.unmappedLocations} order(s) with no city/state/zip snapshot`,
+    }),
+  },
   {
     id: 'W8',
     pick: (w) =>
       w.marketingOverlapCategories.length > 0 && w.marketingCost > 0
-        ? { count: w.marketingOverlapCategories.length, detail: `possible ad-spend double entry: ${w.marketingOverlapCategories.join(', ')}` }
+        ? {
+            count: w.marketingOverlapCategories.length,
+            detail: `possible ad-spend double entry: ${w.marketingOverlapCategories.join(', ')}`,
+          }
         : { count: 0, detail: 'no ad-keyword category overlap' },
   },
-  { id: 'W9', pick: (w) => ({ count: w.phoneLessGuests, detail: `${w.phoneLessGuests} phone-less guest order(s) unattributable` }) },
+  {
+    id: 'W9',
+    pick: (w) => ({
+      count: w.phoneLessGuests,
+      detail: `${w.phoneLessGuests} phone-less guest order(s) unattributable`,
+    }),
+  },
   {
     id: 'W10',
     pick: (w) =>
       w.consumptionsMissingSpendDate > 0
-        ? { count: w.consumptionsMissingSpendDate, detail: `${w.consumptionsMissingSpendDate} consumption(s) missing spendDate (৳${w.consumptionsMissingSpendAmount})` }
+        ? {
+            count: w.consumptionsMissingSpendDate,
+            detail: `${w.consumptionsMissingSpendDate} consumption(s) missing spendDate (৳${w.consumptionsMissingSpendAmount})`,
+          }
         : { count: 0, detail: 'all consumption rows dated' },
   },
   {
     id: 'W11',
     pick: (w) =>
       w.codUnsettledOrders > 0
-        ? { count: w.codUnsettledOrders, detail: `${w.codUnsettledOrders} COD order(s) with unavailable settlement (৳${w.codUnsettledCourierCost} courier cost)` }
+        ? {
+            count: w.codUnsettledOrders,
+            detail: `${w.codUnsettledOrders} COD order(s) with unavailable settlement (৳${w.codUnsettledCourierCost} courier cost)`,
+          }
         : { count: 0, detail: 'no unsettled COD orders' },
   },
   {
@@ -598,7 +681,13 @@ const WARNING_DEFS: {
 export function evaluateChecks(input: ReconciliationInput): CheckResult[] {
   const out: CheckResult[] = CHECK_REGISTRY.map((c) => c.run(input));
   for (const [id, reason] of Object.entries(DEFERRED_CHECKS)) {
-    out.push({ id, status: 'warn', expected: 'implemented', actual: 'deferred', explanation: reason });
+    out.push({
+      id,
+      status: 'warn',
+      expected: 'implemented',
+      actual: 'deferred',
+      explanation: reason,
+    });
   }
   // W8 also needs the quiet case: overlap with zero marketing cost is pass.
   for (const def of WARNING_DEFS) {
@@ -665,15 +754,32 @@ export class AnalyticsReconciliationService {
     private readonly fulfillment: AnalyticsFulfillmentService,
     private readonly products: AnalyticsProductsService,
     private readonly cache: CacheService,
-  ) {}
+    // Drizzle read path (packet12-A, 'business-analytics.reads', flag-off).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new BusinessAnalyticsDrizzleRepository(database)
+      : undefined;
+  }
+  private readonly drizzleReads?: BusinessAnalyticsDrizzleRepository;
+  private drizzleRead() {
+    return selectBusinessAnalyticsReads(this.flags, this.drizzleReads);
+  }
 
   async runReconciliation(query: AnalyticsFilterDto): Promise<{
-    data: { checks: CheckResult[]; summary: { pass: number; warn: number; fail: number } };
+    data: {
+      checks: CheckResult[];
+      summary: { pass: number; warn: number; fail: number };
+    };
     meta: AnalyticsMeta;
   }> {
     const key = analyticsCacheKey('reconciliation', query);
     const cached = await this.cache.get<{
-      data: { checks: CheckResult[]; summary: { pass: number; warn: number; fail: number } };
+      data: {
+        checks: CheckResult[];
+        summary: { pass: number; warn: number; fail: number };
+      };
       meta: AnalyticsMeta;
     }>(key);
     if (cached) return cached;
@@ -699,76 +805,149 @@ export class AnalyticsReconciliationService {
     // the checker to the checked and let a regression pass itself. The
     // dedicated R5 aggregate is its own query by the same principle (never
     // the lens value fed back to itself).
-    const [pnlRes, fulRes, productsAgg, candidates, expenseRows, consumptions, categories, paidAgg, allocationTotalAgg, consumptionByCampaign, allocRowsByCampaign, pmcByAllocation, allocIdToCampaign, campaignNames] =
-      await Promise.all([
-        this.pnl.getPnl(query),
-        this.fulfillment.getFulfillment(query),
-        this.products.getAggregates(query),
-        this.prisma.order.findMany({
-          where,
-          select: reconciliationCandidateSelect,
-        }),
-        this.prisma.expense.findMany({
-          where: { expenseDate: { gte: range.start, lte: range.end } },
-          select: {
-            amount: true,
-            taxAmount: true,
-            expenseDate: true,
-            sourceType: true,
-            category: { select: { slug: true } },
-          },
-        }),
-        this.prisma.marketingConsumption.findMany({
-          select: { calculatedCost: true, spendDate: true },
-        }),
-        this.prisma.expenseCategory.findMany({
-          select: { name: true, slug: true },
-        }),
-        // R5: independent re-aggregation of L3 cash (Σ PAID by createdAt),
-        // issued as its own query — never the lens value fed back to itself.
-        this.prisma.payment.aggregate({
-          _sum: { amount: true },
-          where: {
+    const d = this.drizzleRead();
+    const [
+      pnlRes,
+      fulRes,
+      productsAgg,
+      candidates,
+      expenseRows,
+      consumptions,
+      categories,
+      paidAgg,
+      allocationTotalAgg,
+      consumptionByCampaign,
+      allocRowsByCampaign,
+      pmcByAllocation,
+      allocIdToCampaign,
+      campaignNames,
+    ] = await Promise.all([
+      this.pnl.getPnl(query),
+      this.fulfillment.getFulfillment(query),
+      this.products.getAggregates(query),
+      (d
+        ? d.repository.orders(d.tenantId, where, {
+            scalars: [
+              'id',
+              'timeline',
+              'paymentOptionType',
+              'customerId',
+              'customerPhone',
+              'guestPhone',
+              'customerCity',
+              'customerState',
+              'customerZip',
+              'shippingCost',
+              'shippingCharge',
+              'shippingCostSource',
+            ],
+            statusName: true,
+            payments: ['amount', 'status', 'gatewayCode', 'createdAt'],
+            refunds: ['id', 'amount', 'status', 'processedAt', 'createdAt'],
+            dispatches: true,
+          })
+        : this.prisma.order.findMany({
+            where,
+            select: reconciliationCandidateSelect,
+          })) as any,
+      (d
+        ? d.repository.expenseRows(
+            d.tenantId,
+            { expenseDate: { gte: range.start, lte: range.end } },
+            'recon',
+          )
+        : this.prisma.expense.findMany({
+            where: { expenseDate: { gte: range.start, lte: range.end } },
+            select: {
+              amount: true,
+              taxAmount: true,
+              expenseDate: true,
+              sourceType: true,
+              category: { select: { slug: true } },
+            },
+          })) as any,
+      (d
+        ? d.repository.consumptionsAll(d.tenantId)
+        : this.prisma.marketingConsumption.findMany({
+            select: { calculatedCost: true, spendDate: true },
+          })) as any,
+      (d
+        ? d.repository.expenseCategoryNames(d.tenantId)
+        : this.prisma.expenseCategory.findMany({
+            select: { name: true, slug: true },
+          })) as any,
+      // R5: independent re-aggregation of L3 cash (Σ PAID by createdAt),
+      // issued as its own query — never the lens value fed back to itself.
+      (d
+        ? d.repository.paymentsPaidAggregate(d.tenantId, {
             status: PaymentStatus.PAID,
             createdAt: { gte: range.start, lte: range.end },
-            ...(filters.paymentMethod ? { gatewayCode: filters.paymentMethod } : {}),
+            ...(filters.paymentMethod
+              ? { gatewayCode: filters.paymentMethod }
+              : {}),
             order: orderPart,
-          },
-        }),
-        // R7: independent re-aggregation of the attribution basis
-        // (Σ allocatedCost by calculatedAt, non-trashed orders) — never the
-        // ladder value fed back to itself.
-        this.prisma.marketingCostAllocation.aggregate({
-          _sum: { allocatedCost: true },
-          where: {
-            calculatedAt: { gte: range.start, lte: range.end },
-            order: { trashedAt: null },
-          },
-        }),
-        // R8: date-independent per-campaign identity, all-time. Consumptions
-        // group by campaign (NULL campaignId groups separately — it has no
-        // campaign identity to match); product costs roll up via their
-        // allocation's campaign.
-        this.prisma.marketingConsumption.groupBy({
-          by: ['campaignId'],
-          _sum: { calculatedCost: true },
-        }),
-        this.prisma.marketingCostAllocation.groupBy({
-          by: ['campaignId'],
-          _count: { _all: true },
-        }),
-        this.prisma.productMarketingCost.groupBy({
-          by: ['allocationId'],
-          _sum: { marketingCost: true },
-          _count: { _all: true },
-        }),
-        this.prisma.marketingCostAllocation.findMany({
-          select: { id: true, campaignId: true },
-        }),
-        this.prisma.marketingCampaign.findMany({
-          select: { id: true, name: true },
-        }),
-      ]);
+          })
+        : this.prisma.payment.aggregate({
+            _sum: { amount: true },
+            where: {
+              status: PaymentStatus.PAID,
+              createdAt: { gte: range.start, lte: range.end },
+              ...(filters.paymentMethod
+                ? { gatewayCode: filters.paymentMethod }
+                : {}),
+              order: orderPart,
+            },
+          })) as any,
+      // R7: independent re-aggregation of the attribution basis
+      // (Σ allocatedCost by calculatedAt, non-trashed orders) — never the
+      // ladder value fed back to itself.
+      (d
+        ? d.repository.allocationAggregateInRange(
+            d.tenantId,
+            range.start,
+            range.end,
+          )
+        : this.prisma.marketingCostAllocation.aggregate({
+            _sum: { allocatedCost: true },
+            where: {
+              calculatedAt: { gte: range.start, lte: range.end },
+              order: { trashedAt: null },
+            },
+          })) as any,
+      // R8: date-independent per-campaign identity, all-time. Consumptions
+      // group by campaign (NULL campaignId groups separately — it has no
+      // campaign identity to match); product costs roll up via their
+      // allocation's campaign.
+      (d
+        ? d.repository.consumptionByCampaign(d.tenantId, false)
+        : this.prisma.marketingConsumption.groupBy({
+            by: ['campaignId'],
+            _sum: { calculatedCost: true },
+          })) as any,
+      (d
+        ? d.repository.allocationByCampaign(d.tenantId)
+        : this.prisma.marketingCostAllocation.groupBy({
+            by: ['campaignId'],
+            _count: { _all: true },
+          })) as any,
+      (d
+        ? d.repository.productMarketingCostByAllocation(d.tenantId)
+        : this.prisma.productMarketingCost.groupBy({
+            by: ['allocationId'],
+            _sum: { marketingCost: true },
+            _count: { _all: true },
+          })) as any,
+      (d
+        ? d.repository.allocationIdCampaign(d.tenantId)
+        : this.prisma.marketingCostAllocation.findMany({
+            select: { id: true, campaignId: true },
+          })) as any,
+      (d
+        ? d.repository.campaignNames(d.tenantId)
+        : this.prisma.marketingCampaign.findMany({
+            select: { id: true, name: true },
+          })) as any,
+    ]);
 
     const compensationOverlap = computeCompensationOverlap(
       expenseRows.map((e: any) => ({
@@ -822,7 +1001,8 @@ export class AnalyticsReconciliationService {
     const codOrderIds = candidates
       .filter((c) => c.paymentOptionType === 'CASH_ON_DELIVERY')
       .map((c) => c.id);
-    const settlementLoad = await this.fulfillment.loadSettlementLoad(codOrderIds);
+    const settlementLoad =
+      await this.fulfillment.loadSettlementLoad(codOrderIds);
     const settledOrderIds = new Set(settlementLoad.byOrder.keys());
     const settlementSource = new LoadedSettlementSource(settlementLoad);
     let partialFlagged = 0;
@@ -871,7 +1051,10 @@ export class AnalyticsReconciliationService {
       const wasReturned = ret.reversesRevenue && ret.returnAt !== null;
       const hasReversalRefund = o.refunds.some((r) => {
         if (r.status !== 'completed') return false;
-        if (classifyRefund({ wasDelivered: rev.recognised, wasReturned }) !== 'reversal') {
+        if (
+          classifyRefund({ wasDelivered: rev.recognised, wasReturned }) !==
+          'reversal'
+        ) {
           return false;
         }
         return inRange(toDate(r.processedAt) ?? toDate(r.createdAt));
@@ -965,7 +1148,10 @@ export class AnalyticsReconciliationService {
     // R8 join (all JS, over the independent reads above): campaignId →
     // { consumptionCost, productCost, allocRows, pmcRows }.
     const nameByCampaign = new Map(
-      (campaignNames as { id: string; name: string }[]).map((c) => [c.id, c.name]),
+      (campaignNames as { id: string; name: string }[]).map((c) => [
+        c.id,
+        c.name,
+      ]),
     );
     const allocCampaignById = new Map(
       (allocIdToCampaign as { id: string; campaignId: string }[]).map((a) => [
@@ -1035,9 +1221,7 @@ export class AnalyticsReconciliationService {
     // the check with the guard's message — never a silent pass.
     let revenueBucketHasSettlement = false;
     try {
-      assertNoRevenueLeak(
-        ful.rows as unknown as Record<string, unknown>[],
-      );
+      assertNoRevenueLeak(ful.rows as unknown as Record<string, unknown>[]);
     } catch {
       revenueBucketHasSettlement = true;
     }
@@ -1060,13 +1244,22 @@ export class AnalyticsReconciliationService {
       partition,
       settlementOnline: {
         collected: ful.totals.collected,
-        refunded: onlineRows.reduce((s, r) => s + (r.amountRefunded.value ?? 0), 0),
-        retained: onlineRows.reduce((s, r) => s + (r.amountRetained.value ?? 0), 0),
+        refunded: onlineRows.reduce(
+          (s, r) => s + (r.amountRefunded.value ?? 0),
+          0,
+        ),
+        retained: onlineRows.reduce(
+          (s, r) => s + (r.amountRetained.value ?? 0),
+          0,
+        ),
       },
       fulfillmentOnline: {
         margin: ful.totals.fulfillmentMargin,
         deliveryChargeRetained: ful.totals.deliveryChargeRetained,
-        courierCost: onlineRows.reduce((s, r) => s + (r.courierCost.value ?? 0), 0),
+        courierCost: onlineRows.reduce(
+          (s, r) => s + (r.courierCost.value ?? 0),
+          0,
+        ),
       },
       revenueBucketHasSettlement,
       doubleReversalOrders,
@@ -1077,7 +1270,9 @@ export class AnalyticsReconciliationService {
       },
       marketingIdentity: identity,
       marketingPeriodTotal: ladder.marketingCost,
-      marketingAllocationTotal: Number(allocationTotalAgg._sum.allocatedCost ?? 0),
+      marketingAllocationTotal: Number(
+        allocationTotalAgg._sum.allocatedCost ?? 0,
+      ),
       marketingCampaignIdentity: {
         campaigns: [...r8ByCampaign.values()],
         nullCampaignConsumption,
@@ -1128,7 +1323,11 @@ export class AnalyticsReconciliationService {
    * Read-path cache write: a cache blip serves the computed response anyway
    * (the next read simply recomputes) — it must never fail the request.
    */
-  private async cacheSet(key: string, value: unknown, ttlMs: number): Promise<void> {
+  private async cacheSet(
+    key: string,
+    value: unknown,
+    ttlMs: number,
+  ): Promise<void> {
     try {
       await this.cache.set(key, value, ttlMs);
     } catch {

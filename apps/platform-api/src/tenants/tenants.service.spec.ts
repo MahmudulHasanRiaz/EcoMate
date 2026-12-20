@@ -8,6 +8,7 @@ const prisma: any = {
     update: jest.fn(),
     findMany: jest.fn(),
     count: jest.fn(),
+    groupBy: jest.fn(),
   },
   planVersion: {
     findUnique: jest.fn(),
@@ -1116,5 +1117,29 @@ describe('TenantsService', () => {
       'no provisioning job',
     );
     expect(provisioning.retry).not.toHaveBeenCalled();
+  });
+
+  it('redacts domain verificationToken on Prisma list/detail/summary (run94 parity)', async () => {
+    const tenant = {
+      id: 'tenant-1',
+      domains: [
+        { id: 'dom-1', host: 'acme.example', verificationToken: 'SECRET-1' },
+        { id: 'dom-2', host: 'old.example', verificationToken: null },
+      ],
+    };
+    prisma.tenant.findMany.mockResolvedValue([tenant]);
+    prisma.tenant.count.mockResolvedValue(1);
+    prisma.tenant.findUnique.mockResolvedValue(tenant);
+    prisma.tenant.groupBy.mockResolvedValue([
+      { status: 'ACTIVE', _count: { _all: 1 } },
+    ]);
+
+    const list = await service.list({});
+    expect(list.data[0].domains.map((d: any) => d.verificationToken)).toEqual([null, null]);
+    const detail: any = await service.detail('tenant-1');
+    expect(detail.domains.map((d: any) => d.verificationToken)).toEqual([null, null]);
+    const summary = await service.summary();
+    expect(summary.recent[0].domains.map((d: any) => d.verificationToken)).toEqual([null, null]);
+    expect(JSON.stringify({ list, detail, summary })).not.toContain('SECRET-1');
   });
 });

@@ -270,9 +270,12 @@ describe('MfaService', () => {
       }),
     );
 
-    // The marker now reads back from the audit row.
+    // The marker now reads back from the audit row: stored
+    // after.presentedAt is the original; the row's DB-default
+    // createdAt lands later and must not replace it.
     prisma.auditLog.findFirst.mockResolvedValue({
-      createdAt: new Date(marked.presentedAt!),
+      createdAt: new Date(Date.parse(marked.presentedAt!) + 42),
+      after: { presentedAt: marked.presentedAt },
     });
     await expect(service.backupCodesPresentedStatus('user-1')).resolves.toEqual({
       presented: true,
@@ -283,7 +286,8 @@ describe('MfaService', () => {
   it('marking backup codes a second time is idempotent (no second audit row)', async () => {
     const first = await service.markBackupCodesPresented('user-1');
     prisma.auditLog.findFirst.mockResolvedValue({
-      createdAt: new Date(first.presentedAt!),
+      createdAt: new Date(Date.parse(first.presentedAt!) + 42),
+      after: { presentedAt: first.presentedAt },
     });
     const second = await service.markBackupCodesPresented('user-1');
     expect(second).toEqual(first);

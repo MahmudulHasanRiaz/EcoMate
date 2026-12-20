@@ -35,23 +35,27 @@ export class CaseStudiesController {
     @Query('page') page?: string,
     @Query('limit') limit?: string,
     @Query('q') q?: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.studies.list({ page, limit, q });
+    return this.studies.list({ page, limit, q }, user);
   }
 
   @Get(':id')
   @Roles(...READ_ROLES)
-  getById(@Param('id', ParseUUIDPipe) id: string) {
-    return this.studies.getById(id);
+  getById(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.studies.getById(id, user);
   }
 
   @Post()
   @Roles('SUPERADMIN', 'BILLING')
   create(
     @Body() dto: CreateCaseStudyDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.studies.create(dto, user?.id);
+    return this.studies.create(dto, user);
   }
 
   @Patch(':id')
@@ -59,17 +63,17 @@ export class CaseStudiesController {
   update(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateCaseStudyDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.studies.update(id, dto, user?.id);
+    return this.studies.update(id, dto, user);
   }
 
   @Delete(':id')
   @Roles('SUPERADMIN', 'BILLING')
   delete(
     @Param('id', ParseUUIDPipe) id: string,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.studies.delete(id, user?.id);
+    return this.studies.delete(id, user);
   }
 }

@@ -4,6 +4,10 @@ import { DomainConfigModule } from '../config/domain-config.module';
 import { EmailBalanceModule } from '../email-balance/email-balance.module';
 import { SmsBalanceModule } from '../sms-balance/sms-balance.module';
 import { ProvisioningService } from './provisioning.service';
+import {
+  ClosureFlagsModule,
+  PlatformDatabaseModule,
+} from '../database';
 
 @Global()
 @Module({
@@ -15,6 +19,10 @@ import { ProvisioningService } from './provisioning.service';
     EmailBalanceModule,
     SmsBalanceModule,
     BillingModule,
+    // tenants.provisioning dual-path steps (P6-D; flag OFF = Prisma;
+    // construction never connects — lazy pool).
+    PlatformDatabaseModule,
+    ClosureFlagsModule,
   ],
   providers: [ProvisioningService],
   exports: [ProvisioningService],

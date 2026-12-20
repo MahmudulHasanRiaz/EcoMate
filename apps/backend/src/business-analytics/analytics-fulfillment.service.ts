@@ -8,9 +8,16 @@
  * real courier settlement source exists (§2.10.4 seam). courierCost is
  * available for both and is the SAME value deducted once in the ladder.
  */
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { PaymentStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  BusinessAnalyticsDrizzleRepository,
+  selectBusinessAnalyticsReads,
+} from './business-analytics-drizzle.repository';
 import { CacheService } from '../cache/cache.service';
 import { deriveOrderDue } from '../common/finance/order-due';
 import {
@@ -56,7 +63,12 @@ export interface FulfillmentOrderInput {
   shippingCharge: number;
   shippingCost?: number | null;
   shippingCostSource?: 'manual' | 'courier_default' | 'courier_invoice' | null;
-  payments: { amount: number; status: string; gatewayCode: string; createdAt: Date }[];
+  payments: {
+    amount: number;
+    status: string;
+    gatewayCode: string;
+    createdAt: Date;
+  }[];
   refunds: { amount: number; status: string; createdAt: Date }[];
 }
 
@@ -123,7 +135,13 @@ const PANEL_NOTE =
 
 /** R11 structural guard: settlement rows must carry zero revenue fields. */
 export function assertNoRevenueLeak(rows: readonly object[]): void {
-  const forbidden = ['grossSales', 'netSales', 'grossProfit', 'contributionProfit', 'netProfit'];
+  const forbidden = [
+    'grossSales',
+    'netSales',
+    'grossProfit',
+    'contributionProfit',
+    'netProfit',
+  ];
   for (const row of rows) {
     for (const key of forbidden) {
       if (key in row) {
@@ -145,12 +163,19 @@ export function settleOrder(
   const refunded = order.refunds
     .filter((r) => r.status === 'completed')
     .reduce((s, r) => s + r.amount, 0);
-  const refundCount = order.refunds.filter((r) => r.status === 'completed').length;
+  const refundCount = order.refunds.filter(
+    (r) => r.status === 'completed',
+  ).length;
 
   const courierValue = order.shippingCost ?? null;
   const courier: SettlementRow['courierCost'] =
     courierValue === null
-      ? { value: null, state: 'unavailable', reason: 'shippingCost not recorded', dateBasis: 'recognised order cohort' }
+      ? {
+          value: null,
+          state: 'unavailable',
+          reason: 'shippingCost not recorded',
+          dateBasis: 'recognised order cohort',
+        }
       : {
           value: courierValue,
           state:
@@ -172,24 +197,37 @@ export function settleOrder(
         collection: kind,
         // Figures are actual once a settlement row backs them; `reason` carries
         // 'partially settled' when the courier remittance is incomplete.
-        amountCollected: { value: cod.amountCollected, state: 'actual', reason: cod.reason, dateBasis: 'courier settlement' },
+        amountCollected: {
+          value: cod.amountCollected,
+          state: 'actual',
+          reason: cod.reason,
+          dateBasis: 'courier settlement',
+        },
         amountRefunded: {
           value: refunded,
           state: 'actual',
           reason: refundCount === 0 ? 'no completed refunds' : undefined,
         },
-        amountRetained: { value: cod.amountRetained, state: 'actual', reason: cod.reason },
+        amountRetained: {
+          value: cod.amountRetained,
+          state: 'actual',
+          reason: cod.reason,
+        },
         deliveryChargeRetained: {
           value: cod.deliveryChargeRetained,
           state: cod.deliveryChargeRetained === null ? 'unavailable' : 'actual',
-          reason: cod.deliveryChargeRetained === null ? 'partially settled' : undefined,
+          reason:
+            cod.deliveryChargeRetained === null
+              ? 'partially settled'
+              : undefined,
           inference: 'none',
         },
         courierCost: courier,
         fulfillmentMargin: {
           value: cod.fulfillmentMargin,
           state: cod.fulfillmentMargin === null ? 'unavailable' : 'actual',
-          reason: cod.fulfillmentMargin === null ? 'partially settled' : undefined,
+          reason:
+            cod.fulfillmentMargin === null ? 'partially settled' : undefined,
         },
       };
     }
@@ -244,7 +282,11 @@ export function settleOrder(
   return {
     orderId: order.id,
     collection: kind,
-    amountCollected: { value: collected, state: 'actual', dateBasis: 'Payment.createdAt' },
+    amountCollected: {
+      value: collected,
+      state: 'actual',
+      dateBasis: 'Payment.createdAt',
+    },
     amountRefunded: {
       value: refunded,
       state: 'actual',
@@ -264,10 +306,15 @@ export function settleOrder(
     fulfillmentMargin: {
       value: margin,
       state:
-        margin !== null && outcome.state === 'actual' && courier.state !== 'unavailable'
+        margin !== null &&
+        outcome.state === 'actual' &&
+        courier.state !== 'unavailable'
           ? 'actual'
           : 'unavailable',
-      reason: margin === null ? 'delivery charge or courier cost unavailable' : undefined,
+      reason:
+        margin === null
+          ? 'delivery charge or courier cost unavailable'
+          : undefined,
     },
   };
 }
@@ -291,7 +338,9 @@ export function computeFulfillment(
   orders: FulfillmentOrderInput[],
   load?: SettlementLoad,
 ): FulfillmentResult {
-  const source = load ? new LoadedSettlementSource(load) : unavailableSettlement;
+  const source = load
+    ? new LoadedSettlementSource(load)
+    : unavailableSettlement;
   const rows = orders.map((o) => settleOrder(o, source));
   assertNoRevenueLeak(rows as unknown as Record<string, unknown>[]);
 
@@ -328,7 +377,8 @@ export function computeFulfillment(
         collected += row.amountCollected.value ?? 0;
         retained += row.amountRetained.value ?? 0;
         dcr += row.deliveryChargeRetained.value ?? 0;
-        if (row.fulfillmentMargin.value !== null) margin += row.fulfillmentMargin.value;
+        if (row.fulfillmentMargin.value !== null)
+          margin += row.fulfillmentMargin.value;
       } else {
         unavailableOrders += 1;
       }
@@ -402,7 +452,18 @@ export class AnalyticsFulfillmentService {
     private readonly prisma: PrismaService,
     private readonly filters: AnalyticsFilterService,
     private readonly cache: CacheService,
-  ) {}
+    // Drizzle read path (packet12-A, 'business-analytics.reads', flag-off).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new BusinessAnalyticsDrizzleRepository(database)
+      : undefined;
+  }
+  private readonly drizzleReads?: BusinessAnalyticsDrizzleRepository;
+  private drizzleRead() {
+    return selectBusinessAnalyticsReads(this.flags, this.drizzleReads);
+  }
 
   /**
    * Fulfillment endpoint. `shared` is the composing caller's
@@ -418,38 +479,74 @@ export class AnalyticsFulfillmentService {
     meta: AnalyticsMeta;
   }> {
     const key = analyticsCacheKey('fulfillment', query);
-    const cached = await this.cache.get<{ data: FulfillmentResult; meta: AnalyticsMeta }>(key);
+    const cached = await this.cache.get<{
+      data: FulfillmentResult;
+      meta: AnalyticsMeta;
+    }>(key);
     if (cached) return cached;
-    const ctx: ResolvedAnalyticsContext = shared?.ctx ?? this.filters.resolveContext(query);
-    const marketingOrderIds = !shared && ctx.filters.marketingSource
-      ? await this.filters.resolveMarketingOrderIds(ctx.filters.marketingSource)
-      : undefined;
+    const ctx: ResolvedAnalyticsContext =
+      shared?.ctx ?? this.filters.resolveContext(query);
+    const marketingOrderIds =
+      !shared && ctx.filters.marketingSource
+        ? await this.filters.resolveMarketingOrderIds(
+            ctx.filters.marketingSource,
+          )
+        : undefined;
     const where = !shared
       ? this.filters.buildOrderWhere(ctx.filters, marketingOrderIds)
       : undefined;
-    const orders = shared?.rows ?? (await this.prisma.order.findMany({
-      // Shared recognised cohort (Piece B): the fulfillment cohort is
-      // recognised-in-range only, so the revenueDate predicate is exact
-      // here — the JS filter below re-gates it, as before.
-      where: recognisedCohortWhere(where ?? {}, ctx.range),
-      select: {
-        id: true,
-        paymentOptionType: true,
-        shippingCharge: true,
-        shippingCost: true,
-        shippingCostSource: true,
-        status: { select: { name: true } },
-        timeline: true,
-        payments: {
-          select: { amount: true, status: true, gatewayCode: true, createdAt: true },
-        },
-        refunds: { select: { amount: true, status: true, createdAt: true } },
-        dispatches: {
-          select: { deliveredAt: true },
-          orderBy: { deliveredAt: 'desc' },
-        },
-      },
-    }));
+    const d = this.drizzleRead();
+    const orders =
+      shared?.rows ??
+      ((await (d
+        ? d.repository.orders(
+            d.tenantId,
+            recognisedCohortWhere(where ?? {}, ctx.range),
+            {
+              scalars: [
+                'id',
+                'paymentOptionType',
+                'shippingCharge',
+                'shippingCost',
+                'shippingCostSource',
+                'timeline',
+              ],
+              statusName: true,
+              payments: ['amount', 'status', 'gatewayCode', 'createdAt'],
+              refunds: ['amount', 'status', 'createdAt'],
+              dispatches: true,
+            },
+          )
+        : this.prisma.order.findMany({
+            // Shared recognised cohort (Piece B): the fulfillment cohort is
+            // recognised-in-range only, so the revenueDate predicate is exact
+            // here — the JS filter below re-gates it, as before.
+            where: recognisedCohortWhere(where ?? {}, ctx.range),
+            select: {
+              id: true,
+              paymentOptionType: true,
+              shippingCharge: true,
+              shippingCost: true,
+              shippingCostSource: true,
+              status: { select: { name: true } },
+              timeline: true,
+              payments: {
+                select: {
+                  amount: true,
+                  status: true,
+                  gatewayCode: true,
+                  createdAt: true,
+                },
+              },
+              refunds: {
+                select: { amount: true, status: true, createdAt: true },
+              },
+              dispatches: {
+                select: { deliveredAt: true },
+                orderBy: { deliveredAt: 'desc' },
+              },
+            },
+          }))) as any);
     // Range scoping (chosen over dropping the range from the cache key):
     // settlement follows the RECOGNISED revenue cohort — the same
     // Delivered-date basis (timeline, Dispatch.deliveredAt fallback) the P&L
@@ -486,7 +583,9 @@ export class AnalyticsFulfillmentService {
       );
     });
     const settlementLoad = await this.loadSettlements(
-      cohort.filter((o: any) => o.paymentOptionType === 'CASH_ON_DELIVERY').map((o: any) => o.id),
+      cohort
+        .filter((o: any) => o.paymentOptionType === 'CASH_ON_DELIVERY')
+        .map((o: any) => o.id),
     );
     const result = await this.fulfillmentEngine.computeFulfillment(
       cohort.map((o: any): FulfillmentOrderInput => ({
@@ -513,11 +612,17 @@ export class AnalyticsFulfillmentService {
       data: result,
       meta: buildMeta(ctx, ctx.filters, {
         recognition: 'delivered-only',
-        costCoverage: { delivery: result.coverage } as unknown as Record<string, unknown>,
+        costCoverage: { delivery: result.coverage } as unknown as Record<
+          string,
+          unknown
+        >,
         ladderState:
-          result.coverage.collectionUnavailableOrders > 0 ? 'unavailable' : 'actual',
+          result.coverage.collectionUnavailableOrders > 0
+            ? 'unavailable'
+            : 'actual',
         thresholds: {},
-        dateBasis: 'recognised order cohort (Delivered transition; dispatch fallback); per-row sums are per-order lifetime',
+        dateBasis:
+          'recognised order cohort (Delivered transition; dispatch fallback); per-row sums are per-order lifetime',
       }),
     };
     await this.cacheSet(key, response, analyticsCacheTtlMs(ctx.range));
@@ -547,21 +652,37 @@ export class AnalyticsFulfillmentService {
     const byOrder = new Map<string, OrderSettlementInput>();
     if (orderIds.length === 0) return { byOrder };
 
-    const rows = await this.prisma.courierSettlementRow.findMany({
-      where: {
-        orderId: { in: orderIds },
-        rowClass: 'DATA',
-        supersededByRowId: null,
-        invoice: { state: { in: [...FINALIZED_INVOICE_STATES] } },
-      },
-      select: {
-        orderId: true,
-        effectiveCollected: true,
-        effectiveCharges: true,
-        effectiveNet: true,
-        order: { select: { shippingCharge: true, paymentOptionType: true, total: true, payments: { select: { amount: true, gatewayCode: true, status: true } } } },
-      },
-    });
+    const d = this.drizzleRead();
+    const rows = (await (d
+      ? d.repository.settlementRows(
+          d.tenantId,
+          orderIds,
+          FINALIZED_INVOICE_STATES,
+        )
+      : this.prisma.courierSettlementRow.findMany({
+          where: {
+            orderId: { in: orderIds },
+            rowClass: 'DATA',
+            supersededByRowId: null,
+            invoice: { state: { in: [...FINALIZED_INVOICE_STATES] } },
+          },
+          select: {
+            orderId: true,
+            effectiveCollected: true,
+            effectiveCharges: true,
+            effectiveNet: true,
+            order: {
+              select: {
+                shippingCharge: true,
+                paymentOptionType: true,
+                total: true,
+                payments: {
+                  select: { amount: true, gatewayCode: true, status: true },
+                },
+              },
+            },
+          },
+        }))) as any;
 
     for (const r of rows) {
       if (!r.orderId || !r.order) continue;
@@ -579,31 +700,63 @@ export class AnalyticsFulfillmentService {
       byOrder.set(r.orderId, acc);
     }
     // codPosition = expectedCod − charges − net (expectedCod from cash payments/fallback).
-    const ordersMeta = await this.prisma.order.findMany({
-      where: { id: { in: [...byOrder.keys()] } },
-      select: {
-        id: true,
-        total: true,
-        paymentStatus: true,
-        payments: { select: { amount: true, status: true, appliedCreditAmount: true, gatewayCode: true } },
-        items: {
-          select: {
-            productId: true,
-            variantId: true,
-            price: true,
-            quantity: true,
-            addonAmount: true,
-            addonCostAmount: true,
+    const ordersMeta = (await (d
+      ? d.repository.orders(
+          d.tenantId,
+          { id: { in: [...byOrder.keys()] } },
+          {
+            scalars: ['id', 'total', 'paymentStatus'],
+            payments: [
+              'amount',
+              'status',
+              'appliedCreditAmount',
+              'gatewayCode',
+            ],
+            items: {
+              fields: [
+                'productId',
+                'variantId',
+                'price',
+                'quantity',
+                'addonAmount',
+                'addonCostAmount',
+              ],
+            },
+            returns: RECEIVED_RETURN_STATUSES,
           },
-        },
-        // Received returns lower the collectable exactly like the order card /
-        // due listing: the same shared derivation, no separate formula.
-        returns: {
-          where: { status: { in: [...RECEIVED_RETURN_STATUSES] as any } },
-          select: { status: true, receivedAt: true, items: true },
-        },
-      },
-    });
+        )
+      : this.prisma.order.findMany({
+          where: { id: { in: [...byOrder.keys()] } },
+          select: {
+            id: true,
+            total: true,
+            paymentStatus: true,
+            payments: {
+              select: {
+                amount: true,
+                status: true,
+                appliedCreditAmount: true,
+                gatewayCode: true,
+              },
+            },
+            items: {
+              select: {
+                productId: true,
+                variantId: true,
+                price: true,
+                quantity: true,
+                addonAmount: true,
+                addonCostAmount: true,
+              },
+            },
+            // Received returns lower the collectable exactly like the order card /
+            // due listing: the same shared derivation, no separate formula.
+            returns: {
+              where: { status: { in: [...RECEIVED_RETURN_STATUSES] as any } },
+              select: { status: true, receivedAt: true, items: true },
+            },
+          },
+        }))) as any;
     for (const o of ordersMeta) {
       const acc = byOrder.get(o.id);
       if (!acc) continue;
@@ -617,7 +770,8 @@ export class AnalyticsFulfillmentService {
         (o as any).paymentStatus ?? null,
       );
       acc.codPosition =
-        Math.round((expected - acc.charges - acc.net + Number.EPSILON) * 100) / 100;
+        Math.round((expected - acc.charges - acc.net + Number.EPSILON) * 100) /
+        100;
     }
     return { byOrder };
   }
@@ -626,7 +780,11 @@ export class AnalyticsFulfillmentService {
    * Read-path cache write: a cache blip serves the computed response anyway
    * (the next read simply recomputes) — it must never fail the request.
    */
-  private async cacheSet(key: string, value: unknown, ttlMs: number): Promise<void> {
+  private async cacheSet(
+    key: string,
+    value: unknown,
+    ttlMs: number,
+  ): Promise<void> {
     try {
       await this.cache.set(key, value, ttlMs);
     } catch {
@@ -638,7 +796,12 @@ export class AnalyticsFulfillmentService {
 /** expectedCod for a COD order: shared derived due (D-C). */
 function expectedCodFromOrder(
   total: unknown,
-  payments: { amount: unknown; status: string; appliedCreditAmount?: unknown; gatewayCode?: unknown }[],
+  payments: {
+    amount: unknown;
+    status: string;
+    appliedCreditAmount?: unknown;
+    gatewayCode?: unknown;
+  }[],
   receivedReturns = 0,
   paymentStatus: string | null = null,
 ): number {
@@ -658,5 +821,7 @@ function expectedCodFromOrder(
 }
 
 function round2(n: number): number {
-  return Math.round(((Number.isFinite(n) ? n : 0) + Number.EPSILON) * 100) / 100;
+  return (
+    Math.round(((Number.isFinite(n) ? n : 0) + Number.EPSILON) * 100) / 100
+  );
 }

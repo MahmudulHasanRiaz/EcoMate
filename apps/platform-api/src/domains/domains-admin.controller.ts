@@ -37,18 +37,24 @@ export class DomainsAdminController {
   @Roles('SUPERADMIN')
   async updateConfig(
     @Body() dto: UpdateDomainConfigDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     const before = this.domainConfig.getConfig();
-    const next = await this.domainConfig.update(dto);
-    await this.audit.record({
-      actorId: user?.id,
-      action: 'domains.config.update',
-      entity: 'PlatformSetting',
-      entityId: 'domains',
-      before,
-      after: next,
-    });
+    // P4-D config.writes: in-tx audit (D1) replaces record() when on.
+    const ctx = this.domainConfig.writesEnabled()
+      ? { actor: user, before }
+      : undefined;
+    const next = await this.domainConfig.update(dto, ctx);
+    if (!ctx) {
+      await this.audit.record({
+        actorId: user?.id,
+        action: 'domains.config.update',
+        entity: 'PlatformSetting',
+        entityId: 'domains',
+        before,
+        after: next,
+      });
+    }
     return next;
   }
 
@@ -59,16 +65,17 @@ export class DomainsAdminController {
     @Query('search') search?: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.domains.listAll({ status, search, page, limit });
+    return this.domains.listAll({ status, search, page, limit }, user);
   }
 
   @Post('tenants/:id/recheck')
   @Roles('SUPERADMIN', 'SUPPORT', 'BILLING')
   recheck(
     @Param('id', ParseUUIDPipe) id: string,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.domains.recheck(id, user?.id);
+    return this.domains.recheck(id, user);
   }
 }

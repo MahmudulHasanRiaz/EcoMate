@@ -38,43 +38,45 @@ export class RateCardController {
 
   @Get('latest')
   @Roles(...READ_ROLES)
-  getLatest() {
-    return this.cards.getLatest();
+  getLatest(@CurrentPlatformUser() user?: { id: string; role: string }) {
+    return this.cards.getLatest(user);
   }
 
   @Get('effective')
   @Roles(...READ_ROLES)
-  getEffective() {
-    return this.cards.getEffective();
+  getEffective(@CurrentPlatformUser() user?: { id: string; role: string }) {
+    return this.cards.getEffective(undefined, user);
   }
 
   @Get()
   @Roles(...READ_ROLES)
-  listHistory() {
-    return this.cards.listHistory();
+  listHistory(@CurrentPlatformUser() user?: { id: string; role: string }) {
+    return this.cards.listHistory(user);
   }
 
   @Post()
   @Roles('SUPERADMIN')
   create(
     @Body() dto: CreateRateCardDto,
-    @CurrentPlatformUser() user: { id: string },
+    @CurrentPlatformUser() user: { id: string; role: string },
   ) {
-    return this.cards.createVersion(dto, user.id);
+    return this.cards.createVersion(dto, user.id, user);
   }
 
   @Post(':id/publish')
   @Roles('SUPERADMIN')
   publish(
     @Param('id', ParseUUIDPipe) id: string,
-    @CurrentPlatformUser() user: { id: string },
+    @CurrentPlatformUser() user: { id: string; role: string },
   ) {
-    return this.cards.publish(id, user.id);
+    return this.cards.publish(id, user.id, user);
   }
 
   @Post('activate-due')
   @Roles('SUPERADMIN')
-  activateDue(@CurrentPlatformUser() user: { id: string }) {
-    return this.cards.activateDue(user.id);
+  activateDue(
+    @CurrentPlatformUser() user: { id: string; role: string },
+  ) {
+    return this.cards.activateDue(user.id, user);
   }
 }

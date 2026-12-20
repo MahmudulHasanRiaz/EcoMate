@@ -9,10 +9,14 @@
  * config credential shapes (canonical serverCredentials + Woo platforms.*
  * mirror, entitled+enabled only).
  */
-import { createHmac } from 'crypto';
+import { createHash, createHmac } from 'crypto';
 import { BadRequestException, UnauthorizedException } from '@nestjs/common';
 import { StoreBridgeController } from '../store-bridge.controller';
-import { StoreBridgeTrackingService } from '../store-bridge-tracking.service';
+import {
+  StoreBridgeTrackingService,
+  buildPhoneBlocklistSnapshot,
+  canonicalBdPhone,
+} from '../store-bridge-tracking.service';
 import { isStoreWebhookPath } from '../../raw-body-capture';
 
 const SECRET = 'bridge-secret-for-tests';
@@ -73,6 +77,11 @@ function makeService(overrides: Record<string, any> = {}) {
             tracking_tiktok_access_token: 'TT-SECRET-TOKEN',
             tracking_google_ads_conversion_id: 'AW-123',
             tracking_google_ads_conversion_label: 'PURCHASE-LABEL',
+            tracking_google_ads_label_page_view: 'PV-LABEL',
+            tracking_google_ads_label_add_to_cart: 'ATC-LABEL',
+            // Copy-pasted Purchase label + invalid token: both must drop.
+            tracking_google_ads_label_view_content: 'PURCHASE-LABEL',
+            tracking_google_ads_label_search: 'bad label!',
           }) as Record<string, string>
         )[key] ?? null,
     ),
@@ -95,12 +104,19 @@ function makeService(overrides: Record<string, any> = {}) {
   const featureFlags: any = overrides.featureFlags ?? {
     canUse: jest.fn(() => true),
   };
+  const blockedEntries =
+    overrides.blockedPhones !== undefined
+      ? {
+          listBlockedPhones: jest.fn(async () => overrides.blockedPhones),
+        }
+      : undefined;
   const service = new StoreBridgeTrackingService(
     prisma,
     capture,
     settings,
     context,
     featureFlags,
+    blockedEntries as any,
   );
   return { service, prisma, capture, settings, context, featureFlags };
 }
@@ -383,7 +399,9 @@ describe('bridge config endpoint', () => {
     expect(res.serverCredentials.googleAds).toEqual({
       conversionId: 'AW-123',
       conversionLabel: 'PURCHASE-LABEL',
-      labels: {},
+      // Per-event pre-purchase labels from tracking_google_ads_label_*
+      // settings; the Purchase-label copy and invalid token dropped.
+      labels: { page_view: 'PV-LABEL', add_to_cart: 'ATC-LABEL' },
     });
     // Woo companion v0.3.0 shape (tokens inside platforms.*).
     expect(res.platforms.meta.destinations).toEqual([
@@ -391,15 +409,19 @@ describe('bridge config endpoint', () => {
     ]);
     expect(res.platforms.tiktok.accessToken).toBe('TT-SECRET-TOKEN');
     expect(res.platforms.ga4.apiSecret).toBe('GA4-SECRET');
-    // Google Ads: entitled + conversion id = enabled; the stored label is
-    // the Purchase label and must never appear as a pre-purchase label.
+    // Google Ads: entitled + conversion id = enabled; conversionLabel
+    // is the Purchase label (EcoMate-sent, never a site beacon) and
+    // labels carries only pre-purchase per-event labels.
     expect(res.platforms.googleAds).toEqual({
       entitled: true,
       enabled: true,
       conversionId: 'AW-123',
       conversionLabel: 'PURCHASE-LABEL',
-      labels: {},
+      labels: { page_view: 'PV-LABEL', add_to_cart: 'ATC-LABEL' },
     });
+    expect(Object.values(res.platforms.googleAds.labels)).not.toContain(
+      'PURCHASE-LABEL',
+    );
     // The bridge secret itself is never in the payload.
     expect(JSON.stringify(res)).not.toContain(SECRET);
   });
@@ -420,6 +442,7 @@ describe('bridge config endpoint', () => {
     expect(res.platforms.ga4.apiSecret).toBeNull();
     expect(res.platforms.googleAds.enabled).toBe(false);
     expect(res.platforms.googleAds.conversionId).toBeNull();
+    expect(res.platforms.googleAds.labels).toEqual({});
     expect(res.serverCredentials).toEqual({
       meta: [],
       tiktok: null,
@@ -430,5 +453,121 @@ describe('bridge config endpoint', () => {
     expect(serialized).not.toContain('META-SECRET-TOKEN');
     expect(serialized).not.toContain('TT-SECRET-TOKEN');
     expect(serialized).not.toContain('GA4-SECRET');
+    expect(serialized).not.toContain('ATC-LABEL');
+    expect(serialized).not.toContain('PV-LABEL');
+    // No blocked-phone lister wired: snapshot is null (unknown), and
+    // the synced guard must fail open — never a fabricated empty list.
+    expect(res.blocking.phoneBlocklist).toBeNull();
+  });
+
+  it('emits companion.cod + companion.thankYou from tenant settings (wordpressCompanion alias identical)', async () => {
+    const { service } = makeService({
+      prisma: {
+        blockSettings: {
+          findFirst: jest.fn(async () => ({
+            data: {
+              wordpressCompanion: {
+                orderRestriction: { supportPhone: '01700000000' },
+              },
+              shopifyCompanion: {
+                cod: {
+                  mode: 'cod_popup',
+                  failClosed: true,
+                  districtField: 'required',
+                  thanaField: 'optional',
+                  upsell: { enabled: true, variantId: 'v9', label: 'Add socks' },
+                },
+                thankYou: {
+                  deliveryGuidance: 'Delivery in 2-3 days.',
+                  trackingUrlTemplate: 'https://example.com/track/{order}',
+                  upsells: [{ title: 'Socks', url: '/products/socks' }],
+                },
+              },
+            },
+          })),
+        },
+      },
+    });
+    const res: any = await service.config(STORE_ID);
+    expect(res.companion.cod).toEqual({
+      mode: 'cod_popup',
+      popupEnabled: true,
+      nativeEnabled: false,
+      failClosed: true,
+      districtField: 'required',
+      thanaField: 'optional',
+      upsell: { enabled: true, variantId: 'v9', label: 'Add socks' },
+    });
+    expect(res.companion.thankYou.deliveryGuidance).toBe(
+      'Delivery in 2-3 days.',
+    );
+    expect(res.companion.thankYou.trackingUrlTemplate).toBe(
+      'https://example.com/track/{order}',
+    );
+    expect(res.companion.thankYou.upsells).toHaveLength(1);
+    // Support phone falls back to the order-restriction phone.
+    expect(res.companion.thankYou.supportPhone).toBe('01700000000');
+    expect(res.wordpressCompanion).toEqual(res.companion);
+  });
+
+  it('companion cod/thankYou carry safe defaults when the tenant configured none', async () => {
+    const { service } = makeService();
+    const res: any = await service.config(STORE_ID);
+    expect(res.companion.cod.mode).toBe('both');
+    expect(res.companion.cod.failClosed).toBe(false);
+    expect(res.companion.thankYou.enabled).toBe(true);
+    expect(res.companion.thankYou.deliveryGuidance).toBe('');
+    expect(res.companion.thankYou.upsells).toEqual([]);
+  });
+
+  it('emits a hashed, expiring phone-blocklist snapshot (no plaintext)', async () => {
+    const { service } = makeService({
+      blockedPhones: [
+        '01712345678',
+        '+880 1812-345678',
+        '01712345678', // duplicate collapses
+        'not-a-phone', // skipped, never hashed into the snapshot
+      ],
+    });
+    const res: any = await service.config(STORE_ID);
+    const snap = res.blocking.phoneBlocklist;
+    const sha = (v: string) => createHash('sha256').update(v).digest('hex');
+    expect(snap.version).toBe(1);
+    expect(snap.algorithm).toBe('sha256');
+    expect(snap.phoneHashes).toEqual(
+      [sha('+8801712345678'), sha('+8801812345678')].sort(),
+    );
+    expect(snap.truncated).toBe(false);
+    expect(
+      Date.parse(snap.expiresAt) - Date.parse(snap.generatedAt),
+    ).toBe(72 * 60 * 60 * 1000);
+    const serialized = JSON.stringify(res);
+    expect(serialized).not.toContain('01712345678');
+    expect(serialized).not.toContain('+8801712345678');
+  });
+});
+
+describe('phone blocklist snapshot builder', () => {
+  it('canonicalises BD forms and rejects non-BD numbers', () => {
+    expect(canonicalBdPhone('01712345678')).toBe('+8801712345678');
+    expect(canonicalBdPhone('8801712345678')).toBe('+8801712345678');
+    expect(canonicalBdPhone('008801712345678')).toBe('+8801712345678');
+    expect(canonicalBdPhone('01212345678')).toBeNull();
+    expect(canonicalBdPhone('+14155552671')).toBeNull();
+    expect(canonicalBdPhone(1712345678)).toBeNull();
+  });
+
+  it('caps the snapshot and flags truncation instead of hiding it', () => {
+    const phones = Array.from(
+      { length: 2005 },
+      (_, i) => `017${String(10000000 + i)}`,
+    );
+    const snap = buildPhoneBlocklistSnapshot(
+      phones,
+      new Date('2026-12-13T00:00:00.000Z'),
+    );
+    expect(snap.phoneHashes).toHaveLength(2000);
+    expect(snap.truncated).toBe(true);
+    expect(snap.expiresAt).toBe('2026-12-16T00:00:00.000Z');
   });
 });

@@ -12,9 +12,22 @@
  * office are all resolved from context; a manual order simply leaves the
  * entity NULL when there is no context, and is NEVER blocked for it.
  */
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+} from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { SourcePlatformsService } from './source-platforms.service';
+import { SalesChannelDrizzleRepository } from './sales-channel-drizzle.repository';
 import {
   validateSourceForChannel,
   type SourceCheckResult,
@@ -38,21 +51,103 @@ export interface CanonicalWrite extends CanonicalInput {
 
 @Injectable()
 export class SalesChannelService {
+  private readonly drizzleReads?: SalesChannelDrizzleRepository;
+
+  /**
+   * DatabaseService and ClosureFlagsService are optional so existing
+   * tests and any boot without those modules keep working on the
+   * Prisma path (fail-to-Prisma). SalesChannelModule imports both;
+   * construction never connects (lazy pool), so flag-off boot is
+   * unchanged.
+   */
   constructor(
     private readonly prisma: PrismaService,
     private readonly sourcePlatforms: SourcePlatformsService,
-  ) {}
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.drizzleReads = database
+      ? new SalesChannelDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path read selection (packet6, tags pattern): the
+   * closure-flag system is the only enable path —
+   * 'sales-channel.reads' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_SALES_CHANNEL_READS (+ optional tenant cohort),
+   * gated by the DRIZZLE_DATABASE_ENABLED master switch — the same
+   * closure SourcePlatformsService reads under, so the registry
+   * reads and this SystemSetting read flip together. Anything else
+   * — flags unwired, default off, master off, cohort mismatch — is
+   * the Prisma path. Rollback is flipping the closure flag off.
+   *
+   * The cohort check uses the tenant from request context when one
+   * is present (cohort configured + no tenant = off, per closure-flag
+   * semantics); requireTenantId() runs only once Drizzle is selected,
+   * for the query itself, so the Prisma path never gains a tenant-
+   * context requirement it did not have. Enabled but no
+   * DatabaseService wired is a misconfiguration and throws — silently
+   * serving Prisma would mask it, and a Drizzle error likewise
+   * surfaces instead of falling back (the env fallback below is for
+   * a missing setting row, never for a failed read).
+   *
+   * 'sales-channel.reads' is registered in
+   * closure-flags.registry.ts with env companions (packet6
+   * integration); defaults off.
+   */
+  private drizzleRead(): {
+    repository: SalesChannelDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags?.isClosureEnabled('sales-channel.reads', tenantId)) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "sales-channel.reads" is enabled but DatabaseService ' +
+          'is not wired into SalesChannelModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
 
   /**
    * Website identity from the connected store config. Falls back to the
    * configured APP_URL host so a deployment always has a real value.
+   * Only the SystemSetting lookup is dual-path; the env fallback and
+   * URL parsing below are shared by both paths verbatim.
    */
   async resolveWebsiteEntity(): Promise<string | null> {
-    const setting = await this.prisma.systemSetting.findFirst({
-      where: { key: 'storefront_url' },
-    });
+    const drizzle = this.drizzleRead();
+    // Packet45-G shadow dual-read (sales-channel.reads), OFF
+    // default; normalised null so missing-row shapes compare equal.
+    const prismaRead = async (): Promise<string | null> =>
+      (
+        await this.prisma.systemSetting.findFirst({
+          where: { key: 'storefront_url' },
+        })
+      )?.value ?? null;
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    const settingValue = drizzle
+      ? await drizzle.repository.findStorefrontUrl(drizzle.tenantId)
+      : await (shadowReadOrNull(
+          this.shadow,
+          'sales-channel.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.findStorefrontUrl(tenantId) : null,
+        ) ?? prismaRead());
     const candidate =
-      setting?.value ||
+      settingValue ||
       process.env.APP_URL ||
       process.env.STOREFRONT_URL ||
       '';

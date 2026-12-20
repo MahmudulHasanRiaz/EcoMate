@@ -1,10 +1,12 @@
-import { tenantCompound } from '../tenancy/tenant-context';
+import { getTenantContext, tenantCompound } from '../tenancy/tenant-context';
 import {
   BadRequestException,
   ConflictException,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { OrdersService } from '../orders/orders.service';
@@ -17,6 +19,23 @@ import { dhakaDateParts } from '../common/utils/dhaka-time';
 import { Prisma } from '@prisma/client';
 import { CreateExchangeOrderDto } from './dto/create-exchange-order.dto';
 import { assertNoManualLines } from '../returns/return-guard';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import {
+  ExchangeDrizzleRepository,
+  selectExchangeDisplayId,
+  selectExchangeReads,
+} from './exchange-drizzle.repository';
+import {
+  ExchangeCreateDrizzleRepository,
+  selectExchangeCreate,
+} from './exchange-create-drizzle.repository';
 
 export interface ExchangeActor {
   userId: string;
@@ -32,7 +51,8 @@ export const EXCHANGE_ALLOWED_ORIGINAL_STATUSES: readonly string[] = [
 ];
 
 /** Which settlement branch applied (§4). */
-export type SettlementStatus = 'SETTLED_DUE' | 'SETTLED_EXACT' | 'SETTLED_REFUND';
+export type SettlementStatus =
+  'SETTLED_DUE' | 'SETTLED_EXACT' | 'SETTLED_REFUND';
 
 export interface ExchangeSettlement {
   /**
@@ -87,6 +107,8 @@ export interface ExchangeSettlement {
 @Injectable()
 export class ExchangeService {
   private readonly logger = new Logger(ExchangeService.name);
+  private readonly drizzleReads?: ExchangeDrizzleRepository;
+  private readonly drizzleCreate?: ExchangeCreateDrizzleRepository;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -94,24 +116,145 @@ export class ExchangeService {
     private readonly events: OrdersEventService,
     private readonly cache: CacheService,
     private readonly returns: ReturnsService,
-  ) {}
+    // Optional (appended last) so existing tests/boot without the
+    // database modules keep working on Prisma (fail-to-Prisma);
+    // construction never connects (lazy pool).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.drizzleReads = database
+      ? new ExchangeDrizzleRepository(database)
+      : undefined;
+    this.drizzleCreate = database
+      ? new ExchangeCreateDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path read selection (packet16-F, hr-schedule pattern):
+   * 'exchange.reads' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_EXCHANGE_READS (+ cohort), gated by
+   * DRIZZLE_DATABASE_ENABLED. Anything else is Prisma; rollback
+   * is flipping the flag off. Pure reads only
+   * (getSettlementPreview/getExchangeReadiness);
+   * createFromOrder and findById stay Prisma pinned incl. every
+   * money/stock pre-read. Packet18-B census: exchange has ZERO
+   * safe write sites — createFromOrder is one settlement +
+   * stock-reserve/verify + refund/payment-transfer + return-leg
+   * transaction and deriveExchangeDisplayId is an exactly-once
+   * counter upsert, so no 'exchange.writes' closure exists.
+   * Packet24-E census REFUSED (createFromOrder, ~510 lines):
+   * pre-tx Prisma reads (original+items, products/variants,
+   * recorded-paid aggregate, returns.orderItemsSnapshot) +
+   * deriveExchangeDisplayId counter tx, then ONE Prisma tx:
+   * order FOR UPDATE, fresh paid aggregate, status lookups,
+   * order+items create, ordersService.applyStockForLine(
+   * 'reserve', tx) per line + verifyStockForOrder(tx) — orders-
+   * create batch territory, no tx-scoped SQL leaf exported —
+   * linkUnmatchedDispatches(tx), settle(tx) (sibling credit/
+   * refund aggregates, refund create, exchangedCreditAmount
+   * update), transfer payment create, returns.create(tx)
+   * return leg, original status+timeline update. Converting
+   * needs SQL leaves for applyStock/verify + returns.create +
+   * settle in the same tx; converting any leg alone splits
+   * exactly-once credit/stock across pools. Packet28-B:
+   * 'exchange.create' converts the whole tx (reserve/verify +
+   * returns.create SQL InTx leaves landed); see
+   * exchange-create-drizzle.repository.ts. Pre-tx logic and
+   * post-commit legs stay shared; flag OFF byte-identical.
+   * Enabled but unwired throws rather than silently serving
+   * Prisma.
+   */
+  private drizzleRead() {
+    return selectExchangeReads(this.flags, this.drizzleReads);
+  }
 
   /** Preview for the creation screen: what the customer already paid. */
   async getSettlementPreview(orderId: string) {
-    const order = await this.prisma.order.findFirst({
-      where: { id: orderId },
-      select: { id: true, displayId: true, kind: true, total: true, trashedAt: true },
-    });
-    if (!order || order.trashedAt) throw new NotFoundException('Order not found');
-
-    const available = await this.availableCredit(orderId);
-    return {
-      orderId: order.id,
-      displayId: order.displayId,
-      orderTotal: Number(order.total),
-      originalPaid: available,
-      creditAvailable: available,
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const read = await drizzle.repository.settlementPreview(
+        drizzle.tenantId,
+        orderId,
+      );
+      if (!read.order || read.order.trashedAt) {
+        throw new NotFoundException('Order not found');
+      }
+      // Same arithmetic as availableCredit() on the Prisma path:
+      // paid minus sibling credit minus sibling-exchange refunds,
+      // floored at 0; Decimal sums Number()ed exactly as Prisma's.
+      const available = Math.max(
+        0,
+        Number(read.paidSum || 0) -
+          Number(read.priorCreditSum || 0) -
+          Number(read.refundedSum || 0),
+      );
+      return {
+        orderId: read.order.id,
+        displayId: read.order.displayId,
+        orderTotal: Number(read.order.total),
+        originalPaid: available,
+        creditAvailable: available,
+      };
+    }
+    // Packet51-G shadow (OFF): settlement preview read only;
+    // create/settle/stock/display-id mint never dual-execute.
+    // Assembled preview (or null) compared, hashed diffs only.
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaRead = async () => {
+      const order = await this.prisma.order.findFirst({
+        where: { id: orderId },
+        select: {
+          id: true,
+          displayId: true,
+          kind: true,
+          total: true,
+          trashedAt: true,
+        },
+      });
+      if (!order || order.trashedAt) return null;
+      const available = await this.availableCredit(orderId);
+      return {
+        orderId: order.id,
+        displayId: order.displayId,
+        orderTotal: Number(order.total),
+        originalPaid: available,
+        creditAvailable: available,
+      };
     };
+    const preview = await (shadowReadOrNull(
+      this.shadow,
+      'exchange.reads',
+      tenantId,
+      prismaRead,
+      repo && tenantId
+        ? async () => {
+            const read = await repo.settlementPreview(tenantId, orderId);
+            if (!read.order || read.order.trashedAt) return null;
+            const available = Math.max(
+              0,
+              Number(read.paidSum || 0) -
+                Number(read.priorCreditSum || 0) -
+                Number(read.refundedSum || 0),
+            );
+            return {
+              orderId: read.order.id,
+              displayId: read.order.displayId,
+              orderTotal: Number(read.order.total),
+              originalPaid: available,
+              creditAvailable: available,
+            };
+          }
+        : null,
+    ) ?? prismaRead());
+    if (!preview) throw new NotFoundException('Order not found');
+    return preview;
   }
 
   /**
@@ -126,49 +269,66 @@ export class ExchangeService {
    * via the normal Return Pending → Returned path, which enforces this check.
    */
   async getExchangeReadiness(originalOrderId: string) {
-    const children = await this.prisma.order.findMany({
-      where: { exchangeOfOrderId: originalOrderId, trashedAt: null },
-      select: {
-        id: true,
-        displayId: true,
-        // The exchange order's product lines — the order detail's linked
-        // section renders them (image, name, variant, SKU, qty) instead of a
-        // bare displayId.
-        items: {
+    const drizzle = this.drizzleRead();
+    const drizzleData = drizzle
+      ? await drizzle.repository.exchangeReadiness(
+          drizzle.tenantId,
+          originalOrderId,
+        )
+      : null;
+    const children = drizzleData
+      ? drizzleData.children
+      : await this.prisma.order.findMany({
+          where: { exchangeOfOrderId: originalOrderId, trashedAt: null },
           select: {
-            productId: true,
-            variantId: true,
-            quantity: true,
-            price: true,
-            product: { select: { id: true, name: true, sku: true, images: true } },
-            variant: {
+            id: true,
+            displayId: true,
+            // The exchange order's product lines — the order detail's linked
+            // section renders them (image, name, variant, SKU, qty) instead of a
+            // bare displayId.
+            items: {
               select: {
-                id: true,
-                sku: true,
-                image: true,
-                images: true,
-                attributeValues: {
+                productId: true,
+                variantId: true,
+                quantity: true,
+                price: true,
+                product: {
+                  select: { id: true, name: true, sku: true, images: true },
+                },
+                variant: {
                   select: {
-                    attributeValue: {
-                      select: { value: true, hexCode: true, attribute: { select: { name: true } } },
+                    id: true,
+                    sku: true,
+                    image: true,
+                    images: true,
+                    attributeValues: {
+                      select: {
+                        attributeValue: {
+                          select: {
+                            value: true,
+                            hexCode: true,
+                            attribute: { select: { name: true } },
+                          },
+                        },
+                      },
                     },
                   },
                 },
               },
             },
           },
-        },
-      },
-      orderBy: { createdAt: 'asc' },
-    });
+          orderBy: { createdAt: 'asc' },
+        });
     // An order is never its own exchange child (also keeps arg-insensitive
     // test doubles from false-positiving on the order row itself).
     const exchanges = (children ?? []).filter((e) => e?.id !== originalOrderId);
-    const exReturns = await this.prisma.return.findMany({
-      where: { orderId: originalOrderId, type: 'EXCHANGE' },
-      select: { id: true, displayId: true, status: true },
-      orderBy: { createdAt: 'asc' },
-    });
+    const exReturns = drizzleData
+      ? drizzleData.exReturns
+      : await this.prisma.return.findMany({
+          where: { orderId: originalOrderId, type: 'EXCHANGE' },
+          select: { id: true, displayId: true, status: true },
+          orderBy: { createdAt: 'asc' },
+        });
     if (exchanges.length === 0 && exReturns.length === 0) {
       return {
         orderId: originalOrderId,
@@ -182,8 +342,9 @@ export class ExchangeService {
       };
     }
 
-    const dispatches =
-      exchanges.length > 0
+    const dispatches = drizzleData
+      ? drizzleData.dispatches
+      : exchanges.length > 0
         ? await this.prisma.dispatch.findMany({
             where: { orderId: { in: exchanges.map((e) => e.id) } },
             select: { orderId: true, status: true },
@@ -196,7 +357,8 @@ export class ExchangeService {
     const exchangeDelivered = exchanges.length > 0 && undelivered.length === 0;
 
     const unarrived = exReturns.filter(
-      (r) => (r as any).status !== 'RECEIVED' && (r as any).status !== 'RESTOCKED',
+      (r) =>
+        (r as any).status !== 'RECEIVED' && (r as any).status !== 'RESTOCKED',
     );
     const returnArrived = exReturns.length > 0 && unarrived.length === 0;
 
@@ -224,18 +386,23 @@ export class ExchangeService {
           productId: it.productId,
           variantId: it.variantId ?? null,
           quantity: Number(it.quantity) || 0,
-          price: it.price === null || it.price === undefined ? null : Number(it.price),
+          price:
+            it.price === null || it.price === undefined
+              ? null
+              : Number(it.price),
           productName: it.product?.name ?? null,
           productSku: it.product?.sku ?? null,
           productImages: it.product?.images ?? [],
           variantSku: it.variant?.sku ?? null,
           variantImage: it.variant?.image ?? null,
           variantImages: it.variant?.images ?? [],
-          variantAttributes: (it.variant?.attributeValues ?? []).map((av: any) => ({
-            value: av?.attributeValue?.value ?? null,
-            hexCode: av?.attributeValue?.hexCode ?? null,
-            attributeName: av?.attributeValue?.attribute?.name ?? null,
-          })),
+          variantAttributes: (it.variant?.attributeValues ?? []).map(
+            (av: any) => ({
+              value: av?.attributeValue?.value ?? null,
+              hexCode: av?.attributeValue?.hexCode ?? null,
+              attributeName: av?.attributeValue?.attribute?.name ?? null,
+            }),
+          ),
         })),
       })),
       returns: exReturns.map((r) => ({
@@ -256,20 +423,27 @@ export class ExchangeService {
       include: {
         status: true,
         exchangeOfOrder: {
-          select: { id: true, displayId: true, status: { select: { name: true } } },
+          select: {
+            id: true,
+            displayId: true,
+            status: { select: { name: true } },
+          },
         },
         payments: true,
         refunds: true,
         items: {
           include: {
-            product: { select: { id: true, name: true, sku: true, images: true } },
+            product: {
+              select: { id: true, name: true, sku: true, images: true },
+            },
             variant: { select: { id: true, sku: true } },
           },
           orderBy: { createdAt: 'asc' },
         },
       },
     });
-    if (!exchange || exchange.trashedAt) throw new NotFoundException('Exchange order not found');
+    if (!exchange || exchange.trashedAt)
+      throw new NotFoundException('Exchange order not found');
     return exchange;
   }
 
@@ -315,15 +489,20 @@ export class ExchangeService {
         'An exchange can only be created from a sale order.',
       );
     }
-    const originalStatus = (original as any)?.status?.name as string | undefined;
-    if (!EXCHANGE_ALLOWED_ORIGINAL_STATUSES.includes(originalStatus as string)) {
+    const originalStatus = (original as any)?.status?.name as
+      string | undefined;
+    if (
+      !EXCHANGE_ALLOWED_ORIGINAL_STATUSES.includes(originalStatus as string)
+    ) {
       throw new BadRequestException(
         'An exchange can only be created from an order in Shipping, Delivered, ' +
           `Partial or Return Pending status (current: ${originalStatus ?? 'unknown'}).`,
       );
     }
     if (dto.items.length === 0) {
-      throw new BadRequestException('Select at least one product for the exchange.');
+      throw new BadRequestException(
+        'Select at least one product for the exchange.',
+      );
     }
 
     // ---- Returning leg (Task 4 Fix 8) ------------------------------------
@@ -354,10 +533,13 @@ export class ExchangeService {
       // Ordered quantities per line, so a returning line can never exceed
       // what the original ordered (direct-POST qty inflation guard).
       const orderedQtyByKey = new Map<string, number>();
-      for (const i of ((original as any).items ?? [])) {
+      for (const i of (original as any).items ?? []) {
         if (!i?.productId) continue;
         const key = `${i.productId}::${i.variantId ?? ''}`;
-        orderedQtyByKey.set(key, (orderedQtyByKey.get(key) ?? 0) + Number(i.quantity ?? 0));
+        orderedQtyByKey.set(
+          key,
+          (orderedQtyByKey.get(key) ?? 0) + Number(i.quantity ?? 0),
+        );
       }
       if (inOriginal.size > 0) {
         for (const line of returningItems) {
@@ -366,7 +548,9 @@ export class ExchangeService {
               'A returning item is not part of the original order.',
             );
           }
-          const ordered = orderedQtyByKey.get(`${line.productId}::${line.variantId ?? ''}`);
+          const ordered = orderedQtyByKey.get(
+            `${line.productId}::${line.variantId ?? ''}`,
+          );
           if (ordered !== undefined && line.quantity > ordered) {
             throw new BadRequestException(
               `Returning quantity (${line.quantity}) exceeds the ordered quantity (${ordered}).`,
@@ -381,7 +565,9 @@ export class ExchangeService {
     // Resolve products + availability BEFORE the transaction so a stock
     // problem fails fast with a clean message.
     const productIds = [...new Set(dto.items.map((i) => i.productId))];
-    const variantIds = [...new Set(dto.items.map((i) => i.variantId).filter(Boolean))] as string[];
+    const variantIds = [
+      ...new Set(dto.items.map((i) => i.variantId).filter(Boolean)),
+    ] as string[];
 
     // Variants are a relation ON Product, not a top-level model, so they are read
     // through their products rather than queried separately.
@@ -392,7 +578,11 @@ export class ExchangeService {
       reservedStock: number;
       availabilityMode: string;
       managedStockQuantity: number;
-      variants: { id: string; managedStockQuantity: number; reservedStock: number }[];
+      variants: {
+        id: string;
+        managedStockQuantity: number;
+        reservedStock: number;
+      }[];
     };
 
     const products = (await this.prisma.product.findMany({
@@ -423,7 +613,9 @@ export class ExchangeService {
       }
       // The variant must exist AND belong to the line's product, otherwise the
       // order would record a variant of a different product.
-      const variant = line.variantId ? variantById.get(line.variantId) : undefined;
+      const variant = line.variantId
+        ? variantById.get(line.variantId)
+        : undefined;
       if (line.variantId && !variant) {
         throw new BadRequestException(
           `A selected variant of "${product.name}" no longer exists.`,
@@ -477,7 +669,10 @@ export class ExchangeService {
     });
     const recordedPaid = Number(recordedAgg._sum.amount || 0);
     const paidConfirmed = dto.paidConfirmed ?? null;
-    if (paidConfirmed !== null && Math.abs(paidConfirmed - recordedPaid) > 0.005) {
+    if (
+      paidConfirmed !== null &&
+      Math.abs(paidConfirmed - recordedPaid) > 0.005
+    ) {
       const reason = (dto.paidAdjustmentReason ?? '').trim();
       if (!reason) {
         throw new BadRequestException(
@@ -488,10 +683,71 @@ export class ExchangeService {
     }
     const paidAdjustmentReason =
       paidConfirmed !== null && Math.abs(paidConfirmed - recordedPaid) > 0.005
-        ? ((dto.paidAdjustmentReason ?? '').trim() || null)
+        ? (dto.paidAdjustmentReason ?? '').trim() || null
         : null;
 
     try {
+      // Packet28-B ('exchange.create', flag-off): whole settlement
+      // tx in one withTenant money tx. Pre-tx logic above and
+      // post-commit legs below are shared on both paths.
+      const drizzleCreate = selectExchangeCreate(this.flags, this.drizzleCreate);
+      if (drizzleCreate) {
+        const outcome = await drizzleCreate.repository.createExchange(
+          drizzleCreate.tenantId,
+          {
+            original: {
+              id: original.id,
+              displayId: original.displayId,
+              statusName: original.status.name,
+              customerId: original.customerId,
+              customerEmail: original.customerEmail,
+              customerPhone: original.customerPhone,
+              customerFirstName: original.customerFirstName,
+              customerLastName: original.customerLastName,
+              customerCity: original.customerCity,
+              customerState: original.customerState,
+              customerZip: original.customerZip,
+              customerCountry: original.customerCountry,
+              guestName: original.guestName,
+              guestPhone: original.guestPhone,
+              shippingAddress: original.shippingAddress,
+            },
+            mode,
+            displayId,
+            items: dto.items.map((i) => ({
+              productId: i.productId,
+              variantId: i.variantId ?? null,
+              quantity: i.quantity,
+              price: i.price,
+            })),
+            shipping,
+            discount,
+            discountType,
+            subtotal,
+            total,
+            paymentOptionType: dto.paymentOptionType ?? 'CASH_ON_DELIVERY',
+            customerNotes: dto.customerNotes ?? null,
+            officeNotes: dto.officeNotes ?? null,
+            actor,
+            nowIso: now,
+            paidConfirmed,
+            paidAdjustmentReason,
+            returningItems: returningItems as unknown[],
+            returnReason: dto.returnReason ?? null,
+            resolveStockDecision: (m, op, im, sync) =>
+              this.ordersService.resolveStockDecision(m, op, im, sync),
+          },
+        );
+        this.emitStatusChanged(outcome.exchangeId, outcome.exchangeDisplayId, 'Confirmed');
+        this.emitStatusChanged(original.id, original.displayId, 'Return Pending');
+        this.invalidateAnalytics();
+        return {
+          exchange: await this.findById(outcome.exchangeId),
+          settlement: outcome.settlement,
+          mode,
+          returnRecord: outcome.returnRecord,
+        };
+      }
       const result = await this.prisma.$transaction(async (tx) => {
         // Money-integrity atomic guard: lock the ORIGINAL order row for
         // the whole transaction. Concurrent exchanges against the same
@@ -611,7 +867,11 @@ export class ExchangeService {
             line.quantity,
             displayId,
             tx,
-            { orderId: created.id, orderItemId: item?.id, performedBy: actor.email },
+            {
+              orderId: created.id,
+              orderItemId: item?.id,
+              performedBy: actor.email,
+            },
           );
         }
 
@@ -727,7 +987,11 @@ export class ExchangeService {
         return { exchange: created, settlement, returnRecord };
       });
 
-      this.emitStatusChanged(result.exchange.id, result.exchange.displayId, 'Confirmed');
+      this.emitStatusChanged(
+        result.exchange.id,
+        result.exchange.displayId,
+        'Confirmed',
+      );
       this.emitStatusChanged(original.id, original.displayId, 'Return Pending');
       this.invalidateAnalytics();
 
@@ -821,7 +1085,10 @@ export class ExchangeService {
 
     // Credit already consumed by SIBLING exchanges of this same original.
     const priorAgg = await tx.order.aggregate({
-      where: { exchangeOfOrderId: original.id, exchangedCreditAmount: { not: null } },
+      where: {
+        exchangeOfOrderId: original.id,
+        exchangedCreditAmount: { not: null },
+      },
       _sum: { exchangedCreditAmount: true },
     });
     const priorCredit = Number(priorAgg._sum.exchangedCreditAmount || 0);
@@ -850,7 +1117,10 @@ export class ExchangeService {
     // MED transfer-leg cap: creditApplied must never exceed the RECORDED Σ
     // PAID unless an adjustment reason justifies the inflated effectivePaid
     // (fail-closed — silent money creation is never allowed).
-    if (!paid.paidAdjustmentReason && priorCredit + priorRefunded + creditApplied > paid.recordedPaid + 0.005) {
+    if (
+      !paid.paidAdjustmentReason &&
+      priorCredit + priorRefunded + creditApplied > paid.recordedPaid + 0.005
+    ) {
       throw new BadRequestException(
         `Exchange credit (${creditApplied}) exceeds recorded payments (${paid.recordedPaid}) — ` +
           `provide paidAdjustmentReason explaining the difference.`,
@@ -973,7 +1243,10 @@ export class ExchangeService {
         _sum: { amount: true },
       }),
       this.prisma.order.aggregate({
-        where: { exchangeOfOrderId: orderId, exchangedCreditAmount: { not: null } },
+        where: {
+          exchangeOfOrderId: orderId,
+          exchangedCreditAmount: { not: null },
+        },
         _sum: { exchangedCreditAmount: true },
       }),
       // Sibling-exchange refunds already returned the unused credit —
@@ -1012,9 +1285,20 @@ export class ExchangeService {
     const dateStr = `${yy}${mm}${dd}`;
     const prefix = `Ex-${dateStr}`;
 
+    // Packet23-D ('exchange.display-id', flag-off): counter mint
+    // only; settlement + stock legs stay Prisma pinned.
+    const drizzle = selectExchangeDisplayId(this.flags, this.drizzleReads);
+    if (drizzle) {
+      return drizzle.repository.mintExchangeDisplayId(
+        drizzle.tenantId,
+        dateStr,
+      );
+    }
     return this.prisma.$transaction(async (tx) => {
       const counter = await tx.orderCounter.upsert({
-        where: { tenantId_date_family: tenantCompound({   date: dateStr, family: 'Ex'   }) },
+        where: {
+          tenantId_date_family: tenantCompound({ date: dateStr, family: 'Ex' }),
+        },
         create: { date: dateStr, family: 'Ex', seq: 1 },
         update: { seq: { increment: 1 } },
       });
@@ -1022,7 +1306,11 @@ export class ExchangeService {
     });
   }
 
-  private emitStatusChanged(orderId: string, displayId: string, statusName: string) {
+  private emitStatusChanged(
+    orderId: string,
+    displayId: string,
+    statusName: string,
+  ) {
     try {
       this.events.emit({
         type: 'order.status_changed',

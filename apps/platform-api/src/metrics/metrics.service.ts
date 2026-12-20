@@ -1,6 +1,32 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PLATFORM_CLOSURE_REGISTRY,
+  PlatformDatabaseService,
+  mintOperatorContext,
+  type PlatformClosureKey,
+  type PlatformPurpose,
+  type PlatformRole,
+} from '../database';
 import { Prisma } from '../generated/prisma';
 import { PlatformPrismaService } from '../prisma/prisma.service';
+import { metricsOverviewData } from './metrics.drizzle';
+
+/** Authenticated operator identity for dual-path context minting. */
+export interface MetricsActor {
+  id: string;
+  role: string;
+}
+
+// Coordinator integration (P3): register 'metrics.reads' in
+// closure-flags.registry.ts + 'metrics.read' in database.types.ts
+// (PLATFORM_READ_ROLES, default 'read') + PLATFORM_DRIZZLE_
+// CLOSURE_METRICS_READS env companions, together. Until then the
+// registry guard keeps every read on Prisma.
+const METRICS_READS_CLOSURE = 'metrics.reads' as PlatformClosureKey;
+const METRICS_READ_PURPOSE = 'metrics.read' as PlatformPurpose;
 import { METRICS_CLOCK } from './metrics.clock';
 import type { MetricsClock } from './metrics.clock';
 import {
@@ -139,9 +165,28 @@ export class MetricsService {
     @Optional()
     @Inject(METRICS_CLOCK)
     private readonly clock?: MetricsClock,
+    // metrics.reads dual-path (flag OFF = Prisma byte-identical).
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
 
-  async overview(days?: number): Promise<MetricsOverview> {
+  private readsEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags &&
+      METRICS_READS_CLOSURE in PLATFORM_CLOSURE_REGISTRY &&
+      this.closureFlags.isEnabled(METRICS_READS_CLOSURE)
+    );
+  }
+
+  async overview(
+    days?: number,
+    actor?: MetricsActor,
+  ): Promise<MetricsOverview> {
     const window = windowDays(days);
     const now = this.clock ? this.clock() : new Date();
     const windowStart = new Date(now.getTime() - window * DAY_MS);
@@ -162,7 +207,32 @@ export class MetricsService {
       openGroups,
       overdueGroups,
       tenants,
-    ] = await Promise.all([
+    ] =
+      actor && this.readsEnabled()
+        ? await this.platformDb!
+            .withPlatform(
+              mintOperatorContext({
+                operatorId: actor.id,
+                role: actor.role as PlatformRole,
+                purpose: METRICS_READ_PURPOSE,
+                operationClass: 'read',
+              }),
+              (tx) =>
+                metricsOverviewData(tx, { now, windowStart, seriesStart }),
+            )
+            .then(
+              (data) =>
+                [
+                  data.subscriptions,
+                  data.tenantGroups,
+                  data.collectedGroups,
+                  data.seriesRows,
+                  data.openGroups,
+                  data.overdueGroups,
+                  data.tenants,
+                ] as const,
+            )
+        : await Promise.all([
       this.prisma.subscription.findMany({
         // System tenant (console inbox) is not a customer.
         where: { tenant: { isSystem: false } },
@@ -231,7 +301,7 @@ export class MetricsService {
         where: { createdAt: { gte: seriesStart }, isSystem: false },
         select: { createdAt: true },
       }),
-    ]);
+          ]);
 
     const rows: SubscriptionLike[] = subscriptions.map((subscription: any) => ({
       id: subscription.id,

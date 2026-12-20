@@ -96,7 +96,9 @@ export interface OrderSettlementInput {
  * `deliveryChargeRetained` is claimed (= Order.shippingCharge) ONLY when fully
  * settled (|codPosition| ≤ 0.01); otherwise it is `null` + state `partial`.
  */
-export function actualCodSettlement(input: OrderSettlementInput): ActualCodCollection {
+export function actualCodSettlement(
+  input: OrderSettlementInput,
+): ActualCodCollection {
   const settled = Math.abs(input.codPosition) <= 0.01;
   const retained = round2(input.collected - input.charges);
   return {
@@ -104,11 +106,15 @@ export function actualCodSettlement(input: OrderSettlementInput): ActualCodColle
     amountCollected: round2(input.collected),
     amountRetained: round2(retained),
     deliveryChargeRetained: settled ? round2(input.shippingCharge) : null,
-    fulfillmentMargin: settled ? round2(input.shippingCharge - input.charges) : null,
+    fulfillmentMargin: settled
+      ? round2(input.shippingCharge - input.charges)
+      : null,
     reason: settled ? undefined : 'partially settled',
   };
 }
 
 function round2(n: number): number {
-  return Math.round(((Number.isFinite(n) ? n : 0) + Number.EPSILON) * 100) / 100;
+  return (
+    Math.round(((Number.isFinite(n) ? n : 0) + Number.EPSILON) * 100) / 100
+  );
 }

@@ -1,5 +1,11 @@
 import { BadRequestException } from '@nestjs/common';
+import type { PlatformTx } from '../database';
 import { parsePricingDocument } from '../pricing/pricing-document';
+import {
+  addOnsByKeysRow,
+  couponByCodeRow,
+  latestPlanVersionRow,
+} from './direct-purchase.drizzle';
 
 /**
  * Direct-purchase signup basket resolution + pricing (2026-12-13).
@@ -145,6 +151,54 @@ const VERSION_INCLUDE = {
 } as const;
 
 /**
+ * Catalogue reader seam (platform P11): the validation/pricing
+ * logic below is shared verbatim between the Prisma reader (flag
+ * OFF, byte-identical queries) and the SQL reader
+ * (direct-purchase.drizzle.ts, on the caller's PlatformTx under
+ * its existing closure — signup.reads public-capture at signup,
+ * tenants.provisioning system at provisioning). One logic copy,
+ * two row sources; messages/order cannot drift.
+ */
+interface CatalogueReader {
+  latestVersion(planSlug: string): Promise<any | null>;
+  addOnsByKeys(ids: string[]): Promise<any[]>;
+  couponByCode(code: string): Promise<any | null>;
+}
+
+function prismaReader(prisma: any): CatalogueReader {
+  return {
+    latestVersion: (planSlug) =>
+      prisma.planVersion.findFirst({
+        where: {
+          archivedAt: null,
+          effectiveFrom: { lte: new Date() },
+          plan: { slug: planSlug, isActive: true },
+        },
+        orderBy: { version: 'desc' },
+        include: VERSION_INCLUDE,
+      }),
+    addOnsByKeys: (ids) =>
+      prisma.addOn.findMany({
+        where: {
+          isActive: true,
+          isPublic: true,
+          OR: [{ id: { in: ids } }, { slug: { in: ids } }],
+        },
+      }),
+    couponByCode: (code) =>
+      prisma.coupon.findUnique({ where: { code } }),
+  };
+}
+
+function sqlReader(tx: PlatformTx, now: Date): CatalogueReader {
+  return {
+    latestVersion: (planSlug) => latestPlanVersionRow(tx, planSlug, now),
+    addOnsByKeys: (ids) => addOnsByKeysRow(tx, ids),
+    couponByCode: (code) => couponByCodeRow(tx, code),
+  };
+}
+
+/**
  * Latest usable version of a plan slug: not archived, already
  * effective, highest version number. (The public plans list takes
  * versions[0] unfiltered; provisioning must never land a tenant on an
@@ -154,15 +208,16 @@ export async function resolveLatestPlanVersion(
   prisma: any,
   planSlug: string,
 ): Promise<any | null> {
-  return prisma.planVersion.findFirst({
-    where: {
-      archivedAt: null,
-      effectiveFrom: { lte: new Date() },
-      plan: { slug: planSlug, isActive: true },
-    },
-    orderBy: { version: 'desc' },
-    include: VERSION_INCLUDE,
-  });
+  return prismaReader(prisma).latestVersion(planSlug);
+}
+
+/** SQL form (P11): same resolution on the caller's PlatformTx. */
+export async function resolveLatestPlanVersionSql(
+  tx: PlatformTx,
+  planSlug: string,
+  now = new Date(),
+): Promise<any | null> {
+  return sqlReader(tx, now).latestVersion(planSlug);
 }
 
 /**
@@ -177,8 +232,24 @@ export async function resolveTrialPlanVersion(
   prisma: any,
   planSlug?: string | null,
 ): Promise<any> {
+  return resolveTrialPlanVersionWith(prismaReader(prisma), planSlug);
+}
+
+/** SQL form (P11): same resolution on the caller's PlatformTx. */
+export async function resolveTrialPlanVersionSql(
+  tx: PlatformTx,
+  planSlug?: string | null,
+  now = new Date(),
+): Promise<any> {
+  return resolveTrialPlanVersionWith(sqlReader(tx, now), planSlug);
+}
+
+async function resolveTrialPlanVersionWith(
+  reader: CatalogueReader,
+  planSlug?: string | null,
+): Promise<any> {
   const slug = (planSlug ?? '').trim() || 'trial';
-  const version = await resolveLatestPlanVersion(prisma, slug);
+  const version = await reader.latestVersion(slug);
   if (!version) {
     throw new BadRequestException(
       `The trial package "${slug}" is not available. Please contact support.`,
@@ -208,6 +279,33 @@ export async function resolvePurchaseSelection(
     couponCode?: string | null;
   },
 ): Promise<ResolvedPurchase> {
+  return resolvePurchaseSelectionWith(prismaReader(prisma), input);
+}
+
+/** SQL form (P11): same resolution on the caller's PlatformTx. */
+export async function resolvePurchaseSelectionSql(
+  tx: PlatformTx,
+  input: {
+    planSlug?: string | null;
+    billingMonths?: number | null;
+    modules?: unknown;
+    couponCode?: string | null;
+  },
+  now = new Date(),
+): Promise<ResolvedPurchase> {
+  return resolvePurchaseSelectionWith(sqlReader(tx, now), input, now);
+}
+
+async function resolvePurchaseSelectionWith(
+  reader: CatalogueReader,
+  input: {
+    planSlug?: string | null;
+    billingMonths?: number | null;
+    modules?: unknown;
+    couponCode?: string | null;
+  },
+  now = new Date(),
+): Promise<ResolvedPurchase> {
   const planSlug = (input.planSlug ?? '').trim();
   if (!planSlug) {
     throw new BadRequestException('Choose a plan to purchase');
@@ -219,7 +317,7 @@ export async function resolvePurchaseSelection(
   const selections = parseModuleSelections(input.modules);
   const couponCode = (input.couponCode ?? '').trim().toUpperCase() || null;
 
-  const planVersion = await resolveLatestPlanVersion(prisma, planSlug);
+  const planVersion = await reader.latestVersion(planSlug);
   if (!planVersion || !planVersion.plan.isPublic) {
     throw new BadRequestException(
       `The plan "${planSlug}" is not available for purchase`,
@@ -246,13 +344,7 @@ export async function resolvePurchaseSelection(
   const modules: ResolvedModule[] = [];
   if (selections.length > 0) {
     const ids = selections.map((s) => s.id);
-    const addOns = await prisma.addOn.findMany({
-      where: {
-        isActive: true,
-        isPublic: true,
-        OR: [{ id: { in: ids } }, { slug: { in: ids } }],
-      },
-    });
+    const addOns = await reader.addOnsByKeys(ids);
     const byKey = new Map<string, any>();
     for (const addOn of addOns) {
       byKey.set(addOn.id, addOn);
@@ -278,7 +370,7 @@ export async function resolvePurchaseSelection(
   }
 
   if (couponCode) {
-    await assertCouponUsable(prisma, couponCode, planVersion.plan.id);
+    await assertCouponUsableWith(reader, couponCode, planVersion.plan.id, now);
   }
 
   return { planVersion, modules, billingMonths, couponCode };
@@ -295,14 +387,31 @@ export async function assertCouponUsable(
   code: string,
   planId: string,
 ): Promise<any> {
-  const coupon = await prisma.coupon.findUnique({
-    where: { code: code.trim().toUpperCase() },
-  });
+  return assertCouponUsableWith(prismaReader(prisma), code, planId);
+}
+
+/** SQL form (P11): same validation on the caller's PlatformTx. */
+export async function assertCouponUsableSql(
+  tx: PlatformTx,
+  code: string,
+  planId: string,
+  now = new Date(),
+): Promise<any> {
+  return assertCouponUsableWith(sqlReader(tx, now), code, planId, now);
+}
+
+async function assertCouponUsableWith(
+  reader: CatalogueReader,
+  code: string,
+  planId: string,
+  now = new Date(),
+): Promise<any> {
+  const coupon = await reader.couponByCode(code.trim().toUpperCase());
   if (!coupon) throw new BadRequestException('Coupon code not found');
   if (!coupon.isActive) {
     throw new BadRequestException('This coupon is not active');
   }
-  if (coupon.expiresAt && coupon.expiresAt <= new Date()) {
+  if (coupon.expiresAt && coupon.expiresAt <= now) {
     throw new BadRequestException('This coupon has expired');
   }
   if (

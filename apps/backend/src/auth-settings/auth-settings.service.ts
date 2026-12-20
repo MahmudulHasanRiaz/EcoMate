@@ -1,5 +1,20 @@
-import { tenantCompound } from '../tenancy/tenant-context';
-import { Injectable, Logger } from '@nestjs/common';
+import {
+  getTenantContext,
+  tenantCompound,
+} from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  AuthSettingsDrizzleRepository,
+  authSettingsSecret,
+} from './auth-settings-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
 import * as crypto from 'crypto';
 
@@ -104,10 +119,66 @@ function getDecryptionKeys(): Buffer[] {
 @Injectable()
 export class AuthSettingsService {
   private readonly logger = new Logger(AuthSettingsService.name);
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    // Packet32-E dual-path ('auth-settings.secret', flag OFF).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private readonly flags?: ClosureFlagsService,
+    // Packet66-G shadow (OFF): presence-list dual-read.
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private readonly shadow?: ShadowCompareService,
+  ) {
+    this.drizzle = database
+      ? new AuthSettingsDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly drizzle?: AuthSettingsDrizzleRepository;
 
   async findAll() {
-    const settings = await this.prisma.authSettings.findMany();
+    const drizzle = authSettingsSecret(this.flags, this.drizzle);
+    if (!drizzle) {
+      // Packet66-G shadow (OFF): presence-list dual-read
+      // compare only. Prisma leg projects ciphertext to
+      // presence booleans before compare (values
+      // discarded, never compared/logged), sorted to
+      // the SQL order; the decrypted live list below
+      // runs exactly once and decrypt/upsert are never
+      // dual-executed. OFF = no probe query.
+      const prismaLeg = async () => {
+        const rows = await this.prisma.authSettings.findMany({
+          select: {
+            providerName: true,
+            isEnabled: true,
+            clientId: true,
+            clientSecret: true,
+          },
+        });
+        return rows
+          .map((r) => ({
+            providerName: r.providerName,
+            isEnabled: r.isEnabled,
+            hasClientId: Boolean(r.clientId),
+            hasClientSecret: Boolean(r.clientSecret),
+          }))
+          .sort((a, b) => a.providerName.localeCompare(b.providerName));
+      };
+      const tenantId = getTenantContext()?.tenantId;
+      const repo = this.drizzle;
+      await shadowReadOrNull(
+        this.shadow,
+        'auth-settings.secret',
+        tenantId,
+        prismaLeg,
+        repo && tenantId ? () => repo.listPresence(tenantId) : null,
+      );
+    }
+    const settings = drizzle
+      ? await drizzle.repository.listSettings(drizzle.tenantId)
+      : await this.prisma.authSettings.findMany();
     return settings.map((s) => ({
       ...s,
       clientId: s.clientId ? this.decrypt(s.clientId) : '',
@@ -132,6 +203,14 @@ export class AuthSettingsService {
     )
       updateData.clientSecret = this.encrypt(data.clientSecret);
 
+    const drizzle = authSettingsSecret(this.flags, this.drizzle);
+    if (drizzle) {
+      return drizzle.repository.upsertSetting(
+        drizzle.tenantId,
+        providerName,
+        updateData,
+      );
+    }
     return this.prisma.authSettings.upsert({
       where: { tenantId_providerName: tenantCompound({  providerName  }) },
       create: { providerName, ...updateData },

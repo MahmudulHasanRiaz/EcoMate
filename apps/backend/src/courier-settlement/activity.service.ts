@@ -2,6 +2,22 @@
 // (invoiceId, action, dedupeKey) — the unique index makes retries safe.
 
 import { Injectable } from '@nestjs/common';
+import { Inject, Optional } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  CourierSettlementDrizzleRepository,
+  courierSettlementDrizzleRead,
+  courierSettlementDrizzleWrite,
+} from './courier-settlement-drizzle.repository';
+import { getTenantContext } from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+
 import type { CourierSettlementActivityAction } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 
@@ -15,10 +31,29 @@ export interface ActivityInput {
 
 @Injectable()
 export class CourierSettlementActivityService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly drizzleReads?: CourierSettlementDrizzleRepository;
+
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() @Inject(DATABASE_SERVICE) private database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.drizzleReads = database
+      ? new CourierSettlementDrizzleRepository(database)
+      : undefined;
+  }
 
   /** Record an activity; a repeat with the same dedupeKey is a no-op. */
   async record(input: ActivityInput) {
+    // Packet19-D 'courier-settlement.writes' (flag OFF): standalone
+    // append, never inside a Prisma tx at any call site.
+    const drizzle = courierSettlementDrizzleWrite(this.database, this.flags);
+    if (drizzle) {
+      return drizzle.repository.recordActivity(drizzle.tenantId, input);
+    }
     try {
       return await this.prisma.courierSettlementActivity.create({
         data: {
@@ -36,13 +71,35 @@ export class CourierSettlementActivityService {
   }
 
   async list(invoiceId: string) {
-    return this.prisma.courierSettlementActivity.findMany({
-      where: { invoiceId },
-      orderBy: { timestamp: 'asc' },
-    });
+    const drizzle = courierSettlementDrizzleRead(this.database, this.flags);
+    if (drizzle) {
+      return drizzle.repository.listActivity(drizzle.tenantId, invoiceId);
+    }
+    // Packet54-G shadow (OFF): activity list dual-read compare;
+    // settlement import/finalize/accounting never dual-executed.
+    const prismaLeg = () =>
+      this.prisma.courierSettlementActivity.findMany({
+        where: { invoiceId },
+        orderBy: { timestamp: 'asc' },
+      });
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    return (
+      (await shadowReadOrNull(
+        this.shadow,
+        'courier-settlement.reads',
+        tenantId,
+        prismaLeg,
+        repo && tenantId ? () => repo.listActivity(tenantId, invoiceId) : null,
+      )) ?? (await prismaLeg())
+    );
   }
 }
 
 function isUniqueViolation(e: unknown): boolean {
-  return typeof e === 'object' && e !== null && (e as { code?: string }).code === 'P2002';
+  return (
+    typeof e === 'object' &&
+    e !== null &&
+    (e as { code?: string }).code === 'P2002'
+  );
 }

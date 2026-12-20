@@ -4,7 +4,12 @@ name: Build Images
 # repo variable CI_AUTO_BUILD_MAIN == 'true' (Boss decision, default
 # unset = off): then a main push builds ALL images on GitHub runners
 # (never the self-hosted Mac) and records the release manifest.
-# Dispatch this workflow by hand, tick
+# A staging push runs only the auth-service gates + image (the Drizzle
+# closure proof path); GitHub cannot express per-branch path filters in
+# one trigger, so the shared paths-ignore below means a staging push
+# touching any non-docs file runs those auth jobs, and every job
+# condition keys on the exact branch so neither push can fire the
+# other's jobs. Dispatch this workflow by hand, tick
 # what you need, and only that builds:
 #   runner:  self-hosted (default — warm caches, no Hub rate-limit risk) or
 #            github (ubuntu-latest, native amd64 = no emulation, but cold
@@ -22,7 +27,7 @@ name: Build Images
 # what published, flagged complete:false with the missing services.
 on:
   push:
-    branches: [main]
+    branches: [main, staging]
     paths-ignore:
       - '**.md'
       - 'docs/**'
@@ -108,12 +113,12 @@ permissions:
 
 # Overlapping runs would fight over the single self-hosted runner and
 # could push interleaved tags — cancel the stale run. One shared group
-# for dispatch + auto-build, so the same SHA never builds twice at once:
-# a manual dispatch cancels a running auto-build and vice versa. A push
-# run with auto-build OFF gets a unique no-op group instead, so its
-# all-skipped run can never cancel a real manual build.
+# for dispatch + auto-build + staging push, so the same image never
+# builds twice at once: a manual dispatch cancels a running auto-build
+# and vice versa. A main push with auto-build OFF gets a unique no-op
+# group instead, so its all-skipped run can never cancel a real build.
 concurrency:
-  group: ${{ (github.event_name == 'push' && vars.CI_AUTO_BUILD_MAIN != 'true') && format('ci-noop-{0}', github.run_id) || 'ci-build' }}
+  group: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN != 'true') && format('ci-noop-{0}', github.run_id) || 'ci-build' }}
   cancel-in-progress: true
 
 jobs:
@@ -129,7 +134,7 @@ jobs:
   # ships no migrations of its own.
   guards:
     name: static guards
-    if: (inputs.all == true || (github.event_name == 'push' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.backend == true || inputs.platform-api == true || inputs.auth-service == true || inputs.migration-runner == true
+    if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.backend == true || inputs.platform-api == true || inputs.auth-service == true || inputs.migration-runner == true || (github.event_name == 'push' && github.ref == 'refs/heads/staging')
     # fromJSON array literal: runs-on accepts an expression evaluating to labels.
     runs-on: ${{ fromJSON((inputs.runner == 'github' || github.event_name == 'push') && '["ubuntu-24.04"]' || '["self-hosted", "macos", "arm64"]') }}
     timeout-minutes: 30
@@ -143,18 +148,18 @@ jobs:
           cache: npm
 
       - name: Install dependencies
-        if: (inputs.all == true || (github.event_name == 'push' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.backend == true
+        if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.backend == true
         run: npm ci --ignore-scripts
 
       - name: Migration-safety gate (no destructive post-P0 migrations)
-        if: (inputs.all == true || (github.event_name == 'push' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.backend == true
+        if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.backend == true
         working-directory: apps/backend
         # Both suites are fs-only reads (no DB): migration-safety locks the
         # additive-migration rule, deploy-safety locks seed/boot repair gates.
         run: npx jest "(migration-safety|deploy-safety)"
 
       - name: Platform migration-safety gate (no destructive platform migrations)
-        if: (inputs.all == true || (github.event_name == 'push' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.platform-api == true
+        if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.platform-api == true
         # fs-only grep (no DB, no node_modules needed): migration.sql files
         # must stay additive. rollback.sql files are EXCLUDED — they undo
         # by design, so DROP/TRUNCATE there is correct, not a violation.
@@ -166,7 +171,7 @@ jobs:
           echo "Platform migrations additive: OK"
 
       - name: Auth migration-safety gate (no destructive auth migrations)
-        if: (inputs.all == true || (github.event_name == 'push' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.auth-service == true
+        if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.auth-service == true || (github.event_name == 'push' && github.ref == 'refs/heads/staging')
         # fs-only grep (no DB, no node_modules needed): migration.sql files
         # must stay additive. rollback.sql files are EXCLUDED — they undo
         # by design, so DROP/TRUNCATE there is correct, not a violation.
@@ -178,7 +183,7 @@ jobs:
           echo "Auth-service migrations additive: OK"
 
       - name: Plan §8 tenancy guards (PrismaClient / raw SQL / schema)
-        if: (inputs.all == true || (github.event_name == 'push' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.backend == true
+        if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.backend == true
         # fs-only node script (no DB, no node_modules needed): fails on a
         # new PrismaClient outside the tenancy layer, on $queryRawUnsafe
         # outside the tenant-scoped client, and on a Prisma model without
@@ -194,7 +199,7 @@ jobs:
   # Port 55433 avoids the dev cluster on 55432 (self-hosted runner).
   rls-gates:
     name: RLS gates
-    if: (inputs.all == true || (github.event_name == 'push' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.backend == true
+    if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.backend == true
     runs-on: ${{ fromJSON((inputs.runner == 'github' || github.event_name == 'push') && '["ubuntu-24.04"]' || '["self-hosted", "macos", "arm64"]') }}
     timeout-minutes: 30
     env:
@@ -292,7 +297,7 @@ jobs:
   # to a gate once the baseline is clean.
   security-scan:
     name: security scan
-    if: github.event_name != 'push' || vars.CI_AUTO_BUILD_MAIN == 'true'
+    if: github.event_name != 'push' || github.ref == 'refs/heads/staging' || vars.CI_AUTO_BUILD_MAIN == 'true'
     runs-on: ${{ fromJSON((inputs.runner == 'github' || github.event_name == 'push') && '["ubuntu-24.04"]' || '["self-hosted", "macos", "arm64"]') }}
     timeout-minutes: 15
     steps:
@@ -349,7 +354,7 @@ jobs:
   # VPS (a bad Caddyfile takes the whole stack's public edge down).
   caddy-validate:
     name: caddy validate
-    if: (inputs.all == true || (github.event_name == 'push' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.caddy == true
+    if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.caddy == true
     runs-on: ${{ fromJSON((inputs.runner == 'github' || github.event_name == 'push') && '["ubuntu-24.04"]' || '["self-hosted", "macos", "arm64"]') }}
     timeout-minutes: 10
     steps:
@@ -376,7 +381,7 @@ jobs:
     # (needs: [guards, unit]) can run on a runner-only dispatch — it adds
     # NO test step here; the scripts it runs are covered by the
     # auth-service unit tests (tests/migration-scripts.test.ts).
-    if: ${{ (inputs.all == true || (github.event_name == 'push' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.backend == true || inputs.storefront == true || inputs.admin == true || inputs.pos == true || inputs.platform-api == true || inputs.platform-admin == true || inputs.landing == true || inputs.auth-service == true || inputs.migration-runner == true }}
+    if: ${{ (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.backend == true || inputs.storefront == true || inputs.admin == true || inputs.pos == true || inputs.platform-api == true || inputs.platform-admin == true || inputs.landing == true || inputs.auth-service == true || inputs.migration-runner == true || (github.event_name == 'push' && github.ref == 'refs/heads/staging') }}
     runs-on: ${{ fromJSON((inputs.runner == 'github' || github.event_name == 'push') && '["ubuntu-24.04"]' || '["self-hosted", "macos", "arm64"]') }}
     timeout-minutes: 30
     # Auth-service tests are DB-backed (46 in Phase 1) — they need a live
@@ -408,7 +413,7 @@ jobs:
         run: npm ci --ignore-scripts
 
       - name: Auth service unit tests
-        if: (inputs.all == true || (github.event_name == 'push' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.auth-service == true
+        if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.auth-service == true || (github.event_name == 'push' && github.ref == 'refs/heads/staging')
         working-directory: apps/auth-service
         env:
           AUTH_DB_URL: postgresql://postgres:ci-auth-only@127.0.0.1:55434/ecomate_auth
@@ -418,7 +423,7 @@ jobs:
           npm test
 
       - name: Backend unit tests
-        if: (inputs.all == true || (github.event_name == 'push' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.backend == true
+        if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.backend == true
         working-directory: apps/backend
         run: |
           npx prisma generate
@@ -440,7 +445,7 @@ jobs:
           NODE_OPTIONS="--experimental-vm-modules --max-old-space-size=4096" npx jest --no-coverage --maxWorkers=2 --workerIdleMemoryLimit=2GB --testPathIgnorePatterns "integration" "tenant-runtime-isolation"
 
       - name: Platform API unit tests
-        if: (inputs.all == true || (github.event_name == 'push' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.platform-api == true
+        if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.platform-api == true
         working-directory: apps/platform-api
         # Mirrors the backend step. The suite is unit-only with mocked
         # Prisma (no live DB) — if a spec ever needs Postgres, add a
@@ -453,7 +458,7 @@ jobs:
           NODE_OPTIONS=--experimental-vm-modules npx jest --no-coverage
 
       - name: Platform admin unit tests
-        if: (inputs.all == true || (github.event_name == 'push' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.platform-admin == true
+        if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.platform-admin == true
         working-directory: apps/platform-admin
         # Node-environment vitest, no browser needed (unlike tenant admin,
         # no Playwright step).
@@ -462,7 +467,7 @@ jobs:
           npx vitest run
 
       - name: Landing unit tests
-        if: (inputs.all == true || (github.event_name == 'push' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.landing == true
+        if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.landing == true
         working-directory: apps/landing
         # The build step catches next.config.ts rewrite errors the
         # typecheck cannot (mirrors the pos step's build check).
@@ -472,7 +477,7 @@ jobs:
           npm run build
 
       - name: Storefront unit tests
-        if: (inputs.all == true || (github.event_name == 'push' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.storefront == true
+        if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.storefront == true
         working-directory: apps/storefront
         run: |
           npx tsc --noEmit
@@ -483,14 +488,14 @@ jobs:
         # headless shell) on EVERY run; the self-hosted Mac has them
         # preinstalled. Key follows the lockfile so a Playwright bump
         # invalidates the cache automatically.
-        if: (inputs.all == true || (github.event_name == 'push' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.admin == true
+        if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.admin == true
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
 
       - name: Admin unit tests
-        if: (inputs.all == true || (github.event_name == 'push' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.admin == true
+        if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.admin == true
         working-directory: apps/admin
         run: |
           # shared-types ships without dist/ on a fresh checkout (same reason
@@ -504,7 +509,7 @@ jobs:
           npx vitest run
 
       - name: POS unit tests
-        if: (inputs.all == true || (github.event_name == 'push' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.pos == true
+        if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.pos == true
         working-directory: apps/pos
         run: |
           npx tsc -b
@@ -527,7 +532,7 @@ jobs:
   # ANALYTICS_COMPUTE_NATIVE_PATH points at a built .node).
   rust-quality:
     name: rust quality (analytics+courier+media+file)
-    if: (inputs.all == true || (github.event_name == 'push' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.backend == true
+    if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.backend == true
     runs-on: ${{ fromJSON((inputs.runner == 'github' || github.event_name == 'push') && '["ubuntu-24.04"]' || '["self-hosted", "macos", "arm64"]') }}
     timeout-minutes: 40
     steps:
@@ -652,7 +657,7 @@ jobs:
   # Port 55435: 55432 dev cluster, 55433 rls-gates, 55434 auth unit.
   go-quality:
     name: go quality (go-api)
-    if: (inputs.all == true || (github.event_name == 'push' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.go-api == true
+    if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.go-api == true
     runs-on: ${{ fromJSON((inputs.runner == 'github' || github.event_name == 'push') && '["ubuntu-24.04"]' || '["self-hosted", "macos", "arm64"]') }}
     timeout-minutes: 30
     env:
@@ -749,7 +754,7 @@ jobs:
   # All builds wait for the gates, so broken tests can no longer ship.
   build-backend:
     needs: [guards, unit, rls-gates, rust-quality]
-    if: (inputs.all == true || (github.event_name == 'push' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.backend == true
+    if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.backend == true
     uses: ./.github/workflows/build-service-image.yml
     with:
       service: backend
@@ -758,7 +763,7 @@ jobs:
 
   build-storefront:
     needs: [unit]
-    if: (inputs.all == true || (github.event_name == 'push' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.storefront == true
+    if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.storefront == true
     uses: ./.github/workflows/build-service-image.yml
     with:
       service: storefront
@@ -766,7 +771,7 @@ jobs:
 
   build-admin:
     needs: [unit]
-    if: (inputs.all == true || (github.event_name == 'push' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.admin == true
+    if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.admin == true
     uses: ./.github/workflows/build-service-image.yml
     with:
       service: admin
@@ -774,7 +779,7 @@ jobs:
 
   build-pos:
     needs: [unit]
-    if: (inputs.all == true || (github.event_name == 'push' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.pos == true
+    if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.pos == true
     uses: ./.github/workflows/build-service-image.yml
     with:
       service: pos
@@ -782,7 +787,7 @@ jobs:
 
   build-platform-api:
     needs: [guards, unit]
-    if: (inputs.all == true || (github.event_name == 'push' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.platform-api == true
+    if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.platform-api == true
     uses: ./.github/workflows/build-service-image.yml
     with:
       service: platform-api
@@ -791,7 +796,7 @@ jobs:
 
   build-platform-admin:
     needs: [unit]
-    if: (inputs.all == true || (github.event_name == 'push' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.platform-admin == true
+    if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.platform-admin == true
     uses: ./.github/workflows/build-service-image.yml
     with:
       service: platform-admin
@@ -799,7 +804,7 @@ jobs:
 
   build-landing:
     needs: [unit]
-    if: (inputs.all == true || (github.event_name == 'push' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.landing == true
+    if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.landing == true
     uses: ./.github/workflows/build-service-image.yml
     with:
       service: landing
@@ -816,7 +821,7 @@ jobs:
     # The edge image has no tests of its own — the caddy-validate job is
     # its gate (a bad Caddyfile must never reach GHCR).
     needs: [caddy-validate]
-    if: (inputs.all == true || (github.event_name == 'push' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.caddy == true
+    if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.caddy == true
     uses: ./.github/workflows/build-service-image.yml
     with:
       service: caddy
@@ -826,7 +831,7 @@ jobs:
     # DB-backed service like backend/platform-api: the guards job (auth
     # migration-safety step) and the unit job (auth-service tests) gate it.
     needs: [guards, unit]
-    if: (inputs.all == true || (github.event_name == 'push' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.auth-service == true
+    if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.auth-service == true || (github.event_name == 'push' && github.ref == 'refs/heads/staging')
     uses: ./.github/workflows/build-service-image.yml
     with:
       service: auth-service
@@ -843,7 +848,7 @@ jobs:
     # need. No timeout-minutes passed (default 120, same as the
     # frontend jobs).
     needs: [guards, unit]
-    if: (inputs.all == true || (github.event_name == 'push' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.migration-runner == true
+    if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.migration-runner == true
     uses: ./.github/workflows/build-service-image.yml
     with:
       service: migration-runner
@@ -856,7 +861,7 @@ jobs:
     # Shared pipeline: repo-root context, file
     # apps/inbox-intake/Dockerfile (folder kept), image ecomate-saas-go-api.
     needs: [go-quality]
-    if: (inputs.all == true || (github.event_name == 'push' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.go-api == true
+    if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.go-api == true
     uses: ./.github/workflows/build-service-image.yml
     with:
       service: go-api
@@ -869,7 +874,7 @@ jobs:
   # actually runs instead of skipping on guards/unit.
   shopify-app-quality:
     name: shopify-app quality
-    if: (inputs.all == true || (github.event_name == 'push' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.shopify-app == true
+    if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.shopify-app == true
     runs-on: ${{ fromJSON((inputs.runner == 'github' || github.event_name == 'push') && '["ubuntu-24.04"]' || '["self-hosted", "macos", "arm64"]') }}
     timeout-minutes: 15
     steps:
@@ -890,7 +895,7 @@ jobs:
     # Separate small service (own encrypted shop registry); stack runs it
     # dark (0 replicas) until SHOPIFY_APP_REPLICAS is raised with its env.
     needs: [shopify-app-quality]
-    if: (inputs.all == true || (github.event_name == 'push' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.shopify-app == true
+    if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.shopify-app == true
     uses: ./.github/workflows/build-service-image.yml
     with:
       service: shopify-app

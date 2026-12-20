@@ -5,7 +5,8 @@
 name = "EcoMate checkout guard"
 handle = "ecomate-checkout-guard"
 type = "ui_extension"
-uid = "PLACEHOLDER_GENERATED_BY_SHOPIFY_CLI"
+# uid intentionally absent: Shopify CLI generates it from handle on
+# first `shopify app deploy` and writes it back; commit that value.
 
 [[extensions.targeting]]
 module = "./src/Checkout.jsx"
@@ -25,3 +26,4 @@ name = "EcoMate app server URL"
 key = "shop_domain"
 type = "single_line_text_field"
 name = "Shop domain (example.myshopify.com)"
+

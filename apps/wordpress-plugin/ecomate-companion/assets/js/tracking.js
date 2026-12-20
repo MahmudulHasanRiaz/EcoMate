@@ -175,14 +175,19 @@
 		window.dataLayer = window.dataLayer || [];
 		window.gtag = function () { window.dataLayer.push(arguments); };
 		window.gtag('js', new Date());
-		if (cfg.ga4Id) window.gtag('config', cfg.ga4Id);
+		// GA4 has no browser/server dedup: when the server MP send is
+		// canonical (cfg.ga4ServerEvents), suppress every browser GA4
+		// event incl. the auto page_view — the relay below sends the
+		// same events server-side. gtag still loads for Google Ads
+		// conversions and to set the _ga cookie (MP client_id source).
+		if (cfg.ga4Id) window.gtag('config', cfg.ga4Id, cfg.ga4ServerEvents ? { send_page_view: false } : {});
 		if (cfg.googleAdsId) window.gtag('config', cfg.googleAdsId);
 		var items = (ctx.contents && ctx.contents.length ? ctx.contents : (ctx.content_ids || []).map(function (id) {
 			return { id: id, quantity: 1, item_price: ctx.value };
 		})).map(function (c) {
 			return { item_id: c.id, quantity: c.quantity, price: c.item_price };
 		});
-		if (cfg.ga4Id) {
+		if (cfg.ga4Id && !cfg.ga4ServerEvents) {
 			if (ctx.type === 'product') {
 				window.gtag('event', 'view_item', {
 					currency: ctx.currency, value: ctx.value, items: items, event_id: ids.view_content
@@ -243,14 +248,14 @@
 			if (window.fbq) window.fbq('track', 'AddToCart', atc, { eventID: id });
 			if (window.ttq) {
 				window.ttq.track('AddToCart', {
-					contents: [{ content_id: sku, quantity: 1 }],
+					contents: sku ? [{ content_id: sku, quantity: 1 }] : [],
 					content_type: 'product', currency: ctx.currency
 				}, { event_id: id });
 			}
-			if (cfg.ga4Id && window.gtag) {
+			if (cfg.ga4Id && !cfg.ga4ServerEvents && window.gtag) {
 				window.gtag('event', 'add_to_cart', {
 					currency: ctx.currency,
-					items: [{ item_id: sku, quantity: 1 }],
+					items: sku ? [{ item_id: sku, quantity: 1 }] : [],
 					event_id: id
 				});
 			}

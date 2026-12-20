@@ -6,6 +6,7 @@ import {
   NotFoundException,
   OnModuleDestroy,
   OnModuleInit,
+  Optional,
 } from '@nestjs/common';
 import {
   LIMIT_KEYS,
@@ -16,7 +17,53 @@ import {
 import { AuditService } from '../common/audit.service';
 import { Prisma } from '../generated/prisma';
 import { EmailBalanceService } from '../email-balance/email-balance.service';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PLATFORM_CLOSURE_REGISTRY,
+  PlatformDatabaseService,
+  mintOperatorContext,
+  mintSystemContext,
+  type PlatformClosureKey,
+  type PlatformPurpose,
+  type PlatformRole,
+} from '../database';
 import { PlatformPrismaService } from '../prisma/prisma.service';
+import {
+  usageDailyWindow,
+  usageLatestSnapshots,
+  usageOverviewTenants,
+  usageRefreshTenantIds,
+  usageTenantById,
+} from './usage.drizzle';
+import {
+  deleteLimitOverride,
+  limitOverrideByKey,
+  runUsageWrite,
+  upsertLimitOverride,
+  usageTenantSlugById,
+  usageWritesEnabled,
+} from './usage.writes.drizzle';
+import {
+  runUsageBalance,
+  upsertUsageSnapshot,
+  usageBalancesEnabled,
+} from './usage.balances.drizzle';
+
+/** Authenticated operator identity for dual-path context minting. */
+export interface UsageActor {
+  id: string;
+  role: string;
+}
+
+// Coordinator integration (P3): register 'usage.reads' in
+// closure-flags.registry.ts + 'usage.read' in database.types.ts
+// (PLATFORM_READ_ROLES, default 'read') + PLATFORM_DRIZZLE_
+// CLOSURE_USAGE_READS env companions, together. Until then the
+// registry guard keeps every read on Prisma.
+const USAGE_READS_CLOSURE = 'usage.reads' as PlatformClosureKey;
+const USAGE_READ_PURPOSE = 'usage.read' as PlatformPurpose;
 import {
   EffectiveLimitRow,
   LimitOverrideLike,
@@ -182,7 +229,49 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
     private readonly prisma: PlatformPrismaService,
     private readonly audit: AuditService,
     private readonly emailBalance: EmailBalanceService,
+    // usage.reads dual-path (flag OFF = Prisma byte-identical).
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
+
+  private readsEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags &&
+      USAGE_READS_CLOSURE in PLATFORM_CLOSURE_REGISTRY &&
+      this.closureFlags.isEnabled(USAGE_READS_CLOSURE)
+    );
+  }
+
+  private writesEnabled(): boolean {
+    return usageWritesEnabled({
+      platformDb: this.platformDb,
+      closureFlags: this.closureFlags,
+    });
+  }
+
+  private operatorCtx(actor: UsageActor) {
+    return mintOperatorContext({
+      operatorId: actor.id,
+      role: actor.role as PlatformRole,
+      purpose: USAGE_READ_PURPOSE,
+      operationClass: 'read',
+    });
+  }
+
+  /** Scheduled refresh / post-refresh re-read: no operator. */
+  private systemCtx(tenantId?: string) {
+    return mintSystemContext({
+      job: 'usage-refresh',
+      purpose: USAGE_READ_PURPOSE,
+      operationClass: 'read',
+      tenantIds: tenantId ? [tenantId] : undefined,
+    });
+  }
 
   /**
    * Scheduled daily usage refresh: without it UsageDaily only moves when
@@ -249,8 +338,11 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async refreshTenant(id: string): Promise<TenantUsageResponse> {
-    const tenant = await this.loadTenant(id);
+  async refreshTenant(
+    id: string,
+    actor?: UsageActor,
+  ): Promise<TenantUsageResponse> {
+    const tenant = await this.loadTenant(id, actor);
     const secret = process.env.INTERNAL_SERVICE_SECRET;
     if (!secret) {
       throw new BadGatewayException(
@@ -368,12 +460,14 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
     }
 
     const date = dhakaDateOnly(new Date());
-    await this.writeUsageSnapshot(id, date, [
-      ...captured.entries(),
-      ...extra.entries(),
-    ]);
+    await this.writeUsageSnapshot(
+      id,
+      date,
+      [...captured.entries(), ...extra.entries()],
+      actor,
+    );
 
-    return this.getTenantUsage(id);
+    return this.getTenantUsage(id, undefined, actor);
   }
 
   /**
@@ -388,8 +482,37 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
     tenantId: string,
     date: Date,
     entries: Array<[string, number]>,
+    actor?: UsageActor,
   ): Promise<void> {
     if (entries.length === 0) return;
+    // usage.balances: same one-statement upsert on a PlatformTx,
+    // exact Decimal(18,4) text binds, audit in-tx (audit-count
+    // gain vs Prisma leg — Boss call at flip). The external
+    // fetch already happened before this write leg.
+    if (
+      usageBalancesEnabled({
+        platformDb: this.platformDb,
+        closureFlags: this.closureFlags,
+      })
+    ) {
+      const now = new Date();
+      await runUsageBalance(
+        { platformDb: this.platformDb, closureFlags: this.closureFlags },
+        { actor, job: 'usage-refresh' },
+        {
+          tenantId,
+          action: 'usage.metering.snapshot',
+          entity: 'Tenant',
+          entityId: tenantId,
+          after: {
+            date: date.toISOString().slice(0, 10),
+            metrics: [...new Map(entries).keys()],
+          },
+        },
+        (tx) => upsertUsageSnapshot(tx, tenantId, date, entries, now),
+      );
+      return;
+    }
     const rows = entries.map(
       ([metric, value]) =>
         Prisma.sql`(gen_random_uuid()::text, ${tenantId}, ${date}::date, ${metric}, ${value}, NOW())`,
@@ -405,16 +528,41 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
   async getTenantUsage(
     id: string,
     days?: number,
+    actor?: UsageActor,
   ): Promise<TenantUsageResponse> {
-    const tenant = await this.loadTenant(id);
     const window = windowDays(days);
     const start = new Date(Date.now() - window * 86_400_000);
 
-    const rows = await this.prisma.usageDaily.findMany({
-      where: { tenantId: id, date: { gte: start } },
-      orderBy: { date: 'asc' },
-      select: { metric: true, value: true, date: true, updatedAt: true },
-    });
+    // P10-D: console read dual-paths under usage.reads with
+    // operator identity; the post-refresh re-read (scheduled
+    // refresh, no actor) uses SYSTEM identity under the same
+    // closure — the snapshot write leg already committed under
+    // usage.balances, so no write closure splits.
+    const { tenant, rows } = this.readsEnabled()
+      ? await this.platformDb!.withPlatform(
+          actor ? this.operatorCtx(actor) : this.systemCtx(id),
+          async (tx) => {
+            const found = await usageTenantById(tx, id);
+            if (!found) throw new NotFoundException('Tenant not found');
+            return {
+              tenant: found,
+              rows: await usageDailyWindow(tx, id, start),
+            };
+          },
+        )
+        : {
+            tenant: await this.loadTenant(id, actor),
+            rows: await this.prisma.usageDaily.findMany({
+              where: { tenantId: id, date: { gte: start } },
+              orderBy: { date: 'asc' },
+              select: {
+                metric: true,
+                value: true,
+                date: true,
+                updatedAt: true,
+              },
+            }),
+          };
 
     const history: Record<string, Array<{ date: string; value: number }>> = {};
     const latest = new Map<string, { value: number; date: string }>();
@@ -472,9 +620,32 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  async overview(days?: number) {
+  async overview(days?: number, actor?: UsageActor) {
     const window = windowDays(days);
     const start = new Date(Date.now() - window * 86_400_000);
+
+    // P11-C: no-actor overview (internal/scheduled callers)
+    // dual-paths under usage.reads with SYSTEM identity, like
+    // getTenantUsage's post-refresh re-read (P10-D), instead of
+    // staying Prisma-pinned with every flag ON.
+    if (this.readsEnabled()) {
+      const { tenants, rows } = await this.platformDb!.withPlatform(
+        actor ? this.operatorCtx(actor) : this.systemCtx(),
+        async (tx) => {
+          const found = await usageOverviewTenants(tx);
+          return {
+            tenants: found,
+            rows: await usageLatestSnapshots(
+              tx,
+              found.map((tenant) => tenant.id),
+              KNOWN_USAGE_METRICS,
+              start,
+            ),
+          };
+        },
+      );
+      return this.overviewOf(window, tenants, rows);
+    }
 
     const tenants = await this.prisma.tenant.findMany({
       // System tenant (console inbox) is not metered/listed.
@@ -536,6 +707,41 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
             ORDER BY u."tenantId", u.metric, u.date DESC
           `);
 
+    return this.overviewOf(window, tenants, rows);
+  }
+
+  private overviewOf(
+    window: number,
+    tenants: Array<{
+      id: string;
+      slug: string;
+      name: string;
+      status: string;
+      planVersion: {
+        limits: unknown;
+        plan: { name: string } | null;
+      } | null;
+      subscription: {
+        planVersion: {
+          limits: unknown;
+          plan: { name: string } | null;
+        } | null;
+      } | null;
+      limitOverrides: Array<{
+        key: string;
+        value: number;
+        note: string | null;
+        updatedAt: Date;
+      }>;
+    }>,
+    rows: Array<{
+      tenantId: string;
+      metric: string;
+      value: unknown;
+      date: Date;
+      lastCollectedAt: Date;
+    }>,
+  ) {
     const latest = new Map<string, Map<string, { value: number; date: string }>>();
     const collected = new Map<string, string>();
     for (const row of rows) {
@@ -627,13 +833,20 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  async refreshAll() {
-    const tenants = await this.prisma.tenant.findMany({
-      // System tenant (console inbox) is not metered/listed.
-      where: { status: { not: 'DELETED' }, isSystem: false },
-      select: { id: true },
-      orderBy: { createdAt: 'asc' },
-    });
+  async refreshAll(actor?: UsageActor) {
+    // P10-D shared pre-read sweep (usage.reads): operator or
+    // SYSTEM identity; Prisma byte-identical when flag OFF.
+    const tenants = this.readsEnabled()
+      ? await this.platformDb!.withPlatform(
+          actor ? this.operatorCtx(actor) : this.systemCtx(),
+          (tx) => usageRefreshTenantIds(tx),
+        )
+      : await this.prisma.tenant.findMany({
+          // System tenant (console inbox) is not metered/listed.
+          where: { status: { not: 'DELETED' }, isSystem: false },
+          select: { id: true },
+          orderBy: { createdAt: 'asc' },
+        });
 
     // Bounded concurrency, order-preserving report: failures are listed
     // in tenant order exactly as the sequential sweep reported them.
@@ -645,7 +858,7 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
         const index = next;
         next += 1;
         try {
-          await this.refreshTenant(tenants[index].id);
+          await this.refreshTenant(tenants[index].id, actor);
           outcomes[index] = { ok: true };
         } catch (error) {
           outcomes[index] = { ok: false, error: errorText(error) };
@@ -674,6 +887,7 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
     key: string,
     dto: { value: number; note?: string | null },
     actorId?: string,
+    actor?: UsageActor,
   ) {
     if (!isLimitKey(key)) {
       throw new BadRequestException(`Unknown limit key: ${key}`);
@@ -685,7 +899,43 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
       );
     }
 
-    const tenant = await this.loadTenant(tenantId);
+    // usage.writes: tenant/before guard reads + upsert + audit
+    // in one tx (D1); refresh push after commit, as before.
+    if (this.writesEnabled()) {
+      const { saved, slug } = await runUsageWrite(
+        { platformDb: this.platformDb, closureFlags: this.closureFlags },
+        actor,
+        ({ saved, existing }) => ({
+          action: 'tenant.limit_override.set',
+          entity: 'TenantLimitOverride',
+          entityId: saved.id,
+          tenantId,
+          before: existing
+            ? { value: existing.value, note: existing.note }
+            : null,
+          after: { key, value, note: dto.note ?? null },
+        }),
+        async (tx) => {
+          const tenant = await usageTenantSlugById(tx, tenantId);
+          if (!tenant) throw new NotFoundException('Tenant not found');
+          const existing = await limitOverrideByKey(tx, tenantId, key);
+          const saved = await upsertLimitOverride(tx, {
+            tenantId,
+            key,
+            value,
+            note: dto.note ?? null,
+            actorId: actorId ?? null,
+          });
+          return { saved, existing, slug: tenant.slug };
+        },
+      );
+      return {
+        override: saved,
+        refresh: await this.pushRefresh(slug),
+      };
+    }
+
+    const tenant = await this.loadTenant(tenantId, actor);
     const existing = await this.prisma.tenantLimitOverride.findUnique({
       where: { tenantId_key: { tenantId, key } },
     });
@@ -725,12 +975,49 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  async clearOverride(tenantId: string, key: string, actorId?: string) {
+  async clearOverride(
+    tenantId: string,
+    key: string,
+    actorId?: string,
+    actor?: UsageActor,
+  ) {
     if (!isLimitKey(key)) {
       throw new BadRequestException(`Unknown limit key: ${key}`);
     }
 
-    const tenant = await this.loadTenant(tenantId);
+    if (this.writesEnabled()) {
+      const { slug } = await runUsageWrite(
+        { platformDb: this.platformDb, closureFlags: this.closureFlags },
+        actor,
+        ({ existing }) => ({
+          action: 'tenant.limit_override.clear',
+          entity: 'TenantLimitOverride',
+          entityId: existing.id,
+          tenantId,
+          before: { key, value: existing.value, note: existing.note },
+          after: null,
+        }),
+        async (tx) => {
+          const tenant = await usageTenantSlugById(tx, tenantId);
+          if (!tenant) throw new NotFoundException('Tenant not found');
+          const existing = await limitOverrideByKey(tx, tenantId, key);
+          if (!existing) {
+            throw new NotFoundException(`No override is set for ${key}`);
+          }
+          const deleted = await deleteLimitOverride(tx, existing.id);
+          if (!deleted) {
+            throw new NotFoundException(`No override is set for ${key}`);
+          }
+          return { existing, slug: tenant.slug };
+        },
+      );
+      return {
+        cleared: true,
+        refresh: await this.pushRefresh(slug),
+      };
+    }
+
+    const tenant = await this.loadTenant(tenantId, actor);
     const existing = await this.prisma.tenantLimitOverride.findUnique({
       where: { tenantId_key: { tenantId, key } },
     });
@@ -798,7 +1085,21 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private async loadTenant(id: string) {
+  /**
+   * P10-D shared guard pre-read sweep (usage.reads): SQL
+   * usageTenantById (exact select shape) when the reads flag
+   * is ON — operator identity when threaded, SYSTEM
+   * 'usage-refresh' otherwise; Prisma byte-identical OFF.
+   */
+  private async loadTenant(id: string, actor?: UsageActor) {
+    if (this.readsEnabled()) {
+      const tenant = await this.platformDb!.withPlatform(
+        actor ? this.operatorCtx(actor) : this.systemCtx(id),
+        (tx) => usageTenantById(tx, id),
+      );
+      if (!tenant) throw new NotFoundException('Tenant not found');
+      return tenant;
+    }
     // Only the fields callers read: the full include dragged plan
     // features[]/limits/pricing JSON twice (tenant + subscription
     // planVersion) on every usage read and refresh.

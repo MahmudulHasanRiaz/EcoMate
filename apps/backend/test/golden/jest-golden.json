@@ -1,0 +1,1 @@
+{"moduleFileExtensions":["js","json","ts"],"rootDir":"../..","testEnvironment":"node","testMatch":["<rootDir>/test/golden/*.golden.spec.ts"],"testTimeout":60000,"transform":{"^.+\\.(ts|js|mjs)$":"ts-jest"}}

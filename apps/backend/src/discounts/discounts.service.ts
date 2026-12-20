@@ -1,9 +1,32 @@
 import {
   BadRequestException,
+  Inject,
   Injectable,
   NotFoundException,
   Optional,
 } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+  type ClosureKey,
+} from '../database/flags';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import { DiscountsDrizzleRepository } from './discounts-drizzle.repository';
+import {
+  DiscountsEvaluateDrizzleRepository,
+  evaluateForCartInTx,
+  type EvaluateCartExactResult,
+  type EvaluateCartInput,
+  type EvaluateTx,
+} from './discounts-evaluate-drizzle.repository';
+import { exactSubtotal } from './discount-evaluation-exact';
 import { PrismaService } from '../prisma/prisma.service';
 import { TenantEntitlementsService } from '../tenancy/tenant-entitlements.service';
 
@@ -40,11 +63,150 @@ import {
  */
 @Injectable()
 export class DiscountsService {
+  private readonly drizzleReads?: DiscountsDrizzleRepository;
+  private readonly drizzleEvaluateRepo?: DiscountsEvaluateDrizzleRepository;
+
   constructor(
     private prisma: PrismaService,
     @Optional()
     private readonly entitlements?: TenantEntitlementsService,
-  ) {}
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.drizzleReads = database
+      ? new DiscountsDrizzleRepository(database)
+      : undefined;
+    this.drizzleEvaluateRepo = database
+      ? new DiscountsEvaluateDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path read selection (packet15-I): 'discounts.reads'
+   * only, default off. Scope: admin findAll/findOne/
+   * findApplications. findActiveRules/findActiveSummaries stay
+   * Prisma; evaluateForCart has its own packet25-A closure
+   * ('discounts.evaluate', drizzleEvaluate below) and stays Prisma
+   * under reads/writes alone (test-pinned).
+   * Admin CRUD writes have their own closure ('discounts.writes',
+   * drizzleWrite below, packet18a) including scope-target
+   * existence reads (§3.6 conversion unit = tx/call closure);
+   * pure scope/value validation below stays single-sourced and
+   * runs via callback inside the write tx.
+   */
+  private drizzleRead() {
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags?.isClosureEnabled('discounts.reads', tenantId)) return null;
+    if (!this.drizzleReads)
+      throw new Error(
+        'Closure "discounts.reads" is enabled but DatabaseService is not wired into DiscountsModule; refusing to silently fall back to Prisma',
+      );
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Dual-path write selection (packet18a, categories pattern):
+   * 'discounts.writes' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_DISCOUNTS_WRITES (+ optional _TENANTS cohort),
+   * gated by DRIZZLE_DATABASE_ENABLED. Default off = Prisma;
+   * rollback is flipping the flag off. Registry entry + env
+   * companions land in the packet18 integration packet (not touched
+   * here; the ClosureKey cast goes away then) — until registered,
+   * production warns + fails to Prisma and dev/test throw on the
+   * unknown key. Flags-unwired short-circuits first.
+   */
+  private drizzleWrite() {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled('discounts.writes' as ClosureKey, tenantId)
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "discounts.writes" is enabled but DatabaseService is not wired into DiscountsModule; refusing to silently fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Packet25-A evaluate selection: 'discounts.evaluate' (granular,
+   * flag OFF default). Governs ONLY the standalone public-cart
+   * evaluateForCart (no caller tx). The order path passes a Prisma
+   * tx client and stays Prisma even with this flag ON — the leaf
+   * converts inside a converted orders.create tx via
+   * evaluateForCartDrizzle below (which that closure must require);
+   * splitting a Prisma order tx across pools is refused by shape.
+   */
+  private drizzleEvaluate() {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled('discounts.evaluate' as ClosureKey, tenantId)
+    ) {
+      return null;
+    }
+    if (!this.drizzleEvaluateRepo) {
+      throw new Error(
+        'Closure "discounts.evaluate" is enabled but DatabaseService is not wired into DiscountsModule; refusing to silently fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleEvaluateRepo, tenantId: requireTenantId() };
+  }
+
+  /**
+   * SQL InTx leaf joining a converted caller's TenantTx
+   * (packet25-A; future orders.create whole-tx). Packet26-A:
+   * exact-money STRING amounts (fixed 2dp, rounding-once HALF_UP,
+   * reconciling lines/byDiscount/total) — the packet25-D §4
+   * contract; item prices may be exact strings. Entitlement gate
+   * identical to evaluateForCart; tenant-predicated cap lock inside
+   * the leaf. Caller closure must require 'discounts.evaluate'.
+   */
+  async evaluateForCartDrizzle(
+    tx: EvaluateTx,
+    tenantId: string,
+    dto: EvaluateCartInput,
+    now = new Date(),
+    opts: {
+      couponCode?: string;
+      customerKey?: { userId?: string; phone?: string };
+    } = {},
+  ): Promise<EvaluateCartExactResult> {
+    if (!this.canUseCampaigns()) {
+      return {
+        subtotal: exactSubtotal(
+          dto.items.map((i) => ({
+            productId: i.productId,
+            categoryIds: [],
+            quantity: i.quantity,
+            unitPrice:
+              typeof i.unitPrice === 'number'
+                ? String(i.unitPrice)
+                : i.unitPrice,
+            addonAmount:
+              i.addonAmount === undefined
+                ? '0'
+                : typeof i.addonAmount === 'number'
+                  ? String(i.addonAmount)
+                  : i.addonAmount,
+          })),
+        ),
+        autoDiscount: '0.00',
+        lines: [],
+        byDiscount: [],
+        skipped: [],
+      };
+    }
+    return evaluateForCartInTx(tx, tenantId, dto, now, opts);
+  }
 
   // Discount Campaigns micro add-on: without the flag campaigns never
   // apply (downgrade stops serving, like custom landing pages) — the
@@ -55,51 +217,111 @@ export class DiscountsService {
   }
 
   async findAll() {
-    const discounts = await this.prisma.discount.findMany({
-      orderBy: { createdAt: 'desc' },
-      include: { _count: { select: { applications: true } } },
-    });
-    const categoryIds = [
-      ...new Set(discounts.flatMap((d) => d.categoryIds ?? [])),
-    ];
-    const productIds = [
-      ...new Set(discounts.flatMap((d) => d.productIds ?? [])),
-    ];
-    // Empty `in` lists return [] in Prisma, so no conditional needed.
-    const [categories, products] = await Promise.all([
-      this.prisma.category.findMany({
-        where: { id: { in: categoryIds } },
-        select: { id: true, name: true },
-      }),
-      this.prisma.product.findMany({
-        where: { id: { in: productIds } },
-        select: { id: true, name: true },
-      }),
-    ]);
-    const categoryNames = new Map(categories.map((c) => [c.id, c.name]));
-    const productNames = new Map(products.map((p) => [p.id, p.name]));
-    return discounts.map((d) => ({
-      ...d,
-      scopeNames:
-        d.scope === 'CATEGORY'
-          ? (d.categoryIds ?? []).map((id) => categoryNames.get(id) ?? id)
-          : d.scope === 'PRODUCT'
-            ? (d.productIds ?? []).map((id) => productNames.get(id) ?? id)
-            : [],
-    }));
+    const withScopeNames = (
+      discounts: Array<Record<string, unknown> & { scope?: unknown; categoryIds?: string[] | null; productIds?: string[] | null }>,
+      categoryNames: Map<string, string>,
+      productNames: Map<string, string>,
+    ) =>
+      discounts.map((d) => ({
+        ...d,
+        scopeNames:
+          d.scope === 'CATEGORY'
+            ? (d.categoryIds ?? []).map((id) => categoryNames.get(id) ?? id)
+            : d.scope === 'PRODUCT'
+              ? (d.productIds ?? []).map((id) => productNames.get(id) ?? id)
+              : [],
+      }));
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const { discounts, categoryNames, productNames } =
+        await drizzle.repository.findAll(drizzle.tenantId);
+      return withScopeNames(
+        discounts as never,
+        categoryNames,
+        productNames,
+      );
+    }
+    // Packet44-G shadow dual-read (discounts.reads), OFF default;
+    // assembled scopeNames shape compared. evaluateForCart /
+    // findActiveRules (money) are never shadowed/dual-executed.
+    const prismaRead = async () => {
+      const discounts = await this.prisma.discount.findMany({
+        orderBy: { createdAt: 'desc' },
+        include: { _count: { select: { applications: true } } },
+      });
+      const categoryIds = [
+        ...new Set(discounts.flatMap((d) => d.categoryIds ?? [])),
+      ];
+      const productIds = [
+        ...new Set(discounts.flatMap((d) => d.productIds ?? [])),
+      ];
+      const [categories, products] = await Promise.all([
+        this.prisma.category.findMany({
+          where: { id: { in: categoryIds } },
+          select: { id: true, name: true },
+        }),
+        this.prisma.product.findMany({
+          where: { id: { in: productIds } },
+          select: { id: true, name: true },
+        }),
+      ]);
+      return withScopeNames(
+        discounts as never,
+        new Map(categories.map((c) => [c.id, c.name])),
+        new Map(products.map((p) => [p.id, p.name])),
+      );
+    };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'discounts.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async () => {
+              const { discounts, categoryNames, productNames } =
+                await repo.findAll(tenantId);
+              return withScopeNames(
+                discounts as never,
+                categoryNames,
+                productNames,
+              );
+            }
+          : null,
+      ) ?? prismaRead()
+    );
   }
 
   async findOne(id: string) {
-    const discount = await this.prisma.discount.findFirst({
-      where: { id },
-      include: { _count: { select: { applications: true } } },
-    });
+    const drizzle = this.drizzleRead();
+    const prismaRead = () =>
+      this.prisma.discount.findFirst({
+        where: { id },
+        include: { _count: { select: { applications: true } } },
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    const discount = drizzle
+      ? await drizzle.repository.findOne(drizzle.tenantId, id)
+      : await (shadowReadOrNull(
+          this.shadow,
+          'discounts.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.findOne(tenantId, id) : null,
+        ) ?? prismaRead());
     if (!discount) throw new NotFoundException('Discount not found');
     return discount;
   }
 
   async findApplications(id: string) {
     await this.findOne(id);
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      return drizzle.repository.findApplications(drizzle.tenantId, id);
+    }
     return this.prisma.discountApplication.findMany({
       where: { discountId: id },
       orderBy: { createdAt: 'desc' },
@@ -153,6 +375,12 @@ export class DiscountsService {
   }
 
   async create(dto: CreateDiscountDto) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.create(drizzle.tenantId, dto, (check) =>
+        this.assertScopeTargetsPure(check),
+      );
+    }
     const data = await this.validateScopeTargets(dto);
     // title is required on create (the DTO guarantees it); the shared
     // validator's return type leaves it optional for the update path.
@@ -162,6 +390,22 @@ export class DiscountsService {
   }
 
   async update(id: string, dto: UpdateDiscountDto) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      try {
+        return await drizzle.repository.update(
+          drizzle.tenantId,
+          id,
+          dto,
+          (check) => this.assertScopeTargetsPure(check),
+        );
+      } catch (err) {
+        if ((err as { code?: string } | null)?.code === 'P2025') {
+          throw new NotFoundException('Discount not found');
+        }
+        throw err;
+      }
+    }
     // One read: findOne already returns every field the merge below
     // needs (the previous code re-fetched the same row immediately).
     const current = await this.findOne(id);
@@ -235,6 +479,18 @@ export class DiscountsService {
   }
 
   async remove(id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      try {
+        await drizzle.repository.remove(drizzle.tenantId, id);
+      } catch (err) {
+        if ((err as { code?: string } | null)?.code === 'P2025') {
+          throw new NotFoundException('Discount not found');
+        }
+        throw err;
+      }
+      return { message: 'Deleted' };
+    }
     const discount = await this.findOne(id);
     if ((discount as any)._count.applications > 0) {
       throw new BadRequestException(
@@ -250,26 +506,18 @@ export class DiscountsService {
    * with no categories, PRODUCT with no products) would silently never
    * apply — fail at creation instead. Referenced ids must exist.
    */
-  private async validateScopeTargets(input: {
+  /**
+   * Pure (no-DB) scope/value checks, single-sourced for both
+   * paths: Prisma validateScopeTargets below, and the Drizzle
+   * write tx via callback (packet18a).
+   */
+  private assertScopeTargetsPure(input: {
     scope: string;
     categoryIds?: string[];
     productIds?: string[];
     variantIds?: string[];
     type: string;
     value: number;
-    title?: string;
-    minOrderAmount?: number | null;
-    minQuantity?: number | null;
-    excludeSaleItems?: boolean;
-    maxDiscountAmount?: number | null;
-    combineWithCoupon?: boolean;
-    maxUses?: number | null;
-    maxUsesPerCustomer?: number | null;
-    firstOrderOnly?: boolean;
-    priority?: number;
-    startsAt?: string | null;
-    endsAt?: string | null;
-    isActive?: boolean;
   }) {
     const categoryIds = input.categoryIds ?? [];
     const productIds = input.productIds ?? [];
@@ -297,6 +545,33 @@ export class DiscountsService {
     if (input.type === 'flat' && input.value < 0) {
       throw new BadRequestException('A flat discount cannot be negative');
     }
+  }
+
+  private async validateScopeTargets(input: {
+    scope: string;
+    categoryIds?: string[];
+    productIds?: string[];
+    variantIds?: string[];
+    type: string;
+    value: number;
+    title?: string;
+    minOrderAmount?: number | null;
+    minQuantity?: number | null;
+    excludeSaleItems?: boolean;
+    maxDiscountAmount?: number | null;
+    combineWithCoupon?: boolean;
+    maxUses?: number | null;
+    maxUsesPerCustomer?: number | null;
+    firstOrderOnly?: boolean;
+    priority?: number;
+    startsAt?: string | null;
+    endsAt?: string | null;
+    isActive?: boolean;
+  }) {
+    const categoryIds = input.categoryIds ?? [];
+    const productIds = input.productIds ?? [];
+    const variantIds = input.variantIds ?? [];
+    this.assertScopeTargetsPure(input);
     // Existence checks are independent — run them concurrently instead
     // of three sequential round trips.
     const [foundCategories, foundProducts, foundVariants] = await Promise.all([
@@ -382,6 +657,20 @@ export class DiscountsService {
         0,
       );
       return { subtotal, autoDiscount: 0, lines: [], byDiscount: [], skipped: [] };
+    }
+    // Packet25-A: standalone (public cart, default client) may take
+    // the SQL leaf under 'discounts.evaluate'; a caller-supplied
+    // Prisma tx client (order creation) never splits pools.
+    if (client === this.prisma) {
+      const drizzle = this.drizzleEvaluate();
+      if (drizzle) {
+        return drizzle.repository.evaluateForCart(
+          drizzle.tenantId,
+          dto,
+          now,
+          opts,
+        );
+      }
     }
     let rules = await this.findActiveRules(now);
     if (rules.length === 0 || dto.items.length === 0) {

@@ -50,13 +50,13 @@ describe('QuotesController delegation + roles', () => {
     await ctl.get(QUOTE);
     expect(quotes.get).toHaveBeenCalledWith(QUOTE);
     await ctl.create(TENANT, { planId: 'p1' } as any, { id: 'op1' });
-    expect(quotes.create).toHaveBeenCalledWith(TENANT, { planId: 'p1' }, 'op1');
+    expect(quotes.create).toHaveBeenCalledWith(TENANT, { planId: 'p1' }, 'op1', { id: 'op1' });
     await ctl.send(QUOTE, { id: 'op1' });
-    expect(quotes.send).toHaveBeenCalledWith(QUOTE, 'op1');
+    expect(quotes.send).toHaveBeenCalledWith(QUOTE, 'op1', { id: 'op1' });
     await ctl.accept(QUOTE, { id: 'op1' });
-    expect(quotes.accept).toHaveBeenCalledWith(QUOTE, 'op1');
+    expect(quotes.accept).toHaveBeenCalledWith(QUOTE, 'op1', { id: 'op1' });
     await ctl.decline(QUOTE, { reason: 'too much' } as any, { id: 'op1' });
-    expect(quotes.decline).toHaveBeenCalledWith(QUOTE, 'too much', 'op1');
+    expect(quotes.decline).toHaveBeenCalledWith(QUOTE, 'too much', 'op1', { id: 'op1' });
   });
 
   it('reads are READ_ROLES; writes are SUPERADMIN/BILLING only', () => {

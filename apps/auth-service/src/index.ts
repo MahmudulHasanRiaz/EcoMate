@@ -9,8 +9,8 @@ import { socialHandoffSweeper } from './social-handoff.js';
 import { logger } from './logger.js';
 
 const config = loadConfig();
-const { auth, prisma, registry } = await createAuth(config);
-const server = createServer({ auth, prisma, config, registry });
+const { auth, prisma, registry, authDb, serviceTables } = await createAuth(config);
+const server = createServer({ auth, prisma, config, registry, serviceTables });
 
 // Prime the tenant-registry snapshot at boot (best-effort): a newly
 // verified custom domain is usable within one refresh interval, but
@@ -24,12 +24,12 @@ if (registry) {
 // (design §4.2). Sweep once at boot (after the DB is up) and daily after.
 // Social handoff rows share the same retention (plan §4.2 step 8).
 const sweepOnce = (): void => {
-  void handoffSweeper(prisma).catch((err: unknown) => {
+  void handoffSweeper(prisma, serviceTables).catch((err: unknown) => {
     logger.warn('auth.impersonation.sweep_failed', {
       error: err instanceof Error ? err.message : String(err),
     });
   });
-  void socialHandoffSweeper(prisma).catch((err: unknown) => {
+  void socialHandoffSweeper(prisma, serviceTables).catch((err: unknown) => {
     logger.warn('auth.social_handoff.sweep_failed', {
       error: err instanceof Error ? err.message : String(err),
     });
@@ -52,7 +52,11 @@ server.listen(config.port, config.host, () => {
 function shutdown(signal: string): void {
   logger.info('auth-service.shutdown', { signal });
   server.close(() => {
-    void closePrisma().finally(() => process.exit(0));
+    // authDb is null while every Drizzle closure flag is OFF; close()
+    // is a no-op if its lazy pool was never created.
+    void Promise.allSettled([closePrisma(), authDb?.close()]).finally(() =>
+      process.exit(0),
+    );
   });
   // Drain in-flight requests, but do not let idle keep-alive
   // sockets (72s timeout) hold shutdown open.

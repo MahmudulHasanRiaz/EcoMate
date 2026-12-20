@@ -5,16 +5,56 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+} from '../database';
 import { PlatformPrismaService } from '../prisma/prisma.service';
+import {
+  commercialConfigByVersion,
+  commercialConfigHistory,
+  effectiveCommercialConfig,
+  latestActivationRun,
+} from './commercial-config.drizzle';
+import { PricingReads, type PricingActor } from './pricing-reads';
+import {
+  PRICING_CONFIG_WRITES_CLOSURE,
+  PRICING_CONFIG_WRITE_PURPOSE,
+  commercialConfigById,
+  insertCommercialConfig,
+  pricingWritesEnabled,
+  runPricingWrite,
+  transitionCommercialConfig,
+} from './pricing.writes.drizzle';
 import { AuditService } from '../common/audit.service';
 import { validateConfigParams } from './floor-engine';
 import { parsePricingDocument } from './pricing-document';
 import {
+  CascadeNoOp,
+  activateCommercialConfigSql,
+  approveCommercialConfigSql,
+  cascadeConfigInputFromRow,
+  collectCascadeDataSql,
+  commercialConfigByIdForUpdate,
+  countActiveSuperadminsSql,
+  dueCommercialConfigsSql,
+  insertCascadeRunSql,
+  latestPreviewReportSql,
+  lockCommercialActivation,
   runCascade,
+  runPricingConfigMoney,
   type CascadeConfigInput,
   type CascadeReport,
+  type PricingConfigMoneyIdentity,
 } from './commercial-config.cascade';
+import {
+  PRICING_CONFIG_MONEY_CLOSURE,
+  pricingMoneyEnabled,
+} from './pricing.money.drizzle';
 
 /**
  * CommercialConfig service — the SINGLE read path for commercial
@@ -114,16 +154,60 @@ export class CommercialConfigService {
   constructor(
     private readonly prisma: PlatformPrismaService,
     private readonly audit: AuditService,
-  ) {}
+    // P2-D dual-path (pricing.reads; flag OFF = Prisma
+    // byte-identical). Optional for direct-construction specs; Nest
+    // injects once the coordinator wires the database/flags modules
+    // (leads stance). Cascade/write guard reads stay pinned.
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
+  ) {
+    this.reads = new PricingReads(platformDb, closureFlags);
+  }
+
+  private writesEnabled(): boolean {
+    return pricingWritesEnabled(
+      { platformDb: this.platformDb, closureFlags: this.closureFlags },
+      PRICING_CONFIG_WRITES_CLOSURE,
+    );
+  }
+
+  private writeDeps() {
+    return { platformDb: this.platformDb, closureFlags: this.closureFlags };
+  }
+
+  private moneyEnabled(): boolean {
+    return pricingMoneyEnabled(
+      this.writeDeps(),
+      PRICING_CONFIG_MONEY_CLOSURE,
+    );
+  }
+
+  private readonly reads: PricingReads;
 
   // ── Single read path ──────────────────────────────────────────
 
-  async getEffectiveConfig(at: Date = new Date()): Promise<CommercialConfigView> {
+  async getEffectiveConfig(
+    at?: Date,
+    actor?: PricingActor,
+  ): Promise<CommercialConfigView> {
+    const atDate = at ?? new Date();
+    // Mixed caller: margin engine calls with no actor -> Prisma.
+    if (this.reads.useSql(actor)) {
+      const row = await this.reads.read(actor, (tx) =>
+        effectiveCommercialConfig(tx, atDate),
+      );
+      if (!row) throw new NoEffectiveCommercialConfigError();
+      return toView(row);
+    }
     const row = await this.prisma.commercialConfig.findFirst({
       where: {
         status: 'ACTIVE',
-        effectiveFrom: { lte: at },
-        OR: [{ effectiveTo: null }, { effectiveTo: { gt: at } }],
+        effectiveFrom: { lte: atDate },
+        OR: [{ effectiveTo: null }, { effectiveTo: { gt: atDate } }],
       },
       orderBy: { version: 'desc' },
     });
@@ -131,7 +215,19 @@ export class CommercialConfigService {
     return toView(row);
   }
 
-  async getConfigByVersion(version: number): Promise<CommercialConfigView> {
+  async getConfigByVersion(
+    version: number,
+    actor?: PricingActor,
+  ): Promise<CommercialConfigView> {
+    if (this.reads.enabled()) {
+      const row = await this.reads.read(actor, (tx) =>
+        commercialConfigByVersion(tx, version),
+      );
+      if (!row) {
+        throw new NotFoundException(`Commercial config v${version} not found`);
+      }
+      return toView(row);
+    }
     const row = await this.prisma.commercialConfig.findUnique({
       where: { version },
     });
@@ -141,7 +237,13 @@ export class CommercialConfigService {
     return toView(row);
   }
 
-  async listHistory(): Promise<CommercialConfigView[]> {
+  async listHistory(actor?: PricingActor): Promise<CommercialConfigView[]> {
+    if (this.reads.enabled()) {
+      const rows = await this.reads.read(actor, (tx) =>
+        commercialConfigHistory(tx),
+      );
+      return rows.map(toView);
+    }
     const rows = await this.prisma.commercialConfig.findMany({
       orderBy: { version: 'desc' },
     });
@@ -153,6 +255,7 @@ export class CommercialConfigService {
   async propose(
     input: ProposeConfigInput,
     proposerId: string,
+    actor?: PricingActor,
   ): Promise<CommercialConfigView> {
     const now = new Date();
     const immediate = input.immediate === true;
@@ -191,13 +294,67 @@ export class CommercialConfigService {
     if (input.effectiveTo && new Date(input.effectiveTo).getTime() <= effectiveFrom.getTime()) {
       throw new BadRequestException('effectiveTo must be after effectiveFrom');
     }
-    const superadmins = await this.countSuperadmins();
-    if (immediate && superadmins <= 1) {
-      throw new ForbiddenException(
-        'Immediate changes are blocked while only one SUPERADMIN exists — schedule the change instead',
-      );
+    if (!this.writesEnabled()) {
+      const superadmins = await this.countSuperadmins();
+      if (immediate && superadmins <= 1) {
+        throw new ForbiddenException(
+          'Immediate changes are blocked while only one SUPERADMIN exists — schedule the change instead',
+        );
+      }
     }
 
+    // pricing-config.writes: superadmin guard read + DRAFT insert
+    // (version under advisory lock) + audit in one tx (D1).
+    if (this.writesEnabled()) {
+      const row = await runPricingWrite(
+        this.writeDeps(),
+        PRICING_CONFIG_WRITE_PURPOSE,
+        actor,
+        (created) => ({
+          action: 'pricing.commercial_config_created',
+          entity: 'CommercialConfig',
+          entityId: created.id,
+          after: {
+            version: created.version,
+            immediate,
+            effectiveFrom: effectiveFrom.toISOString(),
+          },
+        }),
+        async (tx) => {
+          if (immediate && (await countActiveSuperadminsSql(tx)) <= 1) {
+            throw new ForbiddenException(
+              'Immediate changes are blocked while only one SUPERADMIN exists — schedule the change instead',
+            );
+          }
+          return insertCommercialConfig(tx, {
+            effectiveFrom,
+            effectiveTo: input.effectiveTo
+              ? new Date(input.effectiveTo)
+              : null,
+            changeReason: input.changeReason,
+            immediate,
+            emergencyReason: immediate ? input.emergencyReason! : null,
+            createdById: proposerId,
+            minimumMarginPct: input.minimumMarginPct,
+            safetyBufferPct: input.safetyBufferPct,
+            tierMarginPct: input.tierMarginPct,
+            absoluteMarginFloorPct: input.absoluteMarginFloorPct,
+            defaultOverageMode: input.defaultOverageMode,
+            defaultSoftCeilingMultiple: input.defaultSoftCeilingMultiple,
+            defaultHardCeilingMultiple: input.defaultHardCeilingMultiple,
+            consistencyDivergencePct: input.consistencyDivergencePct,
+            overrideDefaultExpiryDays: input.overrideDefaultExpiryDays,
+            paygIdleRatioAssumptionPct: input.paygIdleRatioAssumptionPct,
+            paygDormancyDays: input.paygDormancyDays,
+            configChangeGraceDays: input.configChangeGraceDays,
+            vatMode: input.vatMode,
+            vatRatePct: input.vatRatePct ?? null,
+            overheadBudgetBdt: input.overheadBudgetBdt ?? null,
+          });
+        },
+      );
+      return toView(row);
+    }
     const maxVersion = await this.prisma.commercialConfig.aggregate({
       _max: { version: true },
     });
@@ -250,7 +407,15 @@ export class CommercialConfigService {
     id: string,
     approverId: string,
     opts: { confirmFailureCount?: number } = {},
+    actor?: PricingActor,
   ): Promise<{ config: CommercialConfigView; report: CascadeReport }> {
+    // pricing-config.money: whole op in one tx (guard reads +
+    // preview cascade + run row + conditional flip + D1 audit).
+    // No actor threaded = Prisma (mixed-caller stance; the
+    // controller must pass the guard user before flag ON).
+    if (this.moneyEnabled() && actor?.id && actor?.role) {
+      return this.approveSql(id, approverId, opts, { actor });
+    }
     const row = await this.findOrThrow(id);
     if (row.status !== 'DRAFT') {
       throw new ConflictException(
@@ -326,7 +491,11 @@ export class CommercialConfigService {
   async activate(
     id: string,
     actorId: string,
+    actor?: PricingActor,
   ): Promise<{ config: CommercialConfigView; report: CascadeReport }> {
+    if (this.moneyEnabled() && actor?.id && actor?.role) {
+      return this.activateSql(id, actorId, { actor });
+    }
     const row = await this.findOrThrow(id);
     if (row.status !== 'SCHEDULED') {
       throw new ConflictException(
@@ -394,7 +563,57 @@ export class CommercialConfigService {
   }
 
   /** Activate every SCHEDULED config whose effective date has arrived (for the future scheduler). */
-  async activateDue(actorId?: string): Promise<Array<{ id: string; version: number; activated: boolean; error?: string }>> {
+  async activateDue(
+    actorId?: string,
+    actor?: PricingActor,
+  ): Promise<Array<{ id: string; version: number; activated: boolean; error?: string }>> {
+    if (this.moneyEnabled()) {
+      // Due list is a guard read on a sentinel money tx (no
+      // audit for a pure read); each config then activates in
+      // its own tx, re-validated inside. System identity when
+      // no operator actor is threaded (scheduler path).
+      const identity: PricingConfigMoneyIdentity =
+        actor?.id && actor?.role
+          ? { actor }
+          : { systemJob: 'commercial-config-activate-due' };
+      const due = await runPricingConfigMoney(
+        this.writeDeps(),
+        identity,
+        {
+          action: 'pricing.commercial_config_activate_due_scan',
+          entity: 'CommercialConfig',
+          entityId: null,
+        },
+        async (tx): Promise<Array<{ id: string; version: number }>> => {
+          throw new CascadeNoOp(
+            await dueCommercialConfigsSql(tx, new Date()),
+          );
+        },
+      );
+      const results: Array<{
+        id: string;
+        version: number;
+        activated: boolean;
+        error?: string;
+      }> = [];
+      for (const row of due) {
+        try {
+          await this.activateSql(row.id, actorId ?? 'system', identity);
+          results.push({ id: row.id, version: row.version, activated: true });
+        } catch (err) {
+          this.logger.warn(
+            `Activation held for config v${row.version}: ${(err as Error).message}`,
+          );
+          results.push({
+            id: row.id,
+            version: row.version,
+            activated: false,
+            error: (err as Error).message,
+          });
+        }
+      }
+      return results;
+    }
     const due = await this.prisma.commercialConfig.findMany({
       where: { status: 'SCHEDULED', effectiveFrom: { lte: new Date() } },
       orderBy: { effectiveFrom: 'asc' },
@@ -428,7 +647,11 @@ export class CommercialConfigService {
   async previewCascade(
     id: string,
     actorId: string,
+    actor?: PricingActor,
   ): Promise<CascadeReport> {
+    if (this.moneyEnabled() && actor?.id && actor?.role) {
+      return this.previewSql(id, actorId, { actor });
+    }
     const row = await this.findOrThrow(id);
     if (row.status !== 'DRAFT' && row.status !== 'SCHEDULED') {
       throw new ConflictException(
@@ -444,7 +667,45 @@ export class CommercialConfigService {
     id: string,
     actorId: string,
     reason: string,
+    actor?: PricingActor,
   ): Promise<CommercialConfigView> {
+    if (this.writesEnabled()) {
+      const updated = await runPricingWrite(
+        this.writeDeps(),
+        PRICING_CONFIG_WRITE_PURPOSE,
+        actor,
+        ({ row }) => ({
+          action: 'pricing.commercial_config_cancelled',
+          entity: 'CommercialConfig',
+          entityId: id,
+          after: { version: row.version, reason },
+        }),
+        async (tx) => {
+          const row = await commercialConfigById(tx, id);
+          if (!row) {
+            throw new NotFoundException(`Commercial config ${id} not found`);
+          }
+          if (row.status !== 'DRAFT' && row.status !== 'SCHEDULED') {
+            throw new ConflictException(
+              `Only a DRAFT or SCHEDULED config can be cancelled (current: ${row.status})`,
+            );
+          }
+          const updated = await transitionCommercialConfig(
+            tx,
+            id,
+            ['DRAFT', 'SCHEDULED'],
+            'CANCELLED',
+          );
+          if (!updated) {
+            throw new ConflictException(
+              `Only a DRAFT or SCHEDULED config can be cancelled (current: ${row.status})`,
+            );
+          }
+          return { row, updated };
+        },
+      ).then(({ updated }) => updated);
+      return toView(updated);
+    }
     const row = await this.findOrThrow(id);
     if (row.status !== 'DRAFT' && row.status !== 'SCHEDULED') {
       throw new ConflictException(
@@ -469,7 +730,45 @@ export class CommercialConfigService {
     id: string,
     actorId: string,
     reason: string,
+    actor?: PricingActor,
   ): Promise<CommercialConfigView> {
+    if (this.writesEnabled()) {
+      const updated = await runPricingWrite(
+        this.writeDeps(),
+        PRICING_CONFIG_WRITE_PURPOSE,
+        actor,
+        ({ row }) => ({
+          action: 'pricing.commercial_config_rejected',
+          entity: 'CommercialConfig',
+          entityId: id,
+          after: { version: row.version, reason },
+        }),
+        async (tx) => {
+          const row = await commercialConfigById(tx, id);
+          if (!row) {
+            throw new NotFoundException(`Commercial config ${id} not found`);
+          }
+          if (row.status !== 'DRAFT') {
+            throw new ConflictException(
+              `Only a DRAFT config can be rejected (current: ${row.status})`,
+            );
+          }
+          const updated = await transitionCommercialConfig(
+            tx,
+            id,
+            ['DRAFT'],
+            'REJECTED',
+          );
+          if (!updated) {
+            throw new ConflictException(
+              `Only a DRAFT config can be rejected (current: ${row.status})`,
+            );
+          }
+          return { row, updated };
+        },
+      ).then(({ updated }) => updated);
+      return toView(updated);
+    }
     const row = await this.findOrThrow(id);
     if (row.status !== 'DRAFT') {
       throw new ConflictException(
@@ -494,11 +793,28 @@ export class CommercialConfigService {
    * Plan versions frozen for new sales by the latest ACTIVATION run.
    * Detection lives here; actual sales blocking is 2C enforcement.
    */
-  async getFrozenPlanVersions(): Promise<{
+  async getFrozenPlanVersions(actor?: PricingActor): Promise<{
     commercialConfigVersion: number | null;
     frozenPlanVersionIds: string[];
     runAt: string | null;
   }> {
+    if (this.reads.enabled()) {
+      const run = await this.reads.read(actor, (tx) =>
+        latestActivationRun(tx),
+      );
+      if (!run) {
+        return {
+          commercialConfigVersion: null,
+          frozenPlanVersionIds: [],
+          runAt: null,
+        };
+      }
+      return {
+        commercialConfigVersion: run.commercialConfigVersion,
+        frozenPlanVersionIds: run.frozenPlanVersionIds,
+        runAt: run.createdAt.toISOString(),
+      };
+    }
     const run = await this.prisma.commercialConfigCascadeRun.findFirst({
       where: { runType: 'ACTIVATION' },
       orderBy: { createdAt: 'desc' },
@@ -511,6 +827,251 @@ export class CommercialConfigService {
       frozenPlanVersionIds: run.frozenPlanVersionIds,
       runAt: run.createdAt.toISOString(),
     };
+  }
+
+
+  // ── pricing-config.money SQL legs (P8-B) ─────────────────────
+  // One tx per logical operation; validations/messages mirror
+  // the Prisma path. Divergences: preview run row + flip +
+  // audit are atomic (a failure-count mismatch stores no run
+  // row); preview gains a D1 audit row (money txs require one);
+  // collect reads share the flip's snapshot; triggeredById is
+  // null for non-UUID system ids (Prisma bound 'system' into an
+  // FK column). No external effects on this surface.
+
+  private async approveSql(
+    id: string,
+    approverId: string,
+    opts: { confirmFailureCount?: number },
+    identity: PricingConfigMoneyIdentity,
+  ): Promise<{ config: CommercialConfigView; report: CascadeReport }> {
+    const result = await runPricingConfigMoney(
+      this.writeDeps(),
+      identity,
+      ({ row, report, selfApproval }) => ({
+        action: 'pricing.commercial_config_approved',
+        entity: 'CommercialConfig',
+        entityId: id,
+        after: {
+          version: row.version,
+          selfApproved: selfApproval,
+          ...(selfApproval ? { SELF_APPROVED: true } : {}),
+          previewFailed: report.header.failed,
+          previewItems: report.header.itemsChecked,
+        },
+      }),
+      async (tx) => {
+        const row = await commercialConfigByIdForUpdate(tx, id);
+        if (!row) {
+          throw new NotFoundException(`Commercial config ${id} not found`);
+        }
+        if (row.status !== 'DRAFT') {
+          throw new ConflictException(
+            `Only a DRAFT config can be approved (current: ${row.status})`,
+          );
+        }
+        const superadmins = await countActiveSuperadminsSql(tx);
+        const selfApproval = row.createdById === approverId;
+        if (selfApproval) {
+          if (superadmins > 1) {
+            throw new ForbiddenException(
+              'A config cannot be approved by its own author — a different SUPERADMIN must approve',
+            );
+          }
+          if (row.immediate) {
+            throw new ForbiddenException(
+              'Immediate changes are blocked while only one SUPERADMIN exists',
+            );
+          }
+          if (!row.changeReason?.trim()) {
+            throw new BadRequestException(
+              'Self-approval requires a change reason',
+            );
+          }
+          if (opts.confirmFailureCount === undefined) {
+            throw new BadRequestException(
+              'Self-approval requires re-confirming the preview failure count',
+            );
+          }
+        }
+        const data = await collectCascadeDataSql(
+          tx,
+          cascadeConfigInputFromRow(row),
+        );
+        const report = runCascade({
+          oldConfig: data.oldConfig,
+          newConfig: data.newConfig,
+          rateCard: data.rateCard,
+          planVersions: data.planVersions,
+          overrides: data.overrides,
+          runType: 'PREVIEW',
+          generatedById: approverId,
+          effectiveFrom: row.effectiveFrom,
+          immediate: row.immediate,
+        });
+        if (
+          opts.confirmFailureCount !== undefined &&
+          opts.confirmFailureCount !== report.header.failed
+        ) {
+          throw new BadRequestException(
+            `Failure count mismatch: preview reports ${report.header.failed} failing item(s), confirmation said ${opts.confirmFailureCount}`,
+          );
+        }
+        await insertCascadeRunSql(tx, {
+          commercialConfigId: row.id,
+          commercialConfigVersion: row.version,
+          runType: 'PREVIEW',
+          report,
+          triggeredById: uuidOrNull(approverId),
+        });
+        const updated = await approveCommercialConfigSql(
+          tx,
+          id,
+          approverId,
+          selfApproval,
+          new Date(),
+        );
+        if (!updated) {
+          throw new ConflictException(
+            `Only a DRAFT config can be approved (current: ${row.status})`,
+          );
+        }
+        return { row, updated, report, selfApproval };
+      },
+    );
+    return { config: toView(result.updated), report: result.report };
+  }
+
+  private async activateSql(
+    id: string,
+    actorId: string,
+    identity: PricingConfigMoneyIdentity,
+  ): Promise<{ config: CommercialConfigView; report: CascadeReport }> {
+    const result = await runPricingConfigMoney(
+      this.writeDeps(),
+      identity,
+      ({ row, report }) => ({
+        action: 'pricing.commercial_config_activated',
+        entity: 'CommercialConfig',
+        entityId: id,
+        after: {
+          version: row.version,
+          frozenPlanVersionIds: report.header.frozenPlanVersionIds,
+          failed: report.header.failed,
+        },
+      }),
+      async (tx) => {
+        await lockCommercialActivation(tx);
+        const row = await commercialConfigByIdForUpdate(tx, id);
+        if (!row) {
+          throw new NotFoundException(`Commercial config ${id} not found`);
+        }
+        if (row.status !== 'SCHEDULED') {
+          throw new ConflictException(
+            `Only a SCHEDULED config can be activated (current: ${row.status})`,
+          );
+        }
+        if (row.effectiveFrom.getTime() > Date.now()) {
+          throw new BadRequestException(
+            `Config v${row.version} is not yet effective (effective ${row.effectiveFrom.toISOString()})`,
+          );
+        }
+        const previousReport = await latestPreviewReportSql(tx, id);
+        const data = await collectCascadeDataSql(
+          tx,
+          cascadeConfigInputFromRow(row),
+        );
+        // A cascade failure throws inside the tx — activation
+        // held, nothing written (same outcome as Prisma).
+        const report = runCascade({
+          oldConfig: data.oldConfig,
+          newConfig: data.newConfig,
+          rateCard: data.rateCard,
+          planVersions: data.planVersions,
+          overrides: data.overrides,
+          runType: 'ACTIVATION',
+          effectiveFrom: row.effectiveFrom,
+          immediate: row.immediate,
+          previousReport,
+        });
+        const updated = await activateCommercialConfigSql(
+          tx,
+          id,
+          row.effectiveFrom,
+          new Date(),
+        );
+        if (!updated) {
+          throw new ConflictException(
+            `Only a SCHEDULED config can be activated (current: ${row.status})`,
+          );
+        }
+        await insertCascadeRunSql(tx, {
+          commercialConfigId: id,
+          commercialConfigVersion: row.version,
+          runType: 'ACTIVATION',
+          report,
+          triggeredById: uuidOrNull(actorId),
+        });
+        return { row, updated, report };
+      },
+    );
+    return { config: toView(result.updated), report: result.report };
+  }
+
+  private async previewSql(
+    id: string,
+    actorId: string,
+    identity: PricingConfigMoneyIdentity,
+  ): Promise<CascadeReport> {
+    const result = await runPricingConfigMoney(
+      this.writeDeps(),
+      identity,
+      ({ row, report }) => ({
+        action: 'pricing.commercial_config_previewed',
+        entity: 'CommercialConfig',
+        entityId: id,
+        after: {
+          version: row.version,
+          previewFailed: report.header.failed,
+          previewItems: report.header.itemsChecked,
+        },
+      }),
+      async (tx) => {
+        const row = await commercialConfigByIdForUpdate(tx, id);
+        if (!row) {
+          throw new NotFoundException(`Commercial config ${id} not found`);
+        }
+        if (row.status !== 'DRAFT' && row.status !== 'SCHEDULED') {
+          throw new ConflictException(
+            `Only a DRAFT or SCHEDULED config can be previewed (current: ${row.status})`,
+          );
+        }
+        const data = await collectCascadeDataSql(
+          tx,
+          cascadeConfigInputFromRow(row),
+        );
+        const report = runCascade({
+          oldConfig: data.oldConfig,
+          newConfig: data.newConfig,
+          rateCard: data.rateCard,
+          planVersions: data.planVersions,
+          overrides: data.overrides,
+          runType: 'PREVIEW',
+          generatedById: actorId,
+          effectiveFrom: row.effectiveFrom,
+          immediate: row.immediate,
+        });
+        await insertCascadeRunSql(tx, {
+          commercialConfigId: row.id,
+          commercialConfigVersion: row.version,
+          runType: 'PREVIEW',
+          report,
+          triggeredById: uuidOrNull(actorId),
+        });
+        return { row, report };
+      },
+    );
+    return result.report;
   }
 
   // ── Internals ─────────────────────────────────────────────────
@@ -764,6 +1325,14 @@ export function firstOfNextMonthDhaka(now: Date = new Date()): Date {
   const month = dhaka.getUTCMonth();
   const next = month === 11 ? { y: year + 1, m: 0 } : { y: year, m: month + 1 };
   return new Date(Date.UTC(next.y, next.m, 1) - 6 * 60 * 60 * 1000);
+}
+
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** FK-safe triggeredById: system labels bind null, never 'system'. */
+function uuidOrNull(value: string | null | undefined): string | null {
+  return value && UUID_RE.test(value) ? value : null;
 }
 
 function num(value: unknown): number | null {

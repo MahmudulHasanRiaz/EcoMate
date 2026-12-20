@@ -5,9 +5,29 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { AuditService } from '../common/audit.service';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PLATFORM_CLOSURE_REGISTRY,
+  PlatformDatabaseService,
+  mintSystemContext,
+  type PlatformClosureKey,
+  type PlatformPurpose,
+} from '../database';
 import { PlatformPrismaService } from '../prisma/prisma.service';
+import { tenantSlugById } from './media.drizzle';
+
+// P10-D shared guard pre-read sweep: loadTenant dual-paths
+// under the EXISTING media.reads closure/purpose (SYSTEM
+// identity — the proxy surface threads no operator into this
+// service). The external proxy call + post-call audit stay
+// Prisma/external exactly as before; only the gate read moves.
+const MEDIA_READS_CLOSURE = 'media.reads' as PlatformClosureKey;
+const MEDIA_READ_PURPOSE = 'media.read' as PlatformPurpose;
 import { correlationHeaders } from '../observability/request-context';
 
 const FETCH_TIMEOUT_MS = 10_000;
@@ -114,6 +134,14 @@ function errorText(error: unknown): string {
  * is no tenant user to attribute it to, and storage limits are
  * enforced in the tenant's own admin.
  */
+/**
+ * PINNED on Prisma (P4-C): rename/move/delete are external HTTP
+ * proxy calls carrying INTERNAL_SERVICE_SECRET; the only platform
+ * DB writes are the post-call audit rows and the loadTenant gate
+ * read. Converting the audit alone would make it fail-closed
+ * AFTER the external mutation already happened (worse), and no
+ * external call may run inside a tx — so no media.writes path here.
+ */
 @Injectable()
 export class TenantMediaService {
   private readonly logger = new Logger(TenantMediaService.name);
@@ -121,7 +149,22 @@ export class TenantMediaService {
   constructor(
     private readonly prisma: PlatformPrismaService,
     private readonly audit: AuditService,
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
+
+  private readsEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags &&
+      MEDIA_READS_CLOSURE in PLATFORM_CLOSURE_REGISTRY &&
+      this.closureFlags.isEnabled(MEDIA_READS_CLOSURE)
+    );
+  }
 
   async list(
     tenantId: string,
@@ -292,10 +335,20 @@ export class TenantMediaService {
   }
 
   private async loadTenant(tenantId: string) {
-    const tenant = await this.prisma.tenant.findUnique({
-      where: { id: tenantId },
-      select: { id: true, slug: true },
-    });
+    const tenant = this.readsEnabled()
+      ? await this.platformDb!.withPlatform(
+          mintSystemContext({
+            job: 'tenant-media',
+            purpose: MEDIA_READ_PURPOSE,
+            operationClass: 'read',
+            tenantIds: [tenantId],
+          }),
+          (tx) => tenantSlugById(tx, tenantId),
+        )
+      : await this.prisma.tenant.findUnique({
+          where: { id: tenantId },
+          select: { id: true, slug: true },
+        });
     if (!tenant) throw new NotFoundException('Tenant not found.');
     return tenant;
   }

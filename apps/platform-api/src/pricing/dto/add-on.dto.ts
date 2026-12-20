@@ -173,3 +173,45 @@ export class ConvertFeatureDto {
   @Min(1)
   intervalDays?: number;
 }
+
+/**
+ * Per-tenant add-on pricing override (PATCH
+ * tenants/:id/add-ons/:addOnId/pricing). Every field is optional;
+ * an explicit null clears that override back to the catalog value.
+ * DAILY/WEEKLY are API sugar stored as CUSTOM + 1/7 days.
+ * ONE_TIME is rejected in the service: it would silently zero the
+ * renewal charge without minting the one-time fee.
+ */
+export class UpdateTenantAddOnPricingDto {
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  price?: number | null;
+
+  @IsOptional()
+  @IsIn(['DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY', 'CUSTOM', 'ONE_TIME'])
+  interval?:
+    | 'DAILY'
+    | 'WEEKLY'
+    | 'MONTHLY'
+    | 'YEARLY'
+    | 'CUSTOM'
+    | 'ONE_TIME'
+    | null;
+
+  /** Required with interval=CUSTOM; alone it implies CUSTOM. */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  intervalDays?: number | null;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => PricingMeteringDto)
+  metering?: PricingMeteringDto | null;
+
+  /** Reset every override field to catalog. Cannot combine. */
+  @IsOptional()
+  @IsBoolean()
+  clearAll?: boolean;
+}

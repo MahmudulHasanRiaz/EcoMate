@@ -26,8 +26,15 @@
  * analyticsCacheTtlMs, like every sibling service — with an explicit
  * reconstructedAt on every payload.
  */
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  BusinessAnalyticsDrizzleRepository,
+  selectBusinessAnalyticsReads,
+} from './business-analytics-drizzle.repository';
 import { CacheService } from '../cache/cache.service';
 import { InventoryService } from '../inventory/inventory.service';
 import {
@@ -165,7 +172,10 @@ export function reconcileInventoryBasis(
   delegatedClose: number,
 ): BasisReconciliation {
   const scale = Math.max(1, Math.abs(delegatedClose));
-  if (Math.abs(reconstructedClose - delegatedClose) / scale <= RECONCILIATION_TOLERANCE) {
+  if (
+    Math.abs(reconstructedClose - delegatedClose) / scale <=
+    RECONCILIATION_TOLERANCE
+  ) {
     return { basis: 'reconstructed' };
   }
   return {
@@ -177,13 +187,17 @@ export function reconcileInventoryBasis(
 }
 
 /** Average Inventory Value = (opening + closing) / 2. */
-export function computeAverageInventory(opening: number, closing: number): number {
+export function computeAverageInventory(
+  opening: number,
+  closing: number,
+): number {
   return (opening + closing) / 2;
 }
 
 /** Stock Turnover = COGS(period) / Average. Null when average ≤ 0 (never 0/∞). */
 export function computeTurnover(cogs: number, average: number): number | null {
-  if (!Number.isFinite(cogs) || !Number.isFinite(average) || average <= 0) return null;
+  if (!Number.isFinite(cogs) || !Number.isFinite(average) || average <= 0)
+    return null;
   return cogs / average;
 }
 
@@ -192,7 +206,8 @@ export function computeInventoryDOI(
   turnover: number | null,
   periodDays: number,
 ): number | null {
-  if (turnover === null || !Number.isFinite(turnover) || turnover <= 0) return null;
+  if (turnover === null || !Number.isFinite(turnover) || turnover <= 0)
+    return null;
   return periodDays / turnover;
 }
 
@@ -238,8 +253,10 @@ export function computeAging(lots: LotHistoryInput[], t: Date): AgingBucket[] {
       Math.floor((t.getTime() - lot.receivedAt.getTime()) / MS_PER_DAY),
     );
     const bucket =
-      buckets.find((b) => ageDays >= b.minDays && (b.maxDays === null || ageDays <= b.maxDays)) ??
-      buckets[buckets.length - 1];
+      buckets.find(
+        (b) =>
+          ageDays >= b.minDays && (b.maxDays === null || ageDays <= b.maxDays),
+      ) ?? buckets[buckets.length - 1];
     bucket.units += remaining;
     bucket.value += remaining * lot.unitCost;
   }
@@ -387,9 +404,12 @@ export interface InventoryLedgerData {
   dateBasis: string;
 }
 
-const DATE_BASIS_VALUE = 'CostingLot receivedAt ≤ valuation date; consumptions − restorations by createdAt (FIFO history)';
-const DATE_BASIS_COHORT = 'Delivered transition — the P&L cohort (net of return-event reversals)';
-const DATE_BASIS_LEDGER = 'Ledger entry date (createdAt / performedAt), Dhaka day-end stock';
+const DATE_BASIS_VALUE =
+  'CostingLot receivedAt ≤ valuation date; consumptions − restorations by createdAt (FIFO history)';
+const DATE_BASIS_COHORT =
+  'Delivered transition — the P&L cohort (net of return-event reversals)';
+const DATE_BASIS_LEDGER =
+  'Ledger entry date (createdAt / performedAt), Dhaka day-end stock';
 
 @Injectable()
 export class AnalyticsInventoryService {
@@ -398,7 +418,18 @@ export class AnalyticsInventoryService {
     private readonly filters: AnalyticsFilterService,
     private readonly cache: CacheService,
     private readonly inventoryService: InventoryService,
-  ) {}
+    // Drizzle read path (packet12-A, 'business-analytics.reads', flag-off).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new BusinessAnalyticsDrizzleRepository(database)
+      : undefined;
+  }
+  private readonly drizzleReads?: BusinessAnalyticsDrizzleRepository;
+  private drizzleRead() {
+    return selectBusinessAnalyticsReads(this.flags, this.drizzleReads);
+  }
 
   private respond<T>(
     data: T,
@@ -423,7 +454,11 @@ export class AnalyticsInventoryService {
     };
   }
 
-  private async cacheSet(key: string, value: unknown, ttlMs: number): Promise<void> {
+  private async cacheSet(
+    key: string,
+    value: unknown,
+    ttlMs: number,
+  ): Promise<void> {
     try {
       await this.cache.set(key, value, ttlMs);
     } catch {
@@ -462,10 +497,16 @@ export class AnalyticsInventoryService {
         ],
       });
     }
-    const rows: any[] = await this.prisma.product.findMany({
-      where: { AND: and },
-      select: { id: true },
-    });
+    const d = this.drizzleRead();
+    const rows: any[] = (await (d
+      ? d.repository.valuationProductIds(d.tenantId, {
+          categoryId: filters.categoryId,
+          search: filters.search,
+        })
+      : this.prisma.product.findMany({
+          where: { AND: and },
+          select: { id: true },
+        }))) as any;
     return rows.map((r) => r.id);
   }
 
@@ -483,7 +524,11 @@ export class AnalyticsInventoryService {
   // a category/search filter is set, resolveValuationProductIds already
   // narrows lots to that cohort via productId IN ids.
   private async fetchLots(ctx: ResolvedAnalyticsContext): Promise<{
-    lots: (LotHistoryInput & { productId: string; variantId: string | null; warehouseId: string })[];
+    lots: (LotHistoryInput & {
+      productId: string;
+      variantId: string | null;
+      warehouseId: string;
+    })[];
     inactiveExcluded: number;
   }> {
     const { filters } = ctx;
@@ -491,7 +536,8 @@ export class AnalyticsInventoryService {
     const where: any = { receivedAt: { lte: ctx.range.end } };
     if (filters.warehouseId) where.warehouseId = filters.warehouseId;
     if (filters.productId) where.productId = filters.productId;
-    if (filters.variantId !== undefined) where.variantId = filters.variantId ?? null;
+    if (filters.variantId !== undefined)
+      where.variantId = filters.variantId ?? null;
     if (filters.categoryId || search) {
       const scopedIds = await this.resolveValuationProductIds({
         categoryId: filters.categoryId,
@@ -499,42 +545,52 @@ export class AnalyticsInventoryService {
       });
       if (where.productId !== undefined) {
         // Product narrow ∩ valuation cohort — outside the cohort ⇒ no lots.
-        if (!scopedIds.includes(where.productId)) return { lots: [], inactiveExcluded: 0 };
+        if (!scopedIds.includes(where.productId))
+          return { lots: [], inactiveExcluded: 0 };
       } else {
         where.productId = { in: scopedIds };
       }
     }
-    const rows: any[] = await this.prisma.costingLot.findMany({
-      where,
-      select: {
-        quantity: true,
-        unitCost: true,
-        receivedAt: true,
-        productId: true,
-        variantId: true,
-        warehouseId: true,
-        consumptions: {
+    const d = this.drizzleRead();
+    const rows: any[] = (await (d
+      ? d.repository.costingLots(d.tenantId, where)
+      : this.prisma.costingLot.findMany({
+          where,
           select: {
             quantity: true,
-            createdAt: true,
-            restorations: { select: { quantity: true, createdAt: true } },
+            unitCost: true,
+            receivedAt: true,
+            productId: true,
+            variantId: true,
+            warehouseId: true,
+            consumptions: {
+              select: {
+                quantity: true,
+                createdAt: true,
+                restorations: { select: { quantity: true, createdAt: true } },
+              },
+            },
           },
-        },
-      },
-    });
+        }))) as any;
     // CostingLot carries no product relation — resolve isActive separately.
     // Inactive products are excluded to match the delegated FIFO valuation.
     const activeById = new Map<string, boolean>();
     const ids = [...new Set(rows.map((r) => r.productId))];
     if (ids.length > 0) {
-      const products: any[] = await this.prisma.product.findMany({
-        where: { id: { in: ids } },
-        select: { id: true, isActive: true },
-      });
+      const products: any[] = (await (d
+        ? d.repository.productsByIds(d.tenantId, ids, ['isActive'])
+        : this.prisma.product.findMany({
+            where: { id: { in: ids } },
+            select: { id: true, isActive: true },
+          }))) as any;
       for (const p of products) activeById.set(p.id, p.isActive !== false);
     }
     let inactiveExcluded = 0;
-    const lots: (LotHistoryInput & { productId: string; variantId: string | null; warehouseId: string })[] = [];
+    const lots: (LotHistoryInput & {
+      productId: string;
+      variantId: string | null;
+      warehouseId: string;
+    })[] = [];
     for (const r of rows) {
       if (activeById.get(r.productId) === false) {
         inactiveExcluded += 1;
@@ -573,7 +629,15 @@ export class AnalyticsInventoryService {
    */
   private async fetchCohort(ctx: ResolvedAnalyticsContext): Promise<{
     cogs: number;
-    unitsByKey: Map<string, { productId: string; variantId: string | null; units: number; cogs: number }>;
+    unitsByKey: Map<
+      string,
+      {
+        productId: string;
+        variantId: string | null;
+        units: number;
+        cogs: number;
+      }
+    >;
     recognisedOrders: number;
   }> {
     const { range, filters } = ctx;
@@ -581,44 +645,79 @@ export class AnalyticsInventoryService {
       ? await this.filters.resolveMarketingOrderIds(filters.marketingSource)
       : undefined;
     const where = this.filters.buildOrderWhere(filters, marketingOrderIds);
-    const orders: any[] = await this.prisma.order.findMany({
-      // Shared recognised cohort (Piece B): revenueDate in range plus
-      // the return-event fallback for earlier deliveries (this method
-      // reverses COGS on a return event in range even when the delivery
-      // was earlier). Precise recognition stays in JS.
-      where: recognisedCohortWhere(where, range),
-      select: {
-        id: true,
-        status: { select: { name: true } },
-        timeline: true,
-        dispatches: { select: { deliveredAt: true }, orderBy: { deliveredAt: 'desc' } },
-        items: {
-          select: {
-            productId: true,
-            variantId: true,
-            sourceWarehouseId: true,
-            quantity: true,
-            costSnapshot: true,
+    const d = this.drizzleRead();
+    const orders: any[] = (await (d
+      ? d.repository.orders(d.tenantId, recognisedCohortWhere(where, range), {
+          scalars: ['id', 'timeline'],
+          statusName: true,
+          dispatches: true,
+          items: {
+            fields: [
+              'productId',
+              'variantId',
+              'sourceWarehouseId',
+              'quantity',
+              'costSnapshot',
+            ],
           },
-        },
-      },
-    });
+        })
+      : this.prisma.order.findMany({
+          // Shared recognised cohort (Piece B): revenueDate in range plus
+          // the return-event fallback for earlier deliveries (this method
+          // reverses COGS on a return event in range even when the delivery
+          // was earlier). Precise recognition stays in JS.
+          where: recognisedCohortWhere(where, range),
+          select: {
+            id: true,
+            status: { select: { name: true } },
+            timeline: true,
+            dispatches: {
+              select: { deliveredAt: true },
+              orderBy: { deliveredAt: 'desc' },
+            },
+            items: {
+              select: {
+                productId: true,
+                variantId: true,
+                sourceWarehouseId: true,
+                quantity: true,
+                costSnapshot: true,
+              },
+            },
+          },
+        }))) as any;
 
     let productCategory = new Map<string, string | null>();
     if (filters.categoryId) {
-      const ids = [...new Set(orders.flatMap((o) => (o.items ?? []).map((i: any) => i.productId)))];
+      const ids = [
+        ...new Set(
+          orders.flatMap((o) => (o.items ?? []).map((i: any) => i.productId)),
+        ),
+      ];
       if (ids.length > 0) {
-        const products: any[] = await this.prisma.product.findMany({
-          where: { id: { in: ids } },
-          select: { id: true, categoryId: true },
-        });
-        productCategory = new Map(products.map((p) => [p.id, p.categoryId ?? null]));
+        const products: any[] = (await (d
+          ? d.repository.productsByIds(d.tenantId, ids, ['categoryId'])
+          : this.prisma.product.findMany({
+              where: { id: { in: ids } },
+              select: { id: true, categoryId: true },
+            }))) as any;
+        productCategory = new Map(
+          products.map((p) => [p.id, p.categoryId ?? null]),
+        );
       }
     }
 
     let cogs = 0;
     let recognisedOrders = 0;
-    const unitsByKey = new Map<string, { productId: string; variantId: string | null; units: number; cogs: number }>();
+    const unitsByKey = new Map<
+      string,
+      {
+        productId: string;
+        variantId: string | null;
+        units: number;
+        cogs: number;
+      }
+    >();
     const inRange = (d: Date | null): d is Date =>
       d !== null && d >= range.start && d <= range.end;
     for (const o of orders) {
@@ -646,18 +745,36 @@ export class AnalyticsInventoryService {
       if (!recognisedInRange && !returnInRange) continue;
       if (recognisedInRange) recognisedOrders += 1;
       for (const item of o.items ?? []) {
-        if (filters.warehouseId && item.sourceWarehouseId !== filters.warehouseId) continue;
+        if (
+          filters.warehouseId &&
+          item.sourceWarehouseId !== filters.warehouseId
+        )
+          continue;
         if (filters.productId && item.productId !== filters.productId) continue;
-        if (filters.variantId !== undefined && (item.variantId ?? null) !== (filters.variantId ?? null)) continue;
-        if (filters.categoryId && productCategory.get(item.productId) !== filters.categoryId) continue;
-        const lineCost = item.costSnapshot === null || item.costSnapshot === undefined
-          ? 0
-          : Number(item.costSnapshot) * item.quantity;
+        if (
+          filters.variantId !== undefined &&
+          (item.variantId ?? null) !== (filters.variantId ?? null)
+        )
+          continue;
+        if (
+          filters.categoryId &&
+          productCategory.get(item.productId) !== filters.categoryId
+        )
+          continue;
+        const lineCost =
+          item.costSnapshot === null || item.costSnapshot === undefined
+            ? 0
+            : Number(item.costSnapshot) * item.quantity;
         if (recognisedInRange) cogs += lineCost;
         if (returnInRange) cogs -= lineCost;
         if (!recognisedInRange) continue;
         const key = `${item.productId}|${item.variantId ?? ''}`;
-        const cur = unitsByKey.get(key) ?? { productId: item.productId, variantId: item.variantId ?? null, units: 0, cogs: 0 };
+        const cur = unitsByKey.get(key) ?? {
+          productId: item.productId,
+          variantId: item.variantId ?? null,
+          units: 0,
+          cogs: 0,
+        };
         cur.units += item.quantity;
         cur.cogs += lineCost;
         unitsByKey.set(key, cur);
@@ -669,56 +786,117 @@ export class AnalyticsInventoryService {
   /** Day-end stock series per product key from both ledgers (Dhaka days). */
   private async fetchLedgerSeries(
     ctx: ResolvedAnalyticsContext,
-  ): Promise<Map<string, { productId: string; variantId: string | null; days: { key: string; stock: number }[] }>> {
+  ): Promise<
+    Map<
+      string,
+      {
+        productId: string;
+        variantId: string | null;
+        days: { key: string; stock: number }[];
+      }
+    >
+  > {
     const { range, filters } = ctx;
     const productWhere: any = {};
     if (filters.productId) productWhere.productId = filters.productId;
-    if (filters.variantId !== undefined) productWhere.variantId = filters.variantId ?? null;
+    if (filters.variantId !== undefined)
+      productWhere.variantId = filters.variantId ?? null;
     if (filters.warehouseId) productWhere.warehouseId = filters.warehouseId;
-    const [physical, managed] = await Promise.all([
-      this.prisma.physicalInventoryLedger.findMany({
-        where: { ...productWhere, createdAt: { gte: range.start, lte: range.end } },
-        select: {
-          productId: true,
-          variantId: true,
-          stockAfter: true,
-          createdAt: true,
-        },
-        orderBy: { createdAt: 'asc' },
-      }),
-      this.prisma.managedStockLedger.findMany({
-        where: {
-          ...(filters.productId ? { productId: filters.productId } : {}),
-          ...(filters.variantId !== undefined ? { variantId: filters.variantId ?? null } : {}),
-          performedAt: { gte: range.start, lte: range.end },
-        },
-        select: {
-          productId: true,
-          variantId: true,
-          stockAfter: true,
-          performedAt: true,
-        },
-        orderBy: { performedAt: 'asc' },
-      }),
-    ]);
+    const d = this.drizzleRead();
+    const [physical, managed]: any[] = d
+      ? await d.repository
+          .stockLedgers(d.tenantId, {
+            productId: filters.productId,
+            variantId: filters.variantId ?? null,
+            variantSet: filters.variantId !== undefined,
+            warehouseId: filters.warehouseId,
+            start: range.start,
+            end: range.end,
+            detail: false,
+          })
+          .then((r) => [r.physical, r.managed])
+      : await Promise.all([
+          this.prisma.physicalInventoryLedger.findMany({
+            where: {
+              ...productWhere,
+              createdAt: { gte: range.start, lte: range.end },
+            },
+            select: {
+              productId: true,
+              variantId: true,
+              stockAfter: true,
+              createdAt: true,
+            },
+            orderBy: { createdAt: 'asc' },
+          }),
+          this.prisma.managedStockLedger.findMany({
+            where: {
+              ...(filters.productId ? { productId: filters.productId } : {}),
+              ...(filters.variantId !== undefined
+                ? { variantId: filters.variantId ?? null }
+                : {}),
+              performedAt: { gte: range.start, lte: range.end },
+            },
+            select: {
+              productId: true,
+              variantId: true,
+              stockAfter: true,
+              performedAt: true,
+            },
+            orderBy: { performedAt: 'asc' },
+          }),
+        ]);
     type Entry = { at: Date; stock: number };
-    const byKey = new Map<string, { productId: string; variantId: string | null; entries: Entry[] }>();
-    const push = (productId: string | null, variantId: string | null, at: Date, stock: number | null) => {
+    const byKey = new Map<
+      string,
+      { productId: string; variantId: string | null; entries: Entry[] }
+    >();
+    const push = (
+      productId: string | null,
+      variantId: string | null,
+      at: Date,
+      stock: number | null,
+    ) => {
       if (!productId || stock === null || stock === undefined) return;
       const key = `${productId}|${variantId ?? ''}`;
-      const cur = byKey.get(key) ?? { productId, variantId: variantId ?? null, entries: [] };
+      const cur = byKey.get(key) ?? {
+        productId,
+        variantId: variantId ?? null,
+        entries: [],
+      };
       cur.entries.push({ at, stock });
       byKey.set(key, cur);
     };
-    for (const e of physical as any[]) push(e.productId, e.variantId ?? null, new Date(e.createdAt), e.stockAfter);
-    for (const e of managed as any[]) push(e.productId, e.variantId ?? null, new Date(e.performedAt), e.stockAfter);
+    for (const e of physical as any[])
+      push(
+        e.productId,
+        e.variantId ?? null,
+        new Date(e.createdAt),
+        e.stockAfter,
+      );
+    for (const e of managed as any[])
+      push(
+        e.productId,
+        e.variantId ?? null,
+        new Date(e.performedAt),
+        e.stockAfter,
+      );
 
     // Day-end = last entry per Dhaka day; carry forward across empty days
     // AFTER the first observed day; days before the first entry are unknown
     // and excluded (disclosed via coveredDays).
-    const out = new Map<string, { productId: string; variantId: string | null; days: { key: string; stock: number }[] }>();
+    const out = new Map<
+      string,
+      {
+        productId: string;
+        variantId: string | null;
+        days: { key: string; stock: number }[];
+      }
+    >();
     for (const [key, v] of byKey) {
-      const sorted = [...v.entries].sort((a, b) => a.at.getTime() - b.at.getTime());
+      const sorted = [...v.entries].sort(
+        (a, b) => a.at.getTime() - b.at.getTime(),
+      );
       const dayEnd = new Map<string, number>();
       for (const e of sorted) dayEnd.set(dhakaDayKey(e.at), e.stock);
       const orderedKeys = [...dayEnd.keys()].sort();
@@ -736,8 +914,13 @@ export class AnalyticsInventoryService {
     return out;
   }
 
-  private scopedValueQuery(query: InventoryQueryDto): { scoped: boolean; params: Record<string, string> } {
-    const scoped = Boolean(query.warehouseId ?? query.productId ?? query.variantId);
+  private scopedValueQuery(query: InventoryQueryDto): {
+    scoped: boolean;
+    params: Record<string, string>;
+  } {
+    const scoped = Boolean(
+      query.warehouseId ?? query.productId ?? query.variantId,
+    );
     const params: Record<string, string> = {};
     if (query.categoryId) params.categoryId = query.categoryId;
     if (query.search) params.search = query.search;
@@ -769,7 +952,10 @@ export class AnalyticsInventoryService {
     if (!scoped) {
       const delegated = await this.inventoryService.valuation(params);
       closingValue = Number(delegated.totalValue);
-      const check = reconcileInventoryBasis(reconstructedClose.value, closingValue);
+      const check = reconcileInventoryBasis(
+        reconstructedClose.value,
+        closingValue,
+      );
       basis = check.basis;
       basisReason = check.reason;
     } else {
@@ -778,9 +964,16 @@ export class AnalyticsInventoryService {
     }
 
     const complete = basis === 'reconstructed';
-    const average = complete ? computeAverageInventory(open.value, closingValue) : null;
-    const turnover = complete && average !== null ? computeTurnover(cohort.cogs, average) : null;
-    const doi = complete ? computeInventoryDOI(turnover, range.periodDays) : null;
+    const average = complete
+      ? computeAverageInventory(open.value, closingValue)
+      : null;
+    const turnover =
+      complete && average !== null
+        ? computeTurnover(cohort.cogs, average)
+        : null;
+    const doi = complete
+      ? computeInventoryDOI(turnover, range.periodDays)
+      : null;
 
     const money = (v: number | null, empty: string): KpiValue =>
       v === null
@@ -791,23 +984,41 @@ export class AnalyticsInventoryService {
     const ratio = (v: number | null, empty: string): KpiValue =>
       v === null
         ? kpiUnavailable(empty)
-        : kpiOk(v, { dateBasis: complete ? DATE_BASIS_COHORT : DATE_BASIS_VALUE });
+        : kpiOk(v, {
+            dateBasis: complete ? DATE_BASIS_COHORT : DATE_BASIS_VALUE,
+          });
 
     const data: InventoryValueData = {
       periodDays: range.periodDays,
       reconstructedAt,
       basis,
-      basisNote: complete ? INVENTORY_VALUE_BASIS_STATEMENT : INVENTORY_CLOSING_ONLY_NOTE,
+      basisNote: complete
+        ? INVENTORY_VALUE_BASIS_STATEMENT
+        : INVENTORY_CLOSING_ONLY_NOTE,
       basisStatement: INVENTORY_VALUE_BASIS_STATEMENT,
       value: {
-        opening: complete ? money(open.value, 'no lots received before the range') : kpiUnavailable(INVENTORY_CLOSING_ONLY_NOTE),
+        opening: complete
+          ? money(open.value, 'no lots received before the range')
+          : kpiUnavailable(INVENTORY_CLOSING_ONLY_NOTE),
         closing: money(closingValue, 'no lots on hand'),
-        average: average !== null ? money(average, 'measured zero') : kpiUnavailable(INVENTORY_CLOSING_ONLY_NOTE),
+        average:
+          average !== null
+            ? money(average, 'measured zero')
+            : kpiUnavailable(INVENTORY_CLOSING_ONLY_NOTE),
       },
-      turnover: ratio(turnover, `${basisReason ?? 'average unavailable'} — turnover withheld`),
-      doi: ratio(doi, `${basisReason ?? 'turnover unavailable'} — days of inventory withheld`),
+      turnover: ratio(
+        turnover,
+        `${basisReason ?? 'average unavailable'} — turnover withheld`,
+      ),
+      doi: ratio(
+        doi,
+        `${basisReason ?? 'turnover unavailable'} — days of inventory withheld`,
+      ),
       cogs: { amount: cohort.cogs, dateBasis: DATE_BASIS_COHORT },
-      aging: { buckets: computeAging(lots, range.end), dateBasis: DATE_BASIS_VALUE },
+      aging: {
+        buckets: computeAging(lots, range.end),
+        dateBasis: DATE_BASIS_VALUE,
+      },
       coverage: {
         lots: lots.length,
         products: new Set(lots.map((l) => l.productId)).size,
@@ -850,14 +1061,21 @@ export class AnalyticsInventoryService {
       const k = `${l.productId}|${l.variantId ?? ''}`;
       closingByKey.set(k, (closingByKey.get(k) ?? 0) + remaining);
     }
-    const keys = new Set<string>([...closingByKey.keys(), ...cohort.unitsByKey.keys(), ...series.keys()]);
+    const keys = new Set<string>([
+      ...closingByKey.keys(),
+      ...cohort.unitsByKey.keys(),
+      ...series.keys(),
+    ]);
     const productIds = [...new Set([...keys].map((k) => k.split('|')[0]))];
     const names = new Map<string, string>();
     if (productIds.length > 0) {
-      const products: any[] = await this.prisma.product.findMany({
-        where: { id: { in: productIds } },
-        select: { id: true, name: true },
-      });
+      const d = this.drizzleRead();
+      const products: any[] = (await (d
+        ? d.repository.productsByIds(d.tenantId, productIds, ['name'])
+        : this.prisma.product.findMany({
+            where: { id: { in: productIds } },
+            select: { id: true, name: true },
+          }))) as any;
       for (const p of products) names.set(p.id, p.name);
     }
 
@@ -867,7 +1085,14 @@ export class AnalyticsInventoryService {
       const sold = cohort.unitsByKey.get(k);
       const unitsSold = sold?.units ?? 0;
       const closingUnits = closingByKey.get(k) ?? 0;
-      const doi = unitsSold > 0 ? computeDOI({ unitsSold, closingStock: closingUnits, periodDays: range.periodDays }) : null;
+      const doi =
+        unitsSold > 0
+          ? computeDOI({
+              unitsSold,
+              closingStock: closingUnits,
+              periodDays: range.periodDays,
+            })
+          : null;
       const movementClass = classifyMovement({
         unitsSold,
         closingStock: closingUnits,
@@ -897,11 +1122,16 @@ export class AnalyticsInventoryService {
     const dir = query.dir === 'asc' ? 1 : -1;
     const pick = (r: InventoryMovementRow): number => {
       switch (sort) {
-        case 'doi': return r.doi ?? Number.POSITIVE_INFINITY;
-        case 'sellThrough': return r.sellThrough ?? -1;
-        case 'stockoutDays': return r.stockoutDays;
-        case 'unitsSold': return r.unitsSold;
-        default: return r.closingUnits;
+        case 'doi':
+          return r.doi ?? Number.POSITIVE_INFINITY;
+        case 'sellThrough':
+          return r.sellThrough ?? -1;
+        case 'stockoutDays':
+          return r.stockoutDays;
+        case 'unitsSold':
+          return r.unitsSold;
+        default:
+          return r.closingUnits;
       }
     };
     rows.sort((a, b) => (pick(a) - pick(b)) * dir);
@@ -940,14 +1170,20 @@ export class AnalyticsInventoryService {
       this.fetchLedgerSeries(ctx),
     ]);
 
-    const keys = new Set<string>([...series.keys(), ...cohort.unitsByKey.keys()]);
+    const keys = new Set<string>([
+      ...series.keys(),
+      ...cohort.unitsByKey.keys(),
+    ]);
     const productIds = [...new Set([...keys].map((k) => k.split('|')[0]))];
     const names = new Map<string, string>();
     if (productIds.length > 0) {
-      const products: any[] = await this.prisma.product.findMany({
-        where: { id: { in: productIds } },
-        select: { id: true, name: true },
-      });
+      const d = this.drizzleRead();
+      const products: any[] = (await (d
+        ? d.repository.productsByIds(d.tenantId, productIds, ['name'])
+        : this.prisma.product.findMany({
+            where: { id: { in: productIds } },
+            select: { id: true, name: true },
+          }))) as any;
       for (const p of products) names.set(p.id, p.name);
     }
 
@@ -970,9 +1206,13 @@ export class AnalyticsInventoryService {
 
     const stockoutDays = rows.reduce((s, r) => s + r.stockoutDays, 0);
     const productsAffected = rows.filter((r) => r.stockoutDays > 0).length;
-    const unitsSold = [...cohort.unitsByKey.values()].reduce((s, v) => s + v.units, 0);
+    const unitsSold = [...cohort.unitsByKey.values()].reduce(
+      (s, v) => s + v.units,
+      0,
+    );
     const closingValue = reconstructValueAt(lots, range.end);
-    const avgUnitCost = closingValue.units > 0 ? closingValue.value / closingValue.units : 0;
+    const avgUnitCost =
+      closingValue.units > 0 ? closingValue.value / closingValue.units : 0;
     const lost = computeLostSales({
       stockoutDays,
       unitsSold,
@@ -981,7 +1221,10 @@ export class AnalyticsInventoryService {
     });
     const lostSales: InventoryStockoutsData['lostSales'] =
       lost.state === 'estimated'
-        ? { ...kpiEstimated(lost.lostValue as number, lost.reason), lostUnits: lost.lostUnits }
+        ? {
+            ...kpiEstimated(lost.lostValue as number, lost.reason),
+            lostUnits: lost.lostUnits,
+          }
         : { ...kpiUnavailable(lost.reason), lostUnits: null };
 
     const total = rows.length;
@@ -1004,7 +1247,10 @@ export class AnalyticsInventoryService {
       pageSize,
       totalPages,
     };
-    const response = this.respond(data, ctx, { stockoutDays, productsAffected });
+    const response = this.respond(data, ctx, {
+      stockoutDays,
+      productsAffected,
+    });
     await this.cacheSet(key, response, analyticsCacheTtlMs(ctx.range));
     return response;
   }
@@ -1020,48 +1266,67 @@ export class AnalyticsInventoryService {
 
     const productWhere: any = {};
     if (query.productId) productWhere.productId = query.productId;
-    if (query.variantId !== undefined) productWhere.variantId = query.variantId ?? null;
+    if (query.variantId !== undefined)
+      productWhere.variantId = query.variantId ?? null;
     if (query.warehouseId) productWhere.warehouseId = query.warehouseId;
 
-    const [physical, managed] = await Promise.all([
-      this.prisma.physicalInventoryLedger.findMany({
-        where: { ...productWhere, createdAt: { gte: range.start, lte: range.end } },
-        select: {
-          id: true,
-          productId: true,
-          variantId: true,
-          warehouseId: true,
-          quantity: true,
-          direction: true,
-          stockBefore: true,
-          stockAfter: true,
-          type: true,
-          reason: true,
-          createdAt: true,
-        },
-        orderBy: { createdAt: 'desc' },
-      }),
-      this.prisma.managedStockLedger.findMany({
-        where: {
-          ...(query.productId ? { productId: query.productId } : {}),
-          ...(query.variantId !== undefined ? { variantId: query.variantId ?? null } : {}),
-          performedAt: { gte: range.start, lte: range.end },
-        },
-        select: {
-          id: true,
-          productId: true,
-          variantId: true,
-          quantity: true,
-          direction: true,
-          stockBefore: true,
-          stockAfter: true,
-          type: true,
-          reason: true,
-          performedAt: true,
-        },
-        orderBy: { performedAt: 'desc' },
-      }),
-    ]);
+    const d = this.drizzleRead();
+    const [physical, managed]: any[] = d
+      ? await d.repository
+          .stockLedgers(d.tenantId, {
+            productId: query.productId,
+            variantId: query.variantId ?? null,
+            variantSet: query.variantId !== undefined,
+            warehouseId: query.warehouseId,
+            start: range.start,
+            end: range.end,
+            detail: true,
+          })
+          .then((r) => [r.physical, r.managed])
+      : await Promise.all([
+          this.prisma.physicalInventoryLedger.findMany({
+            where: {
+              ...productWhere,
+              createdAt: { gte: range.start, lte: range.end },
+            },
+            select: {
+              id: true,
+              productId: true,
+              variantId: true,
+              warehouseId: true,
+              quantity: true,
+              direction: true,
+              stockBefore: true,
+              stockAfter: true,
+              type: true,
+              reason: true,
+              createdAt: true,
+            },
+            orderBy: { createdAt: 'desc' },
+          }),
+          this.prisma.managedStockLedger.findMany({
+            where: {
+              ...(query.productId ? { productId: query.productId } : {}),
+              ...(query.variantId !== undefined
+                ? { variantId: query.variantId ?? null }
+                : {}),
+              performedAt: { gte: range.start, lte: range.end },
+            },
+            select: {
+              id: true,
+              productId: true,
+              variantId: true,
+              quantity: true,
+              direction: true,
+              stockBefore: true,
+              stockAfter: true,
+              type: true,
+              reason: true,
+              performedAt: true,
+            },
+            orderBy: { performedAt: 'desc' },
+          }),
+        ]);
 
     const rows: InventoryLedgerRow[] = [
       ...(physical as any[]).map((e) => ({

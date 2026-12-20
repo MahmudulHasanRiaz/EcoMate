@@ -4,10 +4,18 @@
 
 const BD_MOBILE_RE = /^01[3-9]\d{8}$/;
 
+/** Bangla (০-৯) and Arabic-Indic digits -> ASCII. BD shoppers commonly
+ *  type the number with a Bangla keyboard; both forms must validate. */
+export function asciiDigits(raw) {
+  return String(raw ?? '')
+    .replace(/[০-৯]/g, (d) => String(d.charCodeAt(0) - 0x09e6))
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660));
+}
+
 /** Strip spaces/dashes/parens; keep a leading +. */
 export function cleanPhone(raw) {
-  if (typeof raw !== 'string') return '';
-  const s = raw.replace(/[\s\-()]/g, '');
+  if (typeof raw !== 'string' && typeof raw !== 'number') return '';
+  const s = asciiDigits(raw).replace(/[\s\-()]/g, '');
   return s.startsWith('+') ? '+' + s.slice(1).replace(/\D/g, '') : s.replace(/\D/g, '');
 }
 

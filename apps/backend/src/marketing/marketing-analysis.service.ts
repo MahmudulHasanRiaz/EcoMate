@@ -1,13 +1,46 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+  Inject,
+  Optional,
+} from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { MarketingAllocationService } from './marketing-allocation.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  MarketingDrizzleRepository,
+  marketingDrizzleRead,
+} from './marketing-drizzle.repository';
 
 @Injectable()
 export class MarketingAnalysisService {
   constructor(
     private prisma: PrismaService,
     private allocation: MarketingAllocationService,
-  ) {}
+    // Drizzle read path (packet10, 'marketing.reads'). @Optional,
+    // appended after the existing params, so existing tests and any
+    // boot without those modules keep working on the Prisma path
+    // (fail-to-Prisma). MarketingModule imports both; construction
+    // never connects (lazy pool), so flag-off boot is unchanged.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new MarketingDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly drizzleReads?: MarketingDrizzleRepository;
+
+  /** Dual-path selection; see marketing-drizzle.repository.ts. */
+  private drizzleRead() {
+    return marketingDrizzleRead(this.flags, this.drizzleReads);
+  }
 
   private range(fromDate?: string, toDate?: string) {
     const now = new Date();
@@ -27,25 +60,41 @@ export class MarketingAnalysisService {
   async kpis(fromDate?: string, toDate?: string) {
     const { from, to } = this.range(fromDate, toDate);
 
-    const [spend, orderAgg, allocationStats] = await Promise.all([
-      this.prisma.marketingCampaignInsight.aggregate({
-        _sum: { spend: true, impressions: true, clicks: true, purchases: true, purchaseValue: true },
-        where: { date: { gte: from, lte: to } },
-      }),
-      // Aggregate in the DB: OrderAttribution.orderId is unique, so
-      // counting/summing Orders through the 1-1 relation is exactly the
-      // attribution-row count/sum the previous findMany computed in JS
-      // after shipping every attributed order row in the window.
-      this.prisma.order.aggregate({
-        where: { orderAttribution: { is: { attributedAt: { gte: from, lte: to } } } },
-        _count: true,
-        _sum: { total: true },
-      }),
-      this.prisma.marketingCostAllocation.aggregate({
-        _sum: { allocatedCost: true },
-        where: { calculatedAt: { gte: from, lte: to } },
-      }),
-    ]);
+    const drizzle = this.drizzleRead();
+    const { spend, orderAgg, allocationStats } = drizzle
+      ? await drizzle.repository.kpis(drizzle.tenantId, from, to)
+      : await (async () => {
+          const [spend, orderAgg, allocationStats] = await Promise.all([
+            this.prisma.marketingCampaignInsight.aggregate({
+              _sum: {
+                spend: true,
+                impressions: true,
+                clicks: true,
+                purchases: true,
+                purchaseValue: true,
+              },
+              where: { date: { gte: from, lte: to } },
+            }),
+            // Aggregate in the DB: OrderAttribution.orderId is unique, so
+            // counting/summing Orders through the 1-1 relation is exactly the
+            // attribution-row count/sum the previous findMany computed in JS
+            // after shipping every attributed order row in the window.
+            this.prisma.order.aggregate({
+              where: {
+                orderAttribution: {
+                  is: { attributedAt: { gte: from, lte: to } },
+                },
+              },
+              _count: true,
+              _sum: { total: true },
+            }),
+            this.prisma.marketingCostAllocation.aggregate({
+              _sum: { allocatedCost: true },
+              where: { calculatedAt: { gte: from, lte: to } },
+            }),
+          ]);
+          return { spend, orderAgg, allocationStats };
+        })();
 
     const platformSpend = Number(spend._sum.spend ?? 0);
     const platformPurchases = Number(spend._sum.purchases ?? 0);
@@ -68,7 +117,8 @@ export class MarketingAnalysisService {
             : null,
         aov:
           platformPurchases > 0
-            ? Math.round((platformPurchaseValue / platformPurchases) * 100) / 100
+            ? Math.round((platformPurchaseValue / platformPurchases) * 100) /
+              100
             : null,
       },
       store: {
@@ -76,8 +126,14 @@ export class MarketingAnalysisService {
         revenue: storeRevenue,
         marketingCost,
         grossProfit: Math.round((storeRevenue - marketingCost) * 100) / 100,
-        roas: marketingCost > 0 ? Math.round((storeRevenue / marketingCost) * 100) / 100 : null,
-        aov: storeOrders > 0 ? Math.round((storeRevenue / storeOrders) * 100) / 100 : null,
+        roas:
+          marketingCost > 0
+            ? Math.round((storeRevenue / marketingCost) * 100) / 100
+            : null,
+        aov:
+          storeOrders > 0
+            ? Math.round((storeRevenue / storeOrders) * 100) / 100
+            : null,
       },
     };
   }
@@ -86,33 +142,59 @@ export class MarketingAnalysisService {
    * Per-campaign performance in the period: spend (BDT via FIFO consumption),
    * attributed orders, revenue and store-side ROAS.
    */
-  async campaignPerformance(campaignId: string, fromDate?: string, toDate?: string) {
+  async campaignPerformance(
+    campaignId: string,
+    fromDate?: string,
+    toDate?: string,
+  ) {
     const { from, to } = this.range(fromDate, toDate);
 
-    const campaign = await this.prisma.marketingCampaign.findFirst({
-      where: { id: campaignId },
-      select: { id: true, name: true, status: true },
-    });
+    const drizzle = this.drizzleRead();
+    const perf = drizzle
+      ? await drizzle.repository.campaignPerformance(
+          drizzle.tenantId,
+          campaignId,
+          from,
+          to,
+        )
+      : null;
+    const campaign = perf
+      ? perf.campaign
+      : await this.prisma.marketingCampaign.findFirst({
+          where: { id: campaignId },
+          select: { id: true, name: true, status: true },
+        });
     if (!campaign) throw new NotFoundException('Campaign not found');
 
-    const [insights, consumptions, attributions] = await Promise.all([
-      this.prisma.marketingCampaignInsight.aggregate({
-        _sum: { spend: true, impressions: true, clicks: true, purchases: true, purchaseValue: true },
-        where: { campaignId, date: { gte: from, lte: to } },
-      }),
-      this.prisma.marketingConsumption.aggregate({
-        _sum: { calculatedCost: true, consumedAmount: true },
-        where: { campaignId, spendDate: { gte: from, lte: to } },
-      }),
-      this.prisma.order.aggregate({
-        where: {
-          createdAt: { gte: from, lte: to },
-          orderAttribution: { is: { campaignId } },
-        },
-        _count: true,
-        _sum: { total: true },
-      }),
-    ]);
+    const { insights, consumptions, attributions } =
+      perf ??
+      (await (async () => {
+        const [insights, consumptions, attributions] = await Promise.all([
+          this.prisma.marketingCampaignInsight.aggregate({
+            _sum: {
+              spend: true,
+              impressions: true,
+              clicks: true,
+              purchases: true,
+              purchaseValue: true,
+            },
+            where: { campaignId, date: { gte: from, lte: to } },
+          }),
+          this.prisma.marketingConsumption.aggregate({
+            _sum: { calculatedCost: true, consumedAmount: true },
+            where: { campaignId, spendDate: { gte: from, lte: to } },
+          }),
+          this.prisma.order.aggregate({
+            where: {
+              createdAt: { gte: from, lte: to },
+              orderAttribution: { is: { campaignId } },
+            },
+            _count: true,
+            _sum: { total: true },
+          }),
+        ]);
+        return { insights, consumptions, attributions };
+      })());
 
     const spend = Number(insights._sum.spend ?? 0);
     const spendCost = Number(consumptions._sum.calculatedCost ?? 0);
@@ -120,7 +202,9 @@ export class MarketingAnalysisService {
     const revenue = Number(attributions._sum.total ?? 0);
 
     // Campaign verdict: Profitable / Near Break-even / Loss-making / Insufficient Data
-    let verdict: 'profitable' | 'near_break_even' | 'loss_making' | 'insufficient_data' = 'insufficient_data';
+    let verdict:
+      'profitable' | 'near_break_even' | 'loss_making' | 'insufficient_data' =
+      'insufficient_data';
     if (orders >= 5) {
       const profit = revenue - spendCost;
       const margin = revenue > 0 ? profit / revenue : 0;
@@ -130,7 +214,11 @@ export class MarketingAnalysisService {
     }
 
     return {
-      campaign: { id: campaign.id, name: campaign.name, status: campaign.status },
+      campaign: {
+        id: campaign.id,
+        name: campaign.name,
+        status: campaign.status,
+      },
       verdict,
       platform: {
         spend,
@@ -140,7 +228,9 @@ export class MarketingAnalysisService {
         purchaseValue: Number(insights._sum.purchaseValue ?? 0),
         roas:
           spend > 0
-            ? Math.round((Number(insights._sum.purchaseValue ?? 0) / spend) * 100) / 100
+            ? Math.round(
+                (Number(insights._sum.purchaseValue ?? 0) / spend) * 100,
+              ) / 100
             : null,
       },
       store: {
@@ -148,7 +238,8 @@ export class MarketingAnalysisService {
         revenue: Math.round(revenue * 100) / 100,
         marketingCost: Math.round(spendCost * 100) / 100,
         profit: Math.round((revenue - spendCost) * 100) / 100,
-        roas: spendCost > 0 ? Math.round((revenue / spendCost) * 100) / 100 : null,
+        roas:
+          spendCost > 0 ? Math.round((revenue / spendCost) * 100) / 100 : null,
         aov: orders > 0 ? Math.round((revenue / orders) * 100) / 100 : null,
       },
     };
@@ -160,7 +251,11 @@ export class MarketingAnalysisService {
    * one point per row, week/month/quarter/year aggregate rows into labelled
    * buckets with explicit start/end bounds.
    */
-  async periodOverview(fromDate?: string, toDate?: string, period: string = 'day') {
+  async periodOverview(
+    fromDate?: string,
+    toDate?: string,
+    period: string = 'day',
+  ) {
     const periods = ['day', 'week', 'month', 'quarter', 'year'];
     if (!periods.includes(period)) {
       throw new BadRequestException(
@@ -172,20 +267,32 @@ export class MarketingAnalysisService {
     const prevTo = new Date(from.getTime());
     const prevFrom = new Date(prevTo.getTime() - lengthMs);
 
-    const rows = await this.prisma.marketingDailySummary.findMany({
-      where: { date: { gte: prevFrom, lte: to } },
-      orderBy: { date: 'asc' },
-      select: {
-        date: true, spend: true, revenue: true, marketingCost: true,
-        profit: true, orders: true,
-      },
-    });
+    const drizzle = this.drizzleRead();
+    const rows = drizzle
+      ? await drizzle.repository.dailySummaries(drizzle.tenantId, prevFrom, to)
+      : await this.prisma.marketingDailySummary.findMany({
+          where: { date: { gte: prevFrom, lte: to } },
+          orderBy: { date: 'asc' },
+          select: {
+            date: true,
+            spend: true,
+            revenue: true,
+            marketingCost: true,
+            profit: true,
+            orders: true,
+          },
+        });
 
     const seg = (dateFrom: Date, dateTo: Date) => {
-      const inRange = rows.filter((r) => r.date >= dateFrom && r.date <= dateTo);
+      const inRange = rows.filter(
+        (r) => r.date >= dateFrom && r.date <= dateTo,
+      );
       const spend = inRange.reduce((s, r) => s + Number(r.spend), 0);
       const revenue = inRange.reduce((s, r) => s + Number(r.revenue ?? 0), 0);
-      const cost = inRange.reduce((s, r) => s + Number(r.marketingCost ?? 0), 0);
+      const cost = inRange.reduce(
+        (s, r) => s + Number(r.marketingCost ?? 0),
+        0,
+      );
       const orders = inRange.reduce((s, r) => s + (r.orders ?? 0), 0);
       return {
         spend: Math.round(spend * 100) / 100,
@@ -201,7 +308,9 @@ export class MarketingAnalysisService {
     const previous = seg(prevFrom, prevTo);
 
     const delta = (cur: number, prev: number) =>
-      prev === 0 ? null : Math.round(((cur - prev) / Math.abs(prev)) * 100) / 100;
+      prev === 0
+        ? null
+        : Math.round(((cur - prev) / Math.abs(prev)) * 100) / 100;
 
     return {
       current,
@@ -223,11 +332,15 @@ export class MarketingAnalysisService {
   }
 
   private isoWeek(date: Date) {
-    const d = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+    const d = new Date(
+      Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()),
+    );
     const dow = d.getUTCDay() || 7;
     d.setUTCDate(d.getUTCDate() + 4 - dow);
     const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
-    const week = Math.ceil(((d.getTime() - yearStart.getTime()) / 86_400_000 + 1) / 7);
+    const week = Math.ceil(
+      ((d.getTime() - yearStart.getTime()) / 86_400_000 + 1) / 7,
+    );
     return { year: d.getUTCFullYear(), week };
   }
 
@@ -241,7 +354,11 @@ export class MarketingAnalysisService {
         const dow = date.getUTCDay() || 7;
         const start = new Date(Date.UTC(y, m, d - (dow - 1)));
         const end = new Date(Date.UTC(y, m, d - (dow - 1) + 6));
-        return { label: `${iso.year}-W${String(iso.week).padStart(2, '0')}`, start, end };
+        return {
+          label: `${iso.year}-W${String(iso.week).padStart(2, '0')}`,
+          start,
+          end,
+        };
       }
       case 'month': {
         const last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
@@ -339,24 +456,31 @@ export class MarketingAnalysisService {
   async profitability(fromDate?: string, toDate?: string) {
     const { from, to } = this.range(fromDate, toDate);
 
-    const [revenueRows, marketingCostStat, platformSpend] = await Promise.all([
-      this.prisma.order.aggregate({
-        where: {
-          createdAt: { gte: from, lte: to },
-          orderAttribution: { isNot: null },
-        },
-        _count: true,
-        _sum: { total: true },
-      }),
-      this.prisma.marketingCostAllocation.aggregate({
-        _sum: { allocatedCost: true },
-        where: { calculatedAt: { gte: from, lte: to } },
-      }),
-      this.prisma.marketingCampaignInsight.aggregate({
-        _sum: { spend: true, purchases: true, purchaseValue: true },
-        where: { date: { gte: from, lte: to } },
-      }),
-    ]);
+    const drizzle = this.drizzleRead();
+    const { revenueRows, marketingCostStat, platformSpend } = drizzle
+      ? await drizzle.repository.profitability(drizzle.tenantId, from, to)
+      : await (async () => {
+          const [revenueRows, marketingCostStat, platformSpend] =
+            await Promise.all([
+              this.prisma.order.aggregate({
+                where: {
+                  createdAt: { gte: from, lte: to },
+                  orderAttribution: { isNot: null },
+                },
+                _count: true,
+                _sum: { total: true },
+              }),
+              this.prisma.marketingCostAllocation.aggregate({
+                _sum: { allocatedCost: true },
+                where: { calculatedAt: { gte: from, lte: to } },
+              }),
+              this.prisma.marketingCampaignInsight.aggregate({
+                _sum: { spend: true, purchases: true, purchaseValue: true },
+                where: { date: { gte: from, lte: to } },
+              }),
+            ]);
+          return { revenueRows, marketingCostStat, platformSpend };
+        })();
 
     const storeRevenue = Number(revenueRows._sum.total ?? 0);
     const cost = Number(marketingCostStat._sum.allocatedCost ?? 0);
@@ -370,10 +494,13 @@ export class MarketingAnalysisService {
       marketingCost: Math.round(cost * 100) / 100,
       grossProfit: Math.round((storeRevenue - cost) * 100) / 100,
       grossMargin:
-        storeRevenue > 0 ? Math.round(((storeRevenue - cost) / storeRevenue) * 10000) / 100 : null,
+        storeRevenue > 0
+          ? Math.round(((storeRevenue - cost) / storeRevenue) * 10000) / 100
+          : null,
       platformSpend: Math.round(spend * 100) / 100,
       platformOrders,
-      platformPurchaseValue: Math.round(Number(platformSpend._sum.purchaseValue ?? 0) * 100) / 100,
+      platformPurchaseValue:
+        Math.round(Number(platformSpend._sum.purchaseValue ?? 0) * 100) / 100,
       attributedOrders: orders,
     };
   }
@@ -425,16 +552,25 @@ export class MarketingAnalysisService {
           select: { campaignId: true, allocatedCost: true, calculatedAt: true },
         }),
       ]);
-    const accountByCampaign = new Map(campaigns.map((c) => [c.id, c.adAccountId]));
+    const accountByCampaign = new Map(
+      campaigns.map((c) => [c.id, c.adAccountId]),
+    );
     const dayKey = (d: Date) => d.toISOString().slice(0, 10);
 
-    const insightsByDay = new Map<string, Map<string, { spend: number; purchases: number; purchaseValue: number }>>();
+    const insightsByDay = new Map<
+      string,
+      Map<string, { spend: number; purchases: number; purchaseValue: number }>
+    >();
     for (const row of insightRows) {
       const accountId = accountByCampaign.get(row.campaignId);
       if (!accountId) continue;
       const key = dayKey(new Date(row.date));
       const byAccount = insightsByDay.get(key) ?? new Map();
-      const cur = byAccount.get(accountId) ?? { spend: 0, purchases: 0, purchaseValue: 0 };
+      const cur = byAccount.get(accountId) ?? {
+        spend: 0,
+        purchases: 0,
+        purchaseValue: 0,
+      };
       cur.spend += Number(row._sum.spend ?? 0);
       cur.purchases += Number(row._sum.purchases ?? 0);
       cur.purchaseValue += Number(row._sum.purchaseValue ?? 0);
@@ -456,7 +592,10 @@ export class MarketingAnalysisService {
       const accountId = accountByCampaign.get(a.campaignId);
       if (!accountId) continue;
       const key = `${dayKey(new Date(a.calculatedAt))}|${accountId}`;
-      costByDayAccount.set(key, (costByDayAccount.get(key) ?? 0) + Number(a.allocatedCost));
+      costByDayAccount.set(
+        key,
+        (costByDayAccount.get(key) ?? 0) + Number(a.allocatedCost),
+      );
     }
 
     const rows: any[] = [];
@@ -465,7 +604,10 @@ export class MarketingAnalysisService {
       const key = dayKey(day);
       const byAccount = insightsByDay.get(key);
       if (!byAccount) continue;
-      const { orders, revenue } = revenueByDay.get(key) ?? { orders: 0, revenue: 0 };
+      const { orders, revenue } = revenueByDay.get(key) ?? {
+        orders: 0,
+        revenue: 0,
+      };
       for (const [accountId, stats] of byAccount) {
         const marketingCost = costByDayAccount.get(`${key}|${accountId}`) ?? 0;
         rows.push({
@@ -478,7 +620,10 @@ export class MarketingAnalysisService {
           revenue: Math.round(revenue * 100) / 100,
           marketingCost: Math.round(marketingCost * 100) / 100,
           profit: Math.round((revenue - marketingCost) * 100) / 100,
-          roas: stats.spend > 0 ? Math.round((revenue / stats.spend) * 100) / 100 : null,
+          roas:
+            stats.spend > 0
+              ? Math.round((revenue / stats.spend) * 100) / 100
+              : null,
           calculatedAt: new Date(),
         });
       }
@@ -498,19 +643,29 @@ export class MarketingAnalysisService {
 
   async fundingPnL(fromDate?: string, toDate?: string) {
     const { from, to } = this.range(fromDate, toDate);
-    const entries = await this.prisma.journalEntry.findMany({
-      where: {
-        referenceNo: { startsWith: 'FUND-' },
-        entryDate: { gte: from, lte: to },
-      },
-      // Only the mapped fields — the previous query also loaded every
-      // journal line and its account, none of which the response reads.
-      select: {
-        id: true, entryNo: true, entryDate: true, description: true,
-        totalDebit: true,
-      },
-      orderBy: { entryDate: 'asc' },
-    });
+    const drizzle = this.drizzleRead();
+    const entries = drizzle
+      ? await drizzle.repository.fundingJournalEntries(
+          drizzle.tenantId,
+          from,
+          to,
+        )
+      : await this.prisma.journalEntry.findMany({
+          where: {
+            referenceNo: { startsWith: 'FUND-' },
+            entryDate: { gte: from, lte: to },
+          },
+          // Only the mapped fields — the previous query also loaded every
+          // journal line and its account, none of which the response reads.
+          select: {
+            id: true,
+            entryNo: true,
+            entryDate: true,
+            description: true,
+            totalDebit: true,
+          },
+          orderBy: { entryDate: 'asc' },
+        });
     return {
       entries: entries.map((e) => ({
         id: e.id,
@@ -530,41 +685,49 @@ export class MarketingAnalysisService {
   async intelligence(fromDate?: string, toDate?: string) {
     const { from, to } = this.range(fromDate, toDate);
 
-    const [attributions, allocations, purchases] = await Promise.all([
-      this.prisma.orderAttribution.findMany({
-        where: { order: { createdAt: { gte: from, lte: to } } },
-        select: {
-          method: true,
-          confidence: true,
-          order: {
-            select: {
-              createdAt: true,
-              total: true,
-              items: {
-                select: {
-                  id: true,
-                  quantity: true,
-                  price: true,
-                  product: { select: { id: true, name: true } },
+    const drizzle = this.drizzleRead();
+    const { attributions, allocations, purchases } = drizzle
+      ? await drizzle.repository.intelligence(drizzle.tenantId, from, to)
+      : await (async () => {
+          const [attributions, allocations, purchases] = await Promise.all([
+            this.prisma.orderAttribution.findMany({
+              where: { order: { createdAt: { gte: from, lte: to } } },
+              select: {
+                method: true,
+                confidence: true,
+                order: {
+                  select: {
+                    createdAt: true,
+                    total: true,
+                    items: {
+                      select: {
+                        id: true,
+                        quantity: true,
+                        price: true,
+                        product: { select: { id: true, name: true } },
+                      },
+                    },
+                  },
                 },
               },
-            },
-          },
-        },
-      }),
-      this.prisma.marketingCostAllocation.findMany({
-        where: { calculatedAt: { gte: from, lte: to } },
-        select: {
-          calculatedAt: true,
-          allocatedCost: true,
-          productCosts: { select: { orderItemId: true, marketingCost: true } },
-        },
-      }),
-      this.prisma.marketingDailySummary.aggregate({
-        _sum: { purchases: true },
-        where: { date: { gte: from, lte: to } },
-      }),
-    ]);
+            }),
+            this.prisma.marketingCostAllocation.findMany({
+              where: { calculatedAt: { gte: from, lte: to } },
+              select: {
+                calculatedAt: true,
+                allocatedCost: true,
+                productCosts: {
+                  select: { orderItemId: true, marketingCost: true },
+                },
+              },
+            }),
+            this.prisma.marketingDailySummary.aggregate({
+              _sum: { purchases: true },
+              where: { date: { gte: from, lte: to } },
+            }),
+          ]);
+          return { attributions, allocations, purchases };
+        })();
 
     const dayKey = (d: Date) => d.toISOString().slice(0, 10);
     const days: string[] = [];
@@ -593,7 +756,13 @@ export class MarketingAnalysisService {
     const revenueByDay = new Map<string, number>();
     const products = new Map<
       string,
-      { id: string; name: string; revenue: number; cost: number; dayProfit: Map<string, number> }
+      {
+        id: string;
+        name: string;
+        revenue: number;
+        cost: number;
+        dayProfit: Map<string, number>;
+      }
     >();
     const byMethod = new Map<string, number>();
     let confidenceSum = 0;
@@ -623,7 +792,10 @@ export class MarketingAnalysisService {
         const itemCost = costByItem.get(item.id) ?? 0;
         p.revenue += itemRevenue;
         p.cost += itemCost;
-        p.dayProfit.set(orderDay, (p.dayProfit.get(orderDay) ?? 0) + itemRevenue - itemCost);
+        p.dayProfit.set(
+          orderDay,
+          (p.dayProfit.get(orderDay) ?? 0) + itemRevenue - itemCost,
+        );
       }
     }
 
@@ -670,14 +842,20 @@ export class MarketingAnalysisService {
       .slice(0, 10);
 
     const cac = orders > 0 ? this.round2(marketingCost / orders) : null;
-    const cpp = purchaseCount > 0 ? this.round2(marketingCost / purchaseCount) : null;
+    const cpp =
+      purchaseCount > 0 ? this.round2(marketingCost / purchaseCount) : null;
 
     // Break-even CPA = highest CPA at which revenue covers cost (gross margin based)
-    const avgOrderValue = orders > 0 ? this.round2(orderRevenue / orders) : null;
-    const grossMargin = orderRevenue > 0 ? this.round2((orderRevenue - marketingCost) / orderRevenue) : null;
-    const breakEvenCpa = avgOrderValue !== null && grossMargin !== null && grossMargin > 0
-      ? this.round2(avgOrderValue * grossMargin)
-      : null;
+    const avgOrderValue =
+      orders > 0 ? this.round2(orderRevenue / orders) : null;
+    const grossMargin =
+      orderRevenue > 0
+        ? this.round2((orderRevenue - marketingCost) / orderRevenue)
+        : null;
+    const breakEvenCpa =
+      avgOrderValue !== null && grossMargin !== null && grossMargin > 0
+        ? this.round2(avgOrderValue * grossMargin)
+        : null;
 
     const attributionConfidence = {
       avg: orders > 0 ? Math.round(confidenceSum / orders) : 0,
@@ -685,7 +863,8 @@ export class MarketingAnalysisService {
     };
 
     const profit = this.round2(orderRevenue - marketingCost);
-    const roas = marketingCost > 0 ? this.round2(orderRevenue / marketingCost) : null;
+    const roas =
+      marketingCost > 0 ? this.round2(orderRevenue / marketingCost) : null;
     const money2 = (n: number) => `৳${n.toFixed(2)}`;
 
     return {

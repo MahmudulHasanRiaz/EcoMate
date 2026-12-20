@@ -1,4 +1,5 @@
 import {
+  Inject,
   Injectable,
   Logger,
   OnModuleDestroy,
@@ -14,6 +15,11 @@ import { TrackingSnapshotPayload } from './tracking-snapshot.types';
 import { runPerTenant } from '../tenancy/tenant-job';
 import { TenantRegistryService } from '../tenancy/tenant-registry.service';
 import { schedulersEnabled } from '../common/worker-mode';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { TrackingDrizzleRepository } from './tracking-drizzle.repository';
+import { selectTrackingWrites } from './tracking-drizzle-selection';
 
 /** Rows touched per loop iteration — keeps each write short and lock-scalable. */
 const BATCH_SIZE = 1000;
@@ -88,12 +94,16 @@ export class RetentionCleanupService implements OnModuleInit, OnModuleDestroy {
   private readonly pageViewRetentionDays: number;
   private timer: NodeJS.Timeout | null = null;
 
+  private readonly drizzleWrites?: TrackingDrizzleRepository;
   constructor(
     private readonly prisma: PrismaService,
     config: ConfigService,
     @Optional()
     private readonly tenantRegistry?: TenantRegistryService,
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
   ) {
+    this.drizzleWrites = database ? new TrackingDrizzleRepository(database) : undefined;
     // Env vars are strings; treat only an explicit 'false' as disabled.
     this.enabled =
       String(config.get<string>('RETENTION_ENABLED') ?? 'true').toLowerCase() !==
@@ -107,6 +117,18 @@ export class RetentionCleanupService implements OnModuleInit, OnModuleDestroy {
     );
     this.pageViewRetentionDays =
       Number.isFinite(parsedDays) && parsedDays >= 30 ? parsedDays : 0;
+  }
+
+  private drizzleWrite() { return selectTrackingWrites(this.flags, this.drizzleWrites); }
+  private async runBatches(fn: (cursor?: string) => Promise<{ count: number; nextCursor?: string; done: boolean }>): Promise<number> {
+    let total = 0; let cursor: string | undefined;
+    while (true) {
+      const batch = await fn(cursor);
+      total += batch.count;
+      if (batch.done) break;
+      cursor = batch.nextCursor;
+    }
+    return total;
   }
 
   /** Run every job once per active tenant. `now` is injectable for tests. */
@@ -152,6 +174,8 @@ export class RetentionCleanupService implements OnModuleInit, OnModuleDestroy {
    */
   async anonymizeContexts(now = new Date()): Promise<number> {
     const cutoff = new Date(now.getTime() - RETENTION_ANONYMIZE_DAYS * 86_400_000);
+    const dw = this.drizzleWrite();
+    if (dw) return this.runBatches((c) => dw.repository.anonymizeContextsBatch(dw.tenantId, cutoff, c, BATCH_SIZE));
     let total = 0;
     let cursor: string | undefined;
     while (true) {
@@ -194,6 +218,8 @@ export class RetentionCleanupService implements OnModuleInit, OnModuleDestroy {
    */
   async nullSnapshotPayloads(now = new Date()): Promise<number> {
     const cutoff = new Date(now.getTime() - RETENTION_ANONYMIZE_DAYS * 86_400_000);
+    const dw = this.drizzleWrite();
+    if (dw) return this.runBatches((c) => dw.repository.nullSnapshotPayloadsBatch(dw.tenantId, cutoff, c, BATCH_SIZE));
     let total = 0;
     let cursor: string | undefined;
     while (true) {
@@ -228,6 +254,8 @@ export class RetentionCleanupService implements OnModuleInit, OnModuleDestroy {
    */
   async purgeTerminalOutboxes(now = new Date()): Promise<number> {
     const cutoff = new Date(now.getTime() - RETENTION_OUTBOX_DAYS * 86_400_000);
+    const dw = this.drizzleWrite();
+    if (dw) return this.runBatches((c) => dw.repository.purgeTerminalOutboxesBatch(dw.tenantId, cutoff, c, BATCH_SIZE));
     let total = 0;
     let cursor: string | undefined;
     while (true) {
@@ -263,6 +291,13 @@ export class RetentionCleanupService implements OnModuleInit, OnModuleDestroy {
     now = new Date(),
   ): Promise<Pick<RetentionCleanupSummary, 'dispatchesPurged' | 'dispatchEventsPurged'>> {
     const cutoff = new Date(now.getTime() - RETENTION_DISPATCH_DAYS * 86_400_000);
+    const dw = this.drizzleWrite();
+    if (dw) {
+      return {
+        dispatchesPurged: await this.runBatches((c) => dw.repository.purgeByAgeBatch(dw.tenantId, 'dispatch', cutoff, c, BATCH_SIZE)),
+        dispatchEventsPurged: await this.runBatches((c) => dw.repository.purgeByAgeBatch(dw.tenantId, 'dispatchEvent', cutoff, c, BATCH_SIZE)),
+      };
+    }
     const dispatchesPurged = await this.purgeModelById(
       (cursor) =>
         this.prisma.trackingDispatch.findMany({
@@ -305,6 +340,31 @@ export class RetentionCleanupService implements OnModuleInit, OnModuleDestroy {
    */
   async archiveAndPurgeSnapshots(now = new Date()): Promise<ArchivePurgeResult> {
     const cutoff = new Date(now.getTime() - RETENTION_ARCHIVE_DAYS * 86_400_000);
+    const dw = this.drizzleWrite();
+    if (dw) {
+      let snapshotsArchived = 0; let snapshotsPurged = 0; let cursor: string | undefined;
+      while (true) {
+        const batch = await dw.repository.archiveSnapshotsBatch(
+          dw.tenantId, cutoff, cursor, BATCH_SIZE,
+          (snap, outbox, dispatches) => {
+            const status = (outbox?.status as string | undefined) ?? null;
+            if (outbox && status !== 'SENT' && status !== 'DEAD') return null;
+            const payload = snap.payload as TrackingSnapshotPayload | null;
+            return {
+              snapshotId: snap.id, eventId: snap.eventId, eventType: snap.eventType,
+              eventTime: snap.eventTime,
+              archivedPayload: payload == null ? null : this.stripPii(payload),
+              configSnapshot: outbox?.configSnapshot ?? {},
+              versions: this.buildVersions(dispatches as never),
+            };
+          });
+        snapshotsArchived += batch.archived;
+        snapshotsPurged += batch.purged;
+        if (batch.done) break;
+        cursor = batch.nextCursor;
+      }
+      return { snapshotsArchived, snapshotsPurged };
+    }
     let snapshotsArchived = 0;
     let snapshotsPurged = 0;
     let cursor: string | undefined;
@@ -449,6 +509,8 @@ export class RetentionCleanupService implements OnModuleInit, OnModuleDestroy {
     const cutoff = new Date(
       now.getTime() - this.pageViewRetentionDays * 86_400_000,
     );
+    const dw = this.drizzleWrite();
+    if (dw) return this.runBatches((c) => dw.repository.purgeByAgeBatch(dw.tenantId, 'pageView', cutoff, c, BATCH_SIZE));
     return this.purgeModelById(
       (cursor) =>
         this.prisma.pageView.findMany({

@@ -17,7 +17,7 @@
  * metadata `reconcileResume`) — recovery drains across bounded runs
  * instead of truncating. See normalize-order.ts for the rationale.
  */
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { TenantEntitlementsService } from '../../tenancy/tenant-entitlements.service';
 import { SyncRunService } from '../sync/sync-run.service';
@@ -34,6 +34,13 @@ import {
   RECONCILE_SEGMENT_PAGES,
 } from './normalize-order';
 import { reconcileEnabled, reconcileWideningEnabled } from '../store-flags';
+import { DATABASE_SERVICE } from '../../database/database.module';
+import type { DatabaseService } from '../../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
+import {
+  StoresOrderSyncDrizzleRepository,
+  storesOrderReconcile,
+} from './stores-order-sync-drizzle.repository';
 
 export interface ReconcileOptions {
   requestedDays?: number;
@@ -95,7 +102,25 @@ export class StoreOrderReconcileService {
     // no worker will ever finish (live find 2026-11-22: hourly orphaned
     // RUNNING reconcile runs for downgraded tenants).
     @Optional() private readonly entitlements?: TenantEntitlementsService,
-  ) {}
+    // Packet31-C ('stores.order-reconcile', flag OFF):
+    // tick store list + run window/metadata legs dual-path;
+    // provider fetch + ingest funnel outside any tx.
+    // Trailing @Optional for positional specs.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleRepo = database
+      ? new StoresOrderSyncDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly drizzleRepo?: StoresOrderSyncDrizzleRepository;
+
+  private drizzle() {
+    return storesOrderReconcile(this.flags, this.drizzleRepo);
+  }
 
   /**
    * Hourly tick: enqueue one bounded reconcile job per connected external
@@ -112,10 +137,13 @@ export class StoreOrderReconcileService {
       );
       return { enqueued: [], excludedNativeCount: 0 };
     }
-    const stores = await this.prisma.store.findMany({
-      where: { status: 'CONNECTED' as any, autoSyncEnabled: true },
-      select: { id: true, kind: true },
-    });
+    const drizzle = this.drizzle();
+    const stores = drizzle
+      ? await drizzle.repository.connectedAutoSyncStores(drizzle.tenantId)
+      : await this.prisma.store.findMany({
+          where: { status: 'CONNECTED' as any, autoSyncEnabled: true },
+          select: { id: true, kind: true },
+        });
     const external = (stores as any[]).filter((s) => s.kind !== 'NATIVE');
     const enqueued: string[] = [];
     for (const store of external) {
@@ -153,24 +181,40 @@ export class StoreOrderReconcileService {
       wideningReason: opts.wideningReason,
       wideningEnabled: reconcileWideningEnabled(),
     });
-    await this.prisma.syncRun.update({
-      where: { id: runId },
-      data: { windowDays, wideningReason },
-    });
-
     // P2 continuation: a run begun by a capped predecessor resumes from
     // the exact page/cursor with the ORIGINAL window frozen (see
     // ReconcileResume). An unreadable resume falls back to a fresh
     // window — a resume is an optimization, never a precondition.
     let resume: ReconcileResume | null = null;
-    try {
-      const runRow = await this.prisma.syncRun.findUnique({
+    const drizzle = this.drizzle();
+    if (drizzle) {
+      // Window stamp + metadata in one tx; stamp failure
+      // (missing run) propagates exactly as Prisma update.
+      const stamped = await drizzle.repository.stampSyncRunWindow(
+        drizzle.tenantId,
+        runId,
+        windowDays,
+        wideningReason,
+      );
+      try {
+        resume = readResume(stamped.metadata);
+      } catch {
+        resume = null;
+      }
+    } else {
+      await this.prisma.syncRun.update({
         where: { id: runId },
-        select: { metadata: true },
+        data: { windowDays, wideningReason },
       });
-      resume = readResume((runRow as any)?.metadata);
-    } catch {
-      resume = null;
+      try {
+        const runRow = await this.prisma.syncRun.findUnique({
+          where: { id: runId },
+          select: { metadata: true },
+        });
+        resume = readResume((runRow as any)?.metadata);
+      } catch {
+        resume = null;
+      }
     }
     const until = resume ? new Date(resume.until) : new Date();
     const since = resume

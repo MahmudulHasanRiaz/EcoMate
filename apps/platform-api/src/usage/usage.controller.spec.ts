@@ -23,15 +23,21 @@ describe('UsageController', () => {
 
     await controller.overview('14');
 
-    expect(usage.overview).toHaveBeenCalledWith(14);
+    expect(usage.overview).toHaveBeenCalledWith(14, undefined);
   });
 
   it('refreshes one tenant by id', async () => {
     const { controller, usage } = makeController();
 
-    await controller.refreshTenant(TENANT_ID);
+    await controller.refreshTenant(TENANT_ID, {
+      id: 'admin-1',
+      role: 'SUPERADMIN',
+    });
 
-    expect(usage.refreshTenant).toHaveBeenCalledWith(TENANT_ID);
+    expect(usage.refreshTenant).toHaveBeenCalledWith(TENANT_ID, {
+      id: 'admin-1',
+      role: 'SUPERADMIN',
+    });
   });
 
   it('passes the acting operator when saving an override', async () => {
@@ -47,6 +53,7 @@ describe('UsageController', () => {
       'products',
       dto,
       'admin-1',
+      { id: 'admin-1' },
     );
   });
 
@@ -59,6 +66,7 @@ describe('UsageController', () => {
       TENANT_ID,
       'products',
       'admin-1',
+      { id: 'admin-1' },
     );
   });
 });

@@ -26,6 +26,11 @@ import {
   FINALIZING_STALE_MS,
   INVOICE_DISPLAY_PREFIX,
 } from './courier-settlement.constants';
+import { Inject, Optional } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { courierSettlementFinalizeDrizzle } from './courier-settlement-money-drizzle.repository';
 
 const CLAIMABLE_STATES = ['READY_FOR_REVIEW', 'REVIEW_REQUIRED'] as const;
 
@@ -49,10 +54,19 @@ export class CourierSettlementFinalizeService {
     private readonly accounting: CourierSettlementAccountingService,
     private readonly cost: CourierSettlementCostService,
     private readonly activity: CourierSettlementActivityService,
+    // Packet23-C 'courier-settlement.finalize' money closure (flag OFF).
+    @Optional() @Inject(DATABASE_SERVICE) private database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
   ) {}
+
+  private money() {
+    return courierSettlementFinalizeDrizzle(this.database, this.flags);
+  }
 
   /** Reclaim a stale FINALIZING invoice (>15 min) — audited. */
   async reclaimStale(invoiceId: string, actor?: string | null): Promise<boolean> {
+    const money = this.money();
+    if (money) return money.repository.reclaimStale(money.tenantId, invoiceId, actor);
     const invoice = await this.prisma.courierSettlementInvoice.findFirst({ where: { id: invoiceId } });
     if (!invoice || invoice.state !== 'FINALIZING') return false;
     const started = invoice.finalizingStartedAt?.getTime() ?? 0;
@@ -71,6 +85,8 @@ export class CourierSettlementFinalizeService {
   }
 
   async finalize(invoiceId: string, actor?: string | null): Promise<FinalizeResult> {
+    const money = this.money();
+    if (money) return money.repository.finalize(money.tenantId, invoiceId, actor);
     const invoice = await this.prisma.courierSettlementInvoice.findFirst({ where: { id: invoiceId } });
     if (!invoice) throw new NotFoundException('Invoice not found');
     if (invoice.state === 'FINALIZING') {
@@ -290,6 +306,8 @@ export class CourierSettlementFinalizeService {
    * a finalized invoice cannot be thrown away.
    */
   async discard(invoiceId: string, _actor?: string | null, _reason?: string) {
+    const money = this.money();
+    if (money) return money.repository.discard(money.tenantId, invoiceId);
     const invoice = await this.prisma.courierSettlementInvoice.findFirst({
       where: { id: invoiceId },
     });
@@ -311,6 +329,8 @@ export class CourierSettlementFinalizeService {
    * linked entry rather than duplicating it.
    */
   async repairAccounting(invoiceId: string, actor?: string | null): Promise<FinalizeResult> {
+    const money = this.money();
+    if (money) return money.repository.repairAccounting(money.tenantId, invoiceId, actor);
     const invoice = await this.prisma.courierSettlementInvoice.findFirst({ where: { id: invoiceId } });
     if (!invoice) throw new NotFoundException('Invoice not found');
     if (invoice.state !== 'ACCOUNTING_FAILED') {

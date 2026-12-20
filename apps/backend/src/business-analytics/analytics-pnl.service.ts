@@ -11,9 +11,16 @@
  * spendDate ONLY (allocatedAt never); expenses → expenseDate; gateway fees →
  * the recognised order cohort (cost follows its revenue).
  */
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { PaymentStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  BusinessAnalyticsDrizzleRepository,
+  selectBusinessAnalyticsReads,
+} from './business-analytics-drizzle.repository';
 import { CacheService } from '../cache/cache.service';
 import {
   resolveRevenueEvent,
@@ -1018,8 +1025,18 @@ export class AnalyticsPnlService {
     private readonly filters: AnalyticsFilterService,
     private readonly cache: CacheService,
     private readonly fulfillment: AnalyticsFulfillmentService,
+    // Drizzle read path (packet12-A, 'business-analytics.reads', flag-off).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
   ) {
+    this.drizzleReads = database
+      ? new BusinessAnalyticsDrizzleRepository(database)
+      : undefined;
     this.pnlEngine = createPnlComputeEngine(computePnl);
+  }
+  private readonly drizzleReads?: BusinessAnalyticsDrizzleRepository;
+  private drizzleRead() {
+    return selectBusinessAnalyticsReads(this.flags, this.drizzleReads);
   }
 
   // Non-ok states require a reason at the type level (overloads): a future
@@ -1072,8 +1089,17 @@ export class AnalyticsPnlService {
     const { payments: _strippedPaymentsFilter, ...orderPart } = where;
     void _strippedPaymentsFilter;
 
+    const d = this.drizzleRead();
     const [orders, booked, cash] = await Promise.all([
-      this.prisma.order.findMany({
+      (d ? d.repository.orders(d.tenantId, recognisedCohortWhere(where, range, { includeStripInputs: true }), {
+          scalars: ['id', 'total', 'subtotal', 'shippingCharge', 'discount', 'discountType', 'timeline', 'createdAt', 'paymentOptionType', 'customerId', 'customerPhone', 'guestPhone', 'shippingCost', 'shippingCostSource'],
+          statusName: true,
+          items: { fields: ['productId', 'variantId', 'price', 'quantity', 'costSnapshot', 'costType', 'isManual', 'manualName', 'addonAmount', 'addonCostAmount'] },
+          payments: ['amount', 'status', 'gatewayCode', 'feeAmount', 'createdAt'],
+          refunds: ['amount', 'status', 'processedAt', 'createdAt'],
+          returns: RECEIVED_RETURN_STATUSES,
+          dispatches: true,
+        }) : this.prisma.order.findMany({
         // Shared recognised cohort (Piece B): revenueDate BETWEEN the range
         // (materialised, index-served) plus the SQL-visible fallbacks for
         // partial / return / refund / received-return events on earlier
@@ -1139,12 +1165,12 @@ export class AnalyticsPnlService {
             orderBy: { deliveredAt: 'desc' },
           },
         },
-      }),
-      this.prisma.order.findMany({
+      })) as any,
+      (d ? d.repository.orders(d.tenantId, { ...where, createdAt: { gte: range.start, lte: range.end } }, { scalars: ['createdAt', 'total'] }) : this.prisma.order.findMany({
         where: { ...where, createdAt: { gte: range.start, lte: range.end } },
         select: { createdAt: true, total: true },
-      }),
-      this.prisma.payment.findMany({
+      })) as any,
+      (d ? d.repository.paymentsCash(d.tenantId, { ...revenueWhere(range), ...(filters.paymentMethod ? { gatewayCode: filters.paymentMethod } : {}), order: orderPart }) : this.prisma.payment.findMany({
         // Shared revenue predicate (revenueWhere): PAID + live SALE order,
         // plus this endpoint's column filters via orderPart. The cash lens
         // is PAID-by-createdAt (L3) — a separate fetch from the nested
@@ -1155,7 +1181,7 @@ export class AnalyticsPnlService {
           order: orderPart,
         },
         select: { amount: true, status: true, gatewayCode: true, createdAt: true },
-      }),
+      })) as any,
     ]);
     return this.buildReportFromInputs({
       ctx,
@@ -1176,7 +1202,7 @@ export class AnalyticsPnlService {
   /**
    * Shared P&L core: mapped candidates → segment filter → COD settlement
    * → cost inputs → compute engine. The standalone path (buildReport)
-   * and the composing path (overview's getPnl(query, shared)) both land
+   * and the composing path (overview's getPnl(query, shared))) as any both land
    * here, so one cohort load serves both. Cost inputs (consumptions +
    * expenses) are always fetched here — they are range-bounded and small,
    * and the caller never carries them.
@@ -1188,23 +1214,24 @@ export class AnalyticsPnlService {
     const { range, filters } = ctx;
     // Cost inputs start loading now (range-bounded); the settlement load
     // below awaits separately, so the two overlap instead of serialising.
+    const d = this.drizzleRead();
     const costInputs = Promise.all([
-      this.prisma.marketingConsumption.findMany({
+      (d ? d.repository.consumptionsDated(d.tenantId, range.start, range.end, false) : this.prisma.marketingConsumption.findMany({
         // Dated rows only, in range. The undated rows are NOT fetched:
         // their count + sum come from one aggregate below (the old
         // `spendDate IS NULL` branch loaded every undated row ever).
         where: { spendDate: { gte: range.start, lte: range.end } },
         select: { calculatedCost: true, spendDate: true },
-      }),
-      this.prisma.marketingConsumption.aggregate({
+      })) as any,
+      (d ? d.repository.consumptionUndatedAggregate(d.tenantId) : this.prisma.marketingConsumption.aggregate({
         where: { spendDate: null },
         _count: true,
         _sum: { calculatedCost: true },
-      }),
-      this.prisma.expense.findMany({
+      })) as any,
+      (d ? d.repository.expenseRows(d.tenantId, { expenseDate: { gte: range.start, lte: range.end } }, 'trend') : this.prisma.expense.findMany({
         where: { expenseDate: { gte: range.start, lte: range.end } },
         select: { amount: true, taxAmount: true, expenseDate: true },
-      }),
+      })) as any,
     ]);
 
 
@@ -1443,7 +1470,8 @@ export class AnalyticsPnlService {
     if (cached) return cached;
     const ctx = this.filters.resolveContext(query);
     const { range } = ctx;
-    const rows = await this.prisma.expense.findMany({
+    const d = this.drizzleRead();
+    const rows = await (d ? d.repository.expenseRows(d.tenantId, { expenseDate: { gte: range.start, lte: range.end } }, 'summary') : this.prisma.expense.findMany({
       where: { expenseDate: { gte: range.start, lte: range.end } },
       select: {
         amount: true,
@@ -1451,7 +1479,7 @@ export class AnalyticsPnlService {
         expenseDate: true,
         category: { select: { id: true, name: true, expenseKind: true } },
       },
-    });
+    })) as any;
     const summary = summariseExpenses(
       rows.map((r: any) => ({
         amount: Number(r.amount),

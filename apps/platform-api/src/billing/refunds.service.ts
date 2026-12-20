@@ -3,10 +3,36 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { AuditService } from '../common/audit.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import { SettingsService } from '../settings/settings.service';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+} from '../database';
+import {
+  billingReadsEnabled,
+  listRefundsForConsole as listRefundRowsForConsole,
+  listRefundsForTenant as listRefundRowsForTenant,
+  withBillingRead,
+  type BillingActor,
+  type BillingReadDeps,
+} from './billing.drizzle';
+import {
+  billingWritesEnabled,
+  rejectRefundWholeOpRow,
+  requestRefundWholeOpRow,
+  runBillingWrite,
+} from './billing.writes.drizzle';
+import {
+  approveRefundWholeOpRow,
+  billingMoneyEnabled,
+  runBillingMoney,
+} from './billing.money.drizzle';
 
 /**
  * Refund requests (G7/G8): early termination of a multi-year prepaid
@@ -33,7 +59,19 @@ export class RefundService {
     private readonly prisma: PlatformPrismaService,
     private readonly audit: AuditService,
     private readonly settings: SettingsService,
+    // billing.reads dual-path (flag OFF = Prisma byte-identical).
+    // Optional for direct-construction specs / unwired modules.
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
+
+  private readDeps(): BillingReadDeps {
+    return { platformDb: this.platformDb, closureFlags: this.closureFlags };
+  }
 
   async requestRefund(
     tenantId: string,
@@ -62,6 +100,25 @@ export class RefundService {
       throw new BadRequestException(
         'Refund amount must be a positive amount with at most 2 decimal places',
       );
+    }
+    // Packet51-E whole-op: subscription + invoice FOR UPDATE,
+    // exact amountText shared by cap check, row and D1 audit in
+    // one tx (fail-closed); exactly one PENDING per subscription,
+    // no raw-float audit amount. Prisma leg below unchanged.
+    if (billingWritesEnabled(this.readDeps())) {
+      const { request } = await runBillingWrite(
+        this.readDeps(),
+        { systemJob: 'billing.refund-request' },
+        (result) => ({
+          tenantId,
+          action: 'billing.refund.requested',
+          entity: 'RefundRequest',
+          entityId: result.request.id,
+          after: { amount: result.amountText, reason: input.reason.trim() },
+        }),
+        (tx) => requestRefundWholeOpRow(tx, tenantId, input),
+      );
+      return request;
     }
     const tenant = await this.prisma.tenant.findUnique({
       where: { id: tenantId },
@@ -149,9 +206,14 @@ export class RefundService {
     return request;
   }
 
-  async listForConsole(status?: string) {
+  async listForConsole(status?: string, actor?: BillingActor) {
     if (status && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
       throw new BadRequestException(`Unknown refund status "${status}"`);
+    }
+    if (billingReadsEnabled(this.readDeps())) {
+      return withBillingRead(this.readDeps(), actor, 'refundsForConsole', (tx) =>
+        listRefundRowsForConsole(tx, status),
+      );
     }
     return this.prisma.refundRequest.findMany({
       where: status ? { status } : {},
@@ -160,7 +222,12 @@ export class RefundService {
     });
   }
 
-  async listForTenant(tenantId: string) {
+  async listForTenant(tenantId: string, actor?: BillingActor) {
+    if (billingReadsEnabled(this.readDeps())) {
+      return withBillingRead(this.readDeps(), actor, 'refundsForTenant', (tx) =>
+        listRefundRowsForTenant(tx, tenantId),
+      );
+    }
     return this.prisma.refundRequest.findMany({
       where: { tenantId },
       orderBy: { createdAt: 'desc' },
@@ -177,7 +244,68 @@ export class RefundService {
     decision: 'APPROVED' | 'REJECTED',
     reviewerId?: string,
     rejectionReason?: string,
+    actor?: BillingActor,
   ) {
+    // APPROVED mints open credit — billing.money dual-path (P6-A).
+    // REJECTED is a conditional claim only — billing.writes.
+    if (decision === 'APPROVED' && billingMoneyEnabled(this.readDeps())) {
+      // Packet62-E whole-op: refund FOR UPDATE narrowed cols (no
+      // reason/subscription/invoice), exact amountText
+      // row=credit-note=audit before/after in one tx
+      // (fail-closed). Prisma leg below unchanged.
+      const { request, creditNote } = await runBillingMoney(
+        this.readDeps(),
+        { actor },
+        (result) => ({
+          tenantId: result.request.tenantId,
+          action: 'billing.refund.approved',
+          entity: 'RefundRequest',
+          entityId: id,
+          before: {
+            status: 'PENDING',
+            amount: result.amountText,
+            currency: result.currency,
+          },
+          after: {
+            status: 'APPROVED',
+            amount: result.amountText,
+            currency: result.currency,
+            creditNoteId: result.creditNote.id,
+          },
+        }),
+        (tx) => approveRefundWholeOpRow(tx, id, reviewerId),
+      );
+      return { request, creditNote };
+    }
+    if (decision === 'REJECTED' && billingWritesEnabled(this.readDeps())) {
+      // Packet58-E whole-op: refund FOR UPDATE narrowed cols (no
+      // reason/subscription/invoice), exact amountText row=audit
+      // before/after in one tx (fail-closed). Prisma leg below
+      // unchanged.
+      const { request: decided } = await runBillingWrite(
+        this.readDeps(),
+        { actor },
+        (result) => ({
+          tenantId: result.request.tenantId,
+          action: 'billing.refund.rejected',
+          entity: 'RefundRequest',
+          entityId: id,
+          before: {
+            status: 'PENDING',
+            amount: result.amountText,
+            currency: result.currency,
+          },
+          after: {
+            status: 'REJECTED',
+            rejectionReason: rejectionReason!.trim(),
+            amount: result.amountText,
+            currency: result.currency,
+          },
+        }),
+        (tx) => rejectRefundWholeOpRow(tx, id, reviewerId, rejectionReason),
+      );
+      return { request: decided, creditNote: null };
+    }
     const request = await this.prisma.refundRequest.findUnique({
       where: { id },
     });

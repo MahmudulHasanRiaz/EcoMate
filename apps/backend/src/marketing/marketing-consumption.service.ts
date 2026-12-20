@@ -1,6 +1,19 @@
-import { Injectable, Logger, BadRequestException, Optional } from '@nestjs/common';
+import {
+  Inject,
+  Injectable,
+  Logger,
+  BadRequestException,
+  Optional,
+} from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CacheService } from '../cache/cache.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  MarketingDrizzleRepository,
+  marketingDrizzleRead,
+} from './marketing-drizzle.repository';
 import { AccountingService } from '../accounting/accounting.service';
 import { AccountType } from '@prisma/client';
 import {
@@ -20,7 +33,26 @@ export class MarketingConsumptionService {
     private prisma: PrismaService,
     private accounting: AccountingService,
     @Optional() private readonly cache?: CacheService,
-  ) {}
+    // Drizzle read path (packet15, 'marketing.reads'): only the
+    // pure-read totalConsumed aggregate. consume/consumedForDay
+    // are money write closures and stay Prisma. @Optional,
+    // appended last; flag-off boot unchanged (lazy pool).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new MarketingDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly drizzleReads?: MarketingDrizzleRepository;
+
+  /** Dual-path selection; see marketing-drizzle.repository.ts. */
+  private drizzleRead() {
+    return marketingDrizzleRead(this.flags, this.drizzleReads);
+  }
 
   /**
    * Business analytics freshness (P2 §6): consumptions feed the P&L
@@ -209,6 +241,13 @@ export class MarketingConsumptionService {
   }
 
   async totalConsumed(adAccountId?: string) {
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      return drizzle.repository.consumptionTotals(
+        drizzle.tenantId,
+        adAccountId,
+      );
+    }
     return this.prisma.marketingConsumption.aggregate({
       _sum: { consumedAmount: true, calculatedCost: true },
       where: adAccountId

@@ -1,5 +1,13 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+} from '../database/flags';
+import { getTenantContext } from '../tenancy/tenant-context';
+import { MediaDrizzleRepository } from './media-drizzle.repository';
 
 export interface MediaDerivatives {
   derivativeManifest: Record<string, string> | null;
@@ -11,21 +19,72 @@ export type DerivativeMap = Record<string, MediaDerivatives>;
 
 @Injectable()
 export class MediaResolverService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly drizzleReads?: MediaDrizzleRepository;
+
+  /**
+   * Dual-path derivative lookup (packet11-D, 'media.reads'
+   * closure). DatabaseService/ClosureFlagsService are optional:
+   * modules that provide this resolver directly without importing
+   * DatabaseModule/ClosureFlagsModule (system-settings today)
+   * keep the Prisma path — flags unwired means fail-to-Prisma,
+   * exactly as MediaService behaves there. MediaModule and
+   * CategoriesModule import both, so product/category/cms
+   * derivative enrichment flips with the closure.
+   *
+   * Tenant rule: the Prisma query has no tenant predicate and
+   * relies on RLS when a tenant context exists; with no tenant
+   * context (public/central surfaces) it reads unscoped. The
+   * Drizzle path therefore only runs with a validated tenant
+   * from request context (never from the url input) and adds
+   * tenant_id = $1; no tenant = Prisma path unchanged, so
+   * public behaviour cannot narrow or break on flip. Enabled
+   * with a tenant but no DatabaseService wired is a
+   * misconfiguration and throws rather than silently serving
+   * Prisma (MediaService contract).
+   */
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private readonly flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new MediaDrizzleRepository(database)
+      : undefined;
+  }
 
   async resolve(urls: string[]): Promise<DerivativeMap> {
     const unique = [...new Set(urls.filter(Boolean))];
     if (unique.length === 0) return {};
 
-    const media = await this.prisma.media.findMany({
-      where: { url: { in: unique } },
-      select: {
-        url: true,
-        derivativeManifest: true,
-        blurUrl: true,
-        updatedAt: true,
-      },
-    });
+    const tenantId = getTenantContext()?.tenantId;
+    let media: {
+      url: string;
+      derivativeManifest: unknown;
+      blurUrl: string | null;
+      updatedAt: Date;
+    }[];
+    if (tenantId && this.flags?.isClosureEnabled('media.reads', tenantId)) {
+      if (!this.drizzleReads) {
+        throw new Error(
+          'Closure "media.reads" is enabled but DatabaseService ' +
+            'is not wired for MediaResolverService; refusing to ' +
+            'silently fall back to Prisma',
+        );
+      }
+      media = await this.drizzleReads.resolveDerivatives(tenantId, unique);
+    } else {
+      media = await this.prisma.media.findMany({
+        where: { url: { in: unique } },
+        select: {
+          url: true,
+          derivativeManifest: true,
+          blurUrl: true,
+          updatedAt: true,
+        },
+      });
+    }
 
     const map: DerivativeMap = {};
     for (const m of media) {

@@ -14,8 +14,15 @@
  * 3. newest `superadmin` user email (best-effort DB lookup)
  * Absent all three → skip with a debug log (visible, never silent).
  */
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../../database/database.module';
+import type { DatabaseService } from '../../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
+import {
+  StoresSyncIngestDrizzleRepository,
+  storesSyncMaintenance,
+} from '../stores-sync-ingest-drizzle.repository';
 import { EmailQueueService } from '../../queue/email-queue/email-queue.service';
 import { logSync } from './store-sync-logger';
 
@@ -35,7 +42,18 @@ export class SyncNotifyService {
   constructor(
     private readonly prisma: PrismaService,
     @Optional() private readonly emailQueue?: EmailQueueService,
-  ) {}
+    // Packet30-C ('stores.sync-maintenance', flag OFF).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleRepo = database
+      ? new StoresSyncIngestDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly drizzleRepo?: StoresSyncIngestDrizzleRepository;
 
   async notifyIfRepeated(storeId: string, issue: { code: string; objectKey: string; occurrences: number; message: string }): Promise<boolean> {
     if (!shouldNotifyRepeatedFailure(issue.occurrences)) return false;
@@ -49,8 +67,14 @@ export class SyncNotifyService {
       return false;
     }
     try {
-      const store = await this.prisma.store.findUnique({ where: { id: storeId } }).catch(() => null);
-      const storeName = (store as any)?.name ?? storeId;
+      const dz = storesSyncMaintenance(this.flags, this.drizzleRepo);
+      const storeName = dz
+        ? ((await dz.repository
+            .storeName(dz.tenantId, storeId)
+            .catch(() => null)) ?? storeId)
+        : (((await this.prisma.store
+            .findUnique({ where: { id: storeId } })
+            .catch(() => null)) as any)?.name ?? storeId);
       await this.emailQueue.send({
         to,
         subject: `[EcoMate sync] ${issue.code} repeated ${issue.occurrences}x on ${storeName}`,

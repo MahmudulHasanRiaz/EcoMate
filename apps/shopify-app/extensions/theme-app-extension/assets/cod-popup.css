@@ -1,0 +1,64 @@
+/* EcoMate COD popup — compact, 4px radius, theme-neutral. */
+.ecomate-cod { display: block; }
+.ecomate-cod-variant-label, .ecomate-cod-qty-label {
+  display: flex; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 14px;
+}
+.ecomate-cod-variant, .ecomate-cod-qty {
+  padding: 6px 8px; border: 1px solid rgba(127, 127, 127, .45);
+  border-radius: 4px; background: transparent; color: inherit; font: inherit;
+}
+.ecomate-cod-qty { width: 72px; }
+.ecomate-cod-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.ecomate-cod-open, .ecomate-cod-submit, .ecomate-cod-done {
+  padding: 10px 18px; border: 0; border-radius: 4px; cursor: pointer;
+  background: #1446cb; color: #fff; font: inherit; font-weight: 600;
+}
+.ecomate-cod-native {
+  padding: 10px 18px; border: 1px solid rgba(127, 127, 127, .55);
+  border-radius: 4px; cursor: pointer; background: transparent; color: inherit; font: inherit;
+}
+.ecomate-cod-open[hidden], .ecomate-cod-native[hidden] { display: none; }
+.ecomate-cod-overlay {
+  position: fixed; inset: 0; z-index: 9999; display: flex;
+  align-items: center; justify-content: center; padding: 12px;
+  background: rgba(0, 0, 0, .55);
+}
+.ecomate-cod-overlay[hidden] { display: none; }
+.ecomate-cod-modal {
+  position: relative; width: 100%; max-width: 440px; max-height: 92vh;
+  overflow-y: auto; padding: 18px; border-radius: 6px;
+  background: #fff; color: #111;
+}
+@media (prefers-color-scheme: dark) {
+  .ecomate-cod-modal { background: #16181d; color: #f2f2f2; }
+}
+.ecomate-cod-close {
+  position: absolute; top: 6px; right: 10px; border: 0; background: none;
+  color: inherit; font-size: 24px; line-height: 1; cursor: pointer;
+}
+.ecomate-cod-heading { margin: 0 24px 10px 0; font-size: 19px; }
+.ecomate-cod-summary { margin: 0 0 12px; font-size: 14px; opacity: .9; }
+.ecomate-cod-summary-total { margin-top: 4px; font-weight: 600; }
+.ecomate-cod-form label { display: block; margin: 0 0 10px; font-size: 14px; }
+.ecomate-cod-form label > span { display: block; margin-bottom: 4px; font-weight: 600; }
+.ecomate-cod-form input[type="text"], .ecomate-cod-form input[type="tel"],
+.ecomate-cod-form textarea, .ecomate-cod-form select {
+  width: 100%; box-sizing: border-box; padding: 8px;
+  border: 1px solid rgba(127, 127, 127, .5); border-radius: 4px;
+  background: transparent; color: inherit; font: inherit;
+}
+.ecomate-cod-row { display: flex; gap: 10px; }
+.ecomate-cod-row > label { flex: 1; min-width: 0; }
+.ecomate-cod-row > label[hidden] { display: none; }
+.ecomate-cod-upsell { display: flex !important; align-items: center; gap: 8px; }
+.ecomate-cod-upsell[hidden] { display: none !important; }
+.ecomate-cod-upsell > span { margin: 0 !important; font-weight: 400 !important; }
+.ecomate-cod-error { display: block; min-height: 0; color: #c0392b; font-size: 12px; }
+.ecomate-cod-form-error { color: #c0392b; font-size: 14px; }
+.ecomate-cod-submit { width: 100%; }
+.ecomate-cod-submit:disabled { opacity: .6; cursor: wait; }
+.ecomate-cod-success-title { font-weight: 700; font-size: 16px; }
+@media (max-width: 480px) {
+  .ecomate-cod-row { flex-direction: column; gap: 0; }
+  .ecomate-cod-open, .ecomate-cod-native { flex: 1; }
+}

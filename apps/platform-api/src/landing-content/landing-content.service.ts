@@ -1,11 +1,58 @@
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { AuditService } from '../common/audit.service';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+  mintOperatorContext,
+  mintSystemContext,
+  type PlatformClosureKey,
+  type PlatformPurpose,
+  type PlatformRole,
+} from '../database';
 import { PlatformPrismaService } from '../prisma/prisma.service';
+import {
+  deleteLandingContent,
+  insertLandingContent,
+  insertLandingRevision,
+  landingContentForUpdate,
+  landingHealthRows,
+  landingRevisionById,
+  landingRevisions,
+  landingRevisionValueAtVersion,
+  listLandingContent,
+  publicLandingRows,
+  publicLegalRows,
+  updateLandingContent,
+  type LandingContentRow,
+} from './landing-content.drizzle';
+
+/**
+ * Publish no-op signal (P4-B): thrown INSIDE the write tx when the
+ * row is already published, so the tx rolls back and the facade
+ * inserts NO audit row — exactly the Prisma path, where an
+ * idempotent re-publish audits nothing and purges no cache. Caught
+ * immediately outside withPlatform; never escapes the service.
+ */
+class PublishNoopSignal extends Error {
+  constructor(readonly row: LandingContentRow) {
+    super('landing publish no-op');
+  }
+}
+
+/** Authenticated operator identity for dual-path context minting. */
+export interface LandingContentActor {
+  id: string;
+  role: string;
+}
 import { CreateLandingContentDto } from './dto/create-landing-content.dto';
 import { UpdateLandingContentDto } from './dto/update-landing-content.dto';
 import {
@@ -70,7 +117,104 @@ export class LandingContentService {
     private readonly prisma: PlatformPrismaService,
     private readonly audit: AuditService,
     private readonly cache: LandingCacheService,
+    // Platform P2-C dual-path (flag OFF = Prisma byte-identical).
+    // Optional for direct-construction specs; Nest injects once the
+    // coordinator imports PlatformDatabaseModule + ClosureFlagsModule
+    // and registers the 'landing-content.reads' closure /
+    // 'landing-content.read' purpose (registry + purpose tables + env
+    // pass-throughs).
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
+
+  private readsEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags?.isEnabled('landing-content.reads')
+    );
+  }
+
+
+  /**
+   * P4-B write closure ('landing.writes', flag OFF = Prisma path
+   * below, byte-identical). The coordinator registers the closure +
+   * the 'landing.write' purpose (roles SUPERADMIN/BILLING,
+   * operationClass 'write' only) + env pass-throughs in the
+   * integration packet; until then isEnabled throws
+   * UnknownClosureError in dev/test, so an unregistered closure
+   * fails to Prisma here, never throws on the flag-OFF path.
+   */
+  private writesEnabled(): boolean {
+    try {
+      return !!(
+        this.platformDb &&
+        this.closureFlags?.isEnabled('landing.writes' as PlatformClosureKey)
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  private writeCtx(actor: LandingContentActor | string | undefined) {
+    if (!actor || typeof actor === 'string' || !actor.id || !actor.role) {
+      throw new BadRequestException(
+        'Operator identity is required for this write',
+      );
+    }
+    return mintOperatorContext({
+      operatorId: actor.id,
+      role: actor.role as PlatformRole,
+      purpose: 'landing.write' as PlatformPurpose,
+      operationClass: 'write',
+    });
+  }
+
+  /** ensurePublishedSnapshot, SQL form, inside the caller's write tx. */
+  private async ensurePublishedSnapshotTx(
+    tx: Parameters<typeof landingRevisionValueAtVersion>[0],
+    row: { id: string; status: string; version: number; value: unknown },
+  ): Promise<void> {
+    if (row.status !== 'published') return;
+    const existing = await landingRevisionValueAtVersion(
+      tx,
+      row.id,
+      row.version,
+    );
+    if (existing) return;
+    await insertLandingRevision(tx, {
+      landingContentId: row.id,
+      version: row.version,
+      value: row.value,
+      note: 'Published copy — saved automatically before this row was edited.',
+    });
+  }
+
+  private operatorCtx(actor: LandingContentActor | undefined) {
+    if (!actor?.id || !actor?.role) {
+      throw new BadRequestException(
+        'Operator identity is required for this read',
+      );
+    }
+    return mintOperatorContext({
+      operatorId: actor.id,
+      role: actor.role as PlatformRole,
+      purpose: 'landing-content.read',
+      operationClass: 'read',
+    });
+  }
+
+  /** Public landing reads: no operator — system identity, same purpose. */
+  private publicCtx() {
+    return mintSystemContext({
+      job: 'public-landing-content',
+      purpose: 'landing-content.read',
+      operationClass: 'read',
+    });
+  }
 
   /**
    * Public read for the landing app: active rows grouped by locale then
@@ -103,36 +247,45 @@ export class LandingContentService {
   async publicGrouped(): Promise<
     Record<string, Record<string, unknown>>
   > {
-    const rows = await this.prisma.landingContent.findMany({
-      where: { isActive: true },
-      orderBy: [
-        { locale: 'asc' },
-        { section: 'asc' },
-        { sortOrder: 'asc' },
-        { key: 'asc' },
-      ],
-    });
+    let rows: any[];
+    let liveValueById: Map<string, unknown>;
+    if (this.readsEnabled()) {
+      ({ rows, liveValueById } = await this.platformDb!.withPlatform(
+        this.publicCtx(),
+        (tx) => publicLandingRows(tx),
+      ));
+    } else {
+      rows = await this.prisma.landingContent.findMany({
+        where: { isActive: true },
+        orderBy: [
+          { locale: 'asc' },
+          { section: 'asc' },
+          { sortOrder: 'asc' },
+          { key: 'asc' },
+        ],
+      });
 
-    // One query for the live copy of every draft row: the newest
-    // revision per row (DISTINCT ON — orderBy must lead with the
-    // distinct column).
-    const draftIds = rows
-      .filter((row) => row.status !== 'published')
-      .map((row) => row.id);
-    const liveValueById = new Map<string, unknown>();
-    if (draftIds.length > 0) {
-      const revisions =
-        await this.prisma.landingContentRevision.findMany({
-          where: { landingContentId: { in: draftIds } },
-          orderBy: [
-            { landingContentId: 'asc' },
-            { version: 'desc' },
-            { createdAt: 'desc' },
-          ],
-          distinct: ['landingContentId'],
-        });
-      for (const revision of revisions) {
-        liveValueById.set(revision.landingContentId, revision.value);
+      // One query for the live copy of every draft row: the newest
+      // revision per row (DISTINCT ON — orderBy must lead with the
+      // distinct column).
+      const draftIds = rows
+        .filter((row) => row.status !== 'published')
+        .map((row) => row.id);
+      liveValueById = new Map<string, unknown>();
+      if (draftIds.length > 0) {
+        const revisions =
+          await this.prisma.landingContentRevision.findMany({
+            where: { landingContentId: { in: draftIds } },
+            orderBy: [
+              { landingContentId: 'asc' },
+              { version: 'desc' },
+              { createdAt: 'desc' },
+            ],
+            distinct: ['landingContentId'],
+          });
+        for (const revision of revisions) {
+          liveValueById.set(revision.landingContentId, revision.value);
+        }
       }
     }
 
@@ -212,28 +365,37 @@ export class LandingContentService {
     updatedAt: string | null;
   }> {
     const section = `legal.${doc}`;
-    const rows = await this.prisma.landingContent.findMany({
-      where: { section, locale, isActive: true },
-      orderBy: [{ sortOrder: 'asc' }, { key: 'asc' }],
-      select: { id: true, key: true, value: true, status: true, updatedAt: true },
-    });
-    const draftIds = rows
-      .filter((row) => row.status !== 'published')
-      .map((row) => row.id);
-    const liveValueById = new Map<string, unknown>();
-    if (draftIds.length > 0) {
-      const revisions =
-        await this.prisma.landingContentRevision.findMany({
-          where: { landingContentId: { in: draftIds } },
-          orderBy: [
-            { landingContentId: 'asc' },
-            { version: 'desc' },
-            { createdAt: 'desc' },
-          ],
-          distinct: ['landingContentId'],
-        });
-      for (const revision of revisions) {
-        liveValueById.set(revision.landingContentId, revision.value);
+    let rows: any[];
+    let liveValueById: Map<string, unknown>;
+    if (this.readsEnabled()) {
+      ({ rows, liveValueById } = await this.platformDb!.withPlatform(
+        this.publicCtx(),
+        (tx) => publicLegalRows(tx, section, locale),
+      ));
+    } else {
+      rows = await this.prisma.landingContent.findMany({
+        where: { section, locale, isActive: true },
+        orderBy: [{ sortOrder: 'asc' }, { key: 'asc' }],
+        select: { id: true, key: true, value: true, status: true, updatedAt: true },
+      });
+      const draftIds = rows
+        .filter((row) => row.status !== 'published')
+        .map((row) => row.id);
+      liveValueById = new Map<string, unknown>();
+      if (draftIds.length > 0) {
+        const revisions =
+          await this.prisma.landingContentRevision.findMany({
+            where: { landingContentId: { in: draftIds } },
+            orderBy: [
+              { landingContentId: 'asc' },
+              { version: 'desc' },
+              { createdAt: 'desc' },
+            ],
+            distinct: ['landingContentId'],
+          });
+        for (const revision of revisions) {
+          liveValueById.set(revision.landingContentId, revision.value);
+        }
       }
     }
     const blocks: Record<string, unknown>[] = [];
@@ -280,7 +442,7 @@ export class LandingContentService {
    * visibility is locale-independent by design (single 'en' rows), so
    * a missing 'bn' row is expected, not a gap.
    */
-  async health(): Promise<{
+  async health(actor?: LandingContentActor): Promise<{
     sections: {
       section: string;
       total: number;
@@ -297,15 +459,19 @@ export class LandingContentService {
       missingBn: number;
     };
   }> {
-    const rows = await this.prisma.landingContent.findMany({
-      select: {
-        section: true,
-        key: true,
-        locale: true,
-        isActive: true,
-        status: true,
-      },
-    });
+    const rows = this.readsEnabled()
+      ? await this.platformDb!.withPlatform(this.operatorCtx(actor), (tx) =>
+          landingHealthRows(tx),
+        )
+      : await this.prisma.landingContent.findMany({
+          select: {
+            section: true,
+            key: true,
+            locale: true,
+            isActive: true,
+            status: true,
+          },
+        });
 
     const bySection = new Map<
       string,
@@ -376,14 +542,38 @@ export class LandingContentService {
     return { sections, totals };
   }
 
-  async list(query: {
-    page?: string;
-    limit?: string;
-    section?: string;
-    locale?: string;
-  }) {
+  async list(
+    query: {
+      page?: string;
+      limit?: string;
+      section?: string;
+      locale?: string;
+    },
+    actor?: LandingContentActor,
+  ) {
     const page = Math.max(1, Number(query.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(query.limit) || 50));
+    if (this.readsEnabled()) {
+      const { data, total } = await this.platformDb!.withPlatform(
+        this.operatorCtx(actor),
+        (tx) =>
+          listLandingContent(tx, {
+            page,
+            limit,
+            section: query.section,
+            locale: query.locale,
+          }),
+      );
+      return {
+        data,
+        meta: {
+          page,
+          limit,
+          total,
+          totalPages: Math.max(1, Math.ceil(total / limit)),
+        },
+      };
+    }
     const where: any = {};
     if (query.section && (LANDING_SECTIONS as readonly string[]).includes(query.section)) {
       where.section = query.section;
@@ -423,7 +613,50 @@ export class LandingContentService {
    * never live until an operator publishes it — the seed bypasses
    * this and inserts published rows directly.
    */
-  async create(dto: CreateLandingContentDto, actorId?: string) {
+  async create(
+    dto: CreateLandingContentDto,
+    actor?: LandingContentActor | string,
+  ) {
+    const actorId = typeof actor === 'string' ? actor : actor?.id;
+    if (this.writesEnabled()) {
+      try {
+        return await this.platformDb!.withPlatform(
+          this.writeCtx(actor),
+          (tx) =>
+            insertLandingContent(tx, {
+              section: dto.section,
+              key: dto.key,
+              locale: dto.locale,
+              value: dto.value,
+              sortOrder: dto.sortOrder ?? 0,
+              isActive: dto.isActive ?? true,
+              status: 'draft',
+              version: 1,
+            }),
+          {
+            audit: (row) => ({
+              action: 'landing-content.create',
+              entity: 'LandingContent',
+              entityId: row.id,
+              after: {
+                section: row.section,
+                key: row.key,
+                locale: row.locale,
+                status: row.status,
+                version: row.version,
+              },
+            }),
+          },
+        );
+      } catch (err: any) {
+        if (err?.code === 'P2002') {
+          throw new ConflictException(
+            'A landing content row already exists for this section, key and locale',
+          );
+        }
+        throw err;
+      }
+    }
     try {
       const row = await this.prisma.landingContent.create({
         data: {
@@ -473,8 +706,89 @@ export class LandingContentService {
   async update(
     id: string,
     dto: UpdateLandingContentDto,
-    actorId?: string,
+    actor?: LandingContentActor | string,
   ) {
+    const actorId = typeof actor === 'string' ? actor : actor?.id;
+    if (this.writesEnabled()) {
+      const { updated } = await this.platformDb!.withPlatform(
+        this.writeCtx(actor),
+        async (tx) => {
+          const before = await landingContentForUpdate(tx, id);
+          if (!before)
+            throw new NotFoundException('Landing content row not found');
+          if (dto.expectedVersion !== before.version) {
+            // 409 body identical to the Prisma path; thrown inside
+            // the tx so no audit row lands for a rejected edit.
+            const snapshot = await landingRevisionValueAtVersion(
+              tx,
+              before.id,
+              dto.expectedVersion,
+            );
+            const keys = new Set<string>();
+            const base = snapshot ? snapshot.value : dto.value;
+            if (base !== undefined) {
+              for (const key of changedTopLevelKeys(
+                base,
+                before.value,
+                before.key,
+              )) {
+                keys.add(key);
+              }
+            }
+            if (
+              dto.sortOrder !== undefined &&
+              dto.sortOrder !== before.sortOrder
+            ) {
+              keys.add('sortOrder');
+            }
+            if (dto.isActive !== undefined && dto.isActive !== before.isActive) {
+              keys.add('isActive');
+            }
+            throw new ConflictException({
+              statusCode: 409,
+              message: `This row was changed by someone else (now version ${before.version}). Load their version, or save again to overwrite it.`,
+              currentVersion: before.version,
+              changedKeys: [...keys].sort(),
+            });
+          }
+          const data: Record<string, unknown> = {};
+          if (dto.value !== undefined) data.value = dto.value;
+          if (dto.sortOrder !== undefined) data.sortOrder = dto.sortOrder;
+          if (dto.isActive !== undefined) data.isActive = dto.isActive;
+          await this.ensurePublishedSnapshotTx(tx, before);
+          const updated = await updateLandingContent(tx, id, {
+            ...data,
+            version: before.version + 1,
+            status: 'draft',
+          });
+          if (!updated)
+            throw new NotFoundException('Landing content row not found');
+          return { before, updated };
+        },
+        {
+          audit: ({ before, updated }) => ({
+            action: 'landing-content.update',
+            entity: 'LandingContent',
+            entityId: id,
+            before: {
+              value: before.value,
+              sortOrder: before.sortOrder,
+              isActive: before.isActive,
+              version: before.version,
+              status: before.status,
+            },
+            after: {
+              value: updated.value,
+              sortOrder: updated.sortOrder,
+              isActive: updated.isActive,
+              version: updated.version,
+              status: updated.status,
+            },
+          }),
+        },
+      );
+      return updated;
+    }
     const row = await this.prisma.landingContent.findUnique({
       where: { id },
     });
@@ -532,7 +846,71 @@ export class LandingContentService {
    * reported via `cachePurged` so the console can say so. Publishing
    * an already-published row is an idempotent no-op.
    */
-  async publish(id: string, actorId?: string) {
+  async publish(id: string, actor?: LandingContentActor | string) {
+    const actorId = typeof actor === 'string' ? actor : actor?.id;
+    if (this.writesEnabled()) {
+      let updated: LandingContentRow;
+      try {
+        ({ updated } = await this.platformDb!.withPlatform(
+          this.writeCtx(actor),
+          async (tx) => {
+            const before = await landingContentForUpdate(tx, id);
+            if (!before)
+              throw new NotFoundException('Landing content row not found');
+            if (before.status === 'published') {
+              throw new PublishNoopSignal(before);
+            }
+            const updated = await updateLandingContent(tx, id, {
+              status: 'published',
+            });
+            if (!updated)
+              throw new NotFoundException('Landing content row not found');
+            const existing = await landingRevisionValueAtVersion(
+              tx,
+              id,
+              before.version,
+            );
+            if (!existing) {
+              await insertLandingRevision(tx, {
+                landingContentId: id,
+                version: before.version,
+                value: before.value,
+                actorId: actorId ?? null,
+              });
+            }
+            return { before, updated };
+          },
+          {
+            audit: ({ before }) => ({
+              action: 'landing-content.publish',
+              entity: 'LandingContent',
+              entityId: id,
+              before: { status: before.status, version: before.version },
+              after: { status: 'published', version: before.version },
+            }),
+          },
+        ));
+      } catch (err) {
+        if (err instanceof PublishNoopSignal) {
+          return { ...err.row, cachePurged: false };
+        }
+        throw err;
+      }
+      // Cache purge is external HTTP: after commit, best-effort,
+      // exactly as the Prisma path (never inside the tx).
+      let cachePurged = false;
+      try {
+        await this.cache.purge();
+        cachePurged = true;
+      } catch (err) {
+        this.logger.warn(
+          `Publish ${id}: landing cache purge failed — content is live on the next revalidate: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      }
+      return { ...updated, cachePurged };
+    }
     const row = await this.prisma.landingContent.findUnique({
       where: { id },
     });
@@ -581,7 +959,17 @@ export class LandingContentService {
   }
 
   /** Revision snapshots for one row, newest first. */
-  async revisions(id: string) {
+  async revisions(id: string, actor?: LandingContentActor) {
+    if (this.readsEnabled()) {
+      const { exists, revisions } = await this.platformDb!.withPlatform(
+        this.operatorCtx(actor),
+        (tx) => landingRevisions(tx, id),
+      );
+      if (!exists) {
+        throw new NotFoundException('Landing content row not found');
+      }
+      return revisions;
+    }
     const row = await this.prisma.landingContent.findUnique({
       where: { id },
       select: { id: true },
@@ -601,7 +989,55 @@ export class LandingContentService {
    * published, its current live copy is snapshotted first so the
    * restore cannot lose it.
    */
-  async restore(id: string, revisionId: string, actorId?: string) {
+  async restore(
+    id: string,
+    revisionId: string,
+    actor?: LandingContentActor | string,
+  ) {
+    const actorId = typeof actor === 'string' ? actor : actor?.id;
+    if (this.writesEnabled()) {
+      const { updated } = await this.platformDb!.withPlatform(
+        this.writeCtx(actor),
+        async (tx) => {
+          const before = await landingContentForUpdate(tx, id);
+          if (!before)
+            throw new NotFoundException('Landing content row not found');
+          const revision = await landingRevisionById(tx, revisionId);
+          if (!revision || revision.landingContentId !== id) {
+            throw new NotFoundException('Revision not found');
+          }
+          await this.ensurePublishedSnapshotTx(tx, before);
+          const updated = await updateLandingContent(tx, id, {
+            value: revision.value,
+            version: before.version + 1,
+            status: 'draft',
+          });
+          if (!updated)
+            throw new NotFoundException('Landing content row not found');
+          return { before, revision, updated };
+        },
+        {
+          audit: ({ before, revision, updated }) => ({
+            action: 'landing-content.restore',
+            entity: 'LandingContent',
+            entityId: id,
+            before: {
+              value: before.value,
+              version: before.version,
+              status: before.status,
+            },
+            after: {
+              value: updated.value,
+              version: updated.version,
+              status: updated.status,
+              restoredFromRevision: revision.id,
+              restoredFromVersion: revision.version,
+            },
+          }),
+        },
+      );
+      return updated;
+    }
     const row = await this.prisma.landingContent.findUnique({
       where: { id },
     });
@@ -642,7 +1078,33 @@ export class LandingContentService {
     return updated;
   }
 
-  async delete(id: string, actorId?: string) {
+  async delete(id: string, actor?: LandingContentActor | string) {
+    const actorId = typeof actor === 'string' ? actor : actor?.id;
+    if (this.writesEnabled()) {
+      await this.platformDb!.withPlatform(
+        this.writeCtx(actor),
+        async (tx) => {
+          const before = await landingContentForUpdate(tx, id);
+          if (!before)
+            throw new NotFoundException('Landing content row not found');
+          await deleteLandingContent(tx, id);
+          return { before };
+        },
+        {
+          audit: ({ before }) => ({
+            action: 'landing-content.delete',
+            entity: 'LandingContent',
+            entityId: id,
+            before: {
+              section: before.section,
+              key: before.key,
+              locale: before.locale,
+            },
+          }),
+        },
+      );
+      return { deleted: true };
+    }
     const row = await this.prisma.landingContent.findUnique({
       where: { id },
     });

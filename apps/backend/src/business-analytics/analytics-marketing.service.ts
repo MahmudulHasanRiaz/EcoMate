@@ -22,8 +22,15 @@
  * Read-only over the marketing module: Prisma reads alone, no marketing
  * service calls, no writes, no behaviour changes there.
  */
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  BusinessAnalyticsDrizzleRepository,
+  selectBusinessAnalyticsReads,
+} from './business-analytics-drizzle.repository';
 import { CacheService } from '../cache/cache.service';
 import {
   resolveRevenueEvent,
@@ -652,7 +659,18 @@ export class AnalyticsMarketingService {
     private readonly prisma: PrismaService,
     private readonly filters: AnalyticsFilterService,
     private readonly cache: CacheService,
-  ) {}
+    // Drizzle read path (packet12-A, 'business-analytics.reads', flag-off).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new BusinessAnalyticsDrizzleRepository(database)
+      : undefined;
+  }
+  private readonly drizzleReads?: BusinessAnalyticsDrizzleRepository;
+  private drizzleRead() {
+    return selectBusinessAnalyticsReads(this.flags, this.drizzleReads);
+  }
 
   private costKpi(
     cost: MarketingPeriodCost,
@@ -711,7 +729,14 @@ export class AnalyticsMarketingService {
       ? await this.filters.resolveMarketingOrderIds(filters.marketingSource)
       : undefined;
     const where = this.filters.buildOrderWhere(filters, marketingOrderIds);
-    const rows: any[] = await this.prisma.order.findMany({
+    const d = this.drizzleRead();
+    const rows: any[] = await (d ? d.repository.orders(d.tenantId, recognisedCohortWhere(where, range, { includeLifetime: true }), {
+        scalars: ['id', 'subtotal', 'discount', 'discountType', 'timeline', 'customerId', 'customerPhone', 'guestPhone', 'salesChannel', 'salesChannelType', 'marketingChannel', 'trackingSessionId'],
+        statusName: true,
+        items: { fields: ['price', 'quantity'] },
+        dispatches: true,
+        attributionSlug: true,
+      }) : this.prisma.order.findMany({
       // Shared recognised cohort (Piece B) with lifetime history: the
       // segment split derives firstAt/lifetime from every recognised
       // order (see fetchRevenueCandidates' history use below), so the
@@ -753,16 +778,16 @@ export class AnalyticsMarketingService {
           },
         },
       },
-    });
+    })) as any;
     const tokens = rows
       .map((o) => o.trackingSessionId)
       .filter((t): t is string => !!t);
     const sessions: any[] =
       tokens.length > 0
-        ? await this.prisma.marketingSession.findMany({
+        ? await (d ? d.repository.sessionsByTokens(d.tenantId, tokens) : this.prisma.marketingSession.findMany({
             where: { sessionToken: { in: tokens } },
             select: { sessionToken: true, utmSource: true },
-          })
+          })) as any
         : [];
     const utmByToken = new Map(
       sessions.map((s) => [s.sessionToken, s.utmSource ?? null]),
@@ -850,16 +875,17 @@ export class AnalyticsMarketingService {
     // (count + sum) — the old `spendDate IS NULL` branch loaded every
     // undated row ever. The aggregate reproduces marketingPeriodCost's
     // (undatedRows, undatedAmount) exactly via synthetic rows.
+    const d = this.drizzleRead();
     const [datedConsumptions, undatedAgg, revenue] = await Promise.all([
-      this.prisma.marketingConsumption.findMany({
+      (d ? d.repository.consumptionsDated(d.tenantId, range.start, range.end, false) : this.prisma.marketingConsumption.findMany({
         where: { spendDate: { gte: range.start, lte: range.end } },
         select: { calculatedCost: true, spendDate: true },
-      }),
-      this.prisma.marketingConsumption.aggregate({
+      })) as any,
+      (d ? d.repository.consumptionUndatedAggregate(d.tenantId) : this.prisma.marketingConsumption.aggregate({
         where: { spendDate: null },
         _count: true,
         _sum: { calculatedCost: true },
-      }),
+      })) as any,
       this.fetchRevenueCandidates(ctx),
     ]);
     const consumptions = [
@@ -869,7 +895,7 @@ export class AnalyticsMarketingService {
         Number((undatedAgg as any)._sum?.calculatedCost ?? 0),
       ),
     ];
-    const allocations: any[] = await this.prisma.marketingCostAllocation.findMany({
+    const allocations: any[] = await (d ? d.repository.allocationsInRange(d.tenantId, range.start, range.end) : this.prisma.marketingCostAllocation.findMany({
       where: {
         calculatedAt: { gte: range.start, lte: range.end },
         order: { trashedAt: null },
@@ -892,7 +918,7 @@ export class AnalyticsMarketingService {
           },
         },
       },
-    });
+    })) as any;
 
     const cost = computeMarketingCost(
       consumptions.map((c: any) => ({
@@ -1004,9 +1030,10 @@ export class AnalyticsMarketingService {
     const ctx = this.filters.resolveContext(query);
     const { range } = ctx;
 
+    const d = this.drizzleRead();
     const [campaignInsights, adSetInsights, adInsights, attributions, datedConsumptions, undatedByCampaignAgg] =
       await Promise.all([
-        this.prisma.marketingCampaignInsight.findMany({
+        (d ? d.repository.insights(d.tenantId, 'campaign', range.start, range.end) : this.prisma.marketingCampaignInsight.findMany({
           where: { date: { gte: range.start, lte: range.end } },
           select: {
             campaignId: true,
@@ -1016,8 +1043,8 @@ export class AnalyticsMarketingService {
             purchases: true,
             purchaseValue: true,
           },
-        }),
-        this.prisma.marketingAdSetInsight.findMany({
+        })) as any,
+        (d ? d.repository.insights(d.tenantId, 'adSet', range.start, range.end) : this.prisma.marketingAdSetInsight.findMany({
           where: { date: { gte: range.start, lte: range.end } },
           select: {
             adSetId: true,
@@ -1027,8 +1054,8 @@ export class AnalyticsMarketingService {
             purchases: true,
             purchaseValue: true,
           },
-        }),
-        this.prisma.marketingAdInsight.findMany({
+        })) as any,
+        (d ? d.repository.insights(d.tenantId, 'ad', range.start, range.end) : this.prisma.marketingAdInsight.findMany({
           where: { date: { gte: range.start, lte: range.end } },
           select: {
             adId: true,
@@ -1038,8 +1065,8 @@ export class AnalyticsMarketingService {
             purchases: true,
             purchaseValue: true,
           },
-        }),
-        this.prisma.orderAttribution.findMany({
+        })) as any,
+        (d ? d.repository.attributionsInRange(d.tenantId, range.start, range.end) : this.prisma.orderAttribution.findMany({
           where: {
             order: { createdAt: { gte: range.start, lte: range.end }, trashedAt: null },
           },
@@ -1049,21 +1076,21 @@ export class AnalyticsMarketingService {
             adId: true,
             order: { select: { total: true } },
           },
-        }),
-        this.prisma.marketingConsumption.findMany({
+        })) as any,
+        (d ? d.repository.consumptionsDated(d.tenantId, range.start, range.end, true) : this.prisma.marketingConsumption.findMany({
           // Dated rows only; undated rows arrive as one groupBy below.
           where: { spendDate: { gte: range.start, lte: range.end } },
           select: { campaignId: true, calculatedCost: true, spendDate: true },
-        }),
+        })) as any,
         // Undated rows per campaign (count + sum) — one groupBy instead
         // of every undated row ever; the synthetic rows below reproduce
         // the per-campaign (rows, amount) exactly.
-        this.prisma.marketingConsumption.groupBy({
+        (d ? d.repository.consumptionByCampaign(d.tenantId, true) : this.prisma.marketingConsumption.groupBy({
           by: ['campaignId'],
           where: { spendDate: null },
           _count: true,
           _sum: { calculatedCost: true },
-        }),
+        })) as any,
       ]);
     // Dated rows + synthetic undated rows per campaign (one row carrying
     // the campaign's undated sum, count-1 zero rows keeping the row count
@@ -1086,7 +1113,7 @@ export class AnalyticsMarketingService {
 
     const campaigns: any[] =
       campaignIds.size > 0
-        ? await this.prisma.marketingCampaign.findMany({
+        ? await (d ? d.repository.campaignsByIds(d.tenantId, [...campaignIds]) : this.prisma.marketingCampaign.findMany({
             where: { id: { in: [...campaignIds] } },
             select: {
               id: true,
@@ -1111,7 +1138,7 @@ export class AnalyticsMarketingService {
                 },
               },
             },
-          })
+          })) as any
         : [];
 
     const pnlCostByCampaign: Record<string, number> = {};
@@ -1228,7 +1255,12 @@ export class AnalyticsMarketingService {
     const ctx = this.filters.resolveContext(query);
     const { page, pageSize } = marketingPagination(query);
 
-    const [total, rows, totalAgg] = await Promise.all([
+    const d = this.drizzleRead();
+    const [total, rows, totalAgg]: any[] = d
+      ? await d.repository
+          .consumptionUndatedList(d.tenantId, (page - 1) * pageSize, pageSize)
+          .then((r) => [r.total, r.rows, r.totalAgg])
+      : await Promise.all([
       this.prisma.marketingConsumption.count({ where: { spendDate: null } }),
       this.prisma.marketingConsumption.findMany({
         where: { spendDate: null },

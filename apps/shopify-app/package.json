@@ -1,14 +1,14 @@
 {
-  "description": "EcoMate Shopify app: web pixel tracking, checkout guards, attribution, incomplete capture. Custom app first, public-ready structure.",
+  "description": "EcoMate Shopify app (public App Store target): COD popup/native, thank-you/order-status block, web pixel tracking, checkout guards, attribution, incomplete capture, embedded home, durable encrypted shop registry.",
   "engines": {
     "node": ">=20"
   },
   "name": "@ecomate/shopify-app",
   "private": true,
   "scripts": {
-    "check": "node --check app/server.mjs && for f in app/lib/*.mjs extensions/web-pixel/src/index.js extensions/checkout-validation/src/run.js extensions/payment-customization/src/run.js extensions/theme-app-extension/assets/attribution.js; do node --check \"$f\" || exit 1; done",
+    "check": "node --check app/server.mjs && for f in app/lib/*.mjs extensions/web-pixel/src/index.js extensions/checkout-validation/src/run.js extensions/payment-customization/src/run.js extensions/theme-app-extension/assets/attribution.js extensions/theme-app-extension/assets/cod-popup.js extensions/thankyou-order-status/src/model.js; do node --check \"$f\" || exit 1; done",
     "start": "node app/server.mjs",
-    "test": "node --test tests/app.test.mjs"
+    "test": "node --test tests/app.test.mjs tests/cod.test.mjs tests/thankyou-admin.test.mjs tests/tracking.test.mjs"
   },
   "type": "module",
   "version": "0.1.0"

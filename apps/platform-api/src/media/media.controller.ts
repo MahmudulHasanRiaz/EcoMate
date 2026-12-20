@@ -50,6 +50,7 @@ export class MediaController {
   @Get()
   @Roles(...READ_ROLES)
   list(
+    @CurrentPlatformUser() user: { id: string; role: string } | undefined,
     @Query('q') q?: string,
     @Query('kind') kind?: string,
     @Query('folder') folder?: string,
@@ -57,45 +58,55 @@ export class MediaController {
     @Query('limit') limit?: string,
     @Query('offset') offset?: string,
   ) {
-    return this.media.list({
-      q,
-      kind,
-      folder,
-      mimes: mime ? mime.split(',') : undefined,
-      limit: limit === undefined ? undefined : Number(limit),
-      offset: offset === undefined ? undefined : Number(offset),
-    });
+    return this.media.list(
+      {
+        q,
+        kind,
+        folder,
+        mimes: mime ? mime.split(',') : undefined,
+        limit: limit === undefined ? undefined : Number(limit),
+        offset: offset === undefined ? undefined : Number(offset),
+      },
+      user,
+    );
   }
 
   // NOTE: 'folders', 'stats' and 'storage' must be declared BEFORE
   // ':id' or they match the :id route and fail the UUID pipe.
   @Get('folders')
   @Roles(...READ_ROLES)
-  folders() {
-    return this.media.listFolders();
+  folders(
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.media.listFolders(user);
   }
 
   @Get('stats')
   @Roles(...READ_ROLES)
-  stats() {
-    return this.media.stats();
+  stats(@CurrentPlatformUser() user?: { id: string; role: string }) {
+    return this.media.stats(user);
   }
 
   @Get('storage')
   @Roles(...READ_ROLES)
-  storageSettings() {
-    return this.storage.getSettings();
+  storageSettings(
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.storage.getSettings(user);
   }
 
   @Put('storage')
   @Roles('SUPERADMIN')
   async updateStorageSettings(
     @Body() dto: UpdateStorageSettingsDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    const before = await this.storage.getSettings();
-    const after = await this.storage.updateSettings(dto);
-    await this.audit.record({
+    // Before-snapshot under the operator identity when present
+    // (Packet33-C; actorless fell back to SYSTEM media-storage).
+    const before = await this.storage.getSettings(user);
+    const { audited, ...after } = await this.storage.updateSettings(dto, user);
+    // SQL path already audited in-tx (D1) — never double-audit.
+    if (!audited) await this.audit.record({
       actorId: user?.id,
       action: 'media.storage.updated',
       entity: 'MediaStorageSettings',
@@ -108,14 +119,20 @@ export class MediaController {
 
   @Get(':id')
   @Roles(...READ_ROLES)
-  detail(@Param('id', ParseUUIDPipe) id: string) {
-    return this.media.detail(id);
+  detail(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.media.detail(id, user);
   }
 
   @Get(':id/usage')
   @Roles(...READ_ROLES)
-  usage(@Param('id', ParseUUIDPipe) id: string) {
-    return this.media.usage(id);
+  usage(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.media.usage(id, user);
   }
 
   @Post()
@@ -124,7 +141,7 @@ export class MediaController {
     @Req() req: FastifyRequest,
     @Query('folder') folder?: string,
     @Query('tags') tags?: string,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     const file = await req.file();
     if (!file) {
@@ -140,6 +157,7 @@ export class MediaController {
         tags: tags ? tags.split(',') : undefined,
       },
       user?.id ?? null,
+      user,
     );
   }
 
@@ -152,9 +170,9 @@ export class MediaController {
   @Roles('SUPERADMIN', 'BILLING')
   importFromUrl(
     @Body() dto: ImportMediaUrlDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.media.importFromUrl(dto, user?.id ?? null);
+    return this.media.importFromUrl(dto, user?.id ?? null, user);
   }
 
   @Patch(':id/rename')
@@ -162,9 +180,9 @@ export class MediaController {
   rename(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: RenameMediaDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.media.rename(id, dto.originalFilename, user?.id);
+    return this.media.rename(id, dto.originalFilename, user?.id, user);
   }
 
   @Patch(':id/move')
@@ -172,9 +190,9 @@ export class MediaController {
   move(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: MoveMediaDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.media.move(id, dto.folder, user?.id);
+    return this.media.move(id, dto.folder, user?.id, user);
   }
 
   @Patch(':id/tags')
@@ -182,9 +200,9 @@ export class MediaController {
   updateTags(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateMediaTagsDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.media.setTags(id, dto.tags, user?.id);
+    return this.media.setTags(id, dto.tags, user?.id, user);
   }
 
   @Delete(':id')
@@ -192,9 +210,9 @@ export class MediaController {
   @Roles('SUPERADMIN', 'BILLING')
   async remove(
     @Param('id', ParseUUIDPipe) id: string,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    await this.media.delete(id, user?.id);
+    await this.media.delete(id, user?.id, user);
     return { deleted: true };
   }
 }

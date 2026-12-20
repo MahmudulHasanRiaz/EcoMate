@@ -52,6 +52,32 @@ export function isLeadOverdue(
   return !Number.isNaN(due.getTime()) && due.getTime() < now.getTime();
 }
 
+/**
+ * Claim lock (D5), client mirror of the API rule: a claim is live
+ * only while unexpired (90s window, heartbeat-extended). The server
+ * already presents expired claims as null, but a list row can age
+ * past expiry on screen — this check keeps the holder chip honest.
+ * `now` is injectable for tests.
+ */
+export function isLeadClaimActive(
+  lead: { claimedById?: string | null; claimExpiresAt?: string | null },
+  now: Date = new Date(),
+): boolean {
+  if (!lead.claimedById || !lead.claimExpiresAt) return false;
+  const expires = new Date(lead.claimExpiresAt);
+  return !Number.isNaN(expires.getTime()) && expires.getTime() > now.getTime();
+}
+
+/** Holder initials for the claim avatar tile (name only, D5). */
+export function leadHolderInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return '?';
+  return parts
+    .slice(0, 2)
+    .map((part) => part[0]!.toUpperCase())
+    .join('');
+}
+
 export function leadStatusLabel(status: string): string {
   return (
     (LEAD_STATUS_LABELS as Record<string, string>)[status] ?? status

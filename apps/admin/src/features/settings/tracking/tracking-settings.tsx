@@ -19,6 +19,20 @@ import { OrderSourcePolicy } from './order-source-policy'
 import { PageInfo } from '@/components/page-info'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
 
+// Google Ads pre-purchase conversion labels, one tenant setting per
+// event (tracking_google_ads_label_*). These are NOT the Purchase
+// label: EcoMate sends Purchase itself, and a pre-purchase field
+// holding a copy of the Purchase label is dropped server-side.
+// Blank = that event has no Google Ads conversion (inert).
+export const GOOGLE_ADS_LABEL_FIELDS = [
+  { event: 'page_view', label: 'Page View', key: 'tracking_google_ads_label_page_view' },
+  { event: 'view_content', label: 'View Content', key: 'tracking_google_ads_label_view_content' },
+  { event: 'add_to_cart', label: 'Add to Cart', key: 'tracking_google_ads_label_add_to_cart' },
+  { event: 'initiate_checkout', label: 'Initiate Checkout', key: 'tracking_google_ads_label_initiate_checkout' },
+  { event: 'add_payment_info', label: 'Add Payment Info', key: 'tracking_google_ads_label_add_payment_info' },
+  { event: 'search', label: 'Search', key: 'tracking_google_ads_label_search' },
+] as const
+
 export function TrackingSettings() {
   const queryClient = useQueryClient()
   const { data: settings, isLoading } = useQuery({
@@ -51,6 +65,7 @@ export function TrackingSettings() {
   const [consentRequired, setConsentRequired] = useState(false)
   const [clarityEnabled, setClarityEnabled] = useState(false)
   const [clarityProjectId, setClarityProjectId] = useState('')
+  const [googleAdsLabels, setGoogleAdsLabels] = useState<Record<string, string>>({})
   // Paid-feature gating: every provider is a separate Tracking feature
   // (Meta/TikTok/GA4/Clarity). Fail closed — a platform the plan does
   // not include is hidden entirely, including while entitlements load
@@ -59,13 +74,16 @@ export function TrackingSettings() {
   const showTiktok = useEntitlementsStore((s) => s.hasFeature('integration_tiktok'))
   const showGa4 = useEntitlementsStore((s) => s.hasFeature('integration_ga4'))
   const showClarity = useEntitlementsStore((s) => s.hasFeature('integration_clarity'))
+  const showGoogleAds = useEntitlementsStore((s) => s.hasFeature('integration_google_ads'))
   const firstProviderTab = showMeta
     ? 'meta'
     : showTiktok
       ? 'tiktok'
       : showGa4
         ? 'ga4'
-        : 'clarity'
+        : showGoogleAds
+          ? 'google-ads'
+          : 'clarity'
   // Step 3 — the destination array is edited as a raw JSON string by the card and
   // written back verbatim (the server validates it).
   const [metaDestinations, setMetaDestinations] = useState('')
@@ -95,6 +113,11 @@ export function TrackingSettings() {
       setClarityEnabled(settings.tracking_clarity_enabled === 'true')
       setClarityProjectId(settings.tracking_clarity_project_id || '')
       setMetaDestinations(settings.tracking_meta_destinations || '')
+      setGoogleAdsLabels(
+        Object.fromEntries(
+          GOOGLE_ADS_LABEL_FIELDS.map((f) => [f.key, settings[f.key] || '']),
+        ),
+      )
     }
   }, [settings])
 
@@ -124,6 +147,22 @@ export function TrackingSettings() {
       toast.error('Enter a valid Microsoft Clarity Project ID');
       return;
     }
+    if (showGoogleAds) {
+      for (const field of GOOGLE_ADS_LABEL_FIELDS) {
+        const value = (googleAdsLabels[field.key] || '').trim()
+        if (value && !/^[A-Za-z0-9_-]{1,128}$/.test(value)) {
+          toast.error(`Enter a valid Google Ads ${field.label} conversion label`);
+          return;
+        }
+        // The Purchase label must never sit in a pre-purchase field
+        // (the server drops it anyway; say so instead of saving junk).
+        const purchaseLabel = (settings?.tracking_google_ads_conversion_label || '').trim()
+        if (value && purchaseLabel && value === purchaseLabel) {
+          toast.error(`The Google Ads ${field.label} label must not be the Purchase conversion label`);
+          return;
+        }
+      }
+    }
     const updates = [
       { key: 'tracking_meta_enabled', value: String(metaEnabled) },
       { key: 'tracking_meta_purchase_mode', value: metaPurchaseMode },
@@ -144,6 +183,10 @@ export function TrackingSettings() {
       { key: 'tracking_consent_required', value: String(consentRequired) },
       { key: 'tracking_clarity_enabled', value: String(clarityEnabled) },
       { key: 'tracking_clarity_project_id', value: clarityProjectId.trim() },
+      ...GOOGLE_ADS_LABEL_FIELDS.map((f) => ({
+        key: f.key,
+        value: (googleAdsLabels[f.key] || '').trim(),
+      })),
     ]
 
     const entitledUpdates = updates.filter((u) => {
@@ -151,6 +194,7 @@ export function TrackingSettings() {
       if (u.key.startsWith('tracking_tiktok_')) return showTiktok
       if (u.key.startsWith('tracking_ga4_')) return showGa4
       if (u.key.startsWith('tracking_clarity_')) return showClarity
+      if (u.key.startsWith('tracking_google_ads_')) return showGoogleAds
       return true
     })
 
@@ -207,7 +251,7 @@ export function TrackingSettings() {
 
       {/* Provider navigation — one provider's configuration visible at a time. */}
       <Tabs defaultValue={firstProviderTab} className='w-full'>
-        <TabsList className='grid w-full grid-cols-2 sm:w-auto sm:min-w-[24rem] sm:grid-cols-4' aria-label='Tracking providers'>
+        <TabsList className='grid w-full grid-cols-2 sm:w-auto sm:min-w-[30rem] sm:grid-cols-5' aria-label='Tracking providers'>
           {showMeta && (
             <TabsTrigger value='meta' className='gap-2'>
               <span className={metaEnabled ? 'h-1.5 w-1.5 rounded-full bg-emerald-500' : 'h-1.5 w-1.5 rounded-full bg-muted-foreground/40'} aria-hidden />
@@ -224,6 +268,12 @@ export function TrackingSettings() {
             <TabsTrigger value='ga4' className='gap-2'>
               <span className={ga4Enabled ? 'h-1.5 w-1.5 rounded-full bg-emerald-500' : 'h-1.5 w-1.5 rounded-full bg-muted-foreground/40'} aria-hidden />
               GA4
+            </TabsTrigger>
+          )}
+          {showGoogleAds && (
+            <TabsTrigger value='google-ads' className='gap-2'>
+              <span className={GOOGLE_ADS_LABEL_FIELDS.some((f) => (googleAdsLabels[f.key] || '').trim()) ? 'h-1.5 w-1.5 rounded-full bg-emerald-500' : 'h-1.5 w-1.5 rounded-full bg-muted-foreground/40'} aria-hidden />
+              Google Ads
             </TabsTrigger>
           )}
           {showClarity && (
@@ -403,6 +453,50 @@ export function TrackingSettings() {
               >
                 GA4 setup guide <ExternalLink className='h-3 w-3' />
               </a>
+            </CardContent>
+          </Card>
+        </TabsContent>
+        )}
+
+        {/* Google Ads — per-event PRE-PURCHASE conversion labels only.
+            No on/off flag exists server-side: entitled + a configured
+            conversion id is the enabled state, and each label below
+            independently enables its event's site beacon. The
+            Purchase conversion label is separate and EcoMate-sent;
+            it is never entered or fired here. */}
+        {showGoogleAds && (
+        <TabsContent value='google-ads' className='mt-6 space-y-6'>
+          <Card className='overflow-hidden border-none shadow-md bg-gradient-to-br from-background to-muted/20'>
+            <CardHeader className='pb-4'>
+              <h3 className='text-xl leading-none font-semibold'>Google Ads</h3>
+              <CardDescription>
+                Pre-purchase conversion labels, one per event. Leave a field
+                empty to keep that event off. Do not paste the Purchase
+                conversion label here — EcoMate sends Purchase itself.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className='space-y-4'>
+              <div className='grid gap-4 sm:grid-cols-2'>
+                {GOOGLE_ADS_LABEL_FIELDS.map((field) => (
+                  <div key={field.key} className='space-y-2'>
+                    <Label htmlFor={`google-ads-label-${field.event}`}>
+                      {field.label} conversion label
+                    </Label>
+                    <Input
+                      id={`google-ads-label-${field.event}`}
+                      value={googleAdsLabels[field.key] || ''}
+                      onChange={e => setGoogleAdsLabels((prev) => ({ ...prev, [field.key]: e.target.value }))}
+                      placeholder='Conversion label'
+                      className='bg-background/50'
+                    />
+                  </div>
+                ))}
+              </div>
+              <p className='text-xs text-muted-foreground'>
+                Google Ads → Goals → Conversions: create one conversion action
+                per event and paste its label (the part after the slash in the
+                event snippet) into the matching field.
+              </p>
             </CardContent>
           </Card>
         </TabsContent>

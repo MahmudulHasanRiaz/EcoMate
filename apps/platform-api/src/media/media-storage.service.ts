@@ -1,5 +1,30 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PLATFORM_CLOSURE_REGISTRY,
+  PLATFORM_PURPOSE_SYSTEM_JOBS,
+  PlatformDatabaseService,
+  mintOperatorContext,
+  mintSystemContext,
+  type PlatformClosureKey,
+  type PlatformPurpose,
+  type PlatformRole,
+} from '../database';
 import { PlatformPrismaService } from '../prisma/prisma.service';
+import { storedMediaSettings, upsertMediaSettings } from './media.drizzle';
+import type { MediaActor } from './media.service';
+
+// See media.service.ts: coordinator registers 'media.reads' /
+// 'media.read' + env companions together; until then Prisma.
+const MEDIA_READS_CLOSURE = 'media.reads' as PlatformClosureKey;
+const MEDIA_READ_PURPOSE = 'media.read' as PlatformPurpose;
+// P4-C media.writes: see media.service.ts coordinator note.
+// Storage-settings upsert is a jsonb merge — unknown stored keys
+// (credential-adjacent strays) stay in the DB, never selected.
+const MEDIA_WRITES_CLOSURE = 'media.writes' as PlatformClosureKey;
+const MEDIA_WRITE_PURPOSE = 'media.write' as PlatformPurpose;
 import { MAX_MEDIA_BYTES } from './media-validation';
 import { LocalStorageDriver } from './storage/local-storage.driver';
 import { R2StorageDriver } from './storage/r2-storage.driver';
@@ -76,14 +101,67 @@ export function normalizePublicBaseUrl(baseUrl: string): string {
 export class MediaStorageService {
   private readonly logger = new Logger(MediaStorageService.name);
 
-  constructor(private readonly prisma: PlatformPrismaService) {}
+  constructor(
+    private readonly prisma: PlatformPrismaService,
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
+  ) {}
 
-  private async loadStored(): Promise<StoredMediaSettings> {
+  private readsEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags &&
+      MEDIA_READS_CLOSURE in PLATFORM_CLOSURE_REGISTRY &&
+      this.closureFlags.isEnabled(MEDIA_READS_CLOSURE)
+    );
+  }
+
+  private writesEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags &&
+      MEDIA_WRITES_CLOSURE in PLATFORM_CLOSURE_REGISTRY &&
+      this.closureFlags.isEnabled(MEDIA_WRITES_CLOSURE)
+    );
+  }
+
+  private async prismaLoadStored(): Promise<StoredMediaSettings> {
     try {
       const row = await this.prisma.platformSetting.findUnique({
         where: { key: MEDIA_SETTING_KEY },
       });
       return isRecord(row?.value) ? (row.value as StoredMediaSettings) : {};
+    } catch (err) {
+      this.logger.warn(
+        `PlatformSetting.${MEDIA_SETTING_KEY} unavailable; using defaults: ${(err as Error).message}`,
+      );
+      return {};
+    }
+  }
+
+  private async loadStoredDrizzle(
+    actor?: MediaActor,
+  ): Promise<StoredMediaSettings> {
+    try {
+      return await this.platformDb!.withPlatform(
+        actor
+          ? mintOperatorContext({
+              operatorId: actor.id,
+              role: actor.role as PlatformRole,
+              purpose: MEDIA_READ_PURPOSE,
+              operationClass: 'read',
+            })
+          : mintSystemContext({
+              job: 'media-storage',
+              purpose: MEDIA_READ_PURPOSE,
+              operationClass: 'read',
+            }),
+        (tx) => storedMediaSettings(tx, MEDIA_SETTING_KEY),
+      );
     } catch (err) {
       this.logger.warn(
         `PlatformSetting.${MEDIA_SETTING_KEY} unavailable; using defaults: ${(err as Error).message}`,
@@ -111,9 +189,29 @@ export class MediaStorageService {
     return '';
   }
 
-  /** Effective storage settings (env overrides + stored setting + defaults). */
-  async getSettings(): Promise<MediaStorageSettings> {
-    const stored = await this.loadStored();
+  /**
+   * Effective storage settings (env overrides + stored setting +
+   * defaults). P10-D shared pre-read sweep: the read dual-paths
+   * under media.reads with operator identity when threaded and
+   * SYSTEM identity otherwise (resolveDriver has no operator);
+   * storedMediaSettings selects driver/localPath only, so no
+   * credential-adjacent stray key is ever pulled into the
+   * process. The updateSettings Prisma-fallback MERGE read
+   * stays Prisma-pinned: it spreads the stored JSON, and
+   * dropping unknown keys there would delete them on upsert.
+   * The fail-soft contract (unavailable -> defaults) is
+   * preserved on both paths.
+   */
+  async getSettings(actor?: MediaActor): Promise<MediaStorageSettings> {
+    const stored = this.readsEnabled()
+      ? await this.loadStoredDrizzle(actor)
+      : await this.prismaLoadStored();
+    return this.effectiveSettings(stored);
+  }
+
+  private effectiveSettings(
+    stored: StoredMediaSettings,
+  ): MediaStorageSettings {
     const envDriver = process.env.MEDIA_STORAGE_DRIVER?.trim().toLowerCase();
     const driver: StorageDriverName =
       isStorageDriverName(envDriver)
@@ -143,11 +241,73 @@ export class MediaStorageService {
     };
   }
 
-  async updateSettings(input: {
-    driver?: StorageDriverName;
-    localPath?: string | null;
-  }): Promise<MediaStorageSettings> {
-    const stored = await this.loadStored();
+  /**
+   * SQL path (media.writes, actor present): jsonb-merge upsert +
+   * in-tx audit (D1); returns audited:true so the controller does
+   * not double-audit. Prisma path unchanged (controller audits).
+   */
+  async updateSettings(
+    input: {
+      driver?: StorageDriverName;
+      localPath?: string | null;
+    },
+    actor?: MediaActor,
+  ): Promise<MediaStorageSettings & { audited?: boolean }> {
+    // Packet34-D: actorless merge leg, registration-guarded. The
+    // jsonb merge itself is converted (unknown stored keys stay
+    // in the DB, never selected); the only residue was identity.
+    // It engages ONLY if the coordinator registers the exact
+    // 'media-storage' system job for media.write (attribution
+    // decision is theirs — packet33 adjudication); until then
+    // actorless stays Prisma, never a mint throw and never
+    // SYSTEM attribution by default.
+    const systemMerge =
+      !actor &&
+      this.writesEnabled() &&
+      (
+        PLATFORM_PURPOSE_SYSTEM_JOBS[MEDIA_WRITE_PURPOSE] as
+          | readonly string[]
+          | undefined
+      )?.includes('media-storage');
+    if ((actor && this.writesEnabled()) || systemMerge) {
+      const result = await this.platformDb!.withPlatform(
+        actor
+          ? mintOperatorContext({
+              operatorId: actor.id,
+              role: actor.role as PlatformRole,
+              purpose: MEDIA_WRITE_PURPOSE,
+              operationClass: 'write',
+            })
+          : mintSystemContext({
+              job: 'media-storage',
+              purpose: MEDIA_WRITE_PURPOSE,
+              operationClass: 'write',
+            }),
+        (tx) =>
+          upsertMediaSettings(tx, MEDIA_SETTING_KEY, {
+            driver: input.driver,
+            localPath:
+              input.localPath === undefined || input.localPath === null
+                ? input.localPath
+                : input.localPath.trim(),
+          }),
+        {
+          audit: (r) => {
+            const before = this.effectiveSettings(r.before);
+            const after = this.effectiveSettings(r.after);
+            return {
+              action: 'media.storage.updated',
+              entity: 'MediaStorageSettings',
+              entityId: 'media',
+              before: { driver: before.driver, localPath: before.localPath },
+              after: { driver: after.driver, localPath: after.localPath },
+            };
+          },
+        },
+      );
+      return { ...this.effectiveSettings(result.after), audited: true };
+    }
+    const stored = await this.prismaLoadStored();
     const next: StoredMediaSettings = { ...stored };
     if (input.driver !== undefined) next.driver = input.driver;
     if (input.localPath !== undefined) {

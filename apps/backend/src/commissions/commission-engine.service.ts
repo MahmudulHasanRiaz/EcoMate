@@ -1,7 +1,11 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { CompensationExpenseService } from '../expenses/compensation-expense.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { commissionsEngineDrizzle } from './commission-engine-drizzle.repository';
 import {
   calculateCommission,
   periodKeyFor,
@@ -68,6 +72,8 @@ export class CommissionEngineService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly compensation: CompensationExpenseService,
+    @Optional() @Inject(DATABASE_SERVICE) private database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
   ) {}
 
   /**
@@ -81,6 +87,19 @@ export class CommissionEngineService {
     input: RecordTransitionInput,
     tx?: Prisma.TransactionClient,
   ): Promise<QualificationOutcome> {
+    // packet22-D 'commissions.engine' (flag OFF): whole closure in
+    // one withTenant tx. A caller-supplied Prisma tx stays Prisma —
+    // never split a logical transaction across pools. The live
+    // caller (orders updateStatus) passes no tx, post-commit.
+    if (!tx) {
+      const drizzle = commissionsEngineDrizzle(this.database, this.flags);
+      if (drizzle) {
+        const { warnings, ...outcome } =
+          await drizzle.repository.recordTransition(drizzle.tenantId, input);
+        for (const warning of warnings) this.logger.warn(warning);
+        return outcome;
+      }
+    }
     const client = tx ?? this.prisma;
     const occurredAt = input.occurredAt ?? new Date();
     const actorIsSystem = input.actorUserId === SYSTEM_ACTOR_USER_ID;
@@ -470,6 +489,16 @@ export class CommissionEngineService {
    * paying from zero when the engine is switched on mid-month.
    */
   async reconcileThresholdCounters(employeeId: string, purpose: string, period: ThresholdPeriod, upTo: Date): Promise<number> {
+    const drizzle = commissionsEngineDrizzle(this.database, this.flags);
+    if (drizzle) {
+      return drizzle.repository.reconcileThresholdCounters(
+        drizzle.tenantId,
+        employeeId,
+        purpose,
+        period,
+        upTo,
+      );
+    }
     const rows = await this.prisma.commissionLedgerV2.findMany({
       where: { employeeId, purpose, qualifiedAt: { lte: upTo } },
       select: { qualifiedAt: true },

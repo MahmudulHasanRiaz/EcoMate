@@ -14,8 +14,15 @@
  * (Dispatch.deliveredAt fallback); returns → return transition; refunds →
  * processedAt ?? createdAt. Undated deliveries never enter any bucket.
  */
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  BusinessAnalyticsDrizzleRepository,
+  selectBusinessAnalyticsReads,
+} from './business-analytics-drizzle.repository';
 import { CacheService } from '../cache/cache.service';
 import {
   resolveRevenueEvent,
@@ -193,7 +200,12 @@ export function bucketEdges(
     }
     return edges;
   }
-  const step = granularity === 'hour' ? HOUR_MS : granularity === 'day' ? DAY_MS : 7 * DAY_MS;
+  const step =
+    granularity === 'hour'
+      ? HOUR_MS
+      : granularity === 'day'
+        ? DAY_MS
+        : 7 * DAY_MS;
   // Day buckets align to Dhaka midnights; hour/week anchor at range start.
   let cursor =
     granularity === 'day'
@@ -224,7 +236,9 @@ export function fittingGranularity(
   const order: Granularity[] = ['hour', 'day', 'week', 'month'];
   let idx = order.indexOf(requested);
   while (idx < order.length - 1) {
-    if (bucketEdges(start, end, order[idx]).length <= OVERVIEW_TREND_BUCKET_CAP) {
+    if (
+      bucketEdges(start, end, order[idx]).length <= OVERVIEW_TREND_BUCKET_CAP
+    ) {
       return order[idx];
     }
     idx += 1;
@@ -248,7 +262,18 @@ export class AnalyticsOverviewService {
     private readonly pnlService: AnalyticsPnlService,
     private readonly fulfillmentService: AnalyticsFulfillmentService,
     private readonly cache: CacheService,
-  ) {}
+    // Drizzle read path (packet12-A, 'business-analytics.reads', flag-off).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new BusinessAnalyticsDrizzleRepository(database)
+      : undefined;
+  }
+  private readonly drizzleReads?: BusinessAnalyticsDrizzleRepository;
+  private drizzleRead() {
+    return selectBusinessAnalyticsReads(this.flags, this.drizzleReads);
+  }
 
   async getOverview(query: AnalyticsFilterDto): Promise<OverviewResponse> {
     const key = analyticsCacheKey('overview', query);
@@ -257,7 +282,11 @@ export class AnalyticsOverviewService {
     const ctx = this.filters.resolveContext(query);
     const { range, filters } = ctx;
     const granularity = query.granularity ?? range.granularity;
-    const effectiveGranularity = fittingGranularity(range.start, range.end, granularity);
+    const effectiveGranularity = fittingGranularity(
+      range.start,
+      range.end,
+      granularity,
+    );
     const marketingOrderIds = filters.marketingSource
       ? await this.filters.resolveMarketingOrderIds(filters.marketingSource)
       : undefined;
@@ -274,111 +303,228 @@ export class AnalyticsOverviewService {
     // orders from prevStart), while the strip counts the current range
     // only (stripRange). Booked + cash still span the comparison window,
     // mapped once and sliced to the current range for the P&L share.
+    const d = this.drizzleRead();
     const [orders, booked, cash] = await Promise.all([
-      this.prisma.order.findMany({
-        where: recognisedCohortWhere(
-          where,
-          { start: range.comparison.prevStart, end: range.end },
-          { includeStripInputs: true, stripRange: range },
-        ),
-        select: {
-          id: true,
-          total: true,
-          subtotal: true,
-          shippingCharge: true,
-          discount: true,
-          discountType: true,
-          source: true,
-          salesChannel: true,
-          salesChannelType: true,
-          marketingChannel: true,
-          // Canonical attribution dimensions, read alongside the legacy ones.
-          channel: true,
-          channelEntity: true,
-          sourceSlug: true,
-          acquisitionType: true,
-          status: { select: { name: true } },
-          timeline: true,
-          createdAt: true,
-          paymentOptionType: true,
-          shippingCost: true,
-          shippingCostSource: true,
-          customerId: true,
-          customerPhone: true,
-          guestPhone: true,
-          items: {
-            select: {
-              productId: true,
-              variantId: true,
-              price: true,
-              quantity: true,
-              costSnapshot: true,
-              costType: true,
-              isManual: true,
-              manualName: true,
-              addonAmount: true,
-              addonCostAmount: true,
-              product: {
-                select: {
-                  category: { select: { id: true, name: true } },
-                  productCategories: {
-                    select: { category: { select: { id: true, name: true } } },
-                  },
-                },
+      (d
+        ? d.repository.orders(
+            d.tenantId,
+            recognisedCohortWhere(
+              where,
+              { start: range.comparison.prevStart, end: range.end },
+              { includeStripInputs: true, stripRange: range },
+            ),
+            {
+              scalars: [
+                'id',
+                'total',
+                'subtotal',
+                'shippingCharge',
+                'discount',
+                'discountType',
+                'source',
+                'salesChannel',
+                'salesChannelType',
+                'marketingChannel',
+                'channel',
+                'channelEntity',
+                'sourceSlug',
+                'acquisitionType',
+                'timeline',
+                'createdAt',
+                'paymentOptionType',
+                'shippingCost',
+                'shippingCostSource',
+                'customerId',
+                'customerPhone',
+                'guestPhone',
+              ],
+              statusName: true,
+              items: {
+                fields: [
+                  'productId',
+                  'variantId',
+                  'price',
+                  'quantity',
+                  'costSnapshot',
+                  'costType',
+                  'isManual',
+                  'manualName',
+                  'addonAmount',
+                  'addonCostAmount',
+                ],
+                productCategories: 'names',
+                comboComponents: true,
               },
-              comboComponents: {
+              payments: [
+                'amount',
+                'status',
+                'gatewayCode',
+                'feeAmount',
+                'createdAt',
+              ],
+              refunds: ['amount', 'status', 'processedAt', 'createdAt'],
+              returns: ['RECEIVED', 'RESTOCKED', 'CLOSED'],
+              dispatches: true,
+            },
+          )
+        : this.prisma.order.findMany({
+                where: recognisedCohortWhere(
+                  where,
+                  { start: range.comparison.prevStart, end: range.end },
+                  { includeStripInputs: true, stripRange: range },
+                ),
                 select: {
-                  product: {
+                  id: true,
+                  total: true,
+                  subtotal: true,
+                  shippingCharge: true,
+                  discount: true,
+                  discountType: true,
+                  source: true,
+                  salesChannel: true,
+                  salesChannelType: true,
+                  marketingChannel: true,
+                  // Canonical attribution dimensions, read alongside the legacy ones.
+                  channel: true,
+                  channelEntity: true,
+                  sourceSlug: true,
+                  acquisitionType: true,
+                  status: { select: { name: true } },
+                  timeline: true,
+                  createdAt: true,
+                  paymentOptionType: true,
+                  shippingCost: true,
+                  shippingCostSource: true,
+                  customerId: true,
+                  customerPhone: true,
+                  guestPhone: true,
+                  items: {
                     select: {
-                      category: { select: { id: true, name: true } },
-                      productCategories: {
-                        select: { category: { select: { id: true, name: true } } },
+                      productId: true,
+                      variantId: true,
+                      price: true,
+                      quantity: true,
+                      costSnapshot: true,
+                      costType: true,
+                      isManual: true,
+                      manualName: true,
+                      addonAmount: true,
+                      addonCostAmount: true,
+                      product: {
+                        select: {
+                          category: { select: { id: true, name: true } },
+                          productCategories: {
+                            select: {
+                              category: { select: { id: true, name: true } },
+                            },
+                          },
+                        },
+                      },
+                      comboComponents: {
+                        select: {
+                          product: {
+                            select: {
+                              category: { select: { id: true, name: true } },
+                              productCategories: {
+                                select: {
+                                  category: {
+                                    select: { id: true, name: true },
+                                  },
+                                },
+                              },
+                            },
+                          },
+                        },
                       },
                     },
                   },
+                  payments: {
+                    select: {
+                      amount: true,
+                      status: true,
+                      gatewayCode: true,
+                      feeAmount: true,
+                      createdAt: true,
+                    },
+                  },
+                  refunds: {
+                    select: {
+                      amount: true,
+                      status: true,
+                      processedAt: true,
+                      createdAt: true,
+                    },
+                  },
+                  returns: {
+                    where: {
+                      status: {
+                        in: ['RECEIVED', 'RESTOCKED', 'CLOSED'] as any,
+                      },
+                    },
+                    select: {
+                      id: true,
+                      status: true,
+                      receivedAt: true,
+                      stockReconciledAt: true,
+                      items: true,
+                    },
+                  },
+                  dispatches: {
+                    select: { deliveredAt: true },
+                    orderBy: { deliveredAt: 'desc' },
+                  },
                 },
-              },
-            },
-          },
-          payments: {
-            select: { amount: true, status: true, gatewayCode: true, feeAmount: true, createdAt: true },
-          },
-          refunds: {
-            select: { amount: true, status: true, processedAt: true, createdAt: true },
-          },
-          returns: {
-            where: { status: { in: ['RECEIVED', 'RESTOCKED', 'CLOSED'] as any } },
-            select: {
-              id: true,
-              status: true,
-              receivedAt: true,
-              stockReconciledAt: true,
-              items: true,
-            },
-          },
-          dispatches: {
-            select: { deliveredAt: true },
-            orderBy: { deliveredAt: 'desc' },
-          },
-        },
-      }),
+              })) as any,
       // Booked + cash span the comparison window too (prevStart → end), so
       // both current and previous figures come from one fetch each.
-      this.prisma.order.findMany({
-        where: {
-          ...where,
-          createdAt: { gte: range.comparison.prevStart, lte: range.end },
-        },
-        select: { createdAt: true, total: true },
-      }),
-      this.prisma.payment.findMany({
-        where: {
-          ...revenueWhere({ start: range.comparison.prevStart, end: range.end }),
-          ...(filters.paymentMethod ? { gatewayCode: filters.paymentMethod } : {}),
-          order: orderPart,
-        },
-        select: { amount: true, status: true, gatewayCode: true, createdAt: true },
-      }),
+      (d
+        ? d.repository.orders(
+            d.tenantId,
+            {
+              ...where,
+              createdAt: {
+                gte: range.comparison.prevStart,
+                lte: range.end,
+              },
+            },
+            { scalars: ['createdAt', 'total'] },
+          )
+        : this.prisma.order.findMany({
+            where: {
+              ...where,
+              createdAt: { gte: range.comparison.prevStart, lte: range.end },
+            },
+            select: { createdAt: true, total: true },
+          })) as any,
+      (d
+        ? d.repository.paymentsCash(d.tenantId, {
+            ...revenueWhere({
+              start: range.comparison.prevStart,
+              end: range.end,
+            }),
+            ...(filters.paymentMethod
+              ? { gatewayCode: filters.paymentMethod }
+              : {}),
+            order: orderPart,
+          })
+        : this.prisma.payment.findMany({
+            where: {
+              ...revenueWhere({
+                start: range.comparison.prevStart,
+                end: range.end,
+              }),
+              ...(filters.paymentMethod
+                ? { gatewayCode: filters.paymentMethod }
+                : {}),
+              order: orderPart,
+            },
+            select: {
+              amount: true,
+              status: true,
+              gatewayCode: true,
+              createdAt: true,
+            },
+          })) as any,
     ]);
 
     // Mapped once, reused for the overview's own comparison figures and
@@ -518,9 +664,7 @@ export class AnalyticsOverviewService {
       )
       .reduce((s: number, b) => s + b.total, 0);
     const curCash = cashInputs
-      .filter(
-        (p) => p.createdAt >= range.start && p.createdAt <= range.end,
-      )
+      .filter((p) => p.createdAt >= range.start && p.createdAt <= range.end)
       .reduce((s: number, p) => s + p.amount, 0);
     const prevCash = cashInputs
       .filter(
@@ -539,7 +683,9 @@ export class AnalyticsOverviewService {
       netSalesDelta: curNet.netSales.amount - prev.netSales.amount,
       netSalesDeltaPct:
         prev.netSales.amount !== 0
-          ? ((curNet.netSales.amount - prev.netSales.amount) / Math.abs(prev.netSales.amount)) * 100
+          ? ((curNet.netSales.amount - prev.netSales.amount) /
+              Math.abs(prev.netSales.amount)) *
+            100
           : null,
       recognisedDelta: curNet.recognisedOrders - prev.recognisedOrders,
       cashCollectedDelta: curCash - prevCash,
@@ -554,7 +700,8 @@ export class AnalyticsOverviewService {
           totals: fulfillment.data.totals,
           coverage: fulfillment.data.coverage,
           gapBanner: fulfillment.data.gapBanner,
-          panelNote: (fulfillment.data as { panelNote?: string }).panelNote ?? '',
+          panelNote:
+            (fulfillment.data as { panelNote?: string }).panelNote ?? '',
         },
         comparison,
         trend: {
@@ -600,15 +747,36 @@ export class AnalyticsOverviewService {
     const bySource = new Map<string, { netSales: number; orders: number }>();
     // Canonical dimension maps. Kept separate from `byChannel`, which is the
     // LEGACY salesChannel breakdown and is pinned by an existing test.
-    const byCanonicalChannel = new Map<string, { netSales: number; orders: number }>();
-    const byChannelEntity = new Map<string, { netSales: number; orders: number }>();
-    const bySourcePlatform = new Map<string, { netSales: number; orders: number }>();
-    const byAcquisitionType = new Map<string, { netSales: number; orders: number }>();
-    const byCategory = new Map<string, { label: string; netSales: number; orders: number }>();
+    const byCanonicalChannel = new Map<
+      string,
+      { netSales: number; orders: number }
+    >();
+    const byChannelEntity = new Map<
+      string,
+      { netSales: number; orders: number }
+    >();
+    const bySourcePlatform = new Map<
+      string,
+      { netSales: number; orders: number }
+    >();
+    const byAcquisitionType = new Map<
+      string,
+      { netSales: number; orders: number }
+    >();
+    const byCategory = new Map<
+      string,
+      { label: string; netSales: number; orders: number }
+    >();
     // P8 additive: canonical breakdowns accumulate always (cheap) but are
     // only EXPOSED with the flag on — flag-off responses stay identical.
-    const bySalesChannelType = new Map<string, { netSales: number; orders: number }>();
-    const byMarketingChannel = new Map<string, { netSales: number; orders: number }>();
+    const bySalesChannelType = new Map<
+      string,
+      { netSales: number; orders: number }
+    >();
+    const byMarketingChannel = new Map<
+      string,
+      { netSales: number; orders: number }
+    >();
     const rawById = new Map<string, any>(rawOrders.map((o: any) => [o.id, o]));
 
     for (const order of candidates) {
@@ -618,7 +786,8 @@ export class AnalyticsOverviewService {
         currentStatus: order.status,
       });
       if (!rev.recognised || !rev.revenueDate) continue;
-      if (rev.revenueDate < range.start || rev.revenueDate > range.end) continue;
+      if (rev.revenueDate < range.start || rev.revenueDate > range.end)
+        continue;
       const raw = rawById.get(order.id) ?? {};
 
       const lineGrosses = order.items.map((i) => i.price * i.quantity);
@@ -636,7 +805,12 @@ export class AnalyticsOverviewService {
       // as the ladder: return transition, else dated refund reversal).
       const ret = resolveReturn(order.timeline ?? [], rev.revenueDate);
       let orderNet = lineNets.reduce((s, n) => s + n, 0);
-      if (ret.reversesRevenue && ret.returnAt && ret.returnAt >= range.start && ret.returnAt <= range.end) {
+      if (
+        ret.reversesRevenue &&
+        ret.returnAt &&
+        ret.returnAt >= range.start &&
+        ret.returnAt <= range.end
+      ) {
         orderNet = 0;
       } else {
         const wasReturned = ret.reversesRevenue && ret.returnAt !== null;
@@ -644,7 +818,11 @@ export class AnalyticsOverviewService {
           if (refund.status !== 'completed') continue;
           const treatment = classifyRefund({ wasDelivered: true, wasReturned });
           const at = refund.processedAt ?? refund.createdAt;
-          if (treatment === 'reversal' && at >= range.start && at <= range.end) {
+          if (
+            treatment === 'reversal' &&
+            at >= range.start &&
+            at <= range.end
+          ) {
             orderNet -= refund.amount;
           }
         }
@@ -663,7 +841,10 @@ export class AnalyticsOverviewService {
 
       // Canonical dimensions. Each is its own axis: a NULL here is the honest
       // "not established" bucket, never folded into another dimension.
-      const bump = (m: Map<string, { netSales: number; orders: number }>, key: string | null | undefined) => {
+      const bump = (
+        m: Map<string, { netSales: number; orders: number }>,
+        key: string | null | undefined,
+      ) => {
         const k = key ?? 'unspecified';
         const e = m.get(k) ?? { netSales: 0, orders: 0 };
         e.netSales += orderNet;
@@ -689,9 +870,10 @@ export class AnalyticsOverviewService {
       order.items.forEach((item, idx) => {
         const rawItem = rawItems[idx] ?? {};
         const components: any[] = rawItem.comboComponents ?? [];
-        const hosts: any[] = components.length > 0
-          ? components.map((c) => c.product)
-          : [rawItem.product];
+        const hosts: any[] =
+          components.length > 0
+            ? components.map((c) => c.product)
+            : [rawItem.product];
         const lineNet = lineNets[idx] ?? 0;
         const share = lineNet / Math.max(hosts.length, 1);
         for (const host of hosts) {
@@ -699,7 +881,11 @@ export class AnalyticsOverviewService {
             host?.category ?? host?.productCategories?.[0]?.category ?? null;
           const key = primary?.id ?? 'uncategorised';
           const label = primary?.name ?? 'Uncategorised';
-          const entry = byCategory.get(key) ?? { label, netSales: 0, orders: 0 };
+          const entry = byCategory.get(key) ?? {
+            label,
+            netSales: 0,
+            orders: 0,
+          };
           entry.netSales += share;
           entry.orders += 1;
           byCategory.set(key, entry);
@@ -731,20 +917,54 @@ export class AnalyticsOverviewService {
     };
 
     return {
-      bySalesChannel: top([...byChannel.entries()].map(([k, v]) => [k, v] as [string, { netSales: number; orders: number }])),
-      bySource: top([...bySource.entries()].map(([k, v]) => [k, v] as [string, { netSales: number; orders: number }])),
+      bySalesChannel: top(
+        [...byChannel.entries()].map(
+          ([k, v]) => [k, v] as [string, { netSales: number; orders: number }],
+        ),
+      ),
+      bySource: top(
+        [...bySource.entries()].map(
+          ([k, v]) => [k, v] as [string, { netSales: number; orders: number }],
+        ),
+      ),
       // Canonical breakdowns, added alongside the legacy keys above.
-      byChannel: top([...byCanonicalChannel.entries()].map(([k, v]) => [k, v] as [string, { netSales: number; orders: number }])),
-      byChannelEntity: top([...byChannelEntity.entries()].map(([k, v]) => [k, v] as [string, { netSales: number; orders: number }])),
-      bySourcePlatform: top([...bySourcePlatform.entries()].map(([k, v]) => [k, v] as [string, { netSales: number; orders: number }])),
-      byAcquisitionType: top([...byAcquisitionType.entries()].map(([k, v]) => [k, v] as [string, { netSales: number; orders: number }])),
+      byChannel: top(
+        [...byCanonicalChannel.entries()].map(
+          ([k, v]) => [k, v] as [string, { netSales: number; orders: number }],
+        ),
+      ),
+      byChannelEntity: top(
+        [...byChannelEntity.entries()].map(
+          ([k, v]) => [k, v] as [string, { netSales: number; orders: number }],
+        ),
+      ),
+      bySourcePlatform: top(
+        [...bySourcePlatform.entries()].map(
+          ([k, v]) => [k, v] as [string, { netSales: number; orders: number }],
+        ),
+      ),
+      byAcquisitionType: top(
+        [...byAcquisitionType.entries()].map(
+          ([k, v]) => [k, v] as [string, { netSales: number; orders: number }],
+        ),
+      ),
       byCategory: top([...byCategory.entries()]),
       // P8 dual-read: canonical breakdowns are additive and flag-gated.
       // Flag off ⇒ keys absent ⇒ response identical to pre-P8.
       ...(newSalesChannelModelEnabled()
         ? {
-            bySalesChannelType: top([...bySalesChannelType.entries()].map(([k, v]) => [k, v] as [string, { netSales: number; orders: number }])),
-            byMarketingChannel: top([...byMarketingChannel.entries()].map(([k, v]) => [k, v] as [string, { netSales: number; orders: number }])),
+            bySalesChannelType: top(
+              [...bySalesChannelType.entries()].map(
+                ([k, v]) =>
+                  [k, v] as [string, { netSales: number; orders: number }],
+              ),
+            ),
+            byMarketingChannel: top(
+              [...byMarketingChannel.entries()].map(
+                ([k, v]) =>
+                  [k, v] as [string, { netSales: number; orders: number }],
+              ),
+            ),
           }
         : {}),
     };

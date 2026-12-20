@@ -1,0 +1,2 @@
+# Platform rollback: master false (all closures off regardless).
+PLATFORM_DRIZZLE_DATABASE_ENABLED=false

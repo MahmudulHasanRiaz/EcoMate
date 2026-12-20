@@ -1,0 +1,119 @@
+{% comment %} App embed: COD popup for the current cart on any page. {% endcomment %}
+{% render 'cod-popup', block: block, product: product %}
+
+{% schema %}
+{
+  "name": "EcoMate COD popup (embed)",
+  "target": "body",
+  "stylesheet": "cod-popup.css",
+  "javascript": "cod-popup.js",
+  "settings": [
+    {
+      "type": "text",
+      "id": "app_server_url",
+      "label": "EcoMate app server URL"
+    },
+    {
+      "type": "select",
+      "id": "checkout_mode",
+      "label": "Checkout mode (EcoMate config wins when reachable)",
+      "default": "both",
+      "options": [
+        {
+          "value": "both",
+          "label": "Both: COD popup + native checkout"
+        },
+        {
+          "value": "cod_popup",
+          "label": "COD popup only"
+        },
+        {
+          "value": "native",
+          "label": "Native checkout only"
+        }
+      ]
+    },
+    {
+      "type": "text",
+      "id": "button_label",
+      "label": "COD button label",
+      "default": "Cash on Delivery - Order Now"
+    },
+    {
+      "type": "text",
+      "id": "native_label",
+      "label": "Native checkout label",
+      "default": "Checkout"
+    },
+    {
+      "type": "text",
+      "id": "heading",
+      "label": "Popup heading",
+      "default": "Cash on Delivery"
+    },
+    {
+      "type": "text",
+      "id": "submit_label",
+      "label": "Submit label",
+      "default": "Place COD Order"
+    },
+    {
+      "type": "select",
+      "id": "district_field",
+      "label": "District field",
+      "default": "optional",
+      "options": [
+        {
+          "value": "required",
+          "label": "Required"
+        },
+        {
+          "value": "optional",
+          "label": "Optional"
+        },
+        {
+          "value": "disabled",
+          "label": "Disabled (hidden)"
+        }
+      ]
+    },
+    {
+      "type": "select",
+      "id": "thana_field",
+      "label": "Thana field",
+      "default": "optional",
+      "options": [
+        {
+          "value": "required",
+          "label": "Required"
+        },
+        {
+          "value": "optional",
+          "label": "Optional"
+        },
+        {
+          "value": "disabled",
+          "label": "Disabled (hidden)"
+        }
+      ]
+    },
+    {
+      "type": "checkbox",
+      "id": "upsell_enabled",
+      "label": "Show upsell offer in popup",
+      "default": false
+    },
+    {
+      "type": "text",
+      "id": "upsell_variant_id",
+      "label": "Upsell variant ID"
+    },
+    {
+      "type": "text",
+      "id": "upsell_label",
+      "label": "Upsell label",
+      "default": "Add this item to my order"
+    }
+  ]
+}
+{% endschema %}

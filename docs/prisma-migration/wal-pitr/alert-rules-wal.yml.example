@@ -1,0 +1,41 @@
+# WAL/PITR prep (Packet34 Batch C) — UNWIRED example. Design:
+# ../WAL-PITR-DESIGN-DEC27.md section 7. Nothing reads this file.
+# Implementation packet merges these into monitoring/alert-rules.yml
+# (ecomate-data group) ONLY after verifying, on staging, which
+# pg_stat_archiver metrics postgres-exporter v0.17.1 actually exposes
+# (custom queries in monitoring/docker-compose.monitoring.yml may be
+# required). Metric names below are placeholders to verify, not facts.
+# Alarm on PENDING work, not archiver age alone (idle cluster pages
+# nobody: last_archived_time age grows when nothing is written).
+#
+# - alert: EcoMateWalArchiveLagWarn
+#   # ready segments >=2 for 2m, or age>120s with >1 segment pending
+#   expr: pg_stat_archiver_ready_segments >= 2   # VERIFY metric
+#   for: 2m
+#   labels: { severity: warning }
+#   annotations:
+#     summary: "{{ $labels.env }} WAL archiving lagging (RPO risk)"
+#     description: "DEC-27 RPO <=5min. See WAL-PITR-DESIGN-DEC27 s7/s10."
+#
+# - alert: EcoMateWalArchiveLagCrit
+#   expr: pg_stat_archiver_ready_segments >= 4   # VERIFY metric
+#   for: 2m
+#   labels: { severity: critical }
+#   annotations:
+#     summary: "{{ $labels.env }} WAL archiving failing; pg_wal filling"
+#     description: "Archive failure retains WAL on disk until DB stops. Never delete pg_wal by hand."
+#
+# - alert: EcoMateWalArchiveFailures
+#   expr: increase(pg_stat_archiver_failed_count[5m]) >= 3  # VERIFY
+#   for: 0m
+#   labels: { severity: critical }
+#   annotations:
+#     summary: "{{ $labels.env }} WAL archive_command failing repeatedly"
+#
+# - alert: EcoMateBaseBackupStale
+#   # dead-man: newest wal-g base backup older than 26h
+#   expr: time() - walg_newest_base_backup_timestamp > 93600  # VERIFY
+#   for: 15m
+#   labels: { severity: critical }
+#   annotations:
+#     summary: "{{ $labels.env }} no fresh PITR base backup in 26h"

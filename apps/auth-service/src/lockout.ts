@@ -12,6 +12,13 @@
 // (10 failed verifications / 15 min): those cap bursts, this one locks the
 // *account* after repeated wrong passwords, exactly like the tenant code.
 import type { PrismaClient } from './generated/prisma/index.js';
+import {
+  deleteLoginLockout,
+  findLoginLockout,
+  resolveServiceTableDeps,
+  upsertLoginLockout,
+  type ServiceTableDeps,
+} from './database/service-tables.js';
 import type { AuthServiceConfig } from './config.js';
 import { logger } from './logger.js';
 
@@ -28,9 +35,14 @@ function normalizeEmail(email: string): string {
 export async function checkLockout(
   prisma: PrismaClient,
   email: string,
+  serviceTables?: ServiceTableDeps,
 ): Promise<LockoutStatus> {
   const key = normalizeEmail(email);
-  const row = await prisma.loginLockout.findUnique({ where: { email: key } });
+  // Closure auth.login-lockout (packet 33 D, flag OFF = exact Prisma).
+  const row = await findLoginLockout(
+    resolveServiceTableDeps(prisma, serviceTables),
+    key,
+  );
   if (!row) return { locked: false, lockedUntil: null, failedAttempts: 0 };
   if (row.lockoutUntil && row.lockoutUntil.getTime() > Date.now()) {
     return {
@@ -57,11 +69,13 @@ export async function recordFailedSignIn(
   prisma: PrismaClient,
   email: string,
   config: AuthServiceConfig,
+  serviceTables?: ServiceTableDeps,
 ): Promise<LockoutStatus> {
+  const deps = resolveServiceTableDeps(prisma, serviceTables);
   const key = normalizeEmail(email);
   const max = config.lockout.maxFailedAttempts;
   const now = new Date();
-  const row = await prisma.loginLockout.findUnique({ where: { email: key } });
+  const row = await findLoginLockout(deps, key);
 
   if (row?.lockoutUntil && row.lockoutUntil.getTime() > now.getTime()) {
     // Already locked — do not extend the lock or grow the counter.
@@ -78,11 +92,11 @@ export async function recordFailedSignIn(
       ? new Date(now.getTime() + config.lockout.lockoutMinutes * 60_000)
       : null;
 
-  const updated = await prisma.loginLockout.upsert({
-    where: { email: key },
-    create: { email: key, failedAttempts: attempts, lockoutUntil },
-    update: { failedAttempts: attempts, lockoutUntil },
-  });
+  const updated = await upsertLoginLockout(
+    deps,
+    { email: key, failedAttempts: attempts, lockoutUntil },
+    now,
+  );
 
   if (lockoutUntil) {
     logger.audit('auth.sign_in.locked_out', {
@@ -103,7 +117,11 @@ export async function recordFailedSignIn(
 export async function clearLockout(
   prisma: PrismaClient,
   email: string,
+  serviceTables?: ServiceTableDeps,
 ): Promise<void> {
   const key = normalizeEmail(email);
-  await prisma.loginLockout.deleteMany({ where: { email: key } });
+  await deleteLoginLockout(
+    resolveServiceTableDeps(prisma, serviceTables),
+    key,
+  );
 }

@@ -39,6 +39,12 @@ import type { AuthServiceConfig } from './config.js';
 import type { PrismaClient } from './generated/prisma/index.js';
 import { logger } from './logger.js';
 import type { TenantRegistry } from './tenant-registry.js';
+import type { ServiceTableDeps } from './database/service-tables.js';
+import {
+  directReadDeps,
+  findMemberId,
+  findUserIdByPhone,
+} from './database/direct-reads.js';
 
 // EcoMate OTP SMS — machine-generated, English, short ASCII (1 segment).
 // The placeholder order is fixed: code first, then the product name.
@@ -93,8 +99,11 @@ export function createSmsSender(deps: {
   prisma: PrismaClient;
   registry: TenantRegistry | null;
   fetchFn?: typeof fetch;
+  /** Boot-snapshot deps (packet 34 E direct-reads); absent = Prisma. */
+  serviceTables?: ServiceTableDeps;
 }): SmsSender {
   const { config, prisma, registry } = deps;
+  const reads = directReadDeps(prisma, deps.serviceTables);
   const fetchFn = deps.fetchFn ?? fetch;
 
   return {
@@ -124,10 +133,7 @@ export function createSmsSender(deps: {
       // --- Gate 2: the number must belong to a user. ----------------
       let user: { id: string } | null = null;
       try {
-        user = await prisma.user.findFirst({
-          where: { phoneNumber },
-          select: { id: true },
-        });
+        user = await findUserIdByPhone(reads, phoneNumber);
       } catch (error) {
         logger.warn('auth.sms.not_sent', {
           reason: 'user_lookup_failed',
@@ -148,9 +154,9 @@ export function createSmsSender(deps: {
       // --- Gate 3: that user must be a member of the tenant. --------
       let member: { id: string } | null = null;
       try {
-        member = await prisma.member.findFirst({
-          where: { userId: user.id, organizationId: tenantId },
-          select: { id: true },
+        member = await findMemberId(reads, {
+          userId: user.id,
+          organizationId: tenantId,
         });
       } catch (error) {
         logger.warn('auth.sms.not_sent', {

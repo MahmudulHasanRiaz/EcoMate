@@ -302,6 +302,42 @@ describe('SearchService', () => {
     expect(byType.method).toBe('/settings/payment-methods');
   });
 
+  it('orders every Prisma leg with the Drizzle id tiebreaker', async () => {
+    // Tied createdAt/sortOrder rows must order identically on both
+    // legs (run90 search.reads groups[7] id/subtitle diff): each
+    // Prisma orderBy ends with the unique id key in the same
+    // direction as search.drizzle.ts ORDER BY.
+    await service.search('acme', 'SUPERADMIN');
+    const desc = [{ createdAt: 'desc' }, { id: 'desc' }];
+    const expected: Record<string, unknown> = {
+      tenant: desc,
+      platformUser: desc,
+      plan: [{ sortOrder: 'asc' }, { id: 'asc' }],
+      invoice: desc,
+      payment: [{ receivedAt: 'desc' }, { id: 'desc' }],
+      paymentProof: desc,
+      subscription: desc,
+      coupon: desc,
+      creditNote: desc,
+      paymentMethod: [{ sortOrder: 'asc' }, { id: 'asc' }],
+      lead: desc,
+      tenantDomain: desc,
+      auditLog: desc,
+      platformUserInvite: desc,
+      landingContent: [
+        { section: 'asc' },
+        { sortOrder: 'asc' },
+        { locale: 'asc' },
+        { key: 'asc' },
+        { id: 'asc' },
+      ],
+    };
+    for (const [model, orderBy] of Object.entries(expected)) {
+      expect(prisma[model].findMany).toHaveBeenCalledTimes(1);
+      expect(prisma[model].findMany.mock.calls[0][0].orderBy).toEqual(orderBy);
+    }
+  });
+
   it('omits empty groups and totals only returned items', async () => {
     const result = await service.search('zzz-no-match', 'SUPERADMIN');
     expect(result.groups).toEqual([]);

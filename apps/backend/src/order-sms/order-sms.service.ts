@@ -1,15 +1,38 @@
 import {
   BadRequestException,
   HttpException,
+  Inject,
   Injectable,
   Logger,
+  Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { PrismaService } from '../prisma/prisma.service';
 import { TenantFeatureFlagsService } from '../feature-flags/tenant-feature-flags.service';
-import { getTenantContext, tenantCompound } from '../tenancy/tenant-context';
+import {
+  getTenantContext,
+  requireTenantId,
+  tenantCompound,
+} from '../tenancy/tenant-context';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+  type ClosureKey,
+} from '../database/flags';
+import { OrderSmsDrizzleRepository } from './order-sms-drizzle.repository';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import {
+  OrderSmsExactlyOnceDrizzleRepository,
+  formatDecimal2,
+} from './order-sms-exactly-once-drizzle.repository';
 import { tenantJobPayload, TenantJobData } from '../tenancy/tenant-job';
 import { correlationHeaders } from '../common/middleware/correlation-id.middleware';
 import {
@@ -125,22 +148,160 @@ interface ResolvedStatusSetting {
 @Injectable()
 export class OrderSmsService {
   private readonly logger = new Logger(OrderSmsService.name);
+  private readonly drizzleReads?: OrderSmsDrizzleRepository;
+  private readonly drizzleExactlyOnce?: OrderSmsExactlyOnceDrizzleRepository;
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly featureFlags: TenantFeatureFlagsService,
     @InjectQueue(ORDER_SMS_QUEUE) private readonly queue: Queue,
-  ) {}
+    // Optional appended last (feed pattern): existing tests/boot
+    // without DatabaseModule keep the Prisma path (fail-to-Prisma).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.drizzleReads = database
+      ? new OrderSmsDrizzleRepository(database)
+      : undefined;
+    this.drizzleExactlyOnce = database
+      ? new OrderSmsExactlyOnceDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path pure-read selection ('order-sms.reads', feed pattern):
+   * closure flag is the only enable path, gated by master switch;
+   * anything else is Prisma. Registry entry + env companions land
+   * in packet14 integration (not touched here) — until then the key
+   * is unknown (throw dev/test, warn+Prisma production), so this
+   * must not ship ahead of integration. Scope: getSettings,
+   * getStatusSettings, listLogs ONLY; write-adjacent/enqueue/
+   * processor reads stay Prisma pinned (repository header).
+   */
+  private drizzleRead(): {
+    repository: OrderSmsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags?.isClosureEnabled('order-sms.reads' as ClosureKey, tenantId)
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "order-sms.reads" is enabled but DatabaseService is ' +
+          'not wired into OrderSmsModule; refusing to silently fall ' +
+          'back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Dual-path write selection ('order-sms.writes', packet20d,
+   * flag-off): template-settings upserts ONLY. Enqueue/processor
+   * OrderSmsLog writes stay Prisma pinned (exactly-once send /
+   * balance ledger — repository header). Registry entry + env
+   * companions are coordinator-owned (not touched here); until
+   * registered the ClosureKey cast stands and production warns +
+   * stays Prisma, dev/test throws on the unknown key.
+   */
+  private drizzleWrite(): {
+    repository: OrderSmsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags?.isClosureEnabled('order-sms.writes' as ClosureKey, tenantId)
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "order-sms.writes" is enabled but DatabaseService is ' +
+          'not wired into OrderSmsModule; refusing to silently fall ' +
+          'back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Packet29-E 'order-sms.exactly-once' selector (flag OFF
+   * default). Context-less enqueue stays Prisma (no tenant to
+   * scope withTenant to; stores.sync precedent).
+   */
+  private drizzleExactlyOnceSel(): {
+    repository: OrderSmsExactlyOnceDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (!tenantId) return null;
+    if (
+      !this.flags?.isClosureEnabled(
+        'order-sms.exactly-once' as ClosureKey,
+        tenantId,
+      )
+    ) {
+      return null;
+    }
+    if (!this.drizzleExactlyOnce) {
+      throw new Error(
+        'Closure "order-sms.exactly-once" is enabled but DatabaseService ' +
+          'is not wired into OrderSmsModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleExactlyOnce, tenantId };
+  }
 
   // ── Settings (tenant-configurable templates) ─────────────────────────
 
   async getSettings(): Promise<OrderSmsSettingView[]> {
-    const rows = await this.prisma.notificationSetting.findMany({
-      where: { channel: ORDER_SMS_CHANNEL },
-    });
-    const byType = new Map(rows.map((r) => [r.type, r]));
-    return (['order_confirmed', 'order_status'] as const).map((eventType) =>
-      this.toView(eventType, byType.get(eventType)),
+    const drizzle = this.drizzleRead();
+    const assemble = (
+      rows: { type: string; enabled: boolean; config: unknown }[],
+    ) => {
+      const byType = new Map(rows.map((r) => [r.type, r]));
+      return (['order_confirmed', 'order_status'] as const).map((eventType) =>
+        this.toView(eventType, byType.get(eventType)),
+      );
+    };
+    if (drizzle) {
+      return assemble(
+        await drizzle.repository.settingRows(
+          drizzle.tenantId,
+          ORDER_SMS_CHANNEL,
+        ),
+      );
+    }
+    // Packet49-G shadow dual-read (order-sms.reads), OFF default;
+    // enqueue/send/settings writes never shadowed.
+    const prismaRead = async () =>
+      assemble(
+        await this.prisma.notificationSetting.findMany({
+          where: { channel: ORDER_SMS_CHANNEL },
+        }),
+      );
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'order-sms.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async () =>
+              assemble(await repo.settingRows(tenantId, ORDER_SMS_CHANNEL))
+          : null,
+      ) ?? prismaRead()
     );
   }
 
@@ -171,16 +332,32 @@ export class OrderSmsService {
       }
     }
 
+    const buildConfig = (prev: unknown): Record<string, unknown> => {
+      const prevConfig = (prev ?? {}) as StoredConfig;
+      const config: Record<string, unknown> = { ...prevConfig };
+      // A legacy-shape save supersedes per-status settings; keeping a
+      // stale perStatus map would silently override what was just saved.
+      delete config.perStatus;
+      if (template !== undefined) config.template = template;
+      if (statuses !== undefined) config.statuses = statuses;
+      return config;
+    };
+
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      const row = await drizzle.repository.upsertSetting(
+        drizzle.tenantId,
+        ORDER_SMS_CHANNEL,
+        eventType,
+        (prev) => ({ enabled: input.enabled, config: buildConfig(prev) }),
+      );
+      return this.toView(eventType, row);
+    }
+
     const existing = await this.prisma.notificationSetting.findFirst({
       where: { channel: ORDER_SMS_CHANNEL, type: eventType },
     });
-    const prevConfig = (existing?.config ?? {}) as StoredConfig;
-    const config: Record<string, unknown> = { ...prevConfig };
-    // A legacy-shape save supersedes per-status settings; keeping a
-    // stale perStatus map would silently override what was just saved.
-    delete config.perStatus;
-    if (template !== undefined) config.template = template;
-    if (statuses !== undefined) config.statuses = statuses;
+    const config = buildConfig(existing?.config);
 
     const row = await this.prisma.notificationSetting.upsert({
       where: {
@@ -235,33 +412,81 @@ export class OrderSmsService {
    * nothing sends until they save (opt-in, SMS costs balance).
    */
   async getStatusSettings(): Promise<OrderSmsStatusSettingView[]> {
-    const [rows, custom] = await Promise.all([
-      this.prisma.notificationSetting.findMany({
-        where: { channel: ORDER_SMS_CHANNEL },
-      }),
-      this.prisma.orderStatus
-        .findMany({ select: { name: true }, orderBy: { sortOrder: 'asc' } })
-        .catch(() => [] as { name: string }[]),
-    ]);
-    const statuses: string[] = [...ORDER_SMS_STATUSES];
-    for (const row of custom) {
-      if (row.name && !statuses.includes(row.name)) statuses.push(row.name);
+    return this.getStatusSettingsInternal(false);
+  }
+
+  private async getStatusSettingsInternal(
+    prismaOnly: boolean,
+  ): Promise<OrderSmsStatusSettingView[]> {
+    const assemble = (
+      rows: { type: string; enabled: boolean; config: unknown }[],
+      custom: { name: string }[],
+    ): OrderSmsStatusSettingView[] => {
+      const statuses: string[] = [...ORDER_SMS_STATUSES];
+      for (const row of custom) {
+        if (row.name && !statuses.includes(row.name)) statuses.push(row.name);
+      }
+      const configured = rows.length > 0;
+      return statuses.map((status) => {
+        const resolved = this.resolveStatusSetting(status, rows);
+        const defaultTemplate = defaultOrderSmsStatusTemplate(status);
+        return {
+          status,
+          enabled: configured
+            ? resolved.enabled
+            : RECOMMENDED_ORDER_SMS_STATUSES.includes(status),
+          template: resolved.template,
+          defaultTemplate,
+          isDefaultTemplate: resolved.template === defaultTemplate,
+          recommended: RECOMMENDED_ORDER_SMS_STATUSES.includes(status),
+        };
+      });
+    };
+    const drizzle = prismaOnly ? null : this.drizzleRead();
+    if (drizzle) {
+      const [rows, custom] = await Promise.all([
+        drizzle.repository.settingRows(drizzle.tenantId, ORDER_SMS_CHANNEL),
+        drizzle.repository
+          .statusNames(drizzle.tenantId)
+          .catch(() => [] as { name: string }[]),
+      ]);
+      return assemble(rows, custom);
     }
-    const configured = rows.length > 0;
-    return statuses.map((status) => {
-      const resolved = this.resolveStatusSetting(status, rows);
-      const defaultTemplate = defaultOrderSmsStatusTemplate(status);
-      return {
-        status,
-        enabled: configured
-          ? resolved.enabled
-          : RECOMMENDED_ORDER_SMS_STATUSES.includes(status),
-        template: resolved.template,
-        defaultTemplate,
-        isDefaultTemplate: resolved.template === defaultTemplate,
-        recommended: RECOMMENDED_ORDER_SMS_STATUSES.includes(status),
-      };
-    });
+    const prismaRead = async () => {
+      const [rows, custom] = await Promise.all([
+        this.prisma.notificationSetting.findMany({
+          where: { channel: ORDER_SMS_CHANNEL },
+        }),
+        this.prisma.orderStatus
+          .findMany({ select: { name: true }, orderBy: { sortOrder: 'asc' } })
+          .catch(() => [] as { name: string }[]),
+      ]);
+      return assemble(rows, custom);
+    };
+    // Packet49-G: prismaOnly=true is the write loader — never
+    // shadowed; only the public getStatusSettings() dual-reads.
+    if (prismaOnly) return prismaRead();
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'order-sms.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async () => {
+              const [rows, custom] = await Promise.all([
+                repo.settingRows(tenantId, ORDER_SMS_CHANNEL),
+                repo
+                  .statusNames(tenantId)
+                  .catch(() => [] as { name: string }[]),
+              ]);
+              return assemble(rows, custom);
+            }
+          : null,
+      ) ?? prismaRead()
+    );
   }
 
   /**
@@ -296,13 +521,40 @@ export class OrderSmsService {
       perStatus[status] = { enabled: item.enabled === true, template };
     }
 
+    const enabledStatuses = Object.entries(perStatus)
+      .filter(([status, v]) => status !== 'Confirmed' && v.enabled)
+      .map(([status]) => status);
+    const confirmed = perStatus['Confirmed'];
+
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      await drizzle.repository.saveStatusSettings(
+        drizzle.tenantId,
+        ORDER_SMS_CHANNEL,
+        (prev) => ({
+          statusRow: {
+            enabled: enabledStatuses.length > 0,
+            config: {
+              ...((prev ?? {}) as StoredConfig),
+              perStatus,
+              statuses: enabledStatuses,
+            },
+          },
+          confirmedRow: confirmed
+            ? {
+                enabled: confirmed.enabled,
+                config: { template: confirmed.template },
+              }
+            : null,
+        }),
+      );
+      return this.getStatusSettingsInternal(true);
+    }
+
     const existing = await this.prisma.notificationSetting.findFirst({
       where: { channel: ORDER_SMS_CHANNEL, type: 'order_status' },
     });
     const prevConfig = (existing?.config ?? {}) as StoredConfig;
-    const enabledStatuses = Object.entries(perStatus)
-      .filter(([status, v]) => status !== 'Confirmed' && v.enabled)
-      .map(([status]) => status);
     await this.prisma.notificationSetting.upsert({
       where: {
         tenantId_channel_type: tenantCompound({
@@ -329,7 +581,6 @@ export class OrderSmsService {
         } as never,
       },
     });
-    const confirmed = perStatus['Confirmed'];
     if (confirmed) {
       await this.prisma.notificationSetting.upsert({
         where: {
@@ -350,7 +601,7 @@ export class OrderSmsService {
         },
       });
     }
-    return this.getStatusSettings();
+    return this.getStatusSettingsInternal(true);
   }
 
   /**
@@ -419,16 +670,7 @@ export class OrderSmsService {
     }
     const safePage = Math.max(1, page);
     const safePerPage = Math.min(100, Math.max(1, perPage));
-    const [data, total] = await Promise.all([
-      this.prisma.orderSmsLog.findMany({
-        where,
-        skip: (safePage - 1) * safePerPage,
-        take: safePerPage,
-        orderBy: { createdAt: 'desc' },
-      }),
-      this.prisma.orderSmsLog.count({ where }),
-    ]);
-    return {
+    const assemble = (data: unknown[], total: number) => ({
       data,
       meta: {
         total,
@@ -436,7 +678,50 @@ export class OrderSmsService {
         perPage: safePerPage,
         totalPages: Math.ceil(total / safePerPage),
       },
+    });
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const { data, total } = await drizzle.repository.listLogs(
+        drizzle.tenantId,
+        { status, orderId, eventType, search },
+        (safePage - 1) * safePerPage,
+        safePerPage,
+      );
+      return assemble(data, total);
+    }
+    const prismaRead = async () => {
+      const [data, total] = await Promise.all([
+        this.prisma.orderSmsLog.findMany({
+          where,
+          skip: (safePage - 1) * safePerPage,
+          take: safePerPage,
+          orderBy: { createdAt: 'desc' },
+        }),
+        this.prisma.orderSmsLog.count({ where }),
+      ]);
+      return assemble(data, total);
     };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'order-sms.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async () => {
+              const { data, total } = await repo.listLogs(
+                tenantId,
+                { status, orderId, eventType, search },
+                (safePage - 1) * safePerPage,
+                safePerPage,
+              );
+              return assemble(data, total);
+            }
+          : null,
+      ) ?? prismaRead()
+    );
   }
 
   // ── Trigger ──────────────────────────────────────────────────────────
@@ -462,35 +747,48 @@ export class OrderSmsService {
 
     if (!this.featureFlags.canUse(ORDER_SMS_FEATURE)) return;
 
-    const settingRows = await this.prisma.notificationSetting.findMany({
-      where: { channel: ORDER_SMS_CHANNEL },
-    });
+    const exactlyOnce = this.drizzleExactlyOnceSel();
+    const pre = exactlyOnce
+      ? await exactlyOnce.repository.enqueuePrecompute(
+          exactlyOnce.tenantId,
+          ORDER_SMS_CHANNEL,
+          input.orderId,
+          input.toStatus,
+        )
+      : null;
+    const settingRows = pre
+      ? pre.settingRows
+      : await this.prisma.notificationSetting.findMany({
+          where: { channel: ORDER_SMS_CHANNEL },
+        });
     // Opt-in: no rows / status switched off = no SMS. Per-status
     // settings win; legacy rows resolve exactly as before.
     const setting = this.resolveStatusSetting(input.toStatus, settingRows);
     if (!setting.enabled) return;
 
-    const order = await this.prisma.order.findFirst({
-      where: { id: input.orderId },
-      select: {
-        id: true,
-        displayId: true,
-        total: true,
-        guestName: true,
-        guestPhone: true,
-        customerPhone: true,
-        customerFirstName: true,
-        customerLastName: true,
-        courierTrackingCode: true,
-        trashedAt: true,
-      },
-    });
+    const order = pre
+      ? pre.order
+      : await this.prisma.order.findFirst({
+          where: { id: input.orderId },
+          select: {
+            id: true,
+            displayId: true,
+            total: true,
+            guestName: true,
+            guestPhone: true,
+            customerPhone: true,
+            customerFirstName: true,
+            customerLastName: true,
+            courierTrackingCode: true,
+            trashedAt: true,
+          },
+        });
     if (!order || order.trashedAt) return;
 
     const recipient = normalizeBdMobile(
       order.customerPhone || order.guestPhone,
     );
-    const storeName = await this.storeName();
+    const storeName = pre ? pre.storeName : await this.storeName();
     const customerName =
       [order.customerFirstName, order.customerLastName]
         .filter(Boolean)
@@ -501,7 +799,11 @@ export class OrderSmsService {
       order_id: order.displayId,
       customer_name: customerName,
       status: input.toStatus,
-      total: Number(order.total).toFixed(2),
+      // Drizzle leg: exact decimal text, string formatting (no
+      // float). Prisma leg unchanged (pinned divergence).
+      total: pre
+        ? formatDecimal2(pre.order!.totalText)
+        : Number((order as { total: unknown }).total).toFixed(2),
       store_name: storeName,
       tracking_code: order.courierTrackingCode ?? '',
     });
@@ -514,7 +816,9 @@ export class OrderSmsService {
     // transition row for this order/status, read post-commit.
     const transitionId =
       input.transitionId ??
-      (await this.latestTransitionId(input.orderId, input.toStatus));
+      (pre
+        ? pre.latestTransitionId
+        : await this.latestTransitionId(input.orderId, input.toStatus));
     const dedupeKey = transitionId
       ? `transition:${transitionId}:${eventType}`
       : `order:${input.orderId}:${eventType}:${input.toStatus}:${recipient ?? 'no-phone'}`;
@@ -531,10 +835,11 @@ export class OrderSmsService {
             ? `too_many_segments: ${segments} segments exceeds cap ${ORDER_SMS_MAX_SEGMENTS}`
             : null;
 
-    let log;
-    try {
-      log = await this.prisma.orderSmsLog.create({
-        data: {
+    let log: { id: string };
+    if (exactlyOnce) {
+      const logId = await exactlyOnce.repository.createLog(
+        exactlyOnce.tenantId,
+        {
           orderId: order.id,
           displayId: order.displayId,
           eventType,
@@ -546,22 +851,45 @@ export class OrderSmsService {
           message,
           status: preflightError ? 'failed' : 'queued',
           segments,
-          // Balance units the relay will consume (= segments). BDT cost
-          // is NOT stored: pricePerUnit lives in platform console
-          // settings and the relay response does not return it, so any
-          // BDT figure here would be invented. costUnits is the honest
-          // cost; remainingBalanceAfter (processor) anchors the ledger.
           costUnits: preflightError ? 0 : segments,
           dedupeKey,
           error: preflightError,
-          ...(preflightError ? { failedAt: new Date() } : {}),
+          failed: !!preflightError,
         },
-      });
-    } catch (err) {
-      // Unique dedupeKey violation = this transition already queued/sent.
-      if ((err as { code?: string })?.code === 'P2002') return;
-      throw err;
-    }
+      );
+      if (!logId) return; // dedupe: transition already queued/sent
+      log = { id: logId };
+    } else
+      try {
+        log = await this.prisma.orderSmsLog.create({
+          data: {
+            orderId: order.id,
+            displayId: order.displayId,
+            eventType,
+            fromStatus: input.fromStatus,
+            toStatus: input.toStatus,
+            transitionId,
+            recipient:
+              recipient ?? (order.customerPhone || order.guestPhone || ''),
+            message,
+            status: preflightError ? 'failed' : 'queued',
+            segments,
+            // Balance units the relay will consume (= segments). BDT cost
+            // is NOT stored: pricePerUnit lives in platform console
+            // settings and the relay response does not return it, so any
+            // BDT figure here would be invented. costUnits is the honest
+            // cost; remainingBalanceAfter (processor) anchors the ledger.
+            costUnits: preflightError ? 0 : segments,
+            dedupeKey,
+            error: preflightError,
+            ...(preflightError ? { failedAt: new Date() } : {}),
+          },
+        });
+      } catch (err) {
+        // Unique dedupeKey violation = this transition already queued/sent.
+        if ((err as { code?: string })?.code === 'P2002') return;
+        throw err;
+      }
     if (preflightError) return;
 
     try {
@@ -582,14 +910,22 @@ export class OrderSmsService {
     } catch (err) {
       // Row exists but no job: mark failed honestly rather than leaving
       // a 'queued' row that will never move.
-      await this.prisma.orderSmsLog.update({
-        where: { id: log.id },
-        data: {
-          status: 'failed',
-          error: `enqueue_failed: ${err instanceof Error ? err.message : String(err)}`,
-          failedAt: new Date(),
-        },
-      });
+      if (exactlyOnce) {
+        await exactlyOnce.repository.markEnqueueFailed(
+          exactlyOnce.tenantId,
+          log.id,
+          `enqueue_failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      } else {
+        await this.prisma.orderSmsLog.update({
+          where: { id: log.id },
+          data: {
+            status: 'failed',
+            error: `enqueue_failed: ${err instanceof Error ? err.message : String(err)}`,
+            failedAt: new Date(),
+          },
+        });
+      }
       throw err;
     }
   }

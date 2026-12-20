@@ -65,6 +65,18 @@ export interface NormalizedIngestOrder {
   customerName: string | null;
   customerPhone: string | null;
   customerEmail: string | null;
+  /**
+   * Buyer IP reported by the store (Shopify `browser_ip` /
+   * `client_details.browser_ip`, or the provider-annotated `buyerIp`
+   * on reconcile fetches); null when absent/invalid — never guessed.
+   * Ingest passes it to ordersService.create(dto, buyerIp, …) so the
+   * order carries ipAddress and the ingest-side BLOCKED_IP flag /
+   * IP order-restriction count can fire (flagging only, BR-13).
+   */
+  buyerIp: string | null;
+  /** Buyer user-agent (Shopify `client_details.user_agent`), capped;
+   * null when absent. Passed as create()'s userAgent argument. */
+  buyerUserAgent: string | null;
   /** The store's own shipping charge when the payload carried one; null =
    * the payload carries no shipping information at all (the order then
    * keeps the tenant-derived charge). 0 is a real value: the store
@@ -353,6 +365,59 @@ export function mapBridgePaymentStatus(
   }
 }
 
+function isValidIpAddress(ip: string): boolean {
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) {
+    return ip.split('.').every((part) => Number(part) <= 255);
+  }
+  // IPv6: hex groups + colons (incl. :: compression), no zone ids.
+  return (
+    ip.includes(':') &&
+    /^[0-9a-fA-F:]+$/.test(ip) &&
+    ip.split(':').every((part) => part.length <= 4)
+  );
+}
+
+function clientDetails(raw: Record<string, unknown>): Record<string, unknown> {
+  const d = (raw ?? {}).client_details;
+  return d && typeof d === 'object' && !Array.isArray(d)
+    ? (d as Record<string, unknown>)
+    : {};
+}
+
+/**
+ * Buyer IP from a Shopify order payload (webhook or REST reconcile):
+ * top-level `browser_ip`, then `client_details.browser_ip`, then the
+ * `buyerIp` annotation fetchOrders stamps on reconciled orders.
+ * Mirrors extractShopifyBuyerIp in the Shopify provider (kept local:
+ * normalize-order is a pure module and must not import the provider
+ * graph). Invalid/missing values yield null — the blocked-IP flag
+ * only ever fires on a real address. IPv4-mapped IPv6 (`::ffff:`)
+ * is unwrapped so it matches how blocked IPs are stored/compared.
+ */
+export function extractBuyerIp(
+  raw: Record<string, unknown>,
+): string | null {
+  const r = raw ?? {};
+  const details = clientDetails(r);
+  for (const candidate of [r.browser_ip, details.browser_ip, r.buyerIp]) {
+    if (typeof candidate !== 'string') continue;
+    const ip = candidate.trim().replace(/^::ffff:/i, '');
+    if (isValidIpAddress(ip)) return ip;
+  }
+  return null;
+}
+
+/** Buyer user-agent from Shopify `client_details.user_agent`, capped. */
+export function extractBuyerUserAgent(
+  raw: Record<string, unknown>,
+): string | null {
+  const ua = clientDetails(raw ?? {}).user_agent;
+  if (typeof ua !== 'string') return null;
+  // Strip control characters; a UA is display/tracking data, never markup.
+  const cleaned = ua.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 512);
+  return cleaned || null;
+}
+
 export function normalizeOrder(raw: Record<string, unknown>): NormalizedIngestOrder {
   const r = raw ?? {};
   const externalId = pickName(r.id, r.number, r.name, r.order_id) || 'unknown';
@@ -412,6 +477,8 @@ export function normalizeOrder(raw: Record<string, unknown>): NormalizedIngestOr
     customerName,
     customerPhone,
     customerEmail,
+    buyerIp: extractBuyerIp(r),
+    buyerUserAgent: extractBuyerUserAgent(r),
     externalPaymentStatus:
       mapExternalPaymentStatus(
         (r as Record<string, unknown>).financial_status ?? (r as Record<string, unknown>).payment_status,
