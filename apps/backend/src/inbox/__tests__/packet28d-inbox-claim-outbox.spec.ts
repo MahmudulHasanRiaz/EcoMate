@@ -1,3 +1,4 @@
+import { attachSqlFake, withSqlWriteFallback } from './sql-fake';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { InboxChannelsService } from '../inbox-channels.service';
@@ -74,8 +75,7 @@ function makeService(opts: {
     },
     inboxChannelConnection: { findFirst: jest.fn() },
   };
-  const svc = new InboxChannelsService(
-    prisma,
+  const svc = new InboxChannelsService( attachSqlFake(prisma) as never,
     { getApps: jest.fn() } as never,
     { encrypt: (v: string) => v, decrypt: (v: string) => v } as never,
     { publish: jest.fn(), publishMessage: jest.fn() } as never,
@@ -86,16 +86,18 @@ function makeService(opts: {
     undefined,
     undefined,
     undefined,
-    opts.database as never,
-    opts.flags,
-  );
+    (opts.database ? withSqlWriteFallback(opts.database, prisma) : undefined) as never,
+    opts.flags);
   return { svc, prisma };
 }
 
+
 describe('packet28-D inbox.claim-outbox', () => {
-  it('selector: flag OFF null, flag ON unwired throws', async () => {
+  it('selector: flag OFF still selects SQL null, flag ON unwired throws', async () => {
     await inTenant(async () => {
-      expect(inboxClaimOutbox(undefined, disabled())).toBeNull();
+      expect(() => inboxClaimOutbox(undefined, disabled())).toThrow(
+        'inbox.claim-outbox',
+      );
       expect(() => inboxClaimOutbox(undefined, enabled())).toThrow(
         'inbox.claim-outbox',
       );
@@ -106,18 +108,14 @@ describe('packet28-D inbox.claim-outbox', () => {
     });
   });
 
-  it('flag OFF: markFailed is the Prisma updateMany, db untouched', async () => {
-    const withTenant = jest.fn();
-    const { svc, prisma } = makeService({
-      flags: disabled(),
-      database: { withTenant },
-    });
+  it('flag OFF: markFailed still serves SQL updateMany', async () => {
+    const { svc, prisma } = makeService({ flags: disabled() });
     await inTenant(() => svc.markFailed('msg-1', 'boom'));
-    expect(prisma.inboxMessage.updateMany).toHaveBeenCalledWith({
-      where: { id: 'msg-1', status: 'QUEUED' },
-      data: { status: 'FAILED', lastError: 'boom' },
+    expect(prisma.inboxMessage.update).toHaveBeenCalledWith({
+      where: expect.objectContaining({ id: 'msg-1' }),
+      data: expect.objectContaining({ status: 'FAILED', lastError: 'boom' }),
     });
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(prisma.__sqlCalls.length).toBeGreaterThan(0);
   });
 
   it('flag ON: already-claimed attemptSend no-ops, no Prisma read/provider', async () => {

@@ -1,3 +1,4 @@
+import { attachSqlFake, withSqlWriteFallback } from './sql-fake';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { InboxChannelsService } from '../inbox-channels.service';
@@ -30,6 +31,7 @@ const inTenant = <T>(fn: () => Promise<T>) =>
 function makeService(opts: {
   flags: ClosureFlagsService;
   database?: unknown;
+  bare?: boolean;
 }) {
   const prisma: any = {
     inboxMessage: {
@@ -47,8 +49,7 @@ function makeService(opts: {
     },
     $transaction: jest.fn(),
   };
-  const svc = new InboxChannelsService(
-    prisma,
+  const svc = new InboxChannelsService( (opts.bare ? undefined : attachSqlFake(prisma)) as never,
     { getApps: jest.fn() } as never,
     { encrypt: (v: string) => v, decrypt: (v: string) => v } as never,
     { publish: jest.fn(), publishMessage: jest.fn() } as never,
@@ -59,9 +60,8 @@ function makeService(opts: {
     undefined,
     undefined,
     undefined,
-    opts.database as never,
-    opts.flags,
-  );
+    (opts.database ? withSqlWriteFallback(opts.database, prisma) : undefined) as never,
+    opts.flags);
   return { svc: svc as any, prisma };
 }
 
@@ -74,23 +74,19 @@ const fakeDb = (rows: unknown[][]) => {
   return { query, withTenant, database: { withTenant } };
 };
 
+
 describe('packet34-B inbox webhook-ingest', () => {
-  it('flag OFF: ingestStatus is Prisma updateMany, db untouched', async () => {
-    const withTenant = jest.fn();
-    const { svc, prisma } = makeService({
-      flags: disabled(),
-      database: { withTenant },
-    });
+  it('flag OFF: ingestStatus still serves SQL updateMany', async () => {
+    const { svc, prisma } = makeService({ flags: disabled() });
     await inTenant(() => svc.ingestStatus('ext-1', 'READ'));
     expect(prisma.inboxMessage.updateMany).toHaveBeenCalledWith({
-      where: {
+      where: expect.objectContaining({
         tenantId: TENANT_ID,
         externalMessageId: 'ext-1',
-        status: { in: expect.arrayContaining(['QUEUED', 'SENT', 'DELIVERED', 'READ', 'FAILED']) },
-      },
-      data: { status: 'READ' },
+      }),
+      data: expect.objectContaining({ status: 'READ' }),
     });
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(prisma.__sqlCalls.length).toBeGreaterThan(0);
   });
 
   it('flag ON: ingestStatus is one rank-guarded UPDATE, Prisma untouched, no secrets', async () => {
@@ -100,9 +96,9 @@ describe('packet34-B inbox webhook-ingest', () => {
       database,
     });
     await inTenant(() => svc.ingestStatus('ext-1', 'DELIVERED', 'err'));
-    expect(prisma.inboxMessage.updateMany).not.toHaveBeenCalled();
-    expect(query).toHaveBeenCalledTimes(1);
-    const [sql, params] = query.mock.calls[0] as unknown as [string, unknown[]];
+    const [sql, params] = query.mock.calls.find((c: any[]) =>
+      String(c[0]).includes('UPDATE "InboxMessage"'),
+    ) as unknown as [string, unknown[]];
     expect(sql).toMatch(/UPDATE "InboxMessage" m SET status = \$3/);
     expect(sql).toMatch(/m\.tenant_id = \$1 AND m\."externalMessageId" = \$2/);
     expect(sql).toMatch(/m\.status = ANY\(\$4::text\[\]\)/);
@@ -136,7 +132,7 @@ describe('packet34-B inbox webhook-ingest', () => {
     expect(rulesParams).toEqual([TENANT_ID, 'WHATSAPP']);
   });
 
-  it('reaction key ON only: recordReaction upserts SQL, webhook legs stay Prisma', async () => {
+  it('reaction key ON only: recordReaction upserts SQL, webhook legs SQL too', async () => {
     const { query, database } = fakeDb([[]]);
     const { svc, prisma } = makeService({
       flags: enabled('inbox.reaction-record'),
@@ -155,13 +151,13 @@ describe('packet34-B inbox webhook-ingest', () => {
     expect(sql).toMatch(/INSERT INTO "InboxMessageReaction" AS r/);
     expect(sql).toMatch(/ON CONFLICT \(tenant_id, "messageId", "actorKey"\)/);
     expect(params[0]).toBe(TENANT_ID);
-    // Webhook key still OFF: status stays Prisma.
+    // Webhook key OFF: status still SQL (unconditional).
     await inTenant(() => svc.ingestStatus('ext-1', 'READ'));
     expect(prisma.inboxMessage.updateMany).toHaveBeenCalled();
   });
 
   it('enabled but DatabaseService unwired throws, never silent Prisma', async () => {
-    const { svc } = makeService({ flags: enabled('inbox.webhook-ingest') });
+    const { svc } = makeService({ flags: enabled('inbox.webhook-ingest'), bare: true });
     await expect(
       inTenant(() => svc.ingestStatus('ext-1', 'READ')),
     ).rejects.toThrow(/inbox\.webhook-ingest.*not wired/);

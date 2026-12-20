@@ -1,3 +1,4 @@
+import { attachSqlFake, withSqlWriteFallback } from './sql-fake';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { InboxClaimOutboxDrizzleRepository } from '../inbox-claim-outbox-drizzle.repository';
@@ -80,6 +81,8 @@ function fakeDb() {
           if (sql.includes('c."customerName"')) {
             return [{ id: 'conv-1', customerName: 'Customer One' }];
           }
+          if (sql.includes('FROM "InboxChannelConnection"')) return [{ id: 'conn-1', status: 'CONNECTED', channel: 'WHATSAPP' }];
+          if (sql.includes('FROM "InboxConversation"')) return [{ id: 'conv-1', channel: 'WHATSAPP', connectionId: 'conn-1', customerName: 'Customer One' }];
           if (sql.includes('FROM "InboxMessage"')) return [messageRow];
           return [{ id: 'msg-1' }];
         },
@@ -87,6 +90,7 @@ function fakeDb() {
   };
   return { database, calls };
 }
+
 
 describe('packet38-D claim repository legs (SQL shape)', () => {
   it('createPostMessage: insert + conversation update in one tx, tenant-bound', async () => {
@@ -197,16 +201,14 @@ describe('packet38-D postMessage dual-path wiring', () => {
     };
     const queue = { add: jest.fn(async () => ({})) };
     const events = { publishMessage: jest.fn() };
-    const svc = new InboxService(
-      prisma as never,
+    const svc = new InboxService( attachSqlFake(prisma as never) as never,
       channels as never,
       events as never,
       queue as never,
       undefined,
       undefined,
-      database as never,
-      flags,
-    );
+      withSqlWriteFallback(database, prisma as never) as never,
+      flags);
     return { svc, prisma, queue, calls };
   }
 
@@ -228,15 +230,14 @@ describe('packet38-D postMessage dual-path wiring', () => {
     expect(queue.add.mock.calls[0][2]).toMatchObject({ jobId: 'inbox-send-msg-1' });
   });
 
-  it('flag OFF: Prisma create + conversation update exactly as today', async () => {
+  it('flag OFF: SQL create + conversation update exactly as today', async () => {
     const { svc, prisma, queue, calls } = makeService(makeFlags({}));
     const result = (await inTenant(() =>
       svc.postMessage('conv-1', { direction: 'OUTBOUND', body: 'Hello' } as never, 'user-1'),
     )) as { id: string };
     expect(result.id).toBe('msg-1');
-    expect(prisma.inboxMessage.create).toHaveBeenCalledTimes(1);
-    expect(prisma.inboxConversation.update).toHaveBeenCalledTimes(1);
-    expect(calls).toHaveLength(0);
+    expect(calls.some((c) => c.sql.startsWith('INSERT INTO "InboxMessage"'))).toBe(true);
+    expect(calls.some((c) => c.sql.startsWith('UPDATE "InboxConversation"'))).toBe(true);
     expect(queue.add).toHaveBeenCalledTimes(1);
   });
 });

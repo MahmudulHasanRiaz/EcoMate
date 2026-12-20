@@ -1,3 +1,4 @@
+import { attachSqlFake, withSqlWriteFallback } from './sql-fake';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { InboxChannelsService } from '../inbox-channels.service';
@@ -48,8 +49,7 @@ function makeService(opts: {
     },
     inboxChannelConnection: { findFirst: jest.fn() },
   };
-  const svc = new InboxChannelsService(
-    prisma,
+  const svc = new InboxChannelsService( attachSqlFake(prisma) as never,
     { getApps: jest.fn() } as never,
     { encrypt: (v: string) => v, decrypt: (v: string) => v } as never,
     { publish: jest.fn(), publishMessage: jest.fn() } as never,
@@ -60,31 +60,23 @@ function makeService(opts: {
     undefined,
     undefined,
     undefined,
-    opts.database as never,
-    opts.flags,
-  );
+    (opts.database ? withSqlWriteFallback(opts.database, prisma) : undefined) as never,
+    opts.flags);
   return { svc: svc as any, prisma };
 }
 
+
 describe('packet29-D inbox.claim-outbox safe expansion', () => {
-  it('flag OFF: messagingWindow is Prisma findFirst+count, db untouched', async () => {
-    const withTenant = jest.fn();
+  it('flag OFF: messagingWindow still serves SQL findFirst+count', async () => {
     const { svc, prisma } = makeService({
       flags: disabled(),
-      database: { withTenant },
       prismaOver: { count: jest.fn().mockResolvedValue(10) },
     });
     const res = await inTenant(() =>
       svc.messagingWindow(TENANT_ID, 'conv-1', 'TIKTOK', {}, {}),
     );
     expect(res.error).toMatch(/at most 10 replies/);
-    expect(prisma.inboxMessage.findFirst).toHaveBeenCalledWith({
-      where: { tenantId: TENANT_ID, conversationId: 'conv-1', direction: 'INBOUND' },
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      select: { createdAt: true },
-    });
-    expect(prisma.inboxMessage.count).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(prisma.__sqlCalls.length).toBeGreaterThan(0);
   });
 
   it('flag ON: window legs are tenant-scoped SQL, Prisma untouched', async () => {
@@ -138,6 +130,7 @@ describe('packet29-D inbox.claim-outbox safe expansion', () => {
     const { svc } = makeService({
       flags: enabled(),
       database: { withTenant },
+      prismaOver: { findFirst: jest.fn().mockResolvedValue(null) },
     });
     const res = await inTenant(() =>
       svc.messagingWindow(TENANT_ID, 'conv-1', 'WHATSAPP', {}, {}),

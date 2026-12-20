@@ -452,7 +452,7 @@ export function makeSqlDatabase(prisma: any): any {
         if (row[alias] === undefined) {
           row[alias] =
             row.count !== undefined &&
-            /count|orders|qty|quantity/i.test(alias)
+            (/count|orders|qty|quantity/i.test(alias) || alias === 'n')
               ? row.count
               : null;
         }
@@ -932,8 +932,8 @@ export function withSqlWriteFallback(database: any, prisma: any): any {
             query: async (sql: string, params: unknown[] = []) => {
               const rows = await tx.query(sql, params);
               if (
-                Array.isArray(rows) &&
-                rows.length === 0 &&
+                (rows === undefined ||
+                  (Array.isArray(rows) && rows.length === 0)) &&
                 /^\s*(INSERT|UPDATE|DELETE|SELECT|WITH)\b/i.test(sql)
               ) {
                 // Queue handler returning [] for a write it anticipated
