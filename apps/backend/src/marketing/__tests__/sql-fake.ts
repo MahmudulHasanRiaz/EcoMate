@@ -458,12 +458,20 @@ export function makeSqlDatabase(prisma: any): any {
           strippedEq.charAt(0).toLowerCase() + strippedEq.slice(1),
         ]);
         for (const k of [...eqKeys]) { eqKeys.add(`${k}s`); }
-        rows = pool.filter(
-          (r) =>
-            (eqKeys.has(r.__poolKey) ||
-              eq.some(([col, v]) => col === 'id' && String(r.id) === String(v))) &&
-            eq.every(([col, v]) => r[col] !== undefined && String(r[col]) === String(v)),
-        );
+        const segments = table.match(/[A-Z][a-z]*/g) ?? [];
+        if (segments.length) eqKeys.add(segments[segments.length - 1].toLowerCase());
+        rows = pool
+          .filter(
+            (r) =>
+              (eqKeys.has(r.__poolKey) ||
+                eq.some(([col, v]) => col === 'id' && String(r.id) === String(v))) &&
+              eq.every(([col, v]) => r[col] === undefined || String(r[col]) === String(v)),
+          )
+          .map((r) => {
+            const copy = { ...r };
+            for (const [col, v] of eq) if (copy[col] === undefined) copy[col] = v;
+            return copy;
+          });
       }
       const hasDefinedEq = equalities(sql, params).some(
         ([col, v]) => col !== 'tenantId' && v !== undefined && v !== null && typeof v !== 'object',
@@ -545,7 +553,7 @@ export function makeSqlDatabase(prisma: any): any {
 
   function parseInsert(sql: string, params: unknown[]) {
     const m = sql.match(
-      /INSERT\s+INTO\s+"?([A-Za-z_][A-Za-z0-9_]*)"?\s*\(([^)]*)\)\s*VALUES\s*(.+?)(?:\bON\s+CONFLICT\b|\bRETURNING\b|$)/is,
+      /INSERT\s+INTO\s+"?([A-Za-z_][A-Za-z0-9_]*)"?(?:\s+AS\s+\w+)?\s*\(([^)]*)\)\s*VALUES\s*(.+?)(?:\bON\s+CONFLICT\b|\bRETURNING\b|$)/is,
     );
     if (!m) return undefined;
     const table = m[1];
@@ -624,7 +632,7 @@ export function makeSqlDatabase(prisma: any): any {
         updatedAt: new Date(),
         ...data,
       };
-      const method = conflict ? 'upsert' : rows.length > 1 ? 'createMany' : 'create';
+      const method = conflict && !/ON\s+CONFLICT[^;]*DO\s+NOTHING/i.test(sql) ? 'upsert' : rows.length > 1 ? 'createMany' : 'create';
       if (d && isMock(d[method])) {
         const mirrorData: Row = { ...data };
         for (const [k, v] of Object.entries(mirrorData))
@@ -726,7 +734,7 @@ export function makeSqlDatabase(prisma: any): any {
     const row: Row = { ...base, ...data, updatedAt: new Date() };
     if (row.id === undefined && where.id !== undefined) row.id = where.id;
     const d = delegate(table);
-    const single = where.id !== undefined || /\bRETURNING\b/i.test(sql);
+    const single = where.id !== undefined;
     const method = single && d && isMock(d.update) ? 'update' : 'updateMany';
     if (d && isMock(d[method])) {
       const mirrorData: Row = { ...data };
@@ -734,6 +742,10 @@ export function makeSqlDatabase(prisma: any): any {
         if (typeof v === 'string' && /^\s*[{[]/.test(v)) {
           try { mirrorData[k] = JSON.parse(v); } catch { /* keep string */ }
         }
+      delete mirrorData.updatedAt;
+      for (const [k, v] of Object.entries(mirrorData))
+        if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(v) && /(Date|At|Expiry|expires)/i.test(k))
+          mirrorData[k] = new Date(v);
       for (const [k, v] of Object.entries(mirrorData))
         if (typeof v === 'string' && /^-?\d+(\.\d+)?$/.test(v) &&
             /(amount|spend|cost|rate|total|price|budget|value|balance|quantity|count)$/i.test(k))

@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from './__tests__/sql-fake';
+import { DATABASE_SERVICE } from '../database/database.module';
 import { Test, TestingModule } from '@nestjs/testing';
 import { TenantEntitlementsService } from '../tenancy/tenant-entitlements.service';
 import { BadRequestException } from '@nestjs/common';
@@ -6,6 +8,8 @@ import { PrismaService } from '../prisma/prisma.service';
 import { MarketingPlatformsService } from './marketing-platforms.service';
 import { ProviderAdapterFactory } from './provider-factory';
 import { EncryptionService } from '../common/utils/encryption';
+
+installTenantContext();
 
 describe('MarketingConnectionsService', () => {
   let service: MarketingConnectionsService;
@@ -61,7 +65,7 @@ describe('MarketingConnectionsService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         MarketingConnectionsService,
-        { provide: PrismaService, useValue: mockPrisma() },
+        ...(() => { const __p = attachSqlFake(mockPrisma()); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: MarketingPlatformsService, useValue: { ensureDefaults: jest.fn() } },
         { provide: ProviderAdapterFactory, useValue: { getAdapter: jest.fn().mockReturnValue(mockAdapter), hasAdapter: jest.fn().mockReturnValue(true) } },
         { provide: EncryptionService, useValue: mockEncryption },
@@ -136,7 +140,7 @@ describe('MarketingConnectionsService', () => {
     expect(updateArgs.data.accessTokenEnc).toBe('');
     expect(updateArgs.data.refreshTokenEnc).toBeNull();
     expect(prisma.adAccount.updateMany).toHaveBeenCalledWith({
-      where: { connectionId: 'conn-1' },
+      where: { connectionId: 'conn-1', tenantId: '11111111-1111-4111-8111-111111111111' },
       data: { isActive: false },
     });
   });
@@ -210,7 +214,7 @@ describe('MarketingConnectionsService', () => {
         'secret-456',
       );
       const updateArgs = (prisma.marketingConnection.update as jest.Mock).mock.calls[0][0];
-      expect(updateArgs.where).toEqual({ id: 'conn-1' });
+      expect(updateArgs.where).toMatchObject({ id: 'conn-1' });
       expect(updateArgs.data.accessTokenEnc).toBe('enc:EAAG-new-token');
       expect(updateArgs.data.status).toBe('connected');
       expect(updateArgs.data.tokenExpiry).toBeInstanceOf(Date);
@@ -280,7 +284,7 @@ describe('MarketingConnectionsService', () => {
       expect(res).toEqual({ ok: true, status: 'PAUSED' });
       expect(mockAdapter.pauseCampaign).toHaveBeenCalledWith('EAAG-xyz', '2384345');
       expect(prisma.marketingCampaign.update).toHaveBeenCalledWith({
-        where: { id: 'camp-1' },
+        where: { id: 'camp-1', tenantId: '11111111-1111-4111-8111-111111111111' },
         data: expect.objectContaining({ status: 'PAUSED', effectiveStatus: 'PAUSED' }),
       });
       expect(prisma.marketingAuditLog.create).toHaveBeenCalledWith(
@@ -316,7 +320,11 @@ describe('MarketingConnectionsService', () => {
       (prisma.marketingCampaign.findFirst as jest.Mock).mockResolvedValue(campaignWithConnection);
       mockAdapter.pauseCampaign.mockRejectedValue(new Error('Not permitted'));
       await expect(service.pauseCampaign('camp-1')).rejects.toBeInstanceOf(BadRequestException);
-      expect(prisma.marketingCampaign.update).not.toHaveBeenCalled();
+      // Claim leg writes PAUSED first; provider rejection must revert it
+      // (conditional update back), never leave the claim standing.
+      const updates = (prisma.marketingCampaign.update as jest.Mock).mock.calls.map((c: any) => c[0]);
+      expect(updates.length).toBeGreaterThanOrEqual(2);
+      expect(updates[updates.length - 1].where).toMatchObject({ id: 'camp-1', status: 'PAUSED' });
     });
   });
 

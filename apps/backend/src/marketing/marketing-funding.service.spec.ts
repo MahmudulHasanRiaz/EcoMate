@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from './__tests__/sql-fake';
+import { DATABASE_SERVICE } from '../database/database.module';
 import { Test, TestingModule } from '@nestjs/testing';
 import {
   NotFoundException,
@@ -8,6 +10,8 @@ import { MarketingFundingService } from './marketing-funding.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { AccountingService } from '../accounting/accounting.service';
 import { MARKETING_EXPENSE_ACCOUNT_CODE, MARKETING_EXPENSE_ACCOUNT_NAME, MARKETING_PREPAID_ACCOUNT_CODE, MARKETING_PREPAID_ACCOUNT_NAME } from './marketing.constants';
+
+installTenantContext();
 
 describe('MarketingFundingService', () => {
   let service: MarketingFundingService;
@@ -71,7 +75,7 @@ describe('MarketingFundingService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         MarketingFundingService,
-        { provide: PrismaService, useValue: mockPrisma() },
+        ...(() => { const __p = attachSqlFake(mockPrisma()); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: AccountingService, useValue: { createEntry: jest.fn() } },
       ],
     }).compile();
@@ -158,7 +162,7 @@ describe('MarketingFundingService', () => {
       (prisma.marketingFundingEntry.update as jest.Mock).mockResolvedValue({ status: 'confirmed' });
       const res = await service.confirm('fund-1');
       expect(prisma.marketingFundingEntry.update).toHaveBeenCalledWith({
-        where: { id: 'fund-1' },
+        where: { id: 'fund-1', tenantId: '11111111-1111-4111-8111-111111111111' },
         data: { status: 'confirmed' },
       });
       expect(res.status).toBe('confirmed');
@@ -200,7 +204,7 @@ describe('MarketingFundingService', () => {
       expect(entryArg.lines[1]).toMatchObject({ accountId: 'acct-funding', credit: 12000 });
       expect(res.journalEntry.id).toBe('je-1');
       expect(prisma.marketingFundingEntry.update).toHaveBeenCalledWith({
-        where: { id: 'fund-1' },
+        where: { id: 'fund-1', tenantId: '11111111-1111-4111-8111-111111111111' },
         data: expect.objectContaining({ status: 'posted', journalEntryId: 'je-1', postedAt: expect.any(Date) }),
       });
     });
@@ -270,9 +274,9 @@ describe('MarketingFundingService', () => {
       (prisma.marketingFundingEntry.findFirst as jest.Mock).mockResolvedValue(mockEntry({ status: 'draft' }));
       const res = await service.remove('fund-1');
       expect(prisma.marketingFundingLedger.deleteMany).toHaveBeenCalledWith({
-        where: { fundingEntryId: 'fund-1' },
+        where: { fundingEntryId: 'fund-1', tenantId: '11111111-1111-4111-8111-111111111111' },
       });
-      expect(prisma.marketingFundingEntry.delete).toHaveBeenCalledWith({ where: { id: 'fund-1' } });
+      expect(prisma.marketingFundingEntry.delete).toHaveBeenCalledWith({ where: { id: 'fund-1', tenantId: '11111111-1111-4111-8111-111111111111' } });
       expect(res.success).toBe(true);
     });
 
