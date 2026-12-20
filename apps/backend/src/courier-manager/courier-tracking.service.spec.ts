@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+import { DATABASE_SERVICE } from '../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { CourierTrackingService } from './courier-tracking.service';
 import { CourierTokenService } from './courier-token.service';
@@ -56,7 +59,7 @@ describe('CourierTrackingService.getDispatchTracking', () => {
       providers: [
         CourierTrackingService,
         CourierTokenService,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: CacheService, useValue: cache },
       ],
     }).compile();

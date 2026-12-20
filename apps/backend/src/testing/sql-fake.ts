@@ -275,6 +275,33 @@ export function makeSqlDatabase(prisma: any): any {
     return row;
   };
 
+  // Record the SQL read on the delegate mock with reconstructed
+  // Prisma args, so read-call assertions (findMany/findFirst/count
+  // called with where) assert the real query filter at the SQL
+  // boundary instead of seeing zero Prisma calls.
+  function recordRead(table: string, sql: string, params: unknown[]): void {
+    const name = delegateName(table);
+    const single =
+      /\bLIMIT\s+1\b/i.test(sql) || /"?id"?\s*=\s*\$\d+/.test(sql);
+    const method = /\bGROUP BY\b/i.test(sql)
+      ? 'groupBy'
+      : /\bcount\s*\(/i.test(sql) && !/\b(sum|avg|min|max)\s*\(/i.test(sql)
+        ? 'count'
+        : /\b(sum|avg|min|max)\s*\(/i.test(sql)
+          ? 'aggregate'
+          : single
+            ? 'findFirst'
+            : 'findMany';
+    for (const src of [prisma?.[name], txDelegates?.[name]]) {
+      const fn = src?.[method];
+      if (fn && fn.mock) {
+        fn.mock.calls.push([{ where: whereObject(sql, params) }]);
+        fn.mock.results?.push({ type: 'return', value: undefined });
+        return;
+      }
+    }
+  }
+
   async function fixtureRows(
     table: string,
     sql: string,
@@ -440,13 +467,14 @@ export function makeSqlDatabase(prisma: any): any {
               : null;
         }
       }
+      recordRead(table, sql, params);
       return [projectRow(sql, row)];
     }
     if (/\bGROUP BY\b/i.test(sql)) {
       const { value } = await readDelegate(table, 'groupBy', {
         where: whereObject(sql, params),
       });
-      if (Array.isArray(value)) { for (const r of value) addToPool(r); return value.map((r) => projectRow(sql, flattenRow(r as Row))); }
+      if (Array.isArray(value)) { for (const r of value) addToPool(r); recordRead(table, sql, params); return value.map((r) => projectRow(sql, flattenRow(r as Row))); }
     }
 
     const fixture = await fixtureRows(table, sql, params);
@@ -499,6 +527,7 @@ export function makeSqlDatabase(prisma: any): any {
         }
       }
     }
+    recordRead(table, sql, params);
     const limitM = sql.match(/\bLIMIT\s+(\d+)\b/i);
     const offsetM = sql.match(/\bOFFSET\s+(\d+)\b/i);
     if (offsetM) rows = rows.slice(Number(offsetM[1]));
@@ -664,7 +693,7 @@ export function makeSqlDatabase(prisma: any): any {
     const row: Row = { ...base, ...data, updatedAt: new Date() };
     if (row.id === undefined && where.id !== undefined) row.id = where.id;
     const d = delegate(table);
-    const single = where.id !== undefined || /\bRETURNING\b/i.test(sql);
+    const single = where.id !== undefined;
     const method = single && d && isMock(d.update) ? 'update' : 'updateMany';
     if (d && isMock(d[method])) {
       const mirrorData: Row = { ...data };
@@ -748,7 +777,7 @@ export function makeSqlDatabase(prisma: any): any {
       if (isMock(txMock) && (txMock.getMockImplementation?.() || !txMock.mock)) {
         let result: any;
         let ran = false;
-        await readFixture(txMock, async (txObj: any) => {
+        await txMock(async (txObj: any) => {
           ran = true;
           const prev = txDelegates;
           txDelegates = txObj;
