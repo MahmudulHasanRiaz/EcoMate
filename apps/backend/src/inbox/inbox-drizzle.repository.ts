@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import BigNumber from 'bignumber.js';
 import type { DatabaseService } from '../database/database.service';
 import type { TenantTx } from '../database/database.types';
 import type { ClosureFlagsService, ClosureKey } from '../database/flags';
@@ -2056,7 +2056,7 @@ export class InboxDrizzleRepository {
    * (by id / linked phone / primary phone — same queries as
    * resolveCustomerProfile, whose collect caller stays
    * Prisma), order groupBy + recent 10 + spent aggregate
-   * (Decimal total ::text -> Prisma.Decimal, exact shape),
+   * (Decimal total ::text -> BigNumber, exact shape),
    * default address, conversation range, status names.
    * Returns null when neither profile nor phone variants
    * exist (the service's empty-summary branch). Recent-order
@@ -2200,7 +2200,7 @@ export class InboxDrizzleRepository {
           recentOrders: recentRows.map((r) => ({
             id: r.id as string,
             displayId: r.displayId as string,
-            total: new Prisma.Decimal(r.total as string),
+            total: new BigNumber(r.total as string),
             paymentStatus: r.paymentStatus as string,
             createdAt: toDate(r.createdAt),
             shippingAddress: r.shippingAddress ?? null,
@@ -2232,7 +2232,7 @@ export class InboxDrizzleRepository {
               total:
                 spent.sumTotal === null || spent.sumTotal === undefined
                   ? null
-                  : new Prisma.Decimal(spent.sumTotal as string),
+                  : new BigNumber(spent.sumTotal as string),
             },
             _min: { createdAt: toDateOrNull(spent.minCreatedAt) },
             _max: { createdAt: toDateOrNull(spent.maxCreatedAt) },

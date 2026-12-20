@@ -1,5 +1,4 @@
-import { Prisma } from '@prisma/client';
-import type { PrismaService } from '../prisma/prisma.service';
+import type { DatabaseService } from '../database/database.service';
 
 /**
  * Response-time insight for one conversation, from real timestamps:
@@ -74,34 +73,33 @@ export interface ResponseTimeStats {
  *   timezone involvement.
  * - Tenant scoping is explicit AND rides on RLS: the caller passes the
  *   current tenant id and the query predicates on the tenant_id column
- *   (the old JS fetch filtered tenantId in its Prisma where; the
+ *   (the old JS fetch filtered tenantId in its where; the
  *   dashboard-only version of this helper relied on RLS alone — the
  *   explicit predicate restores the defence in depth the inbox list
  *   always had, and cross-tenant conversation ids simply match no
  *   rows).
  */
-export async function fetchResponseTimeStats(
-  prisma: PrismaService,
-  tenantId: string,
-  conversationIds: string[],
-  now: Date = new Date(),
-): Promise<Map<string, ResponseTimeStats>> {
-  const result = new Map<string, ResponseTimeStats>();
-  if (conversationIds.length === 0) return result;
-  type ResponseTimeRow = {
-    conversationId: string;
-    count: number;
-    averageMs: number;
-    fastestMs: number;
-    slowestMs: number;
-    pendingMs: string | number | null;
-  };
-  const rows = await prisma.$queryRaw<ResponseTimeRow[]>(Prisma.sql`
-    WITH recent AS (
+/**
+ * Executor for the aggregate: the tenant-scoped DatabaseService
+ * (inbox path) or any legacy raw-query client exposing
+ * $queryRawUnsafe(sql, ...params) with $1 placeholders (the
+ * dashboard caller, until its own leg converts). The SQL and its
+ * bound parameters are identical either way.
+ */
+export type ResponseTimeStatsExecutor =
+  | Pick<DatabaseService, 'withTenant'>
+  | {
+      $queryRawUnsafe: (
+        sql: string,
+        ...params: unknown[]
+      ) => Promise<unknown>;
+    };
+
+const RESPONSE_TIME_SQL = `WITH recent AS (
        SELECT "conversationId", direction, "createdAt", id
        FROM "InboxMessage"
-       WHERE "conversationId" IN (${Prisma.join(conversationIds)})
-         AND tenant_id = ${tenantId}::uuid
+       WHERE "conversationId" = ANY($2::text[])
+         AND tenant_id = $1::uuid
        ORDER BY "createdAt" DESC, id DESC
        LIMIT 2000
      ),
@@ -129,7 +127,7 @@ export async function fetchResponseTimeStats(
      ),
      pending AS (
        SELECT "conversationId",
-              ROUND(GREATEST(0, EXTRACT(EPOCH FROM ((${now}::timestamp AT TIME ZONE 'UTC') - (first_inbound AT TIME ZONE 'UTC'))) * 1000))::bigint AS pending_ms
+              ROUND(GREATEST(0, EXTRACT(EPOCH FROM ((($3::timestamptz AT TIME ZONE 'UTC')) - (first_inbound AT TIME ZONE 'UTC'))) * 1000))::bigint AS pending_ms
        FROM segments
        WHERE first_inbound IS NOT NULL AND reply_at IS NULL
      )
@@ -141,7 +139,34 @@ export async function fetchResponseTimeStats(
             p.pending_ms AS "pendingMs"
      FROM latencies l
      LEFT JOIN pending p ON p."conversationId" = l."conversationId"
-     GROUP BY l."conversationId", p.pending_ms`);
+     GROUP BY l."conversationId", p.pending_ms`;
+
+export async function fetchResponseTimeStats(
+  executor: ResponseTimeStatsExecutor,
+  tenantId: string,
+  conversationIds: string[],
+  now: Date = new Date(),
+): Promise<Map<string, ResponseTimeStats>> {
+  const result = new Map<string, ResponseTimeStats>();
+  if (conversationIds.length === 0) return result;
+  type ResponseTimeRow = {
+    conversationId: string;
+    count: number;
+    averageMs: number;
+    fastestMs: number;
+    slowestMs: number;
+    pendingMs: string | number | null;
+  };
+  const params = [tenantId, conversationIds, now.toISOString()];
+  const rows = (
+    'withTenant' in executor
+      ? await executor.withTenant(
+          tenantId,
+          async (tx) => tx.query(RESPONSE_TIME_SQL, params),
+          { accessMode: 'read-only', operationClass: 'read' },
+        )
+      : await executor.$queryRawUnsafe(RESPONSE_TIME_SQL, ...params)
+  ) as ResponseTimeRow[];
   for (const row of rows ?? []) {
     result.set(row.conversationId, {
       count: row.count,

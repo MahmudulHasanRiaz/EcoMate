@@ -26,7 +26,6 @@ import {
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { InboxSendEnqueueService } from './inbox-send-enqueue';
-import { PrismaService } from '../prisma/prisma.service';
 import { requireTenantId, runWithTenant } from '../tenancy/tenant-context';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
@@ -79,6 +78,7 @@ import {
   InboxConnectIntentPresenceDrizzleRepository,
   selectInboxConnectIntentPresence,
 } from './inbox-connect-intent-presence-drizzle.repository';
+import { InboxPinnedDrizzleRepository } from './inbox-pinned-drizzle.repository';
 import {
   InboxListChannelsPresenceDrizzleRepository,
   selectInboxListChannelsPresence,
@@ -105,7 +105,6 @@ import {
   asRecord,
   contentMetadata,
   parseAttachment,
-  resolveQuote,
   richPreview,
   withAttachmentStatus,
   type InboxAttachment,
@@ -149,7 +148,7 @@ import {
   ChannelProfilePictureService,
   connectionProfilePicture,
 } from './channel-profile-picture.service';
-import { attachSenderNames, realtimeMessage } from './inbox-events.service';
+import { realtimeMessage } from './inbox-events.service';
 import {
   CreateInboxEntityDto,
   INBOX_CHANNELS,
@@ -285,12 +284,16 @@ export class InboxChannelsService {
   private readonly drizzleLinkConnectionPresenceRepo?: InboxLinkConnectionPresenceDrizzleRepository;
   private readonly drizzleConnectIntentPresenceRepo?: InboxConnectIntentPresenceDrizzleRepository;
   private readonly drizzleListChannelsPresenceRepo?: InboxListChannelsPresenceDrizzleRepository;
+  private readonly pinnedRepo?: InboxPinnedDrizzleRepository;
   /** Next allowed webhook-resubscribe heal time per connection id
    * (in-process throttle; see healMetaWebhookSubscriptions). */
   private readonly webhookHealAttempts = new Map<string, number>();
 
   constructor(
-    private readonly prisma: PrismaService,
+    // Former legacy-ORM slot: the tenant DatabaseService. The
+    // appended database param below is the same provider in
+    // production and wins when both are supplied.
+    @Optional() @Inject(DATABASE_SERVICE) databaseFirst?: DatabaseService,
     private readonly apps: ChannelAppsClient,
     private readonly encryption: EncryptionService,
     private readonly events: InboxEventsService,
@@ -324,33 +327,48 @@ export class InboxChannelsService {
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
-    this.drizzleReads = database
-      ? new InboxDrizzleRepository(database)
+    const effectiveDatabase = database ?? databaseFirst;
+    this.drizzleReads = effectiveDatabase
+      ? new InboxDrizzleRepository(effectiveDatabase)
       : undefined;
-    this.drizzleClaimRepo = database
-      ? new InboxClaimOutboxDrizzleRepository(database)
+    this.drizzleClaimRepo = effectiveDatabase
+      ? new InboxClaimOutboxDrizzleRepository(effectiveDatabase)
       : undefined;
-    this.drizzleWebhookRepo = database
-      ? new InboxWebhookDrizzleRepository(database)
+    this.drizzleWebhookRepo = effectiveDatabase
+      ? new InboxWebhookDrizzleRepository(effectiveDatabase)
       : undefined;
-    this.drizzleThreadRepo = database
-      ? new InboxThreadMutateDrizzleRepository(database)
+    this.drizzleThreadRepo = effectiveDatabase
+      ? new InboxThreadMutateDrizzleRepository(effectiveDatabase)
       : undefined;
-    this.drizzleResidueRepo = database
-      ? new InboxResidueDrizzleRepository(database)
+    this.drizzleResidueRepo = effectiveDatabase
+      ? new InboxResidueDrizzleRepository(effectiveDatabase)
       : undefined;
-    this.drizzleDisconnectPresenceRepo = database
-      ? new InboxDisconnectPresenceDrizzleRepository(database)
+    this.drizzleDisconnectPresenceRepo = effectiveDatabase
+      ? new InboxDisconnectPresenceDrizzleRepository(effectiveDatabase)
       : undefined;
-    this.drizzleLinkConnectionPresenceRepo = database
-      ? new InboxLinkConnectionPresenceDrizzleRepository(database)
+    this.drizzleLinkConnectionPresenceRepo = effectiveDatabase
+      ? new InboxLinkConnectionPresenceDrizzleRepository(effectiveDatabase)
       : undefined;
-    this.drizzleConnectIntentPresenceRepo = database
-      ? new InboxConnectIntentPresenceDrizzleRepository(database)
+    this.drizzleConnectIntentPresenceRepo = effectiveDatabase
+      ? new InboxConnectIntentPresenceDrizzleRepository(effectiveDatabase)
       : undefined;
-    this.drizzleListChannelsPresenceRepo = database
-      ? new InboxListChannelsPresenceDrizzleRepository(database)
+    this.drizzleListChannelsPresenceRepo = effectiveDatabase
+      ? new InboxListChannelsPresenceDrizzleRepository(effectiveDatabase)
       : undefined;
+    this.pinnedRepo = effectiveDatabase
+      ? new InboxPinnedDrizzleRepository(effectiveDatabase)
+      : undefined;
+  }
+
+  /** Pinned-leg SQL repository; throws when no database is wired. */
+  private pinned(): InboxPinnedDrizzleRepository {
+    if (!this.pinnedRepo) {
+      throw new Error(
+        'DatabaseService is not wired into InboxModule; ' +
+          'refusing to serve inbox without the SQL path',
+      );
+    }
+    return this.pinnedRepo;
   }
 
   /**
@@ -698,33 +716,17 @@ export class InboxChannelsService {
             !!c.externalAccountId,
         ));
     void (
-      healCandidates
-        ? healCandidates.length
-          ? this.prisma.inboxChannelConnection
-              .findMany({
-                where: {
-                  tenantId,
-                  id: { in: healCandidates.map((c) => c.id) },
-                },
-                orderBy: [{ channel: 'asc' }, { createdAt: 'asc' }],
-                select: {
-                  id: true,
-                  channel: true,
-                  status: true,
-                  externalAccountId: true,
-                  accessTokenEnc: true,
-                  lastError: true,
-                },
-              })
-              .then((secretRows) =>
-                this.healMetaWebhookSubscriptions(tenantId, secretRows, apps),
-              )
-          : Promise.resolve(0)
-        : this.healMetaWebhookSubscriptions(
-            tenantId,
-            connections as never,
-            apps,
-          )
+      healCandidates.length
+        ? this.pinned()
+            .secretConnectionsByIds(
+              tenantId,
+              healCandidates.map((c) => c.id),
+              'heal',
+            )
+            .then((secretRows) =>
+              this.healMetaWebhookSubscriptions(tenantId, secretRows, apps),
+            )
+        : Promise.resolve(0)
     ).catch((error) =>
       this.logger.warn(
         `Inbox webhook heal failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -749,34 +751,21 @@ export class InboxChannelsService {
             this.pictureRefreshDue(c),
           ));
       const backfill = (
-        pictureDue
-          ? pictureDue.length
-            ? this.prisma.inboxChannelConnection
-                .findMany({
-                  where: {
-                    tenantId,
-                    id: { in: pictureDue.map((c) => c.id) },
-                  },
-                  orderBy: [{ channel: 'asc' }, { createdAt: 'asc' }],
-                  select: {
-                    id: true,
-                    channel: true,
-                    status: true,
-                    externalAccountId: true,
-                    accessTokenEnc: true,
-                    salesChannelEntityId: true,
-                    metadata: true,
-                  },
-                })
-                .then((secretRows) =>
-                  this.profilePictures!.backfill(
-                    secretRows as never,
-                    apps,
-                    tenantId,
-                  ),
-                )
-            : Promise.resolve(new Map<string, string>())
-          : this.profilePictures.backfill(connections as never, apps, tenantId)
+        pictureDue.length
+          ? this.pinned()
+              .secretConnectionsByIds(
+                tenantId,
+                pictureDue.map((c) => c.id),
+                'picture',
+              )
+              .then((secretRows) =>
+                this.profilePictures!.backfill(
+                  secretRows as never,
+                  apps,
+                  tenantId,
+                ),
+              )
+          : Promise.resolve(new Map<string, string>())
       ).catch(() => new Map<string, string>());
       const pictures = await Promise.race([
         backfill,
@@ -880,18 +869,11 @@ export class InboxChannelsService {
             : INSTAGRAM_WEBHOOK_FIELDS,
         );
         const residue = this.drizzleResidueFor(tenantId);
-        if (residue) {
-          await residue.repository.stampConnectionLastError(
-            residue.tenantId,
-            connection.id,
-            null,
-          );
-        } else {
-          await this.prisma.inboxChannelConnection.update({
-            where: { id: connection.id },
-            data: { lastError: null },
-          });
-        }
+        await residue.repository.stampConnectionLastError(
+          residue.tenantId,
+          connection.id,
+          null,
+        );
         this.webhookHealAttempts.set(
           connection.id,
           Date.now() + 24 * 60 * 60 * 1000,
@@ -907,22 +889,13 @@ export class InboxChannelsService {
           `Inbox webhook heal failed (${connection.channel}): ${message}`,
         );
         const residue = this.drizzleResidueFor(tenantId);
-        if (residue) {
-          await residue.repository
-            .stampConnectionLastError(
-              residue.tenantId,
-              connection.id,
-              `Webhook subscription failed: ${message}`,
-            )
-            .catch(() => undefined);
-        } else {
-          await this.prisma.inboxChannelConnection
-            .update({
-              where: { id: connection.id },
-              data: { lastError: `Webhook subscription failed: ${message}` },
-            })
-            .catch(() => undefined);
-        }
+        await residue.repository
+          .stampConnectionLastError(
+            residue.tenantId,
+            connection.id,
+            `Webhook subscription failed: ${message}`,
+          )
+          .catch(() => undefined);
       }
     }
     return healed;
@@ -1133,80 +1106,20 @@ export class InboxChannelsService {
     // + entity assert + clash + update, one tx); profile-picture
     // apply + audit stay after, in today's order.
     const residue = this.drizzleResidue();
-    if (residue) {
-      const linked = await residue.repository.linkConnectionEntityWhole(
-        residue.tenantId,
-        connectionId,
-        salesChannelEntityId,
-        {
-          assertChannel: (channel) => this.assertChannel(channel),
-          assertFeature: (channel) =>
-            this.assertChannelFeature(channel as InboxChannel),
-          platformFor: (channel) =>
-            INBOX_CHANNEL_ENTITY_PLATFORM[channel as InboxChannel],
-        },
-      );
-      if (salesChannelEntityId && this.profilePictures) {
-        const url = connectionProfilePicture(linked.connection.metadata);
-        if (url) {
-          await this.profilePictures
-            .applyToEntity(salesChannelEntityId, url, null, tenantId)
-            .catch(() => undefined);
-        }
-      }
-      await this.audit(
-        tenantId,
-        salesChannelEntityId ? 'channel.entity_link' : 'channel.entity_unlink',
-        linked.connection.channel,
-        linked.connection.id,
-        actorUserId,
-      );
-      return this.channelView(
-        linked.channel as InboxChannel,
-        linked.updated as never,
-        false,
-      );
-    }
-    // Packet60-C probe leg (flag OFF = exact Prisma findFirst).
-    const presence = this.drizzleLinkConnectionPresence();
-    // Packet61-G shadow (OFF): existence + token-presence
-    // dual-read compare (Prisma leg projected/redacted
-    // before compare, stored tokens never compared); entity
-    // assert/clash/link update/audit never dual-executed.
-    
-    const repo = this.drizzleLinkConnectionPresenceRepo;
-    const connection = (await presence.repository.findConnectionExistence(
-          presence.tenantId,
-          connectionId,
-        ));
-    if (!connection) throw new NotFoundException('Connection not found');
-    const channel = this.assertChannel(connection.channel);
-    if (salesChannelEntityId) this.assertChannelFeature(channel);
-    if (salesChannelEntityId) {
-      await this.assertEntityForChannel(tenantId, channel, salesChannelEntityId);
-      const clash = await this.prisma.inboxChannelConnection.findFirst({
-        where: {
-          tenantId,
-          salesChannelEntityId,
-          status: 'CONNECTED',
-          id: { not: connection.id },
-        },
-        select: { id: true, displayName: true },
-      });
-      if (clash && connection.status === 'CONNECTED') {
-        throw new ConflictException(
-          `That entity is already linked to connected account ${clash.displayName ?? clash.id}. Pick or create another entity for this account.`,
-        );
-      }
-    }
-    const write = this.drizzleWrite();
-    const updated = (await write.repository.linkConnectionEntityWrite(
-          write.tenantId,
-          connection.id,
-          salesChannelEntityId,
-        ));
+    const linked = await residue.repository.linkConnectionEntityWhole(
+      residue.tenantId,
+      connectionId,
+      salesChannelEntityId,
+      {
+        assertChannel: (channel) => this.assertChannel(channel),
+        assertFeature: (channel) =>
+          this.assertChannelFeature(channel as InboxChannel),
+        platformFor: (channel) =>
+          INBOX_CHANNEL_ENTITY_PLATFORM[channel as InboxChannel],
+      },
+    );
     if (salesChannelEntityId && this.profilePictures) {
-      const url = connectionProfilePicture(connection.metadata);
+      const url = connectionProfilePicture(linked.connection.metadata);
       if (url) {
         await this.profilePictures
           .applyToEntity(salesChannelEntityId, url, null, tenantId)
@@ -1216,11 +1129,15 @@ export class InboxChannelsService {
     await this.audit(
       tenantId,
       salesChannelEntityId ? 'channel.entity_link' : 'channel.entity_unlink',
-      connection.channel,
-      connection.id,
+      linked.connection.channel,
+      linked.connection.id,
       actorUserId,
     );
-    return this.channelView(channel, updated as never, false);
+    return this.channelView(
+      linked.channel as InboxChannel,
+      linked.updated as never,
+      false,
+    );
   }
 
   private entityMatchesAccount(
@@ -1259,17 +1176,14 @@ export class InboxChannelsService {
     // connection row (upsert key) AND its existing entity — never
     // mint a duplicate entity because duplicate-name Pages make the
     // name match ambiguous (Boss 2026-12-16).
-    const existingConnection =
-      await this.prisma.inboxChannelConnection.findFirst({
-        where: {
-          tenantId,
-          channel,
-          externalAccountId: account.externalAccountId,
-        },
-        select: { salesChannelEntityId: true },
-      });
-    if (existingConnection?.salesChannelEntityId) {
-      return existingConnection.salesChannelEntityId;
+    const existingEntityId =
+      await this.pinned().connectionEntityIdForAccount(
+        tenantId,
+        channel,
+        account.externalAccountId,
+      );
+    if (existingEntityId) {
+      return existingEntityId;
     }
     if (selectedEntityId) {
       const selected = await this.assertEntityForChannel(
@@ -1279,43 +1193,34 @@ export class InboxChannelsService {
         return selected.id;
       }
     }
-    const candidates = await this.prisma.salesChannelEntity.findMany({
-      where: { tenantId, channel: 'MESSAGING', platform, isActive: true },
-    });
+    const candidates =
+      await this.pinned().messagingEntityCandidates(tenantId, platform);
     const matches = candidates.filter((e) =>
       this.entityMatchesAccount(e, account),
     );
     if (matches.length === 1) {
-      const clash = await this.prisma.inboxChannelConnection.findFirst({
-        where: {
-          tenantId,
-          salesChannelEntityId: matches[0].id,
-          status: 'CONNECTED',
-          NOT: { channel, externalAccountId: account.externalAccountId },
-        },
-        select: { id: true },
-      });
+      const clash = await this.pinned().connectedEntityClash(
+        tenantId,
+        matches[0].id,
+        channel,
+        account.externalAccountId,
+      );
       if (!clash) return matches[0].id;
     }
     const igUsername = account.metadata?.['instagramUsername'];
-    const created = await this.prisma.salesChannelEntity.create({
-      data: {
-        tenantId,
-        channel: 'MESSAGING',
-        platform,
-        name: account.displayName || account.externalAccountId,
-        username:
-          channel === 'INSTAGRAM'
-            ? String(igUsername || account.displayName || '') || null
-            : null,
-        phone:
-          channel === 'WHATSAPP' &&
-          account.displayName.replace(/\D/g, '').length >= 7
-            ? account.displayName
-            : null,
-        logoUrl: account.profilePictureUrl ?? null,
-        isActive: true,
-      },
+    const created = await this.pinned().createMessagingEntity(tenantId, {
+      platform,
+      name: account.displayName || account.externalAccountId,
+      username:
+        channel === 'INSTAGRAM'
+          ? String(igUsername || account.displayName || '') || null
+          : null,
+      phone:
+        channel === 'WHATSAPP' &&
+        account.displayName.replace(/\D/g, '').length >= 7
+          ? account.displayName
+          : null,
+      logoUrl: account.profilePictureUrl ?? null,
     });
     return created.id;
   }
@@ -1335,15 +1240,12 @@ export class InboxChannelsService {
         ));
     if (!connection) throw new NotFoundException('Connection not found');
     if (connection.channel === 'WEBSITE') return this.setWebsite('DISCONNECTED');
-    await this.prisma.inboxChannelConnection.update({
-      where: { id: connection.id },
-      data: {
-        status: 'DISCONNECTED',
-        accessTokenEnc: null,
-        refreshTokenEnc: null,
-        tokenExpiresAt: null,
-        connectedAt: null,
-      },
+    await this.pinned().updateChannelConnection(tenantId, connection.id, {
+      status: 'DISCONNECTED',
+      accessTokenEnc: null,
+      refreshTokenEnc: null,
+      tokenExpiresAt: null,
+      connectedAt: null,
     });
     // The disconnect already took effect above; binding release /
     // audit are bookkeeping and must never turn a successful
@@ -1705,62 +1607,27 @@ window.fbAsyncInit=function(){
     apps: InboxChannelApps,
     salesChannelEntityId?: string | null,
   ) {
-    const connection = await this.prisma.inboxChannelConnection.upsert({
-      where: {
-        tenantId_channel_externalAccountId: {
-          tenantId,
-          channel,
-          externalAccountId: account.externalAccountId,
-        },
-      },
-      create: {
-        tenantId,
-        channel,
-        externalAccountId: account.externalAccountId,
-        displayName: account.displayName,
-        status: 'CONNECTED',
-        accessTokenEnc: this.encryption.encrypt(account.accessToken),
-        refreshTokenEnc: account.refreshToken
-          ? this.encryption.encrypt(account.refreshToken)
-          : null,
-        tokenExpiresAt: account.tokenExpiresAt ?? null,
-        scopes: account.scopes,
-        metadata: {
-          ...(account.metadata ?? {}),
-          ...(account.profilePictureUrl
-            ? {
-                profilePictureUrl: account.profilePictureUrl,
-                profilePictureFetchedAt: new Date().toISOString(),
-              }
-            : {}),
-        } as never,
-        salesChannelEntityId: salesChannelEntityId ?? null,
-        connectedAt: new Date(),
-      },
-      update: {
-        displayName: account.displayName,
-        status: 'CONNECTED',
-        accessTokenEnc: this.encryption.encrypt(account.accessToken),
-        refreshTokenEnc: account.refreshToken
-          ? this.encryption.encrypt(account.refreshToken)
-          : null,
-        tokenExpiresAt: account.tokenExpiresAt ?? null,
-        scopes: account.scopes,
-        metadata: {
-          ...(account.metadata ?? {}),
-          ...(account.profilePictureUrl
-            ? {
-                profilePictureUrl: account.profilePictureUrl,
-                profilePictureFetchedAt: new Date().toISOString(),
-              }
-            : {}),
-        } as never,
-        ...(salesChannelEntityId !== undefined
-          ? { salesChannelEntityId }
-          : {}),
-        lastError: null,
-        connectedAt: new Date(),
-      },
+    const metadata = {
+      ...(account.metadata ?? {}),
+      ...(account.profilePictureUrl
+        ? {
+            profilePictureUrl: account.profilePictureUrl,
+            profilePictureFetchedAt: new Date().toISOString(),
+          }
+        : {}),
+    };
+    const connection = await this.pinned().upsertChannelConnection(tenantId, {
+      channel,
+      externalAccountId: account.externalAccountId,
+      displayName: account.displayName,
+      accessTokenEnc: this.encryption.encrypt(account.accessToken),
+      refreshTokenEnc: account.refreshToken
+        ? this.encryption.encrypt(account.refreshToken)
+        : null,
+      tokenExpiresAt: account.tokenExpiresAt ?? null,
+      scopes: account.scopes,
+      metadata,
+      salesChannelEntityId,
     });
     if (account.profilePictureUrl && salesChannelEntityId && this.profilePictures) {
       await this.profilePictures
@@ -1774,15 +1641,12 @@ window.fbAsyncInit=function(){
       connectionId: connection.id,
     });
     if (!claimed) {
-      await this.prisma.inboxChannelConnection.update({
-        where: { id: connection.id },
-        data: {
-          status: 'ERROR',
-          lastError:
-            'This account is already connected to another EcoMate workspace.',
-          accessTokenEnc: null,
-          refreshTokenEnc: null,
-        },
+      await this.pinned().updateChannelConnection(tenantId, connection.id, {
+        status: 'ERROR',
+        lastError:
+          'This account is already connected to another EcoMate workspace.',
+        accessTokenEnc: null,
+        refreshTokenEnc: null,
       });
       throw new ConflictException(
         'This account is already connected to another EcoMate workspace.',
@@ -1801,9 +1665,8 @@ window.fbAsyncInit=function(){
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.logger.warn(`Inbox webhook subscribe failed (${channel}): ${message}`);
-      await this.prisma.inboxChannelConnection.update({
-        where: { id: connection.id },
-        data: { lastError: `Webhook subscription failed: ${message}` },
+      await this.pinned().updateChannelConnection(tenantId, connection.id, {
+        lastError: `Webhook subscription failed: ${message}`,
       });
     }
     return connection;
@@ -1834,7 +1697,7 @@ window.fbAsyncInit=function(){
     const owner = (`node:${randomUUID()}`);
     let message;
     let conversation;
-    if ((owner)) {
+    {
       const claimed = await claim.repository.claimSend(
         claim.tenantId,
         messageId,
@@ -1858,14 +1721,6 @@ window.fbAsyncInit=function(){
       }
       message = claimed.message;
       conversation = claimed.conversation;
-    } else {
-      const found = await this.prisma.inboxMessage.findFirst({
-        where: { tenantId, id: messageId },
-        include: { conversation: true },
-      });
-      if (!found || found.status !== 'QUEUED') return true;
-      message = found;
-      conversation = found.conversation;
     }
     const channel = conversation.channel as InboxChannel;
     if (
@@ -1875,41 +1730,36 @@ window.fbAsyncInit=function(){
       await this.markFailed(
         message.id,
         `Feature "${INBOX_CHANNEL_FEATURES[channel]}" is not included in your plan`,
-        owner ?? undefined,
+        owner,
       );
       return true;
     }
     if (channel === 'WEBSITE') {
       // Website chat delivers through the database; a QUEUED website
       // row (auto-reply heal path) is simply SENT.
-      const sent =
-        (owner)
-          ? await claim.repository.completeSend(
-              claim.tenantId,
-              message.id,
-              owner,
-              message.externalMessageId,
-            )
-          : await this.prisma.inboxMessage.update({
-              where: { id: message.id },
-              data: { status: 'SENT', attempts: { increment: 1 }, lastError: null },
-            });
+      const sent = await claim.repository.completeSend(
+        claim.tenantId,
+        message.id,
+        owner,
+        message.externalMessageId,
+      );
       if (!sent) return true; // claim lost; new owner finalizes
       this.events.publishMessage({ tenantId, channel, message: await this.named(tenantId, sent) });
       return true;
     }
-    const connection = await this.prisma.inboxChannelConnection.findFirst({
-      where: { tenantId, id: conversation.connectionId },
-    });
+    const connection = await this.pinned().connectionFullById(
+      tenantId,
+      conversation.connectionId,
+    );
     if (!connection || connection.status !== 'CONNECTED' || !connection.accessTokenEnc || !connection.externalAccountId) {
-      await this.markFailed(message.id, 'Channel is not connected', owner ?? undefined);
+      await this.markFailed(message.id, 'Channel is not connected', owner);
       return true;
     }
     const metadata = asRecord(message.metadata);
     const template = asRecord(metadata.template ?? metadata.whatsappTemplate);
     const hasTemplate = Boolean(template.name);
     if (hasTemplate && channel !== 'WHATSAPP') {
-      await this.markFailed(message.id, 'Template messages are only supported on WhatsApp', owner ?? undefined);
+      await this.markFailed(message.id, 'Template messages are only supported on WhatsApp', owner);
       return true;
     }
     // Messaging-window gate (fail-clear, no provider call, no attempt
@@ -1921,7 +1771,7 @@ window.fbAsyncInit=function(){
     if (!hasTemplate) {
       const window = await this.messagingWindow(tenantId, conversation.id, channel, message, metadata);
       if (window.error) {
-        await this.markFailed(message.id, window.error, owner ?? undefined);
+        await this.markFailed(message.id, window.error, owner);
         return true;
       }
       humanAgent = window.humanAgent;
@@ -1931,7 +1781,7 @@ window.fbAsyncInit=function(){
     try {
       token = this.encryption.decrypt(connection.accessTokenEnc);
     } catch {
-      await this.markFailed(message.id, 'Channel token cannot be decrypted; reconnect the channel', owner ?? undefined);
+      await this.markFailed(message.id, 'Channel token cannot be decrypted; reconnect the channel', owner);
       return true;
     }
     // D3 normalized records, set once a plan exists so the
@@ -1941,7 +1791,7 @@ window.fbAsyncInit=function(){
       token = await this.freshToken(apps, connection, channel, token);
       const builtParts = await this.buildSendParts(tenantId, channel, message, metadata, humanAgent);
       if (!builtParts.length) {
-        await this.markFailed(message.id, 'Message has no deliverable content', owner ?? undefined);
+        await this.markFailed(message.id, 'Message has no deliverable content', owner);
         return true;
       }
       // Record indexes are Go-plan positions on both paths:
@@ -1959,7 +1809,7 @@ window.fbAsyncInit=function(){
       const done = new Set<string>(
         parsedParts.records.map((record) => goOrderedParts[record.index].key),
       );
-      const parts = (owner) ? goOrderedParts : builtParts;
+      const parts = goOrderedParts;
       let externalId =
         parsedParts.records[parsedParts.records.length - 1]?.externalId ||
         message.externalMessageId ||
@@ -1970,7 +1820,7 @@ window.fbAsyncInit=function(){
         done.add(part.key);
         // Persist progress per part: a retry never re-sends a
         // delivered part (at most the in-flight part can duplicate).
-        if ((owner)) {
+        {
           sendPartRecords = withSendPart(
             sendPartRecords,
             goOrderedParts.indexOf(part),
@@ -1991,34 +1841,15 @@ window.fbAsyncInit=function(){
             );
             return true;
           }
-        } else {
-          await this.prisma.inboxMessage.update({
-            where: { id: message.id },
-            data: {
-              externalMessageId: externalId || message.externalMessageId,
-              metadata: { ...metadata, send: { parts: [...done] } } as never,
-            },
-          });
         }
       }
-      const sent =
-        (owner)
-          ? await claim.repository.completeSend(
-              claim.tenantId,
-              message.id,
-              owner,
-              externalId || message.externalMessageId,
-              sendPartRecords,
-            )
-          : await this.prisma.inboxMessage.update({
-              where: { id: message.id },
-              data: {
-                status: 'SENT',
-                externalMessageId: externalId || message.externalMessageId,
-                attempts: { increment: 1 },
-                lastError: null,
-              },
-            });
+      const sent = await claim.repository.completeSend(
+        claim.tenantId,
+        message.id,
+        owner,
+        externalId || message.externalMessageId,
+        sendPartRecords,
+      );
       if (!sent) {
         this.logger.warn(
           `Inbox send claim lost at finalize for message ${message.id}`,
@@ -2032,7 +1863,7 @@ window.fbAsyncInit=function(){
         error instanceof ProviderError
           ? error
           : new ProviderError(error instanceof Error ? error.message : String(error), 0, true);
-      if ((owner)) {
+      {
         // Attempts+1 exactly once either way (today's parity):
         // retryable releases the claim for BullMQ backoff,
         // terminal fails under the owner.
@@ -2053,15 +1884,6 @@ window.fbAsyncInit=function(){
             true,
             sendPartRecords,
           );
-          return true;
-        }
-      } else {
-        await this.prisma.inboxMessage.update({
-          where: { id: message.id },
-          data: { attempts: { increment: 1 }, lastError: providerError.message },
-        });
-        if (!providerError.retryable) {
-          await this.markFailed(message.id, providerError.message);
           return true;
         }
       }
@@ -2148,16 +1970,17 @@ window.fbAsyncInit=function(){
       this.encryption.decrypt(connection.refreshTokenEnc),
     );
     if (!refreshed.accessToken) return token;
-    await this.prisma.inboxChannelConnection.update({
-      where: { id: connection.id },
-      data: {
+    await this.pinned().updateChannelConnection(
+      requireTenantId(),
+      connection.id,
+      {
         accessTokenEnc: this.encryption.encrypt(refreshed.accessToken),
         refreshTokenEnc: refreshed.refreshToken
           ? this.encryption.encrypt(refreshed.refreshToken)
           : connection.refreshTokenEnc,
         tokenExpiresAt: refreshed.expiresAt,
       },
-    });
+    );
     return refreshed.accessToken;
   }
 
@@ -2700,9 +2523,10 @@ window.fbAsyncInit=function(){
     connectionId: string;
   }) {
     const tenantId = requireTenantId();
-    const connection = await this.prisma.inboxChannelConnection.findFirst({
-      where: { tenantId, id: conversation.connectionId },
-    });
+    const connection = await this.pinned().connectionFullById(
+      tenantId,
+      conversation.connectionId,
+    );
     if (!connection || connection.status !== 'CONNECTED' || !connection.accessTokenEnc || !connection.externalAccountId) {
       throw new ConflictException(`${conversation.channel} is not connected for this tenant`);
     }
@@ -2727,49 +2551,7 @@ window.fbAsyncInit=function(){
   }): Promise<void> {
     const tenantId = requireTenantId();
     const reaction = this.drizzleReaction();
-    if (reaction) {
-      await reaction.repository.recordReaction(reaction.tenantId, input);
-      return;
-    }
-    const reactions = (this.prisma as any).inboxMessageReaction;
-    if (!reactions) return;
-    if (!input.emoji) {
-      await reactions.deleteMany({
-        where: {
-          tenantId,
-          messageId: input.messageId,
-          actorType: input.actorType,
-          actorKey: input.actorKey,
-        },
-      });
-      return;
-    }
-    const existing = await reactions.findFirst({
-      where: {
-        tenantId,
-        messageId: input.messageId,
-        actorType: input.actorType,
-        actorKey: input.actorKey,
-      },
-      select: { id: true },
-    });
-    if (existing) {
-      await reactions.update({
-        where: { id: existing.id },
-        data: { emoji: input.emoji, actorUserId: input.actorUserId ?? null },
-      });
-    } else {
-      await reactions.create({
-        data: {
-          tenantId,
-          messageId: input.messageId,
-          actorType: input.actorType,
-          actorKey: input.actorKey,
-          actorUserId: input.actorUserId ?? null,
-          emoji: input.emoji,
-        },
-      });
-    }
+    await reaction.repository.recordReaction(reaction.tenantId, input);
   }
 
   /**
@@ -2786,9 +2568,11 @@ window.fbAsyncInit=function(){
   ) {
     const { tenantId, conversation } = await this.resolveConversation(conversationRef);
     const messageId = typeof messageRef === 'string' ? messageRef : messageRef.id;
-    const message = await this.prisma.inboxMessage.findFirst({
-      where: { tenantId, id: messageId, conversationId: conversation.id },
-    });
+    const message = await this.pinned().messageInConversation(
+      tenantId,
+      conversation.id,
+      messageId,
+    );
     if (!message) throw new NotFoundException('Message not found');
     const channel = conversation.channel as InboxChannel;
     if (channel !== 'WEBSITE') this.assertChannelFeature(channel);
@@ -2918,23 +2702,10 @@ window.fbAsyncInit=function(){
     conversationId: string,
   ): Promise<string | null> {
     const residue = this.drizzleResidueFor(tenantId);
-    if (residue) {
-      return residue.repository.latestInboundExternalId(
-        residue.tenantId,
-        conversationId,
-      );
-    }
-    const latest = await this.prisma.inboxMessage.findFirst({
-      where: {
-        tenantId,
-        conversationId,
-        direction: 'INBOUND',
-        externalMessageId: { not: null },
-      },
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      select: { externalMessageId: true },
-    });
-    return latest?.externalMessageId ?? null;
+    return residue.repository.latestInboundExternalId(
+      residue.tenantId,
+      conversationId,
+    );
   }
 
   /** Staff typing indicator. WhatsApp/TikTok have no typing-off. */
@@ -3100,15 +2871,13 @@ window.fbAsyncInit=function(){
       (input.channel === 'MESSENGER' || input.channel === 'INSTAGRAM')
     ) {
       try {
-        const existing = await this.prisma.inboxConversation.findFirst({
-          where: { tenantId, connectionId: input.connectionId, externalThreadId: input.externalThreadId },
-          select: { customerName: true },
-        });
-        if (!existing?.customerName) {
-          const connection = await this.prisma.inboxChannelConnection.findFirst({
-            where: { id: input.connectionId, tenantId },
-            select: { accessTokenEnc: true },
-          });
+        const nameContext = await this.pinned().ingestNameContext(
+          tenantId,
+          input.connectionId,
+          input.externalThreadId,
+        );
+        if (!nameContext.customerName) {
+          const connection = { accessTokenEnc: nameContext.accessTokenEnc };
           if (connection?.accessTokenEnc) {
             const name = await metaFetchCustomerName(
               await this.apps.getApps(),
@@ -3151,164 +2920,20 @@ window.fbAsyncInit=function(){
       }) || input.body.slice(0, 200);
     const webhook = this.drizzleWebhook();
     try {
-      inbound = webhook
-        ? await webhook.repository.ingestInboundTx(webhook.tenantId, {
-            channel: input.channel,
-            connectionId: input.connectionId,
-            externalThreadId: input.externalThreadId,
-            externalMessageId: input.externalMessageId,
-            body: input.body,
-            customerName: input.customerName ?? null,
-            customerPhone: input.customerPhone ?? null,
-            providerEventId: input.providerEventId,
-            metadata,
-            replyToExternalMessageId: input.replyToExternalMessageId ?? null,
-            direction,
-            preview,
-            providerTimestamp: input.providerTimestamp ?? null,
-          })
-        : await this.prisma.$transaction(async (tx) => {
-        const seen = await tx.inboxWebhookEvent.findFirst({
-          where: { tenantId, provider: input.channel, eventId: input.providerEventId },
-        });
-        if (seen) {
-          const existing = await tx.inboxMessage.findFirst({
-            where: { tenantId, externalMessageId: input.externalMessageId },
-            select: { id: true },
-          });
-          if (existing) return null; // true duplicate delivery
-          // Ledger without message: heal (fall through, no new ledger row).
-        } else {
-          await tx.inboxWebhookEvent.create({
-            data: {
-              tenantId,
-              provider: input.channel,
-              eventId: input.providerEventId,
-              payload: { externalMessageId: input.externalMessageId } as never,
-              processedAt: new Date(),
-            },
-          });
-        }
-        const conversation = await tx.inboxConversation.upsert({
-          where: {
-            tenantId_connectionId_externalThreadId: {
-              tenantId,
-              connectionId: input.connectionId,
-              externalThreadId: input.externalThreadId,
-            },
-          },
-          create: {
-            tenantId,
-            connectionId: input.connectionId,
-            channel: input.channel,
-            externalThreadId: input.externalThreadId,
-            customerName: input.customerName ?? null,
-            customerPhone: input.customerPhone ?? null,
-            status: 'OPEN',
-            unreadCount: direction === 'INBOUND' ? 1 : 0,
-            lastMessageAt: new Date(),
-            lastMessagePreview: preview.slice(0, 200),
-          },
-          update: {
-            // An echoed outbound never reopens or unreads the thread.
-            ...(direction === 'INBOUND'
-              ? { status: 'OPEN', unreadCount: { increment: 1 } }
-              : {}),
-            lastMessageAt: new Date(),
-            lastMessagePreview: preview.slice(0, 200),
-            ...(input.customerName ? { customerName: input.customerName } : {}),
-            ...(input.customerPhone ? { customerPhone: input.customerPhone } : {}),
-          },
-        });
-        // Echo of our own send (Boss 2026-12-16 IG image duplicate):
-        // the echo external id can differ from the send-response id,
-        // so unique-id dedupe missed it and a second OUTBOUND row
-        // persisted (ZAMMAM + Staff/Photo bubbles). Claim the recent
-        // staff row instead: same conversation, same body/media
-        // kind, minutes apart. Provider-app sends with no staff row
-        // still record normally below.
-        if (direction === 'OUTBOUND' && metadata.echo) {
-          const anchor = input.providerTimestamp ?? new Date();
-          const candidates = await tx.inboxMessage.findMany({
-            where: {
-              tenantId,
-              conversationId: conversation.id,
-              direction: 'OUTBOUND',
-              status: { in: ['QUEUED', 'SENT', 'DELIVERED', 'READ'] },
-              createdAt: { gte: new Date(anchor.getTime() - 15 * 60_000) },
-            },
-            orderBy: { createdAt: 'desc' },
-            take: 10,
-          });
-          const kindOf = (m: Record<string, unknown>) => {
-            const att = asRecord(asRecord(m.metadata).attachment);
-            return att.kind === 'photo' ? 'image' : String(att.kind ?? '');
-          };
-          const echoKind = kindOf({ metadata });
-          const norm = (body: string) =>
-            ['[image]', '[video]', '[file]', 'Photo', ''].includes(body.trim())
-              ? ''
-              : body.trim();
-          const match = candidates.find(
-            (c) =>
-              c.externalMessageId !== input.externalMessageId &&
-              norm(c.body) === norm(input.body) &&
-              kindOf(c as never) === echoKind &&
-              (c.senderUserId ||
-                asRecord(c.metadata).clientMessageId),
-          );
-          if (match) {
-            return tx.inboxMessage.update({
-              where: { id: match.id },
-              data: {
-                status: match.status === 'QUEUED' ? 'SENT' : match.status,
-                externalMessageId:
-                  match.externalMessageId ?? input.externalMessageId,
-                metadata: {
-                  ...asRecord(match.metadata),
-                  echoExternalMessageId: input.externalMessageId,
-                } as never,
-              },
-            });
-          }
-        }
-        // Quote resolve by provider id (same tenant; snapshot copied
-        // so the thread renders even if the target later expires).
-        let quote: Record<string, unknown> = {};
-        if (input.replyToExternalMessageId) {
-          const target = await tx.inboxMessage.findFirst({
-            where: {
-              tenantId,
-              conversationId: conversation.id,
-              externalMessageId: input.replyToExternalMessageId,
-            },
-          });
-          if (target) {
-            quote = {
-              replyToMessageId: target.id,
-              quotedBody: target.body.slice(0, 2000),
-              quotedDirection: target.direction,
-              quotedSenderLabel:
-                target.direction === 'INBOUND'
-                  ? (conversation.customerName ?? input.customerName ?? 'Customer')
-                  : 'Store',
-            };
-          }
-        }
-        return tx.inboxMessage.create({
-          data: {
-            tenantId,
-            conversationId: conversation.id,
-            direction,
-            body: input.body,
-            externalMessageId: input.externalMessageId,
-            status: direction === 'INBOUND' ? 'RECEIVED' : 'SENT',
-            ...quote,
-            ...(Object.keys(metadata).length
-              ? { metadata: metadata as never }
-              : {}),
-          },
-        });
+      inbound = await webhook.repository.ingestInboundTx(webhook.tenantId, {
+        channel: input.channel,
+        connectionId: input.connectionId,
+        externalThreadId: input.externalThreadId,
+        externalMessageId: input.externalMessageId,
+        body: input.body,
+        customerName: input.customerName ?? null,
+        customerPhone: input.customerPhone ?? null,
+        providerEventId: input.providerEventId,
+        metadata,
+        replyToExternalMessageId: input.replyToExternalMessageId ?? null,
+        direction,
+        preview,
+        providerTimestamp: input.providerTimestamp ?? null,
       });
     } catch (error) {
       if ((error as { code?: string })?.code === 'P2002') return false;
@@ -3353,74 +2978,16 @@ window.fbAsyncInit=function(){
   }): Promise<boolean> {
     const tenantId = requireTenantId();
     const webhook = this.drizzleWebhook();
-    if (webhook) {
-      const result = await webhook.repository.autoReplyTx(webhook.tenantId, input);
-      if (!result) return false;
-      this.events.publishMessage({
-        tenantId,
-        channel: input.channel,
-        message: await this.named(tenantId, result.message as never),
-      });
-      if (result.status === 'QUEUED') {
-        await this.enqueueOutbound(tenantId, result.message.id);
-      }
-      return true;
-    }
-    const rules = await (this.prisma as any).inboxAutoReplyRule?.findMany({
-      where: {
-        tenantId,
-        isEnabled: true,
-        OR: [{ channel: null }, { channel: input.channel }],
-      },
-      orderBy: { createdAt: 'asc' },
-    });
-    if (!rules?.length) return false;
-    const haystack = ` ${input.body.toLowerCase()} `;
-    const rule = rules.find((r: any) =>
-      (r.triggerKeywords ?? []).some(
-        (k: string) => k.trim() && haystack.includes(k.trim().toLowerCase()),
-      ),
-    );
-    if (!rule || !String(rule.replyBody ?? '').trim()) return false;
-    const clientMessageId = `auto:${input.inboundMessageId}:${rule.id}`.slice(0, 100);
-    const existing = await this.findByClientMessageId(input.conversationId, clientMessageId).catch(() => null);
-    if (existing) return false;
-    // Cooldown: same rule already replied in this conversation <1h ago.
-    const recent = await this.prisma.inboxMessage.findFirst({
-      where: {
-        tenantId,
-        conversationId: input.conversationId,
-        direction: 'OUTBOUND',
-        createdAt: { gt: new Date(Date.now() - 3600_000) },
-        metadata: { path: ['autoReplyRuleId'], equals: rule.id },
-      } as never,
-      select: { id: true },
-    }).catch(() => null);
-    if (recent) return false;
-    const status = input.channel === 'WEBSITE' ? 'SENT' : 'QUEUED';
-    const message = await this.prisma.inboxMessage.create({
-      data: {
-        tenantId,
-        conversationId: input.conversationId,
-        direction: 'OUTBOUND',
-        body: String(rule.replyBody),
-        status,
-        metadata: { clientMessageId, autoReplyRuleId: rule.id, autoReply: true } as never,
-      },
-    });
-    await this.prisma.inboxConversation.update({
-      where: { id: input.conversationId },
-      data: {
-        lastMessageAt: message.createdAt,
-        lastMessagePreview: String(rule.replyBody).slice(0, 200),
-      },
-    });
+    const result = await webhook.repository.autoReplyTx(webhook.tenantId, input);
+    if (!result) return false;
     this.events.publishMessage({
       tenantId,
       channel: input.channel,
-      message: await this.named(tenantId, message),
+      message: await this.named(tenantId, result.message as never),
     });
-    if (status === 'QUEUED') await this.enqueueOutbound(tenantId, message.id);
+    if (result.status === 'QUEUED') {
+      await this.enqueueOutbound(tenantId, result.message.id);
+    }
     return true;
   }
 
@@ -3450,9 +3017,11 @@ window.fbAsyncInit=function(){
   private async conversationByThread(connectionId: string, externalThreadId: string) {
     const tenantId = requireTenantId();
     if (!externalThreadId) return null;
-    return this.prisma.inboxConversation.findFirst({
-      where: { tenantId, connectionId, externalThreadId },
-    });
+    return this.pinned().conversationByThread(
+      tenantId,
+      connectionId,
+      externalThreadId,
+    );
   }
 
   /** Customer reaction webhook (Meta/IG/WA/TikTok). Empty emoji or
@@ -3468,14 +3037,10 @@ window.fbAsyncInit=function(){
     const tenantId = requireTenantId();
     if (!input.targetExternalMessageId) return false;
     const webhook = this.drizzleWebhook();
-    const message = webhook
-      ? await webhook.repository.reactionTarget(
-          webhook.tenantId,
-          input.targetExternalMessageId,
-        )
-      : await this.prisma.inboxMessage.findFirst({
-          where: { tenantId, externalMessageId: input.targetExternalMessageId },
-        });
+    const message = await webhook.repository.reactionTarget(
+      webhook.tenantId,
+      input.targetExternalMessageId,
+    );
     if (!message) return false;
     await this.recordReaction({
       messageId: message.id,
@@ -3511,57 +3076,15 @@ window.fbAsyncInit=function(){
   }): Promise<boolean> {
     const tenantId = requireTenantId();
     const webhook = this.drizzleWebhook();
-    if (webhook) {
-      const result = await webhook.repository.readWatermark(webhook.tenantId, input);
-      if (!result) return false;
-      this.events.publish({
-        type: 'inbox.read',
-        tenantId,
-        conversationId: result.conversationId,
-        channel: input.channel,
-        actor: 'visitor',
-        readThrough: result.through.toISOString(),
-      });
-      return true;
-    }
-    const conversation = await this.conversationByThread(
-      input.connectionId,
-      input.externalThreadId,
-    );
-    if (!conversation) return false;
-    let through = input.watermark ?? null;
-    if (!through && input.seenExternalMessageId) {
-      const seen = await this.prisma.inboxMessage.findFirst({
-        where: { tenantId, externalMessageId: input.seenExternalMessageId },
-        select: { createdAt: true },
-      });
-      through = seen?.createdAt ?? null;
-    }
-    if (!through) through = new Date();
-    const current = (conversation as any).customerReadThroughAt as Date | null;
-    if (!current || through > current) {
-      await (this.prisma.inboxConversation.update as any)({
-        where: { id: conversation.id },
-        data: { customerReadThroughAt: through },
-      });
-    }
-    await this.prisma.inboxMessage.updateMany({
-      where: {
-        tenantId,
-        conversationId: conversation.id,
-        direction: 'OUTBOUND',
-        status: { in: ['SENT', 'DELIVERED'] },
-        createdAt: { lte: through },
-      },
-      data: { status: 'READ' },
-    });
+    const result = await webhook.repository.readWatermark(webhook.tenantId, input);
+    if (!result) return false;
     this.events.publish({
       type: 'inbox.read',
       tenantId,
-      conversationId: conversation.id,
+      conversationId: result.conversationId,
       channel: input.channel,
       actor: 'visitor',
-      readThrough: through.toISOString(),
+      readThrough: result.through.toISOString(),
     });
     return true;
   }
@@ -3575,36 +3098,12 @@ window.fbAsyncInit=function(){
   }): Promise<boolean> {
     const tenantId = requireTenantId();
     const webhook = this.drizzleWebhook();
-    if (webhook) {
-      const result = await webhook.repository.deliveryWatermark(webhook.tenantId, input);
-      if (!result) return false;
-      this.events.publish({
-        type: 'inbox.updated',
-        tenantId,
-        conversationId: result.conversationId,
-        channel: input.channel,
-      });
-      return true;
-    }
-    const conversation = await this.conversationByThread(
-      input.connectionId,
-      input.externalThreadId,
-    );
-    if (!conversation) return false;
-    await this.prisma.inboxMessage.updateMany({
-      where: {
-        tenantId,
-        conversationId: conversation.id,
-        direction: 'OUTBOUND',
-        status: 'SENT',
-        createdAt: { lte: input.watermark },
-      },
-      data: { status: 'DELIVERED' },
-    });
+    const result = await webhook.repository.deliveryWatermark(webhook.tenantId, input);
+    if (!result) return false;
     this.events.publish({
       type: 'inbox.updated',
       tenantId,
-      conversationId: conversation.id,
+      conversationId: result.conversationId,
       channel: input.channel,
     });
     return true;
@@ -3620,43 +3119,16 @@ window.fbAsyncInit=function(){
     const tenantId = requireTenantId();
     if (!input.externalMessageId) return false;
     const webhook = this.drizzleWebhook();
-    if (webhook) {
-      const updated = await webhook.repository.messageEdit(
-        webhook.tenantId,
-        input.externalMessageId,
-        input,
-      );
-      if (!updated) return false;
-      this.events.publishMessage({
-        tenantId,
-        channel: input.channel,
-        message: await this.named(tenantId, updated as never),
-      });
-      return true;
-    }
-    const message = await this.prisma.inboxMessage.findFirst({
-      where: { tenantId, externalMessageId: input.externalMessageId },
-    });
-    if (!message) return false;
-    const now = new Date();
-    const metadata = {
-      ...asRecord(message.metadata),
-      ...(input.deleted ? { deleted: true } : { edited: true }),
-    };
-    const updated = await (this.prisma.inboxMessage.update as any)({
-      where: { id: message.id },
-      data: input.deleted
-        ? { deletedAt: now, body: '', metadata }
-        : {
-            ...(input.body != null ? { body: input.body } : {}),
-            editedAt: now,
-            metadata,
-          },
-    });
+    const updated = await webhook.repository.messageEdit(
+      webhook.tenantId,
+      input.externalMessageId,
+      input,
+    );
+    if (!updated) return false;
     this.events.publishMessage({
       tenantId,
       channel: input.channel,
-      message: await this.named(tenantId, updated),
+      message: await this.named(tenantId, updated as never),
     });
     return true;
   }
@@ -3718,32 +3190,18 @@ window.fbAsyncInit=function(){
       (s) => rank[s] <= rank[mapped] || s === 'FAILED',
     );
     const webhook = this.drizzleWebhook();
-    if (webhook) {
-      const updated = await webhook.repository.applyStatusRank(
-        webhook.tenantId,
-        externalMessageId,
-        mapped,
-        allowedFrom,
-        error,
-      );
-      if (!updated) return; // unknown id or stale status
-      this.events.publishMessage({
-        tenantId,
-        message: await this.named(tenantId, updated as never),
-      });
-      return;
-    }
-    const { count } = await this.prisma.inboxMessage.updateMany({
-      where: { tenantId, externalMessageId, status: { in: allowedFrom } },
-      data: { status: mapped, ...(error ? { lastError: error } : {}) },
+    const updated = await webhook.repository.applyStatusRank(
+      webhook.tenantId,
+      externalMessageId,
+      mapped,
+      allowedFrom,
+      error,
+    );
+    if (!updated) return; // unknown id or stale status
+    this.events.publishMessage({
+      tenantId,
+      message: await this.named(tenantId, updated as never),
     });
-    if (count === 0) return; // unknown id or stale status
-    const updated = await this.prisma.inboxMessage.findFirst({
-      where: { tenantId, externalMessageId },
-    });
-    if (updated) {
-      this.events.publishMessage({ tenantId, message: await this.named(tenantId, updated) });
-    }
   }
 
   // ── Website live chat (public visitor) ─────────────────────────────
@@ -3922,15 +3380,11 @@ window.fbAsyncInit=function(){
     if (!body && !attachment) throw new BadRequestException('body must not be empty');
     if (body.length > 4000) throw new BadRequestException('Message too long');
     const residue = this.drizzleResidue();
-    const conversation = residue
-      ? await residue.repository.conversationGuard(
-          residue.tenantId,
-          conversationId,
-          'WEBSITE',
-        )
-      : await this.prisma.inboxConversation.findFirst({
-          where: { tenantId, id: conversationId, channel: 'WEBSITE' },
-        });
+    const conversation = await residue.repository.conversationGuard(
+      residue.tenantId,
+      conversationId,
+      'WEBSITE',
+    );
     if (!conversation) throw new NotFoundException('Conversation not found');
     return this.createVisitorMessage(conversation, body, clientMessageIdRaw, {
       replyToMessageId: opts?.replyToMessageId,
@@ -4120,41 +3574,21 @@ window.fbAsyncInit=function(){
       if (existing) return existing;
     }
     const residue = this.drizzleResidue();
-    const quote = residue
-      ? await residue.repository.resolveQuote(residue.tenantId, {
-          conversationId: conversation.id,
-          replyToMessageId: opts?.replyToMessageId,
-          publicMessage: true,
-        })
-      : await resolveQuote(this.prisma as never, {
-          tenantId,
-          conversationId: conversation.id,
-          replyToMessageId: opts?.replyToMessageId,
-          publicMessage: true,
-        });
+    const quote = await residue.repository.resolveQuote(residue.tenantId, {
+      conversationId: conversation.id,
+      replyToMessageId: opts?.replyToMessageId,
+      publicMessage: true,
+    });
     const metadata = contentMetadata({
       clientMessageId,
       attachment: opts?.attachment ?? null,
     });
-    const message = await this.prisma.inboxMessage.create({
-      data: {
-        tenantId,
-        conversationId: conversation.id,
-        direction: 'INBOUND',
-        body,
-        status: 'RECEIVED',
-        ...quote,
-        ...(metadata ? { metadata: metadata as never } : {}),
-      },
-    });
-    await this.prisma.inboxConversation.update({
-      where: { id: conversation.id },
-      data: {
-        status: 'OPEN',
-        unreadCount: { increment: 1 },
-        lastMessageAt: message.createdAt,
-        lastMessagePreview: richPreview({ body, attachment: opts?.attachment ?? null }),
-      },
+    const message = await this.pinned().createInboundMessageTouch(tenantId, {
+      conversationId: conversation.id,
+      body,
+      quote,
+      metadata: metadata ?? null,
+      preview: richPreview({ body, attachment: opts?.attachment ?? null }),
     });
     this.events.publishMessage({ tenantId, channel: 'WEBSITE', message: await this.named(tenantId, message) });
     try {
@@ -4217,15 +3651,10 @@ window.fbAsyncInit=function(){
   ): Promise<InboxAttachment> {
     const tenantId = requireTenantId();
     const residue = this.drizzleResidue();
-    const conversation = residue
-      ? await residue.repository.conversationGuard(
-          residue.tenantId,
-          conversationId,
-        )
-      : await this.prisma.inboxConversation.findFirst({
-          where: { tenantId, id: conversationId },
-          select: { id: true, channel: true },
-        });
+    const conversation = await residue.repository.conversationGuard(
+      residue.tenantId,
+      conversationId,
+    );
     if (!conversation) throw new NotFoundException('Conversation not found');
     if (conversation.channel === 'WEBSITE' && !(await this.websiteChatEnabled(tenantId))) {
       throw new ForbiddenException('Website live chat is not available for this store');
@@ -4430,9 +3859,11 @@ window.fbAsyncInit=function(){
     if (!this.orders) throw new BadRequestException('Ordering is unavailable');
     const messageId = input.messageId?.trim();
     if (!messageId) throw new BadRequestException('messageId is required');
-    const catalogMessage = await this.prisma.inboxMessage.findFirst({
-      where: { tenantId, conversationId, id: messageId },
-    });
+    const catalogMessage = await this.pinned().messageInConversation(
+      tenantId,
+      conversationId,
+      messageId,
+    );
     if (!catalogMessage) throw new NotFoundException('Catalog message not found');
     const catalog = asRecord(catalogMessage.metadata).catalog as
       | { products?: Array<Record<string, unknown>> }
@@ -4447,13 +3878,10 @@ window.fbAsyncInit=function(){
     // the original order instead of creating a duplicate.
     const clientOrderId = input.clientOrderId?.trim().slice(0, 100);
     if (clientOrderId) {
-      const prior = await this.prisma.order.findFirst({
-        where: {
-          tenantId,
-          officeNotes: { contains: `catalog-order:${clientOrderId}` },
-        } as never,
-        select: { id: true, displayId: true, total: true },
-      });
+      const prior = await this.pinned().catalogOrderPrior(
+        tenantId,
+        clientOrderId,
+      );
       if (prior) {
         return {
           orderId: prior.id,
@@ -4493,19 +3921,20 @@ window.fbAsyncInit=function(){
       void variantName;
     }
     // Server-side stock/price truth: re-check the live catalog rows.
-    const live = await this.prisma.product.findMany({
-      where: { tenantId, id: { in: items.map((i) => i.productId) }, isActive: true },
-      select: { id: true, salePrice: true, basePrice: true, effectivePrice: true },
-    });
+    const live = await this.pinned().liveCatalogProducts(
+      tenantId,
+      items.map((i) => i.productId),
+    );
     const liveById = new Map(live.map((p) => [p.id, p]));
     for (const item of items) {
       const row = liveById.get(item.productId);
       if (!row) throw new BadRequestException('A selected product is no longer available');
       if (item.variantId) {
-        const v = await this.prisma.productVariant.findFirst({
-          where: { tenantId, id: item.variantId, productId: item.productId, isActive: true },
-          select: { salePrice: true, price: true },
-        });
+        const v = await this.pinned().liveVariantPrice(
+          tenantId,
+          item.variantId,
+          item.productId,
+        );
         if (!v) throw new BadRequestException('A selected variant is no longer available');
         item.price = Number(v.salePrice ?? v.price ?? item.price);
       } else {
@@ -4538,27 +3967,18 @@ window.fbAsyncInit=function(){
     );
     const orderTotal = Number((order as { total?: unknown }).total ?? total);
     const displayId = (order as { displayId?: string | null }).displayId ?? null;
-    const orderMessage = await this.prisma.inboxMessage.create({
-      data: {
-        tenantId,
+    const orderMessage = await this.pinned().createInboundMessageTouch(
+      tenantId,
+      {
         conversationId,
-        direction: 'INBOUND',
         body: `Order ${displayId ?? ''} placed · ৳${orderTotal.toLocaleString()}`,
-        status: 'RECEIVED',
+        quote: {},
         metadata: {
           catalogOrder: { orderId: order.id, displayId, total: orderTotal },
-        } as never,
+        },
+        preview: `Order ${displayId ?? ''} placed`,
       },
-    });
-    await this.prisma.inboxConversation.update({
-      where: { id: conversationId },
-      data: {
-        status: 'OPEN',
-        unreadCount: { increment: 1 },
-        lastMessageAt: orderMessage.createdAt,
-        lastMessagePreview: `Order ${displayId ?? ''} placed`,
-      },
-    });
+    );
     this.events.publishMessage({ tenantId, channel: 'WEBSITE', message: await this.named(tenantId, orderMessage) });
     return { orderId: order.id, displayId, total: orderTotal, duplicate: false };
   }

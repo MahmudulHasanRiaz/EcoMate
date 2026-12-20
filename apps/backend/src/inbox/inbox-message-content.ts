@@ -1,4 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
+import type { DatabaseService } from '../database/database.service';
 import { CHAT_UNSUPPORTED_TYPE_MESSAGE, CHAT_VIDEO_MAX_SECONDS, CHAT_VIDEO_TOO_LONG_MESSAGE, CHAT_VOICE_MAX_SECONDS, CHAT_VOICE_TOO_LONG_MESSAGE, chatMediaMaxBytes, chatMediaTooLargeMessage, isAllowedChatMime, type ChatMediaKind } from './chat-media';
 
 /**
@@ -342,26 +343,7 @@ export function parseCatalog(raw: unknown): { products: CatalogProductItem[] } |
  * notes). Returns the FK + snapshot to store atomically at create time.
  */
 export async function resolveQuote(
-  prisma: {
-    inboxMessage: {
-      findFirst: (args: unknown) => Promise<{
-        id: string;
-        body: string;
-        direction: string;
-        senderUserId?: string | null;
-        deletedAt?: Date | string | null;
-      } | null>;
-    };
-    userProfile?: {
-      findFirst: (args: unknown) => Promise<{
-        firstName: string;
-        lastName: string;
-      } | null>;
-    };
-    inboxConversation?: {
-      findFirst: (args: unknown) => Promise<{ customerName?: string | null } | null>;
-    };
-  },
+  database: Pick<DatabaseService, 'withTenant'>,
   opts: {
     tenantId: string;
     conversationId: string;
@@ -374,43 +356,67 @@ export async function resolveQuote(
   const id = opts.replyToMessageId?.trim();
   if (!id) return {};
   if (id.length > 100) throw new BadRequestException('replyToMessageId is invalid');
-  const target = await prisma.inboxMessage.findFirst({
-    where: { tenantId: opts.tenantId, conversationId: opts.conversationId, id } as never,
-  });
-  if (!target) throw new BadRequestException('Quoted message not found');
-  if (target.deletedAt) throw new BadRequestException('Deleted messages cannot be quoted');
-  if (opts.publicMessage && target.direction === 'INTERNAL_NOTE') {
-    throw new BadRequestException('Internal notes cannot be quoted in a reply');
-  }
-  // The quoted author must be a real name, not the generic 'Store':
-  // staff replies quote their colleague by name, customer messages by
-  // the customer's name. This is what the thread's quote header shows.
-  let quotedSenderLabel = opts.senderLabel ?? null;
-  if (!quotedSenderLabel) {
-    if (target.direction === 'INBOUND') {
-      const conversation = await prisma.inboxConversation?.findFirst({
-        where: { tenantId: opts.tenantId, id: opts.conversationId },
-        select: { customerName: true },
-      } as never);
-      quotedSenderLabel = conversation?.customerName ?? 'Customer';
-    } else if (target.senderUserId) {
-      const author = await prisma.userProfile?.findFirst({
-        where: { tenantId: opts.tenantId, id: target.senderUserId },
-        select: { firstName: true, lastName: true },
-      } as never);
-      quotedSenderLabel = author
-        ? `${author.firstName} ${author.lastName}`.trim() || 'Staff'
-        : 'Staff';
-    } else {
-      quotedSenderLabel = 'Store';
-    }
-  }
-  return {
-    replyToMessageId: target.id,
-    quotedBody: target.body.slice(0, 2000),
-    quotedDirection: target.direction,
-    quotedSenderLabel,
-  };
+  return database.withTenant(
+    opts.tenantId,
+    async (tx) => {
+      const targets = await tx.query(
+        'SELECT m.id, m.body, m.direction, m."senderUserId", ' +
+          `(m."deletedAt" AT TIME ZONE 'UTC') AS "deletedAt" ` +
+          'FROM "InboxMessage" m WHERE m.tenant_id = $1 ' +
+          'AND m."conversationId" = $2 AND m.id = $3 LIMIT 1',
+        [opts.tenantId, opts.conversationId, id],
+      );
+      const target = targets[0] as
+        | {
+            id: string;
+            body: string;
+            direction: string;
+            senderUserId: string | null;
+            deletedAt: unknown;
+          }
+        | undefined;
+      if (!target) throw new BadRequestException('Quoted message not found');
+      if (target.deletedAt) throw new BadRequestException('Deleted messages cannot be quoted');
+      if (opts.publicMessage && target.direction === 'INTERNAL_NOTE') {
+        throw new BadRequestException('Internal notes cannot be quoted in a reply');
+      }
+      // The quoted author must be a real name, not the generic 'Store':
+      // staff replies quote their colleague by name, customer messages by
+      // the customer's name. This is what the thread's quote header shows.
+      let quotedSenderLabel = opts.senderLabel ?? null;
+      if (!quotedSenderLabel) {
+        if (target.direction === 'INBOUND') {
+          const conversations = await tx.query(
+            'SELECT c."customerName" FROM "InboxConversation" c ' +
+              'WHERE c.tenant_id = $1 AND c.id = $2 LIMIT 1',
+            [opts.tenantId, opts.conversationId],
+          );
+          quotedSenderLabel =
+            (conversations[0]?.customerName as string | null | undefined) ??
+            'Customer';
+        } else if (target.senderUserId) {
+          const authors = await tx.query(
+            'SELECT u."firstName", u."lastName" FROM "User" u ' +
+              'WHERE u.tenant_id = $1 AND u.id = $2 LIMIT 1',
+            [opts.tenantId, target.senderUserId],
+          );
+          const author = authors[0];
+          quotedSenderLabel = author
+            ? `${author.firstName as string} ${author.lastName as string}`.trim() || 'Staff'
+            : 'Staff';
+        } else {
+          quotedSenderLabel = 'Store';
+        }
+      }
+      return {
+        replyToMessageId: target.id,
+        quotedBody: target.body.slice(0, 2000),
+        quotedDirection: target.direction,
+        quotedSenderLabel,
+      };
+    },
+    { accessMode: 'read-only', operationClass: 'read' },
+  );
 }
 
 /** Merge rich content into the metadata JSON stored on the message row. */

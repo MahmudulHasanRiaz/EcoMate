@@ -7,7 +7,6 @@ import {
   Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { PrismaService } from '../prisma/prisma.service';
 import { schedulersEnabled } from '../common/worker-mode';
 import { runPerTenant } from '../tenancy/tenant-job';
 import { TenantRegistryService } from '../tenancy/tenant-registry.service';
@@ -18,8 +17,6 @@ import {
   INBOX_MEDIA_DELETE_MAX_PER_SWEEP,
   INBOX_MEDIA_DELETE_PAGE_SIZE,
   INBOX_MEDIA_RETENTION_BATCH_SIZE,
-  MEDIA_CANDIDATE_SQL,
-  MEDIA_REFERENCED_SQL,
   inboxMediaCutoff,
   isChatOriginMedia,
   mediaKeyBelongsToTenant,
@@ -109,7 +106,10 @@ export class InboxMediaRetentionService
   private timer: NodeJS.Timeout | null = null;
 
   constructor(
-    private readonly prisma: PrismaService,
+    // Former legacy-ORM slot: the tenant DatabaseService. The
+    // appended database param below is the same provider in
+    // production and wins when both are supplied.
+    @Optional() @Inject(DATABASE_SERVICE) databaseFirst?: DatabaseService,
     config: ConfigService,
     @Optional()
     private readonly tenantRegistry?: TenantRegistryService,
@@ -130,8 +130,9 @@ export class InboxMediaRetentionService
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
   ) {
-    this.drizzleResidueRepo = database
-      ? new InboxResidueDrizzleRepository(database)
+    const effectiveDatabase = database ?? databaseFirst;
+    this.drizzleResidueRepo = effectiveDatabase
+      ? new InboxResidueDrizzleRepository(effectiveDatabase)
       : undefined;
     this.enabled =
       String(
@@ -239,10 +240,10 @@ export class InboxMediaRetentionService
    *   @updatedAt, which the old updateMany applied.
    *
    * Tenant scoping is explicit (`tenant_id`, the real column name —
-   * ci-guards raw-sql-tenant-column) AND rides on RLS: this runs on
-   * the tenant-scoped PrismaService inside runPerTenant's tenant
-   * context, so a mismatched tenantId argument intersects to zero
-   * rows instead of expiring another tenant's messages.
+   * ci-guards raw-sql-tenant-column) AND rides on RLS: this runs
+   * inside runPerTenant's tenant context on the tenant-scoped
+   * DatabaseService, so a mismatched tenantId argument intersects
+   * to zero rows instead of expiring another tenant's messages.
    *
    * Timestamps: `createdAt`/`mediaExpiredAt`/`updatedAt` are
    * timestamp-without-time-zone holding UTC wall time (Prisma
@@ -276,46 +277,13 @@ export class InboxMediaRetentionService
     let cursor = '';
     const retention = this.drizzleRetention(tenantId);
     while (true) {
-      const rows = retention
-        ? await retention.repository.expireMediaBatch(
-            retention.tenantId,
-            cutoff.toISOString(),
-            now.toISOString(),
-            cursor,
-            INBOX_MEDIA_RETENTION_BATCH_SIZE,
-          )
-        : await this.prisma.$queryRawUnsafe<Array<{ id: string }>>(
-        `UPDATE "InboxMessage"
-         SET metadata = CASE
-               WHEN (metadata - 'attachment') = '{}'::jsonb THEN NULL
-               ELSE metadata - 'attachment'
-             END,
-             "mediaStatus" = 'EXPIRED',
-             "mediaExpiredAt" = ($3::timestamptz AT TIME ZONE 'UTC'),
-             "updatedAt" = ($3::timestamptz AT TIME ZONE 'UTC')
-         WHERE tenant_id = $1::uuid
-           AND "createdAt" < ($2::timestamptz AT TIME ZONE 'UTC')
-           AND "mediaStatus" <> 'EXPIRED'
-           AND jsonb_typeof(metadata -> 'attachment') = 'object'
-           AND jsonb_typeof(metadata -> 'attachment' -> 'url') = 'string'
-           AND id IN (
-             SELECT id FROM "InboxMessage"
-             WHERE tenant_id = $1::uuid
-               AND "createdAt" < ($2::timestamptz AT TIME ZONE 'UTC')
-               AND "mediaStatus" <> 'EXPIRED'
-               AND jsonb_typeof(metadata -> 'attachment') = 'object'
-               AND jsonb_typeof(metadata -> 'attachment' -> 'url') = 'string'
-               AND id > $4
-             ORDER BY id ASC
-             LIMIT $5
-           )
-         RETURNING id`,
-        tenantId,
+      const rows = await retention.repository.expireMediaBatch(
+        retention.tenantId,
         cutoff.toISOString(),
         now.toISOString(),
         cursor,
         INBOX_MEDIA_RETENTION_BATCH_SIZE,
-        );
+      );
       total += rows.length;
       // Stop only on an empty batch: a short batch can also mean a
       // concurrent run expired part of the subquery range, with more
@@ -371,22 +339,13 @@ export class InboxMediaRetentionService
       let page: ChatMediaCandidate[];
       try {
         const retention = this.drizzleRetention(tenantId);
-        page = retention
-          ? await retention.repository.mediaCandidatePage(
-              retention.tenantId,
-              cutoff.toISOString(),
-              cursorCreatedAt,
-              cursorId,
-              pageSize,
-            )
-          : await this.prisma.$queryRawUnsafe<ChatMediaCandidate[]>(
-              MEDIA_CANDIDATE_SQL,
-              tenantId,
-              cutoff.toISOString(),
-              cursorCreatedAt,
-              cursorId,
-              pageSize,
-            );
+        page = await retention.repository.mediaCandidatePage(
+          retention.tenantId,
+          cutoff.toISOString(),
+          cursorCreatedAt,
+          cursorId,
+          pageSize,
+        );
       } catch (err) {
         // Uncertain candidate set: delete nothing this sweep.
         this.logger.warn(
@@ -425,20 +384,12 @@ export class InboxMediaRetentionService
       let referenced: Set<string>;
       try {
         const retention = this.drizzleRetention(tenantId);
-        const rows = retention
-          ? await retention.repository.mediaReferencedIds(
-              retention.tenantId,
-              eligible.map((row) => row.id),
-              eligible.map((row) => row.url),
-              eligible.map((row) => row.filename),
-            )
-          : await this.prisma.$queryRawUnsafe<Array<{ id: string }>>(
-              MEDIA_REFERENCED_SQL,
-              tenantId,
-              eligible.map((row) => row.id),
-              eligible.map((row) => row.url),
-              eligible.map((row) => row.filename),
-            );
+        const rows = await retention.repository.mediaReferencedIds(
+          retention.tenantId,
+          eligible.map((row) => row.id),
+          eligible.map((row) => row.url),
+          eligible.map((row) => row.filename),
+        );
         referenced = new Set(rows.map((row) => row.id));
       } catch (err) {
         // Uncertain reference state: keep every candidate in the page.
@@ -550,26 +501,15 @@ export class InboxMediaRetentionService
     }
     await storage.delete(row.filename);
     const retention = this.drizzleRetention(tenantId);
-    if (retention) {
-      await retention.repository.deleteMediaRow(retention.tenantId, row.id);
-    } else {
-      await this.prisma.media.deleteMany({
-        where: { id: row.id, tenantId },
-      });
-    }
+    await retention.repository.deleteMediaRow(retention.tenantId, row.id);
   }
 
   /** Legacy R2 public base for parsing old derivative manifest URLs. */
   private async r2PublicBase(tenantId: string): Promise<string | null> {
     try {
       const retention = this.drizzleRetention(tenantId);
-      const value = retention
-        ? await retention.repository.r2PublicBaseValue(retention.tenantId)
-        : (
-            await this.prisma.systemSetting.findFirst({
-              where: { key: 'storage_r2_public_url' },
-            })
-          )?.value;
+      const value =
+        await retention.repository.r2PublicBaseValue(retention.tenantId);
       if (value) return value.replace(/\/$/, '') + '/';
     } catch {
       // Parse aid only; /api/files and /uploads manifest URLs resolve

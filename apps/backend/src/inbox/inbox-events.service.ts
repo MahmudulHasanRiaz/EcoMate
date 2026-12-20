@@ -41,6 +41,7 @@ import Redis from 'ioredis';
 import { Emitter } from '@socket.io/redis-emitter';
 import type { Server } from 'socket.io';
 import type { ResponseTimeStats } from './response-time-stats';
+import type { DatabaseService } from '../database/database.service';
 
 export type { ResponseTimeStats } from './response-time-stats';
 
@@ -313,45 +314,49 @@ export async function attachSenderNames<T extends {
   direction: string;
   senderUserId?: string | null;
 }>(
-  prisma: {
-    userProfile: {
-      findMany: (args: unknown) => Promise<
-        Array<{ id: string; firstName: string; lastName: string }>
-      >;
-    };
-    inboxConversation: {
-      findMany: (args: unknown) => Promise<
-        Array<{ id: string; customerName?: string | null }>
-      >;
-    };
-  },
+  database: Pick<DatabaseService, 'withTenant'>,
   tenantId: string,
   rows: T[],
 ): Promise<Array<T & { senderName: string | null; senderRole: string | null }>> {
   if (!rows.length) return [];
   const staffIds = [...new Set(rows.filter((r) => r.senderUserId).map((r) => r.senderUserId as string))];
   const conversationIds = [...new Set(rows.map((r) => r.conversationId))];
-  const [staff, conversations] = await Promise.all([
-    staffIds.length
-      ? prisma.userProfile.findMany({
-          where: { tenantId, id: { in: staffIds } },
-          select: { id: true, firstName: true, lastName: true },
-        } as never)
-      : Promise.resolve([]),
-    // One IN query for the page's conversations (was one findFirst per
-    // distinct conversation). Same rows: id is the PK, tenantId is in
-    // the where either way; a missing/other-tenant conversation simply
-    // has no entry and falls back to 'Customer' below, as before.
-    prisma.inboxConversation.findMany({
-      where: { tenantId, id: { in: conversationIds } },
-      select: { id: true, customerName: true },
-    } as never),
-  ]);
+  const { staff, conversations } = await database.withTenant(
+    tenantId,
+    async (tx) => {
+      const staff = staffIds.length
+        ? await tx.query(
+            'SELECT u.id, u."firstName", u."lastName" FROM "User" u ' +
+              'WHERE u.tenant_id = $1 AND u.id = ANY($2::text[])',
+            [tenantId, staffIds],
+          )
+        : [];
+      // One IN query for the page's conversations. A missing/
+      // other-tenant conversation simply has no entry and falls
+      // back to 'Customer' below, as before.
+      const conversations = await tx.query(
+        'SELECT c.id, c."customerName" FROM "InboxConversation" c ' +
+          'WHERE c.tenant_id = $1 AND c.id = ANY($2::text[])',
+        [tenantId, conversationIds],
+      );
+      return { staff, conversations };
+    },
+    { accessMode: 'read-only', operationClass: 'read' },
+  );
   const staffById = new Map(
-    staff.map((u) => [u.id, { name: `${u.firstName} ${u.lastName}`.trim() || 'Staff' }]),
+    staff.map((u) => [
+      u.id as string,
+      {
+        name:
+          `${u.firstName as string} ${u.lastName as string}`.trim() ||
+          'Staff',
+      },
+    ]),
   );
   const customerByConversation = new Map(
-    conversations.map((c) => [c.id, c.customerName ?? null] as const),
+    conversations.map(
+      (c) => [c.id as string, (c.customerName as string | null) ?? null] as const,
+    ),
   );
   return rows.map((row) => {
     if (row.direction === 'INBOUND') {

@@ -72,7 +72,6 @@ import { createHash } from 'crypto';
 import { Public } from '../common/decorators/public.decorator';
 import { normalizePhone } from '../common/utils/phone-utils';
 import { PlatformServiceTokenGuard } from '../entitlements/platform-service-token.guard';
-import { PrismaService } from '../prisma/prisma.service';
 import { SkipSubscription } from '../tenancy/skip-subscription.decorator';
 import { SkipTenant } from '../tenancy/skip-tenant.decorator';
 import { getTenantContext, runWithTenant } from '../tenancy/tenant-context';
@@ -88,6 +87,7 @@ import {
   InboxInternalStartConnectionPresenceDrizzleRepository,
   selectInboxInternalStartConnectionPresence,
 } from './inbox-internal-start-connection-presence-drizzle.repository';
+import { InboxPinnedDrizzleRepository } from './inbox-pinned-drizzle.repository';
 import { InboxService } from './inbox.service';
 import {
   ConnectIntentDto,
@@ -150,11 +150,15 @@ function splitName(name: string): { firstName: string; lastName: string } {
 @Controller('internal/console-inbox')
 export class InboxInternalController {
   private readonly drizzleInternalStartPresenceRepo?: InboxInternalStartConnectionPresenceDrizzleRepository;
+  private readonly pinnedRepo?: InboxPinnedDrizzleRepository;
 
   constructor(
     private readonly svc: InboxService,
     private readonly channels: InboxChannelsService,
-    private readonly prisma: PrismaService,
+    // Former legacy-ORM slot: the tenant DatabaseService. The
+    // appended database param below is the same provider in
+    // production and wins when both are supplied.
+    @Optional() @Inject(DATABASE_SERVICE) databaseFirst?: DatabaseService,
     // Packet62-C presence probe (flag OFF, fail-to-Prisma);
     // InboxModule already imports both modules, construction
     // never connects (lazy pool).
@@ -168,9 +172,25 @@ export class InboxInternalController {
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
-    this.drizzleInternalStartPresenceRepo = database
-      ? new InboxInternalStartConnectionPresenceDrizzleRepository(database)
+    const effectiveDatabase = database ?? databaseFirst;
+    this.drizzleInternalStartPresenceRepo = effectiveDatabase
+      ? new InboxInternalStartConnectionPresenceDrizzleRepository(
+          effectiveDatabase,
+        )
       : undefined;
+    this.pinnedRepo = effectiveDatabase
+      ? new InboxPinnedDrizzleRepository(effectiveDatabase)
+      : undefined;
+  }
+
+  private pinned(): InboxPinnedDrizzleRepository {
+    if (!this.pinnedRepo) {
+      throw new Error(
+        'DatabaseService is not wired into InboxModule; ' +
+          'refusing to serve inbox without the SQL path',
+      );
+    }
+    return this.pinnedRepo;
   }
 
   /**
@@ -256,20 +276,22 @@ export class InboxInternalController {
     operator: { operatorId: string; name: string; email: string | null },
   ): Promise<string> {
     const { firstName, lastName } = splitName(operator.name);
-    const existing = await this.prisma.userProfile.findFirst({
-      where: { tenantId, betterAuthUserId: operator.operatorId },
-      select: { id: true, firstName: true, lastName: true, status: true },
-    });
+    const existing = await this.pinned().operatorProfile(
+      tenantId,
+      operator.operatorId,
+    );
     if (existing) {
       if (
         existing.firstName !== firstName ||
         existing.lastName !== lastName ||
         existing.status !== 'active'
       ) {
-        await this.prisma.userProfile.update({
-          where: { id: existing.id },
-          data: { firstName, lastName, status: 'active' },
-        });
+        await this.pinned().healOperatorProfile(
+          tenantId,
+          existing.id,
+          firstName,
+          lastName,
+        );
       }
       return existing.id;
     }
@@ -281,18 +303,12 @@ export class InboxInternalController {
     const username = `${OPERATOR_USERNAME_PREFIX}${digest}`;
     const placeholderEmail = `${username}@${OPERATOR_EMAIL_DOMAIN}`;
     const create = (email: string) =>
-      this.prisma.userProfile.create({
-        data: {
-          tenantId,
-          firstName,
-          lastName,
-          username,
-          email,
-          phoneNumber: '',
-          emailVerified: false,
-          betterAuthUserId: operator.operatorId,
-        },
-        select: { id: true },
+      this.pinned().createOperatorProfile(tenantId, {
+        firstName,
+        lastName,
+        username,
+        email,
+        operatorId: operator.operatorId,
       });
 
     try {
@@ -300,10 +316,10 @@ export class InboxInternalController {
     } catch {
       // Race: a concurrent first request created the profile. Re-read
       // by the central-identity key before trying anything else.
-      const raced = await this.prisma.userProfile.findFirst({
-        where: { tenantId, betterAuthUserId: operator.operatorId },
-        select: { id: true },
-      });
+      const raced = await this.pinned().operatorProfile(
+        tenantId,
+        operator.operatorId,
+      );
       if (raced) return raced.id;
       // The supplied email is already taken inside the system tenant
       // by a different profile: fall back to the placeholder rather
@@ -326,10 +342,7 @@ export class InboxInternalController {
     tenantId: string,
     value: string,
   ): Promise<string> {
-    const profile = await this.prisma.userProfile.findFirst({
-      where: { tenantId, betterAuthUserId: value },
-      select: { id: true },
-    });
+    const profile = await this.pinned().operatorProfile(tenantId, value);
     return profile?.id ?? value;
   }
 
@@ -486,50 +499,14 @@ export class InboxInternalController {
         );
       }
 
-      const existing = await this.prisma.inboxConversation.findFirst({
-        where: {
-          tenantId,
+      const { conversation, created } =
+        await this.pinned().startOperatorConversation(tenantId, {
           connectionId: connection.id,
-          externalThreadId: phone.digits,
-        },
-      });
-      if (existing) {
-        const reopened =
-          existing.status === 'RESOLVED' || !existing.assignedToUserId
-            ? await this.prisma.inboxConversation.update({
-                where: { id: existing.id },
-                data: {
-                  status: 'OPEN',
-                  resolvedAt: null,
-                  ...(!existing.assignedToUserId
-                    ? { assignedToUserId: operator.profileId }
-                    : {}),
-                },
-              })
-            : existing;
-        return {
-          id: reopened.id,
-          conversationId: reopened.id,
-          channel: 'WHATSAPP',
-          status: reopened.status,
-          connectionId: connection.id,
-          assignedToUserId: reopened.assignedToUserId,
-          created: false,
-        };
-      }
-
-      const conversation = await this.prisma.inboxConversation.create({
-        data: {
-          tenantId,
-          connectionId: connection.id,
-          channel: 'WHATSAPP',
-          externalThreadId: phone.digits,
+          digits: phone.digits,
+          e164: phone.e164,
           customerName: body?.name?.trim().slice(0, 120) || null,
-          customerPhone: phone.e164,
-          status: 'OPEN',
-          assignedToUserId: operator.profileId,
-        },
-      });
+          operatorProfileId: operator.profileId,
+        });
       return {
         id: conversation.id,
         conversationId: conversation.id,
@@ -537,7 +514,7 @@ export class InboxInternalController {
         status: conversation.status,
         connectionId: connection.id,
         assignedToUserId: conversation.assignedToUserId,
-        created: true,
+        created,
       };
     });
   }
@@ -662,21 +639,10 @@ export class InboxInternalController {
   staffCandidates(@Headers() headers: HeaderBag) {
     return this.runOperator(headers, async (operator) => {
       const tenantId = this.systemTenantId(headers);
-      const profiles = await this.prisma.userProfile.findMany({
-        where: {
-          tenantId,
-          status: 'active',
-          username: { startsWith: OPERATOR_USERNAME_PREFIX },
-        },
-        select: {
-          id: true,
-          firstName: true,
-          lastName: true,
-          email: true,
-          betterAuthUserId: true,
-        },
-        orderBy: { firstName: 'asc' },
-      });
+      const profiles = await this.pinned().operatorProfiles(
+        tenantId,
+        OPERATOR_USERNAME_PREFIX,
+      );
       return profiles.map((profile) => ({
         id: profile.id,
         name: `${profile.firstName} ${profile.lastName}`.trim(),

@@ -185,22 +185,53 @@ describe('inbox redis emitter resilience', () => {
 });
 
 describe('message author attribution', () => {
-  const prisma: any = {
-    userProfile: { findMany: jest.fn(), findFirst: jest.fn() },
-    inboxConversation: { findFirst: jest.fn(), findMany: jest.fn() },
-    inboxMessage: { findFirst: jest.fn() },
-  };
-  beforeEach(() => jest.clearAllMocks());
+  // Fake tenant DatabaseService routing tx.query by table, recording
+  // every (sql, params) so tenant scoping stays asserted.
+  function fakeDatabase(routes: {
+    staff?: unknown[];
+    conversations?: unknown[];
+    message?: unknown[];
+    author?: unknown[];
+    conversation?: unknown[];
+  }) {
+    const calls: Array<{ sql: string; params: unknown[] }> = [];
+    const database = {
+      withTenant: async (
+        _tenantId: string,
+        fn: (tx: {
+          query: (sql: string, params: unknown[]) => Promise<unknown[]>;
+        }) => Promise<unknown>,
+      ) =>
+        fn({
+          query: async (sql: string, params: unknown[]) => {
+            calls.push({ sql, params });
+            if (sql.includes('FROM "InboxMessage"')) return routes.message ?? [];
+            if (sql.includes('FROM "User"')) {
+              return sql.includes('ANY($2::text[])')
+                ? (routes.staff ?? [])
+                : (routes.author ?? []);
+            }
+            if (sql.includes('FROM "InboxConversation"')) {
+              return sql.includes('ANY($2::text[])')
+                ? (routes.conversations ?? [])
+                : (routes.conversation ?? []);
+            }
+            return [];
+          },
+        }),
+    };
+    return { database: database as never, calls };
+  }
 
   it('names staff replies and the customer by their real names', async () => {
-    prisma.userProfile.findMany.mockResolvedValue([
-      { id: 'u1', firstName: 'Ayesha', lastName: 'Khan' },
-    ]);
-    prisma.inboxConversation.findMany.mockResolvedValue([
-      { id: 'c1', customerName: 'Riaz' },
-      { id: 'c2', customerName: null },
-    ]);
-    const named = await attachSenderNames(prisma, TENANT, [
+    const { database, calls } = fakeDatabase({
+      staff: [{ id: 'u1', firstName: 'Ayesha', lastName: 'Khan' }],
+      conversations: [
+        { id: 'c1', customerName: 'Riaz' },
+        { id: 'c2', customerName: null },
+      ],
+    });
+    const named = await attachSenderNames(database, TENANT, [
       { id: 'm1', conversationId: 'c1', direction: 'OUTBOUND', senderUserId: 'u1' },
       { id: 'm2', conversationId: 'c1', direction: 'INBOUND', senderUserId: null },
       { id: 'm3', conversationId: 'c1', direction: 'INTERNAL_NOTE', senderUserId: 'u1' },
@@ -210,29 +241,29 @@ describe('message author attribution', () => {
     // Identity collapse: UserProfile has no role column — selecting it
     // throws at runtime; staff senderRole is null (UI shows 'Staff').
     expect(named[0]).toMatchObject({ senderName: 'Ayesha Khan', senderRole: null });
-    expect(prisma.userProfile.findMany).toHaveBeenCalledWith({
-      where: { tenantId: TENANT, id: { in: ['u1'] } },
-      select: { id: true, firstName: true, lastName: true },
-    });
+    const staffCall = calls.find((c) => c.sql.includes('FROM "User"'));
+    expect(staffCall?.sql).toContain('u.tenant_id = $1');
+    expect(staffCall?.params).toEqual([TENANT, ['u1']]);
     expect(named[1]).toMatchObject({ senderName: 'Riaz', senderRole: 'customer' });
     expect(named[2].senderName).toBe('Ayesha Khan');
     // Null customerName and a missing conversation both fall back.
     expect(named[3].senderName).toBe('Customer');
     expect(named[4].senderName).toBe('Customer');
-    // ONE tenant-scoped IN query for all distinct conversations
-    // (was one findFirst per conversation).
-    expect(prisma.inboxConversation.findMany).toHaveBeenCalledTimes(1);
-    expect(prisma.inboxConversation.findMany).toHaveBeenCalledWith({
-      where: { tenantId: TENANT, id: { in: ['c1', 'c2', 'c-gone'] } },
-      select: { id: true, customerName: true },
-    });
-    expect(prisma.inboxConversation.findFirst).not.toHaveBeenCalled();
+    // ONE tenant-scoped IN query for all distinct conversations.
+    const conversationCalls = calls.filter((c) =>
+      c.sql.includes('FROM "InboxConversation"'),
+    );
+    expect(conversationCalls).toHaveLength(1);
+    expect(conversationCalls[0].sql).toContain('c.tenant_id = $1');
+    expect(conversationCalls[0].params).toEqual([
+      TENANT,
+      ['c1', 'c2', 'c-gone'],
+    ]);
   });
 
   it('falls back to Staff / Customer when the author is unknown', async () => {
-    prisma.userProfile.findMany.mockResolvedValue([]);
-    prisma.inboxConversation.findMany.mockResolvedValue([]);
-    const named = await attachSenderNames(prisma, TENANT, [
+    const { database } = fakeDatabase({ staff: [], conversations: [] });
+    const named = await attachSenderNames(database, TENANT, [
       { id: 'm1', conversationId: 'c1', direction: 'OUTBOUND', senderUserId: 'gone' },
       { id: 'm2', conversationId: 'c1', direction: 'INBOUND', senderUserId: null },
     ] as never);
@@ -288,14 +319,19 @@ describe('message author attribution', () => {
   });
 
   it('resolveQuote labels a quoted staff reply with the staff name', async () => {
-    prisma.inboxMessage.findFirst.mockResolvedValue({
-      id: 'q1',
-      body: 'old reply',
-      direction: 'OUTBOUND',
-      senderUserId: 'u1',
+    const { database } = fakeDatabase({
+      message: [
+        {
+          id: 'q1',
+          body: 'old reply',
+          direction: 'OUTBOUND',
+          senderUserId: 'u1',
+          deletedAt: null,
+        },
+      ],
+      author: [{ firstName: 'Ayesha', lastName: 'Khan' }],
     });
-    prisma.userProfile.findFirst.mockResolvedValue({ firstName: 'Ayesha', lastName: 'Khan' });
-    const quote = await resolveQuote(prisma, {
+    const quote = await resolveQuote(database, {
       tenantId: TENANT,
       conversationId: 'c1',
       replyToMessageId: 'q1',
@@ -305,14 +341,19 @@ describe('message author attribution', () => {
   });
 
   it('resolveQuote labels a quoted customer message with the customer name', async () => {
-    prisma.inboxMessage.findFirst.mockResolvedValue({
-      id: 'q2',
-      body: 'hello',
-      direction: 'INBOUND',
-      senderUserId: null,
+    const { database } = fakeDatabase({
+      message: [
+        {
+          id: 'q2',
+          body: 'hello',
+          direction: 'INBOUND',
+          senderUserId: null,
+          deletedAt: null,
+        },
+      ],
+      conversation: [{ customerName: 'Riaz' }],
     });
-    prisma.inboxConversation.findFirst.mockResolvedValue({ customerName: 'Riaz' });
-    const quote = await resolveQuote(prisma, {
+    const quote = await resolveQuote(database, {
       tenantId: TENANT,
       conversationId: 'c1',
       replyToMessageId: 'q2',

@@ -18,7 +18,6 @@
  * leaves the letter avatar, never breaks the list.
  */
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
-import { PrismaService } from '../prisma/prisma.service';
 import { EncryptionService } from '../common/utils/encryption';
 import { ChannelAppsClient, InboxChannelApps } from './channel-apps.client';
 import { fetchChannelProfilePicture } from './providers';
@@ -28,6 +27,7 @@ import {
   CLOSURE_FLAGS,
   type ClosureFlagsService,
 } from '../database/flags';
+import { InboxPinnedDrizzleRepository } from './inbox-pinned-drizzle.repository';
 import {
   InboxThreadMutateDrizzleRepository,
   inboxThreadMutateFor,
@@ -65,9 +65,13 @@ export class ChannelProfilePictureService {
   private readonly nextAttempt = new Map<string, number>();
 
   private readonly drizzleThreadRepo?: InboxThreadMutateDrizzleRepository;
+  private readonly pinnedRepo?: InboxPinnedDrizzleRepository;
 
   constructor(
-    private readonly prisma: PrismaService,
+    // Former legacy-ORM slot: the tenant DatabaseService. The
+    // appended database param below is the same provider in
+    // production and wins when both are supplied.
+    @Optional() @Inject(DATABASE_SERVICE) databaseFirst?: DatabaseService,
     private readonly apps: ChannelAppsClient,
     private readonly encryption: EncryptionService,
     // Packet35-C dual-path writes ('inbox.thread-mutate').
@@ -80,9 +84,23 @@ export class ChannelProfilePictureService {
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
   ) {
-    this.drizzleThreadRepo = database
-      ? new InboxThreadMutateDrizzleRepository(database)
+    const effectiveDatabase = database ?? databaseFirst;
+    this.drizzleThreadRepo = effectiveDatabase
+      ? new InboxThreadMutateDrizzleRepository(effectiveDatabase)
       : undefined;
+    this.pinnedRepo = effectiveDatabase
+      ? new InboxPinnedDrizzleRepository(effectiveDatabase)
+      : undefined;
+  }
+
+  private pinned(): InboxPinnedDrizzleRepository {
+    if (!this.pinnedRepo) {
+      throw new Error(
+        'DatabaseService is not wired into InboxModule; ' +
+          'refusing to serve inbox without the SQL path',
+      );
+    }
+    return this.pinnedRepo;
   }
 
   private drizzleThreadFor(tenantId?: string) {
@@ -178,19 +196,9 @@ export class ChannelProfilePictureService {
 
   /** Backfill every connected account of one tenant (Messaging list). */
   async backfillTenant(tenantId: string): Promise<Map<string, string>> {
-    const connections = await this.prisma.inboxChannelConnection.findMany({
-      where: { tenantId, status: 'CONNECTED' },
-      select: {
-        id: true,
-        channel: true,
-        status: true,
-        externalAccountId: true,
-        accessTokenEnc: true,
-        salesChannelEntityId: true,
-        metadata: true,
-      },
-    });
-    return this.backfill(connections as ProfilePictureConnection[], undefined, tenantId);
+    const connections =
+      await this.pinned().connectedSecretConnections(tenantId);
+    return this.backfill(connections, undefined, tenantId);
   }
 
   /**
