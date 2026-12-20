@@ -4,6 +4,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { ImpersonationService } from './impersonation.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111';
 const tenant = {
@@ -37,11 +38,7 @@ function makeService() {
     central,
     audit,
     req,
-    service: new ImpersonationService(
-      prisma as any,
-      central as any,
-      audit as any,
-    ),
+    service: withActor(new ImpersonationService(central as any, audit as any, attachSqlFake(prisma, audit) as any)),
   };
 }
 

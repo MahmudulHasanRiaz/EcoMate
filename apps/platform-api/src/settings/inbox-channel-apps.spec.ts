@@ -9,6 +9,7 @@ import {
   type InboxChannelAppsSettings,
 } from './inbox-channel-apps';
 import { SettingsService } from './settings.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 const TEST_KEY =
   '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
@@ -47,7 +48,7 @@ function buildService(stored: Record<string, unknown> = {}) {
   } as any;
   return {
     stored,
-    service: new SettingsService(prisma, new EncryptionService()),
+    service: withActor(new SettingsService(new EncryptionService(), undefined, attachSqlFake(prisma) as any)),
   };
 }
 

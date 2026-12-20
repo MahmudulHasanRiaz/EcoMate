@@ -3,6 +3,7 @@ import {
   classifyTlsStatus,
 } from './tls-health.service';
 import type { TlsProbeResult } from './tls-prober';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 function probe(overrides: Partial<TlsProbeResult>): TlsProbeResult {
   return {
@@ -135,13 +136,7 @@ describe('TlsHealthService.runProbe', () => {
         return result;
       }),
     } as any;
-    const service = new TlsHealthService(
-      prisma,
-      domainConfig,
-      alerts,
-      metrics,
-      prober,
-    );
+    const service = withActor(new TlsHealthService(domainConfig as any, alerts as any, metrics as any, prober as any, attachSqlFake(prisma) as any));
     return { prisma, domainConfig, alerts, metrics, prober, service };
   }
 

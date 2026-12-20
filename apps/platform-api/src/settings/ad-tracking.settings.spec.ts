@@ -1,6 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { EncryptionService } from '../common/encryption.service';
 import { SettingsService } from './settings.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 /**
  * ad_tracking settings only (getAdTracking / getAdTrackingInternal /
@@ -34,7 +35,7 @@ function buildService(stored: Record<string, unknown> = {}) {
   return {
     prisma,
     stored,
-    service: new SettingsService(prisma, new EncryptionService()),
+    service: withActor(new SettingsService(new EncryptionService(), undefined, attachSqlFake(prisma) as any)),
   };
 }
 
