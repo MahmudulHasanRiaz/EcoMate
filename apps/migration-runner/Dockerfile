@@ -44,8 +44,10 @@ COPY apps/platform-api/package.json apps/platform-api/package.json
 COPY apps/platform-api/prisma/schema.prisma apps/platform-api/prisma/schema.prisma
 COPY apps/platform-api/prisma.config.ts apps/platform-api/prisma.config.ts
 COPY apps/auth-service/package.json apps/auth-service/package.json
-COPY apps/auth-service/prisma/schema.prisma apps/auth-service/prisma/schema.prisma
-COPY apps/auth-service/prisma.config.ts apps/auth-service/prisma.config.ts
+# Auth schema lives with migration-runner now (auth-service is Prisma-free);
+# copied into the builder layout scripts expect.
+COPY apps/migration-runner/auth-prisma/schema.prisma apps/auth-service/prisma/schema.prisma
+COPY apps/migration-runner/auth-prisma/prisma.config.ts apps/auth-service/prisma.config.ts
 
 # Generate ALL THREE clients in their existing relative locations.
 # Verified live 2026-11-26 (prisma 7.10.0, the version the lockfile resolves):
