@@ -596,9 +596,10 @@ describe('requestRefundWholeOpRow (Packet51-E)', () => {
   it('subscription+invoice FOR UPDATE, amount rounded once for row+audit', async () => {
     const { tx, calls } = fakeTx([
       [{ id: 't1' }],
-      [{ id: 'sub-1' }],
+      [{ id: 'sub-1', tenantId: 't1' }],
       [],
       [{ tenantId: 't1', total: '1000.00' }],
+      [{ total: '0' }],
       [refundRow],
     ]);
     const result = await requestRefundWholeOpRow(tx, 't1', {
@@ -612,14 +613,14 @@ describe('requestRefundWholeOpRow (Packet51-E)', () => {
     expect(calls[1].text).not.toContain('secret');
     expect(calls[3].text).not.toContain('secret');
     // Stored bind and audit amountText are the same exact text.
-    expect(calls[4].params).toContain('250.01');
+    expect(calls[5].params).toContain('250.01');
     expect(result.amountText).toBe('250.01');
     expect(String(result.request.amount)).toBe('250.01');
   });
   it('pending under subscription lock is 409 before invoice/insert', async () => {
     const { tx, calls } = fakeTx([
       [{ id: 't1' }],
-      [{ id: 'sub-1' }],
+      [{ id: 'sub-1', tenantId: 't1' }],
       [{ id: 'ref-old' }],
     ]);
     await expect(
