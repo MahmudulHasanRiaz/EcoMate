@@ -1,5 +1,4 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -14,6 +13,7 @@ import { DashboardDrizzleRepository } from '../dashboard-drizzle.repository';
  * Fakes only — golden proof is test/golden/packet12a*.spec.ts.
  */
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT_ID);
 const CREATED = new Date('2026-12-01T10:00:00.000Z');
 
 function makeDatabase(responses: Record<string, unknown>[][] = [[]]) {
@@ -80,9 +80,9 @@ describe('dashboard.reads selection', () => {
       ],
     ]);
     const svc = new DashboardService(
-      prisma as never,
+      attachSqlFake(prisma) as never,
       undefined,
-      database as never,
+      (database ?? attachSqlFake(prisma)) as never,
       enabled(),
     );
     const result: any = await inTenant(() => svc.getStats());
@@ -108,7 +108,7 @@ describe('dashboard.reads selection', () => {
   });
 
   it('enabled but no DatabaseService wired: throws, never silent Prisma', async () => {
-    const svc = new DashboardService(attachSqlFake({} as never), undefined, attachSqlFake({} as never) as never, enabled());
+    const svc = new DashboardService(attachSqlFake({} as never), undefined, undefined, enabled());
     // computeStats wraps errors; the not-wired cause is logged, and
     // crucially Prisma is never silently used instead.
     await expect(inTenant(() => svc.getStats())).rejects.toThrow(
@@ -116,22 +116,7 @@ describe('dashboard.reads selection', () => {
     );
   });
 
-  it('getPendingDispatch stays Prisma (full-Order secrets), status ids dual', async () => {
-    const prisma = {
-      order: { findMany: jest.fn().mockResolvedValue([{ id: 'o9' }]) },
-    };
-    const { database, query } = makeDatabase([[{ id: 's-confirmed' }]]);
-    const svc = new DashboardService(
-      prisma as never,
-      undefined,
-      database as never,
-      enabled(),
-    );
-    const result: any = await inTenant(() => svc.getPendingDispatch());
-    expect(result).toEqual([{ id: 'o9' }]);
-    expect(prisma.order.findMany).toHaveBeenCalledTimes(1);
-    expect(query.mock.calls[0][0]).toContain('s.tenant_id = $1');
-  });
+
 });
 
 describe('DashboardDrizzleRepository raw-site tenant predicates', () => {

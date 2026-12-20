@@ -32,19 +32,24 @@ function makeService(over: {
   statusEventRows?: Array<{ status: string | null; orders: number }>;
   newOrders?: number;
 } = {}) {
-  const prisma: any = {
-    order: {
-      count: jest.fn().mockResolvedValue(over.newOrders ?? 0),
-      groupBy: jest.fn().mockResolvedValue(over.groups ?? []),
-    },
-    orderStatus: { findMany: jest.fn().mockResolvedValue(STATUSES) },
-    payment: { count: jest.fn().mockResolvedValue(0), aggregate: jest.fn().mockResolvedValue({ _sum: { amount: null } }) },
-    refund: { count: jest.fn().mockResolvedValue(0) },
-    // One raw query: the per-status event GROUP BY.
-    $queryRawUnsafe: jest.fn().mockResolvedValue(over.statusEventRows ?? []),
+  const queries: string[] = [];
+  const database: any = {
+    withTenant: async (_t: string, fn: any) =>
+      fn({
+        query: async (sql: string) => {
+          queries.push(sql);
+          if (sql.includes('WITH period')) return over.statusEventRows ?? [];
+          if (sql.includes('GROUP BY o."statusId"')) return over.groups ?? [];
+          if (sql.includes('FROM "OrderStatus"')) return STATUSES;
+          if (sql.includes('SUM(pay.amount)')) return [{ amount: null }];
+          if (sql.includes('FROM "Order"')) return [{ count: String(over.newOrders ?? 0) }];
+          return [{ count: '0' }];
+        },
+      }),
   };
-  const service = new DashboardService(attachSqlFake(prisma), undefined, attachSqlFake(prisma) as never);
-  return { service, prisma };
+  const prisma: any = {};
+  const service = new DashboardService(prisma, undefined, database);
+  return { service, prisma, queries };
 }
 
 describe('DashboardService — operational status distribution', () => {
@@ -157,7 +162,7 @@ describe('DashboardService — operational status distribution', () => {
       // a dispatch row. The old TypeScript sum (Delivered + DELIVERED) and
       // Math.max (Shipping vs PICKED_UP) are gone: the sum double-counted,
       // the max under-counted.
-      const { service, prisma } = makeService({
+      const { service, queries } = makeService({
         newOrders: 10,
         statusEventRows: [
           { status: 'Shipping', orders: 4 },
@@ -174,7 +179,7 @@ describe('DashboardService — operational status distribution', () => {
       expect(res.statusCounts.some((s) => s.name === 'PICKED_UP')).toBe(false);
       expect(res.statusCounts.some((s) => s.name === 'DELIVERED')).toBe(false);
       // And the query itself performs the normalization.
-      const sql: string = prisma.$queryRawUnsafe.mock.calls[0][0];
+      const sql: string = queries.find((q) => q.includes('WITH period')) ?? '';
       expect(sql).toContain(`WHEN e->>'status' = 'DELIVERED' THEN 'Delivered'`);
       expect(sql).toContain(`WHEN e->>'status' = 'PICKED_UP' THEN 'Shipping'`);
     });

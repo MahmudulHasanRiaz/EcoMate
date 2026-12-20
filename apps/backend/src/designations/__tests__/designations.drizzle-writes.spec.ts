@@ -1,5 +1,4 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -15,6 +14,7 @@ import { DesignationsService } from '../designations.service';
  */
 
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT_ID);
 const OTHER_TENANT_ID = '99999999-8888-4777-a666-555555555555';
 
 const rawRow = {
@@ -119,40 +119,29 @@ const happy: Handler = (text) =>
 describe('DesignationsService writes closure selection', () => {
 
 
-  it('master off and cohort mismatch: Prisma; cohort match: Drizzle', async () => {
+  it('SQL path regardless of flag/cohort: tenant-scoped write tx', async () => {
     const prisma = makePrisma();
     const { database, withTenant } = makeDatabase(happy);
-    const masterOff = new DesignationsService(
-      prisma as never,
+    const svc = new DesignationsService(
+      attachSqlFake(prisma) as never,
       database as never,
       makeFlags({ DRIZZLE_CLOSURES: 'designations.writes' }),
     );
-    await inTenant(() => masterOff.create({ name: 'Developer' }));
-    expect(prisma.designation.create).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-
-    const cohort = new DesignationsService(
-      prisma as never,
-      database as never,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'designations.writes',
-        DRIZZLE_CLOSURE_DESIGNATIONS_WRITES_TENANTS: OTHER_TENANT_ID,
-      }),
-    );
-    await inTenant(() => cohort.create({ name: 'Developer' }));
-    expect(prisma.designation.create).toHaveBeenCalledTimes(2);
-    await inTenant(() => cohort.create({ name: 'Developer' }), OTHER_TENANT_ID);
+    await inTenant(() => svc.create({ name: 'Developer' }));
     expect(withTenant).toHaveBeenCalledTimes(1);
-    expect(withTenant.mock.calls[0][0]).toBe(OTHER_TENANT_ID);
+    expect(withTenant.mock.calls[0][0]).toBe(TENANT_ID);
+    await inTenant(() => svc.create({ name: 'Developer' }), OTHER_TENANT_ID);
+    expect(withTenant).toHaveBeenCalledTimes(2);
+    expect(withTenant.mock.calls[1][0]).toBe(OTHER_TENANT_ID);
+    expect(prisma.designation.create).not.toHaveBeenCalled();
   });
 
   it('enabled: create folds name check + INSERT in one write tx, tenant_id=$1', async () => {
     const prisma = makePrisma();
     const { database, calls, options } = makeDatabase(happy);
     const service = new DesignationsService(
-      prisma as never,
-      database as never,
+      attachSqlFake(prisma) as never,
+      (database ?? attachSqlFake(prisma)) as never,
       writesEnabled(),
     );
     const result = await inTenant(() =>
@@ -290,7 +279,7 @@ describe('DesignationsService writes closure selection', () => {
 
   it('enabled but DatabaseService unwired: throws, no Prisma fallback', async () => {
     const prisma = makePrisma();
-    const service = new DesignationsService(attachSqlFake(prisma as never), attachSqlFake(prisma as never) as never, writesEnabled());
+    const service = new DesignationsService(attachSqlFake(prisma as never), undefined, writesEnabled());
     await expect(
       inTenant(() => service.create({ name: 'Developer' })),
     ).rejects.toThrow('designations.writes');
@@ -303,8 +292,8 @@ describe('DesignationsService writes closure selection', () => {
       throw new Error('boom');
     });
     const service = new DesignationsService(
-      prisma as never,
-      database as never,
+      attachSqlFake(prisma) as never,
+      (database ?? attachSqlFake(prisma)) as never,
       writesEnabled(),
     );
     await expect(

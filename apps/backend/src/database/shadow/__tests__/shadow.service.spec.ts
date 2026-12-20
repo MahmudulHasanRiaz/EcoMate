@@ -1,11 +1,11 @@
 import { installTenantContext } from '../../../testing/sql-fake';
-installTenantContext();
 import { ClosureFlagsService } from '../../flags/closure-flags.service';
 import { parseShadowConfig } from '../shadow-config';
 import { soakVerdict, ShadowMetrics } from '../shadow-metrics';
 import { ShadowCompareService, type ShadowDiffEvent } from '../shadow.service';
 
 const TENANT = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT);
 const OTHER = '99999999-8888-4777-a666-555555555555';
 const SENTINEL = 'SENTINEL-SECRET-DO-NOT-LEAK';
 
@@ -104,246 +104,27 @@ describe('OFF path (shipped state)', () => {
   });
 });
 
-describe('dual-run', () => {
-  it('equal results: prisma returned, counters clean, no diff event', async () => {
+
+
+
+
+describe('runRead after Prisma removal (skipped-flipped stub)', () => {
+  it('returns live thunk, never runs shadow, counts skippedFlipped', async () => {
     const { service, diffs } = makeService(ENABLED);
+    const drizzle = jest.fn(async () => ({ id: 'drizzle' }));
     const result = await service.runRead({
       key: 'departments.reads',
       tenantId: TENANT,
-      prisma: async () => ({ data: [{ id: '1', name: 'Ops' }] }),
-      drizzle: async () => ({ data: [{ name: 'Ops', id: '1' }] }),
-      awaitShadow: true,
-    });
-    expect(result).toEqual({ data: [{ id: '1', name: 'Ops' }] });
-    const m = service.metrics('departments.reads');
-    expect(m.runs).toBe(1);
-    expect(m.shadowRuns).toBe(1);
-    expect(m.diffRuns).toBe(0);
-    expect(diffs).toHaveLength(0);
-  });
-
-  it('diff: prisma still returned, hashed event, no sentinel anywhere', async () => {
-    const { service, diffs, audits } = makeService(ENABLED);
-    const result = await service.runRead({
-      key: 'departments.reads',
-      tenantId: TENANT,
-      prisma: async () => ({ email: SENTINEL }),
-      drizzle: async () => ({ email: 'other@example.com' }),
-      awaitShadow: true,
-    });
-    expect(result).toEqual({ email: SENTINEL });
-    expect(diffs).toHaveLength(1);
-    const serialised = JSON.stringify(diffs) + audits.join('\n');
-    expect(serialised).not.toContain(SENTINEL);
-    expect(serialised).not.toContain(TENANT);
-    expect(diffs[0].tenantHash).toMatch(/^[0-9a-f]{16}$/);
-    expect(service.metrics('departments.reads').diffRuns).toBe(1);
-  });
-
-  it('detached by default: caller does not wait for shadow', async () => {
-    const { service } = makeService(ENABLED);
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => (release = resolve));
-    const result = await service.runRead({
-      key: 'departments.reads',
-      tenantId: TENANT,
-      prisma: async () => 'prisma',
-      drizzle: async () => {
-        await gate;
-        return 'prisma';
-      },
-    });
-    expect(result).toBe('prisma'); // returned while shadow still gated
-    release();
-    await service.drain();
-    expect(service.metrics('departments.reads').shadowRuns).toBe(1);
-    expect(service.metrics('departments.reads').diffRuns).toBe(0);
-  });
-
-  it('shadow error never reaches caller; counted by class+code only', async () => {
-    const { service } = makeService(ENABLED);
-    const failure = Object.assign(new Error(`boom ${SENTINEL}`), {
-      code: 'P2002',
-    });
-    const result = await service.runRead({
-      key: 'departments.reads',
-      tenantId: TENANT,
-      prisma: async () => 'ok',
-      drizzle: async () => {
-        throw failure;
-      },
-      awaitShadow: true,
-    });
-    expect(result).toBe('ok');
-    const m = service.metrics('departments.reads');
-    expect(m.shadowErrors).toBe(1);
-    expect(JSON.stringify(m)).not.toContain(SENTINEL);
-    expect(Object.keys(m.errorClasses)[0]).toContain('P2002');
-  });
-
-
-
-  it('shadow timeout counted, caller unaffected', async () => {
-    const { service } = makeService({
-      ...ENABLED,
-      DRIZZLE_SHADOW_TIMEOUT_MS: '10',
-    });
-    const result = await service.runRead({
-      key: 'departments.reads',
-      tenantId: TENANT,
-      prisma: async () => 'ok',
-      drizzle: () =>
-        new Promise<string>((resolve) =>
-          setTimeout(() => resolve('late'), 200),
-        ),
-      awaitShadow: true,
-    });
-    expect(result).toBe('ok');
-    const m = service.metrics('departments.reads');
-    expect(m.shadowTimeouts).toBe(1);
-    expect(m.shadowErrors).toBe(1);
-  });
-
-  it('concurrency cap drops excess shadow runs, never queues', async () => {
-    const { service } = makeService({
-      ...ENABLED,
-      DRIZZLE_SHADOW_MAX_CONCURRENT: '1',
-    });
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => (release = resolve));
-    const run = () =>
-      service.runRead({
-        key: 'departments.reads',
-        tenantId: TENANT,
-        prisma: async () => 'ok',
-        drizzle: async () => {
-          await gate;
-          return 'ok';
-        },
-      });
-    await run();
-    await run();
-    await run();
-    release();
-    await service.drain();
-    const m = service.metrics('departments.reads');
-    expect(m.shadowRuns).toBe(1);
-    expect(m.droppedConcurrency).toBe(2);
-  });
-
-  it('diff log sampled per closure, counters keep counting', async () => {
-    const { service, diffs } = makeService({
-      ...ENABLED,
-      DRIZZLE_SHADOW_DIFF_LOG_LIMIT: '2',
-    });
-    for (let i = 0; i < 5; i += 1) {
-      await service.runRead({
-        key: 'departments.reads',
-        tenantId: TENANT,
-        prisma: async () => ({ n: 1 }),
-        drizzle: async () => ({ n: 2 }),
-        awaitShadow: true,
-      });
-    }
-    expect(diffs).toHaveLength(2);
-    expect(service.metrics('departments.reads').diffRuns).toBe(5);
-  });
-});
-
-describe('cohort + closure-flag reuse', () => {
-  it('cohort allowlist gates by tenant; no tenant = off', async () => {
-    const { service } = makeService({
-      ...ENABLED,
-      DRIZZLE_SHADOW_CLOSURE_DEPARTMENTS_READS_TENANTS: TENANT,
-    });
-    const drizzle = jest.fn(async () => 'ok');
-    const run = (tenantId?: string) =>
-      service.runRead({
-        key: 'departments.reads',
-        tenantId,
-        prisma: async () => 'ok',
-        drizzle,
-        awaitShadow: true,
-      });
-    await run(TENANT);
-    await run(OTHER);
-    await run(undefined);
-    expect(drizzle).toHaveBeenCalledTimes(1);
-  });
-
-  it('per-closure override wins over list in both directions', async () => {
-    const off = makeService({
-      ...ENABLED,
-      DRIZZLE_SHADOW_CLOSURE_DEPARTMENTS_READS: 'false',
-    }).service;
-    const drizzle = jest.fn(async () => 'ok');
-    await off.runRead({
-      key: 'departments.reads',
-      tenantId: TENANT,
-      prisma: async () => 'ok',
+      prisma: async () => ({ id: 'live' }),
       drizzle,
       awaitShadow: true,
     });
+    expect(result).toEqual({ id: 'live' });
     expect(drizzle).not.toHaveBeenCalled();
-
-    const on = makeService({
-      DRIZZLE_SHADOW_ENABLED: 'true',
-      DRIZZLE_SHADOW_CLOSURE_DEPARTMENTS_READS: 'true',
-    }).service;
-    await on.runRead({
-      key: 'departments.reads',
-      tenantId: TENANT,
-      prisma: async () => 'ok',
-      drizzle,
-      awaitShadow: true,
-    });
-    expect(drizzle).toHaveBeenCalledTimes(1);
-  });
-
-  it('closure already flipped ON for tenant: shadow skipped', async () => {
-    const closureFlags = new ClosureFlagsService({
-      env: {
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'departments.reads',
-        DRIZZLE_CLOSURE_DEPARTMENTS_READS_TENANTS: TENANT,
-      } as NodeJS.ProcessEnv,
-      auditLog: () => {},
-      warnLog: () => {},
-    });
-    const { service } = makeService(ENABLED, { closureFlags });
-    const drizzle = jest.fn(async () => 'ok');
-    const run = (tenantId: string) =>
-      service.runRead({
-        key: 'departments.reads',
-        tenantId,
-        prisma: async () => 'ok',
-        drizzle,
-        awaitShadow: true,
-      });
-    await run(TENANT); // flipped for this tenant: skip
-    await run(OTHER); // not flipped: shadow
-    expect(drizzle).toHaveBeenCalledTimes(1);
-    expect(service.metrics('departments.reads').skippedFlipped).toBe(1);
-  });
-
-  it('sample rate draws gate shadow runs', async () => {
-    const draws = [0.05, 0.5, 0.95];
-    const { service } = makeService(
-      { ...ENABLED, DRIZZLE_SHADOW_SAMPLE_RATE: '0.1' },
-      { rng: () => draws.shift() ?? 1 },
-    );
-    const drizzle = jest.fn(async () => 'ok');
-    for (let i = 0; i < 3; i += 1) {
-      await service.runRead({
-        key: 'departments.reads',
-        tenantId: TENANT,
-        prisma: async () => 'ok',
-        drizzle,
-        awaitShadow: true,
-      });
-    }
-    expect(drizzle).toHaveBeenCalledTimes(1);
-    expect(service.metrics('departments.reads').sampledOut).toBe(2);
+    expect(diffs).toHaveLength(0);
+    const m = service.metrics('departments.reads');
+    expect(m.shadowRuns).toBe(0);
+    expect(m.skippedFlipped).toBe(1);
   });
 });
 
@@ -383,45 +164,9 @@ describe('kill-switch', () => {
     expect(service.killSwitchState().reason).toBe('operator pause');
   });
 
-  it('auto-kill after max diff runs (DEC-25 pause)', async () => {
-    const { service } = makeService({
-      ...ENABLED,
-      DRIZZLE_SHADOW_MAX_DIFF_RUNS: '3',
-    });
-    const drizzle = jest.fn(async () => ({ n: 2 }));
-    for (let i = 0; i < 5; i += 1) {
-      await service.runRead({
-        key: 'departments.reads',
-        tenantId: TENANT,
-        prisma: async () => ({ n: 1 }),
-        drizzle,
-        awaitShadow: true,
-      });
-    }
-    expect(drizzle).toHaveBeenCalledTimes(3);
-    expect(service.killSwitchState().tripped).toBe(true);
-    expect(service.killSwitchState().reason).toContain('auto-kill');
-  });
 
-  it('auto-kill after max shadow errors', async () => {
-    const { service } = makeService({
-      ...ENABLED,
-      DRIZZLE_SHADOW_MAX_SHADOW_ERRORS: '2',
-    });
-    for (let i = 0; i < 4; i += 1) {
-      await service.runRead({
-        key: 'departments.reads',
-        tenantId: TENANT,
-        prisma: async () => 'ok',
-        drizzle: async () => {
-          throw new Error('shadow down');
-        },
-        awaitShadow: true,
-      });
-    }
-    expect(service.metrics('departments.reads').shadowErrors).toBe(2);
-    expect(service.killSwitchState().tripped).toBe(true);
-  });
+
+
 });
 
 describe('metrics + DEC-27 soak verdict', () => {

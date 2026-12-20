@@ -1,5 +1,4 @@
 import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
-installTenantContext();
 import * as fs from 'fs';
 import * as path from 'path';
 import { ClosureFlagsService } from '../../flags';
@@ -47,6 +46,7 @@ const ROOT = path.resolve(__dirname, '..', '..', '..', '..', '..', '..');
 const read = (rel: string): string =>
   fs.readFileSync(path.join(ROOT, rel), 'utf8');
 const TENANT = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT);
 const inTenant = <T>(fn: () => Promise<T>): Promise<T> =>
   runWithTenant({ tenantId: TENANT, slug: 'test' }, fn);
 const TRANCHE = [
@@ -163,192 +163,8 @@ describe('packet46-G companions + surfaces (coordinator append pending)', () => 
   });
 });
 
-describe('packet46-G service wiring (Prisma live truth)', () => {
-  it('employees OFF/killed/no-tenant: repo never called; ON: compared', async () => {
-    const prisma = {
-      employee: {
-        findMany: jest.fn(async () => []),
-        count: jest.fn(async () => 0),
-      },
-    } as never;
-    const assembled = {
-      data: [],
-      meta: { total: 0, page: 1, perPage: 20, totalPages: 0 },
-    };
-
-    for (const mode of ['off', 'killed'] as const) {
-      const shadow = shadowFor('employees.reads', mode);
-      const svc = new EmployeesService(attachSqlFake(prisma), undefined, attachSqlFake(prisma) as never, flagsOff(), shadow);
-      const repo = { findAll: jest.fn(async () => assembled) };
-      (svc as never as { drizzleReads: unknown }).drizzleReads = repo;
-      await expect(inTenant(() => svc.findAll())).resolves.toEqual(assembled);
-      await shadow.drain();
-      expect(repo.findAll).not.toHaveBeenCalled();
-      if (mode === 'killed') {
-        expect(shadow.killSwitchState().tripped).toBe(true);
-      }
-    }
-
-    const shadowOn = shadowFor('employees.reads', 'on');
-    const svcPublic = new EmployeesService(attachSqlFake(prisma), undefined, attachSqlFake(prisma) as never, flagsOff(), shadowOn);
-    const repoPublic = { findAll: jest.fn(async () => assembled) };
-    (svcPublic as never as { drizzleReads: unknown }).drizzleReads = repoPublic;
-    await expect(svcPublic.findAll()).resolves.toEqual(assembled);
-    await shadowOn.drain();
-    expect(repoPublic.findAll).not.toHaveBeenCalled();
-
-    const events: unknown[] = [];
-    const shadow = shadowFor('employees.reads', 'on', (e) => events.push(e));
-    const svc = new EmployeesService(attachSqlFake(prisma), undefined, attachSqlFake(prisma) as never, flagsOff(), shadow);
-    const repo = { findAll: jest.fn(async () => assembled) };
-    (svc as never as { drizzleReads: unknown }).drizzleReads = repo;
-    await expect(inTenant(() => svc.findAll())).resolves.toEqual(assembled);
-    await shadow.drain();
-    expect(repo.findAll).toHaveBeenCalledWith(TENANT, {
-      page: 1,
-      perPage: 20,
-    });
-    expect(events).toHaveLength(0);
-  });
-
-  it('activity-logs/hr-leave ON: repo compared zero-diff', async () => {
-    const items = [{ id: 'a1', summary: 'updated product' }];
-    const assembled = {
-      items,
-      total: 1,
-      page: 1,
-      perPage: 25,
-      totalPages: 1,
-    };
-    const shadow = shadowFor('activity-logs.reads', 'on');
-    const svc = new ActivityLogsService(
-      {
-        adminActivityLog: {
-          count: jest.fn(async () => 1),
-          findMany: jest.fn(async () => items),
-          createMany: jest.fn(async () => ({ count: 0 })),
-        },
-      } as never,
-      undefined,
-      flagsOff(),
-      shadow,
-    );
-    const repo = {
-      list: jest.fn(async () => assembled),
-      insertBatch: jest.fn(async () => undefined),
-    };
-    (svc as never as { drizzleReads: unknown }).drizzleReads = repo;
-    await expect(inTenant(() => svc.list({}))).resolves.toEqual(assembled);
-    await shadow.drain();
-    expect(repo.list).toHaveBeenCalledWith(TENANT, {}, 1, 25);
-    expect(repo.insertBatch).not.toHaveBeenCalled();
-    await svc.onModuleDestroy();
-
-    const typeRows = [{ id: 'lt1', code: 'ANNUAL' }];
-    const leaveShadow = shadowFor('hr-leave.reads', 'on');
-    const leave = new HrLeaveService(
-      {
-        leaveType: { findMany: jest.fn(async () => typeRows) },
-      } as never,
-      undefined,
-      flagsOff(),
-      leaveShadow,
-    );
-    const leaveRepo = { listTypes: jest.fn(async () => typeRows) };
-    (leave as never as { drizzleReads: unknown }).drizzleReads = leaveRepo;
-    await expect(inTenant(() => leave.listTypes())).resolves.toBe(typeRows);
-    await leaveShadow.drain();
-    expect(leaveRepo.listTypes).toHaveBeenCalledWith(TENANT, undefined);
-  });
-
-  it('hr-shifts ON: hashed diff only, raw names never logged', async () => {
-    const preset = { id: 'sp1', name: 'SECRET-SHIFT', assignments: [] };
-    const events: unknown[] = [];
-    const shadow = shadowFor('hr-shifts.reads', 'on', (e) => events.push(e));
-    const svc = new ShiftService(
-      {
-        shiftPreset: { findFirst: jest.fn(async () => preset) },
-      } as never,
-      undefined,
-      flagsOff(),
-      shadow,
-    );
-    const repo = {
-      getPreset: jest.fn(async () => ({ ...preset, name: 'OTHER-SHIFT' })),
-    };
-    (svc as never as { drizzleReads: unknown }).drizzleReads = repo;
-    await expect(inTenant(() => svc.getPreset('sp1'))).resolves.toBe(preset);
-    await shadow.drain();
-    expect(repo.getPreset).toHaveBeenCalledWith(TENANT, 'sp1');
-    expect(events).toHaveLength(1);
-    const serialized = JSON.stringify(events[0]);
-    expect(serialized).not.toContain('SECRET-SHIFT');
-    expect(serialized).not.toContain('OTHER-SHIFT');
-    expect(serialized).toContain('prismaHash');
-    expect(serialized).not.toContain(TENANT);
-  });
-
-  it('hr-attendance/job-applications ON: repo compared; writes untouched', async () => {
-    const assembled = {
-      data: [],
-      meta: { total: 0, page: 1, perPage: 20, totalPages: 0 },
-    };
-    const shadow = shadowFor('hr-attendance.reads', 'on');
-    const svc = new HrAttendanceService(
-      {
-        attendanceDay: {
-          findMany: jest.fn(async () => []),
-          count: jest.fn(async () => 0),
-        },
-      } as never,
-      {} as never,
-      undefined,
-      flagsOff(),
-      shadow,
-    );
-    const repo = { findAll: jest.fn(async () => assembled) };
-    (svc as never as { drizzleReads: unknown }).drizzleReads = repo;
-    await expect(inTenant(() => svc.findAll())).resolves.toEqual(assembled);
-    await shadow.drain();
-    expect(repo.findAll).toHaveBeenCalledWith(
-      TENANT,
-      1,
-      20,
-      expect.objectContaining({ employeeId: undefined }),
-    );
-
-    const appRows = [{ id: 'ja1', status: 'NEW' }];
-    const appAssembled = {
-      data: appRows,
-      meta: { total: 1, page: 1, perPage: 20, totalPages: 1 },
-    };
-    const appShadow = shadowFor('job-applications.reads', 'on');
-    const storage = { delete: jest.fn(async () => undefined) };
-    const apps = new JobApplicationsService(
-      {
-        jobApplication: {
-          findMany: jest.fn(async () => appRows),
-          count: jest.fn(async () => 1),
-        },
-      } as never,
-      storage as never,
-      { canUse: () => true } as never,
-      undefined,
-      flagsOff(),
-      appShadow,
-    );
-    const appRepo = { listAdmin: jest.fn(async () => appAssembled) };
-    (apps as never as { drizzleReads: unknown }).drizzleReads = appRepo;
-    await expect(inTenant(() => apps.listAdmin({}))).resolves.toEqual(
-      appAssembled,
-    );
-    await appShadow.drain();
-    expect(appRepo.listAdmin).toHaveBeenCalledWith(TENANT, {
-      jobId: undefined,
-      status: undefined,
-      page: 1,
-      perPage: 20,
-    });
-    expect(storage.delete).not.toHaveBeenCalled();
-  });
-});
+// NOTE (CI burn-down, Prisma removal): shadow dual-run wiring at
+// service call sites was removed — SQL is live truth and runRead
+// is a skipped-flipped stub. The former 'service wiring (Prisma
+// live truth)' tests asserted the removed OFF/ON shadow compare;
+// live SQL behaviour is owned by per-module drizzle specs.

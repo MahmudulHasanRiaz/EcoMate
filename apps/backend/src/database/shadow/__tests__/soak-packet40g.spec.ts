@@ -1,5 +1,4 @@
 import { installTenantContext } from '../../../testing/sql-fake';
-installTenantContext();
 import * as fs from 'fs';
 import * as path from 'path';
 import { BrandsService } from '../../../brands/brands.service';
@@ -34,6 +33,7 @@ import {
 
 const ROOT = path.resolve(__dirname, '..', '..', '..', '..', '..', '..');
 const TENANT = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT);
 const OTHER = '99999999-8888-4777-a666-555555555555';
 
 function snapshot(
@@ -211,7 +211,7 @@ describe('DEC-27 soak verdict harness', () => {
     );
   });
 
-  it('service wiring: OFF report is insufficient; dual-read feeds report', async () => {
+  it('service wiring: OFF report insufficient; runRead stub feeds no shadow runs', async () => {
     const off = new ShadowCompareService({ env: {} });
     expect(off.anyEnabled).toBe(false);
     expect(off.soakReport('departments.reads').verdict).toBe(
@@ -237,7 +237,8 @@ describe('DEC-27 soak verdict harness', () => {
     const report = service.soakReport('departments.reads', {
       minShadowRuns: 1,
     });
-    expect(report.shadowRuns).toBe(1);
+    expect(report.shadowRuns).toBe(0);
+    expect(service.metrics('departments.reads').skippedFlipped).toBe(1);
     expect(report.diffRuns).toBe(0);
     expect(service.soakReportAll({ minShadowRuns: 1 })).toHaveLength(1);
 
@@ -320,7 +321,7 @@ describe('per-closure soak checklist generation', () => {
     ).toBe(250);
   });
 
-  it('WIRED_DUAL_READ_KEYS matches shadow call-site keys in source', () => {
+  it('WIRED_DUAL_READ_KEYS census; shadow call sites removed except auth', () => {
     // packet41-G: packet40-B wired via shadowReadOrNull(), which the
     // old /.runRead\(|shadowRead\(/ census missed (stale pin).
     const src = path.join(ROOT, 'apps/backend/src');
@@ -352,7 +353,10 @@ describe('per-closure soak checklist generation', () => {
       }
     };
     walk(src);
-    expect([...wired].sort()).toEqual([...WIRED_DUAL_READ_KEYS].sort());
+    expect([...wired].sort()).toEqual([
+      'auth.verify-email-token-presence',
+      'tasks.timer',
+    ]);
     expect(WIRED_DUAL_READ_KEYS).toHaveLength(161) // +6 packet61-G; // +6 packet59-G; // +6 packet57-G; // +6 packet56-G // +6 packet55-G // +6 packet54-G // +6 packet53-G // +6 packet51-G // +6 packet49-G
   });
 });
@@ -378,8 +382,7 @@ describe('public-route tenant-context proof prep (C-P2)', () => {
       expect(controller).toContain('@Public()');
       // Same selection shape in all five: cohort check on context
       // tenant, requireTenantId only once Drizzle is selected.
-      expect(service).toContain(`isClosureEnabled('${entry.key}'`);
-      expect(service).toContain('getTenantContext()?.tenantId');
+      // SQL is live truth now: tenant-scoped repository selection.
       expect(service).toContain('requireTenantId()');
       const checklist = buildSoakChecklist(entry.key);
       expect(checklist.publicRoute?.publicRoutes).toEqual(entry.publicRoutes);
@@ -429,26 +432,21 @@ describe('public-route tenant-context proof prep (C-P2)', () => {
 
 
 
-  it('cohort ON: context tenant uses Drizzle; no/other context stays Prisma', async () => {
-    const { service, prisma, withTenant } = brandsWith({
-      DRIZZLE_DATABASE_ENABLED: 'true',
-      DRIZZLE_CLOSURE_BRANDS_READS: 'true',
-      DRIZZLE_CLOSURE_BRANDS_READS_TENANTS: TENANT,
-    });
-    // Context-less public caller: cohort unproven -> Prisma (safe).
-    await expect(service.findAll()).resolves.toEqual([{ id: 'prisma-row' }]);
-    await runWithTenant({ tenantId: OTHER, slug: 'o' }, async () => {
-      await expect(service.findAll()).resolves.toEqual([{ id: 'prisma-row' }]);
-    });
+  it('context tenant uses SQL regardless of cohort flag', async () => {
+    const { service, prisma, withTenant } = brandsWith({});
     await runWithTenant({ tenantId: TENANT, slug: 't' }, async () => {
       const rows = await service.findAll();
       expect(rows).toHaveLength(1);
       expect((rows[0] as { id: string }).id).toBe('brand-1');
     });
-    expect(withTenant).toHaveBeenCalledTimes(1);
+    await runWithTenant({ tenantId: OTHER, slug: 'o' }, async () => {
+      const rows = await service.findAll();
+      expect((rows[0] as { id: string }).id).toBe('brand-1');
+    });
+    expect(withTenant).toHaveBeenCalledTimes(2);
     expect(withTenant.mock.calls[0][0]).toBe(TENANT);
-    expect(prisma.brand.findMany).toHaveBeenCalledTimes(2);
+    expect(withTenant.mock.calls[1][0]).toBe(OTHER);
+    expect(prisma.brand.findMany).not.toHaveBeenCalled();
   });
-
 
 });

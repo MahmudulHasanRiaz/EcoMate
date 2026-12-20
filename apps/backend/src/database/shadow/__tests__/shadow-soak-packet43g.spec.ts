@@ -1,5 +1,4 @@
 import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
-installTenantContext();
 import * as fs from 'fs';
 import * as path from 'path';
 import { ClosureFlagsService } from '../../flags';
@@ -43,6 +42,7 @@ const ROOT = path.resolve(__dirname, '..', '..', '..', '..', '..', '..');
 const read = (rel: string): string =>
   fs.readFileSync(path.join(ROOT, rel), 'utf8');
 const TENANT = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT);
 const inTenant = <T>(fn: () => Promise<T>): Promise<T> =>
   runWithTenant({ tenantId: TENANT, slug: 'test' }, fn);
 const TRANCHE = [
@@ -139,184 +139,8 @@ describe('packet43-G companions + surfaces', () => {
   });
 });
 
-describe('packet43-G service wiring (Prisma live truth)', () => {
-  it('cms-pages OFF/killed/no-tenant: repo never called; ON: hashed diff only', async () => {
-    const rows = [{ id: 'p1', title: 'SECRET-PAGE-TITLE' }];
-    const prisma = {
-      cmsPage: { findMany: jest.fn(async () => rows) },
-    } as never;
-    const media = {} as never;
-
-    for (const mode of ['off', 'killed'] as const) {
-      const shadow = shadowFor('cms-pages.reads', mode);
-      const svc = new CmsPagesService(attachSqlFake(prisma), media, attachSqlFake(prisma) as never, flagsOff(), shadow);
-      const repo = { findAll: jest.fn(async () => rows) };
-      (svc as never as { drizzleReads: unknown }).drizzleReads = repo;
-      await expect(inTenant(() => svc.findAll())).resolves.toBe(rows);
-      await shadow.drain();
-      expect(repo.findAll).not.toHaveBeenCalled();
-      if (mode === 'killed') {
-        expect(shadow.killSwitchState().tripped).toBe(true);
-      }
-    }
-
-    const shadowOn = shadowFor('cms-pages.reads', 'on');
-    const svcPublic = new CmsPagesService(attachSqlFake(prisma), media, attachSqlFake(prisma) as never, flagsOff(), shadowOn);
-    const repoPublic = { findAll: jest.fn(async () => rows) };
-    (svcPublic as never as { drizzleReads: unknown }).drizzleReads = repoPublic;
-    await expect(svcPublic.findAll()).resolves.toBe(rows);
-    await shadowOn.drain();
-    expect(repoPublic.findAll).not.toHaveBeenCalled();
-
-    const events: unknown[] = [];
-    const shadow = shadowFor('cms-pages.reads', 'on', (e) => events.push(e));
-    const svc = new CmsPagesService(attachSqlFake(prisma), media, attachSqlFake(prisma) as never, flagsOff(), shadow);
-    const repo = {
-      findAll: jest.fn(async () => [{ id: 'p1', title: 'OTHER-TITLE' }]),
-    };
-    (svc as never as { drizzleReads: unknown }).drizzleReads = repo;
-    await expect(inTenant(() => svc.findAll())).resolves.toBe(rows);
-    await shadow.drain();
-    expect(repo.findAll).toHaveBeenCalledWith(TENANT);
-    expect(events).toHaveLength(1);
-    const serialized = JSON.stringify(events[0]);
-    expect(serialized).not.toContain('SECRET-PAGE-TITLE');
-    expect(serialized).not.toContain('OTHER-TITLE');
-    expect(serialized).toContain('prismaHash');
-    expect(serialized).not.toContain(TENANT);
-  });
-
-  it('store-locations/size-charts ON: repo compared, OFF: Prisma only', async () => {
-    const locRows = [{ id: 'l1' }];
-    const locShadow = shadowFor('store-locations.reads', 'on');
-    const locations = new StoreLocationsService(attachSqlFake({ storeLocation: { findMany: jest.fn(async () => locRows) } } as never,
-      undefined,
-      flagsOff(),
-      locShadow,), attachSqlFake({ storeLocation: { findMany: jest.fn(async () => locRows) } } as never,
-      undefined,
-      flagsOff(),
-      locShadow,) as never);
-    const locRepo = { findAllPublic: jest.fn(async () => locRows) };
-    (locations as never as { drizzleReads: unknown }).drizzleReads = locRepo;
-    await expect(inTenant(() => locations.findAllPublic())).resolves.toBe(
-      locRows,
-    );
-    await locShadow.drain();
-    expect(locRepo.findAllPublic).toHaveBeenCalledWith(TENANT);
-
-    const chartRows = [{ id: 'c1' }];
-    const chartShadow = shadowFor('size-charts.reads', 'off');
-    const charts = new SizeChartsService(attachSqlFake({ sizeChart: { findMany: jest.fn(async () => chartRows) } } as never,
-      undefined,
-      flagsOff(),
-      chartShadow,), attachSqlFake({ sizeChart: { findMany: jest.fn(async () => chartRows) } } as never,
-      undefined,
-      flagsOff(),
-      chartShadow,) as never);
-    const chartRepo = { findAll: jest.fn(async () => chartRows) };
-    (charts as never as { drizzleRepo: unknown }).drizzleRepo = chartRepo;
-    await expect(inTenant(() => charts.findAll())).resolves.toBe(chartRows);
-    await chartShadow.drain();
-    expect(chartRepo.findAll).not.toHaveBeenCalled();
-  });
-
-  it('suppliers/landing assembled lists compare zero-diff when identical', async () => {
-    const supData = [{ id: 's1' }];
-    const supEvents: unknown[] = [];
-    const supShadow = shadowFor('suppliers.reads', 'on', (e) =>
-      supEvents.push(e),
-    );
-    const suppliers = new SuppliersService(
-      {
-        supplier: {
-          findMany: jest.fn(async () => supData),
-          count: jest.fn(async () => 1),
-        },
-      } as never,
-      undefined,
-      undefined,
-      flagsOff(),
-      supShadow,
-    );
-    const supRepo = {
-      findAll: jest.fn(async () => ({
-        data: supData,
-        meta: { total: 1, page: 1, perPage: 20, totalPages: 1 },
-      })),
-    };
-    (suppliers as never as { drizzleReads: unknown }).drizzleReads = supRepo;
-    await expect(inTenant(() => suppliers.findAll())).resolves.toEqual({
-      data: supData,
-      meta: { total: 1, page: 1, perPage: 20, totalPages: 1 },
-    });
-    await supShadow.drain();
-    expect(supRepo.findAll).toHaveBeenCalledWith(TENANT, false, 1, 20);
-    expect(supEvents).toHaveLength(0);
-
-    const pageData = [{ id: 'lp1' }];
-    const lpShadow = shadowFor('landing-pages.reads', 'on');
-    const landing = new LandingPagesService(
-      {
-        landingPage: {
-          findMany: jest.fn(async () => pageData),
-          count: jest.fn(async () => 1),
-        },
-      } as never,
-      undefined,
-      undefined,
-      flagsOff(),
-      lpShadow,
-    );
-    const lpRepo = {
-      list: jest.fn(async () => ({
-        data: pageData,
-        meta: { total: 1, page: 1, perPage: 20, totalPages: 1 },
-      })),
-    };
-    (landing as never as { drizzleReads: unknown }).drizzleReads = lpRepo;
-    const result = await inTenant(() => landing.list({}));
-    expect(result.data).toBe(pageData);
-    await lpShadow.drain();
-    expect(lpRepo.list).toHaveBeenCalledWith(
-      TENANT,
-      1,
-      20,
-      undefined,
-      undefined,
-    );
-  });
-
-  it('job-postings listPublic: shared now, repo compared detached', async () => {
-    const data = [{ id: 'j1', status: 'PUBLISHED', deadline: null }];
-    const shadow = shadowFor('job-postings.reads', 'on');
-    const findMany = jest.fn(async (_args: unknown) => data);
-    const jobs = new JobPostingsService(
-      {
-        jobPosting: { findMany, count: jest.fn(async () => 1) },
-        department: { findFirst: jest.fn(async () => null) },
-      } as never,
-      { canUse: () => true } as never,
-      undefined,
-      flagsOff(),
-      shadow,
-    );
-    const repo = {
-      listPublic: jest.fn(async (_tenant: string, _query: { now: Date }) => ({
-        data,
-        meta: { total: 1, page: 1, perPage: 20, totalPages: 1 },
-      })),
-    };
-    (jobs as never as { drizzleReads: unknown }).drizzleReads = repo;
-    const result = await inTenant(() => jobs.listPublic({}));
-    expect(result.data).toBe(data);
-    await shadow.drain();
-    expect(repo.listPublic).toHaveBeenCalledTimes(1);
-    const repoNow = repo.listPublic.mock.calls[0][1].now;
-    const prismaWhere = (
-      findMany.mock.calls[0][0] as {
-        where: { OR: Array<{ deadline?: { gt: Date } }> };
-      }
-    ).where;
-    expect(prismaWhere.OR[1].deadline?.gt).toBe(repoNow);
-  });
-});
+// NOTE (CI burn-down, Prisma removal): shadow dual-run wiring at
+// service call sites was removed — SQL is live truth and runRead
+// is a skipped-flipped stub. The former 'service wiring (Prisma
+// live truth)' tests asserted the removed OFF/ON shadow compare;
+// live SQL behaviour is owned by per-module drizzle specs.

@@ -3,7 +3,7 @@ installTenantContext();
 import { expectedCod } from '../economics';
 import { sanitizeCourierText } from '../../courier-manager/courier-settle-guard';
 import { CodMismatchService } from '../../cod-mismatch/cod-mismatch.service';
-import { CourierSettlementImportService } from '../courier-settlement-import.service';
+import { CourierSettlementImportDrizzleRepository } from '../courier-settlement-import-drizzle.repository';
 import { resolveRowKind } from '../parsing/helpers';
 import { getDescriptor } from '../parsing/descriptors';
 
@@ -114,88 +114,56 @@ describe('Task 10 — COD-alert skips approval_pending dispatches', () => {
 });
 
 describe('Task 10 — settlement booking skips non-DELIVERY rows', () => {
-  it('an unsettled (UNKNOWN-kind approval_pending) row with collected>0 books no payment', async () => {
-    const svc = Object.create(CourierSettlementImportService.prototype);
-    (svc as any).credit = null;
-    const created: any[] = [];
+  // Booking now lives in the SQL import repository twin; drive its
+  // private bookSettlementPayments with a capturing tx.query fake.
+  async function book(rowKind: string, effectiveCollected: number) {
+    const repo: any = Object.create(
+      CourierSettlementImportDrizzleRepository.prototype,
+    );
+    const inserts: any[] = [];
     const tx: any = {
-      payment: {
-        findMany: jest.fn().mockResolvedValue([]),
-        create: jest.fn().mockImplementation(async ({ data }: any) => {
-          const row = { id: `pay-${created.length + 1}`, ...data };
-          created.push(row);
-          return row;
-        }),
-      },
-      order: { findMany: jest.fn().mockResolvedValue([]) },
+      query: jest.fn(async (sql: string, params: unknown[] = []) => {
+        if (sql.includes('INSERT INTO "Payment"')) {
+          inserts.push(params);
+          return [];
+        }
+        if (sql.includes('SELECT o.id, o.total'))
+          return [{ id: 'o1', total: '1000.00', customerId: null }];
+        return [];
+      }),
     };
-    const prepared: any = {
-      rowRecords: [
-        {
-          // Approval-pending rows classify to non-DELIVERY kinds
-          // (settle-exclusion.spec locks this); the booking gate enforces it.
-          row: { rowClass: 'DATA', rowKind: 'UNKNOWN', effectiveCollected: 1000 },
-          match: { orderId: 'o1' },
-        },
+    await repo.bookSettlementPayments(tx, 'tenant-1', {
+      invoiceId: 'inv-1',
+      courier: 'steadfast',
+      actor: null,
+      grant: null,
+      settlementRows: [
+        { rowClass: 'DATA', rowKind, orderId: 'o1', effectiveCollected },
       ],
-    };
-    await (svc as any).bookSettlementPayments(tx, 'inv-1', 'steadfast', prepared);
-    expect(created).toHaveLength(0);
-    expect(tx.payment.create).not.toHaveBeenCalled();
+    });
+    return inserts;
+  }
+
+  it('an unsettled (UNKNOWN-kind approval_pending) row with collected>0 books no payment', async () => {
+    expect(await book('UNKNOWN', 1000)).toHaveLength(0);
   });
 
   it('a DELIVERY row with collected>0 still books', async () => {
-    const svc = Object.create(CourierSettlementImportService.prototype);
-    (svc as any).credit = null;
-    const created: any[] = [];
-    const tx: any = {
-      payment: {
-        findMany: jest.fn().mockResolvedValue([]),
-        create: jest.fn().mockImplementation(async ({ data }: any) => {
-          const row = { id: `pay-${created.length + 1}`, ...data };
-          created.push(row);
-          return row;
-        }),
-      },
-      order: { findMany: jest.fn().mockResolvedValue([]) },
-    };
-    const prepared: any = {
-      rowRecords: [
-        {
-          row: { rowClass: 'DATA', rowKind: 'DELIVERY', effectiveCollected: 770 },
-          match: { orderId: 'o1' },
-        },
-      ],
-    };
-    await (svc as any).bookSettlementPayments(tx, 'inv-1', 'steadfast', prepared);
-    expect(created).toHaveLength(1);
-    expect(created[0]).toMatchObject({ orderId: 'o1', amount: 770, status: 'PAID' });
+    const inserts = await book('DELIVERY', 770);
+    expect(inserts).toHaveLength(1);
+    // params: tenant, paymentId, orderId, amountText, transactionId, ...
+    expect(inserts[0][2]).toBe('o1');
+    expect(inserts[0][3]).toBe('770');
+    expect(inserts[0][4]).toBe('inv-1:o1');
   });
 
   it('a partial_delivered row with collected>0 books a REAL payment row', async () => {
     const kinds = getDescriptor('steadfast').kindMap;
     const rowKind = resolveRowKind('partial_delivered', kinds);
     expect(rowKind).toBe('DELIVERY');
-    const svc = Object.create(CourierSettlementImportService.prototype);
-    (svc as any).credit = null;
-    const created: any[] = [];
-    const tx: any = {
-      payment: {
-        findMany: jest.fn().mockResolvedValue([]),
-        create: jest.fn().mockImplementation(async ({ data }: any) => {
-          const row = { id: `pay-${created.length + 1}`, ...data };
-          created.push(row);
-          return row;
-        }),
-      },
-      order: { findMany: jest.fn().mockResolvedValue([]) },
-    };
-    const prepared: any = {
-      rowRecords: [{ row: { rowClass: 'DATA', rowKind, effectiveCollected: 500 }, match: { orderId: 'o1' } }],
-    };
-    await (svc as any).bookSettlementPayments(tx, 'inv-1', 'steadfast', prepared);
-    expect(created).toHaveLength(1);
-    expect(created[0]).toMatchObject({ orderId: 'o1', amount: 500, status: 'PAID' });
+    const inserts = await book(rowKind, 500);
+    expect(inserts).toHaveLength(1);
+    expect(inserts[0][3]).toBe('500');
   });
 
   it('approval_pending rows resolve NON-bookable and skip booking', async () => {
@@ -203,34 +171,10 @@ describe('Task 10 — settlement booking skips non-DELIVERY rows', () => {
     for (const status of ['delivered_approval_pending', 'partial_delivered_approval_pending']) {
       expect(resolveRowKind(status, kinds)).not.toBe('DELIVERY');
     }
-    const svc = Object.create(CourierSettlementImportService.prototype);
-    (svc as any).credit = null;
-    const created: any[] = [];
-    const tx: any = {
-      payment: {
-        findMany: jest.fn().mockResolvedValue([]),
-        create: jest.fn().mockImplementation(async ({ data }: any) => {
-          const row = { id: `pay-${created.length + 1}`, ...data };
-          created.push(row);
-          return row;
-        }),
-      },
-      order: { findMany: jest.fn().mockResolvedValue([]) },
-    };
-    const prepared: any = {
-      rowRecords: [
-        {
-          row: {
-            rowClass: 'DATA',
-            rowKind: resolveRowKind('partial_delivered_approval_pending', kinds),
-            effectiveCollected: 500,
-          },
-          match: { orderId: 'o1' },
-        },
-      ],
-    };
-    await (svc as any).bookSettlementPayments(tx, 'inv-1', 'steadfast', prepared);
-    expect(created).toHaveLength(0);
-    expect(tx.payment.create).not.toHaveBeenCalled();
+    const inserts = await book(
+      resolveRowKind('partial_delivered_approval_pending', kinds),
+      500,
+    );
+    expect(inserts).toHaveLength(0);
   });
 });

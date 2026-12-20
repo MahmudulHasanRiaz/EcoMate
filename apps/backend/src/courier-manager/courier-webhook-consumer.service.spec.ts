@@ -53,7 +53,7 @@ describe('CourierWebhookConsumerService', () => {
 
   function makeConsumer(claimed: unknown[] = [event()]) {
     const prisma: any = {
-      $queryRaw: jest.fn().mockResolvedValue(claimed),
+      $queryRaw: jest.fn(),
       courierWebhookEvent: {
         update: jest.fn().mockResolvedValue({}),
         deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
@@ -87,8 +87,46 @@ describe('CourierWebhookConsumerService', () => {
           },
         ]),
     };
-    const consumer = new CourierWebhookConsumerService(attachSqlFake(prisma), webhookSvc, attempts, registry, attachSqlFake(prisma) as never);
-    return { consumer, prisma, webhookSvc, attempts, registry };
+    // SQL bookkeeping fake: claim returns queued batches, updateEvent
+    // mirrors onto the delegate mock (Prisma-shaped assertions kept),
+    // sweep deletes nothing.
+    const claimCalls: { sql: string; params: unknown[] }[] = [];
+    let batches: unknown[][] = [claimed];
+    const state = { failClaim: false };
+    const database: any = {
+      withTenant: async (_t: string, fn: any) =>
+        fn({
+          query: async (sql: string, params: unknown[] = []) => {
+            if (sql.includes('SKIP LOCKED')) {
+              claimCalls.push({ sql, params });
+              if (state.failClaim)
+                throw new Error('relation does not exist');
+              return batches.shift() ?? [];
+            }
+            if (sql.startsWith('UPDATE "CourierWebhookEvent" SET')) {
+              const sets = sql
+                .slice(sql.indexOf('SET') + 3, sql.indexOf('WHERE'))
+                .split(',')
+                .map((s) => s.trim().replace(/"/g, '').split(' ')[0]);
+              const data: Record<string, unknown> = {};
+              sets.forEach((k, i) => (data[k] = params[i + 2]));
+              await prisma.courierWebhookEvent.update({
+                where: { id: params[1] },
+                data,
+              });
+              return [{ id: params[1] }];
+            }
+            return [];
+          },
+        }),
+    };
+    const consumer = new CourierWebhookConsumerService(
+      prisma, webhookSvc, attempts, registry, database,
+    );
+    return {
+      consumer, prisma, webhookSvc, attempts, registry, claimCalls, state,
+      setClaimBatches: (b: unknown[][]) => { batches = b; },
+    };
   }
 
   describe('config — dark by default', () => {
@@ -145,12 +183,11 @@ describe('CourierWebhookConsumerService', () => {
   });
 
   it('claims with SKIP LOCKED + per-consignment ordering guard and applies via the existing handler', async () => {
-    const { consumer, prisma, webhookSvc, attempts } = makeConsumer();
+    const { consumer, prisma, webhookSvc, attempts, claimCalls } = makeConsumer();
     const handled = await consumer.poll();
     expect(handled).toBe(1);
 
-    const sql = prisma.$queryRaw.mock.calls[0][0];
-    const text = sql.strings.join('?');
+    const text = claimCalls[0].sql;
     expect(text).toContain('FOR UPDATE SKIP LOCKED');
     expect(text).toContain('NOT EXISTS');
     expect(text).toContain("earlier.status IN ('PENDING', 'PROCESSING')");
@@ -288,8 +325,8 @@ describe('CourierWebhookConsumerService', () => {
   });
 
   it('claim failure is swallowed (dark deploy before migration) and poll returns 0', async () => {
-    const { consumer, prisma } = makeConsumer();
-    prisma.$queryRaw.mockRejectedValue(new Error('relation does not exist'));
+    const { consumer, state } = makeConsumer();
+    state.failClaim = true;
     await expect(consumer.poll()).resolves.toBe(0);
   });
 
@@ -314,17 +351,13 @@ describe('CourierWebhookConsumerService', () => {
     const full = Array.from({ length: 100 }, (_, i) =>
       event({ id: `e-${i}`, consignmentId: `C-${i}`, attemptId: `a-${i}` }),
     );
-    const { consumer, prisma, webhookSvc } = makeConsumer();
-    prisma.$queryRaw
-      .mockResolvedValueOnce(full)
-      .mockResolvedValueOnce([
-        event({ id: 'e-last', consignmentId: 'C-last' }),
-      ]);
+    const { consumer, webhookSvc, claimCalls, setClaimBatches } = makeConsumer();
+    setClaimBatches([full, [event({ id: 'e-last', consignmentId: 'C-last' })]]);
     const handled = await consumer.poll();
     expect(handled).toBe(101);
-    expect(prisma.$queryRaw).toHaveBeenCalledTimes(2);
+    expect(claimCalls).toHaveLength(2);
     // LIMIT is a bound parameter: the first claim asks for 100.
-    expect(prisma.$queryRaw.mock.calls[0][0].values).toContain(100);
+    expect(claimCalls[0].params).toContain(100);
     expect(webhookSvc.handleSteadfast).toHaveBeenCalledTimes(101);
   });
 

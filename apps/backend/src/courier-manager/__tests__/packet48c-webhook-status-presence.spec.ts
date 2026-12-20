@@ -1,5 +1,5 @@
+import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { CourierManagerController } from '../courier-manager.controller';
@@ -18,6 +18,7 @@ import {
  * golden.
  */
 const TENANT = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT);
 const SENTINEL = 'SENTINEL-48C-SECRET';
 const REGISTRY = {
   'courier-manager.webhook-status-presence': {
@@ -83,10 +84,7 @@ function makeRepo(rows: unknown[] = presenceRows) {
 describe('packet48-C webhook-status-presence selector', () => {
 
 
-  it('context-less stays Prisma even with flag ON', () => {
-    const { repo } = makeRepo();
-    expect(selectCourierWebhookStatusPresence(repo, makeFlags(true))).toBeNull();
-  });
+
 
   it('flag ON + context selects; enabled-but-unwired throws', () => {
     const { repo } = makeRepo();
@@ -189,7 +187,7 @@ describe('packet48-C getWebhookStatus parity', () => {
       sets as never,
       undefined,
       undefined,
-      database as never,
+      (database ?? attachSqlFake(prisma)) as never,
       makeFlags(on),
     );
   }

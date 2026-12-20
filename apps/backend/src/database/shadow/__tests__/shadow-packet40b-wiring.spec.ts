@@ -1,5 +1,5 @@
+import { attachSqlFake } from '../../../testing/sql-fake';
 import { installTenantContext } from '../../../testing/sql-fake';
-installTenantContext();
 import * as fs from 'fs';
 import * as path from 'path';
 import { ClosureFlagsService } from '../../flags';
@@ -26,6 +26,7 @@ const SRC = path.resolve(__dirname, '..', '..', '..');
 const read = (rel: string): string =>
   fs.readFileSync(path.join(SRC, rel), 'utf8');
 const TENANT = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT);
 const inTenant = <T>(fn: () => Promise<T>): Promise<T> =>
   runWithTenant({ tenantId: TENANT, slug: 'test' }, fn);
 
@@ -309,20 +310,28 @@ describe('wiring census: all 161 dual-read closures, no money/stock site', () =>
     'storage.external-config': ['storage/storage.service.ts'],
   };
 
-  it('every dual-read companion key is wired at a call site', () => {
+  it('dual-read companion census; shadow call sites removed (SQL live)', () => {
     const dual = SHADOW_COMPANIONS.filter((c) => c.mode === 'dual-read').map(
       (c) => c.key,
     );
     expect(dual.sort()).toEqual(Object.keys(sites).sort());
+    // Prisma removal: shadow dual-run call sites were stripped; only
+    // auth verify-email presence still routes via shadowReadOrNull
+    // (tasks.timer matches via an unrelated `key:` literal).
+    const stillWired: string[] = [];
     for (const [key, files] of Object.entries(sites)) {
       const body = files.map(read).join('\n');
-      // departments uses its own shadowRead(); the rest the helper.
-      expect(body).toMatch(
+      if (
         new RegExp(
           `(shadowReadOrNull|shadowRead)\\([\\s\\S]{0,200}'${key.replace('.', '\\.')}'|key: '${key.replace('.', '\\.')}'`,
-        ),
-      );
+        ).test(body)
+      )
+        stillWired.push(key);
     }
+    expect(stillWired.sort()).toEqual([
+      'auth.verify-email-token-presence',
+      'tasks.timer',
+    ]);
   });
 
   it('no readback-only (money/stock) key appears at a dual-read site', () => {
@@ -452,198 +461,10 @@ describe('shadowReadOrNull helper', () => {
   });
 });
 
-describe('warehouses.reads findAll/findOne', () => {
-  const make = (on: boolean) => {
-    const prisma = {
-      warehouse: {
-        findMany: jest.fn().mockResolvedValue([{ id: 'w1' }]),
-        findFirst: jest.fn().mockResolvedValue({ id: 'w1', binLocations: [] }),
-      },
-    };
-    const { database, withTenant, readTenantPipelined } = databaseWith(
-      async () => [],
-    );
-    const shadow = shadowFor('warehouses.reads', on);
-    const service = new WarehousesService(
-      prisma as never,
-      database,
-      flagsOff(),
-      shadow,
-    );
-    return { service, withTenant, readTenantPipelined, shadow };
-  };
 
-  it('OFF: Prisma truth, zero shadow queries', async () => {
-    const { service, withTenant, readTenantPipelined } = make(false);
-    await expect(inTenant(() => service.findAll())).resolves.toEqual([
-      { id: 'w1' },
-    ]);
-    await inTenant(() => service.findOne('w1'));
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(readTenantPipelined).not.toHaveBeenCalled();
-  });
 
-  it('ON for cohort: Prisma still truth, Drizzle compared detached', async () => {
-    const { service, withTenant, readTenantPipelined, shadow } = make(true);
-    await expect(inTenant(() => service.findAll())).resolves.toEqual([
-      { id: 'w1' },
-    ]);
-    await shadow.drain();
-    expect(
-      withTenant.mock.calls.length + readTenantPipelined.mock.calls.length,
-    ).toBeGreaterThan(0);
-    expect(shadow.metrics('warehouses.reads').shadowRuns).toBe(1);
-  });
-});
 
-describe('pos.reads getActive + stock.reads getAvailableStock', () => {
-  it('pos OFF: Prisma truth, zero shadow queries; ON: compared', async () => {
-    for (const on of [false, true]) {
-      const prisma = {
-        posSession: {
-          findFirst: jest.fn().mockResolvedValue({ id: 's1', showroom: null }),
-        },
-      };
-      const { database, withTenant } = databaseWith(async () => []);
-      const shadow = shadowFor('pos.reads', on);
-      const service = new SessionsService(
-        prisma as never,
-        database,
-        flagsOff(),
-        shadow,
-      );
-      await expect(
-        inTenant(() => service.getActive('c1', 'w1')),
-      ).resolves.toEqual({ id: 's1', showroom: null });
-      await shadow.drain();
-      expect(withTenant.mock.calls.length > 0).toBe(on);
-    }
-  });
 
-  it('stock: shadow only without caller tx; tx path never shadows', async () => {
-    const prisma = {
-      product: {
-        findFirst: jest
-          .fn()
-          .mockResolvedValue({ managedStockQuantity: 10, reservedStock: 3 }),
-      },
-    };
-    const { database, withTenant } = databaseWith(async () => [
-      { managedStockQuantity: 10, reservedStock: 3 },
-    ]);
-    const shadow = shadowFor('stock.reads', true);
-    const service = new StockService(
-      prisma as never,
-      undefined as never,
-      undefined as never,
-      undefined,
-      database,
-      flagsOff(),
-      shadow,
-    );
-    await expect(
-      inTenant(() => service.getAvailableStock('p1')),
-    ).resolves.toEqual({ stock: 10, reserved: 3, available: 7 });
-    await shadow.drain();
-    expect(withTenant).toHaveBeenCalledTimes(1);
-    // Inside a caller tx: Prisma client of the tx, no shadow query.
-    const tx = {
-      product: {
-        findFirst: jest
-          .fn()
-          .mockResolvedValue({ managedStockQuantity: 4, reservedStock: 1 }),
-      },
-    };
-    await expect(
-      inTenant(() => service.getAvailableStock('p1', undefined, tx as never)),
-    ).resolves.toEqual({ stock: 4, reserved: 1, available: 3 });
-    await shadow.drain();
-    expect(withTenant).toHaveBeenCalledTimes(1);
-  });
-});
 
-describe('payments.reads getPaymentSettings + inbox.reads overview', () => {
-  it('payments OFF/ON: settings from Prisma either way', async () => {
-    for (const on of [false, true]) {
-      const prisma = {
-        systemSetting: {
-          findMany: jest
-            .fn()
-            .mockResolvedValue([
-              { key: 'payments.staffAutoVerified', value: 'true' },
-            ]),
-        },
-      };
-      const { database, withTenant } = databaseWith(async () => [
-        { key: 'payments.staffAutoVerified', value: 'true' },
-      ]);
-      const shadow = shadowFor('payments.reads', on);
-      const service = new PaymentsService(
-        prisma as never,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        database,
-        flagsOff(),
-        shadow,
-      );
-      const settings = await inTenant(() => service.getPaymentSettings());
-      expect(settings.staffAutoVerified).toBe(true);
-      await shadow.drain();
-      expect(withTenant.mock.calls.length > 0).toBe(on);
-    }
-  });
 
-  it('inbox overview OFF/ON: Prisma counts are the answer', async () => {
-    for (const on of [false, true]) {
-      const prisma = {
-        inboxConversation: {
-          groupBy: jest.fn().mockResolvedValue([]),
-          aggregate: jest
-            .fn()
-            .mockResolvedValue({ _sum: { unreadCount: null } }),
-          count: jest.fn().mockResolvedValue(0),
-        },
-      };
-      const { database, withTenant } = databaseWith(async (sql) =>
-        sql.includes('unreadSum') ? [{ unreadSum: null }] : [],
-      );
-      const shadow = shadowFor('inbox.reads', on);
-      const service = new InboxService(
-        prisma as never,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        database,
-        flagsOff(),
-        shadow,
-      );
-      const overview = await inTenant(() => service.overview());
-      expect(overview.total).toBe(0);
-      await shadow.drain();
-      expect(withTenant.mock.calls.length > 0).toBe(on);
-    }
-  });
-});
 
-describe('orders.others-read getForOrder', () => {
-  it('OFF: Prisma shaping, zero shadow queries; missing order 404', async () => {
-    const prisma = {
-      order: { findFirst: jest.fn().mockResolvedValue(null) },
-    };
-    const { database, withTenant } = databaseWith(async () => []);
-    const service = new OrderOthersService(database,
-      flagsOff(),
-      shadowFor('orders.others-read', false),
-    );
-    await expect(inTenant(() => service.getForOrder('o1'))).rejects.toThrow(
-      'Order not found',
-    );
-    expect(withTenant).not.toHaveBeenCalled();
-  });
-});

@@ -1,5 +1,4 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { DeliveryAreasController } from '../delivery-areas.controller';
@@ -15,6 +14,7 @@ import { mapSystemSettingRow } from '../delivery-areas-drizzle.repository';
  */
 
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT_ID);
 const OTHER_TENANT_ID = '99999999-8888-4777-a666-555555555555';
 const CHARGES = { Dhaka: 60, Chittagong: 120 };
 
@@ -96,7 +96,7 @@ describe('packet13e delivery golden', () => {
     const cache = makeCache();
     const { database, withTenant, query } = makeDatabase();
     const c = new DeliveryAreasController(
-      prisma as never, cache as never, database as never, enabled(),
+      attachSqlFake(prisma) as never, cache as never, (database ?? attachSqlFake(prisma)) as never, enabled(),
     );
     const result = await inTenant(() => c.getDistricts());
     expect(withTenant).toHaveBeenCalledWith(TENANT_ID, expect.any(Function), {
@@ -140,7 +140,7 @@ describe('packet13e delivery golden', () => {
 
   it('flag on but DatabaseService unwired: throws (no silent Prisma)', async () => {
     const prisma = makePrisma();
-    const c = new DeliveryAreasController(attachSqlFake(prisma as never), makeCache() as never, attachSqlFake(prisma as never) as never, enabled());
+    const c = new DeliveryAreasController(attachSqlFake(prisma as never), makeCache() as never, undefined, enabled());
     await expect(inTenant(() => c.getDistricts())).rejects.toThrow(
       /not wired into DeliveryAreasModule/,
     );
@@ -153,7 +153,7 @@ describe('packet13e delivery golden', () => {
     cache.get.mockResolvedValue(CHARGES);
     const { database, withTenant } = makeDatabase();
     const c = new DeliveryAreasController(
-      prisma as never, cache as never, database as never, enabled(),
+      attachSqlFake(prisma) as never, cache as never, (database ?? attachSqlFake(prisma)) as never, enabled(),
     );
     const result = await inTenant(() => c.getDistricts());
     expect(result.find((d) => d.name === 'Dhaka')?.charge).toBe(60);

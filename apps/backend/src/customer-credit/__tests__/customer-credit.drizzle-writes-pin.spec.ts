@@ -1,5 +1,4 @@
 import { installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { CustomerCreditService } from '../customer-credit.service';
@@ -14,15 +13,18 @@ import { CustomerCreditService } from '../customer-credit.service';
  * import) stays pinned.
  */
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT_ID);
 
 describe('customer-credit writes pin (packet20h)', () => {
-  it('applyCredit + grant stay Prisma even with hypothetical writes flag on', async () => {
+  it('applyCredit routes to SQL withTenant; grant tx leg stays on caller tx', async () => {
     const prisma = {
       $transaction: jest.fn(async () => {
         throw new Error('prisma-tx-entered');
       }),
     };
-    const withTenant = jest.fn();
+    const withTenant = jest.fn(async () => {
+      throw new Error('sql-tx-entered');
+    });
     const flags = new ClosureFlagsService({
       env: {
         DRIZZLE_DATABASE_ENABLED: 'true',
@@ -52,7 +54,9 @@ describe('customer-credit writes pin (packet20h)', () => {
       runWithTenant({ tenantId: TENANT_ID, slug: 'test' }, () =>
         svc.applyCredit('order-1', 100, 'u1'),
       ),
-    ).rejects.toThrow('prisma-tx-entered');
+    ).rejects.toThrow('sql-tx-entered');
+    expect(withTenant).toHaveBeenCalledTimes(1);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
     const tx = {
       customerCreditEntry: {
         create: jest.fn().mockResolvedValue({ id: 'e1' }),
@@ -63,6 +67,6 @@ describe('customer-credit writes pin (packet20h)', () => {
       customerId: 'c1', orderId: 'o1', paymentId: 'p1',
     } as never);
     expect(tx.customerCreditEntry.create).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalledTimes(1);
   });
 });

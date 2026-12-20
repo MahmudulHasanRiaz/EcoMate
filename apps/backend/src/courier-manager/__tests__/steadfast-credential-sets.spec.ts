@@ -200,13 +200,13 @@ describe('Task 8: Steadfast hybrid credential sets', () => {
     const prisma: any = {
       courierCredentialSet: {
         findMany: jest.fn(async () => [
-          { id: 'a', courier: 'steadfast', label: 'A', apiKeyEnc: 'enc:key-a', secretKeyEnc: 'enc:sec-a', isDefault: true },
-          { id: 'b', courier: 'steadfast', label: 'B', apiKeyEnc: 'enc:key-b', secretKeyEnc: 'enc:sec-b', isDefault: false },
+          { id: 'a', courier: 'steadfast', label: 'A', apiKeyEnc: 'enc:key-a', secretKeyEnc: 'enc:sec-a', isDefault: true, enabled: true },
+          { id: 'b', courier: 'steadfast', label: 'B', apiKeyEnc: 'enc:key-b', secretKeyEnc: 'enc:sec-b', isDefault: false, enabled: true },
         ]),
         findFirst: jest.fn(async ({ where }: any) => (where.id === 'a'
-          ? { id: 'a', courier: 'steadfast', label: 'A', apiKeyEnc: 'enc:key-a', secretKeyEnc: 'enc:sec-a', isDefault: true }
+          ? { id: 'a', courier: 'steadfast', label: 'A', apiKeyEnc: 'enc:key-a', secretKeyEnc: 'enc:sec-a', isDefault: true, enabled: true }
           : null)),
-        findUnique: jest.fn(async () => ({ id: 'a', courier: 'steadfast', label: 'A', apiKeyEnc: 'enc:key-a', secretKeyEnc: 'enc:sec-a', isDefault: true })),
+        findUnique: jest.fn(async () => ({ id: 'a', courier: 'steadfast', label: 'A', apiKeyEnc: 'enc:key-a', secretKeyEnc: 'enc:sec-a', isDefault: true, enabled: true })),
       },
       courierCredentials: {
         findFirst: jest.fn(async () => ({ courier: 'steadfast', enabled: true, mode: 'sandbox' })),
@@ -277,9 +277,10 @@ describe('Review blockers: single-default guard, blank-wipe, delete guard', () =
     jest.clearAllMocks();
     await svc.setDefault(b.id);
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-    expect(prisma._sets.find((s: any) => s.id === b.id).isDefault).toBe(true);
-    expect(prisma._sets.find((s: any) => s.id === a.id).isDefault).toBe(false);
-    expect(prisma._sets.filter((s: any) => s.isDefault)).toHaveLength(1);
+    const listed = await svc.listSets();
+    expect(listed.find((s: any) => s.id === b.id)?.isDefault).toBe(true);
+    expect(listed.find((s: any) => s.id === a.id)?.isDefault).toBe(false);
+    expect(listed.filter((s: any) => s.isDefault)).toHaveLength(1);
   });
 
   it('deleteSet of the default is blocked until another set is default (Boss 2026-12-09)', async () => {

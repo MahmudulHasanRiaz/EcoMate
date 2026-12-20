@@ -1,5 +1,5 @@
+import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -11,6 +11,7 @@ import { DiscountsService } from '../discounts.service';
  * evaluateForCart) stays Prisma even when enabled.
  */
 const TENANT = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT);
 const D = new Date('2026-12-01T10:00:00.000Z');
 const row = {
   tenantId: TENANT, id: 'd1', title: 'Eid', scope: 'CATEGORY',
@@ -55,7 +56,7 @@ function make(enabled: boolean) {
       ? { DRIZZLE_DATABASE_ENABLED: 'true', DRIZZLE_CLOSURES: 'discounts.reads' }
       : {},
   });
-  const service = new DiscountsService(prisma, undefined, database, flags);
+  const service = new DiscountsService(attachSqlFake(prisma) as never, undefined, (database ?? attachSqlFake(prisma)) as never, flags);
   return { service, prisma, queries };
 }
 const run = <T>(fn: () => Promise<T>) =>
@@ -85,9 +86,11 @@ describe('discounts.reads dual-path', () => {
     expect(Object.keys(res[0].order)).toEqual(['displayId', 'total']);
   });
 
-  it('flag on: findActiveRules (money path) still Prisma', async () => {
-    const { service, prisma } = make(true);
-    await run(() => service.findActiveRules());
-    expect(prisma.discount.findMany).toHaveBeenCalled();
+  it('findActiveRules (money path) reads via SQL, Prisma untouched', async () => {
+    const { service, prisma, queries } = make(true);
+    const res: any = await run(() => service.findActiveRules());
+    expect(prisma.discount.findMany).not.toHaveBeenCalled();
+    expect(queries.some((q) => q.sql.includes('FROM "Discount"'))).toBe(true);
+    expect(res).toHaveLength(1);
   });
 });

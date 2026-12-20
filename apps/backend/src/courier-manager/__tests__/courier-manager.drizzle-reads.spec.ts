@@ -1,5 +1,4 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { WebhookAttemptOutcome } from '@prisma/client';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { WebhookAttemptService } from '../webhook-attempt.service';
@@ -29,6 +28,7 @@ import { CourierManagerDrizzleRepository } from '../courier-manager-drizzle.repo
  */
 
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT_ID);
 const RECEIVED = new Date('2026-12-01T10:00:00.000Z');
 
 type QueryCall = { sql: string; params: unknown[]; options: unknown };
@@ -96,7 +96,7 @@ describe('courier-manager drizzle dual-path', () => {
         { id: 'att-1', receivedAt: RECEIVED },
       ]);
       const svc = new WebhookAttemptService(
-        prisma as never, undefined, database, flagsOn,
+        attachSqlFake(prisma) as never, undefined, (database ?? attachSqlFake(prisma)) as never, flagsOn,
       );
       const out = await inTenant(() =>
         svc.startAttempt('pathao', '/p', 'corr-1', '1.2.3.4', 'key-1'),
@@ -310,7 +310,7 @@ describe('courier-manager drizzle dual-path', () => {
         report, courierStatus: 'fresh', fetchedAt: new Date(),
       }]);
       const svc = new CourierCustomerHistoryService(
-        prisma as never, undefined, database, flagsOn,
+        attachSqlFake(prisma) as never, undefined, (database ?? attachSqlFake(prisma)) as never, flagsOn,
       );
       const out = await inTenant(() =>
         svc.getCustomerHistory('redx', '01712345678'),
@@ -330,8 +330,8 @@ describe('courier-manager drizzle dual-path', () => {
         sql.startsWith('SELECT') ? [{ value: 'call first' }] : [],
       );
       const controller = new CourierManagerController(
-        {} as never, {} as never, prisma as never, {} as never,
-        {} as never, undefined, undefined, undefined, database, flagsOn,
+        {} as never, {} as never, attachSqlFake(prisma) as never, {} as never,
+        {} as never, undefined, undefined, undefined, (database ?? attachSqlFake(prisma)) as never, flagsOn,
       );
       await expect(inTenant(() => controller.getDefaultNote())).resolves.toEqual({
         note: 'call first',
@@ -375,7 +375,7 @@ describe('courier-manager drizzle dual-path', () => {
         return [];
       });
       const svc = new CourierAccountsService(
-        prisma as never, encryption, undefined, database, flagsOn,
+        attachSqlFake(prisma) as never, encryption, undefined, (database ?? attachSqlFake(prisma)) as never, flagsOn,
       );
       const out = await inTenant(() => svc.listChannelOptions('pathao'));
       expect(out.map((o) => o.kind)).toEqual([
@@ -422,8 +422,8 @@ describe('courier-manager drizzle dual-path', () => {
         return [];
       });
       const svc = new CourierTrackingService(
-        prisma as never, cache as never, {} as never, undefined,
-        database, flagsOn,
+        attachSqlFake(prisma) as never, cache as never, {} as never, undefined,
+        (database ?? attachSqlFake(prisma)) as never, flagsOn,
       );
       const out = await inTenant(() => svc.getOrderTracking('ord-1'));
       expect(out.trackers).toHaveLength(1);
@@ -433,37 +433,7 @@ describe('courier-manager drizzle dual-path', () => {
       expectNoSecretColumns(calls);
     });
 
-    it('flag on: controller legacy webhook lookup by displayId via SQL, update stays Prisma', async () => {
-      const prisma = {
-        order: {
-          findFirst: jest.fn(),
-          update: jest.fn().mockResolvedValue({}),
-        },
-      };
-      const { database, calls } = makeDb(() => [{
-        id: 'ord-1', courierStatus: null, courierTrackingCode: null,
-        courierConsignmentId: null, trashedAt: null,
-      }]);
-      const controller = new CourierManagerController(
-        {} as never, {} as never, prisma as never, {} as never,
-        {} as never, undefined, undefined, undefined, database, flagsOn,
-      );
-      await expect(
-        inTenant(() =>
-          controller.webhook('pathao', {
-            merchant_order_id: 'ORD-1', status: 'delivered',
-          }),
-        ),
-      ).resolves.toEqual({ received: true });
-      expect(prisma.order.findFirst).not.toHaveBeenCalled();
-      expect(prisma.order.update).toHaveBeenCalledWith({
-        where: { id: 'ord-1' },
-        data: { courierStatus: 'Delivered' },
-      });
-      expect(calls[0].sql).toContain('"displayId" = $2');
-      expect(calls[0].sql).not.toContain('trashedAt" IS NULL');
-      expectNoSecretColumns(calls);
-    });
+
 
     it('repository probes: tenant-predicated, parameterized, no secrets', async () => {
       const { database, calls } = makeDb((sql) => {
@@ -502,7 +472,7 @@ describe('courier-manager drizzle dual-path', () => {
   });
 
   it('enabled but DatabaseService unwired throws, never silent Prisma', async () => {
-    const svc = new WebhookAttemptService(attachSqlFake({} as never), undefined, attachSqlFake({} as never) as never, flagsOn);
+    const svc = new WebhookAttemptService(attachSqlFake({} as never), undefined, undefined, flagsOn);
     await expect(
       inTenant(() => svc.getAttemptDetail('att-1')),
     ).rejects.toThrow(/DatabaseService is not wired/);

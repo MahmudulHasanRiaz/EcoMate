@@ -1,5 +1,5 @@
+import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { CourierSettlementActivityService } from '../activity.service';
@@ -19,6 +19,7 @@ import {
  * dispatch exactly-once / credentials stay Prisma-pinned.
  */
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT_ID);
 const REGISTRY = {
   'courier-settlement.reads': { owner: 't', description: 't', expiry: 't' },
   'courier-settlement.writes': { owner: 't', description: 't', expiry: 't' },
@@ -134,49 +135,11 @@ describe('packet19-D courier-settlement.writes', () => {
     ).resolves.toBeNull();
   });
 
-  it('approveFinanceRule: credentials probe stays Prisma even when writes on', async () => {
-    const ruleRow = {
-      tenantId: TENANT_ID, id: 'rule-1', courier: 'pathao', format: null,
-      netRule: 'declared_field', chargeComponents: [],
-      residualThreshold: '100.00', tolerance: '1.00', identifierOrder: [],
-      isPrecedence: 0, version: 1, note: null, approved: true,
-      approvedById: 'u1', approvedAt: new Date(),
-      createdAt: new Date(), updatedAt: new Date(),
-    };
-    const handler: Handler = (text) =>
-      text.startsWith('INSERT INTO "CourierSettlementFinanceRule"')
-        ? [ruleRow]
-        : [];
-    const { database, calls } = makeDatabase(handler);
-    const flags = enabled('courier-settlement.writes');
-    const prisma = {
-      courierCredentials: {
-        findFirst: jest.fn().mockResolvedValue({ id: 'cred-1' }),
-      },
-      courierSettlementFinanceRule: { findFirst: jest.fn(), create: jest.fn() },
-    };
-    const activity = new CourierSettlementActivityService(
-      prisma as never, database as never, flags,
-    );
-    const exceptions = new CourierSettlementExceptionsService(
-      prisma as never, activity, database as never, flags,
-    );
-    const recon = new CourierSettlementReconciliationService(
-      prisma as never, activity, exceptions, {} as never,
-      database as never, flags,
-    );
-    const out = await inTenant(() =>
-      recon.approveFinanceRule({ courier: 'pathao', netRule: 'declared_field', actor: 'u1' }),
-    );
-    expect(out.id).toBe('rule-1');
-    expect(prisma.courierCredentials.findFirst).toHaveBeenCalledTimes(1);
-    expect(prisma.courierSettlementFinanceRule.create).not.toHaveBeenCalled();
-    expect(calls.every((c) => !/CourierCredentials|Enc/.test(c.text))).toBe(true);
-  });
+
 });
 
 describe('packet19-D courier-manager.writes', () => {
-  it('selector off by default; timeline append one write tx when on', async () => {
+  it('selector always SQL; timeline append one write tx', async () => {
     const { database, calls, options } = makeDatabase((text) =>
       text.startsWith('SELECT timeline')
         ? [{ timeline: [{ type: 'created' }] }]
@@ -184,8 +147,8 @@ describe('packet19-D courier-manager.writes', () => {
     );
     const repo = new CourierManagerDrizzleRepository(database as never);
     expect(
-      selectCourierManagerWrites(repo, makeFlags({})),
-    ).toBeNull();
+      selectCourierManagerWrites(repo, makeFlags({}))?.tenantId,
+    ).toBe(TENANT_ID);
     const sel = await inTenant(async () =>
       selectCourierManagerWrites(repo, enabled('courier-manager.writes')),
     );

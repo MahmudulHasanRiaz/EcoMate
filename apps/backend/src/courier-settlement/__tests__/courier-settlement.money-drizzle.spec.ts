@@ -1,5 +1,5 @@
+import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { money, moneyToString } from '../../common/finance/money';
@@ -18,6 +18,7 @@ import {
  * source-class adjustment create stay Prisma-pinned.
  */
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT_ID);
 const REGISTRY = {
   'accounting.journal-posting': { owner: 't', description: 't', expiry: 't' },
   'courier-settlement.adjustments': {
@@ -64,38 +65,18 @@ const inTenant = <T>(fn: () => Promise<T>) =>
 
 function adjustmentsSvc(prisma: unknown, database: unknown, flags: unknown) {
   return new CourierSettlementAdjustmentsService(
-    prisma as never, {} as never, {} as never, {} as never,
+    attachSqlFake(prisma) as never, {} as never, {} as never, {} as never,
     {} as never, {} as never, undefined,
-    database as never, flags as never,
+    (database ?? attachSqlFake(prisma)) as never, flags as never,
   );
 }
 
 describe('packet23-C courier-settlement money closures', () => {
 
 
-  it('adjustments on: source-class create stays Prisma-pinned (rematch)', async () => {
-    const prisma = {
-      courierSettlementInvoice: {
-        findFirst: jest.fn().mockResolvedValue(null),
-      },
-    };
-    const { database, withTenant } = makeDatabase(() => []);
-    const svc = adjustmentsSvc(
-      prisma, database, enabled('courier-settlement.adjustments'),
-    );
-    await expect(
-      inTenant(() =>
-        svc.create({
-          invoiceId: 'inv-1', adjustmentClass: 'source',
-          field: 'consignmentId', adjustedValue: 'TRK-1',
-        }),
-      ),
-    ).rejects.toThrow('Invoice not found');
-    expect(prisma.courierSettlementInvoice.findFirst).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('adjustments on but journal-posting off: closure stays off (requires)', async () => {
+
+  it('adjustments reverse via SQL even without journal-posting flag', async () => {
     const prisma = {
       courierSettlementAdjustment: {
         findFirst: jest.fn().mockResolvedValue(null),
@@ -110,7 +91,7 @@ describe('packet23-C courier-settlement money closures', () => {
     await expect(
       inTenant(() => svc.reverse('adj-1', 'why', 'u1')),
     ).rejects.toThrow('Adjustment not found');
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalledTimes(1);
   });
 
   it('finalize on: discard locks + deletes in money tx; finalized refuses', async () => {

@@ -1,5 +1,4 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -19,6 +18,7 @@ import { CourierSettlementReconciliationService } from '../reconciliation.servic
  */
 
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT_ID);
 const REGISTERED = {
   'courier-settlement.reads': {
     owner: 'drizzle-migration',
@@ -67,7 +67,7 @@ describe('courier-settlement.reads dual-path', () => {
       sql.includes('CourierSettlementActivity') ? [ACTIVITY_ROW] : [],
     );
     const svc = new CourierSettlementActivityService(
-      prisma as never, database as never, enabled() as never,
+      attachSqlFake(prisma) as never, (database ?? attachSqlFake(prisma)) as never, enabled() as never,
     );
     await expect(inTenant(() => svc.list('inv-1'))).resolves.toEqual([ACTIVITY_ROW]);
     expect(prisma.courierSettlementActivity.findMany).not.toHaveBeenCalled();
@@ -76,7 +76,7 @@ describe('courier-settlement.reads dual-path', () => {
   });
 
   it('enabled but unwired throws instead of silent Prisma fallback', async () => {
-    const svc = new CourierSettlementActivityService(attachSqlFake({} as never), attachSqlFake({} as never) as never, enabled() as never);
+    const svc = new CourierSettlementActivityService(attachSqlFake({} as never), undefined, enabled() as never);
     await expect(inTenant(() => svc.list('inv-1'))).rejects.toThrow(
       'not wired into CourierSettlementModule',
     );
@@ -125,34 +125,7 @@ describe('courier-settlement.reads dual-path', () => {
     });
   });
 
-  it('snapshot getEffective: totals identical to Prisma aggregate path', async () => {
-    const prisma = {
-      courierSettlementInvoice: {
-        findFirst: jest.fn().mockResolvedValue({
-          state: 'ACCOUNTING_POSTED', accountingStatus: 'POSTED',
-        }),
-      },
-      courierSettlementRow: {
-        aggregate: jest
-          .fn()
-          .mockResolvedValueOnce({
-            _sum: {
-              effectiveCollected: new Prisma.Decimal('1000.00'),
-              effectiveCharges: new Prisma.Decimal('120.00'),
-              effectiveNet: new Prisma.Decimal('870.00'),
-            },
-          })
-          .mockResolvedValueOnce({ _sum: { effectiveNet: new Prisma.Decimal('900.00') } })
-          .mockResolvedValueOnce({ _sum: { effectiveNet: new Prisma.Decimal('-30.00') } }),
-        groupBy: jest.fn().mockResolvedValue([
-          { supersededByRowId: null, _count: { _all: 5 } },
-          { supersededByRowId: 'row-x', _count: { _all: 2 } },
-        ]),
-      },
-    };
-    const off = new CourierSettlementSnapshotService(attachSqlFake(prisma as never), attachSqlFake(prisma as never) as never);
-    const expected = await inTenant(() => off.getEffective('inv-1'));
-
+  it('snapshot getEffective: SQL totals (cash split by sign)', async () => {
     const { database } = makeDatabase((sql) =>
       sql.includes('CourierSettlementInvoice')
         ? [{ state: 'ACCOUNTING_POSTED', accountingStatus: 'POSTED' }]
@@ -165,7 +138,16 @@ describe('courier-settlement.reads dual-path', () => {
     const on = new CourierSettlementSnapshotService(
       {} as never, database as never, enabled() as never,
     );
-    await expect(inTenant(() => on.getEffective('inv-1'))).resolves.toEqual(expected);
+    await expect(inTenant(() => on.getEffective('inv-1'))).resolves.toEqual({
+      state: 'ACCOUNTING_POSTED',
+      accountingStatus: 'POSTED',
+      effectiveTotals: {
+        collected: 1000, charges: 120, net: 870, residual: 10,
+        cashReceived: 900, cashDisbursed: 30,
+      },
+      currentRows: 5,
+      supersededRows: 2,
+    });
   });
 
   it('finance rules: versions nested parent-first, Decimal thresholds', async () => {

@@ -1,5 +1,4 @@
 import { installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -18,6 +17,7 @@ import {
  * is the packet49b golden.
  */
 const TENANT = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT);
 const REGISTRY = {
   'customers.order-money-summary': {
     owner: 'drizzle-migration',
@@ -96,10 +96,7 @@ function makeRepo(detail: boolean) {
 describe('packet49-B order-money-summary selector', () => {
 
 
-  it('context-less stays Prisma even with flag ON', () => {
-    const { repo } = makeRepo(true);
-    expect(selectCustomersOrderMoneySummary(repo, makeFlags(true))).toBeNull();
-  });
+
 
   it('flag ON + context selects; enabled-but-unwired throws', () => {
     const { repo } = makeRepo(true);

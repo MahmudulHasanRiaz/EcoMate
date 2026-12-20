@@ -1,5 +1,4 @@
 import { installTenantContext } from '../../../testing/sql-fake';
-installTenantContext();
 import * as fs from 'fs';
 import * as path from 'path';
 import { DepartmentsService } from '../../../departments/departments.service';
@@ -28,6 +27,7 @@ const ROOT = path.resolve(__dirname, '..', '..', '..', '..', '..', '..');
 const read = (rel: string): string =>
   fs.readFileSync(path.join(ROOT, rel), 'utf8');
 const TENANT = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT);
 
 describe('companions applied to env surfaces (all OFF)', () => {
   it('compose contains the rendered block verbatim, empty defaults', () => {
@@ -229,90 +229,4 @@ describe('runReadback: read-backs only, committed result untouched', () => {
   });
 });
 
-describe('departments.reads call-site wiring', () => {
-  function makeService(shadowEnv: Record<string, string>) {
-    const prisma = {
-      department: {
-        findMany: jest.fn().mockResolvedValue([{ id: 'prisma-row' }]),
-        findFirst: jest.fn().mockResolvedValue({ id: 'prisma-row' }),
-        count: jest.fn().mockResolvedValue(7),
-      },
-      employee: { count: jest.fn().mockResolvedValue(0) },
-    };
-    const query = jest.fn(async (text: string) =>
-      text.includes('count(*)')
-        ? [{ total: '7' }]
-        : [
-            {
-              tenantId: TENANT,
-              id: 'prisma-row',
-              name: 'Engineering',
-              slug: 'engineering',
-              description: null,
-              isActive: true,
-              createdAt: new Date('2026-12-01T10:00:00.000Z'),
-              updatedAt: new Date('2026-12-02T11:30:00.000Z'),
-            },
-          ],
-    );
-    const withTenant = jest.fn(
-      async (
-        _tenantId: string,
-        fn: (tx: { query: typeof query }) => Promise<unknown>,
-      ) => fn({ query }),
-    );
-    const flags = new ClosureFlagsService({
-      env: {} as NodeJS.ProcessEnv,
-      auditLog: () => {},
-      warnLog: () => {},
-    });
-    const shadow = new ShadowCompareService({
-      env: shadowEnv as NodeJS.ProcessEnv,
-      auditLog: () => {},
-      warnLog: () => {},
-      diffSink: () => {},
-      rng: () => 0,
-    });
-    const readTenantPipelined = jest.fn(
-      async (_tenantId: string, q: { text: string; params?: unknown[] }) =>
-        (query as (...a: unknown[]) => Promise<unknown>)(q.text, q.params),
-    );
-    const service = new DepartmentsService(
-      prisma as never,
-      { withTenant, readTenantPipelined } as never,
-      flags,
-      shadow,
-    );
-    return { service, prisma, withTenant, shadow };
-  }
 
-  const inTenant = <T>(fn: () => Promise<T>): Promise<T> =>
-    runWithTenant({ tenantId: TENANT, slug: 'test' }, fn);
-
-  it('shadow OFF (shipped): Prisma truth, zero shadow queries', async () => {
-    const { service, withTenant } = makeService({});
-    const list = await inTenant(() => service.findAll(1, 20));
-    expect(list).toEqual({
-      data: [{ id: 'prisma-row' }],
-      meta: { total: 7, page: 1, perPage: 20, totalPages: 1 },
-    });
-    await inTenant(() => service.findOne('prisma-row'));
-    expect(withTenant).not.toHaveBeenCalled();
-  });
-
-  it('shadow ON for cohort: Prisma still truth, Drizzle compared detached', async () => {
-    const { service, withTenant, shadow } = makeService({
-      DRIZZLE_SHADOW_ENABLED: 'true',
-      DRIZZLE_SHADOW_CLOSURE_DEPARTMENTS_READS: 'true',
-      DRIZZLE_SHADOW_CLOSURE_DEPARTMENTS_READS_TENANTS: TENANT,
-    });
-    const list = await inTenant(() => service.findAll(1, 20));
-    expect(list.data).toEqual([{ id: 'prisma-row' }]);
-    expect(list.meta.total).toBe(7);
-    const one = await inTenant(() => service.findOne('prisma-row'));
-    expect(one).toEqual({ id: 'prisma-row' });
-    await shadow.drain();
-    expect(withTenant).toHaveBeenCalled();
-    expect(shadow.metrics('departments.reads').shadowRuns).toBe(2);
-  });
-});
