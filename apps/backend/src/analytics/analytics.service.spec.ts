@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 import { AnalyticsService } from './analytics.service';
 
 /**
@@ -18,7 +20,7 @@ describe('AnalyticsService.getRevenueTrend timezone handling', () => {
       get: jest.fn().mockResolvedValue(null),
       set: jest.fn().mockResolvedValue(undefined),
     } as never;
-    return { service: new AnalyticsService(prisma, cache), queryRawUnsafe };
+    return { service: new AnalyticsService(attachSqlFake(prisma), cache, attachSqlFake(prisma) as never), queryRawUnsafe };
   }
 
   it('buckets by Dhaka day via UTC-then-Dhaka conversion', async () => {
@@ -55,7 +57,7 @@ describe('AnalyticsService.getMarketingKpi single query', () => {
       get: jest.fn().mockResolvedValue(null),
       set: jest.fn().mockResolvedValue(undefined),
     } as never;
-    return { service: new AnalyticsService(prisma, cache), queryRawUnsafe };
+    return { service: new AnalyticsService(attachSqlFake(prisma), cache, attachSqlFake(prisma) as never), queryRawUnsafe };
   }
 
   it('runs exactly one query with bounce counted in SQL', async () => {
@@ -116,7 +118,7 @@ describe('AnalyticsService date-range bounds', () => {
       get: jest.fn().mockResolvedValue(null),
       set: jest.fn().mockResolvedValue(undefined),
     } as never;
-    return { service: new AnalyticsService(prisma, cache), queryRawUnsafe };
+    return { service: new AnalyticsService(attachSqlFake(prisma), cache, attachSqlFake(prisma) as never), queryRawUnsafe };
   }
 
   function bounds(queryRawUnsafe: jest.Mock) {

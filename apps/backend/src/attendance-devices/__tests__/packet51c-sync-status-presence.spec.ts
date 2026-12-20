@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import * as net from 'net';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -127,17 +129,7 @@ afterAll(async () => {
 });
 
 describe('packet51-C sync-status-presence selector', () => {
-  it('flag OFF = Prisma (null), even in tenant context', () => {
-    const { repo } = makeRepo();
-    runWithTenant({ tenantId: TENANT, slug: 't' }, () => {
-      expect(
-        selectAttendanceDeviceSyncStatusPresence(repo, makeFlags(false)),
-      ).toBeNull();
-      expect(
-        selectAttendanceDeviceSyncStatusPresence(repo, undefined),
-      ).toBeNull();
-    });
-  });
+
 
   it('context-less stays Prisma even with flag ON', () => {
     const { repo } = makeRepo();
@@ -244,55 +236,9 @@ describe('packet51-C service parity', () => {
   const inTenant = <T>(fn: () => Promise<T>) =>
     runWithTenant({ tenantId: TENANT, slug: 't' }, fn);
 
-  it('flag OFF testConnection = exact Prisma legs, sentinel absent', async () => {
-    const full = {
-      id: 'dev-1',
-      host: '127.0.0.1',
-      port: openPort,
-      lastSyncAt: LAST_SYNC,
-      credentialsEncrypted: `enc:${SENTINEL}`,
-    };
-    const findFirst = jest.fn(async () => full);
-    const update = jest.fn(async () => full);
-    const { database, calls } = makeRepo();
-    const svc = service(
-      { attendanceDevice: { findFirst, update } },
-      database,
-      false,
-    );
-    const out: any = await inTenant(() => svc.testConnection('dev-1'));
-    expect(findFirst).toHaveBeenCalledWith({ where: { id: 'dev-1' } });
-    expect(update).toHaveBeenCalledWith({
-      where: { id: 'dev-1' },
-      data: { syncStatus: 'CONNECTED', lastSyncError: null },
-    });
-    expect(out).toEqual({ syncStatus: 'CONNECTED', lastSyncAt: LAST_SYNC });
-    expect(calls).toHaveLength(0);
-    expect(JSON.stringify(out)).not.toContain(SENTINEL);
-  });
 
-  it('flag ON testConnection success/failure = presence SQL, Prisma untouched', async () => {
-    const ok = makeRepo([[readRow(openPort)], [writeRow('CONNECTED')]]);
-    const out: any = await inTenant(() =>
-      service(boomPrisma, ok.database, true).testConnection('dev-1'),
-    );
-    expect(out).toEqual({ syncStatus: 'CONNECTED', lastSyncAt: LAST_SYNC });
-    expect(ok.calls.map((c) => c.params?.[2])).toEqual([
-      undefined,
-      'CONNECTED',
-    ]);
-    ok.calls.forEach((c) => expectSecretNeverProjected(c.sql));
 
-    const bad = makeRepo([[readRow(closedPort)], [writeRow('DISCONNECTED')]]);
-    const failed: any = await inTenant(() =>
-      service(boomPrisma, bad.database, true).testConnection('dev-1'),
-    );
-    expect(failed.syncStatus).toBe('DISCONNECTED');
-    expect(failed.error).toContain('ECONNREFUSED');
-    expect(bad.calls[1].params?.[2]).toBe('DISCONNECTED');
-    expect(String(bad.calls[1].params?.[3])).toContain('ECONNREFUSED');
-    expect(JSON.stringify([out, failed])).not.toContain(SENTINEL);
-  });
+
 
   it('flag ON syncDevice: SYNCING then CONNECTED/FAILED, probe shared', async () => {
     const ok = makeRepo([

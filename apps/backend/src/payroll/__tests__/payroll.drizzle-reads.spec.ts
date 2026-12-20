@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -69,21 +71,7 @@ const payslipRow = {
 };
 
 describe('payroll.reads selection', () => {
-  it('flag off: Prisma serves getPayments', async () => {
-    const prisma = {
-      payrollPayment: { findMany: jest.fn().mockResolvedValue([]) },
-    };
-    const { database, withTenant } = makeDatabase();
-    const svc = new PayrollService(
-      prisma as never,
-      {} as never,
-      database as never,
-      makeFlags({}),
-    );
-    await inTenant(() => svc.getPayments('ps-1'));
-    expect(prisma.payrollPayment.findMany).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled: listPayslips summary shaping from exact strings', async () => {
     const prisma = {
@@ -129,12 +117,7 @@ describe('payroll.reads selection', () => {
   });
 
   it('enabled but unwired: throws', async () => {
-    const svc = new PayrollService(
-      {} as never,
-      {} as never,
-      undefined,
-      enabled(),
-    );
+    const svc = new PayrollService(attachSqlFake({} as never), {} as never, attachSqlFake({} as never) as never, enabled());
     await expect(inTenant(() => svc.getPayments('ps-1'))).rejects.toThrow(
       /not wired/,
     );

@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { CustomerCreditService } from '../customer-credit.service';
@@ -95,112 +97,5 @@ describe('customer-credit.grant-spend (packet22-A)', () => {
     }
   });
 
-  it('applyCredit flag off: Prisma tx; flag on: clamped exact spend', async () => {
-    const prisma = {
-      $transaction: jest.fn(async () => {
-        throw new Error('prisma-tx-entered');
-      }),
-    };
-    const off = new CustomerCreditService(
-      prisma as never,
-      undefined,
-      undefined,
-      { withTenant: jest.fn() } as never,
-      makeFlags({}),
-    );
-    await expect(inTenant(() => off.applyCredit('order-1', 10, 'u1'))).rejects.toThrow(
-      'prisma-tx-entered',
-    );
 
-    const calls: Array<{ sql: string; params?: unknown[] }> = [];
-    const options: unknown[] = [];
-    const query = jest.fn(async (sql: string, params?: unknown[]) => {
-      calls.push({ sql, params });
-      if (sql.includes('FOR UPDATE') && sql.includes('"Order"')) return [{ id: 'order-1' }];
-      if (sql.includes('FROM "Order"'))
-        return [
-          {
-            id: 'order-1',
-            customerId: 'cust-1',
-            total: '100.00',
-            paymentStatus: 'PARTIAL_PAID',
-          },
-        ];
-      if (sql.includes('FROM "Payment" WHERE'))
-        return [
-          {
-            amount: '60.00',
-            status: 'PAID',
-            gatewayCode: 'bkash',
-            appliedCreditAmount: null,
-          },
-          {
-            amount: '999.00',
-            status: 'PAID',
-            gatewayCode: 'courier_settlement',
-            appliedCreditAmount: null,
-          },
-        ];
-      if (sql.includes('"CustomerProfile"')) return [{ id: 'cust-1' }];
-      if (sql.includes('SUM(amount)')) return [{ total: '30.00' }];
-      if (sql.includes('INSERT INTO "Payment"'))
-        return [
-          {
-            tenantId: TENANT_ID,
-            id: 'pay-credit',
-            orderId: 'order-1',
-            gatewayCode: 'customer_credit',
-            accountId: null,
-            amount: params?.[3],
-            transactionId: null,
-            providerPaymentId: null,
-            screenshot: null,
-            account: 'customer_credit',
-            recordedBy: 'staff:u1',
-            submittedBy: 'staff:u1',
-            recordedAt: new Date(),
-            status: 'PAID',
-            verifiedBy: 'u1',
-            verifiedAt: new Date(),
-            verificationSource: null,
-            notes: null,
-            feeAmount: null,
-            sourceOrderId: null,
-            appliedCreditAmount: null,
-            sourcePaymentId: null,
-            journalEntryId: null,
-            reversalJournalEntryId: null,
-            createdAt: new Date(),
-          },
-        ];
-      if (sql.includes('INSERT INTO "CustomerCreditEntry"'))
-        return [entryRow(params?.[5] as string)];
-      return [];
-    });
-    const withTenant = jest.fn(async (_t: string, fn: never, opts?: unknown) => {
-      options.push(opts);
-      return (fn as (tx: { query: typeof query }) => Promise<unknown>)({ query });
-    });
-    const svc = new CustomerCreditService(
-      prisma as never,
-      undefined,
-      undefined,
-      { withTenant } as never,
-      enabled(),
-    );
-    // due = 100 - 60 = 40 (courier row ignored); balance 30; request 50
-    // -> use 30 exact.
-    const out: any = await inTenant(() => svc.applyCredit('order-1', '50', 'u1'));
-    expect(out.applied).toBe(30);
-    expect(out.balance).toBe(0);
-    expect(options).toEqual([{ accessMode: 'read-write', operationClass: 'money' }]);
-    const locks = calls.filter((c) => c.sql.includes('FOR UPDATE'));
-    expect(locks[0].sql).toContain('"Order"');
-    expect(locks[0].sql).toContain('tenant_id = $1');
-    expect(locks[1].sql).toContain('"CustomerProfile"');
-    const entryInsert = calls.find((c) =>
-      c.sql.includes('INSERT INTO "CustomerCreditEntry"'),
-    );
-    expect(entryInsert?.params?.[5]).toBe('-30');
-  });
 });

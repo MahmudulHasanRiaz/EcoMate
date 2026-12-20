@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import * as crypto from 'node:crypto';
 import { SteadfastCredentialSetsService } from '../steadfast-credential-sets.service';
 import { CourierManagerService } from '../courier-manager.service';
@@ -107,7 +109,7 @@ describe('Task 8: Steadfast hybrid credential sets', () => {
 
   it('stores two sets with encrypted keys, meta never exposes keys', async () => {
     const prisma: any = makePrisma();
-    const svc = new SteadfastCredentialSetsService(prisma, mockEncryption);
+    const svc = new SteadfastCredentialSetsService(attachSqlFake(prisma), mockEncryption, attachSqlFake(prisma) as never);
     await svc.createSet({ label: 'Shop A', apiKey: 'key-a', secretKey: 'sec-a' });
     await svc.createSet({ label: 'Shop B', apiKey: 'key-b', secretKey: 'sec-b' });
     const list = await svc.listSets();
@@ -125,7 +127,7 @@ describe('Task 8: Steadfast hybrid credential sets', () => {
 
   it('revealSet decrypts one set on explicit request; unknown id 404s (2026-10-31)', async () => {
     const prisma: any = makePrisma();
-    const svc = new SteadfastCredentialSetsService(prisma, mockEncryption);
+    const svc = new SteadfastCredentialSetsService(attachSqlFake(prisma), mockEncryption, attachSqlFake(prisma) as never);
     const created = await svc.createSet({
       label: 'Shop A',
       apiKey: 'key-a',
@@ -143,7 +145,7 @@ describe('Task 8: Steadfast hybrid credential sets', () => {
 
   it('order override wins over default', async () => {
     const prisma: any = makePrisma();
-    const svc = new SteadfastCredentialSetsService(prisma, mockEncryption);
+    const svc = new SteadfastCredentialSetsService(attachSqlFake(prisma), mockEncryption, attachSqlFake(prisma) as never);
     const a = await svc.createSet({ label: 'A', apiKey: 'key-a', secretKey: 'sec-a', isDefault: true });
     const b = await svc.createSet({ label: 'B', apiKey: 'key-b', secretKey: 'sec-b' });
     const resolved = await svc.resolveAuth({ overrideSetId: (b as any).id });
@@ -154,7 +156,7 @@ describe('Task 8: Steadfast hybrid credential sets', () => {
 
   it('booking-set routing survives a default change (never current default)', async () => {
     const prisma: any = makePrisma();
-    const svc = new SteadfastCredentialSetsService(prisma, mockEncryption);
+    const svc = new SteadfastCredentialSetsService(attachSqlFake(prisma), mockEncryption, attachSqlFake(prisma) as never);
     const a = await svc.createSet({ label: 'A', apiKey: 'key-a', secretKey: 'sec-a', isDefault: true }) as any;
     const b = await svc.createSet({ label: 'B', apiKey: 'key-b', secretKey: 'sec-b' }) as any;
     await svc.setDefault(b.id);
@@ -166,7 +168,7 @@ describe('Task 8: Steadfast hybrid credential sets', () => {
 
   it('tracking resolves the booking set via consignment record (not default)', async () => {
     const prisma: any = makePrisma();
-    const svc = new SteadfastCredentialSetsService(prisma, mockEncryption);
+    const svc = new SteadfastCredentialSetsService(attachSqlFake(prisma), mockEncryption, attachSqlFake(prisma) as never);
     const a = await svc.createSet({ label: 'A', apiKey: 'key-a', secretKey: 'sec-a' }) as any;
     const b = await svc.createSet({ label: 'B', apiKey: 'key-b', secretKey: 'sec-b' }) as any;
     // A was auto-default (first set); book the consignment with A, then
@@ -183,7 +185,7 @@ describe('Task 8: Steadfast hybrid credential sets', () => {
 
   it('webhook verifies with the matching set token (either set)', async () => {
     const prisma: any = makePrisma();
-    const svc = new SteadfastCredentialSetsService(prisma, mockEncryption);
+    const svc = new SteadfastCredentialSetsService(attachSqlFake(prisma), mockEncryption, attachSqlFake(prisma) as never);
     await svc.createSet({ label: 'A', apiKey: 'k', secretKey: 's', webhookSecret: 'tok-a' });
     await svc.createSet({ label: 'B', apiKey: 'k2', secretKey: 's2', webhookSecret: 'tok-b' });
     const raw = JSON.stringify({ consignment_id: 'C1' });
@@ -214,8 +216,8 @@ describe('Task 8: Steadfast hybrid credential sets', () => {
       courierDispatchLog: { create: jest.fn() },
       systemSetting: { findFirst: jest.fn(async () => null) },
     };
-    const sets = new SteadfastCredentialSetsService(prisma, mockEncryption);
-    const mgr = new CourierManagerService(prisma, {} as any, sets as any);
+    const sets = new SteadfastCredentialSetsService(attachSqlFake(prisma), mockEncryption, attachSqlFake(prisma) as never);
+    const mgr = new CourierManagerService(attachSqlFake(prisma), {} as any, sets as any, undefined, attachSqlFake(prisma) as never);
     const order: any = {
       id: 'o1', displayId: 'INV-1', total: 100,
       customerFirstName: 'Ab', customerLastName: 'Cd',
@@ -235,7 +237,7 @@ describe('Task 8: Steadfast hybrid credential sets', () => {
     const prisma: any = makePrisma();
     prisma.courierCredentialSet.findMany.mockResolvedValue([]);
     prisma.courierCredentialSet.findFirst.mockResolvedValue(null);
-    const svc = new SteadfastCredentialSetsService(prisma, mockEncryption);
+    const svc = new SteadfastCredentialSetsService(attachSqlFake(prisma), mockEncryption, attachSqlFake(prisma) as never);
     const resolved = await svc.resolveAuth({});
     expect(resolved.apiKey).toBe('legacy-key');
     expect(resolved.setId).toBeNull();
@@ -248,7 +250,7 @@ describe('Review blockers: single-default guard, blank-wipe, delete guard', () =
 
   it('concurrent first-creates leave exactly one default (tx-scoped)', async () => {
     const prisma: any = makePrisma();
-    const svc = new SteadfastCredentialSetsService(prisma, mockEncryption);
+    const svc = new SteadfastCredentialSetsService(attachSqlFake(prisma), mockEncryption, attachSqlFake(prisma) as never);
     const [a, b] = await Promise.all([
       svc.createSet({ label: 'A', apiKey: 'key-a', secretKey: 'sec-a' }),
       svc.createSet({ label: 'B', apiKey: 'key-b', secretKey: 'sec-b' }),
@@ -262,14 +264,14 @@ describe('Review blockers: single-default guard, blank-wipe, delete guard', () =
 
   it('createSet runs check-then-write inside $transaction', async () => {
     const prisma: any = makePrisma();
-    const svc = new SteadfastCredentialSetsService(prisma, mockEncryption);
+    const svc = new SteadfastCredentialSetsService(attachSqlFake(prisma), mockEncryption, attachSqlFake(prisma) as never);
     await svc.createSet({ label: 'A', apiKey: 'k', secretKey: 's' });
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
   });
 
   it('setDefault runs inside $transaction and leaves exactly one default', async () => {
     const prisma: any = makePrisma();
-    const svc = new SteadfastCredentialSetsService(prisma, mockEncryption);
+    const svc = new SteadfastCredentialSetsService(attachSqlFake(prisma), mockEncryption, attachSqlFake(prisma) as never);
     const a = (await svc.createSet({ label: 'A', apiKey: 'k1', secretKey: 's1' })) as any;
     const b = (await svc.createSet({ label: 'B', apiKey: 'k2', secretKey: 's2' })) as any;
     jest.clearAllMocks();
@@ -282,7 +284,7 @@ describe('Review blockers: single-default guard, blank-wipe, delete guard', () =
 
   it('deleteSet of the default is blocked until another set is default (Boss 2026-12-09)', async () => {
     const prisma: any = makePrisma();
-    const svc = new SteadfastCredentialSetsService(prisma, mockEncryption);
+    const svc = new SteadfastCredentialSetsService(attachSqlFake(prisma), mockEncryption, attachSqlFake(prisma) as never);
     const a = (await svc.createSet({ label: 'A', apiKey: 'k1', secretKey: 's1' })) as any;
     const b = (await svc.createSet({ label: 'B', apiKey: 'k2', secretKey: 's2' })) as any;
     // No silent auto-promotion: deleting the default is refused.
@@ -300,7 +302,7 @@ describe('Review blockers: single-default guard, blank-wipe, delete guard', () =
 
   it('updateSet ignores "" (keeps stored value); explicit null clears', async () => {
     const prisma: any = makePrisma();
-    const svc = new SteadfastCredentialSetsService(prisma, mockEncryption);
+    const svc = new SteadfastCredentialSetsService(attachSqlFake(prisma), mockEncryption, attachSqlFake(prisma) as never);
     const a = (await svc.createSet({
       label: 'A',
       apiKey: 'key-a',
@@ -322,7 +324,7 @@ describe('Review blockers: single-default guard, blank-wipe, delete guard', () =
 
   it('deleteSet is blocked (400 + count) when dispatches reference the set', async () => {
     const prisma: any = makePrisma();
-    const svc = new SteadfastCredentialSetsService(prisma, mockEncryption);
+    const svc = new SteadfastCredentialSetsService(attachSqlFake(prisma), mockEncryption, attachSqlFake(prisma) as never);
     const a = (await svc.createSet({ label: 'A', apiKey: 'k1', secretKey: 's1' })) as any;
     prisma._dispatchRows.push({ id: 'd1', credentialSetId: a.id });
     prisma._dispatchRows.push({ id: 'd2', credentialSetId: a.id });

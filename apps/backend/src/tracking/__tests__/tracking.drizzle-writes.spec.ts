@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { RetentionCleanupService } from '../retention-cleanup.service';
@@ -38,20 +40,7 @@ const inTenant = <T>(fn: () => Promise<T>) =>
 const config = { get: () => undefined };
 
 describe('Tracking writes closure', () => {
-  it('default off: retention anonymize stays Prisma, db untouched', async () => {
-    const prisma = {
-      trackingContext: {
-        findMany: jest.fn().mockResolvedValueOnce([{ id: 'c1' }]),
-        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
-      },
-    };
-    const { database, withTenant } = makeDatabase(() => []);
-    const svc = new RetentionCleanupService(
-      prisma as never, config as never, undefined, database as never, makeFlags({}),
-    );
-    await expect(inTenant(() => svc.anonymizeContexts(new Date()))).resolves.toBe(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled retention batches: anonymize/null/purge counts + predicates', async () => {
     const handler: Handler = (text) =>

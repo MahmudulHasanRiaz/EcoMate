@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import {
   BadRequestException,
   ConflictException,
@@ -110,17 +112,7 @@ const createDto = {
 } as never;
 
 describe('PurchasesService money closure (packet22E purchases.create)', () => {
-  it('flag OFF: create + items update stay Prisma, identical', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(happy);
-    const svc = makeService(prisma, database, makeFlags());
-    await inTenant(() => svc.create(createDto));
-    await inTenant(() =>
-      svc.update('po-1', { items: [{ productId: 'p', quantity: 1, totalBill: 5 }] } as never),
-    );
-    expect(prisma.$transaction).toHaveBeenCalledTimes(2);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('granular: purchases.writes ON alone does not flip create', async () => {
     const prisma = makePrisma();

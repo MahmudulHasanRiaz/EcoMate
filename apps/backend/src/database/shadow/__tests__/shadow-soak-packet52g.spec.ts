@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 import * as fs from 'fs';
 import * as path from 'path';
 import { ClosureFlagsService } from '../../flags';
@@ -197,13 +199,7 @@ describe('packet52-G service wiring (Prisma live truth)', () => {
     } as never;
     for (const mode of ['off', 'killed'] as const) {
       const shadow = shadowFor('cache-purge.reads', mode);
-      const svc = new CachePurgeService(
-        prisma,
-        {} as never,
-        undefined,
-        flagsOff(),
-        shadow,
-      );
+      const svc = new CachePurgeService(attachSqlFake(prisma), {} as never, attachSqlFake(prisma) as never, flagsOff(), shadow);
       const repo = { getSettingValue: jest.fn(async () => 'v7') };
       (svc as never as { drizzleWrites: unknown }).drizzleWrites = repo;
       await expect(inTenant(() => svc.getCacheVersion())).resolves.toEqual({
@@ -216,13 +212,7 @@ describe('packet52-G service wiring (Prisma live truth)', () => {
       }
     }
     const shadowOn = shadowFor('cache-purge.reads', 'on');
-    const svcPublic = new CachePurgeService(
-      prisma,
-      {} as never,
-      undefined,
-      flagsOff(),
-      shadowOn,
-    );
+    const svcPublic = new CachePurgeService(attachSqlFake(prisma), {} as never, attachSqlFake(prisma) as never, flagsOff(), shadowOn);
     const repoPublic = { getSettingValue: jest.fn(async () => 'v7') };
     (svcPublic as never as { drizzleWrites: unknown }).drizzleWrites =
       repoPublic;
@@ -243,13 +233,7 @@ describe('packet52-G service wiring (Prisma live truth)', () => {
 
     const events: unknown[] = [];
     const shadow = shadowFor('cache-purge.reads', 'on', (e) => events.push(e));
-    const svc = new CachePurgeService(
-      prisma,
-      {} as never,
-      undefined,
-      flagsOff(),
-      shadow,
-    );
+    const svc = new CachePurgeService(attachSqlFake(prisma), {} as never, attachSqlFake(prisma) as never, flagsOff(), shadow);
     const repo = { getSettingValue: jest.fn(async () => 'v7') };
     (svc as never as { drizzleWrites: unknown }).drizzleWrites = repo;
     await expect(inTenant(() => svc.getCacheVersion())).resolves.toEqual({
@@ -518,16 +502,18 @@ describe('packet52-G service wiring (Prisma live truth)', () => {
         postpaid: false,
       },
     };
-    const entitlements = new TenantEntitlementsService(
-      {
-        resolveById: jest.fn(() => record),
-        resolveBySlug: jest.fn(() => undefined),
+    const entitlements = new TenantEntitlementsService({
+        resolveById: jest.fn(() => record), attachSqlFake(resolveBySlug: jest.fn(() => undefined),
       } as never,
       { order: { count: jest.fn(async () => 7) } } as never,
       undefined,
       flagsOff(),
-      fShadow,
-    );
+      fShadow,), attachSqlFake(resolveBySlug: jest.fn(() => undefined),
+      } as never,
+      { order: { count: jest.fn(async () => 7) } } as never,
+      undefined,
+      flagsOff(),
+      fShadow,) as never);
     const fRepo = { countQuotaOrders: jest.fn(async () => 7) };
     (entitlements as never as { drizzleReads: unknown }).drizzleReads = fRepo;
     await expect(

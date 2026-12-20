@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { GatewayConfigController } from '../gateway-config.controller';
@@ -110,15 +112,7 @@ function makeRepo(rows: unknown[] = sqlRows) {
 }
 
 describe('packet49-C payment-form-presence selector', () => {
-  it('flag OFF = Prisma (null), even in tenant context', () => {
-    const { repo } = makeRepo();
-    runWithTenant({ tenantId: TENANT, slug: 't' }, () => {
-      expect(
-        selectGatewayPaymentFormPresence(repo, makeFlags(false)),
-      ).toBeNull();
-      expect(selectGatewayPaymentFormPresence(repo, undefined)).toBeNull();
-    });
-  });
+
 
   it('context-less stays Prisma even with flag ON', () => {
     const { repo } = makeRepo();
@@ -278,18 +272,7 @@ describe('packet49-C findAllForPaymentForm parity', () => {
     );
   }
 
-  it('flag OFF = exact Prisma leg, sentinel absent', async () => {
-    const findMany = jest.fn(async () => prismaRows);
-    const ctl = controller({ paymentGateway: { findMany } }, undefined, false);
-    const out = await runWithTenant({ tenantId: TENANT, slug: 't' }, () =>
-      ctl.findAllForPaymentForm(),
-    );
-    expect(out).toEqual(expected);
-    expect(findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { enabled: true } }),
-    );
-    expect(JSON.stringify(out)).not.toContain(SENTINEL);
-  });
+
 
   it('flag ON = presence SQL, Prisma untouched, same shape', async () => {
     const { database } = makeRepo();

@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { CouponsService } from '../coupons.service';
 import { runWithTenant } from '../../tenancy/tenant-context';
 
@@ -18,7 +20,7 @@ describe('coupons apply tenant-predicate lock', () => {
       coupon: { update: jest.fn().mockResolvedValue({}) },
     };
     const prisma: any = { $transaction: jest.fn(async (fn: any) => fn(tx)) };
-    const service = new CouponsService(prisma);
+    const service = new CouponsService(attachSqlFake(prisma), undefined, attachSqlFake(prisma) as never);
     const tenantId = '11111111-1111-4111-8111-111111111111';
     await expect(
       runWithTenant({ tenantId, slug: 'a' }, () =>

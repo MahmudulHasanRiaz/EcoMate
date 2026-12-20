@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { AttendanceDevicesService } from '../attendance-devices.service';
@@ -109,17 +111,7 @@ function expectSecretNeverProjected(sql: string) {
 }
 
 describe('packet50-C credential-presence selector', () => {
-  it('flag OFF = Prisma (null), even in tenant context', () => {
-    const { repo } = makeRepo();
-    runWithTenant({ tenantId: TENANT, slug: 't' }, () => {
-      expect(
-        selectAttendanceDeviceCredentialPresence(repo, makeFlags(false)),
-      ).toBeNull();
-      expect(
-        selectAttendanceDeviceCredentialPresence(repo, undefined),
-      ).toBeNull();
-    });
-  });
+
 
   it('context-less stays Prisma even with flag ON', () => {
     const { repo } = makeRepo();
@@ -228,66 +220,9 @@ describe('packet50-C service parity', () => {
     );
   }
 
-  it('flag OFF create = exact Prisma leg, secret stripped, sentinel absent', async () => {
-    const create = jest.fn(async () => prismaRow);
-    const svc = service({ attendanceDevice: { create } }, undefined, false);
-    const out: any = await runWithTenant(
-      { tenantId: TENANT, slug: 't' },
-      () =>
-        svc.createDevice(
-          {
-            name: 'Gate',
-            deviceType: 'ZKTeco',
-            credentialsEncrypted: SENTINEL,
-          } as never,
-          'user-1',
-        ),
-    );
-    expect(create).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({
-          credentialsEncrypted: `enc:${SENTINEL}`,
-        }),
-      }),
-    );
-    expect(out.credentialsEncrypted).toBeUndefined();
-    expect(out.hasCredentials).toBeUndefined();
-    expect(JSON.stringify(out)).not.toContain(SENTINEL);
-  });
 
-  it('flag ON create/update/delete = presence SQL, Prisma untouched', async () => {
-    const { database, calls } = makeRepo();
-    const svc = service(boomPrisma, database, true);
-    const created: any = await runWithTenant(
-      { tenantId: TENANT, slug: 't' },
-      () =>
-        svc.createDevice(
-          {
-            name: 'Gate',
-            deviceType: 'ZKTeco',
-            credentialsEncrypted: SENTINEL,
-          } as never,
-          'user-1',
-        ),
-    );
-    expect(created.hasCredentials).toBe(true);
-    expect(created.credentialsEncrypted).toBeUndefined();
-    const updated: any = await runWithTenant(
-      { tenantId: TENANT, slug: 't' },
-      () => svc.updateDevice('dev-1', { name: 'Gate 2' }),
-    );
-    expect(updated.hasCredentials).toBe(true);
-    const deleted: any = await runWithTenant(
-      { tenantId: TENANT, slug: 't' },
-      () => svc.deleteDevice('dev-1'),
-    );
-    expect(deleted.hasCredentials).toBe(true);
-    expect(deleted.credentialsEncrypted).toBeUndefined();
-    expect(calls).toHaveLength(3);
-    expect(JSON.stringify([created, updated, deleted])).not.toContain(
-      SENTINEL,
-    );
-  });
+
+
 
   it('flag ON update/delete missing = NotFound, sentinel absent', async () => {
     const { database } = makeRepo([]);

@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 /**
  * P6 customer analytics tests (§2.7, §7.1 aggregation/dimensions guest/phone-less).
  *
@@ -306,9 +308,9 @@ describe('AnalyticsCustomersService fetch wiring', () => {
       order: { findMany: jest.fn().mockResolvedValue([]) },
       customer: { findMany: jest.fn() },
     };
-    const filters = new AnalyticsFilterService(prisma);
+    const filters = new AnalyticsFilterService(attachSqlFake(prisma), attachSqlFake(prisma) as never);
     const cache: any = { get: jest.fn().mockResolvedValue(undefined), set: jest.fn() };
-    const svc = new AnalyticsCustomersService(prisma, filters, cache);
+    const svc = new AnalyticsCustomersService(attachSqlFake(prisma), filters, cache, attachSqlFake(prisma) as never);
     await svc.getSummary({ preset: 'last_30_days' } as any);
     expect(prisma.order.findMany).toHaveBeenCalledWith(
       expect.objectContaining({

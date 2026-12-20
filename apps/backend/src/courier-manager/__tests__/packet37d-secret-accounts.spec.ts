@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { Logger } from '@nestjs/common';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { CourierAccountsService } from '../courier-accounts.service';
@@ -70,13 +72,7 @@ describe('packet37-D courier secret-accounts selectors', () => {
     const prisma = {
       courierCredentialSet: { findMany: jest.fn(async () => [accountRow]) },
     } as never;
-    const off = new CourierAccountsService(
-      prisma,
-      encryption,
-      undefined,
-      undefined,
-      flagsOff,
-    );
+    const off = new CourierAccountsService(attachSqlFake(prisma), encryption, undefined, attachSqlFake(prisma) as never, flagsOff);
     const listed = await inTenant(() => off.listAccounts('pathao'));
     expect(listed[0].fieldsPresent).toEqual(['clientSecret', 'storeId']);
     expect(JSON.stringify(listed)).not.toContain(SENTINEL);
@@ -101,22 +97,11 @@ describe('packet37-D courier secret-accounts selectors', () => {
   });
 
   it('enabled but unwired throws, never degrades to []', async () => {
-    const accounts = new CourierAccountsService(
-      prismaBoom,
-      encryption,
-      undefined,
-      undefined,
-      flagsOn,
-    );
+    const accounts = new CourierAccountsService(attachSqlFake(prismaBoom), encryption, undefined, attachSqlFake(prismaBoom) as never, flagsOn);
     await expect(inTenant(() => accounts.listAccounts())).rejects.toThrow(
       'courier-manager.secret-accounts" is enabled but DatabaseService is not wired',
     );
-    const sets = new SteadfastCredentialSetsService(
-      prismaBoom,
-      encryption,
-      undefined,
-      flagsOn,
-    );
+    const sets = new SteadfastCredentialSetsService(attachSqlFake(prismaBoom), encryption, attachSqlFake(prismaBoom) as never, flagsOn);
     await expect(inTenant(() => sets.listSets())).rejects.toThrow(
       'courier-manager.secret-accounts" is enabled but DatabaseService is not wired',
     );

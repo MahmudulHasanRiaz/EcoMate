@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import {
   BadRequestException,
   ConflictException,
@@ -52,7 +54,7 @@ describe('WarehousesService — bin moves + warehouse delete', () => {
       rack: { findFirst: jest.fn() },
       shelf: { findFirst: jest.fn() },
     };
-    svc = new WarehousesService(prisma);
+    svc = new WarehousesService(attachSqlFake(prisma), attachSqlFake(prisma) as never);
   });
 
   it('moves a bin to another warehouse and clears the old hierarchy', async () => {

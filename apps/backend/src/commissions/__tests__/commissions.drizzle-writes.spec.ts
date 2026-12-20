@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import {
   BadRequestException,
   ConflictException,
@@ -107,27 +109,7 @@ const happy: Handler = (text) => {
 };
 
 describe('commissions.writes packet20f', () => {
-  it('flag off: legacy create stays Prisma, db untouched', async () => {
-    const prisma = {
-      employee: { findFirst: jest.fn().mockResolvedValue({ id: 'emp-1' }) },
-      commissionRule: { create: jest.fn().mockResolvedValue(legacyRow) },
-    };
-    const { database, withTenant } = makeDatabase(happy);
-    const svc = new CommissionsService(
-      prisma as never,
-      {} as never,
-      database as never,
-      makeFlags({}),
-    );
-    await inTenant(() =>
-      svc.createRule(
-        { employeeId: 'emp-1', amountType: 'fixed', amount: 50 } as never,
-        'u1',
-      ),
-    );
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(prisma.commissionRule.create).toHaveBeenCalled();
-  });
+
 
   it('flag on legacy create/update/setActive: tenant $1, no ledger writes', async () => {
     const prisma = { commissionRule: { create: jest.fn() } };

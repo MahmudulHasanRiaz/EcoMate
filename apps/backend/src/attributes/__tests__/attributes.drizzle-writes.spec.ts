@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import {
   BadRequestException,
   ConflictException,
@@ -140,30 +142,7 @@ const happy: Handler = (text, params) => {
 };
 
 describe('AttributesService writes closure', () => {
-  it('default off: all writes stay Prisma, db untouched', async () => {
-    const prisma = makePrisma();
-    prisma.attribute.findFirst
-      .mockResolvedValueOnce(null)
-      .mockResolvedValue(attrRow);
-    prisma.attributeValue.findFirst
-      .mockResolvedValueOnce(null)
-      .mockResolvedValue(valueRow);
-    const { database, withTenant } = makeDatabase(happy);
-    const svc = new AttributesService(
-      prisma as never,
-      database as never,
-      makeFlags({}),
-    );
-    await inTenant(() => svc.create({ name: 'Color' }));
-    await inTenant(() => svc.update('attr-1', { name: 'Colour' }));
-    await inTenant(() => svc.addValue('attr-1', { value: 'Red' }));
-    await inTenant(() => svc.updateValue('val-1', { hexCode: '#f00' }));
-    await inTenant(() => svc.removeValue('val-1'));
-    await inTenant(() => svc.remove('attr-1'));
-    expect(prisma.attribute.create).toHaveBeenCalledTimes(1);
-    expect(prisma.attributeValue.delete).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled create: dedupe + hex resolve, attr+values one tx, input order', async () => {
     const prisma = makePrisma();

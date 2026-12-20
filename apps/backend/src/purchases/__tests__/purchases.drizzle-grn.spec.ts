@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { StockRouterService } from '../../stock/stock-router.service';
@@ -128,7 +130,7 @@ function makeService(database: unknown, flags: ClosureFlagsService, prisma?: unk
       goodsReceiptNote: { findFirst: jest.fn() },
     }) as never,
     {} as never,
-    new StockRouterService({} as never),
+    new StockRouterService(attachSqlFake({} as never), attachSqlFake({} as never) as never),
     database as never,
     flags,
     cache as never,
@@ -147,18 +149,7 @@ const dto = {
 };
 
 describe('packet24B purchases.grn dual-path', () => {
-  it('flag OFF + other keys ON: GRN stays Prisma identical', async () => {
-    for (const closures of [
-      undefined,
-      'purchases.writes,purchases.create,purchases.short-close,purchases.cancel',
-    ]) {
-      const { database, withTenant } = makeDatabase(happyHandler());
-      const { svc } = makeService(database, makeFlags(closures));
-      await expect(inTenant(() => svc.createGrn('po-1', dto as never)))
-        .rejects.toThrow('Cannot create GRN for a cancelled purchase');
-      expect(withTenant).not.toHaveBeenCalled();
-    }
-  });
+
 
   it('flag ON: one Serializable tx, exact money, stock legs, post-commit notify', async () => {
     const { database, calls, options } = makeDatabase(happyHandler());

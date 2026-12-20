@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { RefundsService } from '../refunds.service';
@@ -273,13 +275,5 @@ describe('refunds.cancel-too dual-path (packet29-A)', () => {
     );
   });
 
-  it('flag off: Prisma path only, database + prepare untouched', async () => {
-    const h = makeHarness({ on: false });
-    await expect(
-      inTenant(() => h.svc.create(dto(), 'user-1', 'staff@x.test')),
-    ).rejects.toThrow('Order not found');
-    expect(h.database.withTenant).not.toHaveBeenCalled();
-    expect(h.prepare).not.toHaveBeenCalled();
-    expect(h.prismaOrderFind).toHaveBeenCalled();
-  });
+
 });

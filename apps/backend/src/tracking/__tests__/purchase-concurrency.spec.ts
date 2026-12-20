@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 /**
  * Purchase exactly-once concurrency verification (spec §4A-C).
  *
@@ -71,7 +73,7 @@ describe('Purchase exactly-once concurrency', () => {
 
     transactionMock = jest.fn(async (cb: any) => cb(tx));
     const prisma = { $transaction: transactionMock } as any;
-    service = new TrackingCaptureService(prisma);
+    service = new TrackingCaptureService(attachSqlFake(prisma), attachSqlFake(prisma) as never);
   });
 
   it('4A: 50 concurrent instant Purchase calls for one order → exactly 1 canonical record', async () => {

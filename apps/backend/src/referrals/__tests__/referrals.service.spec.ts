@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ReferralsService, poishaToBdt } from '../referrals.service';
 
 function makePrisma(overrides: Record<string, unknown> = {}) {
@@ -51,7 +53,7 @@ describe('ReferralsService.claimReferral', () => {
     prisma.referral.findFirst.mockResolvedValue({
       id: 'r1', isActive: true, referrer: { phoneNumber: '01712345678' },
     });
-    const svc = new ReferralsService(prisma as never);
+    const svc = new ReferralsService(attachSqlFake(prisma as never), undefined, attachSqlFake(prisma as never) as never);
     await expect(
       svc.claimReferral({ code: 'ABCD2345', phone: '+8801712345678' }),
     ).rejects.toThrow('own referral code');
@@ -65,7 +67,7 @@ describe('ReferralsService.claimReferral', () => {
     prisma.customerProfile.findFirst.mockResolvedValue({
       id: 'c1', _count: { orders: 2 },
     });
-    const svc = new ReferralsService(prisma as never);
+    const svc = new ReferralsService(attachSqlFake(prisma as never), undefined, attachSqlFake(prisma as never) as never);
     await expect(
       svc.claimReferral({ code: 'ABCD2345', phone: '01712345678' }),
     ).rejects.toThrow('already a customer');
@@ -77,7 +79,7 @@ describe('ReferralsService.claimReferral', () => {
       id: 'r1', isActive: true, referrer: { phoneNumber: '01812345678' },
     });
     prisma.referralLead.findFirst.mockResolvedValue({ id: 'old' });
-    const svc = new ReferralsService(prisma as never);
+    const svc = new ReferralsService(attachSqlFake(prisma as never), undefined, attachSqlFake(prisma as never) as never);
     await expect(
       svc.claimReferral({ code: 'ABCD2345', phone: '01712345678' }),
     ).rejects.toThrow('already used a referral code');
@@ -88,7 +90,7 @@ describe('ReferralsService.claimReferral', () => {
     prisma.referral.findFirst.mockResolvedValue({
       id: 'r1', isActive: true, referrer: { phoneNumber: '01812345678' },
     });
-    const svc = new ReferralsService(prisma as never);
+    const svc = new ReferralsService(attachSqlFake(prisma as never), undefined, attachSqlFake(prisma as never) as never);
     await svc.claimReferral({ code: 'abcd2345', phone: '01712345678', name: ' Friend ' });
     expect(prisma.referralLead.create).toHaveBeenCalledWith({
       data: { referralId: 'r1', phone: '+8801712345678', name: 'Friend' },
@@ -106,7 +108,7 @@ describe('ReferralsService.convertLead', () => {
     prisma.referralLead.findFirst.mockResolvedValue(lead);
     prisma.referralLead.update.mockResolvedValue({ ...lead, status: 'converted' });
     prisma.referral.findFirst.mockResolvedValue({ totalReward: '0.00' });
-    const svc = new ReferralsService(prisma as never);
+    const svc = new ReferralsService(attachSqlFake(prisma as never), undefined, attachSqlFake(prisma as never) as never);
     const result = await svc.convertLead(lead.id, 'order-1', 60000);
     expect(result.converted).toBe(true);
     expect(prisma.coupon.create).toHaveBeenCalledTimes(2);
@@ -130,7 +132,7 @@ describe('ReferralsService.convertLead', () => {
 
   it('does not convert below the minimum order', async () => {
     const prisma = makePrisma();
-    const svc = new ReferralsService(prisma as never);
+    const svc = new ReferralsService(attachSqlFake(prisma as never), undefined, attachSqlFake(prisma as never) as never);
     await expect(svc.convertLead('lead-1', 'order-1', 100)).resolves.toEqual({
       converted: false, reason: 'below_min_order',
     });
@@ -149,7 +151,7 @@ describe('ReferralsService.convertLead concurrency', () => {
       .mockResolvedValueOnce(lead)
       .mockResolvedValueOnce({ ...lead, status: 'converted' });
     prisma.referralLead.updateMany.mockResolvedValue({ count: 0 });
-    const svc = new ReferralsService(prisma as never);
+    const svc = new ReferralsService(attachSqlFake(prisma as never), undefined, attachSqlFake(prisma as never) as never);
     const result = await svc.convertLead(lead.id, 'order-1', 60000);
     expect(result).toMatchObject({ converted: true, alreadyConverted: true });
     expect(prisma.coupon.create).not.toHaveBeenCalled();
@@ -168,7 +170,7 @@ describe('ReferralsService settings (tenant-determined reward)', () => {
     prisma.referralLead.findFirst.mockResolvedValue(lead);
     prisma.referralLead.update.mockResolvedValue({ ...lead, status: 'converted' });
     prisma.referral.findFirst.mockResolvedValue({ totalReward: '0.00' });
-    const svc = new ReferralsService(prisma as never);
+    const svc = new ReferralsService(attachSqlFake(prisma as never), undefined, attachSqlFake(prisma as never) as never);
     await expect(svc.getSettings()).resolves.toMatchObject({
       rewardAmountPoisha: 0, friendRewardAmountPoisha: 0, minOrderPoisha: 0,
     });
@@ -180,7 +182,7 @@ describe('ReferralsService settings (tenant-determined reward)', () => {
 
   it('persists tenant-set amounts and issuance uses exactly those', async () => {
     const prisma = makePrisma();
-    const svc = new ReferralsService(prisma as never);
+    const svc = new ReferralsService(attachSqlFake(prisma as never), undefined, attachSqlFake(prisma as never) as never);
     const saved = await svc.updateSettings({
       rewardAmountPoisha: 25000, friendRewardAmountPoisha: 0,
     });
@@ -195,7 +197,7 @@ describe('ReferralsService settings (tenant-determined reward)', () => {
   });
 
   it('rejects negative, fractional and over-cap amounts', async () => {
-    const svc = new ReferralsService(makePrisma() as never);
+    const svc = new ReferralsService(attachSqlFake(makePrisma() as never), undefined, attachSqlFake(makePrisma() as never) as never);
     await expect(svc.updateSettings({ rewardAmountPoisha: -1 })).rejects.toThrow('rewardAmountPoisha');
     await expect(svc.updateSettings({ friendRewardAmountPoisha: 1.5 })).rejects.toThrow('friendRewardAmountPoisha');
     await expect(svc.updateSettings({ rewardAmountPoisha: 10_000_001 })).rejects.toThrow('rewardAmountPoisha');
@@ -210,7 +212,7 @@ describe('ReferralsService settings (tenant-determined reward)', () => {
         friendRewardAmountPoisha: -5, minOrderPoisha: 'x',
       }),
     });
-    const svc = new ReferralsService(prisma as never);
+    const svc = new ReferralsService(attachSqlFake(prisma as never), undefined, attachSqlFake(prisma as never) as never);
     await expect(svc.getSettings()).resolves.toMatchObject({
       rewardAmountPoisha: 10_000_000, friendRewardAmountPoisha: 0, minOrderPoisha: 0,
     });
@@ -229,7 +231,7 @@ describe('ReferralsService.convertForOrder (auto-issuance hook)', () => {
     prisma.referralLead.findFirst.mockResolvedValue(pendingLead);
     prisma.referralLead.update.mockResolvedValue({ ...pendingLead, status: 'converted' });
     prisma.referral.findFirst.mockResolvedValue({ totalReward: '0.00' });
-    const svc = new ReferralsService(prisma as never);
+    const svc = new ReferralsService(attachSqlFake(prisma as never), undefined, attachSqlFake(prisma as never) as never);
     await expect(
       svc.convertForOrder('01712345678', 'order-1', 60000, 'placed'),
     ).resolves.toEqual({ converted: false, reason: 'trigger_mismatch' });
@@ -251,7 +253,7 @@ describe('ReferralsService.convertForOrder (auto-issuance hook)', () => {
     prisma.referralLead.findFirst.mockResolvedValue(pendingLead);
     prisma.referralLead.update.mockResolvedValue({ ...pendingLead, status: 'converted' });
     prisma.referral.findFirst.mockResolvedValue({ totalReward: '0.00' });
-    const svc = new ReferralsService(prisma as never);
+    const svc = new ReferralsService(attachSqlFake(prisma as never), undefined, attachSqlFake(prisma as never) as never);
     await expect(
       svc.convertForOrder('01712345678', 'order-1', 60000, 'delivered'),
     ).resolves.toEqual({ converted: false, reason: 'trigger_mismatch' });
@@ -263,7 +265,7 @@ describe('ReferralsService.convertForOrder (auto-issuance hook)', () => {
   it('no-ops when the tenant lacks storefront_referral', async () => {
     const prisma = makePrisma();
     const flags = { canUse: jest.fn().mockReturnValue(false) };
-    const svc = new ReferralsService(prisma as never, flags as never);
+    const svc = new ReferralsService(attachSqlFake(prisma as never), flags as never, attachSqlFake(prisma as never) as never);
     await expect(
       svc.convertForOrder('01712345678', 'order-1', 60000, 'delivered'),
     ).resolves.toEqual({ converted: false, reason: 'feature_disabled' });
@@ -276,7 +278,7 @@ describe('ReferralsService.convertForOrder (auto-issuance hook)', () => {
     prisma.systemSetting.findFirst.mockResolvedValue({
       value: JSON.stringify({ enabled: false, rewardAmountPoisha: 10000 }),
     });
-    const svc = new ReferralsService(prisma as never);
+    const svc = new ReferralsService(attachSqlFake(prisma as never), undefined, attachSqlFake(prisma as never) as never);
     await expect(
       svc.convertForOrder('01712345678', 'order-1', 60000, 'delivered'),
     ).resolves.toEqual({ converted: false, reason: 'program_disabled' });
@@ -285,7 +287,7 @@ describe('ReferralsService.convertForOrder (auto-issuance hook)', () => {
     prisma2.referralLead.findFirst.mockResolvedValue({
       ...pendingLead, referral: { isActive: false },
     });
-    const svc2 = new ReferralsService(prisma2 as never);
+    const svc2 = new ReferralsService(attachSqlFake(prisma2 as never), undefined, attachSqlFake(prisma2 as never) as never);
     await expect(
       svc2.convertForOrder('01712345678', 'order-1', 60000, 'delivered'),
     ).resolves.toEqual({ converted: false, reason: 'code_inactive' });
@@ -294,7 +296,7 @@ describe('ReferralsService.convertForOrder (auto-issuance hook)', () => {
 
   it('settings default rewardTrigger to delivered for legacy rows', async () => {
     const prisma = makePrisma();
-    const svc = new ReferralsService(prisma as never);
+    const svc = new ReferralsService(attachSqlFake(prisma as never), undefined, attachSqlFake(prisma as never) as never);
     await expect(svc.getSettings()).resolves.toMatchObject({
       rewardTrigger: 'delivered',
     });

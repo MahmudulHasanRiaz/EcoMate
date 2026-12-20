@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { ShiftService } from '../hr-shifts.service';
@@ -103,16 +105,7 @@ const outcome = async (p: Promise<{ id: string }>): Promise<string> => {
 };
 
 describe('packet55-B employee-existence selector', () => {
-  it('flag OFF / unwired flags = Prisma (null), even in context', () => {
-    const { database } = makeDatabase('emp-1');
-    const repo = new HrShiftsEmployeeExistenceDrizzleRepository(
-      database as never,
-    );
-    runWithTenant({ tenantId: TENANT, slug: 't' }, () => {
-      expect(selectHrShiftsEmployeeExistence(flags(false), repo)).toBeNull();
-      expect(selectHrShiftsEmployeeExistence(undefined, repo)).toBeNull();
-    });
-  });
+
 
   it('context-less stays Prisma even with flag ON', () => {
     const { database } = makeDatabase('emp-1');

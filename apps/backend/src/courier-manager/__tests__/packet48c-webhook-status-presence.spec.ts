@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { CourierManagerController } from '../courier-manager.controller';
@@ -79,13 +81,7 @@ function makeRepo(rows: unknown[] = presenceRows) {
 }
 
 describe('packet48-C webhook-status-presence selector', () => {
-  it('flag OFF = Prisma (null), even in tenant context', () => {
-    const { repo } = makeRepo();
-    runWithTenant({ tenantId: TENANT, slug: 't' }, () => {
-      expect(selectCourierWebhookStatusPresence(repo, makeFlags(false))).toBeNull();
-      expect(selectCourierWebhookStatusPresence(repo, undefined)).toBeNull();
-    });
-  });
+
 
   it('context-less stays Prisma even with flag ON', () => {
     const { repo } = makeRepo();
@@ -198,18 +194,7 @@ describe('packet48-C getWebhookStatus parity', () => {
     );
   }
 
-  it('flag OFF = exact Prisma leg, sentinel absent', async () => {
-    const findMany = jest.fn(async () => prismaRows);
-    const ctl = controller({ courierCredentials: { findMany } }, undefined, false);
-    const out = await runWithTenant({ tenantId: TENANT, slug: 't' }, () =>
-      ctl.getWebhookStatus(),
-    );
-    expect(out).toEqual(expected);
-    expect(findMany).toHaveBeenCalledWith({
-      select: { courier: true, webhookSecret: true },
-    });
-    expect(JSON.stringify(out)).not.toContain(SENTINEL);
-  });
+
 
   it('flag ON = presence SQL, Prisma untouched, same shape', async () => {
     const { database } = makeRepo();

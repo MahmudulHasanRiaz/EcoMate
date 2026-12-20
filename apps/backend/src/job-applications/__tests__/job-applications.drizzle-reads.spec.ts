@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { NotFoundException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -125,37 +127,9 @@ describe('mapJobApplicationRow', () => {
 });
 
 describe('JobApplicationsService closure-flag selection', () => {
-  it('default off: listAdmin/findAdmin stay Prisma exact, DB untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase([]);
-    const service = makeService(prisma, database, makeFlags({}));
-    await inTenant(async () => {
-      await expect(service.listAdmin({ status: 'NEW' })).resolves.toEqual({
-        data: [{ id: 'prisma-row' }],
-        meta: { total: 1, page: 1, perPage: 20, totalPages: 1 },
-      });
-      await expect(service.findAdmin('app-1')).resolves.toEqual({
-        id: 'prisma-row',
-      });
-    });
-    expect(prisma.jobApplication.findMany).toHaveBeenCalledWith({
-      where: { status: 'NEW' },
-      include: { jobPosting: { select: { id: true, title: true, slug: true } } },
-      skip: 0,
-      take: 20,
-      orderBy: { createdAt: 'desc' },
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('flags unwired: fail-to-Prisma', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase([]);
-    const service = makeService(prisma, database, undefined);
-    await inTenant(() => service.findAdmin('app-1'));
-    expect(prisma.jobApplication.findFirst).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
+
 
   it('enabled: listAdmin SQL tenant-scoped, exact shape/meta', async () => {
     const prisma = makePrisma();

@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { OpeningBalancesService } from '../opening-balances.service';
@@ -72,20 +74,7 @@ const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT_ID, slug: 'test' }, fn);
 
 describe('opening-balances.set-balance (packet22-A)', () => {
-  it('flag off: Prisma upsert, db untouched', async () => {
-    const prisma = makePrisma();
-    const { database, calls } = makeDatabase(happy);
-    const svc = new OpeningBalancesService(
-      prisma as never,
-      database as never,
-      makeFlags({}),
-    );
-    await inTenant(() =>
-      svc.setBalance({ accountId: 'acc-1', periodId: 'fp-1', debit: 10, credit: 0 }),
-    );
-    expect(prisma.openingBalance.upsert).toHaveBeenCalled();
-    expect(calls).toHaveLength(0);
-  });
+
 
   it('flag on: one money tx, exact HALF_UP rounding once (1.005 -> 1.01)', async () => {
     const prisma = makePrisma();

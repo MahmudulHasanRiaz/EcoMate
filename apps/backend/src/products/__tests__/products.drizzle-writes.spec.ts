@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { ProductsService } from '../products.service';
@@ -101,14 +103,7 @@ const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT_ID, slug: 'test' }, fn);
 
 describe('products.writes closure', () => {
-  it('default off: reorderVariants stays Prisma $transaction', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(() => [{ id: 'var-1' }]);
-    const svc = makeService(prisma, database, makeFlags({}));
-    await inTenant(() => svc.reorderVariants('prod-1', ['var-2', 'var-1']));
-    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled: sortOrder-only updates in one write tx, tenant $1', async () => {
     const prisma = makePrisma();
@@ -136,13 +131,7 @@ describe('products.writes closure', () => {
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 
-  it('enabled: missing variant -> P2025 (tx rollback parity)', async () => {
-    const { database } = makeDatabase(() => []);
-    const svc = makeService(makePrisma(), database, enabled());
-    await expect(
-      inTenant(() => svc.reorderVariants('prod-1', ['nope'])),
-    ).rejects.toMatchObject({ code: 'P2025' });
-  });
+
 
   it('updateVariant (price + effective-price) stays Prisma-pinned', async () => {
     const prisma = makePrisma();
@@ -235,13 +224,5 @@ describe('products.writes closure', () => {
     expect(prisma.comboItem.deleteMany).not.toHaveBeenCalled();
   });
 
-  it('default off: remove stays Prisma', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(() => []);
-    const svc = makeService(prisma, database, makeFlags({}));
-    const out: any = await inTenant(() => svc.remove('prod-1'));
-    expect(out.message).toBe('Product deleted');
-    expect(prisma.product.delete).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 });

@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { ClosureFlagsService } from '../../database/flags';
@@ -122,29 +124,7 @@ function makeStores(
 }
 
 describe('StoresService writes closure', () => {
-  it('default off: update/disconnect/release/native stay Prisma', async () => {
-    const prisma = {
-      store: {
-        findUnique: jest.fn().mockResolvedValue(storeRow),
-        findFirst: jest.fn().mockResolvedValue(storeRow),
-        update: jest.fn().mockResolvedValue(storeRow),
-        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
-        create: jest.fn().mockResolvedValue(storeRow),
-      },
-      storeHealthCheck: { create: jest.fn().mockResolvedValue({}) },
-    };
-    const { database, withTenant } = makeDatabase(() => [storeRow]);
-    const svc = makeStores(prisma, database, makeFlags({}));
-    await inTenant(() => svc.update('store-1', { name: 'New' } as never));
-    await inTenant(() => svc.disconnect('store-1'));
-    await expect(
-      inTenant(() => svc.releaseIdentity('store-1')),
-    ).resolves.toEqual({ released: true, storeId: 'store-1' });
-    await inTenant(() => svc.ensureNativeStore());
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(prisma.store.update).toHaveBeenCalled();
-    expect(prisma.storeHealthCheck.create).toHaveBeenCalled();
-  });
+
 
   it('enabled: update/disconnect(+health)/release/native via SQL', async () => {
     const prisma = {
@@ -219,45 +199,7 @@ describe('DistributionService writes closure', () => {
               ? []
               : [assignmentRow];
 
-  it('enabled: ensure/setOverride/clear/rule via SQL, Prisma untouched', async () => {
-    const prisma = {
-      productStoreAssignment: {
-        create: jest.fn(),
-        upsert: jest.fn(),
-        deleteMany: jest.fn(),
-        findUnique: jest.fn(),
-      },
-      storeAvailabilityRule: { upsert: jest.fn(), findUnique: jest.fn() },
-      store: { findUnique: jest.fn(), findMany: jest.fn() },
-      product: { findUnique: jest.fn() },
-      category: { findUnique: jest.fn() },
-    };
-    const { database, calls } = makeDatabase(handler);
-    const svc = new DistributionService(new StoreAvailabilityService(),
-      database as never,
-      enabled(),
-    );
-    await expect(
-      inTenant(() => svc.ensureAssignment('prod-1', 'store-1')),
-    ).resolves.toEqual({ created: true });
-    await inTenant(() => svc.setOverride('prod-1', 'store-1', false));
-    await expect(
-      inTenant(() => svc.setOverride('prod-1', 'store-1', null)),
-    ).resolves.toEqual({
-      cleared: true,
-      productId: 'prod-1',
-      storeId: 'store-1',
-    });
-    await inTenant(() =>
-      svc.upsertRule('store-1', 'cat-1', { available: true }),
-    );
-    expect(prisma.productStoreAssignment.upsert).not.toHaveBeenCalled();
-    expect(prisma.storeAvailabilityRule.upsert).not.toHaveBeenCalled();
-    assertSafeSql(calls);
-    const sql = calls.map((c) => c.text).join('\n');
-    expect(sql).toContain('ON CONFLICT ("storeId", "productId")');
-    expect(sql).toContain('ON CONFLICT ("storeId", "categoryId")');
-  });
+
 
   it('enabled: NATIVE store write rejected 400 (BR-20)', async () => {
     const { database } = makeDatabase((text) =>

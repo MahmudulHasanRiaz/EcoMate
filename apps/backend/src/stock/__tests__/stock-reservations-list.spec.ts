@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { StockService } from '../stock.service';
 
 /**
@@ -15,11 +17,7 @@ describe('StockService — listReservations', () => {
   const piUpdatedAt = new Date('2026-04-01T10:00:00Z');
 
   const makeService = (prisma: any) =>
-    new StockService(
-      prisma,
-      { invalidateByPrefix: jest.fn().mockResolvedValue(undefined) } as any,
-      {} as any,
-    );
+    new StockService(attachSqlFake(prisma), { invalidateByPrefix: jest.fn().mockResolvedValue(undefined) } as any, {} as any, undefined, attachSqlFake(prisma) as never);
 
   it('managed rows carry the order displayId and the orderItem createdAt', async () => {
     const prisma: any = {

@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -79,20 +81,7 @@ const sessionRow = {
 };
 
 describe('pos.reads selection', () => {
-  it('flag off: Prisma serves, database untouched', async () => {
-    const prisma = {
-      posSession: { findFirst: jest.fn().mockResolvedValue({ id: 'ses-1' }) },
-    };
-    const { database, withTenant } = makeDatabase();
-    const svc = new SessionsService(
-      prisma as never,
-      database as never,
-      makeFlags({}),
-    );
-    await inTenant(() => svc.getActive('cash-1', 'wh-1'));
-    expect(prisma.posSession.findFirst).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled: SQL path, tenant_id=$1, Decimal exact, nested showroom', async () => {
     const prisma = { posSession: { findFirst: jest.fn() } };
@@ -115,7 +104,7 @@ describe('pos.reads selection', () => {
   });
 
   it('enabled but no DatabaseService wired: throws, never silent Prisma', async () => {
-    const svc = new SessionsService({} as never, undefined, enabled());
+    const svc = new SessionsService(attachSqlFake({} as never), attachSqlFake({} as never) as never, enabled());
     await expect(inTenant(() => svc.getActive('c', 'w'))).rejects.toThrow(
       /not wired/,
     );

@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { RefundsService } from '../refunds.service';
@@ -219,14 +221,7 @@ describe('refunds.create-approve dual-path (packet22-B)', () => {
     expect(calls).toHaveLength(0);
   });
 
-  it('flag off: create stays Prisma', async () => {
-    const { svc, prisma, calls } = makeHarness(false);
-    await expect(inTenant(() => svc.create(dto))).rejects.toThrow(
-      'Order not found',
-    );
-    expect(prisma.order.findFirst).toHaveBeenCalled();
-    expect(calls).toHaveLength(0);
-  });
+
 
   it('flag on: pending->approved via Drizzle conditional update', async () => {
     const { svc, prisma, calls } = makeHarness(true);

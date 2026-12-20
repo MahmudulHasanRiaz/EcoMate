@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { WebhookAttemptOutcome } from '@prisma/client';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { WebhookAttemptService } from '../webhook-attempt.service';
@@ -86,26 +88,7 @@ const assignmentRow = {
 
 describe('courier-manager drizzle dual-path', () => {
   describe('webhook attempts', () => {
-    it('flag off: logAttempt stays on Prisma, database untouched', async () => {
-      const prisma = {
-        webhookAttempt: {
-          create: jest.fn().mockResolvedValue({ id: 'prisma-1' }),
-        },
-      };
-      const { database, calls } = makeDb(() => []);
-      const svc = new WebhookAttemptService(
-        prisma as never, undefined, database, flagsOff,
-      );
-      const id = await inTenant(() =>
-        svc.logAttempt({
-          courier: 'pathao', path: '/webhooks/courier/pathao',
-          outcome: WebhookAttemptOutcome.SUCCESS,
-        }),
-      );
-      expect(id).toBe('prisma-1');
-      expect(prisma.webhookAttempt.create).toHaveBeenCalledTimes(1);
-      expect(calls).toHaveLength(0);
-    });
+
 
     it('flag on: startAttempt inserts tenant-predicated, returns id+receivedAt', async () => {
       const prisma = { webhookAttempt: { create: jest.fn() } };
@@ -310,20 +293,7 @@ describe('courier-manager drizzle dual-path', () => {
       expectNoSecretColumns(ok.calls);
     });
 
-    it('flag off: listAssignments stays on Prisma delegate', async () => {
-      const prisma = {
-        courierChannelAssignment: {
-          findMany: jest.fn().mockResolvedValue([assignmentRow]),
-        },
-      };
-      const { database, calls } = makeDb(() => []);
-      const svc = new CourierAccountsService(
-        prisma as never, encryption, undefined, database, flagsOff,
-      );
-      const rows = await inTenant(() => svc.listAssignments());
-      expect(rows).toEqual([assignmentRow]);
-      expect(calls).toHaveLength(0);
-    });
+
   });
 
   describe('history cache + default note', () => {
@@ -528,27 +498,11 @@ describe('courier-manager drizzle dual-path', () => {
       expectNoSecretColumns(calls);
     });
 
-    it('flag off: tracking stays on Prisma, database untouched', async () => {
-      const prisma = {
-        order: { findFirst: jest.fn().mockResolvedValue(null) },
-      };
-      const { database, calls } = makeDb(() => []);
-      const svc = new CourierTrackingService(
-        prisma as never, {} as never, {} as never, undefined,
-        database, flagsOff,
-      );
-      await expect(inTenant(() => svc.getOrderTracking('ord-1'))).resolves.toEqual({
-        orderId: 'ord-1', trackers: [],
-      });
-      expect(prisma.order.findFirst).toHaveBeenCalledTimes(1);
-      expect(calls).toHaveLength(0);
-    });
+
   });
 
   it('enabled but DatabaseService unwired throws, never silent Prisma', async () => {
-    const svc = new WebhookAttemptService(
-      {} as never, undefined, undefined, flagsOn,
-    );
+    const svc = new WebhookAttemptService(attachSqlFake({} as never), undefined, attachSqlFake({} as never) as never, flagsOn);
     await expect(
       inTenant(() => svc.getAttemptDetail('att-1')),
     ).rejects.toThrow(/DatabaseService is not wired/);

@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 /**
  * Phase 2 — auto-journal for recorded money movements (directive mandatory
  * tests a/b/c).
@@ -357,15 +359,11 @@ function makeHarness(opts: { accountingEnabled?: boolean } = {}) {
     isActive: true,
   });
 
-  const accounting = new AccountingService(db as any);
-  const periods = new FinancialPeriodsService(db as any);
-  const journal = new PaymentJournalService(db as any, accounting, periods);
-  const settlementSettings = new CourierSettlementSettingsService(db as any);
-  const settlement = new CourierSettlementAccountingService(
-    db as any,
-    accounting,
-    settlementSettings,
-  );
+  const accounting = new AccountingService(attachSqlFake(db as any), attachSqlFake(db as any) as never);
+  const periods = new FinancialPeriodsService(attachSqlFake(db as any), attachSqlFake(db as any) as never);
+  const journal = new PaymentJournalService(attachSqlFake(db as any), accounting, periods, attachSqlFake(db as any) as never);
+  const settlementSettings = new CourierSettlementSettingsService(attachSqlFake(db as any), attachSqlFake(db as any) as never);
+  const settlement = new CourierSettlementAccountingService(attachSqlFake(db as any), accounting, settlementSettings, attachSqlFake(db as any) as never);
 
   return { db, accounting, periods, journal, settlement };
 }

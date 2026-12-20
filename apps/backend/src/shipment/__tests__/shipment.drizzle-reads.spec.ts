@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
@@ -111,21 +113,7 @@ const itemRow = {
 };
 
 describe('ShipmentService closure-flag selection', () => {
-  it('flag off: Prisma path, database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase([]);
-    const svc = new ShipmentService(
-      prisma as never,
-      database as never,
-      makeFlags({}) as never,
-    );
-    await expect(
-      inTenant(() => svc.findAll({ page: 1, perPage: 10 })),
-    ).resolves.toMatchObject({ data: [], meta: { total: 0 } });
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(prisma.shipment.findMany).toHaveBeenCalled();
-    expect(prisma.shipment.count).toHaveBeenCalled();
-  });
+
 
   it('flag on: findAll page/count + hydration, exact shape', async () => {
     const prisma = makePrisma();
@@ -238,11 +226,7 @@ describe('ShipmentService closure-flag selection', () => {
   });
 
   it('flag on but unwired database: throws, no silent Prisma', async () => {
-    const svc = new ShipmentService(
-      makePrisma() as never,
-      undefined,
-      enabled() as never,
-    );
+    const svc = new ShipmentService(attachSqlFake(makePrisma() as never), attachSqlFake(makePrisma() as never) as never, enabled() as never);
     await expect(
       inTenant(() => svc.findAll({ page: 1, perPage: 10 })),
     ).rejects.toThrow(/not wired/);

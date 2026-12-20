@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { BadRequestException } from '@nestjs/common';
 import { DashboardQueryService } from '../services/dashboard-query.service';
 import { getTenantContext } from '../../tenancy/tenant-context';
@@ -16,7 +18,7 @@ describe('DashboardQueryService — retention policy bounds', () => {
   const prisma: any = {
     securityRetentionPolicy: { upsert: jest.fn() },
   };
-  const service = new DashboardQueryService(prisma);
+  const service = new DashboardQueryService(attachSqlFake(prisma), attachSqlFake(prisma) as never);
 
   beforeEach(() => {
     jest.clearAllMocks();

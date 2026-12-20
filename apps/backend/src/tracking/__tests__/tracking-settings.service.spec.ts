@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ConfigService } from '@nestjs/config';
 import { TrackingSettingsService } from '../tracking-settings.service';
 import { TrackingNormalizer } from '../tracking.normalizer';
@@ -7,7 +9,7 @@ describe('TrackingSettingsService', () => {
   const prisma = { systemSetting: { findFirst } } as any;
   const config = new ConfigService();
 
-  const service = new TrackingSettingsService(prisma, config);
+  const service = new TrackingSettingsService(attachSqlFake(prisma), config, undefined, attachSqlFake(prisma) as never);
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -323,9 +325,9 @@ describe('TrackingSettingsService', () => {
     });
 
     it('entitlement gate hides unentitled platforms', async () => {
-      const gated = new TrackingSettingsService(prisma, config, {
+      const gated = new TrackingSettingsService(attachSqlFake(prisma), config, {
         canUse: (key: string) => key === 'integration_ga4',
-      } as any);
+      } as any, attachSqlFake(prisma) as never);
       useSettings({
         tracking_ga4_enabled: 'true',
         tracking_ga4_measurement_id: 'G-TENANT123',

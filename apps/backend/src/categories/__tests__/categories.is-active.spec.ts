@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { CategoriesController } from '../categories.controller';
 import { CategoriesService } from '../categories.service';
 
@@ -49,12 +51,7 @@ function makeService() {
     invalidateByPrefix: jest.fn(async () => undefined),
   };
   const mediaResolver = { resolve: jest.fn(async () => ({})) };
-  const svc = new CategoriesService(
-    prisma as any,
-    {} as any,
-    mediaResolver as any,
-    cache as any,
-  );
+  const svc = new CategoriesService(attachSqlFake(prisma as any), {} as any, mediaResolver as any, cache as any, attachSqlFake(prisma as any) as never);
   return { svc, prisma, cache };
 }
 

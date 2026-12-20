@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 import * as fs from 'fs';
 import * as path from 'path';
 import { ClosureFlagsService } from '../../flags';
@@ -200,7 +202,7 @@ describe('packet51-G service wiring (Prisma live truth)', () => {
 
     for (const mode of ['off', 'killed'] as const) {
       const shadow = shadowFor('accounting.reads', mode);
-      const svc = new AccountingService(prisma, undefined, flagsOff(), shadow);
+      const svc = new AccountingService(attachSqlFake(prisma), attachSqlFake(prisma) as never, flagsOff(), shadow);
       const repo = {
         listEntries: jest.fn(async () => ({ data: [row], total: 1 })),
         getEntry: jest.fn(async () => row),
@@ -217,12 +219,7 @@ describe('packet51-G service wiring (Prisma live truth)', () => {
     }
 
     const shadowOn = shadowFor('accounting.reads', 'on');
-    const svcPublic = new AccountingService(
-      prisma,
-      undefined,
-      flagsOff(),
-      shadowOn,
-    );
+    const svcPublic = new AccountingService(attachSqlFake(prisma), attachSqlFake(prisma) as never, flagsOff(), shadowOn);
     const repoPublic = {
       listEntries: jest.fn(async () => ({ data: [row], total: 1 })),
     };
@@ -233,7 +230,7 @@ describe('packet51-G service wiring (Prisma live truth)', () => {
 
     const events: unknown[] = [];
     const shadow = shadowFor('accounting.reads', 'on', (e) => events.push(e));
-    const svc = new AccountingService(prisma, undefined, flagsOff(), shadow);
+    const svc = new AccountingService(attachSqlFake(prisma), attachSqlFake(prisma) as never, flagsOff(), shadow);
     const repo = {
       listEntries: jest.fn(async () => ({ data: [row], total: 1 })),
       getEntry: jest.fn(async () => row),

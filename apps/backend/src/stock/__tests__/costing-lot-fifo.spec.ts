@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { CostingLotService, CostingLotShortfallError } from '../costing-lot.service';
 
 /**
@@ -17,7 +19,7 @@ describe('CostingLotService — FIFO consumption integrity', () => {
   const prisma: any = {
     $queryRawUnsafe: jest.fn(),
   };
-  const service = new CostingLotService(prisma);
+  const service = new CostingLotService(attachSqlFake(prisma), attachSqlFake(prisma) as never);
 
   const baseParams = {
     productId: 'p1',

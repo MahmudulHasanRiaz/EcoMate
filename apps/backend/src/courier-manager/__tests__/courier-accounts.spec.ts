@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { CourierAccountsService } from '../courier-accounts.service';
 import { CourierManagerService } from '../courier-manager.service';
 
@@ -93,7 +95,7 @@ const pathaoCreds = (n: string, storeId = '111') => ({
 
 describe('CourierAccountsService — feature gate + package limit', () => {
   it('first account is the default; second needs the feature', async () => {
-    const svc = new CourierAccountsService(makePrisma(), mockEncryption);
+    const svc = new CourierAccountsService(attachSqlFake(makePrisma()), mockEncryption, undefined, attachSqlFake(makePrisma()) as never);
     const a = await svc.createAccount('pathao', {
       label: 'Main',
       credentials: pathaoCreds('a'),
@@ -121,7 +123,7 @@ describe('CourierAccountsService — feature gate + package limit', () => {
       canUse: (k: string) => k === 'multiple_courier_accounts',
       getLimits: () => ({ courier_accounts_per_courier: 2 }),
     };
-    const svc = new CourierAccountsService(prisma, mockEncryption, entitlements);
+    const svc = new CourierAccountsService(attachSqlFake(prisma), mockEncryption, entitlements, attachSqlFake(prisma) as never);
     await svc.createAccount('redx', { label: 'A', credentials: { apiKey: 'k1', shopId: 's1' } });
     await svc.createAccount('redx', { label: 'B', credentials: { apiKey: 'k2' } });
     await expect(
@@ -136,7 +138,7 @@ describe('CourierAccountsService — feature gate + package limit', () => {
 
 describe('CourierAccountsService — default guard', () => {
   it('default delete/disable blocked until another default; sole account may disable', async () => {
-    const svc = new CourierAccountsService(makePrisma(), mockEncryption);
+    const svc = new CourierAccountsService(attachSqlFake(makePrisma()), mockEncryption, undefined, attachSqlFake(makePrisma()) as never);
     const a = await svc.createAccount('steadfast', {
       label: 'A',
       credentials: { apiKey: 'k1', secretKey: 's1' },
@@ -164,7 +166,7 @@ describe('CourierAccountsService — default guard', () => {
   });
 
   it('disabled account cannot become default or take assignments', async () => {
-    const svc = new CourierAccountsService(makePrisma(), mockEncryption);
+    const svc = new CourierAccountsService(attachSqlFake(makePrisma()), mockEncryption, undefined, attachSqlFake(makePrisma()) as never);
     await svc.createAccount('pathao', { label: 'A', credentials: pathaoCreds('a') });
     const b = await svc.createAccount(
       'pathao',
@@ -185,7 +187,7 @@ describe('CourierAccountsService — default guard', () => {
 
 describe('CourierAccountsService — channel assignments', () => {
   it('one channel -> one account: conflict unless explicit replace', async () => {
-    const svc = new CourierAccountsService(makePrisma(), mockEncryption);
+    const svc = new CourierAccountsService(attachSqlFake(makePrisma()), mockEncryption, undefined, attachSqlFake(makePrisma()) as never);
     const a = await svc.createAccount('pathao', { label: 'A', credentials: pathaoCreds('a') });
     const b = await svc.createAccount(
       'pathao',
@@ -249,7 +251,7 @@ describe('CourierAccountsService — channel assignments', () => {
 describe('CourierAccountsService — resolveForOrder', () => {
   async function setup() {
     const prisma = makePrisma();
-    const svc = new CourierAccountsService(prisma, mockEncryption);
+    const svc = new CourierAccountsService(attachSqlFake(prisma), mockEncryption, undefined, attachSqlFake(prisma) as never);
     const a = await svc.createAccount('pathao', {
       label: 'Default A',
       credentials: pathaoCreds('a', '111'),
@@ -272,7 +274,7 @@ describe('CourierAccountsService — resolveForOrder', () => {
       storeId: '55',
       credentials: {},
     });
-    const svc = new CourierAccountsService(prisma, mockEncryption);
+    const svc = new CourierAccountsService(attachSqlFake(prisma), mockEncryption, undefined, attachSqlFake(prisma) as never);
     const legacy = await svc.resolveForOrder('pathao', { channel: 'WEBSITE' });
     expect(legacy).toMatchObject({
       accountId: null,
@@ -385,7 +387,7 @@ describe('CourierAccountsService — resolveForOrder', () => {
 describe('dispatch wiring — channel-resolved account, override ignored, Dispatch tagged', () => {
   it('pathao showroom order books with assigned account + separate store id', async () => {
     const prisma = makePrisma();
-    const accounts = new CourierAccountsService(prisma, mockEncryption);
+    const accounts = new CourierAccountsService(attachSqlFake(prisma), mockEncryption, undefined, attachSqlFake(prisma) as never);
     const a = await accounts.createAccount('pathao', {
       label: 'Default A',
       credentials: pathaoCreds('a', '111'),
@@ -428,12 +430,7 @@ describe('dispatch wiring — channel-resolved account, override ignored, Dispat
     const tokenStore: any = {
       getAccessToken: jest.fn(async () => 'tok'),
     };
-    const mgr = new CourierManagerService(
-      prisma,
-      tokenStore,
-      undefined,
-      accounts as any,
-    );
+    const mgr = new CourierManagerService(attachSqlFake(prisma), tokenStore, undefined, accounts as any, attachSqlFake(prisma) as never);
     const fetchMock = jest.fn(
       async () =>
         new Response(
@@ -488,7 +485,7 @@ describe('CourierAccountsService — channel options', () => {
   it('lists websites (native sentinel first), active showrooms, messaging and call-center entities', async () => {
     const prisma = makePrisma();
     seedChannels(prisma);
-    const svc = new CourierAccountsService(prisma, mockEncryption);
+    const svc = new CourierAccountsService(attachSqlFake(prisma), mockEncryption, undefined, attachSqlFake(prisma) as never);
     const options = await svc.listChannelOptions();
     expect(options).toEqual([
       // NATIVE Store row maps to the 'native' ref dispatch resolution uses.
@@ -501,7 +498,7 @@ describe('CourierAccountsService — channel options', () => {
   });
 
   it('emits the native website option even without a NATIVE Store row', async () => {
-    const svc = new CourierAccountsService(makePrisma(), mockEncryption);
+    const svc = new CourierAccountsService(attachSqlFake(makePrisma()), mockEncryption, undefined, attachSqlFake(makePrisma()) as never);
     const options = await svc.listChannelOptions('pathao');
     expect(options).toEqual([
       { id: 'native', kind: 'website', name: 'Native Website', assignedAccountId: null, assignedAccountName: null, assignmentId: null },
@@ -511,7 +508,7 @@ describe('CourierAccountsService — channel options', () => {
   it('with a courier, annotates that courier’s assignment (id + account name) only', async () => {
     const prisma = makePrisma();
     seedChannels(prisma);
-    const svc = new CourierAccountsService(prisma, mockEncryption);
+    const svc = new CourierAccountsService(attachSqlFake(prisma), mockEncryption, undefined, attachSqlFake(prisma) as never);
     const a = await svc.createAccount('pathao', { label: 'Main', credentials: pathaoCreds('a') });
     const b = await svc.createAccount(
       'pathao',

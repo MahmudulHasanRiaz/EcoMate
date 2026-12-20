@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { JobPostingsService } from '../job-postings.service';
@@ -111,26 +113,7 @@ function makePrisma() {
 }
 const featureFlags = { canUse: jest.fn().mockReturnValue(true) };
 describe('job-postings.writes', () => {
-  it('default off: Prisma, database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(happy);
-    const svc = new JobPostingsService(
-      prisma as never,
-      featureFlags as never,
-      database as never,
-      makeFlags('job-postings.writes', false),
-    );
-    await inTenant(() =>
-      svc.create({
-        title: 'Developer',
-        location: 'Dhaka',
-        description: 'd',
-        departmentId: 'dept-1',
-      }),
-    );
-    expect(prisma.jobPosting.create).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
   it('enabled: create folds dept check + slug probe + include; update folds existence', async () => {
     const { database, calls, options } = makeDatabase(happy);
     const svc = new JobPostingsService(

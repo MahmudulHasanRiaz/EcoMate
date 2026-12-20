@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { ReturnsService } from '../returns.service';
@@ -81,12 +83,7 @@ function makeHarness(on: boolean, current = returnRow()) {
 }
 
 describe('returns.writes dual-path (packet20g)', () => {
-  it('flag off: setReturnTransit stays Prisma', async () => {
-    const { svc, prisma, calls } = makeHarness(false);
-    await inTenant(() => svc.setReturnTransit('ret-1', 'in-transit'));
-    expect(prisma.return.update).toHaveBeenCalledTimes(1);
-    expect(calls).toHaveLength(0);
-  });
+
 
   it('flag on: REQUESTED leg writes status+courierStatus, tenant $1, AS alias', async () => {
     const { svc, prisma, calls } = makeHarness(true);

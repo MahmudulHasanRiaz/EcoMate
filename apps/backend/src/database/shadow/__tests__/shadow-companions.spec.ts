@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 import * as fs from 'fs';
 import * as path from 'path';
 import { CLOSURE_REGISTRY } from '../../flags/closure-flags.registry';

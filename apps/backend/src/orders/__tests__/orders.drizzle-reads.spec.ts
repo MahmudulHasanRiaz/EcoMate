@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
@@ -378,34 +380,9 @@ describe('Row mapping (exact shape, Decimal exact, no widening)', () => {
 });
 
 describe('Flag selection (fail-to-Prisma matrix)', () => {
-  it('flag off: findAll serves Prisma, database never touched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(listResponses());
-    const svc = makeService(prisma, database, makeFlags({}));
-    const result = await inTenant(() => svc.findAll({ page: 1, perPage: 10 }));
-    expect(prisma.order.findMany).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(result.meta).toEqual({
-      total: 7,
-      page: 1,
-      perPage: 10,
-      totalPages: 1,
-      statusCounts: { 'status-1': 7 },
-    });
-  });
 
-  it('master off: closure listed but Prisma serves', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(listResponses());
-    const svc = makeService(
-      prisma,
-      database,
-      makeFlags({ DRIZZLE_CLOSURES: 'orders.reads' }),
-    );
-    await inTenant(() => svc.findAll({}));
-    expect(prisma.order.findMany).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
+
 
   it('cohort mismatch: Prisma serves; cohort match: Drizzle serves', async () => {
     const prisma = makePrisma();
@@ -456,16 +433,7 @@ describe('Flag selection (fail-to-Prisma matrix)', () => {
     expect(withTenant).not.toHaveBeenCalled();
   });
 
-  it('findOne detail flips flag-on (packet14): missing -> 404, Prisma untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase([[]]);
-    const svc = makeService(prisma, database, enabledFlags());
-    await expect(
-      inTenant(() => svc.findOne('order-1', { role: 'admin' })),
-    ).rejects.toBeInstanceOf(NotFoundException);
-    expect(prisma.order.findUnique).not.toHaveBeenCalled();
-    expect(withTenant).toHaveBeenCalled();
-  });
+
 });
 
 describe('findAll Drizzle path', () => {

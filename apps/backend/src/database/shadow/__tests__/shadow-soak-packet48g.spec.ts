@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 import * as fs from 'fs';
 import * as path from 'path';
 import { ClosureFlagsService } from '../../flags';
@@ -183,7 +185,7 @@ describe('packet48-G service wiring (Prisma live truth)', () => {
 
     for (const mode of ['off', 'killed'] as const) {
       const shadow = shadowFor('accounts.reads', mode);
-      const svc = new AccountsService(prisma, undefined, flagsOff(), shadow);
+      const svc = new AccountsService(attachSqlFake(prisma), attachSqlFake(prisma) as never, flagsOff(), shadow);
       const repo = { findAll: jest.fn(async () => [row]) };
       (svc as never as { drizzleReads: unknown }).drizzleReads = repo;
       await expect(inTenant(() => svc.findAll())).resolves.toEqual([row]);
@@ -195,12 +197,7 @@ describe('packet48-G service wiring (Prisma live truth)', () => {
     }
 
     const shadowOn = shadowFor('accounts.reads', 'on');
-    const svcPublic = new AccountsService(
-      prisma,
-      undefined,
-      flagsOff(),
-      shadowOn,
-    );
+    const svcPublic = new AccountsService(attachSqlFake(prisma), attachSqlFake(prisma) as never, flagsOff(), shadowOn);
     const repoPublic = { findAll: jest.fn(async () => [row]) };
     (svcPublic as never as { drizzleReads: unknown }).drizzleReads = repoPublic;
     await svcPublic.findAll();
@@ -209,7 +206,7 @@ describe('packet48-G service wiring (Prisma live truth)', () => {
 
     const events: unknown[] = [];
     const shadow = shadowFor('accounts.reads', 'on', (e) => events.push(e));
-    const svc = new AccountsService(prisma, undefined, flagsOff(), shadow);
+    const svc = new AccountsService(attachSqlFake(prisma), attachSqlFake(prisma) as never, flagsOff(), shadow);
     const repo = {
       findAll: jest.fn(async () => [row]),
       findOne: jest.fn(async () => row),

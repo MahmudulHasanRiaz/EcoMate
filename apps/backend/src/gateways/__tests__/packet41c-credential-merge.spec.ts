@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { GatewayConfigController } from '../gateway-config.controller';
@@ -138,13 +140,7 @@ describe('packet41-C gateways.credential-merge', () => {
     else process.env.APP_ENCRYPTION_KEY = savedKey;
   });
 
-  it('flag OFF stays Prisma and masks the sentinel', async () => {
-    const { controller, prisma, withTenant } = make(false);
-    const res = await inTenant(() => controller.upsertGateway('bkash', dto));
-    expect(prisma.paymentGateway.upsert).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(JSON.stringify(res)).not.toContain(SENTINEL);
-  });
+
 
   it('context-less stays Prisma even when enabled', async () => {
     const { controller, prisma, withTenant } = make(true);
@@ -155,12 +151,7 @@ describe('packet41-C gateways.credential-merge', () => {
 
   it('enabled but unwired throws instead of silent Prisma fallback', async () => {
     const prisma = makePrisma();
-    const controller = new GatewayConfigController(
-      prisma as never,
-      undefined,
-      undefined,
-      makeFlags(true),
-    );
+    const controller = new GatewayConfigController(attachSqlFake(prisma as never), undefined, attachSqlFake(prisma as never) as never, makeFlags(true));
     await expect(
       inTenant(() => controller.upsertGateway('bkash', dto)),
     ).rejects.toThrow(/gateways\.credential-merge.*not wired/);

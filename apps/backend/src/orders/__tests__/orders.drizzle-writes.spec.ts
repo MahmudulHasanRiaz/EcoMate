@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { OrderEditLockService } from '../order-edit-lock.service';
@@ -83,23 +85,7 @@ function makeOrdersService(prisma: unknown, database: unknown, flags: unknown) {
 }
 
 describe('orders.writes closure', () => {
-  it('default off: addNote stays Prisma', async () => {
-    const prisma = {
-      order: {
-        findFirst: jest.fn().mockResolvedValue({
-          id: 'order-1',
-          trashedAt: null,
-          timeline: [],
-        }),
-        update: jest.fn().mockResolvedValue({ id: 'order-1' }),
-      },
-    };
-    const { database, withTenant } = makeDatabase(() => []);
-    const svc = makeOrdersService(prisma, database, makeFlags({}));
-    await inTenant(() => svc.addNote('order-1', 'n', 'private', 'user-1'));
-    expect(prisma.order.update).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled: addNote appends timeline in one write tx, tenant $1', async () => {
     const prisma = { order: { findFirst: jest.fn(), update: jest.fn() } };

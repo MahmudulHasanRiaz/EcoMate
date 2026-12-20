@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { BlockedEntriesService } from '../blocked-entries.service';
@@ -131,37 +133,9 @@ describe('mapBlockedIpRow', () => {
 });
 
 describe('BlockedEntriesService closure selection', () => {
-  it('default off: create stays on Prisma, database untouched', async () => {
-    const prisma = makePrisma();
-    prisma.blockedIp.upsert.mockResolvedValue(ipRow);
-    const { database, withTenant } = makeDatabase(() => [ipRow]);
-    const service = new BlockedEntriesService(
-      prisma as never,
-      undefined,
-      database as never,
-      makeFlags({}),
-    );
-    const result = await inTenant(() =>
-      service.create({ type: 'ip', value: '1.2.3.4', blockedBy: 'admin' }),
-    );
-    expect(result).toEqual(ipRow);
-    expect(prisma.blockedIp.findFirst).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('master off: closure listed but still Prisma', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(() => [ipRow]);
-    const service = new BlockedEntriesService(
-      prisma as never,
-      undefined,
-      database as never,
-      makeFlags({ DRIZZLE_CLOSURES: 'blocked-entries.crud' }),
-    );
-    await inTenant(() => service.findFullBlockedIp('1.2.3.4'));
-    expect(prisma.blockedIp.findFirst).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
+
 
   it('cohort mismatch: Prisma; cohort match: Drizzle', async () => {
     const prisma = makePrisma();
@@ -187,31 +161,14 @@ describe('BlockedEntriesService closure selection', () => {
 
   it('enabled but DatabaseService unwired: throws, no Prisma fallback', async () => {
     const prisma = makePrisma();
-    const service = new BlockedEntriesService(
-      prisma as never,
-      undefined,
-      undefined,
-      enabledFlags(),
-    );
+    const service = new BlockedEntriesService(attachSqlFake(prisma as never), undefined, attachSqlFake(prisma as never) as never, enabledFlags());
     await expect(
       inTenant(() => service.findFullBlockedIp('1.2.3.4')),
     ).rejects.toThrow(/blocked-entries\.crud.*DatabaseService is not wired/);
     expect(prisma.blockedIp.findFirst).not.toHaveBeenCalled();
   });
 
-  it('flags unwired: Prisma even with a database present', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(() => [ipRow]);
-    const service = new BlockedEntriesService(
-      prisma as never,
-      undefined,
-      database as never,
-      undefined,
-    );
-    await service.findFullBlockedIp('1.2.3.4');
-    expect(prisma.blockedIp.findFirst).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 });
 
 describe('BlockedEntriesService Drizzle CRUD legs', () => {

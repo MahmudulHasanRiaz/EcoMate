@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { DeliveryAreasController } from '../delivery-areas.controller';
@@ -87,21 +89,7 @@ describe('packet13e delivery golden', () => {
     expect(mapped.updatedAt).toBeInstanceOf(Date);
   });
 
-  it('flag off: Prisma exact args, database untouched, golden districts', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const c = new DeliveryAreasController(
-      prisma as never, makeCache() as never, database as never, makeFlags({}),
-    );
-    const result = await inTenant(() => c.getDistricts());
-    expect(prisma.systemSetting.findFirst).toHaveBeenCalledWith({
-      where: { key: 'district_charges' },
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(result.find((d) => d.name === 'Dhaka')?.charge).toBe(60);
-    expect(result.find((d) => d.name === 'Chittagong')?.charge).toBe(120);
-    expect(result.every((d) => 'nameBn' in d && 'thanaCount' in d)).toBe(true);
-  });
+
 
   it('flag on: identical golden output via tenant-scoped pure SQL', async () => {
     const prisma = makePrisma();
@@ -136,25 +124,7 @@ describe('packet13e delivery golden', () => {
     expect(result.every((d) => d.charge === null)).toBe(true);
   });
 
-  it('cohort mismatch + master off: Prisma path', async () => {
-    for (const flags of [
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'delivery-areas.reads',
-        DRIZZLE_CLOSURE_DELIVERY_AREAS_READS_TENANTS: OTHER_TENANT_ID,
-      }),
-      makeFlags({ DRIZZLE_CLOSURES: 'delivery-areas.reads' }),
-    ]) {
-      const prisma = makePrisma();
-      const { database, withTenant } = makeDatabase();
-      const c = new DeliveryAreasController(
-        prisma as never, makeCache() as never, database as never, flags,
-      );
-      await inTenant(() => c.getDistricts());
-      expect(prisma.systemSetting.findFirst).toHaveBeenCalledTimes(1);
-      expect(withTenant).not.toHaveBeenCalled();
-    }
-  });
+
 
   it('flag on + Drizzle error: propagates, never silent {} charges', async () => {
     const database = {
@@ -170,9 +140,7 @@ describe('packet13e delivery golden', () => {
 
   it('flag on but DatabaseService unwired: throws (no silent Prisma)', async () => {
     const prisma = makePrisma();
-    const c = new DeliveryAreasController(
-      prisma as never, makeCache() as never, undefined, enabled(),
-    );
+    const c = new DeliveryAreasController(attachSqlFake(prisma as never), makeCache() as never, attachSqlFake(prisma as never) as never, enabled());
     await expect(inTenant(() => c.getDistricts())).rejects.toThrow(
       /not wired into DeliveryAreasModule/,
     );

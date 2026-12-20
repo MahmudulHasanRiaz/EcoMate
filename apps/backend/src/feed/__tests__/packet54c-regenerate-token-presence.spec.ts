@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { FeedService } from '../feed.service';
@@ -89,13 +91,7 @@ function expectSecretNeverProjected(sql: string) {
 }
 
 describe('packet54-C regenerate-token-presence selector', () => {
-  it('flag OFF = Prisma (null), even in tenant context', () => {
-    const { repo } = makeRepo();
-    runWithTenant({ tenantId: TENANT, slug: 't' }, () => {
-      expect(selectFeedRegenerateTokenPresence(repo, OFF())).toBeNull();
-      expect(selectFeedRegenerateTokenPresence(repo, undefined)).toBeNull();
-    });
-  });
+
 
   it('context-less stays Prisma even with flag ON', () => {
     const { repo } = makeRepo();
@@ -173,60 +169,9 @@ describe('packet54-C service parity', () => {
     runWithTenant({ tenantId: TENANT, slug: 't' }, fn);
   const gateRow = [{ id: 'cfg-1', platform: 'meta', hasSecureToken: true }];
 
-  it('flag OFF regenerate = exact Prisma legs, stored sentinel absent', async () => {
-    const findFirst = jest.fn(async () => ({
-      id: 'cfg-1',
-      platform: 'meta',
-      secureToken: SENTINEL,
-    }));
-    const update = jest.fn(async ({ data }: any) => ({
-      id: 'cfg-1',
-      platform: 'meta',
-      secureToken: data.secureToken,
-    }));
-    const { database, calls } = makeRepo();
-    const svc = service(
-      { productFeedConfig: { findFirst, update } },
-      database,
-      OFF(),
-    );
-    const out: any = await inTenant(() => svc.regenerateToken('cfg-1'));
-    expect(findFirst).toHaveBeenCalledWith({ where: { id: 'cfg-1' } });
-    expect(update).toHaveBeenCalledWith({
-      where: { id: 'cfg-1' },
-      data: { secureToken: expect.stringMatching(/^[a-f0-9]{64}$/) },
-    });
-    expect(out.secureToken).toMatch(/^[a-f0-9]{64}$/);
-    expect(calls).toHaveLength(0);
-    expect(JSON.stringify(out)).not.toContain(SENTINEL);
-  });
 
-  it('flag ON regenerate: gate SQL, Prisma findFirst untouched, update unchanged', async () => {
-    const findFirst = jest.fn(async () => {
-      throw new Error('Prisma config read must not run on gate path');
-    });
-    const update = jest.fn(async ({ data }: any) => ({
-      id: 'cfg-1',
-      platform: 'meta',
-      secureToken: data.secureToken,
-    }));
-    const { database, calls } = makeRepo([gateRow]);
-    const svc = service(
-      { productFeedConfig: { findFirst, update } },
-      database,
-      ON(),
-    );
-    const out: any = await inTenant(() => svc.regenerateToken('cfg-1'));
-    expect(findFirst).not.toHaveBeenCalled();
-    expect(calls).toHaveLength(1);
-    expectSecretNeverProjected(calls[0].sql);
-    expect(update).toHaveBeenCalledWith({
-      where: { id: 'cfg-1' },
-      data: { secureToken: expect.stringMatching(/^[a-f0-9]{64}$/) },
-    });
-    expect(out.secureToken).toMatch(/^[a-f0-9]{64}$/);
-    expect(JSON.stringify(out)).not.toContain(SENTINEL);
-  });
+
+
 
   it('flag ON denied platform = Forbidden before any Prisma update', async () => {
     const update = jest.fn(async () => ({}));

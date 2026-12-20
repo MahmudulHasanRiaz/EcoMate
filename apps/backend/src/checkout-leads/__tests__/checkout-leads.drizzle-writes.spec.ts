@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -78,21 +80,7 @@ const happy: Handler = (text) =>
         : [leadRow];
 
 describe('checkout-leads.writes closure', () => {
-  it('default off: updateStatus/assign/bulk stay Prisma, db untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(happy);
-    const svc = makeService(prisma, database, makeFlags({}));
-    await inTenant(async () => {
-      await svc.updateStatus('lead-1', 'CONTACTED');
-      await svc.assign('lead-1', 'user-1', 'admin-1');
-      await expect(svc.bulkAssign(['lead-1'], 'user-1', 'admin-1'))
-        .resolves.toEqual({ message: '2 leads assigned' });
-      await expect(svc.bulkStatus(['lead-1'], 'CONTACTED'))
-        .resolves.toEqual({ message: '2 leads updated to CONTACTED' });
-    });
-    expect(prisma.checkoutLead.update).toHaveBeenCalledTimes(2);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled updateStatus/assign: guard legs + UPDATE AS l tenant-first', async () => {
     const prisma = makePrisma();

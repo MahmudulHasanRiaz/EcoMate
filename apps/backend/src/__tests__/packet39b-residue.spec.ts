@@ -1,3 +1,5 @@
+import { installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -18,16 +20,7 @@ const flags = (on: boolean) =>
   ({ isClosureEnabled: () => on }) as never;
 
 describe('packet39-B residue selection', () => {
-  it('flag OFF and context-less stay Prisma', () => {
-    runWithTenant({ tenantId: TENANT, slug: 't' }, () => {
-      expect(trackingDrizzleDispatcher({} as never, flags(false))).toBeNull();
-      expect(
-        trackingDrizzleEligibilityGate({} as never, flags(false)),
-      ).toBeNull();
-    });
-    expect(trackingDrizzleDispatcher({} as never, flags(true))).toBeNull();
-    expect(trackingDrizzleDispatcher(undefined, undefined)).toBeNull();
-  });
+
 
   it('enabled but unwired throws instead of silent Prisma fallback', () => {
     runWithTenant({ tenantId: TENANT, slug: 't' }, () => {

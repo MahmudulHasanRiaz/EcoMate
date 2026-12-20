@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { REQUIRES_FEATURE_KEY } from '@ecomate/feature-flags';
 import { CourierManagerController } from '../courier-manager.controller';
 
@@ -8,13 +10,7 @@ const createController = () => {
   const svc = {
     bulkCreateSteadfastOrders: jest.fn().mockResolvedValue({ results: [] }),
   };
-  const controller = new CourierManagerController(
-    svc as any,
-    {} as any,
-    prisma as any,
-    {} as any,
-    { reconcileSteadfastReturn: jest.fn() } as any,
-  );
+  const controller = new CourierManagerController(svc as any, {} as any, attachSqlFake(prisma as any), {} as any, { reconcileSteadfastReturn: jest.fn() } as any, undefined, undefined, undefined, attachSqlFake(prisma as any) as never);
   return { controller, prisma, svc };
 };
 
@@ -37,13 +33,7 @@ describe('CourierManagerController', () => {
           create: jest.fn().mockResolvedValue({}),
         },
       };
-      const controller = new CourierManagerController(
-        {} as any,
-        {} as any,
-        prisma as any,
-        {} as any,
-        {} as any,
-      );
+      const controller = new CourierManagerController({} as any, {} as any, attachSqlFake(prisma as any), {} as any, {} as any, undefined, undefined, undefined, attachSqlFake(prisma as any) as never);
       return { controller, prisma };
     };
 

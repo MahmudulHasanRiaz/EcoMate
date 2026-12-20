@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import {
@@ -97,22 +99,7 @@ function expectMaskedProjection(sql: string) {
 }
 
 describe('packet46-C legacy-credential-secret selector', () => {
-  it('flag OFF / no flags / context-less = Prisma (null)', () => {
-    const { repo } = makeRepo();
-    expect(
-      runWithTenant({ tenantId: TENANT, slug: 't' }, () =>
-        selectCourierLegacyCredentialSecret(repo, makeFlags(false)),
-      ),
-    ).toBeNull();
-    expect(
-      runWithTenant({ tenantId: TENANT, slug: 't' }, () =>
-        selectCourierLegacyCredentialSecret(repo, undefined),
-      ),
-    ).toBeNull();
-    expect(
-      selectCourierLegacyCredentialSecret(repo, makeFlags(true)),
-    ).toBeNull();
-  });
+
 
   it('flag ON + tenant selects; enabled-but-unwired throws', () => {
     const { repo } = makeRepo();

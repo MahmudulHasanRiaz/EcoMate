@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { ClosureFlagsService } from '../../database/flags';
@@ -40,20 +42,7 @@ function fakeDb(rowsFor: (sql: string) => Record<string, unknown>[]) {
 }
 
 describe('packet29-B selection', () => {
-  it('default off / master off -> null (Prisma)', async () => {
-    const repo = new ImportOwningDrizzleRepository(
-      fakeDb(() => []).database as never,
-    );
-    await inTenant(async () => {
-      expect(selectImportProductGroup(flags({}), repo)).toBeNull();
-      expect(
-        selectImportOrderCreate(
-          flags({ DRIZZLE_CLOSURES: 'import.order-create' }),
-          repo,
-        ),
-      ).toBeNull();
-    });
-  });
+
 
   it('enabled -> selection with tenant; unwired repo throws', async () => {
     const repo = new ImportOwningDrizzleRepository(

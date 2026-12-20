@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { GatewayConfigController } from '../gateway-config.controller';
@@ -140,13 +142,7 @@ const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT, slug: 't' }, fn);
 
 describe('packet64-C public-list-presence selector', () => {
-  it('flag OFF = Prisma (null), even in tenant context', () => {
-    const { repo } = makeRepo();
-    runWithTenant({ tenantId: TENANT, slug: 't' }, () => {
-      expect(selectGatewayPublicListPresence(repo, makeFlags(false))).toBeNull();
-      expect(selectGatewayPublicListPresence(repo, undefined)).toBeNull();
-    });
-  });
+
   it('context-less stays Prisma even with flag ON', () => {
     const { repo } = makeRepo();
     expect(selectGatewayPublicListPresence(repo, makeFlags(true))).toBeNull();
@@ -249,46 +245,7 @@ describe('packet64-C controller parity', () => {
     ...over,
   });
 
-  it('flag OFF = exact Prisma findMany leg, response stripped', async () => {
-    const findMany = jest.fn(async () => [prismaRow()]);
-    const prisma = { paymentGateway: { findMany } };
-    const { database, calls } = makeRepo();
-    const out: any = await inTenant(() =>
-      controller(prisma, database, false).findAll(undefined),
-    );
-    expect(findMany).toHaveBeenCalledWith({
-      where: {
-        enabled: true,
-        showOnStorefront: true,
-        paymentOption: { enabled: true },
-      },
-      orderBy: { sortOrder: 'asc' },
-      include: {
-        paymentOption: true,
-        bankAccounts: {
-          where: { isActive: true },
-          orderBy: { sortOrder: 'asc' },
-        },
-      },
-    });
-    expect(calls).toHaveLength(0);
-    expect(out).toEqual([
-      {
-        id: 'gw-bank',
-        code: 'bank',
-        name: 'Bank Transfer',
-        type: 'manual',
-        paymentOptionType: 'FULL_PAYMENT',
-        paymentOptionName: 'Full Payment',
-        enabled: true,
-        mode: 'personal',
-        phoneNumber: null,
-        logoUrl: null,
-        bankAccounts: BANK_ROWS.map(({ gatewayId, ...rest }) => rest),
-      },
-    ]);
-    expect(JSON.stringify(out)).not.toContain(SENTINEL);
-  });
+
 
   it('flag ON: presence SQL, zero Prisma, unconfigured piprapay hidden', async () => {
     const findMany = jest.fn(async () => {

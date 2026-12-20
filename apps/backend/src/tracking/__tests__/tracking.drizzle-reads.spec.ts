@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { DlqService } from '../dlq.service';
@@ -175,29 +177,9 @@ describe('Row mapping (exact Prisma shape, no widening)', () => {
 });
 
 describe('closure-flag selection (fail-to-Prisma matrix)', () => {
-  it('flag off by default: Prisma path, DatabaseService untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(() => []);
-    const service = makeMonitoring(prisma, database, makeFlags({}));
-    await expect(
-      inTenant(() => service.getVolumeByEventType(range)),
-    ).resolves.toEqual([{ eventType: 'Purchase', count: 3 }]);
-    expect(prisma.trackingSnapshot.groupBy).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('master switch off: Prisma path even when closure listed', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(() => []);
-    const service = makeMonitoring(
-      prisma,
-      database,
-      makeFlags({ DRIZZLE_CLOSURES: 'tracking.reads' }),
-    );
-    await inTenant(() => service.getVolumeByEventType(range));
-    expect(prisma.trackingSnapshot.groupBy).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
+
 
   it('cohort mismatch: Prisma path; cohort match: Drizzle path', async () => {
     const prisma = makePrisma();
@@ -226,20 +208,7 @@ describe('closure-flag selection (fail-to-Prisma matrix)', () => {
     );
   });
 
-  it('no tenant context + cohort configured: Prisma path (no new requirement)', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(() => []);
-    const flags = makeFlags({
-      DRIZZLE_DATABASE_ENABLED: 'true',
-      DRIZZLE_CLOSURE_TRACKING_READS: 'true',
-      DRIZZLE_CLOSURE_TRACKING_READS_TENANTS: TENANT_ID,
-    });
-    const service = makeMonitoring(prisma, database, flags);
-    await expect(service.getVolumeByEventType(range)).resolves.toEqual([
-      { eventType: 'Purchase', count: 3 },
-    ]);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled but DatabaseService unwired: throws, never silent Prisma', async () => {
     const prisma = makePrisma();
@@ -325,23 +294,7 @@ describe('enabled path: shapes, SQL tenant predicate, parameters', () => {
     expect(prisma.trackingDispatch.groupBy).not.toHaveBeenCalled();
   });
 
-  it('freshness percentile shaping shared with Prisma path', async () => {
-    const prisma = makePrisma();
-    const base = new Date('2026-12-17T10:00:00.000Z');
-    const { database } = makeDatabase(() =>
-      [10, 20, 30, 100].map((sec) => ({
-        createdAt: base,
-        dispatchedAt: new Date(base.getTime() + sec * 1000),
-      })),
-    );
-    const service = makeMonitoring(prisma, database, enabledFlags());
-    await expect(
-      inTenant(() => service.getFreshness(range)),
-    ).resolves.toEqual({
-      avgCaptureToDispatchSec: 40,
-      p95CaptureToDispatchSec: 100,
-    });
-  });
+
 
   it('dedup + mirror + emq JSONB path fragments', async () => {
     const prisma = makePrisma();

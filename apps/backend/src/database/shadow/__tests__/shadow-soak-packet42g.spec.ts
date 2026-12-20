@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 import * as fs from 'fs';
 import * as path from 'path';
 import { ClosureFlagsService } from '../../flags';
@@ -146,7 +148,7 @@ describe('packet42-G service wiring (Prisma live truth)', () => {
 
     for (const mode of ['off', 'killed'] as const) {
       const shadow = shadowFor('brands.reads', mode);
-      const svc = new BrandsService(prisma, undefined, flagsOff(), shadow);
+      const svc = new BrandsService(attachSqlFake(prisma), attachSqlFake(prisma) as never, flagsOff(), shadow);
       const repo = { findAll: jest.fn(async () => rows) };
       (svc as never as { drizzleReads: unknown }).drizzleReads = repo;
       await expect(inTenant(() => svc.findAll())).resolves.toBe(rows);
@@ -159,12 +161,7 @@ describe('packet42-G service wiring (Prisma live truth)', () => {
 
     // Public route, no tenant context: never shadows even when ON.
     const shadowOn = shadowFor('brands.reads', 'on');
-    const svcPublic = new BrandsService(
-      prisma,
-      undefined,
-      flagsOff(),
-      shadowOn,
-    );
+    const svcPublic = new BrandsService(attachSqlFake(prisma), attachSqlFake(prisma) as never, flagsOff(), shadowOn);
     const repoPublic = { findAll: jest.fn(async () => rows) };
     (svcPublic as never as { drizzleReads: unknown }).drizzleReads = repoPublic;
     await expect(svcPublic.findAll()).resolves.toBe(rows);
@@ -174,7 +171,7 @@ describe('packet42-G service wiring (Prisma live truth)', () => {
     // ON + tenant + diff: live result untouched, diff event hashed.
     const events: unknown[] = [];
     const shadow = shadowFor('brands.reads', 'on', (e) => events.push(e));
-    const svc = new BrandsService(prisma, undefined, flagsOff(), shadow);
+    const svc = new BrandsService(attachSqlFake(prisma), attachSqlFake(prisma) as never, flagsOff(), shadow);
     const repo = {
       findAll: jest.fn(async () => [{ id: 'b1', name: 'OTHER-NAME' }]),
     };
@@ -193,12 +190,13 @@ describe('packet42-G service wiring (Prisma live truth)', () => {
   it('attributes/tags/shipping ON: repo compared, OFF: Prisma only', async () => {
     const attrRows = [{ id: 'a1' }];
     const attrShadow = shadowFor('attributes.reads', 'on');
-    const attributes = new AttributesService(
-      { attribute: { findMany: jest.fn(async () => attrRows) } } as never,
+    const attributes = new AttributesService(attachSqlFake({ attribute: { findMany: jest.fn(async () => attrRows) } } as never,
       undefined,
       flagsOff(),
-      attrShadow,
-    );
+      attrShadow,), attachSqlFake({ attribute: { findMany: jest.fn(async () => attrRows) } } as never,
+      undefined,
+      flagsOff(),
+      attrShadow,) as never);
     const attrRepo = { findAll: jest.fn(async () => attrRows) };
     (attributes as never as { drizzleReads: unknown }).drizzleReads = attrRepo;
     await expect(inTenant(() => attributes.findAll())).resolves.toBe(attrRows);
@@ -207,12 +205,13 @@ describe('packet42-G service wiring (Prisma live truth)', () => {
 
     const tagRows = [{ id: 't1' }];
     const tagShadow = shadowFor('tags.reads', 'off');
-    const tags = new TagsService(
-      { tag: { findMany: jest.fn(async () => tagRows) } } as never,
+    const tags = new TagsService(attachSqlFake({ tag: { findMany: jest.fn(async () => tagRows) } } as never,
       undefined,
       flagsOff(),
-      tagShadow,
-    );
+      tagShadow,), attachSqlFake({ tag: { findMany: jest.fn(async () => tagRows) } } as never,
+      undefined,
+      flagsOff(),
+      tagShadow,) as never);
     const tagRepo = { findFacets: jest.fn(async () => tagRows) };
     (tags as never as { drizzleRepo: unknown }).drizzleRepo = tagRepo;
     await expect(inTenant(() => tags.findFacets())).resolves.toBe(tagRows);

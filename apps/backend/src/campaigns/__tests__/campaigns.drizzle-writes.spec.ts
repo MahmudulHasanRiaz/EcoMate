@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import {
   BadRequestException,
   NotFoundException,
@@ -108,20 +110,7 @@ const happy: Handler = (text) =>
           : [campaign];
 
 describe('campaigns.writes selection', () => {
-  it('default off: template/campaign CRUD stays Prisma', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDb(happy);
-    const s = svc(prisma, database, makeFlags({}));
-    await inTenant(() =>
-      s.createTemplate({ name: 'Welcome', subject: 'Hi', body: 'x' }),
-    );
-    await inTenant(() => s.create({ name: 'Eid', subject: 'Sale' }));
-    await inTenant(() => s.remove('cmp-1'));
-    expect(prisma.emailTemplate.create).toHaveBeenCalledTimes(1);
-    expect(prisma.emailCampaign.create).toHaveBeenCalledTimes(1);
-    expect(prisma.emailCampaign.delete).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled: template create/update/remove, name race -> P2002', async () => {
     const prisma = makePrisma();

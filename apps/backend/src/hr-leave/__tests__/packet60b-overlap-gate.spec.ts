@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { HrLeaveService } from '../hr-leave.service';
@@ -191,14 +193,7 @@ const CONFLICT =
   'err:Overlapping leave request already exists for this employee.';
 
 describe('packet60-B overlap-gate selector', () => {
-  it('flag OFF / unwired flags = Prisma (null), even in context', () => {
-    const { database } = makeDatabase();
-    const repo = new HrLeaveOverlapGateDrizzleRepository(database as never);
-    runWithTenant({ tenantId: TENANT, slug: 't' }, () => {
-      expect(selectHrLeaveOverlapGate(flags(false), repo)).toBeNull();
-      expect(selectHrLeaveOverlapGate(undefined, repo)).toBeNull();
-    });
-  });
+
 
   it('context-less stays Prisma even with flag ON', () => {
     const { database } = makeDatabase();

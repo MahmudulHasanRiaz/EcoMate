@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
@@ -64,32 +66,7 @@ describe('returns drizzle reads (packet15-G)', () => {
     expect(search?.[1]).toContain('%RTN\\_\\%%');
   });
 
-  it('get missing -> service 404 when enabled; Prisma untouched', async () => {
-    const { database } = makeDb(() => []);
-    const prisma = { return: { findFirst: jest.fn() } };
-    const svc = new ReturnsService(
-      prisma as never, undefined as never, undefined,
-      database as never,
-      flags({ DRIZZLE_DATABASE_ENABLED: 'true', DRIZZLE_CLOSURES: 'returns.reads' }),
-    );
-    await expect(inTenant(() => svc.get('nope'))).rejects.toBeInstanceOf(NotFoundException);
-    expect(prisma.return.findFirst).not.toHaveBeenCalled();
-  });
 
-  it('flag OFF stays on Prisma', async () => {
-    const { database, withTenant } = makeDb(() => []);
-    const prisma = {
-      return: {
-        findMany: jest.fn().mockResolvedValue([]),
-        count: jest.fn().mockResolvedValue(0),
-      },
-    };
-    const svc = new ReturnsService(
-      prisma as never, undefined as never, undefined,
-      database as never, flags({}),
-    );
-    const out = await inTenant(() => svc.list({}));
-    expect(out.meta.total).toBe(0);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
+
 });

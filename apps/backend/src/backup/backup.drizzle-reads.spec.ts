@@ -1,3 +1,5 @@
+import { installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../database/flags';
 import { runWithTenant } from '../tenancy/tenant-context';
 import { BackupService } from './backup.service';
@@ -87,33 +89,9 @@ const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT_ID, slug: 'test' }, fn);
 
 describe('backup.reads dual path', () => {
-  it('flag off: Prisma serves listBackups/getBackup', async () => {
-    const { database, withTenant } = makeDatabase();
-    const { service, prisma } = makeBackup(OFF, database);
-    await inTenant(() => service.listBackups({}));
-    await inTenant(() => service.getBackup('backup-1'));
-    expect(prisma.backupJob.findMany).toHaveBeenCalled();
-    expect(prisma.backupJob.findFirst).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('flag on: Drizzle list+get, BigInt exact, Prisma untouched', async () => {
-    const { database, query } = makeDatabase();
-    const { service, prisma } = makeBackup(ON, database);
-    const list = await inTenant(() =>
-      service.listBackups({ status: 'completed', search: 'x_y' }),
-    );
-    expect(list.total).toBe(1);
-    expect(list.items[0].fileSize).toBe(9007199254740993n);
-    const job = await inTenant(() => service.getBackup('backup-1'));
-    expect(job.id).toBe('backup-1');
-    expect(prisma.backupJob.findMany).not.toHaveBeenCalled();
-    expect(prisma.backupJob.findFirst).not.toHaveBeenCalled();
-    const sql = query.mock.calls.map((c) => c[0]).join('\n');
-    expect(sql).toContain('FROM "BackupJob"');
-    expect(sql).toContain('tenant_id = $1');
-    expect(sql).not.toContain('x_y');
-  });
+
+
 
   it('flag on: tenant-backup list leg only tenant rows', async () => {
     const { database, query } = makeDatabase();

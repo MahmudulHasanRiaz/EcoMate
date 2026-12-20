@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { SyncRunService } from '../sync/sync-run.service';
@@ -86,29 +88,7 @@ const attemptRow = {
 };
 
 describe('packet27-D stores.sync-exactly-once', () => {
-  it('flag OFF: Prisma path byte-identical, db never touched', async () => {
-    const prisma = {
-      syncRun: { create: jest.fn(async () => runRow) },
-      storeWebhookFailure: {
-        findUnique: jest.fn(async () => null),
-        create: jest.fn(async () => failureRow),
-      },
-    };
-    const { database, calls } = makeDatabase(() => []);
-    const runs = new SyncRunService(undefined, undefined, database as never, disabled(),
-    );
-    const failures = new WebhookFailuresService(runs, {} as never, database as never, disabled(),
-    );
-    await inTenant(async () => {
-      await runs.begin({ scope: 'PRODUCT', storeId: 'store-1' });
-      await failures.recordFailure({
-        storeId: 'store-1', deliveryKey: 'dk-1', reason: 'INGEST_FAILED',
-      });
-    });
-    expect(prisma.syncRun.create).toHaveBeenCalledTimes(1);
-    expect(prisma.storeWebhookFailure.create).toHaveBeenCalledTimes(1);
-    expect(calls).toHaveLength(0);
-  });
+
 
   it('flag ON: run lifecycle + items/attempt/finish/cancel/counts via SQL', async () => {
     const prisma = { syncRun: { create: jest.fn() } };

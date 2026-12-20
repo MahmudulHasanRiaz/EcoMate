@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 /**
  * P7 marketing analytics tests (§2.4 spend-date strictness, §4.3 R7/R8 inputs,
  * §7.1 marketing-date + §8.13/8.14 disclosures).
@@ -294,9 +296,9 @@ function mockPrisma(over: Record<string, any> = {}): any {
 }
 
 function service(prisma: any) {
-  const filters = new AnalyticsFilterService(prisma);
+  const filters = new AnalyticsFilterService(attachSqlFake(prisma), attachSqlFake(prisma) as never);
   const cache: any = { get: jest.fn().mockResolvedValue(undefined), set: jest.fn() };
-  return new AnalyticsMarketingService(prisma, filters, cache);
+  return new AnalyticsMarketingService(attachSqlFake(prisma), filters, cache, attachSqlFake(prisma) as never);
 }
 
 describe('AnalyticsMarketingService fetch wiring', () => {

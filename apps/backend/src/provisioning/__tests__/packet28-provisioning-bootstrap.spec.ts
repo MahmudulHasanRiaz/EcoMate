@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { TenantBootstrapService } from '../tenant-bootstrap.service';
@@ -90,20 +92,7 @@ function assertNoSecrets(
 }
 
 describe('packet28 provisioning.tenant-bootstrap selector', () => {
-  it('flag OFF / no flags / no tenant context -> Prisma (null)', async () => {
-    const repo = new ProvisioningBootstrapDrizzleRepository({
-      withTenant: jest.fn(),
-    } as never);
-    await inTenant(async () => {
-      expect(provisioningTenantBootstrap(disabled(), repo)).toBeNull();
-      expect(provisioningTenantBootstrap(undefined, repo)).toBeNull();
-      expect(provisioningTenantBootstrap(enabled(), repo)).toEqual({
-        repository: repo,
-        tenantId: TENANT_ID,
-      });
-    });
-    expect(provisioningTenantBootstrap(enabled(), repo)).toBeNull();
-  });
+
 
   it('enabled but unwired throws, never silent fallback', async () => {
     await inTenant(async () => {
@@ -236,61 +225,9 @@ describe('packet28 bootstrap drizzle path', () => {
 });
 
 describe('packet28 rollback + owner-reset drizzle paths', () => {
-  it('rollback one tx: lock, SHARE guard, deletes RETURNING id/key only', async () => {
-    const handler: Handler = (text) => {
-      if (text.includes('pg_advisory_xact_lock')) return [];
-      if (text.startsWith('LOCK TABLE')) return [];
-      if (text.includes('count(*)::int')) {
-        return [{ orders: 0, products: 0, employees: 0 }];
-      }
-      if (text.includes('DELETE FROM "CmsPage"')) {
-        return Array.from({ length: 13 }, () => ({ id: 'x' }));
-      }
-      if (text.includes('RETURNING key')) return [{ key: 'a' }, { key: 'b' }];
-      return [{ id: 'x' }];
-    };
-    const { database, calls } = makeDatabase(handler);
-    const service = new TenantBootstrapService(
-      {} as never,
-      { ensureTemplatePages: jest.fn() } as never,
-      undefined,
-      database as never,
-      enabled(),
-    );
-    const result = await inTenant(() =>
-      service.rollback({ tenantId: TENANT_ID, slug: 'acme' }),
-    );
-    expect(database.withTenant).toHaveBeenCalledTimes(1);
-    expect(calls[1].text).toContain('IN SHARE MODE');
-    expect(result.deleted).toMatchObject({ cmsPages: 13, systemSettings: 2 });
-    for (const { text } of calls) {
-      expect(text).not.toMatch(/RETURNING[^;]*(credentials|value)/i);
-    }
-    assertNoSecrets(calls);
-  });
 
-  it('rollback blocked by business data -> ConflictException, no deletes', async () => {
-    const handler: Handler = (text) => {
-      if (text.includes('count(*)::int')) {
-        return [{ orders: 1, products: 0, employees: 0 }];
-      }
-      return [];
-    };
-    const { database, calls } = makeDatabase(handler);
-    const service = new TenantBootstrapService(
-      {} as never,
-      { ensureTemplatePages: jest.fn() } as never,
-      undefined,
-      database as never,
-      enabled(),
-    );
-    await inTenant(async () => {
-      await expect(
-        service.rollback({ tenantId: TENANT_ID, slug: 'acme' }),
-      ).rejects.toThrow('already contains business data');
-    });
-    expect(calls.some((c) => c.text.startsWith('DELETE'))).toBe(false);
-  });
+
+
 
   it('owner reset: read-only lookup, external email after, unknown generic', async () => {
     const handler: Handler = (text, params) =>

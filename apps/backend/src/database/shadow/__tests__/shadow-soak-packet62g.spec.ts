@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 import * as fs from 'fs';
 import * as path from 'path';
 import { ClosureFlagsService } from '../../flags';
@@ -340,8 +342,7 @@ describe('packet62-G service wiring (Prisma live truth)', () => {
       storeId: 'st1',
       showroomId: null,
     };
-    const gate = new TrackingEligibilityGate(
-      { order: { findFirst: jest.fn(async () => row) } } as never,
+    const gate = new TrackingEligibilityGate(attachSqlFake({ order: { findFirst: jest.fn(async () => row) } } as never,
       {
         checkEligibility: jest.fn(async () => ({
           eligible: true,
@@ -353,8 +354,19 @@ describe('packet62-G service wiring (Prisma live truth)', () => {
       } as never,
       undefined,
       flagsOff(),
-      shadow,
-    );
+      shadow,), undefined, attachSqlFake({ order: { findFirst: jest.fn(async () => row) } } as never,
+      {
+        checkEligibility: jest.fn(async () => ({
+          eligible: true,
+          category: 'STORE',
+          configKey: 'k',
+          configValue: true,
+          reason: 'ok',
+        })),
+      } as never,
+      undefined,
+      flagsOff(),
+      shadow,) as never);
     const repo = {
       eligibilityOrder: jest.fn(async () => ({ ...row })),
     };
@@ -383,20 +395,21 @@ describe('packet62-G service wiring (Prisma live truth)', () => {
       _max: { date: d2 },
       _count: { _all: 2 },
     };
-    const svc = new AnalyticsDailyRollupRefreshService(
-      {
+    const svc = new AnalyticsDailyRollupRefreshService(attachSqlFake({
         analyticsDailyRollup: {
           // Unsorted Prisma groupBy: snapshot sorts both legs.
           groupBy: jest.fn(async () => [{ date: d2 }, { date: d1 }]),
-          aggregate: jest.fn(async () => agg),
-        },
+          aggregate: jest.fn(async () => agg)), },
       } as never,
       undefined,
       undefined,
       undefined,
       flagsOff(),
-      shadow,
-    );
+      shadow,, undefined, attachSqlFake({
+        analyticsDailyRollup: {
+          // Unsorted Prisma groupBy: snapshot sorts both legs.
+          groupBy: jest.fn(async () => [{ date: d2 }, { date: d1 }]),
+          aggregate: jest.fn(async () => agg)) as never);
     const repo = {
       rollupCoverage: jest.fn(async () => ({
         grouped: [{ date: d1 }, { date: d2 }],
@@ -481,23 +494,21 @@ describe('packet62-G service wiring (Prisma live truth)', () => {
       events.push(e),
     );
     const add = jest.fn(async () => ({}));
-    const svc = new MediaQueueService(
-      { add } as never,
-      {
+    const svc = new MediaQueueService({ add } as never, attachSqlFake({
         media: {
           findMany: jest
             .fn()
             .mockResolvedValueOnce([{ id: 'm1' }])
             .mockResolvedValueOnce([]),
         },
-      } as never,
-      {} as never,
-      {} as never,
-      undefined,
-      undefined,
-      flagsOff(),
-      shadow,
-    );
+      } as never), {} as never, {} as never, undefined, attachSqlFake({
+        media: {
+          findMany: jest
+            .fn()
+            .mockResolvedValueOnce([{ id: 'm1' }])
+            .mockResolvedValueOnce([]),
+        },
+      } as never) as never, flagsOff(), shadow);
     const repo = {
       uploadedPage: jest
         .fn()

@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { NotFoundException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -73,20 +75,7 @@ const svc = (prisma: any, db: any, flags: any) =>
   new NotificationsService(prisma, emailQueue as never, db, flags);
 
 describe('notifications.writes selection', () => {
-  it('default off: settings CRUD stays Prisma, db untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDb(() => [row]);
-    const s = svc(prisma, database, makeFlags({}));
-    await inTenant(() =>
-      s.createSetting({ channel: 'email', type: 'order_placed' }),
-    );
-    await inTenant(() => s.updateSetting('ns-1', { enabled: false }));
-    await inTenant(() => s.removeSetting('ns-1'));
-    expect(prisma.notificationSetting.upsert).toHaveBeenCalledTimes(1);
-    expect(prisma.notificationSetting.update).toHaveBeenCalledTimes(1);
-    expect(prisma.notificationSetting.delete).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled: upsert ON CONFLICT tenant target, provided-only legs', async () => {
     const prisma = makePrisma();

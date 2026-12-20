@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 import { NotFoundException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { Readable } from 'stream';
@@ -52,9 +54,11 @@ describe('MediaFileController anonymous provider fetch', () => {
   });
 
   const storageWithLocalFile = () => {
-    const service = new StorageService({
+    const service = new StorageService(attachSqlFake({
       systemSetting: { findMany: jest.fn().mockResolvedValue([]) },
-    } as never);
+    } as never), undefined, attachSqlFake({
+      systemSetting: { findMany: jest.fn().mockResolvedValue([]) },
+    } as never) as never);
     const seenTenantIds: Array<string | undefined> = [];
     (service as never as { readStream: unknown }).readStream = jest
       .fn()

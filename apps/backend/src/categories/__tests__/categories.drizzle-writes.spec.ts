@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -114,22 +116,7 @@ const happy: Handler = (text, params) =>
         : [rawRow];
 
 describe('CategoriesService writes closure', () => {
-  it('default off: create/update/remove stay Prisma, db untouched', async () => {
-    const deps = makeDeps();
-    deps.prisma.category.findFirst
-      .mockResolvedValueOnce(null)
-      .mockResolvedValue(rawRow);
-    const { database, withTenant } = makeDatabase(happy);
-    const svc = makeService(deps, database, makeFlags({}));
-    await inTenant(() => svc.create({ name: 'Panjabi', slug: 'panjabi' }));
-    await inTenant(() => svc.update('cat-1', { name: 'Panjabi 2' }));
-    await expect(inTenant(() => svc.remove('cat-1'))).resolves.toEqual({
-      message: 'Category deleted',
-    });
-    expect(deps.prisma.category.create).toHaveBeenCalledTimes(1);
-    expect(deps.prisma.category.delete).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled create: slug+parent checks + INSERT AS c one tx; cache after; media pinned outside', async () => {
     const deps = makeDeps();

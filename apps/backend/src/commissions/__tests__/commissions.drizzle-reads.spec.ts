@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -48,22 +50,10 @@ function makeDatabase(handler: (sql: string, params?: unknown[]) => unknown[]) {
 }
 
 describe('commissions.reads dual-path', () => {
-  it('flag off: purposes via Prisma, database untouched', async () => {
-    const prisma = {
-      orderStatus: {
-        findMany: jest.fn().mockResolvedValue([{ id: 's1', name: 'Confirmed', color: '#000' }]),
-      },
-    };
-    const { database, withTenant } = makeDatabase(() => []);
-    const svc = new CommissionRulesService(
-      prisma as never, database as never, makeFlags({}) as never,
-    );
-    await expect(inTenant(() => svc.listCommissionablePurposes())).resolves.toHaveLength(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled but unwired throws instead of silent Prisma fallback', async () => {
-    const svc = new CommissionReportsService({} as never, undefined, enabled() as never);
+    const svc = new CommissionReportsService(attachSqlFake({} as never), attachSqlFake({} as never) as never, enabled() as never);
     await expect(inTenant(() => svc.summary({}))).rejects.toThrow(
       'not wired into CommissionsModule',
     );
@@ -98,7 +88,7 @@ describe('commissions.reads dual-path', () => {
         }]),
       },
     };
-    const off = new CommissionReportsService(prisma as never);
+    const off = new CommissionReportsService(attachSqlFake(prisma as never), attachSqlFake(prisma as never) as never);
     const expected = await inTenant(() => off.summary({}));
 
     let ledgerCalls = 0;

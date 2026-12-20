@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { PATH_METADATA, METHOD_METADATA } from '@nestjs/common/constants';
 import { RequestMethod } from '@nestjs/common';
 import { CourierManagerService } from '../courier-manager.service';
@@ -89,7 +91,7 @@ describe('CourierManagerService — Task 6 RedX PATCH + doc payload', () => {
       courierDispatchLog: { create: jest.fn().mockResolvedValue({}) },
       systemSetting: { findFirst: jest.fn().mockResolvedValue(null) },
     };
-    service = new CourierManagerService(prisma as any, tokenStore as any);
+    service = new CourierManagerService(attachSqlFake(prisma as any), tokenStore as any, undefined, undefined, attachSqlFake(prisma as any) as never);
     tokenStore.getAccessToken.mockClear();
   });
 

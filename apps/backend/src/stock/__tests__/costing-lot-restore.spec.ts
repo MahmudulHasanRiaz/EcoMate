@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { Prisma } from '@prisma/client';
 import { CostingLotService } from '../costing-lot.service';
 
@@ -49,7 +51,7 @@ describe('CostingLotService — restoreForReturn', () => {
     };
     // consumeFIFO writes through costingLotConsumption.create
     prisma.costingLotConsumption.create = jest.fn().mockResolvedValue({});
-    service = new CostingLotService(prisma);
+    service = new CostingLotService(attachSqlFake(prisma), attachSqlFake(prisma) as never);
   });
 
   const params = (overrides: Record<string, any> = {}) => ({
@@ -172,7 +174,7 @@ describe('CostingLotService — FIFO order tiebreak (item 11)', () => {
           { lotId: null, quantity: null, unitCost: null, needed_count: 0 },
         ]),
     };
-    const service = new CostingLotService(prisma);
+    const service = new CostingLotService(attachSqlFake(prisma), attachSqlFake(prisma) as never);
     jest.spyOn((service as any).logger, 'error').mockImplementation(() => {});
 
     await service.consumeFIFO({

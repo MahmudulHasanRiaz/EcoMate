@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ConflictException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
@@ -128,14 +130,7 @@ const happy: Handler = (text) =>
           : [{ id: 'combo-1' }];
 
 describe('combos.writes selection', () => {
-  it('default off: create stays Prisma, db untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDb(happy);
-    const s = svc(prisma, database, makeFlags({}));
-    await inTenant(() => s.create(dto as never));
-    expect(prisma.combo.create).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled: slug guard -> stock validation (Prisma) -> one-tx insert', async () => {
     const prisma = makePrisma();

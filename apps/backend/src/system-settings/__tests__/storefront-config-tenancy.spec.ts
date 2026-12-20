@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { SystemSettingsController } from '../system-settings.controller';
 import { runWithTenant } from '../../tenancy/tenant-context';
 
@@ -19,16 +21,7 @@ function mockController() {
       .fn()
       .mockReturnValue(['storefront_wishlist', 'admin_combos']),
   };
-  const controller = new SystemSettingsController(
-    prisma as any,
-    {} as any,
-    {} as any,
-    {} as any,
-    cache as any,
-    {} as any,
-    { revalidateStorefront: jest.fn() } as any,
-    entitlements as any,
-  );
+  const controller = new SystemSettingsController(attachSqlFake(prisma as any), {} as any, {} as any, {} as any, cache as any, {} as any, { revalidateStorefront: jest.fn() } as any, entitlements as any, undefined, undefined, undefined, undefined, attachSqlFake(prisma as any) as never);
   return { controller, cache, entitlements };
 }
 

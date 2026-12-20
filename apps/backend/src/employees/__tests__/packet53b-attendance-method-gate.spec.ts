@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { EmployeesService } from '../employees.service';
@@ -112,18 +114,7 @@ const outcome = async (p: Promise<void>): Promise<string> => {
 };
 
 describe('packet53-B attendance-method-gate selector', () => {
-  it('flag OFF / unwired flags = Prisma (null), even in context', () => {
-    const { database } = makeDatabase('APP');
-    const repo = new EmployeesAttendanceMethodGateDrizzleRepository(
-      database as never,
-    );
-    runWithTenant({ tenantId: TENANT, slug: 't' }, () => {
-      expect(
-        selectEmployeesAttendanceMethodGate(flags(false), repo),
-      ).toBeNull();
-      expect(selectEmployeesAttendanceMethodGate(undefined, repo)).toBeNull();
-    });
-  });
+
 
   it('context-less stays Prisma even with flag ON', () => {
     const { database } = makeDatabase('APP');

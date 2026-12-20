@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 import * as nodemailer from 'nodemailer';
 import { OpsAlertsService } from './ops-alerts.service';
 
@@ -83,7 +85,7 @@ describe('OpsAlertsService', () => {
     const prisma = {
       systemSetting: { findMany: jest.fn().mockResolvedValue([]) },
     } as any;
-    const service = new OpsAlertsService(prisma);
+    const service = new OpsAlertsService(attachSqlFake(prisma), undefined, attachSqlFake(prisma) as never);
     const result = await service.sendAlert({
       kind: 'backup-failure',
       subject: 'Backup failed',
@@ -106,7 +108,7 @@ describe('OpsAlertsService', () => {
         ]),
       },
     } as any;
-    const service = new OpsAlertsService(prisma);
+    const service = new OpsAlertsService(attachSqlFake(prisma), undefined, attachSqlFake(prisma) as never);
     const result = await service.sendAlert({
       kind: 'backup-failure',
       subject: 'Backup failed',
@@ -134,7 +136,7 @@ describe('OpsAlertsService', () => {
     const prisma = {
       systemSetting: { findMany: jest.fn() },
     } as any;
-    const service = new OpsAlertsService(prisma);
+    const service = new OpsAlertsService(attachSqlFake(prisma), undefined, attachSqlFake(prisma) as never);
     await service.sendAlert({ kind: 'k', subject: 's', text: 't' });
     expect(prisma.systemSetting.findMany).not.toHaveBeenCalled();
     expect(mockedNodemailer.createTransport).toHaveBeenCalledWith(

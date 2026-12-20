@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import {
   BYTES_PER_GB,
   StorageGaugeService,
@@ -15,7 +17,7 @@ function makeService() {
     storageDailyGauge: { upsert, findMany },
   } as any;
   return {
-    service: new StorageGaugeService(prisma),
+    service: new StorageGaugeService(attachSqlFake(prisma), attachSqlFake(prisma) as never),
     aggregate,
     upsert,
     findMany,

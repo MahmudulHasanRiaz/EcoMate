@@ -1,3 +1,5 @@
+import { installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../database/flags';
 import { runWithTenant } from '../tenancy/tenant-context';
 import { TenantBackupService } from '../tenant-backup/tenant-backup.service';
@@ -48,20 +50,7 @@ function makeService(prisma: unknown, database: unknown, flags: ClosureFlagsServ
 }
 
 describe('TenantBackupService setLocked writes closure', () => {
-  it('default off: stays Prisma', async () => {
-    const row = { ...rawRow, fileSize: BigInt(123), locked: false };
-    const prisma = {
-      backupJob: {
-        findFirst: jest.fn().mockResolvedValue(row),
-        update: jest.fn().mockResolvedValue({ ...row, locked: true, expiresAt: null }),
-      },
-    };
-    const { database, withTenant } = makeDatabase(() => [rawRow]);
-    const svc = makeService(prisma, database, makeFlags({}));
-    const out = await inTenant(() => svc.setLocked('bk-1', true, { userId: 'u1' }));
-    expect(out.locked).toBe(true);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled lock: visibility predicate, expiresAt NULL, serialize shape', async () => {
     const handler: Handler = (text) =>

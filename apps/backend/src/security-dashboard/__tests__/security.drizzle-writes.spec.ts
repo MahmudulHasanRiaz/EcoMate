@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { SecurityEventProcessor } from '../processors/security-event.processor';
@@ -86,19 +88,7 @@ const job = {
 } as never;
 
 describe('security.writes selection', () => {
-  it('default off: processor stays Prisma tx', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(() => []);
-    const proc = new SecurityEventProcessor(
-      prisma,
-      undefined,
-      database as never,
-      makeFlags({}),
-    );
-    await proc.process(job);
-    expect(prisma.securityEvent.create).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled: event + hourly + daily + block in one write tx, tenant $1', async () => {
     const prisma = makePrisma();

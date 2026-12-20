@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 /**
  * Ownership/override + product-sync engine suite — central-commerce §8.3,
  * §8.8, §8.11 Table B, BR-02/BR-03/BR-04/BR-05/BR-09/BR-22/BR-23/BR-26 (P4).
@@ -879,15 +881,7 @@ describe('variant image staleness repair (2026-11-25)', () => {
     const mediaMock: any = {
       syncEntityImages: jest.fn(async () => [NEW_IMG]),
     };
-    const productsSvc = new ProductsService(
-      prisma as any,
-      mediaMock,
-      {} as any,
-      {} as any,
-      {} as any,
-      {} as any,
-      {} as any,
-    );
+    const productsSvc = new ProductsService(attachSqlFake(prisma as any), mediaMock, {} as any, {} as any, {} as any, {} as any, {} as any, undefined, undefined, attachSqlFake(prisma as any) as never);
 
     const mock = fakeWooReal();
     const provider = new WooCommerceProvider(mock.fetch);

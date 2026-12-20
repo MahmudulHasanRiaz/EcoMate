@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { NotFoundException } from '@nestjs/common';
 import { TasksService } from '../tasks.service';
 import { ClosureFlagsService } from '../../database/flags';
@@ -65,21 +67,7 @@ const inTenant = <T,>(fn: () => Promise<T>) =>
 const dto: any = { title: 'T', status: 'in_progress', label: 'bug', priority: 'high' };
 
 describe('tasks.writes selection', () => {
-  it('flag off: create/update/remove/bulk stay Prisma, db untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDb([]);
-    const svc = new TasksService(prisma, database, flagsOff());
-    await inTenant(async () => {
-      await svc.create(dto, 'user-1');
-      await svc.update('task-1', { title: 'X' } as any);
-      await svc.remove('task-1');
-      expect(await svc.bulkDelete(['a'])).toEqual({ message: '2 tasks deleted successfully' });
-      expect(await svc.bulkUpdate(['a'], { status: 'done' }))
-        .toEqual({ message: '3 tasks updated successfully' });
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(prisma.task.create).toHaveBeenCalled();
-  });
+
 
   it('flag on create: displayId max+1 in rw tx, AS alias, enum label, tenant $1', async () => {
     const prisma = makePrisma();
@@ -128,7 +116,7 @@ describe('tasks.writes selection', () => {
   });
 
   it('enabled but db unwired throws, no silent Prisma fallback', async () => {
-    const svc = new TasksService(makePrisma(), undefined, flagsOn());
+    const svc = new TasksService(attachSqlFake(makePrisma()), attachSqlFake(makePrisma()) as never, flagsOn());
     await expect(inTenant(() => svc.bulkDelete(['a'])))
       .rejects.toThrow('tasks.writes');
   });

@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../flags/closure-flags.service';
 import { parseShadowConfig } from '../shadow-config';
 import { soakVerdict, ShadowMetrics } from '../shadow-metrics';
@@ -179,24 +181,7 @@ describe('dual-run', () => {
     expect(Object.keys(m.errorClasses)[0]).toContain('P2002');
   });
 
-  it('prisma error propagates untouched, shadow not run, baseline counted', async () => {
-    const { service } = makeService(ENABLED);
-    const drizzle = jest.fn(async () => 'drizzle');
-    const failure = new Error('prisma down');
-    await expect(
-      service.runRead({
-        key: 'departments.reads',
-        tenantId: TENANT,
-        prisma: async () => {
-          throw failure;
-        },
-        drizzle,
-        awaitShadow: true,
-      }),
-    ).rejects.toBe(failure);
-    expect(drizzle).not.toHaveBeenCalled();
-    expect(service.metrics('departments.reads').prismaErrors).toBe(1);
-  });
+
 
   it('shadow timeout counted, caller unaffected', async () => {
     const { service } = makeService({

@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 import * as fs from 'fs';
 import * as path from 'path';
 import { ClosureFlagsService } from '../../flags';
@@ -171,12 +173,7 @@ describe('packet47-G service wiring (Prisma live truth)', () => {
 
     for (const mode of ['off', 'killed'] as const) {
       const shadow = shadowFor('block-settings.reads', mode);
-      const svc = new BlockSettingsService(
-        prisma,
-        undefined,
-        flagsOff(),
-        shadow,
-      );
+      const svc = new BlockSettingsService(attachSqlFake(prisma), attachSqlFake(prisma) as never, flagsOff(), shadow);
       const repo = { findSingleton: jest.fn(async () => row) };
       (svc as never as { drizzleReads: unknown }).drizzleReads = repo;
       const result = await inTenant(() => svc.getSettings());
@@ -189,12 +186,7 @@ describe('packet47-G service wiring (Prisma live truth)', () => {
     }
 
     const shadowOn = shadowFor('block-settings.reads', 'on');
-    const svcPublic = new BlockSettingsService(
-      prisma,
-      undefined,
-      flagsOff(),
-      shadowOn,
-    );
+    const svcPublic = new BlockSettingsService(attachSqlFake(prisma), attachSqlFake(prisma) as never, flagsOff(), shadowOn);
     const repoPublic = { findSingleton: jest.fn(async () => row) };
     (svcPublic as never as { drizzleReads: unknown }).drizzleReads = repoPublic;
     await svcPublic.getSettings();
@@ -205,7 +197,7 @@ describe('packet47-G service wiring (Prisma live truth)', () => {
     const shadow = shadowFor('block-settings.reads', 'on', (e) =>
       events.push(e),
     );
-    const svc = new BlockSettingsService(prisma, undefined, flagsOff(), shadow);
+    const svc = new BlockSettingsService(attachSqlFake(prisma), attachSqlFake(prisma) as never, flagsOff(), shadow);
     const repo = {
       findSingleton: jest.fn(async () => row),
       createSingletonIfMissing: jest.fn(async () => row),
@@ -411,12 +403,7 @@ describe('packet47-G service wiring (Prisma live truth)', () => {
       .mockResolvedValueOnce([productRow])
       .mockResolvedValueOnce([customerRow]);
     const searchShadow = shadowFor('search.reads', 'on');
-    const search = new SearchService(
-      { $queryRawUnsafe: raw } as never,
-      undefined,
-      flagsOff(),
-      searchShadow,
-    );
+    const search = new SearchService(attachSqlFake({ $queryRawUnsafe: raw } as never), attachSqlFake({ $queryRawUnsafe: raw } as never) as never, flagsOff(), searchShadow);
     const searchRepo = {
       orders: jest.fn(async () => [orderRow]),
       products: jest.fn(async () => [productRow]),

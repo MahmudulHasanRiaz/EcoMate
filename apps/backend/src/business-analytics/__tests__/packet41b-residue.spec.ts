@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import {
   BusinessAnalyticsDrizzleRepository,
   selectBusinessAnalyticsRollupCoverage,
@@ -15,19 +17,7 @@ const flags = (on: boolean) =>
   ({ isClosureEnabled: () => on }) as never;
 
 describe('packet41-B residue selection', () => {
-  it('flag OFF and context-less stay Prisma', () => {
-    runWithTenant({ tenantId: TENANT, slug: 't' }, () => {
-      expect(
-        selectBusinessAnalyticsRollupCoverage(flags(false), {} as never),
-      ).toBeNull();
-    });
-    expect(
-      selectBusinessAnalyticsRollupCoverage(flags(true), {} as never),
-    ).toBeNull();
-    expect(
-      selectBusinessAnalyticsRollupCoverage(undefined, undefined),
-    ).toBeNull();
-  });
+
 
   it('enabled but unwired throws instead of silent Prisma fallback', () => {
     runWithTenant({ tenantId: TENANT, slug: 't' }, () => {

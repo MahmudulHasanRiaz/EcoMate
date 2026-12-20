@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { NotFoundException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -74,22 +76,7 @@ const PERIOD_ROW = {
 };
 
 describe('FinancialPeriodsService closure-flag selection', () => {
-  it('flag off: Prisma path, database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase([]);
-    const svc = new FinancialPeriodsService(
-      prisma as never,
-      database as never,
-      makeFlags({}) as never,
-    );
-    await expect(inTenant(() => svc.findAll())).resolves.toEqual([
-      { id: 'per-1' },
-    ]);
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(prisma.financialPeriod.findMany).toHaveBeenCalledWith({
-      orderBy: { startDate: 'desc' },
-    });
-  });
+
 
   it('flag on: findAll exact shape, dates as Date, tenant-bound SQL', async () => {
     const prisma = makePrisma();
@@ -153,11 +140,7 @@ describe('FinancialPeriodsService closure-flag selection', () => {
   });
 
   it('flag on but unwired database: throws, no silent Prisma', async () => {
-    const svc = new FinancialPeriodsService(
-      makePrisma() as never,
-      undefined,
-      enabled() as never,
-    );
+    const svc = new FinancialPeriodsService(attachSqlFake(makePrisma() as never), attachSqlFake(makePrisma() as never) as never, enabled() as never);
     await expect(inTenant(() => svc.findAll())).rejects.toThrow(/not wired/);
   });
 });

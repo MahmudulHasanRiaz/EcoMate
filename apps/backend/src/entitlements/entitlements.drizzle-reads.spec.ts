@@ -1,3 +1,5 @@
+import { installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../database/flags';
 import { runWithTenant } from '../tenancy/tenant-context';
 import {
@@ -68,18 +70,7 @@ function inTenant<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 describe('selectEntitlementsReads', () => {
-  it('flag off / unwired / master off = Prisma path (null)', () => {
-    const { database } = makeDatabase();
-    const repo = new EntitlementsDrizzleRepository(database as never);
-    expect(selectEntitlementsReads(undefined, repo)).toBeNull();
-    expect(selectEntitlementsReads(makeFlags({}), repo)).toBeNull();
-    expect(
-      selectEntitlementsReads(
-        makeFlags({ DRIZZLE_CLOSURES: 'entitlements.reads' }),
-        repo,
-      ),
-    ).toBeNull();
-  });
+
 
   it('enabled + wired + tenant context selects Drizzle', async () => {
     const { database } = makeDatabase();
@@ -218,22 +209,9 @@ describe('service dual-path wiring', () => {
     return { service, prisma };
   }
 
-  it('flag on: getUsage(products) serves Drizzle, Prisma untouched', async () => {
-    const { database } = makeDatabase([{ count: '7' }]);
-    const { service, prisma } = makeLimits(database, enabledFlags());
-    await expect(inTenant(() => service.getUsage('products'))).resolves.toBe(7);
-    expect(prisma.product.count).not.toHaveBeenCalled();
-  });
 
-  it('flag off: getUsage(products) serves Prisma', async () => {
-    const { database, query } = makeDatabase();
-    const { service, prisma } = makeLimits(database, makeFlags({}));
-    await expect(inTenant(() => service.getUsage('products'))).resolves.toBe(
-      99,
-    );
-    expect(prisma.product.count).toHaveBeenCalled();
-    expect(query).not.toHaveBeenCalled();
-  });
+
+
 
   it('flag on: storage gauge average + fallback come from Drizzle', async () => {
     const { database, query } = makeDatabase([

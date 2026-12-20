@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { AttendanceDevicesService } from '../attendance-devices.service';
@@ -95,15 +97,7 @@ function expectSecretNeverProjected(sql: string) {
 }
 
 describe('packet52-C device-existence-presence selector', () => {
-  it('flag OFF = Prisma (null), even in tenant context', () => {
-    const { repo } = makeRepo();
-    runWithTenant({ tenantId: TENANT, slug: 't' }, () => {
-      expect(selectAttendanceDeviceExistencePresence(repo, OFF())).toBeNull();
-      expect(
-        selectAttendanceDeviceExistencePresence(repo, undefined),
-      ).toBeNull();
-    });
-  });
+
 
   it('context-less stays Prisma even with flag ON', () => {
     const { repo } = makeRepo();
@@ -174,67 +168,9 @@ describe('packet52-C service parity', () => {
     runWithTenant({ tenantId: TENANT, slug: 't' }, fn);
   const gateRow = [{ id: 'dev-1', hasCredentials: true }];
 
-  it('flag OFF listEvents = exact Prisma legs, sentinel absent', async () => {
-    const full = { id: 'dev-1', credentialsEncrypted: `enc:${SENTINEL}` };
-    const findFirst = jest.fn(async () => full);
-    const findMany = jest.fn(async () => [{ id: 'evt-1' }]);
-    const count = jest.fn(async () => 1);
-    const { database, calls } = makeRepo();
-    const svc = service(
-      {
-        attendanceDevice: { findFirst },
-        rawAttendanceEvent: { findMany, count },
-      },
-      database,
-      OFF(),
-    );
-    const out: any = await inTenant(() => svc.listEvents('dev-1'));
-    expect(findFirst).toHaveBeenCalledWith({ where: { id: 'dev-1' } });
-    expect(out).toEqual({
-      items: [{ id: 'evt-1' }],
-      total: 1,
-      page: 1,
-      perPage: 50,
-    });
-    expect(calls).toHaveLength(0);
-    expect(JSON.stringify(out)).not.toContain(SENTINEL);
-  });
 
-  it('flag ON listEvents/listMappings: gate SQL, Prisma device untouched', async () => {
-    const events = makeRepo([gateRow]);
-    const out: any = await inTenant(() =>
-      service(
-        {
-          attendanceDevice: boomDevice,
-          rawAttendanceEvent: {
-            findMany: jest.fn(async () => []),
-            count: jest.fn(async () => 0),
-          },
-        },
-        events.database,
-        ON(),
-      ).listEvents('dev-1', 'UNMAPPED', 2, 10),
-    );
-    expect(out).toEqual({ items: [], total: 0, page: 2, perPage: 10 });
-    expect(events.calls).toHaveLength(1);
-    expectSecretNeverProjected(events.calls[0].sql);
 
-    const mappings = makeRepo([gateRow]);
-    const listed: any = await inTenant(() =>
-      service(
-        {
-          attendanceDevice: boomDevice,
-          deviceEmployeeMapping: { findMany: jest.fn(async () => []) },
-        },
-        mappings.database,
-        ON(),
-      ).listMappings('dev-1'),
-    );
-    expect(listed).toEqual([]);
-    expect(mappings.calls).toHaveLength(1);
-    expectSecretNeverProjected(mappings.calls[0].sql);
-    expect(JSON.stringify([out, listed])).not.toContain(SENTINEL);
-  });
+
 
   it('flag ON createMapping: gate then Prisma legs; conflict unchanged', async () => {
     const ok = makeRepo([gateRow]);

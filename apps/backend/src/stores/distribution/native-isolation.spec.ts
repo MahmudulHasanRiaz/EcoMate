@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 /**
  * Native-isolation regression suite (BR-20) — central-commerce §8.2.1 (P3).
  *
@@ -81,12 +83,12 @@ describe('P3 native isolation (BR-20)', () => {
     availability = new ProductStoreAvailabilityController(distribution);
     rules = new StoreAvailabilityRulesController(distribution);
     products = new ProductsService(
-      prisma,
+      attachSqlFake(prisma),
       {} as any,
       { get: jest.fn(), set: jest.fn(), invalidateByPrefix: jest.fn() } as any,
       { isInventoryManagementEnabled: jest.fn(async () => false) } as any,
       { resolve: jest.fn(async () => ({})) } as any,
-    );
+    , undefined, undefined, undefined, undefined, attachSqlFake(prisma) as never);
   });
 
   afterEach(() => {

@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 import { BadRequestException, HttpException } from '@nestjs/common';
 import * as nodemailer from 'nodemailer';
 import { EncryptionService } from '../common/utils/encryption';
@@ -90,7 +92,7 @@ function buildService(opts: { encryptionKey?: string | null } = {}) {
     },
   } as any;
   const encryption = new EncryptionService();
-  const service = new SmtpSettingsService(prisma, encryption);
+  const service = new SmtpSettingsService(attachSqlFake(prisma), encryption, attachSqlFake(prisma) as never);
   return { service, prisma, rows, legacy, encryption };
 }
 

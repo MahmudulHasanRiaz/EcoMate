@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 import { runWithTenant } from '../tenancy/tenant-context';
 import { CourierSettlementSettingsService } from '../courier-settlement/courier-settlement-settings.service';
 import { CourierSettlementCostService } from '../courier-settlement/cost-projection.service';
@@ -48,11 +50,7 @@ describe('packet36-A residue selectors', () => {
         findFirst: jest.fn(async () => ({ value: 'true' })),
       },
     } as never;
-    const off = new CourierSettlementSettingsService(
-      prisma,
-      undefined,
-      flagsOff,
-    );
+    const off = new CourierSettlementSettingsService(attachSqlFake(prisma), attachSqlFake(prisma) as never, flagsOff);
     await expect(inTenant(() => off.isAccountingEnabled())).resolves.toBe(true);
     const { db, calls } = fakeDb(() => [{ value: 'false' }]);
     const on = new CourierSettlementSettingsService(prisma, db, flagsOn);
@@ -166,11 +164,7 @@ describe('packet36-A residue selectors', () => {
   });
 
   it('enabled but unwired throws instead of silent Prisma', async () => {
-    const svc = new CourierSettlementCostService(
-      prismaBoom,
-      undefined,
-      flagsOn,
-    );
+    const svc = new CourierSettlementCostService(attachSqlFake(prismaBoom), attachSqlFake(prismaBoom) as never, flagsOn);
     await expect(inTenant(() => svc.project('ord-1'))).rejects.toThrow(
       'not wired',
     );

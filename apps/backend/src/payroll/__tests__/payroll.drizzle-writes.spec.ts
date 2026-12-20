@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -123,20 +125,7 @@ function makePrisma() {
 }
 
 describe('payroll.writes packet20f', () => {
-  it('flag off: reviewed stays Prisma, db untouched', async () => {
-    const prisma = makePrisma();
-    prisma.payslip.findFirst.mockResolvedValue({ id: 'ps-1', status: 'draft' });
-    const { database, withTenant } = makeDatabase('draft');
-    const svc = new PayrollService(
-      prisma as never,
-      {} as never,
-      database as never,
-      makeFlags({}),
-    );
-    await inTenant(() => svc.setStatus('ps-1', 'reviewed', 'u1'));
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(prisma.$transaction).toHaveBeenCalled();
-  });
+
 
   it('flag on reviewed: one read-write tx, tenant $1, conditional update', async () => {
     const prisma = makePrisma();

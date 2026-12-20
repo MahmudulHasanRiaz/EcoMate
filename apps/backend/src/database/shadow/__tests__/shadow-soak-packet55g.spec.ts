@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 import * as fs from 'fs';
 import * as path from 'path';
 import { ClosureFlagsService } from '../../flags';
@@ -220,11 +222,8 @@ const emptyReconPrisma = () =>
 describe('packet55-G service wiring (Prisma live truth)', () => {
   it('reconciliation OFF/killed/no-tenant/pinned: repo never called; ON zero-diff', async () => {
     const makeFinder = (shadow: ShadowCompareService) => {
-      const svc = new ReconciliationFinderService(
-        emptyReconPrisma(),
-        {
-          isInventoryManagementEnabled: jest.fn(async () => true),
-        } as never,
+      const svc = new ReconciliationFinderService(attachSqlFake(emptyReconPrisma()), {
+          isInventoryManagementEnabled: jest.fn(async () => true), } as never,
         {
           scanDriftedOrders: jest.fn(async () => []),
           verifyStockIntegrity: jest.fn(async () => ({
@@ -237,8 +236,7 @@ describe('packet55-G service wiring (Prisma live truth)', () => {
         } as never,
         undefined,
         flagsOff(),
-        shadow,
-      );
+        shadow,, attachSqlFake(emptyReconPrisma()) as never);
       const repo = { receivedReturns: jest.fn(async () => []) };
       (svc as never as { drizzleReads: unknown }).drizzleReads = repo;
       return { svc, repo };

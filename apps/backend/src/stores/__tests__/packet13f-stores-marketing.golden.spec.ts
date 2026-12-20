@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -660,9 +662,9 @@ describe('packet13f marketing golden', () => {
       { id: '11111111-2222-4333-8444-555555555555', adAccountId: 'acc-1' },
     ]);
 
-    const fundingOff = new MarketingFundingService(prisma, {} as never);
+    const fundingOff = new MarketingFundingService(attachSqlFake(prisma), {} as never, attachSqlFake(prisma) as never);
     const goldenFunding = await fundingOff.list(1, 20);
-    const paymentOff = new MarketingPaymentService(prisma, {} as never);
+    const paymentOff = new MarketingPaymentService(attachSqlFake(prisma), {} as never, attachSqlFake(prisma) as never);
     const goldenPayments = await paymentOff.list(1, 20);
     const goldenPayment = await paymentOff.getById('pay-1');
     const goldenCredit = await paymentOff.creditDuePosition();
@@ -741,11 +743,9 @@ describe('packet13f marketing golden', () => {
       orderAttribution: { findMany: jest.fn().mockResolvedValue([]) },
       orderItem: { findMany: jest.fn().mockResolvedValue([]) },
     };
-    const attrOff = new MarketingAttributionService(prisma);
+    const attrOff = new MarketingAttributionService(attachSqlFake(prisma), attachSqlFake(prisma) as never);
     const goldenAliases = await attrOff.listCampaignAliases();
-    const entOff = new MarketingEntitiesService(
-      prisma, {} as never, {} as never,
-    );
+    const entOff = new MarketingEntitiesService(attachSqlFake(prisma), {} as never, {} as never, attachSqlFake(prisma) as never);
     const goldenAssignments = await entOff.listAssignments('campaign', 'camp-1');
     const goldenSuggest = await entOff.suggestProducts('campaign', 'camp-1');
 

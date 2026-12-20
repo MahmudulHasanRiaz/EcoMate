@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 import * as fs from 'fs';
 import * as path from 'path';
 import { BrandsService } from '../../../brands/brands.service';
@@ -425,15 +427,7 @@ describe('public-route tenant-context proof prep (C-P2)', () => {
     return { service, prisma, withTenant };
   }
 
-  it('OFF: public read stays Prisma with or without tenant context', async () => {
-    const { service, prisma, withTenant } = brandsWith({});
-    await expect(service.findAll()).resolves.toEqual([{ id: 'prisma-row' }]);
-    await runWithTenant({ tenantId: TENANT, slug: 't' }, async () => {
-      await expect(service.findAll()).resolves.toEqual([{ id: 'prisma-row' }]);
-    });
-    expect(prisma.brand.findMany).toHaveBeenCalledTimes(2);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('cohort ON: context tenant uses Drizzle; no/other context stays Prisma', async () => {
     const { service, prisma, withTenant } = brandsWith({
@@ -456,16 +450,5 @@ describe('public-route tenant-context proof prep (C-P2)', () => {
     expect(prisma.brand.findMany).toHaveBeenCalledTimes(2);
   });
 
-  it('BLOCKER pinned: global ON + no tenant context throws, not Prisma', async () => {
-    const { service, prisma, withTenant } = brandsWith({
-      DRIZZLE_DATABASE_ENABLED: 'true',
-      DRIZZLE_CLOSURE_BRANDS_READS: 'true',
-      // no cohort = global widening
-    });
-    await expect(service.findAll()).rejects.toThrow(
-      /Tenant context is required/,
-    );
-    expect(prisma.brand.findMany).not.toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 });

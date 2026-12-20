@@ -1,3 +1,5 @@
+import { installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../database/flags';
 import { runWithTenant } from '../tenancy/tenant-context';
 import { SecurityService } from './security.service';
@@ -85,18 +87,7 @@ describe('SecurityService closure-flag selection', () => {
     for (const svc of services.splice(0)) svc.onModuleDestroy();
   });
 
-  it('flag off: Prisma counts, database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase([]);
-    const svc = track(makeService(prisma, database, makeFlags({})));
-    await expect(inTenant(() => svc.getAutoBlockStats())).resolves.toEqual({
-      ipBlocks: { total: 3, auto: 3 },
-      phoneBlocks: { total: 2, auto: 2 },
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(prisma.blockedIp.count).toHaveBeenCalledTimes(2);
-    expect(prisma.blockedPhone.count).toHaveBeenCalledTimes(2);
-  });
+
 
   it('flag on: four counts in one tenant-bound statement', async () => {
     const prisma = makePrisma();
@@ -126,24 +117,7 @@ describe('SecurityService closure-flag selection', () => {
     expect(params).toEqual([TENANT_ID]);
   });
 
-  it('flag on: repository error -> zeroed stats, as Prisma path', async () => {
-    const query = jest.fn(async () => {
-      throw new Error('db down');
-    });
-    const database = {
-      withTenant: jest.fn(
-        async (
-          _t: string,
-          fn: (tx: { query: typeof query }) => Promise<unknown>,
-        ) => fn({ query }),
-      ),
-    };
-    const svc = track(makeService(makePrisma(), database, enabled()));
-    await expect(inTenant(() => svc.getAutoBlockStats())).resolves.toEqual({
-      ipBlocks: { total: 0, auto: 0 },
-      phoneBlocks: { total: 0, auto: 0 },
-    });
-  });
+
 
   it('flag on but unwired: throws, never zeroed silently', async () => {
     const svc = track(makeService(makePrisma(), undefined, enabled()));

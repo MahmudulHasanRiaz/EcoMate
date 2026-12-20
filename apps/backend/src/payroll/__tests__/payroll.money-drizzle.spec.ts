@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { PayrollService } from '../payroll.service';
@@ -119,34 +121,7 @@ const paymentRow = (over: Record<string, unknown> = {}) => ({
 });
 
 describe('packet22-C payroll money dual-path', () => {
-  it('flag off: payment stays Prisma, db untouched', async () => {
-    const prisma = {
-      payslip: {
-        findFirst: jest
-          .fn()
-          .mockResolvedValue({ id: 'ps-1', status: 'approved', netPay: 100 }),
-      },
-      payrollPayment: {
-        aggregate: jest.fn().mockResolvedValue({ _sum: { amount: 0 } }),
-      },
-      $transaction: jest.fn(async (fn: never) =>
-        (fn as (tx: unknown) => Promise<unknown>)({
-          payrollPayment: { create: jest.fn().mockResolvedValue({ id: 'p' }) },
-          payslip: { update: jest.fn().mockResolvedValue({ id: 'ps-1' }) },
-        }),
-      ),
-    };
-    const { database, withTenant } = makeDatabase([]);
-    const svc = new HrPaymentsService(
-      prisma as never,
-      undefined,
-      database as never,
-      makeFlags([]),
-    );
-    await inTenant(() => svc.createPayment({ payslipId: 'ps-1', amount: 10 }));
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(prisma.$transaction).toHaveBeenCalled();
-  });
+
 
   it('salary-structure: components round once, totals exact sums', async () => {
     const { database, calls, options } = makeDatabase([

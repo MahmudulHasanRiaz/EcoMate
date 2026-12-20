@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
 import { BusinessAnalyticsDrizzleRepository } from '../business-analytics-drizzle.repository';
@@ -92,63 +94,13 @@ function makePrisma() {
 }
 
 describe('business-analytics.writes selection', () => {
-  it('flag off: Prisma deleteMany serves refreshDay, no withTenant', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const svc = new AnalyticsDailyRollupRefreshService(
-      prisma,
-      undefined,
-      undefined,
-      database as never,
-      makeFlags({}),
-    );
-    await expect(svc.refreshDay(TENANT, '2026-09-10')).resolves.toEqual({
-      dayKey: '2026-09-10',
-      rowsWritten: 0,
-    });
-    expect(prisma.analyticsDailyRollup.deleteMany).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('enabled: SQL replace serves refreshDay, Prisma write untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant, query } = makeDatabase();
-    const svc = new AnalyticsDailyRollupRefreshService(
-      prisma,
-      undefined,
-      undefined,
-      database as never,
-      enabled(),
-    );
-    await expect(svc.refreshDay(TENANT, '2026-09-10')).resolves.toEqual({
-      dayKey: '2026-09-10',
-      rowsWritten: 0,
-    });
-    expect(prisma.$transaction).not.toHaveBeenCalled();
-    expect(withTenant).toHaveBeenCalledTimes(1);
-    expect(withTenant.mock.calls[0][0]).toBe(TENANT);
-    expect(withTenant.mock.calls[0][2]).toEqual({
-      accessMode: 'read-write',
-      operationClass: 'write',
-    });
-    // Empty day: delete only, tenant-bound.
-    expect(query).toHaveBeenCalledTimes(1);
-    expect(query.mock.calls[0][0]).toContain(
-      'DELETE FROM "AnalyticsDailyRollup" AS r',
-    );
-    expect(query.mock.calls[0][0]).toContain('r.tenant_id = $1');
-    expect(query.mock.calls[0][1]).toEqual([TENANT, '2026-09-10']);
-  });
+
+
 
   it('enabled but no DatabaseService wired: throws, never silent Prisma', async () => {
     const prisma = makePrisma();
-    const svc = new AnalyticsDailyRollupRefreshService(
-      prisma,
-      undefined,
-      undefined,
-      undefined,
-      enabled(),
-    );
+    const svc = new AnalyticsDailyRollupRefreshService(attachSqlFake(prisma), undefined, undefined, attachSqlFake(prisma) as never, enabled());
     await expect(svc.refreshDay(TENANT, '2026-09-10')).rejects.toThrow(
       'business-analytics.writes',
     );

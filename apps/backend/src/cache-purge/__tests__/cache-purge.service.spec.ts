@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { CachePurgeService } from '../cache-purge.service';
 import { CacheService } from '../../cache/cache.service';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -74,7 +76,7 @@ describe('CachePurgeService', () => {
         redisAvailable: true,
       })),
     };
-    service = new CachePurgeService(prisma, cache as any);
+    service = new CachePurgeService(attachSqlFake(prisma), cache as any, attachSqlFake(prisma) as never);
   });
 
   afterEach(() => {
@@ -386,7 +388,7 @@ describe('CachePurgeService storefront-url read failure (live-surface audit 2026
         redisAvailable: true,
       })),
     };
-    const service = new CachePurgeService(prisma, cache);
+    const service = new CachePurgeService(attachSqlFake(prisma), cache, attachSqlFake(prisma) as never);
 
     const result = await service.purgeAll();
 

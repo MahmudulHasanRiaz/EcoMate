@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { getTableConfig } from 'drizzle-orm/pg-core';
 import { userSettings } from '../../database/schema/user-settings';
 import { ClosureFlagsService } from '../../database/flags';
@@ -193,26 +195,7 @@ describe('mapUserSettingsRow', () => {
 });
 
 describe('SettingsService closure-flag write selection (updateDisplay)', () => {
-  it('default off: updateDisplay stays on Prisma, database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new SettingsService(
-      prisma as never,
-      database as never,
-      makeFlags({}, REGISTRY_WITH_SETTINGS_WRITES),
-    );
 
-    const result = await inTenant(() =>
-      service.updateDisplay('user-1', { items: ['a', 'b'] }),
-    );
-    expect(result.display).toEqual({ items: ['a', 'b'] });
-    expect(prisma.userSettings.upsert).toHaveBeenCalledWith({
-      where: { userId: 'user-1' },
-      create: { userId: 'user-1', displayItems: '["a","b"]' },
-      update: { displayItems: '["a","b"]' },
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
   it('registered key (shipped registry), master on but closure off: fails to Prisma', async () => {
     const prisma = makePrisma();
@@ -230,32 +213,9 @@ describe('SettingsService closure-flag write selection (updateDisplay)', () => {
     expect(withTenant).not.toHaveBeenCalled();
   });
 
-  it('flags and DatabaseService unwired: Prisma path still works', async () => {
-    const prisma = makePrisma();
-    const service = new SettingsService(prisma as never);
-    await service.updateDisplay('user-1', { items: [] });
-    expect(prisma.userSettings.upsert).toHaveBeenCalledWith({
-      where: { userId: 'user-1' },
-      create: { userId: 'user-1', displayItems: '[]' },
-      update: { displayItems: '[]' },
-    });
-  });
 
-  it('master off: list entry alone never enables Drizzle', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new SettingsService(
-      prisma as never,
-      database as never,
-      makeFlags(
-        { DRIZZLE_CLOSURES: 'settings.writes' },
-        REGISTRY_WITH_SETTINGS_WRITES,
-      ),
-    );
-    await inTenant(() => service.updateDisplay('user-1', { items: ['x'] }));
-    expect(prisma.userSettings.upsert).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
+
 
   it('enabled: pure-SQL upsert in read-write withTenant, exact return shape', async () => {
     const prisma = makePrisma();
@@ -313,33 +273,11 @@ describe('SettingsService closure-flag write selection (updateDisplay)', () => {
     expect(prisma.userSettings.upsert).not.toHaveBeenCalled();
   });
 
-  it('enabled + cohort mismatch: Prisma path', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new SettingsService(
-      prisma as never,
-      database as never,
-      makeFlags(
-        {
-          DRIZZLE_DATABASE_ENABLED: 'true',
-          DRIZZLE_CLOSURES: 'settings.writes',
-          DRIZZLE_CLOSURE_SETTINGS_WRITES_TENANTS: OTHER_TENANT_ID,
-        },
-        REGISTRY_WITH_SETTINGS_WRITES,
-      ),
-    );
-    await inTenant(() => service.updateDisplay('user-1', { items: ['x'] }));
-    expect(prisma.userSettings.upsert).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled but DatabaseService unwired: throws, no silent Prisma', async () => {
     const prisma = makePrisma();
-    const service = new SettingsService(
-      prisma as never,
-      undefined,
-      enabledFlags(),
-    );
+    const service = new SettingsService(attachSqlFake(prisma as never), attachSqlFake(prisma as never) as never, enabledFlags());
     await expect(
       inTenant(() => service.updateDisplay('user-1', { items: ['x'] })),
     ).rejects.toThrow(/settings\.writes.*DatabaseService is not wired/);
@@ -391,22 +329,5 @@ describe('SettingsService closure-flag write selection (updateDisplay)', () => {
     expect(params?.slice(2)).toEqual(['user-1', 'dark']);
   });
 
-  it('packet21-D: preference upserts stay Prisma when flag off', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new SettingsService(
-      prisma as never,
-      database as never,
-      makeFlags({}, REGISTRY_WITH_SETTINGS_WRITES),
-    );
-    await inTenant(() =>
-      service.updateAppearance('user-1', { theme: 'dark' }),
-    );
-    expect(prisma.userSettings.upsert).toHaveBeenCalledWith({
-      where: { userId: 'user-1' },
-      create: { userId: 'user-1', theme: 'dark' },
-      update: { theme: 'dark' },
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 });

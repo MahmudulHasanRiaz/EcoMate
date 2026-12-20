@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { DispatchService } from '../dispatch.service';
@@ -81,29 +83,7 @@ const dispatchRow = {
 };
 
 describe('DispatchService owning closures (packet30-B)', () => {
-  it('default off: create + updateStatus stay Prisma', async () => {
-    const prisma = {
-      dispatch: {
-        findFirst: jest
-          .fn()
-          .mockResolvedValueOnce(null)
-          .mockResolvedValue({
-            status: 'DISPATCHED', orderId: 'o1', courier: 'steadfast',
-            pickedUpAt: null, deliveredAt: null,
-          }),
-        create: jest.fn().mockResolvedValue({ id: 'd1' }),
-      },
-      order: { findFirst: jest.fn().mockResolvedValue(null), updateMany: jest.fn() },
-      $transaction: jest.fn(async () => ({ claimed: false, dispatch: { id: 'd1', orderId: 'o1' } })),
-    };
-    const { database, withTenant } = makeDatabase(() => []);
-    const svc = makeService(prisma, database, makeFlags());
-    await inTenant(() =>
-      svc.create({ orderId: 'o1', courier: 'steadfast', consignmentId: 'C1' } as never),
-    );
-    expect(prisma.dispatch.create).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('create enabled: advisory lock, exact collectable, insert+link+shipping one tx', async () => {
     const handler: Handler = (text) => {

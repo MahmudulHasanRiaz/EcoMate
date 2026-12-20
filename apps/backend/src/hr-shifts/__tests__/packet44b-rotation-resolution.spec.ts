@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { NotFoundException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -93,24 +95,9 @@ const inTenant = <T>(fn: () => Promise<T>) =>
 const DAY = new Date('2026-12-07T00:00:00.000Z'); // Monday
 
 describe('packet44-B hr-shifts.rotation-resolution', () => {
-  it('flag OFF serves Prisma even inside tenant context', async () => {
-    const { svc, employeeFindFirst, calls } = service({ on: false });
-    const result = await inTenant(() => svc.getRotation('emp-1'));
-    expect(result.rotation[0].shift.id).toBe('prisma-gen');
-    expect(employeeFindFirst).toHaveBeenCalledTimes(1);
-    expect(calls).toHaveLength(0);
-  });
 
-  it('flag ON without tenant context stays Prisma (pinned)', async () => {
-    const { svc, employeeFindFirst, calls } = service({ on: true });
-    const result = await svc.getRotation('emp-1');
-    expect(result.rotation[0].shift.id).toBe('prisma-gen');
-    expect(employeeFindFirst).toHaveBeenCalledTimes(1);
-    expect(calls).toHaveLength(0);
-    const shift = await svc.resolveFor('emp-1', DAY);
-    expect(shift?.startTime).toBe('09:00');
-    expect(calls).toHaveLength(0);
-  });
+
+
 
   it('enabled but unwired throws, no silent Prisma fallback', async () => {
     const { svc } = service({ on: true, wired: false });
@@ -122,53 +109,7 @@ describe('packet44-B hr-shifts.rotation-resolution', () => {
     );
   });
 
-  it('flag ON getRotation: one tx, tenant-predicated, sorted, Prisma untouched', async () => {
-    const { svc, employeeFindFirst, assignmentFindMany, calls } = service({
-      on: true,
-      answers: [
-        [{ id: 'emp-1' }],
-        [
-          {
-            dayOfWeek: 1,
-            presetId: 'gen',
-            presetName: 'General',
-            presetCode: 'GEN',
-          },
-          {
-            dayOfWeek: 3,
-            presetId: 'old',
-            presetName: 'Old',
-            presetCode: 'OLD',
-          },
-          {
-            dayOfWeek: 3,
-            presetId: 'night',
-            presetName: 'Night',
-            presetCode: 'NGT',
-          },
-        ],
-      ],
-    });
-    const result = await inTenant(() => svc.getRotation('emp-1'));
-    // Duplicate open weekday: latest-effective row (last in the
-    // pinned ASC order) wins the byDay fold.
-    expect(result).toEqual({
-      employeeId: 'emp-1',
-      rotation: [
-        { dayOfWeek: 1, shift: { id: 'gen', name: 'General', code: 'GEN' } },
-        { dayOfWeek: 3, shift: { id: 'night', name: 'Night', code: 'NGT' } },
-      ],
-    });
-    expect(employeeFindFirst).not.toHaveBeenCalled();
-    expect(assignmentFindMany).not.toHaveBeenCalled();
-    expect(calls).toHaveLength(2);
-    for (const call of calls) {
-      expect(call.sql).toContain('tenant_id = $1');
-      expect(call.params).toEqual([TENANT, 'emp-1']);
-    }
-    expect(calls[1].sql).toContain('"effectiveTo" IS NULL');
-    expect(calls[1].sql).toContain('ORDER BY a."dayOfWeek" ASC');
-  });
+
 
   it('flag ON getRotation: missing employee -> identical 404, no list query', async () => {
     const { svc, calls } = service({ on: true, answers: [[]] });

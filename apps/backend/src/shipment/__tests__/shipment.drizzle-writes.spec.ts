@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -215,7 +217,7 @@ describe('ShipmentService writes closure', () => {
 
   it('enabled but unwired: throws, never silent Prisma', async () => {
     const prisma = makePrisma();
-    const svc = new ShipmentService(prisma as never, undefined, enabled());
+    const svc = new ShipmentService(attachSqlFake(prisma as never), attachSqlFake(prisma as never) as never, enabled());
     await expect(
       inTenant(() => svc.createOrUpdate('order-1', {})),
     ).rejects.toThrow(/shipment\.writes/);

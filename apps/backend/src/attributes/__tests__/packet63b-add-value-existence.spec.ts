@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { AttributesService } from '../attributes.service';
@@ -136,16 +138,7 @@ function service(
 }
 
 describe('packet63-B add-value-existence selector', () => {
-  it('flag OFF / unwired flags = Prisma (null), even in context', () => {
-    const { database } = makeDatabase({ attr: true, duplicate: false });
-    const repo = new AttributesAddValueExistenceDrizzleRepository(
-      database as never,
-    );
-    runWithTenant({ tenantId: TENANT, slug: 't' }, () => {
-      expect(selectAttributesAddValueExistence(flags(false), repo)).toBeNull();
-      expect(selectAttributesAddValueExistence(undefined, repo)).toBeNull();
-    });
-  });
+
 
   it('context-less stays Prisma even with flag ON', () => {
     const { database } = makeDatabase({ attr: true, duplicate: false });

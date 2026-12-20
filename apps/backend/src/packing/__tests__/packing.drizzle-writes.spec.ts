@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { PackingService } from '../packing.service';
@@ -63,17 +65,7 @@ const happy: Handler = (text) =>
         : [{ id: 'x' }];
 
 describe('PackingService writes closure', () => {
-  it('default off: openOrder stays Prisma, db untouched', async () => {
-    const prisma = makePrisma();
-    prisma.order.findFirst.mockResolvedValue({
-      id: 'o1', status: { name: 'Confirmed' }, packingLock: null,
-    });
-    const { database, withTenant } = makeDatabase(happy);
-    const svc = makeService(prisma, database, makeFlags({}));
-    await inTenant(() => svc.openOrder('o1', 'u1'));
-    expect(prisma.packingLock.upsert).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled openOrder: checks+upsert one write tx, OPENED event separate', async () => {
     const prisma = makePrisma();

@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 jest.mock('../queue/email-queue/email-queue.service', () => ({
   EmailQueueService: class {},
 }));
@@ -18,7 +20,7 @@ describe('NotificationsService honest status (gorust-audit-c)', () => {
     return {
       prisma,
       emailQueue,
-      svc: new NotificationsService(prisma as any, emailQueue as any),
+      svc: new NotificationsService(attachSqlFake(prisma as any), emailQueue as any, attachSqlFake(prisma as any) as never),
     };
   };
 

@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ForbiddenException } from '@nestjs/common';
 import { ExecutionContext } from '@nestjs/common';
 import { RefundPermissionGuard } from '../refund-permission.guard';
@@ -37,34 +39,28 @@ describe('RefundPermissionGuard', () => {
     }) as any;
 
   it('lets an ADMIN record a refund even when the staff toggle is OFF', async () => {
-    const guard = new RefundPermissionGuard(
-      prismaWith([{ key: 'payments.staffRefundsAllowed', value: 'false' }]),
-    );
+    const guard = new RefundPermissionGuard(attachSqlFake(prismaWith([{ key: 'payments.staffRefundsAllowed', value: 'false' }])), attachSqlFake(prismaWith([{ key: 'payments.staffRefundsAllowed', value: 'false' }])) as never);
     await expect(
       guard.canActivate(makeCtx({ role: 'admin', permissions: [] })),
     ).resolves.toBe(true);
   });
 
   it('lets a SUPERADMIN record a refund even when the staff toggle is OFF', async () => {
-    const guard = new RefundPermissionGuard(
-      prismaWith([{ key: 'payments.staffRefundsAllowed', value: 'false' }]),
-    );
+    const guard = new RefundPermissionGuard(attachSqlFake(prismaWith([{ key: 'payments.staffRefundsAllowed', value: 'false' }])), attachSqlFake(prismaWith([{ key: 'payments.staffRefundsAllowed', value: 'false' }])) as never);
     await expect(
       guard.canActivate(makeCtx({ role: 'superadmin', permissions: [] })),
     ).resolves.toBe(true);
   });
 
   it('DEFAULT (no setting row) lets a preset-less EMPLOYEE record a refund with no permission keys', async () => {
-    const guard = new RefundPermissionGuard(prismaWith([]));
+    const guard = new RefundPermissionGuard(attachSqlFake(prismaWith([])), attachSqlFake(prismaWith([])) as never);
     await expect(
       guard.canActivate(makeCtx({ role: 'employee', permissions: [] })),
     ).resolves.toBe(true);
   });
 
   it('REGRESSION: toggle ON lets a preset-less EMPLOYEE refund — no extra permission key required', async () => {
-    const guard = new RefundPermissionGuard(
-      prismaWith([{ key: 'payments.staffRefundsAllowed', value: 'true' }]),
-    );
+    const guard = new RefundPermissionGuard(attachSqlFake(prismaWith([{ key: 'payments.staffRefundsAllowed', value: 'true' }])), attachSqlFake(prismaWith([{ key: 'payments.staffRefundsAllowed', value: 'true' }])) as never);
     // No permissions field at all (User-Management-only employee).
     await expect(
       guard.canActivate(makeCtx({ role: 'employee' })),
@@ -75,9 +71,7 @@ describe('RefundPermissionGuard', () => {
   });
 
   it('refuses STAFF with a clear message when the toggle is OFF', async () => {
-    const guard = new RefundPermissionGuard(
-      prismaWith([{ key: 'payments.staffRefundsAllowed', value: 'false' }]),
-    );
+    const guard = new RefundPermissionGuard(attachSqlFake(prismaWith([{ key: 'payments.staffRefundsAllowed', value: 'false' }])), attachSqlFake(prismaWith([{ key: 'payments.staffRefundsAllowed', value: 'false' }])) as never);
     await expect(
       guard.canActivate(
         makeCtx({ role: 'employee', permissions: ['change_status_orders'] }),
@@ -91,9 +85,7 @@ describe('RefundPermissionGuard', () => {
   });
 
   it('refuses cashier/packing_assistant/customer even when the toggle is ON', async () => {
-    const guard = new RefundPermissionGuard(
-      prismaWith([{ key: 'payments.staffRefundsAllowed', value: 'true' }]),
-    );
+    const guard = new RefundPermissionGuard(attachSqlFake(prismaWith([{ key: 'payments.staffRefundsAllowed', value: 'true' }])), attachSqlFake(prismaWith([{ key: 'payments.staffRefundsAllowed', value: 'true' }])) as never);
     for (const role of ['cashier', 'packing_assistant', 'customer']) {
       await expect(
         guard.canActivate(makeCtx({ role, permissions: ['refund_orders'] })),
@@ -114,7 +106,7 @@ describe('RefundPermissionGuard', () => {
   });
 
   it('refuses an unauthenticated request', async () => {
-    const guard = new RefundPermissionGuard(prismaWith([]));
+    const guard = new RefundPermissionGuard(attachSqlFake(prismaWith([])), attachSqlFake(prismaWith([])) as never);
     await expect(guard.canActivate(makeCtx(undefined))).rejects.toBeInstanceOf(
       ForbiddenException,
     );

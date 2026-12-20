@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import {
   ConflictException,
   ForbiddenException,
@@ -83,18 +85,7 @@ const happy: Handler = (text) =>
   text.includes('"pageType" AS') ? [{ pageType: 'template' }] : [row];
 
 describe('landing-pages.writes selection', () => {
-  it('default off: CRUD stays Prisma, db untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDb(happy);
-    const s = svc(prisma, database, makeFlags({}));
-    await inTenant(() => s.create({ title: 'Eid Offer', slug: 'eid-offer' }));
-    await inTenant(() => s.publish('lp-1'));
-    await inTenant(() => s.remove('lp-1'));
-    expect(prisma.landingPage.create).toHaveBeenCalledTimes(1);
-    expect(prisma.landingPage.update).toHaveBeenCalledTimes(1);
-    expect(prisma.landingPage.delete).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled: create INSERT defaults, tenant_id=$1, jsonb binds', async () => {
     const prisma = makePrisma();

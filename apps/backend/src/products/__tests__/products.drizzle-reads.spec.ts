@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
@@ -337,35 +339,9 @@ describe('Row mapping (exact shape, Decimal exact, no widening)', () => {
 });
 
 describe('Flag selection (fail-to-Prisma matrix)', () => {
-  it('flag off: findAll serves Prisma, database never touched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(listResponses());
-    const svc = makeService(prisma, database, makeFlags({}));
-    const result = await inTenant(() => svc.findAll({ page: 1, perPage: 24 }));
-    expect(prisma.product.findMany).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(result.meta).toEqual({
-      total: 41,
-      page: 1,
-      perPage: 24,
-      totalPages: 2,
-      nextCursor: expect.any(String),
-      hasMore: true,
-    });
-  });
 
-  it('master off: closure listed but Prisma serves', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(listResponses());
-    const svc = makeService(
-      prisma,
-      database,
-      makeFlags({ DRIZZLE_CLOSURES: 'products.reads' }),
-    );
-    await inTenant(() => svc.findAll({}));
-    expect(prisma.product.findMany).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
+
 
   it('cohort mismatch: Prisma serves; cohort match: Drizzle serves', async () => {
     const prisma = makePrisma();
@@ -883,14 +859,5 @@ describe('Category + availability reads', () => {
     expect(query.mock.calls[3][0]).toContain('"ProductVariant"');
   });
 
-  it('checkSlug flag-off stays Prisma', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase([[]]);
-    const svc = makeService(prisma, database, makeFlags({}));
-    await expect(svc.checkSlugAvailability('x')).resolves.toEqual({
-      available: true,
-    });
-    expect(prisma.product.findFirst).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 });

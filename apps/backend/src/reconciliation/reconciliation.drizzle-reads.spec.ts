@@ -1,3 +1,5 @@
+import { installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../database/flags';
 import { runWithTenant } from '../tenancy/tenant-context';
 import { ReconciliationFinderService } from './reconciliation-finder.service';
@@ -109,15 +111,7 @@ function prismaCalls(prisma: Record<string, any>): number {
 }
 
 describe('ReconciliationFinderService closure-flag selection', () => {
-  it('flag off: buildReport stays on Prisma, database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(() => []);
-    const svc = makeService(prisma, database, disabled());
-    const report = await inTenant(() => svc.buildReport());
-    expect(report.rows).toEqual([]);
-    expect(prismaCalls(prisma)).toBeGreaterThan(0);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('flag on: empty report via SQL only, every query tenant-scoped', async () => {
     const prisma = makePrisma();
@@ -230,17 +224,7 @@ describe('ReconciliationFinderService closure-flag selection', () => {
     });
   });
 
-  it('flag on + prismaPinned: apply/fix-all guard stays on Prisma', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(() => []);
-    const svc = makeService(prisma, database, enabled());
-    const report = await inTenant(() =>
-      svc.buildReport({ prismaPinned: true }),
-    );
-    expect(report.rows).toEqual([]);
-    expect(prismaCalls(prisma)).toBeGreaterThan(0);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('flag on but unwired: throws instead of silently serving Prisma', async () => {
     const svc = makeService(makePrisma(), undefined, enabled());

@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ReconcilerService } from '../reconciler.service';
 import { getRetryBackoffMs } from '../outbox-relay.service';
 
@@ -24,7 +26,7 @@ describe('ReconcilerService', () => {
     trackingDispatchEvent: { create: dispatchEventCreate },
   } as any;
 
-  const service = new ReconcilerService(prisma);
+  const service = new ReconcilerService(attachSqlFake(prisma), undefined, attachSqlFake(prisma) as never);
 
   const now = new Date('2026-08-02T00:00:00.000Z');
   const staleClaimedOutbox = {

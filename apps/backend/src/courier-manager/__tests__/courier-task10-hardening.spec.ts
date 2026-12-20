@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { CourierManagerService } from '../courier-manager.service';
 import { mapCourierStatusToDispatchStatus } from '../courier-status-mapper';
 import { norm, matchRow, emptyIndexes } from '../../courier-settlement/reconciliation/matcher';
@@ -105,7 +107,7 @@ describe('Task 10 — payload truncation/strip', () => {
       courierDispatchLog: { create: jest.fn().mockResolvedValue({}) },
       systemSetting: { findFirst: jest.fn().mockResolvedValue(null) },
     };
-    service = new CourierManagerService(prisma as any, tokenStore as any);
+    service = new CourierManagerService(attachSqlFake(prisma as any), tokenStore as any, undefined, undefined, attachSqlFake(prisma as any) as never);
   });
 
   afterEach(() => {
@@ -245,7 +247,7 @@ describe('Task 10 — 401-no-loop + invoice uniqueness on all couriers', () => {
       courierDispatchLog: { create: jest.fn().mockResolvedValue({}) },
       systemSetting: { findFirst: jest.fn().mockResolvedValue(null) },
     };
-    service = new CourierManagerService(prisma as any, tokenStore as any);
+    service = new CourierManagerService(attachSqlFake(prisma as any), tokenStore as any, undefined, undefined, attachSqlFake(prisma as any) as never);
     tokenStore.getAccessToken.mockClear();
   });
 

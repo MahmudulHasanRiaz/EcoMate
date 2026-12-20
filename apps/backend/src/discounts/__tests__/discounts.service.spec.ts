@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { DiscountsService } from '../discounts.service';
 
 /**
@@ -51,7 +53,7 @@ describe('DiscountsService.evaluateForCart (V2 gates)', () => {
       order: { count: jest.fn().mockResolvedValue(0) },
       $queryRawUnsafe: jest.fn().mockResolvedValue([]),
     };
-    service = new DiscountsService(prisma as any, { canUse: () => true } as any);
+    service = new DiscountsService(attachSqlFake(prisma as any), { canUse: () => true } as any, attachSqlFake(prisma as any) as never);
   }
 
   const cart = [{ productId: 'p1', quantity: 2, unitPrice: 100 }];
@@ -162,7 +164,7 @@ describe('DiscountsService (D19)', () => {
         delete: jest.fn().mockResolvedValue({}),
       },
     };
-    service = new DiscountsService(prisma as any, { canUse: () => true } as any);
+    service = new DiscountsService(attachSqlFake(prisma as any), { canUse: () => true } as any, attachSqlFake(prisma as any) as never);
   });
 
   const base = {

@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 import { TenantRegistryService } from './tenant-registry.service';
 import { runWithTenant } from './tenant-context';
 import { TenantEntitlementsService } from './tenant-entitlements.service';
@@ -8,7 +10,7 @@ describe('TenantEntitlementsService', () => {
   const prisma = {
     order: { count: jest.fn().mockResolvedValue(0) },
   };
-  const service = new TenantEntitlementsService(registry, prisma as any);
+  const service = new TenantEntitlementsService(registry, attachSqlFake(prisma as any), attachSqlFake(prisma as any) as never);
   const context = { tenantId: 'tenant-1', slug: 'acme' };
 
   beforeEach(() => {
@@ -300,7 +302,7 @@ describe('TenantEntitlementsService', () => {
 
     // Fresh service per test: the quota count is cached 30s per tenant.
     const freshService = () =>
-      new TenantEntitlementsService(registry, prisma as any);
+      new TenantEntitlementsService(registry, attachSqlFake(prisma as any), attachSqlFake(prisma as any) as never);
 
     function seedQuota(overrides: Record<string, unknown> = {}) {
       registry.replace([
@@ -446,10 +448,7 @@ describe('TenantEntitlementsService', () => {
 
 describe('TenantEntitlementsService system tenant (console inbox)', () => {
   const registry = new TenantRegistryService();
-  const service = new TenantEntitlementsService(
-    registry,
-    { order: { count: jest.fn().mockResolvedValue(0) } } as any,
-  );
+  const service = new TenantEntitlementsService(registry, attachSqlFake({ order: { count: jest.fn().mockResolvedValue(0) } } as any), attachSqlFake({ order: { count: jest.fn().mockResolvedValue(0) } } as any) as never);
   const systemContext = { tenantId: 'system-1', slug: 'ecomate-support' };
 
   it('grants every inbox channel even when registry features omit them', () => {
@@ -580,10 +579,7 @@ describe('TenantEntitlementsService system tenant (console inbox)', () => {
 
 describe('TenantEntitlementsService child-without-parent (catalogue closure)', () => {
   const registry = new TenantRegistryService();
-  const service = new TenantEntitlementsService(
-    registry,
-    { order: { count: jest.fn().mockResolvedValue(0) } } as any,
-  );
+  const service = new TenantEntitlementsService(registry, attachSqlFake({ order: { count: jest.fn().mockResolvedValue(0) } } as any), attachSqlFake({ order: { count: jest.fn().mockResolvedValue(0) } } as any) as never);
   const ctx = { tenantId: 'tenant-orphan', slug: 'orphan' };
 
   function seed(features: string[]) {

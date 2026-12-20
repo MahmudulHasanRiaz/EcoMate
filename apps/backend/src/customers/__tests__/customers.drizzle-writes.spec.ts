@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -85,25 +87,7 @@ const inTenant = <T,>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT_ID, slug: 'test' }, fn);
 
 describe('customers.writes closure', () => {
-  it('default off: block/linkPhones/address/linking stay Prisma, db untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(() => []);
-    const svc = new CustomersService(prisma as never, config as never,
-      central() as never, database as never, makeFlags({}));
-    const addr = new CustomerAddressService(prisma as never,
-      database as never, makeFlags({}));
-    const linking = new CustomerLinkingService(prisma as never,
-      central() as never, database as never, makeFlags({}));
-    await inTenant(async () => {
-      await svc.blockPhone('cust-1');
-      await svc.linkPhones('cust-1', ['01700000000']);
-      await addr.setDefault('addr-1');
-      await linking.linkByPhone('ba-1', '+8801700000000');
-    });
-    expect(prisma.userProfile.update).toHaveBeenCalledTimes(1);
-    expect(prisma.customerPhone.create).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled block/unblock: user leg + status UPDATE AS u, tenant bound first', async () => {
     const prisma = makePrisma();

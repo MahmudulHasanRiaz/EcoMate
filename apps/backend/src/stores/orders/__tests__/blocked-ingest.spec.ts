@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../../database/database.module';
+installTenantContext();
 /**
  * P6 blocked-ingest suite (BR-13/BR-14/BR-15) + R-1 byte-equality + BR-24
  * zero-dispatch + BR-16 shortfall-kept (§13).
@@ -92,7 +95,7 @@ describe('P6 blocked-ingest (BR-13/BR-14/BR-15)', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         OrdersService,
-        { provide: PrismaService, useValue: {
+        ...(() => { const __p = attachSqlFake({
           $transaction: jest.fn(),
           $queryRawUnsafe: jest.fn().mockResolvedValue([]),
           order: { findMany: jest.fn(), findUnique: jest.fn(), findFirst: jest.fn(), create: jest.fn(), update: jest.fn(), updateMany: jest.fn(), count: jest.fn() },
@@ -126,7 +129,7 @@ describe('P6 blocked-ingest (BR-13/BR-14/BR-15)', () => {
           userProfile: { findUnique: jest.fn().mockResolvedValue({ status: 'active' }), findFirst: jest.fn().mockResolvedValue({ status: 'active' }) },
           trackingSnapshot: { findUnique: jest.fn() },
           trackingOutbox: { findUnique: jest.fn() },
-        } },
+        }); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: OrdersEventService, useValue: { emit: jest.fn() } },
         { provide: TrackingCaptureService, useValue: { capture: jest.fn().mockResolvedValue({ status: 'CAPTURED' }) } },
         { provide: TrackingSettingsService, useValue: { buildConfigSnapshot: jest.fn().mockResolvedValue({}), get: jest.fn() } },

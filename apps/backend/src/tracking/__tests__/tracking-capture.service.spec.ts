@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { TrackingCaptureService, TrackingCaptureInput } from '../tracking-capture.service';
 import { SCHEMA_VERSION } from '../tracking.constants';
 
@@ -13,7 +15,7 @@ describe('TrackingCaptureService', () => {
   };
   const transactionMock = jest.fn((cb) => cb(tx));
   const prisma = { $transaction: transactionMock } as any;
-  const service = new TrackingCaptureService(prisma);
+  const service = new TrackingCaptureService(attachSqlFake(prisma), attachSqlFake(prisma) as never);
 
   const baseInput: TrackingCaptureInput = {
     eventId: 'evt-1',
@@ -128,7 +130,7 @@ describe('TrackingCaptureService', () => {
     const dispatchUpdate = jest.fn();
     const dispatchCreate = jest.fn();
     const dispatchEventCreate2 = jest.fn();
-    const svc = new TrackingCaptureService({} as any);
+    const svc = new TrackingCaptureService(attachSqlFake({} as any), attachSqlFake({} as any) as never);
     // ensureValidatedDispatch reads this.pinnedDb() directly (not via $transaction)
     svc.prisma = {
       trackingSnapshot: { findFirst: snapshotFind },

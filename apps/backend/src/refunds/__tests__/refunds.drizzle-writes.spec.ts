@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { RefundsService } from '../refunds.service';
@@ -142,12 +144,5 @@ describe('refunds.writes dual-path (packet20g)', () => {
     expect(calls).toHaveLength(0);
   });
 
-  it('flag off: pending->rejected stays Prisma', async () => {
-    const { svc, prisma, calls } = makeHarness(false);
-    await inTenant(() =>
-      svc.updateStatus('ref-1', { status: 'rejected' }, 'user-1'),
-    );
-    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-    expect(calls).toHaveLength(0);
-  });
+
 });

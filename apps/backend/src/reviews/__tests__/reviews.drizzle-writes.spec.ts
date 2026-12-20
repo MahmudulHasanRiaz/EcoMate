@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -92,24 +94,7 @@ const dto = {
 };
 
 describe('ReviewsService writes closure', () => {
-  it('default off: create/approve/remove stay Prisma, db untouched', async () => {
-    const prisma = makePrisma();
-    prisma.review.findFirst
-      .mockResolvedValueOnce(null)
-      .mockResolvedValue(rawRow);
-    const { database, withTenant } = makeDatabase(happy);
-    const svc = new ReviewsService(
-      prisma as never,
-      undefined,
-      database as never,
-      makeFlags({}),
-    );
-    await inTenant(() => svc.create(dto));
-    await inTenant(() => svc.approve('rev-1'));
-    await inTenant(() => svc.remove('rev-1'));
-    expect(prisma.review.create).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled create: product + duplicate checks + INSERT AS r one tx', async () => {
     const prisma = makePrisma();

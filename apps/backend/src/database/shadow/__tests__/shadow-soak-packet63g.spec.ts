@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 import * as fs from 'fs';
 import * as path from 'path';
 import { ClosureFlagsService } from '../../flags';
@@ -307,11 +309,9 @@ describe('packet63-G service wiring (Prisma live truth)', () => {
         },
       ],
     });
-    const svc = new StockReconciliationService(
-      {
+    const svc = new StockReconciliationService(attachSqlFake({
         // Unsorted Prisma scan: snapshot normalises both legs.
-        order: { findMany: jest.fn(async () => [order('o2'), order('o1')]) },
-        physicalReservation: { findMany: jest.fn(async () => []) },
+        order: { findMany: jest.fn(async () => [order('o2'), order('o1')]) }), physicalReservation: { findMany: jest.fn(async () => []) },
         comboComponentPhysicalReservation: {
           findMany: jest.fn(async () => []),
         },
@@ -323,8 +323,9 @@ describe('packet63-G service wiring (Prisma live truth)', () => {
       undefined,
       flagsOff(),
       undefined,
-      shadow,
-    );
+      shadow,, undefined, undefined, undefined, attachSqlFake({
+        // Unsorted Prisma scan: snapshot normalises both legs.
+        order: { findMany: jest.fn(async () => [order('o2'), order('o1')]) }) as never);
     const repo = {
       reconcileScan: jest.fn(async () => ({
         orders: [order('o1'), order('o2')],
@@ -350,12 +351,7 @@ describe('packet63-G service wiring (Prisma live truth)', () => {
       quantity: 10,
       restorations: [{ quantity: 3 }],
     }));
-    const svc = new CostingLotService(
-      { costingLotConsumption: { findFirst } } as never,
-      undefined,
-      flagsOff(),
-      shadow,
-    );
+    const svc = new CostingLotService(attachSqlFake({ costingLotConsumption: { findFirst } } as never), attachSqlFake({ costingLotConsumption: { findFirst } } as never) as never, flagsOff(), shadow);
     const repo = {
       restorableQuantity: jest.fn(async () => 7),
     };
@@ -445,19 +441,20 @@ describe('packet63-G service wiring (Prisma live truth)', () => {
       autoBlocked: false,
       expiresAt: null,
     });
-    const svc = new BlockedEntriesService(
-      {
+    const svc = new BlockedEntriesService(attachSqlFake({
         // Unsorted Prisma list: snapshot sorts both legs.
         blockedIp: {
           findMany: jest.fn(async () => [ip('1', d1), ip('2', d2)]),
-        },
-        blockedPhone: { findMany: jest.fn(async () => []) },
+        }), blockedPhone: { findMany: jest.fn(async () => []) },
       } as never,
       undefined,
       undefined,
       flagsOff(),
-      shadow,
-    );
+      shadow,, attachSqlFake({
+        // Unsorted Prisma list: snapshot sorts both legs.
+        blockedIp: {
+          findMany: jest.fn(async () => [ip('1', d1), ip('2', d2)]),
+        }) as never);
     const repo = {
       listEntries: jest.fn(async () => ({
         ipBlocks: [ip('2', d2), ip('1', d1)],

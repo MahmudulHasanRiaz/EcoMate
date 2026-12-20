@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -81,14 +83,7 @@ const happy: Handler = (text) => {
 };
 
 describe('InventoryService writes closure (packet20h)', () => {
-  it('flag OFF: reject stays Prisma', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(happy);
-    const svc = makeService(prisma, database, makeFlags({}));
-    await inTenant(() => svc.rejectTransferRequest('tr-1', 'u1', 'no'));
-    expect(prisma.stockTransfer.updateMany).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('flag ON: CAS reject one write tx, exact notes, folded include shape', async () => {
     const prisma = makePrisma();

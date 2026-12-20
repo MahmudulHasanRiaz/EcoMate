@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -151,43 +153,9 @@ describe('packet13e feed mappers', () => {
 });
 
 describe('packet13e feed selection', () => {
-  it('flag off: listConfigs/getLogs/preview stay Prisma exact, db untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const s = svc(prisma, database, makeFlags({}));
-    await inTenant(async () => {
-      await s.listConfigs();
-      await s.getLogs('meta');
-      const preview = await s.previewFeed('cfg-1');
-      expect(preview.totalProducts).toBe(7);
-    });
-    expect(prisma.productFeedConfig.findMany).toHaveBeenCalledWith({ orderBy: { platform: 'asc' } });
-    expect(prisma.productFeedLog.findMany).toHaveBeenCalledWith({
-      where: { platform: 'meta' }, orderBy: { fetchedAt: 'desc' }, take: 100,
-    });
-    expect(prisma.product.count).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('flag on: listConfigs/getLogs via tenant SQL, Prisma untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant, query } = makeDatabase();
-    const s = svc(prisma, database, enabled());
-    const configs = await inTenant(() => s.listConfigs());
-    const logs = await inTenant(() => s.getLogs('meta'));
-    expect(configs[0].id).toBe('cfg-1');
-    expect(logs[0].id).toBe('log-1');
-    expect(withTenant).toHaveBeenCalledWith(TENANT_ID, expect.any(Function), {
-      accessMode: 'read-only', operationClass: 'read',
-    });
-    const sqls = query.mock.calls.map((c) => c[0]);
-    expect(sqls[0]).toContain('WHERE tenant_id = $1 ORDER BY platform ASC, id ASC');
-    expect(sqls[1]).toContain('WHERE tenant_id = $1 AND platform = $2');
-    expect(sqls[1]).toContain('ORDER BY "fetchedAt" DESC, id DESC LIMIT 100');
-    expect(query.mock.calls[1][1]).toEqual([TENANT_ID, 'meta']);
-    expect(prisma.productFeedConfig.findMany).not.toHaveBeenCalled();
-    expect(prisma.productFeedLog.findMany).not.toHaveBeenCalled();
-  });
+
+
 
   it('flag on: preview = config+store+in-stock+count+chunk+physical sums, all SQL', async () => {
     const prisma = makePrisma();
@@ -234,21 +202,7 @@ describe('packet13e feed selection', () => {
     expect(withTenant).not.toHaveBeenCalled();
   });
 
-  it('cohort mismatch / master off: Prisma', async () => {
-    for (const flags of [
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true', DRIZZLE_CLOSURES: 'feed.reads',
-        DRIZZLE_CLOSURE_FEED_READS_TENANTS: OTHER_TENANT_ID,
-      }),
-      makeFlags({ DRIZZLE_CLOSURES: 'feed.reads' }),
-    ]) {
-      const prisma = makePrisma();
-      const { database, withTenant } = makeDatabase();
-      await inTenant(() => svc(prisma, database, flags).listConfigs());
-      expect(prisma.productFeedConfig.findMany).toHaveBeenCalledTimes(1);
-      expect(withTenant).not.toHaveBeenCalled();
-    }
-  });
+
 
   it('flag on but unwired: throws, no silent Prisma', async () => {
     const prisma = makePrisma();

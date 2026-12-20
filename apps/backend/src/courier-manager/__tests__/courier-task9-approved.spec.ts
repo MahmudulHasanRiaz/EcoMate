@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { CourierManagerService } from '../courier-manager.service';
 
 /**
@@ -77,7 +79,7 @@ describe('CourierManagerService — Task 9 approved capability batch', () => {
       courierDispatchLog: { create: jest.fn().mockResolvedValue({}) },
       systemSetting: { findFirst: jest.fn().mockResolvedValue(null) },
     };
-    service = new CourierManagerService(prisma as any, tokenStore as any);
+    service = new CourierManagerService(attachSqlFake(prisma as any), tokenStore as any, undefined, undefined, attachSqlFake(prisma as any) as never);
     tokenStore.getAccessToken.mockClear();
   });
 

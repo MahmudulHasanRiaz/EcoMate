@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { SettingsService } from '../settings.service';
 
 function makePrisma(overrides: Record<string, unknown> = {}) {
@@ -47,7 +49,7 @@ describe('SettingsService.getSettings (R-PROFILE)', () => {
           .mockResolvedValue({ username: 'mahmudriaz-bd', email: 'op@example.com' }),
       },
     });
-    const service = new SettingsService(prisma as never);
+    const service = new SettingsService(attachSqlFake(prisma as never), attachSqlFake(prisma as never) as never);
     const result = await service.getSettings('u1');
     expect(result.profile.username).toBe('mahmudriaz-bd');
     expect(result.profile.email).toBe('op@example.com');
@@ -71,7 +73,7 @@ describe('SettingsService.getSettings (R-PROFILE)', () => {
           .mockResolvedValue({ username: 'account-name', email: 'account@example.com' }),
       },
     });
-    const service = new SettingsService(prisma as never);
+    const service = new SettingsService(attachSqlFake(prisma as never), attachSqlFake(prisma as never) as never);
     const result = await service.getSettings('u1');
     expect(result.profile.username).toBe('saved-name');
     expect(result.profile.email).toBe('saved@example.com');
@@ -89,7 +91,7 @@ describe('SettingsService.getSettings (R-PROFILE)', () => {
           .mockResolvedValue({ username: 'account-name', email: 'account@example.com' }),
       },
     });
-    const service = new SettingsService(prisma as never);
+    const service = new SettingsService(attachSqlFake(prisma as never), attachSqlFake(prisma as never) as never);
     const result = await service.getSettings('u1');
     expect(result.profile.username).toBe('saved-name');
     expect(result.profile.email).toBe('account@example.com');
@@ -100,7 +102,7 @@ describe('SettingsService.getSettings (R-PROFILE)', () => {
       userSettings: { findFirst: jest.fn().mockResolvedValue(EMPTY_SETTINGS) },
       userProfile: { findFirst: jest.fn().mockResolvedValue(null) },
     });
-    const service = new SettingsService(prisma as never);
+    const service = new SettingsService(attachSqlFake(prisma as never), attachSqlFake(prisma as never) as never);
     const result = await service.getSettings('u1');
     expect(result.profile.username).toBeNull();
     expect(result.profile.email).toBeNull();
@@ -118,7 +120,7 @@ describe('SettingsService.getSettings (R-PROFILE)', () => {
           .mockResolvedValue({ username: 'fresh-user', email: 'fresh@example.com' }),
       },
     });
-    const service = new SettingsService(prisma as never);
+    const service = new SettingsService(attachSqlFake(prisma as never), attachSqlFake(prisma as never) as never);
     const result = await service.getSettings('u1');
     expect(prisma.userSettings.create).toHaveBeenCalledWith({
       data: { userId: 'u1' },

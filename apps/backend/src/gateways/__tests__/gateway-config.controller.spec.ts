@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { REQUIRES_FEATURE_KEY } from '@ecomate/feature-flags';
 import { ROLES_KEY } from '../../common/decorators/roles.decorator';
 import { GatewayConfigController } from '../gateway-config.controller';
@@ -149,9 +151,11 @@ describe('GatewayConfigController', () => {
     };
     const makeController = () => {
       const findMany = jest.fn().mockResolvedValue([gatewayRow]);
-      const controller = new GatewayConfigController({
+      const controller = new GatewayConfigController(attachSqlFake({
         paymentGateway: { findMany },
-      } as any);
+      } as any), undefined, attachSqlFake({
+        paymentGateway: { findMany },
+      } as any) as never);
       return { controller, findMany };
     };
 
@@ -194,7 +198,7 @@ describe('GatewayConfigController — findAllOptions credential masking', () => 
         upsert: jest.fn().mockResolvedValue({}),
       },
     };
-    return { controller: new GatewayConfigController(prisma), prisma };
+    return { controller: new GatewayConfigController(attachSqlFake(prisma), undefined, attachSqlFake(prisma) as never), prisma };
   }
 
   const bkashPgwRow = {
@@ -259,7 +263,7 @@ describe('GatewayConfigController — packaging entitlement (manual/COD/piprapay
       row('piprapay', 'api', 'FULL_PAYMENT', { baseUrl: '', apiKey: '' }),
     ];
     const prisma: any = { paymentGateway: { findMany: jest.fn().mockResolvedValue(gateways) } };
-    const c = new GatewayConfigController(prisma, flags(['gateway_bkash', 'gateway_piprapay']));
+    const c = new GatewayConfigController(attachSqlFake(prisma), flags(['gateway_bkash', 'gateway_piprapay']), attachSqlFake(prisma) as never);
     const codes = (await c.findAll(undefined)).map((g: any) => g.code);
     expect(codes).toEqual(['bkash_pgw']);
   });
@@ -271,7 +275,7 @@ describe('GatewayConfigController — packaging entitlement (manual/COD/piprapay
       row('piprapay', 'api', 'FULL_PAYMENT', { baseUrl: 'https://pay.example.com', apiKey: 'k' }),
     ];
     const prisma: any = { paymentGateway: { findMany: jest.fn().mockResolvedValue(gateways) } };
-    const c = new GatewayConfigController(prisma, flags(['gateway_manual', 'gateway_cod', 'gateway_piprapay']));
+    const c = new GatewayConfigController(attachSqlFake(prisma), flags(['gateway_manual', 'gateway_cod', 'gateway_piprapay']), attachSqlFake(prisma) as never);
     const codes = (await c.findAll(undefined)).map((g: any) => g.code);
     expect(codes).toEqual(['cash', 'bkash', 'piprapay']);
   });
@@ -287,7 +291,7 @@ describe('GatewayConfigController — packaging entitlement (manual/COD/piprapay
         upsert: jest.fn().mockResolvedValue({}),
       },
     };
-    const c = new GatewayConfigController(prisma, flags(['gateway_bkash']));
+    const c = new GatewayConfigController(attachSqlFake(prisma), flags(['gateway_bkash']), attachSqlFake(prisma) as never);
     const rows: any[] = await c.findAllOptions();
     expect(rows.map((r) => r.type)).toEqual(['FULL_PAYMENT']);
     expect(rows[0].gateways.map((g: any) => g.code)).toEqual(['bkash_pgw']);
@@ -295,7 +299,7 @@ describe('GatewayConfigController — packaging entitlement (manual/COD/piprapay
 
   it('upsertOption COD and gateway writes fail closed without entitlement', async () => {
     const prisma: any = { paymentOption: { upsert: jest.fn() }, paymentGateway: {} };
-    const c = new GatewayConfigController(prisma, flags([]));
+    const c = new GatewayConfigController(attachSqlFake(prisma), flags([]), attachSqlFake(prisma) as never);
     await expect(c.upsertOption('CASH_ON_DELIVERY' as any, { enabled: true })).rejects.toMatchObject({ status: 403 });
     await expect(c.createGateway({ code: 'bkash', type: 'manual' })).rejects.toMatchObject({ status: 403 });
     await expect(c.upsertGateway('piprapay', { type: 'api' })).rejects.toMatchObject({ status: 403 });
@@ -308,7 +312,7 @@ describe('GatewayConfigController — PaymentOption tenant scope', () => {
     const prisma: any = {
       paymentOption: { upsert: jest.fn().mockResolvedValue({}) },
     };
-    const c = new GatewayConfigController(prisma);
+    const c = new GatewayConfigController(attachSqlFake(prisma), undefined, attachSqlFake(prisma) as never);
     await c.upsertOption('CASH_ON_DELIVERY' as any, {
       enabled: false,
       // Mass-assignment attempts must never reach Prisma.
@@ -341,7 +345,7 @@ describe('GatewayConfigController — PaymentOption tenant scope', () => {
         upsert: jest.fn().mockResolvedValue({}),
       },
     };
-    const c = new GatewayConfigController(prisma);
+    const c = new GatewayConfigController(attachSqlFake(prisma), undefined, attachSqlFake(prisma) as never);
     await c.findAllOptions();
     const types = prisma.paymentOption.upsert.mock.calls.map(
       (call: any[]) => call[0].where.tenantId_type.type,

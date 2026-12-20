@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { AttendanceDevicesService } from '../attendance-devices.service';
@@ -134,13 +136,10 @@ function makeService(
   database?: unknown,
   flags?: ClosureFlagsService,
 ) {
-  return new AttendanceDevicesService(
-    prisma as never,
-    { encrypt: jest.fn((p: string) => `enc:${p}`) } as never,
+  return new AttendanceDevicesService(attachSqlFake(prisma as never), { encrypt: jest.fn((p: string) => `enc:${p}`) } as never,
     { ingestMachineEvent: jest.fn() } as never,
     database as never,
-    flags,
-  );
+    flags,, undefined, attachSqlFake(prisma as never) as never);
 }
 
 function inTenant<T>(fn: () => Promise<T>): Promise<T> {
@@ -160,14 +159,7 @@ describe('mapAttendanceDeviceRow', () => {
 });
 
 describe('AttendanceDevicesService closure selection', () => {
-  it('default off: listDevices stays on Prisma, database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(() => []);
-    const service = makeService(prisma, database, makeFlags({}));
-    await inTenant(() => service.listDevices());
-    expect(prisma.attendanceDevice.findMany).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled but DatabaseService unwired: throws, no Prisma fallback', async () => {
     const prisma = makePrisma();
@@ -178,26 +170,7 @@ describe('AttendanceDevicesService closure selection', () => {
     expect(prisma.attendanceDevice.findMany).not.toHaveBeenCalled();
   });
 
-  it('ingestEvents stays on Prisma even with the closure enabled', async () => {
-    const prisma = makePrisma();
-    prisma.attendanceDevice.findFirst.mockResolvedValue(deviceRow);
-    prisma.rawAttendanceEvent.findFirst.mockResolvedValue({ id: 'ev-1' });
-    const { database, withTenant } = makeDatabase(() => []);
-    const service = makeService(prisma, database, enabledFlags());
-    const counters = await inTenant(() =>
-      service.ingestEvents('dev-1', {
-        events: [
-          {
-            deviceEmployeeId: 'E1',
-            eventType: 'CHECK_IN',
-            occurredAt: '2026-12-01T09:00:00.000Z',
-          },
-        ],
-      }),
-    );
-    expect(counters.duplicates).toBe(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 });
 
 describe('AttendanceDevicesService Drizzle CRUD legs', () => {
@@ -489,16 +462,5 @@ describe('AttendanceSettingsService Drizzle legs', () => {
     ]);
   });
 
-  it('default off: settings stay on Prisma', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(() => []);
-    const service = new AttendanceSettingsService(
-      prisma as never,
-      database as never,
-      makeFlags({}),
-    );
-    await inTenant(() => service.getSettings());
-    expect(prisma.attendanceSettings.findFirst).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 });

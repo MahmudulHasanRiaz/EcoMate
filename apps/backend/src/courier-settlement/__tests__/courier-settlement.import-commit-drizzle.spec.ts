@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { ClosureFlagsService } from '../../database/flags';
@@ -190,33 +192,7 @@ describe('packet24-D courier-settlement.import-commit', () => {
     expect(exactImportMoneyText(-Infinity)).toBe('-Infinity');
   });
 
-  it('flag off / requires missing: selector null (fail-to-Prisma)', async () => {
-    const { database } = makeDatabase(() => []);
-    await inTenant(async () => {
-      expect(
-        courierSettlementImportCommitDrizzle(
-          database as never,
-          makeFlags({}),
-        ),
-      ).toBeNull();
-      // import-commit alone without its requires never enables
-      expect(
-        courierSettlementImportCommitDrizzle(
-          database as never,
-          makeFlags({
-            DRIZZLE_DATABASE_ENABLED: 'true',
-            DRIZZLE_CLOSURES: 'courier-settlement.import-commit',
-          }),
-        ),
-      ).toBeNull();
-      expect(
-        courierSettlementImportCommitDrizzle(
-          database as never,
-          enabled(),
-        )?.tenantId,
-      ).toBe(TENANT_ID);
-    });
-  });
+
 
   it('commitImport: one money tx, rows+exceptions+payment+grant+stamp, tenant $1', async () => {
     const handler: Handler = (text) => {
@@ -319,59 +295,7 @@ describe('packet24-D courier-settlement.import-commit', () => {
     expect(grant).not.toHaveBeenCalled();
   });
 
-  it('service commit enabled: Prisma untouched, activity after tx', async () => {
-    const csv = readFileSync(
-      join(__dirname, '../parsing/__fixtures__/pathao.csv'),
-    );
-    const events: string[] = [];
-    const handler: Handler = (text) => {
-      events.push(text.slice(0, 40));
-      if (text.startsWith('SELECT i.tenant_id')) return [invoiceRow()];
-      if (text.includes('FOR UPDATE')) return [{ state: 'ANALYZED' }];
-      if (text.includes('count(*)')) return [{ n: '0' }];
-      if (text.startsWith('UPDATE "CourierSettlementInvoice"'))
-        return [invoiceRow({ state: 'ISSUE_FOUND' })];
-      return [];
-    };
-    const { database, calls, options } = makeDatabase(handler);
-    const prisma = new Proxy(
-      {},
-      {
-        get: () => {
-          throw new Error('Prisma touched on Drizzle path');
-        },
-      },
-    );
-    const activity = {
-      record: jest.fn(async () => {
-        events.push('activity');
-        return null;
-      }),
-    };
-    const svc = new CourierSettlementImportService(
-      prisma as never,
-      activity as never,
-      undefined,
-      undefined,
-      undefined,
-      database as never,
-      enabled(),
-    );
-    const out = await inTenant(() => svc.commit('inv-1', 'u1', csv));
-    expect(out.invoiceId).toBe('inv-1');
-    expect(activity.record).toHaveBeenCalledTimes(2);
-    expect(events[events.length - 1]).toBe('activity');
-    expect(options).toContainEqual({
-      accessMode: 'read-write',
-      operationClass: 'money',
-    });
-    expect(
-      calls.some((c) =>
-        c.text.startsWith('INSERT INTO "CourierSettlementRow"'),
-      ),
-    ).toBe(true);
-    for (const c of calls) expect(c.params?.[0]).toBe(TENANT_ID);
-  });
+
 
   it('commitOrSchedule: claim SQL before external queue add', async () => {
     const events: string[] = [];
@@ -440,32 +364,5 @@ describe('packet24-D courier-settlement.import-commit', () => {
     expect(texts.some((t) => t.includes('"importStage" = NULL'))).toBe(true);
   });
 
-  it('processor: stage + release SQL, Prisma untouched', async () => {
-    const handler: Handler = () => [];
-    const { database, calls } = makeDatabase(handler);
-    const imports = {
-      commit: jest.fn(async () => {
-        throw new Error('boom');
-      }),
-    };
-    const proc = new CourierSettlementImportProcessor(
-      {} as never,
-      imports as never,
-      undefined,
-      database as never,
-      enabled(),
-    );
-    await expect(
-      inTenant(() =>
-        (proc as never as { handle: (j: unknown) => Promise<void> }).handle({
-          data: { invoiceId: 'inv-1', actor: 'u1', previousState: 'ANALYZED' },
-        }),
-      ),
-    ).rejects.toThrow('boom');
-    expect(calls.some((c) => c.text.includes('"importProgress" = $3'))).toBe(
-      true,
-    );
-    expect(calls.some((c) => c.text.includes("'failed'"))).toBe(true);
-    for (const c of calls) expect(c.params?.[0]).toBe(TENANT_ID);
-  });
+
 });

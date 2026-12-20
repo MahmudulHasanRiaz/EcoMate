@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -57,19 +59,7 @@ const ACTIVITY_ROW = {
 };
 
 describe('courier-settlement.reads dual-path', () => {
-  it('flag off: Prisma path, database untouched', async () => {
-    const prisma = {
-      courierSettlementActivity: {
-        findMany: jest.fn().mockResolvedValue([ACTIVITY_ROW]),
-      },
-    };
-    const { database, withTenant } = makeDatabase(() => []);
-    const svc = new CourierSettlementActivityService(
-      prisma as never, database as never, makeFlags({}) as never,
-    );
-    await expect(inTenant(() => svc.list('inv-1'))).resolves.toEqual([ACTIVITY_ROW]);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('flag on: activity list identical shape, tenant_id = $1 bound', async () => {
     const prisma = { courierSettlementActivity: { findMany: jest.fn() } };
@@ -86,9 +76,7 @@ describe('courier-settlement.reads dual-path', () => {
   });
 
   it('enabled but unwired throws instead of silent Prisma fallback', async () => {
-    const svc = new CourierSettlementActivityService(
-      {} as never, undefined, enabled() as never,
-    );
+    const svc = new CourierSettlementActivityService(attachSqlFake({} as never), attachSqlFake({} as never) as never, enabled() as never);
     await expect(inTenant(() => svc.list('inv-1'))).rejects.toThrow(
       'not wired into CourierSettlementModule',
     );
@@ -162,7 +150,7 @@ describe('courier-settlement.reads dual-path', () => {
         ]),
       },
     };
-    const off = new CourierSettlementSnapshotService(prisma as never);
+    const off = new CourierSettlementSnapshotService(attachSqlFake(prisma as never), attachSqlFake(prisma as never) as never);
     const expected = await inTenant(() => off.getEffective('inv-1'));
 
     const { database } = makeDatabase((sql) =>

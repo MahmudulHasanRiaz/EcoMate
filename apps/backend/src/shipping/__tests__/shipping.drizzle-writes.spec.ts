@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { ShippingService } from '../shipping.service';
@@ -92,25 +94,7 @@ function makePrisma() {
   };
 }
 describe('shipping.writes', () => {
-  it('default off: Prisma, database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(happy);
-    const svc = new ShippingService(
-      prisma as never,
-      undefined,
-      database as never,
-      makeFlags('shipping.writes', false),
-    );
-    await inTenant(() =>
-      svc.createOption({ name: 'Inside Dhaka', amount: 60 }),
-    );
-    await inTenant(() =>
-      svc.createZoneGroup({ type: 'no_delivery', districts: ['Dhaka'] }),
-    );
-    expect(prisma.shippingOption.create).toHaveBeenCalledTimes(1);
-    expect(prisma.shippingZoneGroup.create).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
   it('enabled: 6 writes in write txs, tenant_id=$1, amount exact text ::numeric', async () => {
     const prisma = makePrisma();
     const { database, calls, options } = makeDatabase(happy);

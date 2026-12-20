@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import {
@@ -61,20 +63,7 @@ function makeRepo(rows: unknown[]) {
 }
 
 describe('packet43-C system-settings.secret-presence selector', () => {
-  it('flag OFF / no flags / context-less = Prisma (null)', () => {
-    const { repo } = makeRepo([]);
-    expect(
-      runWithTenant({ tenantId: TENANT, slug: 't' }, () =>
-        systemSettingsDrizzleSecretPresence(makeFlags(false), repo),
-      ),
-    ).toBeNull();
-    expect(
-      runWithTenant({ tenantId: TENANT, slug: 't' }, () =>
-        systemSettingsDrizzleSecretPresence(undefined, repo),
-      ),
-    ).toBeNull();
-    expect(systemSettingsDrizzleSecretPresence(makeFlags(true), repo)).toBeNull();
-  });
+
 
   it('flag ON + tenant selects; enabled-but-unwired throws', () => {
     const { repo } = makeRepo([]);

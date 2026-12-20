@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -98,19 +100,7 @@ const happy: Handler = (text) =>
           : [appRow];
 
 describe('job-applications.writes closure', () => {
-  it('default off: apply/update/deleteCv stay Prisma, db untouched', async () => {
-    const deps = makeDeps();
-    const { database, withTenant } = makeDatabase(happy);
-    const svc = makeService(deps, database, makeFlags({}));
-    await inTenant(async () => {
-      await svc.apply('packer', dto, cv);
-      await svc.update('app-1', { status: 'SHORTLISTED' }, 'hr-1');
-      await svc.deleteCv('app-1', 'hr-1');
-    });
-    expect(deps.prisma.jobApplication.create).toHaveBeenCalledTimes(1);
-    expect(deps.prisma.jobApplication.update).toHaveBeenCalledTimes(2);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled apply: posting leg -> upload outside tx -> INSERT AS a', async () => {
     const deps = makeDeps();

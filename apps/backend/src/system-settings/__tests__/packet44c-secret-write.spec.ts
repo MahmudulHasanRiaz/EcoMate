@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import {
@@ -64,20 +66,7 @@ function makeRepo(rows: unknown[] = [{ key: 'k', present: true }]) {
 }
 
 describe('packet44-C system-settings.secret-write selector', () => {
-  it('flag OFF / no flags / context-less = Prisma (null)', () => {
-    const { repo } = makeRepo();
-    expect(
-      runWithTenant({ tenantId: TENANT, slug: 't' }, () =>
-        systemSettingsDrizzleSecretWrite(makeFlags(false), repo),
-      ),
-    ).toBeNull();
-    expect(
-      runWithTenant({ tenantId: TENANT, slug: 't' }, () =>
-        systemSettingsDrizzleSecretWrite(undefined, repo),
-      ),
-    ).toBeNull();
-    expect(systemSettingsDrizzleSecretWrite(makeFlags(true), repo)).toBeNull();
-  });
+
 
   it('flag ON + tenant selects; enabled-but-unwired throws', () => {
     const { repo } = makeRepo();

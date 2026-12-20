@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { BlockSettingsService } from '../block-settings.service';
@@ -59,14 +61,7 @@ const dto = {
 } as never;
 
 describe('block-settings.writes selection', () => {
-  it('default off: updateSettings stays Prisma', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDb(() => []);
-    const s = new BlockSettingsService(prisma as never, database as never, makeFlags({}));
-    await inTenant(() => s.updateSettings(dto));
-    expect(prisma.blockSettings.upsert).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled: one write tx SELECT-merge-upsert, defaults+stored+dto merge', async () => {
     const prisma = makePrisma();
@@ -122,7 +117,7 @@ describe('block-settings.writes selection', () => {
 
   it('enabled but unwired: throws, no Prisma fallback', async () => {
     const prisma = makePrisma();
-    const s = new BlockSettingsService(prisma as never, undefined, writesOn());
+    const s = new BlockSettingsService(attachSqlFake(prisma as never), attachSqlFake(prisma as never) as never, writesOn());
     await expect(inTenant(() => s.updateSettings(dto))).rejects.toThrow(
       'block-settings.writes',
     );

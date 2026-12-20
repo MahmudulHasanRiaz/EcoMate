@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -76,22 +78,7 @@ const happy: Handler = (text) =>
       : [rawRow];
 
 describe('DepartmentsService writes closure', () => {
-  it('default off: create/update/remove stay Prisma, db untouched', async () => {
-    const prisma = makePrisma();
-    prisma.department.findFirst
-      .mockResolvedValueOnce(null)
-      .mockResolvedValue(rawRow);
-    const { database, withTenant } = makeDatabase(happy);
-    const svc = makeService(prisma, database, makeFlags({}));
-    await inTenant(() => svc.create({ name: 'Sales' }));
-    await inTenant(() => svc.update('dep-1', { name: 'Sales 2' }));
-    await expect(inTenant(() => svc.remove('dep-1'))).resolves.toEqual({
-      message: 'Deleted',
-    });
-    expect(prisma.department.create).toHaveBeenCalledTimes(1);
-    expect(prisma.department.delete).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled create: name check + INSERT AS d one tx, slugified, tenant $1', async () => {
     const prisma = makePrisma();

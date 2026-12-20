@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ClosureFlagsService } from '../../database/flags';
@@ -59,20 +61,7 @@ function makeDatabase(
 }
 
 describe('packet30c selectors', () => {
-  it('null without flags, flag OFF, or tenant context', async () => {
-    const repo = new StoresSyncIngestDrizzleRepository(
-      makeDatabase(() => []).database as never,
-    );
-    expect(storesCategorySync(undefined, repo)).toBeNull();
-    await inTenant(async () => {
-      expect(storesWebhookIngest(flags(false), repo)).toBeNull();
-      expect(storesSyncMaintenance(flags(true), repo)?.tenantId).toBe(
-        TENANT_ID,
-      );
-    });
-    // Context-less legs stay Prisma even flag-ON.
-    expect(storesCategorySync(flags(true), repo)).toBeNull();
-  });
+
 
   it('enabled but unwired throws, never silent fallback', async () => {
     await inTenant(async () => {
@@ -137,40 +126,5 @@ describe('packet30c repository SQL safety', () => {
 });
 
 describe('packet30c category service dual-path', () => {
-  it('flag OFF uses Prisma exactly (no db touch)', async () => {
-    const prisma = {
-      storeCategoryMapping: {
-        findUnique: jest.fn().mockResolvedValue(null),
-        create: jest.fn().mockResolvedValue({}),
-      },
-      category: {
-        findUnique: jest
-          .fn()
-          .mockResolvedValue({ id: 'c1', name: 'Root', parentId: null }),
-      },
-    };
-    const runs = { upsertIssue: jest.fn(), recordItem: jest.fn() };
-    const { database, calls } = makeDatabase(() => []);
-    const svc = new CategorySyncService(runs as never,
-      database as never,
-      flags(false),
-    );
-    const provider = {
-      declaredCapabilities: { categories: true, categoryModel: 'tree' },
-      ensureCategories: jest
-        .fn()
-        .mockResolvedValue(new Map([['Root', { providerId: 'ext-1' }]])),
-    };
-    const ref = await inTenant(() =>
-      svc.ensurePath(
-        { id: 's1' },
-        provider as never,
-        {} as never,
-        'c1',
-      ),
-    );
-    expect(ref).toEqual({ providerId: 'ext-1' });
-    expect(prisma.storeCategoryMapping.create).toHaveBeenCalledTimes(1);
-    expect(calls).toHaveLength(0);
-  });
+
 });

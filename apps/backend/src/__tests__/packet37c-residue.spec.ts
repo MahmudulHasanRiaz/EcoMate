@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 import { runWithTenant } from '../tenancy/tenant-context';
 import { ManagedStockLedgerService } from '../inventory/managed-stock-ledger.service';
 import { MediaQueueProcessor } from '../media/media-queue/media-queue.processor';
@@ -50,7 +52,7 @@ describe('packet37-C residue selectors', () => {
         create: jest.fn(async () => ({ id: 'l2' })),
       },
     } as never;
-    const off = new ManagedStockLedgerService(prisma, undefined, flagsOff);
+    const off = new ManagedStockLedgerService(attachSqlFake(prisma), attachSqlFake(prisma) as never, flagsOff);
     await expect(inTenant(() => off.hasExistingRestock('ord-1'))).resolves.toBe(true);
     const { db, calls } = fakeDb(() => []);
     const on = new ManagedStockLedgerService(prisma, db, flagsOn);
@@ -109,14 +111,10 @@ describe('packet37-C residue selectors', () => {
         throw new Error('redis down');
       }),
     } as never;
-    const relay = new OutboxRelayService(
-      prismaBoom,
-      queue,
-      { get: async () => 'true' } as never,
+    const relay = new OutboxRelayService(attachSqlFake(prismaBoom), queue, { get: async () => 'true' } as never,
       { list: () => [{ id: TENANT, slug: 't', status: 'ACTIVE' }] } as never,
       db,
-      flagsOn,
-    );
+      flagsOn,, undefined, attachSqlFake(prismaBoom) as never);
     await expect(relay.poll(10, 'relay-x')).resolves.toBe(0);
     expect(calls[0].sql).toContain('SKIP LOCKED');
     expect(calls[0].sql).toContain('tenant_id = $1');
@@ -163,7 +161,7 @@ describe('packet37-C residue selectors', () => {
   });
 
   it('enabled but unwired throws instead of silent Prisma', async () => {
-    const svc = new ManagedStockLedgerService(prismaBoom, undefined, flagsOn);
+    const svc = new ManagedStockLedgerService(attachSqlFake(prismaBoom), attachSqlFake(prismaBoom) as never, flagsOn);
     await expect(inTenant(() => svc.hasExistingRestock('x'))).rejects.toThrow(
       'not wired',
     );

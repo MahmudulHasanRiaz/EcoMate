@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 /**
  * Stock race safety — central-commerce P13 (operator-directed).
  *
@@ -148,7 +150,7 @@ function makeTx(store: ReturnType<typeof makeStore>, tag: string) {
 function makeService() {
   const cache: any = { invalidateByPrefix: jest.fn(async () => undefined) };
   const costing: any = {};
-  return new StockService({} as any, cache, costing, undefined);
+  return new StockService(attachSqlFake({} as any), cache, costing, undefined, attachSqlFake({} as any) as never);
 }
 
 function seed(store: ReturnType<typeof makeStore>, managed: number, reserved: number) {

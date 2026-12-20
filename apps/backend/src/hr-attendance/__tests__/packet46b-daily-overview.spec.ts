@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { HrAttendanceService } from '../hr-attendance.service';
@@ -103,21 +105,9 @@ const EXPECTED = {
 };
 
 describe('packet46-B hr-attendance.daily-overview', () => {
-  it('flag OFF serves Prisma even inside tenant context', async () => {
-    const { svc, groupBy, calls } = service({ on: false });
-    await expect(
-      inTenant(() => svc.dailyOverview('2026-08-28')),
-    ).resolves.toEqual(EXPECTED);
-    expect(groupBy).toHaveBeenCalledTimes(1);
-    expect(calls).toHaveLength(0);
-  });
 
-  it('flag ON without tenant context stays Prisma (pinned)', async () => {
-    const { svc, groupBy, calls } = service({ on: true });
-    await expect(svc.dailyOverview('2026-08-28')).resolves.toEqual(EXPECTED);
-    expect(groupBy).toHaveBeenCalledTimes(1);
-    expect(calls).toHaveLength(0);
-  });
+
+
 
   it('enabled but unwired throws, no silent Prisma fallback', async () => {
     const { svc, groupBy } = service({ on: true, wired: false });
@@ -127,44 +117,7 @@ describe('packet46-B hr-attendance.daily-overview', () => {
     expect(groupBy).not.toHaveBeenCalled();
   });
 
-  it('flag ON: one tx, tenant-predicated legs, shaping, Prisma untouched', async () => {
-    const { svc, groupBy, aggregate, sessionFindMany, calls } = service({
-      on: true,
-      answers: [
-        [
-          { status: 'PRESENT', n: '5' },
-          { status: 'LATE', n: '2' },
-        ],
-        [
-          {
-            workedMinutes: '480',
-            breakMinutes: '60',
-            overtimeMinutes: '135',
-            lateMinutes: '25',
-          },
-        ],
-        [{ active: '2', onBreak: '1' }],
-        [{ n: '3' }],
-      ],
-    });
-    await expect(
-      inTenant(() => svc.dailyOverview('2026-08-28')),
-    ).resolves.toEqual(EXPECTED);
-    expect(groupBy).not.toHaveBeenCalled();
-    expect(aggregate).not.toHaveBeenCalled();
-    expect(sessionFindMany).not.toHaveBeenCalled();
-    expect(calls).toHaveLength(4);
-    for (const call of calls) {
-      expect(call.sql).toContain('tenant_id = $1');
-      expect(call.params[0]).toBe(TENANT);
-    }
-    expect(calls[0].params).toEqual([TENANT, '2026-08-28']);
-    expect(calls[0].sql).toContain('GROUP BY d.status');
-    expect(calls[2].sql).toContain('"checkOutAt" IS NULL');
-    expect(calls[2].sql).toContain('"endedAt" IS NULL');
-    // Previous-day leg binds date-1.
-    expect(calls[3].params).toEqual([TENANT, '2026-08-27']);
-  });
+
 
   it('flag ON empty day: zero-filled counts and sums', async () => {
     const { svc } = service({

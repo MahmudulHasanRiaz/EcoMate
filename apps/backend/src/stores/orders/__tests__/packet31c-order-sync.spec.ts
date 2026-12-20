@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ClosureFlagsService } from '../../../database/flags';
@@ -69,19 +71,7 @@ function makeDatabase(
 }
 
 describe('packet31c selectors', () => {
-  it('null without flags, flag OFF, or tenant context', async () => {
-    const repo = new StoresOrderSyncDrizzleRepository(
-      makeDatabase(() => []).database as never,
-    );
-    expect(storesOrderIngest(undefined, repo)).toBeNull();
-    await inTenant(async () => {
-      expect(storesOrderPush(flags(false), repo)).toBeNull();
-      expect(storesOrderReconcile(flags(true), repo)?.tenantId).toBe(TENANT_ID);
-      expect(storesOrderIngest(flags(true), repo)?.tenantId).toBe(TENANT_ID);
-    });
-    // Context-less legs stay Prisma even flag-ON.
-    expect(storesOrderIngest(flags(true), repo)).toBeNull();
-  });
+
 
   it('enabled but unwired throws, never silent fallback', async () => {
     await inTenant(async () => {

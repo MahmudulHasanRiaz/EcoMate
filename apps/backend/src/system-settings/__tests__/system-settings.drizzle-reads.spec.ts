@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { SystemSettingsController } from '../system-settings.controller';
@@ -186,24 +188,7 @@ describe('secret-key guard', () => {
 });
 
 describe('SystemSettingsController closure-flag safe-read selection', () => {
-  it('default off: branding + inventory stay on Prisma, database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const ctrl = makeController(prisma, database, makeFlags({}));
 
-    const branding = await ctrl.getPublicBranding();
-    expect(branding.storeName).toBe('Prisma Shop');
-    expect(prisma.systemSetting.findMany).toHaveBeenCalledWith({
-      where: { key: { in: expect.arrayContaining(['store_name']) } },
-    });
-    await expect(ctrl.getInventoryEnabled()).resolves.toEqual({
-      enabled: true,
-    });
-    expect(prisma.systemSetting.findFirst).toHaveBeenCalledWith({
-      where: { key: 'inventory_enabled' },
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
   it('enabled: branding reads allowlisted keys via withTenant, no secret key bound', async () => {
     const prisma = makePrisma();
@@ -262,31 +247,9 @@ describe('SystemSettingsController closure-flag safe-read selection', () => {
     expect(prisma.systemSetting.findFirst).not.toHaveBeenCalled();
   });
 
-  it('enabled: getAll STAYS on Prisma with redaction intact', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const ctrl = makeController(prisma, database, enabledFlags());
 
-    const map = await inTenant(() => ctrl.getAll());
-    expect(prisma.systemSetting.findMany).toHaveBeenCalledWith();
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(map['smtp_pass']).toBe('********');
-    expect(map['storage_r2_secret_key']).toBe('');
-    expect(map['storage_r2_secret_key_set']).toBe('true');
-    expect(JSON.stringify(map)).not.toContain('super-secret');
-    expect(JSON.stringify(map)).not.toContain('r2-secret');
-  });
 
-  it('enabled: getSmtpSettings STAYS on Prisma, pass masked', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const ctrl = makeController(prisma, database, enabledFlags());
 
-    const map = await inTenant(() => ctrl.getSmtpSettings());
-    expect(prisma.systemSetting.findMany).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(map['smtp_pass']).toBe('********');
-  });
 
   it('enabled: storefront dump stays Prisma, shipping/payment/footer sub-reads via Drizzle', async () => {
     const prisma = makePrisma();

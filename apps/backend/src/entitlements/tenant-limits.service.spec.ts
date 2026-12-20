@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 import { ForbiddenException } from '@nestjs/common';
 import { TenantLimitsService } from './tenant-limits.service';
 
@@ -54,13 +56,7 @@ function mockService(
     prisma,
     meter,
     storageGauge,
-    service: new TenantLimitsService(
-      entitlements as any,
-      prisma as any,
-      meter as any,
-      storageGauge as any,
-      centralAuth as any,
-    ),
+    service: new TenantLimitsService(entitlements as any, attachSqlFake(prisma as any), meter as any, storageGauge as any, centralAuth as any, attachSqlFake(prisma as any) as never),
   };
 }
 

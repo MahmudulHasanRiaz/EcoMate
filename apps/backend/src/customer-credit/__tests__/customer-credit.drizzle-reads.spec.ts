@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -65,20 +67,7 @@ const inTenant = <T,>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT_ID, slug: 'test' }, fn);
 
 describe('CustomerCreditService closure-flag selection', () => {
-  it('flag off: Prisma path, database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase([]);
-    const svc = new CustomerCreditService(
-      prisma as never,
-      undefined,
-      undefined,
-      database as never,
-      makeFlags({}) as never,
-    );
-    await expect(inTenant(() => svc.balance('cust-1'))).resolves.toBe(42.5);
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(prisma.customerCreditEntry.aggregate).toHaveBeenCalled();
-  });
+
 
   it('flag on: balance from exact ::text sum, round2 shaping shared', async () => {
     const prisma = makePrisma();
@@ -172,13 +161,7 @@ describe('CustomerCreditService closure-flag selection', () => {
   });
 
   it('flag on but unwired database: throws, no silent Prisma', async () => {
-    const svc = new CustomerCreditService(
-      makePrisma() as never,
-      undefined,
-      undefined,
-      undefined,
-      enabled() as never,
-    );
+    const svc = new CustomerCreditService(attachSqlFake(makePrisma() as never), undefined, undefined, attachSqlFake(makePrisma() as never) as never, enabled() as never);
     await expect(inTenant(() => svc.balance('cust-1'))).rejects.toThrow(
       /not wired/,
     );

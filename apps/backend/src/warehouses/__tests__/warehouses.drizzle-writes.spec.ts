@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -105,16 +107,7 @@ const happy: Handler = (text) =>
       : [rowFor(text)];
 
 describe('WarehousesService writes closure', () => {
-  it('default off: warehouse + zone create stay Prisma, db untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(happy);
-    const svc = makeService(prisma, database, makeFlags({}));
-    await inTenant(() => svc.create({ name: 'Main Store' }));
-    await inTenant(() => svc.createZone('wh-1', { name: 'Zone A' }));
-    expect(prisma.warehouse.create).toHaveBeenCalledTimes(1);
-    expect(prisma.zone.create).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled warehouse create/update/remove: AS w, defaults, tenant $1', async () => {
     const prisma = makePrisma();

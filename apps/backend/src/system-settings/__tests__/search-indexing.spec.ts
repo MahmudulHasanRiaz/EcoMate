@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { SystemSettingsController } from '../system-settings.controller';
 
 describe('getStorefrontConfig searchIndexingEnabled (D7)', () => {
@@ -13,20 +15,12 @@ describe('getStorefrontConfig searchIndexingEnabled (D7)', () => {
       getStale: jest.fn(),
       set: jest.fn(),
     };
-    return new SystemSettingsController(
-      prisma as any,
-      {} as any,
-      {} as any,
-      {} as any,
-      cache as any,
-      {} as any,
-      {
+    return new SystemSettingsController(attachSqlFake(prisma as any), {} as any, {} as any, {} as any, cache as any, {} as any, {
         revalidateStorefront: jest.fn().mockResolvedValue({
           status: 'purged',
           detail: '',
         }),
-      } as any,
-    );
+      } as any, undefined, undefined, undefined, undefined, undefined, attachSqlFake(prisma as any) as never);
   }
 
   it("maps 'true' to enabled", async () => {
@@ -83,15 +77,7 @@ describe('POST /system-settings/search_engine_indexing — indexing-ON guard', (
         .fn()
         .mockResolvedValue({ status: 'purged', detail: '' }),
     };
-    const ctrl = new SystemSettingsController(
-      prisma as any,
-      {} as any,
-      {} as any,
-      {} as any,
-      cache as any,
-      {} as any,
-      cachePurge as any,
-    );
+    const ctrl = new SystemSettingsController(attachSqlFake(prisma as any), {} as any, {} as any, {} as any, cache as any, {} as any, cachePurge as any, undefined, undefined, undefined, undefined, undefined, attachSqlFake(prisma as any) as never);
     return { ctrl, prisma, cache, cachePurge, store };
   }
 

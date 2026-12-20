@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 import * as fs from 'fs';
 import * as path from 'path';
 import { ClosureFlagsService } from '../../flags';
@@ -181,13 +183,7 @@ describe('packet49-G service wiring (Prisma live truth)', () => {
 
     for (const mode of ['off', 'killed'] as const) {
       const shadow = shadowFor('delivery-areas.reads', mode);
-      const ctl = new DeliveryAreasController(
-        prisma,
-        cache,
-        undefined,
-        flagsOff(),
-        shadow,
-      );
+      const ctl = new DeliveryAreasController(attachSqlFake(prisma), cache, attachSqlFake(prisma) as never, flagsOff(), shadow);
       const repo = { settingByKey: jest.fn(async () => row) };
       (ctl as never as { drizzleReads: unknown }).drizzleReads = repo;
       const districts = await inTenant(() => ctl.getDistricts());
@@ -200,13 +196,7 @@ describe('packet49-G service wiring (Prisma live truth)', () => {
     }
 
     const shadowOn = shadowFor('delivery-areas.reads', 'on');
-    const ctlPublic = new DeliveryAreasController(
-      prisma,
-      cache,
-      undefined,
-      flagsOff(),
-      shadowOn,
-    );
+    const ctlPublic = new DeliveryAreasController(attachSqlFake(prisma), cache, attachSqlFake(prisma) as never, flagsOff(), shadowOn);
     const repoPublic = { settingByKey: jest.fn(async () => row) };
     (ctlPublic as never as { drizzleReads: unknown }).drizzleReads = repoPublic;
     await ctlPublic.getDistricts();
@@ -217,13 +207,7 @@ describe('packet49-G service wiring (Prisma live truth)', () => {
     const shadow = shadowFor('delivery-areas.reads', 'on', (e) =>
       events.push(e),
     );
-    const ctl = new DeliveryAreasController(
-      prisma,
-      cache,
-      undefined,
-      flagsOff(),
-      shadow,
-    );
+    const ctl = new DeliveryAreasController(attachSqlFake(prisma), cache, attachSqlFake(prisma) as never, flagsOff(), shadow);
     const repo = { settingByKey: jest.fn(async () => row) };
     (ctl as never as { drizzleReads: unknown }).drizzleReads = repo;
     await inTenant(() => ctl.getDistricts());

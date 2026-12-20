@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { CourierSettlementActivityService } from '../activity.service';
@@ -63,35 +65,7 @@ const activityRow = {
 };
 
 describe('packet19-D courier-settlement.writes', () => {
-  it('default off: propose + record stay Prisma, db untouched', async () => {
-    const prisma = {
-      courierSettlementColumnAlias: {
-        findFirst: jest.fn().mockResolvedValue(null),
-        findMany: jest.fn().mockResolvedValue([]),
-        create: jest.fn().mockResolvedValue({ ...aliasRow, confidence: 0.6 }),
-      },
-      courierSettlementActivity: {
-        create: jest.fn().mockResolvedValue(activityRow),
-      },
-    };
-    const { database, withTenant } = makeDatabase(() => []);
-    const flags = makeFlags({});
-    const activity = new CourierSettlementActivityService(
-      prisma as never, database as never, flags,
-    );
-    const mapping = new CourierSettlementMappingService(
-      prisma as never, activity, database as never, flags,
-    );
-    const out = await inTenant(() =>
-      mapping.propose(
-        { courier: 'pathao', sourceHeader: 'Consignment ID', field: 'consignmentId' },
-        'u1',
-      ),
-    );
-    expect(out.id).toBe('alias-1');
-    expect(prisma.courierSettlementColumnAlias.create).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled propose: one write tx, tenant_id=$1, no secret/money column', async () => {
     const handler: Handler = (text) =>

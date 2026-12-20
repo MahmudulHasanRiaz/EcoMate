@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 import { mkdtemp, mkdir, writeFile, rm } from 'fs/promises';
 import { existsSync } from 'fs';
 import { tmpdir } from 'os';
@@ -148,7 +150,7 @@ describe('StorageService tenant key scheme', () => {
   }
 
   it('prefixes uploads with the tenant id inside a tenant context', async () => {
-    const service = new StorageService(localPrisma());
+    const service = new StorageService(attachSqlFake(localPrisma()), undefined, attachSqlFake(localPrisma()) as never);
     const result = await withTenant(() =>
       service.upload({
         buffer: Buffer.from('png-bytes'),
@@ -168,7 +170,7 @@ describe('StorageService tenant key scheme', () => {
   });
 
   it('keeps the legacy flat key without a tenant context', async () => {
-    const service = new StorageService(localPrisma());
+    const service = new StorageService(attachSqlFake(localPrisma()), undefined, attachSqlFake(localPrisma()) as never);
     const result = await service.upload({
       buffer: Buffer.from('png-bytes'),
       mimetype: 'image/png',
@@ -178,7 +180,7 @@ describe('StorageService tenant key scheme', () => {
   });
 
   it('prefixes caller keys in store() and does not double-prefix', async () => {
-    const service = new StorageService(localPrisma());
+    const service = new StorageService(attachSqlFake(localPrisma()), undefined, attachSqlFake(localPrisma()) as never);
     const url = await withTenant(() =>
       service.store(
         'derivatives/media-1/thumbnail.webp',
@@ -201,7 +203,7 @@ describe('StorageService tenant key scheme', () => {
   });
 
   it('prefixes uploadFromBuffer in a tenant context', async () => {
-    const service = new StorageService(localPrisma());
+    const service = new StorageService(attachSqlFake(localPrisma()), undefined, attachSqlFake(localPrisma()) as never);
     const result = await withTenant(() =>
       service.uploadFromBuffer(Buffer.from('jpg'), 'photo.jpg', 'image/jpeg'),
     );
@@ -209,7 +211,7 @@ describe('StorageService tenant key scheme', () => {
   });
 
   it('stores uploads inside the requested folder under the tenant prefix', async () => {
-    const service = new StorageService(localPrisma());
+    const service = new StorageService(attachSqlFake(localPrisma()), undefined, attachSqlFake(localPrisma()) as never);
     const result = await withTenant(() =>
       service.upload(
         {
@@ -228,7 +230,7 @@ describe('StorageService tenant key scheme', () => {
   });
 
   it('renames an object in place locally and refuses cross-folder renames', async () => {
-    const service = new StorageService(localPrisma());
+    const service = new StorageService(attachSqlFake(localPrisma()), undefined, attachSqlFake(localPrisma()) as never);
     await withTenant(async () => {
       await service.store(
         `tenants/${TENANT_ID}/products/old.png`,
@@ -298,7 +300,7 @@ describe('StorageService tenant key scheme', () => {
       },
     ]);
 
-    const service = new StorageService(prisma);
+    const service = new StorageService(attachSqlFake(prisma), undefined, attachSqlFake(prisma) as never);
     const result = await service.deleteTenantMedia(TENANT_ID);
 
     expect(result.failedFiles).toEqual([]);
@@ -325,7 +327,7 @@ describe('StorageService tenant key scheme', () => {
         derivativeManifest: null,
       },
     ]);
-    const service = new StorageService(prisma);
+    const service = new StorageService(attachSqlFake(prisma), undefined, attachSqlFake(prisma) as never);
     const result = await service.deleteTenantMedia(TENANT_ID);
     // Neither URL was ever stored, so there is nothing to delete and
     // nothing to report as a failure.
@@ -333,7 +335,7 @@ describe('StorageService tenant key scheme', () => {
   });
 
   it('rejects a non-UUID tenant id', async () => {
-    const service = new StorageService(localPrisma());
+    const service = new StorageService(attachSqlFake(localPrisma()), undefined, attachSqlFake(localPrisma()) as never);
     await expect(
       service.deleteTenantMedia('../../etc'),
     ).rejects.toThrow('Invalid tenant id');
@@ -353,7 +355,7 @@ describe('StorageService tenant key scheme', () => {
         fileStorageId: '/uploads/courier-settlement/abc-invoice.pdf',
       },
     ]);
-    const service = new StorageService(prisma);
+    const service = new StorageService(attachSqlFake(prisma), undefined, attachSqlFake(prisma) as never);
     const result = await service.deleteTenantMedia(TENANT_ID);
     expect(result.failedFiles).toEqual([]);
     expect(
@@ -415,7 +417,7 @@ describe('StorageService tenant media purge (R2)', () => {
       },
     ]);
 
-    const service = new StorageService(prisma);
+    const service = new StorageService(attachSqlFake(prisma), undefined, attachSqlFake(prisma) as never);
     const result = await service.deleteTenantMedia(TENANT_ID);
 
     expect(result.failedFiles).toEqual([]);
@@ -428,7 +430,7 @@ describe('StorageService tenant media purge (R2)', () => {
   it('renames an object in place on R2 via copy + delete', async () => {
     const prisma = r2Prisma();
     fake.objects.set(`tenants/${TENANT_ID}/products/old.png`, Buffer.from('png'));
-    const service = new StorageService(prisma);
+    const service = new StorageService(attachSqlFake(prisma), undefined, attachSqlFake(prisma) as never);
 
     await service.renameObject(
       `tenants/${TENANT_ID}/products/old.png`,

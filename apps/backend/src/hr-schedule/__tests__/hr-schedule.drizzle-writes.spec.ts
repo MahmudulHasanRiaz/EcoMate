@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { NotFoundException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -80,18 +82,7 @@ function inTenant<T>(fn: () => Promise<T>, tenantId = TENANT_ID): Promise<T> {
 const WRITE_OPTS = { accessMode: 'read-write', operationClass: 'write' };
 
 describe('hr-schedule.writes selection', () => {
-  it('default off: setSchedule stays Prisma', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(() => []);
-    const svc = new HrScheduleService(
-      prisma as never,
-      database as never,
-      makeFlags('hr-schedule.writes', {}),
-    );
-    await inTenant(() => svc.setSchedule('emp-1', { days: [5] }));
-    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
   it('enabled: close + insert + history in one write tx, tenant_id=$1', async () => {
     const { database, calls, options } = makeDatabase((t) =>
       t.includes('"Employee"')

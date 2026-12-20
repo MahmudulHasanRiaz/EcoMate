@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { BadRequestException } from '@nestjs/common';
 import { OrdersService } from '../orders.service';
 
@@ -23,7 +25,7 @@ describe('OrdersService.findAll badges + exchangeScope filter', () => {
         groupBy: jest.fn(),
       },
     };
-    service = new OrdersService(prisma, ...Array(23).fill({}));
+    service = new OrdersService(attachSqlFake(prisma), ...Array(23).fill({}), undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, attachSqlFake(prisma) as never);
     prisma.order.findMany.mockResolvedValue([]);
     prisma.order.count.mockResolvedValue(0);
     prisma.order.groupBy.mockResolvedValue([]);

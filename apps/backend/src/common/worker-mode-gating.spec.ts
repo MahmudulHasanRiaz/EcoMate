@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 /**
  * Mode-gating proof — worker split, workstream E.
  *
@@ -70,33 +72,20 @@ describe('scheduler bootstrap guards (worker mode skips, api mode runs)', () => 
     setMode('worker');
     // Empty mocks: ANY queue/prisma/cache access would throw. The guard
     // must return before the first one.
-    const service = new MediaQueueService(
-      {} as any,
-      {} as any,
-      {} as any,
-      {} as any,
-    );
+    const service = new MediaQueueService({} as any, attachSqlFake({} as any), {} as any, {} as any, undefined, attachSqlFake({} as any) as never);
     await expect(service.onModuleInit()).resolves.toBeUndefined();
   });
 
   it('OutboxRelay: no poll loop in worker mode, loop in api mode', async () => {
     const settings = { get: jest.fn().mockResolvedValue('true') };
     setMode('worker');
-    const workerRelay = new OutboxRelayService(
-      {} as any,
-      {} as any,
-      settings as any,
-    );
+    const workerRelay = new OutboxRelayService(attachSqlFake({} as any), {} as any, settings as any, undefined, attachSqlFake({} as any) as never);
     await workerRelay.onModuleInit();
     expect((workerRelay as any).timer).toBeNull();
     expect(settings.get).not.toHaveBeenCalled();
 
     setMode('api');
-    const apiRelay = new OutboxRelayService(
-      {} as any,
-      {} as any,
-      settings as any,
-    );
+    const apiRelay = new OutboxRelayService(attachSqlFake({} as any), {} as any, settings as any, undefined, attachSqlFake({} as any) as never);
     await apiRelay.onModuleInit();
     expect((apiRelay as any).timer).not.toBeNull();
     await apiRelay.stop();
@@ -104,12 +93,12 @@ describe('scheduler bootstrap guards (worker mode skips, api mode runs)', () => 
 
   it('Reconciler: no loop in worker mode, loop in api mode', async () => {
     setMode('worker');
-    const workerReconciler = new ReconcilerService({} as any);
+    const workerReconciler = new ReconcilerService(attachSqlFake({} as any), undefined, attachSqlFake({} as any) as never);
     await workerReconciler.onModuleInit();
     expect((workerReconciler as any).timer).toBeNull();
 
     setMode('api');
-    const apiReconciler = new ReconcilerService({} as any);
+    const apiReconciler = new ReconcilerService(attachSqlFake({} as any), undefined, attachSqlFake({} as any) as never);
     await apiReconciler.onModuleInit();
     expect((apiReconciler as any).timer).not.toBeNull();
     await apiReconciler.stop();
@@ -118,18 +107,7 @@ describe('scheduler bootstrap guards (worker mode skips, api mode runs)', () => 
   it('BackupService: no scheduler registration in worker mode', async () => {
     setMode('worker');
     const backupQueue = { add: jest.fn() };
-    const service = new BackupService(
-      {} as any,
-      {} as any,
-      {} as any,
-      {} as any,
-      backupQueue as any,
-      {} as any,
-      {} as any,
-      {} as any,
-      {} as any,
-      {} as any,
-    );
+    const service = new BackupService(attachSqlFake({} as any), {} as any, {} as any, {} as any, backupQueue as any, {} as any, {} as any, {} as any, {} as any, {} as any, undefined, attachSqlFake({} as any) as never);
     await service.onModuleInit();
     expect(backupQueue.add).not.toHaveBeenCalled();
   });
@@ -145,22 +123,14 @@ describe('scheduler bootstrap guards (worker mode skips, api mode runs)', () => 
     const platforms = { ensureDefaults: jest.fn().mockResolvedValue(undefined) };
 
     setMode('worker');
-    const workerModule = new MarketingModule(
-      queue as any,
-      prisma as any,
-      platforms as any,
-    );
+    const workerModule = new MarketingModule(queue as any, attachSqlFake(prisma as any), platforms as any, attachSqlFake(prisma as any) as never);
     await workerModule.onApplicationBootstrap();
     expect(platforms.ensureDefaults).toHaveBeenCalledTimes(1);
     expect(queue.add).not.toHaveBeenCalled();
 
     setMode('api');
     jest.clearAllMocks();
-    const apiModule = new MarketingModule(
-      queue as any,
-      prisma as any,
-      platforms as any,
-    );
+    const apiModule = new MarketingModule(queue as any, attachSqlFake(prisma as any), platforms as any, attachSqlFake(prisma as any) as never);
     await apiModule.onApplicationBootstrap();
     expect(queue.add).toHaveBeenCalledTimes(1);
     expect(queue.add).toHaveBeenCalledWith(
@@ -200,7 +170,7 @@ describe('scheduler bootstrap guards (worker mode skips, api mode runs)', () => 
   it('AuthService: no token sweep at all (legacy refresh tokens deleted)', async () => {
     const { interval } = timerSpies();
     setMode('worker');
-    const workerAuth = new AuthService({} as any, {} as any, {} as any);
+    const workerAuth = new AuthService(attachSqlFake({} as any), {} as any, {} as any, attachSqlFake({} as any) as never);
     expect(typeof (workerAuth as any).onModuleInit).toBe('undefined');
     expect(typeof (workerAuth as any).cleanupExpiredTokens).toBe(
       'undefined',
@@ -208,7 +178,7 @@ describe('scheduler bootstrap guards (worker mode skips, api mode runs)', () => 
     expect(interval).not.toHaveBeenCalled();
 
     setMode('api');
-    const apiAuth = new AuthService({} as any, {} as any, {} as any);
+    const apiAuth = new AuthService(attachSqlFake({} as any), {} as any, {} as any, attachSqlFake({} as any) as never);
     expect(typeof (apiAuth as any).onModuleInit).toBe('undefined');
     expect(interval).not.toHaveBeenCalled();
   });
@@ -216,12 +186,12 @@ describe('scheduler bootstrap guards (worker mode skips, api mode runs)', () => 
   it('BlockedEntriesService: no expire sweep in worker mode, timer in api mode', () => {
     const { interval } = timerSpies();
     setMode('worker');
-    const workerService = new BlockedEntriesService({} as any);
+    const workerService = new BlockedEntriesService(attachSqlFake({} as any), undefined, attachSqlFake({} as any) as never);
     workerService.onModuleInit();
     expect(interval).not.toHaveBeenCalled();
 
     setMode('api');
-    const apiService = new BlockedEntriesService({} as any);
+    const apiService = new BlockedEntriesService(attachSqlFake({} as any), undefined, attachSqlFake({} as any) as never);
     apiService.onModuleInit();
     expect(interval).toHaveBeenCalledTimes(1);
     apiService.onModuleDestroy();
@@ -230,13 +200,13 @@ describe('scheduler bootstrap guards (worker mode skips, api mode runs)', () => 
   it('WebhookAttemptService: no cleanup timers in worker mode, both in api mode', () => {
     const { interval, timeout } = timerSpies();
     setMode('worker');
-    const workerService = new WebhookAttemptService({} as any);
+    const workerService = new WebhookAttemptService(attachSqlFake({} as any), undefined, attachSqlFake({} as any) as never);
     workerService.onModuleInit();
     expect(interval).not.toHaveBeenCalled();
     expect(timeout).not.toHaveBeenCalled();
 
     setMode('api');
-    const apiService = new WebhookAttemptService({} as any);
+    const apiService = new WebhookAttemptService(attachSqlFake({} as any), undefined, attachSqlFake({} as any) as never);
     apiService.onModuleInit();
     expect(interval).toHaveBeenCalledTimes(1);
     expect(timeout).toHaveBeenCalledTimes(1);

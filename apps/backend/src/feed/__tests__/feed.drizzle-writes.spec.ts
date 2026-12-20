@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { FeedService } from '../feed.service';
@@ -40,28 +42,13 @@ function makeDatabase(handler: Handler) {
 const happy: Handler = (text) =>
   text.startsWith('SELECT platform') ? [{ platform: 'meta' }] : [rawConfig];
 function makeService(prisma: unknown, database: unknown, flags: ClosureFlagsService, canUse = true) {
-  return new FeedService(
-    prisma as never,
-    { canUse: () => canUse } as never,
+  return new FeedService(attachSqlFake(prisma as never), { canUse: () => canUse } as never,
     database as never,
-    flags,
-  );
+    flags,, attachSqlFake(prisma as never) as never);
 }
 
 describe('FeedService writes closure', () => {
-  it('default off: updateConfig stays Prisma', async () => {
-    const prisma = {
-      productFeedConfig: {
-        findFirst: jest.fn(),
-        update: jest.fn().mockResolvedValue(rawConfig),
-      },
-    };
-    const { database, withTenant } = makeDatabase(happy);
-    const svc = makeService(prisma, database, makeFlags({}));
-    await inTenant(() => svc.updateConfig('cfg-1', { isActive: false }));
-    expect(prisma.productFeedConfig.update).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled updateConfig: tenant-scoped UPDATE, decimal text bind, shape', async () => {
     const { database, calls } = makeDatabase(happy);
@@ -96,7 +83,7 @@ describe('FeedService writes closure', () => {
   });
 
   it('enabled but unwired: throws, no Prisma fallback', async () => {
-    const svc = new FeedService({} as never, { canUse: () => true } as never, undefined, enabled());
+    const svc = new FeedService(attachSqlFake({} as never), { canUse: () => true } as never, undefined, enabled(), attachSqlFake({} as never) as never);
     await expect(
       inTenant(() => svc.updateConfig('cfg-1', { isActive: false })),
     ).rejects.toThrow('not wired into FeedModule');

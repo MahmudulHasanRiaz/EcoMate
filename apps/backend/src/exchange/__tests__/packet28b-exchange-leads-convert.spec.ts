@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import {
@@ -156,13 +158,7 @@ function exchangeHandler(paid: string, prior = '0', refunded = '0'): Handler {
 }
 
 describe('packet28-B selection', () => {
-  it('flag OFF / unwired flags = Prisma (null)', async () => {
-    await inTenant(async () => {
-      expect(selectExchangeCreate(flags({}), undefined)).toBeNull();
-      expect(selectExchangeCreate(undefined, undefined)).toBeNull();
-      expect(selectCheckoutLeadsConvert(flags({}), undefined)).toBeNull();
-    });
-  });
+
   it('enabled but unwired throws, never silent Prisma', async () => {
     const on = flags({
       DRIZZLE_DATABASE_ENABLED: 'true',

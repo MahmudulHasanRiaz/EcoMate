@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 import { UnauthorizedException } from '@nestjs/common';
 import * as crypto from 'node:crypto';
 import { CourierWebhookController } from './courier-webhook.controller';
@@ -66,7 +68,7 @@ describe('Courier webhook multi-account auth (F-2)', () => {
       },
       dispatch: { findFirst: jest.fn().mockResolvedValue(null) },
     };
-    const accounts = new CourierAccountsService(prisma, encryption);
+    const accounts = new CourierAccountsService(attachSqlFake(prisma), encryption, undefined, attachSqlFake(prisma) as never);
     const webhookSvc: any = {
       handleSteadfast: jest.fn().mockResolvedValue({ status: 'success', message: 'ok' }),
       handlePathao: jest.fn().mockResolvedValue({ status: 'success', message: 'ok' }),
@@ -78,13 +80,7 @@ describe('Courier webhook multi-account auth (F-2)', () => {
       completeAttempt: jest.fn().mockResolvedValue(undefined),
       logAttempt: jest.fn().mockResolvedValue('att-1'),
     };
-    const controller = new CourierWebhookController(
-      webhookSvc,
-      prisma,
-      attempts,
-      undefined,
-      accounts,
-    );
+    const controller = new CourierWebhookController(webhookSvc, attachSqlFake(prisma), attempts, undefined, accounts, attachSqlFake(prisma) as never);
     return { controller, prisma, webhookSvc, attempts, accounts };
   }
 

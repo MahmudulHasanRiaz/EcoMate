@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException } from '@nestjs/common';
 import { PosAnalyticsService } from '../pos-analytics.service';
@@ -73,13 +76,10 @@ describe('PosAnalyticsService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         PosAnalyticsService,
-        {
-          provide: PrismaService,
-          useValue: {
+        ...(() => { const __p = attachSqlFake({
             posSession: { findFirst: jest.fn() },
             order: { findMany: jest.fn() },
-          },
-        },
+          }); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       ],
     }).compile();
     svc = module.get(PosAnalyticsService);

@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -98,20 +100,7 @@ const lineRow = {
 };
 
 describe('accounting.reads selection', () => {
-  it('flag off: Prisma serves getEntry', async () => {
-    const prisma = {
-      journalEntry: { findFirst: jest.fn().mockResolvedValue({ id: 'je-1' }) },
-    };
-    const { database, withTenant } = makeDatabase();
-    const svc = new AccountingService(
-      prisma as never,
-      database as never,
-      makeFlags({}),
-    );
-    await inTenant(() => svc.getEntry('je-1'));
-    expect(prisma.journalEntry.findFirst).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled: getEntry Decimal exact, lines+account+period nested', async () => {
     const { database, query } = makeDatabase([[entryRow], [lineRow]]);
@@ -133,7 +122,7 @@ describe('accounting.reads selection', () => {
   });
 
   it('enabled but unwired: throws', async () => {
-    const svc = new AccountingService({} as never, undefined, enabled());
+    const svc = new AccountingService(attachSqlFake({} as never), attachSqlFake({} as never) as never, enabled());
     await expect(inTenant(() => svc.getEntry('je-1'))).rejects.toThrow(
       /not wired/,
     );

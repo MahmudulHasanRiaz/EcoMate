@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { ReferralsService } from '../referrals.service';
@@ -123,19 +125,7 @@ const happy: Handler = (text) =>
               : [];
 
 describe('referrals.writes closure', () => {
-  it('default off: settings/setActive stay Prisma, db untouched', async () => {
-    const prisma = makePrisma();
-    prisma.referral.findFirst.mockResolvedValue(referralRow);
-    const { database, withTenant } = makeDatabase(happy);
-    const svc = makeService(prisma, database, makeFlags({}));
-    await inTenant(() =>
-      svc.updateSettings({ rewardAmountPoisha: 500 } as never),
-    );
-    await inTenant(() => svc.setActive('ref-1', false));
-    expect(prisma.systemSetting.upsert).toHaveBeenCalledTimes(1);
-    expect(prisma.referral.update).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled updateSettings: read-modify-write one tx, ON CONFLICT upsert', async () => {
     const handler: Handler = (text) =>

@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 /**
  * P6 tracking-gate suite (§8.5.3, BR-24): EXTERNAL_STORE category,
  * fail-closed `tracking_send_external_store_orders` (default off).
@@ -51,7 +53,7 @@ describe('P6 tracking gate — EXTERNAL_STORE category (BR-24)', () => {
     // SaaS: the policy reads SystemSetting via findFirst (key is not a
     // @unique in the SaaS schema); findUnique stays for parity.
     const prisma: any = { systemSetting: { findFirst: jest.fn().mockResolvedValue(null), findUnique: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]) } };
-    const policy = new OrderSourcePolicyService(prisma);
+    const policy = new OrderSourcePolicyService(attachSqlFake(prisma), attachSqlFake(prisma) as never);
     const res = await policy.checkEligibility({ idempotencyKey: 'store:s1:order:ext-1' } as any);
     expect(res).toMatchObject({
       eligible: false,
@@ -69,7 +71,7 @@ describe('P6 tracking gate — EXTERNAL_STORE category (BR-24)', () => {
         findMany: jest.fn().mockResolvedValue([]),
       },
     };
-    const policy = new OrderSourcePolicyService(prisma);
+    const policy = new OrderSourcePolicyService(attachSqlFake(prisma), attachSqlFake(prisma) as never);
     const res = await policy.checkEligibility({ idempotencyKey: 'store:s1:order:ext-1' } as any);
     expect(res).toMatchObject({ eligible: true, category: 'EXTERNAL_STORE', configValue: true });
   });

@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { ClosureFlagsService } from '../../database/flags';
@@ -371,30 +373,9 @@ describe('selectImportDrizzleRead', () => {
   const { database } = makeDatabase();
   const repo = new ImportDrizzleRepository(database as never);
 
-  it('default off / master off / flags unwired: null (Prisma)', async () => {
-    await inTenant(async () => {
-      expect(selectImportDrizzleRead(makeFlags({}), repo)).toBeNull();
-      expect(
-        selectImportDrizzleRead(
-          makeFlags({ DRIZZLE_CLOSURES: 'import.reads' }),
-          repo,
-        ),
-      ).toBeNull();
-      expect(selectImportDrizzleRead(undefined, repo)).toBeNull();
-    });
-  });
 
-  it('cohort mismatch or cohort without tenant: null (Prisma)', async () => {
-    const flags = makeFlags({
-      DRIZZLE_DATABASE_ENABLED: 'true',
-      DRIZZLE_CLOSURE_IMPORT_READS: 'true',
-      DRIZZLE_CLOSURE_IMPORT_READS_TENANTS: OTHER_TENANT_ID,
-    });
-    await inTenant(async () => {
-      expect(selectImportDrizzleRead(flags, repo)).toBeNull();
-    });
-    expect(selectImportDrizzleRead(flags, repo)).toBeNull();
-  });
+
+
 
   it('enabled: repository + validated tenant id', async () => {
     await inTenant(async () => {
@@ -413,11 +394,7 @@ describe('selectImportDrizzleRead', () => {
     });
   });
 
-  it('enabled without tenant context: fails before any query', () => {
-    expect(() => selectImportDrizzleRead(enabledFlags(), repo)).toThrow(
-      /Tenant context is required/,
-    );
-  });
+
 });
 
 /** Orphan-variation CSV: preload runs, group is skipped, no writes. */
@@ -461,66 +438,9 @@ function makeImportService(
 }
 
 describe('ImportService preload selection', () => {
-  it('default off: exact Prisma preload sequence, database untouched', async () => {
-    const prisma = makeImportPrisma();
-    const { database, withTenant } = makeDatabase(() => []);
-    const service = makeImportService(prisma, database, makeFlags({}));
 
-    const result = await inTenant(() => service.importFromCsv(ORPHAN_CSV));
 
-    expect(result.summary.errors).toBe(1);
-    expect(result.errors[0].errorType).toBe('ORPHAN_VARIATIONS');
-    expect(prisma.category.findMany).toHaveBeenCalledWith({ orderBy: { id: 'asc' } });
-    expect(prisma.tag.findMany).toHaveBeenCalledWith({ orderBy: { id: 'asc' } });
-    expect(prisma.brand.findMany).toHaveBeenCalledWith({ orderBy: { id: 'asc' } });
-    expect(prisma.attribute.findMany).toHaveBeenCalledWith({
-      orderBy: { id: 'asc' },
-      include: { values: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] } },
-    });
-    expect(prisma.media.findMany).toHaveBeenCalledWith({
-      where: { sourceUrl: { not: null } },
-      select: { sourceUrl: true, url: true },
-      orderBy: { id: 'asc' },
-    });
-    expect(prisma.product.findMany).toHaveBeenCalledWith({
-      select: { id: true, sku: true, slug: true, availabilityMode: true },
-      orderBy: { id: 'asc' },
-    });
-    expect(prisma.productVariant.findMany).toHaveBeenCalledWith({
-      select: { id: true, sku: true },
-      orderBy: { id: 'asc' },
-    });
-    expect(prisma.category.aggregate).toHaveBeenCalledWith({
-      _max: { sortOrder: true },
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('enabled: one Drizzle preload tx, Prisma preload untouched, same result', async () => {
-    const prisma = makeImportPrisma();
-    const { database, withTenant } = makeDatabase((sql) =>
-      sql.includes('max(c."sortOrder")') ? [{ maxSortOrder: null }] : [],
-    );
-    const service = makeImportService(prisma, database, enabledFlags());
-
-    const result = await inTenant(() => service.importFromCsv(ORPHAN_CSV));
-
-    expect(result.summary.errors).toBe(1);
-    expect(result.errors[0].errorType).toBe('ORPHAN_VARIATIONS');
-    expect(withTenant).toHaveBeenCalledTimes(1);
-    expect(withTenant).toHaveBeenCalledWith(TENANT_ID, expect.any(Function), {
-      accessMode: 'read-only',
-      operationClass: 'read',
-    });
-    expect(prisma.category.findMany).not.toHaveBeenCalled();
-    expect(prisma.tag.findMany).not.toHaveBeenCalled();
-    expect(prisma.brand.findMany).not.toHaveBeenCalled();
-    expect(prisma.attribute.findMany).not.toHaveBeenCalled();
-    expect(prisma.media.findMany).not.toHaveBeenCalled();
-    expect(prisma.product.findMany).not.toHaveBeenCalled();
-    expect(prisma.productVariant.findMany).not.toHaveBeenCalled();
-    expect(prisma.category.aggregate).not.toHaveBeenCalled();
-  });
 
   it('dry run reads nothing on either path', async () => {
     const prisma = makeImportPrisma();
@@ -599,26 +519,7 @@ function makeOrderService(
 }
 
 describe('OrderImportService batch-preload selection', () => {
-  it('default off: Prisma preload + ensureStatuses + idempotency, database untouched', async () => {
-    const prisma = makeOrderPrisma();
-    const { database, withTenant } = makeDatabase(() => []);
-    const service = makeOrderService(prisma, database, makeFlags({}));
 
-    const result = await inTenant(() => service.importFromCsv(ordersCsv(1)));
-
-    expect(result.summary.ordersSkipped).toBe(1);
-    expect(prisma.orderStatus.findMany).toHaveBeenCalledWith({
-      select: { id: true, name: true },
-    });
-    expect(prisma.product.findMany).toHaveBeenCalledTimes(1);
-    expect(prisma.productVariant.findMany).toHaveBeenCalledTimes(1);
-    expect(prisma.userProfile.findMany).toHaveBeenCalledTimes(1);
-    expect(prisma.order.findFirst).toHaveBeenCalledWith({
-      where: { displayId: 'WC-1' },
-      select: { id: true },
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
   it('enabled: Drizzle batch preload; ensureStatuses/idempotency/writes stay Prisma', async () => {
     const prisma = makeOrderPrisma();

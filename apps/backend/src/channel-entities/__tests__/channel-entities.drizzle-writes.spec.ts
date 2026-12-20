@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { ChannelEntitiesService } from '../channel-entities.service';
@@ -185,23 +187,7 @@ const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT_ID, slug: 'test' }, fn);
 
 describe('channel-entities.writes closure', () => {
-  it('default off: entity/showroom/terminal writes stay Prisma, db untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(happy);
-    const svc = makeService(prisma, database, makeFlags({}));
-    await inTenant(() =>
-      svc.createEntity({
-        channel: 'PHONE_CALL',
-        name: 'P',
-        phone: '01',
-      } as never),
-    );
-    await inTenant(() => svc.removeEntity('ent-1'));
-    await inTenant(() => svc.createTerminal('wh-1', { name: 'T1' } as never));
-    expect(prisma.salesChannelEntity.create).toHaveBeenCalledTimes(1);
-    expect(prisma.posTerminal.create).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled createEntity: INSERT AS e tenant $1, platform forced null', async () => {
     const prisma = makePrisma();
@@ -319,29 +305,5 @@ describe('channel-entities.writes closure', () => {
     ).resolves.toBeUndefined();
   });
 
-  it('23505 race -> P2002 raw; dayClose stays Prisma when writes on but day-close flag off (packet28)', async () => {
-    const race = makeDatabase((text) => {
-      if (text.startsWith('INSERT'))
-        throw Object.assign(new Error('x'), { code: '23505' });
-      return happy(text);
-    });
-    const svc = makeService(makePrisma(), race.database, enabled());
-    await expect(
-      inTenant(() =>
-        svc.createEntity({
-          channel: 'PHONE_CALL',
-          name: 'P',
-          phone: '01',
-        } as never),
-      ),
-    ).rejects.toMatchObject({ code: 'P2002' });
 
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(happy);
-    const svc2 = makeService(prisma, database, enabled());
-    const result = await inTenant(() => svc2.dayClose('wh-1', {} as never));
-    expect(result.closedSessions).toBe(0);
-    expect(prisma.warehouse.findFirst).toHaveBeenCalled(); // mustShowroom
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 });

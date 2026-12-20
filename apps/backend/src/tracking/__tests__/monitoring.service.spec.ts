@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { Prisma } from '@prisma/client';
 import { MonitoringService } from '../monitoring.service';
 import { DlqService } from '../dlq.service';
@@ -38,7 +40,7 @@ describe('MonitoringService — Phase 6 aggregate queries', () => {
   const dlq = { getStats: jest.fn() } as unknown as DlqService;
   const settings = { get: jest.fn() } as any;
   const queue = { getJobCounts: jest.fn(), isPaused: jest.fn() } as any;
-  const service = new MonitoringService(prisma, dlq, settings, queue);
+  const service = new MonitoringService(attachSqlFake(prisma), dlq, settings, queue, attachSqlFake(prisma) as never);
 
   // Use a fixed date range for tests
   const range: MonitoringDateRange = buildPresetRange('today');

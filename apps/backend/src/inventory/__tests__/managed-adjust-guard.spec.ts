@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { BadRequestException } from '@nestjs/common';
 import { InventoryService } from '../inventory.service';
 
@@ -22,14 +24,7 @@ describe('InventoryService — managed-stock destructive guard', () => {
     isInventoryManagementEnabled: jest.fn().mockResolvedValue(false),
   };
   const ledger: any = { record: jest.fn() };
-  const service = new InventoryService(
-    prisma,
-    stockService,
-    stockRouter,
-    {} as any,
-    ledger,
-    { invalidateByPrefix: jest.fn() } as any,
-  );
+  const service = new InventoryService(attachSqlFake(prisma), stockService, stockRouter, {} as any, ledger, { invalidateByPrefix: jest.fn() } as any, undefined, attachSqlFake(prisma) as never);
 
   const product = (over: Record<string, any> = {}) => ({
     id: 'prod-1',

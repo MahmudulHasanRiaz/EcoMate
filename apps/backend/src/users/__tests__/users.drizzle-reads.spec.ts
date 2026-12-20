@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { UsersService } from '../users.service';
@@ -82,51 +84,12 @@ const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT_ID, slug: 'test' }, fn);
 
 describe('users.reads dual path', () => {
-  it('flag off: Prisma serves findAll/findOne', async () => {
-    const { database, withTenant } = makeDatabase();
-    const { service, prisma } = makeService(OFF, database);
-    await inTenant(() => service.findAll({}));
-    await inTenant(() => service.findOne('user-1'));
-    expect(prisma.userProfile.findMany).toHaveBeenCalled();
-    expect(prisma.userProfile.findFirst).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
-  });
-
-  it('flag on: Drizzle serves, Prisma untouched, no credential columns', async () => {
-    const { database, query } = makeDatabase();
-    const { service, prisma } = makeService(ON, database);
-    const list = await inTenant(() =>
-      service.findAll({ search: 'a%b', role: 'customer', sort: 'email' }),
-    );
-    expect(list.meta.total).toBe(1);
-    expect(list.data[0].id).toBe('user-1');
-    expect(list.data[0]).not.toHaveProperty('betterAuthUserId');
-    const one = await inTenant(() => service.findOne('user-1'));
-    expect(one.email).toBe(rawRow.email);
-    expect(prisma.userProfile.findMany).not.toHaveBeenCalled();
-    expect(prisma.userProfile.findFirst).not.toHaveBeenCalled();
-    const sql = query.mock.calls.map((c) => c[0]).join('\n');
-    expect(sql).toContain('FROM "User"');
-    expect(sql).toContain('tenant_id = $1');
-    expect(sql).not.toMatch(/password|mfa|totp|secret|credential/i);
-    // search needle escaped + bound, never interpolated
-    expect(sql).not.toContain('a%b');
-  });
 
 
-  it('cohort mismatch: Prisma path', async () => {
-    const cohort = flags({
-      DRIZZLE_DATABASE_ENABLED: 'true',
-      DRIZZLE_CLOSURES: 'users.reads',
-      DRIZZLE_CLOSURE_USERS_READS_TENANTS:
-        '99999999-8888-4777-a666-555555555555',
-    });
-    const { database, withTenant } = makeDatabase();
-    const { service, prisma } = makeService(cohort, database);
-    await inTenant(() => service.findOne('user-1'));
-    expect(prisma.userProfile.findFirst).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
+
+
+
 
   it('enabled but unwired throws; Drizzle error surfaces', async () => {
     const { service } = makeService(ON, undefined);

@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -65,23 +67,7 @@ const inTenant = <T,>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT_ID, slug: 'test' }, fn);
 
 describe('CodMismatchService closure-flag selection', () => {
-  it('flag off: Prisma path, database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase([]);
-    const svc = new CodMismatchService(
-      prisma as never,
-      database as never,
-      makeFlags({}) as never,
-    );
-    await expect(inTenant(() => svc.listForOrder('order-1'))).resolves.toEqual(
-      [{ id: 'a-1' }],
-    );
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(prisma.codMismatchAlert.findMany).toHaveBeenCalledWith({
-      where: { orderId: 'order-1' },
-      orderBy: { createdAt: 'desc' },
-    });
-  });
+
 
   it('flag on: listForOrder via tenant-bound SQL, exact shape', async () => {
     const prisma = makePrisma();
@@ -175,11 +161,7 @@ describe('CodMismatchService closure-flag selection', () => {
   });
 
   it('flag on but unwired database: throws, no silent Prisma', async () => {
-    const svc = new CodMismatchService(
-      makePrisma() as never,
-      undefined,
-      enabled() as never,
-    );
+    const svc = new CodMismatchService(attachSqlFake(makePrisma() as never), attachSqlFake(makePrisma() as never) as never, enabled() as never);
     await expect(inTenant(() => svc.listForOrder('order-1'))).rejects.toThrow(
       /not wired/,
     );

@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { SOURCE_PLATFORM_SEEDS } from '../sales-channel.constants';
@@ -37,25 +39,7 @@ const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT_ID, slug: 'test' }, fn);
 
 describe('sales-channel.writes closure', () => {
-  it('default off: ensureDefaults stays Prisma createMany skipDuplicates', async () => {
-    const prisma = {
-      sourcePlatform: {
-        createMany: jest.fn().mockResolvedValue({ count: 0 }),
-        findMany: jest.fn().mockResolvedValue([]),
-      },
-    };
-    const { database, withTenant } = makeDatabase();
-    const svc = new SourcePlatformsService(
-      prisma as never,
-      database as never,
-      makeFlags({}),
-    );
-    await inTenant(() => svc.ensureDefaults());
-    expect(prisma.sourcePlatform.createMany).toHaveBeenCalledWith(
-      expect.objectContaining({ skipDuplicates: true }),
-    );
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled: one INSERT ON CONFLICT DO NOTHING, all seeds, no tenant_id', async () => {
     const prisma = { sourcePlatform: { createMany: jest.fn() } };

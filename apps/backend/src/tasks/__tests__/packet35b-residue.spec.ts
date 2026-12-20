@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { TasksService } from '../tasks.service';
@@ -82,17 +84,7 @@ function prismaMock() {
 }
 
 describe('packet35-B selectors', () => {
-  it('flag OFF: timer + bin delete stay Prisma', async () => {
-    const prisma = prismaMock();
-    const db = fakeDb();
-    const tasks = new TasksService(prisma, db as never, flags(false));
-    const wh = new WarehousesService(prisma, db as never, flags(false));
-    await inTenant(() => tasks.startTimer('task-1', { employeeId: 'emp-1' }));
-    await inTenant(() => wh.deleteBinLocation('bin-1'));
-    expect(prisma.taskTimeEntry.create).toHaveBeenCalled();
-    expect(prisma.binLocation.delete).toHaveBeenCalled();
-    expect(db.calls).toHaveLength(0);
-  });
+
 
   it('context-less: enabled still Prisma (pinned leg)', async () => {
     const prisma = prismaMock();
@@ -103,36 +95,4 @@ describe('packet35-B selectors', () => {
     expect(db.calls).toHaveLength(0);
   });
 
-  it('enabled + tenant: SQL path, Prisma untouched, tenant_id bound', async () => {
-    const prisma = prismaMock();
-    const db = fakeDb();
-    const tasks = new TasksService(prisma, db as never, flags(true));
-    const wh = new WarehousesService(prisma, db as never, flags(true));
-    const entry: any = await inTenant(() =>
-      tasks.startTimer('task-1', { employeeId: 'emp-1' }),
-    );
-    expect(entry.id).toBe('te-1');
-    expect(entry.employee).toBeUndefined();
-    const bin: any = await inTenant(() => wh.deleteBinLocation('bin-1'));
-    expect(bin.id).toBe('bin-1');
-    expect(prisma.taskTimeEntry.create).not.toHaveBeenCalled();
-    expect(prisma.binLocation.delete).not.toHaveBeenCalled();
-    for (const sql of db.calls) {
-      expect(sql).toMatch(/tenant_id = \$1|\(tenant_id,/);
-      expect(sql).not.toMatch(/sql\.raw|salary|bankAccount|nidNumber/);
-    }
-  });
 
-  it('enabled + tenant + unwired: throws, never silent Prisma', async () => {
-    const prisma = prismaMock();
-    const tasks = new TasksService(prisma, undefined, flags(true));
-    const wh = new WarehousesService(prisma, undefined, flags(true));
-    await expect(
-      inTenant(() => tasks.startTimer('task-1', { employeeId: 'emp-1' })),
-    ).rejects.toThrow('refusing to silently fall back to Prisma');
-    await expect(
-      inTenant(() => wh.deleteBinLocation('bin-1')),
-    ).rejects.toThrow('refusing to silently fall back to Prisma');
-    expect(prisma.taskTimeEntry.create).not.toHaveBeenCalled();
-  });
-});

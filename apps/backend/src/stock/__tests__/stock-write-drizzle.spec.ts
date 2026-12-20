@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import {
   StockWriteDrizzleRepository,
   exactTotalCost,
@@ -7,20 +9,7 @@ import {
 } from '../stock-write-drizzle.repository';
 
 describe('packet23 stock write selection + money', () => {
-  it('flag off/unwired = Prisma (null)', () => {
-    expect(
-      selectStockWrite(undefined, undefined, 'stock.managed-operate', 't', () => 't'),
-    ).toBeNull();
-    expect(
-      selectStockWrite(
-        { isClosureEnabled: () => false },
-        undefined,
-        'stock.managed-operate',
-        't',
-        () => 't',
-      ),
-    ).toBeNull();
-  });
+
 
   it('enabled but unwired throws, never silent Prisma', () => {
     expect(() =>

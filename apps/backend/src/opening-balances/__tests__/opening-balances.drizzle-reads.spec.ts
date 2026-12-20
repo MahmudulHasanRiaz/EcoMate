@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -72,23 +74,7 @@ const inTenant = <T,>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT_ID, slug: 'test' }, fn);
 
 describe('OpeningBalancesService closure-flag selection', () => {
-  it('flag off: Prisma path, database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase([]);
-    const svc = new OpeningBalancesService(
-      prisma as never,
-      database as never,
-      makeFlags({}) as never,
-    );
-    await expect(inTenant(() => svc.getBalances('fp-1'))).resolves.toEqual([
-      { id: 'ob-1' },
-    ]);
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(prisma.openingBalance.findMany).toHaveBeenCalledWith({
-      where: { periodId: 'fp-1' },
-      include: { account: { select: { id: true, name: true, code: true } } },
-    });
-  });
+
 
   it('flag on: getBalances via tenant-bound SQL, exact shape', async () => {
     const prisma = makePrisma();
@@ -190,11 +176,7 @@ describe('OpeningBalancesService closure-flag selection', () => {
   });
 
   it('flag on but unwired database: throws, no silent Prisma', async () => {
-    const svc = new OpeningBalancesService(
-      makePrisma() as never,
-      undefined,
-      enabled() as never,
-    );
+    const svc = new OpeningBalancesService(attachSqlFake(makePrisma() as never), attachSqlFake(makePrisma() as never) as never, enabled() as never);
     await expect(inTenant(() => svc.getBalances('fp-1'))).rejects.toThrow(
       /not wired/,
     );

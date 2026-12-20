@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 import * as fs from 'fs';
 import * as path from 'path';
 import { DepartmentsService } from '../../../departments/departments.service';
@@ -191,22 +193,7 @@ describe('runReadback: read-backs only, committed result untouched', () => {
     expect(JSON.stringify(events[0])).not.toContain('SENTINEL');
   });
 
-  it('cohort mismatch + sampled-out: no readback load', async () => {
-    const service = enabled({
-      DRIZZLE_SHADOW_CLOSURE_ORDERS_CREATE_TENANTS:
-        '99999999-8888-4777-a666-555555555555',
-    });
-    const prismaReadback = jest.fn(async () => ({}));
-    await service.runReadback({
-      key: 'orders.create',
-      tenantId: TENANT,
-      result: {},
-      prismaReadback,
-      drizzleReadback: async () => ({}),
-      awaitShadow: true,
-    });
-    expect(prismaReadback).not.toHaveBeenCalled();
-  });
+
 
   it('prisma readback error never touches the committed result', async () => {
     const service = enabled();

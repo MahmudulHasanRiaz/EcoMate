@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { SessionsService } from '../sessions.service';
@@ -58,31 +60,7 @@ const sessionRow = {
 };
 
 describe('packet23-C pos session money closures', () => {
-  it('default off: open + close stay Prisma, db untouched', async () => {
-    const prisma = {
-      posSession: {
-        findFirst: jest.fn()
-          .mockResolvedValueOnce(null)
-          .mockResolvedValueOnce({
-            ...sessionRow, openingBalance: 1000, orders: [{ total: 250 }],
-          }),
-        create: jest.fn().mockResolvedValue({ ...sessionRow, showroom: warehouseRow }),
-        update: jest.fn().mockResolvedValue({ ...sessionRow, status: 'closed' }),
-      },
-      warehouse: { findFirst: jest.fn().mockResolvedValue(warehouseRow) },
-    };
-    const { database, withTenant } = makeDatabase(() => []);
-    const svc = new SessionsService(
-      prisma as never, database as never, makeFlags({}),
-    );
-    await inTenant(async () => {
-      await svc.open({ showroomId: 'wh-1', openingBalance: 1000 }, 'u1');
-      await svc.close('sess-1', { closingBalance: 1250 }, 'u1');
-    });
-    expect(prisma.posSession.create).toHaveBeenCalled();
-    expect(prisma.posSession.update).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('session-open on: advisory lock + guards + exact opening in one money tx', async () => {
     const prisma = { posSession: { findFirst: jest.fn(), create: jest.fn() } };

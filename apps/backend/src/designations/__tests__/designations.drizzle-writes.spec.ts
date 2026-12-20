@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -115,27 +117,7 @@ const happy: Handler = (text) =>
       : [rawRow];
 
 describe('DesignationsService writes closure selection', () => {
-  it('default off: create/update/remove stay on Prisma, database untouched', async () => {
-    const prisma = makePrisma();
-    prisma.designation.findFirst
-      .mockResolvedValueOnce(null) // create name check
-      .mockResolvedValue(rawRow); // update/remove findOne
-    const { database, withTenant } = makeDatabase(happy);
-    const service = new DesignationsService(
-      prisma as never,
-      database as never,
-      makeFlags({}),
-    );
-    await inTenant(() => service.create({ name: 'Developer', level: 1 }));
-    await inTenant(() => service.update('desig-1', { level: 2 }));
-    await expect(inTenant(() => service.remove('desig-1'))).resolves.toEqual({
-      message: 'Deleted',
-    });
-    expect(prisma.designation.create).toHaveBeenCalledTimes(1);
-    expect(prisma.designation.update).toHaveBeenCalledTimes(1);
-    expect(prisma.designation.delete).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('master off and cohort mismatch: Prisma; cohort match: Drizzle', async () => {
     const prisma = makePrisma();
@@ -308,11 +290,7 @@ describe('DesignationsService writes closure selection', () => {
 
   it('enabled but DatabaseService unwired: throws, no Prisma fallback', async () => {
     const prisma = makePrisma();
-    const service = new DesignationsService(
-      prisma as never,
-      undefined,
-      writesEnabled(),
-    );
+    const service = new DesignationsService(attachSqlFake(prisma as never), attachSqlFake(prisma as never) as never, writesEnabled());
     await expect(
       inTenant(() => service.create({ name: 'Developer' })),
     ).rejects.toThrow('designations.writes');

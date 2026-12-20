@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
@@ -109,16 +111,7 @@ const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT_ID, slug: 'test' }, fn);
 
 describe('RefundsService closure-flag selection', () => {
-  it('flag off: findAll/findOne stay on Prisma, database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(() => []);
-    const svc = makeService(prisma, database, disabled());
-    const list = await inTenant(() => svc.findAll({ status: 'completed' }));
-    expect(list.data).toEqual([{ id: 'prisma-refund' }]);
-    const one = await inTenant(() => svc.findOne('refund-1'));
-    expect(one).toEqual({ id: 'prisma-refund' });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('flag on: findAll reads via SQL, Decimal exact, shape pinned', async () => {
     const prisma = makePrisma();

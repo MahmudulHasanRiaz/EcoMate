@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -257,32 +259,9 @@ function inTenant<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 describe('Flag selection (fail-to-Prisma matrix)', () => {
-  it('flag off: runsList serves Prisma, database never touched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase([]);
-    const ctl = makeController(prisma, database, makeFlags({}));
-    const result: any = await inTenant(() =>
-      ctl.runsList(undefined, undefined, undefined, undefined, undefined,
-        undefined, undefined, undefined, undefined, '1', '25'),
-    );
-    expect(prisma.syncRun.count).toHaveBeenCalledTimes(1);
-    expect(prisma.syncRun.findMany).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(result.meta).toEqual({
-      page: 1, perPage: 25, total: 41, totalPages: 2,
-    });
-  });
 
-  it('master off: closure listed but Prisma serves', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase([]);
-    const ctl = makeController(
-      prisma, database, makeFlags({ DRIZZLE_CLOSURES: 'stores.reads' }),
-    );
-    await inTenant(() => ctl.retentionStatus());
-    expect(prisma.syncRun.findFirst).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
+
 
   it('cohort mismatch: Prisma serves; cohort match: Drizzle serves read-only', async () => {
     const prisma = makePrisma();
@@ -324,24 +303,7 @@ describe('Flag selection (fail-to-Prisma matrix)', () => {
     expect(prisma.syncRun.findFirst).not.toHaveBeenCalled();
   });
 
-  it('write exclusion: resolveIssue + retryOverrides stay Prisma reads-flag-on (writes flag off; packet19a)', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase([]);
-    const ctl = makeController(prisma, database, enabledFlags());
-    const resolved: any = await inTenant(() =>
-      ctl.resolveIssue('issue-1', { note: 'done' } as never),
-    );
-    expect(resolved.closedCount).toBe(1);
-    expect(prisma.storeSyncIssue.findUnique).toHaveBeenCalledTimes(1);
-    expect(prisma.storeSyncIssue.update).toHaveBeenCalledTimes(1);
 
-    const retried: any = await inTenant(() =>
-      ctl.retryOverrides({ overrideIds: ['fs-1'] } as never),
-    );
-    expect(retried).toEqual({ requeued: 0, resolved: 0 });
-    expect(prisma.productStoreFieldState.findMany).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 });
 
 describe('Sync-ops GET cluster Drizzle path', () => {

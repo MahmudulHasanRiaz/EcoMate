@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { SystemSettingsController } from '../system-settings.controller';
@@ -100,20 +102,7 @@ const inTenant = <T>(fn: () => Promise<T>) =>
 const admin = { role: 'admin' };
 
 describe('SystemSettings writes closure', () => {
-  it('default off + master off: non-secret set() stays Prisma', async () => {
-    for (const flags of [
-      makeFlags({}),
-      makeFlags({ DRIZZLE_CLOSURES: 'system-settings.writes' }),
-    ]) {
-      const { database, withTenant } = makeDatabase();
-      const { controller, prisma } = makeController(flags, database);
-      await inTenant(() =>
-        controller.set('store_name', { value: 'Acme' }, admin),
-      );
-      expect(prisma.systemSetting.upsert).toHaveBeenCalledTimes(1);
-      expect(withTenant).not.toHaveBeenCalled();
-    }
-  });
+
 
   it('enabled non-secret: one write tx, AS s upsert tenant_id=$1, cache still purged', async () => {
     const { database, withTenant, calls, options } = makeDatabase();

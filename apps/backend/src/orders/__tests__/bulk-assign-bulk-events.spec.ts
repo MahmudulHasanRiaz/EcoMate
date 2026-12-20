@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { OrdersService } from '../orders.service';
 
 /**
@@ -11,9 +13,7 @@ describe('OrdersService.bulkAssign (Slice C)', () => {
   const stub = () => ({}) as any;
 
   function buildService(prisma: any, staffPerformance: any) {
-    return new OrdersService(
-      prisma,
-      stub(), // trackingCapture
+    return new OrdersService(attachSqlFake(prisma), stub(), // trackingCapture
       stub(), // trackingSettings
       stub(), // trackingContext
       stub(), // customersService
@@ -35,8 +35,7 @@ describe('OrdersService.bulkAssign (Slice C)', () => {
       stub(), // eligibilityGate
       undefined, // marketingAttribution
       undefined, // cache
-      staffPerformance,
-    );
+      staffPerformance, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, attachSqlFake(prisma) as never);
   }
 
   function buildPrisma(foundIds: string[]) {
@@ -102,13 +101,7 @@ describe('OrdersService.backfillViewTokens (Slice C)', () => {
   const stub = () => ({}) as any;
 
   function buildService(prisma: any) {
-    return new OrdersService(
-      prisma,
-      stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(),
-      stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(),
-      stub(), stub(),
-      undefined, undefined, undefined,
-    );
+    return new OrdersService(attachSqlFake(prisma), stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(), undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, attachSqlFake(prisma) as never);
   }
 
   it('walks token-less orders in bounded batches instead of one unbounded read', async () => {

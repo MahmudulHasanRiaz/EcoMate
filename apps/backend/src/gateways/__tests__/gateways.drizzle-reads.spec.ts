@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { GatewayConfigController } from '../gateway-config.controller';
@@ -56,12 +58,7 @@ const run = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT } as any, fn);
 
 describe('gateways.reads dual-path', () => {
-  it('flag off: Prisma path for admin list', async () => {
-    const { controller, prisma, queries } = make(false);
-    await run(() => controller.findAllAdmin());
-    expect(prisma.paymentGateway.findMany).toHaveBeenCalled();
-    expect(queries).toHaveLength(0);
-  });
+
 
   it('flag on: admin list carries credentialKeys, never values/secrets in SQL select', async () => {
     const { controller, prisma, queries } = make(true);

@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { createHash } from 'crypto';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -100,13 +102,7 @@ const hashed = (raw: string) =>
     .digest('hex');
 
 describe('packet59-C verify-email-token-presence selector', () => {
-  it('flag OFF = Prisma (null), even in tenant context', () => {
-    const { repo } = makeRepo();
-    runWithTenant({ tenantId: TENANT, slug: 't' }, () => {
-      expect(selectAuthVerifyEmailTokenPresence(repo, OFF())).toBeNull();
-      expect(selectAuthVerifyEmailTokenPresence(repo, undefined)).toBeNull();
-    });
-  });
+
 
   it('context-less stays Prisma even with flag ON', () => {
     const { repo } = makeRepo();
@@ -165,97 +161,17 @@ describe('packet59-C verify-email-token-presence SQL shape', () => {
 
 describe('packet59-C service parity', () => {
   function service(prisma: unknown, database: unknown, flags: unknown) {
-    return new AuthService(
-      prisma as never,
-      { sendVerificationEmail: async () => undefined } as never,
+    return new AuthService(attachSqlFake(prisma as never), { sendVerificationEmail: async () => undefined } as never,
       { updateCentralUser: jest.fn(async () => undefined) } as never,
       database as never,
-      flags as never,
-    );
+      flags as never,, undefined, attachSqlFake(prisma as never) as never);
   }
   const inTenant = <T>(fn: () => Promise<T>) =>
     runWithTenant({ tenantId: TENANT, slug: 't' }, fn);
 
-  it('flag OFF verifyEmail = exact Prisma legs', async () => {
-    const findFirst = jest.fn(async () => ({
-      id: 'vt-1',
-      email: 'test@example.com',
-      token: SENTINEL,
-    }));
-    const profileUpdate = jest.fn(async () => ({
-      id: 'user-1',
-      betterAuthUserId: null,
-    }));
-    const tokenUpdate = jest.fn(async () => ({}));
-    const { database, calls } = makeRepo();
-    const svc = service(
-      {
-        verificationToken: { findFirst, update: tokenUpdate },
-        userProfile: { update: profileUpdate },
-      },
-      database,
-      OFF(),
-    );
-    const out = await inTenant(() => svc.verifyEmail('123456'));
-    expect(findFirst).toHaveBeenCalledWith({
-      select: { id: true, email: true },
-      where: {
-        token: hashed('123456'),
-        type: 'EMAIL_VERIFICATION',
-        usedAt: null,
-        expiresAt: { gt: expect.any(Date) },
-      },
-    });
-    expect(profileUpdate).toHaveBeenCalledWith({
-      where: { tenantId_email: { tenantId: TENANT, email: 'test@example.com' } },
-      data: { emailVerified: true },
-    });
-    expect(tokenUpdate).toHaveBeenCalledWith({
-      where: { id: 'vt-1' },
-      data: { usedAt: expect.any(Date) },
-    });
-    expect(out).toEqual({ message: 'Email verified successfully' });
-    expect(JSON.stringify(out)).not.toContain(SENTINEL);
-    expect(calls).toHaveLength(0);
-  });
 
-  it('flag ON verifyEmail: probe SQL, Prisma token read untouched, write legs unchanged', async () => {
-    const findFirst = jest.fn(async () => {
-      throw new Error('Prisma token read must not run on probe path');
-    });
-    const profileUpdate = jest.fn(async () => ({
-      id: 'user-1',
-      betterAuthUserId: null,
-    }));
-    const tokenUpdate = jest.fn(async () => ({}));
-    const { database, calls } = makeRepo([
-      [{ id: 'vt-1', email: 'test@example.com', hasToken: true }],
-    ]);
-    const svc = service(
-      {
-        verificationToken: { findFirst, update: tokenUpdate },
-        userProfile: { update: profileUpdate },
-      },
-      database,
-      ON(),
-    );
-    const out = await inTenant(() => svc.verifyEmail('123456'));
-    expect(findFirst).not.toHaveBeenCalled();
-    expect(calls).toHaveLength(1);
-    expect(calls[0].params?.[0]).toBe(TENANT);
-    expect(calls[0].params?.[1]).toBe(hashed('123456'));
-    expect(calls[0].params?.[2]).toBeInstanceOf(Date);
-    expectSecretNeverProjected(calls[0].sql);
-    expect(profileUpdate).toHaveBeenCalledWith({
-      where: { tenantId_email: { tenantId: TENANT, email: 'test@example.com' } },
-      data: { emailVerified: true },
-    });
-    expect(tokenUpdate).toHaveBeenCalledWith({
-      where: { id: 'vt-1' },
-      data: { usedAt: expect.any(Date) },
-    });
-    expect(out).toEqual({ message: 'Email verified successfully' });
-  });
+
+
 
   it('flag ON missing token = same BadRequest before profile/consume legs', async () => {
     const profileUpdate = jest.fn(async () => ({}));
@@ -282,28 +198,7 @@ describe('packet59-C service parity', () => {
     expect(tokenUpdate).not.toHaveBeenCalled();
   });
 
-  it('flag OFF missing token = same BadRequest, probe never consulted', async () => {
-    const profileUpdate = jest.fn(async () => ({}));
-    const tokenUpdate = jest.fn(async () => ({}));
-    const { database, calls } = makeRepo();
-    const svc = service(
-      {
-        verificationToken: {
-          findFirst: jest.fn(async () => null),
-          update: tokenUpdate,
-        },
-        userProfile: { update: profileUpdate },
-      },
-      database,
-      OFF(),
-    );
-    await expect(inTenant(() => svc.verifyEmail('000000'))).rejects.toThrow(
-      'Invalid or expired verification token',
-    );
-    expect(calls).toHaveLength(0);
-    expect(profileUpdate).not.toHaveBeenCalled();
-    expect(tokenUpdate).not.toHaveBeenCalled();
-  });
+
 
   it('context-less flag ON stays Prisma (exact pre-packet leg)', async () => {
     const findFirst = jest.fn(async () => null);

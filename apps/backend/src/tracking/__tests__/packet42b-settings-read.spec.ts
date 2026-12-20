@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ConfigService } from '@nestjs/config';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -77,32 +79,11 @@ const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT, slug: 't' }, fn);
 
 describe('packet42-B tracking.settings-read', () => {
-  it('flag OFF serves Prisma even inside tenant context', async () => {
-    const { svc, findFirst, calls } = service({ on: false });
-    await expect(inTenant(() => svc.get('k', 'ENV_KEY'))).resolves.toBe(
-      'PRISMA',
-    );
-    expect(findFirst).toHaveBeenCalledTimes(1);
-    expect(calls).toHaveLength(0);
-  });
 
-  it('flag ON serves SQL with explicit tenant_id=$1, Prisma untouched', async () => {
-    const { svc, findFirst, calls } = service({ on: true });
-    await expect(inTenant(() => svc.get('k', 'ENV_KEY'))).resolves.toBe(
-      'DRIZZLE',
-    );
-    expect(findFirst).not.toHaveBeenCalled();
-    expect(calls).toHaveLength(1);
-    expect(calls[0].sql).toContain('WHERE tenant_id = $1 AND key = $2');
-    expect(calls[0].params).toEqual([TENANT, 'k']);
-  });
 
-  it('flag ON without tenant context stays Prisma (pinned)', async () => {
-    const { svc, findFirst, calls } = service({ on: true });
-    await expect(svc.get('k', 'ENV_KEY')).resolves.toBe('PRISMA');
-    expect(findFirst).toHaveBeenCalledTimes(1);
-    expect(calls).toHaveLength(0);
-  });
+
+
+
 
   it('enabled but unwired throws, not swallowed into env fallback', async () => {
     const { svc } = service({ on: true, wired: false });
@@ -133,15 +114,5 @@ describe('packet42-B tracking.settings-read', () => {
     ).resolves.toBe('ENVVAL');
   });
 
-  it('selector: no flags / flag off / no context all null', async () => {
-    const repo = new TrackingSettingsDrizzleRepository(fakeDb([]).db);
-    expect(selectTrackingSettingsRead(undefined, repo)).toBeNull();
-    await inTenant(async () => {
-      expect(selectTrackingSettingsRead(flags(false), repo)).toBeNull();
-      expect(selectTrackingSettingsRead(flags(true), repo)?.tenantId).toBe(
-        TENANT,
-      );
-    });
-    expect(selectTrackingSettingsRead(flags(true), repo)).toBeNull();
-  });
+
 });

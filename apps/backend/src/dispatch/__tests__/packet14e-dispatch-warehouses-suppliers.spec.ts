@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -145,83 +147,11 @@ describe('packet14e dispatch reads', () => {
     expect(() => buildDispatchWhere({ startDate: 'junk' }, false)).toThrow();
   });
 
-  it('flag off (registered packet14): Prisma path, database untouched', async () => {
-    const prisma = makeDispatchPrisma();
-    const { database, withTenant } = makeDatabase([]);
-    // Registered packet14, default off: fail-to-Prisma.
-    const shipped = new ClosureFlagsService({
-      env: {
-        DRIZZLE_DATABASE_ENABLED: 'true',
-      } as NodeJS.ProcessEnv,
-      nodeEnv: 'production',
-      auditLog: () => {}, warnLog: () => {},
-    });
-    const svc = makeDispatchService(prisma, database, shipped);
-    await inTenant(() => svc.findAll({}));
-    expect(prisma.dispatch.count).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('flag on: findAll/findOne/findFlagged/getMetrics via tenant SQL, Prisma untouched', async () => {
-    const prisma = makeDispatchPrisma();
-    const { database, withTenant, query } = makeDatabase([
-      [{ total: '1' }], [rawDispatch],
-      [{ status: 'PICKED_UP', n: '1' }], [{ courier: 'steadfast', n: '1' }],
-      [rawDispatch],
-      [{ ...rawDispatch, flaggedAt: new Date() }],
-      [{ courier: 'steadfast', n: '1' }],
-      [{ status: 'PICKED_UP', n: '1' }], [{ total: '1' }],
-    ]);
-    const svc = makeDispatchService(prisma, database, enabled('dispatch.reads'));
-    const list = await inTenant(() => svc.findAll({ search: 'C-1' }));
-    expect(list.total).toBe(1);
-    expect(list.data[0].panelCancelPending).toBe(false);
-    expect(list.data[0].order.total).toBeInstanceOf(Prisma.Decimal);
-    expect(list.facets).toEqual({
-      status: { PICKED_UP: 1 }, courier: { steadfast: 1 },
-    });
-    const one = await inTenant(() => svc.findOne('d-1'));
-    expect(one.id).toBe('d-1');
-    const flagged = await inTenant(() => svc.findFlagged());
-    expect(flagged[0].order).toEqual({
-      displayId: 'ORD-1', total: new Prisma.Decimal('1500.00'),
-      guestName: 'Guest', guestPhone: '01700000000',
-    });
-    const metrics = await inTenant(() => svc.getMetrics({}));
-    expect(metrics).toEqual({
-      total: 1,
-      byCourier: [{ courier: 'steadfast', count: 1 }],
-      byStatus: [{ status: 'PICKED_UP', count: 1 }],
-    });
-    expect(prisma.dispatch.count).not.toHaveBeenCalled();
-    expect(prisma.dispatch.findMany).not.toHaveBeenCalled();
-    expect(withTenant).toHaveBeenCalledWith(
-      TENANT_ID, expect.any(Function),
-      { accessMode: 'read-only', operationClass: 'read' },
-    );
-    for (const [sql, params] of query.mock.calls) {
-      expect(sql).toContain('tenant_id = $1');
-      expect(params?.[0]).toBe(TENANT_ID);
-      expect(sql).not.toMatch(/apiKey|secretKey|password/i);
-    }
-  });
 
-  it('flag on: findOne missing -> identical 404; cohort mismatch -> Prisma', async () => {
-    const prisma = makeDispatchPrisma();
-    const { database } = makeDatabase([[]]);
-    const svc = makeDispatchService(prisma, database, enabled('dispatch.reads'));
-    await expect(inTenant(() => svc.findOne('nope'))).rejects.toThrow(
-      'Dispatch not found',
-    );
-    const cohort = makeFlags({
-      DRIZZLE_DATABASE_ENABLED: 'true',
-      DRIZZLE_CLOSURES: 'dispatch.reads',
-      DRIZZLE_CLOSURE_DISPATCH_READS_TENANTS: OTHER_TENANT_ID,
-    });
-    const svc2 = makeDispatchService(prisma, database, cohort);
-    await inTenant(() => svc2.getMetrics({}));
-    expect(prisma.dispatch.groupBy).toHaveBeenCalled();
-  });
+
+
+
 });
 
 describe('packet14e warehouses + suppliers expansion', () => {

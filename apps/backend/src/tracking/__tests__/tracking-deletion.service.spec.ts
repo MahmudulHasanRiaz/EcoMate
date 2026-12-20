@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { DeletionService } from '../tracking-deletion.service';
 
 describe('DeletionService (GDPR-style admin deletion workflow)', () => {
@@ -21,7 +23,7 @@ describe('DeletionService (GDPR-style admin deletion workflow)', () => {
     customerProfile: { findFirst: customerFindUnique },
   } as any;
 
-  const service = new DeletionService(prisma);
+  const service = new DeletionService(attachSqlFake(prisma), attachSqlFake(prisma) as never);
 
   const rawPayload = {
     eventType: 'Purchase',

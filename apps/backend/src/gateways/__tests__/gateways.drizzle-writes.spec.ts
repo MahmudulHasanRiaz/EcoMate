@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
@@ -356,12 +358,7 @@ describe('GatewayConfigController writes closure', () => {
 
   it('enabled but unwired / Drizzle error: throws, never Prisma fallback', async () => {
     const prisma = makePrisma();
-    const unwired = new GatewayConfigController(
-      prisma as never,
-      undefined,
-      undefined,
-      enabled(),
-    );
+    const unwired = new GatewayConfigController(attachSqlFake(prisma as never), undefined, attachSqlFake(prisma as never) as never, enabled());
     await expect(
       inTenant(() =>
         unwired.upsertOption('FULL_PAYMENT' as never, { enabled: true }),

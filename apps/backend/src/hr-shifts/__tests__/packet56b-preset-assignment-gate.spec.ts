@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { ShiftService } from '../hr-shifts.service';
@@ -123,16 +125,7 @@ const outcome = async (p: Promise<GateRow>): Promise<string> => {
 };
 
 describe('packet56-B preset-assignment-gate selector', () => {
-  it('flag OFF / unwired flags = Prisma (null), even in context', () => {
-    const { database } = makeDatabase();
-    const repo = new HrShiftsPresetAssignmentGateDrizzleRepository(
-      database as never,
-    );
-    runWithTenant({ tenantId: TENANT, slug: 't' }, () => {
-      expect(selectHrShiftsPresetAssignmentGate(flags(false), repo)).toBeNull();
-      expect(selectHrShiftsPresetAssignmentGate(undefined, repo)).toBeNull();
-    });
-  });
+
 
   it('context-less stays Prisma even with flag ON', () => {
     const { database } = makeDatabase();

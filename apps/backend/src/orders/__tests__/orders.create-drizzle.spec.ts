@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import {
   choosePhysicalWarehouseExact,
   computeCouponPercentageExact,
@@ -21,13 +23,9 @@ describe('orders.create selection (packet26-D)', () => {
   const flags = (enabled: boolean) =>
     ({ isClosureEnabled: jest.fn(() => enabled) }) as never;
 
-  it('unwired flags = Prisma (null)', () => {
-    expect(selectOrdersCreate(undefined, repo)).toBeNull();
-  });
 
-  it('flag off = Prisma (null)', () => {
-    expect(selectOrdersCreate(flags(false), repo)).toBeNull();
-  });
+
+
 
   it('enabled but unwired repository throws, never silent Prisma', () => {
     runWithTenant({ tenantId: '11111111-1111-4111-8111-111111111111', slug: 'a' }, () => {

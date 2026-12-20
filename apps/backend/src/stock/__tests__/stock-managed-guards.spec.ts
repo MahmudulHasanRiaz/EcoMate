@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { BadRequestException } from '@nestjs/common';
 import { StockService } from '../stock.service';
 
@@ -53,7 +55,7 @@ describe('StockService — managed guards', () => {
       consumeFIFO: jest.fn().mockResolvedValue([]),
       consumeFIFOAggregated: jest.fn().mockResolvedValue([]),
     };
-    const service = new StockService(prisma, cache as any, costingLotService);
+    const service = new StockService(attachSqlFake(prisma), cache as any, costingLotService, undefined, attachSqlFake(prisma) as never);
     return { service, tx, prisma, costingLotService };
   };
 

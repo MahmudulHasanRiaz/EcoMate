@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { BadRequestException } from '@nestjs/common';
 import { CourierManagerService } from '../courier-manager.service';
 
@@ -33,7 +35,7 @@ describe('CourierManagerService — cancelPathaoOrder', () => {
       courierCredentials: { findFirst: jest.fn().mockResolvedValue(creds) },
     };
     tokenStore = { getAccessToken: jest.fn().mockResolvedValue('TOK') };
-    service = new CourierManagerService(prisma, tokenStore);
+    service = new CourierManagerService(attachSqlFake(prisma), tokenStore, undefined, undefined, attachSqlFake(prisma) as never);
   });
 
   afterEach(() => {

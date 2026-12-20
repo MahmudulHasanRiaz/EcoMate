@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 import * as fs from 'fs';
 import * as path from 'path';
 import { ClosureFlagsService } from '../../flags';
@@ -174,14 +176,7 @@ describe('packet50-G service wiring (Prisma live truth)', () => {
 
     for (const mode of ['off', 'killed'] as const) {
       const shadow = shadowFor('channel-entities.reads', mode);
-      const svc = new ChannelEntitiesService(
-        prisma,
-        undefined,
-        undefined,
-        undefined,
-        flagsOff(),
-        shadow,
-      );
+      const svc = new ChannelEntitiesService(attachSqlFake(prisma), undefined, undefined, attachSqlFake(prisma) as never, flagsOff(), shadow);
       const repo = { listEntities: jest.fn(async () => [row]) };
       (svc as never as { drizzleReads: unknown }).drizzleReads = repo;
       await expect(
@@ -195,14 +190,7 @@ describe('packet50-G service wiring (Prisma live truth)', () => {
     }
 
     const shadowOn = shadowFor('channel-entities.reads', 'on');
-    const svcPublic = new ChannelEntitiesService(
-      prisma,
-      undefined,
-      undefined,
-      undefined,
-      flagsOff(),
-      shadowOn,
-    );
+    const svcPublic = new ChannelEntitiesService(attachSqlFake(prisma), undefined, undefined, attachSqlFake(prisma) as never, flagsOff(), shadowOn);
     const repoPublic = { listEntities: jest.fn(async () => [row]) };
     (svcPublic as never as { drizzleReads: unknown }).drizzleReads = repoPublic;
     await svcPublic.listEntities('MESSAGING');
@@ -213,14 +201,7 @@ describe('packet50-G service wiring (Prisma live truth)', () => {
     const shadow = shadowFor('channel-entities.reads', 'on', (e) =>
       events.push(e),
     );
-    const svc = new ChannelEntitiesService(
-      prisma,
-      undefined,
-      undefined,
-      undefined,
-      flagsOff(),
-      shadow,
-    );
+    const svc = new ChannelEntitiesService(attachSqlFake(prisma), undefined, undefined, attachSqlFake(prisma) as never, flagsOff(), shadow);
     const repo = { listEntities: jest.fn(async () => [row]) };
     (svc as never as { drizzleReads: unknown }).drizzleReads = repo;
     await inTenant(() => svc.listEntities('MESSAGING'));

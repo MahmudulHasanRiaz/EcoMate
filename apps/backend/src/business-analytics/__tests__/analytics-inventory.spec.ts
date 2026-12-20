@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 /**
  * P8 inventory analytics tests (§2.8 defined period semantics + §7.1
  * inventory rows + §8.9-style reconstruction disclosure).
@@ -286,10 +288,10 @@ describe('AnalyticsInventoryService delegation', () => {
       physicalInventoryLedger: { findMany: jest.fn().mockResolvedValue([]) },
       managedStockLedger: { findMany: jest.fn().mockResolvedValue([]) },
     };
-    const filterService = new AnalyticsFilterService(prisma);
+    const filterService = new AnalyticsFilterService(attachSqlFake(prisma), attachSqlFake(prisma) as never);
     const cache: any = { get: jest.fn().mockResolvedValue(null), set: jest.fn().mockResolvedValue(undefined) };
     const inventory: any = { valuation: jest.fn().mockResolvedValue({ totalValue: delegatedTotal, items: [] }) };
-    const service = new AnalyticsInventoryService(prisma, filterService, cache, inventory);
+    const service = new AnalyticsInventoryService(attachSqlFake(prisma), filterService, cache, inventory, attachSqlFake(prisma) as never);
     return { service, prisma, inventory, cache };
   }
 
@@ -323,10 +325,10 @@ describe('AnalyticsInventoryService delegation', () => {
       physicalInventoryLedger: { findMany: jest.fn().mockResolvedValue([]) },
       managedStockLedger: { findMany: jest.fn().mockResolvedValue([]) },
     };
-    const filterService = new AnalyticsFilterService(prisma);
+    const filterService = new AnalyticsFilterService(attachSqlFake(prisma), attachSqlFake(prisma) as never);
     const cache: any = { get: jest.fn().mockResolvedValue(null), set: jest.fn().mockResolvedValue(undefined) };
     const inventory: any = { valuation: jest.fn().mockResolvedValue({ totalValue: 9999, items: [] }) };
-    const service = new AnalyticsInventoryService(prisma, filterService, cache, inventory);
+    const service = new AnalyticsInventoryService(attachSqlFake(prisma), filterService, cache, inventory, attachSqlFake(prisma) as never);
     const res = await service.getValue(QUERY);
     expect(res.data.basis).toBe('closing_only');
     expect(res.data.value.closing.value).toBe(9999);
@@ -360,10 +362,10 @@ describe('AnalyticsInventoryService cache TTL', () => {
       physicalInventoryLedger: { findMany: jest.fn().mockResolvedValue([]) },
       managedStockLedger: { findMany: jest.fn().mockResolvedValue([]) },
     };
-    const filterService = new AnalyticsFilterService(prisma);
+    const filterService = new AnalyticsFilterService(attachSqlFake(prisma), attachSqlFake(prisma) as never);
     const cache: any = { get: jest.fn().mockResolvedValue(null), set: jest.fn().mockResolvedValue(undefined) };
     const inventory: any = { valuation: jest.fn().mockResolvedValue({ totalValue: 0, items: [] }) };
-    const service = new AnalyticsInventoryService(prisma, filterService, cache, inventory);
+    const service = new AnalyticsInventoryService(attachSqlFake(prisma), filterService, cache, inventory, attachSqlFake(prisma) as never);
     return { service, cache };
   }
 
@@ -458,10 +460,10 @@ describe('fetchLots category/search scoping', () => {
       physicalInventoryLedger: { findMany: jest.fn().mockResolvedValue([]) },
       managedStockLedger: { findMany: jest.fn().mockResolvedValue([]) },
     };
-    const filterService = new AnalyticsFilterService(prisma);
+    const filterService = new AnalyticsFilterService(attachSqlFake(prisma), attachSqlFake(prisma) as never);
     const cache: any = { get: jest.fn().mockResolvedValue(null), set: jest.fn().mockResolvedValue(undefined) };
     const inventory: any = { valuation: jest.fn().mockResolvedValue({ totalValue: delegatedTotal, items: [] }) };
-    const service = new AnalyticsInventoryService(prisma, filterService, cache, inventory);
+    const service = new AnalyticsInventoryService(attachSqlFake(prisma), filterService, cache, inventory, attachSqlFake(prisma) as never);
     return { service, prisma, inventory };
   }
 

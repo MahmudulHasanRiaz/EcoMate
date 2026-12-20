@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import {
   BadRequestException, ConflictException, NotFoundException,
 } from '@nestjs/common';
@@ -96,23 +98,7 @@ const employeeLeg: Handler = (text) =>
     : [];
 
 describe('hr-attendance.writes closure', () => {
-  it('default off: createDay/adjust stay Prisma, db untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(employeeLeg);
-    const svc = makeService(prisma, database, makeFlags({}));
-    await inTenant(async () => {
-      await svc.createDay({
-        employeeId: 'emp-1', date: '2026-12-17',
-        status: 'ABSENT', reason: 'sick',
-      }, 'hr-1');
-      await svc.adjust('emp-1', {
-        field: 'status', correctedValue: 'ABSENT',
-        reason: 'sick', dayId: 'day-1',
-      }, 'hr-1');
-    });
-    expect(prisma.$transaction).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled createDay: employee leg + conflict check + day/adjustment inserts', async () => {
     const prisma = makePrisma();

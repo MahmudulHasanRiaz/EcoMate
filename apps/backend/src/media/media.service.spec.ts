@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 import { Prisma } from '@prisma/client';
 import { MediaService } from './media.service';
 import { runWithTenant } from '../tenancy/tenant-context';
@@ -28,11 +30,7 @@ describe('MediaService derivative reprocessing', () => {
     prisma.media.update.mockResolvedValue({});
     mediaQueue.deleteDerivatives.mockResolvedValue(undefined);
     mediaQueue.schedule.mockResolvedValue(undefined);
-    service = new MediaService(
-      prisma as any,
-      storage as any,
-      mediaQueue as any,
-    );
+    service = new MediaService(attachSqlFake(prisma as any), storage as any, mediaQueue as any, undefined, attachSqlFake(prisma as any) as never);
   });
 
   it('clears the persisted derivative manifest before reprocessing one media item', async () => {
@@ -103,12 +101,7 @@ describe('MediaService.ingestFromUrl (DNS-pinned fetch)', () => {
           : () => Promise.resolve(fetcherResult),
       ),
     };
-    const service = new MediaService(
-      prisma as any,
-      storage as any,
-      mediaQueue as any,
-      fetcher as any,
-    );
+    const service = new MediaService(attachSqlFake(prisma as any), storage as any, mediaQueue as any, fetcher as any, attachSqlFake(prisma as any) as never);
     return { service, prisma, storage, mediaQueue, fetcher };
   }
 
@@ -245,7 +238,7 @@ describe('MediaService list/bulk guards (live-surface audit 2026-12-09)', () => 
       },
       mediaAttachment: { upsert: jest.fn(), deleteMany: jest.fn() },
     };
-    const service = new MediaService(prisma, {} as any, {} as any);
+    const service = new MediaService(attachSqlFake(prisma), {} as any, {} as any, undefined, attachSqlFake(prisma) as never);
     return { prisma, service };
   }
 

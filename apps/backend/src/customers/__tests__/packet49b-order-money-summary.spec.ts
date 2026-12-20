@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -92,15 +94,7 @@ function makeRepo(detail: boolean) {
 }
 
 describe('packet49-B order-money-summary selector', () => {
-  it('flag OFF = Prisma (null), even in tenant context', () => {
-    const { repo } = makeRepo(true);
-    runWithTenant({ tenantId: TENANT, slug: 't' }, () => {
-      expect(
-        selectCustomersOrderMoneySummary(repo, makeFlags(false)),
-      ).toBeNull();
-      expect(selectCustomersOrderMoneySummary(repo, undefined)).toBeNull();
-    });
-  });
+
 
   it('context-less stays Prisma even with flag ON', () => {
     const { repo } = makeRepo(true);

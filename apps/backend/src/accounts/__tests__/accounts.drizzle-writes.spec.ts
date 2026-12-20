@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import {
   BadRequestException,
   ConflictException,
@@ -274,7 +276,7 @@ describe('AccountsService writes closure', () => {
 
   it('enabled but unwired / Drizzle error: throws, never Prisma fallback', async () => {
     const prisma = makePrisma();
-    const unwired = new AccountsService(prisma as never, undefined, enabled());
+    const unwired = new AccountsService(attachSqlFake(prisma as never), attachSqlFake(prisma as never) as never, enabled());
     await expect(
       inTenant(() =>
         unwired.create({ code: '1', name: 'x', type: 'asset' as never }),

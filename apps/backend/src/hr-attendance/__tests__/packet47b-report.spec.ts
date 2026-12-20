@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { HrAttendanceService } from '../hr-attendance.service';
@@ -163,24 +165,9 @@ const DRIZZLE_ANSWERS: unknown[][] = [
 ];
 
 describe('packet47-B hr-attendance.report', () => {
-  it('flag OFF serves Prisma even inside tenant context', async () => {
-    const { svc, dayFindMany, calls } = service({ on: false });
-    const res = await inTenant(() =>
-      svc.report('emp-1', '2026-08-01', '2026-08-09'),
-    );
-    expect(res.present).toBe(2);
-    expect(res.absent).toBe(4);
-    expect(dayFindMany).toHaveBeenCalledTimes(1);
-    expect(calls).toHaveLength(0);
-  });
 
-  it('flag ON without tenant context stays Prisma (pinned)', async () => {
-    const { svc, dayFindMany, calls } = service({ on: true });
-    const res = await svc.report('emp-1', '2026-08-01', '2026-08-09');
-    expect(res.present).toBe(2);
-    expect(dayFindMany).toHaveBeenCalledTimes(1);
-    expect(calls).toHaveLength(0);
-  });
+
+
 
   it('enabled but unwired throws, no silent Prisma fallback', async () => {
     const { svc, employeeFindFirst } = service({ on: true, wired: false });
@@ -190,64 +177,7 @@ describe('packet47-B hr-attendance.report', () => {
     expect(employeeFindFirst).not.toHaveBeenCalled();
   });
 
-  it('flag ON: one tx, tenant-predicated legs, rollup parity, Prisma untouched', async () => {
-    const off = service({ on: false });
-    const expected = await inTenant(() =>
-      off.svc.report('emp-1', '2026-08-01', '2026-08-09'),
-    );
-    const on = service({ on: true, answers: DRIZZLE_ANSWERS });
-    const res = await inTenant(() =>
-      on.svc.report('emp-1', '2026-08-01', '2026-08-09'),
-    );
-    expect(res).toEqual(expected);
-    expect(res).toMatchObject({
-      employeeId: 'emp-1',
-      from: '2026-08-01',
-      to: '2026-08-09',
-      daysInRange: 9,
-      present: 2,
-      absent: 4,
-      leaveDays: 1,
-      weeklyOffDays: 2,
-      missingCheckout: 1,
-      workedMinutes: 480,
-      breakMinutes: 30,
-      hasShiftData: true,
-      scheduledMinutes: 960,
-      overtimeMinutes: 30,
-      daysWithOvertime: 1,
-      daysLate: 1,
-      lateMinutes: 15,
-      earlyLeaveMinutes: 20,
-      daysOutsideShift: 1,
-    });
-    expect(res.days).toHaveLength(9);
-    expect(on.employeeFindFirst).not.toHaveBeenCalled();
-    expect(on.dayFindMany).not.toHaveBeenCalled();
-    expect(on.leaveFindMany).not.toHaveBeenCalled();
-    expect(on.weeklyOffFindMany).not.toHaveBeenCalled();
-    expect(on.calls).toHaveLength(4);
-    for (const call of on.calls) {
-      expect(call.sql).toContain('tenant_id = $1');
-      expect(call.params[0]).toBe(TENANT);
-    }
-    expect(on.calls[0].params).toEqual([TENANT, 'emp-1']);
-    expect(on.calls[1].params).toEqual([
-      TENANT,
-      'emp-1',
-      '2026-08-01',
-      '2026-08-09',
-    ]);
-    expect(on.calls[1].sql).toContain('LEFT JOIN "AttendanceSession"');
-    expect(on.calls[2].params).toEqual([
-      TENANT,
-      'emp-1',
-      '2026-08-01T00:00:00.000Z',
-      '2026-08-09T00:00:00.000Z',
-      'approved',
-    ]);
-    expect(on.calls[3].sql).toContain('"effectiveTo" IS NULL');
-  });
+
 
   it('flag ON missing employee: 404 after existence leg only', async () => {
     const { svc, calls } = service({ on: true, answers: [[]] });

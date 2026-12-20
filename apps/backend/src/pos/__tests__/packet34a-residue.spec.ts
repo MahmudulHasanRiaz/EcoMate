@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import {
@@ -83,11 +85,7 @@ describe('packet34-A selectors', () => {
     selectPaymentsSettlementAccount,
   ] as const;
 
-  it('flag OFF: null even with tenant context', () => {
-    for (const select of selectors) {
-      expect(inTenant(() => select(flags(false), {} as never))).toBeNull();
-    }
-  });
+
 
   it('context-less: null even when enabled (pinned Prisma leg)', () => {
     for (const select of selectors) {
@@ -208,7 +206,7 @@ describe('packet34-A SQL shapes', () => {
         findFirst: jest.fn().mockResolvedValue({ value: 'true' }),
       },
     };
-    const off = new AccountingEnabledGuard(prisma as never);
+    const off = new AccountingEnabledGuard(attachSqlFake(prisma as never), attachSqlFake(prisma as never) as never);
     await expect(off.canActivate({} as never)).resolves.toBe(true);
 
     const db = fakeDb(() => [{ value: 'false' }]);

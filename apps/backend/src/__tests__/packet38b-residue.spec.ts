@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 import { runWithTenant } from '../tenancy/tenant-context';
 import { MarketingAllocationService } from '../marketing/marketing-allocation.service';
 import { CourierWebhookConsumerService } from '../courier-manager/courier-webhook-consumer.service';
@@ -46,7 +48,7 @@ describe('packet38-B residue selectors', () => {
     const prisma = {
       orderAttribution: { findMany: jest.fn(async () => []) },
     } as never;
-    const off = new MarketingAllocationService(prisma, undefined, flagsOff);
+    const off = new MarketingAllocationService(attachSqlFake(prisma), attachSqlFake(prisma) as never, flagsOff);
     await expect(
       inTenant(() =>
         off.allocateCampaignDate({
@@ -130,14 +132,11 @@ describe('packet38-B residue selectors', () => {
       if (sql.startsWith('DELETE')) return [{ id: 'old1' }, { id: 'old2' }];
       return [{ id: 'e1' }];
     });
-    const svc = new CourierWebhookConsumerService(
-      prismaBoom,
-      { handleSteadfast: async () => ({}) } as never,
+    const svc = new CourierWebhookConsumerService(attachSqlFake(prismaBoom), { handleSteadfast: async () => ({}) } as never,
       { completeAttempt: async () => undefined } as never,
       undefined,
       db,
-      flagsOn,
-    );
+      flagsOn,, undefined, undefined, attachSqlFake(prismaBoom) as never);
     const handled = await inTenant(() => svc.pollTenant(10));
     expect(handled).toBe(1);
     expect(calls[0].sql).toContain('SKIP LOCKED');
@@ -172,7 +171,7 @@ describe('packet38-B residue selectors', () => {
   });
 
   it('enabled but unwired throws instead of silent Prisma', async () => {
-    const svc = new MarketingAllocationService(prismaBoom, undefined, flagsOn);
+    const svc = new MarketingAllocationService(attachSqlFake(prismaBoom), attachSqlFake(prismaBoom) as never, flagsOn);
     await expect(
       inTenant(() =>
         svc.allocateCampaignDate({

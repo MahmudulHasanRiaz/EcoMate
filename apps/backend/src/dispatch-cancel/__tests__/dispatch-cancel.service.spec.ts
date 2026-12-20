@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import {
   BadRequestException,
   ConflictException,
@@ -58,7 +60,7 @@ describe('DispatchCancelService', () => {
       $transaction: jest.fn(async (cb: any) => cb(prisma)),
       $executeRaw: jest.fn().mockResolvedValue(1),
     };
-    service = new DispatchCancelService(prisma);
+    service = new DispatchCancelService(attachSqlFake(prisma), attachSqlFake(prisma) as never);
     courierCancel = jest
       .spyOn(service as any, 'callCourierCancel')
       .mockResolvedValue({ success: true, reference: 'CONS-1' });

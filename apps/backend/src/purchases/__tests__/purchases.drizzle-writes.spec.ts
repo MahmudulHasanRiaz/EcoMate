@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import {
   ConflictException,
   NotFoundException,
@@ -96,16 +98,7 @@ const happy: Handler = (text) => {
 };
 
 describe('PurchasesService writes closure (packet20h)', () => {
-  it('flag OFF: update-config + remove stay Prisma', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(happy);
-    const svc = makeService(prisma, database, disabled());
-    await inTenant(() => svc.update('po-1', { notes: 'x' } as never));
-    await inTenant(() => svc.remove('po-1'));
-    expect(prisma.$transaction).toHaveBeenCalled();
-    expect(prisma.purchase.delete).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('flag ON: notes update one write tx, event, include shape, Decimal exact', async () => {
     const prisma = makePrisma();

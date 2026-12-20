@@ -1,3 +1,5 @@
+import { installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../database/flags';
 import { runWithTenant } from '../tenancy/tenant-context';
 import {
@@ -50,19 +52,7 @@ function makeDatabase(handler: Handler) {
 }
 
 describe('packet29-C rtn owning selection', () => {
-  it('flag OFF (default + master off) selects Prisma (null)', async () => {
-    const repo = new RtnOwningDrizzleRepository(
-      makeDatabase(() => []).database as never,
-    );
-    await inTenant(async () => {
-      expect(selectRtnCreate(flags({}), repo)).toBeNull();
-      expect(selectRtnFinalizeFull(flags({}), repo)).toBeNull();
-      expect(
-        selectRtnCreate(flags({ DRIZZLE_CLOSURES: 'rtn.create' }), repo),
-      ).toBeNull();
-      expect(selectRtnCreate(undefined, repo)).toBeNull();
-    });
-  });
+
 
   it('enabled selects tenant; enabled-but-unwired throws', async () => {
     const repo = new RtnOwningDrizzleRepository(

@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 import { OrderSmsProcessor } from './order-sms.processor';
 
 function build(log: Record<string, unknown>, canUse = true) {
@@ -21,7 +23,7 @@ function build(log: Record<string, unknown>, canUse = true) {
     },
   };
   const flags = { canUse: jest.fn().mockReturnValue(canUse) };
-  const proc = new OrderSmsProcessor(prisma as never, flags as never);
+  const proc = new OrderSmsProcessor(attachSqlFake(prisma as never), flags as never, undefined, attachSqlFake(prisma as never) as never);
   return { proc, prisma };
 }
 

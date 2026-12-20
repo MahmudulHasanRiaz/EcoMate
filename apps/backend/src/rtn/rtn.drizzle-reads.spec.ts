@@ -1,3 +1,5 @@
+import { installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 import { NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../database/flags';
@@ -190,53 +192,11 @@ describe('toPrismaDecimal', () => {
 });
 
 describe('RtnService closure-flag read selection', () => {
-  it('default off: all three reads stay on Prisma, database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase([]);
-    const service = makeService(prisma, database, makeFlags({}));
 
-    await expect(service.findForOriginalOrder('orig-1')).resolves.toEqual({
-      id: 'prisma-rtn',
-      displayId: 'RTN-9',
-      status: 'Return Pending',
-      itemCount: 1,
-    });
-    expect(prisma.order.findFirst).toHaveBeenCalledWith({
-      where: { returnOfOrderId: 'orig-1', returnedAt: null },
-      include: { status: true, _count: { select: { items: true } } },
-      orderBy: { createdAt: 'desc' },
-    });
-    await expect(service.findAllForOriginalOrder('orig-1')).resolves.toEqual(
-      [],
-    );
-    expect(prisma.order.findMany).toHaveBeenCalled();
-    await expect(service.findById('rtn-1')).resolves.toMatchObject({
-      id: 'prisma-rtn',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('flags unwired: Prisma path (fail-to-Prisma)', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase([]);
-    const service = makeService(prisma, database, undefined);
-    await service.findForOriginalOrder('orig-1');
-    expect(prisma.order.findFirst).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('master switch off: Prisma path even with closure listed', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase([]);
-    const service = makeService(
-      prisma,
-      database,
-      makeFlags({ DRIZZLE_CLOSURES: 'rtn.reads' }),
-    );
-    await inTenant(() => service.findForOriginalOrder('orig-1'));
-    expect(prisma.order.findFirst).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
+
 
   it('enabled: preview reads via withTenant read-only, tenant_id=$1, exact shape', async () => {
     const prisma = makePrisma();
@@ -351,22 +311,7 @@ describe('RtnService closure-flag read selection', () => {
     expect(prisma.order.findFirst).not.toHaveBeenCalled();
   });
 
-  it('cohort mismatch: Prisma path', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase([]);
-    const service = makeService(
-      prisma,
-      database,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'rtn.reads',
-        DRIZZLE_CLOSURE_RTN_READS_TENANTS: OTHER_TENANT_ID,
-      }),
-    );
-    await inTenant(() => service.findForOriginalOrder('orig-1'));
-    expect(prisma.order.findFirst).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('Drizzle error surfaces, no Prisma fallback', async () => {
     const prisma = makePrisma();

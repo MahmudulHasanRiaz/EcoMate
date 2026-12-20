@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { dhakaDateString } from '../../common/utils/dhaka-time';
 import { StorefrontMeterService, dhakaDayRange } from './storefront-meter.service';
 
@@ -10,7 +12,7 @@ function makeService() {
   const prisma = {
     swuDailyCounter: { upsert, findMany },
   } as any;
-  const service = new StorefrontMeterService(prisma);
+  const service = new StorefrontMeterService(attachSqlFake(prisma), attachSqlFake(prisma) as never);
   return { service, upsert, findMany };
 }
 

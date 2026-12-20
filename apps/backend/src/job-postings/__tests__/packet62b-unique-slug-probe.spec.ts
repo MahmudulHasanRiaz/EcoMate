@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { JobPostingsService } from '../job-postings.service';
@@ -100,16 +102,7 @@ const uniqueSlug = (svc: JobPostingsService, base: string) =>
   ).uniqueSlug(base);
 
 describe('packet62-B unique-slug-probe selector', () => {
-  it('flag OFF / unwired flags = Prisma (null), even in context', () => {
-    const { database } = makeDatabase(new Set());
-    const repo = new JobPostingsUniqueSlugProbeDrizzleRepository(
-      database as never,
-    );
-    runWithTenant({ tenantId: TENANT, slug: 't' }, () => {
-      expect(selectJobPostingsUniqueSlugProbe(flags(false), repo)).toBeNull();
-      expect(selectJobPostingsUniqueSlugProbe(undefined, repo)).toBeNull();
-    });
-  });
+
 
   it('context-less stays Prisma even with flag ON', () => {
     const { database } = makeDatabase(new Set());

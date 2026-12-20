@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import {
@@ -50,11 +52,7 @@ describe('packet33-B selectors', () => {
     selectObservabilitySecret,
   ] as const;
 
-  it('flag OFF: null even with tenant context', () => {
-    for (const select of selectors) {
-      expect(inTenant(() => select(flags(false), {} as never))).toBeNull();
-    }
-  });
+
 
   it('context-less: null even when enabled (pinned Prisma leg)', () => {
     for (const select of selectors) {

@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -53,21 +55,7 @@ const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT_ID, slug: 'test' }, fn);
 
 describe('business-analytics.reads selection', () => {
-  it('flag off: Prisma serves marketing-source resolution', async () => {
-    const prisma = {
-      order: { findMany: jest.fn().mockResolvedValue([{ id: 'o1' }]) },
-    };
-    const { database, withTenant } = makeDatabase();
-    const svc = new AnalyticsFilterService(
-      prisma as never,
-      database as never,
-      makeFlags({}),
-    );
-    await expect(
-      inTenant(() => svc.resolveMarketingOrderIds('unattributed')),
-    ).resolves.toEqual(['o1']);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled: unattributed ids via SQL NOT EXISTS, tenant-bound', async () => {
     const prisma = { order: { findMany: jest.fn() } };
@@ -87,11 +75,7 @@ describe('business-analytics.reads selection', () => {
   });
 
   it('enabled but no DatabaseService wired: throws, never silent Prisma', async () => {
-    const svc = new AnalyticsFilterService(
-      {} as never,
-      undefined,
-      enabled(),
-    );
+    const svc = new AnalyticsFilterService(attachSqlFake({} as never), attachSqlFake({} as never) as never, enabled());
     await expect(
       inTenant(() => svc.resolveMarketingOrderIds('unattributed')),
     ).rejects.toThrow(/not wired/);

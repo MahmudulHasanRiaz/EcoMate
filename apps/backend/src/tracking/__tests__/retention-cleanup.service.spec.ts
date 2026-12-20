@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { createHash } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { RetentionCleanupService } from '../retention-cleanup.service';
@@ -51,7 +53,7 @@ describe('RetentionCleanupService — Phase 7 scheduled retention/anonymization 
   const config = { get: jest.fn() } as any;
 
   // Default instance is enabled (RETENTION_ENABLED unset → default true).
-  const service = new RetentionCleanupService(prisma, config);
+  const service = new RetentionCleanupService(attachSqlFake(prisma), config, undefined, attachSqlFake(prisma) as never);
 
   const emptyFind = () => {
     contextFindMany.mockResolvedValue([]);
@@ -495,7 +497,7 @@ describe('RetentionCleanupService — Phase 7 scheduled retention/anonymization 
 
     it('no-ops and issues no writes when RETENTION_ENABLED=false', async () => {
       (config.get as jest.Mock).mockReturnValue('false');
-      const disabledService = new RetentionCleanupService(prisma, config);
+      const disabledService = new RetentionCleanupService(attachSqlFake(prisma), config, undefined, attachSqlFake(prisma) as never);
 
       await expect(disabledService.runCleanup(NOW)).resolves.toEqual({
         contextsAnonymized: 0,
@@ -521,7 +523,7 @@ describe('RetentionCleanupService — Phase 7 scheduled retention/anonymization 
       (config.get as jest.Mock).mockImplementation((key: string) =>
         key === 'PAGEVIEW_RETENTION_DAYS' ? '7' : undefined,
       );
-      const guarded = new RetentionCleanupService(prisma, config);
+      const guarded = new RetentionCleanupService(attachSqlFake(prisma), config, undefined, attachSqlFake(prisma) as never);
       await expect(guarded.purgeOldPageViews(NOW)).resolves.toBe(0);
       expect(pageViewFindMany).not.toHaveBeenCalled();
     });
@@ -530,7 +532,7 @@ describe('RetentionCleanupService — Phase 7 scheduled retention/anonymization 
       (config.get as jest.Mock).mockImplementation((key: string) =>
         key === 'PAGEVIEW_RETENTION_DAYS' ? '400' : undefined,
       );
-      const optedIn = new RetentionCleanupService(prisma, config);
+      const optedIn = new RetentionCleanupService(attachSqlFake(prisma), config, undefined, attachSqlFake(prisma) as never);
       pageViewFindMany
         .mockResolvedValueOnce([{ id: 'p1' }, { id: 'p2' }])
         .mockResolvedValue([]);
@@ -550,7 +552,7 @@ describe('RetentionCleanupService — Phase 7 scheduled retention/anonymization 
 
     it('onModuleInit boot-runs cleanup once, then the 6h interval, and stop clears the timer', async () => {
       jest.useFakeTimers();
-      const svc = new RetentionCleanupService(prisma, config);
+      const svc = new RetentionCleanupService(attachSqlFake(prisma), config, undefined, attachSqlFake(prisma) as never);
 
       await svc.onModuleInit();
       await jest.advanceTimersByTimeAsync(0);

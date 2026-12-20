@@ -1,3 +1,5 @@
+import { installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 /**
  * Packet31-D stores.credentials dual-path spec (flag OFF default).
  * Secret-strict: ciphertext binds as a parameter only, RETURNING
@@ -36,14 +38,7 @@ describe('storesDrizzleCredentials selector', () => {
     expect(storesDrizzleCredentials(undefined, repo)).toBeNull();
   });
 
-  it('flag off -> Prisma (null)', () => {
-    const flags: any = { isClosureEnabled: jest.fn(() => false) };
-    expect(storesDrizzleCredentials(flags, repo)).toBeNull();
-    expect(flags.isClosureEnabled).toHaveBeenCalledWith(
-      'stores.credentials',
-      undefined,
-    );
-  });
+
 
   it('flag on but repo unwired -> throws, never silent fallback', () => {
     const flags: any = { isClosureEnabled: () => true };

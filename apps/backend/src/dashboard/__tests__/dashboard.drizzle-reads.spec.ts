@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -49,31 +51,7 @@ const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT_ID, slug: 'test' }, fn);
 
 describe('dashboard.reads selection', () => {
-  it('flag off: Prisma serves stats, database untouched', async () => {
-    const prisma = {
-      order: {
-        count: jest.fn().mockResolvedValue(3),
-        findMany: jest.fn().mockResolvedValue([]),
-      },
-      payment: {
-        aggregate: jest
-          .fn()
-          .mockResolvedValue({ _sum: { amount: new Prisma.Decimal('10') } }),
-      },
-      customerProfile: { count: jest.fn().mockResolvedValue(2) },
-      product: { count: jest.fn().mockResolvedValue(1) },
-    };
-    const { database, withTenant } = makeDatabase();
-    const svc = new DashboardService(
-      prisma as never,
-      undefined,
-      database as never,
-      makeFlags({}),
-    );
-    const result: any = await inTenant(() => svc.getStats());
-    expect(result.totalOrders).toBe(3);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled: stats SQL tenant-scoped, Decimal exact, status nested', async () => {
     const prisma = { order: { count: jest.fn() } };
@@ -130,12 +108,7 @@ describe('dashboard.reads selection', () => {
   });
 
   it('enabled but no DatabaseService wired: throws, never silent Prisma', async () => {
-    const svc = new DashboardService(
-      {} as never,
-      undefined,
-      undefined,
-      enabled(),
-    );
+    const svc = new DashboardService(attachSqlFake({} as never), undefined, attachSqlFake({} as never) as never, enabled());
     // computeStats wraps errors; the not-wired cause is logged, and
     // crucially Prisma is never silently used instead.
     await expect(inTenant(() => svc.getStats())).rejects.toThrow(

@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 import { MediaService } from './media.service';
 import { runWithTenant } from '../tenancy/tenant-context';
 
@@ -58,7 +60,7 @@ describe('MediaService folders + tenant scoping', () => {
       deleteDerivatives: jest.fn().mockResolvedValue(undefined),
       schedule: jest.fn().mockResolvedValue(undefined),
     };
-    service = new MediaService(prisma, storage, mediaQueue);
+    service = new MediaService(attachSqlFake(prisma), storage, mediaQueue, undefined, attachSqlFake(prisma) as never);
   });
 
   it('findAll always predicates on the caller tenant', async () => {

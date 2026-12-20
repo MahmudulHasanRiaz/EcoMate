@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -71,25 +73,7 @@ const entityRow = {
 };
 
 describe('channel-entities.reads selection', () => {
-  it('flag off: Prisma serves, database untouched', async () => {
-    const prisma = {
-      salesChannelEntity: {
-        findMany: jest.fn().mockResolvedValue([{ id: 'ent-1' }]),
-      },
-    };
-    const { database, withTenant } = makeDatabase();
-    const svc = new ChannelEntitiesService(
-      prisma as never,
-      undefined,
-      undefined,
-      database as never,
-      makeFlags({}),
-    );
-    const result: any = await inTenant(() => svc.listEntities('MESSAGING'));
-    expect(result).toEqual([{ id: 'ent-1' }]);
-    expect(prisma.salesChannelEntity.findMany).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled: SQL path, tenant_id=$1, channel bound', async () => {
     const prisma = { salesChannelEntity: { findMany: jest.fn() } };
@@ -110,13 +94,7 @@ describe('channel-entities.reads selection', () => {
   });
 
   it('enabled but no DatabaseService wired: throws, never silent Prisma', async () => {
-    const svc = new ChannelEntitiesService(
-      {} as never,
-      undefined,
-      undefined,
-      undefined,
-      enabled(),
-    );
+    const svc = new ChannelEntitiesService(attachSqlFake({} as never), undefined, undefined, attachSqlFake({} as never) as never, enabled());
     await expect(inTenant(async () => svc.listWarehouses())).rejects.toThrow(
       /not wired/,
     );

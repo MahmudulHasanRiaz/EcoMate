@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { IdentityResolutionService } from '../identity-resolution.service';
 import { TrackingSettingsService } from '../tracking-settings.service';
 import { TrackingNormalizer } from '../tracking.normalizer';
@@ -14,7 +16,7 @@ describe('IdentityResolutionService (Wave-2.1 — customer external_id, Candidat
     customerProfile: { findFirst, update },
   } as any;
   const settings = { isEnabledOrDefault: jest.fn() } as unknown as TrackingSettingsService;
-  const service = new IdentityResolutionService(prisma, settings, centralAuth);
+  const service = new IdentityResolutionService(attachSqlFake(prisma), settings, centralAuth, attachSqlFake(prisma) as never);
 
   beforeEach(() => {
     jest.clearAllMocks();

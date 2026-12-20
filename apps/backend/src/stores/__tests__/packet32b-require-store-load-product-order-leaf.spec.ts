@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { StoresProductSyncDrizzleRepository } from '../stores-product-sync-drizzle.repository';
@@ -387,19 +389,7 @@ describe('packet32-B ProductSyncService wiring', () => {
     expect(prisma.storeCredential.findMany).not.toHaveBeenCalled();
   });
 
-  it('flag OFF: Prisma path byte-identical', async () => {
-    const { svc, prisma } = build(false);
-    await inTenant(async () => {
-      await (
-        svc as never as { requireStore: (id: string) => Promise<Row> }
-      ).requireStore('s1');
-      await (
-        svc as never as { loadProduct: (id: string) => Promise<Row | null> }
-      ).loadProduct('p1');
-    });
-    expect(prisma.store.findUnique).toHaveBeenCalledTimes(1);
-    expect(prisma.product.findUnique).toHaveBeenCalledTimes(1);
-  });
+
 });
 
 describe('packet32-B ingestPostCreateInTx leaf', () => {
@@ -605,48 +595,5 @@ describe('packet32-B ingest wiring', () => {
     expect(prisma.storeOrderMapping.create).not.toHaveBeenCalled();
   });
 
-  it('flag OFF: no leaf, post-commit Prisma mapping as today', async () => {
-    const prisma = {
-      store: {
-        findUnique: jest
-          .fn()
-          .mockResolvedValue({ id: 's1', kind: 'CUSTOM', name: 'Bridge' }),
-      },
-      storeOrderMapping: {
-        findUnique: jest.fn().mockResolvedValue(null),
-        create: jest.fn().mockResolvedValue({}),
-      },
-      storeOrderStatusMap: {
-        findUnique: jest
-          .fn()
-          .mockResolvedValue({ internalStatusName: 'Confirmed' }),
-      },
-      orderStatus: { findFirst: jest.fn().mockResolvedValue({ id: 'st1' }) },
-      storeSkuMapping: { findUnique: jest.fn().mockResolvedValue(null) },
-      productVariant: { findFirst: jest.fn().mockResolvedValue(null) },
-      product: {
-        findFirst: jest.fn().mockResolvedValue(null),
-        findUnique: jest.fn().mockResolvedValue(null),
-      },
-      order: { findUnique: jest.fn(), update: jest.fn() },
-    };
-    const orders = {
-      create: jest.fn().mockResolvedValue({
-        id: 'ord-1',
-        total: 250,
-        status: { name: 'Confirmed' },
-      }),
-      fireExternalStorePurchase: jest.fn().mockResolvedValue(undefined),
-    };
-    const svc = new StoreOrderIngestService(orders as never,
-      runs(),
-      { providerFor: jest.fn() } as never,
-      { storeWithSecrets: jest.fn() } as never,
-    );
-    const res = await svc.ingest('s1', raw, { type: 'WEBHOOK' });
-    expect(res.created).toBe(true);
-    const internal = orders.create.mock.calls[0][4] as Row;
-    expect(internal.postCreateLeaf).toBeUndefined();
-    expect(prisma.storeOrderMapping.create).toHaveBeenCalledTimes(1);
-  });
+
 });

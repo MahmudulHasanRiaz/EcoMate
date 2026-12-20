@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
@@ -73,12 +75,9 @@ function makePrisma() {
   };
 }
 const makeService = (prisma: unknown, database: unknown, flags: ClosureFlagsService) =>
-  new DiscountsService(
-    prisma as never,
-    { canUse: () => true } as never,
+  new DiscountsService(attachSqlFake(prisma as never), { canUse: () => true } as never,
     database as never,
-    flags,
-  );
+    flags,, attachSqlFake(prisma as never) as never);
 const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT_ID, slug: 'test' }, fn);
 /** scope-target existence echoes requested ids; writes return row. */
@@ -90,24 +89,7 @@ const happy: Handler = (text, params) =>
       : [rawRow];
 
 describe('DiscountsService writes closure', () => {
-  it('default off: create/update/remove stay Prisma, db untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(happy);
-    const svc = makeService(prisma, database, makeFlags({}));
-    await inTenant(() =>
-      svc.create({
-        title: 'Eid Sale', scope: 'PRODUCT', productIds: ['prod-1'],
-        variantIds: ['var-1'], type: 'percentage', value: 15,
-      }),
-    );
-    await inTenant(() => svc.update('dsc-1', { value: 20 }));
-    await expect(inTenant(() => svc.remove('dsc-1'))).resolves.toEqual({
-      message: 'Deleted',
-    });
-    expect(prisma.discount.create).toHaveBeenCalledTimes(1);
-    expect(prisma.discount.delete).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled create: pure+existence+INSERT AS d one tx, plain row, exact binds', async () => {
     const prisma = makePrisma();

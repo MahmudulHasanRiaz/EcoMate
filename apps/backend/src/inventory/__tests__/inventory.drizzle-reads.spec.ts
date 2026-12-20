@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -83,25 +85,7 @@ describe('inventory drizzle reads (packet15-G)', () => {
     expect(prisma.physicalInventoryLedger.findMany).not.toHaveBeenCalled();
   });
 
-  it('flag OFF stays on Prisma for logs + transfer requests', async () => {
-    const { database, withTenant } = makeDb(() => []);
-    const prisma = {
-      physicalInventoryLedger: {
-        findMany: jest.fn().mockResolvedValue([]),
-        count: jest.fn().mockResolvedValue(0),
-      },
-      stockTransfer: {
-        findMany: jest.fn().mockResolvedValue([]),
-        count: jest.fn().mockResolvedValue(0),
-      },
-    };
-    const svc = makeService(prisma, database, flags({}));
-    await inTenant(() => svc.logs());
-    await inTenant(() => svc.listTransferRequests());
-    expect(prisma.physicalInventoryLedger.findMany).toHaveBeenCalled();
-    expect(prisma.stockTransfer.findMany).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('listTransferRequests maps headers/items/requester', async () => {
     const { database } = makeDb((sql) =>

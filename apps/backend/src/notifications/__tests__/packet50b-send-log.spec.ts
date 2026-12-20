@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { NotificationsService } from '../notifications.service';
@@ -96,13 +98,7 @@ function makeRepo(setting: { enabled: boolean } | null = { enabled: true }) {
 }
 
 describe('packet50-B send-log selector', () => {
-  it('flag OFF / unwired flags = Prisma (null), even in context', () => {
-    const { repo } = makeRepo();
-    runWithTenant({ tenantId: TENANT, slug: 't' }, () => {
-      expect(selectNotificationsSendLog(repo, makeFlags(false))).toBeNull();
-      expect(selectNotificationsSendLog(repo, undefined)).toBeNull();
-    });
-  });
+
 
   it('context-less stays Prisma even with flag ON', () => {
     const { repo } = makeRepo();
@@ -221,12 +217,7 @@ describe('packet50-B sendNotification parity', () => {
   ) {
     const offSend = jest.fn(sendImpl);
     const { prisma, creates } = prismaFake(setting);
-    const off = new NotificationsService(
-      prisma as never,
-      { send: offSend } as never,
-      undefined,
-      makeFlags(false),
-    );
+    const off = new NotificationsService(attachSqlFake(prisma as never), { send: offSend } as never, attachSqlFake(prisma as never) as never, makeFlags(false));
     const a = await runWithTenant({ tenantId: TENANT, slug: 't' }, () =>
       off.sendNotification(input as never, 'user-1'),
     );
@@ -293,12 +284,7 @@ describe('packet50-B sendNotification parity', () => {
   it('context-less flag ON stays Prisma', async () => {
     const { prisma, creates } = prismaFake({ enabled: true });
     const send = jest.fn(async () => undefined);
-    const svc = new NotificationsService(
-      prisma as never,
-      { send } as never,
-      undefined,
-      makeFlags(true),
-    );
+    const svc = new NotificationsService(attachSqlFake(prisma as never), { send } as never, attachSqlFake(prisma as never) as never, makeFlags(true));
     const out = await svc.sendNotification(dto as never);
     expect(out.status).toBe('pending');
     expect(creates).toHaveLength(1);

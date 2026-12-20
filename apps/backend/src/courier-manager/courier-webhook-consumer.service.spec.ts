@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 import { HttpException, NotFoundException } from '@nestjs/common';
 import {
   CourierWebhookConsumerService,
@@ -85,12 +87,7 @@ describe('CourierWebhookConsumerService', () => {
           },
         ]),
     };
-    const consumer = new CourierWebhookConsumerService(
-      prisma,
-      webhookSvc,
-      attempts,
-      registry,
-    );
+    const consumer = new CourierWebhookConsumerService(attachSqlFake(prisma), webhookSvc, attempts, registry, attachSqlFake(prisma) as never);
     return { consumer, prisma, webhookSvc, attempts, registry };
   }
 

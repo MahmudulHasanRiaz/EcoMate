@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import {
   PosDrizzleRepository,
   selectPosCustomerLookupCreate,
@@ -15,15 +17,7 @@ const flags = (on: boolean) =>
   ({ isClosureEnabled: () => on }) as never;
 
 describe('packet40-D residue selection', () => {
-  it('flag OFF and context-less stay Prisma', () => {
-    runWithTenant({ tenantId: TENANT, slug: 't' }, () => {
-      expect(
-        selectPosCustomerLookupCreate(flags(false), {} as never),
-      ).toBeNull();
-    });
-    expect(selectPosCustomerLookupCreate(flags(true), {} as never)).toBeNull();
-    expect(selectPosCustomerLookupCreate(undefined, undefined)).toBeNull();
-  });
+
 
   it('enabled but unwired throws instead of silent Prisma fallback', () => {
     runWithTenant({ tenantId: TENANT, slug: 't' }, () => {

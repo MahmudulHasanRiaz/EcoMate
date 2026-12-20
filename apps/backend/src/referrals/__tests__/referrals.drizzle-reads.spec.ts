@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -52,23 +54,7 @@ const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT_ID, slug: 'test' }, fn);
 
 describe('referrals.reads selection', () => {
-  it('flag off: Prisma serves settings, database untouched', async () => {
-    const prisma = {
-      systemSetting: {
-        findFirst: jest.fn().mockResolvedValue({ value: '{"enabled":false}' }),
-      },
-    };
-    const { database, withTenant } = makeDatabase();
-    const svc = new ReferralsService(
-      prisma as never,
-      undefined,
-      database as never,
-      makeFlags({}),
-    );
-    const settings = await inTenant(() => svc.getSettings());
-    expect(settings.enabled).toBe(false);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled: validateCode via SQL, settings + code bound', async () => {
     const prisma = {
@@ -99,12 +85,7 @@ describe('referrals.reads selection', () => {
   });
 
   it('enabled but no DatabaseService wired: throws, never silent Prisma', async () => {
-    const svc = new ReferralsService(
-      {} as never,
-      undefined,
-      undefined,
-      enabled(),
-    );
+    const svc = new ReferralsService(attachSqlFake({} as never), undefined, attachSqlFake({} as never) as never, enabled());
     await expect(inTenant(() => svc.getSettings())).rejects.toThrow(
       /not wired/,
     );

@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { GatewayConfigController } from '../gateway-config.controller';
 
@@ -28,7 +30,7 @@ function controllerWith(overrides: any = {}) {
     },
     ...overrides,
   };
-  return { controller: new GatewayConfigController(prisma), prisma };
+  return { controller: new GatewayConfigController(attachSqlFake(prisma), undefined, attachSqlFake(prisma) as never), prisma };
 }
 
 describe('GatewayConfigController — Part 1 settlement account', () => {

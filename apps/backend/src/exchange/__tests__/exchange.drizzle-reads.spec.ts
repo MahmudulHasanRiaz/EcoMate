@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { NotFoundException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -93,15 +95,7 @@ const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT_ID, slug: 'test' }, fn);
 
 describe('ExchangeService closure-flag selection', () => {
-  it('flag off: preview stays on Prisma, database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(() => []);
-    const svc = makeService(prisma, database, disabled());
-    const preview = await inTenant(() => svc.getSettlementPreview('order-1'));
-    expect(preview.creditAvailable).toBe(650);
-    expect(prisma.order.findFirst).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('flag on: preview sums via SQL with identical arithmetic', async () => {
     const prisma = makePrisma();

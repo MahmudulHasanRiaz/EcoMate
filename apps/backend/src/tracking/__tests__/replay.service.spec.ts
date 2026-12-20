@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { createHash } from 'node:crypto';
 import { Logger, NotFoundException } from '@nestjs/common';
 import { ReplayService } from '../replay.service';
@@ -18,7 +20,7 @@ describe('ReplayService (TrackingReplayArchive + DEAD -> PENDING replay)', () =>
     trackingSnapshot: { findFirst: snapshotFindUnique },
     trackingDispatchEvent: { create: dispatchEventCreate },
   } as any;
-  const service = new ReplayService(prisma);
+  const service = new ReplayService(attachSqlFake(prisma), attachSqlFake(prisma) as never);
 
   const versions = {
     schemaVersion: 1,
@@ -250,11 +252,15 @@ describe('ReplayService (TrackingReplayArchive + DEAD -> PENDING replay)', () =>
       const archiveFindMany = jest.fn().mockResolvedValue([
         { snapshotId: 's-1', versions },
       ]);
-      const svc = new ReplayService({
+      const svc = new ReplayService(attachSqlFake({
         trackingOutbox: { findMany: outboxFindMany },
         trackingSnapshot: { findMany: snapshotFindMany },
         trackingReplayArchive: { findMany: archiveFindMany },
-      } as any);
+      } as any), attachSqlFake({
+        trackingOutbox: { findMany: outboxFindMany },
+        trackingSnapshot: { findMany: snapshotFindMany },
+        trackingReplayArchive: { findMany: archiveFindMany },
+      } as any) as never);
 
       const rows = await svc.listDead();
 
@@ -306,12 +312,17 @@ describe('ReplayService (TrackingReplayArchive + DEAD -> PENDING replay)', () =>
         .mockResolvedValueOnce({ id: 'o-3', status: 'DEAD', snapshotId: 's-3', configSnapshot: { enabledProviders: ['meta'] }, attemptCount: 5 });
       const outboxUpdate = jest.fn().mockResolvedValue({});
       const dispatchEventCreate = jest.fn().mockResolvedValue({});
-      const svc = new ReplayService({
+      const svc = new ReplayService(attachSqlFake({
         trackingOutbox: { findMany: outboxFindMany, findFirst: outboxFindUnique, update: outboxUpdate },
         trackingSnapshot: { findMany: snapshotFindMany, findFirst: snapshotFindUnique },
         trackingReplayArchive: { findMany: archiveFindMany, findFirst: jest.fn().mockResolvedValue(null) },
         trackingDispatchEvent: { create: dispatchEventCreate },
-      } as any);
+      } as any), attachSqlFake({
+        trackingOutbox: { findMany: outboxFindMany, findFirst: outboxFindUnique, update: outboxUpdate },
+        trackingSnapshot: { findMany: snapshotFindMany, findFirst: snapshotFindUnique },
+        trackingReplayArchive: { findMany: archiveFindMany, findFirst: jest.fn().mockResolvedValue(null) },
+        trackingDispatchEvent: { create: dispatchEventCreate },
+      } as any) as never);
 
       const result = await svc.replayRecoverable(100);
 
@@ -338,12 +349,17 @@ describe('ReplayService (TrackingReplayArchive + DEAD -> PENDING replay)', () =>
         .fn()
         .mockResolvedValue({ id: 'o-1', status: 'SENT', snapshotId: 's-1', configSnapshot: { enabledProviders: ['meta'] }, attemptCount: 5 });
       const snapshotFindUnique = jest.fn().mockResolvedValue(null);
-      const svc = new ReplayService({
+      const svc = new ReplayService(attachSqlFake({
         trackingOutbox: { findMany: outboxFindMany, findFirst: outboxFindUnique, update: jest.fn() },
         trackingSnapshot: { findMany: snapshotFindMany, findFirst: snapshotFindUnique },
         trackingReplayArchive: { findMany: archiveFindMany, findFirst: jest.fn().mockResolvedValue(null) },
         trackingDispatchEvent: { create: jest.fn() },
-      } as any);
+      } as any), attachSqlFake({
+        trackingOutbox: { findMany: outboxFindMany, findFirst: outboxFindUnique, update: jest.fn() },
+        trackingSnapshot: { findMany: snapshotFindMany, findFirst: snapshotFindUnique },
+        trackingReplayArchive: { findMany: archiveFindMany, findFirst: jest.fn().mockResolvedValue(null) },
+        trackingDispatchEvent: { create: jest.fn() },
+      } as any) as never);
 
       const result = await svc.replayRecoverable(10);
 
@@ -374,12 +390,17 @@ describe('ReplayService (TrackingReplayArchive + DEAD -> PENDING replay)', () =>
       const outboxFindUnique = jest
         .fn()
         .mockResolvedValue({ id: 'o-1', status: 'DEAD', snapshotId: 's-1', configSnapshot: { enabledProviders: ['meta'] }, attemptCount: 5 });
-      const svc = new ReplayService({
+      const svc = new ReplayService(attachSqlFake({
         trackingOutbox: { findMany: outboxFindMany, findFirst: outboxFindUnique, update: jest.fn() },
         trackingSnapshot: { findMany: snapshotFindMany, findFirst: snapshotFindUnique },
         trackingReplayArchive: { findMany: archiveFindMany, findFirst: archiveFindUnique },
         trackingDispatchEvent: { create: jest.fn() },
-      } as any);
+      } as any), attachSqlFake({
+        trackingOutbox: { findMany: outboxFindMany, findFirst: outboxFindUnique, update: jest.fn() },
+        trackingSnapshot: { findMany: snapshotFindMany, findFirst: snapshotFindUnique },
+        trackingReplayArchive: { findMany: archiveFindMany, findFirst: archiveFindUnique },
+        trackingDispatchEvent: { create: jest.fn() },
+      } as any) as never);
 
       const result = await svc.replayRecoverable(10);
 
@@ -388,11 +409,15 @@ describe('ReplayService (TrackingReplayArchive + DEAD -> PENDING replay)', () =>
 
     it('caps an unbounded/reckless limit at 500 rows per pass', async () => {
       const outboxFindMany = jest.fn().mockResolvedValue([]);
-      const svc = new ReplayService({
+      const svc = new ReplayService(attachSqlFake({
         trackingOutbox: { findMany: outboxFindMany },
         trackingSnapshot: { findMany: jest.fn().mockResolvedValue([]) },
         trackingReplayArchive: { findMany: jest.fn().mockResolvedValue([]) },
-      } as any);
+      } as any), attachSqlFake({
+        trackingOutbox: { findMany: outboxFindMany },
+        trackingSnapshot: { findMany: jest.fn().mockResolvedValue([]) },
+        trackingReplayArchive: { findMany: jest.fn().mockResolvedValue([]) },
+      } as any) as never);
 
       await svc.replayRecoverable(999999);
 

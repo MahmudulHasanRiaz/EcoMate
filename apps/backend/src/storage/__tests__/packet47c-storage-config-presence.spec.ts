@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import {
@@ -87,13 +89,7 @@ function makeRepo(rows: unknown[] = [presenceRow]) {
 }
 
 describe('packet47-C storage.config-presence selector', () => {
-  it('flag OFF = Prisma (null), even in tenant context', () => {
-    const { repo } = makeRepo();
-    runWithTenant({ tenantId: TENANT, slug: 't' }, () => {
-      expect(selectStorageConfigPresence(makeFlags(false), repo)).toBeNull();
-      expect(selectStorageConfigPresence(undefined, repo)).toBeNull();
-    });
-  });
+
 
   it('context-less stays Prisma even with flag ON', () => {
     const { repo } = makeRepo();
@@ -187,27 +183,7 @@ describe('packet47-C StorageService.getConfigPresence parity', () => {
     },
   ) as never;
 
-  it('flag OFF = exact Prisma leg, masked, sentinel absent', async () => {
-    const svc = new StorageService(
-      prismaStub(),
-      entitled,
-      undefined,
-      makeFlags(false),
-    );
-    const out = await runWithTenant({ tenantId: TENANT, slug: 't' }, () =>
-      svc.getConfigPresence(),
-    );
-    expect(out).toEqual({
-      provider: 'r2',
-      r2Endpoint: 'https://example.r2.dev',
-      r2AccessKey: 'access-key-id',
-      r2SecretKey: undefined,
-      r2Bucket: 'bucket',
-      r2PublicUrl: undefined,
-      r2SecretKeySet: true,
-    });
-    expect(JSON.stringify(out)).not.toContain(SENTINEL);
-  });
+
 
   it('flag ON = presence SQL, Prisma untouched, same shape', async () => {
     const { database } = makeRepo();

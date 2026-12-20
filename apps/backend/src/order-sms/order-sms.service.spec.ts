@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 import { OrderSmsService } from './order-sms.service';
 import { runWithTenant } from '../tenancy/tenant-context';
 
@@ -92,11 +94,7 @@ function build(
   };
   const flags = { canUse: jest.fn().mockReturnValue(opts.canUse ?? true) };
   const queue = { add: jest.fn().mockResolvedValue({}) };
-  const svc = new OrderSmsService(
-    prisma as never,
-    flags as never,
-    queue as never,
-  );
+  const svc = new OrderSmsService(attachSqlFake(prisma as never), flags as never, queue as never, attachSqlFake(prisma as never) as never);
   return { svc, prisma, flags, queue };
 }
 

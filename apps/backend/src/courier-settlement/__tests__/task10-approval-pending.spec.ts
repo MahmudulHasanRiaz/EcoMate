@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { expectedCod } from '../economics';
 import { sanitizeCourierText } from '../../courier-manager/courier-settle-guard';
 import { CodMismatchService } from '../../cod-mismatch/cod-mismatch.service';
@@ -71,7 +73,7 @@ describe('Task 10 — COD-alert skips approval_pending dispatches', () => {
         update: jest.fn(),
       },
     };
-    return { service: new CodMismatchService(prisma as any), prisma };
+    return { service: new CodMismatchService(attachSqlFake(prisma as any), attachSqlFake(prisma as any) as never), prisma };
   }
 
   it('approval_pending / exceptional dispatches never raise COD alerts', async () => {

@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -227,7 +229,7 @@ describe('BrandsService writes closure', () => {
 
   it('enabled but unwired / Drizzle error: throws, never Prisma fallback', async () => {
     const prisma = makePrisma();
-    const unwired = new BrandsService(prisma as never, undefined, enabled());
+    const unwired = new BrandsService(attachSqlFake(prisma as never), attachSqlFake(prisma as never) as never, enabled());
     await expect(
       inTenant(() => unwired.create({ name: 'A', slug: 'a' })),
     ).rejects.toThrow('brands.writes');

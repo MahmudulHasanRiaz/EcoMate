@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 /**
  * P2 data-layer tests — analytics filter (§4.1, §7.1 aggregation/dimensions).
  *
@@ -76,7 +78,7 @@ describe('AnalyticsFilterDto', () => {
 });
 
 describe('AnalyticsFilterService.buildOrderWhere', () => {
-  const svc = new AnalyticsFilterService({} as any);
+  const svc = new AnalyticsFilterService(attachSqlFake({} as any), attachSqlFake({} as any) as never);
 
   it('always excludes trashed orders, even with no filters', () => {
     expect(svc.buildOrderWhere(dtoOf({}))).toMatchObject({
@@ -329,7 +331,7 @@ describe('customer segments (derived new/returning/vip)', () => {
         }),
       ),
     ]);
-    const svc = new AnalyticsFilterService({} as any);
+    const svc = new AnalyticsFilterService(attachSqlFake({} as any), attachSqlFake({} as any) as never);
     expect(svc.segmentOf('new-1', range as any, map)).toBe('new');
     expect(svc.segmentOf('ret-1', range as any, map)).toBe('returning');
     expect(svc.segmentOf('vip-1', range as any, map)).toBe('vip');
@@ -338,7 +340,7 @@ describe('customer segments (derived new/returning/vip)', () => {
 });
 
 describe('resolveContext', () => {
-  const svc = new AnalyticsFilterService({} as any);
+  const svc = new AnalyticsFilterService(attachSqlFake({} as any), attachSqlFake({} as any) as never);
 
   it('resolves Dhaka ranges with comparison and granularity', () => {
     const ctx = svc.resolveContext(
@@ -373,7 +375,7 @@ describe('resolveMarketingOrderIds unknown source (500 regression)', () => {
       marketingSession: { findMany: jest.fn().mockResolvedValue([]) },
       order: { findMany: jest.fn() },
     };
-    const svc = new AnalyticsFilterService(prisma as any);
+    const svc = new AnalyticsFilterService(attachSqlFake(prisma as any), attachSqlFake(prisma as any) as never);
     await expect(svc.resolveMarketingOrderIds('probe123')).resolves.toEqual([]);
     expect(orderAttribution.findMany).not.toHaveBeenCalled();
   });
@@ -387,7 +389,7 @@ describe('resolveMarketingOrderIds unknown source (500 regression)', () => {
       marketingSession: { findMany: jest.fn().mockResolvedValue([]) },
       order: { findMany: jest.fn() },
     };
-    const svc = new AnalyticsFilterService(prisma as any);
+    const svc = new AnalyticsFilterService(attachSqlFake(prisma as any), attachSqlFake(prisma as any) as never);
     await expect(svc.resolveMarketingOrderIds('facebook')).resolves.toEqual(['o1']);
     expect(orderAttribution.findMany).toHaveBeenCalledTimes(1);
   });

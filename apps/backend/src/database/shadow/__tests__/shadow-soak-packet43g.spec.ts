@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 import * as fs from 'fs';
 import * as path from 'path';
 import { ClosureFlagsService } from '../../flags';
@@ -147,13 +149,7 @@ describe('packet43-G service wiring (Prisma live truth)', () => {
 
     for (const mode of ['off', 'killed'] as const) {
       const shadow = shadowFor('cms-pages.reads', mode);
-      const svc = new CmsPagesService(
-        prisma,
-        media,
-        undefined,
-        flagsOff(),
-        shadow,
-      );
+      const svc = new CmsPagesService(attachSqlFake(prisma), media, attachSqlFake(prisma) as never, flagsOff(), shadow);
       const repo = { findAll: jest.fn(async () => rows) };
       (svc as never as { drizzleReads: unknown }).drizzleReads = repo;
       await expect(inTenant(() => svc.findAll())).resolves.toBe(rows);
@@ -165,13 +161,7 @@ describe('packet43-G service wiring (Prisma live truth)', () => {
     }
 
     const shadowOn = shadowFor('cms-pages.reads', 'on');
-    const svcPublic = new CmsPagesService(
-      prisma,
-      media,
-      undefined,
-      flagsOff(),
-      shadowOn,
-    );
+    const svcPublic = new CmsPagesService(attachSqlFake(prisma), media, attachSqlFake(prisma) as never, flagsOff(), shadowOn);
     const repoPublic = { findAll: jest.fn(async () => rows) };
     (svcPublic as never as { drizzleReads: unknown }).drizzleReads = repoPublic;
     await expect(svcPublic.findAll()).resolves.toBe(rows);
@@ -180,13 +170,7 @@ describe('packet43-G service wiring (Prisma live truth)', () => {
 
     const events: unknown[] = [];
     const shadow = shadowFor('cms-pages.reads', 'on', (e) => events.push(e));
-    const svc = new CmsPagesService(
-      prisma,
-      media,
-      undefined,
-      flagsOff(),
-      shadow,
-    );
+    const svc = new CmsPagesService(attachSqlFake(prisma), media, attachSqlFake(prisma) as never, flagsOff(), shadow);
     const repo = {
       findAll: jest.fn(async () => [{ id: 'p1', title: 'OTHER-TITLE' }]),
     };
@@ -205,12 +189,13 @@ describe('packet43-G service wiring (Prisma live truth)', () => {
   it('store-locations/size-charts ON: repo compared, OFF: Prisma only', async () => {
     const locRows = [{ id: 'l1' }];
     const locShadow = shadowFor('store-locations.reads', 'on');
-    const locations = new StoreLocationsService(
-      { storeLocation: { findMany: jest.fn(async () => locRows) } } as never,
+    const locations = new StoreLocationsService(attachSqlFake({ storeLocation: { findMany: jest.fn(async () => locRows) } } as never,
       undefined,
       flagsOff(),
-      locShadow,
-    );
+      locShadow,), attachSqlFake({ storeLocation: { findMany: jest.fn(async () => locRows) } } as never,
+      undefined,
+      flagsOff(),
+      locShadow,) as never);
     const locRepo = { findAllPublic: jest.fn(async () => locRows) };
     (locations as never as { drizzleReads: unknown }).drizzleReads = locRepo;
     await expect(inTenant(() => locations.findAllPublic())).resolves.toBe(
@@ -221,12 +206,13 @@ describe('packet43-G service wiring (Prisma live truth)', () => {
 
     const chartRows = [{ id: 'c1' }];
     const chartShadow = shadowFor('size-charts.reads', 'off');
-    const charts = new SizeChartsService(
-      { sizeChart: { findMany: jest.fn(async () => chartRows) } } as never,
+    const charts = new SizeChartsService(attachSqlFake({ sizeChart: { findMany: jest.fn(async () => chartRows) } } as never,
       undefined,
       flagsOff(),
-      chartShadow,
-    );
+      chartShadow,), attachSqlFake({ sizeChart: { findMany: jest.fn(async () => chartRows) } } as never,
+      undefined,
+      flagsOff(),
+      chartShadow,) as never);
     const chartRepo = { findAll: jest.fn(async () => chartRows) };
     (charts as never as { drizzleRepo: unknown }).drizzleRepo = chartRepo;
     await expect(inTenant(() => charts.findAll())).resolves.toBe(chartRows);

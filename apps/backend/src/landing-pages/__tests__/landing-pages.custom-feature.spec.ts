@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import {
   LandingPagesService,
@@ -29,7 +31,7 @@ describe('LandingPagesService — custom code micro feature gate', () => {
         key === LANDING_CUSTOM_CODE_FEATURE ? customAllowed : true,
     };
     return {
-      svc: new LandingPagesService(prisma as any, entitlements as any),
+      svc: new LandingPagesService(attachSqlFake(prisma as any), entitlements as any, attachSqlFake(prisma as any) as never),
       prisma,
     };
   }

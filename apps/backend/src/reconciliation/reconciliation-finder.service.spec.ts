@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 import {
   ReconciliationFinderService,
   computeManagedModeResidue,
@@ -108,7 +110,7 @@ function makeService(scenario: any = {}) {
       negativeAvailable: [],
     })),
   };
-  const service = new ReconciliationFinderService(prisma, stockRouter, reconciliation);
+  const service = new ReconciliationFinderService(attachSqlFake(prisma), stockRouter, reconciliation, attachSqlFake(prisma) as never);
   return { service, prisma };
 }
 

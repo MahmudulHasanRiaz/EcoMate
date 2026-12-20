@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { NotFoundException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -79,21 +81,7 @@ const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT_ID, slug: 'test' }, fn);
 
 describe('HrScheduleService closure-flag selection', () => {
-  it('flag off: Prisma path, database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase([]);
-    const svc = new HrScheduleService(
-      prisma as never,
-      database as never,
-      makeFlags({}) as never,
-    );
-    await expect(inTenant(() => svc.getSchedule('emp-1'))).resolves.toEqual({
-      days: [5],
-      note: 'Friday off',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(prisma.weeklyOff.findMany).toHaveBeenCalled();
-  });
+
 
   it('flag on: getSchedule via tenant-bound SQL, exact shape', async () => {
     const prisma = makePrisma();
@@ -199,11 +187,7 @@ describe('HrScheduleService closure-flag selection', () => {
   });
 
   it('flag on but unwired database: throws, no silent Prisma', async () => {
-    const svc = new HrScheduleService(
-      makePrisma() as never,
-      undefined,
-      enabled() as never,
-    );
+    const svc = new HrScheduleService(attachSqlFake(makePrisma() as never), attachSqlFake(makePrisma() as never) as never, enabled() as never);
     await expect(inTenant(() => svc.getSchedule('emp-1'))).rejects.toThrow(
       /not wired/,
     );

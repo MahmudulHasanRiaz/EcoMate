@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ForbiddenException } from '@nestjs/common';
 import { REQUIRES_FEATURE_KEY } from '@ecomate/feature-flags';
 import { SystemSettingsController } from '../system-settings.controller';
@@ -82,20 +84,12 @@ describe('SystemSettingsController', () => {
         getStale: jest.fn(),
         set: jest.fn(),
       };
-      return new SystemSettingsController(
-        prisma as any,
-        {} as any,
-        {} as any,
-        {} as any,
-        cache as any,
-        {} as any,
-        {
+      return new SystemSettingsController(attachSqlFake(prisma as any), {} as any, {} as any, {} as any, cache as any, {} as any, {
           revalidateStorefront: jest.fn().mockResolvedValue({
             status: 'purged',
             detail: '',
           }),
-        } as any,
-      );
+        } as any, undefined, undefined, undefined, undefined, undefined, attachSqlFake(prisma as any) as never);
     }
 
     it('falls back to the default message when no key is configured', async () => {
@@ -123,15 +117,7 @@ describe('SystemSettingsController', () => {
       const prisma = {
         systemSetting: { findMany: jest.fn().mockResolvedValue(settings) },
       };
-      return new SystemSettingsController(
-        prisma as any,
-        {} as any,
-        {} as any,
-        {} as any,
-        {} as any,
-        {} as any,
-        {} as any,
-      );
+      return new SystemSettingsController(attachSqlFake(prisma as any), {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, undefined, undefined, undefined, undefined, undefined, attachSqlFake(prisma as any) as never);
     }
 
     it('returns the storefront-default colour family when no brand keys are set', async () => {
@@ -228,19 +214,9 @@ describe('SystemSettingsController', () => {
           : {
               isSmsAvailable: jest.fn().mockResolvedValue(smsAvailable),
             };
-      return new SystemSettingsController(
-        prisma as any,
-        {} as any,
-        {} as any,
-        {} as any,
-        {} as any,
-        {} as any,
-        {} as any,
-        // 8th ctor param is the optional entitlements service; the
+      return new SystemSettingsController(attachSqlFake(prisma as any), {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, // 8th ctor param is the optional entitlements service; the
         // availability service is the 9th.
-        {} as any,
-        smsAvailability as any,
-      );
+        {} as any, smsAvailability as any, undefined, undefined, undefined, attachSqlFake(prisma as any) as never);
     }
 
     const withMethods = (value: string, smsAvailable?: boolean) =>
@@ -409,18 +385,7 @@ describe('SystemSettingsController', () => {
                 .fn()
                 .mockResolvedValue(platformProviders),
             };
-      return new SystemSettingsController(
-        prisma as any,
-        {} as any,
-        {} as any,
-        {} as any,
-        {} as any,
-        {} as any,
-        {} as any,
-        undefined as any,
-        undefined as any,
-        platformOAuthProviders as any,
-      );
+      return new SystemSettingsController(attachSqlFake(prisma as any), {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, undefined as any, undefined as any, platformOAuthProviders as any, undefined, undefined, attachSqlFake(prisma as any) as never);
     }
 
     const SOCIAL_VARS = [
@@ -546,15 +511,7 @@ describe('SystemSettingsController', () => {
       const prisma = {
         systemSetting: { findMany: jest.fn().mockResolvedValue(settings) },
       };
-      return new SystemSettingsController(
-        prisma as any,
-        {} as any,
-        {} as any,
-        {} as any,
-        {} as any,
-        {} as any,
-        {} as any,
-      );
+      return new SystemSettingsController(attachSqlFake(prisma as any), {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, undefined, undefined, undefined, undefined, undefined, attachSqlFake(prisma as any) as never);
     }
 
     const saved = process.env['AUTH_PUBLIC_URL'];
@@ -606,20 +563,12 @@ describe('SystemSettingsController', () => {
         },
       };
       const cache = { delete: jest.fn().mockResolvedValue(undefined) };
-      const ctrl = new SystemSettingsController(
-        prisma as any,
-        {} as any,
-        {} as any,
-        {} as any,
-        cache as any,
-        {} as any,
-        {
+      const ctrl = new SystemSettingsController(attachSqlFake(prisma as any), {} as any, {} as any, {} as any, cache as any, {} as any, {
           revalidateStorefront: jest.fn().mockResolvedValue({
             status: 'purged',
             detail: '',
           }),
-        } as any,
-      );
+        } as any, undefined, undefined, undefined, undefined, undefined, attachSqlFake(prisma as any) as never);
       return { ctrl, prisma, cache };
     }
 
@@ -704,20 +653,12 @@ describe('SystemSettingsController', () => {
         },
       };
       const cache = { delete: jest.fn().mockResolvedValue(undefined) };
-      const ctrl = new SystemSettingsController(
-        prisma as any,
-        {} as any,
-        {} as any,
-        {} as any,
-        cache as any,
-        {} as any,
-        {
+      const ctrl = new SystemSettingsController(attachSqlFake(prisma as any), {} as any, {} as any, {} as any, cache as any, {} as any, {
           revalidateStorefront: jest.fn().mockResolvedValue({
             status: 'purged',
             detail: '',
           }),
-        } as any,
-      );
+        } as any, undefined, undefined, undefined, undefined, undefined, attachSqlFake(prisma as any) as never);
       return { ctrl, prisma, cache };
     }
 
@@ -774,15 +715,7 @@ describe('SystemSettingsController', () => {
           ]),
         },
       };
-      const ctrl = new SystemSettingsController(
-        prisma as any,
-        {} as any,
-        {} as any,
-        {} as any,
-        {} as any,
-        {} as any,
-        {} as any,
-      );
+      const ctrl = new SystemSettingsController(attachSqlFake(prisma as any), {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, undefined, undefined, undefined, undefined, undefined, attachSqlFake(prisma as any) as never);
       const res: any = await ctrl.getAll();
       expect(res['smtp_pass']).toBe('********');
       expect(res['tracking_meta_access_token']).toBe('');
@@ -814,20 +747,12 @@ describe('SystemSettingsController', () => {
           f === 'admin_price_tags' ? canUsePriceTags : true,
         ),
       };
-      const ctrl = new SystemSettingsController(
-        prisma as any,
-        {} as any,
-        {} as any,
-        {} as any,
-        cache as any,
-        featureFlags as any,
-        {
+      const ctrl = new SystemSettingsController(attachSqlFake(prisma as any), {} as any, {} as any, {} as any, cache as any, featureFlags as any, {
           revalidateStorefront: jest.fn().mockResolvedValue({
             status: 'purged',
             detail: '',
           }),
-        } as any,
-      );
+        } as any, undefined, undefined, undefined, undefined, undefined, attachSqlFake(prisma as any) as never);
       return { ctrl, prisma };
     }
 

@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { DashboardService } from '../dashboard.service';
 
 /**
@@ -41,7 +43,7 @@ function makeService(over: {
     // One raw query: the per-status event GROUP BY.
     $queryRawUnsafe: jest.fn().mockResolvedValue(over.statusEventRows ?? []),
   };
-  const service = new DashboardService(prisma);
+  const service = new DashboardService(attachSqlFake(prisma), undefined, attachSqlFake(prisma) as never);
   return { service, prisma };
 }
 

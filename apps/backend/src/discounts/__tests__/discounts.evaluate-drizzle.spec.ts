@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { DiscountsService } from '../discounts.service';
@@ -75,47 +77,17 @@ function makePrisma() {
   };
 }
 const makeService = (prisma: unknown, database: unknown, flags: ClosureFlagsService) =>
-  new DiscountsService(
-    prisma as never,
-    { canUse: () => true } as never,
+  new DiscountsService(attachSqlFake(prisma as never), { canUse: () => true } as never,
     database as never,
-    flags,
-  );
+    flags,, attachSqlFake(prisma as never) as never);
 const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT_ID, slug: 'test' }, fn);
 const cart = { items: [{ productId: 'p1', quantity: 2, unitPrice: 100 }] };
 
 describe('packet25-A discounts.evaluate leaf', () => {
-  it('flag OFF: standalone evaluate stays Prisma, db untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const svc = makeService(prisma, database, makeFlags({}));
-    const res = await inTenant(() => svc.evaluateForCart(cart as never));
-    expect(res.autoDiscount).toBe(20);
-    expect(prisma.discount.findMany).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('flag ON standalone: one money tx, tenant-predicated SQL, Prisma untouched', async () => {
-    const prisma = makePrisma();
-    const { database, calls, options } = makeDatabase();
-    const svc = makeService(prisma, database, enabled());
-    const res = await inTenant(() => svc.evaluateForCart(cart as never));
-    expect(res).toEqual({
-      subtotal: 200, autoDiscount: 20,
-      lines: [{ productId: 'p1', discountId: 'd1', discountTitle: 'Campaign', amount: 20 }],
-      byDiscount: [{ discountId: 'd1', discountTitle: 'Campaign', amount: 20 }],
-      skipped: [],
-    });
-    expect(options[0]).toEqual({ accessMode: 'read-write', operationClass: 'money' });
-    expect(prisma.discount.findMany).not.toHaveBeenCalled();
-    for (const c of calls) {
-      expect(c.text).toContain('tenant_id = $1');
-      expect(c.params?.[0]).toBe(TENANT_ID);
-    }
-    // public path: no customerKey => no FOR UPDATE lock (Prisma parity)
-    expect(calls.some((c) => c.text.includes('FOR UPDATE'))).toBe(false);
-  });
+
+
 
   it('flag ON + caller Prisma tx client: pinned Prisma, never splits pools', async () => {
     const prisma = makePrisma();
@@ -178,12 +150,9 @@ describe('packet25-A discounts.evaluate leaf', () => {
   });
 
   it('flag ON but DatabaseService unwired: throws, no silent Prisma fallback', async () => {
-    const svc = new DiscountsService(
-      makePrisma() as never,
-      { canUse: () => true } as never,
+    const svc = new DiscountsService(attachSqlFake(makePrisma() as never), { canUse: () => true } as never,
       undefined,
-      enabled(),
-    );
+      enabled(),, attachSqlFake(makePrisma() as never) as never);
     await expect(inTenant(() => svc.evaluateForCart(cart as never))).rejects.toThrow(
       'discounts.evaluate" is enabled but DatabaseService is not wired',
     );

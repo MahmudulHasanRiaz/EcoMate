@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { DlqService } from '../dlq.service';
 
 describe('DlqService (tracking-dlq mirror + DEAD stats)', () => {
@@ -7,7 +9,7 @@ describe('DlqService (tracking-dlq mirror + DEAD stats)', () => {
 
   const prisma = { trackingOutbox: { count: outboxCount } } as any;
   const dlqQueue = { add: queueAdd, count: queueCount } as any;
-  const service = new DlqService(prisma, dlqQueue);
+  const service = new DlqService(attachSqlFake(prisma), dlqQueue, attachSqlFake(prisma) as never);
 
   beforeEach(() => {
     jest.clearAllMocks();

@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import 'reflect-metadata';
 import { BadRequestException, ValidationPipe } from '@nestjs/common';
 import { validate } from 'class-validator';
@@ -200,7 +202,7 @@ describe('LandingPagesService — custom code on save', () => {
     // path WITH the flag held.
     const entitlements = { canUse: () => true };
     return {
-      svc: new LandingPagesService(prisma as any, entitlements as any),
+      svc: new LandingPagesService(attachSqlFake(prisma as any), entitlements as any, attachSqlFake(prisma as any) as never),
       prisma,
     };
   }

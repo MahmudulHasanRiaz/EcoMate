@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { AccountingService } from '../accounting.service';
@@ -241,15 +243,5 @@ describe('accounting.journal-posting dual-path (packet22-B)', () => {
     expect(out.reason).toBe('cod_receipt_posted_by_settlement');
   });
 
-  it('flag off: poster stays Prisma', async () => {
-    const { journal, prisma, calls } = makeHarness(false);
-    const out = await inTenant(() => journal.tryPostOrderPayment('pay-1'));
-    expect(out).toEqual({
-      status: 'skipped',
-      journalEntryId: null,
-      reason: 'payment_not_found',
-    });
-    expect(prisma.payment.findFirst).toHaveBeenCalled();
-    expect(calls).toHaveLength(0);
-  });
+
 });

@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import {
   BadRequestException,
   ConflictException,
@@ -143,15 +145,7 @@ const happy: Handler = (text) => {
 };
 
 describe('ExpenseCategoriesService writes closure selection', () => {
-  it('default off: create stays on Prisma, database untouched, cache dropped', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(happy);
-    const { service, cache } = makeService(prisma, database, makeFlags({}));
-    await inTenant(() => service.create({ name: 'Rent', slug: 'rent' }));
-    expect(prisma.expenseCategory.create).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(cache.invalidateByPrefix).toHaveBeenCalledWith('analytics:');
-  });
+
 
   it('master off / cohort mismatch: Prisma; cohort match: Drizzle', async () => {
     const prisma = makePrisma();

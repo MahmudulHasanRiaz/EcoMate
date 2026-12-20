@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 import { Readable, Writable } from 'stream';
 import { createWriteStream, existsSync } from 'fs';
 import { copyFile, mkdir, rename, stat, unlink, writeFile } from 'fs/promises';
@@ -79,14 +81,18 @@ describe('StorageService streaming writes', () => {
   const mockedUpload = jest.mocked(Upload);
 
   const localService = () =>
-    new StorageService({
+    new StorageService(attachSqlFake({
       systemSetting: {
         findMany: jest.fn().mockResolvedValue([]),
       },
-    } as any);
+    } as any), undefined, attachSqlFake({
+      systemSetting: {
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+    } as any) as never);
 
   const r2Service = () =>
-    new StorageService({
+    new StorageService(attachSqlFake({
       systemSetting: {
         findMany: jest.fn().mockResolvedValue([
           { key: 'storage_provider', value: 'r2' },
@@ -97,7 +103,18 @@ describe('StorageService streaming writes', () => {
           { key: 'storage_r2_public_url', value: 'https://cdn.example.test' },
         ]),
       },
-    } as any);
+    } as any), undefined, attachSqlFake({
+      systemSetting: {
+        findMany: jest.fn().mockResolvedValue([
+          { key: 'storage_provider', value: 'r2' },
+          { key: 'storage_r2_endpoint', value: 'https://r2.example.test' },
+          { key: 'storage_r2_access_key', value: 'access' },
+          { key: 'storage_r2_secret_key', value: 'secret' },
+          { key: 'storage_r2_bucket', value: 'bucket' },
+          { key: 'storage_r2_public_url', value: 'https://cdn.example.test' },
+        ]),
+      },
+    } as any) as never);
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -275,7 +292,7 @@ describe('StorageService streaming writes', () => {
   });
 
   it('no longer requires an R2 public URL (legacy only) and accepts provider s3', async () => {
-    const noPublicUrl = new StorageService({
+    const noPublicUrl = new StorageService(attachSqlFake({
       systemSetting: {
         findMany: jest.fn().mockResolvedValue([
           { key: 'storage_provider', value: 'r2' },
@@ -285,13 +302,23 @@ describe('StorageService streaming writes', () => {
           { key: 'storage_r2_bucket', value: 'bucket' },
         ]),
       },
-    } as any);
+    } as any), undefined, attachSqlFake({
+      systemSetting: {
+        findMany: jest.fn().mockResolvedValue([
+          { key: 'storage_provider', value: 'r2' },
+          { key: 'storage_r2_endpoint', value: 'https://r2.example.test' },
+          { key: 'storage_r2_access_key', value: 'access' },
+          { key: 'storage_r2_secret_key', value: 'secret' },
+          { key: 'storage_r2_bucket', value: 'bucket' },
+        ]),
+      },
+    } as any) as never);
     await expect(noPublicUrl.getConfig()).resolves.toMatchObject({
       provider: 'r2',
       r2PublicUrl: undefined,
     });
 
-    const s3 = new StorageService({
+    const s3 = new StorageService(attachSqlFake({
       systemSetting: {
         findMany: jest.fn().mockResolvedValue([
           { key: 'storage_provider', value: 's3' },
@@ -301,7 +328,17 @@ describe('StorageService streaming writes', () => {
           { key: 'storage_r2_bucket', value: 'media' },
         ]),
       },
-    } as any);
+    } as any), undefined, attachSqlFake({
+      systemSetting: {
+        findMany: jest.fn().mockResolvedValue([
+          { key: 'storage_provider', value: 's3' },
+          { key: 'storage_r2_endpoint', value: 'http://127.0.0.1:9000' },
+          { key: 'storage_r2_access_key', value: 'minio' },
+          { key: 'storage_r2_secret_key', value: 'minio-secret' },
+          { key: 'storage_r2_bucket', value: 'media' },
+        ]),
+      },
+    } as any) as never);
     await expect(s3.getConfig()).resolves.toMatchObject({ provider: 's3' });
   });
 

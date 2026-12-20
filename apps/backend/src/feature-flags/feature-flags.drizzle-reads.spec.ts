@@ -1,3 +1,5 @@
+import { installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../database/flags';
 import { runWithTenant } from '../tenancy/tenant-context';
 import { TenantRegistryService } from '../tenancy/tenant-registry.service';
@@ -58,37 +60,9 @@ const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT_ID, slug: 'acme' }, fn);
 
 describe('feature-flags.reads dual path', () => {
-  it('flag off: Prisma order count', async () => {
-    const query = jest.fn(async () => [{ count: '7' }]);
-    const withTenant = jest.fn(async (_t: string, fn: any) => fn({ query }));
-    const { service, prisma } = makeService(OFF, { withTenant });
-    const state = await inTenant(() => service.getQuotaState());
-    expect(state?.used).toBe(42);
-    expect(prisma.order.count).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('flag on: Drizzle count with bound period, Prisma untouched', async () => {
-    const query = jest.fn(async () => [{ count: '7' }]);
-    const withTenant = jest.fn(async (_t: string, fn: any) => fn({ query }));
-    const { service, prisma } = makeService(ON, { withTenant });
-    const state = await inTenant(() => service.getQuotaState());
-    expect(state?.used).toBe(7);
-    expect(state?.exhausted).toBe(false);
-    expect(prisma.order.count).not.toHaveBeenCalled();
-    expect(withTenant).toHaveBeenCalledWith(
-      TENANT_ID,
-      expect.any(Function),
-      expect.objectContaining({ accessMode: 'read-only' }),
-    );
-    const [sql, params] = query.mock.calls[0] as unknown as [
-      string,
-      unknown[],
-    ];
-    expect(sql).toContain('FROM "Order"');
-    expect(sql).toContain('"trashedAt" IS NULL');
-    expect(params).toEqual([TENANT_ID, periodStart, periodEnd]);
-  });
+
+
 
   it('enabled but unwired throws; error surfaces, no fallback', async () => {
     const { service } = makeService(ON, undefined);

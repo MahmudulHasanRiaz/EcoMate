@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
@@ -114,19 +116,7 @@ const PAYMENT_ROW = {
 };
 
 describe('PaymentsService closure-flag selection', () => {
-  it('flag off: Prisma path, database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase([]);
-    const svc = makeService(prisma, database, makeFlags({}));
-    await expect(inTenant(() => svc.findAll({}))).resolves.toEqual({
-      data: [],
-      meta: { total: 0, page: 1, perPage: 10, totalPages: 0 },
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(prisma.payment.findMany).toHaveBeenCalled();
-    const where = prisma.payment.findMany.mock.calls[0][0].where;
-    expect(where.status).toEqual({ not: 'VOID' });
-  });
+
 
   it('flag on: findAll page/count/refunds/recorder, money exact Decimal', async () => {
     const prisma = makePrisma();

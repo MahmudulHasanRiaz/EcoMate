@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { StoreLocationsService } from '../store-locations.service';
@@ -79,20 +81,7 @@ function makePrisma() {
   };
 }
 describe('store-locations.writes', () => {
-  it('default off: Prisma, database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(happy);
-    const svc = new StoreLocationsService(
-      prisma as never,
-      database as never,
-      makeFlags('store-locations.writes', false),
-    );
-    await inTenant(() =>
-      svc.create({ name: 'Main', type: 'SHOWROOM', address: 'Dhaka' }),
-    );
-    expect(prisma.storeLocation.create).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
   it('enabled: create/update/remove, blank->null, socials ::jsonb, date ::timestamptz', async () => {
     const { database, calls, options } = makeDatabase(happy);
     const svc = new StoreLocationsService(

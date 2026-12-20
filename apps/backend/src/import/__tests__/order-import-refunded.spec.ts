@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 /**
  * CSV import refunded → Returned (STATUS_MAP, Boss 2026-11-23 frozen):
  * the mapped order must carry paymentStatus REFUNDED (never UNPAID /
@@ -33,7 +35,7 @@ function build() {
     $transaction: jest.fn().mockImplementation(async (cb: any) => cb(tx)),
   };
   const customers: any = { findOrCreateCustomer: jest.fn() };
-  return { svc: new OrderImportService(prisma, customers), created };
+  return { svc: new OrderImportService(attachSqlFake(prisma), customers, undefined, attachSqlFake(prisma) as never), created };
 }
 
 const csv = (status: string, method: string) =>

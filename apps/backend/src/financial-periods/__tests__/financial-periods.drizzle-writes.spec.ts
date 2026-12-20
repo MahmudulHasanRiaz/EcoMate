@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import {
   BadRequestException,
   ConflictException,
@@ -82,18 +84,7 @@ const dto = {
 };
 
 describe('financial-periods.writes dual-path', () => {
-  it('default off: create/close/open stay Prisma, db untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(() => []);
-    const svc = new FinancialPeriodsService(
-      prisma as never,
-      database as never,
-      makeFlags({}) as never,
-    );
-    await inTenant(() => svc.create(dto as never));
-    expect(prisma.$transaction).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('flag on create: overlap check + INSERT one write tx, tenant-bound', async () => {
     const prisma = makePrisma();
@@ -230,11 +221,7 @@ describe('financial-periods.writes dual-path', () => {
   });
 
   it('enabled but unwired throws instead of Prisma fallback', async () => {
-    const svc = new FinancialPeriodsService(
-      makePrisma() as never,
-      undefined,
-      enabled() as never,
-    );
+    const svc = new FinancialPeriodsService(attachSqlFake(makePrisma() as never), attachSqlFake(makePrisma() as never) as never, enabled() as never);
     await expect(inTenant(() => svc.create(dto as never))).rejects.toThrow(
       'financial-periods.writes',
     );

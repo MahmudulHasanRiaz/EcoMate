@@ -1,3 +1,5 @@
+import { installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../database/flags';
 import { runWithTenant } from '../tenancy/tenant-context';
 import {
@@ -49,20 +51,7 @@ function makeDatabase(handler: Handler) {
 }
 
 describe('packet30-A rtn finalize partial/damage selection', () => {
-  it('flag OFF (default + master off) selects Prisma (null)', async () => {
-    const repo = new RtnFinalizePartialDrizzleRepository(
-      makeDatabase(() => []).database as never,
-    );
-    await inTenant(async () => {
-      expect(selectRtnFinalizePartialDamage(flags({}), repo)).toBeNull();
-      expect(
-        selectRtnFinalizePartialDamage(
-          flags({ DRIZZLE_CLOSURES: 'rtn.finalize-partial-damage' }),
-          repo,
-        ),
-      ).toBeNull();
-    });
-  });
+
 
   it('flag ON selects SQL twin; enabled-but-unwired throws', async () => {
     const repo = new RtnFinalizePartialDrizzleRepository(

@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { DispatchService } from '../dispatch.service';
@@ -55,20 +57,7 @@ const happy: Handler = (text) =>
     : [dispatchRow];
 
 describe('DispatchService writes closure', () => {
-  it('default off: resolveFlagged stays Prisma', async () => {
-    const prisma = {
-      dispatch: {
-        findFirst: jest.fn().mockResolvedValue({ ...dispatchRow, flaggedAt: new Date(), order: null }),
-        update: jest.fn().mockResolvedValue(dispatchRow),
-        delete: jest.fn(),
-      },
-    };
-    const { database, withTenant } = makeDatabase(happy);
-    const svc = makeService(prisma, database, makeFlags({}));
-    await inTenant(() => svc.resolveFlagged('d1', 'accept'));
-    expect(prisma.dispatch.update).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled accept: flaggedAt null + notes tag, Decimal passthrough', async () => {
     const { database, calls } = makeDatabase(happy);

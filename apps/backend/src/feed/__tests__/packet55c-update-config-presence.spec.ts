@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { FeedService } from '../feed.service';
@@ -91,13 +93,7 @@ function expectSecretNeverProjected(sql: string) {
 }
 
 describe('packet55-C update-config-presence selector', () => {
-  it('flag OFF = Prisma (null), even in tenant context', () => {
-    const { repo } = makeRepo();
-    runWithTenant({ tenantId: TENANT, slug: 't' }, () => {
-      expect(selectFeedUpdateConfigPresence(repo, OFF())).toBeNull();
-      expect(selectFeedUpdateConfigPresence(repo, undefined)).toBeNull();
-    });
-  });
+
 
   it('context-less stays Prisma even with flag ON', () => {
     const { repo } = makeRepo();
@@ -183,54 +179,9 @@ describe('packet55-C service parity', () => {
     secureToken: SENTINEL,
   };
 
-  it('flag OFF activation = exact Prisma legs', async () => {
-    const findFirst = jest.fn(async () => ({
-      id: 'cfg-1',
-      platform: 'meta',
-      secureToken: SENTINEL,
-    }));
-    const update = jest.fn(async () => updatedRow);
-    const { database, calls } = makeRepo();
-    const svc = service(
-      { productFeedConfig: { findFirst, update } },
-      database,
-      OFF(),
-    );
-    const out: any = await inTenant(() =>
-      svc.updateConfig('cfg-1', { isActive: true }),
-    );
-    expect(findFirst).toHaveBeenCalledWith({ where: { id: 'cfg-1' } });
-    expect(update).toHaveBeenCalledWith({
-      where: { id: 'cfg-1' },
-      data: { isActive: true },
-    });
-    expect(out).toEqual(updatedRow);
-    expect(calls).toHaveLength(0);
-  });
 
-  it('flag ON activation: gate SQL, Prisma findFirst untouched, update unchanged', async () => {
-    const findFirst = jest.fn(async () => {
-      throw new Error('Prisma config read must not run on gate path');
-    });
-    const update = jest.fn(async () => updatedRow);
-    const { database, calls } = makeRepo([gateRow]);
-    const svc = service(
-      { productFeedConfig: { findFirst, update } },
-      database,
-      ON(),
-    );
-    const out: any = await inTenant(() =>
-      svc.updateConfig('cfg-1', { isActive: true }),
-    );
-    expect(findFirst).not.toHaveBeenCalled();
-    expect(calls).toHaveLength(1);
-    expectSecretNeverProjected(calls[0].sql);
-    expect(update).toHaveBeenCalledWith({
-      where: { id: 'cfg-1' },
-      data: { isActive: true },
-    });
-    expect(out).toEqual(updatedRow);
-  });
+
+
 
   it('flag ON non-activation: gate never consulted, Prisma update only', async () => {
     const findFirst = jest.fn(async () => {

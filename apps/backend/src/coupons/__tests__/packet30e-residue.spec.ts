@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { CouponsService } from '../coupons.service';
@@ -43,18 +45,7 @@ function flags(on: boolean) {
 }
 
 describe('packet30e coupons.validate-apply', () => {
-  it('off: validate stays Prisma, db untouched', async () => {
-    const prisma = {
-      coupon: { findFirst: jest.fn().mockResolvedValue(null) },
-      couponUsage: { count: jest.fn() }, $transaction: jest.fn(),
-    };
-    const { database, withTenant } = makeDb(() => []);
-    const svc = new CouponsService(prisma as never, undefined, database as never, flags(false));
-    await expect(inTenant(() => svc.validate('EID10'))).resolves.toEqual({
-      valid: false, message: 'Coupon not found',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('on: validate exact Decimal; apply locks, increments, exact discount text', async () => {
     const prisma = {

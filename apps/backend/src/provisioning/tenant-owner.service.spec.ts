@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 import { TenantOwnerService } from './tenant-owner.service';
 
 // Identity collapse (2026-12-07): password resets go through central
@@ -21,7 +23,7 @@ function makeService(user: unknown = { id: 'user-1', email: 'owner@example.com' 
     prisma,
     centralAuth,
     registry,
-    service: new TenantOwnerService(prisma as any, centralAuth as any, registry as any),
+    service: new TenantOwnerService(attachSqlFake(prisma as any), centralAuth as any, registry as any, attachSqlFake(prisma as any) as never),
   };
 }
 

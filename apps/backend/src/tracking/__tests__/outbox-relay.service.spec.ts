@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { getRetryBackoffMs, OutboxRelayService } from '../outbox-relay.service';
 
 describe('OutboxRelayService', () => {
@@ -10,7 +12,7 @@ describe('OutboxRelayService', () => {
   } as any;
   const trackingQueue = { add: jest.fn() } as any;
   const settings = { get: jest.fn() } as any;
-  const service = new OutboxRelayService(prisma, trackingQueue, settings);
+  const service = new OutboxRelayService(attachSqlFake(prisma), trackingQueue, settings, undefined, attachSqlFake(prisma) as never);
 
   beforeEach(() => {
     jest.clearAllMocks();

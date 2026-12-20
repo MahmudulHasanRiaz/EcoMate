@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { GatewayConfigController } from '../gateway-config.controller';
 
 // D17: the staff-safe payment-form list must carry exactly the fields a
@@ -8,7 +10,7 @@ function controllerWith(gateways: any[]) {
   const prisma: any = {
     paymentGateway: { findMany: jest.fn().mockResolvedValue(gateways) },
   };
-  return { controller: new GatewayConfigController(prisma), prisma };
+  return { controller: new GatewayConfigController(attachSqlFake(prisma), undefined, attachSqlFake(prisma) as never), prisma };
 }
 
 const cashRow = {

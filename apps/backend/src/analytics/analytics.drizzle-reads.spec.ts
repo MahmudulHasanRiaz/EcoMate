@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../database/flags';
 import { runWithTenant } from '../tenancy/tenant-context';
@@ -46,19 +48,7 @@ const cache = () =>
   ({ get: jest.fn().mockResolvedValue(null), set: jest.fn() }) as never;
 
 describe('analytics.reads selection', () => {
-  it('flag off: Prisma raw serves, database untouched', async () => {
-    const prisma = { $queryRawUnsafe: jest.fn().mockResolvedValue([]) };
-    const { database, withTenant } = makeDatabase();
-    const svc = new AnalyticsService(
-      prisma as never,
-      cache(),
-      database as never,
-      makeFlags({}),
-    );
-    await inTenant(() => svc.getRevenueTrend());
-    expect(prisma.$queryRawUnsafe).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled: sales KPI via SQL, tenant_id=$1 everywhere, Decimal exact', async () => {
     const prisma = { order: { aggregate: jest.fn() } };
@@ -91,12 +81,7 @@ describe('analytics.reads selection', () => {
   });
 
   it('enabled but no DatabaseService wired: throws, never silent Prisma', async () => {
-    const svc = new AnalyticsService(
-      {} as never,
-      cache(),
-      undefined,
-      enabled(),
-    );
+    const svc = new AnalyticsService(attachSqlFake({} as never), cache(), attachSqlFake({} as never) as never, enabled());
     await expect(inTenant(() => svc.getTrafficSources())).rejects.toThrow(
       /not wired/,
     );

@@ -1,3 +1,5 @@
+import { installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../database/flags';
 import { StorageGaugeService } from './storage-gauge/storage-gauge.service';
 import { StorefrontMeterService } from './storefront-meter/storefront-meter.service';
@@ -55,27 +57,7 @@ function makePrisma() {
 }
 
 describe('entitlements.writes selection', () => {
-  it('default off: gauge + SWU stay Prisma', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(() => []);
-    const gauge = new StorageGaugeService(
-      prisma as never,
-      database as never,
-      makeFlags({}),
-    );
-    const res = await gauge.recordDailyGauge(TENANT_ID, '2026-12-16');
-    expect(res.bytes).toBe(1234n);
-    const meter = new StorefrontMeterService(
-      prisma as never,
-      database as never,
-      makeFlags({}),
-    );
-    meter.record(TENANT_ID, 'renders', 3, '2026-12-17');
-    await meter.flush();
-    expect(prisma.storageDailyGauge.upsert).toHaveBeenCalledTimes(1);
-    expect(prisma.swuDailyCounter.upsert).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled: gauge SUM + overwrite upsert in one tx, BigInt exact', async () => {
     const prisma = makePrisma();

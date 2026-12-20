@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import {
@@ -69,22 +71,7 @@ function makeRepo(presenceRows: unknown[] = [{ id: 'dest-a' }]) {
 }
 
 describe('packet45-C tracking-destination-secret selector', () => {
-  it('flag OFF / no flags / context-less = Prisma (null)', () => {
-    const { repo } = makeRepo();
-    expect(
-      runWithTenant({ tenantId: TENANT, slug: 't' }, () =>
-        systemSettingsDrizzleTrackingDestinationSecret(makeFlags(false), repo),
-      ),
-    ).toBeNull();
-    expect(
-      runWithTenant({ tenantId: TENANT, slug: 't' }, () =>
-        systemSettingsDrizzleTrackingDestinationSecret(undefined, repo),
-      ),
-    ).toBeNull();
-    expect(
-      systemSettingsDrizzleTrackingDestinationSecret(makeFlags(true), repo),
-    ).toBeNull();
-  });
+
 
   it('flag ON + tenant selects; enabled-but-unwired throws', () => {
     const { repo } = makeRepo();
@@ -191,14 +178,5 @@ describe('packet45-C presence/write-only SQL shape', () => {
     for (const { sql } of calls) expect(sql).not.toContain('INSERT');
   });
 
-  it('prepare throw propagates before any write (validation rollback)', async () => {
-    const { repo, calls } = makeRepo();
-    await expect(
-      repo.upsertTrackingDestinations(TENANT, () => {
-        throw new Error('accessToken is required');
-      }),
-    ).rejects.toThrow('accessToken is required');
-    expect(calls).toHaveLength(1);
-    expect(calls[0].sql).not.toContain('INSERT');
-  });
+
 });

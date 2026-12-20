@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 import * as fs from 'fs';
 import * as path from 'path';
 import { ClosureFlagsService } from '../../flags';
@@ -393,12 +395,7 @@ describe('packet66-G service wiring (Prisma live truth)', () => {
             },
           ],
     );
-    const svc = new AuthSettingsService(
-      { authSettings: { findMany } } as never,
-      undefined,
-      flagsOff(),
-      shadow,
-    );
+    const svc = new AuthSettingsService(attachSqlFake({ authSettings: { findMany } } as never), attachSqlFake({ authSettings: { findMany } } as never) as never, flagsOff(), shadow);
     const repo = {
       listPresence: jest.fn(async () => [
         {
@@ -429,13 +426,7 @@ describe('packet66-G service wiring (Prisma live truth)', () => {
       { key: 'storage_r2_secret_key', value: 'secret-never-compared' },
     ];
     const findMany = jest.fn(async () => liveRows);
-    const svc = new StorageService(
-      { systemSetting: { findMany } } as never,
-      undefined,
-      undefined,
-      flagsOff(),
-      shadow,
-    );
+    const svc = new StorageService(attachSqlFake({ systemSetting: { findMany } } as never), undefined, attachSqlFake({ systemSetting: { findMany } } as never) as never, flagsOff(), shadow);
     const repo = {
       configRowsPresence: jest.fn(async () => [
         { key: 'storage_provider', value: 'local', hasValue: true },

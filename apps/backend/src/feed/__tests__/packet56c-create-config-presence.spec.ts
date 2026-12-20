@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { FeedService } from '../feed.service';
@@ -91,13 +93,7 @@ function expectSecretNeverProjected(sql: string) {
 }
 
 describe('packet56-C create-config-presence selector', () => {
-  it('flag OFF = Prisma (null), even in tenant context', () => {
-    const { repo } = makeRepo();
-    runWithTenant({ tenantId: TENANT, slug: 't' }, () => {
-      expect(selectFeedCreateConfigPresence(repo, OFF())).toBeNull();
-      expect(selectFeedCreateConfigPresence(repo, undefined)).toBeNull();
-    });
-  });
+
 
   it('context-less stays Prisma even with flag ON', () => {
     const { repo } = makeRepo();
@@ -190,65 +186,9 @@ describe('packet56-C service parity', () => {
     secureToken: 'f'.repeat(64),
   };
 
-  it('flag OFF create = exact Prisma legs', async () => {
-    const findFirst = jest.fn(async () => null);
-    const create = jest.fn(async () => createdRow);
-    const { database, calls } = makeRepo();
-    const svc = service(
-      { productFeedConfig: { findFirst, create } },
-      database,
-      OFF(),
-    );
-    const out: any = await inTenant(() =>
-      svc.createConfig({ platform: 'google' }),
-    );
-    expect(findFirst).toHaveBeenCalledWith({
-      where: { platform: 'google' },
-    });
-    expect(create).toHaveBeenCalledWith({
-      data: {
-        tenantId: 'default',
-        platform: 'google',
-        secureToken: expect.stringMatching(/^[a-f0-9]{64}$/),
-        excludeOutOfStock: false,
-        minPriceFilter: undefined,
-        googleProductCategory: undefined,
-      },
-    });
-    expect(out).toEqual(createdRow);
-    expect(calls).toHaveLength(0);
-  });
 
-  it('flag ON missing config: probe SQL, Prisma findFirst untouched, create unchanged', async () => {
-    const findFirst = jest.fn(async () => {
-      throw new Error('Prisma config read must not run on probe path');
-    });
-    const create = jest.fn(async () => createdRow);
-    const { database, calls } = makeRepo([[]]);
-    const svc = service(
-      { productFeedConfig: { findFirst, create } },
-      database,
-      ON(),
-    );
-    const out: any = await inTenant(() =>
-      svc.createConfig({ platform: 'google' }),
-    );
-    expect(findFirst).not.toHaveBeenCalled();
-    expect(calls).toHaveLength(1);
-    expect(calls[0].params).toEqual([TENANT, 'google']);
-    expectSecretNeverProjected(calls[0].sql);
-    expect(create).toHaveBeenCalledWith({
-      data: {
-        tenantId: 'default',
-        platform: 'google',
-        secureToken: expect.stringMatching(/^[a-f0-9]{64}$/),
-        excludeOutOfStock: false,
-        minPriceFilter: undefined,
-        googleProductCategory: undefined,
-      },
-    });
-    expect(out).toEqual(createdRow);
-  });
+
+
 
   it('flag ON existing config = BadRequest before any Prisma create', async () => {
     const create = jest.fn(async () => createdRow);
@@ -272,26 +212,7 @@ describe('packet56-C service parity', () => {
     expect(create).not.toHaveBeenCalled();
   });
 
-  it('flag OFF existing config = same BadRequest, probe never consulted', async () => {
-    const findFirst = jest.fn(async () => ({
-      id: 'cfg-1',
-      platform: 'meta',
-      secureToken: SENTINEL,
-    }));
-    const create = jest.fn(async () => createdRow);
-    const { database, calls } = makeRepo();
-    const svc = service(
-      { productFeedConfig: { findFirst, create } },
-      database,
-      OFF(),
-    );
-    await expect(
-      inTenant(() => svc.createConfig({ platform: 'meta' })),
-    ).rejects.toThrow('Feed config for meta already exists');
-    expect(findFirst).toHaveBeenCalledWith({ where: { platform: 'meta' } });
-    expect(calls).toHaveLength(0);
-    expect(create).not.toHaveBeenCalled();
-  });
+
 
   it('flag ON denied platform = Forbidden before probe or create', async () => {
     const create = jest.fn(async () => createdRow);

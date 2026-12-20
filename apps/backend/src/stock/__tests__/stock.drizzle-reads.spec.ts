@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
@@ -225,45 +227,11 @@ describe('Row mapping (exact shape, Decimal exact)', () => {
 });
 
 describe('Flag selection (fail-to-Prisma matrix)', () => {
-  it('flag off: Prisma serves, database never touched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const svc = makeStock(prisma, database, makeFlags({}));
-    const result = await inTenant(() => svc.getAvailableStock('prod-1'));
-    expect(result).toEqual({ stock: 7, reserved: 2, available: 5 });
-    expect(prisma.product.findFirst).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('master off: closure listed but Prisma serves', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const svc = makeStock(
-      prisma,
-      database,
-      makeFlags({ DRIZZLE_CLOSURES: 'stock.reads' }),
-    );
-    await inTenant(() => svc.getAvailableStock('prod-1'));
-    expect(prisma.product.findFirst).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('cohort mismatch: Prisma serves', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const svc = makeStock(
-      prisma,
-      database,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'stock.reads',
-        DRIZZLE_CLOSURE_STOCK_READS_TENANTS: OTHER_TENANT_ID,
-      }),
-    );
-    await inTenant(() => svc.getAvailableStock('prod-1'));
-    expect(prisma.product.findFirst).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
+
+
 
   it('enabled but DatabaseService unwired: throws, never silent Prisma', async () => {
     const prisma = makePrisma();

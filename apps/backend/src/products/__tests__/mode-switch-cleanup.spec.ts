@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ProductsService } from '../products.service';
 
 /**
@@ -54,14 +56,14 @@ describe('ProductsService — mode-switch managed cleanup (2026-11-11)', () => {
       tag: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
     };
     const service = new ProductsService(
-      prisma,
+      attachSqlFake(prisma),
       { syncEntityImages: jest.fn(async (_t: string, _id: string, imgs: string[]) => imgs), detachAll: jest.fn() } as any,
       { invalidateByPrefix: jest.fn().mockResolvedValue(undefined) } as any,
       { isInventoryManagementEnabled: jest.fn().mockResolvedValue(true) } as any,
       {} as any,
       { operatePhysical: jest.fn().mockResolvedValue(undefined) } as any,
       { parseDefinition: jest.fn(() => []), assertEnabled: jest.fn() } as any,
-    );
+    , undefined, undefined, attachSqlFake(prisma) as never);
     return { service, prisma };
   };
 

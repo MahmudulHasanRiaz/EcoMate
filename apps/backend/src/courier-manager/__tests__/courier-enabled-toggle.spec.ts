@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { validate } from 'class-validator';
 import { CourierManagerController } from '../courier-manager.controller';
 import { UpdateCourierEnabledDto } from '../dto/update-courier-enabled.dto';
@@ -14,13 +16,7 @@ const createController = () => {
       update: jest.fn(),
     },
   };
-  const controller = new CourierManagerController(
-    {} as any,
-    {} as any,
-    prisma as any,
-    {} as any,
-    {} as any,
-  );
+  const controller = new CourierManagerController({} as any, {} as any, attachSqlFake(prisma as any), {} as any, {} as any, undefined, undefined, undefined, attachSqlFake(prisma as any) as never);
   return { controller, prisma };
 };
 

@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { validate } from 'class-validator';
 import { PERMISSIONS_KEY } from '../../common/decorators/permissions.decorator';
 import { REQUIRES_FEATURE_KEY } from '@ecomate/feature-flags';
@@ -10,7 +12,7 @@ import {
 const proto: any = GatewayConfigController.prototype;
 
 function makeController(prisma: any) {
-  return new GatewayConfigController(prisma);
+  return new GatewayConfigController(attachSqlFake(prisma), undefined, attachSqlFake(prisma) as never);
 }
 
 const bankGateway = { id: 'gw-bank', code: 'bank' };

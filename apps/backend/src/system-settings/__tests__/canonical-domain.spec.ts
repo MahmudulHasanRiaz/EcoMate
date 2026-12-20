@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { SystemSettingsController } from '../system-settings.controller';
 import { runWithTenant } from '../../tenancy/tenant-context';
 
@@ -24,15 +26,7 @@ describe('getStorefrontConfig canonicalDomain', () => {
       getStale: jest.fn(),
       set: jest.fn(),
     };
-    return new SystemSettingsController(
-      prisma as any,
-      {} as any,
-      {} as any,
-      {} as any,
-      cache as any,
-      {} as any,
-      mockCachePurge() as any,
-    );
+    return new SystemSettingsController(attachSqlFake(prisma as any), {} as any, {} as any, {} as any, cache as any, {} as any, mockCachePurge() as any, undefined, undefined, undefined, undefined, undefined, attachSqlFake(prisma as any) as never);
   }
 
   beforeEach(() => {
@@ -93,11 +87,7 @@ describe('getStorefrontConfig canonicalDomain', () => {
     const registry = {
       resolveById: jest.fn().mockReturnValue({ mainHost: 'www.example.com' }),
     };
-    const ctrl = new SystemSettingsController(
-      prisma as any, {} as any, {} as any, {} as any, cache as any,
-      {} as any, mockCachePurge() as any, undefined, undefined, undefined,
-      registry as any,
-    );
+    const ctrl = new SystemSettingsController(attachSqlFake(prisma as any), {} as any, {} as any, {} as any, cache as any, {} as any, mockCachePurge() as any, undefined, undefined, undefined, registry as any, undefined, attachSqlFake(prisma as any) as never);
     const cfg = await runWithTenant(
       { tenantId: 'tenant-1', slug: 'acme' },
       () => ctrl.getStorefrontConfig(),
@@ -126,15 +116,7 @@ describe('POST /system-settings/canonical_domain', () => {
     };
     const cache = { delete: jest.fn().mockResolvedValue(undefined) };
     const cachePurge = mockCachePurge();
-    const ctrl = new SystemSettingsController(
-      prisma as any,
-      {} as any,
-      {} as any,
-      {} as any,
-      cache as any,
-      {} as any,
-      cachePurge as any,
-    );
+    const ctrl = new SystemSettingsController(attachSqlFake(prisma as any), {} as any, {} as any, {} as any, cache as any, {} as any, cachePurge as any, undefined, undefined, undefined, undefined, undefined, attachSqlFake(prisma as any) as never);
     return { ctrl, prisma, cache, cachePurge };
   }
 

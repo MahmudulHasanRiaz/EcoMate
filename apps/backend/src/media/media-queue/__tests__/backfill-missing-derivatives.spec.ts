@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 import { MediaQueueService } from '../media-queue.service';
 
 /**
@@ -23,12 +25,7 @@ describe('MediaQueueService.backfillMissingDerivatives', () => {
       },
     };
     const queue = { add: jest.fn() };
-    const service = new MediaQueueService(
-      queue as any,
-      prisma as any,
-      {} as any,
-      {} as any,
-    );
+    const service = new MediaQueueService(queue as any, attachSqlFake(prisma as any), {} as any, {} as any, undefined, attachSqlFake(prisma as any) as never);
     const scheduleSpy = jest
       .spyOn(service, 'schedule')
       .mockResolvedValue(undefined);

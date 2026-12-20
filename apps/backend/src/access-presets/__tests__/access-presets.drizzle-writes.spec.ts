@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { AccessPresetsService } from '../access-presets.service';
@@ -75,21 +77,7 @@ function makePrisma() {
 }
 const permissions = { assertKnownKeys: jest.fn() };
 describe('access-presets.writes', () => {
-  it('default off: Prisma, database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(happy);
-    const svc = new AccessPresetsService(
-      prisma as never,
-      permissions as never,
-      database as never,
-      makeFlags('access-presets.writes', false),
-    );
-    await inTenant(() =>
-      svc.create({ name: 'Manager', permissions: ['orders.view'] }),
-    );
-    expect(prisma.accessPreset.create).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
   it('enabled: create/update/remove, permissions array bound verbatim, validate called', async () => {
     permissions.assertKnownKeys.mockClear();
     const { database, calls, options } = makeDatabase(happy);

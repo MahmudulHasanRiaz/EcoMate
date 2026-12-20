@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { TrackingContextService } from '../tracking-context.service';
 
 describe('TrackingContextService', () => {
@@ -6,7 +8,7 @@ describe('TrackingContextService', () => {
   const tx = { $queryRaw: queryRawMock, trackingContext: { upsert: upsertMock } };
   const transactionMock = jest.fn((cb) => cb(tx));
   const prisma = { $transaction: transactionMock } as any;
-  const service = new TrackingContextService(prisma);
+  const service = new TrackingContextService(attachSqlFake(prisma), attachSqlFake(prisma) as never);
 
   beforeEach(() => {
     jest.clearAllMocks();

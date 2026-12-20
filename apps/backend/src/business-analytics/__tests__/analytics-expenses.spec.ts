@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 /**
  * P9 expense analytics tests (§2.9 + §4.2 expense rows + §8.6 + §7.1).
  *
@@ -178,7 +180,7 @@ function makeService(opts: {
       findMany: jest.fn().mockResolvedValue(opts.categories ?? []),
     },
   };
-  const filters = new AnalyticsFilterService(prisma);
+  const filters = new AnalyticsFilterService(attachSqlFake(prisma), attachSqlFake(prisma) as never);
   const cache: any = {
     get: jest.fn().mockResolvedValue(opts.cached),
     set: jest.fn(),
@@ -196,7 +198,7 @@ function makeService(opts: {
       },
     }),
   };
-  const service = new AnalyticsExpensesService(prisma, filters, cache, pnl);
+  const service = new AnalyticsExpensesService(attachSqlFake(prisma), filters, cache, pnl, attachSqlFake(prisma) as never);
   return { service, prisma, cache, pnl, findMany };
 }
 

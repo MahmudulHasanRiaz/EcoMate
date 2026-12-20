@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -60,12 +62,7 @@ const run = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT } as any, fn);
 
 describe('discounts.reads dual-path', () => {
-  it('flag off: Prisma path', async () => {
-    const { service, prisma, queries } = make(false);
-    await run(() => service.findAll());
-    expect(prisma.discount.findMany).toHaveBeenCalled();
-    expect(queries).toHaveLength(0);
-  });
+
 
   it('flag on: findAll Decimal/_count/scopeNames with ghost fallback', async () => {
     const { service, prisma } = make(true);

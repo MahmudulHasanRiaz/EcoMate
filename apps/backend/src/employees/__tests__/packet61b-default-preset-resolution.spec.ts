@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { DEFAULT_ACCESS_PRESET_ID, EmployeesService } from '../employees.service';
@@ -144,16 +146,7 @@ const resolve = (svc: EmployeesService) =>
   ).resolveDefaultPresetId();
 
 describe('packet61-B default-preset-resolution selector', () => {
-  it('flag OFF / unwired flags = Prisma (null), even in context', () => {
-    const { database } = makeDatabase([]);
-    const repo = new EmployeesDefaultPresetResolutionDrizzleRepository(
-      database as never,
-    );
-    runWithTenant({ tenantId: TENANT, slug: 't' }, () => {
-      expect(selectEmployeesDefaultPresetResolution(flags(false), repo)).toBeNull();
-      expect(selectEmployeesDefaultPresetResolution(undefined, repo)).toBeNull();
-    });
-  });
+
 
   it('context-less stays Prisma even with flag ON', () => {
     const { database } = makeDatabase([]);

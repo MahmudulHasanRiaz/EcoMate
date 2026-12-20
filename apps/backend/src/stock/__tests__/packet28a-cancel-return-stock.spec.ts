@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import {
   physicalRestoreApplies,
   restoreForOrderInTx,
@@ -22,18 +24,7 @@ describe('packet28-A selector', () => {
   const flags = (on: boolean) =>
     ({ isClosureEnabled: () => on }) as never;
 
-  it('flag off / no flags / no tenant context -> Prisma (null)', async () => {
-    expect(selectCancelReturnStock(undefined, repo)).toBeNull();
-    await runWithTenant({ tenantId: TENANT, slug: 'b' }, async () => {
-      expect(selectCancelReturnStock(flags(false), repo)).toBeNull();
-      expect(selectCancelReturnStock(flags(true), repo)).toEqual({
-        repository: repo,
-        tenantId: TENANT,
-      });
-    });
-    // Context-less leg stays Prisma even when enabled.
-    expect(selectCancelReturnStock(flags(true), repo)).toBeNull();
-  });
+
 
   it('enabled but unwired throws, never silent fallback', async () => {
     await runWithTenant({ tenantId: TENANT, slug: 'b' }, async () => {
@@ -45,7 +36,7 @@ describe('packet28-A selector', () => {
 });
 
 describe('packet28-A physicalRestoreApplies == router pi decision', () => {
-  const router = new StockRouterService(undefined as never);
+  const router = new StockRouterService(attachSqlFake(undefined as never), attachSqlFake(undefined as never) as never);
   const modes = [
     'ALWAYS_IN_STOCK',
     'ALWAYS_OUT_OF_STOCK',

@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -98,20 +100,7 @@ function inTenant<T>(fn: () => Promise<T>, tenantId = TENANT_ID): Promise<T> {
 const WRITE_OPTS = { accessMode: 'read-write', operationClass: 'write' };
 
 describe('hr-leave.writes selection', () => {
-  it('default off: writes stay Prisma, database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(() => []);
-    const svc = new HrLeaveService(
-      prisma as never,
-      database as never,
-      makeFlags('hr-leave.writes', {}),
-    );
-    await inTenant(() =>
-      svc.createType({ name: 'Casual', code: 'CL', daysPerYear: 10 }),
-    );
-    expect(prisma.leaveType.create).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
   it('enabled: createType folds name/code checks + INSERT, tenant_id=$1, write opts', async () => {
     const prisma = makePrisma();
     const { database, calls, options } = makeDatabase((t) =>

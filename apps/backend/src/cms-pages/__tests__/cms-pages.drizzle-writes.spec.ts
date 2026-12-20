@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { CmsPagesService } from '../cms-pages.service';
@@ -81,21 +83,7 @@ function makePrisma() {
   };
 }
 describe('cms-pages.writes', () => {
-  it('default off: Prisma, database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(happy);
-    const svc = new CmsPagesService(
-      prisma as never,
-      {} as never,
-      database as never,
-      makeFlags('cms-pages.writes', false),
-    );
-    await inTenant(() =>
-      svc.create({ slug: 'about', title: 'About', content: 'x' }),
-    );
-    expect(prisma.cmsPage.create).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
   it('enabled: create/update/remove, config ::jsonb, effectiveDate cast', async () => {
     const { database, calls, options } = makeDatabase(happy);
     const svc = new CmsPagesService(

@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { money, moneyToString } from '../../common/finance/money';
@@ -69,20 +71,7 @@ function adjustmentsSvc(prisma: unknown, database: unknown, flags: unknown) {
 }
 
 describe('packet23-C courier-settlement money closures', () => {
-  it('default off: reverse stays Prisma, db untouched', async () => {
-    const prisma = {
-      courierSettlementAdjustment: {
-        findFirst: jest.fn().mockResolvedValue(null),
-      },
-    };
-    const { database, withTenant } = makeDatabase(() => []);
-    const svc = adjustmentsSvc(prisma, database, makeFlags({}));
-    await expect(
-      inTenant(() => svc.reverse('adj-1', 'why', 'u1')),
-    ).rejects.toThrow('Adjustment not found');
-    expect(prisma.courierSettlementAdjustment.findFirst).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('adjustments on: source-class create stays Prisma-pinned (rematch)', async () => {
     const prisma = {

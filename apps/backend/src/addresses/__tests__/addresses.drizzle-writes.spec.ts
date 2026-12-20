@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { NotFoundException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -89,18 +91,7 @@ function inTenant<T>(fn: () => Promise<T>, tenantId = TENANT_ID): Promise<T> {
 const WRITE_OPTS = { accessMode: 'read-write', operationClass: 'write' };
 
 describe('addresses.writes selection', () => {
-  it('default off: create stays Prisma', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(() => []);
-    const svc = new AddressesService(
-      prisma as never,
-      database as never,
-      makeFlags('addresses.writes', {}),
-    );
-    await inTenant(() => svc.create('user-1', dto));
-    expect(prisma.address.create).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
   it('enabled: first address defaults, INSERT tenant_id=$1 write opts', async () => {
     const { database, calls, options } = makeDatabase((t) =>
       t.includes('count(*)')

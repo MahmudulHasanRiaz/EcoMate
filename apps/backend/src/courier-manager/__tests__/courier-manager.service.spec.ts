@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { CourierManagerService } from '../courier-manager.service';
 
 describe('CourierManagerService — Steadfast dispatch error handling', () => {
@@ -43,7 +45,7 @@ describe('CourierManagerService — Steadfast dispatch error handling', () => {
       courierDispatchLog: { create: jest.fn().mockResolvedValue({}) },
       systemSetting: { findFirst: jest.fn().mockResolvedValue(null) },
     };
-    service = new CourierManagerService(prisma as any);
+    service = new CourierManagerService(attachSqlFake(prisma as any), undefined, undefined, undefined, attachSqlFake(prisma as any) as never);
   });
 
   afterEach(() => {
@@ -332,7 +334,7 @@ describe('CourierManagerService — order secondary phone to couriers', () => {
       courierDispatchLog: { create: jest.fn().mockResolvedValue({}) },
       systemSetting: { findFirst: jest.fn().mockResolvedValue(null) },
     };
-    service = new CourierManagerService(prisma as any);
+    service = new CourierManagerService(attachSqlFake(prisma as any), undefined, undefined, undefined, attachSqlFake(prisma as any) as never);
   });
 
   afterEach(() => {
@@ -420,7 +422,7 @@ describe('CourierManagerService — order snapshot is recipient source of truth 
       courierDispatchLog: { create: jest.fn().mockResolvedValue({}) },
       systemSetting: { findFirst: jest.fn().mockResolvedValue(null) },
     };
-    service = new CourierManagerService(prisma as any, tokenStore as any);
+    service = new CourierManagerService(attachSqlFake(prisma as any), tokenStore as any, undefined, undefined, attachSqlFake(prisma as any) as never);
   });
 
   afterEach(() => {
@@ -585,7 +587,7 @@ describe('CourierManagerService — Fix 5a Mx. prefix for short names', () => {
       courierDispatchLog: { create: jest.fn().mockResolvedValue({}) },
       systemSetting: { findFirst: jest.fn().mockResolvedValue(null) },
     };
-    service = new CourierManagerService(prisma as any, tokenStore as any);
+    service = new CourierManagerService(attachSqlFake(prisma as any), tokenStore as any, undefined, undefined, attachSqlFake(prisma as any) as never);
   });
 
   afterEach(() => {
@@ -905,7 +907,7 @@ describe('CourierManagerService — Steadfast return-status client (Task 5)', ()
     prisma = {
       courierCredentials: { findFirst: jest.fn().mockResolvedValue(creds) },
     };
-    service = new CourierManagerService(prisma as any);
+    service = new CourierManagerService(attachSqlFake(prisma as any), undefined, undefined, undefined, attachSqlFake(prisma as any) as never);
   });
 
   afterEach(() => {
@@ -982,7 +984,7 @@ describe('CourierManagerService — getCities/getZones (finding 2)', () => {
   }
 
   function service() {
-    return new CourierManagerService(prisma as any, tokenStore as any);
+    return new CourierManagerService(attachSqlFake(prisma as any), tokenStore as any, undefined, undefined, attachSqlFake(prisma as any) as never);
   }
 
   beforeEach(() => {

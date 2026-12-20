@@ -361,10 +361,7 @@ describe('WS remainder publishers (stock + expenses)', () => {
           create: jest.fn(),
         },
       };
-      const service = new CompensationExpenseService(
-        prisma,
-        events.provider.useValue as any,
-      );
+      const service = new CompensationExpenseService(attachSqlFake(prisma), events.provider.useValue as any, attachSqlFake(prisma) as never);
       const input = {
         sourceType: 'payroll' as const,
         sourceId: 'ps-1',

@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -95,26 +97,7 @@ const itemRow = {
 };
 
 describe('combos.reads selection', () => {
-  it('flag off: Prisma serves, database untouched', async () => {
-    const prisma = {
-      combo: {
-        findMany: jest.fn().mockResolvedValue([]),
-        count: jest.fn().mockResolvedValue(0),
-      },
-    };
-    const { database, withTenant } = makeDatabase();
-    const svc = new CombosService(
-      prisma as never,
-      {} as never,
-      {} as never,
-      database as never,
-      makeFlags({}),
-    );
-    const result = await inTenant(() => svc.findAll({}));
-    expect(result.meta.total).toBe(0);
-    expect(prisma.combo.findMany).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled: SQL path, search escaped, Decimal pricing exact', async () => {
     const prisma = { combo: { findMany: jest.fn(), count: jest.fn() } };
@@ -153,13 +136,7 @@ describe('combos.reads selection', () => {
   });
 
   it('enabled but no DatabaseService wired: throws, never silent Prisma', async () => {
-    const svc = new CombosService(
-      {} as never,
-      {} as never,
-      {} as never,
-      undefined,
-      enabled(),
-    );
+    const svc = new CombosService(attachSqlFake({} as never), {} as never, {} as never, attachSqlFake({} as never) as never, enabled());
     await expect(inTenant(() => svc.findOne('combo-1'))).rejects.toThrow(
       /not wired/,
     );

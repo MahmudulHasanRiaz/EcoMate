@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -63,12 +65,7 @@ const run = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT } as any, fn);
 
 describe('expenses.reads dual-path', () => {
-  it('flag off: Prisma path, no SQL', async () => {
-    const { service, prisma, queries } = make(false);
-    await run(() => service.findAll());
-    expect(prisma.expense.findMany).toHaveBeenCalled();
-    expect(queries).toHaveLength(0);
-  });
+
 
   it('flag on: findAll assembles nested shape, Decimal exact, tenant-bound', async () => {
     const { service, prisma, queries } = make(true);

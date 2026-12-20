@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 import { TenantBootstrapService } from './tenant-bootstrap.service';
 
 function makeService(existing = false) {
@@ -84,7 +86,7 @@ function makeService(existing = false) {
   return {
     prisma,
     cmsPages,
-    service: new TenantBootstrapService(prisma as any, cmsPages as any),
+    service: new TenantBootstrapService(attachSqlFake(prisma as any), cmsPages as any, undefined, attachSqlFake(prisma as any) as never),
   };
 }
 

@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { TrackingDispatcherService, DispatchJob } from '../tracking-dispatcher.service';
 import {
   DispatchResult,
@@ -73,7 +75,7 @@ describe('TrackingDispatcherService (outbox -> adapters -> dispatch rows)', () =
   const dlq = { mirror: dlqMirror } as any;
   const replay = { archive: replayArchive } as any;
   const identity = { resolveForOrder: jest.fn(), resolveFbLoginIdForCustomer: jest.fn() } as any;
-  const service = new TrackingDispatcherService(prisma, context, settings, config, dlq, replay, identity);
+  const service = new TrackingDispatcherService(attachSqlFake(prisma), context, settings, config, dlq, replay, identity, attachSqlFake(prisma) as never);
 
   const snapshot = {
     id: 'snap-1',

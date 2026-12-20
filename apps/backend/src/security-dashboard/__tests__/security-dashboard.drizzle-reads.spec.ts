@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { DashboardQueryService } from '../services/dashboard-query.service';
@@ -51,20 +53,7 @@ const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT_ID, slug: 'test' }, fn);
 
 describe('security-dashboard.reads selection', () => {
-  it('flag off: Prisma serves, database untouched', async () => {
-    const prisma = {
-      securityRetentionPolicy: { findMany: jest.fn().mockResolvedValue([]) },
-    };
-    const { database, withTenant } = makeDatabase();
-    const svc = new DashboardQueryService(
-      prisma as never,
-      database as never,
-      makeFlags({}),
-    );
-    await inTenant(() => svc.getRetentionConfig());
-    expect(prisma.securityRetentionPolicy.findMany).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled: summary via SQL, tenant_id=$1 on every query', async () => {
     const prisma = { securityEvent: { count: jest.fn() } };
@@ -103,7 +92,7 @@ describe('security-dashboard.reads selection', () => {
   });
 
   it('enabled but no DatabaseService wired: throws, never silent Prisma', async () => {
-    const svc = new DashboardQueryService({} as never, undefined, enabled());
+    const svc = new DashboardQueryService(attachSqlFake({} as never), attachSqlFake({} as never) as never, enabled());
     await expect(inTenant(() => svc.getRetentionConfig())).rejects.toThrow(
       /not wired/,
     );

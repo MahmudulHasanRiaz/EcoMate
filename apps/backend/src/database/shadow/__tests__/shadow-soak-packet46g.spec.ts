@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 import * as fs from 'fs';
 import * as path from 'path';
 import { ClosureFlagsService } from '../../flags';
@@ -176,13 +178,7 @@ describe('packet46-G service wiring (Prisma live truth)', () => {
 
     for (const mode of ['off', 'killed'] as const) {
       const shadow = shadowFor('employees.reads', mode);
-      const svc = new EmployeesService(
-        prisma,
-        undefined,
-        undefined,
-        flagsOff(),
-        shadow,
-      );
+      const svc = new EmployeesService(attachSqlFake(prisma), undefined, attachSqlFake(prisma) as never, flagsOff(), shadow);
       const repo = { findAll: jest.fn(async () => assembled) };
       (svc as never as { drizzleReads: unknown }).drizzleReads = repo;
       await expect(inTenant(() => svc.findAll())).resolves.toEqual(assembled);
@@ -194,13 +190,7 @@ describe('packet46-G service wiring (Prisma live truth)', () => {
     }
 
     const shadowOn = shadowFor('employees.reads', 'on');
-    const svcPublic = new EmployeesService(
-      prisma,
-      undefined,
-      undefined,
-      flagsOff(),
-      shadowOn,
-    );
+    const svcPublic = new EmployeesService(attachSqlFake(prisma), undefined, attachSqlFake(prisma) as never, flagsOff(), shadowOn);
     const repoPublic = { findAll: jest.fn(async () => assembled) };
     (svcPublic as never as { drizzleReads: unknown }).drizzleReads = repoPublic;
     await expect(svcPublic.findAll()).resolves.toEqual(assembled);
@@ -209,13 +199,7 @@ describe('packet46-G service wiring (Prisma live truth)', () => {
 
     const events: unknown[] = [];
     const shadow = shadowFor('employees.reads', 'on', (e) => events.push(e));
-    const svc = new EmployeesService(
-      prisma,
-      undefined,
-      undefined,
-      flagsOff(),
-      shadow,
-    );
+    const svc = new EmployeesService(attachSqlFake(prisma), undefined, attachSqlFake(prisma) as never, flagsOff(), shadow);
     const repo = { findAll: jest.fn(async () => assembled) };
     (svc as never as { drizzleReads: unknown }).drizzleReads = repo;
     await expect(inTenant(() => svc.findAll())).resolves.toEqual(assembled);

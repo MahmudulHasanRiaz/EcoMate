@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { NotFoundException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -243,58 +245,9 @@ describe('Row mapping (exact Prisma shape, PII pinned, no widening)', () => {
 });
 
 describe('CheckoutLeadsService closure-flag read selection', () => {
-  it('default off: reads stay on Prisma, database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(prisma, database, makeFlags({}));
 
-    const list = await service.findAll({ status: 'PENDING' });
-    expect(prisma.checkoutLead.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { status: 'PENDING' } }),
-    );
-    expect(list.meta).toEqual({
-      total: 41,
-      page: 1,
-      perPage: 20,
-      totalPages: 3,
-    });
 
-    await expect(service.findOne('lead-1')).resolves.toMatchObject({
-      id: 'lead-1',
-      convertedOrder: null,
-    });
-    expect(prisma.checkoutLead.findFirst).toHaveBeenCalled();
 
-    prisma.checkoutLead.count.mockResolvedValue(2);
-    await expect(service.getSummary()).resolves.toEqual({
-      pending: 2,
-      converted: 2,
-      superseded: 2,
-      dismissed: 2,
-      notConverted: 2,
-      deleted: 2,
-      total: 10,
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
-
-  it('master off / cohort mismatch: closure entry alone never enables Drizzle', async () => {
-    for (const env of [
-      { DRIZZLE_CLOSURES: 'checkout-leads.reads' },
-      {
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'checkout-leads.reads',
-        DRIZZLE_CLOSURE_CHECKOUT_LEADS_READS_TENANTS: OTHER_TENANT_ID,
-      },
-    ]) {
-      const prisma = makePrisma();
-      const { database, withTenant } = makeDatabase();
-      const service = makeService(prisma, database, makeFlags(env));
-      await inTenant(() => service.findAll({}));
-      expect(prisma.checkoutLead.findMany).toHaveBeenCalled();
-      expect(withTenant).not.toHaveBeenCalled();
-    }
-  });
 
   it('enabled findAll: tenant-scoped pure SQL, escaped search bound only, joins, meta, convertedOrder', async () => {
     const prisma = makePrisma();

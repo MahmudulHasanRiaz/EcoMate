@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { NotFoundException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -95,24 +97,7 @@ function inTenant<T>(fn: () => Promise<T>, tenantId = TENANT_ID): Promise<T> {
 }
 
 describe('SizeChartsService writes closure selection', () => {
-  it('default off: create/update/remove stay on Prisma, database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(() => [rawRow]);
-    const service = new SizeChartsService(
-      prisma as never,
-      database as never,
-      makeFlags({}),
-    );
-    await inTenant(() => service.create({ name: 'Panjabi' }));
-    await inTenant(() => service.update('chart-1', { name: 'Kurta' }));
-    await expect(inTenant(() => service.remove('chart-1'))).resolves.toEqual({
-      message: 'Size chart deleted',
-    });
-    expect(prisma.sizeChart.create).toHaveBeenCalledTimes(1);
-    expect(prisma.sizeChart.update).toHaveBeenCalledTimes(1);
-    expect(prisma.sizeChart.delete).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('master off / cohort mismatch: Prisma; cohort match: Drizzle', async () => {
     const prisma = makePrisma();
@@ -222,11 +207,7 @@ describe('SizeChartsService writes closure selection', () => {
 
   it('enabled but DatabaseService unwired: throws, no Prisma fallback', async () => {
     const prisma = makePrisma();
-    const service = new SizeChartsService(
-      prisma as never,
-      undefined,
-      writesEnabled(),
-    );
+    const service = new SizeChartsService(attachSqlFake(prisma as never), attachSqlFake(prisma as never) as never, writesEnabled());
     await expect(
       inTenant(() => service.create({ name: 'Panjabi' })),
     ).rejects.toThrow('size-charts.writes');

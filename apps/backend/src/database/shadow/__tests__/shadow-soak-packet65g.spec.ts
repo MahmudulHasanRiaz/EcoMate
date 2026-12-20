@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 import * as fs from 'fs';
 import * as path from 'path';
 import { ClosureFlagsService } from '../../flags';
@@ -364,12 +366,7 @@ describe('packet65-G service wiring (Prisma live truth)', () => {
       .mockResolvedValueOnce({ ...bin })
       .mockResolvedValueOnce(null);
     const update = jest.fn(async () => ({ ...bin, code: 'B2' }));
-    const svc = new WarehousesService(
-      { binLocation: { findFirst, update } } as never,
-      undefined,
-      flagsOff(),
-      shadow,
-    );
+    const svc = new WarehousesService(attachSqlFake({ binLocation: { findFirst, update } } as never), attachSqlFake({ binLocation: { findFirst, update } } as never) as never, flagsOff(), shadow);
     const repo = {
       findBinById: jest.fn(async () => ({ ...bin })),
     };

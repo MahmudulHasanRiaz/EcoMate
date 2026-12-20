@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -102,14 +104,7 @@ function inTenant<T>(fn: () => Promise<T>, tenantId = TENANT_ID): Promise<T> {
 const WRITE_OPTS = { accessMode: 'read-write', operationClass: 'write' };
 
 describe('media.writes selection', () => {
-  it('default off: updateMeta stays Prisma', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(() => []);
-    const svc = makeSvc(prisma, database, makeFlags('media.writes', {}));
-    await inTenant(() => svc.updateMeta('m-1', { alt: 'new' }));
-    expect(prisma.media.update).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
   it('enabled: updateMeta/moveMedia/attach tenant_id=$1 write opts, no updatedAt bump', async () => {
     const { database, calls, options } = makeDatabase((t) =>
       t.startsWith('UPDATE')

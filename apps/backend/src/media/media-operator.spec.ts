@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 import { MediaService } from './media.service';
 import { runWithTenant } from '../tenancy/tenant-context';
 
@@ -89,7 +91,7 @@ function makeService() {
     renameObject: jest.fn().mockResolvedValue(undefined),
   };
   const queue: any = {};
-  const service = new MediaService(prisma, storage, queue);
+  const service = new MediaService(attachSqlFake(prisma), storage, queue, undefined, attachSqlFake(prisma) as never);
   return { prisma, storage, service };
 }
 

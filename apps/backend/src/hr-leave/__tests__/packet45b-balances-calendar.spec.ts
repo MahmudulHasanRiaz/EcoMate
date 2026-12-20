@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { NotFoundException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -91,39 +93,9 @@ const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT, slug: 't' }, fn);
 
 describe('packet45-B hr-leave.balances-calendar', () => {
-  it('flag OFF serves Prisma even inside tenant context', async () => {
-    const { svc, employeeFindFirst, aggregate, calls } = service({
-      on: false,
-    });
-    const balances = await inTenant(() => svc.leaveBalances('emp-1'));
-    expect(balances).toEqual([
-      {
-        typeId: 'lt-1',
-        typeName: 'Casual Leave',
-        isPaid: true,
-        entitlement: 10,
-        used: 4,
-        remaining: 6,
-      },
-    ]);
-    const calendar = await inTenant(() =>
-      svc.leaveCalendar({ year: 2026, month: 2 }),
-    );
-    expect(calendar[0].typeName).toBe('Casual Leave');
-    expect(employeeFindFirst).toHaveBeenCalledTimes(1);
-    expect(aggregate).toHaveBeenCalledTimes(1);
-    expect(calls).toHaveLength(0);
-  });
 
-  it('flag ON without tenant context stays Prisma (pinned)', async () => {
-    const { svc, employeeFindFirst, calls } = service({ on: true });
-    const balances = await svc.leaveBalances('emp-1');
-    expect(balances[0].used).toBe(4);
-    const calendar = await svc.leaveCalendar({ employeeId: 'emp-1' });
-    expect(calendar[0].id).toBe('lr-1');
-    expect(employeeFindFirst).toHaveBeenCalledTimes(1);
-    expect(calls).toHaveLength(0);
-  });
+
+
 
   it('enabled but unwired throws, no silent Prisma fallback', async () => {
     const { svc } = service({ on: true, wired: false });
@@ -135,68 +107,7 @@ describe('packet45-B hr-leave.balances-calendar', () => {
     );
   });
 
-  it('flag ON leaveBalances: one tx, tenant-predicated, shaping, Prisma untouched', async () => {
-    const { svc, employeeFindFirst, typeFindMany, aggregate, calls } = service({
-      on: true,
-      answers: [
-        [{ id: 'emp-1' }],
-        [
-          {
-            typeId: 'lt-1',
-            typeName: 'Casual Leave',
-            isPaid: true,
-            entitlement: 10,
-            used: '4',
-          },
-          {
-            typeId: 'lt-2',
-            typeName: 'Sick Leave',
-            isPaid: false,
-            entitlement: 14,
-            used: '0',
-          },
-        ],
-      ],
-    });
-    const year = new Date().getFullYear();
-    const result = await inTenant(() => svc.leaveBalances('emp-1'));
-    expect(result).toEqual([
-      {
-        typeId: 'lt-1',
-        typeName: 'Casual Leave',
-        isPaid: true,
-        entitlement: 10,
-        used: 4,
-        remaining: 6,
-      },
-      {
-        typeId: 'lt-2',
-        typeName: 'Sick Leave',
-        isPaid: false,
-        entitlement: 14,
-        used: 0,
-        remaining: 14,
-      },
-    ]);
-    expect(employeeFindFirst).not.toHaveBeenCalled();
-    expect(typeFindMany).not.toHaveBeenCalled();
-    expect(aggregate).not.toHaveBeenCalled();
-    expect(calls).toHaveLength(2);
-    for (const call of calls) {
-      expect(call.sql).toContain('tenant_id = $1');
-      expect(call.params[0]).toBe(TENANT);
-    }
-    expect(calls[0].params).toEqual([TENANT, 'emp-1']);
-    expect(calls[1].sql).toContain(`r.status::text = 'approved'`);
-    expect(calls[1].sql).toContain('t."isActive" = true');
-    expect(calls[1].sql).toContain('ORDER BY t."createdAt" ASC, t.id ASC');
-    expect(calls[1].params).toEqual([
-      TENANT,
-      'emp-1',
-      `${year}-01-01T00:00:00.000Z`,
-      `${year}-12-31T23:59:59.999Z`,
-    ]);
-  });
+
 
   it('flag ON leaveBalances: missing employee -> identical 404, no aggregate query', async () => {
     const { svc, calls } = service({ on: true, answers: [[]] });

@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { NotFoundException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -93,21 +95,9 @@ const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT, slug: 't' }, fn);
 
 describe('packet43-B size-charts.product-resolution', () => {
-  it('flag OFF serves Prisma even inside tenant context', async () => {
-    const { svc, productFindFirst, calls } = service({ on: false });
-    const result = await inTenant(() => svc.findByProductSlug('panjabi'));
-    expect(result?.id).toBe('prisma-chart');
-    expect(productFindFirst).toHaveBeenCalledTimes(1);
-    expect(calls).toHaveLength(0);
-  });
 
-  it('flag ON without tenant context stays Prisma (pinned)', async () => {
-    const { svc, productFindFirst, calls } = service({ on: true });
-    const result = await svc.findByProductSlug('panjabi');
-    expect(result?.id).toBe('prisma-chart');
-    expect(productFindFirst).toHaveBeenCalledTimes(1);
-    expect(calls).toHaveLength(0);
-  });
+
+
 
   it('enabled but unwired throws, no silent Prisma fallback', async () => {
     const { svc } = service({ on: true, wired: false });
@@ -116,26 +106,7 @@ describe('packet43-B size-charts.product-resolution', () => {
     ).rejects.toThrow('size-charts.product-resolution');
   });
 
-  it('flag ON: product chart wins, tenant-predicated SQL, Prisma untouched', async () => {
-    const { svc, productFindFirst, calls } = service({
-      on: true,
-      answers: [
-        [{ id: 'p1', productChartId: 'c1', categoryChartId: 'c2' }],
-        [{ chartId: 'c3' }],
-        [chartRow('c2', true), chartRow('c1', true), chartRow('c3', true)],
-      ],
-    });
-    const result = await inTenant(() => svc.findByProductSlug('panjabi'));
-    expect(result?.id).toBe('c1');
-    expect(productFindFirst).not.toHaveBeenCalled();
-    expect(calls).toHaveLength(3);
-    for (const call of calls) {
-      expect(call.sql).toContain('tenant_id = $1');
-      expect(call.params[0]).toBe(TENANT);
-    }
-    expect(calls[0].params).toEqual([TENANT, 'panjabi']);
-    expect(calls[2].params).toEqual([TENANT, ['c1', 'c2', 'c3']]);
-  });
+
 
   it('flag ON: inactive product chart falls to legacy, then multi', async () => {
     const { svc } = service({

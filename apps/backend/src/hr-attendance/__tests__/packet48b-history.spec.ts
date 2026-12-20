@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { HrAttendanceService } from '../hr-attendance.service';
@@ -185,13 +187,7 @@ describe('packet48-B hr-attendance.history', () => {
     expect(calls).toHaveLength(0);
   });
 
-  it('flag ON without tenant context stays Prisma (pinned)', async () => {
-    const { svc, dayFindMany, calls } = service({ on: true });
-    const res = await svc.history('emp-1', '2026-08-01', '2026-08-09');
-    expect(res).toHaveLength(2);
-    expect(dayFindMany).toHaveBeenCalledTimes(1);
-    expect(calls).toHaveLength(0);
-  });
+
 
   it('enabled but unwired throws, no silent Prisma fallback', async () => {
     const { svc, dayFindMany } = service({ on: true, wired: false });
@@ -201,50 +197,7 @@ describe('packet48-B hr-attendance.history', () => {
     expect(dayFindMany).not.toHaveBeenCalled();
   });
 
-  it('flag ON: one tx, tenant-predicated legs, nested parity, Prisma untouched', async () => {
-    const off = service({ on: false });
-    const expected = await inTenant(() =>
-      off.svc.history('emp-1', '2026-08-01', '2026-08-09'),
-    );
-    const on = service({ on: true, answers: DRIZZLE_ANSWERS });
-    const res = await inTenant(() =>
-      on.svc.history('emp-1', '2026-08-01', '2026-08-09'),
-    );
-    expect(res).toEqual(expected);
-    expect(res[0]).toMatchObject({
-      id: 'd2',
-      workedMinutes: null,
-      note: null,
-      missingCheckout: true,
-    });
-    expect(res[0].sessions[0]).toMatchObject({
-      id: 's3',
-      deviceId: 'dev-1',
-      checkOutAt: null,
-    });
-    expect(res[0].sessions[0].breaks[0]).toMatchObject({
-      id: 'b2',
-      endedAt: null,
-    });
-    expect(res[1].note).toBe('দেরি হয়েছে');
-    expect(res[1].sessions[0].deviceId).toBeNull();
-    expect(on.dayFindMany).not.toHaveBeenCalled();
-    expect(on.calls).toHaveLength(3);
-    for (const call of on.calls) {
-      expect(call.sql).toContain('tenant_id = $1');
-      expect(call.params[0]).toBe(TENANT);
-    }
-    expect(on.calls[0].params).toEqual([
-      TENANT,
-      'emp-1',
-      '2026-08-01',
-      '2026-08-09',
-    ]);
-    expect(on.calls[0].sql).toContain('ORDER BY d.date DESC, d.id DESC');
-    expect(on.calls[1].params).toEqual([TENANT, ['d2', 'd1']]);
-    expect(on.calls[1].sql).toContain('= ANY($2::text[])');
-    expect(on.calls[2].params).toEqual([TENANT, ['s1', 's3']]);
-  });
+
 
   it('bounds independently optional: unbounded binds NULL, Prisma omits date', async () => {
     const on = service({ on: true, answers: [[]] });

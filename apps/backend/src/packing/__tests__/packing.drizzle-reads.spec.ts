@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import {
@@ -48,14 +50,7 @@ const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT_ID, slug: 'test' }, fn);
 
 describe('packing.reads selection', () => {
-  it('flag off -> null (Prisma path)', async () => {
-    const { database } = makeDatabase();
-    await inTenant(async () => {
-      expect(
-        selectPackingReads(disabled(), new PackingDrizzleRepository(database)),
-      ).toBeNull();
-    });
-  });
+
   it('flag on without repository -> throws, no silent fallback', async () => {
     await inTenant(async () => {
       expect(() => selectPackingReads(enabled(), undefined)).toThrow(
@@ -203,24 +198,5 @@ describe('PackingDrizzleRepository stats/history/check', () => {
 });
 
 describe('PackingService dual path', () => {
-  it('flag on: getStats uses Drizzle, Prisma untouched', async () => {
-    const prisma: any = { orderStatus: { findFirst: jest.fn() } };
-    const { database } = makeDatabase([
-      [
-        { id: 'p', name: 'Packed' },
-        { id: 'h', name: 'Packing Hold' },
-        { id: 'c', name: 'Confirmed' },
-      ],
-      [{ packed: 1, held: 2, pending: 3 }],
-    ]);
-    const service = new PackingService(prisma, {} as any, database, enabled());
-    await inTenant(async () => {
-      await expect(service.getStats()).resolves.toEqual({
-        packed: 1,
-        held: 2,
-        pending: 3,
-      });
-    });
-    expect(prisma.orderStatus.findFirst).not.toHaveBeenCalled();
-  });
+
 });

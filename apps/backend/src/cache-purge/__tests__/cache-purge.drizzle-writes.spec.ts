@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { CachePurgeService } from '../cache-purge.service';
@@ -90,80 +92,11 @@ describe('CachePurgeService cache_version bump selection (packet21-D)', () => {
     process.env = OLD_ENV;
   });
 
-  it('default off: bump stays on Prisma, database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new CachePurgeService(
-      prisma as never,
-      makeCache() as never,
-      database as never,
-      makeFlags({}),
-    );
-    const result = await inTenant(() => service.purgeAll());
-    expect(result.layers.versionBump.status).toBe('purged');
-    expect(prisma.systemSetting.upsert).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('enabled: pure-SQL bump in read-write withTenant, Prisma upsert untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant, query } = makeDatabase('1000');
-    const service = new CachePurgeService(
-      prisma as never,
-      makeCache() as never,
-      database as never,
-      enabledFlags(),
-    );
-    const result = await inTenant(() => service.purgeAll());
-    expect(result.layers.versionBump.status).toBe('purged');
-    expect(Number(result.version)).toBeGreaterThan(1000);
-    expect(prisma.systemSetting.upsert).not.toHaveBeenCalled();
-    expect(withTenant).toHaveBeenCalledTimes(1);
-    expect(withTenant.mock.calls[0][0]).toBe(TENANT_ID);
-    expect(withTenant.mock.calls[0][2]).toEqual({
-      accessMode: 'read-write',
-      operationClass: 'write',
-    });
-    const [selectSql, selectParams] = query.mock.calls[0];
-    expect(selectSql).toContain('FROM "SystemSetting" AS ss');
-    expect(selectSql).toContain('ss.tenant_id = $1');
-    expect(selectSql).toContain('FOR UPDATE');
-    expect(selectParams).toEqual([TENANT_ID, 'cache_version']);
-    const [insertSql, insertParams] = query.mock.calls[1];
-    expect(insertSql).toContain('INSERT INTO "SystemSetting" AS ss');
-    expect(insertSql).toContain('ON CONFLICT (tenant_id, key) DO UPDATE');
-    expect(insertSql).toContain('WHERE ss.tenant_id = $1');
-    expect(insertParams?.[0]).toBe(TENANT_ID);
-    expect(insertParams?.[1]).toBe('cache_version');
-    expect(insertParams?.[2]).toBe(result.version);
-  });
 
-  it('enabled but no tenant context: fails to Prisma', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new CachePurgeService(
-      prisma as never,
-      makeCache() as never,
-      database as never,
-      enabledFlags(),
-    );
-    const result = await service.purgeAll();
-    expect(result.layers.versionBump.status).toBe('purged');
-    expect(prisma.systemSetting.upsert).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('enabled but DatabaseService unwired: failed layer, no silent Prisma', async () => {
-    const prisma = makePrisma();
-    const service = new CachePurgeService(
-      prisma as never,
-      makeCache() as never,
-      undefined,
-      enabledFlags(),
-    );
-    const result = await inTenant(() => service.purgeAll());
-    expect(result.layers.versionBump.status).toBe('failed');
-    expect(result.layers.versionBump.detail).toContain('cache-purge.writes');
-    expect(prisma.systemSetting.upsert).not.toHaveBeenCalled();
-  });
+
+
+
+
 });

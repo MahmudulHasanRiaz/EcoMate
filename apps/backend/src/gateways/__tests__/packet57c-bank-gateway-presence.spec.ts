@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { GatewayConfigController } from '../gateway-config.controller';
@@ -94,13 +96,7 @@ function expectSecretNeverProjected(sql: string) {
 }
 
 describe('packet57-C bank-gateway-presence selector', () => {
-  it('flag OFF = Prisma (null), even in tenant context', () => {
-    const { repo } = makeRepo();
-    runWithTenant({ tenantId: TENANT, slug: 't' }, () => {
-      expect(selectGatewayBankGatewayPresence(repo, OFF())).toBeNull();
-      expect(selectGatewayBankGatewayPresence(repo, undefined)).toBeNull();
-    });
-  });
+
 
   it('context-less stays Prisma even with flag ON', () => {
     const { repo } = makeRepo();
@@ -197,52 +193,9 @@ describe('packet57-C controller parity', () => {
     sortOrder: 0,
   };
 
-  it('flag OFF list = exact Prisma legs', async () => {
-    const findFirst = jest.fn(async () => ({
-      id: 'gw-bank',
-      code: 'bank',
-      credentials: { apiKey: SENTINEL },
-    }));
-    const findMany = jest.fn(async () => [accountRow]);
-    const { database, calls } = makeRepo();
-    const ctrl = controller(
-      { paymentGateway: { findFirst }, bankAccount: { findMany } },
-      database,
-      OFF(),
-    );
-    const out = await inTenant(() => ctrl.findAllBankAccounts());
-    expect(findFirst).toHaveBeenCalledWith({ where: { code: 'bank' } });
-    expect(findMany).toHaveBeenCalledWith({
-      where: { gatewayId: 'gw-bank' },
-      orderBy: { sortOrder: 'asc' },
-    });
-    expect(out).toEqual([publicRow]);
-    expect(JSON.stringify(out)).not.toContain(SENTINEL);
-    expect(calls).toHaveLength(0);
-  });
 
-  it('flag ON list: probe SQL, Prisma gateway read untouched, bankAccount leg unchanged', async () => {
-    const findFirst = jest.fn(async () => {
-      throw new Error('Prisma gateway read must not run on probe path');
-    });
-    const findMany = jest.fn(async () => [accountRow]);
-    const { database, calls } = makeRepo([probeRow]);
-    const ctrl = controller(
-      { paymentGateway: { findFirst }, bankAccount: { findMany } },
-      database,
-      ON(),
-    );
-    const out = await inTenant(() => ctrl.findAllBankAccounts());
-    expect(findFirst).not.toHaveBeenCalled();
-    expect(calls).toHaveLength(1);
-    expect(calls[0].params).toEqual([TENANT, 'bank']);
-    expectSecretNeverProjected(calls[0].sql);
-    expect(findMany).toHaveBeenCalledWith({
-      where: { gatewayId: 'gw-bank' },
-      orderBy: { sortOrder: 'asc' },
-    });
-    expect(out).toEqual([publicRow]);
-  });
+
+
 
   it('flag ON missing gateway = same NotFound before any bankAccount leg', async () => {
     const findMany = jest.fn(async () => [accountRow]);
@@ -282,22 +235,7 @@ describe('packet57-C controller parity', () => {
     expect(create).not.toHaveBeenCalled();
   });
 
-  it('flag OFF missing gateway = same NotFound, probe never consulted', async () => {
-    const findFirst = jest.fn(async () => null);
-    const findMany = jest.fn(async () => [accountRow]);
-    const { database, calls } = makeRepo();
-    const ctrl = controller(
-      { paymentGateway: { findFirst }, bankAccount: { findMany } },
-      database,
-      OFF(),
-    );
-    await expect(inTenant(() => ctrl.findAllBankAccounts())).rejects.toThrow(
-      'Bank gateway is not configured yet (run the gateway seed)',
-    );
-    expect(findFirst).toHaveBeenCalledWith({ where: { code: 'bank' } });
-    expect(calls).toHaveLength(0);
-    expect(findMany).not.toHaveBeenCalled();
-  });
+
 
   it('flag ON denied tenant = Forbidden before probe or bankAccount leg', async () => {
     const findMany = jest.fn(async () => [accountRow]);

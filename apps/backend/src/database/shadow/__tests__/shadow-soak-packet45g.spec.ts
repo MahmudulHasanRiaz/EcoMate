@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 import * as fs from 'fs';
 import * as path from 'path';
 import { ClosureFlagsService } from '../../flags';
@@ -157,12 +159,7 @@ describe('packet45-G service wiring (Prisma live truth)', () => {
 
     for (const mode of ['off', 'killed'] as const) {
       const shadow = shadowFor('designations.reads', mode);
-      const svc = new DesignationsService(
-        prisma,
-        undefined,
-        flagsOff(),
-        shadow,
-      );
+      const svc = new DesignationsService(attachSqlFake(prisma), attachSqlFake(prisma) as never, flagsOff(), shadow);
       const repo = { findAll: jest.fn(async () => rows) };
       (svc as never as { drizzleRepo: unknown }).drizzleRepo = repo;
       await expect(inTenant(() => svc.findAll())).resolves.toBe(rows);
@@ -174,12 +171,7 @@ describe('packet45-G service wiring (Prisma live truth)', () => {
     }
 
     const shadowOn = shadowFor('designations.reads', 'on');
-    const svcPublic = new DesignationsService(
-      prisma,
-      undefined,
-      flagsOff(),
-      shadowOn,
-    );
+    const svcPublic = new DesignationsService(attachSqlFake(prisma), attachSqlFake(prisma) as never, flagsOff(), shadowOn);
     const repoPublic = { findAll: jest.fn(async () => rows) };
     (svcPublic as never as { drizzleRepo: unknown }).drizzleRepo = repoPublic;
     await expect(svcPublic.findAll()).resolves.toBe(rows);
@@ -188,7 +180,7 @@ describe('packet45-G service wiring (Prisma live truth)', () => {
 
     const events: unknown[] = [];
     const shadow = shadowFor('designations.reads', 'on', (e) => events.push(e));
-    const svc = new DesignationsService(prisma, undefined, flagsOff(), shadow);
+    const svc = new DesignationsService(attachSqlFake(prisma), attachSqlFake(prisma) as never, flagsOff(), shadow);
     const repo = {
       findAll: jest.fn(async () => [{ ...rows[0], name: 'OTHER-NAME' }]),
     };
@@ -345,7 +337,7 @@ describe('packet45-G service wiring (Prisma live truth)', () => {
     };
 
     const shadowOff = shadowFor('tasks.reads', 'off');
-    const svcOff = new TasksService(prisma, undefined, flagsOff(), shadowOff);
+    const svcOff = new TasksService(attachSqlFake(prisma), attachSqlFake(prisma) as never, flagsOff(), shadowOff);
     const repoOff = { findAll: jest.fn(async () => assembled) };
     (svcOff as never as { drizzleRepo: unknown }).drizzleRepo = repoOff;
     await expect(inTenant(() => svcOff.findAll({}))).resolves.toEqual(
@@ -356,7 +348,7 @@ describe('packet45-G service wiring (Prisma live truth)', () => {
 
     const events: unknown[] = [];
     const shadow = shadowFor('tasks.reads', 'on', (e) => events.push(e));
-    const svc = new TasksService(prisma, undefined, flagsOff(), shadow);
+    const svc = new TasksService(attachSqlFake(prisma), attachSqlFake(prisma) as never, flagsOff(), shadow);
     const repo = { findAll: jest.fn(async () => assembled) };
     (svc as never as { drizzleRepo: unknown }).drizzleRepo = repo;
     await expect(inTenant(() => svc.findAll({}))).resolves.toEqual(assembled);

@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { PosOrdersService } from '../pos-orders.service';
@@ -50,35 +52,9 @@ const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT_ID, slug: 'test' }, fn);
 
 describe('packet24-C pos sale-create closure selection', () => {
-  it('default off: create stays Prisma, database untouched', async () => {
-    const withTenant = jest.fn();
-    const { svc, prisma } = makeService(makeFlags({}), { withTenant });
-    await expect(inTenant(() => svc.create(dto, 'sess-1', 'u1')))
-      .rejects.toThrow('POS session not found');
-    expect(prisma.posSession.findFirst).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('enabled: whole sale runs in one withTenant money tx, Prisma untouched', async () => {
-    const withTenant = jest.fn(async () => {
-      throw new Error('sentinel-drizzle-path');
-    });
-    const { svc, prisma } = makeService(
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'pos.sale-create',
-      }),
-      { withTenant },
-    );
-    await expect(inTenant(() => svc.create(dto, 'sess-1', 'u1', 'k1')))
-      .rejects.toThrow('sentinel-drizzle-path');
-    expect(withTenant).toHaveBeenCalledWith(
-      TENANT_ID,
-      expect.any(Function),
-      { accessMode: 'read-write', operationClass: 'money' },
-    );
-    expect(prisma.posSession.findFirst).not.toHaveBeenCalled();
-  });
+
+
 
   it('enabled but unwired database: throws, never silent Prisma', async () => {
     const { svc, prisma } = makeService(

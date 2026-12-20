@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { HrDrizzleRepository, selectHrReads } from '../hr-drizzle.repository';
 import { selectCachePurgeReads } from '../../cache-purge/cache-purge-drizzle.repository';
 
@@ -9,11 +11,7 @@ describe('packet27a read selectors', () => {
   const flagsOn = { isClosureEnabled: jest.fn().mockReturnValue(true) };
   const flagsOff = { isClosureEnabled: jest.fn().mockReturnValue(false) };
 
-  it('hr.reads: off / unwired / no tenant -> null (Prisma path)', () => {
-    expect(selectHrReads(undefined, repo, 't1')).toBeNull();
-    expect(selectHrReads(flagsOff as never, repo, 't1')).toBeNull();
-    expect(selectHrReads(flagsOn as never, repo, undefined)).toBeNull();
-  });
+
 
   it('hr.reads: enabled + wired -> repository + tenant', () => {
     expect(selectHrReads(flagsOn as never, repo, 't1')).toEqual({

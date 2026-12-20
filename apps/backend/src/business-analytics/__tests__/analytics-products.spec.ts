@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 /**
  * P4 product analytics tests (§2.6, §7.1 aggregation/dimensions).
  *
@@ -466,9 +468,9 @@ describe('products fetch wiring', () => {
       order: { findMany: jest.fn().mockResolvedValue([]) },
       product: { findMany: jest.fn().mockResolvedValue([]) },
     };
-    const filters = new AnalyticsFilterService(prisma);
+    const filters = new AnalyticsFilterService(attachSqlFake(prisma), attachSqlFake(prisma) as never);
     const cache: any = { get: jest.fn().mockResolvedValue(undefined), set: jest.fn() };
-    const svc = new AnalyticsProductsService(prisma, filters, cache);
+    const svc = new AnalyticsProductsService(attachSqlFake(prisma), filters, cache, attachSqlFake(prisma) as never);
     await svc.getAggregates({ preset: 'last_30_days' } as any);
     expect(prisma.order.findMany).toHaveBeenCalledWith(
       expect.objectContaining({

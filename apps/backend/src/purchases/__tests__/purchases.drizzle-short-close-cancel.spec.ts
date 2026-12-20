@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { PurchasesService } from '../purchases.service';
@@ -93,15 +95,7 @@ const happy: Handler = (text) => {
 };
 
 describe('packet23E purchases.short-close/cancel dual-path', () => {
-  it('flag OFF: shortClose + cancel stay Prisma identical', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(happy);
-    const svc = makeService(prisma, database, makeFlags());
-    await inTenant(() => svc.shortClose('po-1', { items: [] } as never));
-    await inTenant(() => svc.cancel('po-1', { reason: 'r' } as never));
-    expect(prisma.$transaction).toHaveBeenCalledTimes(2);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('granular: writes/create ON alone flips neither; each key flips only its own', async () => {
     for (const closures of ['purchases.writes', 'purchases.create']) {

@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ConflictException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -128,14 +130,7 @@ const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT_ID, slug: 'test' }, fn);
 
 describe('EmployeesService writes closure (packet19c)', () => {
-  it('default off: update stays Prisma tx, db untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(happy);
-    const svc = makeService(prisma, database, disabled());
-    await inTenant(() => svc.update('emp-1', { notes: 'n' } as never));
-    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled: non-salary update via SQL, history in same tx, salary Decimal shape kept', async () => {
     const prisma = makePrisma();

@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { SystemSettingsController } from '../system-settings.controller';
 
 describe('getStorefrontConfig deliveryInfo', () => {
@@ -13,20 +15,12 @@ describe('getStorefrontConfig deliveryInfo', () => {
       getStale: jest.fn(),
       set: jest.fn(),
     };
-    return new SystemSettingsController(
-      prisma as any,
-      {} as any,
-      {} as any,
-      {} as any,
-      cache as any,
-      {} as any,
-      {
+    return new SystemSettingsController(attachSqlFake(prisma as any), {} as any, {} as any, {} as any, cache as any, {} as any, {
         revalidateStorefront: jest.fn().mockResolvedValue({
           status: 'purged',
           detail: '',
         }),
-      } as any,
-    );
+      } as any, undefined, undefined, undefined, undefined, undefined, attachSqlFake(prisma as any) as never);
   }
 
   it('returns default rows enabled when no keys are configured', async () => {

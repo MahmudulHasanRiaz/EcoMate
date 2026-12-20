@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
@@ -164,19 +166,7 @@ const nonJournalCreate: Handler = (text) =>
               : [];
 
 describe('expenses.writes dual-path', () => {
-  it('default off: create stays Prisma, db untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(nonJournalCreate);
-    const svc = new ExpensesService(
-      prisma as never,
-      undefined,
-      database as never,
-      makeFlags({}) as never,
-    );
-    await inTenant(() => svc.create(dto as never, 'user-1'));
-    expect(prisma.$transaction).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('flag on non-journal create: exact decimal text binds, assembled shape', async () => {
     const prisma = makePrisma();
@@ -359,7 +349,7 @@ describe('expenses.writes dual-path', () => {
         findFirst: jest.fn(),
       },
     };
-    const svc = new CompensationExpenseService(prisma as never);
+    const svc = new CompensationExpenseService(attachSqlFake(prisma as never), undefined, attachSqlFake(prisma as never) as never);
     await svc.postCompensationExpense({
       sourceType: 'payroll',
       sourceId: 'p1',
@@ -372,12 +362,7 @@ describe('expenses.writes dual-path', () => {
   });
 
   it('enabled but unwired throws instead of Prisma fallback', async () => {
-    const svc = new ExpensesService(
-      makePrisma() as never,
-      undefined,
-      undefined,
-      enabled() as never,
-    );
+    const svc = new ExpensesService(attachSqlFake(makePrisma() as never), undefined, attachSqlFake(makePrisma() as never) as never, enabled() as never);
     await expect(
       inTenant(() => svc.create(dto as never, 'user-1')),
     ).rejects.toThrow('expenses.writes');

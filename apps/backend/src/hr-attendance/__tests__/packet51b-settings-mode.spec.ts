@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { HrAttendanceService } from '../hr-attendance.service';
@@ -98,13 +100,7 @@ function service(
 }
 
 describe('packet51-B settings-mode selector', () => {
-  it('flag OFF / unwired flags = Prisma (null), even in context', () => {
-    const { repo } = makeRepo('APP');
-    runWithTenant({ tenantId: TENANT, slug: 't' }, () => {
-      expect(selectHrAttendanceSettingsMode(flags(false), repo)).toBeNull();
-      expect(selectHrAttendanceSettingsMode(undefined, repo)).toBeNull();
-    });
-  });
+
 
   it('context-less stays Prisma even with flag ON', () => {
     const { repo } = makeRepo('APP');

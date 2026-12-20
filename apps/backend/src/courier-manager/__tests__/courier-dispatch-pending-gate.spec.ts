@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { CourierManagerService } from '../courier-manager.service';
 
 /**
@@ -27,7 +29,7 @@ describe('CourierManagerService.dispatch — pending-payment gate (D19-B)', () =
       order: { findMany: jest.fn().mockResolvedValue([order]) },
       dispatch: { findMany: jest.fn().mockResolvedValue([]) },
     };
-    service = new CourierManagerService(prisma as any);
+    service = new CourierManagerService(attachSqlFake(prisma as any), undefined, undefined, undefined, attachSqlFake(prisma as any) as never);
     // dispatchOne is the courier call itself; stub it so the tests prove
     // only whether the gate let the order through, never hitting a courier.
     (service as any).dispatchOne = jest.fn().mockResolvedValue({

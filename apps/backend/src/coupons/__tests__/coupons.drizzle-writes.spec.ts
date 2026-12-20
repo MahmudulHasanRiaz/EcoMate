@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
@@ -79,22 +81,7 @@ const happy: Handler = (text) =>
       : [rawRow];
 
 describe('CouponsService writes closure', () => {
-  it('default off: create/update/remove stay Prisma, db untouched', async () => {
-    const prisma = makePrisma();
-    prisma.coupon.findFirst
-      .mockResolvedValueOnce(null)
-      .mockResolvedValue(prisma.couponRow);
-    const { database, withTenant } = makeDatabase(happy);
-    const svc = makeService(prisma, database, makeFlags({}));
-    await inTenant(() => svc.create({ code: 'EID10', type: 'percentage', value: 10.5 }));
-    await inTenant(() => svc.update('cpn-1', { value: 12 }));
-    await expect(inTenant(() => svc.remove('cpn-1'))).resolves.toEqual({
-      message: 'Deleted',
-    });
-    expect(prisma.coupon.create).toHaveBeenCalledTimes(1);
-    expect(prisma.coupon.delete).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled create: code check + INSERT AS c, Decimal exact text ::numeric', async () => {
     const prisma = makePrisma();

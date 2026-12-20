@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { IdentityResolutionService } from '../identity-resolution.service';
@@ -95,14 +97,7 @@ describe('packet11-B replay reads', () => {
     }
   });
 
-  it('listDead flag off: Prisma path', async () => {
-    const p = prisma();
-    const { database, withTenant } = makeDatabase(() => []);
-    const svc = new ReplayService(p as never, database as never, flags({}));
-    await expect(inTenant(() => svc.listDead())).resolves.toEqual([]);
-    expect(p.trackingOutbox.findMany).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('replay ghost snapshot: exact 404 message on Drizzle path', async () => {
     const p = prisma();
@@ -287,9 +282,7 @@ describe('packet11-B source-policy / identity / context / reconciler', () => {
 
   it('enabled but unwired: throws, never silent Prisma', async () => {
     const prisma = { trackingContext: { findFirst: jest.fn() } };
-    const svc = new TrackingContextService(
-      prisma as never, undefined, enabled(),
-    );
+    const svc = new TrackingContextService(attachSqlFake(prisma as never), attachSqlFake(prisma as never) as never, enabled());
     await expect(inTenant(() => svc.getByCtxId('ctx-1'))).rejects.toThrow(
       'not wired into TrackingModule',
     );

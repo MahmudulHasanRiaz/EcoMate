@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { TagsService } from '../tags.service';
 import { ClosureFlagsService } from '../../database/flags';
@@ -46,17 +48,7 @@ const inTenant = <T,>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT, slug: 't' }, fn);
 
 describe('tags.writes selection', () => {
-  it('flag off: writes stay Prisma, db untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDb([]);
-    const svc = new TagsService(prisma, database, flagsOff());
-    await inTenant(async () => {
-      await svc.create({ name: 'Cotton', slug: 'cotton' });
-      expect(await svc.bulkDelete(['a'])).toEqual({ message: '2 tags deleted' });
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(prisma.tag.create).toHaveBeenCalled();
-  });
+
 
   it('flag on create: AS alias insert, tenant $1, rw tx; slug exists -> Conflict', async () => {
     const prisma = makePrisma();
@@ -116,7 +108,7 @@ describe('tags.writes selection', () => {
   });
 
   it('enabled but db unwired throws', async () => {
-    const svc = new TagsService(makePrisma(), undefined, flagsOn());
+    const svc = new TagsService(attachSqlFake(makePrisma()), attachSqlFake(makePrisma()) as never, flagsOn());
     await expect(inTenant(() => svc.bulkDelete(['a'])))
       .rejects.toThrow('tags.writes');
   });

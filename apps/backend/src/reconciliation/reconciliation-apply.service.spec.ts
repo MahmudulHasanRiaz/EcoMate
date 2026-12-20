@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 import { BadRequestException, ConflictException } from '@nestjs/common';
 import { ReconciliationApplyService } from './reconciliation-apply.service';
 
@@ -202,10 +204,10 @@ function makeService(opts: any = {}) {
     './reconciliation-finder.service',
   );
   const realFinder = new ReconciliationFinderService(
-    prisma,
+    attachSqlFake(prisma),
     { isInventoryManagementEnabled: jest.fn(async () => true) } as any,
     { scanDriftedOrders: jest.fn(async () => []), verifyStockIntegrity: jest.fn() } as any,
-  );
+  , attachSqlFake(prisma) as never);
   const finder: any = {
     buildReport: jest
       .fn()
@@ -229,11 +231,11 @@ function makeService(opts: any = {}) {
     resolveWarehouse: jest.fn(async () => null),
   };
   const service = new ReconciliationApplyService(
-    prisma,
+    attachSqlFake(prisma),
     finder,
     stockService,
     initialPhysicalStock,
-  );
+  , attachSqlFake(prisma) as never);
   return { service, prisma, finder, stockService, tx };
 }
 

@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
@@ -104,21 +106,7 @@ const makeSvc = (
 ) => new SuppliersService(prisma as never, undefined, database as never, flags);
 
 describe('SuppliersService writes closure', () => {
-  it('default off: CRUD stays Prisma, db untouched', async () => {
-    const prisma = makePrisma();
-    prisma.supplier.findFirst
-      .mockResolvedValueOnce(null)
-      .mockResolvedValue({ ...rawRow, _count: { purchases: 0 }, payments: [] });
-    const { database, withTenant } = makeDatabase(happy);
-    const svc = makeSvc(prisma, database, makeFlags({}));
-    await inTenant(() =>
-      svc.create({ name: 'Dhaka Textiles', slug: 'dhaka-textiles' }),
-    );
-    await inTenant(() => svc.update('sup-1', { city: 'Dhaka' }));
-    await inTenant(() => svc.remove('sup-1'));
-    expect(prisma.supplier.create).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled create: INSERT AS s, money columns never written, Decimals mapped', async () => {
     const prisma = makePrisma();

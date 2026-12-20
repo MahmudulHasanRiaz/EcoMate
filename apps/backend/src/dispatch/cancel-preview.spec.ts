@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 import { DispatchService } from './dispatch.service';
 
 /**
@@ -45,17 +47,7 @@ describe('DispatchService.getCancelPreview', () => {
         .fn()
         .mockResolvedValue({ blockedReason: null, dispatches: [] }),
     };
-    const service = new DispatchService(
-      prisma,
-      {} as any,
-      {} as any,
-      {} as any,
-      {} as any,
-      undefined,
-      undefined,
-      undefined,
-      dispatchCancel,
-    );
+    const service = new DispatchService(attachSqlFake(prisma), {} as any, {} as any, {} as any, {} as any, undefined, undefined, undefined, dispatchCancel, attachSqlFake(prisma) as never);
     return { service, prisma, dispatchCancel };
   };
 

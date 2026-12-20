@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 import * as fs from 'fs';
 import * as path from 'path';
 import { ClosureFlagsService } from '../../flags';
@@ -262,7 +264,7 @@ describe('packet53-G service wiring (Prisma live truth)', () => {
           meta: { totalPages: 1 },
         })),
       } as never;
-      const svc = new HrService(prisma, staff, undefined, flagsOff(), shadow);
+      const svc = new HrService(attachSqlFake(prisma), staff, attachSqlFake(prisma) as never, flagsOff(), shadow);
       const repo = { overviewLegs: jest.fn(async () => legs) };
       (svc as never as { drizzleReads: unknown }).drizzleReads = repo;
       return { svc, repo };
@@ -344,18 +346,7 @@ describe('packet53-G service wiring (Prisma live truth)', () => {
       leaveRequest: { count: jest.fn(async () => 0) },
     } as never;
     const leave = { leaveBalances: jest.fn(async () => []) } as never;
-    const svc = new HrSelfServiceService(
-      prisma,
-      {} as never,
-      {} as never,
-      {} as never,
-      leave,
-      {} as never,
-      {} as never,
-      undefined,
-      flagsOff(),
-      shadow,
-    );
+    const svc = new HrSelfServiceService(attachSqlFake(prisma), {} as never, {} as never, {} as never, leave, {} as never, {} as never, attachSqlFake(prisma) as never, flagsOff(), shadow);
     const repo = {
       userProfileForProfile: jest.fn(async () => ({
         id: 'up1',

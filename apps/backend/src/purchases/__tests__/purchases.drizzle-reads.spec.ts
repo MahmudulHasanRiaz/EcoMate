@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
@@ -93,23 +95,7 @@ describe('purchases drizzle reads (packet15-G)', () => {
     expect(prisma.purchase.findFirst).not.toHaveBeenCalled();
   });
 
-  it('flag OFF (default) stays on Prisma, never touches DatabaseService', async () => {
-    const { database, withTenant } = makeDb(route);
-    const prisma = {
-      purchase: {
-        findMany: jest.fn().mockResolvedValue([]),
-        count: jest.fn().mockResolvedValue(0),
-      },
-    };
-    const svc = new PurchasesService(
-      prisma as never, undefined as never, undefined as never,
-      database as never, flags({}),
-    );
-    const out = await inTenant(() => svc.findAll());
-    expect(out.meta.total).toBe(0);
-    expect(prisma.purchase.findMany).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('getGrns missing purchase -> null (404 in service)', async () => {
     const { database } = makeDb(() => []);

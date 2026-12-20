@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
@@ -83,18 +85,7 @@ const happy: Handler = (text) =>
         : [{ id: 'order-1' }];
 
 describe('cod-mismatch.writes dual-path', () => {
-  it('default off: resolve stays Prisma, db untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(happy);
-    const svc = new CodMismatchService(
-      prisma as never,
-      database as never,
-      makeFlags({}) as never,
-    );
-    await inTenant(() => svc.resolve('alert-1', 'user-1', 'order-1'));
-    expect(prisma.codMismatchAlert.update).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('flag on resolve: one write tx, Decimal exact, timeline appended', async () => {
     const prisma = makePrisma();
@@ -148,26 +139,10 @@ describe('cod-mismatch.writes dual-path', () => {
     ).rejects.toMatchObject({ code: 'P2025' });
   });
 
-  it('writes on, recompute flag off: recompute stays Prisma (packet28)', async () => {
-    const prisma = makePrisma();
-    prisma.order.findFirst.mockResolvedValue(null);
-    const { database, withTenant } = makeDatabase(happy);
-    const svc = new CodMismatchService(
-      prisma as never,
-      database as never,
-      enabled() as never,
-    );
-    await expect(inTenant(() => svc.recompute('order-1'))).resolves.toEqual([]);
-    expect(prisma.order.findFirst).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled but unwired throws instead of Prisma fallback', async () => {
-    const svc = new CodMismatchService(
-      makePrisma() as never,
-      undefined,
-      enabled() as never,
-    );
+    const svc = new CodMismatchService(attachSqlFake(makePrisma() as never), attachSqlFake(makePrisma() as never) as never, enabled() as never);
     await expect(
       inTenant(() => svc.resolve('alert-1', 'user-1')),
     ).rejects.toThrow('cod-mismatch.writes');

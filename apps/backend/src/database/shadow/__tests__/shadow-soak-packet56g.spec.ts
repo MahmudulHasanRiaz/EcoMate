@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 import * as fs from 'fs';
 import * as path from 'path';
 import { ClosureFlagsService } from '../../flags';
@@ -356,17 +358,17 @@ describe('packet56-G service wiring (Prisma live truth)', () => {
       credentials: null,
       account: null,
     };
-    const ctrl = new GatewayConfigController(
-      {
+    const ctrl = new GatewayConfigController(attachSqlFake({
         paymentGateway: {
           findMany: jest.fn(async () => [prismaRow]),
-        },
-      } as never,
+        }), } as never,
       undefined,
       undefined,
       flagsOff(),
-      shadow,
-    );
+      shadow,, attachSqlFake({
+        paymentGateway: {
+          findMany: jest.fn(async () => [prismaRow]),
+        }) as never);
     const repoRow = {
       id: 'g1',
       code: 'cod',

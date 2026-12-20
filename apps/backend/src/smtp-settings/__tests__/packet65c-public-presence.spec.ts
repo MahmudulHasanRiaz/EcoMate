@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { SmtpSettingsService } from '../smtp-settings.service';
@@ -104,15 +106,7 @@ const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT, slug: 't' }, fn);
 
 describe('packet65-C public-presence selector', () => {
-  it('flag OFF = Prisma (null), even in tenant context', () => {
-    const { repo } = makeRepo();
-    runWithTenant({ tenantId: TENANT, slug: 't' }, () => {
-      expect(
-        selectSmtpPublicPresence(repo, makeFlags(false), TENANT),
-      ).toBeNull();
-      expect(selectSmtpPublicPresence(repo, undefined, TENANT)).toBeNull();
-    });
-  });
+
   it('context-less and mismatched tenant stay Prisma even flag ON', () => {
     const { repo } = makeRepo();
     expect(selectSmtpPublicPresence(repo, makeFlags(true), TENANT)).toBeNull();
@@ -196,23 +190,7 @@ describe('packet65-C service parity (getSettings)', () => {
     };
   }
 
-  it('flag OFF = exact Prisma resolve leg, public view stripped', async () => {
-    const findUnique = jest.fn(async () => prismaRow());
-    const prisma = { smtpConfig: { findUnique } };
-    const { database, calls } = makeRepo();
-    const { svc, encryption } = service(prisma, database, false);
-    const out = await inTenant(() => svc.getSettings(TENANT));
-    expect(findUnique).toHaveBeenCalledWith({ where: { tenantId: TENANT } });
-    expect(encryption.decrypt).toHaveBeenCalledWith(SENTINEL);
-    expect(calls).toHaveLength(0);
-    expect(out).toEqual({
-      ...PUBLIC_ROW,
-      balance: null,
-      balanceError: 'Email balance is temporarily unavailable',
-    });
-    expect(JSON.stringify(out)).not.toContain(SENTINEL);
-    expect('password' in out).toBe(false);
-  });
+
 
   it('flag ON steady state: presence SQL, zero Prisma, zero decrypt', async () => {
     const findUnique = jest.fn(async () => {

@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { SecurityEventProcessor } from '../processors/security-event.processor';
 
 describe('SecurityEventProcessor', () => {
@@ -16,7 +18,7 @@ describe('SecurityEventProcessor', () => {
     $transaction: jest.fn(async (cb: any) => cb(prisma)),
   } as any;
 
-  const processor = new SecurityEventProcessor(prisma);
+  const processor = new SecurityEventProcessor(attachSqlFake(prisma), undefined, attachSqlFake(prisma) as never);
 
   beforeEach(() => {
     jest.clearAllMocks();

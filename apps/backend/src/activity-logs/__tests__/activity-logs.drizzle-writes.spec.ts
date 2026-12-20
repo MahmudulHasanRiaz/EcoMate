@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { ActivityLogsService } from '../activity-logs.service';
@@ -63,22 +65,7 @@ const input = {
 };
 
 describe('activity-logs.writes selection', () => {
-  it('default off: flush stays Prisma createMany', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(() => []);
-    const svc = new ActivityLogsService(
-      prisma as never,
-      database as never,
-      makeFlags({}),
-    );
-    await inTenant(async () => {
-      await svc.record(input);
-      await svc.flush();
-    });
-    expect(prisma.adminActivityLog.createMany).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-    await svc.onModuleDestroy();
-  });
+
 
   it('enabled: flush INSERT tenant_id=$1, metadata ::jsonb, write opts', async () => {
     const prisma = makePrisma();

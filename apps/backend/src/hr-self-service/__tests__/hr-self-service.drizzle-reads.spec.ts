@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
@@ -163,19 +165,7 @@ const resolveSets = () => [
 ];
 
 describe('HrSelfServiceService closure-flag selection', () => {
-  it('default off: resolveEmployee stays Prisma, DB untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase([]);
-    const service = makeService(prisma, database, makeFlags({}));
-    const got = await inTenant(() => service.resolveEmployee(user));
-    expect(got.betterAuthUser).toEqual({
-      name: 'Ayesha Rahman', email: 'a@example.com', image: null,
-    });
-    expect(prisma.employee.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { betterAuthUserId: LINK } }),
-    );
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled: resolveEmployee exact shape, Decimal salary, displays', async () => {
     const prisma = makePrisma();

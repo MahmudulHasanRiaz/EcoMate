@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { OrdersService } from '../orders.service';
@@ -127,17 +129,7 @@ const prismaOrder = (extra: Record<string, unknown> = {}) => ({
 });
 
 describe('orders.update / orders.status-transition (packet23-B)', () => {
-  it('default off: updateOrder slice stays Prisma', async () => {
-    const prisma = {
-      order: { findFirst: jest.fn().mockResolvedValue(prismaOrder()) },
-      $transaction: jest.fn().mockResolvedValue({ id: 'order-1' }),
-    };
-    const { database, withTenant } = makeDatabase(() => []);
-    const { svc } = makeService(prisma, database, makeFlags());
-    await inTenant(() => svc.updateOrder('order-1', { customerNotes: 'x' }));
-    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('orders.update ON: exact percentage totals, tenant $1', async () => {
     const prisma = {
