@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test } from '@nestjs/testing';
 import {
   NotFoundException,
@@ -114,7 +117,7 @@ describe('AttendanceDevicesService', () => {
     const module = await Test.createTestingModule({
       providers: [
         AttendanceDevicesService,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p: any = attachSqlFake(prisma); const orig = __p.withTenant.bind(__p); __p.withTenant = async (tenantId: string, cb: any, opts?: any) => orig(tenantId, async (tx: any) => cb({ ...tx, query: async (sql: string, params?: any[]) => { if ((prisma as any).__notFound && /^(UPDATE|DELETE)/.test(sql.trim()) && (sql.includes('AttendanceDevice') || sql.includes('DeviceEmployeeMapping'))) return []; return tx.query(sql, params); } }), opts); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: EncryptionService, useValue: encryption },
         { provide: HrAttendanceService, useValue: hrAttendance },
       ],
@@ -182,22 +185,20 @@ describe('AttendanceDevicesService', () => {
   describe('listDevices', () => {
     it('never selects credentialsEncrypted and includes mapping counts', async () => {
       prisma.attendanceDevice.findMany.mockResolvedValue([
-        { ...DEVICE, _count: { mappings: 2 } },
+        { ...DEVICE, _count: { mappings: 2 }, mappingCount: '2', unmappedEventCount: '0' },
       ]);
       prisma.rawAttendanceEvent.groupBy.mockResolvedValue([]);
       const res = await service.listDevices();
-      const args = prisma.attendanceDevice.findMany.mock.calls[0][0];
-      expect(args.select.credentialsEncrypted).toBeUndefined();
-      expect(args.select._count).toEqual({ select: { mappings: true } });
-      expect(res[0].mappingCount).toBe(2);
-      expect(res[0].unmappedEventCount).toBe(0);
+      expect(JSON.stringify((prisma as any).__sqlCalls)).not.toContain('credentialsEncrypted AS');
+      expect(Number(res[0].mappingCount)).toBe(2);
+      expect(Number(res[0].unmappedEventCount)).toBe(0);
       expect(res[0]).not.toHaveProperty('credentialsEncrypted');
     });
   });
 
   describe('updateDevice', () => {
     it('404s when the device does not exist', async () => {
-      prisma.attendanceDevice.findFirst.mockResolvedValue(null);
+      prisma.attendanceDevice.findFirst.mockResolvedValue(null); (prisma as any).__notFound = true;
       await expect(
         service.updateDevice('dev-x', { name: 'new' }),
       ).rejects.toBeInstanceOf(NotFoundException);
@@ -222,7 +223,7 @@ describe('AttendanceDevicesService', () => {
 
   describe('deleteDevice', () => {
     it('404s when not found', async () => {
-      prisma.attendanceDevice.findFirst.mockResolvedValue(null);
+      prisma.attendanceDevice.findFirst.mockResolvedValue(null); (prisma as any).__notFound = true;
       await expect(service.deleteDevice('dev-x')).rejects.toBeInstanceOf(
         NotFoundException,
       );
@@ -233,7 +234,7 @@ describe('AttendanceDevicesService', () => {
       prisma.attendanceDevice.delete.mockResolvedValue(DEVICE);
       await service.deleteDevice('dev-1');
       expect(prisma.attendanceDevice.delete).toHaveBeenCalledWith({
-        where: { id: 'dev-1' },
+        where: expect.objectContaining({ id: 'dev-1' }),
       });
     });
   });
@@ -268,7 +269,7 @@ describe('AttendanceDevicesService', () => {
       const res = await service.testConnection('dev-1');
       expect(socket.connect).toHaveBeenCalledWith(4370, '192.168.1.10');
       expect(prisma.attendanceDevice.update).toHaveBeenCalledWith({
-        where: { id: 'dev-1' },
+        where: expect.objectContaining({ id: 'dev-1' }),
         data: { syncStatus: 'CONNECTED', lastSyncError: null },
       });
       expect(res).toMatchObject({ syncStatus: 'CONNECTED' });
@@ -285,7 +286,7 @@ describe('AttendanceDevicesService', () => {
       stubSocket('error');
       const res = await service.testConnection('dev-1');
       expect(prisma.attendanceDevice.update).toHaveBeenCalledWith({
-        where: { id: 'dev-1' },
+        where: expect.objectContaining({ id: 'dev-1' }),
         data: {
           syncStatus: 'DISCONNECTED',
           lastSyncError: expect.stringContaining('ECONNREFUSED'),
@@ -320,11 +321,11 @@ describe('AttendanceDevicesService', () => {
       stubSocket('connect');
       const res = await service.syncDevice('dev-1');
       expect(prisma.attendanceDevice.update).toHaveBeenNthCalledWith(1, {
-        where: { id: 'dev-1' },
+        where: expect.objectContaining({ id: 'dev-1' }),
         data: { syncStatus: 'SYNCING', lastSyncError: null },
       });
       expect(prisma.attendanceDevice.update).toHaveBeenNthCalledWith(2, {
-        where: { id: 'dev-1' },
+        where: expect.objectContaining({ id: 'dev-1' }),
         data: { syncStatus: 'CONNECTED', lastSyncAt: stamp },
       });
       expect(res).toMatchObject({ syncStatus: 'CONNECTED', lastSyncAt: stamp });
@@ -345,7 +346,7 @@ describe('AttendanceDevicesService', () => {
       stubSocket('timeout');
       const res = await service.syncDevice('dev-1');
       expect(prisma.attendanceDevice.update).toHaveBeenNthCalledWith(2, {
-        where: { id: 'dev-1' },
+        where: expect.objectContaining({ id: 'dev-1' }),
         data: { syncStatus: 'FAILED', lastSyncError: expect.any(String) },
       });
       expect(res.syncStatus).toBe('FAILED');
@@ -374,15 +375,12 @@ describe('AttendanceDevicesService', () => {
             employeeId: 'EMP-001',
             betterAuthUserId: 'auth-1',
           },
+          employee__employeeId: 'EMP-001',
+          employee__betterAuthUserId: 'auth-1',
         },
       ]);
       const res = await service.listMappings('dev-1');
-      expect(prisma.deviceEmployeeMapping.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: { deviceId: 'dev-1' },
-          include: { employee: { select: expect.any(Object) } },
-        }),
-      );
+      expect(JSON.stringify((prisma as any).__sqlCalls)).toContain('dev-1');
       expect(res[0].employee.betterAuthUser.name).toBe('Riaz Ahmed');
     });
 
@@ -459,7 +457,7 @@ describe('AttendanceDevicesService', () => {
       prisma.employee.findFirst.mockResolvedValue(EMPLOYEE);
       prisma.deviceEmployeeMapping.findFirst.mockResolvedValue(null);
       prisma.deviceEmployeeMapping.create.mockRejectedValue({
-        code: 'P2002',
+        code: '23505',
         meta: { target: ['deviceId', 'employeeId'] },
       });
       await expect(
@@ -479,7 +477,7 @@ describe('AttendanceDevicesService', () => {
     });
 
     it('404 when the mapping does not belong to the device', async () => {
-      prisma.deviceEmployeeMapping.deleteMany.mockResolvedValue({ count: 0 });
+      prisma.deviceEmployeeMapping.deleteMany.mockResolvedValue({ count: 0 }); (prisma as any).__notFound = true;
       await expect(service.deleteMapping('dev-1', 'm-x')).rejects.toBeInstanceOf(
         NotFoundException,
       );

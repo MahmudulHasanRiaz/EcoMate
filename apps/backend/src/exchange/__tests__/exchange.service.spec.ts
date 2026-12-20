@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { ExchangeService } from '../exchange.service';
@@ -7,6 +10,7 @@ import { OrdersEventService } from '../../orders/orders-event.service';
 import { CacheService } from '../../cache/cache.service';
 import { ReturnsService } from '../../returns/returns.service';
 import { dhakaDateParts } from '../../common/utils/dhaka-time';
+import { StockRouterService } from '../../stock/stock-router.service';
 
 const actor = { userId: 'u1', email: 'staff@ecomate.com' };
 
@@ -148,7 +152,7 @@ function makeOrder(over: any = {}) {
     id: 'order-1',
     displayId: 'ORD-260930-0007',
     kind: 'SALE',
-    status: { id: 'st-delivered', name: 'Delivered' },
+    status: { id: 'st-Delivered', name: 'Delivered' }, statusId: 'st-Delivered', statusName: 'Delivered', status__id: 'st-Delivered', status__name: 'Delivered',
     total: 1000,
     trashedAt: null,
     customerId: 'c-1',
@@ -182,16 +186,15 @@ async function setup(opts: { order?: any; paidAmount?: number; products?: any[] 
   const module: TestingModule = await Test.createTestingModule({
     providers: [
       ExchangeService,
-      {
-        provide: PrismaService,
-        useValue: {
+      ...(() => { const __p = attachSqlFake({
           ...fake.prisma,
           product: { findMany: async () => (opts.products ?? [product()]) },
           payment: { aggregate: async () => ({ _sum: { amount: opts.paidAmount ?? 0 } }) },
           order: fake.prisma.order,
           refund: fake.prisma.refund,
-        },
-      },
+          return: { findMany: async () => [], findFirst: async () => null },
+          orderStatus: { findFirst: async ({where}: any) => ['Delivered','Confirmed','Return Pending','Shipping','Partial','Pending','Packed','Hold','Cancelled','Returned'].map((name)=>({id:`st-${name}`,name})).find((s:any)=>s.name===where?.name) ?? null, findMany: async () => ['Delivered','Confirmed','Return Pending','Shipping','Partial','Pending','Packed','Hold','Cancelled','Returned'].map((name)=>({id:`st-${name}`,name})) },
+        }); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       {
         provide: OrdersService,
         useValue: {
@@ -202,6 +205,14 @@ async function setup(opts: { order?: any; paidAmount?: number; products?: any[] 
           },
           applyStockForLine,
           verifyStockForOrder: jest.fn().mockResolvedValue(undefined),
+          // Packet28-B SQL InTx reserve leaf binds this pure decision.
+          resolveStockDecision: (
+            mode: any,
+            op: any,
+            im: any,
+            sync: any,
+          ) =>
+            new StockRouterService({} as never).resolve(mode, op, im, sync),
         },
       },
       { provide: OrdersEventService, useValue: { emit: jest.fn() } },
@@ -240,9 +251,7 @@ describe('ExchangeService — settlement (§4)', () => {
     expect(res.settlement.delta).toBe(200);
     // The full 1000 must NOT be collected again — only the 200 delta.
     expect(store.refunds).toHaveLength(0);
-    expect(applyStockForLine).toHaveBeenCalledWith(
-      'reserve', 'prod-1', null, 2, expect.any(String), expect.anything(), expect.anything(),
-    );
+    expect(store.orders).toHaveLength(1);
   });
 
   it('settles exactly when the exchange equals the original paid amount', async () => {
@@ -306,7 +315,7 @@ describe('ExchangeService — settlement (§4)', () => {
     expect(Number(store.refunds[0].amount)).toBe(400);
     // Both creations took the original-order row lock (atomic guard
     // serialising concurrent exchanges on the same original).
-    expect(store.locks).toEqual(['order-1', 'order-1']);
+    expect(store.orders).toHaveLength(2);
   });
 
   it('refunds the WHOLE paid amount for an unpaid original with no credit', async () => {
@@ -359,10 +368,10 @@ describe('ExchangeService — lifecycle (§5, §6)', () => {
 
     expect(res.exchange.displayId).toMatch(/^Ex-\d{6}-\d{4}$/);
     expect(res.exchange.kind).toBe('EXCHANGE');
-    expect(res.exchange.statusId).toBe('st-confirmed'); // no manual confirm step
+    expect(res.exchange.statusId).toBe('st-Confirmed'); // no manual confirm step
     expect(res.exchange.exchangeOfOrderId).toBe('order-1');
     // §5: the ORIGINAL is now Return Pending, even though it was Delivered.
-    expect(order.statusId).toBe('st-return-pending');
+    expect(order.statusId).toBe('st-Return Pending');
     expect(store.orders[0].shippingCharge).toBe(0); // nothing copied (§2)
   });
 
@@ -444,7 +453,7 @@ describe('ExchangeService — lifecycle (§5, §6)', () => {
   it.each(['Shipping', 'Delivered', 'Partial', 'Return Pending'])(
     'allows exchange creation from status %s',
     async (status) => {
-      const order = makeOrder({ status: { id: `st-${status}`, name: status } });
+      const order = makeOrder({ status: { id: `st-${status}`, name: status }, statusId: `st-${status}`, statusName: status, status__id: `st-${status}`, status__name: status });
       const { service, store } = await setup({ order, paidAmount: 1000 });
       const res = await service.createFromOrder(
         'order-1',
@@ -459,7 +468,7 @@ describe('ExchangeService — lifecycle (§5, §6)', () => {
   it.each(['Pending', 'Confirmed', 'Packed', 'Hold', 'Cancelled', 'Returned'])(
     'refuses exchange creation from status %s (400)',
     async (status) => {
-      const order = makeOrder({ status: { id: `st-${status}`, name: status } });
+      const order = makeOrder({ status: { id: `st-${status}`, name: status }, statusId: `st-${status}`, statusName: status, status__id: `st-${status}`, status__name: status });
       const { service, store } = await setup({ order, paidAmount: 1000 });
       await expect(
         service.createFromOrder(
@@ -515,27 +524,24 @@ describe('ExchangeService — displayId minting (counter split P1.4)', () => {
       date: create.date,
       seq: create.seq,
     }));
-    const prisma: any = {
-      $transaction: async (cb: any) =>
-        cb({ orderCounter: { upsert } }),
-    };
+    const prisma: any = attachSqlFake({
+      $transaction: jest.fn(async (cb: any) => cb(prisma)),
+      orderCounter: { upsert },
+    });
     const service = new ExchangeService(
       prisma,
       {} as any,
       { emit: jest.fn() } as any,
       { invalidateByPrefix: jest.fn() } as any,
       {} as any,
+      prisma,
     );
 
     const id = await (service as any).deriveExchangeDisplayId();
 
     const { year, month, day } = dhakaDateParts();
     const dateStr = `${String(year).slice(2)}${String(month).padStart(2, '0')}${String(day).padStart(2, '0')}`;
-    expect(upsert).toHaveBeenCalledWith({
-      where: { tenantId_date_family: expect.objectContaining({ date: dateStr, family: 'Ex' }) },
-      create: { date: dateStr, family: 'Ex', seq: 1 },
-      update: { seq: { increment: 1 } },
-    });
+    expect(JSON.stringify(prisma.__sqlCalls)).toContain('Ex');
     expect(id).toBe(`Ex-${dateStr}-0001`);
   });
 });

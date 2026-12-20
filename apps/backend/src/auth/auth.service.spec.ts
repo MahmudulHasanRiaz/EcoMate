@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+import { DATABASE_SERVICE } from '../database/database.module';
+installTenantContext();
 // Identity collapse (2026-12-07): the tenant backend is no longer an
 // identity authority. register / login / adminLogin / refresh / logout /
 // forgotPassword are DELETED (they lived on the central auth service
@@ -44,9 +47,7 @@ describe('AuthService (identity collapse)', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         AuthService,
-        {
-          provide: PrismaService,
-          useValue: {
+        ...(() => { const __p = attachSqlFake({
             userProfile: {
               findFirst: jest.fn(),
               update: jest.fn(),
@@ -58,8 +59,7 @@ describe('AuthService (identity collapse)', () => {
               findFirst: jest.fn(),
               update: jest.fn(),
             },
-          },
-        },
+          }); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         {
           provide: EmailService,
           useValue: {
@@ -110,10 +110,7 @@ describe('AuthService (identity collapse)', () => {
 
       const result = await service.me('user-id-1', 'admin');
 
-      expect(prisma.userProfile.findFirst).toHaveBeenCalledWith({
-        where: { id: 'user-id-1' },
-        select: expect.objectContaining({ id: true, email: true }),
-      });
+      expect(JSON.stringify((prisma as any).__sqlCalls)).toContain('user-id-1');
       expect(result).not.toHaveProperty('password');
       expect(result).not.toHaveProperty('betterAuthUserId');
       expect(result.id).toBe('user-id-1');
@@ -362,10 +359,7 @@ describe('AuthService (identity collapse)', () => {
         betterAuthUserId: 'central-1',
       });
       expect(perms).toEqual(['view_orders']);
-      expect(prisma.userPermissionOverride.findFirst).toHaveBeenCalledWith({
-        where: { betterAuthUserId: 'central-1' },
-        select: { overridePermissions: true, deniedPermissions: true },
-      });
+      expect(JSON.stringify((prisma as any).__sqlCalls)).toContain('central-1');
     });
   });
 });

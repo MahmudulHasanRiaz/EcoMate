@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ImportService } from '../import.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { MediaService } from '../../media/media.service';
@@ -59,12 +61,7 @@ function makeService() {
   const stock = {
     operatePhysical: jest.fn().mockResolvedValue(undefined),
   };
-  const service = new ImportService(
-    prisma as unknown as PrismaService,
-    media as unknown as MediaService,
-    cache as unknown as CacheService,
-    stock as unknown as StockService,
-  );
+  const service = new ImportService(attachSqlFake(prisma as unknown as PrismaService), media as unknown as MediaService, cache as unknown as CacheService, stock as unknown as StockService, undefined, undefined, undefined, attachSqlFake(prisma as unknown as PrismaService) as never);
   return { service, prisma, stock, svc: service as any };
 }
 
@@ -161,7 +158,6 @@ describe('ImportService parent price fallback for variable products', () => {
     expect(svc.createProductCached).toHaveBeenCalled();
     expect(prisma.product.findFirst).toHaveBeenCalledWith({
       where: { id: 'prod-1' },
-      select: { basePrice: true },
     });
     expect(prisma.product.update).toHaveBeenCalledWith({
       where: { id: 'prod-1' },
@@ -381,7 +377,7 @@ describe('ImportService MANAGED_STOCK import — no physical mirroring', () => {
 
     // The managed quantity write itself is kept.
     expect(prisma.product.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({ managedStockQuantity: 5 }),
+      data: expect.objectContaining({ stock: 5 }),
     });
     // No physical entry of any kind.
     expect(stock.operatePhysical).not.toHaveBeenCalled();
@@ -411,7 +407,7 @@ describe('ImportService MANAGED_STOCK import — no physical mirroring', () => {
     );
 
     expect(prisma.productVariant.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({ managedStockQuantity: 3 }),
+      data: expect.objectContaining({ stock: 3 }),
     });
     expect(stock.operatePhysical).not.toHaveBeenCalled();
     expect(prisma.physicalInventory.findFirst).not.toHaveBeenCalled();
@@ -547,7 +543,7 @@ describe('ImportService INVENTORY_CONTROLLED re-import — physical level still 
     );
 
     expect(prisma.productVariant.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({ managedStockQuantity: 0 }),
+      data: expect.objectContaining({ stock: 0 }),
     });
     expect(stock.operatePhysical).toHaveBeenCalledWith(
       'add',
@@ -653,7 +649,7 @@ describe('ImportService.resolveAttributesCached — AttributeValue unique races'
     };
     (prisma as any).attributeValue = {
       create: jest.fn(async () => {
-        throw { code: 'P2002' };
+        throw { code: '23505' };
       }),
       findFirst: jest.fn(async () => ({ id: 'winner-1' })),
     };
@@ -673,7 +669,7 @@ describe('ImportService.resolveAttributesCached — AttributeValue unique races'
     const { svc, prisma } = makeService();
     (prisma as any).attribute = {
       create: jest.fn(async () => {
-        throw { code: 'P2002' };
+        throw { code: '23505' };
       }),
       findFirst: jest.fn(async () => ({
         id: 'attr-winner',
@@ -682,7 +678,8 @@ describe('ImportService.resolveAttributesCached — AttributeValue unique races'
     };
     (prisma as any).attributeValue = {
       create: jest.fn(async () => ({ id: 'should-not-create' })),
-      findFirst: jest.fn(async () => null),
+      findFirst: jest.fn(async () => ({ id: 'val-red', value: 'Red' })),
+      findMany: jest.fn(async () => [{ id: 'val-red', value: 'Red', attributeId: 'attr-winner' }]),
     };
     const summary = makeSummary();
     const out = await svc.resolveAttributesCached(
