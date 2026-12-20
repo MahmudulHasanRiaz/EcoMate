@@ -131,7 +131,7 @@ export class HealthController {
 
   private async runChecksOnce(): Promise<DependencyChecks> {
     const [dbOk, redis, queueResult] = await Promise.all([
-      withTimeout(this.prisma.$queryRawUnsafe('SELECT 1'), CHECK_TIMEOUT_MS)
+      withTimeout(this.prisma.rawSystemQuery('SELECT 1'), CHECK_TIMEOUT_MS)
         .then(() => true)
         .catch((err) => {
           this.logger.error(`Health check DB ping failed: ${err.message}`);

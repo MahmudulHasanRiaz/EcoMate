@@ -29,7 +29,7 @@ describe('HealthController', () => {
     queues?: { ok: boolean; queues: { name: string; ok: boolean; failed: number }[] };
   } = {}) {
     const prisma = {
-      $queryRawUnsafe: overrides.dbOk === false
+      rawSystemQuery: overrides.dbOk === false
         ? jest.fn().mockRejectedValue(new Error('db down'))
         : jest.fn().mockResolvedValue([{ '?column?': 1 }]),
     };
@@ -59,7 +59,7 @@ describe('HealthController', () => {
     });
     const body = controller.live();
     expect(body.status).toBe('ok');
-    expect(prisma.$queryRawUnsafe).not.toHaveBeenCalled();
+    expect(prisma.rawSystemQuery).not.toHaveBeenCalled();
     expect(cache.ping).not.toHaveBeenCalled();
     expect(queues.check).not.toHaveBeenCalled();
   });
@@ -157,7 +157,7 @@ describe('HealthController probe coalescing (Round 8)', () => {
   it('concurrent probes share one dependency-check run; later probes re-check live', async () => {
     let releaseDb: (v: unknown) => void = () => {};
     const prisma = {
-      $queryRawUnsafe: jest.fn(
+      rawSystemQuery: jest.fn(
         () => new Promise((resolve) => { releaseDb = resolve; }),
       ),
     };
@@ -174,13 +174,13 @@ describe('HealthController probe coalescing (Round 8)', () => {
     const second = controller.check();
     releaseDb([{ '?column?': 1 }]);
     await Promise.all([first, second]);
-    expect(prisma.$queryRawUnsafe).toHaveBeenCalledTimes(1);
+    expect(prisma.rawSystemQuery).toHaveBeenCalledTimes(1);
     expect(queues.check).toHaveBeenCalledTimes(1);
 
     // No result caching: a probe after completion checks again.
     const third = controller.check();
     releaseDb([{ '?column?': 1 }]);
     await third;
-    expect(prisma.$queryRawUnsafe).toHaveBeenCalledTimes(2);
+    expect(prisma.rawSystemQuery).toHaveBeenCalledTimes(2);
   });
 });
