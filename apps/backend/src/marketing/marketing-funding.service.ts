@@ -16,8 +16,15 @@ import {
   MarketingDrizzleRepository,
   marketingDrizzleRead,
 } from './marketing-drizzle.repository';
+import {
+  MarketingPinnedDrizzleRepository,
+  marketingPinned,
+} from './marketing-pinned-drizzle.repository';
 import { CreateFundingDto, PostFundingDto } from './dto/marketing.dto';
-import { MARKETING_PREPAID_ACCOUNT_CODE, MARKETING_PREPAID_ACCOUNT_NAME } from './marketing.constants';
+import {
+  MARKETING_PREPAID_ACCOUNT_CODE,
+  MARKETING_PREPAID_ACCOUNT_NAME,
+} from './marketing.constants';
 import { getTenantContext } from '../tenancy/tenant-context';
 import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 
@@ -44,9 +51,17 @@ export class MarketingFundingService {
     this.drizzleReads = database
       ? new MarketingDrizzleRepository(database)
       : undefined;
+    this.pinnedRepo = database
+      ? new MarketingPinnedDrizzleRepository(database)
+      : undefined;
   }
 
   private readonly drizzleReads?: MarketingDrizzleRepository;
+  private readonly pinnedRepo?: MarketingPinnedDrizzleRepository;
+
+  private pinned() {
+    return marketingPinned(this.pinnedRepo);
+  }
 
   /** Dual-path selection; see marketing-drizzle.repository.ts. */
   private drizzleRead() {
@@ -54,10 +69,11 @@ export class MarketingFundingService {
   }
 
   async addFunding(dto: CreateFundingDto, userId?: string) {
-    const adAccount = await this.prisma.adAccount.findFirst({
-      where: { id: dto.adAccountId },
-      include: { connection: { include: { platform: true } } },
-    });
+    const pinned = this.pinned();
+    const adAccount = await pinned.repository.adAccountWithConnection(
+      pinned.tenantId,
+      dto.adAccountId,
+    );
     if (!adAccount) throw new NotFoundException('Ad account not found');
 
     const currencyAmount = Math.round(dto.currencyAmount * 100) / 100;
@@ -75,37 +91,33 @@ export class MarketingFundingService {
       );
     }
 
-    return this.prisma.$transaction(async (tx) => {
-      const entry = await tx.marketingFundingEntry.create({
-        data: {
-          platform: adAccount.connection.platform.slug,
-          adAccountId: adAccount.id,
-          fundingType: (dto.fundingType as any) ?? 'paid',
-          fundingSource: dto.fundingSource,
-          fundingDate: new Date(dto.fundingDate),
-          currency: dto.currency ?? adAccount.currency,
-          currencyAmount,
-          baseCurrency: dto.baseCurrency ?? 'BDT',
-          baseAmount: computedBaseAmount,
-          effectiveRate,
-          reference: dto.reference,
-          remarks: dto.remarks,
-          status: 'draft',
-          createdBy: userId,
-        },
+    return pinned.repository.write(pinned.tenantId, async (tx) => {
+      const entry = await tx.create('MarketingFundingEntry', {
+        platform: adAccount.connection.platform.slug,
+        adAccountId: adAccount.id,
+        fundingType: (dto.fundingType as any) ?? 'paid',
+        fundingSource: dto.fundingSource,
+        fundingDate: new Date(dto.fundingDate),
+        currency: dto.currency ?? adAccount.currency,
+        currencyAmount,
+        baseCurrency: dto.baseCurrency ?? 'BDT',
+        baseAmount: computedBaseAmount,
+        effectiveRate,
+        reference: dto.reference,
+        remarks: dto.remarks,
+        status: 'draft',
+        createdBy: userId ?? null,
       });
 
-      await tx.marketingFundingLedger.create({
-        data: {
-          fundingEntryId: entry.id,
-          adAccountId: adAccount.id,
-          fundingType: (dto.fundingType as any) ?? 'paid',
-          receivedAmount: currencyAmount,
-          remainingAmount: currencyAmount,
-          effectiveRate,
-          consumedAmount: 0,
-          status: 'confirmed',
-        },
+      await tx.create('MarketingFundingLedger', {
+        fundingEntryId: entry.id,
+        adAccountId: adAccount.id,
+        fundingType: (dto.fundingType as any) ?? 'paid',
+        receivedAmount: currencyAmount,
+        remainingAmount: currencyAmount,
+        effectiveRate,
+        consumedAmount: 0,
+        status: 'confirmed',
       });
 
       return entry;
@@ -117,12 +129,12 @@ export class MarketingFundingService {
     const where: any = {};
     if (adAccountId) where.adAccountId = adAccountId;
     const drizzle = this.drizzleRead();
-    const { data, total } = (await drizzle.repository.fundingEntriesPage(
-          drizzle.tenantId,
-          page,
-          perPage,
-          adAccountId,
-        ));
+    const { data, total } = await drizzle.repository.fundingEntriesPage(
+      drizzle.tenantId,
+      page,
+      perPage,
+      adAccountId,
+    );
     return {
       data,
       total,
@@ -137,10 +149,12 @@ export class MarketingFundingService {
     // Packet54-G shadow (OFF): funding summary dual-read compare,
     // accounts projected to id/name; funding post/allocation/send/
     // OAuth secrets never shadowed/dual-executed.
-    
+
     const tenantId = getTenantContext()?.tenantId;
     const repo = this.drizzleReads;
-    const { rows, accounts } = (await drizzle.repository.fundingSummary(drizzle.tenantId));
+    const { rows, accounts } = await drizzle.repository.fundingSummary(
+      drizzle.tenantId,
+    );
     const accountById = new Map(accounts.map((a) => [a.id, a]));
     return rows.map((r) => ({
       adAccountId: r.adAccountId,
@@ -152,19 +166,24 @@ export class MarketingFundingService {
   }
 
   async confirm(id: string, userId?: string) {
-    const entry = await this.prisma.marketingFundingEntry.findFirst({
-      where: { id },
-    });
+    const pinned = this.pinned();
+    const entry = await pinned.repository.one(
+      pinned.tenantId,
+      'MarketingFundingEntry',
+      [['id', 'eq', id]],
+    );
     if (!entry) throw new NotFoundException('Funding entry not found');
     if (entry.status !== 'draft') {
       throw new ConflictException(
         `Cannot confirm entry in status "${entry.status}"`,
       );
     }
-    const updated = await this.prisma.marketingFundingEntry.update({
-      where: { id },
-      data: { status: 'confirmed' },
-    });
+    const updated = await pinned.repository.update(
+      pinned.tenantId,
+      'MarketingFundingEntry',
+      id,
+      { status: 'confirmed' },
+    );
     await this.audit('funding.confirm', id, userId);
     return updated;
   }
@@ -176,10 +195,11 @@ export class MarketingFundingService {
    * double-entry totals.
    */
   async post(id: string, dto: PostFundingDto, userId?: string) {
-    const entry = await this.prisma.marketingFundingEntry.findFirst({
-      where: { id },
-      include: { adAccount: true },
-    });
+    const pinned = this.pinned();
+    const entry = await pinned.repository.fundingEntryWithAdAccount(
+      pinned.tenantId,
+      id,
+    );
     if (!entry) throw new NotFoundException('Funding entry not found');
     if (entry.status !== 'confirmed') {
       throw new ConflictException(
@@ -190,13 +210,15 @@ export class MarketingFundingService {
       throw new ConflictException('Entry is already posted to accounting');
     }
 
-    const period = await this.prisma.financialPeriod.findFirst({
-      where: {
-        startDate: { lte: entry.fundingDate },
-        endDate: { gte: entry.fundingDate },
-      },
-      orderBy: { startDate: 'desc' },
-    });
+    const period = await pinned.repository.one(
+      pinned.tenantId,
+      'FinancialPeriod',
+      [
+        ['startDate', 'lte', entry.fundingDate],
+        ['endDate', 'gte', entry.fundingDate],
+      ],
+      { orderBy: [['startDate', 'desc']] },
+    );
     if (!period) {
       throw new BadRequestException(
         'No open-or-past financial period covers the funding date',
@@ -214,9 +236,11 @@ export class MarketingFundingService {
     let journalEntry: any = null;
     if (!isPromotional) {
       const marketingPrepaid = await this.ensureMarketingPrepaidAccount();
-      const fundingAccount = await this.prisma.account.findFirst({
-        where: { id: dto.fundingAccountId },
-      });
+      const fundingAccount = await pinned.repository.one(
+        pinned.tenantId,
+        'Account',
+        [['id', 'eq', dto.fundingAccountId]],
+      );
       if (!fundingAccount)
         throw new NotFoundException('Funding account not found');
       if (fundingAccount.isGroup) {
@@ -250,14 +274,16 @@ export class MarketingFundingService {
       );
     }
 
-    const updated = await this.prisma.marketingFundingEntry.update({
-      where: { id },
-      data: {
+    const updated = await pinned.repository.update(
+      pinned.tenantId,
+      'MarketingFundingEntry',
+      id,
+      {
         journalEntryId: journalEntry?.id ?? null,
         status: 'posted',
         postedAt: new Date(),
       },
-    });
+    );
     await this.audit('funding.post', id, userId, {
       entryNo: journalEntry?.entryNo ?? null,
       fundingType: entry.fundingType,
@@ -266,10 +292,11 @@ export class MarketingFundingService {
   }
 
   async archive(id: string, userId?: string) {
-    const entry = await this.prisma.marketingFundingEntry.findFirst({
-      where: { id },
-      include: { ledger: true },
-    });
+    const pinned = this.pinned();
+    const entry = await pinned.repository.fundingEntryWithLedger(
+      pinned.tenantId,
+      id,
+    );
     if (!entry) throw new NotFoundException('Funding entry not found');
     const remaining = entry.ledger.reduce(
       (sum, l) => sum + Number(l.remainingAmount),
@@ -280,44 +307,48 @@ export class MarketingFundingService {
         'Entry still has unconsumed funds — archive after it is fully consumed',
       );
     }
-    const updated = await this.prisma.marketingFundingEntry.update({
-      where: { id },
-      data: { status: 'archived' },
-    });
+    const updated = await pinned.repository.update(
+      pinned.tenantId,
+      'MarketingFundingEntry',
+      id,
+      { status: 'archived' },
+    );
     await this.audit('funding.archive', id, userId);
     return updated;
   }
 
   async remove(id: string, userId?: string) {
-    const entry = await this.prisma.marketingFundingEntry.findFirst({
-      where: { id },
-    });
+    const pinned = this.pinned();
+    const entry = await pinned.repository.one(
+      pinned.tenantId,
+      'MarketingFundingEntry',
+      [['id', 'eq', id]],
+    );
     if (!entry) throw new NotFoundException('Funding entry not found');
     if (entry.status !== 'draft') {
       throw new ConflictException('Only draft funding entries can be deleted');
     }
-    await this.prisma.marketingFundingLedger.deleteMany({
-      where: { fundingEntryId: id },
+    await pinned.repository.write(pinned.tenantId, async (tx) => {
+      await tx.deleteMany('MarketingFundingLedger', [
+        ['fundingEntryId', 'eq', id],
+      ]);
+      await tx.delete('MarketingFundingEntry', id);
     });
-    await this.prisma.marketingFundingEntry.delete({ where: { id } });
     await this.audit('funding.delete', id, userId);
     return { success: true };
   }
 
-  
-
   private async ensureMarketingPrepaidAccount() {
-    const account = await this.prisma.account.findFirst({
-      where: { code: MARKETING_PREPAID_ACCOUNT_CODE },
-    });
+    const pinned = this.pinned();
+    const account = await pinned.repository.one(pinned.tenantId, 'Account', [
+      ['code', 'eq', MARKETING_PREPAID_ACCOUNT_CODE],
+    ]);
     if (account) return account;
-    const created = await this.prisma.account.create({
-      data: {
-        code: MARKETING_PREPAID_ACCOUNT_CODE,
-        name: MARKETING_PREPAID_ACCOUNT_NAME,
-        type: 'asset',
-        isGroup: false,
-      },
+    const created = await pinned.repository.create(pinned.tenantId, 'Account', {
+      code: MARKETING_PREPAID_ACCOUNT_CODE,
+      name: MARKETING_PREPAID_ACCOUNT_NAME,
+      type: 'asset',
+      isGroup: false,
     });
     this.logger.log(
       `Created marketing prepaid account ${created.code} (${created.id})`,
@@ -331,14 +362,13 @@ export class MarketingFundingService {
     actorId?: string,
     metadata?: any,
   ) {
-    await this.prisma.marketingAuditLog.create({
-      data: {
-        action,
-        entityType: 'funding',
-        entityId,
-        actorId,
-        metadata: metadata ?? {},
-      },
+    const pinned = this.pinned();
+    await pinned.repository.audit(pinned.tenantId, {
+      action,
+      entityType: 'funding',
+      entityId,
+      actorId,
+      metadata: metadata ?? {},
     });
   }
 }

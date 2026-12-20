@@ -1,4 +1,10 @@
-import { Inject, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
+import {
+  Inject,
+  Injectable,
+  Logger,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { MarketingConnectionsService } from './marketing-connections.service';
 import { MarketingConsumptionService } from './marketing-consumption.service';
@@ -23,6 +29,12 @@ import {
   hasAttributionFeature,
 } from './marketing-attribution-features';
 import type { LevelInsightRow } from './ad-provider.adapter';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  MarketingPinnedDrizzleRepository,
+  marketingPinned,
+} from './marketing-pinned-drizzle.repository';
 
 export interface MarketingSyncResult {
   adAccountId: string;
@@ -53,7 +65,18 @@ export class MarketingSyncService {
     @Optional() private oauthApps?: MarketingOAuthAppsClient,
     // Per-provider micro add-on gate; global TenancyModule in the app.
     @Optional() private entitlements?: TenantEntitlementsService,
-  ) {}
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+  ) {
+    this.pinnedRepo = database
+      ? new MarketingPinnedDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly pinnedRepo?: MarketingPinnedDrizzleRepository;
+
+  private pinned() {
+    return marketingPinned(this.pinnedRepo);
+  }
 
   private providerFor(slug: string): AdProviderAdapter {
     // In the app the factory is always present and dispatches strictly
@@ -64,9 +87,12 @@ export class MarketingSyncService {
   }
 
   async syncAll(forceInsights = false) {
-    const accounts = await this.prisma.adAccount.findMany({
-      where: { isActive: true },
-    });
+    const pinned = this.pinned();
+    const accounts = await pinned.repository.many(
+      pinned.tenantId,
+      'AdAccount',
+      [['isActive', 'eq', true]],
+    );
     const results: MarketingSyncResult[] = [];
     for (const account of accounts) {
       results.push(await this.syncAdAccount(account.id, forceInsights));
@@ -93,10 +119,11 @@ export class MarketingSyncService {
     adAccountId: string,
     forceInsights: boolean,
   ): Promise<MarketingSyncResult> {
-    const adAccount = await this.prisma.adAccount.findFirst({
-      where: { id: adAccountId },
-      include: { connection: { include: { platform: true } } },
-    });
+    const pinned = this.pinned();
+    const adAccount = await pinned.repository.adAccountWithConnection(
+      pinned.tenantId,
+      adAccountId,
+    );
     if (!adAccount) throw new NotFoundException('Ad account not found');
     if (adAccount.connection.status !== 'connected') {
       throw new Error('Connection is not connected');
@@ -135,17 +162,19 @@ export class MarketingSyncService {
     }
     const provider = this.providerFor(providerSlug);
     const mark = (stage: string, progressPct: number) =>
-      this.prisma.marketingSyncStatus.upsert({
-        where: { adAccountId },
-        update: { stage, progressPct, status: 'running', lastError: null, updatedAt: new Date() },
-        create: {
+      pinned.repository.upsert(
+        pinned.tenantId,
+        'MarketingSyncStatus',
+        ['adAccountId'],
+        {
           adAccountId,
           provider: providerSlug,
           stage,
           status: 'running',
           progressPct,
         },
-      });
+        { stage, progressPct, status: 'running', lastError: null },
+      );
 
     try {
       // ── Campaigns ──────────────────────────────────────────────────
@@ -165,51 +194,80 @@ export class MarketingSyncService {
       let updated = 0;
 
       for (const c of campaigns) {
-        const existing = await this.prisma.marketingCampaign.findFirst({
-          where: { providerCampaignId: c.providerCampaignId },
-        });
+        const existing = await pinned.repository.one(
+          pinned.tenantId,
+          'MarketingCampaign',
+          [['providerCampaignId', 'eq', c.providerCampaignId]],
+        );
         if (existing) {
           updated++;
-          await this.prisma.marketingCampaign.update({
-            where: { id: existing.id },
-            data: this.campaignData(c),
+          await pinned.repository.update(
+            pinned.tenantId,
+            'MarketingCampaign',
+            existing.id,
+            this.campaignData(c),
+          );
+          campaignMap.set(c.providerCampaignId, {
+            id: existing.id,
+            adAccountId: existing.adAccountId,
           });
-          campaignMap.set(c.providerCampaignId, { id: existing.id, adAccountId: existing.adAccountId });
         } else {
           imported++;
-          const created = await this.prisma.marketingCampaign.create({
-            data: {
+          const created = await pinned.repository.create(
+            pinned.tenantId,
+            'MarketingCampaign',
+            {
               adAccountId,
               providerCampaignId: c.providerCampaignId,
               ...this.campaignData(c),
             },
+          );
+          campaignMap.set(c.providerCampaignId, {
+            id: created.id,
+            adAccountId,
           });
-          campaignMap.set(c.providerCampaignId, { id: created.id, adAccountId });
         }
       }
 
       // Mark campaigns deleted from provider
-      const ownedCampaignIds =
-        await this.prisma.marketingCampaign.findMany({
-          where: { adAccountId, deletedFromProvider: false },
-          select: { id: true, providerCampaignId: true },
-        });
+      const ownedCampaignIds = await pinned.repository.many(
+        pinned.tenantId,
+        'MarketingCampaign',
+        [
+          ['adAccountId', 'eq', adAccountId],
+          ['deletedFromProvider', 'eq', false],
+        ],
+        { select: ['id', 'providerCampaignId'] },
+      );
       const seen = new Set(campaigns.map((c) => c.providerCampaignId));
       for (const oc of ownedCampaignIds) {
-        if (!seen.has(oc.providerCampaignId) && !oc.providerCampaignId.includes('manual_')) {
-          await this.prisma.marketingCampaign.update({
-            where: { id: oc.id },
-            data: { deletedFromProvider: true, isArchived: true },
-          });
+        if (
+          !seen.has(oc.providerCampaignId) &&
+          !oc.providerCampaignId.includes('manual_')
+        ) {
+          await pinned.repository.update(
+            pinned.tenantId,
+            'MarketingCampaign',
+            oc.id,
+            { deletedFromProvider: true, isArchived: true },
+          );
         }
       }
 
       // ── Ad Sets ────────────────────────────────────────────────────
-      await this.prisma.marketingSyncStatus.upsert({
-        where: { adAccountId },
-        update: { stage: 'adsets', progressPct: 30 },
-        create: { adAccountId, provider: providerSlug, stage: 'adsets', status: 'running', progressPct: 30 },
-      });
+      await pinned.repository.upsert(
+        pinned.tenantId,
+        'MarketingSyncStatus',
+        ['adAccountId'],
+        {
+          adAccountId,
+          provider: providerSlug,
+          stage: 'adsets',
+          status: 'running',
+          progressPct: 30,
+        },
+        { stage: 'adsets', progressPct: 30 },
+      );
       const adSets = await provider.withTokenRefresh(
         adAccount.connection,
         (c) => this.connections.getDecryptedToken(c),
@@ -220,35 +278,49 @@ export class MarketingSyncService {
       for (const s of adSets) {
         const target = campaignMap.get(s.providerCampaignId);
         if (!target) continue;
-        const existing = await this.prisma.marketingAdSet.findFirst({
-          where: { providerAdSetId: s.providerAdSetId },
-        });
+        const existing = await pinned.repository.one(
+          pinned.tenantId,
+          'MarketingAdSet',
+          [['providerAdSetId', 'eq', s.providerAdSetId]],
+        );
         if (existing) {
           updated++;
-          await this.prisma.marketingAdSet.update({
-            where: { id: existing.id },
-            data: this.adSetData(s, target.id),
-          });
+          await pinned.repository.update(
+            pinned.tenantId,
+            'MarketingAdSet',
+            existing.id,
+            this.adSetData(s, target.id),
+          );
           adSetMap.set(s.providerAdSetId, existing.id);
         } else {
           imported++;
-          const created = await this.prisma.marketingAdSet.create({
-            data: {
+          const created = await pinned.repository.create(
+            pinned.tenantId,
+            'MarketingAdSet',
+            {
               campaignId: target.id,
               providerAdSetId: s.providerAdSetId,
               ...this.adSetData(s, target.id),
             },
-          });
+          );
           adSetMap.set(s.providerAdSetId, created.id);
         }
       }
 
       // ── Ads ────────────────────────────────────────────────────────
-      await this.prisma.marketingSyncStatus.upsert({
-        where: { adAccountId },
-        update: { stage: 'ads', progressPct: 45 },
-        create: { adAccountId, provider: providerSlug, stage: 'ads', status: 'running', progressPct: 45 },
-      });
+      await pinned.repository.upsert(
+        pinned.tenantId,
+        'MarketingSyncStatus',
+        ['adAccountId'],
+        {
+          adAccountId,
+          provider: providerSlug,
+          stage: 'ads',
+          status: 'running',
+          progressPct: 45,
+        },
+        { stage: 'ads', progressPct: 45 },
+      );
       const ads = await provider.withTokenRefresh(
         adAccount.connection,
         (c) => this.connections.getDecryptedToken(c),
@@ -259,35 +331,49 @@ export class MarketingSyncService {
       for (const ad of ads) {
         const targetSetId = adSetMap.get(ad.providerAdSetId);
         if (!targetSetId) continue;
-        const existing = await this.prisma.marketingAd.findFirst({
-          where: { providerAdId: ad.providerAdId },
-        });
+        const existing = await pinned.repository.one(
+          pinned.tenantId,
+          'MarketingAd',
+          [['providerAdId', 'eq', ad.providerAdId]],
+        );
         if (existing) {
           updated++;
-          await this.prisma.marketingAd.update({
-            where: { id: existing.id },
-            data: this.adData(ad, targetSetId),
-          });
+          await pinned.repository.update(
+            pinned.tenantId,
+            'MarketingAd',
+            existing.id,
+            this.adData(ad, targetSetId),
+          );
           adMap.set(ad.providerAdId, existing.id);
         } else {
           imported++;
-          const createdAd = await this.prisma.marketingAd.create({
-            data: {
+          const createdAd = await pinned.repository.create(
+            pinned.tenantId,
+            'MarketingAd',
+            {
               adSetId: targetSetId,
               providerAdId: ad.providerAdId,
               ...this.adData(ad, targetSetId),
             },
-          });
+          );
           adMap.set(ad.providerAdId, createdAd.id);
         }
       }
 
       // ── Insights ───────────────────────────────────────────────────
-      await this.prisma.marketingSyncStatus.upsert({
-        where: { adAccountId },
-        update: { stage: 'insights', progressPct: 60 },
-        create: { adAccountId, provider: providerSlug, stage: 'insights', status: 'running', progressPct: 60 },
-      });
+      await pinned.repository.upsert(
+        pinned.tenantId,
+        'MarketingSyncStatus',
+        ['adAccountId'],
+        {
+          adAccountId,
+          provider: providerSlug,
+          stage: 'insights',
+          status: 'running',
+          progressPct: 60,
+        },
+        { stage: 'insights', progressPct: 60 },
+      );
 
       const until = new Date();
       const lastSync = adAccount.lastSyncAt;
@@ -310,17 +396,28 @@ export class MarketingSyncService {
           adAccount.connection,
           (c) => this.connections.getDecryptedToken(c),
           (id) => this.connections.refreshLongLivedToken(id),
-          (t) => provider.fetchInsights(t, adAccount.providerAccountId, { since: sinceStr, until: untilStr }),
+          (t) =>
+            provider.fetchInsights(t, adAccount.providerAccountId, {
+              since: sinceStr,
+              until: untilStr,
+            }),
         );
       } catch (err) {
         const translated = err instanceof ProviderError ? err : undefined;
         const category = translated?.category ?? ProviderErrorCategory.UNKNOWN;
         // Rate limits and temporary failures are non-fatal for insights
-        if (category === ProviderErrorCategory.RATE_LIMITED || category === ProviderErrorCategory.TEMPORARY_FAILURE) {
-          this.logger.warn(`Insights fetch non-fatal for ${adAccountId}: ${translated?.message ?? err}`);
+        if (
+          category === ProviderErrorCategory.RATE_LIMITED ||
+          category === ProviderErrorCategory.TEMPORARY_FAILURE
+        ) {
+          this.logger.warn(
+            `Insights fetch non-fatal for ${adAccountId}: ${translated?.message ?? err}`,
+          );
         } else if (category === ProviderErrorCategory.AUTHENTICATION_FAILED) {
           // Token expired — already retried via withTokenRefresh; if still failing, skip insights
-          this.logger.warn(`Insights fetch skipped (auth) for ${adAccountId}: ${translated?.message}`);
+          this.logger.warn(
+            `Insights fetch skipped (auth) for ${adAccountId}: ${translated?.message}`,
+          );
         } else {
           throw err;
         }
@@ -344,46 +441,75 @@ export class MarketingSyncService {
       await this.allocation.runCampaignSpendAllocations();
 
       await mark('done', 100);
-      await this.prisma.adAccount.update({
-        where: { id: adAccountId },
-        data: { lastSyncAt: new Date(), lastError: null },
-      });
-      await this.prisma.marketingSyncStatus.upsert({
-        where: { adAccountId },
-        update: { status: 'idle', lastRunAt: new Date(), lastSuccessAt: new Date(), lastError: null, recordsImported: imported, recordsUpdated: updated, progressPct: 100 },
-        create: { adAccountId, provider: providerSlug, status: 'idle', lastRunAt: new Date(), lastSuccessAt: new Date(), recordsImported: imported, recordsUpdated: updated },
-      });
-      await this.prisma.marketingAuditLog.create({
-        data: {
-          action: 'sync.complete',
-          entityType: 'ad_account',
-          entityId: adAccountId,
-          metadata: { imported, updated, spend: totalSpend },
+      await pinned.repository.update(
+        pinned.tenantId,
+        'AdAccount',
+        adAccountId,
+        {
+          lastSyncAt: new Date(),
+          lastError: null,
         },
+      );
+      await pinned.repository.upsert(
+        pinned.tenantId,
+        'MarketingSyncStatus',
+        ['adAccountId'],
+        {
+          adAccountId,
+          provider: providerSlug,
+          status: 'idle',
+          lastRunAt: new Date(),
+          lastSuccessAt: new Date(),
+          recordsImported: imported,
+          recordsUpdated: updated,
+        },
+        {
+          status: 'idle',
+          lastRunAt: new Date(),
+          lastSuccessAt: new Date(),
+          lastError: null,
+          recordsImported: imported,
+          recordsUpdated: updated,
+          progressPct: 100,
+        },
+      );
+      await pinned.repository.audit(pinned.tenantId, {
+        action: 'sync.complete',
+        entityType: 'ad_account',
+        entityId: adAccountId,
+        metadata: { imported, updated, spend: totalSpend },
       });
 
       return { adAccountId, imported, updated, totalSpend, skipped: false };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      this.logger.error(
-        `Marketing sync failed for ${adAccountId}: ${message}`,
-      );
-      const status = (err instanceof ProviderError && err.category === ProviderErrorCategory.AUTHENTICATION_FAILED)
-        ? 'error' : 'error';
-      await this.prisma.marketingSyncStatus.upsert({
-        where: { adAccountId },
-        update: {
-          status,
+      this.logger.error(`Marketing sync failed for ${adAccountId}: ${message}`);
+      const status =
+        err instanceof ProviderError &&
+        err.category === ProviderErrorCategory.AUTHENTICATION_FAILED
+          ? 'error'
+          : 'error';
+      await pinned.repository.upsert(
+        pinned.tenantId,
+        'MarketingSyncStatus',
+        ['adAccountId'],
+        {
+          adAccountId,
+          provider: providerSlug,
+          status: 'error',
           lastError: message,
           lastRunAt: new Date(),
-          updatedAt: new Date(),
         },
-        create: { adAccountId, provider: providerSlug, status: 'error', lastError: message, lastRunAt: new Date() },
-      });
-      await this.prisma.adAccount.update({
-        where: { id: adAccountId },
-        data: { lastError: message },
-      });
+        { status, lastError: message, lastRunAt: new Date() },
+      );
+      await pinned.repository.update(
+        pinned.tenantId,
+        'AdAccount',
+        adAccountId,
+        {
+          lastError: message,
+        },
+      );
       throw err;
     }
   }
@@ -448,7 +574,9 @@ export class MarketingSyncService {
       level: 'adset' | 'ad',
     ): Promise<LevelInsightRow[]> => {
       const fn =
-        level === 'adset' ? provider.fetchAdSetInsights : provider.fetchAdInsights;
+        level === 'adset'
+          ? provider.fetchAdSetInsights
+          : provider.fetchAdInsights;
       if (!fn) return [];
       return provider.withTokenRefresh(
         adAccount.connection,
@@ -467,22 +595,28 @@ export class MarketingSyncService {
         if (!adSetId) continue;
         const date = new Date(`${row.date}T00:00:00Z`);
         const data = this.levelInsightData(row);
-        await this.prisma.marketingAdSetInsight.upsert({
-          where: { adSetId_date: { adSetId, date } },
-          update: data,
-          create: { adSetId, date, ...data },
-        });
+        const pinned = this.pinned();
+        await pinned.repository.upsert(
+          pinned.tenantId,
+          'MarketingAdSetInsight',
+          ['adSetId', 'date'],
+          { adSetId, date, ...data },
+          data,
+        );
       }
       for (const row of await fetchLevel('ad')) {
         const adId = adMap.get(row.entityId);
         if (!adId) continue;
         const date = new Date(`${row.date}T00:00:00Z`);
         const data = this.levelInsightData(row);
-        await this.prisma.marketingAdInsight.upsert({
-          where: { adId_date: { adId, date } },
-          update: data,
-          create: { adId, date, ...data },
-        });
+        const pinned = this.pinned();
+        await pinned.repository.upsert(
+          pinned.tenantId,
+          'MarketingAdInsight',
+          ['adId', 'date'],
+          { adId, date, ...data },
+          data,
+        );
       }
     } catch (err) {
       this.logger.warn(
@@ -513,7 +647,11 @@ export class MarketingSyncService {
     rows: InsightRow[],
   ): Promise<number> {
     let totalSpend = 0;
-    const spendEntries: Array<{ campaignId: string; spend: number; date: Date }> = [];
+    const spendEntries: Array<{
+      campaignId: string;
+      spend: number;
+      date: Date;
+    }> = [];
 
     for (const row of rows) {
       const target = campaignMap.get(row.campaignId);
@@ -534,11 +672,14 @@ export class MarketingSyncService {
         frequency: row.frequency || null,
         syncedAt: new Date(),
       };
-      await this.prisma.marketingCampaignInsight.upsert({
-        where: { campaignId_date: { campaignId: target.id, date } },
-        update: data,
-        create: { campaignId: target.id, date, ...data },
-      });
+      const pinned = this.pinned();
+      await pinned.repository.upsert(
+        pinned.tenantId,
+        'MarketingCampaignInsight',
+        ['campaignId', 'date'],
+        { campaignId: target.id, date, ...data },
+        data,
+      );
       if (row.spend > 0) {
         spendEntries.push({
           campaignId: target.id,

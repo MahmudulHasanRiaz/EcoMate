@@ -14,6 +14,10 @@ import {
   MarketingDrizzleRepository,
   marketingDrizzleRead,
 } from './marketing-drizzle.repository';
+import {
+  MarketingPinnedDrizzleRepository,
+  marketingPinned,
+} from './marketing-pinned-drizzle.repository';
 
 @Injectable()
 export class MarketingAnalysisService {
@@ -33,9 +37,17 @@ export class MarketingAnalysisService {
     this.drizzleReads = database
       ? new MarketingDrizzleRepository(database)
       : undefined;
+    this.pinnedRepo = database
+      ? new MarketingPinnedDrizzleRepository(database)
+      : undefined;
   }
 
   private readonly drizzleReads?: MarketingDrizzleRepository;
+  private readonly pinnedRepo?: MarketingPinnedDrizzleRepository;
+
+  private pinned() {
+    return marketingPinned(this.pinnedRepo);
+  }
 
   /** Dual-path selection; see marketing-drizzle.repository.ts. */
   private drizzleRead() {
@@ -61,7 +73,11 @@ export class MarketingAnalysisService {
     const { from, to } = this.range(fromDate, toDate);
 
     const drizzle = this.drizzleRead();
-    const { spend, orderAgg, allocationStats } = (await drizzle.repository.kpis(drizzle.tenantId, from, to));
+    const { spend, orderAgg, allocationStats } = await drizzle.repository.kpis(
+      drizzle.tenantId,
+      from,
+      to,
+    );
 
     const platformSpend = Number(spend._sum.spend ?? 0);
     const platformPurchases = Number(spend._sum.purchases ?? 0);
@@ -117,49 +133,16 @@ export class MarketingAnalysisService {
     const { from, to } = this.range(fromDate, toDate);
 
     const drizzle = this.drizzleRead();
-    const perf = (await drizzle.repository.campaignPerformance(
-          drizzle.tenantId,
-          campaignId,
-          from,
-          to,
-        ));
-    const campaign = perf
-      ? perf.campaign
-      : await this.prisma.marketingCampaign.findFirst({
-          where: { id: campaignId },
-          select: { id: true, name: true, status: true },
-        });
+    const perf = await drizzle.repository.campaignPerformance(
+      drizzle.tenantId,
+      campaignId,
+      from,
+      to,
+    );
+    const campaign = perf.campaign;
     if (!campaign) throw new NotFoundException('Campaign not found');
 
-    const { insights, consumptions, attributions } =
-      perf ??
-      (await (async () => {
-        const [insights, consumptions, attributions] = await Promise.all([
-          this.prisma.marketingCampaignInsight.aggregate({
-            _sum: {
-              spend: true,
-              impressions: true,
-              clicks: true,
-              purchases: true,
-              purchaseValue: true,
-            },
-            where: { campaignId, date: { gte: from, lte: to } },
-          }),
-          this.prisma.marketingConsumption.aggregate({
-            _sum: { calculatedCost: true, consumedAmount: true },
-            where: { campaignId, spendDate: { gte: from, lte: to } },
-          }),
-          this.prisma.order.aggregate({
-            where: {
-              createdAt: { gte: from, lte: to },
-              orderAttribution: { is: { campaignId } },
-            },
-            _count: true,
-            _sum: { total: true },
-          }),
-        ]);
-        return { insights, consumptions, attributions };
-      })());
+    const { insights, consumptions, attributions } = perf;
 
     const spend = Number(insights._sum.spend ?? 0);
     const spendCost = Number(consumptions._sum.calculatedCost ?? 0);
@@ -233,7 +216,11 @@ export class MarketingAnalysisService {
     const prevFrom = new Date(prevTo.getTime() - lengthMs);
 
     const drizzle = this.drizzleRead();
-    const rows = (await drizzle.repository.dailySummaries(drizzle.tenantId, prevFrom, to));
+    const rows = await drizzle.repository.dailySummaries(
+      drizzle.tenantId,
+      prevFrom,
+      to,
+    );
 
     const seg = (dateFrom: Date, dateTo: Date) => {
       const inRange = rows.filter(
@@ -409,7 +396,8 @@ export class MarketingAnalysisService {
     const { from, to } = this.range(fromDate, toDate);
 
     const drizzle = this.drizzleRead();
-    const { revenueRows, marketingCostStat, platformSpend } = (await drizzle.repository.profitability(drizzle.tenantId, from, to));
+    const { revenueRows, marketingCostStat, platformSpend } =
+      await drizzle.repository.profitability(drizzle.tenantId, from, to);
 
     const storeRevenue = Number(revenueRows._sum.total ?? 0);
     const cost = Number(marketingCostStat._sum.allocatedCost ?? 0);
@@ -459,28 +447,14 @@ export class MarketingAnalysisService {
     // Reads happen BEFORE the delete, and delete+insert run in one
     // transaction, so a failed rebuild no longer leaves the window
     // with its summaries deleted.
-    const [campaigns, insightRows, attributionRows, allocationRows] =
-      await Promise.all([
-        this.prisma.marketingCampaign.findMany({
-          select: { id: true, adAccountId: true },
-        }),
-        this.prisma.marketingCampaignInsight.groupBy({
-          by: ['campaignId', 'date'],
-          _sum: { spend: true, purchases: true, purchaseValue: true },
-          where: { date: { gte: start, lte: end } },
-        }),
-        this.prisma.orderAttribution.findMany({
-          where: {
-            campaignId: { not: null },
-            order: { createdAt: { gte: start, lt: endExclusive } },
-          },
-          select: { order: { select: { total: true, createdAt: true } } },
-        }),
-        this.prisma.marketingCostAllocation.findMany({
-          where: { calculatedAt: { gte: start, lt: endExclusive } },
-          select: { campaignId: true, allocatedCost: true, calculatedAt: true },
-        }),
-      ]);
+    const pinned = this.pinned();
+    const { campaigns, insightRows, attributionRows, allocationRows } =
+      await pinned.repository.recalcInputs(
+        pinned.tenantId,
+        start,
+        end,
+        endExclusive,
+      );
     const accountByCampaign = new Map(
       campaigns.map((c) => [c.id, c.adAccountId]),
     );
@@ -558,14 +532,12 @@ export class MarketingAnalysisService {
       }
     }
 
-    await this.prisma.$transaction(async (tx) => {
-      await tx.marketingDailySummary.deleteMany({
-        where: { date: { gte: start, lte: end } },
-      });
-      if (rows.length > 0) {
-        await tx.marketingDailySummary.createMany({ data: rows });
-      }
-    });
+    await pinned.repository.replaceDailySummaries(
+      pinned.tenantId,
+      start,
+      end,
+      rows,
+    );
 
     return { rebuilt: rows.length, from: start, to: end };
   }
@@ -573,11 +545,11 @@ export class MarketingAnalysisService {
   async fundingPnL(fromDate?: string, toDate?: string) {
     const { from, to } = this.range(fromDate, toDate);
     const drizzle = this.drizzleRead();
-    const entries = (await drizzle.repository.fundingJournalEntries(
-          drizzle.tenantId,
-          from,
-          to,
-        ));
+    const entries = await drizzle.repository.fundingJournalEntries(
+      drizzle.tenantId,
+      from,
+      to,
+    );
     return {
       entries: entries.map((e) => ({
         id: e.id,
@@ -598,7 +570,8 @@ export class MarketingAnalysisService {
     const { from, to } = this.range(fromDate, toDate);
 
     const drizzle = this.drizzleRead();
-    const { attributions, allocations, purchases } = (await drizzle.repository.intelligence(drizzle.tenantId, from, to));
+    const { attributions, allocations, purchases } =
+      await drizzle.repository.intelligence(drizzle.tenantId, from, to);
 
     const dayKey = (d: Date) => d.toISOString().slice(0, 10);
     const days: string[] = [];

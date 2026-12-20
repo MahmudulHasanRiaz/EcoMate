@@ -1,4 +1,3 @@
-import { tenantCompound } from '../tenancy/tenant-context';
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { DATABASE_SERVICE } from '../database/database.module';
@@ -8,6 +7,10 @@ import {
   MarketingDrizzleRepository,
   marketingDrizzleRead,
 } from './marketing-drizzle.repository';
+import {
+  MarketingPinnedDrizzleRepository,
+  marketingPinned,
+} from './marketing-pinned-drizzle.repository';
 
 @Injectable()
 export class MarketingSnapshotService {
@@ -26,9 +29,17 @@ export class MarketingSnapshotService {
     this.drizzleReads = database
       ? new MarketingDrizzleRepository(database)
       : undefined;
+    this.pinnedRepo = database
+      ? new MarketingPinnedDrizzleRepository(database)
+      : undefined;
   }
 
   private readonly drizzleReads?: MarketingDrizzleRepository;
+  private readonly pinnedRepo?: MarketingPinnedDrizzleRepository;
+
+  private pinned() {
+    return marketingPinned(this.pinnedRepo);
+  }
 
   /** Dual-path selection; see marketing-drizzle.repository.ts. */
   private drizzleRead() {
@@ -70,23 +81,12 @@ export class MarketingSnapshotService {
       const dayEnd = new Date(day);
       dayEnd.setUTCDate(dayEnd.getUTCDate() + 1);
 
-      const allocations = await this.prisma.marketingCostAllocation.findMany({
-        where: { calculatedAt: { gte: day, lt: dayEnd } },
-        include: {
-          productCosts: {
-            include: {
-              orderItem: {
-                select: {
-                  productId: true,
-                  orderId: true,
-                  price: true,
-                  quantity: true,
-                },
-              },
-            },
-          },
-        },
-      });
+      const pinned = this.pinned();
+      const allocations = await pinned.repository.snapshotAllocations(
+        pinned.tenantId,
+        day,
+        dayEnd,
+      );
 
       const perProduct = new Map<
         string,
@@ -123,19 +123,12 @@ export class MarketingSnapshotService {
       for (const [productId, s] of perProduct) {
         const revenue = Math.round(s.revenue * 100) / 100;
         const cost = Math.round(s.cost * 100) / 100;
-        await this.prisma.marketingDailyProductCost.upsert({
-          where: {
-            tenantId_productId_date: tenantCompound({ productId, date: day }),
-          },
-          update: {
-            spend: Math.round(s.spend * 10000) / 10000,
-            revenue,
-            cost,
-            profit: Math.round((revenue - cost) * 100) / 100,
-            orders: s.orders.size,
-            quantity: s.quantity,
-          },
-          create: {
+        const pinnedDay = this.pinned();
+        await pinnedDay.repository.upsert(
+          pinnedDay.tenantId,
+          'MarketingDailyProductCost',
+          ['tenantId', 'productId', 'date'],
+          {
             productId,
             date: day,
             spend: Math.round(s.spend * 10000) / 10000,
@@ -145,7 +138,15 @@ export class MarketingSnapshotService {
             orders: s.orders.size,
             quantity: s.quantity,
           },
-        });
+          {
+            spend: Math.round(s.spend * 10000) / 10000,
+            revenue,
+            cost,
+            profit: Math.round((revenue - cost) * 100) / 100,
+            orders: s.orders.size,
+            quantity: s.quantity,
+          },
+        );
         rebuilt += 1;
       }
     }
@@ -161,7 +162,11 @@ export class MarketingSnapshotService {
     const { from, to } = this.range(fromDate, toDate);
 
     const drizzle = this.drizzleRead();
-    const rows = (await drizzle.repository.productSnapshotRows(drizzle.tenantId, from, to));
+    const rows = await drizzle.repository.productSnapshotRows(
+      drizzle.tenantId,
+      from,
+      to,
+    );
 
     const byProduct = new Map<
       string,

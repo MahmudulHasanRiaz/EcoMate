@@ -23,6 +23,10 @@ import { timingSafeEqual } from 'crypto';
 import { Public } from '../common/decorators/public.decorator';
 import { RateLimitPolicy } from '../common/rate-limit/rate-limit-policy.decorator';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  MarketingPinnedDrizzleRepository,
+  marketingPinned,
+} from './marketing-pinned-drizzle.repository';
 import { enqueueMarketingSync } from './marketing-sync.processor';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
@@ -74,6 +78,15 @@ export class MarketingWebhooksController {
     this.drizzleSecret = database
       ? new MarketingSecretDrizzleRepository(database)
       : undefined;
+    this.pinnedRepo = database
+      ? new MarketingPinnedDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly pinnedRepo?: MarketingPinnedDrizzleRepository;
+
+  private pinned() {
+    return marketingPinned(this.pinnedRepo);
   }
 
   private drizzle() {
@@ -88,11 +101,11 @@ export class MarketingWebhooksController {
     @Query('hub.challenge') challenge?: string,
   ) {
     const selected = this.drizzle();
-    const tokenOk = (await selected.repository.verifyTokenMatches(
-          selected.tenantId,
-          WEBHOOK_VERIFY_TOKEN_SETTING,
-          token,
-        ));
+    const tokenOk = await selected.repository.verifyTokenMatches(
+      selected.tenantId,
+      WEBHOOK_VERIFY_TOKEN_SETTING,
+      token,
+    );
     if (mode === 'subscribe' && tokenOk) {
       return challenge;
     }
@@ -115,12 +128,12 @@ export class MarketingWebhooksController {
         ? signature.slice('sha256='.length)
         : '';
     const selected = this.drizzle();
-    const signatureOk = (await selected.repository.signatureMatches(
-          selected.tenantId,
-          WEBHOOK_APP_SECRET_SETTING,
-          raw,
-          provided,
-        ));
+    const signatureOk = await selected.repository.signatureMatches(
+      selected.tenantId,
+      WEBHOOK_APP_SECRET_SETTING,
+      raw,
+      provided,
+    );
     if (!signatureOk) {
       throw new UnauthorizedException('Invalid signature');
     }
@@ -129,17 +142,12 @@ export class MarketingWebhooksController {
     // or force a sync per replay. Identical payload for the same
     // object within 10 minutes is acknowledged without re-processing.
     {
-      const recent = await this.prisma.marketingRawPayload.findMany({
-        where: {
-          provider: 'facebook',
-          endpoint: 'webhook',
-          objectId: typeof payload?.id === 'string' ? payload.id : null,
-          receivedAt: { gte: new Date(Date.now() - 10 * 60_000) },
-        },
-        orderBy: { receivedAt: 'desc' },
-        take: 20,
-        select: { payloadJson: true },
-      });
+      const pinned = this.pinned();
+      const recent = await pinned.repository.recentRawPayloads(
+        pinned.tenantId,
+        typeof payload?.id === 'string' ? payload.id : null,
+        new Date(Date.now() - 10 * 60_000),
+      );
       const fingerprint = JSON.stringify(payload);
       if (
         recent.some((row) => JSON.stringify(row.payloadJson) === fingerprint)

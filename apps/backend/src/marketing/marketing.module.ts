@@ -43,6 +43,13 @@ import {
   SYNC_INTERVAL_SETTING,
 } from './marketing.constants';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  MarketingPinnedDrizzleRepository,
+  marketingPinnedOptional,
+} from './marketing-pinned-drizzle.repository';
+import { Inject, Optional } from '@nestjs/common';
 import { EncryptionService } from '../common/utils/encryption';
 import { Logger } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
@@ -116,11 +123,18 @@ import { processorsEnabled, schedulersEnabled } from '../common/worker-mode';
 export class MarketingModule implements OnApplicationBootstrap {
   private readonly logger = new Logger(MarketingModule.name);
 
+  private readonly pinnedRepo?: MarketingPinnedDrizzleRepository;
+
   constructor(
     @InjectQueue(MARKETING_QUEUE) private marketingQueue: Queue,
     private prisma: PrismaService,
     private platforms: MarketingPlatformsService,
-  ) {}
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+  ) {
+    this.pinnedRepo = database
+      ? new MarketingPinnedDrizzleRepository(database)
+      : undefined;
+  }
 
   async onApplicationBootstrap() {
     try {
@@ -137,11 +151,19 @@ export class MarketingModule implements OnApplicationBootstrap {
         return;
       }
 
-      const setting = await this.prisma.systemSetting.findFirst({
-        where: { key: SYNC_INTERVAL_SETTING },
-      });
-      const hours = setting?.value
-        ? parseInt(setting.value, 10)
+      // Context-less bootstrap: no tenant is resolved yet, so
+      // this reads the setting only when a tenant context
+      // exists and otherwise uses the default interval (the
+      // old Prisma leg likewise resolved no tenant row here).
+      const pinned = marketingPinnedOptional(this.pinnedRepo);
+      const settingValue = pinned
+        ? await pinned.repository.systemSettingValue(
+            pinned.tenantId,
+            SYNC_INTERVAL_SETTING,
+          )
+        : null;
+      const hours = settingValue
+        ? parseInt(settingValue, 10)
         : DEFAULT_SYNC_INTERVAL_HOURS;
       const intervalMs =
         Math.max(1, isNaN(hours) ? DEFAULT_SYNC_INTERVAL_HOURS : hours) *

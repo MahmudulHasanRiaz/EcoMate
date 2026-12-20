@@ -15,12 +15,16 @@ import {
   MarketingDrizzleRepository,
   marketingDrizzleRead,
 } from './marketing-drizzle.repository';
-import { AccountingService } from '../accounting/accounting.service';
 import {
-  MarketingPaymentStatus,
-  Prisma,
-} from '@prisma/client';
-import { MARKETING_PAYABLE_ACCOUNT_CODE, MARKETING_PAYABLE_ACCOUNT_NAME } from './marketing.constants';
+  MarketingPinnedDrizzleRepository,
+  marketingPinned,
+} from './marketing-pinned-drizzle.repository';
+import { AccountingService } from '../accounting/accounting.service';
+import type { MarketingPaymentStatus } from '@prisma/client';
+import {
+  MARKETING_PAYABLE_ACCOUNT_CODE,
+  MARKETING_PAYABLE_ACCOUNT_NAME,
+} from './marketing.constants';
 
 export interface CreatePaymentDto {
   adAccountId: string;
@@ -58,9 +62,17 @@ export class MarketingPaymentService {
     this.drizzleReads = database
       ? new MarketingDrizzleRepository(database)
       : undefined;
+    this.pinnedRepo = database
+      ? new MarketingPinnedDrizzleRepository(database)
+      : undefined;
   }
 
   private readonly drizzleReads?: MarketingDrizzleRepository;
+  private readonly pinnedRepo?: MarketingPinnedDrizzleRepository;
+
+  private pinned() {
+    return marketingPinned(this.pinnedRepo);
+  }
 
   private drizzleRead() {
     return marketingDrizzleRead(this.flags, this.drizzleReads);
@@ -71,15 +83,20 @@ export class MarketingPaymentService {
    * The effective rate is derived automatically.
    */
   async createPayment(dto: CreatePaymentDto, userId?: string) {
-    const adAccount = await this.prisma.adAccount.findFirst({
-      where: { id: dto.adAccountId },
-    });
+    const pinned = this.pinned();
+    const adAccount = await pinned.repository.one(
+      pinned.tenantId,
+      'AdAccount',
+      [['id', 'eq', dto.adAccountId]],
+    );
     if (!adAccount) throw new NotFoundException('Ad account not found');
 
     if (dto.providerPaymentId) {
-      const existing = await this.prisma.marketingPayment.findFirst({
-        where: { providerPaymentId: dto.providerPaymentId },
-      });
+      const existing = await pinned.repository.one(
+        pinned.tenantId,
+        'MarketingPayment',
+        [['providerPaymentId', 'eq', dto.providerPaymentId]],
+      );
       if (existing) {
         throw new ConflictException(
           `Payment with provider ID "${dto.providerPaymentId}" already exists`,
@@ -87,18 +104,16 @@ export class MarketingPaymentService {
       }
     }
 
-    return this.prisma.marketingPayment.create({
-      data: {
-        adAccountId: dto.adAccountId,
-        providerPaymentId: dto.providerPaymentId,
-        platformAmount: dto.platformAmount,
-        platformCurrency: dto.platformCurrency ?? adAccount.currency,
-        paymentDate: new Date(dto.paymentDate),
-        notes: dto.notes,
-        sourceAccountId: dto.sourceAccountId ?? adAccount.defaultPaymentAccountId,
-        status: 'pending',
-      },
-      include: { adAccount: true },
+    return pinned.repository.createPayment(pinned.tenantId, {
+      adAccountId: dto.adAccountId,
+      providerPaymentId: dto.providerPaymentId ?? null,
+      platformAmount: dto.platformAmount,
+      platformCurrency: dto.platformCurrency ?? adAccount.currency,
+      paymentDate: new Date(dto.paymentDate),
+      notes: dto.notes ?? null,
+      sourceAccountId:
+        dto.sourceAccountId ?? adAccount.defaultPaymentAccountId ?? null,
+      status: 'pending',
     });
   }
 
@@ -106,9 +121,12 @@ export class MarketingPaymentService {
    * Simple reconcile: user enters actual BDT cost, system derives FX rate.
    */
   async reconcileSimple(id: string, dto: ReconcilePaymentDto, userId?: string) {
-    const payment = await this.prisma.marketingPayment.findFirst({
-      where: { id },
-    });
+    const pinned = this.pinned();
+    const payment = await pinned.repository.one(
+      pinned.tenantId,
+      'MarketingPayment',
+      [['id', 'eq', id]],
+    );
     if (!payment) throw new NotFoundException('Payment not found');
     if (payment.status === 'reconciled') {
       throw new ConflictException('Payment is already reconciled');
@@ -120,28 +138,29 @@ export class MarketingPaymentService {
       throw new BadRequestException('Platform amount must be positive');
     }
 
-    const effectiveRate = Math.round((actualCost / platformAmount) * 10000) / 10000;
+    const effectiveRate =
+      Math.round((actualCost / platformAmount) * 10000) / 10000;
 
-    return this.prisma.marketingPayment.update({
-      where: { id },
-      data: {
-        actualCost,
-        baseCurrency: dto.baseCurrency ?? 'BDT',
-        effectiveRate,
-        feeAmount: dto.feeAmount ?? null,
-        taxAmount: dto.taxAmount ?? null,
-        processingFee: dto.processingFee ?? null,
-        status: 'reconciled',
-        reconciledAt: new Date(),
-      },
-      include: { adAccount: true },
+    return pinned.repository.updatePayment(pinned.tenantId, id, {
+      actualCost,
+      baseCurrency: dto.baseCurrency ?? 'BDT',
+      effectiveRate,
+      feeAmount: dto.feeAmount ?? null,
+      taxAmount: dto.taxAmount ?? null,
+      processingFee: dto.processingFee ?? null,
+      status: 'reconciled',
+      reconciledAt: new Date(),
     });
   }
 
   /**
    * Advanced reconcile: user provides full breakdown (fee/tax/processing).
    */
-  async reconcileAdvanced(id: string, dto: ReconcilePaymentDto, userId?: string) {
+  async reconcileAdvanced(
+    id: string,
+    dto: ReconcilePaymentDto,
+    userId?: string,
+  ) {
     return this.reconcileSimple(id, dto, userId);
   }
 
@@ -151,10 +170,20 @@ export class MarketingPaymentService {
    * Marketing Prepaid is NEVER touched by threshold payments.
    */
   async postToAccounting(id: string, userId?: string) {
-    const payment = await this.prisma.marketingPayment.findFirst({
-      where: { id },
-      include: { adAccount: true },
-    });
+    const pinned = this.pinned();
+    const paymentRow = await pinned.repository.one(
+      pinned.tenantId,
+      'MarketingPayment',
+      [['id', 'eq', id]],
+    );
+    const payment: any = paymentRow
+      ? {
+          ...paymentRow,
+          adAccount: await pinned.repository.one(pinned.tenantId, 'AdAccount', [
+            ['id', 'eq', paymentRow.adAccountId],
+          ]),
+        }
+      : null;
     if (!payment) throw new NotFoundException('Payment not found');
     if (payment.status !== 'reconciled') {
       throw new ConflictException('Payment must be reconciled before posting');
@@ -166,13 +195,15 @@ export class MarketingPaymentService {
       throw new BadRequestException('Actual cost must be set before posting');
     }
 
-    const period = await this.prisma.financialPeriod.findFirst({
-      where: {
-        startDate: { lte: payment.paymentDate },
-        endDate: { gte: payment.paymentDate },
-      },
-      orderBy: { startDate: 'desc' },
-    });
+    const period = await pinned.repository.one(
+      pinned.tenantId,
+      'FinancialPeriod',
+      [
+        ['startDate', 'lte', payment.paymentDate],
+        ['endDate', 'gte', payment.paymentDate],
+      ],
+      { orderBy: [['startDate', 'desc']] },
+    );
     if (!period) {
       throw new BadRequestException(
         'No open financial period covers the payment date',
@@ -184,7 +215,9 @@ export class MarketingPaymentService {
 
     const marketingPayable = await this.ensureMarketingPayableAccount();
     const sourceAccount = payment.sourceAccountId
-      ? await this.prisma.account.findFirst({ where: { id: payment.sourceAccountId } })
+      ? await pinned.repository.one(pinned.tenantId, 'Account', [
+          ['id', 'eq', payment.sourceAccountId],
+        ])
       : null;
     if (!sourceAccount) {
       throw new BadRequestException(
@@ -223,27 +256,38 @@ export class MarketingPaymentService {
       userId,
     );
 
-    const updated = await this.prisma.marketingPayment.update({
-      where: { id },
-      data: {
+    const updated = await pinned.repository.update(
+      pinned.tenantId,
+      'MarketingPayment',
+      id,
+      {
         journalEntryId: journalEntry.id,
         status: 'reconciled',
       },
-    });
+    );
 
     return { ...updated, journalEntry };
   }
 
-  async list(page = 1, perPage = 20, adAccountId?: string, status?: MarketingPaymentStatus) {
+  async list(
+    page = 1,
+    perPage = 20,
+    adAccountId?: string,
+    status?: MarketingPaymentStatus,
+  ) {
     perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 20));
     const where: any = {};
     if (adAccountId) where.adAccountId = adAccountId;
     if (status) where.status = status;
 
     const drizzle = this.drizzleRead();
-    const { data, total } = (await drizzle.repository.paymentsPage(
-          drizzle.tenantId, page, perPage, adAccountId, status,
-        ));
+    const { data, total } = await drizzle.repository.paymentsPage(
+      drizzle.tenantId,
+      page,
+      perPage,
+      adAccountId,
+      status,
+    );
 
     return {
       data,
@@ -256,7 +300,10 @@ export class MarketingPaymentService {
 
   async getById(id: string) {
     const drizzle = this.drizzleRead();
-    const payment = (await drizzle.repository.paymentDetail(drizzle.tenantId, id));
+    const payment = await drizzle.repository.paymentDetail(
+      drizzle.tenantId,
+      id,
+    );
     if (!payment) throw new NotFoundException('Payment not found');
     return payment;
   }
@@ -273,14 +320,16 @@ export class MarketingPaymentService {
    */
   async creditDuePosition(adAccountId?: string) {
     const drizzle = this.drizzleRead();
-    const inputs = (await drizzle.repository.creditDueInputs(
-          drizzle.tenantId,
-          adAccountId,
-          MARKETING_PAYABLE_ACCOUNT_CODE,
-        ));
+    const inputs = await drizzle.repository.creditDueInputs(
+      drizzle.tenantId,
+      adAccountId,
+      MARKETING_PAYABLE_ACCOUNT_CODE,
+    );
     const accounts: any[] = inputs.accounts as any[];
     const campaigns: any[] = inputs.campaigns as any[];
-    const campaignToAccount = new Map(campaigns.map((c) => [c.id, c.adAccountId]));
+    const campaignToAccount = new Map(
+      campaigns.map((c) => [c.id, c.adAccountId]),
+    );
 
     // Get the Marketing Payable balance scoped per ad account.
     //
@@ -300,40 +349,61 @@ export class MarketingPaymentService {
         const campaignId = campaignMatch[1];
         const accountId = campaignToAccount.get(campaignId);
         if (accountId) {
-          dueByAccount.set(accountId, (dueByAccount.get(accountId) ?? 0) + Number(line.credit));
+          dueByAccount.set(
+            accountId,
+            (dueByAccount.get(accountId) ?? 0) + Number(line.credit),
+          );
         }
       }
     }
 
     // Step 2: Subtract payments (reconciled, from MarketingPayment table)
-    const allPayments: any[] =
-      ('reconciledPayments' in inputs)
-        ? (inputs as any).reconciledPayments
-        : await this.prisma.marketingPayment.findMany({
-            where: { status: 'reconciled', actualCost: { gt: 0 } },
-            select: { adAccountId: true, actualCost: true },
-          });
+    const allPayments: any[] = (inputs as any).reconciledPayments;
     const paymentsByAccount = new Map<string, number>();
     for (const p of allPayments) {
-      paymentsByAccount.set(p.adAccountId, (paymentsByAccount.get(p.adAccountId) ?? 0) + Number(p.actualCost));
+      paymentsByAccount.set(
+        p.adAccountId,
+        (paymentsByAccount.get(p.adAccountId) ?? 0) + Number(p.actualCost),
+      );
       // Subtract payment from due
-      dueByAccount.set(p.adAccountId, (dueByAccount.get(p.adAccountId) ?? 0) - Number(p.actualCost));
+      dueByAccount.set(
+        p.adAccountId,
+        (dueByAccount.get(p.adAccountId) ?? 0) - Number(p.actualCost),
+      );
     }
 
     return accounts.map((account) => {
       // Split by funding type
-      const paidLedger = account.fundingLedger.filter((l) => l.fundingType === 'paid');
-      const promoLedger = account.fundingLedger.filter((l) => l.fundingType === 'promotional');
+      const paidLedger = account.fundingLedger.filter(
+        (l) => l.fundingType === 'paid',
+      );
+      const promoLedger = account.fundingLedger.filter(
+        (l) => l.fundingType === 'promotional',
+      );
 
-      const paidFunded = paidLedger.reduce((sum, l) => sum + Number(l.receivedAmount), 0);
-      const paidConsumed = paidLedger.reduce((sum, l) => sum + Number(l.consumedAmount), 0);
-      const promoFunded = promoLedger.reduce((sum, l) => sum + Number(l.receivedAmount), 0);
-      const promoConsumed = promoLedger.reduce((sum, l) => sum + Number(l.consumedAmount), 0);
+      const paidFunded = paidLedger.reduce(
+        (sum, l) => sum + Number(l.receivedAmount),
+        0,
+      );
+      const paidConsumed = paidLedger.reduce(
+        (sum, l) => sum + Number(l.consumedAmount),
+        0,
+      );
+      const promoFunded = promoLedger.reduce(
+        (sum, l) => sum + Number(l.receivedAmount),
+        0,
+      );
+      const promoConsumed = promoLedger.reduce(
+        (sum, l) => sum + Number(l.consumedAmount),
+        0,
+      );
 
       // Credits in platform currency
       const paidCredit = Math.round((paidFunded - paidConsumed) * 100) / 100;
-      const promotionalCredit = Math.round((promoFunded - promoConsumed) * 100) / 100;
-      const totalCredit = Math.round((paidCredit + promotionalCredit) * 100) / 100;
+      const promotionalCredit =
+        Math.round((promoFunded - promoConsumed) * 100) / 100;
+      const totalCredit =
+        Math.round((paidCredit + promotionalCredit) * 100) / 100;
 
       // Due = Marketing Payable net credit balance scoped to this account's campaigns.
       // Threshold journals (credit) increase due; threshold payments (debit) decrease due.
@@ -347,7 +417,10 @@ export class MarketingPaymentService {
       // Net position (base currency): lot-based credit value minus due.
       const creditValue = paidLedger
         .filter((l) => Number(l.remainingAmount) > 0)
-        .reduce((sum, l) => sum + Number(l.remainingAmount) * Number(l.effectiveRate), 0);
+        .reduce(
+          (sum, l) => sum + Number(l.remainingAmount) * Number(l.effectiveRate),
+          0,
+        );
       const netPosition = Math.round((creditValue - due) * 100) / 100;
 
       return {
@@ -374,22 +447,17 @@ export class MarketingPaymentService {
     });
   }
 
-  
-
-  
-
   private async ensureMarketingPayableAccount() {
-    const account = await this.prisma.account.findFirst({
-      where: { code: MARKETING_PAYABLE_ACCOUNT_CODE },
-    });
+    const pinned = this.pinned();
+    const account = await pinned.repository.one(pinned.tenantId, 'Account', [
+      ['code', 'eq', MARKETING_PAYABLE_ACCOUNT_CODE],
+    ]);
     if (account) return account;
-    const created = await this.prisma.account.create({
-      data: {
-        code: MARKETING_PAYABLE_ACCOUNT_CODE,
-        name: MARKETING_PAYABLE_ACCOUNT_NAME,
-        type: 'liability',
-        isGroup: false,
-      },
+    const created = await pinned.repository.create(pinned.tenantId, 'Account', {
+      code: MARKETING_PAYABLE_ACCOUNT_CODE,
+      name: MARKETING_PAYABLE_ACCOUNT_NAME,
+      type: 'liability',
+      isGroup: false,
     });
     this.logger.log(
       `Created marketing payable account ${created.code} (${created.id})`,

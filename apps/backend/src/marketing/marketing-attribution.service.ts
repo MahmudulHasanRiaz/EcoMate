@@ -1,4 +1,3 @@
-
 import { Injectable, Logger, Inject, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CaptureSessionDto } from './dto/marketing.dto';
@@ -10,6 +9,10 @@ import {
   marketingDrizzleRead,
   marketingDrizzleWrite,
 } from './marketing-drizzle.repository';
+import {
+  MarketingPinnedDrizzleRepository,
+  marketingPinned,
+} from './marketing-pinned-drizzle.repository';
 
 export interface AttributionInput {
   sourcePlatform?: string | null;
@@ -65,9 +68,17 @@ export class MarketingAttributionService {
     this.drizzleReads = database
       ? new MarketingDrizzleRepository(database)
       : undefined;
+    this.pinnedRepo = database
+      ? new MarketingPinnedDrizzleRepository(database)
+      : undefined;
   }
 
   private readonly drizzleReads?: MarketingDrizzleRepository;
+  private readonly pinnedRepo?: MarketingPinnedDrizzleRepository;
+
+  private pinned() {
+    return marketingPinned(this.pinnedRepo);
+  }
 
   /** Dual-path selection; see marketing-drizzle.repository.ts. */
   private drizzleRead() {
@@ -95,9 +106,12 @@ export class MarketingAttributionService {
   ): Promise<{ id: string; created: boolean }> {
     const campaign = await this.matchCampaign(dto.utmCampaign);
 
-    const existing = await this.prisma.marketingSession.findFirst({
-      where: { sessionToken: dto.sessionToken },
-    });
+    const pinned = this.pinned();
+    const existing = await pinned.repository.one(
+      pinned.tenantId,
+      'MarketingSession',
+      [['sessionToken', 'eq', dto.sessionToken]],
+    );
 
     // One generic clickId column holds whichever provider id this journey
     // produced (Meta / Google / Bing / TikTok / X / Instagram).
@@ -131,16 +145,20 @@ export class MarketingAttributionService {
     };
 
     if (existing) {
-      await this.prisma.marketingSession.update({
-        where: { id: existing.id },
+      await pinned.repository.update(
+        pinned.tenantId,
+        'MarketingSession',
+        existing.id,
         data,
-      });
+      );
       return { id: existing.id, created: false };
     }
 
-    const created = await this.prisma.marketingSession.create({
-      data: { sessionToken: dto.sessionToken, ...data },
-    });
+    const created = await pinned.repository.create(
+      pinned.tenantId,
+      'MarketingSession',
+      { sessionToken: dto.sessionToken, ...data },
+    );
     return { id: created.id, created: true };
   }
 
@@ -157,9 +175,12 @@ export class MarketingAttributionService {
     orderId: string,
     input: AttributionInput,
   ): Promise<any | null> {
-    const existing = await this.prisma.orderAttribution.findFirst({
-      where: { orderId },
-    });
+    const pinned = this.pinned();
+    const existing = await pinned.repository.one(
+      pinned.tenantId,
+      'OrderAttribution',
+      [['orderId', 'eq', orderId]],
+    );
     if (existing) return null;
 
     let target: {
@@ -189,11 +210,13 @@ export class MarketingAttributionService {
       null;
 
     if (sessionToken) {
-      const session = await this.prisma.marketingSession.findFirst({
-        where: { sessionToken },
-      });
+      const session = await pinned.repository.one(
+        pinned.tenantId,
+        'MarketingSession',
+        [['sessionToken', 'eq', sessionToken]],
+      );
       if (session) {
-        sessionRow = session;
+        sessionRow = session as any;
         if (session.campaignId) {
           target = {
             sessionId: session.id,
@@ -220,14 +243,21 @@ export class MarketingAttributionService {
         ),
       );
       if (clickId) {
-        const session = await this.prisma.marketingSession.findFirst({
-          where: {
-            OR: [{ clickId }, { fbclid: clickId }],
-          },
-          orderBy: { createdAt: 'desc' },
-        });
+        const session = await pinned.repository.one(
+          pinned.tenantId,
+          'MarketingSession',
+          [
+            {
+              or: [
+                ['clickId', 'eq', clickId],
+                ['fbclid', 'eq', clickId],
+              ],
+            },
+          ],
+          { orderBy: [['createdAt', 'desc']] },
+        );
         if (session?.campaignId) {
-          sessionRow = session;
+          sessionRow = session as any;
           target = {
             sessionId: session.id,
             campaignId: session.campaignId,
@@ -236,7 +266,7 @@ export class MarketingAttributionService {
             explanation: `click_id ${clickId} matched landing session`,
           };
         } else if (session) {
-          sessionRow = session;
+          sessionRow = session as any;
           target = {
             sessionId: session.id,
             method: 'click_id',
@@ -289,18 +319,16 @@ export class MarketingAttributionService {
       return null;
     }
 
-    return this.prisma.orderAttribution.create({
-      data: {
-        orderId,
-        sessionId: target.sessionId ?? null,
-        campaignId: target.campaignId ?? null,
-        adSetId: adTarget?.adSetId ?? null,
-        adId: adTarget?.adId ?? null,
-        confidence: target.confidence,
-        method: target.method,
-        explanation: target.explanation,
-        attributionVersion: 1,
-      },
+    return pinned.repository.create(pinned.tenantId, 'OrderAttribution', {
+      orderId,
+      sessionId: target.sessionId ?? null,
+      campaignId: target.campaignId ?? null,
+      adSetId: adTarget?.adSetId ?? null,
+      adId: adTarget?.adId ?? null,
+      confidence: target.confidence,
+      method: target.method,
+      explanation: target.explanation,
+      attributionVersion: 1,
     });
   }
 
@@ -329,16 +357,11 @@ export class MarketingAttributionService {
     const contentValue = (attribution?.utm_content ??
       attribution?.utmContent) as string | undefined;
     if (!adId && contentValue) {
-      const ad = await this.prisma.marketingAd.findFirst({
-        where: { providerAdId: contentValue },
-        select: {
-          id: true,
-          adSetId: true,
-          adSet: {
-            select: { campaignId: true, campaign: { select: { name: true } } },
-          },
-        },
-      });
+      const pinned = this.pinned();
+      const ad = await pinned.repository.adByProviderId(
+        pinned.tenantId,
+        contentValue,
+      );
       if (ad) {
         adId = ad.id;
         adSetId = adSetId ?? ad.adSetId;
@@ -350,14 +373,11 @@ export class MarketingAttributionService {
     const termValue = (attribution?.utm_term ?? attribution?.utmTerm) as
       string | undefined;
     if (!adSetId && termValue) {
-      const adSet = await this.prisma.marketingAdSet.findFirst({
-        where: { providerAdSetId: termValue },
-        select: {
-          id: true,
-          campaignId: true,
-          campaign: { select: { name: true } },
-        },
-      });
+      const pinned = this.pinned();
+      const adSet = await pinned.repository.adSetByProviderId(
+        pinned.tenantId,
+        termValue,
+      );
       if (adSet) {
         adSetId = adSet.id;
         campaignId = campaignId ?? adSet.campaignId;
@@ -384,21 +404,12 @@ export class MarketingAttributionService {
       if (toDate) where.createdAt.lte = new Date(`${toDate}T23:59:59Z`);
     }
 
-    const orders = await this.prisma.order.findMany({
-      where: { ...where, kind: 'SALE' },
-      take: 500,
-      orderBy: { createdAt: 'asc' },
-      select: {
-        id: true,
-        sourcePlatform: true,
-        sourceType: true,
-        sourceEntity: true,
-        trackingSessionId: true,
-        // The order's own frozen landing signals — far better raw input than
-        // nothing, and it survives a pruned/overwritten journey session.
-        attribution: true,
-      },
-    });
+    const pinned = this.pinned();
+    const orders = await pinned.repository.ordersMissingAttribution(
+      pinned.tenantId,
+      where.createdAt?.gte,
+      where.createdAt?.lte,
+    );
 
     const results: Array<{ orderId: string; attributed: boolean }> = [];
     for (const order of orders) {
@@ -435,12 +446,12 @@ export class MarketingAttributionService {
     const where: any = {};
     if (utmCampaign) where.utmCampaign = utmCampaign;
     const drizzle = this.drizzleRead();
-    const { data, total } = (await drizzle.repository.listSessions(
-          drizzle.tenantId,
-          page,
-          perPage,
-          utmCampaign,
-        ));
+    const { data, total } = await drizzle.repository.listSessions(
+      drizzle.tenantId,
+      page,
+      perPage,
+      utmCampaign,
+    );
     return {
       data,
       total,
@@ -455,12 +466,12 @@ export class MarketingAttributionService {
     const where: any = {};
     if (campaignId) where.campaignId = campaignId;
     const drizzle = this.drizzleRead();
-    const { data, total } = (await drizzle.repository.listAttributions(
-          drizzle.tenantId,
-          page,
-          perPage,
-          campaignId,
-        ));
+    const { data, total } = await drizzle.repository.listAttributions(
+      drizzle.tenantId,
+      page,
+      perPage,
+      campaignId,
+    );
     return {
       data,
       total,
@@ -487,30 +498,43 @@ export class MarketingAttributionService {
     const raw = (value || '').trim();
     if (!raw) return null;
 
-    const exact = await this.prisma.marketingCampaign.findFirst({
-      where: {
-        deletedFromProvider: false,
-        OR: [{ providerCampaignId: raw }, { name: raw }],
-      },
-    });
+    const pinned = this.pinned();
+    const exact = await pinned.repository.one(
+      pinned.tenantId,
+      'MarketingCampaign',
+      [
+        ['deletedFromProvider', 'eq', false],
+        {
+          or: [
+            ['providerCampaignId', 'eq', raw],
+            ['name', 'eq', raw],
+          ],
+        },
+      ],
+    );
     if (exact) return exact;
 
-    const insensitive = await this.prisma.marketingCampaign.findFirst({
-      where: {
-        deletedFromProvider: false,
-        OR: [
-          { providerCampaignId: { equals: raw, mode: 'insensitive' } },
-          { name: { equals: raw, mode: 'insensitive' } },
-        ],
-      },
-    });
+    const insensitive = await pinned.repository.one(
+      pinned.tenantId,
+      'MarketingCampaign',
+      [
+        ['deletedFromProvider', 'eq', false],
+        {
+          or: [
+            ['providerCampaignId', 'ilikeEq', raw],
+            ['name', 'ilikeEq', raw],
+          ],
+        },
+      ],
+    );
     if (insensitive) return insensitive;
 
     const aliasedId = (await this.campaignAliases())[raw.toLowerCase()];
     if (!aliasedId) return null;
-    return this.prisma.marketingCampaign.findFirst({
-      where: { id: aliasedId, deletedFromProvider: false },
-    });
+    return pinned.repository.one(pinned.tenantId, 'MarketingCampaign', [
+      ['id', 'eq', aliasedId],
+      ['deletedFromProvider', 'eq', false],
+    ]);
   }
 
   /** SystemSetting key holding the operator-defined utm value → campaign map. */
@@ -521,10 +545,12 @@ export class MarketingAttributionService {
    * Prisma); listCampaignAliases uses the key-pinned Drizzle
    * read when the closure is enabled. */
   private async campaignAliases(): Promise<Record<string, string>> {
-    const setting = await this.prisma.systemSetting.findFirst({
-      where: { key: MarketingAttributionService.CAMPAIGN_ALIAS_KEY },
-    });
-    return this.parseCampaignAliases(setting?.value);
+    const pinned = this.pinned();
+    const value = await pinned.repository.systemSettingValue(
+      pinned.tenantId,
+      MarketingAttributionService.CAMPAIGN_ALIAS_KEY,
+    );
+    return this.parseCampaignAliases(value);
   }
 
   private parseCampaignAliases(
@@ -556,12 +582,15 @@ export class MarketingAttributionService {
     Array<{ utmValue: string; campaignId: string; campaignName: string | null }>
   > {
     const drizzle = this.drizzleRead();
-    const map = (this.parseCampaignAliases(
-          await drizzle.repository.campaignAliasSettingValue(drizzle.tenantId),
-        ));
+    const map = this.parseCampaignAliases(
+      await drizzle.repository.campaignAliasSettingValue(drizzle.tenantId),
+    );
     const ids = [...new Set(Object.values(map))];
     if (!ids.length) return [];
-    const campaigns: any[] = (await drizzle.repository.campaignNamesByIds(drizzle.tenantId, ids));
+    const campaigns: any[] = await drizzle.repository.campaignNamesByIds(
+      drizzle.tenantId,
+      ids,
+    );
     const nameById = new Map(campaigns.map((c) => [c.id, c.name]));
     return Object.entries(map)
       .map(([utmValue, campaignId]) => ({

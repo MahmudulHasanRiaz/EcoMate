@@ -14,6 +14,10 @@ import {
   MarketingDrizzleRepository,
   marketingDrizzleRead,
 } from './marketing-drizzle.repository';
+import {
+  MarketingPinnedDrizzleRepository,
+  marketingPinned,
+} from './marketing-pinned-drizzle.repository';
 import { AccountingService } from '../accounting/accounting.service';
 import { AccountType } from '@prisma/client';
 import {
@@ -45,9 +49,17 @@ export class MarketingConsumptionService {
     this.drizzleReads = database
       ? new MarketingDrizzleRepository(database)
       : undefined;
+    this.pinnedRepo = database
+      ? new MarketingPinnedDrizzleRepository(database)
+      : undefined;
   }
 
   private readonly drizzleReads?: MarketingDrizzleRepository;
+  private readonly pinnedRepo?: MarketingPinnedDrizzleRepository;
+
+  private pinned() {
+    return marketingPinned(this.pinnedRepo);
+  }
 
   /** Dual-path selection; see marketing-drizzle.repository.ts. */
   private drizzleRead() {
@@ -82,24 +94,32 @@ export class MarketingConsumptionService {
   ): Promise<{ consumedRows: number; shortfall: number }> {
     if (amount <= 0) return { consumedRows: 0, shortfall: 0 };
 
-    const campaign = await this.prisma.marketingCampaign.findFirst({
-      where: { id: campaignId },
-    });
+    const pinned = this.pinned();
+    const campaign = await pinned.repository.one(
+      pinned.tenantId,
+      'MarketingCampaign',
+      [['id', 'eq', campaignId]],
+    );
     if (!campaign) throw new BadRequestException('Campaign not found');
 
-    const ledgerRows = await this.prisma.marketingFundingLedger.findMany({
-      where: {
-        adAccountId: campaign.adAccountId,
-        status: { in: ['confirmed', 'partially_consumed'] },
-        remainingAmount: { gt: 0 },
-      },
-      orderBy: [
-        // Promotional credit consumed FIRST (platform standard: use-it-or-lose-it)
-        { fundingType: 'asc' },
-        { createdAt: 'asc' },
-        { id: 'asc' },
+    const ledgerRows = await pinned.repository.many(
+      pinned.tenantId,
+      'MarketingFundingLedger',
+      [
+        ['adAccountId', 'eq', campaign.adAccountId],
+        ['status', 'in', ['confirmed', 'partially_consumed']],
+        ['remainingAmount', 'gt', 0],
       ],
-    });
+      {
+        // Enum declaration order, exactly as the Prisma leg
+        // ordered it (fundingType asc, then FIFO by createdAt).
+        orderBy: [
+          ['fundingType', 'asc'],
+          ['createdAt', 'asc'],
+          ['id', 'asc'],
+        ],
+      },
+    );
 
     let remaining = amount;
     let consumedRows = 0;
@@ -107,36 +127,40 @@ export class MarketingConsumptionService {
 
     for (const row of ledgerRows) {
       if (remaining <= 0) break;
-      const take = Number(row.remainingAmount) >= remaining ? remaining : Number(row.remainingAmount);
+      const take =
+        Number(row.remainingAmount) >= remaining
+          ? remaining
+          : Number(row.remainingAmount);
       if (take <= 0) continue;
 
       try {
-        await this.prisma.$transaction(async (tx) => {
-          const current = await tx.marketingFundingLedger.findFirst({
-            where: { id: row.id },
-          });
+        await pinned.repository.write(pinned.tenantId, async (tx) => {
+          const current = await tx.one(
+            'MarketingFundingLedger',
+            [['id', 'eq', row.id]],
+            { forUpdate: true },
+          );
           if (!current || Number(current.remainingAmount) < take - 1e-9) {
             throw new Error('stale_ledger');
           }
-          const calculatedCost = Math.round(take * Number(row.effectiveRate) * 100) / 100;
-          await tx.marketingConsumption.create({
-            data: {
-              ledgerId: row.id,
-              campaignId,
-              consumedAmount: take,
-              effectiveRate: Number(row.effectiveRate),
-              calculatedCost,
-              spendDate: spendDate ?? null,
-              source,
-            },
+          const calculatedCost =
+            Math.round(take * Number(row.effectiveRate) * 100) / 100;
+          await tx.create('MarketingConsumption', {
+            ledgerId: row.id,
+            campaignId,
+            consumedAmount: take,
+            effectiveRate: Number(row.effectiveRate),
+            calculatedCost,
+            spendDate: spendDate ?? null,
+            source,
           });
-          await tx.marketingFundingLedger.update({
-            where: { id: row.id },
-            data: {
-              remainingAmount: Number(current.remainingAmount) - take,
-              consumedAmount: Number(current.consumedAmount) + take,
-              status: Number(current.remainingAmount) - take < 1e-9 ? 'fully_consumed' : 'partially_consumed',
-            },
+          await tx.update('MarketingFundingLedger', row.id, {
+            remainingAmount: Number(current.remainingAmount) - take,
+            consumedAmount: Number(current.consumedAmount) + take,
+            status:
+              Number(current.remainingAmount) - take < 1e-9
+                ? 'fully_consumed'
+                : 'partially_consumed',
           });
 
           // Accrual journal: Dr Marketing Expense / Cr Marketing Prepaid
@@ -169,7 +193,11 @@ export class MarketingConsumptionService {
     // Skip if no paid rate available — BDT amount will be set at payment reconciliation.
     if (shortfall > 0.0001 && lastPaidRate > 0) {
       const thresholdCost = Math.round(shortfall * lastPaidRate * 100) / 100;
-      await this.createThresholdJournal(thresholdCost, spendDate ?? new Date(), campaignId);
+      await this.createThresholdJournal(
+        thresholdCost,
+        spendDate ?? new Date(),
+        campaignId,
+      );
     }
 
     await this.invalidateAnalytics();
@@ -221,23 +249,24 @@ export class MarketingConsumptionService {
    * Spend already drawn for this campaign on the given insight day
    * (UTC-midnight bucketed, matching how the sync parses provider dates).
    */
-  private async consumedForDay(
-    campaignId: string,
-    day: Date,
-  ): Promise<number> {
+  private async consumedForDay(campaignId: string, day: Date): Promise<number> {
     const start = new Date(
       Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate()),
     );
     const end = new Date(start.getTime() + 86_400_000);
-    const agg = await this.prisma.marketingConsumption.aggregate({
-      _sum: { consumedAmount: true },
-      where: {
-        campaignId,
-        source: 'spend_sync',
-        spendDate: { gte: start, lt: end },
-      },
-    });
-    return Number(agg._sum.consumedAmount ?? 0);
+    const pinned = this.pinned();
+    const total = await pinned.repository.aggregateSum(
+      pinned.tenantId,
+      'MarketingConsumption',
+      'consumedAmount',
+      [
+        ['campaignId', 'eq', campaignId],
+        ['source', 'eq', 'spend_sync'],
+        ['spendDate', 'gte', start],
+        ['spendDate', 'lt', end],
+      ],
+    );
+    return Number(total ?? 0);
   }
 
   async totalConsumed(adAccountId?: string) {
@@ -259,13 +288,16 @@ export class MarketingConsumptionService {
     spendDate: Date,
     campaignId: string,
   ) {
-    const period = await this.prisma.financialPeriod.findFirst({
-      where: {
-        startDate: { lte: spendDate },
-        endDate: { gte: spendDate },
-      },
-      orderBy: { startDate: 'desc' },
-    });
+    const pinned = this.pinned();
+    const period = await pinned.repository.one(
+      pinned.tenantId,
+      'FinancialPeriod',
+      [
+        ['startDate', 'lte', spendDate],
+        ['endDate', 'gte', spendDate],
+      ],
+      { orderBy: [['startDate', 'desc']] },
+    );
     if (!period || period.isClosed) {
       this.logger.warn(
         `No open period for threshold journal on ${spendDate.toISOString().slice(0, 10)} — skipping`,
@@ -318,13 +350,16 @@ export class MarketingConsumptionService {
     spendDate: Date,
     campaignId: string,
   ) {
-    const period = await this.prisma.financialPeriod.findFirst({
-      where: {
-        startDate: { lte: spendDate },
-        endDate: { gte: spendDate },
-      },
-      orderBy: { startDate: 'desc' },
-    });
+    const pinned = this.pinned();
+    const period = await pinned.repository.one(
+      pinned.tenantId,
+      'FinancialPeriod',
+      [
+        ['startDate', 'lte', spendDate],
+        ['endDate', 'gte', spendDate],
+      ],
+      { orderBy: [['startDate', 'desc']] },
+    );
     if (!period || period.isClosed) {
       this.logger.warn(
         `No open period for consumption journal on ${spendDate.toISOString().slice(0, 10)} — skipping`,
@@ -369,10 +404,16 @@ export class MarketingConsumptionService {
   }
 
   private async ensureAccount(code: string, name: string, type: AccountType) {
-    const existing = await this.prisma.account.findFirst({ where: { code } });
+    const pinned = this.pinned();
+    const existing = await pinned.repository.one(pinned.tenantId, 'Account', [
+      ['code', 'eq', code],
+    ]);
     if (existing) return existing;
-    return this.prisma.account.create({
-      data: { code, name, type, isGroup: false },
+    return pinned.repository.create(pinned.tenantId, 'Account', {
+      code,
+      name,
+      type,
+      isGroup: false,
     });
   }
 }
