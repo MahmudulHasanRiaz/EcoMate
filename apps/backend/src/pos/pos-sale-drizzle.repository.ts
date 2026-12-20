@@ -1,4 +1,4 @@
-import { BadRequestException, Logger } from '@nestjs/common';
+import { BadRequestException, Logger, ForbiddenException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import type { DatabaseService } from '../database/database.service';
@@ -242,6 +242,8 @@ export interface PosSaleInput {
   dateStr: string;
   /** Precomputed tracking config snapshot; null = capture leg skipped. */
   trackingConfig: Record<string, unknown> | null;
+  /** Actor for the full-discount guard (flat/item forms). */
+  actor?: { role?: string | null; permissions?: string[] | null };
   /** StockRouterService.resolve (pure) bound by the service. */
   resolveStock: (
     availabilityMode: string | null | undefined,
@@ -362,6 +364,24 @@ export class PosSaleDrizzleRepository {
       money('0'),
     );
     this.validateDiscount(dto.discount, dto.discountType, authSubtotal);
+    // Full-discount guard, flat form (percentage form is checked
+    // in the service before pricing): a flat discount covering
+    // the whole authoritative subtotal needs admin/apply_discounts.
+    if (
+      (dto.discountType ?? 'flat') === 'flat' &&
+      dto.discount != null &&
+      authSubtotal.isGreaterThan(0) &&
+      exact(dto.discount).gte(authSubtotal) &&
+      !(
+        input.actor?.role === 'admin' ||
+        input.actor?.role === 'superadmin' ||
+        input.actor?.permissions?.includes('apply_discounts')
+      )
+    ) {
+      throw new ForbiddenException(
+        'A full discount needs an admin or the Apply Discounts permission',
+      );
+    }
     const { subtotal, total, discount } = this.recalculate(
       authItems,
       dto.discount || 0,

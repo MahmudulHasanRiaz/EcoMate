@@ -385,7 +385,16 @@ export function makeSqlDatabase(prisma: any): any {
             __poolParentKey: key,
           });
       }
-      addToPool(v, row, k, key);
+      // Nested relation without id inherits the parent FK
+      // (item.product {name} + item.productId -> product id).
+      if (
+        !Array.isArray(v) &&
+        (v as Row).id === undefined &&
+        row[`${k}Id`] !== undefined &&
+        row[`${k}Id`] !== null
+      )
+        addToPool({ ...(v as Row), id: row[`${k}Id`] }, row, k, key);
+      else addToPool(v, row, k, key);
     }
   };
 
@@ -603,8 +612,7 @@ export function makeSqlDatabase(prisma: any): any {
       (/\bLIMIT\s+1\b/i.test(sql) ||
         /(?<![A-Za-z0-9_])"?id"?\s*=\s*\$\d+/.test(sql) ||
         /"?(?:email|betterAuthUserId)"?\s*=\s*\$\d+/.test(sql) ||
-        (limitParam !== null &&
-          Number(params[Number(limitParam[1]) - 1]) === 1)) &&
+        (limitParam !== null && Number(params[Number(limitParam[1]) - 1]) === 1)) &&
       !/\bOFFSET\b/i.test(sql) &&
       !(limitParam !== null && Number(params[Number(limitParam[1]) - 1]) > 1)
     );
@@ -685,6 +693,8 @@ export function makeSqlDatabase(prisma: any): any {
         for (const c of selCols) {
           if (!c || !c.includes('__')) continue;
           const parts = c.split('__');
+          if (parts[0] === 'ord') parts[0] = 'order';
+          if (parts[0] === 'cust') parts[0] = 'customer';
           let node = include;
           for (let i = 0; i < parts.length - 1; i++) {
             node[parts[i]] = node[parts[i]] ?? { select: {} };
@@ -798,7 +808,14 @@ export function makeSqlDatabase(prisma: any): any {
       if (!found) continue;
       if (value === null) {
         if (single && method === 'findMany') continue;
-        return [];
+        const empty: Row[] = [];
+        if (
+          /^\s*SELECT\b/i.test(sql) &&
+          single &&
+          Object.values(where).some((v) => v === null)
+        )
+          (empty as any).__fixtureEmpty = true;
+        return empty;
       }
       if (single && method === 'findMany' && Array.isArray(value) && !value.length)
         continue;
@@ -835,8 +852,12 @@ export function makeSqlDatabase(prisma: any): any {
   }
 
   const asDateIfIso = (v: unknown): unknown =>
-    typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(v)
-      ? new Date(v.endsWith('Z') || /[+-]\d{2}:?\d{2}$/.test(v) ? v : `${v}Z`)
+    typeof v === 'string' && /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(v)
+      ? new Date(
+          v.endsWith('Z') || /[+-]\d{2}:?\d{2}$/.test(v)
+            ? v.replace(' ', 'T')
+            : `${v.replace(' ', 'T')}Z`,
+        )
       : v;
 
   function whereObject(sql: string, params: unknown[]): Row {
@@ -1068,7 +1089,7 @@ export function makeSqlDatabase(prisma: any): any {
 
   function equalities(sql: string, params: unknown[]): Array<[string, any]> {
     const out: Array<[string, any]> = [];
-    const re = /"?([A-Za-z_][A-Za-z0-9_]*)"?\s*=\s*\$(\d+)/g;
+    const re = /(?:\w+\.)?"?([A-Za-z_][A-Za-z0-9_]*)"?(?:::[A-Za-z_][A-Za-z0-9_ ]*)?\s*=\s*\$(\d+)/g;
     let m: RegExpExecArray | null;
     const wherePart = mainWherePart(sql);
     while ((m = re.exec(wherePart))) {
@@ -1302,7 +1323,16 @@ export function makeSqlDatabase(prisma: any): any {
         }
       }
       if (!handled) {
-        const rows = (await fixtureRows(table, sql, params)) ?? storeRows(table);
+        let rows = (await fixtureRows(table, sql, params)) ?? storeRows(table);
+        if (!rows.length) {
+          // findFirst-only fixture (e.g. physicalInventory quantity
+          // stub) still answers COUNT/SUM aggregates over that row.
+          const single = await readDelegate(table, 'findFirst', {
+            where: whereObject(sql, params),
+          });
+          if (single.found && single.value && typeof single.value === 'object' && !Array.isArray(single.value))
+            rows = [flattenRow(single.value as Row)];
+        }
         const filtered = applyWhere(rows, sql, params);
         row.count = filtered.length;
         row.total = filtered.length;
@@ -1316,6 +1346,16 @@ export function makeSqlDatabase(prisma: any): any {
           row[sumCol] = String(total);
           row.total = String(total);
         }
+        for (const sm of sql.matchAll(
+          /sum\(\s*(?:\w+\.)?"?([A-Za-z_][A-Za-z0-9_]*)"?\s*\)[^,]*?\bAS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/gi,
+        )) {
+          if (filtered.some((r) => r[sm[1]] !== undefined))
+            row[sm[2]] = filtered.reduce(
+              (acc, r) => acc + (Number(r[sm[1]]) || 0),
+              0,
+            );
+        }
+        if (/count\(\*\)/i.test(sql)) row.count = filtered.length;
       }
       const countAlias = sql.match(
         /count\(\*\)(?:::\w+)?\s+AS\s+"?(\w+)"?/i,
@@ -1337,6 +1377,20 @@ export function makeSqlDatabase(prisma: any): any {
         where: whereObject(sql, params),
       });
       if (Array.isArray(value)) { for (const r of value) addToPool(r, undefined, table); recordRead(table, sql, params); return value.map((r) => projectRow(sql, flattenRow(r as Row))); }
+      // GROUP BY header+items aggregate (jsonb_agg) with only a
+      // findMany fixture: the fixture rows already carry items.
+      if (/jsonb_agg/i.test(sql)) {
+        const fm = await readDelegate(table, 'findMany', {
+          where: whereObject(sql, params),
+        });
+        if (fm.found && Array.isArray(fm.value) && fm.value.length) {
+          for (const r of fm.value) addToPool(r, undefined, table);
+          recordRead(table, sql, params);
+          return (fm.value as Row[]).map((r) =>
+            projectRow(sql, flattenRow(r)),
+          );
+        }
+      }
       // count(*) GROUP BY col with only a Prisma count fixture (or
       // findMany rows): synthesize the grouped counts the SQL would
       // return. Group keys come from fixture rows when present,
@@ -1415,8 +1469,10 @@ export function makeSqlDatabase(prisma: any): any {
             poolKeyMatches(r, table) &&
             conds.every(
             ([col, vals]) =>
-              r[col] !== undefined &&
-              vals.map(String).includes(String(r[col])),
+              (r[col] === undefined &&
+                vals.every((v) => typeof v === 'boolean')) ||
+              (r[col] !== undefined &&
+                vals.map(String).includes(String(r[col]))),
             ),
         );
     }
@@ -1428,7 +1484,17 @@ export function makeSqlDatabase(prisma: any): any {
         if (!dirty?.size) return r;
         const stored = byId.get(String(r.id))!;
         const out = { ...r };
-        for (const k of dirty) if (k in stored) out[k] = stored[k];
+        for (const k of dirty) {
+          if (!(k in stored)) continue;
+          // Fixture mutated the FK + nested relation together
+          // (statusId + status): fixture wins over stale dirty FK.
+          if (k.endsWith('Id')) {
+            const rel = r[k.slice(0, -2)];
+            if (rel && typeof rel === 'object' && rel.id !== undefined && String(rel.id) !== String(stored[k]))
+              continue;
+          }
+          out[k] = stored[k];
+        }
         return out;
       });
     }
@@ -1686,7 +1752,7 @@ export function makeSqlDatabase(prisma: any): any {
           if (value && typeof value === 'object' && !Array.isArray(value)) {
             const ret = flattenRow(value as Row);
             for (const k of Object.keys(ret))
-              if (ret[k] === undefined || data[k] !== undefined)
+              if (ret[k] === undefined || (data[k] !== undefined && k !== 'seq'))
                 delete ret[k];
             Object.assign(row, ret);
           }
@@ -1789,7 +1855,7 @@ export function makeSqlDatabase(prisma: any): any {
         }
       for (const [k, v] of Object.entries(mirrorData))
         if (typeof v === 'string' && /^-?\d+(\.\d+)?$/.test(v) &&
-            /(amount|spend|cost|rate|total|price|budget|value|balance|quantity|count|charges|collected|net|residual|gross|difference|salary)$/i.test(k))
+            /(amount|spend|cost|rate|total|price|budget|value|balance|quantity|count|charge|charges|collected|net|residual|gross|difference|salary)$/i.test(k))
           mirrorData[k] = Number(v);
       for (const [k, v] of Object.entries(mirrorData))
         if (

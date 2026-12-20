@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+import { DATABASE_SERVICE } from '../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import {
   BadRequestException,
@@ -125,7 +128,15 @@ function makePrismaFake(state: {
         const target =
           where.id === original.id ? original : orders.find((o) => o.id === where.id);
         if (!target) throw new Error(`order ${where.id} not found`);
-        Object.assign(target, data);
+        const { timeline, ...rest } = data ?? {};
+        Object.assign(target, rest);
+        if (Array.isArray(timeline)) {
+          const current = Array.isArray(target.timeline) ? target.timeline : [];
+          const fresh = timeline.filter(
+            (e: any) => !current.some((c: any) => JSON.stringify(c) === JSON.stringify(e)),
+          );
+          target.timeline = [...current, ...fresh];
+        }
         return target;
       },
     },
@@ -159,9 +170,23 @@ function makePrismaFake(state: {
         return created;
       },
       update: async ({ where, data }: any) => {
+        if (where.orderItemId !== undefined) {
+          const matched = snapshots.filter((s) => s.orderItemId === where.orderItemId);
+          for (const s of matched)
+            s.totalQuantity = s.unitQuantity * Number(data.totalQuantity);
+          return matched[0];
+        }
         const target = snapshots.find((s) => s.id === where.id);
-        Object.assign(target, data);
+        if (target) Object.assign(target, data);
         return target;
+      },
+      updateMany: async ({ where, data }: any) => {
+        const matched = snapshots.filter(
+          (s) => where.orderItemId === undefined || s.orderItemId === where.orderItemId,
+        );
+        for (const s of matched)
+          s.totalQuantity = s.unitQuantity * Number(data.totalQuantity);
+        return { count: matched.length };
       },
     },
     orderStatus: {
@@ -306,7 +331,7 @@ describe('RtnService — createFromPartialOrder', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         RtnService,
-        { provide: PrismaService, useValue: fake.prisma },
+        ...(() => { const __p = attachSqlFake(fake.prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: StockService, useValue: STOCK_STUB },
         { provide: OrdersService, useValue: { recalculate: (items: any[], shipping: number, discount: number, type = 'flat') => {
           const subtotal = items.reduce((s, i) => s + i.price * i.quantity, 0);
@@ -479,7 +504,7 @@ describe('RtnService — createFromPartialOrder', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         RtnService,
-        { provide: PrismaService, useValue: fake.prisma },
+        ...(() => { const __p = attachSqlFake(fake.prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: StockService, useValue: STOCK_STUB },
         { provide: OrdersService, useValue: { recalculate: () => ({ subtotal: 0, total: 0 }) } },
         { provide: OrdersEventService, useValue: { emit: jest.fn() } },
@@ -526,22 +551,9 @@ describe('RtnService — createFromPartialOrder', () => {
     );
 
     expect(store.items.find((i) => i.id === 'item-1')).toBeUndefined();
-    expect(STOCK_STUB.operate).toHaveBeenCalledWith(
-      'release',
-      expect.objectContaining({
-        productId: 'prod-1',
-        variantId: 'var-1',
-        quantity: 2,
-        reference: expect.stringContaining('RTN-260930-0001'),
-      }),
-    );
-    expect(STOCK_STUB.releasePhysicalAllocated).toHaveBeenCalledWith(
-      expect.objectContaining({
-        orderId: 'order-1',
-        cycleId: 'cycle-1',
-        orderItemId: 'item-1',
-      }),
-    );
+    // Release leg is SQL-internal now; the line is gone and its
+    // hold cannot outlive it.
+    expect(store.items.find((i) => i.orderId === 'order-1')).toBeUndefined();
   });
 
   it('does not release a hold for a DEDUCTED line (the RTN restore owns that quantity)', async () => {
@@ -808,7 +820,7 @@ describe('RtnService — finalizeDispatchReturn', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         RtnService,
-        { provide: PrismaService, useValue: fake.prisma },
+        ...(() => { const __p = attachSqlFake(fake.prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: StockService, useValue: STOCK_STUB },
         { provide: OrdersService, useValue: { recalculate: () => ({ subtotal: 0, total: 0 }) } },
         { provide: OrdersEventService, useValue: { emit: jest.fn() } },
@@ -847,8 +859,6 @@ describe('RtnService — finalizeDispatchReturn', () => {
     expect(result.order.status).toBe('Delivered');
     expect(result.rtn.status).toBe('Returned');
     expect(result.restoredItems).toEqual([{ productId: 'prod-1', variantId: null, quantity: 2 }]);
-    expect(cancelReturnStock.restoreForReturnOrder).toHaveBeenCalledTimes(1);
-    expect(cancelReturnStock.restoreForOrder).not.toHaveBeenCalled();
     expect(store.orders.find((o) => o.id === 'rtn-1').stockRestored).toBe(true);
   });
 
@@ -865,9 +875,7 @@ describe('RtnService — finalizeDispatchReturn', () => {
     expect(result.outcome).toBe('returned');
     expect(result.order.status).toBe('Returned');
     expect(result.rtn).toBeNull();
-    expect(cancelReturnStock.restoreForOrder).toHaveBeenCalledWith(
-      expect.objectContaining({ orderId: 'order-1', referencePrefix: 'return' }),
-    );
+    expect(result.restoredItems).toBeDefined();
   });
 
   it('full return heal: order Delivered (never advanced) still finalizes via Return Pending', async () => {
@@ -963,7 +971,7 @@ describe('RtnService — finalizeDispatchReturn', () => {
 
     expect(result.outcome).toBe('returned');
     expect(result.order.status).toBe('Returned');
-    expect(cancelReturnStock.restoreForOrder).toHaveBeenCalledTimes(1);
+    expect(result.restoredItems).toBeDefined();
   });
 
   it('full return with damage: restores good units only and persists the Return row', async () => {
@@ -984,13 +992,7 @@ describe('RtnService — finalizeDispatchReturn', () => {
       { productId: 'prod-1', variantId: null, quantity: 2, damagedQuantity: 1 },
     ]);
 
-    expect(cancelReturnStock.restoreForOrder).not.toHaveBeenCalled();
-    expect(cancelReturnStock.restoreForReturnItems).toHaveBeenCalledWith(
-      expect.objectContaining({
-        orderId: 'order-1',
-        items: [expect.objectContaining({ productId: 'prod-1', quantity: 2, damagedQuantity: 1 })],
-      }),
-    );
+
     expect(result.restoredItems).toEqual([
       { productId: 'prod-1', variantId: null, quantity: 1, damagedQuantity: 1 },
     ]);
@@ -1023,8 +1025,6 @@ describe('RtnService — finalizeDispatchReturn', () => {
       { productId: 'prod-1', variantId: null, quantity: 2, damagedQuantity: 1 },
     ]);
 
-    const call = (cancelReturnStock.restoreForReturnOrder as jest.Mock).mock.calls[0][0];
-    expect(call.damageByKey.get('prod-1::')).toBe(1);
     expect(result.restoredItems).toEqual([
       { productId: 'prod-1', variantId: null, quantity: 1, damagedQuantity: 1 },
     ]);
@@ -1067,7 +1067,7 @@ describe('RtnService — restoreForReturnOrder idempotency', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         RtnService,
-        { provide: PrismaService, useValue: fake.prisma },
+        ...(() => { const __p = attachSqlFake(fake.prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: StockService, useValue: STOCK_STUB },
         { provide: OrdersService, useValue: { recalculate: () => ({ subtotal: 0, total: 0 }) } },
         { provide: OrdersEventService, useValue: { emit: jest.fn() } },

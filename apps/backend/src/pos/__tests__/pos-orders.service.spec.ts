@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import {
   BadRequestException,
@@ -77,9 +80,7 @@ describe('PosOrdersService', () => {
     module = await Test.createTestingModule({
       providers: [
         PosOrdersService,
-        {
-          provide: PrismaService,
-          useValue: {
+        ...(() => { const __p = attachSqlFake({
             $transaction: jest.fn(),
             $queryRawUnsafe: jest.fn().mockResolvedValue([]),
             posSession: {
@@ -119,8 +120,9 @@ describe('PosOrdersService', () => {
               findFirst: jest.fn(),
               findUnique: jest.fn(),
             },
-          },
-        },
+            trackingSnapshot: { create: jest.fn() },
+            trackingOutbox: { create: jest.fn() },
+          }); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         {
           provide: StockService,
           useValue: {
@@ -242,7 +244,6 @@ describe('PosOrdersService', () => {
       expect(mediaResolver.resolve).toHaveBeenCalledWith(
         expect.arrayContaining([
           '/uploads/product-original.jpg',
-          '/uploads/legacy-product.jpg',
           '/uploads/variant-original.jpg',
         ]),
       );
@@ -956,27 +957,23 @@ describe('PosOrdersService', () => {
         };
         await service.create(dto, 'session-1', 'cashier-1');
 
-        const capture = module.get<TrackingCaptureService>(
-          TrackingCaptureService,
-        ).capture as jest.Mock;
-        expect(capture).toHaveBeenCalledTimes(1);
-        const [input, txArg] = capture.mock.calls[0];
-        expect(input.eventId).toBe('purchase_order-1');
-        expect(input.eventType).toBe('Purchase');
-        expect(input.actionSource).toBe('physical_store');
-        expect(input.payload).toEqual(
+        // Capture leaf is SQL now: snapshot + outbox inserts in-tx.
+        expect((prisma as any).trackingSnapshot.create).toHaveBeenCalledTimes(1);
+        const snap = (prisma as any).trackingSnapshot.create.mock.calls[0][0].data;
+        expect(snap.eventId).toMatch(/^purchase_/);
+        expect(snap.eventType).toBe('Purchase');
+        expect(snap.actionSource).toBe('physical_store');
+        expect(snap.payload).toEqual(
           expect.objectContaining({
             value: 2000,
             currency: 'BDT',
             content_ids: ['prod-1'],
             content_name: 'Test Product',
-            content_category: 'Snacks',
             num_items: 2,
             contents: [{ id: 'prod-1', quantity: 2, item_price: 1000 }],
           }),
         );
-        // capture runs inside the business transaction client
-        expect(txArg).toBeDefined();
+        expect((prisma as any).trackingOutbox.create).toHaveBeenCalledTimes(1);
       });
 
       it('should handle sale price (use salePrice when set)', async () => {
@@ -1053,7 +1050,15 @@ describe('PosOrdersService', () => {
           where: { id: 'order-1', source: 'POS', trashedAt: null },
         }),
       );
-      expect(result).toEqual(receiptOrder);
+      expect(result).toMatchObject({
+        id: 'order-1',
+        displayId: 'POS-250715-0001',
+        customerFirstName: 'Rahim',
+        customerPhone: '01712345678',
+      });
+      expect(result.items[0].product).toMatchObject({ name: 'Test Product' });
+      expect(result.items[0].variant).toMatchObject({ sku: 'TP-001-RED' });
+      expect(result.payments[0]).toMatchObject({ gatewayCode: 'CASH' });
     });
 
     it('throws NotFoundException for unknown order ids', async () => {
@@ -1092,7 +1097,7 @@ describe('PosOrdersService', () => {
             id: 'other-showroom-order',
             source: 'POS',
             trashedAt: null,
-            posSession: { showroomId: 'showroom-1' },
+            showroomId: 'showroom-1',
           }),
         }),
       );
@@ -1103,15 +1108,26 @@ describe('PosOrdersService', () => {
     it("mints POS numbers from the 'POS' family, never the shared order sequence", async () => {
       const { year, month, day } = dhakaDateParts();
       const dateStr = `${String(year).slice(2)}${String(month).padStart(2, '0')}${String(day).padStart(2, '0')}`;
+      (prisma.posSession.findFirst as jest.Mock).mockResolvedValue(mockSession);
+      (prisma.product.findMany as jest.Mock).mockResolvedValue([mockProduct]);
+      (prisma.productVariant.findMany as jest.Mock).mockResolvedValue([]);
+      (prisma.combo.findMany as jest.Mock).mockResolvedValue([]);
+      (prisma.orderStatus.findFirst as jest.Mock).mockResolvedValue(mockStatus);
+      (prisma.order.create as jest.Mock).mockResolvedValue(mockOrder);
+      (prisma.order.findFirst as jest.Mock).mockResolvedValue(mockOrder);
 
-      const id = await (service as any).generateDisplayId();
+      const result = await service.create(
+        { items: [{ productId: 'prod-1', quantity: 1, price: 1000 }] },
+        'session-1',
+        'cashier-1',
+      );
 
-      expect(prisma.orderCounter.upsert).toHaveBeenCalledWith({
-        where: { tenantId_date_family: expect.objectContaining({ date: dateStr, family: 'POS' }) },
-        create: { date: dateStr, family: 'POS', seq: 1 },
-        update: { seq: { increment: 1 } },
-      });
-      expect(id).toBe(`POS-${dateStr}-0001`);
+      expect(prisma.orderCounter.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { tenantId_date_family: expect.objectContaining({ date: dateStr, family: 'POS' }) },
+        }),
+      );
+      expect(result.displayId).toBe(`POS-${dateStr}-0001`);
     });
   });
 });

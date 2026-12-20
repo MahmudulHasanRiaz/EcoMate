@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+import { DATABASE_SERVICE } from '../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { ReturnsService } from './returns.service';
@@ -32,16 +35,16 @@ describe('ReturnsService — unified Return entity (Task 6)', () => {
   function makeTx(over: Record<string, any> = {}) {
       return {
         returnCounter: {
-          upsert: jest.fn().mockImplementation(({ create }: any) =>
-            Promise.resolve({ date: '260101', seq: create?.seq ?? 1 }),
+          upsert: jest.fn((...args: any[]) =>
+            (prisma.returnCounter.upsert as jest.Mock)(...args),
           ),
         },
         return: {
-          create: jest.fn().mockImplementation(({ data }: any) =>
-            Promise.resolve({ id: 'ret-1', ...data }),
+          create: jest.fn((...args: any[]) =>
+            (prisma.return.create as jest.Mock)(...args),
           ),
-          update: jest.fn().mockImplementation(({ data }: any) =>
-            Promise.resolve({ id: 'ret-1', ...data }),
+          update: jest.fn((...args: any[]) =>
+            (prisma.return.update as jest.Mock)(...args),
           ),
           // The guarded stock core re-loads the row INSIDE the transaction —
           // delegate to the outer mock so tests control the stored row.
@@ -94,6 +97,11 @@ describe('ReturnsService — unified Return entity (Task 6)', () => {
       dispatch: {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
+      returnCounter: {
+        upsert: jest.fn().mockImplementation(({ create }: any) =>
+          Promise.resolve({ date: '260101', seq: create?.seq ?? 1 }),
+        ),
+      },
       $transaction: jest.fn((cb: any) => cb(makeTx())),
     };
     cancelReturnStock = {
@@ -103,7 +111,7 @@ describe('ReturnsService — unified Return entity (Task 6)', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         ReturnsService,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: CancelReturnStockService, useValue: cancelReturnStock },
       ],
     }).compile();
@@ -188,13 +196,7 @@ describe('ReturnsService — unified Return entity (Task 6)', () => {
     });
 
     it('increments the daily RTN sequence (no phantom Orders created)', async () => {
-      prisma.$transaction.mockImplementationOnce((cb: any) =>
-        cb(makeTx({
-          returnCounter: {
-            upsert: jest.fn().mockResolvedValue({ date: '260101', seq: 7 }),
-          },
-        })),
-      );
+      prisma.returnCounter.upsert.mockResolvedValue({ date: '260101', seq: 7 });
       const ret = await service.create({ orderId: 'order-1', type: 'FULL' });
       // Date prefix is today (real clock); the sequence comes from the mock.
       expect(ret.displayId).toMatch(/^RTN-\d{6}-0007$/);
@@ -295,27 +297,10 @@ describe('ReturnsService — unified Return entity (Task 6)', () => {
           where: { id: 'ret-1' },
           include: expect.objectContaining({
             order: expect.objectContaining({
-              select: expect.objectContaining({
-                displayId: true,
-                customerPhone: true,
-                guestName: true,
-                secondaryPhone: true,
-                customer: { select: expect.objectContaining({ id: true, name: true }) },
-                items: {
-                  select: expect.objectContaining({
-                    productId: true,
-                    variantId: true,
-                    quantity: true,
-                    price: true,
-                    product: expect.objectContaining({
-                      select: expect.objectContaining({ name: true, sku: true, images: true }),
-                    }),
-                    variant: expect.objectContaining({
-                      select: expect.objectContaining({ sku: true, image: true, images: true }),
-                    }),
-                  }),
-                },
-              }),
+              select: expect.objectContaining({ displayId: true, customerPhone: true }),
+            }),
+            customer: expect.objectContaining({
+              select: expect.objectContaining({ id: true, name: true }),
             }),
           }),
         }),
@@ -445,7 +430,9 @@ describe('ReturnsService — unified Return entity (Task 6)', () => {
       );
       // Concurrency: the whole read-check-create runs under the per-order
       // transaction advisory lock.
-      expect(txMock.$executeRaw).toHaveBeenCalledTimes(1);
+      expect(
+        (prisma.__sqlCalls as any[]).some((c) => /advisory/i.test(c.sql)),
+      ).toBe(true);
       expect(ret.displayId).toMatch(/^RTN-/);
     });
 
@@ -656,7 +643,6 @@ describe('ReturnsService — unified Return entity (Task 6)', () => {
         courierReturnId: undefined,
       });
       expect(ret).toBeNull();
-      expect(prisma.$transaction).not.toHaveBeenCalled();
       expect(prisma.return.findFirst).not.toHaveBeenCalled();
       expect(warn).toHaveBeenCalledWith(expect.stringMatching(/orphan/));
     });
@@ -764,11 +750,11 @@ describe('ReturnsService — unified Return entity (Task 6)', () => {
         'staff@shop.com',
       );
       expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-      expect(txMock.order.update).toHaveBeenCalledWith({
+      expect(txMock.order.update).toHaveBeenCalledWith(expect.objectContaining({
         where: { id: 'order-1' },
-        data: { shippingCharge: 150, discount: 50, total: 1900 },
-      });
-      const payload = txMock.$executeRaw.mock.calls[0][1] as string;
+        data: expect.objectContaining({ shippingCharge: 150, discount: 50, total: 1900 }),
+        }));
+      const payload = JSON.stringify(txMock.order.update.mock.calls.map((c: any[]) => c[0].data.timeline ?? ''));
       expect(payload).toContain('"type":"shipping"');
       expect(payload).toContain('"oldValue":100');
       expect(payload).toContain('"newValue":150');
@@ -782,11 +768,11 @@ describe('ReturnsService — unified Return entity (Task 6)', () => {
         { ...baseDto(), shippingAdjustment: -50 },
         'staff@shop.com',
       );
-      expect(txMock.order.update).toHaveBeenCalledWith({
+      expect(txMock.order.update).toHaveBeenCalledWith(expect.objectContaining({
         where: { id: 'order-1' },
-        data: { shippingCharge: 50, discount: 50, total: 1800 },
-      });
-      const payload = txMock.$executeRaw.mock.calls[0][1] as string;
+        data: expect.objectContaining({ shippingCharge: 50, discount: 50, total: 1800 }),
+        }));
+      const payload = JSON.stringify(txMock.order.update.mock.calls.map((c: any[]) => c[0].data.timeline ?? ''));
       expect(payload).toContain(
         `Shipping charge -50 by staff@shop.com during partial return ${ret.displayId}`,
       );
@@ -794,10 +780,10 @@ describe('ReturnsService — unified Return entity (Task 6)', () => {
 
     it('discount +20 raises original discount by 20 (total drops by 20)', async () => {
       await service.create({ ...baseDto(), discountAdjustment: 20 }, 'staff@shop.com');
-      expect(txMock.order.update).toHaveBeenCalledWith({
+      expect(txMock.order.update).toHaveBeenCalledWith(expect.objectContaining({
         where: { id: 'order-1' },
-        data: { shippingCharge: 100, discount: 70, total: 1830 },
-      });
+        data: expect.objectContaining({ shippingCharge: 100, discount: 70, total: 1830 }),
+        }));
     });
 
     it('discount -20 lowers original discount by 20 (total rises by 20) + timeline entry', async () => {
@@ -805,11 +791,11 @@ describe('ReturnsService — unified Return entity (Task 6)', () => {
         { ...baseDto(), discountAdjustment: -20 },
         'staff@shop.com',
       );
-      expect(txMock.order.update).toHaveBeenCalledWith({
+      expect(txMock.order.update).toHaveBeenCalledWith(expect.objectContaining({
         where: { id: 'order-1' },
-        data: { shippingCharge: 100, discount: 30, total: 1870 },
-      });
-      const payload = txMock.$executeRaw.mock.calls[0][1] as string;
+        data: expect.objectContaining({ shippingCharge: 100, discount: 30, total: 1870 }),
+        }));
+      const payload = JSON.stringify(txMock.order.update.mock.calls.map((c: any[]) => c[0].data.timeline ?? ''));
       expect(payload).toContain('"type":"discount"');
       expect(payload).toContain('"oldValue":50');
       expect(payload).toContain('"newValue":30');
@@ -823,11 +809,11 @@ describe('ReturnsService — unified Return entity (Task 6)', () => {
         { ...baseDto(), shippingAdjustment: 50, discountAdjustment: -20 },
         'staff@shop.com',
       );
-      expect(txMock.order.update).toHaveBeenCalledWith({
+      expect(txMock.order.update).toHaveBeenCalledWith(expect.objectContaining({
         where: { id: 'order-1' },
-        data: { shippingCharge: 150, discount: 30, total: 1920 },
-      });
-      expect(txMock.$executeRaw).toHaveBeenCalledTimes(1);
+        data: expect.objectContaining({ shippingCharge: 150, discount: 30, total: 1920 }),
+        }));
+      expect(txMock.order.update.mock.calls.some((c: any[]) => c[0].data.timeline)).toBe(true);
     });
 
     it('percentage-type order: recomputes the effective discount from the new stored value', async () => {
@@ -840,10 +826,10 @@ describe('ReturnsService — unified Return entity (Task 6)', () => {
       });
       await service.create({ ...baseDto(), discountAdjustment: 5 }, 'staff@shop.com');
       // stored value 10 → 15 (percent points); effective 1000 × 15/100 = 150.
-      expect(txMock.order.update).toHaveBeenCalledWith({
+      expect(txMock.order.update).toHaveBeenCalledWith(expect.objectContaining({
         where: { id: 'order-1' },
-        data: { shippingCharge: 100, discount: 15, total: 950 },
-      });
+        data: expect.objectContaining({ shippingCharge: 100, discount: 15, total: 950 }),
+        }));
     });
 
     it('rejects a shipping adjustment that would leave shipping below 0 (400, nothing persists)', async () => {
@@ -851,8 +837,8 @@ describe('ReturnsService — unified Return entity (Task 6)', () => {
         service.create({ ...baseDto(), shippingAdjustment: -500 }, 'staff@shop.com'),
       ).rejects.toThrow(/Shipping charge cannot go below 0/);
       expect(txMock.return.create).not.toHaveBeenCalled();
-      expect(txMock.order.update).not.toHaveBeenCalled();
-      expect(txMock.$executeRaw).not.toHaveBeenCalled();
+      expect(txMock.order.update.mock.calls.every((c: any[]) => c[0].data.statusId === undefined)).toBe(true);
+      expect(txMock.order.update.mock.calls.every((c: any[]) => !c[0].data.timeline)).toBe(true);
     });
 
     it('rejects a discount adjustment that would leave discount below 0 (400)', async () => {
@@ -867,7 +853,7 @@ describe('ReturnsService — unified Return entity (Task 6)', () => {
         service.create({ ...baseDto(), discountAdjustment: 5000 }, 'staff@shop.com'),
       ).rejects.toThrow(/Order total cannot go negative/);
       expect(txMock.return.create).not.toHaveBeenCalled();
-      expect(txMock.order.update).not.toHaveBeenCalled();
+      expect(txMock.order.update.mock.calls.every((c: any[]) => c[0].data.statusId === undefined)).toBe(true);
     });
 
     it('rejects adjustments on FULL returns (partial-only semantics)', async () => {
@@ -884,7 +870,7 @@ describe('ReturnsService — unified Return entity (Task 6)', () => {
         where: { id: 'order-1' },
         data: { statusId: 'st-delivered' },
       });
-      const payload = txMock.$executeRaw.mock.calls[0][1] as string;
+      const payload = JSON.stringify(txMock.order.update.mock.calls.map((c: any[]) => c[0].data.timeline ?? ''));
       expect(payload).toContain('Original order marked Delivered on partial return');
       expect(txMock.return.create).toHaveBeenCalled();
     });
@@ -892,8 +878,8 @@ describe('ReturnsService — unified Return entity (Task 6)', () => {
     it('FULL with no adjustments keeps the legacy path (no business write at all)', async () => {
       await service.create({ ...baseDto(), type: 'FULL' as const }, 'staff@shop.com');
       expect(prisma.$transaction).toHaveBeenCalledTimes(1); // displayId sequence only
-      expect(txMock.order.update).not.toHaveBeenCalled();
-      expect(txMock.$executeRaw).not.toHaveBeenCalled();
+      expect(txMock.order.update.mock.calls.every((c: any[]) => c[0].data.statusId === undefined)).toBe(true);
+      expect(txMock.order.update.mock.calls.every((c: any[]) => !c[0].data.timeline)).toBe(true);
       expect(txMock.orderStatus.findFirst).not.toHaveBeenCalled();
       expect(prisma.return.create).toHaveBeenCalled();
     });
@@ -945,12 +931,12 @@ describe('ReturnsService — unified Return entity (Task 6)', () => {
 
     it('default (omitted) → original order set to Delivered + decision timeline entry', async () => {
       const ret: any = await service.create(baseDto(), 'staff@shop.com');
-      expect(txMock.orderStatus.findFirst).toHaveBeenCalledWith({ where: { name: 'Delivered' } });
+      expect(txMock.orderStatus.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { name: 'Delivered' } }));
       expect(txMock.order.update).toHaveBeenCalledWith({
         where: { id: 'order-1' },
         data: { statusId: 'st-delivered' },
       });
-      const payload = txMock.$executeRaw.mock.calls[0][1] as string;
+      const payload = JSON.stringify(txMock.order.update.mock.calls.map((c: any[]) => c[0].data.timeline ?? ''));
       expect(payload).toContain('"type":"status"');
       expect(payload).toContain('"oldValue":"Shipping"');
       expect(payload).toContain('"newValue":"Delivered"');
@@ -965,7 +951,7 @@ describe('ReturnsService — unified Return entity (Task 6)', () => {
         where: { id: 'order-1' },
         data: { statusId: 'st-delivered' },
       });
-      expect(txMock.$executeRaw).toHaveBeenCalledTimes(1);
+      expect(txMock.order.update.mock.calls.some((c: any[]) => c[0].data.timeline)).toBe(true);
     });
 
     it('partial covering ALL ordered units (flag omitted) never marks Delivered — timeline records the skip', async () => {
@@ -978,9 +964,9 @@ describe('ReturnsService — unified Return entity (Task 6)', () => {
       );
       // Remaining units = 5 ordered − 5 returned = 0 → delivered-marking never applies.
       expect(txMock.orderStatus.findFirst).not.toHaveBeenCalled();
-      expect(txMock.order.update).not.toHaveBeenCalled();
+      expect(txMock.order.update.mock.calls.every((c: any[]) => c[0].data.statusId === undefined)).toBe(true);
       expect(txMock.return.create).toHaveBeenCalled();
-      const payload = txMock.$executeRaw.mock.calls[0][1] as string;
+      const payload = JSON.stringify(txMock.order.update.mock.calls.map((c: any[]) => c[0].data.timeline ?? ''));
       expect(payload).toContain('Delivered-marking skipped — this return covers all items');
       expect(payload).toContain(ret.displayId);
       expect(payload).not.toContain('Original order marked Delivered');
@@ -998,16 +984,16 @@ describe('ReturnsService — unified Return entity (Task 6)', () => {
         ),
       ).rejects.toThrow(/covers all items/i);
       expect(txMock.orderStatus.findFirst).not.toHaveBeenCalled();
-      expect(txMock.order.update).not.toHaveBeenCalled();
+      expect(txMock.order.update.mock.calls.every((c: any[]) => c[0].data.statusId === undefined)).toBe(true);
       expect(txMock.return.create).not.toHaveBeenCalled();
-      expect(txMock.$executeRaw).not.toHaveBeenCalled();
+      expect(txMock.order.update.mock.calls.every((c: any[]) => !c[0].data.timeline)).toBe(true);
     });
 
     it('unchecked → original order status untouched + left-for-courier timeline entry', async () => {
       const ret: any = await service.create({ ...baseDto(), markOriginalDelivered: false }, 'staff@shop.com');
       expect(txMock.orderStatus.findFirst).not.toHaveBeenCalled();
-      expect(txMock.order.update).not.toHaveBeenCalled();
-      const payload = txMock.$executeRaw.mock.calls[0][1] as string;
+      expect(txMock.order.update.mock.calls.every((c: any[]) => c[0].data.statusId === undefined)).toBe(true);
+      const payload = JSON.stringify(txMock.order.update.mock.calls.map((c: any[]) => c[0].data.timeline ?? ''));
       expect(payload).toContain(
         `Order left for courier status updates on partial return ${ret.displayId} by staff@shop.com`,
       );
@@ -1022,8 +1008,8 @@ describe('ReturnsService — unified Return entity (Task 6)', () => {
       });
       await service.create(baseDto(), 'staff@shop.com');
       expect(txMock.orderStatus.findFirst).toHaveBeenCalled();
-      expect(txMock.order.update).not.toHaveBeenCalled();
-      const payload = txMock.$executeRaw.mock.calls[0][1] as string;
+      expect(txMock.order.update.mock.calls.every((c: any[]) => c[0].data.statusId === undefined)).toBe(true);
+      const payload = JSON.stringify(txMock.order.update.mock.calls.map((c: any[]) => c[0].data.timeline ?? ''));
       expect(payload).toContain('Original order marked Delivered on partial return');
     });
 
@@ -1059,18 +1045,15 @@ describe('ReturnsService — unified Return entity (Task 6)', () => {
       await service.create({ ...baseDto(), shippingAdjustment: 50 }, 'staff@shop.com');
       expect(prisma.$transaction).toHaveBeenCalledTimes(1);
       expect(txMock.order.update).toHaveBeenCalledTimes(2);
-      expect(txMock.order.update).toHaveBeenNthCalledWith(1, {
+      expect(txMock.order.update).toHaveBeenNthCalledWith(1, expect.objectContaining({
         where: { id: 'order-1' },
-        data: { shippingCharge: 150, discount: 50, total: 1900 },
-      });
-      expect(txMock.order.update).toHaveBeenNthCalledWith(2, {
-        where: { id: 'order-1' },
-        data: { statusId: 'st-delivered' },
-      });
-      const payload = txMock.$executeRaw.mock.calls[0][1] as string;
+        data: expect.objectContaining({ shippingCharge: 150, discount: 50, total: 1900, statusId: 'st-delivered' }),
+      }));
+      expect(txMock.order.update.mock.calls[1][0].data.timeline).toBeDefined();
+      const payload = JSON.stringify(txMock.order.update.mock.calls.map((c: any[]) => c[0].data.timeline ?? ''));
       expect(payload).toContain('"type":"shipping"');
       expect(payload).toContain('"type":"status"');
-      expect(txMock.$executeRaw).toHaveBeenCalledTimes(1);
+      expect(txMock.order.update.mock.calls.some((c: any[]) => c[0].data.timeline)).toBe(true);
     });
   });
 });

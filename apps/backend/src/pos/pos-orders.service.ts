@@ -331,6 +331,7 @@ export class PosOrdersService {
         idempotencyKey,
         dateStr,
         trackingConfig,
+        actor,
         resolveStock: (mode, op, im) =>
           this.stockRouter.resolve(mode, op, im),
       });
