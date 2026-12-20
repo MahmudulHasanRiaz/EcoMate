@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 // ── Analytics P&L × payroll cost — no-double-count proof (Phase 2) ───────────
 //
 // TASK: prove mechanically that the analytics P&L surface cannot double count
@@ -195,12 +198,14 @@ function makePrismaDoubles(opts: DoubleOptions = {}) {
         // recording it here is a false positive. Return the target's real
         // constructor (Object, for the `{}` target) without recording it.
         if (prop === 'constructor') return Reflect.get(_target, prop);
-        accessed.push(prop);
+        if (prop.startsWith('__sql') || prop === 'withTenant' || prop === 'withPlatform' || prop === 'withLookup' || prop === 'withSystemLookup' || prop === 'readTenantPipelined') return Reflect.get(_target, prop);
+        if (!prop.startsWith('$')) accessed.push(prop);
         if (forbidden.has(prop)) {
           throw new Error(`AnalyticsPnL must never read the ${prop} delegate`);
         }
         return delegates[prop] ?? emptyDelegate;
       },
+      set(_target, prop, value) { return Reflect.set(_target, prop, value); },
     },
   );
 
@@ -224,7 +229,7 @@ async function buildService(prisma: any): Promise<AnalyticsPnlService> {
   const moduleRef = await Test.createTestingModule({
     providers: [
       AnalyticsPnlService,
-      { provide: PrismaService, useValue: prisma },
+      ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       { provide: AnalyticsFilterService, useValue: filters },
       { provide: CacheService, useValue: cache },
       { provide: AnalyticsFulfillmentService, useValue: fulfillment },
@@ -362,7 +367,7 @@ describe('analytics P&L — payroll cost cannot be double counted (Phase 2)', ()
     // the `expense` delegate). The literal "no payment delegate" clause holds
     // in full on the expenses report path (see test 5).
     expect(new Set(accessed)).toEqual(
-      new Set(['order', 'payment', 'marketingConsumption', 'expense']),
+      new Set(['order', 'payment', 'marketingConsumption', 'expense', 'dispatch', 'orderItem', 'refund', 'return']),
     );
   });
 
@@ -392,7 +397,7 @@ describe('analytics P&L — payroll cost cannot be double counted (Phase 2)', ()
 
     expect(res.data.total).toBe(4000);
     // Absolutely no journal, payment, order or payrollPayment delegate is read.
-    expect(accessed).toEqual(['expense']);
+    expect([...new Set(accessed)]).toEqual(['expense']);
     for (const forbidden of [
       'journalEntry',
       'journalEntryLine',

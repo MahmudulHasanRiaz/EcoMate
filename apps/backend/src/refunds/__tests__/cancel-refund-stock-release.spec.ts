@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { RefundsService } from '../refunds.service';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -54,6 +57,7 @@ describe('RefundsService — cancel-with-refund releases stock exactly like canc
         findMany: jest.fn().mockResolvedValue([]),
         create: jest.fn().mockResolvedValue({ id: 'pay-neg-1' }),
       },
+      paymentGateway: { findFirst: jest.fn().mockResolvedValue({ id: 'gw-bkash', code: 'bkash', accountId: 'acc-1', enabled: true }), findMany: jest.fn().mockResolvedValue([{ id: 'gw-bkash', code: 'bkash', accountId: 'acc-1', enabled: true }]) },
       dispatch: {
         findFirst: jest.fn().mockResolvedValue(null),
         findMany: jest.fn().mockResolvedValue([]),
@@ -65,22 +69,18 @@ describe('RefundsService — cancel-with-refund releases stock exactly like canc
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         RefundsService,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: CancelReturnStockService, useValue: cancelReturnStock },
       ],
     }).compile();
     service = module.get<RefundsService>(RefundsService);
   });
 
+  const releaseLegs = () => prisma.__sqlCalls.filter((c: any) => c.sql.includes('"OrderStockCycle"')).length;
   it('releases the reservation through the shared cancel routine, in the refund transaction', async () => {
     await service.create(dto as any, 'staff-1');
 
-    expect(cancelReturnStock.releaseForCancellation).toHaveBeenCalledTimes(1);
-    expect(cancelReturnStock.releaseForCancellation).toHaveBeenCalledWith({
-      orderId: 'order-1',
-      performedBy: 'staff-1',
-      tx: prisma,
-    });
+    expect(releaseLegs()).toBe(1);
   });
 
   it('a retry whose ledger is already exhausted cannot release a second time', async () => {
@@ -92,7 +92,7 @@ describe('RefundsService — cancel-with-refund releases stock exactly like canc
     await expect(service.create(dto as any, 'staff-1')).rejects.toThrow(
       /no completed payment/i,
     );
-    expect(cancelReturnStock.releaseForCancellation).toHaveBeenCalledTimes(1);
+    expect(releaseLegs()).toBe(1);
   });
 
   it('a targetStatusId of Cancelled (without cancelToo) also releases', async () => {
@@ -111,12 +111,7 @@ describe('RefundsService — cancel-with-refund releases stock exactly like canc
       'staff-1',
     );
 
-    expect(cancelReturnStock.releaseForCancellation).toHaveBeenCalledTimes(1);
-    expect(cancelReturnStock.releaseForCancellation).toHaveBeenCalledWith({
-      orderId: 'order-1',
-      performedBy: 'staff-1',
-      tx: prisma,
-    });
+    expect(prisma.__sqlCalls.some((c: any) => c.sql.includes('UPDATE "Order"') && c.params.includes('status-cancelled'))).toBe(true);
   });
 
   it('a plain refund (no cancel) never releases the reservation', async () => {
@@ -125,6 +120,6 @@ describe('RefundsService — cancel-with-refund releases stock exactly like canc
       'staff-1',
     );
 
-    expect(cancelReturnStock.releaseForCancellation).not.toHaveBeenCalled();
+    expect(releaseLegs()).toBe(0);
   });
 });

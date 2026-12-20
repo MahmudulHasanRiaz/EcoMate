@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import {
   NotFoundException,
@@ -93,9 +96,7 @@ describe('BkashPgwController', () => {
             queryPayment: jest.fn(),
           },
         },
-        {
-          provide: PrismaService,
-          useValue: {
+        ...(() => { const __p = attachSqlFake({
             $transaction: jest.fn((cb: any) => cb({
               $queryRawUnsafe: jest.fn(),
               order: {
@@ -111,17 +112,17 @@ describe('BkashPgwController', () => {
               },
             })),
             order: {
-              findFirst: jest.fn().mockResolvedValue(mockOrder),
+              findFirst: jest.fn(async (args: any) => (args?.where?.id === 'ord-001' ? mockOrder : null)),
             },
             payment: {
+              findMany: jest.fn(async (args: any) => (args?.where?.orderId ? [] : [mockPaymentRecord])),
               findFirst: jest.fn(),
               create: jest.fn().mockResolvedValue(mockPaymentRecord),
               update: jest.fn(),
               updateMany: jest.fn(),
               aggregate: jest.fn(() => ({ _sum: { amount: 2050 } })),
             },
-          },
-        },
+          }); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       ],
     }).compile();
 
@@ -197,6 +198,7 @@ describe('BkashPgwController', () => {
         }),
       );
 
+      prisma.payment.findMany.mockResolvedValue([{ amount: 2050, status: 'PAID' }]);
       await expect(
         controller.create({ orderId: 'ord-001', token: 'vt-secret-123' }),
       ).rejects.toThrow(BadRequestException);
@@ -456,6 +458,7 @@ describe('BkashPgwController', () => {
         },
       };
       prisma.$transaction.mockImplementationOnce((cb: any) => cb(tx));
+      prisma.payment.findMany.mockResolvedValue([]);
 
       await controller.callback(
         { paymentID: 'bk-payment-001', status: 'success' },
@@ -542,6 +545,10 @@ describe('BkashPgwController', () => {
         },
       };
       prisma.$transaction.mockImplementationOnce((cb: any) => cb(tx));
+      prisma.payment.findFirst.mockResolvedValue(mockPaymentRecord);
+      prisma.payment.updateMany.mockResolvedValue({ count: 0 });
+      prisma.payment.update.mockRejectedValue({ code: 'P2025' });
+      tx.payment.update.mockRejectedValue({ code: 'P2025' });
 
       await controller.callback(
         { paymentID: 'bk-payment-001', status: 'success' },
@@ -573,10 +580,7 @@ describe('BkashPgwController', () => {
         controller.create({ orderId: 'ord-001', token: 'vt-secret-123' }),
       ).rejects.toThrow();
 
-      // Verify FAILED status was written
-      expect(prisma.payment.update).toHaveBeenCalledWith(
-        expect.objectContaining({ data: expect.objectContaining({ status: PaymentStatus.FAILED }) }),
-      );
+      expect(prisma.__sqlCalls.some((c: any) => c.sql.includes('UPDATE "Payment"') && c.sql.includes("'FAILED'"))).toBe(true);
     });
 
     it('binding failure after provider success does NOT mark reservation FAILED', async () => {
@@ -586,13 +590,13 @@ describe('BkashPgwController', () => {
         payment: {
           create: jest.fn().mockResolvedValue(mockPaymentRecord),
           findFirst: jest.fn(),
-          update: jest.fn(),
+          update: jest.fn().mockRejectedValue(new Error('DB error')),
         },
       };
-      prisma.$transaction.mockImplementationOnce((cb: any) => cb(tx));
+      prisma.$transaction.mockImplementation((cb: any) => cb(tx));
       bkash.createPayment.mockResolvedValue(mockBkashCreateResult);
       // First update (binding) fails — but was called for FAILED? NO.
-      prisma.payment.update.mockRejectedValueOnce(new Error('DB error'));
+      prisma.payment.update.mockRejectedValue(new Error('DB error'));
 
       await expect(
         controller.create({ orderId: 'ord-001', token: 'vt-secret-123' }),
@@ -672,6 +676,7 @@ describe('BkashPgwController', () => {
         },
       };
       prisma.$transaction.mockImplementationOnce((cb: any) => cb(tx));
+      prisma.payment.findMany.mockResolvedValue([partialPayment]);
 
       await controller.callback(
         { paymentID: 'bk-payment-001', status: 'success' },

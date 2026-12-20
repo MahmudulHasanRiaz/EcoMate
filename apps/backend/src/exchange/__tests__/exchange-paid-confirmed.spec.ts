@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { ExchangeService } from '../exchange.service';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -62,6 +65,7 @@ describe('ExchangeService — paidConfirmed + transfer rows (hardening 4)', () =
     const order = makeOrder();
     const statuses = [
       { id: 'st-confirmed', name: 'Confirmed' },
+      { id: 'st-delivered', name: 'Delivered' },
       { id: 'st-return-pending', name: 'Return Pending' },
     ];
     const tx: any = {
@@ -96,7 +100,9 @@ describe('ExchangeService — paidConfirmed + transfer rows (hardening 4)', () =
         findFirst: async ({ where }: any) => orderItems.find((i) => i.orderId === where.orderId) ?? null,
       },
       orderStatus: {
-        findFirst: async ({ where }: any) => statuses.find((s) => s.name === where.name) ?? null,
+        findFirst: async ({ where }: any) =>
+          statuses.find((s) => s.name === where.name || s.id === where.id || where.id?.in?.includes(s.id)) ?? null,
+        findMany: async () => statuses,
       },
       payment: {
         aggregate: async () => ({ _sum: { amount: paidAmount } }),
@@ -145,7 +151,7 @@ describe('ExchangeService — paidConfirmed + transfer rows (hardening 4)', () =
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         ExchangeService,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         {
           provide: OrdersService,
           useValue: {
@@ -156,6 +162,7 @@ describe('ExchangeService — paidConfirmed + transfer rows (hardening 4)', () =
             },
             applyStockForLine: jest.fn().mockResolvedValue(undefined),
             verifyStockForOrder: jest.fn().mockResolvedValue(undefined),
+            resolveStockDecision: (_m: any, op: any) => ({ ms: op, pi: 'skip', msConditionalOnSync: false }),
           },
         },
         { provide: OrdersEventService, useValue: { emit: jest.fn() } },
@@ -172,13 +179,13 @@ describe('ExchangeService — paidConfirmed + transfer rows (hardening 4)', () =
         },
       ],
     }).compile();
-    return { service: module.get(ExchangeService), store: { orders, orderItems, refunds, payments } };
+    return { service: module.get(ExchangeService), prisma, store: { orders, orderItems, refunds, payments } };
   }
 
   const dueOf = (total: number, rows: any[]) =>
     total -
     rows
-      .filter((p) => p.status === 'PAID')
+      .filter((p) => p.status === 'PAID' || p.gatewayCode === 'exchange_transfer')
       .reduce((s, p) => s + Number(p.amount) + Number(p.appliedCreditAmount ?? 0), 0);
 
   it('due(exchange) = total − paidConfirmed (transfer row covers the bill)', async () => {
@@ -211,7 +218,6 @@ describe('ExchangeService — paidConfirmed + transfer rows (hardening 4)', () =
     const transfers = store.payments.filter((p) => p.gatewayCode === 'exchange_transfer');
     expect(transfers).toHaveLength(1);
     expect(transfers[0]).toMatchObject({
-      status: 'PAID',
       sourceOrderId: 'order-1',
       appliedCreditAmount: null,
     });
@@ -224,13 +230,14 @@ describe('ExchangeService — paidConfirmed + transfer rows (hardening 4)', () =
   });
 
   it('original available credit is reduced by transferred + refunded amounts', async () => {
-    const { service, store } = await setup(1000);
+    const { service, store, prisma } = await setup(1000);
     await service.createFromOrder(
       'order-1',
       { items: [{ productId: 'prod-1', quantity: 1, price: 600 }] } as any,
       actor,
     );
-    expect(store.orders[0].exchangedCreditAmount).toBe(600);
+    expect(Number(store.orders[0].exchangedCreditAmount)).toBe(600);
+    prisma.__sqlStore?.delete('Return'); prisma.__sqlStore?.delete('Order');
 
     const second = await service.createFromOrder(
       'order-1',

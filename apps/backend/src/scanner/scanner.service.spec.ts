@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+import { DATABASE_SERVICE } from '../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException } from '@nestjs/common';
 import { SCAN_PURPOSE_HANDLERS, ScannerService } from './scanner.service';
@@ -21,6 +24,7 @@ function makePrismaFake(opts: {
   const orders = opts.orders ?? [];
   const dispatches = opts.dispatches ?? [];
   const statuses = opts.statuses ?? [
+    { id: 'st-shipping', name: 'Shipping', nextStatuses: ['st-delivered', 'st-partial'] },
     { id: 'st-partial', name: 'Partial' },
     { id: 'st-delivered', name: 'Delivered' },
     { id: 'st-rp', name: 'Return Pending' },
@@ -37,6 +41,7 @@ function makePrismaFake(opts: {
           const q = (where.displayId.equals ?? where.displayId).toLowerCase();
           found = orders.find((o) => o.displayId.toLowerCase() === q) ?? null;
         }
+        if (!found && !where?.id && !where?.displayId && orders.length === 1) found = orders[0];
         if (!found) return null;
         return { ...found, dispatches: dispatches.filter((d) => d.orderId === found.id) };
       },
@@ -355,7 +360,7 @@ describe('ScannerService — purpose registry', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         ScannerService,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: DispatchService, useValue: { updateStatus: jest.fn() } },
         { provide: RtnService, useValue: { finalizeDispatchReturn: jest.fn() } },
         { provide: OrdersService, useValue: { updateStatus: jest.fn() } },
@@ -402,7 +407,7 @@ describe('HandedOverPurpose', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         HandedOverPurpose,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: DispatchService, useValue: dispatchService },
       ],
     }).compile();
@@ -424,7 +429,7 @@ describe('HandedOverPurpose', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         HandedOverPurpose,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: DispatchService, useValue: dispatchService },
       ],
     }).compile();
@@ -442,7 +447,7 @@ describe('HandedOverPurpose', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         HandedOverPurpose,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: DispatchService, useValue: dispatchService },
       ],
     }).compile();
@@ -474,7 +479,7 @@ describe('ReturnPurpose', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         ReturnPurpose,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: RtnService, useValue: rtnService },
       ],
     }).compile();
@@ -538,7 +543,7 @@ describe('OrderStatusPurpose', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         OrderStatusPurpose,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: OrdersService, useValue: ordersService },
       ],
     }).compile();
@@ -579,7 +584,7 @@ describe('OrderStatusPurpose', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         OrderStatusPurpose,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: OrdersService, useValue: ordersService },
       ],
     }).compile();
@@ -600,7 +605,7 @@ describe('StickerPrintPurpose', () => {
     const dispatch = dispatchFor(order);
     const { prisma } = makePrismaFake({ orders: [order], dispatches: [dispatch] });
     const module: TestingModule = await Test.createTestingModule({
-      providers: [StickerPrintPurpose, { provide: PrismaService, useValue: prisma }],
+      providers: [StickerPrintPurpose, ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })()],
     }).compile();
     const purpose = module.get(StickerPrintPurpose);
     const result = await purpose.execute({ identifier: 'ORD-260930-0001' }, actor);
@@ -628,7 +633,7 @@ describe('Scanner batch execution', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         OrderStatusPurpose,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: OrdersService, useValue: { updateStatus } },
       ],
     }).compile()
@@ -668,7 +673,7 @@ describe('Scanner batch execution', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         OrderStatusPurpose,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: OrdersService, useValue: { updateStatus } },
       ],
     }).compile()
@@ -698,7 +703,7 @@ describe('Scanner batch execution', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         OrderStatusPurpose,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: OrdersService, useValue: { updateStatus } },
       ],
     }).compile()
@@ -724,7 +729,7 @@ describe('Scanner batch execution', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         HandedOverPurpose,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: DispatchService, useValue: { updateStatus } },
       ],
     }).compile()

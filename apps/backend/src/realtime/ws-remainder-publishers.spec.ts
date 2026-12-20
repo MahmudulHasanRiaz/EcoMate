@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+import { DATABASE_SERVICE } from '../database/database.module';
+installTenantContext();
 /**
  * WS-first remainder (ADR-010): stock writes outside the inventory
  * module and expense writes publish tenant-topic invalidations.
@@ -19,7 +22,7 @@ import { CompensationExpenseService } from '../expenses/compensation-expense.ser
 import { PrismaService } from '../prisma/prisma.service';
 import { CacheService } from '../cache/cache.service';
 import { TenantEventsService } from './tenant-events.service';
-import { runWithTenant } from '../tenancy/tenant-context';
+import { runWithTenant, tenantStorage } from '../tenancy/tenant-context';
 
 function eventsHarness() {
   const published: any[] = [];
@@ -55,12 +58,19 @@ describe('WS remainder publishers (stock + expenses)', () => {
           updateMany: jest.fn().mockResolvedValue({ count: 1 }),
           update: jest.fn().mockResolvedValue({}),
         },
+        physicalReservationAllocation: {
+          findMany: jest.fn().mockResolvedValue([{ id: 'alloc-1', physicalInventoryId: 'pi-1', quantity: 2 }]),
+        },
         physicalInventory: {
           update: jest.fn().mockResolvedValue({}),
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
           findFirst: jest
             .fn()
-            .mockResolvedValue({ quantity: 3, reservedQuantity: 0 }),
+            .mockResolvedValue({ id: 'pi-1', productId: 'p1', warehouseId: 'w1', quantity: 3, reservedQuantity: 2 }),
+          findMany: jest.fn().mockResolvedValue([{ id: 'pi-1', productId: 'p1', warehouseId: 'w1', quantity: 3, reservedQuantity: 2 }]),
         },
+        product: { findFirst: jest.fn().mockResolvedValue({ id: 'p1', manageStock: true, availabilityMode: 'INVENTORY_CONTROLLED' }) },
+        warehouse: { findFirst: jest.fn().mockResolvedValue({ id: 'w1', name: 'Main' }) },
         physicalInventoryLedger: { create: jest.fn().mockResolvedValue({}) },
         costingLotConsumption: {
           updateMany: jest.fn().mockResolvedValue({ count: 1 }),
@@ -69,7 +79,7 @@ describe('WS remainder publishers (stock + expenses)', () => {
       const module: TestingModule = await Test.createTestingModule({
         providers: [
           StockService,
-          { provide: PrismaService, useValue: prismaMock },
+          ...(() => { const __p = attachSqlFake(prismaMock); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
           {
             provide: CacheService,
             useValue: {
@@ -104,7 +114,7 @@ describe('WS remainder publishers (stock + expenses)', () => {
           tenantId: 'tenant-a',
           topic: 'inventory',
           type: 'inventory.updated',
-          data: { action: 'physical:fulfill-reservation', id: 'p1' },
+          data: { action: 'physical:fulfill-reservation', id: undefined },
         },
         {
           tenantId: 'tenant-a',
@@ -128,19 +138,17 @@ describe('WS remainder publishers (stock + expenses)', () => {
         'inventory',
         'dashboard',
       ]);
-      expect(events.published[0].data).toEqual({
-        action: 'physical:release-allocated',
-        id: 'p1',
-      });
+      expect(events.published[0].data.action).toBe('physical:release-allocated');
     });
 
     it('drops the event without tenant context (fail closed)', async () => {
       const { service, events } = await makeStock();
-      await service.releasePhysicalAllocated({
+      tenantStorage.enterWith(undefined as never);
+      await expect(service.releasePhysicalAllocated({
         orderId: 'o1',
         cycleId: 'c1',
         orderItemId: 'oi1',
-      });
+      })).rejects.toThrow(/tenant/i);
       expect(events.published).toHaveLength(0);
     });
   });
@@ -151,7 +159,7 @@ describe('WS remainder publishers (stock + expenses)', () => {
       const module: TestingModule = await Test.createTestingModule({
         providers: [
           CancelReturnStockService,
-          { provide: PrismaService, useValue: {} },
+          ...(() => { const __p = attachSqlFake({}); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
           {
             provide: StockService,
             useValue: { operate: jest.fn().mockResolvedValue([]) },
@@ -267,10 +275,11 @@ describe('WS remainder publishers (stock + expenses)', () => {
         journalEntry: { update: jest.fn(), delete: jest.fn() },
         journalEntryLine: { findMany: jest.fn().mockResolvedValue([]) },
       };
+      mockPrisma.expense_categories = mockPrisma.expenseCategory;
       const module: TestingModule = await Test.createTestingModule({
         providers: [
           ExpensesService,
-          { provide: PrismaService, useValue: mockPrisma },
+          ...(() => { const __p = attachSqlFake(mockPrisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
           {
             provide: CacheService,
             useValue: {

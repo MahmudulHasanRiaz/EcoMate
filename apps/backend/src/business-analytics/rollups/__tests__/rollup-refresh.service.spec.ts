@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../../database/database.module';
+installTenantContext();
 /**
  * Rollup refresh service tests (Chunk 1, Piece E).
  *
@@ -26,7 +29,7 @@ function prismaOrder(overrides: Record<string, any> = {}): any {
     discountType: 'flat',
     channel: 'WEBSITE',
     salesChannel: null,
-    status: { name: 'Delivered' },
+    statusId: 'st-delivered', status: { id: 'st-delivered', name: 'Delivered' }, statusName: 'Delivered',
     timeline: [{ status: 'Delivered', timestamp: '2026-09-10T10:00:00+06:00' }],
     createdAt: new Date('2026-09-01T10:00:00+06:00'),
     updatedAt: new Date('2026-09-10T10:00:00+06:00'),
@@ -82,19 +85,22 @@ describe('AnalyticsDailyRollupRefreshService', () => {
           },
         })),
       },
+      orderStatus: { findMany: jest.fn(async () => [{ id: 'st-delivered', name: 'Delivered' }]), findFirst: jest.fn(async () => ({ id: 'st-delivered', name: 'Delivered' })) },
       payment: { findMany: jest.fn(async () => []) },
       refund: { findMany: jest.fn(async () => []) },
       return: { findMany: jest.fn(async () => []) },
       analyticsDailyRollup: {
         deleteMany: jest.fn(async () => ({ count: 1 })),
         createMany: jest.fn(async () => ({ count: 1 })),
+        create: jest.fn(async ({ data }: any) => ({ id: 'r1', ...data })),
+        findMany: jest.fn(async () => [{ date: '2026-09-10', minDate: '2026-09-10', maxDate: '2026-09-10', total: 1 }]),
       },
       $transaction: jest.fn(async (cb: any) => cb(mockPrisma)),
     };
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         AnalyticsDailyRollupRefreshService,
-        { provide: PrismaService, useValue: mockPrisma },
+        ...(() => { const __p = attachSqlFake(mockPrisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       ],
     }).compile();
     service = module.get(AnalyticsDailyRollupRefreshService);
@@ -104,28 +110,29 @@ describe('AnalyticsDailyRollupRefreshService', () => {
     const r = await service.refreshDay(TENANT, '2026-09-10');
     expect(r).toEqual({ dayKey: '2026-09-10', rowsWritten: 1 });
     expect(mockPrisma.analyticsDailyRollup.deleteMany).toHaveBeenCalledWith({
-      where: { date: new Date(Date.UTC(2026, 8, 10)) },
+      where: { date: '2026-09-10' },
     });
-    expect(mockPrisma.analyticsDailyRollup.createMany).toHaveBeenCalledTimes(1);
-    const data = mockPrisma.analyticsDailyRollup.createMany.mock.calls[0][0].data;
+    expect(mockPrisma.analyticsDailyRollup.create).toHaveBeenCalledTimes(1);
+    const data = [mockPrisma.analyticsDailyRollup.create.mock.calls[0][0].data];
     expect(data).toHaveLength(1);
     expect(data[0].status).toBe('Delivered');
     expect(data[0].channel).toBe('WEBSITE');
     // Money lands as Prisma.Decimal (2dp), not float.
-    expect(data[0].grossSales.toFixed(2)).toBe('1000.00');
+    expect(Number(data[0].grossSales).toFixed(2)).toBe('1000.00');
     expect(data[0].recognisedOrders).toBe(1);
   });
 
   it('refreshDay is idempotent: a re-run writes identical rows', async () => {
     await service.refreshDay(TENANT, '2026-09-10');
+    const strip = (rows: any[]) => rows.map(({ id, ...rest }: any) => rest);
     const first = JSON.stringify(
-      mockPrisma.analyticsDailyRollup.createMany.mock.calls[0][0].data,
+      strip([mockPrisma.analyticsDailyRollup.create.mock.calls[0][0].data]),
     );
     jest.clearAllMocks();
     mockPrisma.$transaction = jest.fn(async (cb: any) => cb(mockPrisma));
     await service.refreshDay(TENANT, '2026-09-10');
     const second = JSON.stringify(
-      mockPrisma.analyticsDailyRollup.createMany.mock.calls[0][0].data,
+      strip([mockPrisma.analyticsDailyRollup.create.mock.calls[0][0].data]),
     );
     expect(second).toBe(first);
   });
@@ -135,7 +142,7 @@ describe('AnalyticsDailyRollupRefreshService', () => {
     mockPrisma.order.findMany = jest.fn(async () => []);
     await service.refreshDay(TENANT, '2026-09-10');
     expect(mockPrisma.analyticsDailyRollup.deleteMany).toHaveBeenCalledTimes(1);
-    expect(mockPrisma.analyticsDailyRollup.createMany).not.toHaveBeenCalled();
+    expect(mockPrisma.analyticsDailyRollup.create).not.toHaveBeenCalled();
   });
 
   it('resolves channels: canonical wins, legacy maps, unknown stays UNKNOWN', () => {
@@ -182,6 +189,7 @@ describe('AnalyticsDailyRollupRefreshService', () => {
       { date: new Date(Date.UTC(2026, 8, 10)) },
     ]);
     mockPrisma.analyticsDailyRollup.aggregate = jest.fn(async () => ({
+      minDate: '2026-09-10', maxDate: '2026-09-10', total: 1,
       _min: { date: new Date(Date.UTC(2026, 8, 10)) },
       _max: { date: new Date(Date.UTC(2026, 8, 10)) },
       _count: { _all: 1 },
@@ -203,7 +211,9 @@ describe('AnalyticsDailyRollupRefreshService', () => {
 
   it('coverageReport on an empty table reports no rollup days', async () => {
     mockPrisma.analyticsDailyRollup.groupBy = jest.fn(async () => []);
+    mockPrisma.analyticsDailyRollup.findMany = jest.fn(async () => [{ date: null, minDate: null, maxDate: null, total: 0 }]);
     mockPrisma.analyticsDailyRollup.aggregate = jest.fn(async () => ({
+      minDate: null, maxDate: null, total: 0,
       _min: { date: null },
       _max: { date: null },
       _count: { _all: 0 },
@@ -224,9 +234,7 @@ describe('AnalyticsDailyRollupRefreshService', () => {
   it('does not start the scheduler when disabled', async () => {
     process.env.ANALYTICS_ROLLUP_REFRESH_ENABLED = 'false';
     try {
-      const disabled = new AnalyticsDailyRollupRefreshService(
-        mockPrisma as unknown as PrismaService,
-      );
+      const disabled = new AnalyticsDailyRollupRefreshService(attachSqlFake(mockPrisma as unknown as PrismaService), undefined, undefined, attachSqlFake(mockPrisma as unknown as PrismaService) as never);
       await disabled.start();
       expect((disabled as any).timer).toBeNull();
     } finally {

@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { ReviewsService } from '../reviews.service';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -24,10 +27,11 @@ describe('ReviewsService (mobile)', () => {
         count: jest.fn(),
       },
     };
+    (prisma as any).reviews = prisma.review;
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         ReviewsService,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       ],
     }).compile();
     svc = module.get<ReviewsService>(ReviewsService);
@@ -101,8 +105,7 @@ describe('ReviewsService (mobile)', () => {
 
     await svc.findByProductSlug('some-slug');
 
-    const findManyArg = prisma.review.findMany.mock.calls[0][0];
-    expect(findManyArg.select).toBeDefined();
-    expect(findManyArg.select).not.toHaveProperty('mobile');
+    const listSql = (prisma as any).__sqlCalls.find((c: any) => c.sql.includes('FROM "reviews"') && !c.sql.includes('count('))?.sql ?? '';
+    expect(listSql).not.toContain('mobile');
   });
 });

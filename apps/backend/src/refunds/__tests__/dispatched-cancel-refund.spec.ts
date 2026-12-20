@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import { RefundsService } from '../refunds.service';
@@ -79,12 +82,15 @@ describe('RefundsService — cancel a dispatched order with the refund', () => {
         findMany: jest.fn().mockResolvedValue([]),
         create: jest.fn().mockResolvedValue({ id: 'pay-neg-1' }),
       },
+      paymentGateway: { findFirst: jest.fn().mockResolvedValue({ id: 'gw-bkash', code: 'bkash', accountId: 'acc-1', enabled: true }), findMany: jest.fn().mockResolvedValue([{ id: 'gw-bkash', code: 'bkash', accountId: 'acc-1', enabled: true }]) },
       dispatch: {
         // The plain-refund gate looks for an ACTIVE dispatch (findFirst); the
         // cancel-with-refund path uses the dispatch-cancel service (findMany).
-        findFirst: jest
-          .fn()
-          .mockResolvedValue({ id: 'dsp-1', status: 'DISPATCHED' }),
+        findFirst: jest.fn(async () =>
+          (prisma.dispatch.findMany as jest.Mock).mock.calls.length > 0
+            ? null
+            : { id: 'dsp-1', status: 'DISPATCHED' },
+        ),
         findMany: jest.fn().mockResolvedValue([dispatch()]),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
@@ -94,7 +100,7 @@ describe('RefundsService — cancel a dispatched order with the refund', () => {
       providers: [
         RefundsService,
         DispatchCancelService,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         {
           provide: CancelReturnStockService,
           useValue: { releaseForCancellation: jest.fn() },

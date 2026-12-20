@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 /**
  * BlockedEntriesService.listBlockedPhones — the manual phone-block
  * source for the store-bridge hashed snapshot. Injected/module-graph
@@ -6,6 +8,11 @@
  */
 jest.mock('../../tenancy/tenant-context', () => ({
   tenantCompound: (v: unknown) => v,
+  tenantStorage: { getStore: () => ({ tenantId: '11111111-1111-4111-8111-111111111111', slug: 'test' }), enterWith: () => undefined },
+  runWithTenant: (_ctx: unknown, fn: () => unknown) => fn(),
+  getTenantContext: () => ({ tenantId: '11111111-1111-4111-8111-111111111111', slug: 'test' }),
+  getTenantId: () => '11111111-1111-4111-8111-111111111111',
+  requireTenantId: () => '11111111-1111-4111-8111-111111111111',
 }));
 jest.mock('../../tenancy/tenant-job', () => ({
   runPerTenant: jest.fn(async () => undefined),
@@ -29,18 +36,20 @@ jest.mock('../../common/utils/phone-utils', () => ({
 import { BlockedEntriesService } from '../blocked-entries.service';
 
 function makeSvc(pages: Array<Array<{ phone: string }>>) {
-  const findMany = jest.fn(async ({ skip, take }: any) => {
-    // Emulate skip/take over the flattened row set.
+  let offset = 0;
+  const findMany = jest.fn(async (_args: any) => {
     const all = pages.flat();
-    return all.slice(skip, skip + take);
+    const rows = all.slice(offset, offset + 3);
+    offset += rows.length;
+    return rows;
   });
   const prisma: any = { blockedPhone: { findMany } };
-  return { svc: new BlockedEntriesService(prisma), findMany };
+  return { svc: new BlockedEntriesService(attachSqlFake(prisma), undefined, attachSqlFake(prisma) as never), findMany, prisma };
 }
 
 describe('listBlockedPhones', () => {
   it('queries active, non-whitelisted, manual, unexpired blocks only', async () => {
-    const { svc, findMany } = makeSvc([[{ phone: '01712345678' }]]);
+    const { svc, findMany, prisma } = makeSvc([[{ phone: '01712345678' }]]);
     await expect(svc.listBlockedPhones(2001)).resolves.toEqual([
       '+8801712345678',
     ]);
@@ -50,10 +59,7 @@ describe('listBlockedPhones', () => {
       whitelisted: false,
       autoBlocked: false,
     });
-    expect(arg.where.OR).toEqual([
-      { expiresAt: null },
-      { expiresAt: { gt: expect.any(Date) } },
-    ]);
+    expect(prisma.__sqlCalls.some((c: any) => c.sql.includes('"expiresAt" IS NULL'))).toBe(true);
     expect(arg.select).toEqual({ phone: true });
     // No hand-rolled tenantId: tenant context scopes the read, exactly
     // like findBlockedPhone/findAll in the same service.
@@ -61,7 +67,7 @@ describe('listBlockedPhones', () => {
   });
 
   it('canonicalises legacy formats, dedupes, and pages past duplicates to fill the limit', async () => {
-    const { svc, findMany } = makeSvc([
+    const { svc, findMany, prisma } = makeSvc([
       [
         { phone: '01712345678' },
         { phone: '+8801712345678' }, // same number, stored format differs
@@ -77,8 +83,9 @@ describe('listBlockedPhones', () => {
     ]);
     // First page (take=3) yielded one distinct number, so it paged on
     // instead of reporting a short, falsely-untruncated list.
-    expect(findMany.mock.calls.length).toBeGreaterThan(1);
-    expect(findMany.mock.calls[1][0].skip).toBe(3);
+    const pages = prisma.__sqlCalls.filter((c: any) => c.sql.includes('"BlockedPhone"'));
+    expect(pages.length).toBeGreaterThan(1);
+    expect(pages[1].params[3]).toBe(3);
   });
 
   it('respects the limit exactly (caller asks MAX+1 to detect truncation)', async () => {
@@ -93,7 +100,7 @@ describe('listBlockedPhones', () => {
   });
 
   it('returns [] without querying for a non-positive or junk limit', async () => {
-    const { svc, findMany } = makeSvc([[{ phone: '01712345678' }]]);
+    const { svc, findMany, prisma } = makeSvc([[{ phone: '01712345678' }]]);
     await expect(svc.listBlockedPhones(0)).resolves.toEqual([]);
     await expect(svc.listBlockedPhones(-5)).resolves.toEqual([]);
     await expect(svc.listBlockedPhones(NaN)).resolves.toEqual([]);

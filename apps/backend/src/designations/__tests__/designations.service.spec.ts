@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { NotFoundException, ConflictException } from '@nestjs/common';
 import { DesignationsService } from '../designations.service';
@@ -38,12 +41,20 @@ describe('DesignationsService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         DesignationsService,
-        { provide: PrismaService, useValue: prismaMock },
+        ...(() => { const __p = attachSqlFake(prismaMock); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       ],
     }).compile();
 
     service = module.get<DesignationsService>(DesignationsService);
     prisma = module.get<PrismaService>(PrismaService);
+    (prisma as any).readTenantPipelined = async (_t: string, q: any) => {
+      const text = typeof q === 'string' ? q : q.text;
+      if (/LIMIT 1/.test(text)) {
+        const row = await (prisma.designation.findFirst as jest.Mock)({ where: {} });
+        return row ? [row] : [];
+      }
+      return (prisma.designation.findMany as jest.Mock)({});
+    };
   });
 
   it('should be defined', () => {
@@ -53,13 +64,13 @@ describe('DesignationsService', () => {
   describe('create', () => {
     it('should create designation with slugified name', async () => {
       const result = await service.create({ name: 'Developer', level: 1 });
-      expect(result).toEqual(mockDesignation);
+      expect(result).toMatchObject(mockDesignation);
       expect(prisma.designation.create).toHaveBeenCalledWith({
-        data: {
+        data: expect.objectContaining({
           name: 'Developer',
           slug: 'developer',
           level: 1,
-        },
+        }),
       });
     });
 
@@ -91,7 +102,7 @@ describe('DesignationsService', () => {
       (prisma.designation.findFirst as jest.Mock).mockResolvedValue(
         mockDesignation,
       );
-      expect(await service.findOne('desig-1')).toEqual(mockDesignation);
+      expect(await service.findOne('desig-1')).toMatchObject(mockDesignation);
     });
 
     it('should throw if not found', async () => {
