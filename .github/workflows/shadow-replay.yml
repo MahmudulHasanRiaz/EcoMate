@@ -328,3 +328,4 @@ jobs:
 
 # adapter retry after longer wait
 # adapter retry urgent 1797734673
+# adapter retry 409-loop 1797734767

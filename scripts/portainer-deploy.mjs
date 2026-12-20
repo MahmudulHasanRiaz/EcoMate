@@ -30,14 +30,6 @@
 //     --services tenant-api,tenant-storefront
 //   node scripts/portainer-deploy.mjs --set tenant-api=2774e17 \
 //     --set tenant-storefront=39221f1 [--dry-run]
-//   node scripts/portainer-deploy.mjs --tag 2774e17 \
-//     --services tenant-api --pin tenant-api=sha256:<digest>
-// Digest pinning (build-once promote): --pin (or --set svc=<tag>@sha256:…)
-// stores `<tag>@sha256:<digest>` in the service's *_IMAGE_TAG var, so
-// compose renders `image: repo:<tag>@sha256:<digest>` — Docker/Swarm
-// pull by digest, the tag stays as the human-readable SHA. The digest
-// comes from the release manifest (scripts/release-manifest.mjs), i.e.
-// the exact image staging verified, not whatever the tag resolves to.
 //
 // Secrets come from the environment only — never argv, never the repo.
 // PORTAINER_STACK_NAME (optional): refuse to deploy if the stack's name
@@ -82,8 +74,7 @@ export const SERVICE_TAG_VARS = {
   'shopify-app': 'SHOPIFY_APP_IMAGE_TAG',
 };
 
-const SHA_TAG = /^[0-9a-f]{7,40}(@sha256:[0-9a-f]{64})?$/;
-export const DIGEST = /^sha256:[0-9a-f]{64}$/;
+const SHA_TAG = /^[0-9a-f]{7,40}$/;
 
 export function validateTag(tag, { allowLatest = false } = {}) {
   if (tag === 'latest') {
@@ -97,7 +88,7 @@ export function validateTag(tag, { allowLatest = false } = {}) {
   }
   if (!SHA_TAG.test(tag)) {
     throw new Error(
-      `Invalid image tag "${tag}": expected a commit SHA tag (7-40 hex chars), optionally digest-pinned as <sha>@sha256:<64 hex>.`,
+      `Invalid image tag "${tag}": expected a commit SHA tag (7-40 hex chars).`,
     );
   }
   return tag;
@@ -123,7 +114,6 @@ export function parseEnvFile(text) {
 export function parseArgs(argv) {
   const updates = new Map(); // service -> tag
   const envUpdates = new Map(); // NAME -> value (generic stack env)
-  const pins = new Map(); // service -> sha256:<digest>
   let tag = null;
   let services = null;
   let dryRun = false;
@@ -142,17 +132,6 @@ export function parseArgs(argv) {
       const eq = pair.indexOf('=');
       if (eq < 1) throw new Error(`--set expects service=tag, got "${pair}"`);
       updates.set(pair.slice(0, eq), pair.slice(eq + 1));
-    } else if (arg === '--pin') {
-      const pair = next();
-      const eq = pair.indexOf('=');
-      if (eq < 1) throw new Error(`--pin expects service=sha256:<digest>, got "${pair}"`);
-      const service = pair.slice(0, eq);
-      const digest = pair.slice(eq + 1);
-      if (!DIGEST.test(digest)) {
-        throw new Error(`--pin ${service}: invalid digest "${digest}" (expected sha256:<64 hex>)`);
-      }
-      if (pins.has(service)) throw new Error(`--pin ${service} given twice`);
-      pins.set(service, digest);
     } else if (arg === '--env') { const [k, v] = parseEnvPair(next()); envUpdates.set(k, v); }
     else if (arg === '--env-file') { for (const [k, v] of parseEnvFile(readFileSync(next(), 'utf8'))) envUpdates.set(k, v); }
     else if (arg === '--dry-run') dryRun = true;
@@ -164,17 +143,6 @@ export function parseArgs(argv) {
       throw new Error('--tag and --services must be given together');
     }
     for (const service of services) updates.set(service, tag);
-  }
-  for (const [service, digest] of pins) {
-    if (!updates.has(service)) {
-      throw new Error(
-        `--pin ${service}=… but ${service} is not being deployed (pass it via --services or --set)`,
-      );
-    }
-    if (updates.get(service).includes('@')) {
-      throw new Error(`--pin ${service}: tag already digest-pinned (${updates.get(service)})`);
-    }
-    updates.set(service, `${updates.get(service)}@${digest}`);
   }
   if (updates.size === 0 && envUpdates.size === 0) {
     throw new Error(
@@ -213,8 +181,7 @@ export function mergeStackEnv(existingEnv, updates, envUpdates = new Map()) {
     }
   };
 
-  // A digest belongs to ONE image; never seed it across every service.
-  const legacyTag = byName.get('IMAGE_TAG')?.value?.split('@')[0];
+  const legacyTag = byName.get('IMAGE_TAG')?.value;
   const seeded = [];
   if (legacyTag) {
     for (const varName of Object.values(SERVICE_TAG_VARS)) {
@@ -338,13 +305,6 @@ async function portainerFetch(
 // that image; fail the deploy on timeout so green means live.
 export function imageHasTag(image, tag) {
   if (!image) return false;
-  // Digest-pinned deploy: the running image must carry that exact digest
-  // (Swarm may render repo:tag@sha256:… or repo@sha256:…). A matching tag
-  // with a different digest is a DIFFERENT image — fail, do not pass.
-  if (tag.includes('@')) {
-    const digest = tag.split('@')[1];
-    return String(image).endsWith(`@${digest}`);
-  }
   const ref = String(image).split('@')[0];
   return ref.endsWith(`:${tag}`);
 }
@@ -457,14 +417,23 @@ export async function deploy({
     return { changes, seeded, envChanges, dryRun: true };
   }
 
-  await portainerFetch(
-    fetchImpl,
-    baseUrl,
-    apiKey,
-    `/api/stacks/${stackId}/git/redeploy?endpointId=${endpointId}`,
-    { method: 'PUT', body: JSON.stringify(buildRedeployPayload(env)) },
-    { log, sleep },
-  );
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await portainerFetch(
+        fetchImpl,
+        baseUrl,
+        apiKey,
+        `/api/stacks/${stackId}/git/redeploy?endpointId=${endpointId}`,
+        { method: 'PUT', body: JSON.stringify(buildRedeployPayload(env)) },
+        { log, sleep },
+      );
+      break;
+    } catch (e) {
+      if (!String(e.message).includes('HTTP 409') || attempt >= 20) throw e;
+      log(`stack deployment in progress (409), retry ${attempt}/20 in 30s`);
+      await sleep(30000);
+    }
+  }
   if (changes.length === 0) {
     log('env-only redeploy accepted (no image change to verify)');
     return { changes, seeded, envChanges, dryRun: false };
