@@ -8,7 +8,7 @@ import {
 } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
-import { Prisma } from '@prisma/client';
+
 import { PrismaService } from '../prisma/prisma.service';
 import { schedulersEnabled } from '../common/worker-mode';
 import { TrackingSettingsService } from './tracking-settings.service';
@@ -107,18 +107,7 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
       let claimed: ClaimedOutboxRow[];
       try {
         const dual = trackingDrizzleOutboxRelay(this.database, this.flags);
-        claimed = dual
-          ? await dual.repository.claim(dual.tenantId, batchSize, instanceId)
-          : await this.prisma.$queryRaw<ClaimedOutboxRow[]>(Prisma.sql`
-          UPDATE "TrackingOutbox" SET status='CLAIMED', "lockedAt"=now(), "lockedBy"=${instanceId}
-          WHERE id IN (
-            SELECT id FROM "TrackingOutbox"
-            WHERE status='PENDING' AND "nextAttemptAt"<=now() AND "lockedAt" IS NULL
-            ORDER BY priority DESC, "nextAttemptAt" ASC
-            LIMIT ${batchSize} FOR UPDATE SKIP LOCKED
-          )
-          RETURNING id, "snapshotId", "attemptCount"
-        `);
+        claimed = (await dual.repository.claim(dual.tenantId, batchSize, instanceId));
       } catch (err) {
         this.logger.error(`Outbox claim failed: ${err}`);
         return;
@@ -243,28 +232,12 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
   private async releaseLock(id: string): Promise<void> {
     try {
       const dual = trackingDrizzleOutboxRelay(this.database, this.flags);
-      if (dual) {
+      {
         await dual.repository.releaseLock(dual.tenantId, id, (nextAttempt) =>
           new Date(Date.now() + getRetryBackoffMs(nextAttempt)),
         );
         return;
       }
-      const row = await this.prisma.trackingOutbox.findFirst({
-        where: { id },
-        select: { attemptCount: true },
-      });
-      if (!row) return;
-      const nextAttempt = row.attemptCount + 1;
-      await this.prisma.trackingOutbox.update({
-        where: { id },
-        data: {
-          status: 'PENDING',
-          attemptCount: nextAttempt,
-          nextAttemptAt: new Date(Date.now() + getRetryBackoffMs(nextAttempt)),
-          lockedAt: null,
-          lockedBy: null,
-        },
-      });
     } catch (err) {
       this.logger.error(`Failed to release lock for outbox ${id}: ${err}`);
     }

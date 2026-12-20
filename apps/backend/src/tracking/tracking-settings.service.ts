@@ -5,11 +5,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { getTenantContext } from '../tenancy/tenant-context';
 import {
   TrackingSettingsDrizzleRepository,
@@ -297,25 +293,10 @@ export class TrackingSettingsService {
       // compare on the Prisma path (diffs hashed only, raw
       // value never logged — secret-bearing keys funnel
       // through here too); dispatch never dual-executed.
-      const prismaLeg = async (): Promise<string | null> =>
-        (
-          await this.prisma.systemSetting.findFirst({
-            where: { key: systemKey },
-          })
-        )?.value ?? null;
+      
       const tenantId = getTenantContext()?.tenantId;
       const repo = this.drizzle;
-      const value = drizzle
-        ? await drizzle.repository.settingValue(drizzle.tenantId, systemKey)
-        : ((await shadowReadOrNull(
-            this.shadow,
-            'tracking.settings-read',
-            tenantId,
-            prismaLeg,
-            repo && tenantId
-              ? () => repo.settingValue(tenantId, systemKey)
-              : null,
-          )) ?? (await prismaLeg()));
+      const value = (await drizzle.repository.settingValue(drizzle.tenantId, systemKey));
       if (value) return value;
     } catch (err) {
       this.logger.warn(`Failed to read setting ${systemKey}: ${err}`);

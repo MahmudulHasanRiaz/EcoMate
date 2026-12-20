@@ -303,13 +303,7 @@ export class TenantBackupService {
    * type='manual' but have no manifest marker, so they can never be
    * listed, downloaded, deleted or restored through the tenant surface.
    */
-  private tenantBackupWhere(extra: Record<string, unknown> = {}) {
-    return {
-      type: { in: [MANUAL_TYPE, SNAPSHOT_TYPE] },
-      manifest: { not: null },
-      ...extra,
-    };
-  }
+  
 
   private serialize(row: any) {
     return {
@@ -340,23 +334,13 @@ export class TenantBackupService {
       this.drizzleReads,
       'TenantBackupModule',
     );
-    const rows = drizzle
-      ? await drizzle.repository.listTenantBackups(drizzle.tenantId)
-      : await this.jobs.findMany({
-          where: this.tenantBackupWhere(),
-          orderBy: { createdAt: 'desc' },
-          take: 100,
-        });
+    const rows = (await drizzle.repository.listTenantBackups(drizzle.tenantId));
     return { items: rows.map((r: any) => this.serialize(r)) };
   }
 
   private async getRow(id: string): Promise<any> {
     const drizzle = this.jobsDrizzle();
-    const row = drizzle
-      ? await drizzle.repository.getRow(drizzle.tenantId, id)
-      : await this.jobs.findFirst({
-          where: this.tenantBackupWhere({ id }),
-        });
+    const row = (await drizzle.repository.getRow(drizzle.tenantId, id));
     if (!row) throw new NotFoundException('Backup not found');
     return row;
   }
@@ -379,7 +363,7 @@ export class TenantBackupService {
     }
     const drizzleCreate = this.jobsDrizzle();
     let row: any;
-    if (drizzleCreate) {
+    {
       row = await drizzleCreate.repository.createJob(drizzleCreate.tenantId, {
         scope,
         createdBy: user?.userId ?? user?.id ?? null,
@@ -395,40 +379,6 @@ export class TenantBackupService {
           'A backup or restore is already in progress for this tenant',
         );
       }
-    } else {
-      row = await (this.prisma as any).$transaction(async (tx: any) => {
-        await tx.$executeRawUnsafe(
-          `SELECT pg_advisory_xact_lock(hashtext($1))`,
-          `tenant-backup:${tenant.tenantId}`,
-        );
-        const active = await tx.backupJob.findFirst({
-          where: this.tenantBackupWhere({
-            status: { in: ACTIVE_STATUSES },
-          }),
-          select: { id: true },
-        });
-        if (active) {
-          throw new ConflictException(
-            'A backup or restore is already in progress for this tenant',
-          );
-        }
-        return tx.backupJob.create({
-          data: {
-            type: MANUAL_TYPE,
-            scope,
-            status: 'pending',
-            progress: 0,
-            stage: null,
-            createdBy: user?.userId ?? user?.id ?? null,
-            expiresAt: new Date(Date.now() + RETENTION_MS),
-            manifest: {
-              format: ARCHIVE_MAGIC,
-              version: ARCHIVE_VERSION,
-              pending: true,
-            },
-          },
-        });
-      });
     }
     try {
       await this.queue.add(
@@ -444,16 +394,11 @@ export class TenantBackupService {
     } catch (err) {
       const drizzleFail = this.jobsDrizzle();
       await (
-        drizzleFail
-          ? drizzleFail.repository.markCreateQueueFailed(
+        (drizzleFail.repository.markCreateQueueFailed(
               drizzleFail.tenantId,
               row.id,
               safeError(err),
-            )
-          : this.jobs.update({
-              where: { id: row.id },
-              data: { status: 'failed', errorMessage: safeError(err) },
-            })
+            ))
       ).catch(() => undefined);
       throw err;
     }
@@ -473,7 +418,7 @@ export class TenantBackupService {
     }
     if (row.fileKey) await this.storage.deleteBackup(row.fileKey);
     const drizzleRemove = this.jobsDrizzle();
-    if (drizzleRemove) {
+    {
       const deleted = await drizzleRemove.repository.deleteJob(
         drizzleRemove.tenantId,
         id,
@@ -483,8 +428,6 @@ export class TenantBackupService {
           'Backup changed before it could be deleted',
         );
       }
-    } else {
-      await this.jobs.delete({ where: { id } });
     }
     await this.recordActivity(user, 'tenant-backup.delete', id, row.scope);
     return { id, deleted: true };
@@ -496,7 +439,7 @@ export class TenantBackupService {
       this.drizzleReads,
       'TenantBackupModule',
     );
-    if (drizzle) {
+    {
       const out = await drizzle.repository.setTenantBackupLockedWrite(
         drizzle.tenantId,
         id,
@@ -512,28 +455,6 @@ export class TenantBackupService {
       );
       return this.serialize(out.row);
     }
-    const row = await this.getRow(id);
-    const next = locked ?? !row.locked;
-    const updated = await this.jobs.update({
-      where: { id },
-      data: {
-        locked: next,
-        // Locked backups are exempt from expiry; unlocking a manual
-        // backup restarts its 30-day retention window.
-        expiresAt: next
-          ? null
-          : row.type === MANUAL_TYPE
-            ? new Date(Date.now() + RETENTION_MS)
-            : row.expiresAt,
-      },
-    });
-    await this.recordActivity(
-      user,
-      next ? 'tenant-backup.lock' : 'tenant-backup.unlock',
-      id,
-      row.scope,
-    );
-    return this.serialize(updated);
   }
 
   private downloadSecret(): string {
@@ -643,7 +564,7 @@ export class TenantBackupService {
       );
     }
     const drizzleRestore = this.jobsDrizzle();
-    if (drizzleRestore) {
+    {
       const claim = await drizzleRestore.repository.claimRestore(
         drizzleRestore.tenantId,
         id,
@@ -658,38 +579,6 @@ export class TenantBackupService {
           'Backup changed before restore could start',
         );
       }
-    } else {
-      await (this.prisma as any).$transaction(async (tx: any) => {
-        await tx.$executeRawUnsafe(
-          `SELECT pg_advisory_xact_lock(hashtext($1))`,
-          `tenant-backup:${tenant.tenantId}`,
-        );
-        const active = await tx.backupJob.findFirst({
-          where: this.tenantBackupWhere({
-            status: { in: ACTIVE_STATUSES },
-          }),
-          select: { id: true },
-        });
-        if (active) {
-          throw new ConflictException(
-            'A backup or restore is already in progress for this tenant',
-          );
-        }
-        const claimed = await tx.backupJob.updateMany({
-          where: { id, status: 'completed' },
-          data: {
-            status: 'restoring',
-            progress: 0,
-            stage: 'verifying',
-            errorMessage: null,
-          },
-        });
-        if (claimed.count !== 1) {
-          throw new ConflictException(
-            'Backup changed before restore could start',
-          );
-        }
-      });
     }
     try {
       await this.queue.add(
@@ -705,20 +594,11 @@ export class TenantBackupService {
     } catch (err) {
       const drizzleFail = this.jobsDrizzle();
       await (
-        drizzleFail
-          ? drizzleFail.repository.markRestoreQueueFailed(
+        (drizzleFail.repository.markRestoreQueueFailed(
               drizzleFail.tenantId,
               id,
               safeError(err),
-            )
-          : this.jobs.update({
-              where: { id },
-              data: {
-                status: 'completed',
-                stage: null,
-                errorMessage: safeError(err),
-              },
-            })
+            ))
       ).catch(() => undefined);
       throw err;
     }
@@ -763,12 +643,7 @@ export class TenantBackupService {
     const clamped = Math.max(0, Math.min(100, Math.round(progress)));
     const drizzle = this.jobsDrizzle();
     await (
-      drizzle
-        ? drizzle.repository.setProgress(drizzle.tenantId, id, clamped, stage)
-        : this.jobs.update({
-            where: { id },
-            data: { progress: clamped, stage },
-          })
+      (drizzle.repository.setProgress(drizzle.tenantId, id, clamped, stage))
     ).catch(() => undefined);
   }
 
@@ -815,25 +690,13 @@ export class TenantBackupService {
   async runBackup(backupId: string): Promise<void> {
     const tenant = requireTenant();
     const drizzleClaim = this.jobsDrizzle();
-    const claimedCount = drizzleClaim
-      ? (await drizzleClaim.repository.claimRunBackup(
+    const claimedCount = ((await drizzleClaim.repository.claimRunBackup(
           drizzleClaim.tenantId,
           backupId,
           new Date(),
         ))
         ? 1
-        : 0
-      : (
-          await this.jobs.updateMany({
-            where: { id: backupId, status: 'pending' },
-            data: {
-              status: 'running',
-              startedAt: new Date(),
-              progress: 1,
-              stage: 'verifying',
-            },
-          })
-        ).count;
+        : 0);
     if (claimedCount !== 1) {
       this.logger.warn(`tenant backup ${backupId} not pending; skipping`);
       return;
@@ -847,22 +710,12 @@ export class TenantBackupService {
     } catch (err) {
       const drizzleFail = this.jobsDrizzle();
       await (
-        drizzleFail
-          ? drizzleFail.repository.markRunBackupFailed(
+        (drizzleFail.repository.markRunBackupFailed(
               drizzleFail.tenantId,
               backupId,
               safeError(err),
               new Date(),
-            )
-          : this.jobs.update({
-              where: { id: backupId },
-              data: {
-                status: 'failed',
-                stage: null,
-                errorMessage: safeError(err),
-                completedAt: new Date(),
-              },
-            })
+            ))
       ).catch(() => undefined);
       throw err;
     }
@@ -1003,7 +856,7 @@ export class TenantBackupService {
       );
       const filesSize = manifest.files.reduce((sum, f) => sum + f.bytes, 0);
       const drizzleComplete = this.jobsDrizzle();
-      if (drizzleComplete) {
+      {
         await drizzleComplete.repository.completeExport(
           drizzleComplete.tenantId,
           row.id,
@@ -1021,27 +874,6 @@ export class TenantBackupService {
             completedAt: new Date(),
           },
         );
-      } else {
-        await this.jobs.update({
-          where: { id: row.id },
-          data: {
-            status: 'completed',
-            progress: 100,
-            stage: null,
-            fileKey,
-            fileSize: BigInt(outer.bytes),
-            checksum: outer.digestHex(),
-            dbDumpSize: BigInt(dbDumpSize),
-            filesSize: row.scope === 'db_files' ? BigInt(filesSize) : null,
-            manifest: {
-              format: ARCHIVE_MAGIC,
-              version: ARCHIVE_VERSION,
-              ...manifest,
-            },
-            errorMessage: null,
-            completedAt: new Date(),
-          },
-        });
       }
       this.logger.log(
         `tenant backup ${row.id} completed (${outer.bytes} bytes, ${Object.keys(manifest.tables).length} tables, ${manifest.files.length} files)`,
@@ -1063,18 +895,9 @@ export class TenantBackupService {
   private async enforceRetention(): Promise<void> {
     const now = new Date();
     const drizzleRetention = this.jobsDrizzle();
-    const rows: any[] = drizzleRetention
-      ? await drizzleRetention.repository.retentionRows(
+    const rows: any[] = (await drizzleRetention.repository.retentionRows(
           drizzleRetention.tenantId,
-        )
-      : await this.jobs.findMany({
-          where: this.tenantBackupWhere({
-            type: MANUAL_TYPE,
-            locked: false,
-            status: { in: ['completed', 'failed'] },
-          }),
-          orderBy: { createdAt: 'desc' },
-        });
+        ));
     const doomed: any[] = [];
     const kept: any[] = [];
     for (const row of rows) {
@@ -1089,12 +912,10 @@ export class TenantBackupService {
         await this.storage.deleteBackup(row.fileKey).catch(() => undefined);
       }
       await (
-        drizzleRetention
-          ? drizzleRetention.repository.deleteRetentionJob(
+        (drizzleRetention.repository.deleteRetentionJob(
               drizzleRetention.tenantId,
               row.id,
-            )
-          : this.jobs.delete({ where: { id: row.id } })
+            ))
       ).catch(() => undefined);
     }
     if (doomed.length) {
@@ -1130,8 +951,7 @@ export class TenantBackupService {
       // locked. Restore aborts if the snapshot cannot be taken.
       await this.setProgress(backupId, 15, 'dumping');
       const drizzleSnapshot = this.jobsDrizzle();
-      const snapshot: any = drizzleSnapshot
-        ? await drizzleSnapshot.repository.createSnapshot(
+      const snapshot: any = (await drizzleSnapshot.repository.createSnapshot(
             drizzleSnapshot.tenantId,
             {
               scope: row.scope,
@@ -1143,24 +963,7 @@ export class TenantBackupService {
                 snapshotOf: backupId,
               },
             },
-          )
-        : await this.jobs.create({
-            data: {
-              type: SNAPSHOT_TYPE,
-              scope: row.scope,
-              status: 'pending',
-              progress: 0,
-              locked: true,
-              expiresAt: null,
-              createdBy: row.createdBy ?? null,
-              manifest: {
-                format: ARCHIVE_MAGIC,
-                version: ARCHIVE_VERSION,
-                pending: true,
-                snapshotOf: backupId,
-              },
-            },
-          });
+          ));
       try {
         await this.runBackup(snapshot.id);
       } catch (err) {
@@ -1187,21 +990,11 @@ export class TenantBackupService {
       }
 
       const drizzleDone = this.jobsDrizzle();
-      if (drizzleDone) {
+      {
         await drizzleDone.repository.completeRestore(
           drizzleDone.tenantId,
           backupId,
         );
-      } else {
-        await this.jobs.update({
-          where: { id: backupId },
-          data: {
-            status: 'completed',
-            progress: 100,
-            stage: null,
-            errorMessage: null,
-          },
-        });
       }
       this.logger.log(
         `tenant restore ${backupId} completed (snapshot ${snapshot.id})`,
@@ -1209,20 +1002,11 @@ export class TenantBackupService {
     } catch (err) {
       const drizzleFail = this.jobsDrizzle();
       await (
-        drizzleFail
-          ? drizzleFail.repository.failRestore(
+        (drizzleFail.repository.failRestore(
               drizzleFail.tenantId,
               backupId,
               `Restore failed: ${safeError(err)}`,
-            )
-          : this.jobs.update({
-              where: { id: backupId },
-              data: {
-                status: 'completed',
-                stage: null,
-                errorMessage: `Restore failed: ${safeError(err)}`,
-              },
-            })
+            ))
       ).catch(() => undefined);
       throw err;
     } finally {

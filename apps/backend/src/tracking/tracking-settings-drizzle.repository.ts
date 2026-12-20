@@ -53,11 +53,11 @@ type Tx = Pick<TenantTx, 'query'>;
 export function selectTrackingSettingsRead(
   flags: ClosureFlagsService | undefined,
   repository: TrackingSettingsDrizzleRepository | undefined,
-): { repository: TrackingSettingsDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: TrackingSettingsDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!tenantId) return null;
-  if (!flags.isClosureEnabled(KEY, tenantId)) return null;
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!repository) {
     throw new Error(
       'Closure "tracking.settings-read" is enabled but DatabaseService ' +

@@ -175,38 +175,7 @@ export class RetentionCleanupService implements OnModuleInit, OnModuleDestroy {
   async anonymizeContexts(now = new Date()): Promise<number> {
     const cutoff = new Date(now.getTime() - RETENTION_ANONYMIZE_DAYS * 86_400_000);
     const dw = this.drizzleWrite();
-    if (dw) return this.runBatches((c) => dw.repository.anonymizeContextsBatch(dw.tenantId, cutoff, c, BATCH_SIZE));
-    let total = 0;
-    let cursor: string | undefined;
-    while (true) {
-      const rows = await this.prisma.trackingContext.findMany({
-        where: { lastSeenAt: { lt: cutoff }, identifiers: { not: {} } },
-        select: { id: true },
-        orderBy: { id: 'asc' },
-        take: BATCH_SIZE,
-        ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
-      });
-      if (rows.length === 0) break;
-      const ids = rows.map((r) => r.id);
-      const res = await this.prisma.trackingContext.updateMany({
-        where: {
-          id: { in: ids },
-          lastSeenAt: { lt: cutoff },
-          identifiers: { not: {} },
-        },
-        data: {
-          identifiers: {},
-          ip: null,
-          userAgent: null,
-          url: null,
-          referrer: null,
-        },
-      });
-      total += res.count;
-      if (rows.length < BATCH_SIZE) break;
-      cursor = rows[rows.length - 1].id;
-    }
-    return total;
+    return this.runBatches((c) => dw.repository.anonymizeContextsBatch(dw.tenantId, cutoff, c, BATCH_SIZE));
   }
 
   /**
@@ -219,32 +188,7 @@ export class RetentionCleanupService implements OnModuleInit, OnModuleDestroy {
   async nullSnapshotPayloads(now = new Date()): Promise<number> {
     const cutoff = new Date(now.getTime() - RETENTION_ANONYMIZE_DAYS * 86_400_000);
     const dw = this.drizzleWrite();
-    if (dw) return this.runBatches((c) => dw.repository.nullSnapshotPayloadsBatch(dw.tenantId, cutoff, c, BATCH_SIZE));
-    let total = 0;
-    let cursor: string | undefined;
-    while (true) {
-      const rows = await this.prisma.trackingSnapshot.findMany({
-        where: { createdAt: { lt: cutoff }, payload: { not: Prisma.JsonNull } },
-        select: { id: true },
-        orderBy: { id: 'asc' },
-        take: BATCH_SIZE,
-        ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
-      });
-      if (rows.length === 0) break;
-      const ids = rows.map((r) => r.id);
-      const res = await this.prisma.trackingSnapshot.updateMany({
-        where: {
-          id: { in: ids },
-          createdAt: { lt: cutoff },
-          payload: { not: Prisma.JsonNull },
-        },
-        data: { payload: Prisma.JsonNull },
-      });
-      total += res.count;
-      if (rows.length < BATCH_SIZE) break;
-      cursor = rows[rows.length - 1].id;
-    }
-    return total;
+    return this.runBatches((c) => dw.repository.nullSnapshotPayloadsBatch(dw.tenantId, cutoff, c, BATCH_SIZE));
   }
 
   /**
@@ -255,35 +199,7 @@ export class RetentionCleanupService implements OnModuleInit, OnModuleDestroy {
   async purgeTerminalOutboxes(now = new Date()): Promise<number> {
     const cutoff = new Date(now.getTime() - RETENTION_OUTBOX_DAYS * 86_400_000);
     const dw = this.drizzleWrite();
-    if (dw) return this.runBatches((c) => dw.repository.purgeTerminalOutboxesBatch(dw.tenantId, cutoff, c, BATCH_SIZE));
-    let total = 0;
-    let cursor: string | undefined;
-    while (true) {
-      const rows = await this.prisma.trackingOutbox.findMany({
-        where: { status: { in: [...TERMINAL_OUTBOX_STATUS] }, dispatchedAt: { lt: cutoff } },
-        select: { id: true, snapshotId: true },
-        orderBy: { id: 'asc' },
-        take: BATCH_SIZE,
-        ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
-      });
-      if (rows.length === 0) break;
-      const ids = rows.map((r) => r.id);
-      const snapshotIds = [...new Set(rows.map((r) => r.snapshotId))];
-      const res = await this.prisma.trackingOutbox.deleteMany({
-        where: {
-          id: { in: ids },
-          status: { in: [...TERMINAL_OUTBOX_STATUS] },
-          dispatchedAt: { lt: cutoff },
-        },
-      });
-      await this.prisma.trackingDispatchEvent.deleteMany({
-        where: { snapshotId: { in: snapshotIds } },
-      });
-      total += res.count;
-      if (rows.length < BATCH_SIZE) break;
-      cursor = rows[rows.length - 1].id;
-    }
-    return total;
+    return this.runBatches((c) => dw.repository.purgeTerminalOutboxesBatch(dw.tenantId, cutoff, c, BATCH_SIZE));
   }
 
   /** 1y — delete dispatch + dispatch-event audit rows older than a year. */
@@ -292,41 +208,12 @@ export class RetentionCleanupService implements OnModuleInit, OnModuleDestroy {
   ): Promise<Pick<RetentionCleanupSummary, 'dispatchesPurged' | 'dispatchEventsPurged'>> {
     const cutoff = new Date(now.getTime() - RETENTION_DISPATCH_DAYS * 86_400_000);
     const dw = this.drizzleWrite();
-    if (dw) {
+    {
       return {
         dispatchesPurged: await this.runBatches((c) => dw.repository.purgeByAgeBatch(dw.tenantId, 'dispatch', cutoff, c, BATCH_SIZE)),
         dispatchEventsPurged: await this.runBatches((c) => dw.repository.purgeByAgeBatch(dw.tenantId, 'dispatchEvent', cutoff, c, BATCH_SIZE)),
       };
     }
-    const dispatchesPurged = await this.purgeModelById(
-      (cursor) =>
-        this.prisma.trackingDispatch.findMany({
-          where: { createdAt: { lt: cutoff } },
-          select: { id: true },
-          orderBy: { id: 'asc' },
-          take: BATCH_SIZE,
-          ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
-        }),
-      (ids) =>
-        this.prisma.trackingDispatch.deleteMany({
-          where: { id: { in: ids }, createdAt: { lt: cutoff } },
-        }),
-    );
-    const dispatchEventsPurged = await this.purgeModelById(
-      (cursor) =>
-        this.prisma.trackingDispatchEvent.findMany({
-          where: { createdAt: { lt: cutoff } },
-          select: { id: true },
-          orderBy: { id: 'asc' },
-          take: BATCH_SIZE,
-          ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
-        }),
-      (ids) =>
-        this.prisma.trackingDispatchEvent.deleteMany({
-          where: { id: { in: ids }, createdAt: { lt: cutoff } },
-        }),
-    );
-    return { dispatchesPurged, dispatchEventsPurged };
   }
 
   /**
@@ -341,7 +228,7 @@ export class RetentionCleanupService implements OnModuleInit, OnModuleDestroy {
   async archiveAndPurgeSnapshots(now = new Date()): Promise<ArchivePurgeResult> {
     const cutoff = new Date(now.getTime() - RETENTION_ARCHIVE_DAYS * 86_400_000);
     const dw = this.drizzleWrite();
-    if (dw) {
+    {
       let snapshotsArchived = 0; let snapshotsPurged = 0; let cursor: string | undefined;
       while (true) {
         const batch = await dw.repository.archiveSnapshotsBatch(
@@ -365,137 +252,6 @@ export class RetentionCleanupService implements OnModuleInit, OnModuleDestroy {
       }
       return { snapshotsArchived, snapshotsPurged };
     }
-    let snapshotsArchived = 0;
-    let snapshotsPurged = 0;
-    let cursor: string | undefined;
-    while (true) {
-      const idsRows = await this.prisma.trackingSnapshot.findMany({
-        where: { createdAt: { lt: cutoff } },
-        select: { id: true },
-        orderBy: { id: 'asc' },
-        take: BATCH_SIZE,
-        ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
-      });
-      if (idsRows.length === 0) break;
-      const batchIds = idsRows.map((r) => r.id);
-
-      // A snapshot already carrying a ReplayArchive must not be re-archived.
-      const existing = await this.prisma.trackingReplayArchive.findMany({
-        where: { snapshotId: { in: batchIds } },
-        select: { snapshotId: true },
-      });
-      const existingSet = new Set(existing.map((a) => a.snapshotId));
-      const unarchivedIds = batchIds.filter((id) => !existingSet.has(id));
-
-      if (unarchivedIds.length > 0) {
-        const [snapshots, outboxes, dispatches] = await Promise.all([
-          this.prisma.trackingSnapshot.findMany({
-            where: { id: { in: unarchivedIds } },
-          }),
-          this.prisma.trackingOutbox.findMany({
-            where: { snapshotId: { in: unarchivedIds } },
-          }),
-          this.prisma.trackingDispatch.findMany({
-            where: { snapshotId: { in: unarchivedIds } },
-            select: {
-              snapshotId: true,
-              provider: true,
-              adapterVersion: true,
-              providerApiVersion: true,
-              payloadVersion: true,
-              normalizerVersion: true,
-            },
-          }),
-        ]);
-        const outboxBySnapshot = new Map(outboxes.map((o) => [o.snapshotId, o]));
-        const dispatchesBySnapshot = new Map<
-          string,
-          Array<{
-            provider: string;
-            adapterVersion: number | null;
-            providerApiVersion: string | null;
-          }>
-        >();
-        for (const d of dispatches) {
-          const list = dispatchesBySnapshot.get(d.snapshotId) ?? [];
-          list.push({
-            provider: d.provider,
-            adapterVersion: d.adapterVersion,
-            providerApiVersion: d.providerApiVersion,
-          });
-          dispatchesBySnapshot.set(d.snapshotId, list);
-        }
-
-        // Archive only when the outbox reached a terminal state (replay-worthy);
-        // non-terminal 2y-old snapshots are still purged. A MISSING outbox row
-        // counts as terminal: the 30-day job already deleted it (terminal
-        // outboxes are its only target) or it never existed — either way the
-        // snapshot is replay-worthy and must be archived instead of being
-        // dropped unarchived.
-        const archiveRows: Prisma.TrackingReplayArchiveCreateManyInput[] = [];
-        for (const snap of snapshots) {
-          const outbox = outboxBySnapshot.get(snap.id);
-          const status = outbox?.status ?? null;
-          if (outbox && status !== 'SENT' && status !== 'DEAD') continue;
-          const payload = snap.payload as TrackingSnapshotPayload | null;
-          archiveRows.push({
-            snapshotId: snap.id,
-            eventId: snap.eventId,
-            eventType: snap.eventType,
-            eventTime: snap.eventTime,
-            archivedPayload:
-              payload == null
-                ? Prisma.JsonNull
-                : (this.stripPii(payload) as unknown as Prisma.InputJsonValue),
-            configSnapshot:
-              (outboxBySnapshot.get(snap.id)?.configSnapshot ??
-                {}) as Prisma.InputJsonValue,
-            versions:
-              (this.buildVersions(
-                dispatchesBySnapshot.get(snap.id) ?? [],
-              ) as Prisma.InputJsonValue),
-          });
-        }
-
-        const ops: Prisma.PrismaPromise<unknown>[] = [];
-        if (archiveRows.length > 0) {
-          ops.push(
-            this.prisma.trackingReplayArchive.createMany({
-              data: archiveRows,
-              skipDuplicates: true, // a concurrent DEAD-time archive write wins
-            }),
-          );
-        }
-        ops.push(
-          this.prisma.trackingOutbox.deleteMany({
-            where: { snapshotId: { in: unarchivedIds } },
-          }),
-        );
-        ops.push(
-          this.prisma.trackingDispatch.deleteMany({
-            where: { snapshotId: { in: unarchivedIds } },
-          }),
-        );
-        ops.push(
-          this.prisma.trackingDispatchEvent.deleteMany({
-            where: { snapshotId: { in: unarchivedIds } },
-          }),
-        );
-        ops.push(
-          this.prisma.trackingSnapshot.deleteMany({
-            where: { id: { in: unarchivedIds } },
-          }),
-        );
-        await this.prisma.$transaction(ops);
-
-        snapshotsArchived += archiveRows.length;
-        snapshotsPurged += unarchivedIds.length;
-      }
-
-      if (idsRows.length < BATCH_SIZE) break;
-      cursor = idsRows[idsRows.length - 1].id;
-    }
-    return { snapshotsArchived, snapshotsPurged };
   }
 
   /**
@@ -510,23 +266,7 @@ export class RetentionCleanupService implements OnModuleInit, OnModuleDestroy {
       now.getTime() - this.pageViewRetentionDays * 86_400_000,
     );
     const dw = this.drizzleWrite();
-    if (dw) return this.runBatches((c) => dw.repository.purgeByAgeBatch(dw.tenantId, 'pageView', cutoff, c, BATCH_SIZE));
-    return this.purgeModelById(
-      (cursor) =>
-        this.prisma.pageView.findMany({
-          where: {
-            timestamp: { lt: cutoff },
-            ...(cursor ? { id: { gt: cursor } } : {}),
-          },
-          select: { id: true },
-          orderBy: { id: 'asc' },
-          take: BATCH_SIZE,
-        }),
-      (ids) =>
-        this.prisma.pageView.deleteMany({
-          where: { id: { in: ids }, timestamp: { lt: cutoff } },
-        }),
-    );
+    return this.runBatches((c) => dw.repository.purgeByAgeBatch(dw.tenantId, 'pageView', cutoff, c, BATCH_SIZE));
   }
 
   /** Start the 6h sweep loop (no-op when disabled or already running). */
@@ -576,22 +316,7 @@ export class RetentionCleanupService implements OnModuleInit, OnModuleDestroy {
    * Shared id-cursor batched purge used by the 1y dispatch cleanup. Kept
    * minimal here because the other jobs differ in their read/write shapes.
    */
-  private async purgeModelById(
-    readPage: (cursor?: string) => Promise<Array<{ id: string }>>,
-    deleteBatch: (ids: string[]) => Promise<{ count: number }>,
-  ): Promise<number> {
-    let total = 0;
-    let cursor: string | undefined;
-    while (true) {
-      const rows = await readPage(cursor);
-      if (rows.length === 0) break;
-      const res = await deleteBatch(rows.map((r) => r.id));
-      total += res.count;
-      if (rows.length < BATCH_SIZE) break;
-      cursor = rows[rows.length - 1].id;
-    }
-    return total;
-  }
+  
 
   /**
    * Rebuild the archive `versions` from the snapshot's dispatch rows, mirroring

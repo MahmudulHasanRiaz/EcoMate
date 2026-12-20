@@ -197,11 +197,7 @@ export class OrderSourcePolicyService {
 
     // Read configuration (database-backed with runtime defaults)
     const drizzle = this.drizzleRead();
-    const setting = drizzle
-      ? await drizzle.repository.settingByKey(drizzle.tenantId, configKey)
-      : await this.prisma.systemSetting.findFirst({
-          where: { key: configKey },
-        });
+    const setting = (await drizzle.repository.settingByKey(drizzle.tenantId, configKey));
 
     const configValue = setting?.value === 'true' || (!setting && SOURCE_DEFAULTS[category]);
 
@@ -245,16 +241,10 @@ export class OrderSourcePolicyService {
     ];
 
     const drizzle = this.drizzleRead();
-    const settings = drizzle
-      ? await drizzle.repository.settingsByKeys(
+    const settings = (await drizzle.repository.settingsByKeys(
           drizzle.tenantId,
           categories.map((c) => SOURCE_CONFIG_KEYS[c]),
-        )
-      : await this.prisma.systemSetting.findMany({
-          where: {
-            key: { in: categories.map((c) => SOURCE_CONFIG_KEYS[c]) },
-          },
-        });
+        ));
 
     const settingMap = new Map(settings.map((s) => [s.key, s.value]));
 

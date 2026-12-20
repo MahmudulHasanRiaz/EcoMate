@@ -9,11 +9,7 @@ import {
   selectFeatureFlagsReads,
 } from '../feature-flags/feature-flags-drizzle.repository';
 import { getTenantContext } from './tenant-context';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import {
   TenantRegistryRecord,
   TenantRegistryService,
@@ -285,33 +281,12 @@ export class TenantEntitlementsService {
     // Packet52-G shadow (OFF): quota count on cache miss only;
     // quota cache write below stays live-only, never dual-run.
     const repo = this.drizzleReads;
-    const prismaRead = () =>
-      this.prisma.order.count({
-        where: {
-          trashedAt: null,
-          ...(from || to
-            ? {
-                createdAt: {
-                  ...(from ? { gte: from } : {}),
-                  ...(to ? { lt: to } : {}),
-                },
-              }
-            : {}),
-        },
-      });
-    const used = drizzle
-      ? await drizzle.repository.countQuotaOrders(
+    
+    const used = (await drizzle.repository.countQuotaOrders(
           drizzle.tenantId,
           from,
           to,
-        )
-      : ((await shadowReadOrNull(
-          this.shadow,
-          'feature-flags.reads',
-          record.id,
-          prismaRead,
-          repo ? () => repo.countQuotaOrders(record.id, from, to) : null,
-        )) ?? (await prismaRead()));
+        ));
     const over = Math.max(0, used - platform.included);
     const state: QuotaState = {
       included: platform.included,

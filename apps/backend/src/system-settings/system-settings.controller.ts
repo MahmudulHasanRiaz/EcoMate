@@ -72,11 +72,7 @@ import {
   type ClosureKey,
 } from '../database/flags';
 import { SystemSettingsDrizzleRepository } from './system-settings-drizzle.repository';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import {
   SystemSettingsSecretPresenceDrizzleRepository,
   systemSettingsDrizzleSecretPresence,
@@ -513,11 +509,9 @@ export class SystemSettingsController {
   private drizzleRead(): {
     repository: SystemSettingsDrizzleRepository;
     tenantId: string;
-  } | null {
+  } {
     const tenantId = getTenantContext()?.tenantId;
-    if (!this.flags?.isClosureEnabled('system-settings.reads', tenantId)) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "system-settings.reads" is enabled but ' +
@@ -540,7 +534,7 @@ export class SystemSettingsController {
     keys: string[],
   ): Promise<Record<string, string>> {
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       const settings = await drizzle.repository.settingsByKeys(
         drizzle.tenantId,
         keys,
@@ -549,32 +543,6 @@ export class SystemSettingsController {
       for (const s of settings) map[s.key] = s.value;
       return map;
     }
-    const tenantId = getTenantContext()?.tenantId;
-    const repo = this.drizzleReads;
-    const prismaRead = async () => {
-      const settings = await this.prisma.systemSetting.findMany({
-        where: { key: { in: keys } },
-      });
-      const map: Record<string, string> = {};
-      for (const s of settings) map[s.key] = s.value;
-      return map;
-    };
-    return (
-      (await shadowReadOrNull(
-        this.shadow,
-        'system-settings.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId
-          ? async () => {
-              const settings = await repo.settingsByKeys(tenantId, keys);
-              const map: Record<string, string> = {};
-              for (const s of settings) map[s.key] = s.value;
-              return map;
-            }
-          : null,
-      )) ?? prismaRead()
-    );
   }
 
   /**
@@ -594,16 +562,9 @@ export class SystemSettingsController {
   private drizzleWrite(): {
     repository: SystemSettingsDrizzleRepository;
     tenantId: string;
-  } | null {
+  } {
     const tenantId = getTenantContext()?.tenantId;
-    if (
-      !this.flags?.isClosureEnabled(
-        'system-settings.writes' as ClosureKey,
-        tenantId,
-      )
-    ) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "system-settings.writes" is enabled but ' +
@@ -639,67 +600,14 @@ export class SystemSettingsController {
   }
 
   /** Prisma form of getAll: loads secret values, redacts in JS. */
-  private async getAllPrismaRedacted(): Promise<Record<string, string>> {
-    const settings = await this.prisma.systemSetting.findMany();
-    const map: Record<string, string> = {};
-    for (const s of settings) map[s.key] = s.value;
-    if (map['smtp_pass']) map['smtp_pass'] = '********';
-    // Pattern-based sweep for every other secret-bearing key
-    // (storage/courier/marketing credentials — see redactSecretSettings).
-    redactSecretSettings(map);
-
-    // SECRET REDACTION (Step 3). Provider access tokens must not be returned in a
-    // list/read response — a settings dump, a support screenshot, or a browser
-    // devtools capture would otherwise leak a credential that can write events
-    // into a live ad dataset. Presence is reported instead (`*_set`), which is all
-    // the editor needs. The write path treats an EMPTY submitted token as "keep the
-    // stored one", so redacting here cannot wipe a working credential.
-    for (const key of [
-      'tracking_meta_access_token',
-      'tracking_tiktok_access_token',
-      'tracking_ga4_api_secret',
-    ]) {
-      if (map[key]) {
-        map[`${key}_set`] = 'true';
-        map[key] = '';
-      }
-    }
-
-    // The destination array carries one token per destination; redact each in
-    // place and expose `hasAccessToken` instead.
-    if (map['tracking_meta_destinations']) {
-      try {
-        const parsed = JSON.parse(map['tracking_meta_destinations']);
-        if (Array.isArray(parsed)) {
-          map['tracking_meta_destinations'] = JSON.stringify(
-            parsed.map((raw) => {
-              if (!raw || typeof raw !== 'object') return raw;
-              const entry = { ...(raw as Record<string, unknown>) };
-              const token =
-                typeof entry.accessToken === 'string' ? entry.accessToken : '';
-              entry.hasAccessToken = !!token;
-              entry.accessToken = '';
-              return entry;
-            }),
-          );
-        }
-      } catch {
-        // Malformed stored blob — leave it untouched; the resolver already falls
-        // back to the legacy single-pixel settings at delivery time.
-      }
-    }
-
-    return map;
-  }
+  
 
   @Get()
   @Roles('superadmin', 'admin', 'employee')
   @RequiresFeature('admin_settings')
   async getAll() {
     const drizzle = this.drizzleSecretPresence();
-    const map: Record<string, string> = drizzle
-      ? await drizzle.repository.allSettingsPresence(drizzle.tenantId)
-      : await this.getAllPrismaRedacted();
+    const map: Record<string, string> = (await drizzle.repository.allSettingsPresence(drizzle.tenantId));
 
     // Feature-gated setting families: without the add-on entitlement
     // the generic dump must not expose SMTP / own-storage config (the
@@ -1375,32 +1283,14 @@ export class SystemSettingsController {
     const drizzle = this.drizzleRead();
     if (defaults === '1') {
       const pages = (
-        drizzle
-          ? await drizzle.repository.footerPages(drizzle.tenantId)
-          : await this.prisma.cmsPage.findMany({
-              select: {
-                id: true,
-                slug: true,
-                title: true,
-                type: true,
-                isActive: true,
-                showInFooter: true,
-                sortOrder: true,
-                content: true,
-                config: true,
-              },
-            })
+        (await drizzle.repository.footerPages(drizzle.tenantId))
       ) as FooterPageRef[];
       return {
         config: buildStarterFooter(pages),
         brokenItemIds: [] as string[],
       };
     }
-    const row = drizzle
-      ? await drizzle.repository.settingValue(drizzle.tenantId, 'menu_config')
-      : await this.prisma.systemSetting.findFirst({
-          where: { key: 'menu_config' },
-        });
+    const row = (await drizzle.repository.settingValue(drizzle.tenantId, 'menu_config'));
     const state = await this.loadFooterState(row?.value, drizzle);
     return { config: state.config, brokenItemIds: state.brokenItemIds };
   }
@@ -1456,18 +1346,7 @@ export class SystemSettingsController {
         sortOrder: number;
       }[] = [];
       try {
-        const opts = drizzle
-          ? await drizzle.repository.activeShippingOptions(drizzle.tenantId)
-          : await this.prisma.shippingOption.findMany({
-              where: { isActive: true },
-              orderBy: { sortOrder: 'asc' },
-              select: {
-                id: true,
-                name: true,
-                amount: true,
-                sortOrder: true,
-              },
-            });
+        const opts = (await drizzle.repository.activeShippingOptions(drizzle.tenantId));
         shippingOptions = opts.map((o) => ({ ...o, amount: Number(o.amount) }));
       } catch (err) {
         // Fallback stays (unmigrated tenant tables), but never silent:
@@ -1484,18 +1363,7 @@ export class SystemSettingsController {
         label: string | null;
       }[] = [];
       try {
-        const zones = drizzle
-          ? await drizzle.repository.activeShippingZones(drizzle.tenantId)
-          : await this.prisma.shippingZoneGroup.findMany({
-              where: { isActive: true },
-              select: {
-                id: true,
-                type: true,
-                amount: true,
-                districts: true,
-                label: true,
-              },
-            });
+        const zones = (await drizzle.repository.activeShippingZones(drizzle.tenantId));
         shippingZones = zones.map((z) => ({
           ...z,
           amount: z.amount ? Number(z.amount) : null,
@@ -1775,11 +1643,7 @@ export class SystemSettingsController {
               CASH_ON_DELIVERY: true,
             };
             try {
-              const opts = drizzle
-                ? await drizzle.repository.paymentOptions(drizzle.tenantId)
-                : await this.prisma.paymentOption.findMany({
-                    select: { type: true, enabled: true },
-                  });
+              const opts = (await drizzle.repository.paymentOptions(drizzle.tenantId));
               for (const o of opts) {
                 paymentOptions[o.type] = o.enabled;
               }
@@ -1889,39 +1753,13 @@ export class SystemSettingsController {
   @Get('inventory-enabled')
   async getInventoryEnabled() {
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       const setting = await drizzle.repository.settingValue(
         drizzle.tenantId,
         'inventory_enabled',
       );
       return { enabled: setting?.value === 'true' };
     }
-    // Packet53-G shadow (OFF): assembled flag only.
-    const tenantId = getTenantContext()?.tenantId;
-    const repo = this.drizzleReads;
-    const prismaRead = async () => {
-      const setting = await this.prisma.systemSetting.findFirst({
-        where: { key: 'inventory_enabled' },
-      });
-      return { enabled: setting?.value === 'true' };
-    };
-    return (
-      (await shadowReadOrNull(
-        this.shadow,
-        'system-settings.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId
-          ? async () => {
-              const setting = await repo.settingValue(
-                tenantId,
-                'inventory_enabled',
-              );
-              return { enabled: setting?.value === 'true' };
-            }
-          : null,
-      )) ?? prismaRead()
-    );
   }
 
   @Get('storage')
@@ -2396,34 +2234,9 @@ export class SystemSettingsController {
       'smtp_from_name',
     ];
     const drizzle = this.drizzleSecretPresence();
-    if (drizzle) {
+    {
       return drizzle.repository.smtpSettingsPresence(drizzle.tenantId, keys);
     }
-    // Packet57-G shadow (OFF): masked SMTP map dual-read
-    // compare (Prisma leg redacted before compare; stored
-    // secret never compared); secret writes never dual-executed.
-    const prismaLeg = async () => {
-      const settings = await this.prisma.systemSetting.findMany({
-        where: { key: { in: keys } },
-      });
-      const map: Record<string, string> = {};
-      for (const s of settings) map[s.key] = s.value;
-      if (map['smtp_pass']) map['smtp_pass'] = '********';
-      return map;
-    };
-    const tenantId = getTenantContext()?.tenantId;
-    const repo = this.drizzleSecretPresenceRepo;
-    return (
-      (await shadowReadOrNull(
-        this.shadow,
-        'system-settings.secret-presence',
-        tenantId,
-        prismaLeg,
-        repo && tenantId
-          ? () => repo.smtpSettingsPresence(tenantId, keys)
-          : null,
-      )) ?? prismaLeg()
-    );
   }
 
   @Put('smtp')
@@ -2448,7 +2261,7 @@ export class SystemSettingsController {
     // allowlisted upserts in one tx (smtp_pass never selected
     // or returned); flag-off / context-less = Prisma loop.
     const secretWrite = this.drizzleSecretWrite();
-    if (secretWrite) {
+    {
       await secretWrite.repository.upsertSmtpSettings(
         secretWrite.tenantId,
         allowedKeys
@@ -2457,16 +2270,6 @@ export class SystemSettingsController {
       );
       return { success: true };
     }
-    for (const key of allowedKeys) {
-      if (body[key] !== undefined) {
-        await this.prisma.systemSetting.upsert({
-          where: { tenantId_key: tenantCompound({ key }) },
-          create: { key, value: body[key] },
-          update: { value: body[key] },
-        });
-      }
-    }
-    return { success: true };
   }
 
   @Post('smtp/test')

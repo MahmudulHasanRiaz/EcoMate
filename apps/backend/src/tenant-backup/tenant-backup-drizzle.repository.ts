@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseService } from '../database/database.service';
-import type { ClosureFlagsService, ClosureKey } from '../database/flags';
+import type { ClosureFlagsService } from '../database/flags';
 import { getTenantContext } from '../tenancy/tenant-context';
 import {
   mapBackupJobRow,
@@ -91,13 +91,11 @@ const ACTIVE = ['pending', 'running', 'restoring'];
 export function selectTenantBackupJobs(
   flags: ClosureFlagsService | undefined,
   repository: TenantBackupDrizzleRepository | undefined,
-): { repository: TenantBackupDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: TenantBackupDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!tenantId) return null; // context-less: pinned Prisma leg
-  if (!flags.isClosureEnabled('tenant-backup.jobs' as ClosureKey, tenantId)) {
-    return null;
-  }
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path'); // context-less: pinned Prisma leg
+  
   if (!repository) {
     throw new Error(
       'Closure "tenant-backup.jobs" is enabled but DatabaseService is ' +

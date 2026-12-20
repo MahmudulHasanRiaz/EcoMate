@@ -1,6 +1,6 @@
 import { Inject, Injectable, Logger, OnModuleDestroy, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { getTenantContext, runWithTenant } from '../tenancy/tenant-context';
+import { getTenantContext } from '../tenancy/tenant-context';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
@@ -116,19 +116,10 @@ export class PageViewBufferService implements OnModuleDestroy {
       for (let i = 0; i < groupList.length; i++) {
         const [tenantId, entries] = groupList[i];
         const dw = selectTrackingWrites(this.flags, this.drizzleWrites, tenantId);
-        if (dw) {
+        {
           await dw.repository.insertPageViews(
             dw.tenantId,
             entries.map(({ tenantId: _t, ...rest }) => rest),
-          );
-        } else {
-          await runWithTenant(
-            { tenantId, slug: 'page-view', status: 'active' },
-            () =>
-              this.prisma.pageView.createMany({
-                data: entries.map(({ tenantId: _tenantId, ...rest }) => rest),
-                skipDuplicates: true,
-              }),
           );
         }
       }

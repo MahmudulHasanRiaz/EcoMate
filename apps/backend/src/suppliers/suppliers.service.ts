@@ -16,11 +16,7 @@ import {
   type ClosureKey,
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { SuppliersDrizzleRepository } from './suppliers-drizzle.repository';
 import { CreateSupplierDto } from './dto/create-supplier.dto';
 import { UpdateSupplierDto } from './dto/update-supplier.dto';
@@ -84,11 +80,9 @@ export class SuppliersService {
   private drizzleRead(): {
     repository: SuppliersDrizzleRepository;
     tenantId: string;
-  } | null {
+  } {
     const tenantId = getTenantContext()?.tenantId;
-    if (!this.flags?.isClosureEnabled('suppliers.reads', tenantId)) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "suppliers.reads" is enabled but DatabaseService ' +
@@ -114,14 +108,10 @@ export class SuppliersService {
   private drizzleWrite(): {
     repository: SuppliersDrizzleRepository;
     tenantId: string;
-  } | null {
-    if (!this.flags) return null;
+  } {
+    
     const tenantId = getTenantContext()?.tenantId;
-    if (
-      !this.flags.isClosureEnabled('suppliers.writes' as ClosureKey, tenantId)
-    ) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "suppliers.writes" is enabled but DatabaseService ' +
@@ -134,26 +124,15 @@ export class SuppliersService {
 
   async create(createSupplierDto: CreateSupplierDto) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       return drizzle.repository.create(drizzle.tenantId, createSupplierDto);
     }
-    const existing = await this.prisma.supplier.findFirst({
-      where: { slug: createSupplierDto.slug },
-    });
-
-    if (existing) {
-      throw new ConflictException('Supplier with this slug already exists');
-    }
-
-    return this.prisma.supplier.create({
-      data: createSupplierDto,
-    });
   }
 
   async findAll(activeOnly = false, page = 1, perPage = 20) {
     perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 20));
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.findAll(
         drizzle.tenantId,
         activeOnly,
@@ -161,75 +140,14 @@ export class SuppliersService {
         perPage,
       );
     }
-    // Packet43-G shadow dual-read (suppliers.reads), OFF default.
-    // Supplier payments (money) are never shadowed/dual-executed.
-    const prismaRead = async () => {
-      const skip = (page - 1) * perPage;
-      const where = activeOnly ? { isActive: true } : {};
-      const [data, total] = await Promise.all([
-        this.prisma.supplier.findMany({
-          where,
-          orderBy: { createdAt: 'desc' },
-          skip,
-          take: perPage,
-          include: { _count: { select: { purchases: true } } },
-        }),
-        this.prisma.supplier.count({ where }),
-      ]);
-      return {
-        data,
-        meta: {
-          total,
-          page,
-          perPage,
-          totalPages: Math.ceil(total / perPage),
-        },
-      };
-    };
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'suppliers.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId
-          ? () => repo.findAll(tenantId, activeOnly, page, perPage)
-          : null,
-      ) ?? prismaRead()
-    );
   }
 
   async findOne(id: string) {
     const drizzle = this.drizzleRead();
-    const prismaRead = () =>
-      this.prisma.supplier.findFirst({
-        where: { id },
-        include: {
-          _count: {
-            select: { purchases: true },
-          },
-          payments: {
-            take: 10,
-            orderBy: { createdAt: 'desc' },
-            include: {
-              invoices: true,
-            },
-          },
-        },
-      });
+    
     const repo = this.drizzleReads;
     const tenantId = getTenantContext()?.tenantId;
-    const supplier = drizzle
-      ? await drizzle.repository.findOne(drizzle.tenantId, id)
-      : await (shadowReadOrNull(
-          this.shadow,
-          'suppliers.reads',
-          tenantId,
-          prismaRead,
-          repo && tenantId ? () => repo.findOne(tenantId, id) : null,
-        ) ?? prismaRead());
+    const supplier = (await drizzle.repository.findOne(drizzle.tenantId, id));
 
     if (!supplier) {
       throw new NotFoundException(`Supplier with ID ${id} not found`);
@@ -333,7 +251,7 @@ export class SuppliersService {
   async getPayments(supplierId: string, page: number, perPage: number) {
     perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 20));
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       const result = await drizzle.repository.getPayments(
         drizzle.tenantId,
         supplierId,
@@ -345,57 +263,11 @@ export class SuppliersService {
       }
       return result;
     }
-    const supplier = await this.prisma.supplier.findFirst({
-      where: { id: supplierId },
-    });
-
-    if (!supplier) {
-      throw new NotFoundException(`Supplier with ID ${supplierId} not found`);
-    }
-
-    const skip = (page - 1) * perPage;
-
-    const [data, total] = await Promise.all([
-      this.prisma.supplierPayment.findMany({
-        where: { supplierId },
-        orderBy: { createdAt: 'desc' },
-        skip,
-        take: perPage,
-        include: { invoices: true },
-      }),
-      this.prisma.supplierPayment.count({
-        where: { supplierId },
-      }),
-    ]);
-
-    return {
-      data,
-      meta: {
-        total,
-        page,
-        perPage,
-        totalPages: Math.ceil(total / perPage),
-      },
-    };
   }
 
   async getPayment(paymentId: string) {
     const drizzle = this.drizzleRead();
-    const payment = drizzle
-      ? await drizzle.repository.getPayment(drizzle.tenantId, paymentId)
-      : await this.prisma.supplierPayment.findFirst({
-          where: { id: paymentId },
-          include: {
-            invoices: true,
-            supplier: {
-              select: {
-                id: true,
-                name: true,
-                slug: true,
-              },
-            },
-          },
-        });
+    const payment = (await drizzle.repository.getPayment(drizzle.tenantId, paymentId));
 
     if (!payment) {
       throw new NotFoundException(`Payment with ID ${paymentId} not found`);
@@ -406,7 +278,7 @@ export class SuppliersService {
 
   async update(id: string, updateSupplierDto: UpdateSupplierDto) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       try {
         return await drizzle.repository.update(
           drizzle.tenantId,
@@ -420,26 +292,11 @@ export class SuppliersService {
         throw err;
       }
     }
-    await this.findOne(id);
-
-    if (updateSupplierDto.slug) {
-      const existing = await this.prisma.supplier.findFirst({
-        where: { slug: updateSupplierDto.slug },
-      });
-      if (existing && existing.id !== id) {
-        throw new ConflictException('Supplier with this slug already exists');
-      }
-    }
-
-    return this.prisma.supplier.update({
-      where: { id },
-      data: updateSupplierDto,
-    });
   }
 
   async remove(id: string) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       try {
         return await drizzle.repository.remove(drizzle.tenantId, id);
       } catch (err) {
@@ -449,16 +306,5 @@ export class SuppliersService {
         throw err;
       }
     }
-    const supplier = await this.findOne(id);
-
-    if (supplier._count.purchases > 0) {
-      throw new ConflictException(
-        `Cannot delete supplier with ${supplier._count.purchases} associated purchase(s). Remove purchase associations first.`,
-      );
-    }
-
-    return this.prisma.supplier.delete({
-      where: { id },
-    });
   }
 }

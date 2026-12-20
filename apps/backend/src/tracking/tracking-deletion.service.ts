@@ -84,7 +84,7 @@ export class DeletionService {
    */
   async deleteByCustomerId(customerId: string): Promise<DeletionResult> {
     const dw = this.drizzleWrite();
-    if (dw) {
+    {
       const resolved = await dw.repository.resolveCustomerDeletion(dw.tenantId, customerId);
       if (!resolved) return { contextsDeleted: 0, snapshotsAnonymized: 0 };
       const { contextsDeleted, ctxIds } = await dw.repository.deleteContextsByExternalIds(dw.tenantId, resolved.externalIds);
@@ -101,56 +101,6 @@ export class DeletionService {
       this.logger.log(`Deletion by customerId=${customerId}: ${contextsDeleted} contexts deleted, ${snapshotsAnonymized} snapshots anonymized`);
       return { contextsDeleted, snapshotsAnonymized };
     }
-    // Guest orders carry customerId=null and are matched by the customer's
-    // phone (CustomerProfile.phone is unique); resolve it up front.
-    const customer = await this.prisma.customerProfile.findFirst({
-      where: { id: customerId },
-      select: { phone: true },
-    });
-
-    const orders = await this.prisma.order.findMany({
-      where: {
-        OR: [
-          { customerId },
-          ...(customer?.phone ? [{ guestPhone: customer.phone }] : []),
-        ],
-      },
-      select: { id: true, trackingSessionId: true },
-    });
-    if (orders.length === 0) {
-      return { contextsDeleted: 0, snapshotsAnonymized: 0 };
-    }
-
-    const orderIds = orders.map((o) => o.id);
-    const orderCtxIds = [
-      ...new Set(
-        orders
-          .map((o) => o.trackingSessionId)
-          .filter((v): v is string => Boolean(v)),
-      ),
-    ];
-
-    // The customer-keyed externalId lives on the context rows; recover it from
-    // the checkout sessions so abandoned pre-order contexts that share it (no
-    // order yet) are deleted by the delegate path below too.
-    const linkedContexts = await this.prisma.trackingContext.findMany({
-      where: { ctxId: { in: orderCtxIds } },
-      select: { externalId: true },
-    });
-    const externalIds = [...new Set(linkedContexts.map((c) => c.externalId))];
-
-    const { contextsDeleted, ctxIds } =
-      await this.deleteContextsByExternalIds(externalIds);
-
-    const where = this.snapshotWhereForOrders(
-      orderIds,
-      [...new Set([...orderCtxIds, ...ctxIds])],
-    );
-    const snapshotsAnonymized = where ? await this.anonymizeSnapshots(where) : 0;
-    this.logger.log(
-      `Deletion by customerId=${customerId}: ${contextsDeleted} contexts deleted, ${snapshotsAnonymized} snapshots anonymized`,
-    );
-    return { contextsDeleted, snapshotsAnonymized };
   }
 
   /**
@@ -163,28 +113,7 @@ export class DeletionService {
     externalIds: string[],
   ): Promise<{ contextsDeleted: number; ctxIds: string[] }> {
     const dw = this.drizzleWrite();
-    if (dw) return dw.repository.deleteContextsByExternalIds(dw.tenantId, externalIds);
-    if (externalIds.length === 0) {
-      return { contextsDeleted: 0, ctxIds: [] };
-    }
-    const contexts = await this.prisma.trackingContext.findMany({
-      where: { externalId: { in: externalIds } },
-      select: { id: true, ctxId: true },
-    });
-    if (contexts.length === 0) {
-      return { contextsDeleted: 0, ctxIds: [] };
-    }
-
-    const ctxIds = [...new Set(contexts.map((c) => c.ctxId))];
-    let contextsDeleted = 0;
-    for (let i = 0; i < contexts.length; i += BATCH_SIZE) {
-      const batchIds = contexts.slice(i, i + BATCH_SIZE).map((c) => c.id);
-      const res = await this.prisma.trackingContext.deleteMany({
-        where: { id: { in: batchIds } },
-      });
-      contextsDeleted += res.count;
-    }
-    return { contextsDeleted, ctxIds };
+    return dw.repository.deleteContextsByExternalIds(dw.tenantId, externalIds);
   }
 
   /**
@@ -192,19 +121,7 @@ export class DeletionService {
    * customer's orders and/or whose `ctxId` was one of their checkout sessions.
    * `null` when there is nothing to match (caller skips the anonymize pass).
    */
-  private snapshotWhereForOrders(
-    orderIds: string[],
-    ctxIds: string[],
-  ): Prisma.TrackingSnapshotWhereInput | null {
-    if (orderIds.length > 0 && ctxIds.length > 0) {
-      return {
-        OR: [{ orderId: { in: orderIds } }, { ctxId: { in: ctxIds } }],
-      };
-    }
-    if (orderIds.length > 0) return { orderId: { in: orderIds } };
-    if (ctxIds.length > 0) return { ctxId: { in: ctxIds } };
-    return null;
-  }
+  
 
   /**
    * id-cursor batched anonymize pass: read snapshot payloads matching `where`,
@@ -216,7 +133,7 @@ export class DeletionService {
     where: Prisma.TrackingSnapshotWhereInput,
   ): Promise<number> {
     const dw = this.drizzleWrite();
-    if (dw) {
+    {
       const w = where as { ctxId?: { in?: string[] }; orderId?: { in?: string[] }; OR?: Array<{ ctxId?: { in?: string[] }; orderId?: { in?: string[] } }> };
       const orderIds = w.orderId?.in ?? w.OR?.find((c) => c.orderId)?.orderId?.in ?? [];
       const ctxIds = w.ctxId?.in ?? w.OR?.find((c) => c.ctxId)?.ctxId?.in ?? [];
@@ -231,33 +148,6 @@ export class DeletionService {
       }
       return total;
     }
-    let total = 0;
-    let cursor: string | undefined;
-    while (true) {
-      const rows = await this.prisma.trackingSnapshot.findMany({
-        where,
-        select: { id: true, payload: true },
-        orderBy: { id: 'asc' },
-        take: BATCH_SIZE,
-        ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
-      });
-      if (rows.length === 0) break;
-      for (const row of rows) {
-        if (row.payload == null) continue; // already JSON-nulled by retention
-        const res = await this.prisma.trackingSnapshot.updateMany({
-          where: { id: row.id },
-          data: {
-            payload: this.stripPayloadPii(
-              row.payload as TrackingSnapshotPayload,
-            ) as unknown as Prisma.InputJsonValue,
-          },
-        });
-        total += res.count;
-      }
-      if (rows.length < BATCH_SIZE) break;
-      cursor = rows[rows.length - 1].id;
-    }
-    return total;
   }
 
   /**

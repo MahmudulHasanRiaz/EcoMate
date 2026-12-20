@@ -19,11 +19,7 @@ import {
 const TAGS_WRITES = 'tags.writes' as ClosureKey;
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { TagsDrizzleRepository } from './tags-drizzle.repository';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 
 @Injectable()
 export class TagsService {
@@ -74,11 +70,9 @@ export class TagsService {
   private drizzleRead(): {
     repository: TagsDrizzleRepository;
     tenantId: string;
-  } | null {
+  } {
     const tenantId = getTenantContext()?.tenantId;
-    if (!this.flags?.isClosureEnabled('tags.reads', tenantId)) {
-      return null;
-    }
+    
     if (!this.drizzleRepo) {
       throw new Error(
         'Closure "tags.reads" is enabled but DatabaseService ' +
@@ -98,9 +92,9 @@ export class TagsService {
   private drizzleWrite(): {
     repository: TagsDrizzleRepository;
     tenantId: string;
-  } | null {
+  } {
     const tenantId = getTenantContext()?.tenantId;
-    if (!this.flags?.isClosureEnabled(TAGS_WRITES, tenantId)) return null;
+    
     if (!this.drizzleRepo) {
       throw new Error(
         'Closure "tags.writes" is enabled but DatabaseService ' +
@@ -113,31 +107,9 @@ export class TagsService {
 
   async findAll(search?: string) {
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.findAll(drizzle.tenantId, search);
     }
-    // Packet42-G shadow dual-read (tags.reads), OFF = Prisma.
-    const prismaRead = () => {
-      const where = search
-        ? { name: { contains: search, mode: 'insensitive' as const } }
-        : {};
-      return this.prisma.tag.findMany({
-        where,
-        orderBy: { name: 'asc' },
-        include: { _count: { select: { products: true } } },
-      });
-    };
-    const repo = this.drizzleRepo;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'tags.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId ? () => repo.findAll(tenantId, search) : null,
-      ) ?? prismaRead()
-    );
   }
 
   /**
@@ -152,73 +124,33 @@ export class TagsService {
    */
   async findFacets() {
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.findFacets(drizzle.tenantId);
     }
-    const prismaRead = () =>
-      this.prisma.tag.findMany({
-        where: {
-          products: {
-            some: {
-              product: { isActive: true, status: { not: 'draft' } },
-            },
-          },
-        },
-        orderBy: { name: 'asc' },
-        include: { _count: { select: { products: true } } },
-      });
-    const repo = this.drizzleRepo;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'tags.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId ? () => repo.findFacets(tenantId) : null,
-      ) ?? prismaRead()
-    );
   }
 
   async findOne(id: string) {
     const drizzle = this.drizzleRead();
-    const prismaRead = () =>
-      this.prisma.tag.findFirst({
-        where: { id },
-        include: { _count: { select: { products: true } } },
-      });
+    
     const repo = this.drizzleRepo;
     const tenantId = getTenantContext()?.tenantId;
-    const tag = drizzle
-      ? await drizzle.repository.findOne(drizzle.tenantId, id)
-      : await (shadowReadOrNull(
-          this.shadow,
-          'tags.reads',
-          tenantId,
-          prismaRead,
-          repo && tenantId ? () => repo.findOne(tenantId, id) : null,
-        ) ?? prismaRead());
+    const tag = (await drizzle.repository.findOne(drizzle.tenantId, id));
     if (!tag) throw new NotFoundException('Tag not found');
     return tag;
   }
 
   async create(dto: { name: string; slug: string }) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       const created = await drizzle.repository.createTag(drizzle.tenantId, dto);
       if (!created) throw new ConflictException('Tag slug already exists');
       return created;
     }
-    const existing = await this.prisma.tag.findFirst({
-      where: { slug: dto.slug },
-    });
-    if (existing) throw new ConflictException('Tag slug already exists');
-    return this.prisma.tag.create({ data: dto });
   }
 
   async update(id: string, dto: { name?: string; slug?: string }) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       try {
         const updated = await drizzle.repository.updateTag(drizzle.tenantId, id, dto);
         if (!updated) throw new ConflictException('Tag slug already exists');
@@ -228,21 +160,11 @@ export class TagsService {
         throw err;
       }
     }
-    const tag = await this.prisma.tag.findFirst({ where: { id } });
-    if (!tag) throw new NotFoundException('Tag not found');
-    if (dto.slug) {
-      const existing = await this.prisma.tag.findFirst({
-        where: { slug: dto.slug },
-      });
-      if (existing && existing.id !== id)
-        throw new ConflictException('Tag slug already exists');
-    }
-    return this.prisma.tag.update({ where: { id }, data: dto });
   }
 
   async remove(id: string) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       try {
         await drizzle.repository.deleteTag(drizzle.tenantId, id);
       } catch (err: any) {
@@ -251,22 +173,14 @@ export class TagsService {
       }
       return { message: 'Tag deleted' };
     }
-    const tag = await this.prisma.tag.findFirst({ where: { id } });
-    if (!tag) throw new NotFoundException('Tag not found');
-    await this.prisma.tag.delete({ where: { id } });
-    return { message: 'Tag deleted' };
   }
 
   async bulkDelete(ids: string[]) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       const count = await drizzle.repository.bulkDeleteTags(drizzle.tenantId, ids);
       return { message: `${count} tags deleted` };
     }
-    const result = await this.prisma.tag.deleteMany({
-      where: { id: { in: ids } },
-    });
-    return { message: `${result.count} tags deleted` };
   }
 
   async merge(keepId: string, removeId: string) {
@@ -275,7 +189,7 @@ export class TagsService {
     }
 
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       const outcome = await drizzle.repository.mergeTags(
         drizzle.tenantId, keepId, removeId);
       if (outcome === 'keep-not-found')
@@ -284,45 +198,5 @@ export class TagsService {
         throw new NotFoundException('Remove tag not found');
       return { message: 'Tags merged' };
     }
-
-    const [keepTag, removeTag] = await Promise.all([
-      this.prisma.tag.findFirst({ where: { id: keepId } }),
-      this.prisma.tag.findFirst({ where: { id: removeId } }),
-    ]);
-    if (!keepTag) throw new NotFoundException('Keep tag not found');
-    if (!removeTag) throw new NotFoundException('Remove tag not found');
-
-    await this.prisma.$transaction(async (tx) => {
-      const existingOnKeep = await tx.productTag.findMany({
-        where: { tagId: keepId },
-        select: { productId: true },
-      });
-      const existingOnKeepSet = new Set(existingOnKeep.map((p) => p.productId));
-
-      const toMove = await tx.productTag.findMany({
-        where: { tagId: removeId },
-      });
-
-      const newProductIds = toMove
-        .filter((pt) => !existingOnKeepSet.has(pt.productId))
-        .map((pt) => pt.productId);
-
-      if (newProductIds.length > 0) {
-        await tx.productTag.createMany({
-          data: newProductIds.map((productId) => ({
-            productId,
-            tagId: keepId,
-          })),
-        });
-        await tx.tag.update({
-          where: { id: keepId },
-          data: { productCount: { increment: newProductIds.length } },
-        });
-      }
-
-      await tx.tag.delete({ where: { id: removeId } });
-    });
-
-    return { message: 'Tags merged' };
   }
 }

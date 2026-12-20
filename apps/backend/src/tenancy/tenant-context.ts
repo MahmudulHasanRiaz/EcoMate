@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { forbidden } from '../common/errors/forbidden';
-import { ForbiddenException } from '@nestjs/common';
+
 
 export interface TenantContext {
   tenantId: string;

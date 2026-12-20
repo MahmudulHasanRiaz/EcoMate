@@ -77,7 +77,7 @@ export class TrackingCaptureService {
   ): Promise<TrackingCaptureResult> {
     if (!tx) {
       const drizzle = selectTrackingCapture(this.flags, this.drizzleCapture);
-      if (drizzle) {
+      {
         return drizzle.repository.capture(drizzle.tenantId, input);
       }
     }

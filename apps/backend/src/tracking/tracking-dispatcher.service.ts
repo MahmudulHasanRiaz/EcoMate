@@ -171,11 +171,7 @@ export class TrackingDispatcherService {
   /** The actual dispatch pipeline (see class docstring); process() wraps it with crash-safety. */
   private async run(job: DispatchJob, queueJobId?: string): Promise<void> {
     const d0 = this.drizzle();
-    const snapshot = d0
-      ? await d0.repository.snapshotById(d0.tenantId, job.snapshotId)
-      : await this.prisma.trackingSnapshot.findFirst({
-          where: { id: job.snapshotId },
-        });
+    const snapshot = (await d0.repository.snapshotById(d0.tenantId, job.snapshotId));
 
     // Resolve the canonical dispatch source: the live snapshot, or — after the
     // 90-day retention purge (Phase 7) — the PII-stripped replay archive, so a
@@ -202,11 +198,7 @@ export class TrackingDispatcherService {
       actionSource = snapshot.actionSource ?? undefined;
       basePayload = (snapshot.payload ?? {}) as unknown as TrackingSnapshotPayload;
     } else {
-      const archive = d0
-        ? await d0.repository.archiveBySnapshotId(d0.tenantId, job.snapshotId)
-        : await this.prisma.trackingReplayArchive.findFirst({
-            where: { snapshotId: job.snapshotId },
-          });
+      const archive = (await d0.repository.archiveBySnapshotId(d0.tenantId, job.snapshotId));
       if (!archive) {
         throw new Error(
           `Tracking snapshot ${job.snapshotId} not found (and no replay archive)`,
@@ -225,11 +217,7 @@ export class TrackingDispatcherService {
       basePayload = (archive.archivedPayload ?? {}) as unknown as TrackingSnapshotPayload;
     }
 
-    const outbox = d0
-      ? await d0.repository.outboxById(d0.tenantId, job.outboxId)
-      : await this.prisma.trackingOutbox.findFirst({
-          where: { id: job.outboxId },
-        });
+    const outbox = (await d0.repository.outboxById(d0.tenantId, job.outboxId));
     if (!outbox) throw new Error(`Tracking outbox ${job.outboxId} not found`);
 
     // Terminal outbox rows are never re-dispatched (relay only claims PENDING anyway).
@@ -530,7 +518,7 @@ export class TrackingDispatcherService {
   private async releaseStuckOutbox(job: DispatchJob): Promise<void> {
     try {
       const d = this.drizzle();
-      if (d) {
+      {
         await d.repository.releaseStuckOutbox(
           d.tenantId,
           job.outboxId,
@@ -538,20 +526,6 @@ export class TrackingDispatcherService {
         );
         return;
       }
-      const outbox = await this.prisma.trackingOutbox.findFirst({
-        where: { id: job.outboxId },
-      });
-      if (!outbox || outbox.status !== 'CLAIMED') return;
-      await this.prisma.trackingOutbox.update({
-        where: { id: outbox.id },
-        data: {
-          status: 'PENDING',
-          attemptCount: outbox.attemptCount + 1,
-          nextAttemptAt: new Date(Date.now() + getRetryBackoffMs(outbox.attemptCount + 1)),
-          lockedAt: null,
-          lockedBy: null,
-        },
-      });
     } catch {
       // DB itself may be down — the BullMQ job retry remains the backstop.
     }
@@ -709,20 +683,12 @@ export class TrackingDispatcherService {
       // Best-effort: record the unexpected failure on the row so a retry/replay can see it.
       try {
         const d = this.drizzle();
-        const row = d
-          ? await d.repository.dispatchByTarget(
+        const row = (await d.repository.dispatchByTarget(
               d.tenantId,
               source.snapshotId,
               provider,
               destinationId,
-            )
-          : await this.prisma.trackingDispatch.findFirst({
-              where: {
-                snapshotId: source.snapshotId,
-                provider,
-                destinationId,
-              },
-            });
+            ));
         if (row) {
           await this.updateDispatch(row.id, {
             status: 'FAILED',
@@ -767,7 +733,7 @@ export class TrackingDispatcherService {
       destinationId,
     };
     const d = this.drizzle();
-    if (d) {
+    {
       return d.repository.ensureDispatchRow(d.tenantId, {
         snapshotId: source.snapshotId,
         eventId: source.eventId,
@@ -789,44 +755,6 @@ export class TrackingDispatcherService {
         normalizerVersion:
           opts.status === 'PENDING' ? opts.normalizerVersion ?? null : null,
       });
-    }
-    const existing = await this.prisma.trackingDispatch.findFirst({ where });
-    if (existing) return { row: existing, created: false };
-
-    try {
-      const row = await this.prisma.trackingDispatch.create({
-        data: {
-          snapshotId: source.snapshotId,
-          eventId: source.eventId,
-          orderId: source.orderId ?? null,
-          ctxId: source.ctxId ?? null,
-          queueJobId,
-          provider,
-          destinationId,
-          // Pinned delivery identity. Deliberately NOT the access token — the
-          // token is re-read per attempt so rotation works without rewriting
-          // historical rows.
-          pixelId: opts.pixelId ?? null,
-          status: opts.status,
-          providerEventId: source.eventId,
-          attemptCount: 0,
-          // Version columns are null for SKIPPED/DEDUPED (no send happened).
-          adapterVersion: opts.status === 'PENDING' ? opts.adapterVersion ?? null : null,
-          providerApiVersion:
-            opts.status === 'PENDING' ? opts.providerApiVersion ?? null : null,
-          payloadVersion:
-            opts.status === 'PENDING' ? opts.payloadVersion ?? SCHEMA_VERSION : null,
-          normalizerVersion:
-            opts.status === 'PENDING' ? opts.normalizerVersion ?? null : null,
-        },
-      });
-      return { row, created: true };
-    } catch (err) {
-      if ((err as { code?: string })?.code === 'P2002') {
-        const winner = await this.prisma.trackingDispatch.findFirst({ where });
-        if (winner) return { row: winner, created: false };
-      }
-      throw err;
     }
   }
 
@@ -1311,11 +1239,7 @@ export class TrackingDispatcherService {
     },
   ): Promise<void> {
     const d = this.drizzle();
-    if (d) return d.repository.updateDispatch(d.tenantId, id, data);
-    await this.prisma.trackingDispatch.update({
-      where: { id },
-      data: data as any,
-    });
+    return d.repository.updateDispatch(d.tenantId, id, data);
   }
 
   /** Packet39-B dual-path outbox update (flag OFF = Prisma). */
@@ -1331,15 +1255,7 @@ export class TrackingDispatcherService {
     },
   ): Promise<void> {
     const d = this.drizzle();
-    if (d) return d.repository.updateOutbox(d.tenantId, id, data);
-    const { clearLock, ...rest } = data;
-    await this.prisma.trackingOutbox.update({
-      where: { id },
-      data: {
-        ...rest,
-        ...(clearLock ? { lockedAt: null, lockedBy: null } : {}),
-      } as any,
-    });
+    return d.repository.updateOutbox(d.tenantId, id, data);
   }
 
   private async appendDispatchEvent(
@@ -1364,7 +1280,6 @@ export class TrackingDispatcherService {
       message: message ?? null,
     };
     const d = this.drizzle();
-    if (d) return d.repository.appendDispatchEvent(d.tenantId, input);
-    await this.prisma.trackingDispatchEvent.create({ data: input });
+    return d.repository.appendDispatchEvent(d.tenantId, input);
   }
 }

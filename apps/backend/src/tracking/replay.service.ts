@@ -138,12 +138,10 @@ export class ReplayService {
    */
   async replay(snapshotId: string): Promise<boolean> {
     const drizzle = this.drizzleRead();
-    const replayReads = drizzle
-      ? await drizzle.repository.replayArchiveAndOutbox(
+    const replayReads = (await drizzle.repository.replayArchiveAndOutbox(
           drizzle.tenantId,
           snapshotId,
-        )
-      : null;
+        ));
     const [archive, outbox] = replayReads
       ? [replayReads.archive, replayReads.outbox]
       : await Promise.all([
@@ -167,11 +165,7 @@ export class ReplayService {
 
     // Load the live snapshot too: it carries orderId/ctxId for the transition
     // event, and it IS the replay source when no archive exists yet.
-    const snapshot = drizzle
-      ? await drizzle.repository.replaySnapshot(drizzle.tenantId, snapshotId)
-      : await this.prisma.trackingSnapshot.findFirst({
-          where: { id: snapshotId },
-        });
+    const snapshot = (await drizzle.repository.replaySnapshot(drizzle.tenantId, snapshotId));
     if (!archive && !snapshot) {
       throw new NotFoundException(
         `Replay source for snapshot ${snapshotId} not found (no archive, no live snapshot)`,
@@ -236,9 +230,7 @@ export class ReplayService {
   async replayRecoverable(limit = 200): Promise<BulkReplayResult> {
     const safeLimit = Math.max(1, Math.min(limit, 500));
     const drizzle = this.drizzleRead();
-    const scan = drizzle
-      ? await drizzle.repository.recoverableScan(drizzle.tenantId, safeLimit)
-      : null;
+    const scan = (await drizzle.repository.recoverableScan(drizzle.tenantId, safeLimit));
     const outboxes =
       scan?.outboxes ??
       (await this.prisma.trackingOutbox.findMany({
@@ -299,9 +291,7 @@ export class ReplayService {
   async listDead(limit = 100): Promise<ReplayDeadOutbox[]> {
     limit = Math.min(500, Math.max(1, Math.floor(limit) || 100));
     const drizzle = this.drizzleRead();
-    const deadReads = drizzle
-      ? await drizzle.repository.listDeadReads(drizzle.tenantId, limit)
-      : null;
+    const deadReads = (await drizzle.repository.listDeadReads(drizzle.tenantId, limit));
     const outboxes =
       deadReads?.outboxes ??
       (await this.prisma.trackingOutbox.findMany({

@@ -42,14 +42,12 @@ import type { TrackingDrizzleRepository } from './tracking-drizzle.repository';
 export function selectTrackingReads(
   flags: ClosureFlagsService | undefined,
   repository: TrackingDrizzleRepository | undefined,
-): { repository: TrackingDrizzleRepository; tenantId: string } | null {
+): { repository: TrackingDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
   // Cast until the integration packet registers 'tracking.reads'
   // in CLOSURE_REGISTRY (then ClosureKey includes it and the cast
   // is a no-op the coordinator may drop).
-  if (!flags?.isClosureEnabled('tracking.reads' as ClosureKey, tenantId)) {
-    return null;
-  }
+  
   if (!repository) {
     throw new Error(
       'Closure "tracking.reads" is enabled but DatabaseService ' +
@@ -70,12 +68,10 @@ export function selectTrackingWrites(
   flags: ClosureFlagsService | undefined,
   repository: TrackingDrizzleRepository | undefined,
   tenantOverride?: string,
-): { repository: TrackingDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: TrackingDrizzleRepository; tenantId: string } {
+  
   const tenantId = tenantOverride ?? getTenantContext()?.tenantId;
-  if (!flags.isClosureEnabled('tracking.writes' as ClosureKey, tenantId)) {
-    return null;
-  }
+  
   if (!repository) {
     throw new Error(
       'Closure "tracking.writes" is enabled but DatabaseService is not wired into TrackingModule; refusing to silently fall back to Prisma',

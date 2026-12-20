@@ -100,9 +100,7 @@ export class DlqService {
   async getStats(): Promise<DlqStats> {
     const drizzle = selectTrackingReads(this.flags, this.drizzleReads);
     const [deadCount, dlqDepth] = await Promise.all([
-      drizzle
-        ? drizzle.repository.deadCount(drizzle.tenantId)
-        : this.prisma.trackingOutbox.count({ where: { status: 'DEAD' } }),
+      (drizzle.repository.deadCount(drizzle.tenantId)),
       this.dlqQueue.count(),
     ]);
     return { deadCount, dlqDepth };

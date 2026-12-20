@@ -95,12 +95,11 @@ export function systemSettingsDrizzleSecretWrite(
 ): {
   repository: SystemSettingsSecretWriteDrizzleRepository;
   tenantId: string;
-} | null {
-  if (!flags) return null;
+} {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!tenantId) return null;
-  if (!flags.isClosureEnabled(SYSTEM_SETTINGS_SECRET_WRITE_CLOSURE, tenantId))
-    return null;
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!repository) {
     throw new Error(
       'Closure "system-settings.secret-write" is enabled but ' +

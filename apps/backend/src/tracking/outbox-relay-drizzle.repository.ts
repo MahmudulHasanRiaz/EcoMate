@@ -91,15 +91,11 @@ export class OutboxRelayDrizzleRepository {
 export function trackingDrizzleOutboxRelay(
   database: DatabaseService | undefined,
   flags: ClosureFlagsService | undefined,
-): { repository: OutboxRelayDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: OutboxRelayDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!tenantId) return null;
-  if (
-    !flags.isClosureEnabled('tracking.outbox-relay' as ClosureKey, tenantId)
-  ) {
-    return null;
-  }
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!database) {
     throw new Error(
       'Closure "tracking.outbox-relay" is enabled but ' +

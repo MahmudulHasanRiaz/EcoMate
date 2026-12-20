@@ -21,16 +21,8 @@ import {
   trackingDrizzleEligibilityGate,
 } from './tracking-dispatcher-drizzle.repository';
 import { getTenantContext } from '../tenancy/tenant-context';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
-import {
-  OrderSourcePolicyService,
-  resolveOrderSourceCategory,
-  type OrderSourceCategory,
-} from './order-source-policy';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
+import { OrderSourcePolicyService, type OrderSourceCategory } from './order-source-policy';
 
 /** Result of an eligibility check. */
 export interface EligibilityResult {
@@ -196,21 +188,13 @@ export class TrackingEligibilityGate {
             orderId,
           )) as Record<string, unknown> | null,
         )
-      : ((await shadowReadOrNull(
-          this.shadow,
-          'tracking.eligibility-gate',
-          tenantId,
-          prismaLeg,
-          repo && tenantId
-            ? async () =>
+      : ((await (async () =>
                 project(
-                  (await repo.eligibilityOrder(
-                    tenantId,
+                  (await repo!.eligibilityOrder(
+                    tenantId!,
                     orderId,
                   )) as Record<string, unknown> | null,
-                )
-            : null,
-        )) ?? (await prismaLeg()));
+                ))()) ?? (await prismaLeg()));
 
     if (!order) {
       // Order not found - allow tracking (will fail at dispatch anyway)

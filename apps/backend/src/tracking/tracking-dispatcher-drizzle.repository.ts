@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseService } from '../database/database.service';
-import type { ClosureFlagsService, ClosureKey } from '../database/flags';
+import type { ClosureFlagsService } from '../database/flags';
 import { getTenantContext } from '../tenancy/tenant-context';
 
 /**
@@ -421,11 +421,11 @@ function selection(
   key: string,
   database: DatabaseService | undefined,
   flags: ClosureFlagsService | undefined,
-): { repository: TrackingDispatcherDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: TrackingDispatcherDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!tenantId) return null;
-  if (!flags.isClosureEnabled(key as ClosureKey, tenantId)) return null;
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!database) {
     throw new Error(
       `Closure "${key}" is enabled but DatabaseService is not wired ` +

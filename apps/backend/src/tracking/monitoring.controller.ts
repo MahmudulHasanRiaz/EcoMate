@@ -319,30 +319,9 @@ export class MonitoringController {
   async timeline(@Query('eventId') eventId?: string) {
     if (!eventId) throw new BadRequestException('eventId is required');
     const drizzle = selectTrackingReads(this.flags, this.drizzleReads);
-    if (drizzle) {
+    {
       return drizzle.repository.timeline(drizzle.tenantId, eventId);
     }
-    const snapshot = await this.prisma.trackingSnapshot.findFirst({
-      where: { eventId },
-      select: { id: true, eventType: true },
-    });
-    const [events, outbox] = await Promise.all([
-      this.prisma.trackingDispatchEvent.findMany({
-        where: { eventId },
-        orderBy: { createdAt: 'asc' },
-      }),
-      snapshot
-        ? this.prisma.trackingOutbox.findFirst({
-            where: { snapshotId: snapshot.id },
-            select: { status: true },
-          })
-        : Promise.resolve(null),
-    ]);
-    return {
-      eventType: snapshot?.eventType ?? null,
-      status: outbox?.status ?? null,
-      events,
-    };
   }
 
   /** Positive-integer hours, default 24, capped at MAX_HOURS; malformed -> 400. */

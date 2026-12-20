@@ -229,9 +229,9 @@ const TRACKING_CAPTURE_KEY: ClosureKey = 'tracking.capture';
 export function selectTrackingCapture(
   flags: ClosureFlagsService | undefined,
   repository: TrackingCaptureDrizzleRepository | undefined,
-): { repository: TrackingCaptureDrizzleRepository; tenantId: string } | null {
+): { repository: TrackingCaptureDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled(TRACKING_CAPTURE_KEY, tenantId)) return null;
+  
   if (!repository) {
     throw new Error(
       'Closure "tracking.capture" is enabled but DatabaseService is not ' +

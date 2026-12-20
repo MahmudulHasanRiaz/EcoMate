@@ -121,15 +121,10 @@ export class IdentityResolutionService {
   ): Promise<string | null> {
     if (!(await this.isEnabled())) return null;
     const drizzle = this.drizzleRead();
-    const profile = drizzle
-      ? await drizzle.repository.profileIdByBetterAuthUserId(
+    const profile = (await drizzle.repository.profileIdByBetterAuthUserId(
           drizzle.tenantId,
           betterAuthUserId,
-        )
-      : await this.prisma.customerProfile.findFirst({
-          where: { betterAuthUserId },
-          select: { id: true },
-        });
+        ));
     if (!profile) return null;
     return this.ensureForCustomer(profile.id);
   }
@@ -154,15 +149,10 @@ export class IdentityResolutionService {
     );
     if (!enabled) return {};
     const drizzle = this.drizzleRead();
-    const profile = drizzle
-      ? await drizzle.repository.profileContactByBetterAuthUserId(
+    const profile = (await drizzle.repository.profileContactByBetterAuthUserId(
           drizzle.tenantId,
           betterAuthUserId,
-        )
-      : await this.prisma.customerProfile.findFirst({
-          where: { betterAuthUserId },
-          select: { email: true, phone: true, name: true },
-        });
+        ));
     if (!profile) return {};
     const normalizer = new TrackingNormalizer();
     // First/last name from the customer's own profile name (same source the
@@ -193,15 +183,10 @@ export class IdentityResolutionService {
     try {
       if (!betterAuthUserId) return null;
       const drizzle = this.drizzleRead();
-      const profile = drizzle
-        ? await drizzle.repository.profileRawByBetterAuthUserId(
+      const profile = (await drizzle.repository.profileRawByBetterAuthUserId(
             drizzle.tenantId,
             betterAuthUserId,
-          )
-        : await this.prisma.customerProfile.findFirst({
-            where: { betterAuthUserId },
-            select: { id: true, email: true, phone: true, name: true },
-          });
+          ));
       if (!profile) return null;
       return {
         id: profile.id,
@@ -260,15 +245,10 @@ export class IdentityResolutionService {
   ): Promise<string | undefined> {
     if (!customerId) return undefined;
     const drizzle = this.drizzleRead();
-    const profile = drizzle
-      ? await drizzle.repository.profileBetterAuthUserIdById(
+    const profile = (await drizzle.repository.profileBetterAuthUserIdById(
           drizzle.tenantId,
           customerId,
-        )
-      : await this.prisma.customerProfile.findFirst({
-          where: { id: customerId },
-          select: { betterAuthUserId: true },
-        });
+        ));
     if (!profile?.betterAuthUserId) return undefined;
     return (await this.resolveFbAccountId(profile.betterAuthUserId)) ?? undefined;
   }

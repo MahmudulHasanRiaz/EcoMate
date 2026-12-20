@@ -97,11 +97,7 @@ export class ReconcilerService implements OnModuleInit, OnModuleDestroy {
 
     // 1. Stale PENDING — claim-eligible; the relay picks these up. Audit only.
     const drizzle = selectTrackingReads(this.flags, this.drizzleReads);
-    const duePending = drizzle
-      ? await drizzle.repository.duePendingCount(drizzle.tenantId, now)
-      : await this.prisma.trackingOutbox.count({
-          where: { status: 'PENDING', nextAttemptAt: { lte: now } },
-        });
+    const duePending = (await drizzle.repository.duePendingCount(drizzle.tenantId, now));
     if (duePending > 0) {
       this.logger.log(
         `Reconciler: ${duePending} PENDING outbox rows are due for claim (relay picks them up)`,
