@@ -6,7 +6,7 @@
  * relied on the pool's `-c app.tenant_id=<id>` GUC for tenant binding:
  * calls often run outside any async tenant context.
  *
- * `createGoldenDelegateClient(db, tenantId)` returns the same delegate
+ * `createGoldenDelegateClient(db, tenant_id)` returns the same delegate
  * surface backed by the lane-D pinned SQL client (242-model metadata,
  * parameterized SQL on DatabaseService.withTenant — RLS FORCE plus an
  * explicit tenant_id predicate), with every call wrapped in
