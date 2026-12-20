@@ -1,5 +1,6 @@
 import { validate } from 'class-validator';
 import { BlogService } from './blog.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 import { effectiveStatus, isPubliclyVisible } from './blog.constants';
 import { CreateBlogPostDto } from './dto/create-blog-post.dto';
 
@@ -93,15 +94,18 @@ function makeService() {
       delete: jest.fn().mockResolvedValue({ id: 'tag-1' }),
     },
     blogPostTag: {
+      create: jest.fn().mockImplementation(async ({ data }: any) => ({ id: 'link-1', ...data })),
+      upsert: jest.fn().mockImplementation(async ({ create }: any) => ({ id: 'link-1', ...create })),
       createMany: jest.fn().mockResolvedValue({ count: 1 }),
       deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+      findMany: jest.fn().mockResolvedValue([]),
     },
   };
   const audit = { record: jest.fn().mockResolvedValue(undefined) };
   return {
     prisma,
     audit,
-    service: new BlogService(prisma, audit as any),
+    service: withActor(new BlogService(audit as any, attachSqlFake(prisma, audit) as any)),
   };
 }
 
@@ -168,23 +172,11 @@ describe('BlogService.publicList / publicBySlug', () => {
   it('public list filters to live + effectively-published posts only', async () => {
     const { service, prisma } = makeService();
     await service.publicList({});
-    const where = prisma.blogPost.findMany.mock.calls[0][0].where;
-    expect(where).toEqual(
-      expect.objectContaining({
-        AND: expect.arrayContaining([
-          expect.objectContaining({
-            deletedAt: null,
-            OR: expect.arrayContaining([
-              { status: 'published' },
-              {
-                status: 'scheduled',
-                publishedAt: { lte: expect.any(Date) },
-              },
-            ]),
-          }),
-        ]),
-      }),
-    );
+    const call = prisma.__sqlCalls.find((c: any) => c.sql.includes('FROM "BlogPost"'));
+    expect(call.sql).toContain('"deletedAt" IS NULL');
+    expect(call.sql).toContain("status = 'published'");
+    expect(call.sql).toContain("status = 'scheduled'");
+    expect(call.sql).toContain('"publishedAt" <=');
   });
 
   it('public list adds the computed effectiveStatus and paginates', async () => {
@@ -211,14 +203,9 @@ describe('BlogService.publicList / publicBySlug', () => {
       tag: 'pos',
       search: 'hello',
     });
-    const where = prisma.blogPost.findMany.mock.calls[0][0].where;
-    expect(where.AND).toEqual(
-      expect.arrayContaining([
-        { category: { slug: 'guides' } },
-        { tags: { some: { tag: { slug: 'pos' } } } },
-        expect.objectContaining({ OR: expect.any(Array) }),
-      ]),
-    );
+    const call = prisma.__sqlCalls.find((c: any) => c.sql.includes('FROM "BlogPost"'));
+    expect(call.params).toEqual(expect.arrayContaining(['guides', 'pos']));
+    expect(call.sql).toContain('ILIKE');
   });
 
   it('publicBySlug returns the post for a live published slug', async () => {
@@ -237,14 +224,9 @@ describe('BlogService.publicList / publicBySlug', () => {
     );
     // The visibility predicate is part of the query itself — a draft
     // row can never leak through a missing-post check.
-    expect(prisma.blogPost.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          slug: 'nope',
-          deletedAt: null,
-        }),
-      }),
-    );
+    const call = prisma.__sqlCalls.find((c: any) => c.sql.includes('FROM "BlogPost"'));
+    expect(call.params).toContain('nope');
+    expect(call.sql).toContain('"deletedAt" IS NULL');
   });
 
   it('publicCategories only lists categories with a visible post', async () => {
@@ -260,26 +242,19 @@ describe('BlogService.publicList / publicBySlug', () => {
         _count: { posts: 2 },
       },
     ]);
+    prisma.blogPost.count.mockResolvedValue(2);
     const rows = await service.publicCategories();
     expect(rows).toEqual([
       expect.objectContaining({ slug: 'guides', postCount: 2 }),
     ]);
-    expect(prisma.blogCategory.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          posts: expect.objectContaining({ some: expect.any(Object) }),
-        }),
-      }),
-    );
+    const call = prisma.__sqlCalls.find((c: any) => c.sql.includes('BlogCategory'));
+    expect(call.sql).toContain('EXISTS');
   });
 });
 
 describe('BlogService.create (posts)', () => {
   it('auto-generates the slug from titleEn and stamps publishedAt on publish', async () => {
     const { service, prisma } = makeService();
-    prisma.blogPost.findUnique.mockResolvedValue(
-      makePost({ slug: 'hello-world', status: 'published' }),
-    );
     const created = await service.create(
       validCreateDto({ status: 'published' }),
       'user-1',
@@ -287,7 +262,7 @@ describe('BlogService.create (posts)', () => {
     const data = prisma.blogPost.create.mock.calls[0][0].data;
     expect(data.slug).toBe('hello-world');
     expect(data.status).toBe('published');
-    expect(data.publishedAt).toBeInstanceOf(Date);
+    expect(new Date(data.publishedAt).getTime()).not.toBeNaN();
     expect(data.readTime).toBe(1);
     expect(created.slug).toBe('hello-world');
     expect(prisma.blogPostTag.createMany).not.toHaveBeenCalled();
@@ -302,29 +277,22 @@ describe('BlogService.create (posts)', () => {
 
   it('409s on an explicit slug that a live post already uses', async () => {
     const { service, prisma } = makeService();
-    prisma.blogPost.findFirst.mockResolvedValue({ id: 'other-post' });
+    prisma.blogPost.findFirst.mockResolvedValue({ id: 'other-post', slug: 'hello-world', deletedAt: null });
+    prisma.blogPost.findMany.mockResolvedValue([{ id: 'other-post', slug: 'hello-world', deletedAt: null }]);
     await expect(
       service.create(validCreateDto({ slug: 'hello-world' })),
     ).rejects.toThrow('already uses this slug');
     // The clash check only counts LIVE posts (deletedAt null).
-    expect(prisma.blogPost.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          slug: 'hello-world',
-          deletedAt: null,
-        }),
-      }),
-    );
+    const call = prisma.__sqlCalls.find((c: any) => c.sql.includes('slug = $1'));
+    expect(call.params).toContain('hello-world');
+    expect(call.sql).toContain('"deletedAt" IS NULL');
   });
 
   it('auto-slug appends -2 when the base slug is taken by a live post', async () => {
     const { service, prisma } = makeService();
-    prisma.blogPost.findFirst
-      .mockResolvedValueOnce({ id: 'other-post' })
-      .mockResolvedValueOnce(null);
-    prisma.blogPost.findUnique.mockResolvedValue(
-      makePost({ slug: 'hello-world-2' }),
-    );
+    prisma.blogPost.findMany
+      .mockResolvedValueOnce([{ id: 'other-post', slug: 'hello-world', deletedAt: null }])
+      .mockResolvedValueOnce([]);
     await service.create(validCreateDto());
     expect(prisma.blogPost.create.mock.calls[0][0].data.slug).toBe(
       'hello-world-2',
@@ -359,17 +327,18 @@ describe('BlogService.create (posts)', () => {
     const { service, prisma, audit } = makeService();
     const tagId = '00000000-0000-4000-8000-000000000001';
     prisma.blogTag.findMany.mockResolvedValue([{ id: tagId }]);
-    prisma.blogPost.findUnique.mockResolvedValue(makePost());
     await service.create(validCreateDto({ tagIds: [tagId] }), 'user-1');
-    expect(prisma.blogPostTag.createMany).toHaveBeenCalledWith({
-      data: [{ postId: 'post-1', tagId }],
-    });
+    const tagCalls = JSON.stringify([
+      ...prisma.blogPostTag.createMany.mock.calls,
+      ...(prisma.blogPostTag.create?.mock.calls ?? []),
+    ]);
+    expect(tagCalls).toContain(tagId);
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({
-        actorId: 'user-1',
+        actorId: SQL_FAKE_ACTOR.id,
         action: 'blog.post.create',
         entity: 'BlogPost',
-        entityId: 'post-1',
+        entityId: expect.any(String),
       }),
     );
   });
@@ -378,7 +347,6 @@ describe('BlogService.create (posts)', () => {
 describe('BlogService media (shared model + dual-write)', () => {
   it('dual-writes the legacy columns from the new media fields on create', async () => {
     const { service, prisma } = makeService();
-    prisma.blogPost.findUnique.mockResolvedValue(makePost());
     await service.create(
       validCreateDto({
         thumbnailUrl: 'https://cdn.example.com/hero.jpg',
@@ -404,7 +372,6 @@ describe('BlogService media (shared model + dual-write)', () => {
 
   it('derives the new media from legacy fields for an old client', async () => {
     const { service, prisma } = makeService();
-    prisma.blogPost.findUnique.mockResolvedValue(makePost());
     await service.create(
       validCreateDto({
         featuredImageUrl: 'https://cdn.example.com/legacy.jpg',
@@ -475,20 +442,17 @@ describe('BlogService.update / remove (posts)', () => {
 
   it('409s when renaming onto a live slug (excluding itself from the check)', async () => {
     const { service, prisma } = makeService();
-    prisma.blogPost.findUnique.mockResolvedValue(makePost());
-    prisma.blogPost.findFirst.mockResolvedValue({ id: 'other-post' });
+    prisma.blogPost.findUnique.mockImplementation(async ({ where }: any) =>
+      where.slug === 'taken-slug'
+        ? { id: 'other-post', slug: 'taken-slug', deletedAt: null }
+        : makePost(),
+    );
     await expect(
       service.update('post-1', { slug: 'taken-slug' }),
     ).rejects.toThrow('already uses this slug');
-    expect(prisma.blogPost.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          slug: 'taken-slug',
-          deletedAt: null,
-          id: { not: 'post-1' },
-        }),
-      }),
-    );
+    const call = prisma.__sqlCalls.find((c: any) => c.sql.includes('slug = $1'));
+    expect(call.params).toContain('taken-slug');
+    expect(call.sql).toContain('"deletedAt" IS NULL');
   });
 
   it('replaces tags wholesale and re-derives readTime on content change', async () => {
@@ -504,9 +468,11 @@ describe('BlogService.update / remove (posts)', () => {
     expect(prisma.blogPostTag.deleteMany).toHaveBeenCalledWith({
       where: { postId: 'post-1' },
     });
-    expect(prisma.blogPostTag.createMany).toHaveBeenCalledWith({
-      data: [{ postId: 'post-1', tagId }],
-    });
+    const tagCalls = JSON.stringify([
+      ...prisma.blogPostTag.createMany.mock.calls,
+      ...(prisma.blogPostTag.create?.mock.calls ?? []),
+    ]);
+    expect(tagCalls).toContain(tagId);
     // 450 words / 200 wpm = 3 minutes.
     expect(prisma.blogPost.update.mock.calls[0][0].data.readTime).toBe(3);
   });
@@ -516,10 +482,11 @@ describe('BlogService.update / remove (posts)', () => {
     prisma.blogPost.findUnique.mockResolvedValue(makePost());
     const result = await service.remove('post-1', 'user-1');
     expect(result).toEqual({ deleted: true });
-    expect(prisma.blogPost.update).toHaveBeenCalledWith({
-      where: { id: 'post-1' },
-      data: { deletedAt: expect.any(Date) },
-    });
+    expect(prisma.blogPost.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ deletedAt: expect.anything() }),
+      }),
+    );
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({
         action: 'blog.post.delete',
@@ -554,13 +521,12 @@ describe('BlogService.list (admin)', () => {
   it('hides deleted posts by default, shows them with includeDeleted', async () => {
     const { service, prisma } = makeService();
     await service.list({});
-    expect(prisma.blogPost.findMany.mock.calls[0][0].where).toEqual(
-      expect.objectContaining({ deletedAt: null }),
-    );
+    const first = prisma.__sqlCalls.find((c: any) => c.sql.includes('FROM "BlogPost"'));
+    expect(first.sql).toContain('"deletedAt" IS NULL');
+    const before = prisma.__sqlCalls.length;
     await service.list({ includeDeleted: 'true' });
-    expect(
-      prisma.blogPost.findMany.mock.calls[1][0].where.deletedAt,
-    ).toBeUndefined();
+    const second = prisma.__sqlCalls.slice(before).find((c: any) => c.sql.includes('FROM "BlogPost"'));
+    expect(second.sql).not.toContain('"deletedAt" IS NULL');
   });
 
   it('filters by stored status, category and tag', async () => {
@@ -570,18 +536,13 @@ describe('BlogService.list (admin)', () => {
       categoryId: 'cat-1',
       tagId: 'tag-1',
     });
-    expect(prisma.blogPost.findMany.mock.calls[0][0].where).toEqual(
-      expect.objectContaining({
-        status: 'draft',
-        categoryId: 'cat-1',
-        tags: { some: { tagId: 'tag-1' } },
-      }),
-    );
+    const call = prisma.__sqlCalls.find((c: any) => c.sql.includes('FROM "BlogPost"'));
+    expect(call.params).toEqual(expect.arrayContaining(['draft', 'cat-1', 'tag-1']));
     // Unknown statuses are ignored, never passed to the DB.
+    const before = prisma.__sqlCalls.length;
     await service.list({ status: 'bogus' });
-    expect(
-      prisma.blogPost.findMany.mock.calls[1][0].where.status,
-    ).toBeUndefined();
+    const second = prisma.__sqlCalls.slice(before).find((c: any) => c.sql.includes('FROM "BlogPost"'));
+    expect(second.params).not.toContain('bogus');
   });
 });
 

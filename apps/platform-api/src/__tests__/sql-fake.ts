@@ -245,6 +245,10 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
     }
     if (/JOIN\s+"Tenant"/i.test(sql) && row.tenant_id !== undefined && row.jobId !== undefined)
       row.id = row.tenant_id;
+    // Scalar count subquery alias (postCount) from _count fixture.
+    for (const m3 of sql.matchAll(/\(SELECT\s+count\(\*\)::text\s+FROM\s+"[A-Za-z]+"[\s\S]*?\)\s+AS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/gi)) {
+      if (row._count_posts !== undefined) row[m3[1]] = String(row._count_posts);
+    }
     const castAliasRe = /\)::text\s+AS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/gi;
     while ((m = castAliasRe.exec(sql))) {
       const v = row[m[1]];
@@ -496,7 +500,13 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
     );
 
     // Aggregate / count / groupBy shapes.
-    if (/\b(count|sum|avg|min|max)\s*\(/i.test(sql) && !/\bGROUP BY\b/i.test(sql)) {
+    const isAggregate =
+      /^\s*SELECT\s+(count|sum|avg|min|max)\s*\(/i.test(sql) ||
+      /COALESCE\(\(SELECT\s+(count|sum)\s*\(/i.test(sql) ||
+      /(?:^|,)\s*(count|sum|avg|min|max)\s*\([^)]*\)(?:::text|::int)?\s+AS\s/i.test(
+        sql.replace(/\(SELECT[\s\S]*?\)\s+AS\s+"?[A-Za-z_][A-Za-z0-9_]*"?/gi, ''),
+      );
+    if (isAggregate && !/\bGROUP BY\b/i.test(sql)) {
       const row: Row = {};
       let handled = false;
       if (d && isMock(d.aggregate)) {
@@ -653,6 +663,10 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
         : storeFiltered.length
           ? storeFiltered
           : (fixture ?? []);
+    // Fixture row(s) that do not match the WHERE (e.g. re-read by a
+    // generated id after insert) must not mask the stored row.
+    if (rows === fixture && storeFiltered.length && applyWhere(rows, sql, params).length === 0)
+      rows = storeFiltered;
     if (!rows.length && pool.length) {
       const eq = equalities(sql, params).filter(
         ([col, v]) => col !== 'tenant_id' && v !== undefined && v !== null && typeof v !== 'object',
