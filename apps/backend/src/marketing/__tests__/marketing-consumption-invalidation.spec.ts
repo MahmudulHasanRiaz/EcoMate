@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from './sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
 /**
  * P2 §6 — analytics freshness: marketing consumption drops `analytics:*`.
  *
@@ -9,6 +11,8 @@ import { MarketingConsumptionService } from '../marketing-consumption.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AccountingService } from '../../accounting/accounting.service';
 import { CacheService } from '../../cache/cache.service';
+
+installTenantContext();
 
 describe('MarketingConsumptionService analytics invalidation', () => {
   let service: MarketingConsumptionService;
@@ -25,7 +29,7 @@ describe('MarketingConsumptionService analytics invalidation', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         MarketingConsumptionService,
-        { provide: PrismaService, useValue: mockPrisma },
+        ...(() => { const __p = attachSqlFake(mockPrisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: AccountingService, useValue: {} },
         { provide: CacheService, useValue: mockCache },
       ],

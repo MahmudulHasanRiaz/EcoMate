@@ -1,0 +1,625 @@
+/**
+ * SQL-row DatabaseService fake for migrated specs (wave3 lane G).
+ *
+ * Production services now talk SQL through DatabaseService.withTenant;
+ * the specs' fixtures/assertions were written against Prisma delegate
+ * mocks. This fake bridges the two honestly at the SQL boundary:
+ *  - SELECTs are answered from the delegate fixture rows the spec
+ *    configured (findMany/findFirst/count/aggregate/groupBy), flattened
+ *    to SQL-row shape (nested relations flattened, presence booleans
+ *    derived). Reading a fixture is NOT counted as a Prisma call,
+ *    because production no longer calls Prisma.
+ *  - INSERT/UPDATE/DELETE/UPSERT maintain an in-memory row store and
+ *    are mirrored onto the corresponding delegate mock with
+ *    Prisma-shaped args ({data}, {where,data}) so write assertions in
+ *    the specs keep asserting the real write payload. A configured
+ *    write rejection (e.g. P2002/P2025) propagates.
+ *  - If the spec configured prisma.$transaction(cb), withTenant runs
+ *    through it so tx-delegate assertions observe the writes.
+ * This proves service logic against SQL rows, not real-DB equivalence
+ * (golden specs own that).
+ */
+import { runWithTenant, tenantStorage } from '../../tenancy/tenant-context';
+
+type Row = Record<string, any>;
+export const SQL_FAKE_TENANT = '11111111-1111-4111-8111-111111111111';
+
+export function enterTestTenant(tenantId: string = SQL_FAKE_TENANT): void {
+  tenantStorage.enterWith({ tenantId, slug: 'test' } as never);
+}
+
+/**
+ * Run every test/hook in this spec inside a tenant context (the SQL
+ * path requires one; Prisma-era specs relied on the fallback tenant).
+ * Specs that wrap calls in runWithTenant with their own tenant still
+ * override this default inside those calls.
+ */
+export function installTenantContext(tenantId: string = SQL_FAKE_TENANT): void {
+  const g = globalThis as any;
+  if (g.__sqlFakeTenantInstalled) return;
+  g.__sqlFakeTenantInstalled = true;
+  const wrapFn = (fn: any) =>
+    typeof fn === 'function'
+      ? (...args: any[]) =>
+          tenantStorage.getStore()
+            ? fn(...args)
+            : runWithTenant({ tenantId, slug: 'test' } as never, () => fn(...args))
+      : fn;
+  for (const name of ['it', 'test']) {
+    const orig = g[name];
+    if (typeof orig !== 'function') continue;
+    const wrapped = (title: any, fn: any, timeout?: any) =>
+      orig(title, wrapFn(fn), timeout);
+    for (const key of ['only', 'skip', 'todo', 'concurrent']) {
+      if (typeof orig[key] === 'function')
+        wrapped[key] = (title: any, fn: any, timeout?: any) =>
+          orig[key](title, wrapFn(fn), timeout);
+    }
+    if (typeof orig.each === 'function') wrapped.each = orig.each;
+    g[name] = wrapped;
+  }
+  for (const name of ['beforeEach', 'afterEach', 'beforeAll', 'afterAll']) {
+    const orig = g[name];
+    if (typeof orig === 'function')
+      g[name] = (fn: any, timeout?: any) => orig(wrapFn(fn), timeout);
+  }
+}
+
+const delegateName = (table: string): string =>
+  table.charAt(0).toLowerCase() + table.slice(1);
+
+function isMock(fn: unknown): fn is any {
+  return typeof fn === 'function' && !!(fn as any).mock;
+}
+
+/** Call a delegate fixture without recording it as a Prisma call. */
+async function readFixture(fn: any, args: unknown): Promise<any> {
+  const before = fn.mock.calls.length;
+  try {
+    return await fn(args);
+  } finally {
+    while (fn.mock.calls.length > before) {
+      fn.mock.calls.pop();
+      fn.mock.results?.pop();
+      fn.mock.instances?.pop();
+      fn.mock.contexts?.pop();
+      fn.mock.invocationCallOrder?.pop();
+    }
+  }
+}
+
+function flattenRow(input: Row): Row {
+  const out: Row = { ...input };
+  for (const [key, value] of Object.entries(input)) {
+    if (value && typeof value === 'object' && !(value instanceof Date)) {
+      if (Array.isArray(value)) continue;
+      // Prisma.Decimal / BigNumber-like: keep as-is.
+      if (typeof (value as any).toFixed === 'function') continue;
+      for (const [k2, v2] of Object.entries(value as Row)) {
+        if (out[k2] === undefined) out[k2] = v2;
+        out[`${key}__${k2}`] = v2;
+        out[`${key}_${k2}`] = v2;
+      }
+    }
+  }
+  if (out.tenantId === undefined && out.tenant_id !== undefined)
+    out.tenantId = out.tenant_id;
+  if (out.tenant_id === undefined && out.tenantId !== undefined)
+    out.tenant_id = out.tenantId;
+  return out;
+}
+
+export function makeSqlDatabase(prisma: any): any {
+  const store = new Map<string, Row[]>();
+  const calls: Array<{ sql: string; params: unknown[] }> = [];
+  let txDelegates: any = undefined;
+  let seq = 0;
+
+  const delegate = (table: string): any =>
+    txDelegates?.[delegateName(table)] ?? prisma?.[delegateName(table)];
+
+  const storeRows = (table: string): Row[] => {
+    if (!store.has(table)) store.set(table, []);
+    return store.get(table)!;
+  };
+
+  // Every fixture row (and nested relation object) seen, for answering
+  // child-table SELECTs whose rows only exist nested in a fixture
+  // (e.g. OrderItem rows inside orderAttribution.order.items).
+  const pool: Row[] = [];
+  const addToPool = (value: unknown, parent?: Row): void => {
+    if (!value || typeof value !== 'object' || value instanceof Date) return;
+    if (Array.isArray(value)) {
+      for (const item of value) addToPool(item, parent);
+      return;
+    }
+    const row = flattenRow(value as Row);
+    if (parent?.id !== undefined) {
+      if (row.orderId === undefined && parent.orderId !== undefined)
+        row.orderId = parent.orderId;
+    }
+    pool.push(row);
+    for (const v of Object.values(value as Row)) {
+      if (v && typeof v === 'object' && !(v instanceof Date)) {
+        if (Array.isArray(v)) {
+          for (const item of v) {
+            if (item && typeof item === 'object') {
+              const child = flattenRow(item as Row);
+              if (child.orderId === undefined && row.id !== undefined)
+                child.orderId = row.id;
+              if (child.conversationId === undefined && row.conversationId !== undefined)
+                child.conversationId = row.conversationId;
+              pool.push(child);
+              addToPool(item, child);
+            }
+          }
+        } else addToPool(v, row);
+      }
+    }
+  };
+
+  /** Fill SQL projection aliases / ::text casts from fixture fields. */
+  const projectRow = (sql: string, input: Row): Row => {
+    const row = { ...input };
+    const aliasRe =
+      /(?:\b\w+\.)?"?([A-Za-z_][A-Za-z0-9_]*)"?\s*(::text)?\s+AS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/gi;
+    let m: RegExpExecArray | null;
+    while ((m = aliasRe.exec(sql))) {
+      const [, col, cast, alias] = m;
+      if (row[alias] === undefined && row[col] !== undefined) row[alias] = row[col];
+      if (cast && row[alias] !== undefined && row[alias] !== null) {
+        const v = row[alias];
+        if (v instanceof Date)
+          row[alias] = /date/i.test(col) && !/At$/.test(col)
+            ? v.toISOString().slice(0, 10)
+            : v.toISOString();
+        else if (typeof v === 'number' || typeof v === 'bigint')
+          row[alias] = String(v);
+        else if (typeof v === 'object' && typeof v.toString === 'function')
+          row[alias] = v.toString();
+      }
+    }
+    const castAliasRe = /\)::text\s+AS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/gi;
+    while ((m = castAliasRe.exec(sql))) {
+      const v = row[m[1]];
+      if (typeof v === 'number' || typeof v === 'bigint') row[m[1]] = String(v);
+      else if (v instanceof Date) row[m[1]] = v.toISOString().slice(0, 10);
+    }
+    const castColRe = /"?([A-Za-z_][A-Za-z0-9_]*)"?::text\b(?!\s+AS)/gi;
+    while ((m = castColRe.exec(sql))) {
+      const v = row[m[1]];
+      if (typeof v === 'number' || typeof v === 'bigint') row[m[1]] = String(v);
+    }
+    // SUM("col") ... AS alias / COALESCE(SUM("col"),0)::text AS alias
+    const sumRe =
+      /SUM\(\s*(?:\w+\.)?"?([A-Za-z_][A-Za-z0-9_]*)"?\s*\)[^,]*?AS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/gi;
+    while ((m = sumRe.exec(sql))) {
+      if (row[m[2]] === undefined && row[m[1]] !== undefined)
+        row[m[2]] = String(row[m[1]]);
+    }
+    return row;
+  };
+
+  async function fixtureRows(
+    table: string,
+    sql: string,
+    params: unknown[],
+  ): Promise<Row[] | undefined> {
+    const d = delegate(table);
+    if (!d) return undefined;
+    const where = whereObject(sql, params);
+    const single =
+      /\bLIMIT\s+1\b/i.test(sql) || /"?id"?\s*=\s*\$\d+/.test(sql);
+    const methods = single
+      ? ['findFirst', 'findUnique', 'findMany']
+      : ['findMany', 'findFirst', 'findUnique'];
+    for (const method of methods) {
+      if (isMock(d[method])) {
+        const value = await readFixture(d[method], { where });
+        if (value === undefined) continue;
+        if (value === null) {
+          if (single && method === 'findMany') continue;
+          return [];
+        }
+        if (single && method === 'findMany' && Array.isArray(value) && !value.length)
+          continue;
+        const rows = Array.isArray(value) ? value : [value];
+        for (const r of rows) addToPool(r);
+        return rows.map((r) => flattenRow(r as Row));
+      }
+    }
+    return undefined;
+  }
+
+  function whereObject(sql: string, params: unknown[]): Row {
+    const where: Row = {};
+    for (const [col, value] of equalities(sql, params)) where[col] = value;
+    return where;
+  }
+
+  function equalities(sql: string, params: unknown[]): Array<[string, any]> {
+    const out: Array<[string, any]> = [];
+    const re = /"?([A-Za-z_][A-Za-z0-9_]*)"?\s*=\s*\$(\d+)/g;
+    let m: RegExpExecArray | null;
+    const wherePart = sql.split(/\bWHERE\b/i)[1] ?? '';
+    while ((m = re.exec(wherePart))) {
+      const col = m[1] === 'tenant_id' ? 'tenantId' : m[1];
+      out.push([col, params[Number(m[2]) - 1]]);
+    }
+    return out;
+  }
+
+  function applyWhere(rows: Row[], sql: string, params: unknown[]): Row[] {
+    let out = rows;
+    for (const [col, value] of equalities(sql, params)) {
+      if (col === 'tenantId' || value === undefined || value === null)
+        continue;
+      if (typeof value === 'object' && !(value instanceof Date)) continue;
+      if (!out.some((r) => r[col] !== undefined)) continue;
+      out = out.filter(
+        (r) => r[col] === undefined || String(r[col]) === String(value),
+      );
+    }
+    // col = ANY($n)
+    const anyRe = /"?([A-Za-z_][A-Za-z0-9_]*)"?\s*=\s*ANY\(\$(\d+)\)/g;
+    let m: RegExpExecArray | null;
+    while ((m = anyRe.exec(sql))) {
+      const values = params[Number(m[2]) - 1];
+      if (Array.isArray(values) && out.some((r) => r[m![1]] !== undefined)) {
+        out = out.filter(
+          (r) =>
+            r[m![1]] === undefined ||
+            values.map(String).includes(String(r[m![1]])),
+        );
+      }
+    }
+    return out;
+  }
+
+  async function select(sql: string, params: unknown[]): Promise<Row[]> {
+    const from = sql.match(/\bFROM\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/i);
+    const table = from?.[1] ?? '';
+    const d = delegate(table);
+    const aliases = [...sql.matchAll(/\bAS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/gi)].map(
+      (x) => x[1],
+    );
+
+    // Aggregate / count / groupBy shapes.
+    if (/\b(count|sum|avg|min|max)\s*\(/i.test(sql) && !/\bGROUP BY\b/i.test(sql)) {
+      const row: Row = {};
+      let handled = false;
+      if (d && isMock(d.aggregate)) {
+        const value = await readFixture(d.aggregate, {
+          where: whereObject(sql, params),
+        });
+        if (value && typeof value === 'object') {
+          handled = true;
+          for (const [k, v] of Object.entries(value as Row)) {
+            if (v && typeof v === 'object') Object.assign(row, v);
+            else row[k] = v;
+          }
+        }
+      }
+      if (d && isMock(d.count)) {
+        const value = await readFixture(d.count, {
+          where: whereObject(sql, params),
+        });
+        if (typeof value === 'number') {
+          handled = true;
+          row.count = value;
+          row.total = value;
+        }
+      }
+      if (d && isMock(d.groupBy) && !handled) {
+        const value = await readFixture(d.groupBy, {
+          where: whereObject(sql, params),
+        });
+        if (Array.isArray(value) && value.length) {
+          handled = true;
+          Object.assign(row, flattenRow(value[0] as Row));
+        }
+      }
+      if (!handled) {
+        const rows = (await fixtureRows(table, sql, params)) ?? storeRows(table);
+        const filtered = applyWhere(rows, sql, params);
+        row.count = filtered.length;
+        row.total = filtered.length;
+        // sum(col) over fixture rows when the column is present.
+        const sumCol = sql.match(/\bsum\(\s*(?:\w+\.)?"?([A-Za-z_][A-Za-z0-9_]*)"?/i)?.[1];
+        if (sumCol && filtered.some((r) => r[sumCol] !== undefined)) {
+          const total = filtered.reduce(
+            (acc, r) => acc + (Number(r[sumCol]) || 0),
+            0,
+          );
+          row[sumCol] = String(total);
+          row.total = String(total);
+        }
+      }
+      for (const alias of aliases) {
+        if (row[alias] === undefined) {
+          row[alias] =
+            row.count !== undefined && /count|total/i.test(alias)
+              ? row.count
+              : null;
+        }
+      }
+      return [projectRow(sql, row)];
+    }
+    if (/\bGROUP BY\b/i.test(sql) && d && isMock(d.groupBy)) {
+      const value = await readFixture(d.groupBy, {
+        where: whereObject(sql, params),
+      });
+      if (Array.isArray(value)) { for (const r of value) addToPool(r); return value.map((r) => projectRow(sql, flattenRow(r as Row))); }
+    }
+
+    let rows = storeRows(table).length
+      ? storeRows(table).map((r) => ({ ...r }))
+      : ((await fixtureRows(table, sql, params)) ?? []);
+    if (!rows.length && pool.length) {
+      const eq = equalities(sql, params).filter(
+        ([col, v]) => col !== 'tenantId' && v !== undefined && v !== null && typeof v !== 'object',
+      );
+      if (eq.length)
+        rows = pool.filter((r) =>
+          eq.every(([col, v]) => r[col] !== undefined && String(r[col]) === String(v)),
+        );
+    }
+    rows = rows.map((r) => projectRow(sql, r));
+    rows = applyWhere(rows, sql, params);
+    // Presence booleans: AS "hasAccessToken" etc.
+    for (const alias of aliases) {
+      if (/^has[A-Z]/.test(alias)) {
+        const field = alias.charAt(3).toLowerCase() + alias.slice(4);
+        for (const row of rows) {
+          if (row[alias] === undefined)
+            row[alias] = row[field] !== undefined && row[field] !== null && row[field] !== '';
+        }
+      }
+    }
+    if (/\bLIMIT\s+1\b/i.test(sql)) rows = rows.slice(0, 1);
+    return rows;
+  }
+
+  function parseInsert(sql: string, params: unknown[]) {
+    const m = sql.match(
+      /INSERT\s+INTO\s+"?([A-Za-z_][A-Za-z0-9_]*)"?\s*\(([^)]*)\)\s*VALUES\s*(.+?)(?:\bON\s+CONFLICT\b|\bRETURNING\b|$)/is,
+    );
+    if (!m) return undefined;
+    const table = m[1];
+    const cols = m[2].split(',').map((c) => c.trim().replace(/"/g, ''));
+    const tuples: string[][] = [];
+    {
+      const valuesPart = m[3];
+      let i = 0;
+      while (i < valuesPart.length) {
+        if (valuesPart[i] !== '(') { i++; continue; }
+        let depth = 0; const start = i; let quote: string | null = null;
+        while (i < valuesPart.length) {
+          const c = valuesPart[i];
+          if (quote) { if (c === quote) quote = null; }
+          else if (c === "'" || c === '"') quote = c;
+          else if (c === '(') depth++;
+          else if (c === ')') { depth--; if (depth === 0) { i++; break; } }
+          i++;
+        }
+        const inner = valuesPart.slice(start + 1, i - 1);
+        const parts: string[] = []; let d2 = 0; let s2 = 0; let q2: string | null = null;
+        for (let j = 0; j < inner.length; j++) {
+          const c = inner[j];
+          if (q2) { if (c === q2) q2 = null; }
+          else if (c === "'" || c === '"') q2 = c;
+          else if (c === '(') d2++;
+          else if (c === ')') d2--;
+          else if (c === ',' && d2 === 0) { parts.push(inner.slice(s2, j)); s2 = j + 1; }
+        }
+        parts.push(inner.slice(s2));
+        tuples.push(parts.map((v) => v.trim()));
+      }
+    }
+    const rows = tuples.map((tuple) => {
+      const row: Row = {};
+      cols.forEach((col, i) => {
+        const token = tuple[i] ?? '';
+        const p = token.match(/\$(\d+)/);
+        if (p) row[col === 'tenant_id' ? 'tenantId' : col] = params[Number(p[1]) - 1];
+        else if (/^'.*'$/.test(token)) row[col] = token.slice(1, -1);
+        else if (/^(true|false)$/i.test(token)) row[col] = /^true$/i.test(token);
+        else if (/^-?\d+(\.\d+)?$/.test(token)) row[col] = Number(token);
+        else if (/^NULL$/i.test(token)) row[col] = null;
+      });
+      return row;
+    });
+    const numericCols = new Set<string>();
+    tuples.forEach((tuple) =>
+      tuple.forEach((token, i) => {
+        if (/::numeric/i.test(token)) numericCols.add(cols[i]);
+      }),
+    );
+    const conflictCols =
+      sql.match(/ON\s+CONFLICT\s*\(([^)]*)\)/i)?.[1]
+        .split(',')
+        .map((c) => c.trim().replace(/"/g, '')) ?? [];
+    return {
+      table,
+      rows,
+      conflict: /\bON\s+CONFLICT\b/i.test(sql),
+      numericCols,
+      conflictCols,
+    };
+  }
+
+  async function insert(sql: string, params: unknown[]): Promise<Row[]> {
+    const parsed = parseInsert(sql, params);
+    if (!parsed) return [];
+    const { table, rows, conflict, numericCols, conflictCols } = parsed;
+    const d = delegate(table);
+    const out: Row[] = [];
+    for (const data of rows) {
+      const row: Row = {
+        id: data.id ?? `sql-fake-${++seq}`,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        ...data,
+      };
+      const method = conflict ? 'upsert' : rows.length > 1 ? 'createMany' : 'create';
+      if (d && isMock(d[method])) {
+        const mirrorData: Row = { ...data };
+        for (const col of numericCols)
+          if (typeof mirrorData[col] === 'string')
+            mirrorData[col] = Number(mirrorData[col]);
+        const where: Row = { id: row.id, ...mirrorData };
+        if (conflictCols.length > 1)
+          where[conflictCols.join('_')] = Object.fromEntries(
+            conflictCols.map((c) => [c, mirrorData[c]]),
+          );
+        const args =
+          method === 'upsert'
+            ? { where, create: mirrorData, update: mirrorData }
+            : method === 'createMany'
+              ? { data: rows }
+              : { data: mirrorData };
+        if (method !== 'createMany' || out.length === 0) {
+          const value = await d[method](args);
+          if (value && typeof value === 'object' && !Array.isArray(value))
+            Object.assign(row, flattenRow(value as Row), data.id ? { id: data.id } : {});
+        }
+      }
+      const existing = storeRows(table).findIndex((r) => r.id === row.id);
+      if (existing >= 0) storeRows(table)[existing] = row;
+      else storeRows(table).push(row);
+      out.push({ ...row });
+    }
+    return out;
+  }
+
+  async function update(sql: string, params: unknown[]): Promise<Row[]> {
+    const m = sql.match(/UPDATE\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/i);
+    const table = m?.[1] ?? '';
+    const setPart = sql.match(/\bSET\b(.+?)(?:\bWHERE\b|\bRETURNING\b|$)/is)?.[1] ?? '';
+    const data: Row = {};
+    for (const assign of setPart.split(/,(?![^()]*\))(?![^']*')/)) {
+      const am = assign.match(/"?([A-Za-z_][A-Za-z0-9_]*)"?\s*=\s*(.+)$/s);
+      if (!am) continue;
+      const col = am[1] === 'tenant_id' ? 'tenantId' : am[1];
+      const expr = am[2].trim();
+      const p = expr.match(/\$(\d+)/);
+      if (p && !/[+\-*/]/.test(expr.replace(/\$\d+/, '').replace(/::[A-Za-z_"]+/g, '')))
+        data[col] = params[Number(p[1]) - 1];
+      else if (p) data[col] = params[Number(p[1]) - 1];
+      else if (/^NULL$/i.test(expr)) data[col] = null;
+      else if (/^'.*'$/.test(expr)) data[col] = expr.slice(1, -1);
+      else if (/^(true|false)$/i.test(expr)) data[col] = /^true$/i.test(expr);
+      else if (/^-?\d+(\.\d+)?$/.test(expr)) data[col] = Number(expr);
+      else if (/now\(\)|CURRENT_TIMESTAMP/i.test(expr)) data[col] = new Date();
+    }
+    const where = whereObject(sql, params);
+    const base =
+      applyWhere(storeRows(table), sql, params)[0] ??
+      (await fixtureRows(table, sql, params))?.[0] ??
+      {};
+    const row: Row = { ...base, ...data, updatedAt: new Date() };
+    if (row.id === undefined && where.id !== undefined) row.id = where.id;
+    const d = delegate(table);
+    const single = where.id !== undefined || /\bRETURNING\b/i.test(sql);
+    const method = single && d && isMock(d.update) ? 'update' : 'updateMany';
+    if (d && isMock(d[method])) {
+      const mirrorData: Row = { ...data };
+      for (const [k, v] of Object.entries(mirrorData))
+        if (typeof v === 'string' && /^-?\d+(\.\d+)?$/.test(v) &&
+            /(amount|spend|cost|rate|total|price|budget|value|balance|quantity|count)$/i.test(k))
+          mirrorData[k] = Number(v);
+      const value = await d[method]({ where, data: mirrorData });
+      if (value && typeof value === 'object' && !Array.isArray(value) && method === 'update')
+        Object.assign(row, flattenRow(value as Row), data);
+    }
+    const idx = storeRows(table).findIndex((r) => r.id === row.id);
+    if (idx >= 0) storeRows(table)[idx] = row;
+    else if (row.id !== undefined) storeRows(table).push(row);
+    return [{ ...row }];
+  }
+
+  async function remove(sql: string, params: unknown[]): Promise<Row[]> {
+    const m = sql.match(/DELETE\s+FROM\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/i);
+    const table = m?.[1] ?? '';
+    const where = whereObject(sql, params);
+    const base =
+      applyWhere(storeRows(table), sql, params)[0] ??
+      (await fixtureRows(table, sql, params))?.[0] ??
+      { ...where };
+    const d = delegate(table);
+    const method = where.id !== undefined && d && isMock(d.delete) ? 'delete' : 'deleteMany';
+    if (d && isMock(d[method])) await d[method]({ where });
+    const idx = storeRows(table).findIndex((r) => r.id === (base as Row).id);
+    if (idx >= 0) storeRows(table).splice(idx, 1);
+    return [{ ...(base as Row) }];
+  }
+
+  async function query(sql: string, params: unknown[] = []): Promise<Row[]> {
+    calls.push({ sql, params });
+    const head = sql.trimStart().slice(0, 12).toUpperCase();
+    if (head.startsWith('SELECT') || head.startsWith('WITH')) return select(sql, params);
+    if (head.startsWith('INSERT')) return insert(sql, params);
+    if (head.startsWith('UPDATE')) return update(sql, params);
+    if (head.startsWith('DELETE')) return remove(sql, params);
+    return [];
+  }
+
+  const tx = { query };
+  async function withTenant(tenantId: string, fn: (t: any) => Promise<any>): Promise<any> {
+    const run = async () => {
+      const txMock = prisma?.$transaction;
+      if (isMock(txMock) && txMock.getMockImplementation?.()) {
+        let result: any;
+        let ran = false;
+        await readFixture(txMock, async (txObj: any) => {
+          ran = true;
+          const prev = txDelegates;
+          txDelegates = txObj;
+          try {
+            result = await fn(tx);
+          } finally {
+            txDelegates = prev;
+          }
+          return result;
+        });
+        if (ran) return result;
+      }
+      return fn(tx);
+    };
+    if (tenantId && tenantStorage.getStore()?.tenantId !== tenantId) {
+      return tenantStorage.run({ tenantId, slug: 'test' } as never, run);
+    }
+    return run();
+  }
+
+  const database: any = {
+    withTenant,
+    withPlatform: async (fn: (t: any) => Promise<any>) => fn(tx),
+    withLookup: async (_purpose: string, fn: (t: any) => Promise<any>) => fn(tx),
+    readTenantPipelined: async (
+      _tenantId: string,
+      sql: string,
+      params: unknown[] = [],
+    ) => query(sql, params),
+    __calls: calls,
+    __store: store,
+  };
+  return database;
+}
+
+/** Attach withTenant et al. onto a Prisma mock; returns the same object. */
+export function attachSqlFake<T extends object>(prisma: T): T {
+  if (!prisma || typeof prisma !== 'object') return prisma;
+  if ((prisma as any).__sqlAttached) return prisma;
+  const database = makeSqlDatabase(prisma);
+  Object.assign(prisma as any, {
+    withTenant: database.withTenant,
+    withPlatform: database.withPlatform,
+    withLookup: database.withLookup,
+    readTenantPipelined: database.readTenantPipelined,
+    __sqlCalls: database.__calls,
+    __sqlStore: database.__store,
+    __sqlAttached: true,
+  });
+  return prisma;
+}
