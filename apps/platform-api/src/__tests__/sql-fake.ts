@@ -953,7 +953,7 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
         data[col] = params[Number(p[1]) - 1];
       else if (p) data[col] = params[Number(p[1]) - 1];
       else if (/^NULL$/i.test(expr)) data[col] = null;
-      else if (/^'.*'$/.test(expr)) data[col] = expr.slice(1, -1);
+      else if (/^'([^']*)'(?:::"?[A-Za-z_]+"?)?$/.test(expr)) data[col] = expr.match(/^'([^']*)'/)[1];
       else if (/^(true|false)$/i.test(expr)) data[col] = /^true$/i.test(expr);
       else if (/^-?\d+(\.\d+)?$/.test(expr)) data[col] = Number(expr);
       else if (/now\(\)|CURRENT_TIMESTAMP/i.test(expr)) data[col] = new Date();

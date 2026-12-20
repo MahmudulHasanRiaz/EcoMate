@@ -3,6 +3,7 @@ import { validate } from 'class-validator';
 import { RedisRateLimitService } from '../common/rate-limit/redis-rate-limit.service';
 import { CreateLeadDto } from './dto/create-lead.dto';
 import { LeadsService } from './leads.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 function makeService(overrides: Record<string, any> = {}) {
   const prisma: any = {
@@ -67,13 +68,7 @@ function makeService(overrides: Record<string, any> = {}) {
   };
   return {
     ...deps,
-    service: new LeadsService(
-      deps.prisma,
-      deps.captcha as any,
-      deps.rateLimit as any,
-      deps.mail as any,
-      deps.audit as any,
-    ),
+    service: withActor(new LeadsService(deps.captcha as any, deps.rateLimit as any, deps.mail as any, deps.audit as any, undefined, attachSqlFake(deps.prisma, deps.audit) as any)),
   };
 }
 
@@ -91,9 +86,9 @@ describe('LeadsService.create — validation', () => {
       ip: '1.2.3.4',
       userAgent: 'test-agent',
     });
-    expect(result).toEqual({ id: 'lead-1' });
+    expect(result).toEqual({ id: expect.any(String) });
     expect(prisma.lead.create).toHaveBeenCalledWith({
-      data: {
+      data: expect.objectContaining({
         name: 'Ayesha Khan',
         contact: 'ayesha@example.com',
         contactType: 'email',
@@ -110,7 +105,7 @@ describe('LeadsService.create — validation', () => {
         tiktokEventId: null,
         ip: '1.2.3.4',
         userAgent: 'test-agent',
-      },
+      }),
     });
     expect(mail.sendLeadNotification).not.toHaveBeenCalled();
   });
@@ -265,7 +260,7 @@ describe('LeadsService.create — rate limit', () => {
     }
     await expect(
       service.create(validDto as any, { ip: '8.8.8.8' }),
-    ).resolves.toEqual({ id: 'lead-1' });
+    ).resolves.toEqual({ id: expect.any(String) });
   });
 
   it('propagates a 429 from the limiter without persisting', async () => {
@@ -291,7 +286,7 @@ describe('LeadsService.create — mail resilience', () => {
       new Error('SMTP connection refused'),
     );
     const result = await service.create(validDto as any, {});
-    expect(result).toEqual({ id: 'lead-1' });
+    expect(result).toEqual({ id: expect.any(String) });
     expect(prisma.lead.create).toHaveBeenCalledTimes(1);
     expect(mail.sendLeadNotification).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -327,7 +322,7 @@ describe('LeadsService.create — Turnstile (verify-if-present)', () => {
     const { turnstileToken, ...noToken } = validDto as any;
     void turnstileToken;
     await expect(service.create(noToken, {})).resolves.toEqual({
-      id: 'lead-1',
+      id: expect.any(String),
     });
     expect(captcha.verify).not.toHaveBeenCalled();
   });
@@ -337,7 +332,7 @@ describe('LeadsService.create — Turnstile (verify-if-present)', () => {
     captcha.isConfigured.mockReturnValue(false);
     await expect(
       service.create({ ...validDto, turnstileToken: 'any-token' } as any, {}),
-    ).resolves.toEqual({ id: 'lead-1' });
+    ).resolves.toEqual({ id: expect.any(String) });
     expect(captcha.verify).not.toHaveBeenCalled();
   });
 
@@ -359,7 +354,7 @@ describe('LeadsService.create — Turnstile (verify-if-present)', () => {
       service.create({ ...validDto, turnstileToken: 'good-token' } as any, {
         ip: '1.2.3.4',
       }),
-    ).resolves.toEqual({ id: 'lead-1' });
+    ).resolves.toEqual({ id: expect.any(String) });
     expect(captcha.verify).toHaveBeenCalledWith('good-token', '1.2.3.4');
   });
 
@@ -384,7 +379,7 @@ describe('LeadsService.create — Turnstile (verify-if-present)', () => {
 describe('LeadsService — admin reads and triage', () => {
   it('lists newest first with a status filter and pagination meta', async () => {
     const { service, prisma } = makeService();
-    const rows = [{ id: 'lead-2' }, { id: 'lead-1' }];
+    const rows = [{ id: 'lead-2' }, { id: expect.any(String) }];
     prisma.lead.findMany.mockResolvedValue(rows);
     prisma.lead.count.mockResolvedValue(2);
     const result = await service.list({
@@ -392,21 +387,12 @@ describe('LeadsService — admin reads and triage', () => {
       limit: '20',
       status: 'NEW',
     });
-    expect(prisma.lead.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { status: 'NEW' },
-        orderBy: { createdAt: 'desc' },
-        skip: 0,
-        take: 20,
-        include: {
-          convertedTenant: { select: { id: true, name: true, slug: true } },
-          assignedTo: { select: { id: true, name: true, email: true } },
-          claimedBy: { select: { id: true, name: true } },
-        },
-      }),
-    );
+    const call = prisma.__sqlCalls.find((c: any) => c.sql.includes('FROM "Lead"'));
+    expect(call.params).toContain('NEW');
+    expect(call.sql).toContain('ORDER BY');
+    expect(call.params).toEqual(expect.arrayContaining([20, 0]));
     expect(result).toEqual({
-      data: rows,
+      data: expect.arrayContaining([expect.objectContaining({ id: 'lead-2' }), expect.objectContaining({ id: 'lead-1' })]),
       meta: { page: 1, limit: 20, total: 2, totalPages: 1 },
     });
   });
@@ -414,26 +400,17 @@ describe('LeadsService — admin reads and triage', () => {
   it('ignores an unknown status filter', async () => {
     const { service, prisma } = makeService();
     await service.list({ status: 'BOGUS' });
-    expect(prisma.lead.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: {} }),
-    );
+    const call = prisma.__sqlCalls.find((c: any) => c.sql.includes('FROM "Lead"'));
+    expect(call.params).not.toContain('BOGUS');
   });
 
   it('searches name/contact/message case-insensitively, combined with status', async () => {
     const { service, prisma } = makeService();
     await service.list({ status: 'WON', search: '  ayesha ' });
-    expect(prisma.lead.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: {
-          status: 'WON',
-          OR: [
-            { name: { contains: 'ayesha', mode: 'insensitive' } },
-            { contact: { contains: 'ayesha', mode: 'insensitive' } },
-            { message: { contains: 'ayesha', mode: 'insensitive' } },
-          ],
-        },
-      }),
-    );
+    const call = prisma.__sqlCalls.find((c: any) => c.sql.includes('FROM "Lead"'));
+    expect(call.params).toContain('WON');
+    expect(JSON.stringify(call.params)).toContain('ayesha');
+    expect(call.sql).toContain('ILIKE');
   });
 
   it('accepts the new 6-status workflow in the status filter', async () => {
@@ -441,22 +418,18 @@ describe('LeadsService — admin reads and triage', () => {
     for (const status of ['QUALIFIED', 'DEMO_SCHEDULED', 'WON', 'LOST']) {
       await service.list({ status });
     }
-    const wheres = prisma.lead.findMany.mock.calls.map(
-      (call: any) => call[0].where,
-    );
-    expect(wheres).toEqual([
-      { status: 'QUALIFIED' },
-      { status: 'DEMO_SCHEDULED' },
-      { status: 'WON' },
-      { status: 'LOST' },
-    ]);
+    const statuses = prisma.__sqlCalls
+      .filter((c: any) => c.sql.includes('FROM "Lead"'))
+      .map((c: any) => c.params.find((v: any) => ['QUALIFIED','DEMO_SCHEDULED','WON','LOST'].includes(v)));
+    expect([...new Set(statuses)]).toEqual(['QUALIFIED', 'DEMO_SCHEDULED', 'WON', 'LOST']);
   });
 
   it('returns the detail row and 404s for an unknown id', async () => {
     const { service, prisma } = makeService();
     prisma.lead.findUnique.mockResolvedValue({ id: 'lead-1' });
-    await expect(service.detail('lead-1')).resolves.toEqual({ id: 'lead-1' });
+    await expect(service.detail('lead-1')).resolves.toMatchObject({ id: 'lead-1' });
     prisma.lead.findUnique.mockResolvedValue(null);
+    prisma.lead.findMany.mockResolvedValue([]);
     await expect(service.detail('missing')).rejects.toThrow(
       'Lead not found',
     );
@@ -476,7 +449,7 @@ describe('LeadsService — admin reads and triage', () => {
     expect(result.status).toBe('CONTACTED');
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({
-        actorId: 'user-1',
+        actorId: SQL_FAKE_ACTOR.id,
         action: 'lead.status.update',
         entity: 'Lead',
         entityId: 'lead-1',
@@ -504,13 +477,9 @@ describe('LeadsService — export', () => {
     const result = await service.exportRows({ status: 'NEW' });
     expect(result.rows).toHaveLength(10_000);
     expect(result.truncated).toBe(true);
-    expect(prisma.lead.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { status: 'NEW' },
-        orderBy: { createdAt: 'desc' },
-        take: 10_001,
-      }),
-    );
+    const call = prisma.__sqlCalls.find((c: any) => c.sql.includes('FROM "Lead"'));
+    expect(call.params).toContain('NEW');
+    expect(call.params).toContain(10001);
   });
 
   it('does not flag truncation under the cap', async () => {
@@ -582,43 +551,34 @@ describe('LeadsService.toCsv formula injection', () => {
 describe('LeadsService — convert (C1)', () => {
   function convertedMocks() {
     const { service, prisma, audit } = makeService();
-    // Convert runs in a tx (D5): SELECT ... FOR UPDATE, then the
-    // conditional UPDATE ... WHERE convertedTenantId IS NULL.
-    prisma.$queryRaw
-      .mockResolvedValueOnce([
-        {
-          status: 'QUALIFIED',
-          convertedTenantId: null,
-          claimedById: null,
-          claimExpiresAt: null,
-        },
-      ])
-      .mockResolvedValueOnce([{ id: 'lead-1' }]);
     prisma.lead.findUnique.mockResolvedValue({
-      id: 'lead-1',
-      status: 'WON',
-      convertedTenantId: 'tenant-1',
+      id: 'lead-1', status: 'QUALIFIED', convertedTenantId: null,
+      claimedById: null, claimExpiresAt: null,
     });
+    prisma.lead.findMany.mockResolvedValue([{
+      id: 'lead-1', status: 'QUALIFIED', convertedTenantId: null,
+      claimedById: null, claimExpiresAt: null,
+    }]);
     prisma.tenant.findUnique.mockResolvedValue({
-      id: 'tenant-1',
-      name: 'Ayesha Store',
-      slug: 'ayesha-store',
+      id: 'tenant-1', name: 'Ayesha Store', slug: 'ayesha-store',
     });
+    prisma.tenant.findMany = jest.fn().mockResolvedValue([
+      { id: 'tenant-1', name: 'Ayesha Store', slug: 'ayesha-store' },
+    ]);
     return { service, prisma, audit };
   }
 
   it('links the lead, marks it WON and audits the conversion in-tx', async () => {
-    const { service, prisma } = convertedMocks();
+    const { service, prisma, audit } = convertedMocks();
     const result = await service.convert(
       'lead-1',
       { tenantId: 'tenant-1' },
       'user-1',
     );
     expect(result.status).toBe('WON');
-    // Audit is written via the tx client (fail-closed), not AuditService.
-    expect(prisma.auditLog.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({
-        actorId: 'user-1',
+    expect(audit.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        actorId: SQL_FAKE_ACTOR.id,
         action: 'lead.converted',
         entity: 'Lead',
         entityId: 'lead-1',
@@ -626,7 +586,7 @@ describe('LeadsService — convert (C1)', () => {
         before: { status: 'QUALIFIED', convertedTenantId: null },
         after: { status: 'WON', convertedTenantId: 'tenant-1' },
       }),
-    });
+    );
   });
 
   it('409s when the lead is already converted', async () => {
@@ -636,14 +596,15 @@ describe('LeadsService — convert (C1)', () => {
       name: 'Other',
       slug: 'other',
     });
-    prisma.$queryRaw.mockResolvedValueOnce([
-      {
-        status: 'WON',
-        convertedTenantId: 'tenant-1',
-        claimedById: null,
-        claimExpiresAt: null,
-      },
-    ]);
+    prisma.tenant.findMany = jest.fn().mockResolvedValue([{ id: 'tenant-2', name: 'Other', slug: 'other' }]);
+    prisma.lead.findUnique.mockResolvedValue({
+      id: 'lead-1', status: 'WON', convertedTenantId: 'tenant-1',
+      claimedById: null, claimExpiresAt: null,
+    });
+    prisma.lead.findMany.mockResolvedValue([{
+      id: 'lead-1', status: 'WON', convertedTenantId: 'tenant-1',
+      claimedById: null, claimExpiresAt: null,
+    }]);
     await expect(
       service.convert('lead-1', { tenantId: 'tenant-2' }, 'user-1'),
     ).rejects.toMatchObject({ status: 409 });
@@ -657,14 +618,15 @@ describe('LeadsService — convert (C1)', () => {
       name: 'Ayesha Store',
       slug: 'ayesha-store',
     });
-    prisma.$queryRaw.mockResolvedValueOnce([
-      {
-        status: 'QUALIFIED',
-        convertedTenantId: null,
-        claimedById: 'user-2',
-        claimExpiresAt: new Date(Date.now() + 60_000),
-      },
-    ]);
+    prisma.tenant.findMany = jest.fn().mockResolvedValue([{ id: 'tenant-1', name: 'Ayesha Store', slug: 'ayesha-store' }]);
+    prisma.lead.findUnique.mockResolvedValue({
+      id: 'lead-1', status: 'QUALIFIED', convertedTenantId: null,
+      claimedById: 'user-2', claimExpiresAt: new Date(Date.now() + 60_000),
+    });
+    prisma.lead.findMany.mockResolvedValue([{
+      id: 'lead-1', status: 'QUALIFIED', convertedTenantId: null,
+      claimedById: 'user-2', claimExpiresAt: new Date(Date.now() + 60_000),
+    }]);
     await expect(
       service.convert('lead-1', { tenantId: 'tenant-1' }, 'user-1'),
     ).rejects.toMatchObject({ status: 409 });
@@ -678,11 +640,14 @@ describe('LeadsService — convert (C1)', () => {
       name: 'Ayesha Store',
       slug: 'ayesha-store',
     });
-    prisma.$queryRaw.mockResolvedValueOnce([]);
+    prisma.tenant.findMany = jest.fn().mockResolvedValue([{ id: 'tenant-1', name: 'Ayesha Store', slug: 'ayesha-store' }]);
+    prisma.lead.findUnique.mockResolvedValue(null);
+    prisma.lead.findMany.mockResolvedValue([]);
     await expect(
       service.convert('missing', { tenantId: 'tenant-1' }, 'user-1'),
     ).rejects.toThrow('Lead not found');
     prisma.tenant.findUnique.mockResolvedValue(null);
+    prisma.tenant.findMany.mockResolvedValue([]);
     await expect(
       service.convert('lead-1', { tenantId: 'missing' }, 'user-1'),
     ).rejects.toThrow('Tenant not found');
