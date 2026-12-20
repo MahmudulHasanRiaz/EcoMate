@@ -133,16 +133,24 @@ describe('products.writes closure', () => {
 
 
 
-  it('updateVariant (price + effective-price) stays Prisma-pinned', async () => {
+  it('updateVariant (price + effective-price) writes via SQL', async () => {
     const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(() => []);
+    const { database, calls } = makeDatabase(() => [{
+        tenantId: TENANT_ID, id: 'var-1', productId: 'prod-1', sku: 'SKU-1',
+        sortOrder: 0, price: '100.00', salePrice: null, managedStockQuantity: 7,
+        standardCost: null, image: null, images: [], isActive: true,
+        createdAt: '2026-02-01T10:00:00.000', updatedAt: '2026-02-01T10:00:00.000',
+        reservedStock: 0, warehouseId: null, binLocationId: null,
+      }]);
     const svc = makeService(prisma, database, enabled());
     jest.spyOn(svc, 'syncEffectivePrice').mockResolvedValue(100);
     await inTenant(() =>
       svc.updateVariant('prod-1', 'var-1', { price: 100 } as never),
     );
-    expect(prisma.productVariant.update).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
+    const update = calls.find((c) => c.text.startsWith('UPDATE'));
+    expect(update).toBeDefined();
+    expect(update!.text).toContain('price');
+    expect(prisma.productVariant.update).not.toHaveBeenCalled();
   });
 
   it('enabled: updateVariant image-only dual-paths, no price/stock SQL', async () => {
@@ -175,9 +183,10 @@ describe('products.writes closure', () => {
     );
     expect(out.image).toBe('a.jpg');
     expect(String(out.price)).toBe('500');
-    expect(calls[0].text).toContain('UPDATE "ProductVariant" AS v');
-    expect(calls[0].text).not.toContain('SET price');
-    expect(calls[0].text).not.toContain('"stock" =');
+    const update = calls.find((c) => c.text.startsWith('UPDATE'))!;
+    expect(update.text).toContain('UPDATE "ProductVariant" AS v');
+    expect(update.text).not.toContain('SET price');
+    expect(update.text).not.toContain('"stock" =');
     expect(prisma.productVariant.update).not.toHaveBeenCalled();
   });
 

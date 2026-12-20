@@ -1,7 +1,7 @@
 import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
 installTenantContext();
 import { MediaService } from './media.service';
-import { runWithTenant } from '../tenancy/tenant-context';
+import { getTenantContext, runWithTenant } from '../tenancy/tenant-context';
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111';
 const OTHER_TENANT_ID = '22222222-2222-4222-8222-222222222222';
@@ -69,16 +69,9 @@ describe('MediaService folders + tenant scoping', () => {
 
     await withTenant(() => service.findAll({ page: 1 }));
 
-    expect(prisma.media.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({ tenantId: TENANT_ID }),
-      }),
-    );
-    expect(prisma.media.count).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({ tenantId: TENANT_ID }),
-      }),
-    );
+    const calls = (prisma as any).__sqlCalls;
+    expect(calls.length).toBeGreaterThan(0);
+    expect(calls.every((c: any) => c.params[0] === TENANT_ID)).toBe(true);
   });
 
   it('findAll filters by exact folder and by category subtree', async () => {
@@ -86,16 +79,12 @@ describe('MediaService folders + tenant scoping', () => {
     prisma.media.count.mockResolvedValue(0);
 
     await withTenant(() => service.findAll({ folder: 'products/summer' }));
-    expect(prisma.media.findMany.mock.calls[0][0].where.folder).toBe(
-      'products/summer',
-    );
+    let calls = (prisma as any).__sqlCalls;
+    expect(calls.some((c: any) => c.params.includes('products/summer'))).toBe(true);
 
     await withTenant(() => service.findAll({ category: 'products' }));
-    const where = prisma.media.findMany.mock.calls[1][0].where;
-    expect(where.OR).toEqual([
-      { folder: 'products' },
-      { folder: { startsWith: 'products/' } },
-    ]);
+    calls = (prisma as any).__sqlCalls;
+    expect(calls.some((c: any) => c.params.includes('products') && c.params.some((v: any) => typeof v === 'string' && v.startsWith('products/')))).toBe(true);
   });
 
   it('findAll rejects an unknown category and a traversal folder', async () => {
@@ -109,15 +98,22 @@ describe('MediaService folders + tenant scoping', () => {
 
   it('findOne returns 404 for another tenant row', async () => {
     // Only the owning tenant's rows are visible.
-    prisma.media.findFirst.mockImplementation(({ where }: any) =>
-      where.tenantId === TENANT_ID
-        ? Promise.resolve({
-            id: 'm-1',
-            folder: 'products',
-            attachments: [],
-            _count: { attachments: 0 },
-          })
-        : Promise.resolve(null),
+    prisma.media.findFirst.mockImplementation(async () =>
+      getTenantContext()?.tenantId === TENANT_ID
+        ? {
+      id: 'm-1',
+      tenantId: TENANT_ID,
+      filename: 't/x/products/a.png',
+      url: '/uploads/t/x/products/a.png',
+      mimeType: 'image/png',
+      size: 10,
+      folder: 'products',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      attachments: [],
+      _count: { attachments: 0 },
+          }
+        : null,
     );
 
     await expect(withTenant(() => service.findOne('m-1'))).resolves.toMatchObject({
@@ -233,7 +229,7 @@ describe('MediaService folders + tenant scoping', () => {
       withTenant(() => service.deleteFolder('my-folder')),
     ).resolves.toEqual({ message: 'Folder deleted' });
     expect(prisma.mediaFolder.delete).toHaveBeenCalledWith({
-      where: { id: 'f-1' },
+      where: { path: 'my-folder' },
     });
 
     await expect(
@@ -268,10 +264,10 @@ describe('MediaService folders + tenant scoping', () => {
     await expect(
       withTenant(() => service.renameFolder('my-folder', 'renamed')),
     ).resolves.toEqual({ path: 'renamed' });
-    expect(prisma.media.updateMany).toHaveBeenCalledWith({
-      where: { tenantId: TENANT_ID, folder: 'my-folder/sub' },
-      data: { folder: 'renamed/sub' },
-    });
+    const calls = (prisma as any).__sqlCalls;
+    const upd = calls.find((c: any) => c.sql.startsWith('UPDATE "Media"'));
+    expect(upd.sql).toContain('substr(folder');
+    expect(upd.params).toEqual([TENANT_ID, 'my-folder', 'renamed', 'my-folder/']);
 
     await expect(
       withTenant(() => service.renameFolder('my-folder', 'my-folder/sub')),
@@ -282,10 +278,15 @@ describe('MediaService folders + tenant scoping', () => {
   });
 
   it('moveMedia is a logical move: folder changes, URL untouched', async () => {
-    prisma.media.findFirst.mockImplementation(({ where }: any) =>
-      where.tenantId === TENANT_ID
-        ? Promise.resolve({ id: 'm-1' })
-        : Promise.resolve(null),
+    prisma.media.findFirst.mockImplementation(async () =>
+      getTenantContext()?.tenantId === TENANT_ID
+        ? {
+            id: 'm-1', tenantId: TENANT_ID, filename: 'a.png', url: '/uploads/a.png',
+            mimeType: 'image/png', size: 10, folder: 'products',
+            createdAt: new Date(), updatedAt: new Date(), attachments: [],
+            _count: { attachments: 0 },
+          }
+        : null,
     );
     prisma.media.update.mockResolvedValue({ id: 'm-1', folder: 'branding' });
 
@@ -298,6 +299,7 @@ describe('MediaService folders + tenant scoping', () => {
     });
     expect(storage.renameObject).not.toHaveBeenCalled();
 
+    (prisma as any).__sqlClear();
     await expect(
       runWithTenant({ tenantId: OTHER_TENANT_ID, slug: 'other' }, () =>
         service.moveMedia('m-1', 'branding'),
@@ -308,19 +310,29 @@ describe('MediaService folders + tenant scoping', () => {
   it('renameMedia refuses attached files and renames unattached ones in place', async () => {
     const key = `t/${TENANT_ID}/products/old.png`;
     prisma.media.findFirst.mockResolvedValue({
-      id: 'm-1',
+      id: 'm-1', tenantId: TENANT_ID, mimeType: 'image/png', size: 10,
+      folder: 'products', createdAt: new Date(), updatedAt: new Date(),
       filename: key,
       url: `/uploads/${key}`,
+      attachments: [{ id: 'a-1', entityType: 'product', entityId: 'p-1' }],
       _count: { attachments: 1 },
     });
+    prisma.mediaAttachment.findMany = jest.fn().mockResolvedValue([
+      { id: 'a-1', tenantId: TENANT_ID, mediaId: 'm-1', entityType: 'product', entityId: 'p-1', createdAt: new Date() },
+    ]);
+    prisma.mediaAttachment.count = jest.fn().mockResolvedValue(1);
     await expect(
       withTenant(() => service.renameMedia('m-1', 'new.png')),
     ).rejects.toThrow('attached');
+    prisma.mediaAttachment.findMany.mockResolvedValue([]);
+    prisma.mediaAttachment.count.mockResolvedValue(0);
 
     prisma.media.findFirst.mockResolvedValue({
-      id: 'm-1',
+      id: 'm-1', tenantId: TENANT_ID, mimeType: 'image/png', size: 10,
+      folder: 'products', createdAt: new Date(), updatedAt: new Date(),
       filename: key,
       url: `/uploads/${key}`,
+      attachments: [],
       _count: { attachments: 0 },
     });
     prisma.media.update.mockResolvedValue({ id: 'm-1' });
@@ -344,17 +356,20 @@ describe('MediaService folders + tenant scoping', () => {
     // New-form delivery URLs (`/api/files?key=<encoded key>`) rebuild
     // from the new key — a plain string replace would never match.
     prisma.media.findFirst.mockResolvedValue({
-      id: 'm-1',
+      id: 'm-1', tenantId: TENANT_ID, mimeType: 'image/png', size: 10,
+      folder: 'products', createdAt: new Date(), updatedAt: new Date(),
       filename: key,
       url: `/api/files?key=${encodeURIComponent(key)}`,
+      attachments: [],
       _count: { attachments: 0 },
     });
-    await withTenant(() => service.renameMedia('m-1', 'new-name.png'));
+    (prisma as any).__sqlClear();
+    await withTenant(() => service.renameMedia('m-1', 'other-name.png'));
     expect(prisma.media.update).toHaveBeenCalledWith({
       where: { id: 'm-1' },
       data: {
-        filename: `t/${TENANT_ID}/products/new-name.png`,
-        url: `/api/files?key=${encodeURIComponent(`t/${TENANT_ID}/products/new-name.png`)}`,
+        filename: `t/${TENANT_ID}/products/other-name.png`,
+        url: `/api/files?key=${encodeURIComponent(`t/${TENANT_ID}/products/other-name.png`)}`,
       },
     });
   });
@@ -382,10 +397,10 @@ describe('MediaService folders + tenant scoping', () => {
     ]);
     // No row for THIS tenant (another tenant's identical bytes must not
     // be returned): findFirst resolves null for the caller tenant.
-    prisma.media.findFirst.mockImplementation(({ where }: any) =>
-      where.tenantId === TENANT_ID
-        ? Promise.resolve(null)
-        : Promise.resolve({ id: 'other-tenant-row' }),
+    prisma.media.findFirst.mockImplementation(async () =>
+      getTenantContext()?.tenantId === TENANT_ID
+        ? null
+        : { id: 'other-tenant-row', tenantId: OTHER_TENANT_ID },
     );
     storage.upload.mockResolvedValue({
       url: `/uploads/t/${TENANT_ID}/products/new.png`,

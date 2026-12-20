@@ -1,5 +1,4 @@
-import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
+import { attachSqlFake } from '../../testing/sql-fake';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import {
@@ -87,9 +86,9 @@ describe('packet34-A selectors', () => {
 
 
 
-  it('context-less: null even when enabled (pinned Prisma leg)', () => {
+  it('context-less: throws even when enabled', () => {
     for (const select of selectors) {
-      expect(select(flags(true), {} as never)).toBeNull();
+      expect(() => select(flags(true), {} as never)).toThrow(/Tenant context required/);
     }
   });
 
@@ -200,14 +199,14 @@ describe('packet34-A SQL shapes', () => {
     for (const call of db.calls) expect(call.text).toContain('tenant_id = $1');
   });
 
-  it('accounting guard: flag OFF Prisma, flag ON SQL, disabled throws', async () => {
+  it('accounting guard: SQL setting true passes, false/context-less throws', async () => {
     const prisma = {
       systemSetting: {
-        findFirst: jest.fn().mockResolvedValue({ value: 'true' }),
+        findFirst: jest.fn().mockResolvedValue({ key: 'accounting_enabled', value: 'true', tenantId: TENANT }),
       },
     };
     const off = new AccountingEnabledGuard(attachSqlFake(prisma as never), attachSqlFake(prisma as never) as never);
-    await expect(off.canActivate({} as never)).resolves.toBe(true);
+    await expect(inTenant(() => off.canActivate({} as never))).resolves.toBe(true);
 
     const db = fakeDb(() => [{ value: 'false' }]);
     const on = new AccountingEnabledGuard(
@@ -218,8 +217,9 @@ describe('packet34-A SQL shapes', () => {
     await expect(inTenant(() => on.canActivate({} as never))).rejects.toThrow(
       'Accounting module is not enabled',
     );
-    // Context-less flag ON stays Prisma.
-    await expect(on.canActivate({} as never)).resolves.toBe(true);
+    await expect(on.canActivate({} as never)).rejects.toThrow(
+      'Accounting module is not enabled',
+    );
   });
 
   it('stock gate: no-tx SQL when on, tx form stays Prisma', async () => {

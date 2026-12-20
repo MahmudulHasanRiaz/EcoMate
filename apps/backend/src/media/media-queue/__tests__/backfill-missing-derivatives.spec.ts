@@ -59,13 +59,9 @@ describe('MediaQueueService.backfillMissingDerivatives', () => {
 
     await service.backfillMissingDerivatives();
 
-    expect(prisma.media.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: {
-          processingStatus: 'READY',
-          mimeType: { startsWith: 'image/' },
-        },
-      }),
-    );
+    const sql = (prisma as any).__sqlCalls.map((c: any) => c.sql).join('\n');
+    expect(sql).toContain('\"processingStatus\"');
+    expect(sql).toContain('"mimeType" LIKE \'image/%\'');
+    expect(sql).toContain("'READY'");
   });
 });

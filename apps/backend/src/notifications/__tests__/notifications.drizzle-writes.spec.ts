@@ -133,9 +133,9 @@ describe('notifications.writes selection', () => {
     ).rejects.toMatchObject({ code: 'P2002' });
   });
 
-  it('sendNotification Prisma with writes on, send-log off', async () => {
+  it('sendNotification via SQL with writes on', async () => {
     const prisma = makePrisma();
-    const { database, withTenant } = makeDb(() => [row]);
+    const { database, withTenant, calls } = makeDb(() => [row]);
     const s = svc(prisma, database, writesOn());
     await inTenant(() =>
       s.sendNotification({
@@ -145,9 +145,9 @@ describe('notifications.writes selection', () => {
         content: 'hi',
       }),
     );
-    expect(prisma.notificationSetting.findFirst).toHaveBeenCalled();
-    expect(prisma.notificationLog.create).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalled();
+    expect(calls.some((c) => c.text.includes('"NotificationLog"'))).toBe(true);
+    expect(prisma.notificationLog.create).not.toHaveBeenCalled();
   });
 
   it('enabled but unwired: throws, no Prisma fallback', async () => {

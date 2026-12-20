@@ -9,6 +9,7 @@ const MEDIA_ID = '22222222-2222-4222-8222-222222222222';
 function makeRow(overrides: Record<string, any> = {}) {
   return {
     id: MEDIA_ID,
+    tenantId: TENANT_ID,
     filename: 'shoe.jpg',
     url: `/api/files?key=tenants%2F${TENANT_ID}%2Fproducts%2Fshoe.jpg`,
     mimeType: 'image/jpeg',
@@ -50,25 +51,15 @@ function makeService() {
   const prisma: any = {
     media: {
       findMany: jest.fn().mockImplementation(async () => [row(), rows[1]]),
-      groupBy: jest.fn().mockImplementation(async (opts: any) => {
-        if (opts?.by?.includes('folder'))
-          return [
-            { folder: state.folder, _count: { _all: 1 } },
-            { folder: '', _count: { _all: 1 } },
-          ];
-        return rows.map((r) => ({
-          mimeType: r.mimeType,
-          _count: { _all: 1 },
-          _sum: { size: r.size },
-        }));
-      }),
+      groupBy: jest.fn().mockImplementation(async () => [
+        { folder: state.folder, mimeType: 'image/jpeg', count: 1, files: 1, bytes: 1200, _count: { _all: 1 }, _sum: { size: 1200 } },
+        { folder: '', mimeType: 'text/plain', count: 1, files: 1, bytes: 10, _count: { _all: 1 }, _sum: { size: 10 } },
+      ]),
       count: jest.fn().mockResolvedValue(2),
       findFirst: jest.fn().mockImplementation(async (opts: any) => {
         if (opts?.where?.id) {
           if (opts.where.id !== MEDIA_ID) return null;
-          if (opts?.include?._count || opts?.include?.attachments)
-            return row();
-          return { id: MEDIA_ID };
+          return row();
         }
         return row();
       }),
@@ -130,11 +121,8 @@ describe('MediaService operator access (console tenant media)', () => {
     await asOperator(() =>
       service.listForOperator(TENANT_ID, { category: 'general' }),
     );
-    expect(prisma.media.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({ tenantId: TENANT_ID }),
-      }),
-    );
+    const calls = (prisma as any).__sqlCalls;
+    expect(calls.some((c: any) => c.params.includes(TENANT_ID))).toBe(true);
   });
 
   it('returns the tenant folder tree plus totals', async () => {

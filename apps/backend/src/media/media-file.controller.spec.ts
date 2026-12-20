@@ -1,5 +1,4 @@
-import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
-installTenantContext();
+import { attachSqlFake } from '../testing/sql-fake';
 import { NotFoundException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { Readable } from 'stream';

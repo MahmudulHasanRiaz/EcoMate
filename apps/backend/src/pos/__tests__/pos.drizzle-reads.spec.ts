@@ -104,7 +104,7 @@ describe('pos.reads selection', () => {
   });
 
   it('enabled but no DatabaseService wired: throws, never silent Prisma', async () => {
-    const svc = new SessionsService(attachSqlFake({} as never), attachSqlFake({} as never) as never, enabled());
+    const svc = new SessionsService({} as never, undefined as never, enabled());
     await expect(inTenant(() => svc.getActive('c', 'w'))).rejects.toThrow(
       /not wired/,
     );

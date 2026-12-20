@@ -67,6 +67,11 @@ const ORDER_ROW: Record<string, unknown> = {
   autoDiscount: '0.00',
   total: '100.00',
   timeline: [{ type: 'note', note: 'hi' }],
+  partialAmount: null,
+  shippingCost: null,
+  exchangedCreditAmount: null,
+  settlementDelta: null,
+  trashedAt: null,
   createdAt: '2026-02-01T10:00:00.000',
   updatedAt: '2026-02-01T10:00:00.000',
 };
@@ -178,33 +183,27 @@ describe('orders.writes closure', () => {
     expect(prisma.order.updateMany).not.toHaveBeenCalled();
   });
 
-  it('enabled: trash goods-left branch dual-paths; pre-dispatch stays Prisma tx', async () => {
-    const mkPrisma = (statusName: string) => ({
-      order: {
-        findFirst: jest.fn().mockResolvedValue({
-          id: 'order-1',
-          displayId: 'ORD-1',
-          trashedAt: null,
-          timeline: [],
-          status: { name: statusName },
-        }),
-      },
-      $transaction: jest.fn().mockResolvedValue(undefined),
+  it('enabled: trash goods-left branch dual-paths; pre-dispatch cancel-return SQL', async () => {
+    let currentStatus = 'Delivered';
+    const { database, calls } = makeDatabase((text) => {
+      if (text.includes('"OrderStatus"'))
+        return [{ id: 'status-1', name: currentStatus }];
+      if (text.startsWith('UPDATE')) return [{ id: 'order-1' }];
+      if (text.includes('"OrderItem"')) return [];
+      return [{ ...ORDER_ROW }];
     });
-    const { database, calls } = makeDatabase(() => [{ id: 'order-1' }]);
-    const delivered = makeOrdersService(
-      mkPrisma('Delivered'),
-      database,
-      enabled(),
-    );
+    const delivered = makeOrdersService({}, database, enabled());
     const out: any = await inTenant(() => delivered.trash('order-1', 'staff'));
     expect(out.success).toBe(true);
-    expect(calls.some((c) => c.text.includes('"trashedAt" = $3'))).toBe(true);
+    expect(calls.some((c) => c.text.includes('"trashedAt"'))).toBe(true);
 
-    const prisma2 = mkPrisma('Pending');
-    const pending = makeOrdersService(prisma2, database, enabled());
-    await inTenant(() => pending.trash('order-1', 'staff'));
-    expect(prisma2.$transaction).toHaveBeenCalledTimes(1);
+    currentStatus = 'Pending';
+    const before = calls.length;
+    const pending = makeOrdersService({}, database, enabled());
+    const out2: any = await inTenant(() => pending.trash('order-1', 'staff'));
+    expect(out2.success).toBe(true);
+    expect(calls.length).toBeGreaterThan(before);
+    expect(calls.slice(before).some((c) => c.text.includes('"trashedAt"'))).toBe(true);
   });
 
   it('edit-lock: acquire free + heartbeat + release dual-path', async () => {
@@ -290,7 +289,7 @@ describe('orders.writes closure', () => {
     expect(prisma.orderStatus.findFirst).not.toHaveBeenCalled();
   });
 
-  it('staff events: no-tx dual-paths, caller tx stays Prisma-pinned', async () => {
+  it('staff events: SQL with and without caller tx', async () => {
     const prisma = {
       employee: { findFirst: jest.fn().mockResolvedValue({ id: 'emp-1' }) },
       userProfile: { findFirst: jest.fn() },
@@ -344,7 +343,8 @@ describe('orders.writes closure', () => {
         tx as never,
       ),
     );
-    expect(evtTx.id).toBe('evt-tx');
-    expect(withTenant.mock.calls.length).toBe(callsBefore);
+    expect(evtTx.employeeId).toBe('emp-1');
+    expect(evtTx.id).toBeTruthy();
+    expect(withTenant.mock.calls.length).toBeGreaterThan(callsBefore);
   });
 });

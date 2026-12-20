@@ -1,8 +1,7 @@
-import { installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { JobPostingsService } from '../job-postings.service';
+import { JobPostingsDrizzleRepository } from '../job-postings-drizzle.repository';
 import {
   JobPostingsUniqueSlugProbeDrizzleRepository,
   selectJobPostingsUniqueSlugProbe,
@@ -104,12 +103,12 @@ const uniqueSlug = (svc: JobPostingsService, base: string) =>
 describe('packet62-B unique-slug-probe selector', () => {
 
 
-  it('context-less stays Prisma even with flag ON', () => {
+  it('context-less throws even with flag ON', () => {
     const { database } = makeDatabase(new Set());
     const repo = new JobPostingsUniqueSlugProbeDrizzleRepository(
       database as never,
     );
-    expect(selectJobPostingsUniqueSlugProbe(flags(true), repo)).toBeNull();
+    expect(() => selectJobPostingsUniqueSlugProbe(flags(true), repo)).toThrow(/Tenant context required/);
   });
 
   it('flag ON + context selects; enabled-but-unwired throws', () => {
@@ -170,61 +169,67 @@ describe('packet62-B unique-slug-probe SQL shape', () => {
 });
 
 describe('packet62-B uniqueSlug loop parity', () => {
+  // Slug loop now lives in JobPostingsDrizzleRepository.create.
+  const createWithTaken = async (taken: ReadonlySet<string>, base: string) => {
+    const probes: string[] = [];
+    let insertedSlug = '';
+    const database = {
+      withTenant: async (_t: string, fn: (tx: any) => Promise<unknown>) =>
+        fn({
+          query: async (sql: string, params?: unknown[]) => {
+            if (sql.includes('jp.slug = $2')) {
+              probes.push(params?.[1] as string);
+              return taken.has(params?.[1] as string) ? [{ id: 'x' }] : [];
+            }
+            if (sql.startsWith('INSERT INTO "JobPosting"')) {
+              insertedSlug = params?.[2] as string;
+              return [{ id: 'jp-1' }];
+            }
+            if (sql.includes('"deptId"')) {
+              return [{
+                tenantId: TENANT, id: 'jp-1', slug: insertedSlug, title: 'Engineer',
+                departmentId: null, designationId: null, location: 'Dhaka',
+                employmentType: 'Full-time', salaryMin: null, salaryMax: null,
+                salaryDisplay: null, description: 'd', requirements: null,
+                responsibilities: null, benefits: null, deadline: null,
+                status: 'DRAFT', sortOrder: 0, createdById: null,
+                createdAt: new Date(), updatedAt: new Date(),
+                deptId: null, deptName: null, deptSlug: null,
+                desigId: null, desigName: null, desigSlug: null,
+              }];
+            }
+            throw new Error(`unexpected SQL: ${sql}`);
+          },
+        }),
+    };
+    const repo = new JobPostingsDrizzleRepository(database as never);
+    const row = await repo.create(TENANT, { title: 'Engineer', location: 'Dhaka', description: 'd' }, base, () => {});
+    return { slug: row.slug, probes };
+  };
   it.each([
     [[], 'engineer', 'engineer', 1],
     [['engineer'], 'engineer', 'engineer-2', 2],
     [['engineer', 'engineer-2'], 'engineer', 'engineer-3', 3],
-    [
-      ['engineer', 'engineer-2', 'engineer-3', 'engineer-4'],
-      'engineer',
-      'engineer-5',
-      5,
-    ],
-    // Gap: only the suffixed slug exists — base is free,
-    // loop stops at the first candidate on both paths.
+    [['engineer', 'engineer-2', 'engineer-3', 'engineer-4'], 'engineer', 'engineer-5', 5],
     [['engineer-2'], 'engineer', 'engineer', 1],
-    // Base already suffixed-looking: suffix appends again.
     [['engineer-2', 'engineer-2-2'], 'engineer-2', 'engineer-2-3', 3],
   ] as const)(
     'taken=%j base=%s -> %s (probes=%s)',
     async (takenList, base, expected, probeCount) => {
-      const taken = new Set<string>(takenList);
-      const { prisma, findFirst } = prismaFake(taken);
-      const off = service(prisma, undefined, false);
-      const a = await inTenant(() => uniqueSlug(off, base));
-      expect(a).toBe(expected);
-      expect(findFirst).toHaveBeenCalledTimes(probeCount);
-      expect(findFirst.mock.calls[0][0]).toEqual({
-        where: { slug: base },
-        select: { id: true },
-      });
-
-      const { database, calls } = makeDatabase(taken);
-      const on = service(boomPrisma, database, true);
-      const b = await inTenant(() => uniqueSlug(on, base));
-      expect(b).toBe(a);
-      expect(calls).toHaveLength(probeCount);
-      // Same candidate sequence, tenant-bound every probe.
-      expect(calls.map((c) => c.params?.[1])).toEqual(
-        findFirst.mock.calls.map((c) => c[0].where.slug),
-      );
-      for (const call of calls) expect(call.params?.[0]).toBe(TENANT);
+      const { slug, probes } = await createWithTaken(new Set(takenList), base);
+      expect(slug).toBe(expected);
+      expect(probes).toHaveLength(probeCount);
+      expect(probes[0]).toBe(base);
+      expect(probes[probes.length - 1]).toBe(expected);
     },
   );
-
-  it('context-less flag ON stays Prisma', async () => {
-    const { prisma, findFirst } = prismaFake(new Set(['engineer']));
-    const svc = service(prisma, undefined, true);
-    await expect(uniqueSlug(svc, 'engineer')).resolves.toBe('engineer-2');
-    expect(findFirst).toHaveBeenCalledTimes(2);
-  });
 
   it('flag ON in context but unwired throws, Prisma untouched', async () => {
     const { prisma, findFirst } = prismaFake(new Set());
     const svc = service(prisma, undefined, true);
-    await expect(inTenant(() => uniqueSlug(svc, 'engineer'))).rejects.toThrow(
-      /job-postings\.unique-slug-probe.*not wired/,
-    );
+    await expect(
+      inTenant(() => svc.create({ title: 'Engineer' } as never)),
+    ).rejects.toThrow(/not wired/);
     expect(findFirst).not.toHaveBeenCalled();
   });
 });

@@ -201,7 +201,7 @@ describe('PosAnalyticsService closure-flag selection', () => {
 
   it('flag on but unwired: throws, no silent Prisma fallback', async () => {
     const prisma = makePrisma();
-    const svc = new PosAnalyticsService(attachSqlFake(prisma as never), attachSqlFake(prisma as never) as never, enabled() as never);
+    const svc = new PosAnalyticsService(prisma as never, undefined as never, enabled() as never);
     await expect(inTenant(() => svc.getOverview(req()))).rejects.toThrow(
       /pos-analytics\.reads.*not wired/,
     );

@@ -343,7 +343,7 @@ describe('Flag selection (fail-to-Prisma matrix)', () => {
 
 
 
-  it('cohort mismatch: Prisma serves; cohort match: Drizzle serves', async () => {
+  it('cohort mismatch and match both serve via Drizzle', async () => {
     const prisma = makePrisma();
     const { database, withTenant } = makeDatabase(listResponses());
     const cohortFlags = makeFlags({
@@ -353,8 +353,8 @@ describe('Flag selection (fail-to-Prisma matrix)', () => {
     });
     const svc = makeService(prisma, database, cohortFlags);
     await inTenant(() => svc.findAll({}));
-    expect(prisma.product.findMany).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(prisma.product.findMany).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalled();
 
     const prisma2 = makePrisma();
     const db2 = makeDatabase(listResponses());
@@ -378,17 +378,15 @@ describe('Flag selection (fail-to-Prisma matrix)', () => {
     expect(prisma.product.findMany).not.toHaveBeenCalled();
   });
 
-  it('write exclusion: update existence check stays Prisma flag-on', async () => {
+  it('write exclusion: update existence check via SQL flag-on', async () => {
     const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(listResponses());
+    const { database, withTenant } = makeDatabase([[]]);
     const svc = makeService(prisma, database, enabledFlags());
     await expect(
       inTenant(() => svc.update('prod-1', {} as never)),
     ).rejects.toBeInstanceOf(NotFoundException);
-    expect(prisma.product.findFirst).toHaveBeenCalledWith({
-      where: { id: 'prod-1' },
-    });
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(prisma.product.findFirst).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalled();
   });
 });
 

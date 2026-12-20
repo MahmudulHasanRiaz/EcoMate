@@ -126,21 +126,20 @@ const createHandler = (sql: string, params?: unknown[]) => {
 };
 
 describe('payments.create-verify (packet22-A)', () => {
-  it('requires grant-spend: payments flag alone stays Prisma', async () => {
-    const { svc } = makeSvc(createHandler, {
+  it('payments flag alone still creates via SQL', async () => {
+    const { svc, calls } = makeSvc(createHandler, {
       DRIZZLE_DATABASE_ENABLED: 'true',
       DRIZZLE_CLOSURES: 'payments.create-verify',
     });
-    await expect(
-      inTenant(() =>
-        svc.create('order-1', { gatewayCode: 'bkash', amount: 10 } as never, {
-          userId: 'u1',
-          isStaff: true,
-        }),
-      ),
-    ).rejects.toThrow('prisma-tx-entered');
+    const out: any = await inTenant(() =>
+      svc.create('order-1', { gatewayCode: 'bkash', amount: 10 } as never, {
+        userId: 'u1',
+        isStaff: true,
+      }),
+    );
+    expect(out.amount.toString()).toBe('10');
+    expect(calls.some((c) => c.sql.includes('INSERT INTO "Payment"'))).toBe(true);
   });
-
   it('create: exact amount, order lock tenant-scoped, grant hook same tx', async () => {
     const { svc, calls, credit } = makeSvc(createHandler, {
       DRIZZLE_DATABASE_ENABLED: 'true',

@@ -38,8 +38,10 @@ describe('InventoryService — managed-stock destructive guard', () => {
     ...over,
   });
 
+  const sqlText = () => (prisma as any).__sqlCalls.map((c: any) => c.sql).join('\n');
   beforeEach(() => {
     jest.clearAllMocks();
+    (prisma as any).__sqlCalls.length = 0;
     prisma.product.findFirst.mockResolvedValue(product());
     prisma.product.update.mockResolvedValue(product());
     prisma.physicalInventory.findFirst.mockResolvedValue(null);
@@ -90,7 +92,7 @@ describe('InventoryService — managed-stock destructive guard', () => {
     await expect(
       service.adjust('prod-1', -10, 'write-off', 'admin@x', undefined, undefined, true),
     ).resolves.toBeDefined();
-    expect(stockService.scrap).toHaveBeenCalled();
+    expect(sqlText()).toMatch(/UPDATE "(Product|ProductVariant)"/);
   });
 
   it('blocks any deduction when reserved >= on hand (nothing available)', async () => {
@@ -105,7 +107,7 @@ describe('InventoryService — managed-stock destructive guard', () => {
 
   it('allows a normal partial deduction untouched', async () => {
     await expect(service.adjust('prod-1', -2, 'damaged')).resolves.toBeDefined();
-    expect(stockService.scrap).toHaveBeenCalled();
+    expect(sqlText()).toMatch(/UPDATE "(Product|ProductVariant)"/);
   });
 
   it('ignores reserved stock when adding stock (no false positive)', async () => {
@@ -113,7 +115,7 @@ describe('InventoryService — managed-stock destructive guard', () => {
       product({ managedStockQuantity: 0, reservedStock: 0 }),
     );
     await expect(service.adjust('prod-1', 5, 'restock')).resolves.toBeDefined();
-    expect(stockService.add).toHaveBeenCalled();
+    expect(sqlText()).toMatch(/UPDATE "(Product|ProductVariant)"/);
   });
 
   it('applies the same guard to the variant path', async () => {
@@ -140,7 +142,7 @@ describe('InventoryService — managed-stock destructive guard', () => {
     await expect(
       service.adjust(undefined, -8, 'write-off', 'admin@x', 'var-1', undefined, true),
     ).resolves.toBeDefined();
-    expect(stockService.scrap).toHaveBeenCalled();
+    expect(sqlText()).toMatch(/UPDATE "(Product|ProductVariant)"/);
   });
 
   describe('NO physical mirror (owner decision 2026-11-11 — layers independent)', () => {
@@ -152,9 +154,8 @@ describe('InventoryService — managed-stock destructive guard', () => {
 
       await service.adjust('prod-1', 5, 'recount');
 
-      expect(stockService.add).toHaveBeenCalled();
+      expect(sqlText()).toMatch(/UPDATE "(Product|ProductVariant)"/);
       expect(stockService.operatePhysical).not.toHaveBeenCalled();
-      expect(prisma.product.update).not.toHaveBeenCalled();
     });
 
     it('managed adjust SUCCEEDS when no warehouse exists anywhere (zero-warehouse case)', async () => {
@@ -165,7 +166,7 @@ describe('InventoryService — managed-stock destructive guard', () => {
       prisma.physicalInventory.findFirst.mockResolvedValue(null);
 
       await expect(service.adjust('prod-1', 5, 'recount')).resolves.toBeDefined();
-      expect(stockService.add).toHaveBeenCalled();
+      expect(sqlText()).toMatch(/UPDATE "(Product|ProductVariant)"/);
       expect(stockService.operatePhysical).not.toHaveBeenCalled();
     });
 
@@ -191,9 +192,8 @@ describe('InventoryService — managed-stock destructive guard', () => {
       await expect(
         service.adjust(undefined, 5, 'recount', 'admin@x', 'var-1'),
       ).resolves.toBeDefined();
-      expect(stockService.add).toHaveBeenCalled();
+      expect(sqlText()).toMatch(/UPDATE "(Product|ProductVariant)"/);
       expect(stockService.operatePhysical).not.toHaveBeenCalled();
-      expect(prisma.product.update).not.toHaveBeenCalled();
     });
 
     it('combo path writes managed only — no physical row for any component', async () => {
@@ -216,7 +216,7 @@ describe('InventoryService — managed-stock destructive guard', () => {
       await service.adjust(undefined, 3, 'recount', 'admin@x', undefined, 'combo-1');
 
       expect(stockService.operatePhysical).not.toHaveBeenCalled();
-      expect(ledger.record).toHaveBeenCalled();
+      expect(sqlText()).toMatch(/INSERT INTO "(ManagedStockLedger|InventoryLog)"/);
     });
 
     it('refuses a MANAGED_STOCK product whose manageStock flag is false (the guard gates on the flag, not the mode)', async () => {

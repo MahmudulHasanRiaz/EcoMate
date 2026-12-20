@@ -63,7 +63,7 @@ describe('ProductsService — mode-switch managed cleanup (2026-11-11)', () => {
       {} as any,
       { operatePhysical: jest.fn().mockResolvedValue(undefined) } as any,
       { parseDefinition: jest.fn(() => []), assertEnabled: jest.fn() } as any,
-    , undefined, undefined, attachSqlFake(prisma) as never);
+      undefined, undefined, attachSqlFake(prisma) as never);
     return { service, prisma };
   };
 
@@ -113,7 +113,7 @@ describe('ProductsService — mode-switch managed cleanup (2026-11-11)', () => {
       if (qty !== 0) {
         expect(prisma.productVariant.update).toHaveBeenCalledWith({
           where: { id: 'v1' },
-          data: { managedStockQuantity: 0 },
+          data: { stock: 0 },
         });
       } else {
         expect(prisma.productVariant.update).not.toHaveBeenCalled();
@@ -121,7 +121,7 @@ describe('ProductsService — mode-switch managed cleanup (2026-11-11)', () => {
     } else if (qty !== 0) {
       expect(prisma.product.update).toHaveBeenCalledWith({
         where: { id: 'p1' },
-        data: { managedStockQuantity: 0 },
+        data: { stock: 0 },
       });
     }
   };
@@ -242,11 +242,11 @@ describe('ProductsService — mode-switch managed cleanup (2026-11-11)', () => {
       expect(rows[0].type).toBe('INITIAL');
       expect(prisma.product.update).not.toHaveBeenCalledWith({
         where: { id: 'p1' },
-        data: { managedStockQuantity: 0 },
+        data: { stock: 0 },
       });
       // Nothing writes a positive quantity back onto the product.
       for (const call of (prisma.product.update as jest.Mock).mock.calls) {
-        const qty = call[0]?.data?.managedStockQuantity;
+        const qty = call[0]?.data?.stock ?? call[0]?.data?.managedStockQuantity;
         expect(qty === undefined || qty === 0).toBe(true);
       }
     });

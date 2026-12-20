@@ -275,15 +275,17 @@ describe('OrdersService.verifyPayment self-approve block', () => {
     id: 'o1',
     trashedAt: null,
     paymentStatus: 'PAYMENT_VERIFYING',
-    status: { name: 'Payment Verifying' },
+    statusId: 'st-pv',
+    status: { id: 'st-pv', name: 'Payment Verifying' },
   };
 
   function mockVerifyTx(pendingRows: any[]) {
     txMocks.order.findFirst.mockResolvedValue(verifyingOrder);
     txMocks.payment.findMany.mockResolvedValue(pendingRows);
-    txMocks.orderStatus.findFirst.mockResolvedValue({
-      id: 'st-pp',
-      name: 'Payment Pending',
+    txMocks.orderStatus.findFirst.mockImplementation(async (args: any) => {
+      const name = args?.where?.name;
+      if (name) return { id: `st-${name}`, name };
+      return { id: args?.where?.id ?? 'st-pv', name: 'Payment Verifying' };
     });
     txMocks.order.update.mockImplementation(async (args: any) => ({
       ...verifyingOrder,

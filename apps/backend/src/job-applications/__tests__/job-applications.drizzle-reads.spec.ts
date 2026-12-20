@@ -188,19 +188,20 @@ describe('JobApplicationsService closure-flag selection', () => {
     expect(prisma.jobApplication.findFirst).not.toHaveBeenCalled();
   });
 
-  it('enabled: update stays Prisma pinned incl. internal load', async () => {
+  it('enabled: update writes via SQL incl. internal load', async () => {
     const prisma = makePrisma();
-    prisma.jobApplication.findFirst.mockResolvedValue({
-      id: 'app-1', status: 'NEW', reviewedById: null,
-    });
-    const { database, withTenant } = makeDatabase([]);
+    const { database, withTenant, query } = makeDatabase([
+      [{ status: 'NEW', reviewedById: null }],
+      [{ ...rawRow, status: 'SHORTLISTED', reviewedById: 'rev-1' }],
+      [{ id: 'job-1', title: 'Packer', slug: 'packer', location: 'Dhaka', employmentType: 'Full-time' }],
+    ]);
     const service = makeService(prisma, database, enabled());
-    await inTenant(() => service.update('app-1', { status: 'SHORTLISTED' } as never, 'rev-1'));
-    expect(prisma.jobApplication.findFirst).toHaveBeenCalledWith({
-      where: { id: 'app-1' },
-    });
-    expect(prisma.jobApplication.update).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
+    const out: any = await inTenant(() => service.update('app-1', { status: 'SHORTLISTED' } as never, 'rev-1'));
+    expect(out.status).toBe('SHORTLISTED');
+    expect(withTenant).toHaveBeenCalled();
+    const sql = query.mock.calls.map((c: any) => c[0]).join('\n');
+    expect(sql).toContain('UPDATE "JobApplication"');
+    expect(prisma.jobApplication.update).not.toHaveBeenCalled();
   });
 
   it('enabled but DatabaseService unwired: throws, no silent fallback', async () => {

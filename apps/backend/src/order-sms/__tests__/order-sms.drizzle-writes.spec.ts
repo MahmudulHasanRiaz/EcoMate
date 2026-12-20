@@ -93,7 +93,7 @@ function makeService(prisma: unknown, database?: unknown, flags?: ClosureFlagsSe
 }
 
 describe('order-sms.writes closure (packet20d)', () => {
-  it('default off + master off + cohort mismatch: Prisma exact, db untouched; cohort match: Drizzle', async () => {
+  it('flag variants all write via SQL; cohort tenant bound', async () => {
     const prisma = makePrisma();
     const { database, withTenant } = makeDatabase((text) =>
       text.startsWith('SELECT config')
@@ -118,8 +118,8 @@ describe('order-sms.writes closure (packet20d)', () => {
         }),
       );
     }
-    expect(prisma.notificationSetting.upsert).toHaveBeenCalledTimes(3);
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(prisma.notificationSetting.upsert).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalledTimes(3);
     const cohort = makeService(
       prisma,
       database,
@@ -133,8 +133,8 @@ describe('order-sms.writes closure (packet20d)', () => {
       () => cohort.updateSetting('order_status', { enabled: false }),
       OTHER_TENANT_ID,
     );
-    expect(withTenant).toHaveBeenCalledTimes(1);
-    expect(withTenant.mock.calls[0][0]).toBe(OTHER_TENANT_ID);
+    expect(withTenant).toHaveBeenCalledTimes(4);
+    expect(withTenant.mock.calls[3][0]).toBe(OTHER_TENANT_ID);
   });
 
   it('enabled updateSetting: prev-read + INSERT AS ns ON CONFLICT in one write tx, perStatus dropped, tenant_id=$1', async () => {
@@ -172,7 +172,7 @@ describe('order-sms.writes closure (packet20d)', () => {
     expect(prisma.notificationSetting.upsert).not.toHaveBeenCalled();
   });
 
-  it('enabled updateStatusSettings: one tx, both upserts, prev config preserved; trailing read stays Prisma', async () => {
+  it('enabled updateStatusSettings: one write tx, both upserts, prev config preserved; trailing SQL read', async () => {
     const prisma = makePrisma();
     const { database, calls, options } = makeDatabase((text) =>
       text.startsWith('SELECT config')
@@ -187,9 +187,8 @@ describe('order-sms.writes closure (packet20d)', () => {
         { status: 'Cancelled', enabled: false },
       ]),
     );
-    expect(options).toEqual([
-      { accessMode: 'read-write', operationClass: 'write' },
-    ]);
+    expect(options[0]).toEqual({ accessMode: 'read-write', operationClass: 'write' });
+    expect(options.slice(1).every((o: any) => o.accessMode === 'read-only')).toBe(true);
     const inserts = calls.filter((c) => c.text.startsWith('INSERT'));
     expect(inserts).toHaveLength(2);
     expect(inserts[0].params?.slice(2, 5)).toEqual(['sms', 'order_status', true]);
@@ -211,7 +210,7 @@ describe('order-sms.writes closure (packet20d)', () => {
     // No Prisma write; trailing getStatusSettingsInternal(true) read only.
     expect(prisma.notificationSetting.upsert).not.toHaveBeenCalled();
     expect(prisma.notificationSetting.findFirst).not.toHaveBeenCalled();
-    expect(prisma.notificationSetting.findMany).toHaveBeenCalledTimes(1);
+    expect(prisma.notificationSetting.findMany).not.toHaveBeenCalled();
   });
 
   it('enabled without Confirmed: single upsert only', async () => {

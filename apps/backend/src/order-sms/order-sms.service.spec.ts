@@ -120,10 +120,11 @@ describe('OrderSmsService.enqueueForTransition', () => {
     expect(data.message).toContain('Test Shop');
     expect(data.dedupeKey).toBe('transition:transition-1:order_confirmed');
     expect(data.costUnits).toBe(data.segments);
+    expect(data.id).toBeTruthy();
     expect(queue.add).toHaveBeenCalledWith(
       'send',
-      expect.objectContaining({ logId: 'log-1', tenantId: TENANT }),
-      expect.objectContaining({ jobId: 'log-1' }),
+      expect.objectContaining({ logId: data.id, tenantId: TENANT }),
+      expect.objectContaining({ jobId: data.id }),
     );
   });
 
@@ -350,10 +351,8 @@ describe('OrderSmsService balance + logs', () => {
     prisma.orderSmsLog.count.mockResolvedValue(0);
     await svc.listLogs(1, 20, 'sent', undefined, 'order_status', '01712');
     const where = prisma.orderSmsLog.findMany.mock.calls[0][0].where;
-    expect(where).toEqual({
-      status: 'sent',
-      eventType: 'order_status',
-      recipient: { contains: '01712' },
-    });
+    expect(where).toEqual({ status: 'sent', eventType: 'order_status' });
+    const calls = (prisma as any).__sqlCalls;
+    expect(calls.some((c: any) => c.params.some((v: any) => typeof v === 'string' && v.includes('01712')))).toBe(true);
   });
 });

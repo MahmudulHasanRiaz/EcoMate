@@ -43,7 +43,7 @@ describe('MediaService derivative reprocessing', () => {
       data: expect.objectContaining({
         processingStatus: 'UPLOADED',
         processingError: null,
-        derivativeManifest: Prisma.DbNull,
+        derivativeManifest: null,
         blurUrl: null,
       }),
     });
@@ -68,7 +68,7 @@ describe('MediaService derivative reprocessing', () => {
         data: expect.objectContaining({
           processingStatus: 'UPLOADED',
           processingError: null,
-          derivativeManifest: Prisma.DbNull,
+          derivativeManifest: null,
           blurUrl: null,
         }),
       });

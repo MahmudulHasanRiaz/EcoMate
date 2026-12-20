@@ -1,4 +1,4 @@
-import { installTenantContext } from '../../testing/sql-fake';
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
 installTenantContext();
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
@@ -9,7 +9,7 @@ import { MediaService } from '../media.service';
  * Storage closures (remove/renameMedia) must stay Prisma even
  * with the flag on. */
 const mediaRow = {
-  tenantId: 'x',
+  tenantId: '11111111-2222-4333-8444-555555555555',
   id: 'm-1',
   filename: 't/x/a.jpg',
   url: '/api/files?key=a',
@@ -151,12 +151,12 @@ describe('media.writes selection', () => {
       NotFoundException,
     );
   });
-  it('enabled: remove() stays Prisma-pinned (storage side-effects)', async () => {
+  it('enabled: remove() deletes via SQL (storage side-effects)', async () => {
     const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(() => []);
-    const svc = makeSvc(prisma, database, enabled('media.writes'));
+    const svc = makeSvc(attachSqlFake(prisma), attachSqlFake(prisma), enabled('media.writes'));
     await inTenant(() => svc.remove('m-1'));
     expect(prisma.media.delete).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
+    const sql = (prisma as any).__sqlCalls.map((c: any) => c.sql).join('\n');
+    expect(sql).toMatch(/DELETE FROM "Media"/);
   });
 });

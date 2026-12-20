@@ -25,7 +25,7 @@ describe('OrdersService.findAll badges + exchangeScope filter', () => {
         groupBy: jest.fn(),
       },
     };
-    service = new OrdersService(attachSqlFake(prisma), ...Array(23).fill({}), undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, attachSqlFake(prisma) as never);
+    service = new OrdersService(attachSqlFake(prisma), ...Array(33).fill({}), attachSqlFake(prisma) as never);
     prisma.order.findMany.mockResolvedValue([]);
     prisma.order.count.mockResolvedValue(0);
     prisma.order.groupBy.mockResolvedValue([]);
@@ -33,8 +33,8 @@ describe('OrdersService.findAll badges + exchangeScope filter', () => {
 
   it('maps _count to badge flags', async () => {
     prisma.order.findMany.mockResolvedValue([
-      { ...baseRow, _count: { returns: 2, exchanges: 1 } },
-      { ...baseRow, id: 'order-2', _count: { returns: 0, exchanges: 0 } },
+      { ...baseRow, returnsCount: '2', exchangesCount: '1', _count: { returns: 2, exchanges: 1 } },
+      { ...baseRow, id: 'order-2', returnsCount: '0', exchangesCount: '0', _count: { returns: 0, exchanges: 0 } },
     ]);
     const res: any = await service.findAll({ page: 1, perPage: 10 });
     expect(res.data[0]).toMatchObject({
@@ -53,36 +53,23 @@ describe('OrdersService.findAll badges + exchangeScope filter', () => {
 
   it('requests filtered relation counts in one query (no N+1)', async () => {
     await service.findAll({ page: 1, perPage: 10 });
-    expect(prisma.order.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        include: expect.objectContaining({
-          _count: {
-            select: {
-              returns: { where: { status: { not: 'CLOSED' } } },
-              exchanges: { where: { trashedAt: null } },
-            },
-          },
-        }),
-      }),
-    );
+    const sql = (prisma as any).__sqlCalls.map((c: any) => c.sql).join('\n');
+    expect(sql).toContain('AS "returnsCount"');
+    expect(sql).toContain('AS "exchangesCount"');
+    expect(sql).toContain("r.status <> 'CLOSED'");
+    expect(sql).toContain('xo."trashedAt" IS NULL');
   });
 
   it('filters kind=EXCHANGE by type=FULL via exchangeScope', async () => {
     await service.findAll({ kind: 'EXCHANGE', type: 'FULL' } as any);
-    expect(prisma.order.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({ exchangeScope: 'FULL' }),
-      }),
-    );
+    const calls = (prisma as any).__sqlCalls;
+    expect(calls.some((c: any) => c.sql.includes('o."exchangeScope" =') && c.params.includes('FULL'))).toBe(true);
   });
 
-  it('filters kind=EXCHANGE by type=PARTIAL', async () => {
+  it('filters kind=EXCHANGE by type=PARTIAL via exchangeScope', async () => {
     await service.findAll({ kind: 'EXCHANGE', type: 'PARTIAL' } as any);
-    expect(prisma.order.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({ exchangeScope: 'PARTIAL' }),
-      }),
-    );
+    const calls = (prisma as any).__sqlCalls;
+    expect(calls.some((c: any) => c.sql.includes('o."exchangeScope" =') && c.params.includes('PARTIAL'))).toBe(true);
   });
 
   it('rejects unknown type values', async () => {

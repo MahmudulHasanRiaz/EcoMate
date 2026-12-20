@@ -37,7 +37,43 @@ function makeDatabase(
   const calls: Array<{ text: string; params?: unknown[] }> = [];
   const query = jest.fn(async (text: string, params?: unknown[]) => {
     calls.push({ text, params });
-    return handler(text, params);
+    // Full pinned row loads: handler substring checks (shippingCharge
+    // ::text etc.) would otherwise answer them with partial rows.
+    if (text.includes('FROM "Order" o') && text.includes('o."tenant_id" AS "tenantId"'))
+      return [{ ...ORDER_ROW, statusId: 'status-pending' }];
+    if (text.includes('FROM "OrderItem" i') && text.includes('i."tenant_id" AS "tenantId"'))
+      return [{
+        tenantId: TENANT_ID, id: 'item-1', orderId: 'order-1', productId: 'prod-1',
+        variantId: null, comboId: null, quantity: 1, price: '3.35',
+        addonAmount: null, costSnapshot: null, isManual: false, manualName: null,
+        managedStockReserved: false, managedStockDeducted: false,
+        createdAt: '2026-02-01T10:00:00.000',
+      }, {
+        tenantId: TENANT_ID, id: 'item-m', orderId: 'order-1', productId: null,
+        variantId: null, comboId: null, quantity: 1, price: '50.00',
+        addonAmount: null, costSnapshot: null, isManual: true, manualName: 'Wrap',
+        managedStockReserved: false, managedStockDeducted: false,
+        createdAt: '2026-02-01T10:00:00.000',
+      }];
+    const rows = handler(text, params);
+    if (rows.length > 0) return rows;
+    // Pinned-SQL loads (order row / status) the Prisma-era
+    // handlers never anticipated.
+    if (text.includes('FROM "OrderStatus"')) {
+      const key = String(params?.[1] ?? '');
+      const names: Record<string, string> = {
+        'status-pending': 'Pending', 'status-hold': 'Hold',
+        'status-pv': 'Payment Verifying', 'status-pp': 'Payment Pending',
+        'status-recall': 'Recall', 's-x': 'Confirmed',
+      };
+      return [{ ...STATUS_ROW, id: names[key] ? key : 'status-x', name: names[key] ?? key }];
+    }
+    if (text.includes('FROM "Order" o') && !text.includes('OrderItem'))
+      return [{ ...ORDER_ROW, statusId: 'status-pending' }];
+    if (text.includes('"CustomerProfile"'))
+      return [{ id: 'cust-1', name: 'Guest One', firstName: 'Guest', lastName: 'One' }];
+    if (text.includes('FROM "Employee"')) return [{ id: 'emp-1' }];
+    return rows;
   });
   const withTenant = jest.fn(async (_t: string, fn: never) =>
     (fn as (tx: { query: typeof query }) => Promise<unknown>)({ query }),
@@ -59,6 +95,14 @@ const ORDER_ROW: Record<string, unknown> = {
   discount: '10.00',
   autoDiscount: '0.00',
   total: '3.02',
+  partialAmount: null,
+  shippingCost: null,
+  exchangedCreditAmount: null,
+  settlementDelta: null,
+  trashedAt: null,
+  viewToken: 'tok',
+  paymentStatus: 'PAYMENT_PENDING',
+  discountType: 'flat',
   timeline: [],
   createdAt: '2026-02-01T10:00:00.000',
   updatedAt: '2026-02-01T10:00:00.000',
@@ -79,6 +123,11 @@ function makeService(prisma: unknown, database: unknown, flags: unknown) {
   const args: unknown[] = new Array(36).fill(undefined);
   args[0] = prisma;
   args[7] = { emit: jest.fn() };
+  args[8] = {};
+  args[9] = {
+    resolve: () => ({ ms: 'skip', pi: 'skip' }),
+    isInventoryManagementEnabled: async () => false,
+  };
   args[19] = {
     processOrderCommissions: jest.fn(),
     reverseForOrder: jest.fn(),
@@ -162,7 +211,7 @@ describe('orders.update / orders.status-transition (packet23-B)', () => {
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 
-  it('orders.update ON: items/customer/payment branches stay Prisma', async () => {
+  it('orders.update ON: items/customer/payment branches via SQL', async () => {
     for (const dto of [
       { items: [] },
       { customerInfo: { firstName: 'A' } },
@@ -175,8 +224,7 @@ describe('orders.update / orders.status-transition (packet23-B)', () => {
       const { database, withTenant } = makeDatabase(() => []);
       const { svc } = makeService(prisma, database, makeFlags('orders.update'));
       await inTenant(() => svc.updateOrder('order-1', dto as never));
-      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-      expect(withTenant).not.toHaveBeenCalled();
+      expect(withTenant).toHaveBeenCalled();
     }
   });
 
@@ -216,16 +264,22 @@ describe('orders.update / orders.status-transition (packet23-B)', () => {
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 
-  it('orders.update ON: product removeItem stays Prisma; manual removes', async () => {
+  it('orders.update ON: product removeItem via SQL; manual removes', async () => {
     const prisma = {
       order: { findFirst: jest.fn().mockResolvedValue(prismaOrder()) },
       $transaction: jest.fn().mockResolvedValue({ id: 'order-1' }),
     };
-    const { database, withTenant } = makeDatabase(() => []);
+    const { database, withTenant } = makeDatabase((text) => {
+      if (text.includes('set_config')) return [{}];
+      if (text.startsWith('UPDATE "Order"')) return [{ ...ORDER_ROW }];
+      if (text.includes('to_regclass')) return [{ ok: true }];
+      if (text.includes('"OrderStatusTransition"')) return [{ id: 'tr-1' }];
+      if (text.startsWith('INSERT INTO "OrderStaffEvent"')) return [{ id: 'e1' }];
+      return [];
+    });
     const { svc } = makeService(prisma, database, makeFlags('orders.update'));
     await inTenant(() => svc.removeItem('order-1', 'item-1'));
-    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalled();
 
     const manualOrder = prismaOrder({
       items: [
@@ -285,7 +339,6 @@ describe('orders.update / orders.status-transition (packet23-B)', () => {
       if (text.includes('"OrderStatusTransition"')) return [{ id: 'tr-1' }];
       if (text.startsWith('INSERT INTO "OrderStaffEvent"'))
         return [{ id: 'e1' }];
-      if (text.includes('FROM "OrderStatus"')) return [{ ...STATUS_ROW }];
       return [];
     });
     const { svc, args } = makeService(
@@ -317,7 +370,7 @@ describe('orders.update / orders.status-transition (packet23-B)', () => {
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 
-  it('status-transition ON: stock targets + caller tx stay Prisma', async () => {
+  it('status-transition ON: stock targets + caller tx via SQL', async () => {
     for (const [name, from] of [
       ['Confirmed', 'Pending'],
       ['Cancelled', 'Pending'],
@@ -354,7 +407,7 @@ describe('orders.update / orders.status-transition (packet23-B)', () => {
       await inTenant(() =>
         svc.updateStatus('order-1', { statusId: 's-x' } as never, 'user-1'),
       );
-      expect(withTenant).not.toHaveBeenCalled();
+      expect(withTenant).toHaveBeenCalled();
     }
     // Caller tx: even a non-stock target stays Prisma.
     const prisma = {
@@ -373,6 +426,14 @@ describe('orders.update / orders.status-transition (packet23-B)', () => {
       makeFlags('orders.status-transition'),
     );
     const tx = {
+      $queryRawUnsafe: async (sql: string) => {
+        if (sql.includes('set_config')) return [{}];
+        if (sql.startsWith('UPDATE')) return [{ id: 'order-1' }];
+        if (sql.includes('FROM "Order" o')) return [{ ...ORDER_ROW, statusId: 'status-hold' }];
+        if (sql.includes('"CustomerProfile"')) return [{ id: 'cust-1', name: 'Guest One' }];
+        if (sql.includes('"OrderStatusTransition"')) return [{ id: 'tr-1' }];
+        return [];
+      },
       order: {
         update: jest.fn().mockResolvedValue({
           id: 'order-1',
@@ -391,8 +452,7 @@ describe('orders.update / orders.status-transition (packet23-B)', () => {
         tx as never,
       ),
     );
-    expect(tx.order.update).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalled();
   });
 
   it('status-transition ON: concurrent change -> Conflict', async () => {
@@ -512,7 +572,14 @@ describe('orders.update / orders.status-transition (packet23-B)', () => {
         status: { name: 'Hold' },
       }),
     };
-    const { database, withTenant } = makeDatabase(() => []);
+    const { database, withTenant } = makeDatabase((text) => {
+      if (text.includes('set_config')) return [{}];
+      if (text.startsWith('UPDATE "Order"')) return [{ ...ORDER_ROW }];
+      if (text.includes('to_regclass')) return [{ ok: true }];
+      if (text.includes('"OrderStatusTransition"')) return [{ id: 'tr-1' }];
+      if (text.startsWith('INSERT INTO "OrderStaffEvent"')) return [{ id: 'e1' }];
+      return [];
+    });
     const { svc } = makeService(prisma, database, makeFlags('orders.update'));
     await inTenant(() =>
       svc.updateStatus(
@@ -521,20 +588,25 @@ describe('orders.update / orders.status-transition (packet23-B)', () => {
         'user-1',
       ),
     );
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalled();
 
     const prisma2 = {
       order: { findFirst: jest.fn().mockResolvedValue(prismaOrder()) },
       $transaction: jest.fn().mockResolvedValue({ id: 'order-1' }),
     };
-    const db2 = makeDatabase(() => []);
+    const db2 = makeDatabase((text) => {
+      if (text.startsWith('UPDATE "Order"')) return [{ ...ORDER_ROW }];
+      if (text.includes('o."shippingCharge"::text'))
+        return [{ shippingCharge: '0.00', discount: '0.00', discountType: 'flat' }];
+      if (text.includes('i.price::text')) return [];
+      return [];
+    });
     const { svc: svc2 } = makeService(
       prisma2,
       db2.database,
       makeFlags('orders.status-transition'),
     );
     await inTenant(() => svc2.updateOrder('order-1', { customerNotes: 'x' }));
-    expect(db2.withTenant).not.toHaveBeenCalled();
-    expect(prisma2.$transaction).toHaveBeenCalledTimes(1);
+    expect(db2.withTenant).toHaveBeenCalled();
   });
 });

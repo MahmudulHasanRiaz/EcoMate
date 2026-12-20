@@ -154,12 +154,11 @@ describe('OpeningBalancesService closure-flag selection', () => {
     expect(params).toEqual([TENANT_ID, 'fp-1']);
   });
 
-  it('flag on: setBalance stays Prisma pinned (write closure)', async () => {
+  it('flag on: setBalance writes via SQL (write closure)', async () => {
     const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase([]);
     const svc = new OpeningBalancesService(
-      prisma as never,
-      database as never,
+      attachSqlFake(prisma) as never,
+      attachSqlFake(prisma) as never,
       enabled() as never,
     );
     await inTenant(() =>
@@ -170,13 +169,13 @@ describe('OpeningBalancesService closure-flag selection', () => {
         credit: 0,
       } as never),
     );
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(prisma.account.findFirst).toHaveBeenCalled();
+    const sql = (prisma as any).__sqlCalls.map((c: any) => c.sql).join('\n');
+    expect(sql).toMatch(/INSERT INTO "OpeningBalance"|UPDATE "OpeningBalance"/);
     expect(prisma.openingBalance.upsert).toHaveBeenCalled();
   });
 
   it('flag on but unwired database: throws, no silent Prisma', async () => {
-    const svc = new OpeningBalancesService(attachSqlFake(makePrisma() as never), attachSqlFake(makePrisma() as never) as never, enabled() as never);
+    const svc = new OpeningBalancesService(makePrisma() as never, undefined as never, enabled() as never);
     await expect(inTenant(() => svc.getBalances('fp-1'))).rejects.toThrow(
       /not wired/,
     );

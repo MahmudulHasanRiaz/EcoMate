@@ -99,50 +99,62 @@ describe('OrdersService.bulkAssign (Slice C)', () => {
 
 describe('OrdersService.backfillViewTokens (Slice C)', () => {
   const stub = () => ({}) as any;
+  const TENANT = '11111111-1111-4111-8111-111111111111';
 
-  function buildService(prisma: any) {
-    return new OrdersService(attachSqlFake(prisma), stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(), undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, attachSqlFake(prisma) as never);
+  // SQL-only path: queue-style fake DatabaseService. (attachSqlFake's
+  // store merge re-serves the 500 updated rows on every batch read,
+  // so the bounded-batch loop never terminates against it.)
+  function buildService(handler: (sql: string, params: any[]) => any[]) {
+    const calls: { sql: string; params: any[] }[] = [];
+    const database = {
+      withTenant: async (_t: string, fn: any) =>
+        fn({
+          query: async (sql: string, params: any[] = []) => {
+            calls.push({ sql, params });
+            return handler(sql, params);
+          },
+        }),
+      withPlatform: async (fn: any) => fn({ query: async () => [] }),
+      withLookup: async (fn: any) => fn({ query: async () => [] }),
+      withSystemLookup: async (fn: any) => fn({ query: async () => [] }),
+    };
+    const prisma: any = { order: { findMany: jest.fn(), update: jest.fn() } };
+    const service = new OrdersService(attachSqlFake(prisma), stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(), stub(), undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, database as never);
+    return { service, calls };
   }
 
   it('walks token-less orders in bounded batches instead of one unbounded read', async () => {
     const firstBatch = Array.from({ length: 500 }, (_, i) => ({ id: `o${i}` }));
-    const prisma: any = {
-      order: {
-        findMany: jest
-          .fn()
-          .mockResolvedValueOnce(firstBatch)
-          .mockResolvedValueOnce([{ id: 'o500' }]),
-        update: jest.fn(async () => ({})),
-      },
-    };
-    const service = buildService(prisma);
+    let selects = 0;
+    const { service, calls } = buildService((sql, params) => {
+      if (sql.includes('"viewToken" IS NULL')) {
+        selects += 1;
+        return selects === 1 ? firstBatch : [{ id: 'o500' }];
+      }
+      if (sql.startsWith('UPDATE "Order"')) return [{ id: params[1] }];
+      return [];
+    });
 
     const res = await service.backfillViewTokens();
 
     expect(res).toEqual({ updated: 501, total: 501 });
-    expect(prisma.order.findMany).toHaveBeenCalledTimes(2);
-    // First call: no cursor, bounded take. Second call: resumes after the last id.
-    expect(prisma.order.findMany).toHaveBeenNthCalledWith(1, expect.objectContaining({
-      where: { viewToken: null },
-      orderBy: { id: 'asc' },
-      take: 500,
-    }));
-    expect(prisma.order.findMany).toHaveBeenNthCalledWith(2, expect.objectContaining({
-      where: { viewToken: null, id: { gt: 'o499' } },
-      take: 500,
-    }));
-    expect(prisma.order.update).toHaveBeenCalledTimes(501);
-    const token = (prisma.order.update.mock.calls[0][0] as any).data.viewToken;
-    expect(token).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    const selectCalls = calls.filter((c) => c.sql.includes('"viewToken" IS NULL'));
+    expect(selectCalls).toHaveLength(2);
+    // First call: no cursor, bounded take. Second: resumes after last id.
+    expect(selectCalls[0].sql).toContain('ORDER BY o.id ASC LIMIT $3');
+    expect(selectCalls[0].params).toEqual([TENANT, null, 500]);
+    expect(selectCalls[1].params).toEqual([TENANT, 'o499', 500]);
+    const updates = calls.filter((c) => c.sql.startsWith('UPDATE "Order"'));
+    expect(updates).toHaveLength(501);
+    expect(updates[0].params[2]).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+    );
   });
 
   it('returns zero when nothing needs a token', async () => {
-    const prisma: any = {
-      order: { findMany: jest.fn(async () => []), update: jest.fn() },
-    };
-    const service = buildService(prisma);
+    const { service, calls } = buildService(() => []);
 
     await expect(service.backfillViewTokens()).resolves.toEqual({ updated: 0, total: 0 });
-    expect(prisma.order.update).not.toHaveBeenCalled();
+    expect(calls.filter((c) => c.sql.startsWith('UPDATE'))).toHaveLength(0);
   });
 });

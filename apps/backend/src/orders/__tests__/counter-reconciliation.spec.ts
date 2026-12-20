@@ -90,18 +90,20 @@ describe('Counter split — contract (P1.4)', () => {
   });
 
   it.each([
-    ['orders/orders.service.ts', 'ORD'],
-    ['checkout-leads/checkout-leads.service.ts', 'ORD'],
-    ['pos/pos-orders.service.ts', 'POS'],
-    ['exchange/exchange.service.ts', 'Ex'],
-    ['accounting/accounting.service.ts', 'JE'],
+    ['orders/orders-create-drizzle.repository.ts', 'ORD'],
+    ['checkout-leads/checkout-leads-convert-drizzle.repository.ts', 'ORD'],
+    ['pos/pos-sale-drizzle.repository.ts', 'POS'],
+    ['exchange/exchange-drizzle.repository.ts', 'Ex'],
+    ['accounting/accounting-drizzle.repository.ts', 'JE'],
     ['expenses/expenses.service.ts', 'EXP-JE'],
     ['employees/employees.service.ts', 'EMP'],
   ])('%s mints from the %s family via the composite key', (file, family) => {
     const src = root('src', file);
-    expect(src).toContain('date_family:');
-    expect(src).toContain(`family: '${family}'`);
-    // No mint call site may use the bare shared date key any more.
+    expect(src).toContain(`'${family}'`);
+    expect(
+      src.includes('ON CONFLICT (tenant_id, date, family)') ||
+        src.includes(`family: '${family}'`),
+    ).toBe(true);
     expect(src).not.toMatch(/orderCounter\.upsert\(\{\s*where:\s*\{\s*date:/);
   });
 
@@ -113,7 +115,7 @@ describe('Counter split — contract (P1.4)', () => {
       'courier-settlement/courier-settlement-import.service.ts',
     );
     expect(cs).toContain('CS${dateStr}');
-    expect(cs).toContain('date_family:');
+    expect(cs).toContain('tenantId_date_family:');
   });
 
   it('returns keep their own ReturnCounter (untouched by the split)', () => {

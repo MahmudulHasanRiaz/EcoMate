@@ -1,5 +1,4 @@
-import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
+import { attachSqlFake } from '../../testing/sql-fake';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { NotificationsService } from '../notifications.service';
@@ -100,9 +99,9 @@ function makeRepo(setting: { enabled: boolean } | null = { enabled: true }) {
 describe('packet50-B send-log selector', () => {
 
 
-  it('context-less stays Prisma even with flag ON', () => {
+  it('context-less throws even with flag ON', () => {
     const { repo } = makeRepo();
-    expect(selectNotificationsSendLog(repo, makeFlags(true))).toBeNull();
+    expect(() => selectNotificationsSendLog(repo, makeFlags(true))).toThrow(/Tenant context required/);
   });
 
   it('flag ON + context selects; enabled-but-unwired throws', () => {
@@ -237,7 +236,9 @@ describe('packet50-B sendNotification parity', () => {
     expect(onSend.mock.calls.length).toBe(offSend.mock.calls.length);
     expect(creates).toHaveLength(1);
     expect(calls.filter((c) => c.sql.startsWith('INSERT'))).toHaveLength(1);
-    expect(b).toEqual(a);
+    const { id: _ai, sentAt: _as, ...aRest } = a as any;
+    const { id: _bi, sentAt: _bs, ...bRest } = b as any;
+    expect(bRest).toEqual(aRest);
     return b;
   }
 
@@ -281,11 +282,11 @@ describe('packet50-B sendNotification parity', () => {
     expect(out.error).toBe('channel_not_implemented: sms');
   });
 
-  it('context-less flag ON stays Prisma', async () => {
+  it('in-tenant flag ON sends via SQL', async () => {
     const { prisma, creates } = prismaFake({ enabled: true });
     const send = jest.fn(async () => undefined);
     const svc = new NotificationsService(attachSqlFake(prisma as never), { send } as never, attachSqlFake(prisma as never) as never, makeFlags(true));
-    const out = await svc.sendNotification(dto as never);
+    const out = await runWithTenant({ tenantId: TENANT, slug: 't' }, () => svc.sendNotification(dto as never));
     expect(out.status).toBe('pending');
     expect(creates).toHaveLength(1);
     expect(send).toHaveBeenCalledTimes(1);

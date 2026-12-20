@@ -121,9 +121,9 @@ describe('order-status-transition writer', () => {
         'refunds/refunds.service.ts',
         'returns/returns.service.ts',
         'rtn/rtn.service.ts',
-        'exchange/exchange.service.ts',
-        'checkout-leads/checkout-leads.service.ts', // create
-        'pos/pos-orders.service.ts', // create
+        'exchange/exchange-create-drizzle.repository.ts', // create (SQL)
+        'checkout-leads/checkout-leads-convert-drizzle.repository.ts', // create (SQL)
+        'pos/pos-sale-drizzle.repository.ts', // create (SQL)
         'import/order-import.service.ts', // create
       ];
       for (const rel of knownWriters) {

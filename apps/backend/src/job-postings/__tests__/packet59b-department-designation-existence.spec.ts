@@ -1,8 +1,7 @@
-import { installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { JobPostingsService } from '../job-postings.service';
+import { JobPostingsDrizzleRepository } from '../job-postings-drizzle.repository';
 import {
   JobPostingsDepartmentDesignationExistenceDrizzleRepository,
   selectJobPostingsDepartmentDesignationExistence,
@@ -135,14 +134,14 @@ const outcome = async (p: Promise<void>): Promise<string> => {
 describe('packet59-B department-designation-existence selector', () => {
 
 
-  it('context-less stays Prisma even with flag ON', () => {
+  it('context-less throws even with flag ON', () => {
     const { database } = makeDatabase();
     const repo = new JobPostingsDepartmentDesignationExistenceDrizzleRepository(
       database as never,
     );
-    expect(
+    expect(() =>
       selectJobPostingsDepartmentDesignationExistence(flags(true), repo),
-    ).toBeNull();
+    ).toThrow(/Tenant context required/);
   });
 
   it('flag ON + context selects; enabled-but-unwired throws', () => {
@@ -218,6 +217,17 @@ describe('packet59-B department-designation-existence SQL shape', () => {
 });
 
 describe('packet59-B assertDepartmentAndDesignation parity', () => {
+  // Gate now lives in JobPostingsDrizzleRepository.create/update tx.
+  const runGate = async (deptId: any, desId: any) => {
+    const { database, calls } = makeDatabase();
+    const repo = new JobPostingsDrizzleRepository(database as never);
+    const gate = (repo as never as { assertDepartmentAndDesignation: Function })
+      .assertDepartmentAndDesignation.bind(repo);
+    const result = await outcome(
+      database.withTenant(TENANT, (tx: any) => gate(tx, TENANT, deptId, desId)),
+    );
+    return { result, calls };
+  };
   it.each([
     ['dept-1', 'des-1', 'ok', 2],
     ['ghost', 'des-1', 'err:Department not found', 1],
@@ -230,52 +240,25 @@ describe('packet59-B assertDepartmentAndDesignation parity', () => {
   ] as const)(
     'dept=%s des=%s -> %s (queries=%s, short-circuit parity)',
     async (deptId, desId, expected, queryCount) => {
-      const { prisma, deptFindFirst, desFindFirst } = prismaFake();
-      const off = service(prisma, undefined, false);
-      const a = await outcome(inTenant(() => assertGate(off, deptId, desId)));
-      expect(a).toBe(expected);
-      expect(
-        deptFindFirst.mock.calls.length + desFindFirst.mock.calls.length,
-      ).toBe(queryCount);
-      if (deptId)
-        expect(deptFindFirst).toHaveBeenCalledWith({
-          where: { id: deptId },
-          select: { id: true },
-        });
-
-      const { database, calls } = makeDatabase();
-      const on = service(boomPrisma, database, true);
-      const b = await outcome(inTenant(() => assertGate(on, deptId, desId)));
-      expect(b).toBe(a);
+      const { result, calls } = await runGate(deptId, desId);
+      expect(result).toBe(expected);
       expect(calls).toHaveLength(queryCount);
       for (const call of calls) expect(call.params?.[0]).toBe(TENANT);
     },
   );
 
-  it('context-less flag ON stays Prisma', async () => {
-    const { prisma, deptFindFirst, desFindFirst } = prismaFake();
-    const svc = service(prisma, undefined, true);
-    await expect(assertGate(svc, 'dept-1', 'des-1')).resolves.toBeUndefined();
-    expect(deptFindFirst).toHaveBeenCalledTimes(1);
-    expect(desFindFirst).toHaveBeenCalledTimes(1);
-  });
-
   it('flag ON in context but unwired throws, Prisma untouched', async () => {
     const { prisma, deptFindFirst } = prismaFake();
     const svc = service(prisma, undefined, true);
-    await expect(inTenant(() => assertGate(svc, 'dept-1'))).rejects.toThrow(
-      /job-postings\.department-designation-existence.*not wired/,
-    );
+    await expect(
+      inTenant(() => svc.create({ title: 'X', departmentId: 'dept-1' } as never)),
+    ).rejects.toThrow(/not wired/);
     expect(deptFindFirst).not.toHaveBeenCalled();
   });
 
-  it('id-less gate is a no-op even flag ON unwired in context', async () => {
-    const { prisma, deptFindFirst, desFindFirst } = prismaFake();
-    const svc = service(prisma, undefined, true);
-    await expect(
-      inTenant(() => assertGate(svc, undefined, null)),
-    ).resolves.toBeUndefined();
-    expect(deptFindFirst).not.toHaveBeenCalled();
-    expect(desFindFirst).not.toHaveBeenCalled();
+  it('id-less gate is a no-op', async () => {
+    const { result, calls } = await runGate(undefined, null);
+    expect(result).toBe('ok');
+    expect(calls).toHaveLength(0);
   });
 });

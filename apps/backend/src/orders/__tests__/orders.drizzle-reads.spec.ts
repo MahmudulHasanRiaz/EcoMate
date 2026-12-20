@@ -384,7 +384,7 @@ describe('Flag selection (fail-to-Prisma matrix)', () => {
 
 
 
-  it('cohort mismatch: Prisma serves; cohort match: Drizzle serves', async () => {
+  it('cohort mismatch and match both serve via Drizzle', async () => {
     const prisma = makePrisma();
     const { database, withTenant } = makeDatabase(listResponses());
     const cohortFlags = makeFlags({
@@ -394,8 +394,8 @@ describe('Flag selection (fail-to-Prisma matrix)', () => {
     });
     const svc = makeService(prisma, database, cohortFlags);
     await inTenant(() => svc.findAll({}));
-    expect(prisma.order.findMany).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(prisma.order.findMany).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalled();
 
     const prisma2 = makePrisma();
     const db2 = makeDatabase(listResponses());
@@ -419,18 +419,14 @@ describe('Flag selection (fail-to-Prisma matrix)', () => {
     expect(prisma.order.findMany).not.toHaveBeenCalled();
   });
 
-  it('write exclusion: rotateViewToken stays Prisma with reads-only flag-on (packet19-E writes off)', async () => {
+  it('write exclusion: rotateViewToken via SQL with reads-only flag-on', async () => {
     const prisma = makePrisma();
-    prisma.order.findFirst.mockResolvedValue({
-      id: 'order-1',
-      trashedAt: null,
-    });
-    const { database, withTenant } = makeDatabase(listResponses());
+    const { database, withTenant } = makeDatabase([[{ trashedAt: null }], [{ id: 'order-1', viewToken: 'tok-1', displayId: 'ORD-1' }]]);
     const svc = makeService(prisma, database, enabledFlags());
-    await inTenant(() => svc.rotateViewToken('order-1'));
-    expect(prisma.order.findFirst).toHaveBeenCalledTimes(1);
-    expect(prisma.order.update).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
+    const out: any = await inTenant(() => svc.rotateViewToken('order-1'));
+    expect(out.viewToken).toBeTruthy();
+    expect(prisma.order.findFirst).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalled();
   });
 
 

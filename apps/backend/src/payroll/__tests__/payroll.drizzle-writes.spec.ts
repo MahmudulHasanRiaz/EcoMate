@@ -152,13 +152,13 @@ describe('payroll.writes packet20f', () => {
     expect(prisma.payslip.findFirst).not.toHaveBeenCalled();
   });
 
-  it('flag on approved/cancelled: pinned Prisma (expense leg)', async () => {
+  it('flag on approved/cancelled: SQL tx (expense leg)', async () => {
     const prisma = makePrisma();
     const compensation = {
       postCompensationExpense: jest.fn(),
       reverseCompensationExpense: jest.fn(),
     };
-    const { database, withTenant } = makeDatabase('reviewed');
+    const { database, withTenant, calls } = makeDatabase('reviewed');
     const svc = new PayrollService(
       prisma as never,
       compensation as never,
@@ -166,8 +166,9 @@ describe('payroll.writes packet20f', () => {
       enabled(),
     );
     await inTenant(() => svc.setStatus('ps-1', 'approved', 'u1'));
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(prisma.$transaction).toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(calls.some((c) => c.text.startsWith('UPDATE'))).toBe(true);
   });
 
   it('guard errors exact: missing + wrong status', async () => {

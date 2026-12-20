@@ -403,13 +403,13 @@ describe('PosAnalyticsService', () => {
   describe('display fallbacks', () => {
     it('uses Walk-in and Unknown fallbacks without dropping totals', async () => {
       mockOrders([
-        orderRow({ id: 'w', posSession: { cashierId: 'cash-Z', cashier: null } }),
+        orderRow({ id: 'w', name: null, cust__name: null, posSession: { cashierId: 'cash-Z', cashier: null } }),
       ]);
       const res = await svc.getTransactions(req());
       expect(res.data[0].customerName).toBe('Walk-in');
       expect(res.data[0].staffName).toBe('Unknown');
       (prisma.order.findMany as jest.Mock).mockResolvedValueOnce([
-        orderRow({ id: 'w', posSession: { cashierId: 'cash-Z', cashier: null } }),
+        orderRow({ id: 'w', name: null, cust__name: null, posSession: { cashierId: 'cash-Z', cashier: null } }),
       ]).mockResolvedValue([]);
       const over = await svc.getOverview(req());
       expect(over.data.netSales).toBe(1000);

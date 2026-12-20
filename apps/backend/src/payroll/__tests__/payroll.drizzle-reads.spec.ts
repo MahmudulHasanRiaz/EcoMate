@@ -117,7 +117,7 @@ describe('payroll.reads selection', () => {
   });
 
   it('enabled but unwired: throws', async () => {
-    const svc = new PayrollService(attachSqlFake({} as never), {} as never, attachSqlFake({} as never) as never, enabled());
+    const svc = new PayrollService({} as never, {} as never, undefined as never, enabled());
     await expect(inTenant(() => svc.getPayments('ps-1'))).rejects.toThrow(
       /not wired/,
     );

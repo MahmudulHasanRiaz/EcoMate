@@ -48,6 +48,11 @@ describe('PosOrdersService', () => {
     name: 'Test Product',
     basePrice: 1000,
     salePrice: null,
+    manageStock: true,
+    availabilityMode: 'MANAGED_STOCK',
+    stock: 100,
+    managedStockQuantity: 100,
+    reservedStock: 0,
   };
 
   const mockVariant = {
@@ -56,7 +61,14 @@ describe('PosOrdersService', () => {
     price: 1500,
     salePrice: null,
     productId: 'prod-1',
-    product: { id: 'prod-1', isActive: true, name: 'Test Product' },
+    stock: 100,
+    managedStockQuantity: 100,
+    reservedStock: 0,
+    prodIsActive: true,
+    prodName: 'Test Product',
+    prodMode: 'MANAGED_STOCK',
+    prodManageStock: true,
+    product: { id: 'prod-1', isActive: true, name: 'Test Product', manageStock: true, availabilityMode: 'MANAGED_STOCK' },
   };
 
   const mockOrder = {
@@ -1113,8 +1125,9 @@ describe('PosOrdersService', () => {
       (prisma.productVariant.findMany as jest.Mock).mockResolvedValue([]);
       (prisma.combo.findMany as jest.Mock).mockResolvedValue([]);
       (prisma.orderStatus.findFirst as jest.Mock).mockResolvedValue(mockStatus);
-      (prisma.order.create as jest.Mock).mockResolvedValue(mockOrder);
-      (prisma.order.findFirst as jest.Mock).mockResolvedValue(mockOrder);
+      (prisma.order.create as jest.Mock).mockResolvedValue({ ...mockOrder, displayId: `POS-${dateStr}-0001` });
+      (prisma.order.findFirst as jest.Mock).mockResolvedValue({ ...mockOrder, displayId: `POS-${dateStr}-0001` });
+      (prisma.orderCounter.upsert as jest.Mock).mockResolvedValue({ date: dateStr, seq: 1 });
 
       const result = await service.create(
         { items: [{ productId: 'prod-1', quantity: 1, price: 1000 }] },
