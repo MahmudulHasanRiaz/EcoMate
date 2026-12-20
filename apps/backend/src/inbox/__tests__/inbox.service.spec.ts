@@ -1,3 +1,4 @@
+import { attachSqlFake, installTenantContext } from './sql-fake';
 import {
   BadRequestException,
   ConflictException,
@@ -163,21 +164,24 @@ function makeService(
     sendEnqueue?: unknown;
   } = {},
 ) {
+  (prisma as any).user = (prisma as any).userProfile;
   return {
     prisma,
-    svc: new InboxService(
-      prisma as never,
+    svc: new InboxService( attachSqlFake(prisma as never) as never,
       extras.channels as never,
       extras.events as never,
       extras.sendQueue as never,
       undefined,
-      extras.sendEnqueue as never,
-    ),
+      extras.sendEnqueue as never),
   };
 }
 
 const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT, slug: 'test' }, fn);
+
+const sqlCalls = (prisma: any) => prisma.__sqlCalls as Array<{ sql: string; params: unknown[] }>;
+
+installTenantContext(TENANT);
 
 describe('InboxService channels', () => {
   it('lists all five channels as NOT_CONFIGURED when nothing is connected', async () => {
@@ -195,9 +199,11 @@ describe('InboxService channels', () => {
       expect(c.isConnected).toBe(false);
       expect(c).not.toHaveProperty('credentialRef');
     }
-    expect(prisma.inboxChannelConnection.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { tenantId: TENANT } }),
-    );
+    expect(
+      sqlCalls(prisma).some(
+        (c) => c.sql.includes('FROM "InboxChannelConnection"') && c.params[0] === TENANT,
+      ),
+    ).toBe(true);
   });
 
   it('reflects a real connection row and never exposes credentialRef', async () => {
@@ -284,18 +290,17 @@ describe('InboxService conversations', () => {
         limit: 2,
       }),
     );
-    const arg = prisma.inboxConversation.findMany.mock.calls[0][0];
-    expect(arg.where.tenantId).toBe(TENANT);
-    expect(arg.where.channel).toBe('WHATSAPP');
-    expect(arg.where.status).toBe('OPEN');
-    expect(arg.where.assignedToUserId).toBeNull();
-    expect(arg.where.OR).toEqual(
-      expect.arrayContaining([
-        { customerName: { contains: 'ayesha', mode: 'insensitive' } },
-        { customerPhone: { contains: 'ayesha' } },
-      ]),
-    );
-    expect(arg.take).toBe(3); // limit + 1 for nextCursor detection
+    const listCall = sqlCalls(prisma).find(
+      (c) => c.sql.includes('FROM "InboxConversation" c') && /LIMIT \$\d+/.test(c.sql),
+    )!;
+    expect(listCall.params[0]).toBe(TENANT);
+    expect(listCall.params).toContain('WHATSAPP');
+    expect(listCall.params).toContain('OPEN');
+    expect(listCall.sql).toContain('c."assignedToUserId" IS NULL');
+    expect(listCall.sql).toContain('c."customerName" ILIKE');
+    expect(listCall.sql).toContain('c."customerPhone" LIKE');
+    expect(listCall.params).toContain('%ayesha%');
+    expect(listCall.params[listCall.params.length - 1]).toBe(3); // limit + 1
     expect(result.data).toHaveLength(2);
     expect(result.nextCursor).toBeTruthy();
     // Response-time badge: ONE SQL aggregate for the page (no 2000-row
@@ -303,12 +308,11 @@ describe('InboxService conversations', () => {
     // aggregate returns no row for a conversation.
     expect(prisma.inboxMessage.findMany).not.toHaveBeenCalled();
     expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
-    const [statsQuery] = prisma.$queryRaw.mock.calls[0];
-    // Prisma.join(ids), then tenant, then now as bound values.
-    expect(statsQuery.values.slice(0, 2)).toEqual(['conv-1', 'conv-2']);
-    expect(statsQuery.values[2]).toBe(TENANT);
-    expect(statsQuery.sql).toContain('tenant_id = ?::uuid');
-    expect(statsQuery.sql).toContain('LIMIT 2000');
+    const [statsSql, statsTenant, statsIds] = prisma.$queryRaw.mock.calls[0];
+    expect(statsTenant).toBe(TENANT);
+    expect(statsIds).toEqual(['conv-1', 'conv-2']);
+    expect(statsSql).toContain('tenant_id = $1::uuid');
+    expect(statsSql).toContain('LIMIT 2000');
     expect(result.data[0].responseTime).toBeNull();
     expect(result.data[1].responseTime).toBeNull();
 
@@ -317,9 +321,12 @@ describe('InboxService conversations', () => {
     await inTenant(() =>
       svc.listConversations({ cursor: result.nextCursor as string }),
     );
-    const cursorArg = prisma.inboxConversation.findMany.mock.calls[1][0];
-    expect(cursorArg.where.tenantId).toBe(TENANT);
-    expect(cursorArg.where.AND[0].OR).toHaveLength(2);
+    const cursorCall = sqlCalls(prisma).filter(
+      (c) => c.sql.includes('FROM "InboxConversation" c') && /LIMIT \$\d+/.test(c.sql),
+    )[1];
+    expect(cursorCall.params[0]).toBe(TENANT);
+    expect(cursorCall.sql).toContain('c."updatedAt" <');
+    expect(cursorCall.sql).toContain('c.id <');
   });
 
   it('maps response-time aggregate rows onto list rows (waiting + no-reply stay exact)', async () => {
@@ -392,18 +399,19 @@ describe('InboxService conversations', () => {
     await expect(inTenant(() => svc.getConversation('conv-x'))).rejects.toThrow(
       NotFoundException,
     );
-    expect(prisma.inboxConversation.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { tenantId: TENANT, id: 'conv-x' } }),
-    );
+    expect(
+      sqlCalls(prisma).some(
+        (c) => c.sql.includes('FROM "InboxConversation"') && c.params.includes(TENANT) && c.params.includes('conv-x'),
+      ),
+    ).toBe(true);
     // A different tenant context scopes to that tenant, never TENANT.
     await runWithTenant({ tenantId: OTHER_TENANT, slug: 'other' }, () =>
       expect(svc.getConversation('conv-x')).rejects.toThrow(NotFoundException),
     );
-    expect(prisma.inboxConversation.findFirst).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        where: { tenantId: OTHER_TENANT, id: 'conv-x' },
-      }),
+    const convCalls = sqlCalls(prisma).filter(
+      (c) => c.sql.includes('FROM "InboxConversation"') && c.params.includes('conv-x'),
     );
+    expect(convCalls[convCalls.length - 1].params).toContain(OTHER_TENANT);
   });
 
   it('updateConversation resolves with resolvedAt and rejects empty updates', async () => {
@@ -459,8 +467,12 @@ describe('InboxService messages', () => {
     };
     prisma.inboxConversation.findMany.mockResolvedValue([row]);
     const list: any = await inTenant(() => svc.listConversations({}));
-    const arg = prisma.inboxConversation.findMany.mock.calls[0][0];
-    expect(arg.where).toEqual({ tenantId: TENANT });
+    const listCall = sqlCalls(prisma).find(
+      (c) => c.sql.includes('FROM "InboxConversation" c') && /LIMIT \$\d+/.test(c.sql),
+    )!;
+    expect(listCall.params[0]).toBe(TENANT);
+    expect(listCall.sql).not.toContain('conn.status =');
+    expect(listCall.sql).not.toContain('c.status =');
     expect(list.data[0].connectionStatus).toBe('DISCONNECTED');
     expect(list.data[0].connectionExternalAccountId).toBe('page-1');
     prisma.inboxConversation.findFirst.mockResolvedValue(row);
@@ -558,13 +570,13 @@ describe('InboxService messages', () => {
     prisma.inboxChannelConnection.findFirst.mockResolvedValue({
       status: 'CONNECTED',
     });
-    await inTenant(() =>
+    const posted: any = await inTenant(() =>
       svc.postMessage('conv-1', { direction: 'OUTBOUND', body: 'Hello' }, 'user-1'),
     );
     expect(sendQueue.add).toHaveBeenCalledWith(
       'send',
-      { tenantId: TENANT, messageId: 'msg-1' },
-      expect.objectContaining({ jobId: 'inbox-send-msg-1', attempts: 5 }),
+      { tenantId: TENANT, messageId: posted.id },
+      expect.objectContaining({ jobId: `inbox-send-${posted.id}`, attempts: 5 }),
     );
     expect(sendEnqueue.enqueueGoSend).not.toHaveBeenCalled();
   });
@@ -583,12 +595,12 @@ describe('InboxService messages', () => {
     prisma.inboxChannelConnection.findFirst.mockResolvedValue({
       status: 'CONNECTED',
     });
-    await inTenant(() =>
+    const posted: any = await inTenant(() =>
       svc.postMessage('conv-1', { direction: 'OUTBOUND', body: 'Hello' }, 'user-1'),
     );
     expect(sendEnqueue.enqueueGoSend).toHaveBeenCalledWith({
       tenantId: TENANT,
-      messageId: 'msg-1',
+      messageId: posted.id,
       userId: 'user-1',
     });
     expect(sendQueue.add).not.toHaveBeenCalled();
@@ -681,25 +693,18 @@ describe('InboxService customer summary + overview + performance', () => {
     const result = await inTenant(() => svc.getConversation('conv-1'));
     // Phone matched on all stored forms; orders matched by customerId
     // OR any order phone column in any stored form.
-    expect(prisma.customerProfile.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: {
-          tenantId: TENANT,
-          phone: { in: ['+8801711111111', '8801711111111', '01711111111'] },
-        },
-      }),
-    );
-    expect(prisma.order.groupBy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          tenantId: TENANT,
-          OR: expect.arrayContaining([
-            { customerId: 'cust-1' },
-            { guestPhone: { in: ['+8801711111111', '8801711111111', '01711111111'] } },
-          ]),
-        }),
-      }),
-    );
+    const variants = ['+8801711111111', '8801711111111', '01711111111'];
+    expect(
+      sqlCalls(prisma).some(
+        (c) => c.sql.includes('FROM "CustomerProfile"') && JSON.stringify(c.params).includes(JSON.stringify(variants)),
+      ),
+    ).toBe(true);
+    const groupCall = sqlCalls(prisma).find(
+      (c) => c.sql.includes('FROM "Order"') && c.sql.includes('GROUP BY'),
+    )!;
+    expect(groupCall.sql).toContain('"guestPhone" = ANY');
+    expect(groupCall.params).toContain('cust-1');
+    expect(JSON.stringify(groupCall.params)).toContain(JSON.stringify(variants));
     const summary = result.customerSummary;
     expect(summary.matched).toBe(true);
     expect(summary.totalOrders).toBe(6);
@@ -789,11 +794,11 @@ describe('InboxService customer summary + overview + performance', () => {
         firstResponseSampleSize: 2,
       },
     ]);
-    expect(prisma.userProfile.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { tenantId: TENANT, id: { in: ['user-1'] } },
-      }),
-    );
+    expect(
+      sqlCalls(prisma).some(
+        (c) => c.sql.includes('FROM "User"') && JSON.stringify(c.params).includes('"user-1"'),
+      ),
+    ).toBe(true);
     // No unbounded conversation read: one grouped aggregate instead.
     expect(prisma.inboxConversation.findMany).not.toHaveBeenCalled();
     expect(prisma.$queryRawUnsafe).toHaveBeenCalledTimes(1);
@@ -869,18 +874,23 @@ describe('InboxService entity/account filters + queues + bulk', () => {
     const result = await inTenant(() =>
       svc.listConversations({ salesChannelEntityId: 'ent-9' }),
     );
-    const arg = prisma.inboxConversation.findMany.mock.calls[0][0];
-    expect(arg.where.tenantId).toBe(TENANT);
-    expect(arg.where.channel).toBe('MESSENGER');
-    expect(arg.where.connection).toEqual({ salesChannelEntityId: 'ent-9' });
+    const listCall = sqlCalls(prisma).find(
+      (c) => c.sql.includes('FROM "InboxConversation" c') && /LIMIT \$\d+/.test(c.sql),
+    )!;
+    expect(listCall.params[0]).toBe(TENANT);
+    expect(listCall.params).toContain('MESSENGER');
+    expect(listCall.sql).toContain('"salesChannelEntityId" =');
+    expect(listCall.params).toContain('ent-9');
     expect(result.total).toBe(1);
     expect(result.data[0].salesChannelEntityName).toBe('Page One');
     expect(result.data[0].accountName).toBe('Page One');
     expect(result.data[0].waitingMinutes).toBeGreaterThanOrEqual(89);
     expect(result.data[0].priority).toBe('urgent');
-    expect(prisma.salesChannelEntity.findFirst).toHaveBeenCalledWith({
-      where: { tenantId: TENANT, id: 'ent-9' },
-    });
+    expect(
+      sqlCalls(prisma).some(
+        (c) => c.sql.includes('FROM "SalesChannelEntity"') && c.params.includes(TENANT) && c.params.includes('ent-9'),
+      ),
+    ).toBe(true);
   });
 
   it('rejects channel/entity mismatch and unknown entity (tenant isolation)', async () => {
@@ -905,24 +915,30 @@ describe('InboxService entity/account filters + queues + bulk', () => {
       activityTo: '2026-12-06', orderState: 'no_orders',
       customerState: 'unmatched', sort: 'waiting',
     }));
-    const arg = prisma.inboxConversation.findMany.mock.calls[0][0];
-    expect(arg.where.status).toEqual({ in: ['OPEN', 'PENDING'] });
-    expect(arg.where.unreadCount).toEqual({ gt: 0 });
-    expect(arg.where.tags).toEqual({
-      some: { tag: { name: { equals: 'VIP', mode: 'insensitive' } } },
-    });
-    expect(arg.where.lastMessageAt.gte).toEqual(new Date('2026-12-01T00:00:00.000Z'));
-    expect(arg.where.lastMessageAt.lt).toEqual(new Date('2026-12-07T00:00:00.000Z'));
-    expect(arg.where.customerId).toBeNull();
-    expect(arg.where.AND[0].OR).toHaveLength(2);
-    expect(arg.orderBy).toEqual([{ updatedAt: 'asc' }, { id: 'asc' }]);
+    const listCalls = () =>
+      sqlCalls(prisma).filter(
+        (c) => c.sql.includes('FROM "InboxConversation" c') && /LIMIT \$\d+/.test(c.sql),
+      );
+    const arg = listCalls()[0];
+    expect(arg.sql).toContain('c.status IN');
+    expect(arg.params).toContain('OPEN');
+    expect(arg.params).toContain('PENDING');
+    expect(arg.sql).toContain('c."unreadCount" >');
+    expect(arg.sql).toContain('t.name ILIKE');
+    expect(arg.params).toContain('VIP');
+    expect(arg.params).toContain('2026-12-01T00:00:00.000Z');
+    expect(arg.params).toContain('2026-12-07T00:00:00.000Z');
+    expect(arg.sql).toContain('c."customerId" IS NULL');
+    expect(arg.sql).toContain('NOT EXISTS');
+    expect(arg.sql).toContain('ORDER BY c."updatedAt" ASC');
 
     await inTenant(() => svc.listConversations({
       assigned: 'me', currentUserId: 'user-7', sort: 'unread', unread: 'true',
     }));
-    const arg2 = prisma.inboxConversation.findMany.mock.calls[1][0];
-    expect(arg2.where.assignedToUserId).toBe('user-7');
-    expect(arg2.orderBy[0]).toEqual({ unreadCount: 'desc' });
+    const arg2 = listCalls()[1];
+    expect(arg2.sql).toContain('c."assignedToUserId" =');
+    expect(arg2.params).toContain('user-7');
+    expect(arg2.sql).toContain('ORDER BY c."unreadCount" DESC');
     await expect(inTenant(() =>
       svc.listConversations({ queue: 'mine' }),
     )).rejects.toThrow(BadRequestException);
@@ -990,10 +1006,12 @@ describe('InboxService phone-variant customer summary (Boss 2026-12-07)', () => 
 
     const result = await inTenant(() => svc.getConversation('conv-1'));
     // The guestPhone column must be searched in every stored form.
-    const groupByWhere = prisma.order.groupBy.mock.calls[0][0].where;
-    expect(JSON.stringify(groupByWhere)).toContain('guestPhone');
-    expect(JSON.stringify(groupByWhere)).toContain('01601701567');
-    expect(JSON.stringify(groupByWhere)).toContain('8801601701567');
+    const groupCall = sqlCalls(prisma).find(
+      (c) => c.sql.includes('FROM "Order"') && c.sql.includes('GROUP BY'),
+    )!;
+    expect(groupCall.sql).toContain('guestPhone');
+    expect(JSON.stringify(groupCall.params)).toContain('01601701567');
+    expect(JSON.stringify(groupCall.params)).toContain('8801601701567');
     const summary = result.customerSummary;
     expect(summary.matched).toBe(false);
     expect(summary.totalOrders).toBe(2);
@@ -1173,7 +1191,7 @@ describe('InboxService one-click collect', () => {
       { kind: 'email', value: 'Riaz@Example.com', messageId: 'm1' },
     );
     expect(prisma.customerProfile.update).toHaveBeenCalledWith({
-      where: { id: 'cust-1' },
+      where: { id: 'cust-1', tenantId: TENANT },
       data: { email: 'riaz@example.com' },
     });
     expect(channels.audit).toHaveBeenCalledWith(
@@ -1242,7 +1260,7 @@ describe('InboxService one-click collect', () => {
     });
     expect(birthday.value).toBe('1990-01-12');
     expect(prisma.customerProfile.update).toHaveBeenCalledWith({
-      where: { id: 'cust-1' },
+      where: { id: 'cust-1', tenantId: TENANT },
       data: { dateOfBirth: new Date('1990-01-12T00:00:00.000Z') },
     });
     const company = await collect(svc, {
@@ -1252,7 +1270,7 @@ describe('InboxService one-click collect', () => {
     });
     expect(company.duplicate).toBe(false);
     expect(prisma.customerProfile.update).toHaveBeenCalledWith({
-      where: { id: 'cust-1' },
+      where: { id: 'cust-1', tenantId: TENANT },
       data: { company: 'Panjabi Club' },
     });
     await expect(
@@ -1280,6 +1298,7 @@ describe('InboxService one-click collect', () => {
       amount: 2400,
       gatewayCode: 'bkash',
       status: 'PAID',
+      order: { id: 'o1', displayId: 'ORD-261207-0001' },
     });
     const payment = await collect(svc, { kind: 'payment', value: '9HX7K2M4QW', messageId: 'm1' });
     expect(payment.match).toEqual(

@@ -111,6 +111,11 @@ function flattenRow(input: Row): Row {
       }
     }
   }
+  const countAll = (input as Row)._count?._all;
+  if (typeof countAll === 'number') {
+    if (out.count === undefined) out.count = countAll;
+    if (out.total === undefined) out.total = countAll;
+  }
   if (out.tenantId === undefined && out.tenant_id !== undefined)
     out.tenantId = out.tenant_id;
   if (out.tenant_id === undefined && out.tenantId !== undefined)
@@ -212,6 +217,10 @@ export function makeSqlDatabase(prisma: any): any {
     for (const m of sql.matchAll(/\bAS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/gi)) {
       const alias = m[1];
       if (row[alias] !== undefined) continue;
+      const nestedKey = Object.keys(row).find(
+        (k) => k.endsWith(`__${alias}`) && row[k] !== undefined,
+      );
+      if (nestedKey) { row[alias] = row[nestedKey]; continue; }
       for (let i = 1; i < alias.length; i++) {
         if (!/[A-Z]/.test(alias[i])) continue;
         const prefix = alias.slice(0, i);
@@ -339,6 +348,10 @@ export function makeSqlDatabase(prisma: any): any {
   function whereObject(sql: string, params: unknown[]): Row {
     const where: Row = {};
     for (const [col, value] of equalities(sql, params)) where[col] = value;
+    for (const m of sql.matchAll(/"?([A-Za-z_][A-Za-z0-9_]*)"?\s*=\s*ANY\(\$(\d+)/g)) {
+      const values = params[Number(m[2]) - 1];
+      if (Array.isArray(values)) where[m[1]] = { in: values };
+    }
     return where;
   }
 
@@ -444,7 +457,7 @@ export function makeSqlDatabase(prisma: any): any {
     if (topAggregate && !/\bGROUP BY\b/i.test(sql)) {
       const row: Row = {};
       let handled = false;
-      if (d && isMock(d.aggregate)) {
+      if (d && isMock(d.aggregate) && /\b(sum|avg|min|max)\s*\(/i.test(sql)) {
         const value = await readFixture(d.aggregate, {
           where: whereObject(sql, params),
         });
@@ -459,7 +472,7 @@ export function makeSqlDatabase(prisma: any): any {
           }
         }
       }
-      if (d && isMock(d.count)) {
+      if (d && isMock(d.count) && /\bcount\s*\(/i.test(sql)) {
         const value = await readFixture(d.count, {
           where: whereObject(sql, params),
         });
@@ -531,6 +544,13 @@ export function makeSqlDatabase(prisma: any): any {
         : storeRows(table).length
           ? storeRows(table).map((r) => ({ ...r }))
           : (fixture ?? []);
+    // A just-inserted row read back by its generated id: the store
+    // row wins over a fixture configured for an earlier lookup.
+    const idEq = equalities(sql, params).find(([col]) => col === 'id');
+    if (idEq && !rows.some((r) => String(r.id) === String(idEq[1]))) {
+      const stored = storeRows(table).find((r) => String(r.id) === String(idEq[1]));
+      if (stored) rows = [{ ...stored }];
+    }
     if (!rows.length && pool.length) {
       const eq = equalities(sql, params).filter(
         ([col, v]) => col !== 'tenantId' && v !== undefined && v !== null && typeof v !== 'object',
@@ -797,6 +817,7 @@ export function makeSqlDatabase(prisma: any): any {
     const table = m?.[1] ?? '';
     const setPart = sql.match(/\bSET\b(.+?)(?:\bWHERE\b|\bRETURNING\b|$)/is)?.[1] ?? '';
     const data: Row = {};
+    const coalesceCols = new Set<string>();
     const assigns: string[] = [];
     {
       let depth = 0; let start = 0; let quote: string | null = null;
@@ -816,6 +837,7 @@ export function makeSqlDatabase(prisma: any): any {
       const col = am[1] === 'tenant_id' ? 'tenantId' : am[1];
       const expr = am[2].trim();
       const p = expr.match(/\$(\d+)/);
+      if (/^COALESCE\(/i.test(expr)) coalesceCols.add(col);
       if (/jsonb_build_object/i.test(expr)) {
         const obj: Row = {};
         const pairRe = /'([^']+)'\s*,\s*\$(\d+)/g;
@@ -836,10 +858,15 @@ export function makeSqlDatabase(prisma: any): any {
       applyWhere(storeRows(table), sql, params)[0] ??
       (await fixtureRows(table, sql, params))?.[0] ??
       {};
+    // COALESCE(col, $n): an existing non-null value wins, so the
+    // mirrored write must not claim it set the column.
+    for (const col of coalesceCols)
+      if ((base as Row)[col] !== undefined && (base as Row)[col] !== null)
+        delete data[col];
     const row: Row = { ...base, ...data, updatedAt: new Date() };
-    if (row.id === undefined && where.id !== undefined) row.id = where.id;
+    if (row.id === undefined && typeof where.id === 'string') row.id = where.id;
     const d = delegate(table);
-    const single = where.id !== undefined;
+    const single = typeof where.id === 'string';
     const method = single && d && isMock(d.update) ? 'update' : 'updateMany';
     if (d && isMock(d[method])) {
       const mirrorData: Row = { ...data };
@@ -881,7 +908,7 @@ export function makeSqlDatabase(prisma: any): any {
       (await fixtureRows(table, sql, params))?.[0] ??
       { ...where };
     const d = delegate(table);
-    const method = where.id !== undefined && d && isMock(d.delete) ? 'delete' : 'deleteMany';
+    const method = typeof where.id === 'string' && d && isMock(d.delete) ? 'delete' : 'deleteMany';
     if (d && isMock(d[method])) {
       const value = await d[method]({ where });
       if (value && typeof value === 'object' && value.count === 0) return [];
@@ -910,6 +937,17 @@ export function makeSqlDatabase(prisma: any): any {
       (delegateKeys.length === 0 || rawBatchSql)
     ) {
       const rows = await raw(sql, ...params);
+      return Array.isArray(rows) ? rows : [];
+    }
+    // Prisma-era raw aggregate fixtures: response-time ($queryRaw)
+    // and staff first-response ($queryRawUnsafe) rows are supplied
+    // verbatim by the spec; the SQL shape is still asserted there.
+    if (sql.includes('"averageMs"') && isMock(prisma?.$queryRaw)) {
+      const rows = await prisma.$queryRaw(sql, ...params);
+      return Array.isArray(rows) ? rows : [];
+    }
+    if (sql.includes('"avgFirstResponseMs"') && isMock(prisma?.$queryRawUnsafe)) {
+      const rows = await prisma.$queryRawUnsafe(sql, ...params);
       return Array.isArray(rows) ? rows : [];
     }
     const head = sql.trimStart().slice(0, 12).toUpperCase();
