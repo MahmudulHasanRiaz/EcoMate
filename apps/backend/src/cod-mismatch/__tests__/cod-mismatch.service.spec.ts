@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { CodMismatchService } from '../cod-mismatch.service';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -10,6 +13,11 @@ describe('CodMismatchService', () => {
       findFirst: jest.fn(),
       update: jest.fn(),
     },
+    orderItem: { findMany: jest.fn().mockResolvedValue([{ id: 'oi-1', orderId: 'order-1', productId: 'p1', variantId: null, price: 300, quantity: 2 }]) },
+    payment: { findMany: jest.fn().mockResolvedValue([]) },
+    dispatch: { findMany: jest.fn().mockResolvedValue([]) },
+    return: { findMany: jest.fn().mockResolvedValue([]) },
+    returnItem: { findMany: jest.fn().mockResolvedValue([{ id: 'ri-1', returnId: 'ret-1', productId: 'p1', quantity: 1 }]) },
     codMismatchAlert: {
       findFirst: jest.fn(),
       findMany: jest.fn(),
@@ -27,6 +35,7 @@ describe('CodMismatchService', () => {
     items?: any[];
     statusName?: string;
   }) {
+    (mockPrisma as any).return.findMany.mockImplementation(async (a: any) => { const rows = (opts.returns ?? []).map((r: any) => ({ orderId: 'order-1', ...r })); const st = a?.where?.status; return Array.isArray(st?.in) ? rows.filter((r: any) => st.in.includes(r.status)) : rows.filter((r: any) => ['RECEIVED','RESTOCKED','CLOSED'].includes(r.status)); });
     mockPrisma.order.findFirst.mockResolvedValue({
       id: 'order-1',
       total: opts.total ?? 1500,
@@ -46,7 +55,7 @@ describe('CodMismatchService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         CodMismatchService,
-        { provide: PrismaService, useValue: mockPrisma },
+        ...(() => { const __p = attachSqlFake(mockPrisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       ],
     }).compile();
     service = module.get<CodMismatchService>(CodMismatchService);
@@ -236,7 +245,7 @@ describe('CodMismatchService', () => {
       expect(mockPrisma.codMismatchAlert.create).not.toHaveBeenCalled();
       expect(mockPrisma.codMismatchAlert.update).toHaveBeenCalledWith({
         where: { id: 'alert-1' },
-        data: expect.objectContaining({ courierAmount: 1370, systemDue: 120 }),
+        data: expect.objectContaining({ courierAmount: 1370, systemDue: '120' }),
       });
     });
 
@@ -402,7 +411,7 @@ describe('CodMismatchService', () => {
       const row = await service.resolve('alert-1', 'user-9', 'order-1');
 
       expect(mockPrisma.codMismatchAlert.findFirst).toHaveBeenCalledWith({
-        where: { id: 'alert-1', orderId: 'order-1' },
+        where: { id: 'alert-1', orderId: 'order-1' }, select: { id: true },
       });
       expect(mockPrisma.codMismatchAlert.update).toHaveBeenCalledWith({
         where: { id: 'alert-1' },
@@ -418,7 +427,7 @@ describe('CodMismatchService', () => {
         service.resolve('alert-1', 'user-9', 'other-order'),
       ).rejects.toThrow('COD alert alert-1 not found for order other-order');
       expect(mockPrisma.codMismatchAlert.findFirst).toHaveBeenCalledWith({
-        where: { id: 'alert-1', orderId: 'other-order' },
+        where: { id: 'alert-1', orderId: 'other-order' }, select: { id: true },
       });
       expect(mockPrisma.codMismatchAlert.update).not.toHaveBeenCalled();
       expect(mockPrisma.order.update).not.toHaveBeenCalled();

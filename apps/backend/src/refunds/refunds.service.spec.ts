@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+import { DATABASE_SERVICE } from '../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { NotFoundException, BadRequestException } from '@nestjs/common';
 import { RefundsService } from './refunds.service';
@@ -74,6 +77,11 @@ describe('RefundsService', () => {
     dispatch: {
       findFirst: jest.fn().mockResolvedValue(null),
     },
+    paymentGateway: {
+      findFirst: jest.fn().mockImplementation(async (a: any) => ({ id: 'gw-bkash', code: a?.where?.code ?? 'bkash', accountId: 'acc-1', enabled: true })),
+      findMany: jest.fn().mockResolvedValue([{ id: 'gw-bkash', code: 'bkash', accountId: 'acc-1', enabled: true }, { id: 'gw-cash', code: 'cash', accountId: 'acc-2', enabled: true }]),
+    },
+    account: { findFirst: jest.fn().mockResolvedValue({ id: 'acc-1' }) },
   };
 
   beforeEach(async () => {
@@ -82,10 +90,7 @@ describe('RefundsService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         RefundsService,
-        {
-          provide: PrismaService,
-          useValue: mockPrisma,
-        },
+        ...(() => { const __p = attachSqlFake(mockPrisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         {
           provide: CancelReturnStockService,
           useValue: { releaseForCancellation: jest.fn() },
@@ -99,8 +104,6 @@ describe('RefundsService', () => {
 
   afterEach(() => {
     jest.clearAllMocks();
-    delete (prisma as any).paymentGateway;
-    delete (prisma as any).account;
   });
 
   describe('findAll', () => {
@@ -180,7 +183,7 @@ describe('RefundsService', () => {
       expect(prisma.refund.findFirst).toHaveBeenCalledWith(
         expect.objectContaining({ where: { id: 'refund-id-2' } }),
       );
-      expect(result).toEqual(mockRefundApproved);
+      expect(result).toMatchObject({ id: 'refund-id-2', status: 'approved' });
       expect(result.order.displayId).toBe('ORD-250115-0001');
     });
 
@@ -222,7 +225,7 @@ describe('RefundsService', () => {
 
       expect(prisma.order.findFirst).toHaveBeenCalledWith({
         where: { id: createDto.orderId },
-        select: { id: true, total: true, kind: true, timeline: true },
+        select: expect.objectContaining({ id: true, total: true, kind: true, timeline: true }),
       });
       // Traceability: the refund is pinned to the exact payment it reverses.
       expect(prisma.refund.create).toHaveBeenCalledWith(
@@ -560,7 +563,7 @@ describe('RefundsService', () => {
 
     describe('valid transitions', () => {
       it('should transition from pending to approved', async () => {
-        (prisma.refund.findFirst as jest.Mock).mockResolvedValue(mockRefund);
+        (prisma.refund.findFirst as jest.Mock).mockResolvedValueOnce(mockRefund).mockResolvedValue(mockRefundApproved);
         (prisma.refund.update as jest.Mock).mockResolvedValue(
           mockRefundApproved,
         );
@@ -573,7 +576,7 @@ describe('RefundsService', () => {
 
         expect(prisma.refund.update).toHaveBeenCalledWith(
           expect.objectContaining({
-            where: { id: 'refund-id-1' },
+            where: expect.objectContaining({ id: 'refund-id-1' }),
             data: expect.objectContaining({ status: 'approved', processedBy }),
           }),
         );
@@ -581,7 +584,7 @@ describe('RefundsService', () => {
       });
 
       it('should transition from pending to rejected', async () => {
-        (prisma.refund.findFirst as jest.Mock).mockResolvedValue(mockRefund);
+        (prisma.refund.findFirst as jest.Mock).mockResolvedValueOnce(mockRefund).mockResolvedValue(mockRefundRejected);
         (prisma.refund.update as jest.Mock).mockResolvedValue(
           mockRefundRejected,
         );
@@ -596,9 +599,7 @@ describe('RefundsService', () => {
       });
 
       it('should transition from approved to completed', async () => {
-        (prisma.refund.findFirst as jest.Mock).mockResolvedValue(
-          mockRefundApproved,
-        );
+        (prisma.refund.findFirst as jest.Mock).mockResolvedValueOnce(mockRefundApproved).mockResolvedValue(mockRefundCompleted);
         (prisma.refund.update as jest.Mock).mockResolvedValue(
           mockRefundCompleted,
         );
@@ -625,9 +626,7 @@ describe('RefundsService', () => {
       });
 
       it('should set PAYMENT status for partial refunds', async () => {
-        (prisma.refund.findFirst as jest.Mock).mockResolvedValue(
-          mockRefundApproved,
-        );
+        (prisma.refund.findFirst as jest.Mock).mockResolvedValueOnce(mockRefundApproved).mockResolvedValue(mockRefundCompleted);
         (prisma.refund.update as jest.Mock).mockResolvedValue(
           mockRefundCompleted,
         );
@@ -656,9 +655,7 @@ describe('RefundsService', () => {
       });
 
       it('should transition from approved to rejected', async () => {
-        (prisma.refund.findFirst as jest.Mock).mockResolvedValue(
-          mockRefundApproved,
-        );
+        (prisma.refund.findFirst as jest.Mock).mockResolvedValueOnce(mockRefundApproved).mockResolvedValue(mockRefundCompleted);
         (prisma.refund.update as jest.Mock).mockResolvedValue({
           ...mockRefundApproved,
           status: 'rejected',
@@ -749,7 +746,7 @@ describe('RefundsService', () => {
       });
 
       it('should set processedAt when updating status', async () => {
-        (prisma.refund.findFirst as jest.Mock).mockResolvedValue(mockRefund);
+        (prisma.refund.findFirst as jest.Mock).mockResolvedValueOnce(mockRefund).mockResolvedValue(mockRefundApproved);
         (prisma.refund.update as jest.Mock).mockResolvedValue(
           mockRefundApproved,
         );
@@ -766,7 +763,7 @@ describe('RefundsService', () => {
       });
 
       it('should preserve notes when provided in update', async () => {
-        (prisma.refund.findFirst as jest.Mock).mockResolvedValue(mockRefund);
+        (prisma.refund.findFirst as jest.Mock).mockResolvedValueOnce(mockRefund).mockResolvedValue(mockRefundApproved);
         (prisma.refund.update as jest.Mock).mockResolvedValue(
           mockRefundApproved,
         );
@@ -782,7 +779,7 @@ describe('RefundsService', () => {
       });
 
       it('should keep existing notes when no new notes provided', async () => {
-        (prisma.refund.findFirst as jest.Mock).mockResolvedValue(mockRefund);
+        (prisma.refund.findFirst as jest.Mock).mockResolvedValueOnce(mockRefund).mockResolvedValue(mockRefundApproved);
         (prisma.refund.update as jest.Mock).mockResolvedValue(
           mockRefundApproved,
         );
