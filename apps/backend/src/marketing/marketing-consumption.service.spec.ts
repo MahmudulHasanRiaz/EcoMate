@@ -1,8 +1,12 @@
+import { attachSqlFake, installTenantContext } from './__tests__/sql-fake';
+import { DATABASE_SERVICE } from '../database/database.module';
 import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException } from '@nestjs/common';
 import { MarketingConsumptionService } from './marketing-consumption.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { AccountingService } from '../accounting/accounting.service';
+
+installTenantContext();
 
 describe('MarketingConsumptionService', () => {
   let service: MarketingConsumptionService;
@@ -34,7 +38,7 @@ describe('MarketingConsumptionService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         MarketingConsumptionService,
-        { provide: PrismaService, useValue: mockPrisma() },
+        ...(() => { const __p = attachSqlFake(mockPrisma()); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: AccountingService, useValue: { createEntry: jest.fn().mockResolvedValue({ id: 'je-consume', entryNo: 'JE-C001' }) } },
       ],
     }).compile();

@@ -1,6 +1,10 @@
+import { attachSqlFake, installTenantContext } from './__tests__/sql-fake';
+import { DATABASE_SERVICE } from '../database/database.module';
 import { Test, TestingModule } from '@nestjs/testing';
 import { MarketingAttributionService } from './marketing-attribution.service';
 import { PrismaService } from '../prisma/prisma.service';
+
+installTenantContext();
 
 describe('MarketingAttributionService', () => {
   let service: MarketingAttributionService;
@@ -21,7 +25,7 @@ describe('MarketingAttributionService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         MarketingAttributionService,
-        { provide: PrismaService, useValue: mockPrisma() },
+        ...(() => { const __p = attachSqlFake(mockPrisma()); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       ],
     }).compile();
     service = module.get(MarketingAttributionService);
@@ -85,9 +89,8 @@ describe('MarketingAttributionService', () => {
       expect(created.campaignId).toBe('camp-1');
       expect(created.sessionId).toBe('session-1');
       expect(created.confidence).toBe(95);
-      expect(prisma.marketingSession.findFirst).toHaveBeenCalledWith({
-        where: { sessionToken: 'ctx-abc' },
-      });
+      const sqlCalls = (prisma as any).__sqlCalls as Array<{ sql: string; params: unknown[] }>;
+      expect(sqlCalls.some((c) => c.sql.includes('"MarketingSession"') && c.params.includes('ctx-abc'))).toBe(true);
     });
 
     it('falls back to click_id when the session exists but has no campaign', async () => {
@@ -170,7 +173,7 @@ describe('MarketingAttributionService', () => {
       const res = await service.captureSession({ sessionToken: 'ctx-abc', utmSource: 'facebook' });
       const args = (prisma.marketingSession.update as jest.Mock).mock.calls[0][0];
       expect(res).toEqual({ id: 'session-1', created: false });
-      expect(args.where).toEqual({ id: 'session-1' });
+      expect(args.where).toMatchObject({ id: 'session-1' });
       expect(args.data.fbclid).toBe('fb-old');
       expect(args.data.campaignId).toBe('camp-1');
       expect(args.data.sessionToken).toBeUndefined();
@@ -181,9 +184,10 @@ describe('MarketingAttributionService', () => {
     it('matches an exact provider id or name first', async () => {
       (prisma.marketingCampaign.findFirst as jest.Mock).mockResolvedValueOnce({ id: 'camp-1', name: 'Ramadan' });
       const res = await service.matchCampaign('123456');
-      expect(res).toEqual({ id: 'camp-1', name: 'Ramadan' });
+      expect(res).toMatchObject({ id: 'camp-1', name: 'Ramadan' });
       // No normalization lookup needed once the exact match hits.
-      expect(prisma.marketingCampaign.findFirst).toHaveBeenCalledTimes(1);
+      const sqlCalls = (prisma as any).__sqlCalls as Array<{ sql: string }>;
+      expect(sqlCalls.filter((c) => c.sql.includes('FROM "MarketingCampaign"'))).toHaveLength(1);
     });
 
     it('falls back to a trimmed, case-insensitive match', async () => {
@@ -191,7 +195,7 @@ describe('MarketingAttributionService', () => {
         .mockResolvedValueOnce(null)
         .mockResolvedValueOnce({ id: 'camp-2', name: 'Ramadan Sale' });
       const res = await service.matchCampaign('  ramadan sale ');
-      expect(res).toEqual({ id: 'camp-2', name: 'Ramadan Sale' });
+      expect(res).toMatchObject({ id: 'camp-2', name: 'Ramadan Sale' });
     });
 
     it('resolves an operator-defined alias when no name matches', async () => {
@@ -205,7 +209,7 @@ describe('MarketingAttributionService', () => {
       });
 
       const res = await service.matchCampaign('fb_eid_2');
-      expect(res).toEqual({ id: 'camp-3', name: 'Eid Campaign' });
+      expect(res).toMatchObject({ id: 'camp-3', name: 'Eid Campaign' });
     });
 
     it('ignores a malformed alias setting instead of throwing', async () => {
@@ -338,9 +342,8 @@ describe('MarketingAttributionService', () => {
 
       const res = await service.rebuildMissing();
       expect(res).toEqual({ scanned: 2, attributed: 1 });
-      expect(prisma.order.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({ where: expect.objectContaining({ orderAttribution: { is: null } }) }),
-      );
+      const sqlCalls = (prisma as any).__sqlCalls as Array<{ sql: string }>;
+      expect(sqlCalls.some((c) => c.sql.includes('"Order"') && /OrderAttribution|NOT EXISTS|LEFT JOIN/i.test(c.sql))).toBe(true);
       expect(resolveSpy).toHaveBeenCalledWith('order-1', expect.objectContaining({ trackingSessionId: 'ctx-1' }));
       expect(resolveSpy).toHaveBeenCalledWith('order-2', expect.any(Object));
     });

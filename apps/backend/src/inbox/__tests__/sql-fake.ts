@@ -101,6 +101,13 @@ function flattenRow(input: Row): Row {
         if (k2 !== 'id' && out[k2] === undefined) out[k2] = v2;
         out[`${key}__${k2}`] = v2;
         out[`${key}_${k2}`] = v2;
+        if (v2 && typeof v2 === 'object' && !Array.isArray(v2) && !(v2 instanceof Date) &&
+            typeof (v2 as any).toFixed !== 'function')
+          for (const [k3, v3] of Object.entries(v2 as Row)) {
+            out[`${key}__${k2}__${k3}`] = v3;
+            if (out[`${k2}__${k3}`] === undefined) out[`${k2}__${k3}`] = v3;
+            if (k3 === 'id' && out[`${k2}Id`] === undefined) out[`${k2}Id`] = v3;
+          }
       }
     }
   }
@@ -128,7 +135,9 @@ export function makeSqlDatabase(prisma: any): any {
       get: (target, prop) => {
         const txFn = target[prop as string];
         const baseFn = base[prop as string];
-        if (isMock(txFn) && (txFn.getMockImplementation?.() || !isMock(baseFn)))
+        const writeMethods = ['create','createMany','update','updateMany','delete','deleteMany','upsert'];
+        if (isMock(txFn) && (writeMethods.includes(prop as string) ||
+            txFn.getMockImplementation?.() || !isMock(baseFn)))
           return txFn;
         return baseFn ?? txFn;
       },
@@ -152,6 +161,8 @@ export function makeSqlDatabase(prisma: any): any {
       return;
     }
     const row = flattenRow(value as Row);
+    if (key && parent && row.id === undefined && parent[`${key}Id`] !== undefined)
+      row.id = parent[`${key}Id`];
     if (parent?.id !== undefined) {
       if (row.orderId === undefined && parent.orderId !== undefined)
         row.orderId = parent.orderId;
@@ -183,6 +194,17 @@ export function makeSqlDatabase(prisma: any): any {
   /** Fill SQL projection aliases / ::text casts from fixture fields. */
   const projectRow = (sql: string, input: Row): Row => {
     const row = { ...input };
+    for (const m of sql.matchAll(/\bAS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/gi)) {
+      const alias = m[1];
+      if (row[alias] !== undefined) continue;
+      for (let i = 1; i < alias.length; i++) {
+        if (!/[A-Z]/.test(alias[i])) continue;
+        const prefix = alias.slice(0, i);
+        const rest = alias.charAt(i).toLowerCase() + alias.slice(i + 1);
+        const v = row[`${prefix}__${rest}`] ?? row[`${prefix}_${rest}`];
+        if (v !== undefined) { row[alias] = v; break; }
+      }
+    }
     const aliasRe =
       /(?:\b\w+\.)?"?([A-Za-z_][A-Za-z0-9_]*)"?\s*(::text)?\s+AS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/gi;
     let m: RegExpExecArray | null;
@@ -214,9 +236,9 @@ export function makeSqlDatabase(prisma: any): any {
     }
     // SUM("col") ... AS alias / COALESCE(SUM("col"),0)::text AS alias
     const sumRe =
-      /SUM\(\s*(?:\w+\.)?"?([A-Za-z_][A-Za-z0-9_]*)"?\s*\)[^,]*?AS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/gi;
+      /SUM\(\s*(?:\w+\.)?"?([A-Za-z_][A-Za-z0-9_]*)"?\s*\)(?:(?!\bAS\b).){0,40}?\bAS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/gi;
     while ((m = sumRe.exec(sql))) {
-      if (row[m[2]] === undefined && row[m[1]] !== undefined)
+      if (row[m[2]] == null && row[m[1]] != null)
         row[m[2]] = String(row[m[1]]);
     }
     // Camel-joined aliases: orderCreatedAt <- order__createdAt,
@@ -289,7 +311,19 @@ export function makeSqlDatabase(prisma: any): any {
 
   function applyWhere(rows: Row[], sql: string, params: unknown[]): Row[] {
     let out = rows;
+    // OR groups: (a = $1 OR b = $2) is any-match, not sequential AND.
+    const orCols = new Set<string>();
+    for (const group of sql.matchAll(/\(([^()]*\bOR\b[^()]*)\)/gi)) {
+      const eqs = [...group[1].matchAll(/"?([A-Za-z_][A-Za-z0-9_]*)"?\s*=\s*\$(\d+)/g)]
+        .map((m) => [m[1], params[Number(m[2]) - 1]] as [string, any]);
+      if (!eqs.length) continue;
+      for (const [col] of eqs) orCols.add(col);
+      out = out.filter((r) =>
+        eqs.some(([col, v]) => r[col] === undefined || String(r[col]) === String(v)),
+      );
+    }
     for (const [col, value] of equalities(sql, params)) {
+      if (orCols.has(col)) continue;
       if (col === 'tenantId' || value === undefined || value === null)
         continue;
       if (typeof value === 'object' && !(value instanceof Date)) continue;
@@ -391,7 +425,19 @@ export function makeSqlDatabase(prisma: any): any {
       const value = await readFixture(d.groupBy, {
         where: whereObject(sql, params),
       });
-      if (Array.isArray(value)) { for (const r of value) addToPool(r); return value.map((r) => projectRow(sql, flattenRow(r as Row))); }
+      if (Array.isArray(value)) {
+        for (const r of value) addToPool(r);
+        // Prisma-era groupBy + separate aggregate per group is now one
+        // GROUP BY ... SUM query: merge the aggregate fixture sums in.
+        let agg: Row = {};
+        if (isMock(d.aggregate)) {
+          const av = await readFixture(d.aggregate, { where: whereObject(sql, params) });
+          if (av && typeof av === 'object')
+            for (const v of Object.values(av as Row))
+              if (v && typeof v === 'object') Object.assign(agg, v);
+        }
+        return value.map((r) => projectRow(sql, { ...agg, ...flattenRow(r as Row) }));
+      }
     }
 
     const fixture = await fixtureRows(table, sql, params);
@@ -405,10 +451,20 @@ export function makeSqlDatabase(prisma: any): any {
       const eq = equalities(sql, params).filter(
         ([col, v]) => col !== 'tenantId' && v !== undefined && v !== null && typeof v !== 'object',
       );
-      if (eq.length)
-        rows = pool.filter((r) =>
-          eq.every(([col, v]) => r[col] !== undefined && String(r[col]) === String(v)),
+      if (eq.length) {
+        const strippedEq = table.replace(/^(Marketing|Inbox)/, '');
+        const eqKeys = new Set([
+          delegateName(table),
+          strippedEq.charAt(0).toLowerCase() + strippedEq.slice(1),
+        ]);
+        for (const k of [...eqKeys]) { eqKeys.add(`${k}s`); }
+        rows = pool.filter(
+          (r) =>
+            (eqKeys.has(r.__poolKey) ||
+              eq.some(([col, v]) => col === 'id' && String(r.id) === String(v))) &&
+            eq.every(([col, v]) => r[col] !== undefined && String(r[col]) === String(v)),
         );
+      }
       const hasDefinedEq = equalities(sql, params).some(
         ([col, v]) => col !== 'tenantId' && v !== undefined && v !== null && typeof v !== 'object',
       );
@@ -451,6 +507,22 @@ export function makeSqlDatabase(prisma: any): any {
       }
     }
     rows = rows.map((r) => projectRow(sql, r));
+    for (const join of sql.matchAll(/JOIN\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/gi)) {
+      const jd = delegate(join[1]);
+      if (jd && isMock(jd.findMany) && jd.findMany.getMockImplementation?.()) {
+        const joined = await readFixture(jd.findMany, { where: {} });
+        if (Array.isArray(joined)) for (const r of joined) addToPool(r);
+      }
+    }
+    for (const alias of aliases) {
+      if (!/Name$/.test(alias)) continue;
+      const prefix = alias.slice(0, -4);
+      for (const r of rows) {
+        if (r[alias] !== undefined || r[`${prefix}Id`] === undefined) continue;
+        const hit = pool.find((x) => String(x.id) === String(r[`${prefix}Id`]) && x.name !== undefined);
+        if (hit) r[alias] = hit.name;
+      }
+    }
     for (const m of sql.matchAll(/"?([A-Za-z_][A-Za-z0-9_]*)"?\s*=\s*ANY\(\$(\d+)/g)) {
       const values = params[Number(m[2]) - 1];
       if (Array.isArray(values) && values.length === 1)
@@ -714,9 +786,9 @@ export function makeSqlDatabase(prisma: any): any {
   }
 
   const tx = { query };
-  async function withTenant(tenantId: string, fn: (t: any) => Promise<any>): Promise<any> {
+  async function withTenant(tenantId: string, fn: (t: any) => Promise<any>, opts?: any): Promise<any> {
     const run = async () => {
-      const txMock = prisma?.$transaction;
+      const txMock = opts?.accessMode === 'read-only' ? undefined : prisma?.$transaction;
       if (isMock(txMock) && txMock.getMockImplementation?.()) {
         let result: any;
         let ran = false;

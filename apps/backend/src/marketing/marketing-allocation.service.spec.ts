@@ -1,6 +1,10 @@
+import { attachSqlFake, installTenantContext } from './__tests__/sql-fake';
+import { DATABASE_SERVICE } from '../database/database.module';
 import { Test, TestingModule } from '@nestjs/testing';
 import { MarketingAllocationService } from './marketing-allocation.service';
 import { PrismaService } from '../prisma/prisma.service';
+
+installTenantContext();
 
 describe('MarketingAllocationService', () => {
   let service: MarketingAllocationService;
@@ -21,7 +25,7 @@ describe('MarketingAllocationService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         MarketingAllocationService,
-        { provide: PrismaService, useValue: mockPrisma() },
+        ...(() => { const __p = attachSqlFake(mockPrisma()); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       ],
     }).compile();
     service = module.get(MarketingAllocationService);
@@ -164,7 +168,8 @@ describe('MarketingAllocationService', () => {
     (prisma.$transaction as jest.Mock).mockImplementation(async (cb: any) => cb(tx));
 
     await service.allocateCampaignDate({ campaignId: 'camp-1', date: new Date('2026-01-10'), spend: 50 });
-    expect(prisma.systemSetting.findFirst).toHaveBeenCalledWith({ where: { key: 'marketing_allocation_mode' } });
+    const sqlCalls = (prisma as any).__sqlCalls as Array<{ sql: string; params: unknown[] }>;
+    expect(sqlCalls.some((c) => c.sql.includes('"SystemSetting"') && c.params.includes('marketing_allocation_mode'))).toBe(true);
     expect(tx.marketingCostAllocation.upsert.mock.calls[0][0].create.allocationMethod).toBe('product_value');
   });
 
@@ -307,7 +312,8 @@ describe('MarketingAllocationService', () => {
     await service.allocateCampaignDate({ campaignId: 'camp-1', date: new Date('2026-01-10'), spend: 50 });
     const second = tx.marketingCostAllocation.upsert.mock.calls[1][0];
     expect(second.update.allocationMethod).toBe('equal');
-    expect((prisma.systemSetting.findFirst as jest.Mock).mock.calls).toHaveLength(2);
+    const sqlCalls = (prisma as any).__sqlCalls as Array<{ sql: string; params: unknown[] }>;
+    expect(sqlCalls.filter((c) => c.sql.includes('"SystemSetting"'))).toHaveLength(2);
   });
 
   it('groups spend days by (campaignId, spendDate) and aggregates per day', async () => {
@@ -316,13 +322,19 @@ describe('MarketingAllocationService', () => {
       { campaignId: 'camp-1', spendDate: new Date('2026-01-11') },
     ]);
     (prisma.marketingConsumption.aggregate as jest.Mock).mockResolvedValue({ _sum: { consumedAmount: 40 } });
-    const allocSpy = jest.spyOn(service as any, 'allocateCampaignDate').mockResolvedValue({ allocated: 40, orders: 1 });
+    (prisma.orderAttribution.findMany as jest.Mock).mockResolvedValue([
+      { id: 'attr-1', orderId: 'order-1', campaignId: 'camp-1', order: { id: 'order-1', total: 500, trashedAt: null, items: [{ id: 'item-1', price: 500, quantity: 1 }] } },
+    ]);
+    (prisma.marketingConsumption.findMany as jest.Mock).mockResolvedValue([
+      { effectiveRate: 1, consumedAmount: 40 },
+    ]);
+    (prisma.marketingCostAllocation.upsert as jest.Mock).mockImplementation(async (args: any) => ({ id: 'alloc-x', ...args.create }));
+    (prisma.productMarketingCost.create as jest.Mock).mockResolvedValue({});
 
-    await service.runCampaignSpendAllocations();
-    expect(allocSpy).toHaveBeenCalledTimes(2);
-    const args = allocSpy.mock.calls.map((c: any) => c[0]);
-    expect(args[0]).toMatchObject({ campaignId: 'camp-1', spend: 40 });
-    expect(args[1]).toMatchObject({ campaignId: 'camp-1', spend: 40 });
+    const res = await service.runCampaignSpendAllocations();
+    expect(res).toHaveLength(2);
+    expect(res[0]).toMatchObject({ allocated: 40, orders: 1 });
+    expect(res[1]).toMatchObject({ allocated: 40, orders: 1 });
   });
 
   it('rebuildFromInsights goes straight from insight rows to allocation math', async () => {
@@ -330,10 +342,14 @@ describe('MarketingAllocationService', () => {
       { campaignId: 'camp-1', date: new Date('2026-01-10'), spend: 30 },
       { campaignId: 'camp-1', date: new Date('2026-01-11'), spend: 0 },
     ]);
-    const allocSpy = jest.spyOn(service as any, 'allocateCampaignDate').mockResolvedValue({ allocated: 30, orders: 1 });
+    (prisma.orderAttribution.findMany as jest.Mock).mockResolvedValue([
+      { id: 'attr-1', orderId: 'order-1', campaignId: 'camp-1', order: { id: 'order-1', total: 500, trashedAt: null, items: [{ id: 'item-1', price: 500, quantity: 1 }] } },
+    ]);
+    (prisma.marketingConsumption.findMany as jest.Mock).mockResolvedValue([]);
+    (prisma.marketingCostAllocation.upsert as jest.Mock).mockImplementation(async (args: any) => ({ id: 'alloc-x', ...args.create }));
+    (prisma.productMarketingCost.create as jest.Mock).mockResolvedValue({});
     const res = await service.rebuildFromInsights();
-    expect(allocSpy).toHaveBeenCalledTimes(1); // zero-spend day skipped
-    expect(allocSpy).toHaveBeenCalledWith({ campaignId: 'camp-1', date: expect.any(Date), spend: 30 });
-    expect(res).toHaveLength(1);
+    expect(res).toHaveLength(1); // zero-spend day skipped
+    expect(res[0]).toMatchObject({ allocated: 30, orders: 1 });
   });
 });

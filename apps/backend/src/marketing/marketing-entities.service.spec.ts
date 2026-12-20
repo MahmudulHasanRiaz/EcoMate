@@ -1,3 +1,4 @@
+import { attachSqlFake, installTenantContext } from './__tests__/sql-fake';
 import { BadRequestException } from '@nestjs/common';
 import { MarketingEntitiesService } from './marketing-entities.service';
 
@@ -31,7 +32,7 @@ function makeService() {
     withTokenRefresh: jest.fn(async (_c: any, _g: any, _r: any, fn: any) => fn('tok')),
   };
   const factory: any = { getAdapter: jest.fn(() => adapter) };
-  const service = new MarketingEntitiesService(prisma, connections, factory);
+  const service = new MarketingEntitiesService( attachSqlFake(prisma) as never, connections, factory, attachSqlFake(prisma) as never);
   return { service, prisma, adapter };
 }
 
@@ -48,6 +49,8 @@ const campaignRow = {
   },
 };
 
+installTenantContext();
+
 describe('MarketingEntitiesService', () => {
   beforeEach(() => jest.clearAllMocks());
 
@@ -63,7 +66,7 @@ describe('MarketingEntitiesService', () => {
       { providerAccountId: 'act_111', providerParentId: undefined },
     );
     expect(prisma.marketingCampaign.update).toHaveBeenCalledWith({
-      where: { id: 'camp-1' },
+      where: { id: 'camp-1', tenantId: '11111111-1111-4111-8111-111111111111' },
       data: expect.objectContaining({ status: 'ACTIVE', effectiveStatus: 'ACTIVE' }),
     });
     expect(res).toEqual({ ok: true, level: 'campaign', id: 'camp-1', status: 'ACTIVE' });
