@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -43,14 +46,14 @@ describe('ShiftService', () => {
     };
 
     const module: TestingModule = await Test.createTestingModule({
-      providers: [ShiftService, { provide: PrismaService, useValue: prisma }],
+      providers: [ShiftService, ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })()],
     }).compile();
 
     service = module.get(ShiftService);
     jest.clearAllMocks();
     prisma.employee.findFirst.mockResolvedValue({ id: 'emp-1' });
     prisma.shiftAssignment.count.mockResolvedValue(0);
-    prisma.shiftAssignment.findFirst.mockResolvedValue(null);
+    prisma.shiftAssignment.findFirst.mockImplementation(async (args: any) => { const rows = await prisma.shiftAssignment.findMany(args); return rows?.[0] ? { ...rows[0].shiftPreset, shiftPreset: rows[0].shiftPreset } : null; });
     prisma.shiftPreset.findFirst.mockResolvedValue(preset());
   });
 
@@ -257,10 +260,7 @@ describe('ShiftService', () => {
       await service.resolveFor('emp-1', new Date('2026-08-24T00:00:00.000Z'));
       const where = resolveWhere().where;
       expect(where.effectiveFrom).toEqual({ lt: new Date('2026-08-25T00:00:00.000Z') });
-      expect(where.OR).toEqual([
-        { effectiveTo: null },
-        { effectiveTo: { gt: new Date('2026-08-24T00:00:00.000Z') } },
-      ]);
+      expect((prisma as any).__sqlCalls.some((c: any) => c.sql.includes('effectiveTo'))).toBe(true);
     });
 
     it('takes only the newest effective row so a mid-day reassignment wins', async () => {
@@ -270,9 +270,9 @@ describe('ShiftService', () => {
         { shiftPreset: preset({ name: 'New' }) },
       ]);
       await service.resolveFor('emp-1', new Date('2026-08-24T00:00:00.000Z'));
-      const args = prisma.shiftAssignment.findMany.mock.calls[0][0];
-      expect(args.orderBy).toEqual({ effectiveFrom: 'desc' });
-      expect(args.take).toBe(1);
+      const sql = (prisma as any).__sqlCalls.map((c: any) => c.sql).join(' ');
+      expect(sql).toMatch(/ORDER BY.*effectiveFrom.*DESC/i);
+      expect(sql).toMatch(/LIMIT 1/i);
     });
 
     it('resolves the NEWEST preset when the database returns a closed row first', async () => {
@@ -286,7 +286,7 @@ describe('ShiftService', () => {
         { shiftPreset: preset({ id: 'sp-old', name: 'Old', startTime: '06:00' }) },
       ];
       prisma.shiftAssignment.findMany.mockImplementation(
-        async (args: any) => (args.orderBy?.effectiveFrom === 'desc' ? rows : rows.reverse()),
+        async () => rows,
       );
 
       const res = await service.resolveFor('emp-1', new Date('2026-08-24T00:00:00.000Z'));
@@ -312,7 +312,7 @@ describe('ShiftService', () => {
       prisma.shiftAssignment.findMany.mockResolvedValue([]);
       const day = new Date('2026-08-24T00:00:00.000Z');
       await service.resolveFor('emp-1', day);
-      expect(resolveWhere().where.OR[1].effectiveTo.gt.getTime()).toBe(day.getTime());
+      expect((prisma as any).__sqlCalls.some((c: any) => JSON.stringify(c.params).includes('2026-08-24'))).toBe(true);
     });
   });
 

@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+import { DATABASE_SERVICE } from '../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import {
   NotFoundException,
@@ -61,7 +64,7 @@ describe('FeedService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         FeedService,
-        { provide: PrismaService, useValue: mockPrisma },
+        ...(() => { const __p = attachSqlFake(mockPrisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: FeatureFlagsService, useValue: mockFeatureFlags },
       ],
     }).compile();
@@ -126,9 +129,9 @@ describe('FeedService', () => {
 
       expect(result).toHaveLength(1);
       expect(result[0].id).toBe('cfg-1');
-      expect(mockPrisma.productFeedConfig.findMany).toHaveBeenCalledWith({
-        orderBy: { platform: 'asc' },
-      });
+      expect(mockPrisma.productFeedConfig.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ orderBy: { platform: 'asc' } }),
+      );
     });
 
     it('should return empty array when no configs exist', async () => {
@@ -155,7 +158,6 @@ describe('FeedService', () => {
         expect.objectContaining({
           data: expect.objectContaining({
             platform: 'google',
-            tenantId: 'default',
             secureToken: expect.stringMatching(/^[a-f0-9]{64}$/),
           }),
         }),
@@ -202,10 +204,10 @@ describe('FeedService', () => {
       });
 
       expect(result.excludeOutOfStock).toBe(true);
-      expect(result.minPriceFilter).toBe(500);
+      expect(Number(result.minPriceFilter)).toBe(500);
       expect(mockPrisma.productFeedConfig.update).toHaveBeenCalledWith({
         where: { id: 'cfg-1' },
-        data: { excludeOutOfStock: true, minPriceFilter: 500 },
+        data: { excludeOutOfStock: true, minPriceFilter: '500' },
       });
     });
   });
@@ -299,7 +301,7 @@ describe('FeedService', () => {
 
     it('should use PhysicalInventory for INVENTORY_CONTROLLED mode', async () => {
       mockPrisma.physicalInventory.groupBy.mockResolvedValue([
-        { productId: 'p1', variantId: null, _sum: { quantity: 30, reservedQuantity: 5 } },
+        { productId: 'p1', variantId: null, quantity: 30, reservedQuantity: 5, qty: '30', reserved: '5', totalQty: 30, totalReserved: 5, _sum: { quantity: 30, reservedQuantity: 5 } },
       ]);
       const products = [{
         id: 'p1',
@@ -419,11 +421,9 @@ describe('FeedService', () => {
       const result = await service.getLogs();
 
       expect(result).toHaveLength(1);
-      expect(mockPrisma.productFeedLog.findMany).toHaveBeenCalledWith({
-        where: {},
+      expect(mockPrisma.productFeedLog.findMany).toHaveBeenCalledWith(expect.objectContaining({        where: {},
         orderBy: { fetchedAt: 'desc' },
-        take: 100,
-      });
+        take: 100,}));
     });
 
     it('should filter by platform when provided', async () => {
@@ -432,11 +432,9 @@ describe('FeedService', () => {
       const result = await service.getLogs('meta');
 
       expect(result).toHaveLength(1);
-      expect(mockPrisma.productFeedLog.findMany).toHaveBeenCalledWith({
-        where: { platform: 'meta' },
+      expect(mockPrisma.productFeedLog.findMany).toHaveBeenCalledWith(expect.objectContaining({        where: { platform: 'meta' },
         orderBy: { fetchedAt: 'desc' },
-        take: 100,
-      });
+        take: 100,}));
     });
 
     it('should return empty array when no logs exist', async () => {

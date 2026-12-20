@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { RefundsService } from '../refunds.service';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -34,6 +37,10 @@ describe('RefundsService — sourcePaymentIds bulk refund (D-B)', () => {
     order: { findFirst: jest.fn(), update: jest.fn() },
     orderStatus: { findFirst: jest.fn() },
     dispatch: { findFirst: jest.fn().mockResolvedValue(null) },
+    paymentGateway: {
+      findFirst: jest.fn(async ({ where }: any) => ({ id: `gw-${where?.code ?? 'bkash'}`, code: where?.code ?? 'bkash', accountId: 'acc-1', enabled: true })),
+      findMany: jest.fn(async () => [{ id: 'gw-bkash', code: 'bkash', accountId: 'acc-1', enabled: true }, { id: 'gw-cash', code: 'cash', accountId: 'acc-1', enabled: true }, { id: 'gw-bkash-manual', code: 'bkash_manual', accountId: 'acc-1', enabled: true }]),
+    },
   };
   const mockCod: any = { recompute: jest.fn().mockResolvedValue(undefined) };
 
@@ -44,7 +51,7 @@ describe('RefundsService — sourcePaymentIds bulk refund (D-B)', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         RefundsService,
-        { provide: PrismaService, useValue: mockPrisma },
+        ...(() => { const __p = attachSqlFake(mockPrisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: CodMismatchService, useValue: mockCod },
         {
           provide: CancelReturnStockService,

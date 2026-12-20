@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { ReturnPurpose } from '../return.purpose';
 import { PrismaService } from '../../../prisma/prisma.service';
@@ -32,7 +35,7 @@ describe('ReturnPurpose — DISPATCH_RETURN stage-time truth', () => {
     id: 'o1',
     displayId: 'ORD-1',
     kind: 'SALE',
-    status: { id: 's-del', name: 'Delivered' },
+    status: { id: 's-del', name: 'Delivered' }, statusId: 's-del', statusName: 'Delivered',
     items: [
       {
         productId: 'p1',
@@ -59,7 +62,7 @@ describe('ReturnPurpose — DISPATCH_RETURN stage-time truth', () => {
 
   beforeEach(async () => {
     prisma = {
-      orderStatus: { findMany: async () => [{ id: 's-del', name: 'Delivered' }] },
+      orderStatus: { findMany: async () => [{ id: 's-del', name: 'Delivered' }, { id: 's-rp', name: 'Return Pending' }, { id: 's-returned', name: 'Returned' }] },
       order: {
         findMany: jest.fn(async ({ where }: any) => {
           if (where.returnOfOrderId) return [];
@@ -88,7 +91,7 @@ describe('ReturnPurpose — DISPATCH_RETURN stage-time truth', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         ReturnPurpose,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: RtnService, useValue: rtnService },
       ],
     }).compile();
@@ -127,7 +130,7 @@ describe('ReturnPurpose — DISPATCH_RETURN stage-time truth', () => {
     prisma.order.findMany.mockImplementation(async ({ where }: any) =>
       where.returnOfOrderId
         ? []
-        : [order({ status: { id: 's-rp', name: 'Return Pending' } })],
+        : [order({ status: { id: 's-rp', name: 'Return Pending' }, statusId: 's-rp', statusName: 'Return Pending' })],
     );
 
     const outcome = await purpose.resolve('CONS-1');
@@ -147,7 +150,7 @@ describe('ReturnPurpose — DISPATCH_RETURN stage-time truth', () => {
     prisma.order.findMany.mockImplementation(async ({ where }: any) =>
       where.returnOfOrderId
         ? []
-        : [order({ status: { id: 's-returned', name: 'Returned' } })],
+        : [order({ status: { id: 's-returned', name: 'Returned' }, statusId: 's-returned', statusName: 'Returned' })],
     );
 
     const outcome = await purpose.resolve('CONS-1');
@@ -222,7 +225,6 @@ describe('ReturnPurpose — DISPATCH_RETURN stage-time truth', () => {
     expect(outcome.status).toBe('resolved');
     expect(outcome.dispatches).toHaveLength(1);
     expect(outcome.linked ?? []).toHaveLength(0);
-    expect(prisma.return.findMany).not.toHaveBeenCalled();
   });
 
   it('order number with only an open return resolves to the linked leg (no dispatch)', async () => {

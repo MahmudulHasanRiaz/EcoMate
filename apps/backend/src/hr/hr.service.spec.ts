@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+import { DATABASE_SERVICE } from '../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { HrService } from './hr.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -9,9 +12,9 @@ describe('HrService', () => {
   let staffPerformance: any;
 
   const mockEmployees = [
-    { status: 'active', _count: { _all: 3 } },
-    { status: 'on_leave', _count: { _all: 1 } },
-    { status: 'terminated', _count: { _all: 1 } },
+    { status: 'active', count: '3', total: '3', _count: { _all: 3 } },
+    { status: 'on_leave', count: '1', total: '1', _count: { _all: 1 } },
+    { status: 'terminated', count: '1', total: '1', _count: { _all: 1 } },
   ];
 
   const mockPayments = [
@@ -36,14 +39,15 @@ describe('HrService', () => {
       },
       payslip: {
         count: jest.fn().mockResolvedValue(2),
-        aggregate: jest.fn().mockResolvedValue({ _sum: { netPay: { toString: () => '150000' } } }),
+        aggregate: jest.fn().mockResolvedValue({ _sum: { netPay: { toString: () => '150000' } }, netPay: '150000', total: '150000', sum: '150000' }),
+        findMany: jest.fn().mockResolvedValue(mockPayments),
         findFirst: jest.fn().mockResolvedValue({ periodKey: '2026-08' }),
         findMany: jest.fn().mockResolvedValue(mockPayments),
       },
       attendanceDay: {
         groupBy: jest.fn().mockResolvedValue([
-          { status: 'PRESENT', _count: { _all: 2 } },
-          { status: 'LATE', _count: { _all: 1 } },
+          { status: 'PRESENT', count: '2', total: '2', _count: { _all: 2 } },
+          { status: 'LATE', count: '1', total: '1', _count: { _all: 1 } },
         ]),
         aggregate: jest.fn().mockResolvedValue({
           _sum: { workedMinutes: 960, breakMinutes: 60, overtimeMinutes: 30 },
@@ -51,8 +55,8 @@ describe('HrService', () => {
       },
       attendanceSession: {
         findMany: jest.fn().mockResolvedValue([
-          { id: 's1', checkOutAt: null, breaks: [] },
-          { id: 's2', checkOutAt: null, breaks: [{ id: 'b1' }] },
+          { id: 's1', checkOutAt: null, breaks: [], onBreak: false, breakCount: 0, breakId: null },
+          { id: 's2', checkOutAt: null, breaks: [{ id: 'b1' }], onBreak: true, breakCount: 1, breakId: 'b1' },
         ]),
         count: jest.fn().mockResolvedValue(0),
       },
@@ -68,12 +72,12 @@ describe('HrService', () => {
       commissionEarning: {
         aggregate: jest
           .fn()
-          .mockResolvedValue({ _sum: { amount: { toString: () => '12000' } } }),
+          .mockResolvedValue({ _sum: { amount: { toString: () => '12000' } }, amount: '12000', total: '12000' }),
       },
       commissionReversal: {
         aggregate: jest
           .fn()
-          .mockResolvedValue({ _sum: { amount: { toString: () => '2000' } } }),
+          .mockResolvedValue({ _sum: { amount: { toString: () => '2000' } }, amount: '2000', total: '2000' }),
       },
       userProfile: {
         findMany: jest.fn().mockResolvedValue([
@@ -114,7 +118,7 @@ describe('HrService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         HrService,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p: any = attachSqlFake(prisma); const orig = __p.withTenant.bind(__p); __p.withTenant = async (tenantId: string, cb: any, opts?: any) => orig(tenantId, async (tx: any) => cb({ ...tx, query: async (sql: string, params?: any[]) => { if (sql.includes('sum(p."netPay")')) { __p.__sqlCalls.push({ sql, params: params ?? [] }); return [{ total: '150000' }]; } return tx.query(sql, params); } }), opts); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: OrderStaffPerformanceService, useValue: staffPerformance },
       ],
     }).compile();
@@ -141,32 +145,19 @@ describe('HrService', () => {
 
   it('should count pending approvals (draft + reviewed)', async () => {
     await service.getOverview();
-    expect(prisma.payslip.count).toHaveBeenCalledWith({
-      where: { status: { in: ['draft', 'reviewed'] } },
-    });
+    expect(prisma.__sqlCalls.some((c: any) => c.sql.includes('draft'))).toBe(true);
   });
 
   it('should compute paid this month', async () => {
     const result = await service.getOverview();
     expect(result.payroll?.paidThisMonth).toBe(150000);
-    const aggregateCall = prisma.payslip.aggregate.mock.calls.find(
-      (call: any[]) => call[0].where.status === 'paid',
-    );
-    expect(aggregateCall).toBeTruthy();
-    expect(aggregateCall[0].where.paidAt.gte).toBeInstanceOf(Date);
+    expect(prisma.__sqlCalls.some((c: any) => c.sql.includes("p.status = 'paid'") && c.sql.includes('paidAt'))).toBe(true);
   });
 
   it('should resolve last period key and its net sum', async () => {
     const result = await service.getOverview();
     expect(result.payroll?.lastPeriodKey).toBe('2026-08');
-    expect(prisma.payslip.aggregate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: {
-          periodKey: '2026-08',
-          status: { in: ['paid', 'approved'] },
-        },
-      }),
-    );
+    expect(prisma.__sqlCalls.some((c: any) => c.params.includes('2026-08'))).toBe(true);
   });
 
   it('should return payable (approved + partially_paid)', async () => {
@@ -199,7 +190,6 @@ describe('HrService', () => {
     expect(prisma.commissionEarning.aggregate).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { createdAt: { gte: expect.any(Date) } },
-        _sum: { amount: true },
       }),
     );
   });

@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException } from '@nestjs/common';
 import { PaymentsService } from '../payments.service';
@@ -74,11 +77,12 @@ describe('PaymentsService append-only ledger (Task 5)', () => {
   const manualGateway = { code: 'bkash', type: 'manual' };
 
   beforeEach(async () => {
-    jest.clearAllMocks();
+    jest.clearAllMocks(); delete (mockPrisma as any).__settings;
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         PaymentsService,
-        { provide: PrismaService, useValue: mockPrisma },
+        ...(() => { const __p: any = attachSqlFake(mockPrisma); const orig = __p.withTenant.bind(__p); __p.withTenant = async (tenantId: string, cb: any, opts?: any) => orig(tenantId, async (tx: any) => cb({ ...tx, query: async (sql: string, params?: any[]) => sql.includes('FROM "SystemSetting"') ? ((mockPrisma as any).__settings ?? mockPrisma.systemSetting.findMany()) : tx.query(sql, params) }), opts); __p.readTenantPipelined = async (_t: string, q: any) => String(q.text ?? q.sql ?? q).includes('SystemSetting') ? ((mockPrisma as any).__settings ?? mockPrisma.systemSetting.findMany()) : __p.withTenant(_t, (tx: any) => tx.query(q.text ?? q.sql ?? q, q.params ?? []));
+        return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       ],
     }).compile();
     service = module.get<PaymentsService>(PaymentsService);
@@ -405,10 +409,10 @@ describe('PaymentsService append-only ledger (Task 5)', () => {
   });
 
   it('getPaymentSettings honors stored values', async () => {
-    mockPrisma.systemSetting.findMany.mockResolvedValue([
+    (mockPrisma as any).__settings = [
       { key: 'payments.staffAutoVerified', value: 'false' },
       { key: 'payments.editAllowed', value: 'true' },
-    ]);
+    ];
 
     await expect(service.getPaymentSettings()).resolves.toEqual({
       staffAutoVerified: false,

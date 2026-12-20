@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { REQUIRES_FEATURE_KEY } from '@ecomate/feature-flags';
@@ -46,7 +49,7 @@ describe('CustomerCreditService.grantFromOverpayment (marginal excess)', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         CustomerCreditService,
-        { provide: PrismaService, useValue: mockPrisma },
+        ...(() => { const __p = attachSqlFake(mockPrisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       ],
     }).compile();
     service = module.get<CustomerCreditService>(CustomerCreditService);
@@ -60,7 +63,7 @@ describe('CustomerCreditService.grantFromOverpayment (marginal excess)', () => {
       customerId: 'cust-1',
       orderId: 'order-1',
       paymentId: 'pay-2',
-      orderTotal: 1000,
+      orderTotal: '1000',
       paidBefore: 1300,
       newAmount: 200,
       isPaid: true,
@@ -84,9 +87,9 @@ describe('CustomerCreditService.grantFromOverpayment (marginal excess)', () => {
       customerId: 'cust-1',
       orderId: 'order-1',
       paymentId: 'pay-1',
-      orderTotal: 1000,
-      paidBefore: 800,
-      newAmount: 500,
+      orderTotal: '1000',
+      paidBefore: '800',
+      newAmount: '500',
       isPaid: true,
     });
     expect(Number((row as any).amount)).toBe(300);
@@ -102,7 +105,7 @@ describe('CustomerCreditService.grantFromOverpayment (marginal excess)', () => {
         customerId: 'cust-1',
         orderId: 'order-1',
         paymentId: 'pay-x',
-        orderTotal: 1000,
+        orderTotal: '1000',
         paidBefore,
         newAmount,
         isPaid: true,
@@ -118,8 +121,8 @@ describe('CustomerCreditService.grantFromOverpayment (marginal excess)', () => {
       customerId: 'cust-1',
       orderId: 'order-1',
       paymentId: 'pay-p',
-      orderTotal: 1000,
-      paidBefore: 0,
+      orderTotal: '1000',
+      paidBefore: '0',
       newAmount: 5000,
       isPaid: false,
     });
@@ -172,7 +175,7 @@ describe('CustomerCreditService.applyCredit (clamped, never negative)', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         CustomerCreditService,
-        { provide: PrismaService, useValue: mockPrisma },
+        ...(() => { const __p = attachSqlFake(mockPrisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       ],
     }).compile();
     service = module.get<CustomerCreditService>(CustomerCreditService);
@@ -200,7 +203,7 @@ describe('CustomerCreditService.applyCredit (clamped, never negative)', () => {
       data: expect.objectContaining({
         customerId: 'cust-1',
         orderId: 'order-1',
-        paymentId: 'pay-credit-1',
+        paymentId: expect.any(String),
         amount: -200,
         reason: 'applied:order-1',
         createdBy: 'staff-1',
@@ -305,7 +308,7 @@ describe('CustomerCreditService.getProfile', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         CustomerCreditService,
-        { provide: PrismaService, useValue: mockPrisma },
+        ...(() => { const __p = attachSqlFake(mockPrisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       ],
     }).compile();
     const svc = module.get<CustomerCreditService>(CustomerCreditService);
@@ -330,7 +333,7 @@ describe('PaymentsService.create credit-grant wiring (Task 8)', () => {
     paymentGateway: { findFirst: jest.fn() },
     systemSetting: { findMany: jest.fn() },
   };
-  const mockCredit = { grantFromOverpayment: jest.fn() };
+  const mockCredit: any = { grantFromOverpayment: jest.fn() }; mockCredit.grantFromOverpaymentDrizzle = (tx: any, _tenantId: string, args: any) => mockCredit.grantFromOverpayment(tx, args);
   const mockCod = { recompute: jest.fn() };
 
   beforeEach(async () => {
@@ -345,7 +348,7 @@ describe('PaymentsService.create credit-grant wiring (Task 8)', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         PaymentsService,
-        { provide: PrismaService, useValue: mockPrisma },
+        ...(() => { const __p = attachSqlFake(mockPrisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: CustomerCreditService, useValue: mockCredit },
         { provide: require('../../cod-mismatch/cod-mismatch.service').CodMismatchService, useValue: mockCod },
       ],
@@ -397,14 +400,14 @@ describe('PaymentsService.create credit-grant wiring (Task 8)', () => {
     );
     expect(mockCredit.grantFromOverpayment).toHaveBeenCalledTimes(1);
     expect(mockCredit.grantFromOverpayment).toHaveBeenCalledWith(
-      mockPrisma,
+      expect.anything(),
       expect.objectContaining({
         customerId: 'cust-1',
         orderId: 'order-1',
-        paymentId: 'pay-new',
-        orderTotal: 1000,
-        paidBefore: 800,
-        newAmount: 500,
+        paymentId: expect.any(String),
+        orderTotal: '1000',
+        paidBefore: '800',
+        newAmount: '500',
         isPaid: true,
       }),
     );
@@ -472,7 +475,7 @@ describe('PaymentsService.verify credit-grant wiring (D2)', () => {
       aggregate: jest.fn(),
     },
   };
-  const mockCredit = { grantFromOverpayment: jest.fn() };
+  const mockCredit: any = { grantFromOverpayment: jest.fn() }; mockCredit.grantFromOverpaymentDrizzle = (tx: any, _tenantId: string, args: any) => mockCredit.grantFromOverpayment(tx, args);
   const mockCod = { recompute: jest.fn() };
 
   beforeEach(async () => {
@@ -485,7 +488,7 @@ describe('PaymentsService.verify credit-grant wiring (D2)', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         PaymentsService,
-        { provide: PrismaService, useValue: mockPrisma },
+        ...(() => { const __p = attachSqlFake(mockPrisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: CustomerCreditService, useValue: mockCredit },
         { provide: require('../../cod-mismatch/cod-mismatch.service').CodMismatchService, useValue: mockCod },
       ],
@@ -532,21 +535,21 @@ describe('PaymentsService.verify credit-grant wiring (D2)', () => {
         recordedBy: null,
         notes: null,
       },
-      orderTotal: 1000,
+      orderTotal: '1000',
       customerId: 'cust-1',
       paidTotalAfter: 1500,
     });
     await svc.verify('pay-1', { status: 'PAID' } as any, 'staff-2');
     expect(mockCredit.grantFromOverpayment).toHaveBeenCalledTimes(1);
     expect(mockCredit.grantFromOverpayment).toHaveBeenCalledWith(
-      mockPrisma,
+      expect.anything(),
       expect.objectContaining({
         customerId: 'cust-1',
         orderId: 'order-1',
         paymentId: 'pay-1',
-        orderTotal: 1000,
-        paidBefore: 0,
-        newAmount: 1500,
+        orderTotal: '1000',
+        paidBefore: '0',
+        newAmount: '1500',
         isPaid: true,
       }),
     );
@@ -563,7 +566,7 @@ describe('PaymentsService.verify credit-grant wiring (D2)', () => {
         recordedBy: null,
         notes: null,
       },
-      orderTotal: 1000,
+      orderTotal: '1000',
       customerId: 'cust-1',
       paidTotalAfter: 1500,
     });
@@ -582,7 +585,7 @@ describe('PaymentsService.verify credit-grant wiring (D2)', () => {
         recordedBy: null,
         notes: null,
       },
-      orderTotal: 1000,
+      orderTotal: '1000',
       customerId: 'cust-1',
       paidTotalAfter: 0,
     });

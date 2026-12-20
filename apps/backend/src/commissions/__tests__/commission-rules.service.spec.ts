@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import {
   BadRequestException,
@@ -78,7 +81,8 @@ describe('CommissionRulesService', () => {
   beforeEach(async () => {
     prisma = {
       employee: {
-        findFirst: jest.fn().mockResolvedValue({ id: EMPLOYEE }),
+        findFirst: jest.fn().mockResolvedValue({ id: EMPLOYEE, employeeId: 'EMP-001', betterAuthUserId: 'auth-1', profilePictureUrl: null }),
+        findMany: jest.fn().mockResolvedValue([{ id: EMPLOYEE, employeeId: 'EMP-001', betterAuthUserId: 'auth-1', profilePictureUrl: null }]),
       },
       orderStatus: {
         findFirst: jest.fn().mockResolvedValue({ id: 'status-1' }),
@@ -104,7 +108,12 @@ describe('CommissionRulesService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         CommissionRulesService,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p: any = attachSqlFake(prisma); prisma.user = prisma.userProfile; const orig = __p.withTenant.bind(__p);
+        __p.withTenant = async (tenantId: string, cb: any, opts?: any) => orig(tenantId, async (tx: any) => cb({ ...tx, query: async (sql: string, params?: any[]) => {
+          if (sql.includes('employee__id')) { const rule = await prisma.commissionRuleV2.findFirst({ where: { id: params?.[1] } }).catch(() => null) ?? baseRule(); return [{ ...rule, amount: String(rule.amount ?? '50'), employee__id: EMPLOYEE, employee__employeeId: 'EMP-001', employee__betterAuthUserId: 'auth-1', employee__profilePictureUrl: null, department__name: 'Ops', employeeName: 'Rahim Khan', firstName: 'Rahim', lastName: 'Khan' }]; }
+          return tx.query(sql, params);
+        } }), opts);
+        return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       ],
     }).compile();
 
@@ -197,7 +206,7 @@ describe('CommissionRulesService', () => {
     });
 
     it('translates the database constraint violation into the same 409', async () => {
-      prisma.commissionRuleV2.create.mockRejectedValue(Object.assign(new Error('unique'), { code: 'P2002' }));
+      prisma.commissionRuleV2.create.mockRejectedValue(Object.assign(new Error('unique'), { code: '23505' }));
 
       await expect(service.create(input())).rejects.toBeInstanceOf(ConflictException);
     });
