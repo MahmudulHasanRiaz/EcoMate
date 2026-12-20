@@ -1,4 +1,4 @@
-import { Inject, Module } from '@nestjs/common';
+import { Global, Inject, Module } from '@nestjs/common';
 import { parseDatabaseConfig } from './database.config';
 import { PlatformDatabaseService } from './database.service';
 
@@ -19,6 +19,7 @@ export const PLATFORM_DATABASE_SERVICE = Symbol('PLATFORM_DATABASE_SERVICE');
 export const InjectPlatformDatabase = (): ParameterDecorator =>
   Inject(PLATFORM_DATABASE_SERVICE);
 
+@Global()
 @Module({
   providers: [
     {

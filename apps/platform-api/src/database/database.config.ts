@@ -14,7 +14,7 @@
  * flag-off safe.
  */
 export interface DatabaseConfig {
-  /** PLATFORM_DRIZZLE_DATABASE_ENABLED === 'true'. Default off. */
+  /** Drizzle is the only platform DB path (Prisma removed): enabled unless PLATFORM_DRIZZLE_DATABASE_ENABLED === 'false' (kill-switch). */
   enabled: boolean;
   connectionString?: string;
   poolMax: number;
@@ -54,14 +54,14 @@ export function parseDatabaseConfig(
     statementTimeoutMs - 1,
   );
   return {
-    enabled: env.PLATFORM_DRIZZLE_DATABASE_ENABLED === 'true',
+    enabled: env.PLATFORM_DRIZZLE_DATABASE_ENABLED !== 'false',
     connectionString:
       env.PLATFORM_APP_DATABASE_URL || env.PLATFORM_DATABASE_URL || undefined,
     // Second pool in the saas-api process beside Prisma's max 10.
     // Max 5 keeps the coexistence connection-budget margin >= 23
     // (design §5, D7); raise to 10 only at platform cutover when the
     // Prisma pool is deleted.
-    poolMax: envNumber(env, 'PLATFORM_DRIZZLE_POOL_MAX', 5, 1),
+    poolMax: envNumber(env, 'PLATFORM_DRIZZLE_POOL_MAX', 10, 1),
     idleTimeoutMillis: envNumber(
       env,
       'PLATFORM_DRIZZLE_IDLE_TIMEOUT_MS',

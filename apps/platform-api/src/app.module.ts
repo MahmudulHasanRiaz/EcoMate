@@ -35,6 +35,7 @@ import { PlanChangeRequestsModule } from './plan-change-requests/plan-change-req
 import { PlansModule } from './plans/plans.module';
 import { PricingModule } from './pricing/pricing.module';
 import { PrismaModule } from './prisma/prisma.module';
+import { PlatformDatabaseModule } from './database';
 import { ProvisioningModule } from './provisioning/provisioning.module';
 import { SearchModule } from './search/search.module';
 import { SettingsModule } from './settings/settings.module';
@@ -48,6 +49,7 @@ import { UsersModule } from './users/users.module';
     ConfigModule.forRoot({ isGlobal: true }),
     ConsoleInboxModule,
     PrismaModule,
+    PlatformDatabaseModule,
     AuditModule,
     AdDispatchModule,
     EncryptionModule,
