@@ -302,3 +302,4 @@ jobs:
 # stock2 rerun after deploy
 # stock2 retry2
 # verify retry
+# retry social-handoff portainer etimedout run116
