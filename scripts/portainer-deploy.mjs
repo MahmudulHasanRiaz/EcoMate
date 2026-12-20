@@ -457,14 +457,23 @@ export async function deploy({
     return { changes, seeded, envChanges, dryRun: true };
   }
 
-  await portainerFetch(
-    fetchImpl,
-    baseUrl,
-    apiKey,
-    `/api/stacks/${stackId}/git/redeploy?endpointId=${endpointId}`,
-    { method: 'PUT', body: JSON.stringify(buildRedeployPayload(env)) },
-    { log, sleep },
-  );
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await portainerFetch(
+        fetchImpl,
+        baseUrl,
+        apiKey,
+        `/api/stacks/${stackId}/git/redeploy?endpointId=${endpointId}`,
+        { method: 'PUT', body: JSON.stringify(buildRedeployPayload(env)) },
+        { log, sleep },
+      );
+      break;
+    } catch (e) {
+      if (!(String(e.message).includes('HTTP 409') || String(e.message).includes('Unable to clone git repository')) || attempt >= 20) throw e;
+      log(`stack redeploy transient failure, retry ${attempt}/20 in 30s: ${e.message}`);
+      await sleep(30000);
+    }
+  }
   if (changes.length === 0) {
     log('env-only redeploy accepted (no image change to verify)');
     return { changes, seeded, envChanges, dryRun: false };
