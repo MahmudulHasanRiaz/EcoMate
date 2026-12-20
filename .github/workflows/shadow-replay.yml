@@ -75,11 +75,11 @@ jobs:
       PORTAINER_ENDPOINT_ID: ${{ vars.ENDPOINT_ID }}
       PORTAINER_STACK_NAME: ${{ vars.STACK_NAME }}
       PORTAINER_TLS_INSECURE: "1"
-      REPLAY_SCRIPT: ${{ inputs.script || 'auth-diag-dist.js' }}
+      REPLAY_SCRIPT: ${{ inputs.script || 'auth-flags-check.js' }}
       REPLAY_DEFAULT_PART: 'direct-reads'
       # Dispatch blank env_file must stay blank (auth proof / verify-only);
       # only push (no inputs) falls back to the platform flip env file.
-      REPLAY_ENV_FILE: ${{ github.event_name == 'workflow_dispatch' && inputs.env_file || (github.event_name != 'workflow_dispatch' && '' || '') }}
+      REPLAY_ENV_FILE: ${{ github.event_name == 'workflow_dispatch' && inputs.env_file || (github.event_name != 'workflow_dispatch' && 'auth-deploy-env.txt' || '') }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v6
@@ -115,7 +115,7 @@ jobs:
             auth-flags-check.js)
               SERVICE=auth
               case "$REPLAY_ENV_FILE" in
-                auth-adapter-on-env.txt|auth-all-off-env.txt|auth-six-*-on-env.txt) ENV_SET=true ;;
+                auth-adapter-on-env.txt|auth-all-off-env.txt|auth-six-*-on-env.txt|auth-deploy-env.txt) ENV_SET=true ;;
                 '') ;;
                 *) echo "STOP auth-flags-check env_file must be blank, auth-adapter-on-env.txt, or auth-all-off-env.txt, got '${REPLAY_ENV_FILE}'"; exit 1 ;;
               esac
