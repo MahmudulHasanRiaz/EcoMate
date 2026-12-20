@@ -25,36 +25,17 @@
 //     returns an outcome instead of throwing.
 
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
-import { AccountType, PaymentStatus, Prisma } from '@prisma/client';
+import { PaymentStatus, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AccountingService } from './accounting.service';
 import { FinancialPeriodsService } from '../financial-periods/financial-periods.service';
 import { dhakaDateParts } from '../common/utils/dhaka-time';
-import {
-  COURIER_CLEARING_ACCOUNT_CODE,
-  COURIER_CLEARING_ACCOUNT_NAME,
-  SETTING_ACCOUNTING_ENABLED,
-} from '../courier-settlement/courier-settlement.constants';
-import {
-  COD_SKIP_REASON,
-  ORDER_PAYMENT_REFERENCE_PREFIX,
-  PAYROLL_PAYMENT_REFERENCE_PREFIX,
-  REFUND_REFERENCE_SUFFIX,
-  REVERSAL_REFERENCE_SUFFIX,
-  SALARY_EXPENSE_ACCOUNT_CODE,
-  SALARY_EXPENSE_ACCOUNT_NAME,
-  SUPPLIER_PAYABLE_ACCOUNT_CODE,
-  SUPPLIER_PAYABLE_ACCOUNT_NAME,
-  SUPPLIER_PAYMENT_REFERENCE_PREFIX,
-} from './payment-journal.constants';
+
+import { ORDER_PAYMENT_REFERENCE_PREFIX, PAYROLL_PAYMENT_REFERENCE_PREFIX, SUPPLIER_PAYMENT_REFERENCE_PREFIX } from './payment-journal.constants';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { getTenantContext } from '../tenancy/tenant-context';
 import {
   AccountingDrizzleRepository,
@@ -62,16 +43,7 @@ import {
   selectAccountingGate,
   selectAccountingJournalPosting,
 } from './accounting-drizzle.repository';
-import {
-  JournalAccountKey,
-  JournalLeg,
-  LedgerLeg,
-  isBalanced,
-  isCourierSettledCodReceipt,
-  mirrorEntry,
-  round2,
-  twoLegEntry,
-} from './payment-journal.entry';
+import { LedgerLeg, isBalanced, isCourierSettledCodReceipt, round2 } from './payment-journal.entry';
 
 export type PaymentJournalStatus =
   | 'posted'
@@ -191,26 +163,7 @@ export class PaymentJournalService {
       // Packet34-A 'accounting.gate' (flag OFF; context-less
       // stays Prisma, failure still reads disabled).
       const gate = selectAccountingGate(this.flags, this.drizzleJournalRepo);
-      if (gate) return gate.repository.accountingEnabled(gate.tenantId);
-      // Packet59-G shadow (OFF): gate-boolean dual-read
-      // compare; journal/money legs never dual-executed.
-      const prismaLeg = async () => {
-        const row = await this.prisma.systemSetting.findFirst({
-          where: { key: SETTING_ACCOUNTING_ENABLED },
-        });
-        return row?.value === 'true';
-      };
-      const tenantId = getTenantContext()?.tenantId;
-      const repo = this.drizzleJournalRepo;
-      return (
-        (await shadowReadOrNull(
-          this.shadow,
-          'accounting.gate',
-          tenantId,
-          prismaLeg,
-          repo && tenantId ? () => repo.accountingEnabled(tenantId) : null,
-        )) ?? (await prismaLeg())
-      );
+      return gate.repository.accountingEnabled(gate.tenantId);
     } catch {
       return false;
     }
@@ -229,69 +182,13 @@ export class PaymentJournalService {
   ): Promise<PaymentJournalOutcome> {
     const dryRun = opts.dryRun === true;
     const drizzle = this.drizzleJournal();
-    if (drizzle) {
+    {
       return this.guard(`order payment ${paymentId}`, () =>
         drizzle.repository.postOrderPayment(drizzle.tenantId, paymentId, {
           dryRun,
         }),
       );
     }
-    return this.guard(`order payment ${paymentId}`, async () => {
-      const payment = await this.prisma.payment.findFirst({
-        where: { id: paymentId },
-        include: {
-          order: { select: { displayId: true, paymentOptionType: true } },
-        },
-      });
-      if (!payment) return skip('payment_not_found');
-      if (payment.journalEntryId) return adopted(payment.journalEntryId);
-      if (payment.status !== PaymentStatus.PAID)
-        return skip('payment_not_recorded');
-      // ── COD GUARD (D15: payment-level). Only courier-collected cash is
-      // posted by the settlement; a direct gateway receipt on a COD order
-      // (e.g. a bKash advance) is money the courier never touches, so it
-      // posts here like any other receipt. See isCourierSettledCodReceipt.
-      if (isCourierSettledCodReceipt(payment, payment.order))
-        return skip(COD_SKIP_REASON);
-      if (!payment.accountId) return skip('no_mapped_account');
-      if (!(await this.isEnabled())) return skip('accounting_disabled');
-
-      const legs = twoLegEntry('asset', 'contra', Number(payment.amount));
-      if (legs.length === 0) return skip('zero_amount');
-
-      // Dry run: every guard above has already run (not-found, already
-      // journaled, not recorded, COD, unmapped, disabled, zero). Return the
-      // verdict WITHOUT locking the row, creating system accounts or writing.
-      if (dryRun) return wouldPost();
-
-      return this.withAnchorLock('Payment', paymentId, async (tx) => {
-        const fresh = await this.anchorDelegate(tx, 'Payment').findFirst({
-          where: { id: paymentId },
-          select: { journalEntryId: true },
-        });
-        if (!fresh) return skip('payment_not_found');
-        if (fresh.journalEntryId) return adopted(fresh.journalEntryId);
-
-        const draft = await this.resolveLegs(legs, payment.accountId);
-        if (!draft) return skip('no_mapped_account');
-
-        const journalEntryId = await this.write({
-          legs: draft,
-          entryDate: dhakaEntryDate(payment.recordedAt ?? payment.createdAt),
-          referenceNo: `${ORDER_PAYMENT_REFERENCE_PREFIX}-${payment.id}`,
-          description:
-            `Order payment received` +
-            `${payment.order?.displayId ? ` — ${payment.order.displayId}` : ''}` +
-            ` (${payment.gatewayCode})`,
-          actor: actorIdFrom(payment.recordedBy),
-        });
-        await this.anchorDelegate(tx, 'Payment').update({
-          where: { id: paymentId },
-          data: { journalEntryId },
-        });
-        return { status: 'posted' as const, journalEntryId };
-      });
-    });
   }
 
   /**
@@ -310,7 +207,7 @@ export class PaymentJournalService {
     sourcePaymentId?: string | null,
   ): Promise<PaymentJournalOutcome> {
     const drizzle = this.drizzleJournal();
-    if (drizzle) {
+    {
       return this.guard(`refund mirror ${refundPaymentId}`, () =>
         drizzle.repository.postOrderPayment(drizzle.tenantId, refundPaymentId, {
           refundMirror: true,
@@ -318,65 +215,6 @@ export class PaymentJournalService {
         }),
       );
     }
-    return this.guard(`refund mirror ${refundPaymentId}`, async () => {
-      const payment = await this.prisma.payment.findFirst({
-        where: { id: refundPaymentId },
-        include: {
-          order: { select: { displayId: true, paymentOptionType: true } },
-        },
-      });
-      if (!payment) return skip('payment_not_found');
-      if (payment.journalEntryId) return adopted(payment.journalEntryId);
-      if (payment.status !== PaymentStatus.PAID)
-        return skip('payment_not_recorded');
-      // Same D15 payment-level COD guard as the receipt: a refund paid out
-      // through a real gateway on a COD order mirrors here; only a cash
-      // refund of courier-collected money is the settlement's business.
-      if (isCourierSettledCodReceipt(payment, payment.order))
-        return skip(COD_SKIP_REASON);
-
-      const source = sourcePaymentId
-        ? await this.prisma.payment.findFirst({
-            where: { id: sourcePaymentId },
-            select: { id: true, accountId: true },
-          })
-        : null;
-      const assetAccountId = payment.accountId ?? source?.accountId ?? null;
-      if (!assetAccountId) return skip('no_mapped_account');
-      if (!(await this.isEnabled())) return skip('accounting_disabled');
-
-      const legs = twoLegEntry('asset', 'contra', Number(payment.amount));
-      if (legs.length === 0) return skip('zero_amount');
-
-      return this.withAnchorLock('Payment', refundPaymentId, async (tx) => {
-        const fresh = await this.anchorDelegate(tx, 'Payment').findFirst({
-          where: { id: refundPaymentId },
-          select: { journalEntryId: true },
-        });
-        if (!fresh) return skip('payment_not_found');
-        if (fresh.journalEntryId) return adopted(fresh.journalEntryId);
-
-        const draft = await this.resolveLegs(legs, assetAccountId);
-        if (!draft) return skip('no_mapped_account');
-
-        const journalEntryId = await this.write({
-          legs: draft,
-          entryDate: dhakaEntryDate(payment.recordedAt ?? payment.createdAt),
-          referenceNo:
-            `${ORDER_PAYMENT_REFERENCE_PREFIX}-${payment.id}` +
-            `-${REFUND_REFERENCE_SUFFIX}`,
-          description:
-            `Refund paid${payment.order?.displayId ? ` — ${payment.order.displayId}` : ''}` +
-            `${source ? ` (mirror of payment ${source.id})` : ''}`,
-          actor: actorIdFrom(payment.recordedBy),
-        });
-        await this.anchorDelegate(tx, 'Payment').update({
-          where: { id: refundPaymentId },
-          data: { journalEntryId },
-        });
-        return { status: 'posted' as const, journalEntryId };
-      });
-    });
   }
 
   // ── payroll payments ─────────────────────────────────────────────────────
@@ -388,59 +226,13 @@ export class PaymentJournalService {
   ): Promise<PaymentJournalOutcome> {
     const dryRun = opts.dryRun === true;
     const drizzle = this.drizzleJournal();
-    if (drizzle) {
+    {
       return this.guard(`payroll payment ${paymentId}`, () =>
         drizzle.repository.postPayrollPayment(drizzle.tenantId, paymentId, {
           dryRun,
         }),
       );
     }
-    return this.guard(`payroll payment ${paymentId}`, async () => {
-      const payment = await this.prisma.payrollPayment.findFirst({
-        where: { id: paymentId },
-        include: { payslip: { select: { periodKey: true } } },
-      });
-      if (!payment) return skip('payment_not_found');
-      if (payment.journalEntryId) return adopted(payment.journalEntryId);
-      if (payment.voidedAt) return skip('payment_voided');
-      if (!payment.accountId) return skip('no_mapped_account');
-      if (!(await this.isEnabled())) return skip('accounting_disabled');
-
-      const legs = twoLegEntry('expense', 'asset', Number(payment.amount));
-      if (legs.length === 0) return skip('zero_amount');
-
-      if (dryRun) return wouldPost();
-
-      return this.withAnchorLock('PayrollPayment', paymentId, async (tx) => {
-        const fresh = await this.anchorDelegate(tx, 'PayrollPayment').findFirst(
-          {
-            where: { id: paymentId },
-            select: { journalEntryId: true },
-          },
-        );
-        if (!fresh) return skip('payment_not_found');
-        if (fresh.journalEntryId) return adopted(fresh.journalEntryId);
-
-        const draft = await this.resolveLegs(legs, payment.accountId);
-        if (!draft) return skip('no_mapped_account');
-
-        const journalEntryId = await this.write({
-          legs: draft,
-          entryDate: dhakaEntryDate(payment.paidAt),
-          referenceNo: `${PAYROLL_PAYMENT_REFERENCE_PREFIX}-${payment.id}`,
-          description:
-            `Salary payment — payslip ` +
-            `${payment.payslip?.periodKey ?? payment.payslipId}` +
-            `${payment.method ? ` via ${payment.method}` : ''}`,
-          actor: payment.recordedById ?? null,
-        });
-        await this.anchorDelegate(tx, 'PayrollPayment').update({
-          where: { id: paymentId },
-          data: { journalEntryId },
-        });
-        return { status: 'posted' as const, journalEntryId };
-      });
-    });
   }
 
   /** Reverse a payroll payment's journal (called on void). */
@@ -465,58 +257,13 @@ export class PaymentJournalService {
   ): Promise<PaymentJournalOutcome> {
     const dryRun = opts.dryRun === true;
     const drizzle = this.drizzleJournal();
-    if (drizzle) {
+    {
       return this.guard(`supplier payment ${paymentId}`, () =>
         drizzle.repository.postSupplierPayment(drizzle.tenantId, paymentId, {
           dryRun,
         }),
       );
     }
-    return this.guard(`supplier payment ${paymentId}`, async () => {
-      const payment = await this.prisma.supplierPayment.findFirst({
-        where: { id: paymentId },
-        include: { supplier: { select: { name: true } } },
-      });
-      if (!payment) return skip('payment_not_found');
-      if (payment.journalEntryId) return adopted(payment.journalEntryId);
-      if (!payment.accountId) return skip('no_mapped_account');
-      if (!(await this.isEnabled())) return skip('accounting_disabled');
-
-      const legs = twoLegEntry('payable', 'asset', Number(payment.amount));
-      if (legs.length === 0) return skip('zero_amount');
-
-      if (dryRun) return wouldPost();
-
-      return this.withAnchorLock('SupplierPayment', paymentId, async (tx) => {
-        const fresh = await this.anchorDelegate(
-          tx,
-          'SupplierPayment',
-        ).findFirst({
-          where: { id: paymentId },
-          select: { journalEntryId: true },
-        });
-        if (!fresh) return skip('payment_not_found');
-        if (fresh.journalEntryId) return adopted(fresh.journalEntryId);
-
-        const draft = await this.resolveLegs(legs, payment.accountId);
-        if (!draft) return skip('no_mapped_account');
-
-        const journalEntryId = await this.write({
-          legs: draft,
-          entryDate: dhakaEntryDate(payment.paidAt),
-          referenceNo: `${SUPPLIER_PAYMENT_REFERENCE_PREFIX}-${payment.id}`,
-          description:
-            `Supplier payment — ${payment.supplier?.name ?? payment.supplierId}` +
-            `${payment.paymentMethod ? ` via ${payment.paymentMethod}` : ''}`,
-          actor: null,
-        });
-        await this.anchorDelegate(tx, 'SupplierPayment').update({
-          where: { id: paymentId },
-          data: { journalEntryId },
-        });
-        return { status: 'posted' as const, journalEntryId };
-      });
-    });
   }
 
   /** Reverse a supplier payment's journal. */
@@ -586,9 +333,7 @@ export class PaymentJournalService {
       this.flags,
       this.drizzleJournalRepo,
     );
-    const scanned = scan
-      ? await scan.repository.backfillScan(scan.tenantId, perKind)
-      : null;
+    const scanned = (await scan.repository.backfillScan(scan.tenantId, perKind));
     // Packet61-G shadow (OFF): candidate scan rows only
     // (id + exact amount string) dual-read compare; journal
     // posters/posting money legs never dual-executed. Equal-
@@ -642,22 +387,14 @@ export class PaymentJournalService {
           supplier: project(scanned.supplier),
           receipts: project(scanned.receipts),
         }
-      : ((await shadowReadOrNull(
-          this.shadow,
-          'accounting.backfill-scan',
-          tenantId,
-          prismaLeg,
-          repo && tenantId
-            ? async () => {
-                const rows = await repo.backfillScan(tenantId, perKind);
+      : ((await (async () => {
+                const rows = await repo!.backfillScan(tenantId!, perKind);
                 return {
                   payroll: project(rows.payroll),
                   supplier: project(rows.supplier),
                   receipts: project(rows.receipts),
                 };
-              }
-            : null,
-        )) ?? (await prismaLeg()));
+              })()) ?? (await prismaLeg()));
     const payroll = shadowScanned.payroll;
     const supplier = shadowScanned.supplier;
     const receipts = shadowScanned.receipts;
@@ -733,28 +470,9 @@ export class PaymentJournalService {
    * racing retries) so the unique anchor can never be beaten into two entries.
    * Mirrors the `SELECT … FOR UPDATE` idiom used by payments.service.ts.
    */
-  private async withAnchorLock(
-    table: AnchorTable,
-    id: string,
-    run: (tx: Prisma.TransactionClient) => Promise<PaymentJournalOutcome>,
-  ): Promise<PaymentJournalOutcome> {
-    return this.prisma.$transaction(async (tx) => {
-      // `table` is a closed union literal — never user input.
-      await tx.$queryRawUnsafe(
-        `SELECT id FROM "${table}" WHERE id = $1 FOR UPDATE`,
-        id,
-      );
-      return run(tx);
-    });
-  }
+  
 
-  private anchorDelegate(
-    client: PrismaService | Prisma.TransactionClient,
-    table: AnchorTable,
-  ): AnchorDelegate {
-    const key = table.charAt(0).toLowerCase() + table.slice(1);
-    return (client as any)[key] as AnchorDelegate;
-  }
+  
 
   /** Compensating entry for an already-posted payment. */
   private async reverseAnchored(
@@ -764,7 +482,7 @@ export class PaymentJournalService {
     reason: string,
   ): Promise<PaymentJournalOutcome> {
     const drizzle = this.drizzleJournal();
-    if (drizzle) {
+    {
       return this.guard(`reversal of ${table} ${id}`, () =>
         drizzle.repository.reverseAnchored(
           drizzle.tenantId,
@@ -775,126 +493,13 @@ export class PaymentJournalService {
         ),
       );
     }
-    return this.guard(`reversal of ${table} ${id}`, async () => {
-      const row = await this.anchorDelegate(this.prisma, table).findFirst({
-        where: { id },
-        select: { journalEntryId: true, reversalJournalEntryId: true },
-      });
-      if (!row) return skip('payment_not_found');
-      if (row.reversalJournalEntryId)
-        return adopted(row.reversalJournalEntryId);
-      if (!row.journalEntryId) return skip('nothing_to_reverse');
-      if (!(await this.isEnabled())) return skip('accounting_disabled');
-
-      return this.withAnchorLock(table, id, async (tx) => {
-        const fresh = await this.anchorDelegate(tx, table).findFirst({
-          where: { id },
-          select: { journalEntryId: true, reversalJournalEntryId: true },
-        });
-        if (!fresh) return skip('payment_not_found');
-        if (fresh.reversalJournalEntryId)
-          return adopted(fresh.reversalJournalEntryId);
-        if (!fresh.journalEntryId) return skip('nothing_to_reverse');
-
-        const source = await this.prisma.journalEntry.findFirst({
-          where: { id: fresh.journalEntryId },
-          include: { lines: true },
-        });
-        if (!source) return skip('journal_entry_not_found');
-
-        const legs = mirrorEntry(
-          source.lines.map((l) => ({
-            accountId: l.accountId,
-            debit: Number(l.debit),
-            credit: Number(l.credit),
-          })),
-        );
-        const journalEntryId = await this.write({
-          legs,
-          entryDate: dhakaEntryDate(new Date()),
-          referenceNo: `${referencePrefix}-${id}-${REVERSAL_REFERENCE_SUFFIX}`,
-          description:
-            `Reversal of ${source.entryNo}` +
-            `${source.referenceNo ? ` (${source.referenceNo})` : ''} — ${reason}`,
-          actor: null,
-        });
-        await this.anchorDelegate(tx, table).update({
-          where: { id },
-          data: { reversalJournalEntryId: journalEntryId },
-        });
-        return { status: 'reversed' as const, journalEntryId };
-      });
-    });
   }
 
   /** Map the logical legs onto real chart-of-accounts ids, creating the
    * Phase 2 system leaves lazily (this codebase seeds no chart of accounts). */
-  private async resolveLegs(
-    legs: JournalLeg[],
-    assetAccountId: string | null,
-  ): Promise<DraftLeg[] | null> {
-    const required = new Set(legs.map((l) => l.account));
-    const ids: Partial<Record<JournalAccountKey, string>> = {};
+  
 
-    if (required.has('asset')) {
-      if (!assetAccountId) return null;
-      ids.asset = assetAccountId;
-    }
-    if (required.has('contra')) {
-      ids.contra = await this.ensureAccount(
-        COURIER_CLEARING_ACCOUNT_CODE,
-        COURIER_CLEARING_ACCOUNT_NAME,
-        AccountType.liability,
-      );
-    }
-    if (required.has('expense')) {
-      ids.expense = await this.ensureAccount(
-        SALARY_EXPENSE_ACCOUNT_CODE,
-        SALARY_EXPENSE_ACCOUNT_NAME,
-        AccountType.expense,
-      );
-    }
-    if (required.has('payable')) {
-      ids.payable = await this.ensureAccount(
-        SUPPLIER_PAYABLE_ACCOUNT_CODE,
-        SUPPLIER_PAYABLE_ACCOUNT_NAME,
-        AccountType.liability,
-      );
-    }
-
-    return legs.map((l) => ({
-      accountId: ids[l.account] as string,
-      debit: l.debit,
-      credit: l.credit,
-    }));
-  }
-
-  private async ensureAccount(
-    code: string,
-    name: string,
-    type: AccountType,
-  ): Promise<string> {
-    const existing = await this.prisma.account.findFirst({ where: { code } });
-    if (existing) return existing.id;
-    try {
-      const created = await this.prisma.account.create({
-        data: { code, name, type, isGroup: false, isSystem: true },
-      });
-      this.logger.log(`Created system account ${created.code} (${created.id})`);
-      return created.id;
-    } catch (e) {
-      if (
-        e instanceof Prisma.PrismaClientKnownRequestError &&
-        e.code === 'P2002'
-      ) {
-        const raced = await this.prisma.account.findFirst({
-          where: { code },
-        });
-        if (raced) return raced.id;
-      }
-      throw e;
-    }
-  }
+  
 
   /** The single writer. Mirrors the settlement's `writeEntry`: resolve the
    * covering OPEN period, then post through `AccountingService.createEntry`. */

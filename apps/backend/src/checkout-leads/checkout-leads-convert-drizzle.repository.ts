@@ -93,10 +93,10 @@ export function selectCheckoutLeadsConvert(
 ): {
   repository: CheckoutLeadsConvertDrizzleRepository;
   tenantId: string;
-} | null {
-  if (!flags) return null;
+} {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags.isClosureEnabled(CONVERT_KEY, tenantId)) return null;
+  
   if (!repository) {
     throw new Error(
       'Closure "checkout-leads.convert" is enabled but DatabaseService ' +

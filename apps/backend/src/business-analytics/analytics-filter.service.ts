@@ -38,11 +38,7 @@ import {
 } from './analytics-filter.dto';
 import { newSalesChannelModelEnabled } from '../orders/channels/channel-flags';
 import { getTenantContext } from '../tenancy/tenant-context';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 
 export { MARKETING_UNATTRIBUTED };
 
@@ -545,26 +541,10 @@ export class AnalyticsFilterService {
     if (source === MARKETING_UNATTRIBUTED) {
       // Packet54-G shadow (OFF): unattributed order-id rows
       // dual-read compare; rollup writes never shadowed.
-      const prismaLeg = () =>
-        this.prisma.order.findMany({
-          where: {
-            trashedAt: null,
-            kind: 'SALE',
-            orderAttribution: null as any,
-          },
-          select: { id: true },
-        });
+      
       const tenantId = getTenantContext()?.tenantId;
       const repo = this.drizzleReads;
-      const rows = (await (d
-        ? d.repository.unattributedOrderIds(d.tenantId)
-        : ((await shadowReadOrNull(
-            this.shadow,
-            'business-analytics.reads',
-            tenantId,
-            prismaLeg,
-            repo && tenantId ? () => repo.unattributedOrderIds(tenantId) : null,
-          )) ?? (await prismaLeg())))) as any;
+      const rows = (await ((d.repository.unattributedOrderIds(d.tenantId)))) as any;
       return rows.map((r: any) => r.id);
     }
     // The attribution-chain and session lookups are independent reads —
@@ -576,41 +556,13 @@ export class AnalyticsFilterService {
     // attribution chain for known slugs; anything else is utm-only
     // (empty result, never an error). Drizzle leg casts slug::text, safe.
     const isPlatformSlug = MARKETING_PLATFORM_SLUGS.has(source);
-    const [attributed, sessions]: any[] = d
-      ? await d.repository
+    const [attributed, sessions]: any[] = (await d.repository
           .marketingSourceLookup(d.tenantId, source)
-          .then((r) => [r.attributed, r.sessions])
-      : await Promise.all([
-          isPlatformSlug
-            ? this.prisma.orderAttribution.findMany({
-                where: {
-                  campaign: {
-                    adAccount: {
-                      connection: { platform: { slug: source as any } },
-                    },
-                  },
-                } as any,
-                select: { orderId: true },
-              })
-            : Promise.resolve([]),
-          this.prisma.marketingSession.findMany({
-            where: { utmSource: source },
-            select: { sessionToken: true },
-          }),
-        ]);
+          .then((r) => [r.attributed, r.sessions]));
     const tokens = sessions.map((s) => s.sessionToken).filter(Boolean);
     const viaSessions =
       tokens.length > 0
-        ? ((await (d
-            ? d.repository.orderIdsBySessionTokens(d.tenantId, tokens)
-            : this.prisma.order.findMany({
-                where: {
-                  trashedAt: null,
-                  kind: 'SALE',
-                  trackingSessionId: { in: tokens },
-                },
-                select: { id: true },
-              }))) as any)
+        ? ((await ((d.repository.orderIdsBySessionTokens(d.tenantId, tokens)))) as any)
         : [];
     return Array.from(
       new Set([

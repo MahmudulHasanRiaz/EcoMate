@@ -1,5 +1,5 @@
 import type { DatabaseService } from '../database/database.service';
-import type { ClosureFlagsService, ClosureKey } from '../database/flags';
+import type { ClosureFlagsService } from '../database/flags';
 
 /**
  * Drizzle write path for cache-purge (packet21-D, dual-path
@@ -60,11 +60,9 @@ export function selectCachePurgeWrites(
   flags: ClosureFlagsService | undefined,
   repository: CachePurgeDrizzleRepository | undefined,
   tenantId: string | undefined,
-): { repository: CachePurgeDrizzleRepository; tenantId: string } | null {
-  if (!flags || !tenantId) return null;
-  if (!flags.isClosureEnabled('cache-purge.writes' as ClosureKey, tenantId)) {
-    return null;
-  }
+): { repository: CachePurgeDrizzleRepository; tenantId: string } {
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!repository) {
     throw new Error(
       'Closure "cache-purge.writes" is enabled but DatabaseService ' +
@@ -80,11 +78,9 @@ export function selectCachePurgeReads(
   flags: ClosureFlagsService | undefined,
   repository: CachePurgeDrizzleRepository | undefined,
   tenantId: string | undefined,
-): { repository: CachePurgeDrizzleRepository; tenantId: string } | null {
-  if (!flags || !tenantId) return null;
-  if (!flags.isClosureEnabled('cache-purge.reads' as ClosureKey, tenantId)) {
-    return null;
-  }
+): { repository: CachePurgeDrizzleRepository; tenantId: string } {
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!repository) {
     throw new Error(
       'Closure "cache-purge.reads" is enabled but DatabaseService ' +

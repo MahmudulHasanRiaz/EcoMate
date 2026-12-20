@@ -162,11 +162,9 @@ type Tx = { query: (sql: string, params?: unknown[]) => Promise<Row[]> };
 export function selectAccountingReads(
   flags: ClosureFlagsService | undefined,
   repository: AccountingDrizzleRepository | undefined,
-): { repository: AccountingDrizzleRepository; tenantId: string } | null {
+): { repository: AccountingDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled('accounting.reads', tenantId)) {
-    return null;
-  }
+  
   if (!repository) {
     throw new Error(
       'Closure "accounting.reads" is enabled but DatabaseService is not ' +
@@ -1174,11 +1172,9 @@ const ACCOUNTING_JOURNAL_POSTING_KEY =
 export function selectAccountingJournalPosting(
   flags: ClosureFlagsService | undefined,
   repository: AccountingDrizzleRepository | undefined,
-): { repository: AccountingDrizzleRepository; tenantId: string } | null {
+): { repository: AccountingDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled(ACCOUNTING_JOURNAL_POSTING_KEY, tenantId)) {
-    return null;
-  }
+  
   if (!repository) {
     throw new Error(
       'Closure "accounting.journal-posting" is enabled but ' +
@@ -1289,11 +1285,11 @@ function selectAccountingPacket34(
   key: string,
   flags: ClosureFlagsService | undefined,
   repository: AccountingDrizzleRepository | undefined,
-): { repository: AccountingDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: AccountingDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!tenantId) return null;
-  if (!flags.isClosureEnabled(key as ClosureKey, tenantId)) return null;
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!repository) {
     throw new Error(
       `Closure "${key}" is enabled but DatabaseService is not wired ` +

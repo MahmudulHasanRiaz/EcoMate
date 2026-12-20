@@ -2,22 +2,10 @@ import { Inject, Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
-import {
-  CLOSURE_FLAGS,
-  type ClosureFlagsService,
-  type ClosureKey,
-} from '../database/flags';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { BlockSettingsDto } from './dto/block-settings.dto';
-import {
-  getTenantContext,
-  requireTenantId,
-  tenantCompound,
-} from '../tenancy/tenant-context';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { BlockSettingsDrizzleRepository } from './block-settings-drizzle.repository';
 
 const DEFAULT_SETTINGS = {
@@ -135,11 +123,9 @@ export class BlockSettingsService {
   private drizzleRead(): {
     repository: BlockSettingsDrizzleRepository;
     tenantId: string;
-  } | null {
+  } {
     const tenantId = getTenantContext()?.tenantId;
-    if (!this.flags?.isClosureEnabled('block-settings.reads', tenantId)) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "block-settings.reads" is enabled but DatabaseService ' +
@@ -160,17 +146,10 @@ export class BlockSettingsService {
   private drizzleWrite(): {
     repository: BlockSettingsDrizzleRepository;
     tenantId: string;
-  } | null {
-    if (!this.flags) return null;
+  } {
+    
     const tenantId = getTenantContext()?.tenantId;
-    if (
-      !this.flags.isClosureEnabled(
-        'block-settings.writes' as ClosureKey,
-        tenantId,
-      )
-    ) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "block-settings.writes" is enabled but DatabaseService ' +
@@ -183,7 +162,7 @@ export class BlockSettingsService {
 
   async getSettings() {
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       const row = await drizzle.repository.findSingleton(drizzle.tenantId);
       if (row) {
         // Merge defaults under stored data so settings added after a
@@ -197,7 +176,7 @@ export class BlockSettingsService {
       // Missing row + writes closure on: create defaults through
       // the Drizzle leg (one tx, conflict-safe) and merge identically.
       const write = this.drizzleWrite();
-      if (write) {
+      {
         const created = await write.repository.createSingletonIfMissing(
           write.tenantId,
           DEFAULT_SETTINGS,
@@ -214,7 +193,7 @@ export class BlockSettingsService {
       // exact pre-existing semantics — see the repository header.
     }
     const writeOnly = this.drizzleWrite();
-    if (writeOnly) {
+    {
       // Reads off, writes on: create-if-missing returns the existing
       // row untouched or inserts defaults — same payload the Prisma
       // findFirst+create below would serve, one tx.
@@ -227,45 +206,11 @@ export class BlockSettingsService {
         row.data,
       ) as typeof DEFAULT_SETTINGS;
     }
-    // Packet47-G shadow dual-read (block-settings.reads), OFF
-    // default: existing-row read only. Create-if-missing below is
-    // a write leg — never shadowed/dual-executed; it runs exactly
-    // once on Prisma when both legs see no row (null == null).
-    const merge = (data: unknown) =>
-      this.deepMerge(
-        JSON.parse(JSON.stringify(DEFAULT_SETTINGS)),
-        data,
-      ) as typeof DEFAULT_SETTINGS;
-    const prismaRead = async () => {
-      const row = await this.prisma.blockSettings.findFirst({
-        where: { id: 'singleton' },
-      });
-      return row ? merge(row.data) : null;
-    };
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    const existing = await (shadowReadOrNull(
-      this.shadow,
-      'block-settings.reads',
-      tenantId,
-      prismaRead,
-      repo && tenantId
-        ? async () => {
-            const row = await repo.findSingleton(tenantId);
-            return row ? merge(row.data) : null;
-          }
-        : null,
-    ) ?? prismaRead());
-    if (existing) return existing;
-    const settings = await this.prisma.blockSettings.create({
-      data: { id: 'singleton', data: DEFAULT_SETTINGS },
-    });
-    return merge(settings.data);
   }
 
   async updateSettings(data: BlockSettingsDto) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       const row = await drizzle.repository.updateSettings(
         drizzle.tenantId,
         (stored) => {
@@ -283,15 +228,6 @@ export class BlockSettingsService {
       );
       return row.data as typeof DEFAULT_SETTINGS;
     }
-    const current = await this.getSettings();
-    const merged = this.deepMerge(current, data);
-
-    const settings = await this.prisma.blockSettings.upsert({
-      where: { tenantId_id: tenantCompound({ id: 'singleton' }) },
-      create: { id: 'singleton', data: merged },
-      update: { data: merged },
-    });
-    return settings.data as typeof DEFAULT_SETTINGS;
   }
 
   private deepMerge(target: any, source: any): any {

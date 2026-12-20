@@ -180,9 +180,9 @@ const CLOSURE_KEY = 'channel-entities.reads' as ClosureKey;
 export function selectChannelEntitiesReads(
   flags: ClosureFlagsService | undefined,
   repository: ChannelEntitiesDrizzleRepository | undefined,
-): { repository: ChannelEntitiesDrizzleRepository; tenantId: string } | null {
+): { repository: ChannelEntitiesDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled(CLOSURE_KEY, tenantId)) return null;
+  
   if (!repository) {
     throw new Error(
       'Closure "channel-entities.reads" is enabled but DatabaseService ' +
@@ -209,10 +209,10 @@ const WRITES_CLOSURE_KEY = 'channel-entities.writes' as ClosureKey;
 export function selectChannelEntitiesWrites(
   flags: ClosureFlagsService | undefined,
   repository: ChannelEntitiesDrizzleRepository | undefined,
-): { repository: ChannelEntitiesDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: ChannelEntitiesDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags.isClosureEnabled(WRITES_CLOSURE_KEY, tenantId)) return null;
+  
   if (!repository) {
     throw new Error(
       'Closure "channel-entities.writes" is enabled but DatabaseService ' +
@@ -1412,16 +1412,10 @@ export class ChannelEntitiesDrizzleRepository {
 export function selectChannelEntitiesDayClose(
   flags: ClosureFlagsService | undefined,
   repository: ChannelEntitiesDrizzleRepository | undefined,
-): { repository: ChannelEntitiesDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: ChannelEntitiesDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (
-    !flags.isClosureEnabled(
-      'channel-entities.day-close' as ClosureKey,
-      tenantId,
-    )
-  )
-    return null;
+  
   if (!repository) {
     throw new Error(
       'Closure "channel-entities.day-close" is enabled but ' +

@@ -448,8 +448,7 @@ export class AnalyticsCustomersService {
       : undefined;
     const where = this.filters.buildOrderWhere(filters, marketingOrderIds);
     const d = this.drizzleRead();
-    const rows = (await (d
-      ? d.repository.orders(
+    const rows = (await ((d.repository.orders(
           d.tenantId,
           recognisedCohortWhere(where, range, { includeLifetime: true }),
           {
@@ -469,39 +468,7 @@ export class AnalyticsCustomersService {
             items: { fields: ['price', 'quantity'] },
             dispatches: true,
           },
-        )
-      : this.prisma.order.findMany({
-          // Shared recognised cohort (Piece B) with lifetime history: every
-          // metric here derives from recognised events only (firstAt /
-          // lifetime / range revenue), so the cohort is all recognised orders
-          // up to range.end — the materialised revenueDate makes that an
-          // index range scan instead of the old createdAt<=end full-history
-          // load. Note the one deliberate delta vs the old bound: an order
-          // created after range.end but delivered (backdated) before it is
-          // now correctly included — its revenue was recognised in the
-          // window; the old bound missed it. Orders created before the range
-          // but delivered after it contributed nothing (unrecognised) and
-          // stay excluded.
-          where: recognisedCohortWhere(where, range, { includeLifetime: true }),
-          select: {
-            id: true,
-            displayId: true,
-            subtotal: true,
-            discount: true,
-            discountType: true,
-            status: { select: { name: true } },
-            timeline: true,
-            customerId: true,
-            customerPhone: true,
-            guestPhone: true,
-            customer: { select: { id: true, name: true, phone: true } },
-            items: { select: { price: true, quantity: true } },
-            dispatches: {
-              select: { deliveredAt: true },
-              orderBy: { deliveredAt: 'desc' },
-            },
-          },
-        }))) as any;
+        )))) as any;
     return rows.map(
       (
         o: any,

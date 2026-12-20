@@ -74,25 +74,13 @@ export class AnalyticsDailyRollupReadService {
   /** Per-day rollup rows in range (one row per status × channel). */
   async getDailyRollups(query: RollupReadQuery): Promise<DailyRollupRow[]> {
     const d = this.drizzleRead();
-    const rows = (await (d
-      ? d.repository.dailyRollups(
+    const rows = (await ((d.repository.dailyRollups(
           d.tenantId,
           dhakaDayDateFromKey(query.startDay),
           dhakaDayDateFromKey(query.endDay),
           query.status,
           query.channel,
-        )
-      : this.prisma.analyticsDailyRollup.findMany({
-              where: {
-                date: {
-                  gte: dhakaDayDateFromKey(query.startDay),
-                  lte: dhakaDayDateFromKey(query.endDay),
-                },
-                ...(query.status ? { status: query.status } : {}),
-                ...(query.channel ? { channel: query.channel } : {}),
-              },
-              orderBy: [{ date: 'asc' }, { status: 'asc' }, { channel: 'asc' }],
-            }))) as any;
+        )))) as any;
     return rows.map((r: any): DailyRollupRow => {
       const out: any = {
         date: r.date,
@@ -133,22 +121,11 @@ export class AnalyticsDailyRollupReadService {
    */
   async coverage(query: RollupReadQuery): Promise<RollupCoverage> {
     const d = this.drizzleRead();
-    const rows = (await (d
-      ? d.repository.rollupDates(
+    const rows = (await ((d.repository.rollupDates(
           d.tenantId,
           dhakaDayDateFromKey(query.startDay),
           dhakaDayDateFromKey(query.endDay),
-        )
-      : this.prisma.analyticsDailyRollup.findMany({
-          where: {
-            date: {
-              gte: dhakaDayDateFromKey(query.startDay),
-              lte: dhakaDayDateFromKey(query.endDay),
-            },
-          },
-          select: { date: true },
-          distinct: ['date'],
-        }))) as any;
+        )))) as any;
     const covered = new Set(
       rows.map((r: any) =>
         r.date instanceof Date

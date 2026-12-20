@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import type { DatabaseService } from '../database/database.service';
-import type { ClosureFlagsService, ClosureKey } from '../database/flags';
+import type { ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 
 /**
@@ -42,14 +42,12 @@ const READ_OPTIONS = {
 export function selectAnalyticsReads(
   flags: ClosureFlagsService | undefined,
   repository: AnalyticsDrizzleRepository | undefined,
-): { repository: AnalyticsDrizzleRepository; tenantId: string } | null {
+): { repository: AnalyticsDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
   // Cast until coordinator registers 'analytics.reads' + env
   // companions (packet12 integration; defaults off until then —
   // must not ship ahead of it, unknown key throws in dev/test).
-  if (!flags?.isClosureEnabled('analytics.reads' as ClosureKey, tenantId)) {
-    return null;
-  }
+  
   if (!repository) {
     throw new Error(
       'Closure "analytics.reads" is enabled but DatabaseService is not ' +

@@ -1,18 +1,10 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { AttendanceModeSetting } from '@prisma/client';
-import {
-  getTenantContext,
-  requireTenantId,
-  tenantCompound,
-} from '../tenancy/tenant-context';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
-import {
-  CLOSURE_FLAGS,
-  type ClosureFlagsService,
-  type ClosureKey,
-} from '../database/flags';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import { AttendanceDevicesDrizzleRepository } from './attendance-devices-drizzle.repository';
 
 @Injectable()
@@ -41,17 +33,10 @@ export class AttendanceSettingsService {
   private drizzle(): {
     repository: AttendanceDevicesDrizzleRepository;
     tenantId: string;
-  } | null {
-    if (!this.flags) return null;
+  } {
+    
     const tenantId = getTenantContext()?.tenantId;
-    if (
-      !this.flags.isClosureEnabled(
-        'attendance-devices.crud' as ClosureKey,
-        tenantId,
-      )
-    ) {
-      return null;
-    }
+    
     if (!this.drizzleCrud) {
       throw new Error(
         'Closure "attendance-devices.crud" is enabled but ' +
@@ -64,11 +49,7 @@ export class AttendanceSettingsService {
 
   async getSettings() {
     const drizzle = this.drizzle();
-    const settings = drizzle
-      ? await drizzle.repository.findSettings(drizzle.tenantId)
-      : await this.prisma.attendanceSettings.findFirst({
-          where: { id: 'global' },
-        });
+    const settings = (await drizzle.repository.findSettings(drizzle.tenantId));
     if (!settings) {
       return { id: 'global', mode: 'APP' as const };
     }
@@ -77,17 +58,12 @@ export class AttendanceSettingsService {
 
   async updateSettings(mode: AttendanceModeSetting, updatedById?: string) {
     const drizzle = this.drizzle();
-    if (drizzle) {
+    {
       return drizzle.repository.upsertSettings(
         drizzle.tenantId,
         mode,
         updatedById,
       );
     }
-    return this.prisma.attendanceSettings.upsert({
-      where: { tenantId_id: tenantCompound({ id: 'global' }) },
-      update: { mode, updatedById },
-      create: { id: 'global', mode, updatedById },
-    });
   }
 }

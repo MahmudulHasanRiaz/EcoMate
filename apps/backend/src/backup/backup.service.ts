@@ -20,18 +20,7 @@ import { CronExpressionParser } from 'cron-parser';
 import { execFile } from 'child_process';
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'crypto';
 import { createReadStream, createWriteStream } from 'fs';
-import {
-  mkdir,
-  open,
-  rename,
-  rm,
-  realpath,
-  stat,
-  statfs,
-  symlink,
-  unlink,
-  writeFile,
-} from 'fs/promises';
+import { mkdir, open, rename, rm, realpath, stat, statfs, symlink, writeFile } from 'fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'path';
 import { tmpdir } from 'os';
 import { Transform } from 'stream';
@@ -46,11 +35,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import {
   BackupDrizzleRepository,
   selectBackupReads,
@@ -1053,13 +1038,7 @@ export class BackupService implements OnModuleInit {
     const stopHeartbeat = this.startLifecycleHeartbeat(backupId, ['running']);
 
     try {
-      if (ownsMaintenance) {
-        maintenanceLease = await this.enterMaintenance('full_backup');
-        mediaPaused = true;
-        await this.mediaQueue.pauseAndDrain();
-        backgroundQueuesPaused = true;
-        await this.pauseMaintenanceQueuesAndDrain();
-      }
+      
       await rm(workDir, { recursive: true, force: true });
       await mkdir(workDir, { recursive: true });
       const { dumpPath, dumpSize } = await this.createDbDump(workDir);
@@ -1213,13 +1192,7 @@ export class BackupService implements OnModuleInit {
           );
         });
       }
-      if (ownsMaintenance && maintenanceLease) {
-        await this.leaveMaintenance(maintenanceLease).catch((error) => {
-          this.logger.error(
-            `Could not clear backup maintenance flag: ${safeErrorMessage(error)}`,
-          );
-        });
-      }
+      
       await stopHeartbeat();
     }
 
@@ -1710,34 +1683,13 @@ export class BackupService implements OnModuleInit {
       status: query.status,
       search: query.search,
     };
-    const prismaRead = async () => {
-      const [items, total] = await Promise.all([
-        this.prisma.backupJob.findMany({
-          where,
-          orderBy: { createdAt: 'desc' },
-          skip: (page - 1) * limit,
-          take: limit,
-        }),
-        this.prisma.backupJob.count({ where }),
-      ]);
-      return { items, total };
-    };
-    const { items, total } = drizzle
-      ? await drizzle.repository.listBackups(
+    
+    const { items, total } = (await drizzle.repository.listBackups(
           drizzle.tenantId,
           filters,
           page,
           limit,
-        )
-      : await (shadowReadOrNull(
-          this.shadow,
-          'backup.reads',
-          tenantId,
-          prismaRead,
-          repo && tenantId
-            ? () => repo.listBackups(tenantId, filters, page, limit)
-            : null,
-        ) ?? prismaRead());
+        ));
     return {
       items,
       total,
@@ -1751,17 +1703,8 @@ export class BackupService implements OnModuleInit {
     const drizzle = this.drizzleRead();
     const tenantId = getTenantContext()?.tenantId;
     const repo = this.drizzleReads;
-    const prismaRead = () =>
-      this.prisma.backupJob.findFirst({ where: { id } });
-    const job = drizzle
-      ? await drizzle.repository.getBackup(drizzle.tenantId, id)
-      : await (shadowReadOrNull(
-          this.shadow,
-          'backup.reads',
-          tenantId,
-          prismaRead,
-          repo && tenantId ? () => repo.getBackup(tenantId, id) : null,
-        ) ?? prismaRead());
+    
+    const job = (await drizzle.repository.getBackup(drizzle.tenantId, id));
     if (!job) throw new NotFoundException('Backup not found');
     return job;
   }

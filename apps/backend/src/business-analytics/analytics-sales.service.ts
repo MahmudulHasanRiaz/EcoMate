@@ -1094,7 +1094,7 @@ export class AnalyticsSalesService {
     // happens in JS, as in P2/P3.
     const d = this.drizzleRead();
     const [orders, cash] = await Promise.all([
-      (d ? d.repository.orders(d.tenantId, where, {
+      ((d.repository.orders(d.tenantId, where, {
           scalars: ['id', 'displayId', 'total', 'subtotal', 'shippingCharge', 'discount', 'discountType', 'source', 'salesChannel', 'salesChannelType', 'marketingChannel', 'channel', 'timeline', 'createdAt', 'paymentOptionType', 'customerId', 'customerPhone', 'guestPhone', 'shippingCost', 'shippingCostSource'],
           statusName: true,
           items: { fields: ['productId', 'variantId', 'price', 'quantity', 'costSnapshot', 'costType', 'addonAmount', 'addonCostAmount'] },
@@ -1102,76 +1102,8 @@ export class AnalyticsSalesService {
           refunds: ['amount', 'status', 'processedAt', 'createdAt'],
           returns: RECEIVED_RETURN_STATUSES,
           dispatches: true,
-        }) : this.prisma.order.findMany({
-        where,
-        select: {
-          id: true,
-          displayId: true,
-          total: true,
-          subtotal: true,
-          shippingCharge: true,
-          discount: true,
-          discountType: true,
-          source: true,
-          salesChannel: true,
-          salesChannelType: true,
-          marketingChannel: true,
-          // Canonical Channel for the cancellations byChannel breakdown
-          // (legacy salesChannel stays for bySalesChannel — never merged).
-          channel: true,
-          status: { select: { name: true } },
-          timeline: true,
-          createdAt: true,
-          paymentOptionType: true,
-          customerId: true,
-          customerPhone: true,
-          guestPhone: true,
-          shippingCost: true,
-          shippingCostSource: true,
-          items: {
-            select: {
-              productId: true,
-              variantId: true,
-              price: true,
-              quantity: true,
-              costSnapshot: true,
-              costType: true,
-              addonAmount: true,
-              addonCostAmount: true,
-            },
-          },
-          payments: {
-            select: { amount: true, status: true, gatewayCode: true, createdAt: true },
-          },
-          refunds: {
-            select: { amount: true, status: true, processedAt: true, createdAt: true },
-          },
-          returns: {
-            where: { status: { in: [...RECEIVED_RETURN_STATUSES] as any } },
-            select: {
-              id: true,
-              status: true,
-              receivedAt: true,
-              stockReconciledAt: true,
-              items: true,
-            },
-          },
-          dispatches: {
-            select: { deliveredAt: true },
-            orderBy: { deliveredAt: 'desc' },
-          },
-        },
-      })) as any,
-      (d ? d.repository.paymentsCash(d.tenantId, { ...revenueWhere(range), ...(filters.paymentMethod ? { gatewayCode: filters.paymentMethod } : {}), order: orderPart }) : this.prisma.payment.findMany({
-        // Shared revenue predicate (revenueWhere): PAID + live SALE order,
-        // plus this endpoint's column filters via orderPart.
-        where: {
-          ...revenueWhere(range),
-          ...(filters.paymentMethod ? { gatewayCode: filters.paymentMethod } : {}),
-          order: orderPart,
-        },
-        select: { amount: true, status: true, gatewayCode: true, createdAt: true },
-      })) as any,
+        }))) as any,
+      ((d.repository.paymentsCash(d.tenantId, { ...revenueWhere(range), ...(filters.paymentMethod ? { gatewayCode: filters.paymentMethod } : {}), order: orderPart }))) as any,
     ]);
 
     let candidates = orders.map((o: any): SalesOrderInput => {
@@ -1560,11 +1492,5 @@ export class AnalyticsSalesService {
    * Read-path cache write: a cache blip serves the computed response anyway
    * (the next read simply recomputes) — it must never fail the request.
    */
-  private async cacheSet(key: string, value: unknown, ttlMs: number): Promise<void> {
-    try {
-      await this.cache.set(key, value, ttlMs);
-    } catch {
-      /* computed response is served regardless */
-    }
-  }
+  
 }

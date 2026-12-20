@@ -10,11 +10,7 @@ import {
   type ClosureFlagsService,
   type ClosureKey,
 } from '../database/flags';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { CheckoutLeadsDrizzleRepository } from './checkout-leads-drizzle.repository';
 import {
   CheckoutLeadsConvertDrizzleRepository,
@@ -41,14 +37,10 @@ import { resolveActionSource } from '../tracking/meta-action-source';
 import { resolveChannels } from '../orders/channels/channel-resolver';
 import { ConvertOrderDto } from './dto/convert-order.dto';
 import { recognitionPatchFromTimeline } from '../orders/recognition-dates';
-import { LEAD_STATUS } from './checkout-lead.constants';
+
 import { dhakaDateParts } from '../common/utils/dhaka-time';
 import { buildOrderAttributionSnapshot } from '../orders/order-attribution-snapshot';
-import {
-  findConfiguredGateway,
-  resolveConfiguredGatewayCode,
-  resolvePaymentAccountId,
-} from '../payments/payment-account';
+
 import { PaymentJournalService } from '../accounting/payment-journal.service';
 import { OrdersService } from '../orders/orders.service';
 
@@ -124,11 +116,9 @@ export class CheckoutLeadsService {
   private drizzleRead(): {
     repository: CheckoutLeadsDrizzleRepository;
     tenantId: string;
-  } | null {
+  } {
     const tenantId = getTenantContext()?.tenantId;
-    if (!this.flags?.isClosureEnabled('checkout-leads.reads', tenantId)) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "checkout-leads.reads" is enabled but ' +
@@ -155,17 +145,10 @@ export class CheckoutLeadsService {
   private drizzleWrite(): {
     repository: CheckoutLeadsDrizzleRepository;
     tenantId: string;
-  } | null {
-    if (!this.flags) return null;
+  } {
+    
     const tenantId = getTenantContext()?.tenantId;
-    if (
-      !this.flags.isClosureEnabled(
-        'checkout-leads.writes' as ClosureKey,
-        tenantId,
-      )
-    ) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "checkout-leads.writes" is enabled but ' +
@@ -186,17 +169,10 @@ export class CheckoutLeadsService {
   private drizzleLeadCreate(): {
     repository: CheckoutLeadsDrizzleRepository;
     tenantId: string;
-  } | null {
-    if (!this.flags) return null;
+  } {
+    
     const tenantId = getTenantContext()?.tenantId;
-    if (
-      !this.flags.isClosureEnabled(
-        'checkout-leads.lead-create' as ClosureKey,
-        tenantId,
-      )
-    ) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "checkout-leads.lead-create" is enabled but ' +
@@ -219,7 +195,7 @@ export class CheckoutLeadsService {
     const page = query.page || 1;
     const perPage = Math.min(100, Math.max(1, Math.floor(query.perPage ?? 20) || 20));
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.findAll(drizzle.tenantId, {
         page,
         perPage,
@@ -237,127 +213,15 @@ export class CheckoutLeadsService {
         order: query.order || 'desc',
       });
     }
-    // Packet40-B shadow dual-read (checkout-leads.reads): Prisma
-    // live truth, Drizzle detached compare only. OFF = direct Prisma.
-    const prismaRead = async () => {
-    const where: any = {};
-
-    if (query.search) {
-      const normalizedSearch = normalizePhone(query.search) || query.search;
-      where.OR = [
-        { name: { contains: query.search, mode: 'insensitive' } },
-        { phone: { contains: normalizedSearch } },
-        { email: { contains: query.search, mode: 'insensitive' } },
-      ];
-    }
-    if (query.status && query.status !== 'all') where.status = query.status;
-    if (query.assignedToId === 'unassigned') where.assignedToId = null;
-    else if (query.assignedToId) where.assignedToId = query.assignedToId;
-
-    const [data, total] = await Promise.all([
-      this.prisma.checkoutLead.findMany({
-        where,
-        skip: (page - 1) * perPage,
-        take: perPage,
-        orderBy: {
-          [query.sort || 'lastSeenAt']: (query.order || 'desc') as
-            | 'asc'
-            | 'desc',
-        },
-        include: {
-          assignedTo: { select: { id: true, firstName: true, lastName: true } },
-          convertedBy: {
-            select: { id: true, firstName: true, lastName: true },
-          },
-        },
-      }),
-      this.prisma.checkoutLead.count({ where }),
-    ]);
-
-    const orderIds = data
-      .map((l) => l.convertedOrderId)
-      .filter(Boolean) as string[];
-    const orders =
-      orderIds.length > 0
-        ? await this.prisma.order.findMany({
-            where: { id: { in: orderIds } },
-            select: { id: true, displayId: true },
-          })
-        : [];
-    const orderMap = new Map(
-      orders.map((o) => [o.id, { id: o.id, displayId: o.displayId }]),
-    );
-
-    return {
-      data: data.map((l) => ({
-        ...l,
-        convertedOrder: l.convertedOrderId
-          ? orderMap.get(l.convertedOrderId) || null
-          : null,
-      })),
-      meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
-    };
-    };
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'checkout-leads.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId
-          ? () =>
-              repo.findAll(tenantId, {
-                page,
-                perPage,
-                search: query.search || undefined,
-                phoneSearch: query.search
-                  ? normalizePhone(query.search) || query.search
-                  : undefined,
-                status:
-                  query.status && query.status !== 'all'
-                    ? query.status
-                    : undefined,
-                assignedToId:
-                  query.assignedToId === 'unassigned'
-                    ? null
-                    : query.assignedToId || undefined,
-                sort: query.sort || 'lastSeenAt',
-                order: query.order || 'desc',
-              })
-          : null,
-      ) ?? prismaRead()
-    );
   }
 
   async findOne(id: string) {
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       const lead = await drizzle.repository.findOne(drizzle.tenantId, id);
       if (!lead) throw new NotFoundException('Checkout lead not found');
       return lead;
     }
-    // Packet40-B shadow: public read only — write closures keep
-    // calling findOnePrisma directly, never shadowed.
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'checkout-leads.reads',
-        tenantId,
-        () => this.findOnePrisma(id),
-        repo && tenantId
-          ? async () => {
-              const lead = await repo.findOne(tenantId, id);
-              if (!lead)
-                throw new NotFoundException('Checkout lead not found');
-              return lead;
-            }
-          : null,
-      ) ?? this.findOnePrisma(id)
-    );
   }
 
   /**
@@ -418,7 +282,7 @@ export class CheckoutLeadsService {
     // split below when enabled; fire Lead only on a real create,
     // exactly as the Prisma path.
     const leadCreate = this.drizzleLeadCreate();
-    if (leadCreate) {
+    {
       const { year, month, day } = dhakaDateParts();
       const counterDateKey =
         `LEAD-${String(year).slice(2)}` +
@@ -443,73 +307,6 @@ export class CheckoutLeadsService {
       }
       return lead;
     }
-
-    if (dto.fingerprint) {
-      const drizzle = this.drizzleWrite();
-      if (drizzle) {
-        const updated = await drizzle.repository.updateByFingerprint(
-          drizzle.tenantId,
-          dto.fingerprint,
-          {
-            name: dto.name,
-            email: dto.email,
-            address: dto.address,
-            items: dto.items,
-            paymentMethod: dto.paymentMethod,
-            ctxId: dto.ctxId,
-            mergePayload: (existing) =>
-              this.mergeLeadPayload(dto, existing),
-          },
-        );
-        if (updated) return updated;
-        // Miss: fall through to the Prisma create below
-        // (packet30-E atomic path above when its flag is on).
-      } else {
-      const existing = await this.prisma.checkoutLead.findFirst({
-        where: { fingerprint: dto.fingerprint, status: 'PENDING' },
-      });
-      if (existing) {
-        return this.prisma.checkoutLead.update({
-          where: { id: existing.id },
-          data: {
-            name: dto.name,
-            email: dto.email,
-            address: dto.address,
-            items: dto.items,
-            payload: this.mergeLeadPayload(dto, existing.payload),
-            paymentMethod: dto.paymentMethod,
-            ctxId: dto.ctxId,
-            lastSeenAt: new Date(),
-            occurrences: { increment: 1 },
-          },
-        });
-      }
-      }
-    }
-
-    const lead = await this.prisma.checkoutLead.create({
-      data: {
-        displayId: await this.leadDisplayId(),
-        phone: dto.phone,
-        name: dto.name,
-        email: dto.email,
-        address: dto.address,
-        items: dto.items,
-        payload: this.mergeLeadPayload(dto, null),
-        paymentMethod: dto.paymentMethod,
-        fingerprint: dto.fingerprint,
-        ctxId: dto.ctxId,
-        firstSeenAt: new Date(),
-        lastSeenAt: new Date(),
-      },
-    });
-
-    // Fire Lead event for new leads (with 1hr cooldown per phone)
-    this.fireLeadEvent(lead, dto).catch((err) => {
-      this.logger.error('Failed to fire lead event:', err);
-    });
-
-    return lead;
   }
 
   /**
@@ -689,7 +486,7 @@ export class CheckoutLeadsService {
 
   async updateStatus(id: string, status: string, userId?: string) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       return drizzle.repository.updateStatus(
         drizzle.tenantId,
         id,
@@ -697,18 +494,6 @@ export class CheckoutLeadsService {
         userId,
       );
     }
-    const lead = await this.findOnePrisma(id);
-    if (lead.status === 'CONVERTED') {
-      throw new BadRequestException('Cannot change status of a converted lead');
-    }
-
-    const data: any = { status };
-    if (status === 'CONVERTED' && userId) {
-      data.convertedById = userId;
-      data.convertedAt = new Date();
-    }
-
-    return this.prisma.checkoutLead.update({ where: { id }, data });
   }
 
   /**
@@ -757,48 +542,7 @@ private async resolveCanonicalLead(
    * outright. Physical-layer sufficiency is enforced by the reserve call
    * itself (it throws on insufficient physical stock).
    */
-  private async assertConvertedLineAvailability(
-    tx: Prisma.TransactionClient,
-    item: { productId: string; variantId?: string | null; quantity: number },
-  ): Promise<void> {
-    const product = await tx.product.findFirst({
-      where: { id: item.productId },
-      select: {
-        name: true,
-        availabilityMode: true,
-        managedStockQuantity: true,
-        reservedStock: true,
-      },
-    });
-    if (!product) return; // legacy line without a product row — the reserve path tolerates it the same way
-    if (product.availabilityMode === 'ALWAYS_OUT_OF_STOCK') {
-      throw new BadRequestException(
-        `Product "${product.name}" is out of stock and cannot be ordered`,
-      );
-    }
-    if (product.availabilityMode !== 'MANAGED_STOCK') return;
-    let managedStockQuantity = product.managedStockQuantity ?? 0;
-    let reservedStock = product.reservedStock ?? 0;
-    if (item.variantId) {
-      const variant = await tx.productVariant.findFirst({
-        where: { id: item.variantId },
-        select: { managedStockQuantity: true, reservedStock: true },
-      });
-      managedStockQuantity = variant?.managedStockQuantity ?? 0;
-      reservedStock = variant?.reservedStock ?? 0;
-    }
-    const available = managedStockQuantity - reservedStock;
-    if (available <= 0) {
-      throw new BadRequestException(
-        `Product "${product.name}" is out of stock and cannot be ordered`,
-      );
-    }
-    if (item.quantity > available) {
-      throw new BadRequestException(
-        `Only ${available} unit(s) of "${product.name}" are in stock (requested ${item.quantity})`,
-      );
-    }
-  }
+  
 
   async convertToOrder(
     id: string,
@@ -814,13 +558,11 @@ private async resolveCanonicalLead(
       this.flags,
       this.drizzleConvert,
     );
-    const preReads = drizzleConvert
-      ? await drizzleConvert.repository.convertPreReads(
+    const preReads = (await drizzleConvert.repository.convertPreReads(
           drizzleConvert.tenantId,
           id,
           userId,
-        )
-      : null;
+        ));
     if (preReads && !preReads.lead) {
       throw new NotFoundException('Checkout lead not found');
     }
@@ -852,18 +594,14 @@ private async resolveCanonicalLead(
       throw new BadRequestException('No initial order status');
 
     // Drizzle path mints inside the convert tx (packet30-E).
-    const displayId = drizzleConvert
-      ? null
-      : await this.generateOrderDisplayId();
-    const counterDateKey = drizzleConvert
-      ? (() => {
+    const displayId = (null as never);
+    const counterDateKey = ((() => {
           const { year, month, day } = dhakaDateParts();
           return (
             `${String(year).slice(2)}${String(month).padStart(2, '0')}` +
             `${String(day).padStart(2, '0')}`
           );
-        })()
-      : undefined;
+        })());
 
     const userData = preReads
       ? preReads.userData
@@ -968,7 +706,7 @@ private async resolveCanonicalLead(
     // exactly-once. Canonical-channel + tracking config are
     // precomputed read-only legs on this path only (packet26-B
     // pattern); packet30-E pre/post legs above/below.
-    if (drizzleConvert) {
+    {
       const canonical = await this.resolveCanonicalLead(overrides, userId);
       const configSnapshot =
         await this.trackingSettings.buildConfigSnapshot();
@@ -1126,293 +864,6 @@ private async resolveCanonicalLead(
           },
         },
       });
-    } else {
-    await this.prisma.$transaction(async (tx) => {
-      // Chunk 1, Piece A: initial timeline built once so the recognition
-      // columns stamp from the exact same entries. initialStatus is the
-      // tenant's isInitial status (Pending in practice); the patch is {}
-      // for every non-Delivered initial status.
-      const initialTimeline = [
-        {
-          status: initialStatus.name,
-          timestamp: new Date().toISOString(),
-          note: `Converted from lead ${lead.displayId || id} by ${userName}`,
-          changedBy: userId,
-        },
-      ];
-      const order = await tx.order.create({
-        data: {
-          displayId: displayId as string,
-          customerId: resolvedCustomerId,
-          statusId: initialStatus.id,
-          subtotal,
-          total,
-          shippingCharge,
-          discount: discountAmount,
-          discountType,
-          shippingAddress,
-          // Canonical attribution for a converted lead. Acquisition stays NULL: a phone
-          // or offline conversion is never inferred to be organic, because no
-          // marketing evidence was established by taking the call.
-          ...(await this.resolveCanonicalLead(overrides, userId)),
-          billingAddress:
-            typeof overrides?.billingAddress === 'object' && overrides.billingAddress
-              ? overrides.billingAddress
-              : {},
-          customerNotes: overrides?.customerNotes ?? null,
-          officeNotes: overrides?.officeNotes ?? null,
-          guestName,
-          guestPhone,
-          // Order-time customer snapshot: preserve customer data at lead
-          // conversion time for Purchase tracking events.
-          customerEmail: lead.email || null,
-          customerPhone: guestPhone || null,
-          customerFirstName: guestName?.split(' ')[0] || null,
-          customerLastName: guestName?.split(' ').slice(1).join(' ') || null,
-          customerCity: (typeof shippingAddress === 'object' && shippingAddress ? shippingAddress.city || shippingAddress.district : null) || null,
-          customerState: (typeof shippingAddress === 'object' && shippingAddress ? shippingAddress.state || shippingAddress.division : null) || null,
-          customerZip: (typeof shippingAddress === 'object' && shippingAddress ? shippingAddress.zip || shippingAddress.zipCode : null) || null,
-          customerCountry: (typeof shippingAddress === 'object' && shippingAddress ? shippingAddress.country : null) || 'BD',
-          items: {
-            create: items.map((i: any) => ({
-              productId: i.productId,
-              comboId: i.comboId,
-              variantId: i.variantId,
-              quantity: i.quantity || 1,
-              price: i.price || 0,
-            })),
-          },
-          salesChannel: (overrides?.salesChannel || 'OFFLINE') as any,
-          sourcePlatform: overrides?.sourcePlatform || 'PHONE',
-          sourceType: overrides?.sourceType || 'CALL',
-          sourceEntity: overrides?.sourceEntity || null,
-          // P8 §9.1 dual-write (BR-18): canonical dimensions beside the
-          // legacy columns, same row, same transaction. Lead conversion
-          // defaults (OFFLINE/PHONE/CALL) resolve OFFLINE with no marketing
-          // platform — a phone call is an order origin, never marketing.
-          ...(() => {
-            const resolved = resolveChannels({
-              salesChannel: overrides?.salesChannel || 'OFFLINE',
-              source: null,
-              sourcePlatform: overrides?.sourcePlatform || 'PHONE',
-              sourceType: overrides?.sourceType || 'CALL',
-              sourceEntity: overrides?.sourceEntity || null,
-            });
-            return {
-              salesChannelType: resolved.salesChannelType,
-              showroomId: null,
-              marketingChannel: resolved.marketingChannel,
-            };
-          })(),
-          trackingSessionId: lead.ctxId ?? undefined,
-          // Frozen landing signals (see orders/order-attribution-snapshot.ts).
-          // No IP/UA here: the conversion request comes from a staff browser, and
-          // recording that as the customer's context would be a lie.
-          attribution: (attributionSnapshot as any) ?? undefined,
-          paymentOptionType:
-            overrides?.paymentMode === 'cod'
-              ? 'CASH_ON_DELIVERY'
-              : overrides?.paymentMode === 'partial'
-                ? 'PARTIAL_PAYMENT'
-                : overrides?.paymentMode === 'full'
-                  ? 'FULL_PAYMENT'
-                  : undefined,
-          partialAmount:
-            overrides?.paymentMode === 'partial'
-              ? (overrides.partialAmount ?? null)
-              : undefined,
-          timeline: initialTimeline as any,
-          ...recognitionPatchFromTimeline(initialTimeline),
-        },
-        include: {
-          items: {
-            select: {
-              id: true,
-              productId: true,
-              variantId: true,
-              comboId: true,
-              quantity: true,
-            },
-          },
-        },
-      });
-
-      // Stock treatment identical to order create. Conversion previously
-      // reserved NOTHING in either layer — the converted order sat at the
-      // initial status with its stock unheld, so the first stock check was
-      // a later confirm, which could fail against stock sold in the
-      // meantime (or silently pass for layers confirm doesn't cover).
-      // Now, inside this same transaction: managed availability pre-check
-      // per line, then the shared per-line reserve (managed + physical
-      // allocation + line flags) via OrdersService — any shortage rolls
-      // the whole conversion back, exactly like a failed order create.
-      // Combo parent lines are skipped: conversion creates no component
-      // snapshots for them (a pre-existing conversion gap — order create
-      // builds the snapshots conversion would need), so there is no
-      // component stock record to reserve against.
-      for (const createdItem of order.items ?? []) {
-        if (!createdItem.productId) continue;
-        const lineProductId: string = createdItem.productId;
-        await this.assertConvertedLineAvailability(tx, {
-          productId: lineProductId,
-          variantId: createdItem.variantId,
-          quantity: createdItem.quantity,
-        });
-        await this.ordersService.applyStockForLine(
-          'reserve',
-          createdItem.productId,
-          createdItem.variantId,
-          createdItem.quantity,
-          displayId as string,
-          tx,
-          { orderId: order.id, orderItemId: createdItem.id },
-        );
-      }
-
-      // Customer-owned side effects of the order, inside the same transaction —
-      // identical to the storefront order path (see orders.service.ts create()).
-      if (resolvedCustomerId) {
-        // Latest-order telemetry. The max-semantics live in the WHERE clause so
-        // Postgres evaluates them atomically; an older order committing late can
-        // never clobber a newer order's telemetry. No IP here on purpose: the
-        // conversion request comes from a staff browser, so recording it as the
-        // customer's IP would be a lie.
-        await tx.customerProfile.updateMany({
-          where: {
-            id: resolvedCustomerId,
-            OR: [{ lastOrderAt: null }, { lastOrderAt: { lt: order.createdAt } }],
-          },
-          data: { lastOrderAt: order.createdAt, lastOrderIp: null },
-        });
-
-        // Enrich the customer's reusable address book. Never destructive, and it
-        // never touches the order's own snapshots.
-        await this.customerAddressService.syncFromOrder(tx, {
-          customerProfileId: resolvedCustomerId,
-          shippingAddress,
-          billingAddress:
-            typeof overrides?.billingAddress === 'object' && overrides.billingAddress
-              ? overrides.billingAddress
-              : {},
-          orderId: order.id,
-        });
-      }
-
-      if (pm) {
-        // Staff conversion is a staff payment write path (same contract as
-        // orders/payments staff writes): a stored/legacy payment method must
-        // resolve to a CONFIGURED gateway — an unknown code is a clear 400 and
-        // the legacy string is never stored verbatim (CASH_ON_DELIVERY → cash)
-        // — and the gateway's mapped settlement account is stamped. Both run
-        // inside this transaction so a failure rolls back the whole conversion.
-        const gatewayCode = await resolveConfiguredGatewayCode(
-          tx as any,
-          String(pm),
-        );
-        if (!gatewayCode) {
-          throw new BadRequestException(
-            `Unknown payment gateway "${pm}". Configure it in Settings → Payment Gateways.`,
-          );
-        }
-        const gateway = await findConfiguredGateway(tx as any, gatewayCode);
-        const accountId = await resolvePaymentAccountId(tx as any, {
-          accountId: overrides?.accountId,
-          gatewayAccountId: gateway?.accountId,
-        });
-        const paymentAmount =
-          overrides?.paymentMode === 'partial' && overrides?.partialAmount
-            ? overrides.partialAmount
-            : total;
-        // SECURITY (2026-10-25, F25): a converted lead's payment is NEVER
-        // system-PAID — not even for bkash_pgw. Conversion records that a
-        // payment was CLAIMED, not that money arrived; the old code minted
-        // a PAID row with verifiedBy 'system' and no proof, which fed due
-        // math, journaling and COD alerts as if cash were in hand. The row
-        // is PENDING until a human verifies it through the normal flow.
-        await tx.payment.create({
-          data: {
-            orderId: order.id,
-            gatewayCode,
-            accountId,
-            amount: paymentAmount,
-            status: PaymentStatus.PENDING,
-            verifiedBy: null,
-            verifiedAt: null,
-          },
-        });
-      }
-
-      await tx.checkoutLead.update({
-        where: { id },
-        data: {
-          status: 'CONVERTED',
-          convertedAt: new Date(),
-          convertedById: userId,
-          convertedOrderId: order.id,
-        },
-      });
-
-      // DECISION #1 (customer-level): this customer now has an order (manual
-      // recovery). Their OTHER pending leads also close so no Active Order +
-      // Active Pending Lead coexist — but as SUPERSEDED, NOT CONVERTED (only the
-      // lead actually recovered manually is a conversion; conversion metrics stay
-      // manual-only). DECISION #2: the phone fallback is time-bounded
-      // (configurable window, default 7 days).
-      if (guestPhone || lead.ctxId) {
-        const windowSetting = await tx.systemSetting.findFirst({
-          where: { key: 'checkout_lead_supersede_phone_window_days' },
-        });
-        const phoneWindowDays = Number(windowSetting?.value || 7);
-        const phoneCutoff = new Date(
-          Date.now() - Math.max(0, phoneWindowDays) * 86400000,
-        );
-        await tx.checkoutLead.updateMany({
-          where: {
-            status: 'PENDING',
-            id: { not: id },
-            OR: [
-              ...(lead.ctxId ? [{ ctxId: lead.ctxId }] : []),
-              ...(guestPhone
-                ? [
-                    {
-                      phone: guestPhone,
-                      lastSeenAt: { gte: phoneCutoff },
-                    },
-                  ]
-                : []),
-            ],
-          },
-          data: { status: 'SUPERSEDED' },
-        });
-      }
-
-      fullOrder = await tx.order.findFirst({
-        where: { id: order.id },
-        include: {
-          customer: true,
-          status: true,
-          items: {
-            include: {
-              product: {
-                select: {
-                  id: true,
-                  name: true,
-                  category: { select: { name: true } },
-                },
-              },
-              combo: { select: { id: true, name: true } },
-            },
-          },
-        },
-      });
-
-      // Capture the offline Purchase snapshot inside the same transaction as
-      // the order creation. fireOfflinePurchase swallows errors so a capture
-      // failure never rolls back the conversion.
-      if (fullOrder) {
-        await this.fireOfflinePurchase(fullOrder, tx);
-      }
-    });
     }
 
     // Phase 2: a conversion can record a receipt (the PGW branch settles PAID
@@ -1420,15 +871,10 @@ private async resolveCanonicalLead(
     // COD-classified order posts nothing here because the courier settlement
     // owns that leg.
     if (fullOrder && this.paymentJournal) {
-      const payments = drizzleConvert
-        ? await drizzleConvert.repository.paymentsForJournal(
+      const payments = (await drizzleConvert.repository.paymentsForJournal(
             drizzleConvert.tenantId,
             fullOrder.id,
-          )
-        : await this.prisma.payment.findMany({
-            where: { orderId: fullOrder.id },
-            select: { id: true, status: true },
-          });
+          ));
       for (const payment of payments) {
         if (payment.status === PaymentStatus.PAID) {
           await this.paymentJournal.tryPostOrderPayment(payment.id);
@@ -1520,7 +966,7 @@ private async resolveCanonicalLead(
 
   async assign(id: string, assignedToId: string | null, userId: string) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       return drizzle.repository.assign(
         drizzle.tenantId,
         id,
@@ -1528,20 +974,11 @@ private async resolveCanonicalLead(
         userId,
       );
     }
-    const lead = await this.findOnePrisma(id);
-    return this.prisma.checkoutLead.update({
-      where: { id },
-      data: {
-        assignedToId,
-        assignedById: userId,
-        assignedAt: new Date(),
-      },
-    });
   }
 
   async bulkAssign(ids: string[], assignedToId: string | null, userId: string) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       const count = await drizzle.repository.bulkAssign(
         drizzle.tenantId,
         ids,
@@ -1550,20 +987,11 @@ private async resolveCanonicalLead(
       );
       return { message: `${count} leads assigned` };
     }
-    const { count } = await this.prisma.checkoutLead.updateMany({
-      where: { id: { in: ids } },
-      data: {
-        assignedToId,
-        assignedById: userId,
-        assignedAt: new Date(),
-      },
-    });
-    return { message: `${count} leads assigned` };
   }
 
   async bulkStatus(ids: string[], status: string) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       const count = await drizzle.repository.bulkStatus(
         drizzle.tenantId,
         ids,
@@ -1571,47 +999,13 @@ private async resolveCanonicalLead(
       );
       return { message: `${count} leads updated to ${status}` };
     }
-    const { count } = await this.prisma.checkoutLead.updateMany({
-      where: { id: { in: ids }, status: { not: 'CONVERTED' } },
-      data: { status },
-    });
-    return { message: `${count} leads updated to ${status}` };
   }
 
   async getSummary() {
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.getSummary(drizzle.tenantId);
     }
-    const [pending, converted, superseded, dismissed, deleted] =
-      await Promise.all([
-        this.prisma.checkoutLead.count({
-          where: { status: LEAD_STATUS.PENDING },
-        }),
-        this.prisma.checkoutLead.count({
-          where: { status: LEAD_STATUS.CONVERTED },
-        }),
-        this.prisma.checkoutLead.count({
-          where: { status: LEAD_STATUS.SUPERSEDED },
-        }),
-        this.prisma.checkoutLead.count({
-          where: { status: LEAD_STATUS.NOT_CONVERTED },
-        }),
-        this.prisma.checkoutLead.count({
-          where: { status: LEAD_STATUS.DELETED },
-        }),
-      ]);
-    return {
-      pending,
-      converted,
-      superseded,
-      // "Dismissed / Expired" — no follow-up (reported separately from converted).
-      dismissed,
-      notConverted: dismissed, // backward-compatible alias
-      deleted,
-      total:
-        pending + converted + superseded + dismissed + deleted,
-    };
   }
 
   private async leadDisplayId(): Promise<string> {
@@ -1635,21 +1029,5 @@ private async resolveCanonicalLead(
     });
   }
 
-  private async generateOrderDisplayId(): Promise<string> {
-    const { year, month, day } = dhakaDateParts();
-    const yy = String(year).slice(2);
-    const mm = String(month).padStart(2, '0');
-    const dd = String(day).padStart(2, '0');
-    const dateStr = `${yy}${mm}${dd}`;
-    const prefix = `ORD-${dateStr}`;
-
-    return this.prisma.$transaction(async (tx) => {
-      const counter = await tx.orderCounter.upsert({
-        where: { tenantId_date_family: tenantCompound({   date: dateStr, family: 'ORD'   }) },
-        create: { date: dateStr, family: 'ORD', seq: 1 },
-        update: { seq: { increment: 1 } },
-      });
-      return `${prefix}-${String(counter.seq).padStart(4, '0')}`;
-    });
-  }
+  
 }

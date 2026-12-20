@@ -498,15 +498,10 @@ export class AnalyticsInventoryService {
       });
     }
     const d = this.drizzleRead();
-    const rows: any[] = (await (d
-      ? d.repository.valuationProductIds(d.tenantId, {
+    const rows: any[] = (await ((d.repository.valuationProductIds(d.tenantId, {
           categoryId: filters.categoryId,
           search: filters.search,
-        })
-      : this.prisma.product.findMany({
-          where: { AND: and },
-          select: { id: true },
-        }))) as any;
+        })))) as any;
     return rows.map((r) => r.id);
   }
 
@@ -552,37 +547,13 @@ export class AnalyticsInventoryService {
       }
     }
     const d = this.drizzleRead();
-    const rows: any[] = (await (d
-      ? d.repository.costingLots(d.tenantId, where)
-      : this.prisma.costingLot.findMany({
-          where,
-          select: {
-            quantity: true,
-            unitCost: true,
-            receivedAt: true,
-            productId: true,
-            variantId: true,
-            warehouseId: true,
-            consumptions: {
-              select: {
-                quantity: true,
-                createdAt: true,
-                restorations: { select: { quantity: true, createdAt: true } },
-              },
-            },
-          },
-        }))) as any;
+    const rows: any[] = (await ((d.repository.costingLots(d.tenantId, where)))) as any;
     // CostingLot carries no product relation — resolve isActive separately.
     // Inactive products are excluded to match the delegated FIFO valuation.
     const activeById = new Map<string, boolean>();
     const ids = [...new Set(rows.map((r) => r.productId))];
     if (ids.length > 0) {
-      const products: any[] = (await (d
-        ? d.repository.productsByIds(d.tenantId, ids, ['isActive'])
-        : this.prisma.product.findMany({
-            where: { id: { in: ids } },
-            select: { id: true, isActive: true },
-          }))) as any;
+      const products: any[] = (await ((d.repository.productsByIds(d.tenantId, ids, ['isActive'])))) as any;
       for (const p of products) activeById.set(p.id, p.isActive !== false);
     }
     let inactiveExcluded = 0;
@@ -646,8 +617,7 @@ export class AnalyticsInventoryService {
       : undefined;
     const where = this.filters.buildOrderWhere(filters, marketingOrderIds);
     const d = this.drizzleRead();
-    const orders: any[] = (await (d
-      ? d.repository.orders(d.tenantId, recognisedCohortWhere(where, range), {
+    const orders: any[] = (await ((d.repository.orders(d.tenantId, recognisedCohortWhere(where, range), {
           scalars: ['id', 'timeline'],
           statusName: true,
           dispatches: true,
@@ -660,32 +630,7 @@ export class AnalyticsInventoryService {
               'costSnapshot',
             ],
           },
-        })
-      : this.prisma.order.findMany({
-          // Shared recognised cohort (Piece B): revenueDate in range plus
-          // the return-event fallback for earlier deliveries (this method
-          // reverses COGS on a return event in range even when the delivery
-          // was earlier). Precise recognition stays in JS.
-          where: recognisedCohortWhere(where, range),
-          select: {
-            id: true,
-            status: { select: { name: true } },
-            timeline: true,
-            dispatches: {
-              select: { deliveredAt: true },
-              orderBy: { deliveredAt: 'desc' },
-            },
-            items: {
-              select: {
-                productId: true,
-                variantId: true,
-                sourceWarehouseId: true,
-                quantity: true,
-                costSnapshot: true,
-              },
-            },
-          },
-        }))) as any;
+        })))) as any;
 
     let productCategory = new Map<string, string | null>();
     if (filters.categoryId) {
@@ -695,12 +640,7 @@ export class AnalyticsInventoryService {
         ),
       ];
       if (ids.length > 0) {
-        const products: any[] = (await (d
-          ? d.repository.productsByIds(d.tenantId, ids, ['categoryId'])
-          : this.prisma.product.findMany({
-              where: { id: { in: ids } },
-              select: { id: true, categoryId: true },
-            }))) as any;
+        const products: any[] = (await ((d.repository.productsByIds(d.tenantId, ids, ['categoryId'])))) as any;
         productCategory = new Map(
           products.map((p) => [p.id, p.categoryId ?? null]),
         );
@@ -803,8 +743,7 @@ export class AnalyticsInventoryService {
       productWhere.variantId = filters.variantId ?? null;
     if (filters.warehouseId) productWhere.warehouseId = filters.warehouseId;
     const d = this.drizzleRead();
-    const [physical, managed]: any[] = d
-      ? await d.repository
+    const [physical, managed]: any[] = (await d.repository
           .stockLedgers(d.tenantId, {
             productId: filters.productId,
             variantId: filters.variantId ?? null,
@@ -814,38 +753,7 @@ export class AnalyticsInventoryService {
             end: range.end,
             detail: false,
           })
-          .then((r) => [r.physical, r.managed])
-      : await Promise.all([
-          this.prisma.physicalInventoryLedger.findMany({
-            where: {
-              ...productWhere,
-              createdAt: { gte: range.start, lte: range.end },
-            },
-            select: {
-              productId: true,
-              variantId: true,
-              stockAfter: true,
-              createdAt: true,
-            },
-            orderBy: { createdAt: 'asc' },
-          }),
-          this.prisma.managedStockLedger.findMany({
-            where: {
-              ...(filters.productId ? { productId: filters.productId } : {}),
-              ...(filters.variantId !== undefined
-                ? { variantId: filters.variantId ?? null }
-                : {}),
-              performedAt: { gte: range.start, lte: range.end },
-            },
-            select: {
-              productId: true,
-              variantId: true,
-              stockAfter: true,
-              performedAt: true,
-            },
-            orderBy: { performedAt: 'asc' },
-          }),
-        ]);
+          .then((r) => [r.physical, r.managed]));
     type Entry = { at: Date; stock: number };
     const byKey = new Map<
       string,
@@ -1070,12 +978,7 @@ export class AnalyticsInventoryService {
     const names = new Map<string, string>();
     if (productIds.length > 0) {
       const d = this.drizzleRead();
-      const products: any[] = (await (d
-        ? d.repository.productsByIds(d.tenantId, productIds, ['name'])
-        : this.prisma.product.findMany({
-            where: { id: { in: productIds } },
-            select: { id: true, name: true },
-          }))) as any;
+      const products: any[] = (await ((d.repository.productsByIds(d.tenantId, productIds, ['name'])))) as any;
       for (const p of products) names.set(p.id, p.name);
     }
 
@@ -1178,12 +1081,7 @@ export class AnalyticsInventoryService {
     const names = new Map<string, string>();
     if (productIds.length > 0) {
       const d = this.drizzleRead();
-      const products: any[] = (await (d
-        ? d.repository.productsByIds(d.tenantId, productIds, ['name'])
-        : this.prisma.product.findMany({
-            where: { id: { in: productIds } },
-            select: { id: true, name: true },
-          }))) as any;
+      const products: any[] = (await ((d.repository.productsByIds(d.tenantId, productIds, ['name'])))) as any;
       for (const p of products) names.set(p.id, p.name);
     }
 
@@ -1271,8 +1169,7 @@ export class AnalyticsInventoryService {
     if (query.warehouseId) productWhere.warehouseId = query.warehouseId;
 
     const d = this.drizzleRead();
-    const [physical, managed]: any[] = d
-      ? await d.repository
+    const [physical, managed]: any[] = (await d.repository
           .stockLedgers(d.tenantId, {
             productId: query.productId,
             variantId: query.variantId ?? null,
@@ -1282,51 +1179,7 @@ export class AnalyticsInventoryService {
             end: range.end,
             detail: true,
           })
-          .then((r) => [r.physical, r.managed])
-      : await Promise.all([
-          this.prisma.physicalInventoryLedger.findMany({
-            where: {
-              ...productWhere,
-              createdAt: { gte: range.start, lte: range.end },
-            },
-            select: {
-              id: true,
-              productId: true,
-              variantId: true,
-              warehouseId: true,
-              quantity: true,
-              direction: true,
-              stockBefore: true,
-              stockAfter: true,
-              type: true,
-              reason: true,
-              createdAt: true,
-            },
-            orderBy: { createdAt: 'desc' },
-          }),
-          this.prisma.managedStockLedger.findMany({
-            where: {
-              ...(query.productId ? { productId: query.productId } : {}),
-              ...(query.variantId !== undefined
-                ? { variantId: query.variantId ?? null }
-                : {}),
-              performedAt: { gte: range.start, lte: range.end },
-            },
-            select: {
-              id: true,
-              productId: true,
-              variantId: true,
-              quantity: true,
-              direction: true,
-              stockBefore: true,
-              stockAfter: true,
-              type: true,
-              reason: true,
-              performedAt: true,
-            },
-            orderBy: { performedAt: 'desc' },
-          }),
-        ]);
+          .then((r) => [r.physical, r.managed]));
 
     const rows: InventoryLedgerRow[] = [
       ...(physical as any[]).map((e) => ({

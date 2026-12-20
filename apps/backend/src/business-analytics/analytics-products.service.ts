@@ -636,8 +636,7 @@ export class AnalyticsProductsService {
     const { range, filters } = ctx;
     const where = this.filters.buildOrderWhere(filters, marketingOrderIds);
     const d = this.drizzleRead();
-    const orders = (await (d
-      ? d.repository.orders(d.tenantId, recognisedCohortWhere(where, range), {
+    const orders = (await ((d.repository.orders(d.tenantId, recognisedCohortWhere(where, range), {
           scalars: [
             'id',
             'subtotal',
@@ -673,72 +672,7 @@ export class AnalyticsProductsService {
           },
           payments: ['amount', 'status', 'feeAmount'],
           dispatches: true,
-        })
-      : this.prisma.order.findMany({
-          // Shared recognised cohort (Piece B): revenueDate in range plus
-          // the return-event fallback for earlier deliveries (computeProductPnl
-          // reverses a delivered-then-returned order in the return period).
-          // Precise recognition stays in JS (resolveRevenueEvent /
-          // resolveReturn); SQL only bounds which rows are shipped.
-          where: recognisedCohortWhere(where, range),
-          select: {
-            id: true,
-            subtotal: true,
-            shippingCharge: true,
-            discount: true,
-            discountType: true,
-            status: { select: { name: true } },
-            timeline: true,
-            createdAt: true,
-            paymentOptionType: true,
-            customerId: true,
-            customerPhone: true,
-            guestPhone: true,
-            shippingCost: true,
-            shippingCostSource: true,
-            items: {
-              select: {
-                id: true,
-                productId: true,
-                variantId: true,
-                price: true,
-                quantity: true,
-                costSnapshot: true,
-                costType: true,
-                addonAmount: true,
-                addonCostAmount: true,
-                sourceWarehouseId: true,
-                product: {
-                  select: {
-                    categoryId: true,
-                    productCategories: { select: { categoryId: true } },
-                  },
-                },
-                comboComponents: {
-                  select: {
-                    productId: true,
-                    variantId: true,
-                    totalQuantity: true,
-                    product: {
-                      select: {
-                        categoryId: true,
-                        productCategories: { select: { categoryId: true } },
-                      },
-                    },
-                  },
-                },
-                marketingCosts: { select: { marketingCost: true } },
-              },
-            },
-            payments: {
-              select: { amount: true, status: true, feeAmount: true },
-            },
-            dispatches: {
-              select: { deliveredAt: true },
-              orderBy: { deliveredAt: 'desc' },
-            },
-          },
-        }))) as any;
+        })))) as any;
     return { orders, where };
   }
 
@@ -841,14 +775,7 @@ export class AnalyticsProductsService {
   ): Promise<string[] | undefined> {
     if (!query.search?.trim()) return undefined;
     const d = this.drizzleRead();
-    const rows = (await (d
-      ? d.repository.productSearchIds(d.tenantId, query.search.trim())
-      : this.prisma.product.findMany({
-              where: {
-                name: { contains: query.search.trim(), mode: 'insensitive' },
-              },
-              select: { id: true },
-            }))) as any;
+    const rows = (await ((d.repository.productSearchIds(d.tenantId, query.search.trim())))) as any;
     return rows.map((r) => r.id);
   }
 
@@ -866,19 +793,7 @@ export class AnalyticsProductsService {
   > {
     if (ids.length === 0) return new Map();
     const d = this.drizzleRead();
-    const rows = (await (d
-      ? d.repository.productInfo(d.tenantId, ids)
-      : this.prisma.product.findMany({
-          where: { id: { in: ids } },
-          select: {
-            id: true,
-            name: true,
-            managedStockQuantity: true,
-            variants: {
-              select: { id: true, sku: true, managedStockQuantity: true },
-            },
-          },
-        }))) as any;
+    const rows = (await ((d.repository.productInfo(d.tenantId, ids)))) as any;
     return new Map(
       rows.map((p: any) => [
         p.id,

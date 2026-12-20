@@ -825,8 +825,7 @@ export class AnalyticsReconciliationService {
       this.pnl.getPnl(query),
       this.fulfillment.getFulfillment(query),
       this.products.getAggregates(query),
-      (d
-        ? d.repository.orders(d.tenantId, where, {
+      ((d.repository.orders(d.tenantId, where, {
             scalars: [
               'id',
               'timeline',
@@ -845,108 +844,41 @@ export class AnalyticsReconciliationService {
             payments: ['amount', 'status', 'gatewayCode', 'createdAt'],
             refunds: ['id', 'amount', 'status', 'processedAt', 'createdAt'],
             dispatches: true,
-          })
-        : this.prisma.order.findMany({
-            where,
-            select: reconciliationCandidateSelect,
-          })) as any,
-      (d
-        ? d.repository.expenseRows(
+          }))) as any,
+      ((d.repository.expenseRows(
             d.tenantId,
             { expenseDate: { gte: range.start, lte: range.end } },
             'recon',
-          )
-        : this.prisma.expense.findMany({
-            where: { expenseDate: { gte: range.start, lte: range.end } },
-            select: {
-              amount: true,
-              taxAmount: true,
-              expenseDate: true,
-              sourceType: true,
-              category: { select: { slug: true } },
-            },
-          })) as any,
-      (d
-        ? d.repository.consumptionsAll(d.tenantId)
-        : this.prisma.marketingConsumption.findMany({
-            select: { calculatedCost: true, spendDate: true },
-          })) as any,
-      (d
-        ? d.repository.expenseCategoryNames(d.tenantId)
-        : this.prisma.expenseCategory.findMany({
-            select: { name: true, slug: true },
-          })) as any,
+          ))) as any,
+      ((d.repository.consumptionsAll(d.tenantId))) as any,
+      ((d.repository.expenseCategoryNames(d.tenantId))) as any,
       // R5: independent re-aggregation of L3 cash (Σ PAID by createdAt),
       // issued as its own query — never the lens value fed back to itself.
-      (d
-        ? d.repository.paymentsPaidAggregate(d.tenantId, {
+      ((d.repository.paymentsPaidAggregate(d.tenantId, {
             status: PaymentStatus.PAID,
             createdAt: { gte: range.start, lte: range.end },
             ...(filters.paymentMethod
               ? { gatewayCode: filters.paymentMethod }
               : {}),
             order: orderPart,
-          })
-        : this.prisma.payment.aggregate({
-            _sum: { amount: true },
-            where: {
-              status: PaymentStatus.PAID,
-              createdAt: { gte: range.start, lte: range.end },
-              ...(filters.paymentMethod
-                ? { gatewayCode: filters.paymentMethod }
-                : {}),
-              order: orderPart,
-            },
-          })) as any,
+          }))) as any,
       // R7: independent re-aggregation of the attribution basis
       // (Σ allocatedCost by calculatedAt, non-trashed orders) — never the
       // ladder value fed back to itself.
-      (d
-        ? d.repository.allocationAggregateInRange(
+      ((d.repository.allocationAggregateInRange(
             d.tenantId,
             range.start,
             range.end,
-          )
-        : this.prisma.marketingCostAllocation.aggregate({
-            _sum: { allocatedCost: true },
-            where: {
-              calculatedAt: { gte: range.start, lte: range.end },
-              order: { trashedAt: null },
-            },
-          })) as any,
+          ))) as any,
       // R8: date-independent per-campaign identity, all-time. Consumptions
       // group by campaign (NULL campaignId groups separately — it has no
       // campaign identity to match); product costs roll up via their
       // allocation's campaign.
-      (d
-        ? d.repository.consumptionByCampaign(d.tenantId, false)
-        : this.prisma.marketingConsumption.groupBy({
-            by: ['campaignId'],
-            _sum: { calculatedCost: true },
-          })) as any,
-      (d
-        ? d.repository.allocationByCampaign(d.tenantId)
-        : this.prisma.marketingCostAllocation.groupBy({
-            by: ['campaignId'],
-            _count: { _all: true },
-          })) as any,
-      (d
-        ? d.repository.productMarketingCostByAllocation(d.tenantId)
-        : this.prisma.productMarketingCost.groupBy({
-            by: ['allocationId'],
-            _sum: { marketingCost: true },
-            _count: { _all: true },
-          })) as any,
-      (d
-        ? d.repository.allocationIdCampaign(d.tenantId)
-        : this.prisma.marketingCostAllocation.findMany({
-            select: { id: true, campaignId: true },
-          })) as any,
-      (d
-        ? d.repository.campaignNames(d.tenantId)
-        : this.prisma.marketingCampaign.findMany({
-            select: { id: true, name: true },
-          })) as any,
+      ((d.repository.consumptionByCampaign(d.tenantId, false))) as any,
+      ((d.repository.allocationByCampaign(d.tenantId))) as any,
+      ((d.repository.productMarketingCostByAllocation(d.tenantId))) as any,
+      ((d.repository.allocationIdCampaign(d.tenantId))) as any,
+      ((d.repository.campaignNames(d.tenantId))) as any,
     ]);
 
     const compensationOverlap = computeCompensationOverlap(

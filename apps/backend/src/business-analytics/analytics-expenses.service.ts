@@ -345,32 +345,14 @@ export class AnalyticsExpensesService {
     // growth foots from a single fetch; revenue reuses the cached P2 ladder.
     const d = this.drizzleRead();
     const [rows, pnl] = await Promise.all([
-      (d
-        ? d.repository.expenseRows(
+      ((d.repository.expenseRows(
             d.tenantId,
             {
               ...this.narrowWhere(query),
               expenseDate: { gte: range.comparison.prevStart, lte: range.end },
             },
             'summary',
-          )
-        : this.prisma.expense.findMany({
-                where: {
-                  ...this.narrowWhere(query),
-                  expenseDate: {
-                    gte: range.comparison.prevStart,
-                    lte: range.end,
-                  },
-                },
-                select: {
-                  amount: true,
-                  taxAmount: true,
-                  expenseDate: true,
-                  category: {
-                    select: { id: true, name: true, expenseKind: true },
-                  },
-                },
-              })) as any,
+          ))) as any,
       this.pnl.getPnl(query),
     ]);
 
@@ -460,22 +442,14 @@ export class AnalyticsExpensesService {
     );
 
     const d = this.drizzleRead();
-    const rows: any[] = (await (d
-      ? d.repository.expenseRows(
+    const rows: any[] = (await ((d.repository.expenseRows(
           d.tenantId,
           {
             ...this.narrowWhere(query),
             expenseDate: { gte: range.start, lte: range.end },
           },
           'trend',
-        )
-      : this.prisma.expense.findMany({
-          where: {
-            ...this.narrowWhere(query),
-            expenseDate: { gte: range.start, lte: range.end },
-          },
-          select: { amount: true, taxAmount: true, expenseDate: true },
-        }))) as any;
+        )))) as any;
     const points = bucketExpenseTrend(
       rows.map((r: any) => ({
         amount: Number(r.amount),
@@ -510,47 +484,19 @@ export class AnalyticsExpensesService {
 
     const d = this.drizzleRead();
     const [categories, rows] = await Promise.all([
-      (d
-        ? d.repository.expenseCategoriesFiltered(d.tenantId, {
+      ((d.repository.expenseCategoriesFiltered(d.tenantId, {
             id: query.expenseCategoryId,
             expenseKind: query.expenseKind,
             search: query.search,
-          })
-        : this.prisma.expenseCategory.findMany({
-            where: {
-              ...(query.expenseCategoryId
-                ? { id: query.expenseCategoryId }
-                : {}),
-              ...(query.expenseKind ? { expenseKind: query.expenseKind } : {}),
-              ...(query.search
-                ? { name: { contains: query.search, mode: 'insensitive' } }
-                : {}),
-            },
-            select: { id: true, name: true, expenseKind: true },
-          })) as any,
-      (d
-        ? d.repository.expenseRows(
+          }))) as any,
+      ((d.repository.expenseRows(
             d.tenantId,
             {
               ...this.narrowWhere(query),
               expenseDate: { gte: range.start, lte: range.end },
             },
             'summary',
-          )
-        : this.prisma.expense.findMany({
-            where: {
-              ...this.narrowWhere(query),
-              expenseDate: { gte: range.start, lte: range.end },
-            },
-            select: {
-              amount: true,
-              taxAmount: true,
-              expenseDate: true,
-              category: {
-                select: { id: true, name: true, expenseKind: true },
-              },
-            },
-          })) as any,
+          ))) as any,
     ]);
 
     const summary = summariseExpenses(this.toSummaryRows(rows as any[]), range);
@@ -635,8 +581,7 @@ export class AnalyticsExpensesService {
     const dir = query.dir ?? 'desc';
 
     const d = this.drizzleRead();
-    const [total, rows]: any[] = d
-      ? await d.repository
+    const [total, rows]: any[] = (await d.repository
           .expenseList(
             d.tenantId,
             where,
@@ -645,30 +590,7 @@ export class AnalyticsExpensesService {
             (page - 1) * pageSize,
             pageSize,
           )
-          .then((r) => [r.total, r.rows])
-      : await Promise.all([
-          this.prisma.expense.count({ where }),
-          this.prisma.expense.findMany({
-            where,
-            select: {
-              id: true,
-              description: true,
-              amount: true,
-              taxAmount: true,
-              expenseDate: true,
-              referenceNo: true,
-              category: { select: { id: true, name: true, expenseKind: true } },
-            },
-            orderBy:
-              sort === 'total'
-                ? { amount: dir as 'asc' | 'desc' }
-                : sort === 'name'
-                  ? { description: dir as 'asc' | 'desc' }
-                  : { expenseDate: dir as 'asc' | 'desc' },
-            skip: (page - 1) * pageSize,
-            take: pageSize,
-          }),
-        ]);
+          .then((r) => [r.total, r.rows]));
 
     const totalPages = Math.max(1, Math.ceil(total / pageSize));
     const data: ExpensesListData = {

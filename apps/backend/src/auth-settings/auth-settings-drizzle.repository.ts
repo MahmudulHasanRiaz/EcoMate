@@ -65,11 +65,11 @@ export interface AuthSettingsRow {
 export function authSettingsSecret(
   flags: ClosureFlagsService | undefined,
   repository: AuthSettingsDrizzleRepository | undefined,
-): { repository: AuthSettingsDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: AuthSettingsDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!tenantId) return null;
-  if (!flags.isClosureEnabled(KEY, tenantId)) return null;
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!repository) {
     throw new Error(
       'Closure "auth-settings.secret" is enabled but DatabaseService ' +

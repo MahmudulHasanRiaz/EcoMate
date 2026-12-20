@@ -1,12 +1,4 @@
-import {
-  Inject,
-  Injectable,
-  NotFoundException,
-  ConflictException,
-  OnModuleInit,
-  Logger,
-  Optional,
-} from '@nestjs/common';
+import { Inject, Injectable, NotFoundException, OnModuleInit, Logger, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
@@ -16,11 +8,7 @@ import {
   type ClosureKey,
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { CmsPagesDrizzleRepository } from './cms-pages-drizzle.repository';
 import { CreateCmsPageDto, UpdateCmsPageDto } from './dto/cms-page.dto';
 import { templatePages } from './template-pages';
@@ -84,11 +72,9 @@ export class CmsPagesService implements OnModuleInit {
   private drizzleRead(): {
     repository: CmsPagesDrizzleRepository;
     tenantId: string;
-  } | null {
+  } {
     const tenantId = getTenantContext()?.tenantId;
-    if (!this.flags?.isClosureEnabled('cms-pages.reads', tenantId)) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "cms-pages.reads" is enabled but DatabaseService ' +
@@ -112,14 +98,10 @@ export class CmsPagesService implements OnModuleInit {
   private drizzleWrite(): {
     repository: CmsPagesDrizzleRepository;
     tenantId: string;
-  } | null {
-    if (!this.flags) return null;
+  } {
+    
     const tenantId = getTenantContext()?.tenantId;
-    if (
-      !this.flags.isClosureEnabled('cms-pages.writes' as ClosureKey, tenantId)
-    ) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "cms-pages.writes" is enabled but DatabaseService ' +
@@ -221,26 +203,9 @@ export class CmsPagesService implements OnModuleInit {
 
   async findAll() {
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.findAll(drizzle.tenantId);
     }
-    // Packet43-G shadow dual-read (cms-pages.reads): Prisma live
-    // truth, Drizzle detached compare; OFF/no-tenant = direct Prisma.
-    const prismaRead = () =>
-      this.prisma.cmsPage.findMany({
-        orderBy: [{ sortOrder: 'asc' }, { createdAt: 'desc' }],
-      });
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'cms-pages.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId ? () => repo.findAll(tenantId) : null,
-      ) ?? prismaRead()
-    );
   }
 
   /**
@@ -250,83 +215,31 @@ export class CmsPagesService implements OnModuleInit {
    */
   async findActivePublic() {
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.findActivePublic(drizzle.tenantId);
     }
-    const prismaRead = () =>
-      this.prisma.cmsPage.findMany({
-        where: { isActive: true },
-        orderBy: [{ sortOrder: 'asc' }, { title: 'asc' }],
-        select: {
-          id: true,
-          slug: true,
-          title: true,
-          type: true,
-          updatedAt: true,
-        },
-      });
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'cms-pages.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId ? () => repo.findActivePublic(tenantId) : null,
-      ) ?? prismaRead()
-    );
   }
 
   async findActiveForFooter() {
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.findActiveForFooter(drizzle.tenantId);
     }
-    const prismaRead = () =>
-      this.prisma.cmsPage.findMany({
-        where: { isActive: true, showInFooter: true },
-        orderBy: [{ sortOrder: 'asc' }, { title: 'asc' }],
-        // `type` decides the footer URL: template pages live at /<slug>,
-        // content pages at /pages/<slug>.
-        select: { id: true, slug: true, title: true, type: true },
-      });
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'cms-pages.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId ? () => repo.findActiveForFooter(tenantId) : null,
-      ) ?? prismaRead()
-    );
   }
 
   async findOne(id: string) {
     const drizzle = this.drizzleRead();
-    const prismaRead = () => this.prisma.cmsPage.findFirst({ where: { id } });
+    
     const repo = this.drizzleReads;
     const tenantId = getTenantContext()?.tenantId;
-    const page = drizzle
-      ? await drizzle.repository.findOne(drizzle.tenantId, id)
-      : await (shadowReadOrNull(
-          this.shadow,
-          'cms-pages.reads',
-          tenantId,
-          prismaRead,
-          repo && tenantId ? () => repo.findOne(tenantId, id) : null,
-        ) ?? prismaRead());
+    const page = (await drizzle.repository.findOne(drizzle.tenantId, id));
     if (!page) throw new NotFoundException('Page not found');
     return page;
   }
 
   async findBySlug(slug: string) {
     const drizzle = this.drizzleRead();
-    const page = drizzle
-      ? await drizzle.repository.findBySlug(drizzle.tenantId, slug)
-      : await this.prisma.cmsPage.findFirst({ where: { slug } });
+    const page = (await drizzle.repository.findBySlug(drizzle.tenantId, slug));
     if (!page) throw new NotFoundException('Page not found');
     if (!page.isActive) throw new NotFoundException('Page is not active');
     // Public read path ONLY: embedded <img> tags pointing at original
@@ -391,19 +304,14 @@ export class CmsPagesService implements OnModuleInit {
 
   async create(dto: CreateCmsPageDto) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       return drizzle.repository.create(drizzle.tenantId, { ...dto });
     }
-    const existing = await this.prisma.cmsPage.findFirst({
-      where: { slug: dto.slug },
-    });
-    if (existing) throw new ConflictException('Slug already exists');
-    return this.prisma.cmsPage.create({ data: { ...dto } });
   }
 
   async update(id: string, dto: UpdateCmsPageDto) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       try {
         return await drizzle.repository.update(drizzle.tenantId, id, {
           ...dto,
@@ -415,25 +323,11 @@ export class CmsPagesService implements OnModuleInit {
         throw err;
       }
     }
-    const page = await this.prisma.cmsPage.findFirst({ where: { id } });
-    if (!page) throw new NotFoundException('Page not found');
-
-    if (dto.slug && dto.slug !== page.slug) {
-      const exist = await this.prisma.cmsPage.findFirst({
-        where: { slug: dto.slug },
-      });
-      if (exist) throw new ConflictException('Slug already exists');
-    }
-
-    return this.prisma.cmsPage.update({
-      where: { id },
-      data: { ...dto },
-    });
   }
 
   async remove(id: string) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       try {
         await drizzle.repository.remove(drizzle.tenantId, id);
       } catch (err) {
@@ -444,9 +338,5 @@ export class CmsPagesService implements OnModuleInit {
       }
       return { message: 'Page deleted' };
     }
-    const page = await this.prisma.cmsPage.findFirst({ where: { id } });
-    if (!page) throw new NotFoundException('Page not found');
-    await this.prisma.cmsPage.delete({ where: { id } });
-    return { message: 'Page deleted' };
   }
 }

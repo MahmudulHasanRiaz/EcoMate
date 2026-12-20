@@ -6,27 +6,19 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
-import { Prisma, PrismaClient } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import * as net from 'net';
 import { PrismaService } from '../prisma/prisma.service';
 import { EncryptionService } from '../common/utils/encryption';
 import { HrAttendanceService } from '../hr-attendance/hr-attendance.service';
 import { CreateAttendanceDeviceDto } from './dto/create-attendance-device.dto';
 import { CreateDeviceMappingDto } from './dto/create-device-mapping.dto';
-import { loadProfileDisplays } from '../common/identity/profile-display';
+
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
-import {
-  CLOSURE_FLAGS,
-  type ClosureFlagsService,
-  type ClosureKey,
-} from '../database/flags';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { AttendanceDevicesDrizzleRepository } from './attendance-devices-drizzle.repository';
 import {
   AttendanceDeviceCredentialPresenceDrizzleRepository,
@@ -43,24 +35,7 @@ import {
 
 type DeviceWhereUniqueInput = Prisma.AttendanceDeviceWhereUniqueInput;
 
-const DEVICE_SAFE_SELECT = {
-  id: true,
-  name: true,
-  deviceType: true,
-  vendor: true,
-  identifier: true,
-  location: true,
-  connectionMethod: true,
-  host: true,
-  port: true,
-  enabled: true,
-  syncStatus: true,
-  lastSyncAt: true,
-  lastSyncError: true,
-  createdById: true,
-  createdAt: true,
-  updatedAt: true,
-} satisfies Prisma.AttendanceDeviceSelect;
+
 
 const EVENT_TYPES = [
   'CHECK_IN',
@@ -165,17 +140,10 @@ export class AttendanceDevicesService {
   private drizzle(): {
     repository: AttendanceDevicesDrizzleRepository;
     tenantId: string;
-  } | null {
-    if (!this.flags) return null;
+  } {
+    
     const tenantId = getTenantContext()?.tenantId;
-    if (
-      !this.flags.isClosureEnabled(
-        'attendance-devices.crud' as ClosureKey,
-        tenantId,
-      )
-    ) {
-      return null;
-    }
+    
     if (!this.drizzleCrud) {
       throw new Error(
         'Closure "attendance-devices.crud" is enabled but ' +
@@ -238,45 +206,9 @@ export class AttendanceDevicesService {
 
   async listDevices() {
     const drizzle = this.drizzle();
-    if (drizzle) {
+    {
       return drizzle.repository.listDevices(drizzle.tenantId);
     }
-    const devices = await this.prisma.attendanceDevice.findMany({
-      select: {
-        ...DEVICE_SAFE_SELECT,
-        _count: { select: { mappings: true } },
-      },
-      orderBy: { createdAt: 'desc' },
-    });
-
-    const deviceIds = (devices as any[]).map((d) => d.id);
-
-    // G-13: batch-unmapped counts in a single query
-    const unmappedCounts = deviceIds.length
-      ? await this.prisma.rawAttendanceEvent.groupBy({
-          by: ['deviceId'],
-          where: { deviceId: { in: deviceIds }, status: 'UNMAPPED' as any },
-          _count: { id: true },
-        })
-      : [];
-
-    const countMap = new Map<string, number>();
-    for (const row of unmappedCounts) {
-      if (row.deviceId) countMap.set(row.deviceId, row._count.id);
-    }
-
-    return (
-      devices as Array<
-        Record<string, unknown> & {
-          credentialsEncrypted?: unknown;
-          _count: { mappings: number };
-        }
-      >
-    ).map(({ _count, credentialsEncrypted: _omit, ...device }) => ({
-      ...device,
-      mappingCount: _count.mappings,
-      unmappedEventCount: countMap.get((device as any).id) ?? 0,
-    }));
   }
 
   async createDevice(dto: CreateAttendanceDeviceDto, actorId?: string) {
@@ -299,7 +231,7 @@ export class AttendanceDevicesService {
       );
     }
     const presence = this.drizzleCredentialPresenceSel();
-    if (presence) {
+    {
       return presence.repository.createDevice(presence.tenantId, {
         name: data.name,
         deviceType: data.deviceType,
@@ -315,30 +247,11 @@ export class AttendanceDevicesService {
         createdById: data.createdById as string | undefined,
       });
     }
-    const drizzle = this.drizzle();
-    const created = drizzle
-      ? await drizzle.repository.createDevice(drizzle.tenantId, {
-          name: data.name,
-          deviceType: data.deviceType,
-          vendor: data.vendor as string | undefined,
-          identifier: data.identifier as string | undefined,
-          location: data.location as string | undefined,
-          connectionMethod: data.connectionMethod as string,
-          host: data.host as string | undefined,
-          port: data.port as number | undefined,
-          enabled: data.enabled as boolean | undefined,
-          syncStatus: data.syncStatus as string,
-          credentialsEncrypted: data.credentialsEncrypted as string | undefined,
-          createdById: data.createdById as string | undefined,
-        })
-      : await this.prisma.attendanceDevice.create({ data });
-    const { credentialsEncrypted: _omit, ...safe } = created as any;
-    return safe;
   }
 
   async updateDevice(id: string, dto: Record<string, any>) {
     const presence = this.drizzleCredentialPresenceSel();
-    if (presence) {
+    {
       const {
         syncStatus: _omitStatus,
         credentialsEncrypted: _omitCreds,
@@ -354,41 +267,11 @@ export class AttendanceDevicesService {
       }
       return updated;
     }
-    const drizzle = this.drizzle();
-    if (drizzle) {
-      const {
-        syncStatus: _omitStatus,
-        credentialsEncrypted: _omitCreds,
-        ...rest
-      } = dto as any;
-      const updated = await drizzle.repository.updateDevice(
-        drizzle.tenantId,
-        id,
-        rest,
-      );
-      if (!updated) {
-        throw new NotFoundException('Attendance device not found');
-      }
-      const { credentialsEncrypted: _omit, ...safe } = updated as any;
-      return safe;
-    }
-    await this.requireExistingDevicePresence(id);
-    const {
-      syncStatus: _omitStatus,
-      credentialsEncrypted: _omitCreds,
-      ...rest
-    } = dto as any;
-    const updated = await this.prisma.attendanceDevice.update({
-      where: { id },
-      data: rest,
-    });
-    const { credentialsEncrypted: _omit, ...safe } = updated as any;
-    return safe;
   }
 
   async deleteDevice(id: string) {
     const presence = this.drizzleCredentialPresenceSel();
-    if (presence) {
+    {
       const deleted = await presence.repository.deleteDevice(
         presence.tenantId,
         id,
@@ -398,24 +281,11 @@ export class AttendanceDevicesService {
       }
       return deleted;
     }
-    const drizzle = this.drizzle();
-    if (drizzle) {
-      const deleted = await drizzle.repository.deleteDevice(
-        drizzle.tenantId,
-        id,
-      );
-      if (!deleted) {
-        throw new NotFoundException('Attendance device not found');
-      }
-      return deleted;
-    }
-    await this.requireExistingDevicePresence(id);
-    return this.prisma.attendanceDevice.delete({ where: { id } });
   }
 
   async testConnection(id: string) {
     const presence = this.drizzleSyncStatusPresenceSel();
-    const drizzle = presence ? null : this.drizzle();
+    const drizzle = (null as never);
     const device = await this.requireDeviceForSync(id, presence, drizzle);
     if (!device.host || !device.port) {
       throw new BadRequestException(
@@ -445,7 +315,7 @@ export class AttendanceDevicesService {
 
   async syncDevice(id: string) {
     const presence = this.drizzleSyncStatusPresenceSel();
-    const drizzle = presence ? null : this.drizzle();
+    const drizzle = (null as never);
     const device = await this.requireDeviceForSync(id, presence, drizzle);
     if (!device.host || !device.port) {
       throw new BadRequestException(
@@ -484,7 +354,7 @@ export class AttendanceDevicesService {
     const drizzle = this.drizzle();
     let mappings: any[];
     let displays: Map<string, { name: string }>;
-    if (drizzle) {
+    {
       const result = await drizzle.repository.listMappings(
         drizzle.tenantId,
         deviceId,
@@ -503,26 +373,6 @@ export class AttendanceDevicesService {
             },
           ]),
       );
-    } else {
-      await this.requireDeviceGate(deviceId);
-      mappings = await this.prisma.deviceEmployeeMapping.findMany({
-        where: { deviceId },
-        include: {
-          employee: {
-            select: { employeeId: true, betterAuthUserId: true },
-          },
-        },
-        orderBy: { createdAt: 'desc' },
-      });
-      // Names live on UserProfile now — re-attach the
-      // `employee.betterAuthUser.name` shape the admin device page reads
-      // (tenant BA row deleted).
-      displays = await loadProfileDisplays(
-        this.prisma,
-        mappings
-          .map((m) => m.employee?.betterAuthUserId)
-          .filter(Boolean) as string[],
-      );
     }
     return mappings.map((m: any) => ({
       ...m,
@@ -539,7 +389,7 @@ export class AttendanceDevicesService {
 
   async createMapping(deviceId: string, dto: CreateDeviceMappingDto) {
     const drizzle = this.drizzle();
-    if (drizzle) {
+    {
       try {
         const outcome = await drizzle.repository.createMapping(
           drizzle.tenantId,
@@ -578,59 +428,11 @@ export class AttendanceDevicesService {
         throw err;
       }
     }
-    await this.requireDeviceGate(deviceId);
-    const employee = await this.prisma.employee.findFirst({
-      where: { id: dto.employeeId },
-      select: { id: true, attendanceMethod: true },
-    });
-    if (!employee) {
-      throw new NotFoundException('Employee not found');
-    }
-    if (employee.attendanceMethod === 'NONE') {
-      throw new BadRequestException(
-        'NONE method employees cannot be mapped to devices.',
-      );
-    }
-    const byDeviceEmployee = await this.prisma.deviceEmployeeMapping.findFirst({
-      where: {
-        deviceId,
-        deviceEmployeeId: dto.deviceEmployeeId,
-      },
-    });
-    if (byDeviceEmployee) {
-      throw new ConflictException(
-        'This device employee ID is already mapped to an employee.',
-      );
-    }
-    const byEmployee = await this.prisma.deviceEmployeeMapping.findFirst({
-      where: { deviceId, employeeId: dto.employeeId },
-    });
-    if (byEmployee) {
-      throw new ConflictException(
-        'This employee is already mapped to this device.',
-      );
-    }
-    try {
-      return await this.prisma.deviceEmployeeMapping.create({
-        data: {
-          deviceId,
-          employeeId: dto.employeeId,
-          deviceEmployeeId: dto.deviceEmployeeId,
-        },
-      });
-    } catch (err: any) {
-      if (err?.code === 'P2002') {
-        throw new ConflictException(
-          'A mapping with the same device employee ID or employee already exists for this device.',
-        );
-      }
-      throw err;
-    }
   }
 
   async deleteMapping(deviceId: string, mappingId: string) {
     const drizzle = this.drizzle();
-    if (drizzle) {
+    {
       const deleted = await drizzle.repository.deleteMapping(
         drizzle.tenantId,
         deviceId,
@@ -641,13 +443,6 @@ export class AttendanceDevicesService {
       }
       return { deleted: true };
     }
-    const res = await this.prisma.deviceEmployeeMapping.deleteMany({
-      where: { id: mappingId, deviceId },
-    });
-    if (res.count === 0) {
-      throw new NotFoundException('Device mapping not found');
-    }
-    return { deleted: true };
   }
 
   async ingestEvents(deviceId: string, body: { events?: any[] } | string) {
@@ -752,7 +547,7 @@ export class AttendanceDevicesService {
     const safePerPage = Math.min(Math.max(perPage, 1), 100);
     const safePage = Math.max(page, 1);
     const drizzle = this.drizzle();
-    if (drizzle) {
+    {
       const result = await drizzle.repository.listEvents(
         drizzle.tenantId,
         deviceId,
@@ -770,19 +565,6 @@ export class AttendanceDevicesService {
         perPage: safePerPage,
       };
     }
-    await this.requireDeviceGate(deviceId);
-    const where: Prisma.RawAttendanceEventWhereInput = { deviceId };
-    if (status) where.status = status as any;
-    const [items, total] = await Promise.all([
-      this.prisma.rawAttendanceEvent.findMany({
-        where,
-        orderBy: { occurredAt: 'desc' },
-        skip: (safePage - 1) * safePerPage,
-        take: safePerPage,
-      }),
-      this.prisma.rawAttendanceEvent.count({ where }),
-    ]);
-    return { items, total, page: safePage, perPage: safePerPage };
   }
 
   // ------------------------------------------------------------------
@@ -857,13 +639,7 @@ export class AttendanceDevicesService {
     const tenantId = getTenantContext()?.tenantId;
     const repo = this.drizzleSyncStatusPresence;
     const device =
-      (await shadowReadOrNull(
-        this.shadow,
-        'attendance-devices.sync-status-presence',
-        tenantId,
-        prismaLeg,
-        repo && tenantId ? () => repo.findDeviceForSync(tenantId, id) : null,
-      )) ?? (await prismaLeg());
+      (await (() => repo!.findDeviceForSync(tenantId!, id))()) ?? (await prismaLeg());
     if (!device) {
       throw new NotFoundException('Attendance device not found');
     }
@@ -878,32 +654,7 @@ export class AttendanceDevicesService {
    * never dual-executed. Presence/crud selections return
    * before this probe, exactly as before.
    */
-  private async requireExistingDevicePresence(id: string) {
-    const prismaLeg = async () => {
-      const row = await this.prisma.attendanceDevice.findFirst({
-        where: { id },
-      });
-      return row
-        ? { id: row.id, hasCredentials: Boolean(row.credentialsEncrypted) }
-        : null;
-    };
-    const tenantId = getTenantContext()?.tenantId;
-    const repo = this.drizzleCredentialPresence;
-    const existing =
-      (await shadowReadOrNull(
-        this.shadow,
-        'attendance-devices.credential-presence',
-        tenantId,
-        prismaLeg,
-        repo && tenantId
-          ? () => repo.findDevicePresence(tenantId, id)
-          : null,
-      )) ?? (await prismaLeg());
-    if (!existing) {
-      throw new NotFoundException('Attendance device not found');
-    }
-    return existing;
-  }
+  
 
   /**
    * Packet52-C existence gate: presence-only read when the
@@ -912,37 +663,7 @@ export class AttendanceDevicesService {
    */
   private async requireDeviceGate(id: string) {
     const presence = this.drizzleExistencePresenceSel();
-    if (!presence) {
-      // Packet58-G shadow (OFF): id/hasCredentials presence
-      // dual-read compare (Prisma leg projected/redacted
-      // before compare, stored credential never compared);
-      // mapping/ingest writes never dual-executed. Prisma
-      // leg stays the exact requireDevice existence read.
-      const prismaLeg = async () => {
-        const row = await this.prisma.attendanceDevice.findFirst({
-          where: { id },
-        });
-        return row
-          ? { id: row.id, hasCredentials: Boolean(row.credentialsEncrypted) }
-          : null;
-      };
-      const tenantId = getTenantContext()?.tenantId;
-      const repo = this.drizzleExistencePresence;
-      const gated =
-        (await shadowReadOrNull(
-          this.shadow,
-          'attendance-devices.device-existence-presence',
-          tenantId,
-          prismaLeg,
-          repo && tenantId
-            ? () => repo.findDeviceExistence(tenantId, id)
-            : null,
-        )) ?? (await prismaLeg());
-      if (!gated) {
-        throw new NotFoundException('Attendance device not found');
-      }
-      return gated;
-    }
+    
     const device = await presence.repository.findDeviceExistence(
       presence.tenantId,
       id,

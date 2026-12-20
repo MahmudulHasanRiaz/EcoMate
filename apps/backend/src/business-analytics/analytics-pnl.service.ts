@@ -22,28 +22,7 @@ import {
   selectBusinessAnalyticsReads,
 } from './business-analytics-drizzle.repository';
 import { CacheService } from '../cache/cache.service';
-import {
-  resolveRevenueEvent,
-  resolveReturn,
-  resolvePartialRecognition,
-  allocateDiscount,
-  classifyRefund,
-  cogsLineState,
-  fulfillmentCostState,
-  marketingPeriodCost,
-  inferDeliveryChargeRetained,
-  computeContributionProfit,
-  computeFulfillmentMargin,
-  computeTotalBusinessContribution,
-  computeNetProfit,
-  computeOperatingProfit,
-  computeNetProfitFromLedger,
-  computeMargin,
-  OTHER_COSTS_STATE,
-  type CostState,
-  type TimelineEntry,
-  type MarketingConsumptionRow,
-} from './metric-contract';
+import { resolveRevenueEvent, resolveReturn, resolvePartialRecognition, allocateDiscount, classifyRefund, cogsLineState, fulfillmentCostState, marketingPeriodCost, inferDeliveryChargeRetained, computeContributionProfit, computeFulfillmentMargin, computeTotalBusinessContribution, computeNetProfit, computeOperatingProfit, computeMargin, OTHER_COSTS_STATE, type CostState, type TimelineEntry, type MarketingConsumptionRow } from './metric-contract';
 import { ladderState } from './analytics-coverage.util';
 import { collectionKindOf, type CodCollectionResult } from './settlement-source';
 import {
@@ -1091,7 +1070,7 @@ export class AnalyticsPnlService {
 
     const d = this.drizzleRead();
     const [orders, booked, cash] = await Promise.all([
-      (d ? d.repository.orders(d.tenantId, recognisedCohortWhere(where, range, { includeStripInputs: true }), {
+      ((d.repository.orders(d.tenantId, recognisedCohortWhere(where, range, { includeStripInputs: true }), {
           scalars: ['id', 'total', 'subtotal', 'shippingCharge', 'discount', 'discountType', 'timeline', 'createdAt', 'paymentOptionType', 'customerId', 'customerPhone', 'guestPhone', 'shippingCost', 'shippingCostSource'],
           statusName: true,
           items: { fields: ['productId', 'variantId', 'price', 'quantity', 'costSnapshot', 'costType', 'isManual', 'manualName', 'addonAmount', 'addonCostAmount'] },
@@ -1099,89 +1078,9 @@ export class AnalyticsPnlService {
           refunds: ['amount', 'status', 'processedAt', 'createdAt'],
           returns: RECEIVED_RETURN_STATUSES,
           dispatches: true,
-        }) : this.prisma.order.findMany({
-        // Shared recognised cohort (Piece B): revenueDate BETWEEN the range
-        // (materialised, index-served) plus the SQL-visible fallbacks for
-        // partial / return / refund / received-return events on earlier
-        // deliveries — see recognisedCohortWhere. Precise recognition
-        // filtering stays in JS (computePnl inCohort); SQL only bounds
-        // which rows are shipped, so no lower createdAt bound is ever used
-        // (old orders delivering in range must stay visible).
-        where: recognisedCohortWhere(where, range, { includeStripInputs: true }),
-        select: {
-          id: true,
-          total: true,
-          subtotal: true,
-          shippingCharge: true,
-          discount: true,
-          discountType: true,
-          status: { select: { name: true } },
-          timeline: true,
-          createdAt: true,
-          paymentOptionType: true,
-          customerId: true,
-          customerPhone: true,
-          guestPhone: true,
-          shippingCost: true,
-          shippingCostSource: true,
-          items: {
-            select: {
-              productId: true,
-              variantId: true,
-              price: true,
-              quantity: true,
-              costSnapshot: true,
-              costType: true,
-              isManual: true,
-              manualName: true,
-              addonAmount: true,
-              addonCostAmount: true,
-            },
-          },
-          payments: {
-            select: {
-              amount: true,
-              status: true,
-              gatewayCode: true,
-              feeAmount: true,
-              createdAt: true,
-            },
-          },
-          refunds: {
-            select: { amount: true, status: true, processedAt: true, createdAt: true },
-          },
-          returns: {
-            where: { status: { in: [...RECEIVED_RETURN_STATUSES] as any } },
-            select: {
-              id: true,
-              status: true,
-              receivedAt: true,
-              stockReconciledAt: true,
-              items: true,
-            },
-          },
-          dispatches: {
-            select: { deliveredAt: true },
-            orderBy: { deliveredAt: 'desc' },
-          },
-        },
-      })) as any,
-      (d ? d.repository.orders(d.tenantId, { ...where, createdAt: { gte: range.start, lte: range.end } }, { scalars: ['createdAt', 'total'] }) : this.prisma.order.findMany({
-        where: { ...where, createdAt: { gte: range.start, lte: range.end } },
-        select: { createdAt: true, total: true },
-      })) as any,
-      (d ? d.repository.paymentsCash(d.tenantId, { ...revenueWhere(range), ...(filters.paymentMethod ? { gatewayCode: filters.paymentMethod } : {}), order: orderPart }) : this.prisma.payment.findMany({
-        // Shared revenue predicate (revenueWhere): PAID + live SALE order,
-        // plus this endpoint's column filters via orderPart. The cash lens
-        // is PAID-by-createdAt (L3) — a separate fetch from the nested
-        // per-order payments, which feed fees, not the lens.
-        where: {
-          ...revenueWhere(range),
-          ...(filters.paymentMethod ? { gatewayCode: filters.paymentMethod } : {}),
-          order: orderPart,
-        },
-        select: { amount: true, status: true, gatewayCode: true, createdAt: true },
-      })) as any,
+        }))) as any,
+      ((d.repository.orders(d.tenantId, { ...where, createdAt: { gte: range.start, lte: range.end } }, { scalars: ['createdAt', 'total'] }))) as any,
+      ((d.repository.paymentsCash(d.tenantId, { ...revenueWhere(range), ...(filters.paymentMethod ? { gatewayCode: filters.paymentMethod } : {}), order: orderPart }))) as any,
     ]);
     return this.buildReportFromInputs({
       ctx,
@@ -1216,22 +1115,9 @@ export class AnalyticsPnlService {
     // below awaits separately, so the two overlap instead of serialising.
     const d = this.drizzleRead();
     const costInputs = Promise.all([
-      (d ? d.repository.consumptionsDated(d.tenantId, range.start, range.end, false) : this.prisma.marketingConsumption.findMany({
-        // Dated rows only, in range. The undated rows are NOT fetched:
-        // their count + sum come from one aggregate below (the old
-        // `spendDate IS NULL` branch loaded every undated row ever).
-        where: { spendDate: { gte: range.start, lte: range.end } },
-        select: { calculatedCost: true, spendDate: true },
-      })) as any,
-      (d ? d.repository.consumptionUndatedAggregate(d.tenantId) : this.prisma.marketingConsumption.aggregate({
-        where: { spendDate: null },
-        _count: true,
-        _sum: { calculatedCost: true },
-      })) as any,
-      (d ? d.repository.expenseRows(d.tenantId, { expenseDate: { gte: range.start, lte: range.end } }, 'trend') : this.prisma.expense.findMany({
-        where: { expenseDate: { gte: range.start, lte: range.end } },
-        select: { amount: true, taxAmount: true, expenseDate: true },
-      })) as any,
+      ((d.repository.consumptionsDated(d.tenantId, range.start, range.end, false))) as any,
+      ((d.repository.consumptionUndatedAggregate(d.tenantId))) as any,
+      ((d.repository.expenseRows(d.tenantId, { expenseDate: { gte: range.start, lte: range.end } }, 'trend'))) as any,
     ]);
 
 
@@ -1471,15 +1357,7 @@ export class AnalyticsPnlService {
     const ctx = this.filters.resolveContext(query);
     const { range } = ctx;
     const d = this.drizzleRead();
-    const rows = await (d ? d.repository.expenseRows(d.tenantId, { expenseDate: { gte: range.start, lte: range.end } }, 'summary') : this.prisma.expense.findMany({
-      where: { expenseDate: { gte: range.start, lte: range.end } },
-      select: {
-        amount: true,
-        taxAmount: true,
-        expenseDate: true,
-        category: { select: { id: true, name: true, expenseKind: true } },
-      },
-    })) as any;
+    const rows = await ((d.repository.expenseRows(d.tenantId, { expenseDate: { gte: range.start, lte: range.end } }, 'summary'))) as any;
     const summary = summariseExpenses(
       rows.map((r: any) => ({
         amount: Number(r.amount),

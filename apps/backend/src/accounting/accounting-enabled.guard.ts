@@ -37,13 +37,7 @@ export class AccountingEnabledGuard implements CanActivate {
   async canActivate(context: ExecutionContext): Promise<boolean> {
     try {
       const gate = selectAccountingGate(this.flags, this.drizzleGate);
-      const enabled = gate
-        ? await gate.repository.accountingEnabled(gate.tenantId)
-        : (
-            await this.prisma.systemSetting.findFirst({
-              where: { key: 'accounting_enabled' },
-            })
-          )?.value === 'true';
+      const enabled = (await gate.repository.accountingEnabled(gate.tenantId));
 
       if (enabled) {
         return true;

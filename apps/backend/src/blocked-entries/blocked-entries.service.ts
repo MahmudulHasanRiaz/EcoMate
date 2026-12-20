@@ -1,8 +1,4 @@
-import {
-  getTenantContext,
-  requireTenantId,
-  tenantCompound,
-} from '../tenancy/tenant-context';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { runPerTenant } from '../tenancy/tenant-job';
 import { TenantRegistryService } from '../tenancy/tenant-registry.service';
 import {
@@ -18,17 +14,9 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
-import {
-  CLOSURE_FLAGS,
-  type ClosureFlagsService,
-  type ClosureKey,
-} from '../database/flags';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import { BlockedEntriesDrizzleRepository } from './blocked-entries-drizzle.repository';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { normalizePhone } from '../common/utils/phone-utils';
 import { schedulersEnabled } from '../common/worker-mode';
 
@@ -102,17 +90,10 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
   private drizzle(): {
     repository: BlockedEntriesDrizzleRepository;
     tenantId: string;
-  } | null {
-    if (!this.flags) return null;
+  } {
+    
     const tenantId = getTenantContext()?.tenantId;
-    if (
-      !this.flags.isClosureEnabled(
-        'blocked-entries.crud' as ClosureKey,
-        tenantId,
-      )
-    ) {
-      return null;
-    }
+    
     if (!this.drizzleCrud) {
       throw new Error(
         'Closure "blocked-entries.crud" is enabled but ' +
@@ -167,56 +148,16 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
     // Packet63-G shadow (OFF): findAll list dual-read compare
     // only (blockedAt desc + id desc tiebreak both legs);
     // create/unblock/expire writes are never dual-executed.
-    const byBlockedDesc = <T extends { id: string; blockedAt: Date }>(
-      rows: T[],
-    ): T[] =>
-      [...rows].sort(
-        (a, b) =>
-          b.blockedAt.getTime() - a.blockedAt.getTime() ||
-          b.id.localeCompare(a.id),
-      );
-    const prismaLeg = async () => {
-      const [ip, phone] = await Promise.all([
-        this.prisma.blockedIp.findMany({
-          where: ipWhere,
-          orderBy: [{ blockedAt: 'desc' }, { id: 'desc' }],
-          take: BLOCKED_ENTRIES_LIST_CAP + 1,
-        }),
-        this.prisma.blockedPhone.findMany({
-          where: phoneWhere,
-          orderBy: [{ blockedAt: 'desc' }, { id: 'desc' }],
-          take: BLOCKED_ENTRIES_LIST_CAP + 1,
-        }),
-      ]);
-      return {
-        ipBlocks: byBlockedDesc(ip),
-        phoneBlocks: byBlockedDesc(phone),
-      };
-    };
+    
+    
     const tenantId = getTenantContext()?.tenantId;
     const repo = this.drizzleCrud;
-    const { ipBlocks, phoneBlocks } = drizzle
-      ? await drizzle.repository.listEntries(
+    const { ipBlocks, phoneBlocks } = (await drizzle.repository.listEntries(
           drizzle.tenantId,
           ipWhere.id === undefined,
           phoneWhere.id === undefined,
           needle,
-        )
-      : await (shadowReadOrNull(
-          this.shadow,
-          'blocked-entries.crud',
-          tenantId,
-          prismaLeg,
-          repo && tenantId
-            ? () =>
-                repo.listEntries(
-                  tenantId,
-                  ipWhere.id === undefined,
-                  phoneWhere.id === undefined,
-                  needle,
-                )
-            : null,
-        ) ?? prismaLeg());
+        ));
 
     if (
       ipBlocks.length > BLOCKED_ENTRIES_LIST_CAP ||
@@ -281,7 +222,7 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
     const blockType = dto.blockType || 'order';
 
     const drizzle = this.drizzle();
-    if (drizzle) {
+    {
       return dto.type === 'ip'
         ? drizzle.repository.createIpBlock(drizzle.tenantId, {
             ip: dto.value,
@@ -295,73 +236,6 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
             blockedBy: dto.blockedBy,
           });
     }
-
-    if (dto.type === 'ip') {
-      const existing = await this.prisma.blockedIp.findFirst({
-        where: { ip: dto.value },
-      });
-      if (existing && existing.isActive) {
-        return this.prisma.blockedIp.update({
-          where: { tenantId_ip: tenantCompound({ ip: dto.value }) },
-          data: {
-            blockType: blockType === 'full' ? 'full' : existing.blockType,
-            reason: dto.reason ?? existing.reason,
-            blockedBy: dto.blockedBy ?? existing.blockedBy,
-            blockedAt: new Date(),
-            expiresAt: null,
-            isActive: true,
-          },
-        });
-      }
-      return this.prisma.blockedIp.upsert({
-        where: { tenantId_ip: tenantCompound({ ip: dto.value }) },
-        update: {
-          blockType,
-          reason: dto.reason,
-          blockedBy: dto.blockedBy,
-          blockedAt: new Date(),
-          isActive: true,
-          expiresAt: null,
-        },
-        create: {
-          ip: dto.value,
-          blockType,
-          reason: dto.reason,
-          blockedBy: dto.blockedBy,
-        },
-      });
-    } else {
-      const phone = normalizePhone(dto.value) || dto.value;
-      const existing = await this.prisma.blockedPhone.findFirst({
-        where: { phone },
-      });
-      if (existing && existing.isActive) {
-        return this.prisma.blockedPhone.update({
-          where: { tenantId_phone: tenantCompound({ phone }) },
-          data: {
-            reason: dto.reason ?? existing.reason,
-            blockedBy: dto.blockedBy ?? existing.blockedBy,
-            blockedAt: new Date(),
-            expiresAt: null,
-            // A manual block is manual even if an auto-block created the
-            // row first — the synced snapshot lists manual blocks only.
-            autoBlocked: false,
-          },
-        });
-      }
-      return this.prisma.blockedPhone.upsert({
-        where: { tenantId_phone: tenantCompound({ phone }) },
-        update: {
-          reason: dto.reason,
-          blockedBy: dto.blockedBy,
-          blockedAt: new Date(),
-          isActive: true,
-          expiresAt: null,
-          autoBlocked: false,
-        },
-        create: { phone, reason: dto.reason, blockedBy: dto.blockedBy },
-      });
-    }
   }
 
   async createAutoBlock(
@@ -373,7 +247,7 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
     const expiresAt = new Date(Date.now() + durationMinutes * 60_000);
 
     const drizzle = this.drizzle();
-    if (drizzle) {
+    {
       return type === 'ip'
         ? drizzle.repository.createAutoIpBlock(drizzle.tenantId, {
             ip: value,
@@ -385,68 +259,11 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
             expiresAt,
           });
     }
-
-    if (type === 'ip') {
-      const existing = await this.prisma.blockedIp.findFirst({
-        where: { ip: value },
-      });
-      if (existing?.whitelisted) return null;
-      if (existing && existing.isActive) {
-        return this.prisma.blockedIp.update({
-          where: { tenantId_ip: tenantCompound({ ip: value }) },
-          data: {
-            blockType: blockType === 'full' ? 'full' : existing.blockType,
-            autoBlocked: true,
-            expiresAt,
-            blockedAt: new Date(),
-            isActive: true,
-          },
-        });
-      }
-      return this.prisma.blockedIp.upsert({
-        where: { tenantId_ip: tenantCompound({ ip: value }) },
-        update: {
-          blockType,
-          autoBlocked: true,
-          expiresAt,
-          blockedAt: new Date(),
-          isActive: true,
-        },
-        create: { ip: value, blockType, autoBlocked: true, expiresAt },
-      });
-    } else {
-      const phone = normalizePhone(value) || value;
-      const existing = await this.prisma.blockedPhone.findFirst({
-        where: { phone },
-      });
-      if (existing?.whitelisted) return null;
-      if (existing && existing.isActive) {
-        return this.prisma.blockedPhone.update({
-          where: { tenantId_phone: tenantCompound({ phone }) },
-          data: {
-            autoBlocked: true,
-            expiresAt,
-            blockedAt: new Date(),
-            isActive: true,
-          },
-        });
-      }
-      return this.prisma.blockedPhone.upsert({
-        where: { tenantId_phone: tenantCompound({ phone }) },
-        update: {
-          autoBlocked: true,
-          expiresAt,
-          blockedAt: new Date(),
-          isActive: true,
-        },
-        create: { phone, autoBlocked: true, expiresAt },
-      });
-    }
   }
 
   async unblock(type: string, id: string) {
     const drizzle = this.drizzle();
-    if (drizzle && (type === 'ip' || type === 'phone')) {
+    if (((type === 'ip' || type === 'phone'))) {
       const found = await drizzle.repository.unblock(
         drizzle.tenantId,
         type,
@@ -486,7 +303,7 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
 
   async toggleWhitelist(type: string, id: string) {
     const drizzle = this.drizzle();
-    if (drizzle && (type === 'ip' || type === 'phone')) {
+    if (((type === 'ip' || type === 'phone'))) {
       const found = await drizzle.repository.toggleWhitelist(
         drizzle.tenantId,
         type,
@@ -526,7 +343,7 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
 
   async findFullBlockedIp(ip: string) {
     const drizzle = this.drizzle();
-    if (drizzle) {
+    {
       return drizzle.repository.findLiveBlockedIp(
         drizzle.tenantId,
         ip,
@@ -534,20 +351,11 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
         new Date(),
       );
     }
-    return this.prisma.blockedIp.findFirst({
-      where: {
-        ip,
-        isActive: true,
-        whitelisted: false,
-        blockType: 'full',
-        OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
-      },
-    });
   }
 
   async findOrderBlockedIp(ip: string) {
     const drizzle = this.drizzle();
-    if (drizzle) {
+    {
       return drizzle.repository.findLiveBlockedIp(
         drizzle.tenantId,
         ip,
@@ -555,36 +363,19 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
         new Date(),
       );
     }
-    return this.prisma.blockedIp.findFirst({
-      where: {
-        ip,
-        isActive: true,
-        whitelisted: false,
-        blockType: 'order',
-        OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
-      },
-    });
   }
 
   async findBlockedPhone(phone: string) {
     const normalized = normalizePhone(phone);
     if (!normalized) return null;
     const drizzle = this.drizzle();
-    if (drizzle) {
+    {
       return drizzle.repository.findLiveBlockedPhone(
         drizzle.tenantId,
         normalized,
         new Date(),
       );
     }
-    return this.prisma.blockedPhone.findFirst({
-      where: {
-        phone: normalized,
-        isActive: true,
-        whitelisted: false,
-        OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
-      },
-    });
   }
 
   /**
@@ -624,25 +415,12 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
     let skip = 0;
     while (phones.size < cap) {
       const take = cap - phones.size;
-      const rows = drizzle
-        ? await drizzle.repository.listBlockedPhonePage(
+      const rows = (await drizzle.repository.listBlockedPhonePage(
             drizzle.tenantId,
             now,
             skip,
             take,
-          )
-        : await this.prisma.blockedPhone.findMany({
-            where: {
-              isActive: true,
-              whitelisted: false,
-              autoBlocked: false,
-              OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
-            },
-            select: { phone: true },
-            orderBy: { phone: 'asc' },
-            skip,
-            take,
-          });
+          ));
       if (rows.length === 0) break;
       skip += rows.length;
       for (const row of rows) {
@@ -663,20 +441,13 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
     if (!normalized) return 0;
     const since = new Date(Date.now() - windowMinutes * 60_000);
     const drizzle = this.drizzle();
-    if (drizzle) {
+    {
       return drizzle.repository.countPhoneOrders(
         drizzle.tenantId,
         normalized,
         since,
       );
     }
-    return this.prisma.order.count({
-      where: {
-        createdAt: { gte: since },
-        kind: 'SALE',
-        OR: [{ customer: { phone: normalized } }, { guestPhone: normalized }],
-      },
-    });
   }
 
   async lazyExpire() {
@@ -688,24 +459,14 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
       // restore-write checks stay on Prisma on both paths and keep
       // their exact positions between the two expire legs.
       const drizzle = this.drizzle();
-      if (drizzle) {
+      {
         await drizzle.repository.expireIps(drizzle.tenantId, now);
-      } else {
-        await this.prisma.blockedIp.updateMany({
-          where: { isActive: true, expiresAt: { lte: now } },
-          data: { isActive: false },
-        });
       }
 
       if (await this.prisma.isRestoreWriteBlocked()) return;
 
-      if (drizzle) {
+      {
         await drizzle.repository.expirePhones(drizzle.tenantId, now);
-      } else {
-        await this.prisma.blockedPhone.updateMany({
-          where: { isActive: true, expiresAt: { lte: now } },
-          data: { isActive: false },
-        });
       }
     });
   }

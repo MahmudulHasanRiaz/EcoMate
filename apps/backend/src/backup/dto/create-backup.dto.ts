@@ -1,4 +1,4 @@
-import { IsIn, IsOptional, IsString } from 'class-validator';
+import { IsIn } from 'class-validator';
 
 export class CreateBackupDto {
   @IsIn(['db_only', 'db_files'])

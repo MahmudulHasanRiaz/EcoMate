@@ -14,17 +14,9 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
-import {
-  CLOSURE_FLAGS,
-  type ClosureFlagsService,
-  type ClosureKey,
-} from '../database/flags';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import { ActivityLogsDrizzleRepository } from './activity-logs-drizzle.repository';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 
 export interface ActivityRecordInput {
   actorUserId?: string | null;
@@ -256,11 +248,9 @@ export class ActivityLogsService implements OnModuleDestroy {
   private drizzleRead(): {
     repository: ActivityLogsDrizzleRepository;
     tenantId: string;
-  } | null {
+  } {
     const tenantId = getTenantContext()?.tenantId;
-    if (!this.flags?.isClosureEnabled('activity-logs.reads', tenantId)) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "activity-logs.reads" is enabled but DatabaseService ' +
@@ -282,15 +272,8 @@ export class ActivityLogsService implements OnModuleDestroy {
    * prune catch + warn exactly as a Prisma failure there).
    * Registry entry + env companions land at integration.
    */
-  private drizzleWrite(tenantId: string): ActivityLogsDrizzleRepository | null {
-    if (
-      !this.flags?.isClosureEnabled(
-        'activity-logs.writes' as ClosureKey,
-        tenantId,
-      )
-    ) {
-      return null;
-    }
+  private drizzleWrite(tenantId: string): ActivityLogsDrizzleRepository {
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "activity-logs.writes" is enabled but DatabaseService ' +
@@ -352,14 +335,8 @@ export class ActivityLogsService implements OnModuleDestroy {
       for (const [tenantId, { context, rows }] of batch) {
         try {
           const repo = this.drizzleWrite(tenantId);
-          if (repo) {
+          {
             await repo.insertBatch(tenantId, rows as never);
-          } else {
-            await runWithTenant(context, async () => {
-              await (this.prisma as any).adminActivityLog.createMany({
-                data: rows,
-              });
-            });
           }
           this.writesSincePrune += rows.length;
         } catch (err) {
@@ -453,127 +430,22 @@ export class ActivityLogsService implements OnModuleDestroy {
     const page = Math.max(1, query.page ?? 1);
     const perPage = Math.min(100, Math.max(1, query.perPage ?? 25));
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.list(drizzle.tenantId, query, page, perPage);
     }
-    // Packet46-G shadow dual-read (activity-logs.reads), OFF
-    // default; record/flush/prune writes never shadowed.
-    const prismaRead = async () => {
-      const where: Record<string, unknown> = {};
-      if (query.actorUserId) where.actorUserId = query.actorUserId;
-      if (query.category) where.category = query.category;
-      if (query.entityType) where.entityType = query.entityType;
-      if (query.from || query.to) {
-        where.createdAt = {
-          ...(query.from ? { gte: new Date(query.from) } : {}),
-          ...(query.to ? { lte: new Date(query.to) } : {}),
-        };
-      }
-      if (query.search?.trim()) {
-        const q = query.search.trim();
-        where.OR = [
-          { summary: { contains: q, mode: 'insensitive' } },
-          { actorName: { contains: q, mode: 'insensitive' } },
-          { actorEmail: { contains: q, mode: 'insensitive' } },
-          { entityLabel: { contains: q, mode: 'insensitive' } },
-          { entityId: { contains: q, mode: 'insensitive' } },
-          { action: { contains: q, mode: 'insensitive' } },
-        ];
-      }
-      const [total, items] = await Promise.all([
-        (this.prisma as any).adminActivityLog.count({ where }),
-        (this.prisma as any).adminActivityLog.findMany({
-          where,
-          // id tiebreaker matches Drizzle list: batch-flushed rows
-          // share createdAt ms, unspecified tie order shifted items
-          // between paths (shadow diff on metadata, 2026-12-19).
-          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-          skip: (page - 1) * perPage,
-          take: perPage,
-        }),
-      ]);
-      return {
-        items,
-        total,
-        page,
-        perPage,
-        totalPages: Math.ceil(total / perPage),
-      };
-    };
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'activity-logs.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId
-          ? () => repo.list(tenantId, query, page, perPage)
-          : null,
-      ) ?? prismaRead()
-    );
   }
 
   async actors() {
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.actors(drizzle.tenantId);
     }
-    const prismaRead = async () => {
-      const rows = await (this.prisma as any).adminActivityLog.groupBy({
-        by: ['actorUserId', 'actorName', 'actorEmail'],
-        where: { actorUserId: { not: null } },
-        _count: { _all: true },
-        orderBy: { _count: { actorUserId: 'desc' } },
-        take: 200,
-      });
-      return rows.map((r: any) => ({
-        userId: r.actorUserId,
-        name: r.actorName,
-        email: r.actorEmail,
-        count: r._count._all,
-      }));
-    };
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'activity-logs.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId ? () => repo.actors(tenantId) : null,
-      ) ?? prismaRead()
-    );
   }
 
   async categories() {
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.categories(drizzle.tenantId);
     }
-    const prismaRead = async () => {
-      const rows = await (this.prisma as any).adminActivityLog.groupBy({
-        by: ['category'],
-        _count: { _all: true },
-        orderBy: { _count: { category: 'desc' } },
-      });
-      return rows.map((r: any) => ({
-        category: r.category,
-        count: r._count._all,
-      }));
-    };
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'activity-logs.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId ? () => repo.categories(tenantId) : null,
-      ) ?? prismaRead()
-    );
   }
 }

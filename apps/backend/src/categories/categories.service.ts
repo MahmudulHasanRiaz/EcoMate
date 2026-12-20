@@ -1,10 +1,4 @@
-import {
-  Inject,
-  Injectable,
-  NotFoundException,
-  ConflictException,
-  Optional,
-} from '@nestjs/common';
+import { Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateCategoryDto, UpdateCategoryDto } from './dto/category.dto';
 import { MediaService } from '../media/media.service';
@@ -19,11 +13,7 @@ import {
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { CategoriesDrizzleRepository } from './categories-drizzle.repository';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 
 @Injectable()
 export class CategoriesService {
@@ -87,11 +77,9 @@ export class CategoriesService {
   private drizzleRead(): {
     repository: CategoriesDrizzleRepository;
     tenantId: string;
-  } | null {
+  } {
     const tenantId = getTenantContext()?.tenantId;
-    if (!this.flags?.isClosureEnabled('categories.reads', tenantId)) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "categories.reads" is enabled but DatabaseService ' +
@@ -116,14 +104,10 @@ export class CategoriesService {
   private drizzleWrite(): {
     repository: CategoriesDrizzleRepository;
     tenantId: string;
-  } | null {
-    if (!this.flags) return null;
+  } {
+    
     const tenantId = getTenantContext()?.tenantId;
-    if (
-      !this.flags.isClosureEnabled('categories.writes' as ClosureKey, tenantId)
-    ) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "categories.writes" is enabled but DatabaseService ' +
@@ -166,22 +150,10 @@ export class CategoriesService {
     // Packet42-G shadow dual-read (categories.reads) at the raw-row
     // level, before buildTree/enrich mutation; cache hit above means
     // no shadow sample (cache must be bypassed/cleared for soak).
-    const prismaRead = () =>
-      this.prisma.category.findMany({
-        where: { showInMenu: true, isActive: true },
-        orderBy: [{ menuSortOrder: 'asc' }, { id: 'asc' }],
-      });
+    
     const repo = this.drizzleReads;
     const tenantId = getTenantContext()?.tenantId;
-    const all = drizzle
-      ? await drizzle.repository.findMenuCategories(drizzle.tenantId)
-      : await (shadowReadOrNull(
-          this.shadow,
-          'categories.reads',
-          tenantId,
-          prismaRead,
-          repo && tenantId ? () => repo.findMenuCategories(tenantId) : null,
-        ) ?? prismaRead());
+    const all = (await drizzle.repository.findMenuCategories(drizzle.tenantId));
     const roots = this.buildTree(all);
     await this.enrichWithDerivatives(roots);
     await this.cache.set('categories:menu', roots);
@@ -195,22 +167,10 @@ export class CategoriesService {
     // Packet42-G shadow dual-read (categories.reads) at the raw-row
     // level, before buildTree/enrich mutation; cache hit above means
     // no shadow sample (cache must be bypassed/cleared for soak).
-    const prismaRead = () =>
-      this.prisma.category.findMany({
-        where: { isActive: true },
-        orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
-      });
+    
     const repo = this.drizzleReads;
     const tenantId = getTenantContext()?.tenantId;
-    const all = drizzle
-      ? await drizzle.repository.findTree(drizzle.tenantId)
-      : await (shadowReadOrNull(
-          this.shadow,
-          'categories.reads',
-          tenantId,
-          prismaRead,
-          repo && tenantId ? () => repo.findTree(tenantId) : null,
-        ) ?? prismaRead());
+    const all = (await drizzle.repository.findTree(drizzle.tenantId));
     const roots = this.buildTree(all);
     await this.enrichWithDerivatives(roots);
     await this.cache.set('categories:tree', roots);
@@ -227,29 +187,10 @@ export class CategoriesService {
     const cached = await this.cache.get<any[]>(cacheKey);
     if (cached) return cached;
     const drizzle = this.drizzleRead();
-    const prismaRead = () =>
-      this.prisma.category.findMany({
-        where:
-          filter.isActive !== undefined ? { isActive: filter.isActive } : {},
-        include: {
-          children: { where: { isActive: true }, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] },
-          _count: { select: { productCategories: true } },
-        },
-        orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
-      });
+    
     const repo = this.drizzleReads;
     const tenantId = getTenantContext()?.tenantId;
-    const data = drizzle
-      ? await drizzle.repository.findAll(drizzle.tenantId, filter.isActive)
-      : await (shadowReadOrNull(
-          this.shadow,
-          'categories.reads',
-          tenantId,
-          prismaRead,
-          repo && tenantId
-            ? () => repo.findAll(tenantId, filter.isActive)
-            : null,
-        ) ?? prismaRead());
+    const data = (await drizzle.repository.findAll(drizzle.tenantId, filter.isActive));
     await this.enrichWithDerivatives(data);
     await this.cache.set(cacheKey, data);
     return data;
@@ -257,26 +198,10 @@ export class CategoriesService {
 
   async findOne(id: string) {
     const drizzle = this.drizzleRead();
-    const prismaRead = () =>
-      this.prisma.category.findFirst({
-        where: { id },
-        include: {
-          children: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] },
-          parent: true,
-          _count: { select: { productCategories: true } },
-        },
-      });
+    
     const repo = this.drizzleReads;
     const tenantId = getTenantContext()?.tenantId;
-    const cat = drizzle
-      ? await drizzle.repository.findOne(drizzle.tenantId, id)
-      : await (shadowReadOrNull(
-          this.shadow,
-          'categories.reads',
-          tenantId,
-          prismaRead,
-          repo && tenantId ? () => repo.findOne(tenantId, id) : null,
-        ) ?? prismaRead());
+    const cat = (await drizzle.repository.findOne(drizzle.tenantId, id));
     if (!cat) throw new NotFoundException('Category not found');
     await this.enrichWithDerivatives([cat]);
     return cat;
@@ -284,7 +209,7 @@ export class CategoriesService {
 
   async create(dto: CreateCategoryDto) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       const created = await drizzle.repository.create(drizzle.tenantId, dto);
       await this.cache.invalidateByPrefix('categories:');
       if (dto.image) {
@@ -303,40 +228,11 @@ export class CategoriesService {
       }
       return created;
     }
-    const existing = await this.prisma.category.findFirst({
-      where: { slug: dto.slug },
-    });
-    if (existing) throw new ConflictException('Slug already exists');
-
-    if (dto.parentId) {
-      const parent = await this.prisma.category.findFirst({
-        where: { id: dto.parentId },
-      });
-      if (!parent) throw new NotFoundException('Parent category not found');
-    }
-
-    const created = await this.prisma.category.create({ data: dto as any });
-    await this.cache.invalidateByPrefix('categories:');
-
-    if (dto.image) {
-      const [resolved] = await this.media.syncEntityImages(
-        'category',
-        created.id,
-        [dto.image],
-      );
-      if (resolved && resolved !== dto.image) {
-        return this.prisma.category.update({
-          where: { id: created.id },
-          data: { image: resolved },
-        });
-      }
-    }
-    return created;
   }
 
   async update(id: string, dto: UpdateCategoryDto) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       let updated;
       try {
         updated = await drizzle.repository.update(drizzle.tenantId, id, dto);
@@ -357,64 +253,11 @@ export class CategoriesService {
       }
       return updated;
     }
-    const cat = await this.prisma.category.findFirst({ where: { id } });
-    if (!cat) throw new NotFoundException('Category not found');
-
-    if (dto.slug && dto.slug !== cat.slug) {
-      const exist = await this.prisma.category.findFirst({
-        where: { slug: dto.slug },
-      });
-      if (exist) throw new ConflictException('Slug already exists');
-    }
-
-    if (dto.parentId !== undefined) {
-      if (dto.parentId === id) {
-        throw new ConflictException('Category cannot be its own parent');
-      }
-      if (dto.parentId !== null) {
-        const parent = await this.prisma.category.findFirst({
-          where: { id: dto.parentId },
-        });
-        if (!parent) throw new NotFoundException('Parent category not found');
-        let current: string | null = dto.parentId;
-        while (current) {
-          if (current === id) {
-            throw new ConflictException('Circular parent reference detected');
-          }
-          const ancestor = await this.prisma.category.findFirst({
-            where: { id: current },
-            select: { parentId: true },
-          });
-          if (!ancestor) break;
-          current = ancestor.parentId;
-        }
-      }
-    }
-
-    const updated = await this.prisma.category.update({
-      where: { id },
-      data: dto as any,
-    });
-    await this.cache.invalidateByPrefix('categories:');
-
-    if (dto.image !== undefined) {
-      const urls = dto.image ? [dto.image] : [];
-      const synced = await this.media.syncEntityImages('category', id, urls);
-      const next = synced[0] ?? null;
-      if (next !== updated.image) {
-        return this.prisma.category.update({
-          where: { id },
-          data: { image: next },
-        });
-      }
-    }
-
-    return updated;
   }
 
   async remove(id: string) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       // Detach ordering parity: 404 before detach (exists leg),
       // detach before delete, delete tx re-checks (P2025 -> 404).
       if (!(await drizzle.repository.exists(drizzle.tenantId, id))) {
@@ -431,15 +274,5 @@ export class CategoriesService {
       }
       return { message: 'Category deleted' };
     }
-    const cat = await this.prisma.category.findFirst({ where: { id } });
-    if (!cat) throw new NotFoundException('Category not found');
-
-    await this.prisma.category.updateMany({
-      where: { parentId: id },
-      data: { parentId: null },
-    });
-    await this.media.detachAll('category', id);
-    await this.prisma.category.delete({ where: { id } });
-    return { message: 'Category deleted' };
   }
 }

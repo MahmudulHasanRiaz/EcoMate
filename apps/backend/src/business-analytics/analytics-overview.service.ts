@@ -24,13 +24,7 @@ import {
   selectBusinessAnalyticsReads,
 } from './business-analytics-drizzle.repository';
 import { CacheService } from '../cache/cache.service';
-import {
-  resolveRevenueEvent,
-  resolveReturn,
-  allocateDiscount,
-  classifyRefund,
-  type TimelineEntry,
-} from './metric-contract';
+import { resolveRevenueEvent, resolveReturn, allocateDiscount, classifyRefund } from './metric-contract';
 import {
   AnalyticsFilterService,
   customerKeyOf,
@@ -305,8 +299,7 @@ export class AnalyticsOverviewService {
     // mapped once and sliced to the current range for the P&L share.
     const d = this.drizzleRead();
     const [orders, booked, cash] = await Promise.all([
-      (d
-        ? d.repository.orders(
+      ((d.repository.orders(
             d.tenantId,
             recognisedCohortWhere(
               where,
@@ -366,119 +359,10 @@ export class AnalyticsOverviewService {
               returns: ['RECEIVED', 'RESTOCKED', 'CLOSED'],
               dispatches: true,
             },
-          )
-        : this.prisma.order.findMany({
-                where: recognisedCohortWhere(
-                  where,
-                  { start: range.comparison.prevStart, end: range.end },
-                  { includeStripInputs: true, stripRange: range },
-                ),
-                select: {
-                  id: true,
-                  total: true,
-                  subtotal: true,
-                  shippingCharge: true,
-                  discount: true,
-                  discountType: true,
-                  source: true,
-                  salesChannel: true,
-                  salesChannelType: true,
-                  marketingChannel: true,
-                  // Canonical attribution dimensions, read alongside the legacy ones.
-                  channel: true,
-                  channelEntity: true,
-                  sourceSlug: true,
-                  acquisitionType: true,
-                  status: { select: { name: true } },
-                  timeline: true,
-                  createdAt: true,
-                  paymentOptionType: true,
-                  shippingCost: true,
-                  shippingCostSource: true,
-                  customerId: true,
-                  customerPhone: true,
-                  guestPhone: true,
-                  items: {
-                    select: {
-                      productId: true,
-                      variantId: true,
-                      price: true,
-                      quantity: true,
-                      costSnapshot: true,
-                      costType: true,
-                      isManual: true,
-                      manualName: true,
-                      addonAmount: true,
-                      addonCostAmount: true,
-                      product: {
-                        select: {
-                          category: { select: { id: true, name: true } },
-                          productCategories: {
-                            select: {
-                              category: { select: { id: true, name: true } },
-                            },
-                          },
-                        },
-                      },
-                      comboComponents: {
-                        select: {
-                          product: {
-                            select: {
-                              category: { select: { id: true, name: true } },
-                              productCategories: {
-                                select: {
-                                  category: {
-                                    select: { id: true, name: true },
-                                  },
-                                },
-                              },
-                            },
-                          },
-                        },
-                      },
-                    },
-                  },
-                  payments: {
-                    select: {
-                      amount: true,
-                      status: true,
-                      gatewayCode: true,
-                      feeAmount: true,
-                      createdAt: true,
-                    },
-                  },
-                  refunds: {
-                    select: {
-                      amount: true,
-                      status: true,
-                      processedAt: true,
-                      createdAt: true,
-                    },
-                  },
-                  returns: {
-                    where: {
-                      status: {
-                        in: ['RECEIVED', 'RESTOCKED', 'CLOSED'] as any,
-                      },
-                    },
-                    select: {
-                      id: true,
-                      status: true,
-                      receivedAt: true,
-                      stockReconciledAt: true,
-                      items: true,
-                    },
-                  },
-                  dispatches: {
-                    select: { deliveredAt: true },
-                    orderBy: { deliveredAt: 'desc' },
-                  },
-                },
-              })) as any,
+          ))) as any,
       // Booked + cash span the comparison window too (prevStart → end), so
       // both current and previous figures come from one fetch each.
-      (d
-        ? d.repository.orders(
+      ((d.repository.orders(
             d.tenantId,
             {
               ...where,
@@ -488,16 +372,8 @@ export class AnalyticsOverviewService {
               },
             },
             { scalars: ['createdAt', 'total'] },
-          )
-        : this.prisma.order.findMany({
-            where: {
-              ...where,
-              createdAt: { gte: range.comparison.prevStart, lte: range.end },
-            },
-            select: { createdAt: true, total: true },
-          })) as any,
-      (d
-        ? d.repository.paymentsCash(d.tenantId, {
+          ))) as any,
+      ((d.repository.paymentsCash(d.tenantId, {
             ...revenueWhere({
               start: range.comparison.prevStart,
               end: range.end,
@@ -506,25 +382,7 @@ export class AnalyticsOverviewService {
               ? { gatewayCode: filters.paymentMethod }
               : {}),
             order: orderPart,
-          })
-        : this.prisma.payment.findMany({
-            where: {
-              ...revenueWhere({
-                start: range.comparison.prevStart,
-                end: range.end,
-              }),
-              ...(filters.paymentMethod
-                ? { gatewayCode: filters.paymentMethod }
-                : {}),
-              order: orderPart,
-            },
-            select: {
-              amount: true,
-              status: true,
-              gatewayCode: true,
-              createdAt: true,
-            },
-          })) as any,
+          }))) as any,
     ]);
 
     // Mapped once, reused for the overview's own comparison figures and

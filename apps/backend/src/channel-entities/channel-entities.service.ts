@@ -8,11 +8,7 @@ import {
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import {
   ChannelEntitiesDrizzleRepository,
   selectChannelEntitiesReads,
@@ -46,7 +42,7 @@ import {
   startOfDhakaDay,
 } from '../common/utils/dhaka-time';
 import { ChannelProfilePictureService } from '../inbox/channel-profile-picture.service';
-import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import { requireTenantId } from '../tenancy/tenant-context';
 
 const blank = (v: unknown) =>
   v === undefined ? undefined : v === '' || v === null ? null : v;
@@ -200,44 +196,15 @@ export class ChannelEntitiesService {
     // a writes-path failure must never break listing/overview. An
     // unregistered closure key still throws (dev/test) so the
     // missing registry entry cannot hide behind the fail-soft.
-    let drizzle: ReturnType<typeof this.drizzleWrite> = null;
+    let drizzle: ReturnType<typeof this.drizzleWrite>;
     try {
       drizzle = this.drizzleWrite();
     } catch (err) {
       if (err instanceof UnknownClosureError) throw err;
       return;
     }
-    if (drizzle) {
-      await drizzle.repository
-        .ensureDefaultPhoneEntity(drizzle.tenantId)
-        .catch(() => null);
-      return;
-    }
-    const existing = await this.prisma.salesChannelEntity
-      .findFirst?.({
-        where: { channel: 'PHONE_CALL' },
-        select: { id: true },
-      })
-      ?.catch(() => null);
-    if (existing) return;
-    const setting = await (this.prisma as any).systemSetting
-      ?.findFirst?.({
-        where: { key: 'store_phone' },
-        select: { value: true },
-      })
-      .catch(() => null);
-    const phone =
-      typeof setting?.value === 'string' ? setting.value.trim() : '';
-    if (!phone) return;
-    await this.prisma.salesChannelEntity
-      .create({
-        data: {
-          channel: 'PHONE_CALL',
-          platform: null,
-          name: 'Phone Call',
-          phone,
-        },
-      })
+    await drizzle.repository
+      .ensureDefaultPhoneEntity(drizzle.tenantId)
       .catch(() => null);
   }
   async listEntities(channel?: string) {
@@ -255,25 +222,7 @@ export class ChannelEntitiesService {
       }
     }
     const d = this.drizzleRead();
-    if (d) return d.repository.listEntities(d.tenantId, channel);
-    // Packet50-G shadow (OFF): compare the pure list read only;
-    // ensure-default/backfill write legs above never dual-execute.
-    const tenantId = getTenantContext()?.tenantId;
-    const repo = this.drizzleReads;
-    const prismaRead = () =>
-      this.prisma.salesChannelEntity.findMany({
-        where: channel ? { channel } : {},
-        orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
-      });
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'channel-entities.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId ? () => repo.listEntities(tenantId, channel) : null,
-      ) ?? prismaRead()
-    );
+    return d.repository.listEntities(d.tenantId, channel);
   }
   async createEntity(dto: CreateEntityDto) {
     if (!dto.name?.trim()) throw new BadRequestException('Name is required');
@@ -313,8 +262,7 @@ export class ChannelEntitiesService {
       ...(dto.channel === 'PHONE_CALL' ? { platform: null } : {}),
     };
     const drizzle = this.drizzleWrite();
-    if (drizzle) return drizzle.repository.createEntity(drizzle.tenantId, data);
-    return this.prisma.salesChannelEntity.create({ data });
+    return drizzle.repository.createEntity(drizzle.tenantId, data);
   }
   async updateEntity(id: string, dto: UpdateEntityDto) {
     const buildData = (current: any) => {
@@ -346,30 +294,18 @@ export class ChannelEntitiesService {
       };
     };
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       return drizzle.repository.updateEntity(drizzle.tenantId, id, buildData);
     }
-    const current = await this.mustEntity(id);
-    return this.prisma.salesChannelEntity.update({
-      where: { id },
-      data: buildData(current),
-    });
   }
   async removeEntity(id: string) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       await drizzle.repository.removeEntity(drizzle.tenantId, id);
       return { message: 'Entity deleted' };
     }
-    await this.mustEntity(id);
-    await this.prisma.salesChannelEntity.delete({ where: { id } });
-    return { message: 'Entity deleted' };
   }
-  private async mustEntity(id: string) {
-    const e = await this.prisma.salesChannelEntity.findFirst({ where: { id } });
-    if (!e) throw new NotFoundException('Channel entity not found');
-    return e;
-  }
+  
 
   // ── POS showrooms (= Warehouse type showroom) ──
   private staffWithRoles(posStaff: any[], roles: Map<string, UserRole>) {
@@ -387,7 +323,7 @@ export class ChannelEntitiesService {
   }
   async listShowrooms() {
     const d = this.drizzleRead();
-    if (d) {
+    {
       const rows = await d.repository.listShowrooms(
         d.tenantId,
         startOfDhakaDay(),
@@ -399,75 +335,10 @@ export class ChannelEntitiesService {
         isOpenNow: w.isActive && isOpenNowHours(w.hours),
       }));
     }
-    const rows = await this.prisma.warehouse.findMany({
-      where: { type: 'showroom' },
-      orderBy: { createdAt: 'asc' },
-      include: {
-        posStaff: {
-          include: {
-            user: {
-              select: {
-                id: true,
-                firstName: true,
-                lastName: true,
-                email: true,
-                betterAuthUserId: true,
-              },
-            },
-          },
-        },
-        posTerminals: { orderBy: { createdAt: 'asc' } },
-        posSessions: {
-          where: { status: 'open' },
-          select: {
-            id: true,
-            cashierId: true,
-            openedAt: true,
-            terminalId: true,
-          },
-        },
-      },
-    });
-    const roles = await this.memberRoles();
-    const start = startOfDhakaDay();
-    // Audit round2-B: one groupBy for every showroom instead of one
-    // aggregate query per showroom (N+1 on the POS list).
-    const todayByShowroom = new Map(
-      (
-        rows.length
-          ? await this.prisma.order.groupBy({
-              by: ['showroomId'],
-              where: {
-                showroomId: { in: rows.map((w) => w.id) },
-                createdAt: { gte: start },
-              },
-              _count: { _all: true },
-              _sum: { total: true },
-            })
-          : []
-      ).map((g) => [g.showroomId, g]),
-    );
-    return rows.map((w) => {
-      const agg = todayByShowroom.get(w.id);
-      return {
-        ...w,
-        // Identity collapse: role comes from org membership, not the
-        // profile row. Assigned POS staff fall back to 'employee'.
-        posStaff: this.staffWithRoles(w.posStaff, roles),
-        isOpenNow: w.isActive && isOpenNowHours(w.hours),
-        ordersToday: agg?._count._all ?? 0,
-        salesToday: Number(agg?._sum.total ?? 0),
-      };
-    });
   }
   listWarehouses() {
     const d = this.drizzleRead();
-    if (d) return d.repository.listWarehouses(d.tenantId);
-    return this.prisma.warehouse.findMany({
-      where: { isActive: true },
-      orderBy: { name: 'asc' },
-      select: { id: true, name: true, type: true, city: true },
-    });
+    return d.repository.listWarehouses(d.tenantId);
   }
   async createShowroom(dto: CreateShowroomDto) {
     const data = clean(dto, [
@@ -479,7 +350,7 @@ export class ChannelEntitiesService {
       'logoUrl',
     ]);
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       return drizzle.repository.createShowroom(
         drizzle.tenantId,
         data,
@@ -487,23 +358,6 @@ export class ChannelEntitiesService {
         slugify(dto.name),
       );
     }
-    if (dto.warehouseId) {
-      const wh = await this.prisma.warehouse.findFirst({
-        where: { id: dto.warehouseId },
-      });
-      if (!wh) throw new NotFoundException('Warehouse not found');
-      return this.prisma.warehouse.update({
-        where: { id: wh.id },
-        data: { ...data, type: 'showroom', isActive: true },
-      });
-    }
-    let slug = slugify(dto.name);
-    let n = 2;
-    while (await this.prisma.warehouse.findFirst({ where: { slug } }))
-      slug = `${slugify(dto.name)}-${n++}`;
-    return this.prisma.warehouse.create({
-      data: { ...data, slug, type: 'showroom' },
-    });
   }
   async updateShowroom(id: string, dto: UpdateShowroomDto) {
     const data = clean(dto, [
@@ -516,66 +370,22 @@ export class ChannelEntitiesService {
       'isActive',
     ]);
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       return drizzle.repository.updateShowroom(drizzle.tenantId, id, data);
     }
-    await this.mustShowroom(id);
-    return this.prisma.warehouse.update({ where: { id }, data });
   }
   async removeShowroom(id: string) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       return drizzle.repository.removeShowroom(drizzle.tenantId, id);
     }
-    const w = await this.mustShowroom(id);
-    const [staff, terminals, sessions] = await Promise.all([
-      this.prisma.posShowroomStaff.count({ where: { showroomId: id } }),
-      this.prisma.posTerminal.count({ where: { showroomId: id } }),
-      this.prisma.posSession.count({
-        where: { showroomId: id, status: 'open' },
-      }),
-    ]);
-    if (sessions > 0)
-      throw new BadRequestException(
-        'Close open POS sessions before deleting this showroom',
-      );
-    if (staff || terminals) {
-      await this.prisma.warehouse.update({
-        where: { id },
-        data: { isActive: false },
-      });
-      return { message: 'Showroom closed', closed: true, name: w.name };
-    }
-    await this.prisma.warehouse.update({
-      where: { id },
-      data: { type: 'storage', isActive: false },
-    });
-    return { message: 'Showroom deleted', closed: false, name: w.name };
   }
-  private async mustShowroom(id: string) {
-    const w = await this.prisma.warehouse.findFirst({
-      where: { id, type: 'showroom' },
-    });
-    if (!w) throw new NotFoundException('Showroom not found');
-    return w;
-  }
+  
 
   // ── Staff multi-role ──
   async staffCandidates() {
     const d = this.drizzleRead();
-    const users = d
-      ? await d.repository.staffCandidates(d.tenantId)
-      : await this.prisma.userProfile.findMany({
-          where: { status: 'active' },
-          orderBy: [{ firstName: 'asc' }],
-          select: {
-            id: true,
-            firstName: true,
-            lastName: true,
-            email: true,
-            betterAuthUserId: true,
-          },
-        });
+    const users = (await d.repository.staffCandidates(d.tenantId));
     const roles = await this.memberRoles();
     // Identity collapse: role comes from org membership; a profile
     // with no membership is a customer.
@@ -589,14 +399,12 @@ export class ChannelEntitiesService {
   async assignStaff(showroomId: string, dto: AssignStaffDto) {
     const roles = [...new Set(dto.roles)];
     const drizzle = this.drizzleWrite();
-    const assigned = drizzle
-      ? await drizzle.repository.assignStaff(
+    const assigned = (await drizzle.repository.assignStaff(
           drizzle.tenantId,
           showroomId,
           dto.userId,
           roles,
-        )
-      : await this.assignStaffPrisma(showroomId, dto, roles);
+        ));
     const memberRoles = await this.memberRoles();
     return {
       ...assigned,
@@ -610,36 +418,10 @@ export class ChannelEntitiesService {
         : assigned.user,
     };
   }
-  private async assignStaffPrisma(
-    showroomId: string,
-    dto: AssignStaffDto,
-    roles: string[],
-  ) {
-    await this.mustShowroom(showroomId);
-    const user = await this.prisma.userProfile.findFirst({
-      where: { id: dto.userId },
-    });
-    if (!user) throw new NotFoundException('User not found');
-    return this.prisma.posShowroomStaff.upsert({
-      where: { showroomId_userId: { showroomId, userId: dto.userId } },
-      create: { showroomId, userId: dto.userId, roles },
-      update: { roles },
-      include: {
-        user: {
-          select: {
-            id: true,
-            firstName: true,
-            lastName: true,
-            email: true,
-            betterAuthUserId: true,
-          },
-        },
-      },
-    });
-  }
+  
   async removeStaff(showroomId: string, userId: string) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       await drizzle.repository.removeStaff(
         drizzle.tenantId,
         showroomId,
@@ -647,11 +429,6 @@ export class ChannelEntitiesService {
       );
       return { message: 'Staff removed' };
     }
-    await this.mustShowroom(showroomId);
-    await this.prisma.posShowroomStaff.deleteMany({
-      where: { showroomId, userId },
-    });
-    return { message: 'Staff removed' };
   }
 
   // ── Terminals ──
@@ -668,15 +445,13 @@ export class ChannelEntitiesService {
       'isActive',
     ]);
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       return drizzle.repository.createTerminal(
         drizzle.tenantId,
         showroomId,
         data,
       );
     }
-    await this.mustShowroom(showroomId);
-    return this.prisma.posTerminal.create({ data: { showroomId, ...data } });
   }
   async updateTerminal(showroomId: string, id: string, dto: UpdateTerminalDto) {
     const data = clean(dto, [
@@ -691,7 +466,7 @@ export class ChannelEntitiesService {
       'isActive',
     ]);
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       return drizzle.repository.updateTerminal(
         drizzle.tenantId,
         showroomId,
@@ -699,24 +474,13 @@ export class ChannelEntitiesService {
         data,
       );
     }
-    const t = await this.prisma.posTerminal.findFirst({
-      where: { id, showroomId },
-    });
-    if (!t) throw new NotFoundException('Terminal not found');
-    return this.prisma.posTerminal.update({ where: { id }, data });
   }
   async removeTerminal(showroomId: string, id: string) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       await drizzle.repository.removeTerminal(drizzle.tenantId, showroomId, id);
       return { message: 'Terminal deleted' };
     }
-    const t = await this.prisma.posTerminal.findFirst({
-      where: { id, showroomId },
-    });
-    if (!t) throw new NotFoundException('Terminal not found');
-    await this.prisma.posTerminal.delete({ where: { id } });
-    return { message: 'Terminal deleted' };
   }
 
   // ── Report + overview ──
@@ -728,7 +492,7 @@ export class ChannelEntitiesService {
     payment?: string,
   ) {
     const d = this.drizzleRead();
-    if (d) {
+    {
       if (!(await d.repository.showroomGuard(d.tenantId, showroomId)))
         throw new NotFoundException('Showroom not found');
       const data = await d.repository.showroomReportData(
@@ -738,102 +502,6 @@ export class ChannelEntitiesService {
       );
       return this.shapeShowroomReport(data);
     }
-    await this.mustShowroom(showroomId);
-    const createdAt: any = {};
-    if (from) createdAt.gte = new Date(from);
-    if (to) createdAt.lte = new Date(to);
-    const where: any = {
-      showroomId,
-      ...(Object.keys(createdAt).length ? { createdAt } : {}),
-    };
-    if (staffId) where.posSession = { cashierId: staffId };
-    if (payment)
-      where.payments = { some: { gatewayCode: payment, status: 'PAID' } };
-    // Slice C (2026-12-07): sales / byStaff / byDay used to be reduced from
-    // a take:500 row window, so any showroom with >500 orders in range
-    // reported WRONG totals. Totals now come from exact aggregates over the
-    // full `where` (aggregate + groupBy + one date-bucketed raw query, all
-    // RLS-scoped on the same tenant connection as the analytics raw SQL);
-    // only the display rows stay capped, with a `truncated` flag so the UI
-    // can say the row list — not the KPIs — is a window.
-    const [totals, bySession, byDayRows, refundAgg, orders] = await Promise.all(
-      [
-        this.prisma.order.aggregate({
-          where,
-          _count: true,
-          _sum: { total: true },
-        }),
-        this.prisma.order.groupBy({
-          by: ['posSessionId'],
-          where,
-          _count: true,
-          _sum: { total: true },
-        }),
-        // Order.createdAt is `timestamp without time zone` storing UTC wall
-        // time; pin to UTC, then bucket by the Asia/Dhaka business day
-        // (same pattern as analytics revenue-trend). Bare UTC bucketing put
-        // 00:00-05:59 Dhaka sales on the previous day.
-        this.prisma.$queryRaw<
-          { date: string; orders: string; sales: string }[]
-        >(Prisma.sql`
-        SELECT ((o."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Dhaka')::date::text AS date,
-               COUNT(*)::text AS orders, SUM(o.total)::text AS sales
-        FROM "Order" o
-        WHERE o."showroomId" = ${showroomId}
-          ${from ? Prisma.sql`AND o."createdAt" >= ${new Date(from)}` : Prisma.empty}
-          ${to ? Prisma.sql`AND o."createdAt" <= ${new Date(to)}` : Prisma.empty}
-          ${staffId ? Prisma.sql`AND EXISTS (SELECT 1 FROM "PosSession" ps WHERE ps.id = o."posSessionId" AND ps."cashierId" = ${staffId})` : Prisma.empty}
-          ${payment ? Prisma.sql`AND EXISTS (SELECT 1 FROM "Payment" p WHERE p."orderId" = o.id AND p."gatewayCode" = ${payment} AND p.status = 'PAID')` : Prisma.empty}
-        GROUP BY ((o."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Dhaka')::date
-        ORDER BY date ASC`),
-        this.prisma.refund.aggregate({
-          where: {
-            status: 'completed',
-            order: {
-              showroomId,
-              ...(staffId ? { posSession: { cashierId: staffId } } : {}),
-            },
-            ...(Object.keys(createdAt).length ? { createdAt } : {}),
-          },
-          _count: true,
-          _sum: { amount: true },
-        }),
-        this.prisma.order.findMany({
-          where,
-          orderBy: { createdAt: 'desc' },
-          take: 500,
-          select: {
-            id: true,
-            displayId: true,
-            total: true,
-            createdAt: true,
-            posSession: { select: { cashierId: true } },
-            payments: {
-              where: { status: 'PAID' },
-              select: { gatewayCode: true, amount: true },
-            },
-          },
-        }),
-      ],
-    );
-    const sessionIds = bySession
-      .map((g) => g.posSessionId)
-      .filter(Boolean) as string[];
-    const sessions =
-      sessionIds.length > 0
-        ? await this.prisma.posSession.findMany({
-            where: { id: { in: sessionIds } },
-            select: { id: true, cashierId: true },
-          })
-        : [];
-    return this.shapeShowroomReport({
-      totals,
-      bySession,
-      byDayRows,
-      refundAgg,
-      orders,
-      sessions,
-    });
   }
   private shapeShowroomReport(data: {
     totals: any;
@@ -886,7 +554,7 @@ export class ChannelEntitiesService {
     dto: TerminalHeartbeatDto,
   ) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       return drizzle.repository.terminalHeartbeat(
         drizzle.tenantId,
         showroomId,
@@ -894,22 +562,11 @@ export class ChannelEntitiesService {
         dto.offlineQueueCount,
       );
     }
-    const t = await this.prisma.posTerminal.findFirst({
-      where: { id, showroomId },
-    });
-    if (!t) throw new NotFoundException('Terminal not found');
-    return this.prisma.posTerminal.update({
-      where: { id },
-      data: {
-        lastSeenAt: new Date(),
-        offlineQueueCount: dto.offlineQueueCount ?? t.offlineQueueCount,
-      },
-    });
   }
   /** Z report for one day: sessions, sales by payment, refunds, cash expected. */
   async dayCloseReport(showroomId: string, date?: string) {
     const d = this.drizzleRead();
-    if (d) {
+    {
       if (!(await d.repository.showroomGuard(d.tenantId, showroomId)))
         throw new NotFoundException('Showroom not found');
       const day = date ? dhakaDayRange(date).start! : startOfDhakaDay();
@@ -922,45 +579,6 @@ export class ChannelEntitiesService {
       );
       return this.shapeDayClose(day, data);
     }
-    await this.mustShowroom(showroomId);
-    // Asia/Dhaka business day (audit 2026-12-09): server-local midnight
-    // is UTC midnight in production, which bucketed 00:00-05:59 Dhaka
-    // sales/refunds into the previous day's Z report.
-    const day = date ? dhakaDayRange(date).start! : startOfDhakaDay();
-    const next = new Date(day.getTime() + 86400000);
-    const range = { gte: day, lt: next };
-    const [sessions, orders, refundAgg] = await Promise.all([
-      this.prisma.posSession.findMany({
-        where: { showroomId, openedAt: range },
-        select: {
-          id: true,
-          cashierId: true,
-          terminalId: true,
-          status: true,
-          openingBalance: true,
-          closingBalance: true,
-          expectedBalance: true,
-          openedAt: true,
-          closedAt: true,
-        },
-      }),
-      this.prisma.order.findMany({
-        where: { showroomId, createdAt: range },
-        select: {
-          total: true,
-          payments: {
-            where: { status: 'PAID' },
-            select: { gatewayCode: true, amount: true },
-          },
-        },
-      }),
-      this.prisma.refund.aggregate({
-        where: { status: 'completed', order: { showroomId }, createdAt: range },
-        _count: true,
-        _sum: { amount: true },
-      }),
-    ]);
-    return this.shapeDayClose(day, { sessions, orders, refundAgg });
   }
   private shapeDayClose(
     day: Date,
@@ -1010,7 +628,7 @@ export class ChannelEntitiesService {
       this.flags,
       this.drizzleReads,
     );
-    if (drizzle) {
+    {
       const day = dto.date ? dhakaDayRange(dto.date).start! : startOfDhakaDay();
       const next = new Date(day.getTime() + 86400000);
       const closedSessions = await drizzle.repository.dayClose(
@@ -1025,133 +643,15 @@ export class ChannelEntitiesService {
         z: await this.dayCloseReport(showroomId, dto.date),
       };
     }
-    const z = await this.dayCloseReport(showroomId, dto.date);
-    const open = z.sessions.filter((s) => s.status === 'open');
-    for (const s of open) {
-      const agg = await this.prisma.order.aggregate({
-        where: { posSessionId: s.id, paymentStatus: 'PAID' },
-        _sum: { total: true },
-      });
-      await this.prisma.posSession.update({
-        where: { id: s.id },
-        data: {
-          status: 'closed',
-          closedAt: new Date(),
-          expectedBalance: s.openingBalance + Number(agg._sum.total ?? 0),
-          ...(dto.closingBalance !== undefined
-            ? { closingBalance: dto.closingBalance }
-            : {}),
-          ...(dto.notes ? { notes: dto.notes } : {}),
-        },
-      });
-    }
-    return {
-      closedSessions: open.length,
-      z: await this.dayCloseReport(showroomId, dto.date),
-    };
   }
   async overview() {
     await this.ensureDefaultPhoneEntity();
     const start = startOfDhakaDay();
     const d = this.drizzleRead();
-    if (d) {
+    {
       const data = await d.repository.overviewData(d.tenantId, start);
       return this.shapeOverview(data);
     }
-    const [
-      stores,
-      showroomRows,
-      messagingRows,
-      phoneRows,
-      ordersToday,
-      terminals,
-      openIssues,
-    ] = await Promise.all([
-      this.prisma.store.findMany({
-        where: {},
-        select: {
-          id: true,
-          kind: true,
-          name: true,
-          status: true,
-          healthState: true,
-          autoSyncEnabled: true,
-          lastError: true,
-          lastSyncAt: true,
-          createdAt: true,
-        },
-      }),
-      // ALL showrooms, matching listShowrooms() — inactive ones count in
-      // the total (shown closed there) but never in openNow.
-      this.prisma.warehouse.findMany({
-        where: { type: 'showroom' },
-        select: { id: true, hours: true, isActive: true },
-      }),
-      this.prisma.salesChannelEntity.findMany({
-        where: { channel: 'MESSAGING' },
-        select: { isActive: true },
-      }),
-      this.prisma.salesChannelEntity.findMany({
-        where: { channel: 'PHONE_CALL' },
-        select: { isActive: true },
-      }),
-      this.prisma.order.groupBy({
-        by: ['channel'],
-        where: { createdAt: { gte: start } },
-        _count: true,
-        _sum: { total: true },
-      }),
-      this.prisma.posTerminal.findMany({
-        where: { isActive: true },
-        select: {
-          id: true,
-          name: true,
-          showroomId: true,
-          lastSeenAt: true,
-          offlineQueueCount: true,
-          showroom: { select: { name: true } },
-        },
-      }),
-      // Deduped count — same identity as the issues list/badge. No row
-      // cap: a 500-row window silently truncated the rollup at scale
-      // (and disagreed with any uncapped surface). Only the dedupe
-      // identity columns are selected, so the full open set is cheap.
-      this.prisma.storeSyncIssue
-        .findMany({
-          where: { status: 'OPEN' },
-          select: {
-            storeId: true,
-            code: true,
-            message: true,
-            productId: true,
-            field: true,
-            status: true,
-          },
-          orderBy: { lastSeenAt: 'desc' },
-        })
-        .catch(() => []),
-    ]);
-    const latestRuns =
-      stores.length && this.prisma.syncRun?.findMany
-        ? await this.prisma.syncRun
-            .findMany({
-              where: { storeId: { in: stores.map((x: any) => x.id) } },
-              orderBy: { startedAt: 'desc' },
-              select: { storeId: true, startedAt: true, finishedAt: true },
-              take: stores.length * 14,
-            })
-            .catch(() => [])
-        : [];
-    return this.shapeOverview({
-      stores,
-      showroomRows,
-      messagingRows,
-      phoneRows,
-      ordersToday,
-      terminals,
-      openIssues,
-      latestRuns,
-    });
   }
   private shapeOverview(data: {
     stores: any[];

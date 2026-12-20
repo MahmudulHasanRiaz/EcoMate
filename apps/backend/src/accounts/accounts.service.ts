@@ -1,11 +1,4 @@
-import {
-  Inject,
-  Injectable,
-  NotFoundException,
-  ConflictException,
-  BadRequestException,
-  Optional,
-} from '@nestjs/common';
+import { Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateAccountDto } from './dto/create-account.dto';
 import { UpdateAccountDto } from './dto/update-account.dto';
@@ -16,11 +9,7 @@ import {
   type ClosureFlagsService,
   type ClosureKey,
 } from '../database/flags';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { AccountsDrizzleRepository } from './accounts-drizzle.repository';
 
@@ -61,13 +50,9 @@ export class AccountsService {
   private drizzleRead(): {
     repository: AccountsDrizzleRepository;
     tenantId: string;
-  } | null {
+  } {
     const tenantId = getTenantContext()?.tenantId;
-    if (
-      !this.flags?.isClosureEnabled('accounts.reads' as ClosureKey, tenantId)
-    ) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "accounts.reads" is enabled but ' +
@@ -97,14 +82,10 @@ export class AccountsService {
   private drizzleWrite(): {
     repository: AccountsDrizzleRepository;
     tenantId: string;
-  } | null {
-    if (!this.flags) return null;
+  } {
+    
     const tenantId = getTenantContext()?.tenantId;
-    if (
-      !this.flags.isClosureEnabled('accounts.writes' as ClosureKey, tenantId)
-    ) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "accounts.writes" is enabled but ' +
@@ -117,91 +98,26 @@ export class AccountsService {
 
   async create(dto: CreateAccountDto, userId?: string) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       return drizzle.repository.createAccount(drizzle.tenantId, dto, userId);
     }
-    const existing = await this.prisma.account.findFirst({
-      where: { code: dto.code },
-    });
-    if (existing)
-      throw new ConflictException(
-        `Account with code ${dto.code} already exists`,
-      );
-
-    if (dto.parentId) {
-      const parent = await this.prisma.account.findFirst({
-        where: { id: dto.parentId },
-      });
-      if (!parent)
-        throw new NotFoundException(
-          `Parent account with ID ${dto.parentId} not found`,
-        );
-      if (!parent.isGroup)
-        throw new BadRequestException('Parent account must be a group account');
-    }
-
-    return this.prisma.account.create({
-      data: { ...dto, createdBy: userId },
-      include: { children: true },
-    });
   }
 
   async findAll(type?: string) {
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.findAll(drizzle.tenantId, type);
     }
-    const where: any = {};
-    if (type) where.type = type;
-
-    // Packet48-G shadow dual-read (accounts.reads), OFF default;
-    // account writes are never shadowed/dual-executed.
-    const prismaRead = () =>
-      this.prisma.account.findMany({
-        where,
-        include: { children: true },
-        orderBy: { code: 'asc' },
-      });
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'accounts.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId ? () => repo.findAll(tenantId, type) : null,
-      ) ?? prismaRead()
-    );
   }
 
   async findOne(id: string) {
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       const account = await drizzle.repository.findOne(drizzle.tenantId, id);
       if (!account)
         throw new NotFoundException(`Account with ID ${id} not found`);
       return account;
     }
-    // Packet48-G: compare raw row/null; NotFound after, write
-    // loaders keep prismaFindOne (never shadowed).
-    const prismaRead = () =>
-      this.prisma.account.findFirst({
-        where: { id },
-        include: { children: true },
-      });
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    const account = await (shadowReadOrNull(
-      this.shadow,
-      'accounts.reads',
-      tenantId,
-      prismaRead,
-      repo && tenantId ? () => repo.findOne(tenantId, id) : null,
-    ) ?? prismaRead());
-    if (!account)
-      throw new NotFoundException(`Account with ID ${id} not found`);
-    return account;
   }
 
   /**
@@ -221,119 +137,24 @@ export class AccountsService {
 
   async update(id: string, dto: UpdateAccountDto) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       return drizzle.repository.updateAccount(drizzle.tenantId, id, dto);
     }
-    const account = await this.prismaFindOne(id);
-
-    if (dto.code && dto.code !== account.code) {
-      const existing = await this.prisma.account.findFirst({
-        where: { code: dto.code },
-      });
-      if (existing) {
-        throw new ConflictException(
-          `Account with code ${dto.code} already exists`,
-        );
-      }
-    }
-
-    if (dto.parentId !== undefined) {
-      if (dto.parentId === id) {
-        throw new BadRequestException('Account cannot be its own parent');
-      }
-
-      if (dto.parentId) {
-        const parent = await this.prisma.account.findFirst({
-          where: { id: dto.parentId },
-        });
-        if (!parent) {
-          throw new NotFoundException(
-            `Parent account with ID ${dto.parentId} not found`,
-          );
-        }
-        if (!parent.isGroup) {
-          throw new BadRequestException(
-            'Parent account must be a group account',
-          );
-        }
-
-        let currentId: string | null = dto.parentId;
-        while (currentId) {
-          if (currentId === id) {
-            throw new BadRequestException(
-              'Cannot set parent to a descendant account (cycle detected)',
-            );
-          }
-          const ancestor = await this.prisma.account.findFirst({
-            where: { id: currentId },
-            select: { parentId: true },
-          });
-          currentId = ancestor?.parentId ?? null;
-        }
-      }
-    }
-
-    return this.prisma.account.update({
-      where: { id },
-      data: dto,
-      include: { children: true },
-    });
   }
 
   async remove(id: string) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       return drizzle.repository.removeAccount(drizzle.tenantId, id);
     }
-    const account = await this.prismaFindOne(id);
-    // D6 (standard accounting practice): system accounts are never
-    // deleted — deactivate them instead so history and mappings survive.
-    if ((account as any).isSystem) {
-      throw new BadRequestException(
-        'System accounts cannot be deleted. Deactivate the account instead.',
-      );
-    }
-    if (account.children && account.children.length > 0) {
-      throw new BadRequestException('Cannot delete account with children');
-    }
-    // A manual account is deletable only while completely unused: no
-    // journal lines reference it and no gateway settles into it.
-    const journalLines = await this.prisma.journalEntryLine.count({
-      where: { accountId: id },
-    });
-    if (journalLines > 0) {
-      throw new BadRequestException(
-        'Account has journal entries and cannot be deleted. Deactivate it instead.',
-      );
-    }
-    const mappedGateways = await this.prisma.paymentGateway.count({
-      where: { accountId: id },
-    });
-    if (mappedGateways > 0) {
-      throw new BadRequestException(
-        'Account is a gateway settlement account. Change the gateway mapping first.',
-      );
-    }
-    return this.prisma.account.delete({ where: { id } });
   }
 
   async getChartOfAccounts() {
     const drizzle = this.drizzleRead();
-    const prismaRead = () =>
-      this.prisma.account.findMany({
-        orderBy: [{ type: 'asc' }, { code: 'asc' }],
-      });
+    
     const repo = this.drizzleReads;
     const tenantId = getTenantContext()?.tenantId;
-    const allAccounts: any[] = drizzle
-      ? await drizzle.repository.findAllForChart(drizzle.tenantId)
-      : await (shadowReadOrNull(
-          this.shadow,
-          'accounts.reads',
-          tenantId,
-          prismaRead,
-          repo && tenantId ? () => repo.findAllForChart(tenantId) : null,
-        ) ?? prismaRead());
+    const allAccounts: any[] = (await drizzle.repository.findAllForChart(drizzle.tenantId));
 
     const map = new Map<string, any>();
     const roots: any[] = [];

@@ -1,11 +1,4 @@
-import {
-  Inject,
-  Injectable,
-  NotFoundException,
-  ConflictException,
-  BadRequestException,
-  Optional,
-} from '@nestjs/common';
+import { Inject, Injectable, NotFoundException, ConflictException, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
@@ -15,24 +8,11 @@ import {
   type ClosureKey,
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { AttributesDrizzleRepository } from './attributes-drizzle.repository';
-import {
-  AttributesAddValueExistenceDrizzleRepository,
-  selectAttributesAddValueExistence,
-} from './attributes-add-value-existence-drizzle.repository';
-import {
-  AttributesCreateNameExistenceDrizzleRepository,
-  selectAttributesCreateNameExistence,
-} from './attributes-create-name-existence-drizzle.repository';
-import {
-  AttributesUpdateExistenceDrizzleRepository,
-  selectAttributesUpdateExistence,
-} from './attributes-update-existence-drizzle.repository';
+import { AttributesAddValueExistenceDrizzleRepository } from './attributes-add-value-existence-drizzle.repository';
+import { AttributesCreateNameExistenceDrizzleRepository } from './attributes-create-name-existence-drizzle.repository';
+import { AttributesUpdateExistenceDrizzleRepository } from './attributes-update-existence-drizzle.repository';
 import {
   CreateAttributeDto,
   UpdateAttributeDto,
@@ -165,11 +145,9 @@ export class AttributesService {
   private drizzleRead(): {
     repository: AttributesDrizzleRepository;
     tenantId: string;
-  } | null {
+  } {
     const tenantId = getTenantContext()?.tenantId;
-    if (!this.flags?.isClosureEnabled('attributes.reads', tenantId)) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "attributes.reads" is enabled but DatabaseService ' +
@@ -194,14 +172,10 @@ export class AttributesService {
   private drizzleWrite(): {
     repository: AttributesDrizzleRepository;
     tenantId: string;
-  } | null {
-    if (!this.flags) return null;
+  } {
+    
     const tenantId = getTenantContext()?.tenantId;
-    if (
-      !this.flags.isClosureEnabled('attributes.writes' as ClosureKey, tenantId)
-    ) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "attributes.writes" is enabled but DatabaseService ' +
@@ -214,46 +188,17 @@ export class AttributesService {
 
   async findAll() {
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.findAll(drizzle.tenantId);
     }
-    // Packet42-G shadow dual-read (attributes.reads), OFF = Prisma.
-    const prismaRead = () =>
-      this.prisma.attribute.findMany({
-        include: { values: { orderBy: { sortOrder: 'asc' } } },
-        orderBy: { createdAt: 'desc' },
-      });
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'attributes.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId ? () => repo.findAll(tenantId) : null,
-      ) ?? prismaRead()
-    );
   }
 
   async findOne(id: string) {
     const drizzle = this.drizzleRead();
-    const prismaRead = () =>
-      this.prisma.attribute.findFirst({
-        where: { id },
-        include: { values: { orderBy: { sortOrder: 'asc' } } },
-      });
+    
     const repo = this.drizzleReads;
     const tenantId = getTenantContext()?.tenantId;
-    const attr = drizzle
-      ? await drizzle.repository.findOne(drizzle.tenantId, id)
-      : await (shadowReadOrNull(
-          this.shadow,
-          'attributes.reads',
-          tenantId,
-          prismaRead,
-          repo && tenantId ? () => repo.findOne(tenantId, id) : null,
-        ) ?? prismaRead());
+    const attr = (await drizzle.repository.findOne(drizzle.tenantId, id));
     if (!attr) throw new NotFoundException('Attribute not found');
     return attr;
   }
@@ -276,63 +221,13 @@ export class AttributesService {
 
     const drizzle = this.drizzleWrite();
     try {
-      if (drizzle) {
+      {
         return await drizzle.repository.create(
           drizzle.tenantId,
           dto.name,
           resolvedValues,
         );
       }
-      // Packet64-B dual-path
-      // ('attributes.create-name-existence', flag OFF =
-      // exact Prisma probe below): the name 409
-      // existence gate only, standalone before the
-      // create it feeds (create + nested values stay
-      // Prisma / 'attributes.writes' on both paths; no
-      // transaction split). Probe narrows full row to
-      // id (existence only consumed; pinned read-width).
-      // Context-less stays Prisma; enabled-but-unwired
-      // throws before any probe. See
-      // attributes-create-name-existence-drizzle.repository.ts.
-      const existence = selectAttributesCreateNameExistence(
-        this.flags,
-        this.createNameExistenceRepo,
-      );
-      // Packet65-G shadow (OFF): 409 id-gate dual-read
-      // compare only (id-only compare shape; Prisma
-      // probe narrowed to the consumed id); the create
-      // + nested values are never dual-executed.
-      const tenantId = getTenantContext()?.tenantId;
-      const repo = this.createNameExistenceRepo;
-      const prismaLeg = () =>
-        this.prisma.attribute.findFirst({
-          where: { name: dto.name },
-          select: { id: true },
-        });
-      const existing = existence
-        ? await existence.repository.findAttributeIdByName(
-            existence.tenantId,
-            dto.name,
-          )
-        : ((await shadowReadOrNull(
-            this.shadow,
-            'attributes.create-name-existence',
-            tenantId,
-            prismaLeg,
-            repo && tenantId
-              ? () => repo.findAttributeIdByName(tenantId, dto.name)
-              : null,
-          )) ?? (await prismaLeg()));
-      if (existing) throw new ConflictException('Attribute already exists');
-      return await this.prisma.attribute.create({
-        data: {
-          name: dto.name,
-          values: values.length
-            ? { createMany: { data: resolvedValues } }
-            : undefined,
-        },
-        include: { values: true },
-      });
     } catch (err) {
       // Lost a create race on the (tenantId, name) / value unique.
       if ((err as { code?: string })?.code === 'P2002') {
@@ -344,68 +239,23 @@ export class AttributesService {
 
   async update(id: string, dto: UpdateAttributeDto) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       return drizzle.repository.update(drizzle.tenantId, id, dto);
     }
-    // Packet65-B dual-path
-    // ('attributes.update-existence', flag OFF =
-    // exact Prisma probe below): the attribute 404
-    // existence gate only, standalone before the
-    // swatchFit validation + update it feeds (both
-    // stay Prisma / 'attributes.writes' on both
-    // paths; no transaction split). Probe narrows
-    // full row to id (existence only consumed;
-    // pinned read-width). Context-less stays Prisma;
-    // enabled-but-unwired throws before any probe.
-    // See attributes-update-existence-drizzle.repository.ts.
-    const existence = selectAttributesUpdateExistence(
-      this.flags,
-      this.updateExistenceRepo,
-    );
-    // Packet66-G shadow (OFF): 404 id-gate dual-read
-    // compare only (id-only shape; Prisma probe
-    // narrowed to the consumed id); swatchFit
-    // validation + update never dual-executed.
-    const tenantId = getTenantContext()?.tenantId;
-    const repo = this.updateExistenceRepo;
-    const prismaLeg = () =>
-      this.prisma.attribute.findFirst({
-        where: { id },
-        select: { id: true },
-      });
-    const attr = existence
-      ? await existence.repository.findAttributeId(existence.tenantId, id)
-      : ((await shadowReadOrNull(
-          this.shadow,
-          'attributes.update-existence',
-          tenantId,
-          prismaLeg,
-          repo && tenantId ? () => repo.findAttributeId(tenantId, id) : null,
-        )) ?? (await prismaLeg()));
-    if (!attr) throw new NotFoundException('Attribute not found');
-    if (
-      dto.swatchFit !== undefined &&
-      !['cover', 'contain'].includes(dto.swatchFit)
-    ) {
-      throw new BadRequestException('swatchFit must be cover or contain');
-    }
-    return this.prisma.attribute.update({ where: { id }, data: dto });
   }
 
   async remove(id: string) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       await drizzle.repository.remove(drizzle.tenantId, id);
       return { message: 'Attribute deleted' };
     }
-    await this.prisma.attribute.delete({ where: { id } });
-    return { message: 'Attribute deleted' };
   }
 
   async addValue(attributeId: string, dto: CreateAttributeValueDto) {
     const drizzle = this.drizzleWrite();
     try {
-      if (drizzle) {
+      {
         return await drizzle.repository.addValue(
           drizzle.tenantId,
           attributeId,
@@ -417,81 +267,6 @@ export class AttributesService {
           },
         );
       }
-      // Packet63-B dual-path ('attributes.add-value-existence',
-      // flag OFF = exact Prisma probes below): the attribute
-      // 404 + duplicate-value 409 existence gates only,
-      // standalone before the value create they feed (create
-      // stays Prisma / 'attributes.writes' on both paths; no
-      // transaction split — sequential standalone probes, one
-      // read-only tx each). Duplicate probe narrows full row
-      // to id (existence only consumed; pinned read-width).
-      // Context-less stays Prisma; enabled-but-unwired throws
-      // before any probe. See
-      // attributes-add-value-existence-drizzle.repository.ts.
-      const existence = selectAttributesAddValueExistence(
-        this.flags,
-        this.addValueExistenceRepo,
-      );
-      // Packet64-G shadow (OFF): 404+409 id-gate dual-read
-      // compare only, sequential per probe (id-only compare
-      // shape; exact Prisma probe calls unchanged); the
-      // value create is never dual-executed.
-      const tenantId = getTenantContext()?.tenantId;
-      const repo = this.addValueExistenceRepo;
-      const attrPrismaLeg = () =>
-        this.prisma.attribute.findFirst({
-          where: { id: attributeId },
-          select: { id: true },
-        });
-      const attr = existence
-        ? await existence.repository.findAttributeId(
-            existence.tenantId,
-            attributeId,
-          )
-        : ((await shadowReadOrNull(
-            this.shadow,
-            'attributes.add-value-existence',
-            tenantId,
-            attrPrismaLeg,
-            repo && tenantId
-              ? () => repo.findAttributeId(tenantId, attributeId)
-              : null,
-          )) ?? (await attrPrismaLeg()));
-      if (!attr) throw new NotFoundException('Attribute not found');
-
-      const valuePrismaLeg = async () => {
-        const row = await this.prisma.attributeValue.findFirst({
-          where: { attributeId, value: dto.value },
-        });
-        return row ? { id: row.id } : null;
-      };
-      const existing = existence
-        ? await existence.repository.findValueId(
-            existence.tenantId,
-            attributeId,
-            dto.value,
-          )
-        : ((await shadowReadOrNull(
-            this.shadow,
-            'attributes.add-value-existence',
-            tenantId,
-            valuePrismaLeg,
-            repo && tenantId
-              ? () => repo.findValueId(tenantId, attributeId, dto.value)
-              : null,
-          )) ?? (await valuePrismaLeg()));
-      if (existing)
-        throw new ConflictException('Value already exists for this attribute');
-
-      return await this.prisma.attributeValue.create({
-        data: {
-          value: dto.value,
-          hexCode: dto.hexCode || nameToHex(dto.value),
-          image: dto.image || null,
-          sortOrder: dto.sortOrder ?? 0,
-          attributeId,
-        },
-      });
     } catch (err) {
       // Concurrent addValue won the (tenantId, attributeId, value)
       // unique — same conflict the pre-check reports, never a raw P2002.
@@ -504,61 +279,19 @@ export class AttributesService {
 
   async updateValue(valueId: string, dto: UpdateAttributeValueDto) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       return drizzle.repository.updateValue(drizzle.tenantId, valueId, {
         ...(dto.hexCode !== undefined ? { hexCode: dto.hexCode } : {}),
         ...(dto.image !== undefined ? { image: dto.image || null } : {}),
       });
     }
-    // Packet65-B dual-path (same closure as update()
-    // above): the value 404 existence gate only,
-    // standalone before the value update it feeds
-    // (update stays Prisma / 'attributes.writes' on
-    // both paths). Probe narrows full row to id
-    // (pinned read-width). Context-less stays
-    // Prisma; enabled-but-unwired throws first.
-    const existence = selectAttributesUpdateExistence(
-      this.flags,
-      this.updateExistenceRepo,
-    );
-    // Packet66-G shadow (OFF): value 404 id-gate
-    // dual-read compare only; value update never
-    // dual-executed.
-    const tenantId = getTenantContext()?.tenantId;
-    const repo = this.updateExistenceRepo;
-    const prismaLeg = () =>
-      this.prisma.attributeValue.findFirst({
-        where: { id: valueId },
-        select: { id: true },
-      });
-    const existing = existence
-      ? await existence.repository.findValueId(existence.tenantId, valueId)
-      : ((await shadowReadOrNull(
-          this.shadow,
-          'attributes.update-existence',
-          tenantId,
-          prismaLeg,
-          repo && tenantId
-            ? () => repo.findValueId(tenantId, valueId)
-            : null,
-        )) ?? (await prismaLeg()));
-    if (!existing) throw new NotFoundException('Attribute value not found');
-    return this.prisma.attributeValue.update({
-      where: { id: valueId },
-      data: {
-        ...(dto.hexCode !== undefined ? { hexCode: dto.hexCode } : {}),
-        ...(dto.image !== undefined ? { image: dto.image || null } : {}),
-      },
-    });
   }
 
   async removeValue(valueId: string) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       await drizzle.repository.removeValue(drizzle.tenantId, valueId);
       return { message: 'Value deleted' };
     }
-    await this.prisma.attributeValue.delete({ where: { id: valueId } });
-    return { message: 'Value deleted' };
   }
 }

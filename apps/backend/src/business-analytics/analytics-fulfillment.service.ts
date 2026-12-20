@@ -31,14 +31,7 @@ import {
   type ShippingRefundInference,
   type TimelineEntry,
 } from './metric-contract';
-import {
-  collectionKindOf,
-  UnavailableSettlementSource,
-  actualCodSettlement,
-  type SettlementSource,
-  type OrderSettlementInput,
-  type ActualCodCollection,
-} from './settlement-source';
+import { collectionKindOf, UnavailableSettlementSource, actualCodSettlement, type SettlementSource, type OrderSettlementInput } from './settlement-source';
 import {
   AnalyticsFilterService,
   recognisedCohortWhere,
@@ -498,8 +491,7 @@ export class AnalyticsFulfillmentService {
     const d = this.drizzleRead();
     const orders =
       shared?.rows ??
-      ((await (d
-        ? d.repository.orders(
+      ((await ((d.repository.orders(
             d.tenantId,
             recognisedCohortWhere(where ?? {}, ctx.range),
             {
@@ -516,37 +508,7 @@ export class AnalyticsFulfillmentService {
               refunds: ['amount', 'status', 'createdAt'],
               dispatches: true,
             },
-          )
-        : this.prisma.order.findMany({
-            // Shared recognised cohort (Piece B): the fulfillment cohort is
-            // recognised-in-range only, so the revenueDate predicate is exact
-            // here — the JS filter below re-gates it, as before.
-            where: recognisedCohortWhere(where ?? {}, ctx.range),
-            select: {
-              id: true,
-              paymentOptionType: true,
-              shippingCharge: true,
-              shippingCost: true,
-              shippingCostSource: true,
-              status: { select: { name: true } },
-              timeline: true,
-              payments: {
-                select: {
-                  amount: true,
-                  status: true,
-                  gatewayCode: true,
-                  createdAt: true,
-                },
-              },
-              refunds: {
-                select: { amount: true, status: true, createdAt: true },
-              },
-              dispatches: {
-                select: { deliveredAt: true },
-                orderBy: { deliveredAt: 'desc' },
-              },
-            },
-          }))) as any);
+          )))) as any);
     // Range scoping (chosen over dropping the range from the cache key):
     // settlement follows the RECOGNISED revenue cohort — the same
     // Delivered-date basis (timeline, Dispatch.deliveredAt fallback) the P&L
@@ -653,36 +615,11 @@ export class AnalyticsFulfillmentService {
     if (orderIds.length === 0) return { byOrder };
 
     const d = this.drizzleRead();
-    const rows = (await (d
-      ? d.repository.settlementRows(
+    const rows = (await ((d.repository.settlementRows(
           d.tenantId,
           orderIds,
           FINALIZED_INVOICE_STATES,
-        )
-      : this.prisma.courierSettlementRow.findMany({
-          where: {
-            orderId: { in: orderIds },
-            rowClass: 'DATA',
-            supersededByRowId: null,
-            invoice: { state: { in: [...FINALIZED_INVOICE_STATES] } },
-          },
-          select: {
-            orderId: true,
-            effectiveCollected: true,
-            effectiveCharges: true,
-            effectiveNet: true,
-            order: {
-              select: {
-                shippingCharge: true,
-                paymentOptionType: true,
-                total: true,
-                payments: {
-                  select: { amount: true, gatewayCode: true, status: true },
-                },
-              },
-            },
-          },
-        }))) as any;
+        )))) as any;
 
     for (const r of rows) {
       if (!r.orderId || !r.order) continue;
@@ -700,8 +637,7 @@ export class AnalyticsFulfillmentService {
       byOrder.set(r.orderId, acc);
     }
     // codPosition = expectedCod − charges − net (expectedCod from cash payments/fallback).
-    const ordersMeta = (await (d
-      ? d.repository.orders(
+    const ordersMeta = (await ((d.repository.orders(
           d.tenantId,
           { id: { in: [...byOrder.keys()] } },
           {
@@ -724,39 +660,7 @@ export class AnalyticsFulfillmentService {
             },
             returns: RECEIVED_RETURN_STATUSES,
           },
-        )
-      : this.prisma.order.findMany({
-          where: { id: { in: [...byOrder.keys()] } },
-          select: {
-            id: true,
-            total: true,
-            paymentStatus: true,
-            payments: {
-              select: {
-                amount: true,
-                status: true,
-                appliedCreditAmount: true,
-                gatewayCode: true,
-              },
-            },
-            items: {
-              select: {
-                productId: true,
-                variantId: true,
-                price: true,
-                quantity: true,
-                addonAmount: true,
-                addonCostAmount: true,
-              },
-            },
-            // Received returns lower the collectable exactly like the order card /
-            // due listing: the same shared derivation, no separate formula.
-            returns: {
-              where: { status: { in: [...RECEIVED_RETURN_STATUSES] as any } },
-              select: { status: true, receivedAt: true, items: true },
-            },
-          },
-        }))) as any;
+        )))) as any;
     for (const o of ordersMeta) {
       const acc = byOrder.get(o.id);
       if (!acc) continue;

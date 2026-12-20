@@ -1,5 +1,5 @@
 import type { DatabaseService } from '../database/database.service';
-import type { ClosureFlagsService, ClosureKey } from '../database/flags';
+import type { ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 
 /**
@@ -62,11 +62,10 @@ export function selectBackupWrites(
   flags: ClosureFlagsService | undefined,
   repository: BackupDrizzleRepository | undefined,
   moduleName: string,
-): { repository: BackupDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: BackupDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags.isClosureEnabled('backup.writes' as ClosureKey, tenantId))
-    return null;
+  
   if (!repository) {
     throw new Error(
       'Closure "backup.writes" is enabled but DatabaseService ' +
@@ -172,9 +171,9 @@ export function selectBackupReads(
   flags: ClosureFlagsService | undefined,
   repository: BackupDrizzleRepository | undefined,
   moduleName: string,
-): { repository: BackupDrizzleRepository; tenantId: string } | null {
+): { repository: BackupDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled('backup.reads', tenantId)) return null;
+  
   if (!repository) {
     throw new Error(
       'Closure "backup.reads" is enabled but DatabaseService ' +

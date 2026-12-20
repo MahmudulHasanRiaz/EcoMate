@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import type { DatabaseService } from '../database/database.service';
-import type { ClosureFlagsService, ClosureKey } from '../database/flags';
+import type { ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 
 /**
@@ -520,15 +520,11 @@ export function selectBusinessAnalyticsReads(
 ): {
   repository: BusinessAnalyticsDrizzleRepository;
   tenantId: string;
-} | null {
+} {
   const tenantId = getTenantContext()?.tenantId;
   // Cast until coordinator registers 'business-analytics.reads' +
   // env companions (packet12 integration; defaults off until then).
-  if (
-    !flags?.isClosureEnabled('business-analytics.reads' as ClosureKey, tenantId)
-  ) {
-    return null;
-  }
+  
   if (!repository) {
     throw new Error(
       'Closure "business-analytics.reads" is enabled but DatabaseService ' +
@@ -547,12 +543,11 @@ export function selectBusinessAnalyticsRollupCoverage(
 ): {
   repository: BusinessAnalyticsDrizzleRepository;
   tenantId: string;
-} | null {
-  if (!flags) return null;
+} {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!tenantId) return null;
-  if (!flags.isClosureEnabled('business-analytics.rollup-coverage', tenantId))
-    return null;
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!repository) {
     throw new Error(
       'Closure "business-analytics.rollup-coverage" is enabled but ' +

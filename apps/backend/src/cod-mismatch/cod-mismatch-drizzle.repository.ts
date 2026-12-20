@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { DatabaseService } from '../database/database.service';
-import type { ClosureFlagsService, ClosureKey } from '../database/flags';
+import type { ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import {
   divMoney,
@@ -510,11 +510,10 @@ function isUnsettledCourierStatus(status: string | null | undefined): boolean {
 export function selectCodMismatchRecompute(
   flags: ClosureFlagsService | undefined,
   repository: CodMismatchDrizzleRepository | undefined,
-): { repository: CodMismatchDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: CodMismatchDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags.isClosureEnabled('cod-mismatch.recompute' as ClosureKey, tenantId))
-    return null;
+  
   if (!repository) {
     throw new Error(
       'Closure "cod-mismatch.recompute" is enabled but ' +
