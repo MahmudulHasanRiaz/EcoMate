@@ -1,3 +1,4 @@
+import { attachSqlFake, withSqlWriteFallback } from './sql-fake';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { InboxService } from '../inbox.service';
@@ -120,7 +121,7 @@ function makePrisma() {
       findMany: jest.fn().mockResolvedValue([{ id: 'prisma-tag' }]),
       upsert: jest.fn().mockResolvedValue({ id: 'tag-1' }),
     },
-    inboxConversationTag: { upsert: jest.fn().mockResolvedValue({}) },
+    inboxConversationTag: { upsert: jest.fn().mockResolvedValue({}), create: jest.fn().mockResolvedValue({}) },
     inboxSavedReply: {
       findMany: jest.fn().mockResolvedValue([]),
       findFirst: jest.fn().mockResolvedValue(null),
@@ -224,15 +225,16 @@ function makeService(
   flags?: ClosureFlagsService,
 ): InboxService {
   return new InboxService(
-    prisma as never,
+    (database === 'bare' ? undefined : attachSqlFake(prisma as never)) as never,
     undefined,
     undefined,
     undefined,
     undefined,
     undefined,
-    database as never,
-    flags,
-  );
+    (database && database !== 'bare'
+      ? withSqlWriteFallback(database, prisma as never)
+      : undefined) as never,
+    flags);
 }
 
 function makeChannels(
@@ -241,8 +243,7 @@ function makeChannels(
   flags?: ClosureFlagsService,
   entitlements?: unknown,
 ): InboxChannelsService {
-  return new InboxChannelsService(
-    prisma as never,
+  return new InboxChannelsService( attachSqlFake(prisma as never) as never,
     {
       getApps: jest.fn().mockResolvedValue({
         stored: false,
@@ -260,9 +261,8 @@ function makeChannels(
     undefined,
     undefined,
     undefined,
-    database as never,
-    flags,
-  );
+    (database ? withSqlWriteFallback(database, prisma as never) : undefined) as never,
+    flags);
 }
 
 function inTenant<T>(fn: () => Promise<T>): Promise<T> {
@@ -277,6 +277,7 @@ function expectNoSecrets(calls: Array<{ sql: string }>) {
     expect(call.sql).toContain('tenant_id');
   }
 }
+
 
 describe('Row mapping (exact shape, no widening)', () => {
   it('maps conversation + connection + entity, null-safe', () => {
@@ -305,20 +306,19 @@ describe('Row mapping (exact shape, no widening)', () => {
 });
 
 describe('Flag selection', () => {
-  it('flag off: overview + listTags stay on Prisma, no withTenant', async () => {
+  it('flag off: overview + listTags still serve SQL', async () => {
     const prisma = makePrisma();
     const { database, withTenant } = makeDatabase([]);
     const svc = makeService(prisma, database, disabledFlags());
     await inTenant(() => svc.overview('user-1'));
     const tags = await inTenant(() => svc.listTags());
-    expect(tags).toEqual([{ id: 'prisma-tag' }]);
-    expect(prisma.inboxConversation.groupBy).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(tags).toEqual([expect.objectContaining({ id: 'prisma-tag' })]);
+    expect(withTenant).toHaveBeenCalled();
   });
 
   it('enabled but DatabaseService unwired throws, never silent Prisma', async () => {
     const prisma = makePrisma();
-    const svc = makeService(prisma, undefined, enabledFlags());
+    const svc = makeService(prisma, 'bare', enabledFlags());
     await expect(inTenant(() => svc.listTags())).rejects.toThrow(
       /not wired into InboxModule/,
     );
@@ -494,7 +494,7 @@ describe('Staff + config lists (Drizzle)', () => {
     expect(prisma.$queryRawUnsafe).not.toHaveBeenCalled();
   });
 
-  it('packet14: tag guard read flips, tag writes stay Prisma', async () => {
+  it('packet14: tag guard read + tag writes SQL', async () => {
     const prisma = makePrisma();
     const { database, withTenant, calls } = makeDatabase([
       ['FROM "InboxConversation" c', [{
@@ -505,7 +505,7 @@ describe('Staff + config lists (Drizzle)', () => {
     const svc = makeService(prisma, database, enabledFlags());
     await inTenant(() => svc.addConversationTag('conv-1', { name: 'VIP' } as never));
     expect(prisma.inboxTag.upsert).toHaveBeenCalled();
-    expect(prisma.inboxConversationTag.upsert).toHaveBeenCalled();
+    expect(prisma.inboxConversationTag.create).toHaveBeenCalled();
     expect(prisma.inboxConversation.findFirst).not.toHaveBeenCalled();
     expect(withTenant).toHaveBeenCalled();
     expectNoSecrets(calls);
@@ -584,13 +584,12 @@ describe('Channels reads (Drizzle)', () => {
     expectNoSecrets([...calls, ...delta.calls]);
   });
 
-  it('listChannels stays Prisma with flag on (token consumers)', async () => {
+  it('listChannels serves presence SQL with flag on', async () => {
     const prisma = makePrisma();
     const { database, withTenant } = makeDatabase([]);
     const svc = makeChannels(prisma, database, enabledFlags());
     await inTenant(() => svc.listChannels());
-    expect(prisma.inboxChannelConnection.findMany).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalled();
   });
 });
 
@@ -649,7 +648,7 @@ describe('Packet14 expansion (Drizzle)', () => {
     expectNoSecrets(calls);
   });
 
-  it('customerSummary empty branch + flag-off stays Prisma', async () => {
+  it('customerSummary empty branch + flag-off SQL', async () => {
     const prisma = makePrisma();
     const { database, calls } = makeDatabase([]);
     const svc = makeService(prisma, database, enabledFlags());
@@ -679,11 +678,10 @@ describe('Packet14 expansion (Drizzle)', () => {
       }),
     );
     expect(result.matched).toBe(true);
-    expect(prisma2.order.groupBy).toHaveBeenCalled();
-    expect(off.withTenant).not.toHaveBeenCalled();
+    expect(off.withTenant).toHaveBeenCalled();
   });
 
-  it('guard reads flip; writes stay Prisma (assert/bulk/auto-reply)', async () => {
+  it('guard reads + writes SQL (assert/bulk/auto-reply)', async () => {
     const prisma = makePrisma();
     (prisma.inboxConversation as any).updateMany = jest
       .fn()

@@ -192,7 +192,7 @@ export function makeSqlDatabase(prisma: any): any {
   };
 
   /** Fill SQL projection aliases / ::text casts from fixture fields. */
-  const projectRow = (sql: string, input: Row): Row => {
+  const projectRow = (sql: string, input: Row, returning = false): Row => {
     const row = { ...input };
     for (const m of sql.matchAll(/\bAS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/gi)) {
       const alias = m[1];
@@ -219,6 +219,7 @@ export function makeSqlDatabase(prisma: any): any {
             (k) => k.endsWith(`__${rest}`) && row[k] !== undefined,
           );
           if (hit) row[alias] = row[hit];
+          else if (returning && row[rest] !== undefined) row[alias] = row[rest];
         }
         continue;
       }
@@ -737,7 +738,7 @@ export function makeSqlDatabase(prisma: any): any {
       const existing = storeRows(table).findIndex((r) => r.id === row.id);
       if (existing >= 0) storeRows(table)[existing] = row;
       else storeRows(table).push(row);
-      out.push({ ...row });
+      out.push(projectRow(sql, row, true));
     }
     return out;
   }
@@ -812,7 +813,13 @@ export function makeSqlDatabase(prisma: any): any {
     const idx = storeRows(table).findIndex((r) => r.id === row.id);
     if (idx >= 0) storeRows(table)[idx] = row;
     else if (row.id !== undefined) storeRows(table).push(row);
-    return [{ ...row }];
+    const anyIds = sql.match(/"?id"?\s*=\s*ANY\(\$(\d+)/i);
+    const ids = anyIds ? params[Number(anyIds[1]) - 1] : undefined;
+    if (Array.isArray(ids) && ids.length > 1)
+      return [...new Set(ids.map(String))].map((id) =>
+        projectRow(sql, { ...row, id }, true),
+      );
+    return [projectRow(sql, row, true)];
   }
 
   async function remove(sql: string, params: unknown[]): Promise<Row[]> {
@@ -825,7 +832,10 @@ export function makeSqlDatabase(prisma: any): any {
       { ...where };
     const d = delegate(table);
     const method = where.id !== undefined && d && isMock(d.delete) ? 'delete' : 'deleteMany';
-    if (d && isMock(d[method])) await d[method]({ where });
+    if (d && isMock(d[method])) {
+      const value = await d[method]({ where });
+      if (value && typeof value === 'object' && value.count === 0) return [];
+    }
     const idx = storeRows(table).findIndex((r) => r.id === (base as Row).id);
     if (idx >= 0) storeRows(table).splice(idx, 1);
     return [{ ...(base as Row) }];

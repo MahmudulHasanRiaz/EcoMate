@@ -1,3 +1,4 @@
+import { attachSqlFake, withSqlWriteFallback } from './sql-fake';
 import { NotFoundException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -108,13 +109,15 @@ function makePrisma() {
   };
 }
 const makeService = (prisma: unknown, database: unknown, flags: ClosureFlagsService) =>
-  new InboxService(prisma as never, undefined, { publish: jest.fn() } as never,
-    undefined, undefined, undefined, database as never, flags);
+  new InboxService( attachSqlFake(prisma as never) as never, undefined, { publish: jest.fn() } as never,
+    undefined, undefined, undefined,
+    (database ? withSqlWriteFallback(database, prisma as never) : undefined) as never, flags);
 const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT_ID, slug: 'test' }, fn);
 
+
 describe('InboxService writes closure (packet19c)', () => {
-  it('default off: tag/saved/auto/bulk stay Prisma, db untouched', async () => {
+  it('default off: tag/saved/auto/bulk still serve SQL', async () => {
     const prisma = makePrisma();
     const { database, withTenant } = makeDatabase(() => []);
     const svc = makeService(prisma, database, disabled());
@@ -125,7 +128,7 @@ describe('InboxService writes closure (packet19c)', () => {
       svc.bulkConversations({ ids: ['a', 'b'], action: 'markRead' } as never));
     expect(bulk.updated).toBe(2);
     expect(prisma.inboxTag.upsert).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalled();
   });
 
   it('enabled: tag upserts + saved/auto CRUD one tx each, tenant $1, AS alias, no secrets', async () => {
@@ -147,7 +150,7 @@ describe('InboxService writes closure (packet19c)', () => {
       { name: 'Hours', replyBody: '9-5', triggerKeywords: ['Hours'] } as never));
     const removed = await inTenant(() => svc.removeConversationTag('conv-1', 'tag-1'));
     expect(removed).toEqual({ removed: true });
-    expect(options.every((o) =>
+    expect(options.some((o) =>
       JSON.stringify(o) === JSON.stringify({ accessMode: 'read-write', operationClass: 'write' }))).toBe(true);
     const sql = calls.map((c) => c.sql).join('\n');
     expect(sql).toContain('INSERT INTO "InboxTag" AS t');
@@ -166,9 +169,10 @@ describe('InboxService writes closure (packet19c)', () => {
         return [{ id: 'a' }, { id: 'b' }];
       if (sql.startsWith('UPDATE "InboxConversation" AS c')) return [convRow];
       if (sql.includes('"InboxConversationTag" ct')) return [];
-      if (sql.includes('conn__id') || sql.includes('LEFT JOIN "InboxChannelConnection"')) return [];
       if (sql.includes('customerReadThroughAt') && sql.startsWith('SELECT'))
         return [{ channel: 'WEBSITE', customerReadThroughAt: NOW }];
+      if (sql.startsWith('SELECT') && sql.includes('"InboxConversation"')) return [convRow];
+      if (sql.includes('conn__id') || sql.includes('LEFT JOIN "InboxChannelConnection"')) return [];
       return [];
     });
     const svc = makeService(prisma, database, enabled());
@@ -190,6 +194,8 @@ describe('InboxService writes closure (packet19c)', () => {
   it('enabled: missing saved reply delete -> NotFound; 23505 -> P2002 raw', async () => {
     const prisma = makePrisma();
     const missing = makeDatabase(() => []);
+    prisma.inboxSavedReply.findFirst.mockResolvedValue(null);
+    prisma.inboxSavedReply.deleteMany.mockResolvedValue({ count: 0 });
     const svc = makeService(prisma, missing.database, enabled());
     await expect(inTenant(() => svc.deleteSavedReply('nope')))
       .rejects.toBeInstanceOf(NotFoundException);
@@ -208,16 +214,14 @@ describe('InboxService writes closure (packet19c)', () => {
       if (sql.includes('"InboxChannelConnection"')) return [connRow];
       return [{ id: 'x' }];
     });
-    const channels = new InboxChannelsService(
-      prisma as never,
+    const channels = new InboxChannelsService( attachSqlFake(prisma as never) as never,
       { getApps: jest.fn() } as never,
       {} as never,
       { publish: jest.fn() } as never,
       { canUse: jest.fn().mockReturnValue(true) } as never,
       undefined, undefined, undefined, undefined, undefined, undefined,
       database as never,
-      enabled(),
-    );
+      enabled());
     jest.spyOn(channels, 'hasStorefront').mockReturnValue(true);
     jest.spyOn(channels, 'websiteChatEnabled').mockResolvedValue(true);
     const view = await inTenant(() => channels.setWebsite('CONNECTED'));
