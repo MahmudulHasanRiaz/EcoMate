@@ -27,8 +27,8 @@ try {
   if (!hit) { console.log('EVIDENCE auth-logs no running auth container'); process.exit(0); }
   const res = await get(`/api/endpoints/${endpoint}/docker/containers/${hit.Id}/logs?stdout=1&stderr=1&tail=500&timestamps=0`);
   const text = demux(Buffer.from(await res.arrayBuffer()));
-  const lines = text.split('\n').filter((l) => /handler_error|auth\.database\.adapter|drizzle_pool_error|level":"error/.test(l));
-  for (const l of lines.slice(-15)) console.log('EVIDENCE auth-log ' + l.slice(0, 600));
+  const all = text.split('\n').filter(Boolean); const lines = all.slice(-60);
+  for (const l of lines) console.log('EVIDENCE auth-log ' + l.slice(0, 600));
   console.log(`EVIDENCE auth-logs done matched=${lines.length}`);
 } catch (e) {
   console.log('EVIDENCE auth-logs FAIL ' + e.message);
