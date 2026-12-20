@@ -44,7 +44,7 @@
  * in the footing spec — never silently claimed exact. Partial orders are
  * unaffected (their gate is range-independent) and foot exactly.
  */
-import { PaymentStatus } from '@prisma/client';
+import { PaymentStatus } from '../../database/shared-types';
 import {
   allocateDiscount,
   classifyRefund,

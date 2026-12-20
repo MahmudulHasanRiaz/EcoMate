@@ -1,4 +1,8 @@
-import { SecurityEventSeverity, SecurityEventCategory, SecurityActorType } from '@prisma/client';
+import {
+  SecurityEventSeverity,
+  SecurityEventCategory,
+  SecurityActorType,
+} from '../../database/shared-types';
 
 // ─── Dashboard Summary ───────────────────────────────────────────
 

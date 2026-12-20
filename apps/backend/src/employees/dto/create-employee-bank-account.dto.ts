@@ -5,7 +5,7 @@ import {
   IsOptional,
   IsString,
 } from 'class-validator';
-import { BankAccountType } from '@prisma/client';
+import { BankAccountType } from '../../database/shared-types';
 
 // Nested bank account captured at employee creation (G-15). accountName is
 // optional here — the backend defaults it to the better-auth user's name when

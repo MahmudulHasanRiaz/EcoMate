@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
-import { mergeContext, type ContextInput, type StoredIdentifiers } from './context-merge';
+import type { JsonValue } from '../database/shared-types';
+import {
+  mergeContext,
+  type ContextInput,
+  type StoredIdentifiers,
+} from './context-merge';
 import type { DatabaseService } from '../database/database.service';
 import type { MonitoringDateRange } from './dto/monitoring.dto';
 
@@ -195,7 +200,7 @@ export interface PurchaseOrderRow {
 
 export interface PurchaseSnapshotRow {
   id: string; eventId: string; orderId: string | null;
-  payload: Prisma.JsonValue; createdAt: Date;
+  payload: JsonValue; createdAt: Date;
 }
 
 export interface PurchaseDispatchRow {
@@ -206,7 +211,7 @@ export interface PurchaseDispatchRow {
 export interface TrackingContextRow {
   tenantId: string; id: string; ctxId: string; externalId: string;
   ip: string | null; userAgent: string | null; url: string | null;
-  referrer: string | null; identifiers: Prisma.JsonValue;
+  referrer: string | null; identifiers: JsonValue;
   firstSeenAt: Date; lastSeenAt: Date; createdAt: Date; updatedAt: Date;
 }
 
@@ -214,12 +219,12 @@ export interface TrackingSnapshotRow {
   tenantId: string; id: string; eventId: string; eventType: string;
   orderId: string | null; ctxId: string | null; eventTime: bigint;
   actionSource: string | null; schemaVersion: number;
-  payload: Prisma.JsonValue; createdAt: Date;
+  payload: JsonValue; createdAt: Date;
 }
 
 export interface TrackingOutboxRow {
   tenantId: string; id: string; snapshotId: string;
-  configSnapshot: Prisma.JsonValue; status: string; attemptCount: number;
+  configSnapshot: JsonValue; status: string; attemptCount: number;
   nextAttemptAt: Date; priority: number; lockedAt: Date | null;
   lockedBy: string | null; lastError: string | null; createdAt: Date;
   publishedAt: Date | null; dispatchedAt: Date | null;
@@ -227,8 +232,8 @@ export interface TrackingOutboxRow {
 
 export interface TrackingReplayArchiveRow {
   tenantId: string; id: string; snapshotId: string; eventId: string;
-  eventType: string; eventTime: bigint; archivedPayload: Prisma.JsonValue;
-  configSnapshot: Prisma.JsonValue; versions: Prisma.JsonValue; archivedAt: Date;
+  eventType: string; eventTime: bigint; archivedPayload: JsonValue;
+  configSnapshot: JsonValue; versions: JsonValue; archivedAt: Date;
 }
 
 const READ_OPTIONS = {
@@ -942,7 +947,7 @@ export class TrackingDrizzleRepository {
           id: r.id as string,
           eventId: r.eventId as string,
           orderId: r.orderId as string | null,
-          payload: r.payload as Prisma.JsonValue,
+          payload: r.payload as JsonValue,
           createdAt: toDate(r.createdAt),
         })),
         dedupedCaptures,
@@ -1036,7 +1041,7 @@ export class TrackingDrizzleRepository {
         })),
         snapshots: snapshots.map((r) => ({
           id: r.id as string,
-          payload: r.payload as Prisma.JsonValue,
+          payload: r.payload as JsonValue,
         })),
         archives: archives.map((r) => ({
           snapshotId: r.snapshotId as string,
@@ -1085,8 +1090,8 @@ export class TrackingDrizzleRepository {
               snapshotId: a.snapshotId as string, eventId: a.eventId as string,
               eventType: a.eventType as string,
               eventTime: BigInt(a.eventTime as string),
-              archivedPayload: a.archivedPayload as Prisma.JsonValue,
-              configSnapshot: a.configSnapshot as Prisma.JsonValue, versions: a.versions as Prisma.JsonValue,
+              archivedPayload: a.archivedPayload as JsonValue,
+              configSnapshot: a.configSnapshot as JsonValue, versions: a.versions as JsonValue,
               archivedAt: toDate(a.archivedAt),
             }
           : null,
@@ -1094,7 +1099,7 @@ export class TrackingDrizzleRepository {
           ? {
               tenantId: o.tenantId as string, id: o.id as string,
               snapshotId: o.snapshotId as string,
-              configSnapshot: o.configSnapshot as Prisma.JsonValue, status: o.status as string,
+              configSnapshot: o.configSnapshot as JsonValue, status: o.status as string,
               attemptCount: o.attemptCount as number,
               nextAttemptAt: toDate(o.nextAttemptAt),
               priority: o.priority as number,
@@ -1133,7 +1138,7 @@ export class TrackingDrizzleRepository {
             ctxId: r.ctxId as string | null,
             eventTime: BigInt(r.eventTime as string),
             actionSource: r.actionSource as string | null,
-            schemaVersion: r.schemaVersion as number, payload: r.payload as Prisma.JsonValue,
+            schemaVersion: r.schemaVersion as number, payload: r.payload as JsonValue,
             createdAt: toDate(r.createdAt),
           }
         : null;
@@ -1232,7 +1237,7 @@ export class TrackingDrizzleRepository {
             userAgent: r.userAgent as string | null,
             url: r.url as string | null,
             referrer: r.referrer as string | null,
-            identifiers: r.identifiers as Prisma.JsonValue,
+            identifiers: r.identifiers as JsonValue,
             firstSeenAt: toDate(r.firstSeenAt),
             lastSeenAt: toDate(r.lastSeenAt),
             createdAt: toDate(r.createdAt), updatedAt: toDate(r.updatedAt),

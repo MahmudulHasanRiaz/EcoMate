@@ -11,7 +11,7 @@ installTenantContext();
  * top-N breakdowns with channel/source never merged, and cache read-through.
  */
 import { Test, TestingModule } from '@nestjs/testing';
-import { PaymentStatus } from '@prisma/client';
+import { PaymentStatus } from '../../database/shared-types';
 import {
   AnalyticsOverviewService,
   bucketEdges,

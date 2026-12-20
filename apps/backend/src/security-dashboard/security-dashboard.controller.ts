@@ -11,7 +11,11 @@ import {
 } from '@nestjs/common';
 import { Permissions } from '../common/decorators/permissions.decorator';
 import { Roles } from '../common/decorators/roles.decorator';
-import { SecurityEventSeverity, SecurityEventCategory, SecurityActorType } from '@prisma/client';
+import {
+  SecurityEventSeverity,
+  SecurityEventCategory,
+  SecurityActorType,
+} from '../database/shared-types';
 import { DashboardQueryService } from './services/dashboard-query.service';
 import type {
   DashboardSummary,

@@ -8,7 +8,10 @@ import {
   Optional,
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
-import { WebhookAttemptOutcome, WebhookAttemptStage } from '@prisma/client';
+import {
+  WebhookAttemptOutcome,
+  WebhookAttemptStage,
+} from '../database/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 import { processorsEnabled } from '../common/worker-mode';
 import { runPerTenant } from '../tenancy/tenant-job';
@@ -19,7 +22,9 @@ import { redactSecrets } from './courier-manager.service';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
-import { courierDrizzleWebhookConsumer } from './courier-webhook-consumer-drizzle.repository';
+import {
+  courierDrizzleWebhookConsumer,
+} from './courier-webhook-consumer-drizzle.repository';
 
 /**
  * Go courier webhook intake — Node consumer (2026-12-10, GO-DESIGN §3.5).

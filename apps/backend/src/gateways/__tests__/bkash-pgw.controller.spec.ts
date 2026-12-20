@@ -10,7 +10,7 @@ import {
 import { BkashPgwController } from '../bkash-pgw.controller';
 import { BkashPgwService } from '../bkash-pgw.service';
 import { PrismaService } from '../../prisma/prisma.service';
-import { PaymentStatus } from '@prisma/client';
+import { PaymentStatus } from '../../database/shared-types';
 import type { FastifyReply } from 'fastify';
 
 describe('BkashPgwController', () => {

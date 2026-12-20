@@ -7,7 +7,7 @@ import {
   IsBoolean,
   Min,
 } from 'class-validator';
-import { CommissionAmountType } from '@prisma/client';
+import { CommissionAmountType } from '../../database/shared-types';
 
 export class CreateCommissionRuleDto {
   @IsString()

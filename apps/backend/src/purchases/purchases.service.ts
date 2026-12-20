@@ -13,7 +13,9 @@ import { CreateGrnDto } from './dto/create-grn.dto';
 import { UpdatePurchaseDto } from './dto/update-purchase.dto';
 import { ShortClosePurchaseDto } from './dto/short-close-purchase.dto';
 import { CancelPurchaseDto } from './dto/cancel-purchase.dto';
-import { PurchaseStatus, Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
+import { PurchaseStatus } from '../database/shared-types';
+import type { InputJsonValue } from '../database/shared-types';
 import { Inject, Optional } from '@nestjs/common';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
@@ -22,7 +24,9 @@ import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { PurchasesDrizzleRepository } from './purchases-drizzle.repository';
 import { CacheService } from '../cache/cache.service';
-import { StockStatusSyncService } from '../stores/sync/stock-status-sync.service';
+import {
+  StockStatusSyncService,
+} from '../stores/sync/stock-status-sync.service';
 import {
   laneDPinned,
   type LaneDPinnedClient,
@@ -196,7 +200,7 @@ export class PurchasesService {
         purchaseId,
         type,
         message,
-        data: (data ?? {}) as Prisma.InputJsonValue,
+        data: (data ?? {}) as InputJsonValue,
         performedBy: performedBy ?? null,
       },
     });

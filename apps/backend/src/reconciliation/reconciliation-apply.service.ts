@@ -1,5 +1,11 @@
 import { tenantCompound } from '../tenancy/tenant-context';
-import { BadRequestException, Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import {
+  BadRequestException,
+  Inject,
+  Injectable,
+  Logger,
+  Optional,
+} from '@nestjs/common';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
@@ -9,6 +15,7 @@ import {
   selectReconciliationWrites,
 } from './reconciliation-drizzle.repository';
 import { Prisma } from '@prisma/client';
+import type { InputJsonValue } from '../database/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   ReconciliationPinnedDrizzleRepository,
@@ -602,7 +609,7 @@ export class ReconciliationApplyService {
             displayId,
             type: 'FULL',
             status: 'REQUESTED',
-            items: items as unknown as Prisma.InputJsonValue,
+            items: items as unknown as InputJsonValue,
             source: 'STAFF',
             createdBy,
             reason:
@@ -652,7 +659,7 @@ export class ReconciliationApplyService {
           displayId,
           type: 'FULL',
           status: 'RESTOCKED',
-          items: frozenItems as unknown as Prisma.InputJsonValue,
+          items: frozenItems as unknown as InputJsonValue,
           source: 'STAFF',
           createdBy,
           reason:

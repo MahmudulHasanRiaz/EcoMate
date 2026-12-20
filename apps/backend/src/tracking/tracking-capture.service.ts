@@ -1,6 +1,9 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
-import type { LaneDPinnedClient } from '../common/lane-d-pinned-drizzle.repository';
+import type {
+  LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 import { Prisma } from '@prisma/client';
+import type { InputJsonValue } from '../database/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 import { SCHEMA_VERSION } from './tracking.constants';
 import { LEGACY_DESTINATION_ID } from './destinations';
@@ -109,7 +112,7 @@ export class TrackingCaptureService {
             eventTime: BigInt(input.eventTime),
             actionSource: input.actionSource,
             schemaVersion: SCHEMA_VERSION,
-            payload: input.payload as unknown as Prisma.InputJsonValue,
+            payload: input.payload as unknown as InputJsonValue,
           },
         ],
         skipDuplicates: true,
@@ -168,7 +171,7 @@ export class TrackingCaptureService {
           {
             snapshotId: snapshot.id,
             configSnapshot:
-              (input.configSnapshot ?? {}) as unknown as Prisma.InputJsonValue,
+              (input.configSnapshot ?? {}) as unknown as InputJsonValue,
             status: 'PENDING',
             nextAttemptAt: new Date(),
             priority,

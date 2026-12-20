@@ -5,14 +5,16 @@
 // created lazily on first use, mirroring marketing-*.service.ts.
 
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
-import { AccountType } from '@prisma/client';
+import { AccountType } from '../database/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 
-import { courierSettlementDrizzleSettings } from './courier-settlement-drizzle.repository';
+import {
+  courierSettlementDrizzleSettings,
+} from './courier-settlement-drizzle.repository';
 import {
   COURIER_CLEARING_ACCOUNT_CODE,
   COURIER_CLEARING_ACCOUNT_NAME,

@@ -4,7 +4,7 @@
  * Pure computePnl() over fixtures (recognition via metric-contract, never
  * duplicated) + service fetch wiring (trashed excluded, filters in SQL).
  */
-import { PaymentStatus } from '@prisma/client';
+import { PaymentStatus } from '../../database/shared-types';
 import {
   computePnl,
   type PnlInput,

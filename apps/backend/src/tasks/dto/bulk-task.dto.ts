@@ -1,5 +1,5 @@
 import { IsArray, IsString, IsOptional, IsEnum } from 'class-validator';
-import { TaskStatus, TaskPriority } from '@prisma/client';
+import { TaskStatus, TaskPriority } from '../../database/shared-types';
 
 export class BulkDeleteTasksDto {
   @IsArray()

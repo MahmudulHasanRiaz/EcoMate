@@ -64,9 +64,17 @@ import {
 import { OrderStockDeductService } from '../stock/order-stock-deduct.service';
 import { CouponsService } from '../coupons/coupons.service';
 import { DiscountsService } from '../discounts/discounts.service';
-import { CreateOrderDto, UpdateOrderStatusDto, UpdateOrderDto, UpdateOrderItemDto } from './dto/order.dto';
-import { PaymentStatus, Prisma } from '@prisma/client';
-import { ManagedStockLedgerService } from '../inventory/managed-stock-ledger.service';
+import {
+  CreateOrderDto,
+  UpdateOrderStatusDto,
+  UpdateOrderDto,
+  UpdateOrderItemDto,
+} from './dto/order.dto';
+import { Prisma } from '@prisma/client';
+import { PaymentStatus } from '../database/shared-types';
+import {
+  ManagedStockLedgerService,
+} from '../inventory/managed-stock-ledger.service';
 import { buildTrackingUrl } from '../courier-manager/courier-webhook.service';
 import { normalizePhone } from '../common/utils/phone-utils';
 import { resolveDivision } from '../delivery-areas/data/district-division';
@@ -74,7 +82,9 @@ import { resolveActionSource } from '../tracking/meta-action-source';
 
 
 import { newSalesChannelModelEnabled } from './channels/channel-flags';
-import { BlockedEntriesService } from '../blocked-entries/blocked-entries.service';
+import {
+  BlockedEntriesService,
+} from '../blocked-entries/blocked-entries.service';
 import { SecurityService } from '../security/security.service';
 import {
   CentralAuthClient,
@@ -82,12 +92,18 @@ import {
 } from '../auth/central-auth.client';
 import { OrderEditLockService } from './order-edit-lock.service';
 import { ReferralsService } from '../referrals/referrals.service';
-import { MarketingAttributionService } from '../marketing/marketing-attribution.service';
+import {
+  MarketingAttributionService,
+} from '../marketing/marketing-attribution.service';
 import { CommissionsService } from '../commissions/commissions.service';
 import { TrackingEligibilityGate } from '../tracking/tracking-eligibility-gate';
 import { CacheService } from '../cache/cache.service';
-import { OrderStaffPerformanceService } from './order-staff-performance.service';
-import { CommissionEngineService } from '../commissions/commission-engine.service';
+import {
+  OrderStaffPerformanceService,
+} from './order-staff-performance.service';
+import {
+  CommissionEngineService,
+} from '../commissions/commission-engine.service';
 import { CodMismatchService } from '../cod-mismatch/cod-mismatch.service';
 import { PaymentJournalService } from '../accounting/payment-journal.service';
 import {
@@ -111,7 +127,9 @@ import {
 // imports only PrismaModule + Cache/Entitlements/ExternalStores +
 // BlockedEntries/Customers — it never imports the orders module (ingest
 // resolves OrdersService lazily via ModuleRef).
-import { StoreOrderPushService } from '../stores/orders/store-order-push.service';
+import {
+  StoreOrderPushService,
+} from '../stores/orders/store-order-push.service';
 import { OrderSmsService } from '../order-sms/order-sms.service';
 import { FeatureFlagsService } from '@ecomate/feature-flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
@@ -142,9 +160,15 @@ import {
   updateOrderDataInTx,
 } from './orders-pinned-drizzle.repository';
 import type { PinnedTx } from './orders-pinned-drizzle.repository';
-import { captureTrackingInTx } from '../tracking/tracking-capture-drizzle.repository';
-import { restoreForOrderInTx } from '../stock/cancel-return-stock-drizzle.repository';
-import { applyDispatchCancelInTx } from '../dispatch-cancel/dispatch-cancel-drizzle.repository';
+import {
+  captureTrackingInTx,
+} from '../tracking/tracking-capture-drizzle.repository';
+import {
+  restoreForOrderInTx,
+} from '../stock/cancel-return-stock-drizzle.repository';
+import {
+  applyDispatchCancelInTx,
+} from '../dispatch-cancel/dispatch-cancel-drizzle.repository';
 import {
   choosePhysicalWarehouseExact,
   ensureActiveCycleInTx,
@@ -167,7 +191,9 @@ import {
   selectOrdersCreate,
   type OrdersCreatePostCreateLeaf,
 } from './orders-create-drizzle.repository';
-import type { TrackingCaptureInput } from '../tracking/tracking-capture-drizzle.repository';
+import type {
+  TrackingCaptureInput,
+} from '../tracking/tracking-capture-drizzle.repository';
 import {
   CancelReturnStockDrizzleRepository,
   selectCancelReturnStock,

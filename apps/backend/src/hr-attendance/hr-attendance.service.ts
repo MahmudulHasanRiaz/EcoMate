@@ -6,7 +6,8 @@ import {
   ConflictException,
   Optional,
 } from '@nestjs/common';
-import { Prisma, AttendanceStatus } from '@prisma/client';
+import { Prisma } from '@prisma/client';
+import { AttendanceStatus } from '../database/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 import { ShiftService } from '../hr-shifts/hr-shifts.service';
 import { deriveDayMetrics } from './attendance-derivation';
@@ -27,7 +28,9 @@ import {
   type ClosureFlagsService,
   type ClosureKey,
 } from '../database/flags';
-import { HrAttendanceDrizzleRepository } from './hr-attendance-drizzle.repository';
+import {
+  HrAttendanceDrizzleRepository,
+} from './hr-attendance-drizzle.repository';
 import {
   HrAttendanceDailyOverviewDrizzleRepository,
   selectHrAttendanceDailyOverview,

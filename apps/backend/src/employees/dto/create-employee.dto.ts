@@ -16,9 +16,11 @@ import {
   EmployeeStatus,
   EmployeeGender,
   AttendanceMethod,
-} from '@prisma/client';
+} from '../../database/shared-types';
 import { CreateSalaryStructureDto } from './create-salary-structure.dto';
-import { CreateEmployeeBankAccountDto } from './create-employee-bank-account.dto';
+import {
+  CreateEmployeeBankAccountDto,
+} from './create-employee-bank-account.dto';
 
 export class CreateEmployeeDto {
   @IsString()

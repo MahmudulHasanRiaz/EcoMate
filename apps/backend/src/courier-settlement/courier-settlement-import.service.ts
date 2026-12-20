@@ -20,7 +20,8 @@ import {
 import { InjectQueue } from '@nestjs/bullmq';
 import type { Queue } from 'bullmq';
 import { createHash } from 'crypto';
-import { CourierSettlementInvoice, CourierSettlementInvoiceState } from '@prisma/client';
+import { CourierSettlementInvoice } from '@prisma/client';
+import { CourierSettlementInvoiceState } from '../database/shared-types';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import {
@@ -28,11 +29,22 @@ import {
   CourierSettlementPinnedClient,
 } from './courier-settlement-pinned-drizzle.repository';
 import { StorageService } from '../storage/storage.service';
-import { CustomerCreditService } from '../customer-credit/customer-credit.service';
-import { parseInvoiceFile, type ParseAlias } from './parsing/invoice-parser.service';
+import {
+  CustomerCreditService,
+} from '../customer-credit/customer-credit.service';
+import {
+  parseInvoiceFile,
+  type ParseAlias,
+} from './parsing/invoice-parser.service';
 import { getDescriptor } from './parsing/descriptors';
 import type { ParsedInvoice, ParsedRow, Provider } from './parsing/types';
-import { matchRow, emptyIndexes, norm, deriveInvoiceCredentialSetId, type MatchIndexes } from './reconciliation/matcher';
+import {
+  matchRow,
+  emptyIndexes,
+  norm,
+  deriveInvoiceCredentialSetId,
+  type MatchIndexes,
+} from './reconciliation/matcher';
 import { evaluateRules, type RuleContext } from './reconciliation/rules';
 import { expectedCod } from './economics';
 import { FINALIZED_INVOICE_STATES } from './cost-projection';
@@ -45,7 +57,14 @@ import {
   courierSettlementImportCommitDrizzle,
   type CourierSettlementImportDrizzleRepository,
 } from './courier-settlement-import-drizzle.repository';
-import { ASYNC_COMMIT_MIN_ROWS, INVOICE_DISPLAY_PREFIX, MAX_COLUMNS, MAX_DATA_ROWS, MAX_UPLOAD_BYTES, PARSE_BUDGET_MS } from './courier-settlement.constants';
+import {
+  ASYNC_COMMIT_MIN_ROWS,
+  INVOICE_DISPLAY_PREFIX,
+  MAX_COLUMNS,
+  MAX_DATA_ROWS,
+  MAX_UPLOAD_BYTES,
+  PARSE_BUDGET_MS,
+} from './courier-settlement.constants';
 
 /** States in which an invoice is a resumable draft (no rows/exceptions yet). */
 export const DRAFT_STATES: CourierSettlementInvoiceState[] = [

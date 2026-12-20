@@ -18,7 +18,7 @@ import {
 } from '../auth/central-auth.client';
 import { FeatureFlagsService } from '@ecomate/feature-flags';
 import { sanitizeModuleAccess } from '../common/permissions/module-access';
-import type { UserRole } from '@prisma/client';
+import { type UserRole } from '../database/shared-types';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';

@@ -4,7 +4,7 @@ installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { WebhookAttemptService } from './webhook-attempt.service';
 import { PrismaService } from '../prisma/prisma.service';
-import { WebhookAttemptOutcome, WebhookAttemptStage } from '@prisma/client';
+import { WebhookAttemptOutcome } from '../database/shared-types';
 
 describe('WebhookAttemptService', () => {
   let service: WebhookAttemptService;

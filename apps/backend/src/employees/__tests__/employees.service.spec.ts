@@ -8,7 +8,8 @@ import {
   BadRequestException,
   ForbiddenException,
 } from '@nestjs/common';
-import { EmployeeStatus, EmploymentType, Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
+import { EmployeeStatus, EmploymentType } from '../../database/shared-types';
 import { EmployeesService } from '../employees.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CentralAuthClient } from '../../auth/central-auth.client';

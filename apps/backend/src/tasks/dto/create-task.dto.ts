@@ -6,7 +6,11 @@ import {
   IsEnum,
   IsNumber,
 } from 'class-validator';
-import { TaskStatus, TaskLabel, TaskPriority } from '@prisma/client';
+import {
+  TaskStatus,
+  TaskLabel,
+  TaskPriority,
+} from '../../database/shared-types';
 
 export class CreateTaskDto {
   @IsString()

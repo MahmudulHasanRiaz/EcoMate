@@ -1,6 +1,6 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
 installTenantContext();
-import { Prisma } from '@prisma/client';
+
 import { MonitoringService } from '../monitoring.service';
 import { DlqService } from '../dlq.service';
 import { MonitoringDateRange, buildPresetRange } from '../dto/monitoring.dto';

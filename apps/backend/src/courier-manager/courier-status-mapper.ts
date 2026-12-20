@@ -1,4 +1,4 @@
-import { DispatchStatus } from '@prisma/client';
+import { DispatchStatus } from '../database/shared-types';
 import { isUnsettledCourierStatus } from './courier-settle-guard';
 
 /**

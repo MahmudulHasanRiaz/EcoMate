@@ -19,7 +19,7 @@ import {
   marketingPinned,
 } from './marketing-pinned-drizzle.repository';
 import { AccountingService } from '../accounting/accounting.service';
-import { AccountType } from '@prisma/client';
+import { AccountType } from '../database/shared-types';
 import {
   MARKETING_EXPENSE_ACCOUNT_CODE,
   MARKETING_EXPENSE_ACCOUNT_NAME,

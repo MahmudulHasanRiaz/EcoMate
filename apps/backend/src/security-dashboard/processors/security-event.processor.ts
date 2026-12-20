@@ -2,7 +2,10 @@ import { Processor } from '@nestjs/bullmq';
 import { Inject, Logger, Optional } from '@nestjs/common';
 import { Job } from 'bullmq';
 import { PrismaService } from '../../prisma/prisma.service';
-import { SecurityEventCategory, SecurityEventSeverity } from '@prisma/client';
+import {
+  SecurityEventCategory,
+  SecurityEventSeverity,
+} from '../../database/shared-types';
 import { dhakaDayKey, dhakaHourBucket } from '../../common/utils/dhaka-time';
 import { TenantJobData, TenantWorkerHost } from '../../tenancy/tenant-job';
 import { TenantRegistryService } from '../../tenancy/tenant-registry.service';

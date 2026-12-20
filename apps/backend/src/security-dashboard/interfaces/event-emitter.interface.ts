@@ -1,4 +1,8 @@
-import { SecurityEventSeverity, SecurityEventCategory, SecurityActorType } from '@prisma/client';
+import {
+  SecurityEventSeverity,
+  SecurityEventCategory,
+  SecurityActorType,
+} from '../../database/shared-types';
 import type { SecurityEventType } from '../registries/event-type.registry';
 import type { SecurityEventSource } from '../registries/source.registry';
 

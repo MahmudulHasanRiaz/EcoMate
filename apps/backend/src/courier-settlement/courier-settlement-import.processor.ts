@@ -12,16 +12,20 @@ import { Processor } from '@nestjs/bullmq';
 import { Inject } from '@nestjs/common';
 import { Logger, Optional } from '@nestjs/common';
 import type { Job } from 'bullmq';
-import type { CourierSettlementInvoiceState } from '@prisma/client';
+import { type CourierSettlementInvoiceState } from '../database/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 import { ConflictException } from '@nestjs/common';
-import { CourierSettlementImportService } from './courier-settlement-import.service';
+import {
+  CourierSettlementImportService,
+} from './courier-settlement-import.service';
 import { TenantJobData, TenantWorkerHost } from '../tenancy/tenant-job';
 import { TenantRegistryService } from '../tenancy/tenant-registry.service';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
-import { courierSettlementImportCommitDrizzle } from './courier-settlement-import-drizzle.repository';
+import {
+  courierSettlementImportCommitDrizzle,
+} from './courier-settlement-import-drizzle.repository';
 
 export interface CourierSettlementImportJob extends TenantJobData {
   invoiceId: string;

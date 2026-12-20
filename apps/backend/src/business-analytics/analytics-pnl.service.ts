@@ -12,7 +12,7 @@
  * the recognised order cohort (cost follows its revenue).
  */
 import { Inject, Injectable, Optional } from '@nestjs/common';
-import { PaymentStatus } from '@prisma/client';
+import { PaymentStatus } from '../database/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
@@ -22,9 +22,32 @@ import {
   selectBusinessAnalyticsReads,
 } from './business-analytics-drizzle.repository';
 import { CacheService } from '../cache/cache.service';
-import { resolveRevenueEvent, resolveReturn, resolvePartialRecognition, allocateDiscount, classifyRefund, cogsLineState, fulfillmentCostState, marketingPeriodCost, inferDeliveryChargeRetained, computeContributionProfit, computeFulfillmentMargin, computeTotalBusinessContribution, computeNetProfit, computeOperatingProfit, computeMargin, OTHER_COSTS_STATE, type CostState, type TimelineEntry, type MarketingConsumptionRow } from './metric-contract';
+import {
+  resolveRevenueEvent,
+  resolveReturn,
+  resolvePartialRecognition,
+  allocateDiscount,
+  classifyRefund,
+  cogsLineState,
+  fulfillmentCostState,
+  marketingPeriodCost,
+  inferDeliveryChargeRetained,
+  computeContributionProfit,
+  computeFulfillmentMargin,
+  computeTotalBusinessContribution,
+  computeNetProfit,
+  computeOperatingProfit,
+  computeMargin,
+  OTHER_COSTS_STATE,
+  type CostState,
+  type TimelineEntry,
+  type MarketingConsumptionRow,
+} from './metric-contract';
 import { ladderState } from './analytics-coverage.util';
-import { collectionKindOf, type CodCollectionResult } from './settlement-source';
+import {
+  collectionKindOf,
+  type CodCollectionResult,
+} from './settlement-source';
 import {
   computeReceivedReturnImpact,
   receivedReturnQuantities,

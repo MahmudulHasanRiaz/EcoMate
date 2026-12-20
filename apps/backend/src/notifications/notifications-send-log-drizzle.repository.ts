@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
+import type { InputJsonObject } from '../database/shared-types';
 import type { DatabaseService } from '../database/database.service';
 import type { ClosureFlagsService } from '../database/flags';
 import { getTenantContext } from '../tenancy/tenant-context';
@@ -75,7 +76,7 @@ export interface NotificationLogCreateInput {
   content?: string;
   status: string;
   error?: string;
-  metadata: Prisma.InputJsonObject;
+  metadata: InputJsonObject;
 }
 
 export function selectNotificationsSendLog(

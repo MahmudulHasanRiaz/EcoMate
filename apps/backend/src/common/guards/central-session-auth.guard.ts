@@ -41,9 +41,16 @@
 // - Permissions come from the ONE loader (loadEffectivePermissions) —
 //   one DB re-read per call via the pinned SQL client, never
 //   the session object. A loader error denies fail-closed (401).
-import { ForbiddenException, Injectable, UnauthorizedException, ExecutionContext, Inject, Optional } from '@nestjs/common';
+import {
+  ForbiddenException,
+  Injectable,
+  UnauthorizedException,
+  ExecutionContext,
+  Inject,
+  Optional,
+} from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import type { UserRole } from '@prisma/client';
+import { type UserRole } from '../../database/shared-types';
 import {
   CentralAuthClient,
   CentralSession,

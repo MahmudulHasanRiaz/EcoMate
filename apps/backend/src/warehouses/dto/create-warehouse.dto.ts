@@ -5,7 +5,7 @@ import {
   IsEnum,
   IsBoolean,
 } from 'class-validator';
-import { WarehouseType } from '@prisma/client';
+import { WarehouseType } from '../../database/shared-types';
 
 export class CreateWarehouseDto {
   @IsString()

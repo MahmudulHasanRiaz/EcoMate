@@ -10,10 +10,12 @@ import {
   selectPayrollReads,
 } from '../payroll/payroll-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
-import { LedgerStatus } from '@prisma/client';
+import { LedgerStatus } from '../database/shared-types';
 import { CreateEarningDto } from './dto/create-earning.dto';
 import { CreateDeductionDto } from './dto/create-deduction.dto';
-import { HrLedgersEmployeeExistenceDrizzleRepository } from './hr-ledgers-employee-existence-drizzle.repository';
+import {
+  HrLedgersEmployeeExistenceDrizzleRepository,
+} from './hr-ledgers-employee-existence-drizzle.repository';
 
 @Injectable()
 export class HrLedgersService {

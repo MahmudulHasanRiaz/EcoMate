@@ -30,8 +30,13 @@ import {
   shadowReadOrNull,
   type ShadowCompareService,
 } from '../database/shadow';
-import { selectGatewayCredentialMerge } from './gateway-credential-merge-drizzle.repository';
-import { GatewayPaymentFormPresenceDrizzleRepository, selectGatewayPaymentFormPresence } from './gateway-payment-form-presence-drizzle.repository';
+import {
+  selectGatewayCredentialMerge,
+} from './gateway-credential-merge-drizzle.repository';
+import {
+  GatewayPaymentFormPresenceDrizzleRepository,
+  selectGatewayPaymentFormPresence,
+} from './gateway-payment-form-presence-drizzle.repository';
 import {
   GatewayBankGatewayPresenceDrizzleRepository,
   selectGatewayBankGatewayPresence,
@@ -41,7 +46,7 @@ import {
   selectGatewayPublicListPresence,
 } from './gateway-public-list-presence-drizzle.repository';
 import { Prisma } from '@prisma/client';
-import { PaymentOptionType } from '@prisma/client';
+import { PaymentOptionType } from '../database/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 import { Public } from '../common/decorators/public.decorator';
 import { Permissions } from '../common/decorators/permissions.decorator';
@@ -49,7 +54,10 @@ import { Roles } from '../common/decorators/roles.decorator';
 import { FeatureFlagsService, RequiresFeature } from '@ecomate/feature-flags';
 import { normalizePhone } from '../common/utils/phone-utils';
 
-import { ensureGatewaySettlementAccountSql, selectPaymentsSettlementAccount } from '../payments/payment-account-drizzle';
+import {
+  ensureGatewaySettlementAccountSql,
+  selectPaymentsSettlementAccount,
+} from '../payments/payment-account-drizzle';
 import {
   gatewayFeatureFor,
   paymentOptionFeatureFor,

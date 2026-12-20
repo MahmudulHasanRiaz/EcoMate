@@ -9,7 +9,7 @@
  * available for both and is the SAME value deducted once in the ladder.
  */
 import { Inject, Injectable, Optional } from '@nestjs/common';
-import { PaymentStatus } from '@prisma/client';
+import { PaymentStatus } from '../database/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
@@ -31,7 +31,13 @@ import {
   type ShippingRefundInference,
   type TimelineEntry,
 } from './metric-contract';
-import { collectionKindOf, UnavailableSettlementSource, actualCodSettlement, type SettlementSource, type OrderSettlementInput } from './settlement-source';
+import {
+  collectionKindOf,
+  UnavailableSettlementSource,
+  actualCodSettlement,
+  type SettlementSource,
+  type OrderSettlementInput,
+} from './settlement-source';
 import {
   AnalyticsFilterService,
   recognisedCohortWhere,
@@ -44,7 +50,9 @@ import {
   analyticsCacheTtlMs,
   type AnalyticsMeta,
 } from './analytics-envelope.util';
-import { FINALIZED_INVOICE_STATES } from '../courier-settlement/cost-projection';
+import {
+  FINALIZED_INVOICE_STATES,
+} from '../courier-settlement/cost-projection';
 import {
   createFulfillmentComputeEngine,
   type FulfillmentComputeEngine,

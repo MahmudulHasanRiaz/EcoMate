@@ -8,12 +8,18 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CacheService } from '../cache/cache.service';
-import { CourierManagerService } from '../courier-manager/courier-manager.service';
+import {
+  CourierManagerService,
+} from '../courier-manager/courier-manager.service';
 import { OrderStockDeductService } from '../stock/order-stock-deduct.service';
 import { CancelReturnStockService } from '../stock/cancel-return-stock.service';
 import { OrdersService } from '../orders/orders.service';
-import { CourierTrackingService } from '../courier-manager/courier-tracking.service';
-import { CourierWebhookService } from '../courier-manager/courier-webhook.service';
+import {
+  CourierTrackingService,
+} from '../courier-manager/courier-tracking.service';
+import {
+  CourierWebhookService,
+} from '../courier-manager/courier-webhook.service';
 import { extractScanIdentifier } from '../scanner/scanner-resolver';
 import {
   isSupportedCourier,
@@ -21,6 +27,7 @@ import {
   mapCourierStatusToDispatchStatus,
 } from '../courier-manager/courier-status-mapper';
 import { Prisma } from '@prisma/client';
+import type { InputJsonValue } from '../database/shared-types';
 import { appendOrderTimeline } from '../orders/order-timeline.util';
 import {
   setTransitionActorContext,
@@ -38,7 +45,9 @@ import {
   evaluateDispatchCancelEligibility,
   isPanelCancelPending,
 } from '../dispatch-cancel/dispatch-cancel-eligibility';
-import { DispatchCancelService } from '../dispatch-cancel/dispatch-cancel.service';
+import {
+  DispatchCancelService,
+} from '../dispatch-cancel/dispatch-cancel.service';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import {
@@ -1364,7 +1373,7 @@ export class DispatchService {
     ];
     await this.pinnedDb().order.update({
       where: { id: orderId },
-      data: { timeline: timeline as unknown as Prisma.InputJsonValue },
+      data: { timeline: timeline as unknown as InputJsonValue },
     });
   }
 
@@ -1487,7 +1496,7 @@ export class DispatchService {
         ];
         await this.pinnedDb().order.update({
           where: { id: orderId },
-          data: { timeline: timeline as unknown as Prisma.InputJsonValue },
+          data: { timeline: timeline as unknown as InputJsonValue },
         });
       }
       return;

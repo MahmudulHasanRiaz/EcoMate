@@ -1,6 +1,6 @@
 import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
 installTenantContext();
-import { Prisma } from '@prisma/client';
+
 import { MediaService } from './media.service';
 import { runWithTenant } from '../tenancy/tenant-context';
 

@@ -1,5 +1,12 @@
-import { Inject, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
+import {
+  Inject,
+  Injectable,
+  Logger,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import type { InputJsonValue } from '../database/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 import { getAdapter, buildAdapterRegistry } from './adapters';
 import { TrackingNormalizer } from './tracking.normalizer';
@@ -132,9 +139,9 @@ export class ReplayService {
       eventId: input.eventId,
       eventType: input.eventType,
       eventTime: input.eventTime,
-      archivedPayload: this.stripPii(input.payload) as unknown as Prisma.InputJsonValue,
-      configSnapshot: input.configSnapshot as unknown as Prisma.InputJsonValue,
-      versions: input.versions as unknown as Prisma.InputJsonValue,
+      archivedPayload: this.stripPii(input.payload) as unknown as InputJsonValue,
+      configSnapshot: input.configSnapshot as unknown as InputJsonValue,
+      versions: input.versions as unknown as InputJsonValue,
     };
     await this.pinnedDb().trackingReplayArchive.upsert({
       where: { snapshotId: input.snapshotId },

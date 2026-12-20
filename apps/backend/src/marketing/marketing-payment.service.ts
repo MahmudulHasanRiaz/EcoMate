@@ -20,7 +20,7 @@ import {
   marketingPinned,
 } from './marketing-pinned-drizzle.repository';
 import { AccountingService } from '../accounting/accounting.service';
-import type { MarketingPaymentStatus } from '@prisma/client';
+import { type MarketingPaymentStatus } from '../database/shared-types';
 import {
   MARKETING_PAYABLE_ACCOUNT_CODE,
   MARKETING_PAYABLE_ACCOUNT_NAME,

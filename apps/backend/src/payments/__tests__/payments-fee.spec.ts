@@ -10,7 +10,7 @@ installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { validate } from 'class-validator';
 import { plainToInstance } from 'class-transformer';
-import { PaymentStatus } from '@prisma/client';
+import { PaymentStatus } from '../../database/shared-types';
 import { PaymentsService } from '../payments.service';
 import { VerifyPaymentDto } from '../../orders/dto/order.dto';
 import { PrismaService } from '../../prisma/prisma.service';

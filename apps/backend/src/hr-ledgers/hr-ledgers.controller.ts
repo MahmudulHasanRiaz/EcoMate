@@ -13,7 +13,7 @@ import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { HrLedgersService } from './hr-ledgers.service';
 import { CreateEarningDto } from './dto/create-earning.dto';
 import { CreateDeductionDto } from './dto/create-deduction.dto';
-import { LedgerStatus } from '@prisma/client';
+import { LedgerStatus } from '../database/shared-types';
 
 @Controller('hr')
 @Roles('superadmin', 'admin', 'employee')

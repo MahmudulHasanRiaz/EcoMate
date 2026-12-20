@@ -6,7 +6,7 @@
  * unmapped order. It imports the Prisma enum at runtime so the list can
  * never drift from the schema.
  */
-import { SalesChannel } from '@prisma/client';
+import { SalesChannel } from '../../database/shared-types';
 import { mapOrderToCanonical } from '../sales-channel.mapper';
 
 /** Every value of the legacy enum, read from the schema itself. */

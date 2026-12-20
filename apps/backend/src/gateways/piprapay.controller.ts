@@ -2,7 +2,7 @@ import {
   Controller, Post, Get, Body, Query, Res, Logger, Optional, Inject,
   InternalServerErrorException, NotFoundException, BadRequestException,
 } from '@nestjs/common';
-import { PaymentStatus } from '@prisma/client';
+import { PaymentStatus } from '../database/shared-types';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
@@ -17,7 +17,9 @@ import { PaymentJournalService } from '../accounting/payment-journal.service';
 import { assertGatewayUsableOnSurface } from '../payments/payment-account';
 import { Public } from '../common/decorators/public.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
-import { RateLimitPolicy } from '../common/rate-limit/rate-limit-policy.decorator';
+import {
+  RateLimitPolicy,
+} from '../common/rate-limit/rate-limit-policy.decorator';
 import { RequiresFeature } from '@ecomate/feature-flags';
 import type { FastifyReply } from 'fastify';
 import {

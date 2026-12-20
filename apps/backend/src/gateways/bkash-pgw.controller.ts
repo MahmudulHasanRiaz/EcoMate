@@ -20,14 +20,16 @@ import {
   gatewaysDrizzlePgwClaim,
 } from './pgw-claim-drizzle.repository';
 
-import { PaymentStatus } from '@prisma/client';
+import { PaymentStatus } from '../database/shared-types';
 import { BkashPgwService } from './bkash-pgw.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { PaymentJournalService } from '../accounting/payment-journal.service';
 import { assertGatewayUsableOnSurface } from '../payments/payment-account';
 import { Public } from '../common/decorators/public.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
-import { RateLimitPolicy } from '../common/rate-limit/rate-limit-policy.decorator';
+import {
+  RateLimitPolicy,
+} from '../common/rate-limit/rate-limit-policy.decorator';
 import { RequiresFeature } from '@ecomate/feature-flags';
 import type { FastifyReply } from 'fastify';
 import {

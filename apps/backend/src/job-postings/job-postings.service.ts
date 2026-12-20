@@ -6,6 +6,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import type { InputJsonValue } from '../database/shared-types';
 import { FeatureFlagsService } from '@ecomate/feature-flags';
 import { PrismaService } from '../prisma/prisma.service';
 import { DATABASE_SERVICE } from '../database/database.module';
@@ -17,9 +18,15 @@ import {
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
-import { JobPostingsDrizzleRepository } from './job-postings-drizzle.repository';
-import { JobPostingsDepartmentDesignationExistenceDrizzleRepository } from './job-postings-department-designation-existence-drizzle.repository';
-import { JobPostingsUniqueSlugProbeDrizzleRepository } from './job-postings-unique-slug-probe-drizzle.repository';
+import {
+  JobPostingsDrizzleRepository,
+} from './job-postings-drizzle.repository';
+import {
+  JobPostingsDepartmentDesignationExistenceDrizzleRepository,
+} from './job-postings-department-designation-existence-drizzle.repository';
+import {
+  JobPostingsUniqueSlugProbeDrizzleRepository,
+} from './job-postings-unique-slug-probe-drizzle.repository';
 import { assertCareersFeature } from './careers-feature';
 import { CreateJobPostingDto } from './dto/create-job-posting.dto';
 import { UpdateJobPostingDto } from './dto/update-job-posting.dto';
@@ -276,7 +283,7 @@ export class JobPostingsService {
       description: dto.description,
       requirements: dto.requirements ?? null,
       responsibilities: dto.responsibilities ?? null,
-      benefits: (dto.benefits ?? null) as unknown as Prisma.InputJsonValue,
+      benefits: (dto.benefits ?? null) as unknown as InputJsonValue,
       deadline: dto.deadline ? new Date(dto.deadline) : null,
       status: dto.status ?? 'DRAFT',
       sortOrder: dto.sortOrder ?? 0,
@@ -329,7 +336,7 @@ export class JobPostingsService {
     if (dto.responsibilities !== undefined)
       data.responsibilities = dto.responsibilities;
     if (dto.benefits !== undefined) {
-      data.benefits = dto.benefits as unknown as Prisma.InputJsonValue;
+      data.benefits = dto.benefits as unknown as InputJsonValue;
     }
     if (dto.deadline !== undefined) {
       data.deadline = dto.deadline ? new Date(dto.deadline) : null;

@@ -25,13 +25,20 @@
 //     returns an outcome instead of throwing.
 
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
-import { PaymentStatus, Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
+import { PaymentStatus } from '../database/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 import { AccountingService } from './accounting.service';
-import { FinancialPeriodsService } from '../financial-periods/financial-periods.service';
+import {
+  FinancialPeriodsService,
+} from '../financial-periods/financial-periods.service';
 import { dhakaDateParts } from '../common/utils/dhaka-time';
 
-import { ORDER_PAYMENT_REFERENCE_PREFIX, PAYROLL_PAYMENT_REFERENCE_PREFIX, SUPPLIER_PAYMENT_REFERENCE_PREFIX } from './payment-journal.constants';
+import {
+  ORDER_PAYMENT_REFERENCE_PREFIX,
+  PAYROLL_PAYMENT_REFERENCE_PREFIX,
+  SUPPLIER_PAYMENT_REFERENCE_PREFIX,
+} from './payment-journal.constants';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
@@ -43,7 +50,12 @@ import {
   selectAccountingGate,
   selectAccountingJournalPosting,
 } from './accounting-drizzle.repository';
-import { LedgerLeg, isBalanced, isCourierSettledCodReceipt, round2 } from './payment-journal.entry';
+import {
+  LedgerLeg,
+  isBalanced,
+  isCourierSettledCodReceipt,
+  round2,
+} from './payment-journal.entry';
 import {
   laneDPinned,
   type LaneDPinnedClient,

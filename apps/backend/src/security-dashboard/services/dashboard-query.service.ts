@@ -8,7 +8,10 @@ import {
 import { DATABASE_SERVICE } from '../../database/database.module';
 import type { DatabaseService } from '../../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
-import { SHADOW_COMPARE, type ShadowCompareService } from '../../database/shadow';
+import {
+  SHADOW_COMPARE,
+  type ShadowCompareService,
+} from '../../database/shadow';
 import {
   SecurityDashboardDrizzleRepository,
   selectSecurityDashboardReads,
@@ -20,8 +23,19 @@ import {
   SecurityEventSeverity,
   SecurityEventCategory,
   SecurityActorType,
-} from '@prisma/client';
-import type { DashboardSummary, EventTimelineResponse, SecurityEventItem, TrendResponse, TopOffendersResponse, BlockActivityResponse, RetentionConfigResponse, RetentionPolicyItem, EventDetailResponse, CorrelationNode } from '../interfaces/dashboard-data.interface';
+} from '../../database/shared-types';
+import type {
+  DashboardSummary,
+  EventTimelineResponse,
+  SecurityEventItem,
+  TrendResponse,
+  TopOffendersResponse,
+  BlockActivityResponse,
+  RetentionConfigResponse,
+  RetentionPolicyItem,
+  EventDetailResponse,
+  CorrelationNode,
+} from '../interfaces/dashboard-data.interface';
 
 /**
  * Read-only query service for the Security Dashboard.

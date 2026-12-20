@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
+import type { JsonValue } from '../database/shared-types';
 import type { DatabaseService } from '../database/database.service';
 
 /**
@@ -74,7 +75,7 @@ export interface NotificationSettingRow {
   channel: string;
   type: string;
   enabled: boolean;
-  config: Prisma.JsonValue | null;
+  config: JsonValue | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -90,7 +91,7 @@ export interface NotificationLogRow {
   content: string | null;
   status: string;
   error: string | null;
-  metadata: Prisma.JsonValue | null;
+  metadata: JsonValue | null;
   sentAt: Date;
 }
 
@@ -146,7 +147,7 @@ export function mapNotificationSettingRow(
     config:
       row.config === undefined
         ? null
-        : (row.config as Prisma.JsonValue | null),
+        : (row.config as JsonValue | null),
     createdAt: toDate(row.createdAt),
     updatedAt: toDate(row.updatedAt),
   };
@@ -170,7 +171,7 @@ export function mapNotificationLogRow(
     metadata:
       row.metadata === undefined
         ? null
-        : (row.metadata as Prisma.JsonValue | null),
+        : (row.metadata as JsonValue | null),
     sentAt: toDate(row.sentAt),
   };
 }

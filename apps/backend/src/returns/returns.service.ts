@@ -6,6 +6,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import type { InputJsonValue } from '../database/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 import { appendOrderTimeline } from '../orders/order-timeline.util';
 import { CancelReturnStockService } from '../stock/cancel-return-stock.service';
@@ -374,7 +375,7 @@ export class ReturnsService {
         type: dto.type as any,
         status: 'REQUESTED' as any,
         source: source as any,
-        items: items as unknown as Prisma.InputJsonValue,
+        items: items as unknown as InputJsonValue,
         reason: dto.reason ?? null,
         createdBy: performedBy ?? null,
         courier: dto.courier ?? null,

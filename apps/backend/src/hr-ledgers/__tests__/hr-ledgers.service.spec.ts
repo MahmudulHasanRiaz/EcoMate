@@ -5,7 +5,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { NotFoundException, BadRequestException } from '@nestjs/common';
 import { HrLedgersService } from '../hr-ledgers.service';
 import { PrismaService } from '../../prisma/prisma.service';
-import { LedgerStatus } from '@prisma/client';
+import { LedgerStatus } from '../../database/shared-types';
 
 describe('HrLedgersService', () => {
   let service: HrLedgersService;

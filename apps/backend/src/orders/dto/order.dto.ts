@@ -17,7 +17,12 @@ import {
   MaxLength,
 } from 'class-validator';
 import { Type } from 'class-transformer';
-import { PaymentStatus, SalesChannel, SalesChannelV2, AcquisitionType } from '@prisma/client';
+import {
+  PaymentStatus,
+  SalesChannel,
+  SalesChannelV2,
+  AcquisitionType,
+} from '../../database/shared-types';
 
 /**
  * Customization ANSWER DTOs (owner Q14–Q20, 2026-10-23). The client sends

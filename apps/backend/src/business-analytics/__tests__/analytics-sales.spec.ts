@@ -6,7 +6,7 @@
  * settlement pagination + inference labels · Return Loss + Refund Leakage
  * math · COD rows unavailable with the canonical reason.
  */
-import { PaymentStatus } from '@prisma/client';
+import { PaymentStatus } from '../../database/shared-types';
 import {
   bookedInRange,
   cashInRange,

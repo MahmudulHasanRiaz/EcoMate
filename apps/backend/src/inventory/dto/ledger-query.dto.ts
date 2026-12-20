@@ -1,6 +1,9 @@
 import { IsOptional, IsString, IsInt, IsEnum, Min } from 'class-validator';
 import { Type } from 'class-transformer';
-import { ManagedStockMovementType, ReferenceEntity } from '@prisma/client';
+import {
+  ManagedStockMovementType,
+  ReferenceEntity,
+} from '../../database/shared-types';
 
 export class LedgerQueryDto {
   @IsOptional()

@@ -1,11 +1,13 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { AttendanceModeSetting } from '@prisma/client';
+import { AttendanceModeSetting } from '../database/shared-types';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
-import { AttendanceDevicesDrizzleRepository } from './attendance-devices-drizzle.repository';
+import {
+  AttendanceDevicesDrizzleRepository,
+} from './attendance-devices-drizzle.repository';
 
 @Injectable()
 export class AttendanceSettingsService {

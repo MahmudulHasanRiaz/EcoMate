@@ -7,7 +7,7 @@ import {
   IsString,
   Min,
 } from 'class-validator';
-import { BankAccountType } from '@prisma/client';
+import { BankAccountType } from '../../database/shared-types';
 
 // The shared BankAccountType enum also carries OTHERS (employee bank
 // accounts). Merchant receiving accounts are SAVINGS/CURRENT only, per

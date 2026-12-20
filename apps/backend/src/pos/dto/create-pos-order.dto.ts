@@ -12,7 +12,11 @@ import {
   IsObject,
 } from 'class-validator';
 import { Type } from 'class-transformer';
-import { SalesChannel, SalesChannelV2, AcquisitionType } from '@prisma/client';
+import {
+  SalesChannel,
+  SalesChannelV2,
+  AcquisitionType,
+} from '../../database/shared-types';
 
 export class PosOrderItemDto {
   @IsOptional() @IsString() productId?: string;

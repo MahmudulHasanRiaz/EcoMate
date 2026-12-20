@@ -21,7 +21,7 @@ import {
   CentralAuthClient,
   mapOrgRoleToUserRole,
 } from '../auth/central-auth.client';
-import type { UserRole } from '@prisma/client';
+import { type UserRole } from '../database/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 import type {
   AssignStaffDto,
@@ -41,7 +41,9 @@ import {
   dhakaDayRange,
   startOfDhakaDay,
 } from '../common/utils/dhaka-time';
-import { ChannelProfilePictureService } from '../inbox/channel-profile-picture.service';
+import {
+  ChannelProfilePictureService,
+} from '../inbox/channel-profile-picture.service';
 import { requireTenantId } from '../tenancy/tenant-context';
 
 const blank = (v: unknown) =>

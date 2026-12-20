@@ -2,7 +2,8 @@ import * as dotenv from 'dotenv';
 import * as path from 'path';
 dotenv.config({ path: path.join(__dirname, '..', '.env') });
 
-import { PrismaClient, PaymentOptionType, PaymentStatus } from '@prisma/client';
+import { PrismaClient } from '@prisma/client';
+import { PaymentOptionType, PaymentStatus } from '../src/database/shared-types';
 import { ORDER_TRANSITIONS } from '../src/orders/order-transitions';
 import { writeFile, mkdir } from 'fs/promises';
 import { existsSync } from 'fs';

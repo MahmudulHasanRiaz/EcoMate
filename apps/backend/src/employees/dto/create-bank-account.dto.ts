@@ -5,7 +5,10 @@ import {
   IsOptional,
   IsString,
 } from 'class-validator';
-import { BankAccountType, BankVerificationStatus } from '@prisma/client';
+import {
+  BankAccountType,
+  BankVerificationStatus,
+} from '../../database/shared-types';
 
 export class CreateBankAccountDto {
   @IsString()

@@ -3,7 +3,7 @@ import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { CreateUserDto } from './create-user.dto';
 import { UpdateUserDto } from './update-user.dto';
-import { UserRole } from '@prisma/client';
+import { UserRole } from '../../database/shared-types';
 
 const pipe = new ValidationPipe({ whitelist: true, transform: true });
 

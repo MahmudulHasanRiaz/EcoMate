@@ -9,7 +9,11 @@
  * reads identical to pre-P8).
  */
 import { IsIn, IsOptional, IsString, Matches, IsEnum } from 'class-validator';
-import { SalesChannel, SalesChannelV2, AcquisitionType } from '@prisma/client';
+import {
+  SalesChannel,
+  SalesChannelV2,
+  AcquisitionType,
+} from '../database/shared-types';
 import type { RangePreset, Granularity } from './analytics-range.util';
 
 export const ANALYTICS_RANGE_PRESETS: readonly RangePreset[] = [

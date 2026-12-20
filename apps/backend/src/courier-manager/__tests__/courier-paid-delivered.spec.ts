@@ -6,10 +6,14 @@ import { CourierWebhookService } from '../courier-webhook.service';
 import { CourierManagerService } from '../courier-manager.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { OrdersService } from '../../orders/orders.service';
-import { CancelReturnStockService } from '../../stock/cancel-return-stock.service';
-import { CourierSettlementImportDrizzleRepository } from '../../courier-settlement/courier-settlement-import-drizzle.repository';
+import {
+  CancelReturnStockService,
+} from '../../stock/cancel-return-stock.service';
+import {
+  CourierSettlementImportDrizzleRepository,
+} from '../../courier-settlement/courier-settlement-import-drizzle.repository';
 import { mapCourierStatusToDispatchStatus } from '../courier-status-mapper';
-import { DispatchStatus } from '@prisma/client';
+import { DispatchStatus } from '../../database/shared-types';
 
 /**
  * Task 1 (final follow-up, owner-locked): paid = DELIVERED + Delivered + money.

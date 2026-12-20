@@ -1,5 +1,19 @@
 import { getTenantContext, tenantCompound } from '../tenancy/tenant-context';
-import { Controller, Get, Post, Put, Patch, Delete, Body, Param, Query, Optional, Inject, NotFoundException, ForbiddenException } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Post,
+  Put,
+  Patch,
+  Delete,
+  Body,
+  Param,
+  Query,
+  Optional,
+  Inject,
+  NotFoundException,
+  ForbiddenException,
+} from '@nestjs/common';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import {
@@ -29,10 +43,12 @@ import { PrismaService } from '../prisma/prisma.service';
 import { randomBytes } from 'node:crypto';
 import { FeatureFlagsService, RequiresFeature } from '@ecomate/feature-flags';
 import { Roles } from '../common/decorators/roles.decorator';
-import { WebhookAttemptOutcome } from '@prisma/client';
+import { WebhookAttemptOutcome } from '../database/shared-types';
 import { CancelCarrybeeOrderDto } from './dto/cancel-carrybee-order.dto';
 import { UpdateCourierEnabledDto } from './dto/update-courier-enabled.dto';
-import { SteadfastCredentialSetsService } from './steadfast-credential-sets.service';
+import {
+  SteadfastCredentialSetsService,
+} from './steadfast-credential-sets.service';
 import { CourierAccountsService } from './courier-accounts.service';
 import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 

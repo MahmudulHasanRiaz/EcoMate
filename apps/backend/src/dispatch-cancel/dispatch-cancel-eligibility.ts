@@ -1,4 +1,4 @@
-import { DispatchStatus } from '@prisma/client';
+import { DispatchStatus } from '../database/shared-types';
 
 /**
  * Cancel a DISPATCHED order (owner directive, 2026-10-21).

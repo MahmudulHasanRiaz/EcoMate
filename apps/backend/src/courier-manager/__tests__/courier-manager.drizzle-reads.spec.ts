@@ -1,12 +1,16 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
-import { WebhookAttemptOutcome } from '@prisma/client';
+import { WebhookAttemptOutcome } from '../../database/shared-types';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { WebhookAttemptService } from '../webhook-attempt.service';
 import { CourierAccountsService } from '../courier-accounts.service';
-import { CourierCustomerHistoryService } from '../courier-customer-history.service';
+import {
+  CourierCustomerHistoryService,
+} from '../courier-customer-history.service';
 import { CourierManagerController } from '../courier-manager.controller';
 import { CourierTrackingService } from '../courier-tracking.service';
-import { CourierManagerDrizzleRepository } from '../courier-manager-drizzle.repository';
+import {
+  CourierManagerDrizzleRepository,
+} from '../courier-manager-drizzle.repository';
 
 /**
  * Dual-path tests (packet9 batch B, customers/media pattern).

@@ -1,5 +1,5 @@
 import { IsEnum, IsOptional } from 'class-validator';
-import { UserRole } from '@prisma/client';
+import { UserRole } from '../../database/shared-types';
 
 /**
  * Identity collapse (2026-12-07): deactivation deletes the central org

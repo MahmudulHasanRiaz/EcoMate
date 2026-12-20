@@ -16,7 +16,9 @@
 // `http://auth:4200` (the compose service name). INTERNAL_SERVICE_SECRET
 // is the shared service secret, reused for the /internal/* calls.
 import { createHash } from 'node:crypto';
-import { correlationHeaders } from '../common/middleware/correlation-id.middleware';
+import {
+  correlationHeaders,
+} from '../common/middleware/correlation-id.middleware';
 import * as http from 'node:http';
 import * as https from 'node:https';
 import {
@@ -26,7 +28,7 @@ import {
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
-import type { UserRole } from '@prisma/client';
+import { type UserRole } from '../database/shared-types';
 import { getTenantContext, tenantCompound } from '../tenancy/tenant-context';
 
 /** The getSession response shape the guard depends on (BA 1.7.28). */

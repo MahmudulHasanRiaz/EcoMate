@@ -2,14 +2,16 @@ import { Inject, Injectable, Optional } from '@nestjs/common';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
-import { inventoryDrizzleManagedLedger } from './managed-stock-ledger-drizzle.repository';
+import {
+  inventoryDrizzleManagedLedger,
+} from './managed-stock-ledger-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
+import { Prisma } from '@prisma/client';
 import {
   ManagedStockMovementType,
   MovementDirection,
   ReferenceEntity,
-  Prisma,
-} from '@prisma/client';
+} from '../database/shared-types';
 
 @Injectable()
 export class ManagedStockLedgerService {

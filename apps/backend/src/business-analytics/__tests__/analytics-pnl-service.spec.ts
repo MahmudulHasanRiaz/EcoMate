@@ -9,7 +9,7 @@ installTenantContext();
  * One round-trip per logical group via Promise.all; cache read-through.
  */
 import { Test, TestingModule } from '@nestjs/testing';
-import { PaymentStatus } from '@prisma/client';
+import { PaymentStatus } from '../../database/shared-types';
 import { AnalyticsPnlService } from '../analytics-pnl.service';
 import { AnalyticsFulfillmentService } from '../analytics-fulfillment.service';
 import { AnalyticsFilterService } from '../analytics-filter.service';

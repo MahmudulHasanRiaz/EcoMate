@@ -2,8 +2,12 @@ import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
 import { DATABASE_SERVICE } from '../../database/database.module';
 installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
-import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
+
 import { PurchasesService } from '../purchases.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { StockService } from '../../stock/stock.service';

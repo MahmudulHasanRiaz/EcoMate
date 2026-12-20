@@ -11,7 +11,9 @@ import {
   type ClosureKey,
 } from '../database/flags';
 import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
-import { CheckoutLeadsDrizzleRepository } from './checkout-leads-drizzle.repository';
+import {
+  CheckoutLeadsDrizzleRepository,
+} from './checkout-leads-drizzle.repository';
 import {
   CheckoutLeadsConvertDrizzleRepository,
   selectCheckoutLeadsConvert,
@@ -24,7 +26,8 @@ import {
   Optional,
   Inject,
 } from '@nestjs/common';
-import { PaymentStatus, Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
+import { PaymentStatus } from '../database/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 import { CustomersService } from '../customers/customers.service';
 import { CustomerAddressService } from '../customers/customer-address.service';
@@ -39,7 +42,9 @@ import { ConvertOrderDto } from './dto/convert-order.dto';
 import { recognitionPatchFromTimeline } from '../orders/recognition-dates';
 
 import { dhakaDateParts } from '../common/utils/dhaka-time';
-import { buildOrderAttributionSnapshot } from '../orders/order-attribution-snapshot';
+import {
+  buildOrderAttributionSnapshot,
+} from '../orders/order-attribution-snapshot';
 
 import { PaymentJournalService } from '../accounting/payment-journal.service';
 import { OrdersService } from '../orders/orders.service';

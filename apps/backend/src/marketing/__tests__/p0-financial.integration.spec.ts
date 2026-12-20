@@ -7,7 +7,8 @@
  *
  * Usage: npx jest --config jest.config.ts src/marketing/__tests__/p0-financial.integration.spec.ts
  */
-import { PrismaClient, AccountType } from '@prisma/client';
+import { PrismaClient } from '@prisma/client';
+import { AccountType } from '../../database/shared-types';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { Pool } from 'pg';
 

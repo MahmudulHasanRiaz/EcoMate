@@ -9,7 +9,7 @@ installTenantContext();
  */
 import { validate } from 'class-validator';
 import { plainToInstance } from 'class-transformer';
-import { PaymentStatus } from '@prisma/client';
+import { PaymentStatus } from '../../database/shared-types';
 import {
   AnalyticsFilterDto,
   ANALYTICS_FILTER_FIELDS,

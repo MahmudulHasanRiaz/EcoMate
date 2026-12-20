@@ -5,8 +5,10 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { NotFoundException } from '@nestjs/common';
 import { CommissionsService } from '../commissions.service';
 import { PrismaService } from '../../prisma/prisma.service';
-import { CompensationExpenseService } from '../../expenses/compensation-expense.service';
-import { Prisma } from '@prisma/client';
+import {
+  CompensationExpenseService,
+} from '../../expenses/compensation-expense.service';
+
 
 describe('CommissionsService', () => {
   let service: CommissionsService;

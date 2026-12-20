@@ -1,11 +1,16 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import type { InputJsonValue } from '../database/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
-import { CompensationExpenseService } from '../expenses/compensation-expense.service';
+import {
+  CompensationExpenseService,
+} from '../expenses/compensation-expense.service';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
-import { commissionsEngineDrizzle } from './commission-engine-drizzle.repository';
+import {
+  commissionsEngineDrizzle,
+} from './commission-engine-drizzle.repository';
 import {
   calculateCommission,
   periodKeyFor,
@@ -25,7 +30,7 @@ export interface RecordTransitionInput {
   /** UserProfile.id of the acting user. Use SYSTEM_ACTOR_USER_ID for automation. */
   actorUserId: string | null;
   note?: string | null;
-  metadata?: Prisma.InputJsonValue;
+  metadata?: InputJsonValue;
   /** When the transition happened. Defaults to now. */
   occurredAt?: Date;
   /** Supply to make a retried submit a no-op instead of a second transition. */
@@ -281,7 +286,7 @@ export class CommissionEngineService {
       actorType: string;
       idempotencyKey: string | null;
       note: string | null;
-      metadata?: Prisma.InputJsonValue;
+      metadata?: InputJsonValue;
       occurredAt: Date;
     },
   ): Promise<{ id: string; isFirstForStatus: boolean; actorUserId: string | null; actorEmployeeId: string | null }> {
@@ -315,7 +320,7 @@ export class CommissionEngineService {
           isFirstForStatus,
           idempotencyKey: row.idempotencyKey,
           note: row.note,
-          metadata: (row.metadata ?? {}) as Prisma.InputJsonValue,
+          metadata: (row.metadata ?? {}) as InputJsonValue,
           occurredAt: row.occurredAt,
         },
         select: { id: true, isFirstForStatus: true },

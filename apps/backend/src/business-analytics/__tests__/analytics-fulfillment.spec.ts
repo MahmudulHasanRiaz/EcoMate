@@ -7,7 +7,7 @@ installTenantContext();
  * COD collection is never inferred from Order.total or any order field
  * (behavioural guard); courierCost stays present for COD; R11 leak guard.
  */
-import { PaymentStatus } from '@prisma/client';
+import { PaymentStatus } from '../../database/shared-types';
 import { Test } from '@nestjs/testing';
 import {
   computeFulfillment,

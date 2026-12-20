@@ -7,7 +7,7 @@ import {
   IsIn,
   IsEnum,
 } from 'class-validator';
-import { SalesChannelV2, AcquisitionType } from '@prisma/client';
+import { SalesChannelV2, AcquisitionType } from '../../database/shared-types';
 
 class ConvertItemDto {
   @IsOptional() @IsString() productId?: string;

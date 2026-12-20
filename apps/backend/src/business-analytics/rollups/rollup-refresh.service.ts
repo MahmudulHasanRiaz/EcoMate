@@ -56,7 +56,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { PaymentStatus } from '@prisma/client';
+import { PaymentStatus } from '../../database/shared-types';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AnalyticsFulfillmentService } from '../analytics-fulfillment.service';
 import { TenantRegistryService } from '../../tenancy/tenant-registry.service';
@@ -77,7 +77,10 @@ import {
   selectBusinessAnalyticsRollupCoverage,
 } from '../business-analytics-drizzle.repository';
 import { schedulersEnabled } from '../../common/worker-mode';
-import { SHADOW_COMPARE, type ShadowCompareService } from '../../database/shadow';
+import {
+  SHADOW_COMPARE,
+  type ShadowCompareService,
+} from '../../database/shadow';
 import { LEGACY_CHANNEL_TO_V2 } from '../../sales-channel/legacy-channel-map';
 import { UnavailableSettlementSource } from '../settlement-source';
 import { RECEIVED_RETURN_STATUSES } from '../../common/finance/return-impact';

@@ -18,16 +18,23 @@ import { CourierWebhookService } from './courier-webhook.service';
 import { WebhookAttemptService } from './webhook-attempt.service';
 import { Public } from '../common/decorators/public.decorator';
 import { PrismaService } from '../prisma/prisma.service';
-import { WebhookAttemptOutcome, WebhookAttemptStage } from '@prisma/client';
+import {
+  WebhookAttemptOutcome,
+  WebhookAttemptStage,
+} from '../database/shared-types';
 import type { FastifyRequest, FastifyReply } from 'fastify';
-import { SteadfastCredentialSetsService } from './steadfast-credential-sets.service';
+import {
+  SteadfastCredentialSetsService,
+} from './steadfast-credential-sets.service';
 import { CourierAccountsService } from './courier-accounts.service';
 import {
   timingSafeEqualText,
   verifyRawHmacSha256Hex,
 } from './webhook-verifier';
 import { redactSecrets } from './courier-manager.service';
-import { inboundCorrelationId } from '../common/middleware/correlation-id.middleware';
+import {
+  inboundCorrelationId,
+} from '../common/middleware/correlation-id.middleware';
 import { clientIpFromRequest } from '../common/client-ip';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';

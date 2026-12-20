@@ -7,6 +7,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import type { InputJsonValue } from '../database/shared-types';
 import * as net from 'net';
 import { PrismaService } from '../prisma/prisma.service';
 import { EncryptionService } from '../common/utils/encryption';
@@ -19,7 +20,9 @@ import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
-import { AttendanceDevicesDrizzleRepository } from './attendance-devices-drizzle.repository';
+import {
+  AttendanceDevicesDrizzleRepository,
+} from './attendance-devices-drizzle.repository';
 import {
   AttendanceDeviceCredentialPresenceDrizzleRepository,
   selectAttendanceDeviceCredentialPresence,
@@ -823,7 +826,7 @@ export class AttendanceDevicesService {
           employeeId,
           eventType: event.eventType as any,
           occurredAt: event.occurredAt,
-          rawPayload: rawPayload as Prisma.InputJsonValue | undefined,
+          rawPayload: rawPayload as InputJsonValue | undefined,
           idempotencyKey,
           status,
         },

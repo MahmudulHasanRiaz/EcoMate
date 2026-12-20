@@ -7,7 +7,7 @@ import {
   IsDateString,
   Min,
 } from 'class-validator';
-import { DeductionType } from '@prisma/client';
+import { DeductionType } from '../../database/shared-types';
 
 export class CreateDeductionDto {
   @IsString()

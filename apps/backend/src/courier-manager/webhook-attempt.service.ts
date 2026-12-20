@@ -1,6 +1,13 @@
 import { runPerTenant } from '../tenancy/tenant-job';
 import { TenantRegistryService } from '../tenancy/tenant-registry.service';
-import { Injectable, Optional, Logger, OnModuleInit, OnModuleDestroy, Inject } from '@nestjs/common';
+import {
+  Injectable,
+  Optional,
+  Logger,
+  OnModuleInit,
+  OnModuleDestroy,
+  Inject,
+} from '@nestjs/common';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
@@ -10,7 +17,10 @@ import {
 } from './courier-manager-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
 import { schedulersEnabled } from '../common/worker-mode';
-import { WebhookAttemptOutcome, WebhookAttemptStage } from '@prisma/client';
+import {
+  WebhookAttemptOutcome,
+  WebhookAttemptStage,
+} from '../database/shared-types';
 
 const RETENTION_DAYS = 30;
 const MAX_RECENT_ATTEMPTS = 50;

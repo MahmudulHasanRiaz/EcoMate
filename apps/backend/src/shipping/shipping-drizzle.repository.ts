@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { ConflictException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import type { JsonValue } from '../database/shared-types';
 import type { DatabaseService } from '../database/database.service';
 
 /**
@@ -95,7 +96,7 @@ export interface ShippingZoneGroupRow {
   label: string | null;
   type: string;
   amount: Prisma.Decimal | null;
-  districts: Prisma.JsonValue;
+  districts: JsonValue;
   isActive: boolean;
   createdAt: Date;
   updatedAt: Date;
@@ -183,7 +184,7 @@ export function mapShippingZoneGroupRow(
     type: row.type as string,
     amount: row.amount == null ? null : toPrismaDecimal(row.amount),
     // JSONB: pg returns the parsed JSON value, same as Prisma's Json.
-    districts: row.districts as Prisma.JsonValue,
+    districts: row.districts as JsonValue,
     isActive: row.isActive as boolean,
     createdAt: toDate(row.createdAt),
     updatedAt: toDate(row.updatedAt),

@@ -7,14 +7,19 @@ import {
   Optional,
   Inject,
 } from '@nestjs/common';
-import type { LaneDPinnedClient } from '../common/lane-d-pinned-drizzle.repository';
+import type {
+  LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
-import { Prisma, ReferenceEntity } from '@prisma/client';
+import { Prisma } from '@prisma/client';
+import { ReferenceEntity } from '../database/shared-types';
 import { CacheService } from '../cache/cache.service';
 import { CostingLotService } from './costing-lot.service';
 // Value import (not `import type`): Nest needs the runtime token for DI.
 // Acyclic: the stock-status module never imports the stock module.
-import { StockStatusSyncService } from '../stores/sync/stock-status-sync.service';
+import {
+  StockStatusSyncService,
+} from '../stores/sync/stock-status-sync.service';
 import { TenantEventsService } from '../realtime/tenant-events.service';
 import { publishTenantTopics } from '../realtime/publish-tenant-topic';
 import { DATABASE_SERVICE } from '../database/database.module';

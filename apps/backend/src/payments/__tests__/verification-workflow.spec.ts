@@ -8,7 +8,7 @@ import {
   ExecutionContext,
   ForbiddenException,
 } from '@nestjs/common';
-import { PaymentStatus } from '@prisma/client';
+import { PaymentStatus } from '../../database/shared-types';
 import { REQUIRES_FEATURE_KEY } from '@ecomate/feature-flags';
 import { ROLES_KEY } from '../../common/decorators/roles.decorator';
 import {
@@ -26,26 +26,46 @@ import { PaymentsService } from '../payments.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { OrdersController } from '../../orders/orders.controller';
 import { OrdersService } from '../../orders/orders.service';
-import { TrackingCaptureService } from '../../tracking/tracking-capture.service';
-import { TrackingSettingsService } from '../../tracking/tracking-settings.service';
-import { TrackingContextService } from '../../tracking/tracking-context.service';
+import {
+  TrackingCaptureService,
+} from '../../tracking/tracking-capture.service';
+import {
+  TrackingSettingsService,
+} from '../../tracking/tracking-settings.service';
+import {
+  TrackingContextService,
+} from '../../tracking/tracking-context.service';
 import { CustomersService } from '../../customers/customers.service';
-import { CustomerAddressService } from '../../customers/customer-address.service';
+import {
+  CustomerAddressService,
+} from '../../customers/customer-address.service';
 import { SalesChannelService } from '../../sales-channel/sales-channel.service';
 import { OrdersEventService } from '../../orders/orders-event.service';
 import { StockService } from '../../stock/stock.service';
 import { StockRouterService } from '../../stock/stock-router.service';
-import { BlockedEntriesService } from '../../blocked-entries/blocked-entries.service';
+import {
+  BlockedEntriesService,
+} from '../../blocked-entries/blocked-entries.service';
 import { SecurityService } from '../../security/security.service';
 import { CouponsService } from '../../coupons/coupons.service';
-import { ManagedStockLedgerService } from '../../inventory/managed-stock-ledger.service';
+import {
+  ManagedStockLedgerService,
+} from '../../inventory/managed-stock-ledger.service';
 import { CostingLotService } from '../../stock/costing-lot.service';
-import { CancelReturnStockService } from '../../stock/cancel-return-stock.service';
-import { CustomizationService } from '../../customization/customization.service';
-import { OrderStockDeductService } from '../../stock/order-stock-deduct.service';
+import {
+  CancelReturnStockService,
+} from '../../stock/cancel-return-stock.service';
+import {
+  CustomizationService,
+} from '../../customization/customization.service';
+import {
+  OrderStockDeductService,
+} from '../../stock/order-stock-deduct.service';
 import { OrderEditLockService } from '../../orders/order-edit-lock.service';
 import { CommissionsService } from '../../commissions/commissions.service';
-import { TrackingEligibilityGate } from '../../tracking/tracking-eligibility-gate';
+import {
+  TrackingEligibilityGate,
+} from '../../tracking/tracking-eligibility-gate';
 
 /**
  * Task 6 — verification workflow: S1 routing pins live in

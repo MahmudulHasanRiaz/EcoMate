@@ -7,7 +7,7 @@ import {
   IsDateString,
   Min,
 } from 'class-validator';
-import { EarningType } from '@prisma/client';
+import { EarningType } from '../../database/shared-types';
 
 export class CreateEarningDto {
   @IsString()

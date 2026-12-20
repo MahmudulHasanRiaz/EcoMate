@@ -1,7 +1,16 @@
 import { tenantCompound } from '../tenancy/tenant-context';
-import { Injectable, Logger, Inject, forwardRef, BadRequestException, NotFoundException, Optional } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  Inject,
+  forwardRef,
+  BadRequestException,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { Prisma } from '@prisma/client';
+import type { InputJsonValue } from '../database/shared-types';
 import { OrdersService } from '../orders/orders.service';
 import {
   recognitionPatchFromTimeline,
@@ -10,7 +19,10 @@ import {
 import { CourierManagerService } from './courier-manager.service';
 import { CancelReturnStockService } from '../stock/cancel-return-stock.service';
 import { CodMismatchService } from '../cod-mismatch/cod-mismatch.service';
-import { mapCourierReturnSignal, mapSteadfastReturnStatus } from './courier-status-mapper';
+import {
+  mapCourierReturnSignal,
+  mapSteadfastReturnStatus,
+} from './courier-status-mapper';
 import { normalizeInvoiceForCompare } from './courier-settle-guard';
 import { impliesPickup } from '../dispatch/dispatch-timestamps';
 import { ReturnsService } from '../returns/returns.service';
@@ -1556,7 +1568,7 @@ export class CourierWebhookService {
     await this.pinnedDb().order.update({
       where: { id: orderId },
       data: {
-        timeline: timeline as Prisma.InputJsonValue,
+        timeline: timeline as InputJsonValue,
         // Chunk 1, Piece A: most entries here carry courier-code statuses
         // ('DELIVERED', 'PICKED_UP', ...) that the contract does NOT match
         // (it matches canonical 'Delivered' only) — the patch is {} for

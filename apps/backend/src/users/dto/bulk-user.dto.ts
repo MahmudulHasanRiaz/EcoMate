@@ -1,5 +1,11 @@
-import { IsArray, IsString, IsEnum, IsOptional, IsObject } from 'class-validator';
-import { UserRole, UserStatus } from '@prisma/client';
+import {
+  IsArray,
+  IsString,
+  IsEnum,
+  IsOptional,
+  IsObject,
+} from 'class-validator';
+import { UserRole, UserStatus } from '../../database/shared-types';
 
 export class BulkDeleteUsersDto {
   @IsArray()

@@ -5,7 +5,7 @@ import {
   IsEnum,
   IsBoolean,
 } from 'class-validator';
-import { AccountType } from '@prisma/client';
+import { AccountType } from '../../database/shared-types';
 
 export class CreateAccountDto {
   @IsString()

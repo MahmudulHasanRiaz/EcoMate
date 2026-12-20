@@ -14,7 +14,7 @@ import {
 
 import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 
-import type { CourierSettlementActivityAction } from '@prisma/client';
+import { type CourierSettlementActivityAction } from '../database/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 
 export interface ActivityInput {

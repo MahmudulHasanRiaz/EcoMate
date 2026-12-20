@@ -1,4 +1,10 @@
-import { Injectable, NotFoundException, BadRequestException, Optional, Inject } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+  Optional,
+  Inject,
+} from '@nestjs/common';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
@@ -13,10 +19,12 @@ import {
   type PayslipSummaryRaw,
 } from './payroll-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
-import { CompensationExpenseService } from '../expenses/compensation-expense.service';
+import {
+  CompensationExpenseService,
+} from '../expenses/compensation-expense.service';
 import { SetSalaryStructureDto } from './dto/set-salary-structure.dto';
 import { toDhakaDateOnly } from '../common/utils/dhaka-time';
-import { PayslipStatus } from '@prisma/client';
+import { PayslipStatus } from '../database/shared-types';
 import { loadProfileDisplays } from '../common/identity/profile-display';
 import {
   laneDPinned,

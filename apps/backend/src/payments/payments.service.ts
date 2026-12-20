@@ -1,11 +1,24 @@
-import { Inject, Injectable, NotFoundException, ForbiddenException, ConflictException, Optional } from '@nestjs/common';
+import {
+  Inject,
+  Injectable,
+  NotFoundException,
+  ForbiddenException,
+  ConflictException,
+  Optional,
+} from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { PaymentStatus } from '@prisma/client';
+import { PaymentStatus } from '../database/shared-types';
 import { CreatePaymentDto, VerifyPaymentDto } from '../orders/dto/order.dto';
 import { CacheService } from '../cache/cache.service';
 import { CodMismatchService } from '../cod-mismatch/cod-mismatch.service';
-import { CustomerCreditService } from '../customer-credit/customer-credit.service';
-import { PAYMENT_SETTING_KEYS, PaymentSettings, parsePaymentSettings } from './payment-settings';
+import {
+  CustomerCreditService,
+} from '../customer-credit/customer-credit.service';
+import {
+  PAYMENT_SETTING_KEYS,
+  PaymentSettings,
+  parsePaymentSettings,
+} from './payment-settings';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import {

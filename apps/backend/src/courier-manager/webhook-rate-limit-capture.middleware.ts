@@ -1,9 +1,20 @@
-import { Injectable, Logger, NestMiddleware, Inject, Optional } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  NestMiddleware,
+  Inject,
+  Optional,
+} from '@nestjs/common';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
-import { inboundCorrelationId } from '../common/middleware/correlation-id.middleware';
-import { WebhookAttemptOutcome, WebhookAttemptStage } from '@prisma/client';
+import {
+  inboundCorrelationId,
+} from '../common/middleware/correlation-id.middleware';
+import {
+  WebhookAttemptOutcome,
+  WebhookAttemptStage,
+} from '../database/shared-types';
 import { resolveClientIp } from '../common/client-ip';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';

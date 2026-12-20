@@ -7,7 +7,7 @@ import {
   IsArray,
   IsIn,
 } from 'class-validator';
-import { UserRole } from '@prisma/client';
+import { UserRole } from '../../database/shared-types';
 import { MODULE_ACCESS_VALUES } from '../../common/permissions/module-access';
 
 export class CreateUserDto {

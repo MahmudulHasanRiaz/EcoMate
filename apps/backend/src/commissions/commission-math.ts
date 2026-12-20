@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import type { CommissionAmountType } from '@prisma/client';
+import { type CommissionAmountType } from '../database/shared-types';
 import {
   divMoney,
   money,

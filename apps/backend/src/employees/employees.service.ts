@@ -11,14 +11,13 @@ import {
   Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { Prisma, UserPermissionOverride } from '@prisma/client';
 import {
   AttendanceMethod,
   AttendanceModeSetting,
   EmployeeStatus,
-  Prisma,
   EmploymentHistoryField,
-  UserPermissionOverride,
-} from '@prisma/client';
+} from '../database/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   CentralAuthClient,
@@ -32,7 +31,9 @@ import { CreateBankAccountDto } from './dto/create-bank-account.dto';
 import { UpdateBankAccountDto } from './dto/update-bank-account.dto';
 import { toDhakaDateOnly, dhakaDateParts } from '../common/utils/dhaka-time';
 import { assertNoEscalation } from '../common/permissions/no-escalation';
-import { sanitizePermissions } from '../common/permissions/effective-permissions';
+import {
+  sanitizePermissions,
+} from '../common/permissions/effective-permissions';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
