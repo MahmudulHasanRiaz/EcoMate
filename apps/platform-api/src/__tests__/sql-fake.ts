@@ -1169,6 +1169,12 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
     },
     __calls: calls,
     __store: store,
+    __reset: () => {
+      store.clear();
+      calls.length = 0;
+      updatedIds.clear();
+      pool.length = 0;
+    },
     __tx: tx,
   };
   return database;
@@ -1190,6 +1196,7 @@ export function attachSqlFake<T extends object>(prisma: T, audit?: any): T {
     ping: { value: database.ping },
     __sqlCalls: { value: database.__calls },
     __sqlStore: { value: database.__store },
+    __sqlReset: { value: database.__reset },
     __sqlTx: { value: database.__tx },
     __sqlAttached: { value: true },
   });

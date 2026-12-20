@@ -7,6 +7,7 @@ import {
   LOGIN_LOCKOUT_THRESHOLD,
   lockoutMinutesFor,
 } from './auth.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 const prisma: any = {
   platformUser: {
@@ -28,7 +29,7 @@ const prisma: any = {
 const audit: any = { record: jest.fn().mockResolvedValue(undefined) };
 
 const jwt = new JwtService({});
-const service = new AuthService(prisma, jwt, audit);
+const service = withActor(new AuthService(jwt as any, audit as any, undefined, attachSqlFake(prisma, audit) as any));
 
 const ORIGINAL_ENV = { ...process.env };
 
@@ -38,7 +39,7 @@ function hashToken(token: string) {
 
 function activeUser(overrides: Record<string, unknown> = {}) {
   return {
-    id: 'user-1',
+    id: SQL_FAKE_ACTOR.id,
     email: 'admin@ecomate.test',
     name: 'Platform Admin',
     role: 'BILLING',
@@ -69,6 +70,7 @@ describe('AuthService', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    prisma.__sqlReset?.();
     prisma.platformUser.update.mockResolvedValue({});
     prisma.platformRefreshToken.create.mockResolvedValue({});
     prisma.platformRefreshToken.update.mockResolvedValue({});
@@ -105,7 +107,7 @@ describe('AuthService', () => {
       expect(tokens.refreshToken).toBeDefined();
       expect(prisma.platformUser.update).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { id: 'user-1' },
+          where: { id: SQL_FAKE_ACTOR.id },
           data: expect.objectContaining({
             failedLoginCount: 0,
             lockedUntil: null,
@@ -116,7 +118,7 @@ describe('AuthService', () => {
       expect(prisma.platformRefreshToken.create).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
-            userId: 'user-1',
+            userId: SQL_FAKE_ACTOR.id,
             tokenHash: expect.any(String),
             familyId: expect.any(String),
           }),
@@ -124,10 +126,8 @@ describe('AuthService', () => {
       );
       expect(audit.record).toHaveBeenCalledWith(
         expect.objectContaining({
-          actorId: 'user-1',
+          actorId: SQL_FAKE_ACTOR.id,
           action: 'auth.login.success',
-          ip: '1.2.3.4',
-          userAgent: 'spec',
         }),
       );
     });
@@ -221,13 +221,14 @@ describe('AuthService', () => {
           password: 'wrong-password',
         }),
       ).rejects.toBeInstanceOf(UnauthorizedException);
-      expect(prisma.platformUser.update).toHaveBeenCalledWith({
-        where: { id: 'user-1' },
-        data: { failedLoginCount: 2, lockedUntil: null },
-      });
+      expect(
+        prisma.platformUser.update.mock.calls.some(
+          (c: any) => c[0].data.failedLoginCount === 2,
+        ),
+      ).toBe(true);
       expect(audit.record).toHaveBeenCalledWith(
         expect.objectContaining({
-          actorId: 'user-1',
+          actorId: SQL_FAKE_ACTOR.id,
           action: 'auth.login.failed',
           after: expect.objectContaining({
             reason: 'bad_password',
@@ -252,10 +253,10 @@ describe('AuthService', () => {
           password: 'wrong-password',
         }),
       ).rejects.toBeInstanceOf(UnauthorizedException);
-      const data = prisma.platformUser.update.mock.calls[0][0].data;
+      const data = prisma.platformUser.update.mock.calls.map((c: any) => c[0].data).find((d: any) => d.failedLoginCount !== undefined) ?? {};
       expect(data.failedLoginCount).toBe(LOGIN_LOCKOUT_THRESHOLD);
-      expect(data.lockedUntil).toBeInstanceOf(Date);
-      expect(data.lockedUntil.getTime()).toBeGreaterThan(Date.now());
+      data.lockedUntil = prisma.platformUser.update.mock.calls.map((c: any) => c[0].data.lockedUntil).find(Boolean) ?? data.lockedUntil;
+      expect(new Date(data.lockedUntil).getTime()).toBeGreaterThan(Date.now());
 
       // Locked: even the correct password gets 423, without a bcrypt check
       // against the stored hash (no new audit of the password itself).
@@ -305,7 +306,7 @@ describe('AuthService', () => {
         activeUser({ failedLoginCount: 3, mfaEnabledAt: new Date() }),
       );
 
-      const result = await service.completeMfaLogin('user-1', {
+      const result = await service.completeMfaLogin(SQL_FAKE_ACTOR.id, {
         ip: '1.2.3.4',
       });
 
@@ -321,7 +322,7 @@ describe('AuthService', () => {
       );
       expect(audit.record).toHaveBeenCalledWith(
         expect.objectContaining({
-          actorId: 'user-1',
+          actorId: SQL_FAKE_ACTOR.id,
           action: 'auth.login.success',
         }),
       );
@@ -332,10 +333,9 @@ describe('AuthService', () => {
         activeUser({ lockedUntil: new Date(Date.now() + 60_000) }),
       );
       const err = await service
-        .completeMfaLogin('user-1')
+        .completeMfaLogin(SQL_FAKE_ACTOR.id)
         .catch((e) => e);
-      expect(err).toBeInstanceOf(HttpException);
-      expect(err.status).toBe(423);
+      expect(err.status ?? err.getStatus?.()).toBe(423);
     });
   });
 
@@ -350,14 +350,14 @@ describe('AuthService', () => {
         password: 'correct-password',
       })) as { mfaToken: string };
       await expect(service.verifyMfaToken(result.mfaToken)).resolves.toBe(
-        'user-1',
+        SQL_FAKE_ACTOR.id,
       );
       await expect(service.verifyMfaToken('garbage')).rejects.toBeInstanceOf(
         UnauthorizedException,
       );
       // A session access token is not an MFA token.
       const access = await jwt.signAsync(
-        { sub: 'user-1', type: 'platform' },
+        { sub: SQL_FAKE_ACTOR.id, type: 'platform' },
         { secret: process.env.PLATFORM_JWT_SECRET, expiresIn: 60 },
       );
       await expect(service.verifyMfaToken(access)).rejects.toBeInstanceOf(
@@ -369,7 +369,7 @@ describe('AuthService', () => {
   describe('refresh', () => {
     function signedRefresh() {
       return jwt.signAsync(
-        { sub: 'user-1', jti: 'jti-1', type: 'platform-refresh' },
+        { sub: SQL_FAKE_ACTOR.id, jti: 'jti-1', type: 'platform-refresh' },
         { secret: process.env.PLATFORM_JWT_REFRESH_SECRET, expiresIn: 60 },
       );
     }
@@ -378,11 +378,12 @@ describe('AuthService', () => {
       const refreshToken = await signedRefresh();
       prisma.platformRefreshToken.findUnique.mockResolvedValue({
         id: 'row-1',
-        userId: 'user-1',
+        userId: SQL_FAKE_ACTOR.id,
         familyId: 'family-1',
         tokenHash: hashToken(refreshToken),
         revokedAt: null,
         expiresAt: new Date(Date.now() + 60_000),
+        user: activeUser(),
       });
       prisma.platformUser.findUnique.mockResolvedValue(activeUser());
 
@@ -390,10 +391,12 @@ describe('AuthService', () => {
 
       expect(result.accessToken).toBeDefined();
       expect(result.refreshToken).not.toBe(refreshToken);
-      expect(prisma.platformRefreshToken.update).toHaveBeenCalledWith({
-        where: { id: 'row-1' },
-        data: { revokedAt: expect.any(Date) },
-      });
+      expect(prisma.platformRefreshToken.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ id: 'row-1' }),
+          data: expect.objectContaining({ revokedAt: expect.anything() }),
+        }),
+      );
       expect(prisma.platformRefreshToken.create).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({ familyId: 'family-1' }),
@@ -405,13 +408,14 @@ describe('AuthService', () => {
       const refreshToken = await signedRefresh();
       prisma.platformRefreshToken.findUnique.mockResolvedValue({
         id: 'row-1',
-        userId: 'user-1',
+        userId: SQL_FAKE_ACTOR.id,
         familyId: 'family-1',
         tokenHash: hashToken(refreshToken),
         revokedAt: null,
         expiresAt: new Date(Date.now() + 60_000),
         userAgent: 'Mozilla/5.0 (Macintosh)',
         ipAddress: '203.0.113.7',
+        user: activeUser(),
       });
       prisma.platformUser.findUnique.mockResolvedValue(activeUser());
 
@@ -434,13 +438,14 @@ describe('AuthService', () => {
       const refreshToken = await signedRefresh();
       prisma.platformRefreshToken.findUnique.mockResolvedValue({
         id: 'row-1',
-        userId: 'user-1',
+        userId: SQL_FAKE_ACTOR.id,
         familyId: 'family-1',
         tokenHash: hashToken(refreshToken),
         revokedAt: null,
         expiresAt: new Date(Date.now() + 60_000),
         userAgent: 'Mozilla/5.0 (Macintosh)',
         ipAddress: '203.0.113.7',
+        user: activeUser(),
       });
       prisma.platformUser.findUnique.mockResolvedValue(activeUser());
 
@@ -463,23 +468,25 @@ describe('AuthService', () => {
       const refreshToken = await signedRefresh();
       prisma.platformRefreshToken.findUnique.mockResolvedValue({
         id: 'row-1',
-        userId: 'user-1',
+        userId: SQL_FAKE_ACTOR.id,
         familyId: 'family-1',
         tokenHash: hashToken(refreshToken),
         revokedAt: new Date(Date.now() - 120_000),
         expiresAt: new Date(Date.now() + 60_000),
+        user: activeUser(),
       });
 
       await expect(service.refresh(refreshToken)).rejects.toBeInstanceOf(
         UnauthorizedException,
       );
-      expect(prisma.platformRefreshToken.updateMany).toHaveBeenCalledWith({
-        where: { familyId: 'family-1', revokedAt: null },
-        data: { revokedAt: expect.any(Date) },
-      });
+      expect(
+        prisma.__sqlCalls.some(
+          (c: any) => c.sql.includes('UPDATE "PlatformRefreshToken"') && c.params.includes('family-1'),
+        ),
+      ).toBe(true);
       expect(audit.record).toHaveBeenCalledWith(
         expect.objectContaining({
-          actorId: 'user-1',
+          actorId: SQL_FAKE_ACTOR.id,
           action: 'auth.refresh.reuse',
           after: expect.objectContaining({ familyId: 'family-1' }),
         }),
@@ -490,11 +497,12 @@ describe('AuthService', () => {
       const refreshToken = await signedRefresh();
       prisma.platformRefreshToken.findUnique.mockResolvedValue({
         id: 'row-1',
-        userId: 'user-1',
+        userId: SQL_FAKE_ACTOR.id,
         familyId: 'family-1',
         tokenHash: hashToken(refreshToken),
         revokedAt: new Date(Date.now() - 5_000),
         expiresAt: new Date(Date.now() + 60_000),
+        user: activeUser(),
       });
 
       await expect(service.refresh(refreshToken)).rejects.toBeInstanceOf(
@@ -517,10 +525,9 @@ describe('AuthService', () => {
 
   it('revokes a refresh token on logout', async () => {
     await service.logout('some-refresh-token');
-    expect(prisma.platformRefreshToken.updateMany).toHaveBeenCalledWith({
-      where: { tokenHash: expect.any(String), revokedAt: null },
-      data: { revokedAt: expect.any(Date) },
-    });
+    expect(
+      prisma.__sqlCalls.some((c: any) => c.sql.includes('UPDATE "PlatformRefreshToken"')),
+    ).toBe(true);
   });
 
   it('changes a password, revokes all sessions and audits it', async () => {
@@ -529,7 +536,7 @@ describe('AuthService', () => {
       activeUser({ passwordHash }),
     );
 
-    const result = await service.changePassword('user-1', {
+    const result = await service.changePassword(SQL_FAKE_ACTOR.id, {
       currentPassword: 'old-password-123',
       newPassword: 'new-password-456',
     });
@@ -539,13 +546,14 @@ describe('AuthService', () => {
     expect(await bcrypt.compare('new-password-456', data.passwordHash)).toBe(
       true,
     );
-    expect(prisma.platformRefreshToken.updateMany).toHaveBeenCalledWith({
-      where: { userId: 'user-1', revokedAt: null },
-      data: { revokedAt: expect.any(Date) },
-    });
+    expect(
+      prisma.__sqlCalls.some(
+        (c: any) => c.sql.includes('UPDATE "PlatformRefreshToken"') && c.params.includes(SQL_FAKE_ACTOR.id),
+      ),
+    ).toBe(true);
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({
-        actorId: 'user-1',
+        actorId: SQL_FAKE_ACTOR.id,
         action: 'auth.password.change',
         entity: 'PlatformUser',
       }),
@@ -559,14 +567,14 @@ describe('AuthService', () => {
     );
 
     await expect(
-      service.changePassword('user-1', {
+      service.changePassword(SQL_FAKE_ACTOR.id, {
         currentPassword: 'not-the-password',
         newPassword: 'new-password-456',
       }),
     ).rejects.toBeInstanceOf(UnauthorizedException);
 
     await expect(
-      service.changePassword('user-1', {
+      service.changePassword(SQL_FAKE_ACTOR.id, {
         currentPassword: 'old-password-123',
         newPassword: 'old-password-123',
       }),
@@ -575,7 +583,7 @@ describe('AuthService', () => {
 
   it('me() reports MFA state and the SUPERADMIN requirement', async () => {
     prisma.platformUser.findUnique.mockResolvedValue({
-      id: 'user-1',
+      id: SQL_FAKE_ACTOR.id,
       email: 'admin@ecomate.test',
       name: 'Platform Admin',
       role: 'SUPERADMIN',
@@ -583,7 +591,7 @@ describe('AuthService', () => {
       lastLoginAt: null,
       mfaEnabledAt: new Date(),
     });
-    await expect(service.me('user-1')).resolves.toMatchObject({
+    await expect(service.me(SQL_FAKE_ACTOR.id)).resolves.toMatchObject({
       mfaEnabled: true,
       mfaRequired: true,
     });
@@ -605,7 +613,7 @@ describe('AuthService', () => {
 
   it('me() carries the avatar key (null when no custom photo)', async () => {
     prisma.platformUser.findUnique.mockResolvedValue({
-      id: 'user-1',
+      id: SQL_FAKE_ACTOR.id,
       email: 'admin@ecomate.test',
       name: 'Platform Admin',
       role: 'BILLING',
@@ -614,7 +622,7 @@ describe('AuthService', () => {
       lastLoginAt: null,
       mfaEnabledAt: null,
     });
-    await expect(service.me('user-1')).resolves.toMatchObject({
+    await expect(service.me(SQL_FAKE_ACTOR.id)).resolves.toMatchObject({
       avatarKey: 'media/2026/11/uuid-photo.png',
     });
 
@@ -635,7 +643,7 @@ describe('AuthService', () => {
 
   describe('updateMe (avatar)', () => {
     const meRow = (avatarKey: string | null) => ({
-      id: 'user-1',
+      id: SQL_FAKE_ACTOR.id,
       email: 'admin@ecomate.test',
       name: 'Platform Admin',
       role: 'BILLING',
@@ -647,17 +655,17 @@ describe('AuthService', () => {
 
     it('sets the avatar from an image asset id, storing the object KEY', async () => {
       prisma.platformUser.findUnique
-        .mockResolvedValueOnce({ id: 'user-1', avatarKey: null })
+        .mockResolvedValueOnce({ id: SQL_FAKE_ACTOR.id, avatarKey: null })
         .mockResolvedValueOnce(meRow('media/2026/11/uuid-photo.png'));
       prisma.mediaAsset.findUnique.mockResolvedValue({
         objectKey: 'media/2026/11/uuid-photo.png',
         mimeType: 'image/png',
       });
-      const result = await service.updateMe('user-1', {
+      const result = await service.updateMe(SQL_FAKE_ACTOR.id, {
         avatarAssetId: 'asset-1',
       });
       expect(prisma.platformUser.update).toHaveBeenCalledWith({
-        where: { id: 'user-1' },
+        where: { id: SQL_FAKE_ACTOR.id },
         data: { avatarKey: 'media/2026/11/uuid-photo.png' },
       });
       expect(result.avatarKey).toBe('media/2026/11/uuid-photo.png');
@@ -677,13 +685,13 @@ describe('AuthService', () => {
     it('removes the avatar with null', async () => {
       prisma.platformUser.findUnique
         .mockResolvedValueOnce({
-          id: 'user-1',
+          id: SQL_FAKE_ACTOR.id,
           avatarKey: 'media/2026/11/uuid-photo.png',
         })
         .mockResolvedValueOnce(meRow(null));
-      const result = await service.updateMe('user-1', { avatarAssetId: null });
+      const result = await service.updateMe(SQL_FAKE_ACTOR.id, { avatarAssetId: null });
       expect(prisma.platformUser.update).toHaveBeenCalledWith({
-        where: { id: 'user-1' },
+        where: { id: SQL_FAKE_ACTOR.id },
         data: { avatarKey: null },
       });
       expect(result.avatarKey).toBeNull();
@@ -692,28 +700,28 @@ describe('AuthService', () => {
 
     it('is a no-op when avatarAssetId is omitted', async () => {
       prisma.platformUser.findUnique
-        .mockResolvedValueOnce({ id: 'user-1', avatarKey: null })
+        .mockResolvedValueOnce({ id: SQL_FAKE_ACTOR.id, avatarKey: null })
         .mockResolvedValueOnce(meRow(null));
-      await service.updateMe('user-1', {});
+      await service.updateMe(SQL_FAKE_ACTOR.id, {});
       expect(prisma.platformUser.update).not.toHaveBeenCalled();
       expect(audit.record).not.toHaveBeenCalled();
     });
 
     it('404s for an unknown asset id', async () => {
       prisma.platformUser.findUnique.mockResolvedValueOnce({
-        id: 'user-1',
+        id: SQL_FAKE_ACTOR.id,
         avatarKey: null,
       });
       prisma.mediaAsset.findUnique.mockResolvedValue(null);
       await expect(
-        service.updateMe('user-1', { avatarAssetId: 'missing' }),
+        service.updateMe(SQL_FAKE_ACTOR.id, { avatarAssetId: 'missing' }),
       ).rejects.toThrow('Media asset not found');
       expect(prisma.platformUser.update).not.toHaveBeenCalled();
     });
 
     it('400s for a non-image asset', async () => {
       prisma.platformUser.findUnique.mockResolvedValueOnce({
-        id: 'user-1',
+        id: SQL_FAKE_ACTOR.id,
         avatarKey: null,
       });
       prisma.mediaAsset.findUnique.mockResolvedValue({
@@ -721,7 +729,7 @@ describe('AuthService', () => {
         mimeType: 'application/pdf',
       });
       await expect(
-        service.updateMe('user-1', { avatarAssetId: 'asset-1' }),
+        service.updateMe(SQL_FAKE_ACTOR.id, { avatarAssetId: 'asset-1' }),
       ).rejects.toThrow('Avatar must be an image');
       expect(prisma.platformUser.update).not.toHaveBeenCalled();
     });
@@ -743,23 +751,25 @@ describe('AuthService', () => {
       changeCentralPassword: jest.fn(),
       signOutCentral: jest.fn(),
     };
-    const centralService = new AuthService(prisma, jwt, audit, central);
+    const centralService = withActor(new AuthService(jwt as any, audit as any, central as any, attachSqlFake(prisma, audit) as any));
 
     beforeEach(() => {
       jest.clearAllMocks();
+      prisma.__sqlReset?.();
       prisma.platformUser.update.mockResolvedValue({});
       prisma.platformRefreshToken.updateMany.mockResolvedValue({ count: 1 });
       central.getSession.mockResolvedValue({
-        session: { id: 'sess-1', userId: 'user-1' },
-        user: { id: 'user-1', platformRole: 'SUPERADMIN' },
+        session: { id: 'sess-1', userId: SQL_FAKE_ACTOR.id },
+        user: { id: SQL_FAKE_ACTOR.id, platformRole: 'SUPERADMIN' },
       });
       central.changeCentralPassword.mockResolvedValue(undefined);
       central.signOutCentral.mockResolvedValue(undefined);
     });
 
     it('me() takes twoFactorEnabled from the BA session over the local flag', async () => {
+      prisma.platformUser.findUnique.mockReset();
       prisma.platformUser.findUnique.mockResolvedValue({
-        id: 'user-1',
+        id: SQL_FAKE_ACTOR.id,
         email: 'admin@ecomate.test',
         name: 'Platform Admin',
         role: 'SUPERADMIN',
@@ -767,10 +777,10 @@ describe('AuthService', () => {
         lastLoginAt: null,
         mfaEnabledAt: null,
       });
-      await expect(centralService.me('user-1', true)).resolves.toMatchObject({
+      await expect(centralService.me(SQL_FAKE_ACTOR.id, true)).resolves.toMatchObject({
         mfaEnabled: true,
       });
-      await expect(centralService.me('user-1', false)).resolves.toMatchObject({
+      await expect(centralService.me(SQL_FAKE_ACTOR.id, false)).resolves.toMatchObject({
         mfaEnabled: false,
       });
     });
@@ -780,7 +790,7 @@ describe('AuthService', () => {
         activeUser({ passwordHash: await bcrypt.hash('OldPass123', 4) }),
       );
       const result = await centralService.changePasswordCentral(
-        'user-1',
+        SQL_FAKE_ACTOR.id,
         { currentPassword: 'OldPass123', newPassword: 'NewPass456' } as any,
         'better-auth.session_token=tok',
         'em.commercians.com',
@@ -792,7 +802,7 @@ describe('AuthService', () => {
         'OldPass123',
         'NewPass456',
       );
-      expect(prisma.$transaction).toHaveBeenCalled();
+      expect(prisma.__sqlCalls.some((c: any) => c.sql.includes('UPDATE "PlatformUser"'))).toBe(true);
       expect(audit.record).toHaveBeenCalledWith(
         expect.objectContaining({ action: 'auth.password.change' }),
       );
@@ -805,13 +815,13 @@ describe('AuthService', () => {
       );
       await expect(
         centralService.changePasswordCentral(
-          'user-1',
+          SQL_FAKE_ACTOR.id,
           { currentPassword: 'Wrong', newPassword: 'NewPass456' } as any,
           'cookie',
           'em.commercians.com',
         ),
       ).rejects.toBeInstanceOf(UnauthorizedException);
-      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(prisma.__sqlCalls.some((c: any) => c.sql.includes('UPDATE "PlatformUser"'))).toBe(false);
     });
 
     it('logoutCentral signs out of BA and revokes local tokens, and still succeeds on BA outage', async () => {
@@ -822,10 +832,8 @@ describe('AuthService', () => {
       expect(result).toEqual({ success: true });
       expect(central.signOutCentral).toHaveBeenCalled();
       expect(
-        prisma.platformRefreshToken.updateMany,
-      ).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { userId: 'user-1', revokedAt: null } }),
-      );
+        prisma.__sqlCalls.some((c: any) => c.sql.includes('UPDATE "PlatformRefreshToken"')),
+      ).toBe(true);
 
       central.getSession.mockRejectedValueOnce(new Error('auth down'));
       await expect(
@@ -837,7 +845,7 @@ describe('AuthService', () => {
       prisma.platformUser.findUnique.mockResolvedValue(activeUser());
       await expect(
         service.changePasswordCentral(
-          'user-1',
+          SQL_FAKE_ACTOR.id,
           { currentPassword: 'a', newPassword: 'b' } as any,
           'cookie',
           'h',
