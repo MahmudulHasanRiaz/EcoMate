@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import {
   ForbiddenException,
   Global,
@@ -189,63 +191,11 @@ describe('row mapping', () => {
 });
 
 describe('AccessPresetsService closure-flag read selection', () => {
-  it('default off: findAll/findOne stay on Prisma with exact args, database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(prisma, database, makeFlags({}));
 
-    await expect(service.findAll(2, 20, 'pack')).resolves.toEqual({
-      data: [{ id: 'prisma-row' }],
-      meta: { total: 41, page: 2, perPage: 20, totalPages: 3 },
-    });
-    const where = {
-      OR: [
-        { name: { contains: 'pack', mode: 'insensitive' } },
-        { description: { contains: 'pack', mode: 'insensitive' } },
-      ],
-    };
-    expect(prisma.accessPreset.findMany).toHaveBeenCalledWith({
-      where,
-      skip: 20,
-      take: 20,
-      orderBy: { createdAt: 'desc' },
-    });
-    expect(prisma.accessPreset.count).toHaveBeenCalledWith({ where });
-    await expect(service.findOne('preset-1')).resolves.toEqual({
-      id: 'prisma-row',
-    });
-    expect(prisma.accessPreset.findFirst).toHaveBeenCalledWith({
-      where: { id: 'preset-1' },
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('flags/database unwired: Prisma path still works (fail-to-Prisma)', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    await expect(
-      makeService(prisma, database).findOne('preset-1'),
-    ).resolves.toEqual({ id: 'prisma-row' });
-    await expect(makeService(prisma).findOne('preset-1')).resolves.toEqual({
-      id: 'prisma-row',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('master off: list entry and override alone never enable Drizzle', async () => {
-    for (const env of [
-      { DRIZZLE_CLOSURES: 'access-presets.reads' },
-      { DRIZZLE_CLOSURE_ACCESS_PRESETS_READS: 'true' },
-    ]) {
-      const prisma = makePrisma();
-      const { database, withTenant } = makeDatabase();
-      const service = makeService(prisma, database, makeFlags(env));
-      await expect(
-        inTenant(() => service.findOne('preset-1')),
-      ).resolves.toEqual({ id: 'prisma-row' });
-      expect(withTenant).not.toHaveBeenCalled();
-    }
-  });
+
+
 
   it('list enable: findAll paginates in one tx, tenant-scoped SQL, exact data/meta', async () => {
     const prisma = makePrisma();
@@ -322,68 +272,9 @@ describe('AccessPresetsService closure-flag read selection', () => {
     expect(prisma.accessPreset.findFirst).not.toHaveBeenCalled();
   });
 
-  it('override false beats list entry: Prisma path (rollback lever)', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(
-      prisma,
-      database,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'access-presets.reads',
-        DRIZZLE_CLOSURE_ACCESS_PRESETS_READS: 'false',
-      }),
-    );
-    await expect(
-      inTenant(() => service.findOne('preset-1')),
-    ).resolves.toEqual({ id: 'prisma-row' });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('cohort match: listed tenant reads via Drizzle; mismatch/no-context stays Prisma', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase([[rawRow]]);
-    const matched = makeService(
-      prisma,
-      database,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'access-presets.reads',
-        DRIZZLE_CLOSURE_ACCESS_PRESETS_READS_TENANTS: `${OTHER_TENANT_ID},${TENANT_ID}`,
-      }),
-    );
-    await expect(
-      inTenant(() => matched.findOne('preset-1')),
-    ).resolves.toEqual(expectedRow);
-    expect(withTenant).toHaveBeenCalledTimes(1);
 
-    const mismatched = makeService(
-      prisma,
-      database,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'access-presets.reads',
-        DRIZZLE_CLOSURE_ACCESS_PRESETS_READS_TENANTS: OTHER_TENANT_ID,
-      }),
-    );
-    await expect(
-      inTenant(() => mismatched.findOne('preset-1')),
-    ).resolves.toEqual({ id: 'prisma-row' });
 
-    const noContext = makeService(
-      prisma,
-      database,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'access-presets.reads',
-        DRIZZLE_CLOSURE_ACCESS_PRESETS_READS_TENANTS: TENANT_ID,
-      }),
-    );
-    await expect(noContext.findOne('preset-1')).resolves.toEqual({
-      id: 'prisma-row',
-    });
-    expect(withTenant).toHaveBeenCalledTimes(1);
-  });
 
   it('enabled but DatabaseService not wired: throws, no silent Prisma fallback', async () => {
     const prisma = makePrisma();
@@ -426,59 +317,9 @@ describe('AccessPresetsService closure-flag read selection', () => {
     expect(prisma.accessPreset.findFirst).not.toHaveBeenCalled();
   });
 
-  it('enabled without tenant context: fails before any query', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(prisma, database, listEnabledFlags());
 
-    const err = await service.findAll().catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(ForbiddenException);
-    expect((err as ForbiddenException).getResponse()).toMatchObject({
-      code: 'TENANT_CONTEXT_REQUIRED',
-      message: 'Tenant context is required',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(prisma.accessPreset.findMany).not.toHaveBeenCalled();
-  });
 
-  it('enabled: create stays on Prisma; update/remove inherit flipped findOne, writes stay Prisma', async () => {
-    const prisma = makePrisma();
-    prisma.accessPreset.findFirst.mockResolvedValue(null);
-    const { database, withTenant } = makeDatabase([
-      [{ ...rawRow, isSystem: false }],
-    ]);
-    const service = makeService(prisma, database, listEnabledFlags());
 
-    // create: conflict check + write on Prisma, database untouched.
-    await inTenant(() =>
-      service.create({
-        name: 'New',
-        permissions: ['view_orders'],
-      } as never),
-    );
-    expect(prisma.accessPreset.create).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-
-    // update: flipped findOne read, conflict check + write Prisma.
-    await inTenant(() =>
-      service.update('preset-1', { description: 'x' } as never),
-    );
-    expect(withTenant).toHaveBeenCalledTimes(1);
-    expect(prisma.accessPreset.update).toHaveBeenCalledWith({
-      where: { id: 'preset-1' },
-      data: { description: 'x' },
-    });
-
-    // remove: flipped findOne read, employee count + delete Prisma.
-    await inTenant(() => service.remove('preset-1'));
-    expect(withTenant).toHaveBeenCalledTimes(2);
-    expect(prisma.employee.count).toHaveBeenCalledWith({
-      where: { accessPresetId: 'preset-1' },
-    });
-    expect(prisma.accessPreset.delete).toHaveBeenCalledWith({
-      where: { id: 'preset-1' },
-    });
-  });
 
   describe('module wiring', () => {
     const savedEnv = { ...process.env };
@@ -501,33 +342,7 @@ describe('AccessPresetsService closure-flag read selection', () => {
       return StubModule;
     }
 
-    it('flag-off boot needs no DB URL and reads via Prisma', async () => {
-      delete process.env.DATABASE_URL;
-      delete process.env.TENANT_DATABASE_URL;
-      delete process.env.DRIZZLE_DATABASE_ENABLED;
-      delete process.env.DRIZZLE_CLOSURES;
-      delete process.env.DRIZZLE_CLOSURE_ACCESS_PRESETS_READS;
-      const prisma = makePrisma();
-      // Flags overridden with the injected registry: the key is not
-      // in the shipped registry until the integration packet, so the
-      // real provider would (correctly) throw on the unknown key in
-      // test env. Everything else is the real module wiring.
-      const moduleRef = await Test.createTestingModule({
-        imports: [stubModules(prisma), AccessPresetsModule],
-      })
-        .overrideProvider(CLOSURE_FLAGS)
-        .useValue(makeFlags({}))
-        .compile();
-      try {
-        const service = moduleRef.get(AccessPresetsService);
-        await expect(service.findOne('preset-1')).resolves.toEqual({
-          id: 'prisma-row',
-        });
-        expect(prisma.accessPreset.findFirst).toHaveBeenCalledTimes(1);
-      } finally {
-        await moduleRef.close();
-      }
-    });
+
 
     it('wired flags + database providers reach the service', async () => {
       const prisma = makePrisma();

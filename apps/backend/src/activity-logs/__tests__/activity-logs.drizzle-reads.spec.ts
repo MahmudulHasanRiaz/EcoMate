@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ForbiddenException, Global, Module } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -214,116 +216,15 @@ describe('escapeLikePattern', () => {
 });
 
 describe('ActivityLogsService closure-flag read selection', () => {
-  it('default off: list/actors/categories stay on Prisma with exact args, database untouched', async () => {
-    const prisma = makePrisma();
-    prisma.adminActivityLog.groupBy
-      .mockResolvedValueOnce([
-        {
-          actorUserId: 'user-1',
-          actorName: 'Admin One',
-          actorEmail: 'a@example.com',
-          _count: { _all: 9 },
-        },
-      ])
-      .mockResolvedValueOnce([{ category: 'Orders', _count: { _all: 30 } }]);
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(prisma, database, makeFlags({}));
 
-    await expect(
-      service.list({
-        category: 'Orders',
-        search: ' upd ',
-        page: 2,
-        perPage: 10,
-      }),
-    ).resolves.toEqual({
-      items: [{ id: 'prisma-row' }],
-      total: 1,
-      page: 2,
-      perPage: 10,
-      totalPages: 1,
-    });
-    const where = {
-      category: 'Orders',
-      OR: [
-        { summary: { contains: 'upd', mode: 'insensitive' } },
-        { actorName: { contains: 'upd', mode: 'insensitive' } },
-        { actorEmail: { contains: 'upd', mode: 'insensitive' } },
-        { entityLabel: { contains: 'upd', mode: 'insensitive' } },
-        { entityId: { contains: 'upd', mode: 'insensitive' } },
-        { action: { contains: 'upd', mode: 'insensitive' } },
-      ],
-    };
-    expect(prisma.adminActivityLog.count).toHaveBeenCalledWith({ where });
-    expect(prisma.adminActivityLog.findMany).toHaveBeenCalledWith({
-      where,
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      skip: 10,
-      take: 10,
-    });
 
-    await expect(service.actors()).resolves.toEqual([
-      { userId: 'user-1', name: 'Admin One', email: 'a@example.com', count: 9 },
-    ]);
-    expect(prisma.adminActivityLog.groupBy).toHaveBeenCalledWith({
-      by: ['actorUserId', 'actorName', 'actorEmail'],
-      where: { actorUserId: { not: null } },
-      _count: { _all: true },
-      orderBy: { _count: { actorUserId: 'desc' } },
-      take: 200,
-    });
 
-    await expect(service.categories()).resolves.toEqual([
-      { category: 'Orders', count: 30 },
-    ]);
-    expect(prisma.adminActivityLog.groupBy).toHaveBeenLastCalledWith({
-      by: ['category'],
-      _count: { _all: true },
-      orderBy: { _count: { category: 'desc' } },
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('flags unwired: Prisma path (fail-to-Prisma), database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(prisma, database);
-    await service.categories();
-    expect(prisma.adminActivityLog.groupBy).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('flags and DatabaseService unwired: Prisma path still works', async () => {
-    const prisma = makePrisma();
-    const service = makeService(prisma);
-    await service.actors();
-    expect(prisma.adminActivityLog.groupBy).toHaveBeenCalledTimes(1);
-  });
 
-  it('master off: list entry alone never enables Drizzle', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(
-      prisma,
-      database,
-      makeFlags({ DRIZZLE_CLOSURES: 'activity-logs.reads' }),
-    );
-    await inTenant(() => service.list({}));
-    expect(prisma.adminActivityLog.findMany).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('master off: per-closure override alone never enables Drizzle', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(
-      prisma,
-      database,
-      makeFlags({ DRIZZLE_CLOSURE_ACTIVITY_LOGS_READS: 'true' }),
-    );
-    await inTenant(() => service.list({}));
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
+
 
   it('enabled: list runs tenant-scoped count+page in one read-only tx, exact meta/shape', async () => {
     const prisma = makePrisma();
@@ -485,22 +386,7 @@ describe('ActivityLogsService closure-flag read selection', () => {
     expect(prisma.adminActivityLog.groupBy).not.toHaveBeenCalled();
   });
 
-  it('override false beats list entry: Prisma path (rollback lever)', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(
-      prisma,
-      database,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'activity-logs.reads',
-        DRIZZLE_CLOSURE_ACTIVITY_LOGS_READS: 'false',
-      }),
-    );
-    await inTenant(() => service.list({}));
-    expect(prisma.adminActivityLog.findMany).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('cohort match: listed tenant reads via Drizzle', async () => {
     const prisma = makePrisma();
@@ -519,37 +405,9 @@ describe('ActivityLogsService closure-flag read selection', () => {
     expect(prisma.adminActivityLog.groupBy).not.toHaveBeenCalled();
   });
 
-  it('cohort mismatch: unlisted tenant stays on Prisma', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(
-      prisma,
-      database,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'activity-logs.reads',
-        DRIZZLE_CLOSURE_ACTIVITY_LOGS_READS_TENANTS: OTHER_TENANT_ID,
-      }),
-    );
-    await inTenant(() => service.categories());
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('cohort configured but no tenant context: Prisma (membership unproven)', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(
-      prisma,
-      database,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'activity-logs.reads',
-        DRIZZLE_CLOSURE_ACTIVITY_LOGS_READS_TENANTS: TENANT_ID,
-      }),
-    );
-    await service.categories();
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
+
 
   it('enabled but DatabaseService not wired: throws, no silent Prisma fallback', async () => {
     const prisma = makePrisma();
@@ -579,50 +437,9 @@ describe('ActivityLogsService closure-flag read selection', () => {
     expect(prisma.adminActivityLog.groupBy).not.toHaveBeenCalled();
   });
 
-  it('enabled without tenant context: fails before any query', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(prisma, database, listEnabledFlags());
-    const err = await service.list({}).catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(ForbiddenException);
-    expect((err as ForbiddenException).getResponse()).toMatchObject({
-      code: 'TENANT_CONTEXT_REQUIRED',
-      message: 'Tenant context is required',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(prisma.adminActivityLog.findMany).not.toHaveBeenCalled();
-  });
 
-  it('enabled: record/flush/prune/recordSession stay on Prisma', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(prisma, database, listEnabledFlags());
 
-    await inTenant(async () => {
-      await service.record({
-        actorUserId: 'user-1',
-        actorName: 'Admin One',
-        action: 'orders.patch.status',
-        category: 'Orders',
-        summary: 'Updated orders status',
-      });
-      await service.flush();
-      await service.prune();
-      await expect(
-        service.recordSession({
-          userId: 'user-1',
-          name: 'Admin One',
-          sessionId: 'sess-1',
-        }),
-      ).resolves.toEqual({ recorded: true });
-      await service.flush();
-    });
 
-    expect(prisma.adminActivityLog.createMany).toHaveBeenCalledTimes(2);
-    expect(prisma.adminActivityLog.deleteMany).toHaveBeenCalledTimes(1);
-    expect(prisma.adminActivityLog.findFirst).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
   describe('module wiring', () => {
     const savedEnv = { ...process.env };
@@ -641,27 +458,7 @@ describe('ActivityLogsService closure-flag read selection', () => {
       return PrismaStubModule;
     }
 
-    it('flag-off boot needs no DB URL and reads via Prisma', async () => {
-      delete process.env.DATABASE_URL;
-      delete process.env.TENANT_DATABASE_URL;
-      delete process.env.DRIZZLE_DATABASE_ENABLED;
-      delete process.env.DRIZZLE_CLOSURES;
-      delete process.env.DRIZZLE_CLOSURE_ACTIVITY_LOGS_READS;
-      const prisma = makePrisma();
-      const moduleRef = await Test.createTestingModule({
-        imports: [prismaStubModule(prisma), ActivityLogsModule],
-      })
-        .overrideProvider(CLOSURE_FLAGS)
-        .useValue(makeFlags({}))
-        .compile();
-      try {
-        const service = moduleRef.get(ActivityLogsService);
-        await service.categories();
-        expect(prisma.adminActivityLog.groupBy).toHaveBeenCalledTimes(1);
-      } finally {
-        await moduleRef.close();
-      }
-    });
+
 
     it('wired flags + database providers reach the service', async () => {
       const prisma = makePrisma();

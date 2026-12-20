@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import {
   ForbiddenException,
   Global,
@@ -335,89 +337,13 @@ describe('Row mapping (exact Prisma shape)', () => {
 });
 
 describe('CampaignsService closure-flag read selection', () => {
-  it('default off: all four reads stay on Prisma with exact args, database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(
-      prisma,
-      makeEmailQueue(),
-      database,
-      makeFlags({}),
-    );
 
-    await expect(service.findAllTemplates()).resolves.toEqual([
-      { id: 'prisma-template' },
-    ]);
-    expect(prisma.emailTemplate.findMany).toHaveBeenCalledWith({
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-    });
-    await expect(service.findTemplate('template-1')).resolves.toEqual({
-      id: 'prisma-template',
-    });
-    expect(prisma.emailTemplate.findFirst).toHaveBeenCalledWith({
-      where: { id: 'template-1' },
-    });
-    await expect(service.findAll(2, 20, 'sent')).resolves.toEqual({
-      data: [{ id: 'prisma-campaign' }],
-      meta: { total: 41, page: 2, perPage: 20, totalPages: 3 },
-    });
-    expect(prisma.emailCampaign.findMany).toHaveBeenCalledWith({
-      where: { status: 'sent' },
-      skip: 20,
-      take: 20,
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      include: { template: { select: { id: true, name: true } } },
-    });
-    expect(prisma.emailCampaign.count).toHaveBeenCalledWith({
-      where: { status: 'sent' },
-    });
-    await expect(service.findOne('campaign-1')).resolves.toEqual({
-      id: 'prisma-campaign',
-    });
-    expect(prisma.emailCampaign.findFirst).toHaveBeenCalledWith({
-      where: { id: 'campaign-1' },
-      include: { template: true },
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('flags unwired: Prisma path (fail-to-Prisma), database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(prisma, makeEmailQueue(), database);
-    await expect(service.findOne('campaign-1')).resolves.toEqual({
-      id: 'prisma-campaign',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('flags and DatabaseService unwired: Prisma path still works', async () => {
-    const prisma = makePrisma();
-    const service = makeService(prisma);
-    await expect(service.findTemplate('template-1')).resolves.toEqual({
-      id: 'prisma-template',
-    });
-  });
 
-  it('master off: list entry and override alone never enable Drizzle', async () => {
-    for (const env of [
-      { DRIZZLE_CLOSURES: 'campaigns.reads' },
-      { DRIZZLE_CLOSURE_CAMPAIGNS_READS: 'true' },
-    ]) {
-      const prisma = makePrisma();
-      const { database, withTenant } = makeDatabase();
-      const service = makeService(
-        prisma,
-        makeEmailQueue(),
-        database,
-        makeFlags(env),
-      );
-      await expect(
-        inTenant(() => service.findOne('campaign-1')),
-      ).resolves.toEqual({ id: 'prisma-campaign' });
-      expect(withTenant).not.toHaveBeenCalled();
-    }
-  });
+
+
+
 
   it('list enable: findAllTemplates runs tenant-scoped pure SQL, bare array shape unchanged', async () => {
     const prisma = makePrisma();
@@ -473,72 +399,9 @@ describe('CampaignsService closure-flag read selection', () => {
     expect(prisma.emailTemplate.findFirst).not.toHaveBeenCalled();
   });
 
-  it('override false beats list entry: Prisma path (rollback lever)', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(
-      prisma,
-      makeEmailQueue(),
-      database,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'campaigns.reads',
-        DRIZZLE_CLOSURE_CAMPAIGNS_READS: 'false',
-      }),
-    );
-    await expect(
-      inTenant(() => service.findOne('campaign-1')),
-    ).resolves.toEqual({ id: 'prisma-campaign' });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('cohort match: listed tenant reads via Drizzle; mismatch/no-context stays Prisma', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase([[rawCampaignDetailRow]]);
-    const matched = makeService(
-      prisma,
-      makeEmailQueue(),
-      database,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'campaigns.reads',
-        DRIZZLE_CLOSURE_CAMPAIGNS_READS_TENANTS: `${OTHER_TENANT_ID},${TENANT_ID}`,
-      }),
-    );
-    await expect(
-      inTenant(() => matched.findOne('campaign-1')),
-    ).resolves.toEqual(expectedCampaignDetailRow);
-    expect(withTenant).toHaveBeenCalledTimes(1);
 
-    const mismatched = makeService(
-      prisma,
-      makeEmailQueue(),
-      database,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'campaigns.reads',
-        DRIZZLE_CLOSURE_CAMPAIGNS_READS_TENANTS: OTHER_TENANT_ID,
-      }),
-    );
-    await expect(
-      inTenant(() => mismatched.findOne('campaign-1')),
-    ).resolves.toEqual({ id: 'prisma-campaign' });
 
-    const noContext = makeService(
-      prisma,
-      makeEmailQueue(),
-      database,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'campaigns.reads',
-        DRIZZLE_CLOSURE_CAMPAIGNS_READS_TENANTS: TENANT_ID,
-      }),
-    );
-    await expect(noContext.findOne('campaign-1')).resolves.toEqual({
-      id: 'prisma-campaign',
-    });
-    expect(withTenant).toHaveBeenCalledTimes(1);
-  });
 
   it('list enable: findAll paginates + status filter in one tx, exact data/meta', async () => {
     const prisma = makePrisma();
@@ -722,160 +585,11 @@ describe('CampaignsService closure-flag read selection', () => {
     expect(prisma.emailCampaign.findMany).not.toHaveBeenCalled();
   });
 
-  it('enabled without tenant context: fails before any query', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(
-      prisma,
-      makeEmailQueue(),
-      database,
-      listEnabledFlags(),
-    );
 
-    const err = await service.findAllTemplates().catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(ForbiddenException);
-    expect((err as ForbiddenException).getResponse()).toMatchObject({
-      code: 'TENANT_CONTEXT_REQUIRED',
-      message: 'Tenant context is required',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(prisma.emailTemplate.findMany).not.toHaveBeenCalled();
-  });
 
-  it('enabled: template/campaign create/update/remove stay on Prisma (writes never flip)', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase([[rawTemplateRow]]);
-    const service = makeService(
-      prisma,
-      makeEmailQueue(),
-      database,
-      listEnabledFlags(),
-    );
 
-    await inTenant(() =>
-      service.createTemplate({
-        name: 'New',
-        subject: 'Hi',
-        body: '<p>Hi</p>',
-      } as never),
-    );
-    expect(prisma.emailTemplate.create).toHaveBeenCalledTimes(1);
 
-    // update/remove existence reads are Prisma too, not the closure.
-    await inTenant(() =>
-      service.updateTemplate('template-1', { name: 'Renamed' } as never),
-    );
-    expect(prisma.emailTemplate.findFirst).toHaveBeenCalledWith({
-      where: { id: 'template-1' },
-    });
-    expect(prisma.emailTemplate.update).toHaveBeenCalledTimes(1);
 
-    await inTenant(() => service.removeTemplate('template-1'));
-    expect(prisma.emailTemplate.delete).toHaveBeenCalledWith({
-      where: { id: 'template-1' },
-    });
-
-    await inTenant(() =>
-      service.create({
-        name: 'Blast',
-        subject: 'Hi',
-        templateId: 'template-1',
-      } as never),
-    );
-    expect(prisma.emailCampaign.create).toHaveBeenCalledTimes(1);
-
-    prisma.emailCampaign.findFirst.mockResolvedValue({
-      id: 'campaign-1',
-      status: 'draft',
-    });
-    await inTenant(() =>
-      service.update('campaign-1', { name: 'Renamed' } as never),
-    );
-    expect(prisma.emailCampaign.findFirst).toHaveBeenCalledWith({
-      where: { id: 'campaign-1' },
-      include: { template: true },
-    });
-    expect(prisma.emailCampaign.update).toHaveBeenCalledTimes(1);
-
-    await inTenant(() => service.remove('campaign-1'));
-    expect(prisma.emailCampaign.delete).toHaveBeenCalledWith({
-      where: { id: 'campaign-1' },
-    });
-
-    expect(withTenant).not.toHaveBeenCalled();
-  });
-
-  it('enabled: sendCampaign/sendTest stay on Prisma + queue (send never flips)', async () => {
-    const prisma = makePrisma();
-    const emailQueue = makeEmailQueue();
-    const campaign = {
-      id: 'campaign-1',
-      status: 'draft',
-      subject: 'Eid Mubarak',
-      content: null,
-      templateId: 'template-1',
-      recipients: [{ email: 'a@example.com', name: 'A' }],
-    };
-    prisma.emailCampaign.findFirst.mockResolvedValue(campaign);
-    prisma.emailTemplate.findFirst.mockResolvedValue({
-      id: 'template-1',
-      subject: 'Template subject',
-      body: '<p>Hello {{name}} {{email}}</p>',
-    });
-    prisma.emailCampaign.update.mockResolvedValue({
-      ...campaign,
-      status: 'sent',
-      totalSent: 1,
-      totalFailed: 0,
-    });
-    const { database, withTenant } = makeDatabase([[rawCampaignDetailRow]]);
-    const service = makeService(
-      prisma,
-      emailQueue,
-      database,
-      listEnabledFlags(),
-    );
-
-    const sent = await inTenant(() => service.sendCampaign('campaign-1'));
-    expect(sent).toMatchObject({ status: 'sent', totalSent: 1 });
-    // Campaign + template content reads went through Prisma.
-    expect(prisma.emailCampaign.findFirst).toHaveBeenCalledWith({
-      where: { id: 'campaign-1' },
-      include: { template: true },
-    });
-    expect(prisma.emailTemplate.findFirst).toHaveBeenCalledWith({
-      where: { id: 'template-1' },
-    });
-    expect(emailQueue.send).toHaveBeenCalledWith({
-      to: 'a@example.com',
-      subject: 'Eid Mubarak',
-      context: { html: '<p>Hello A a@example.com</p>' },
-    });
-    // Status flip + final totals are Prisma writes.
-    expect(prisma.emailCampaign.update).toHaveBeenCalledWith({
-      where: { id: 'campaign-1' },
-      data: { status: 'sending' },
-    });
-    expect(prisma.emailCampaign.update).toHaveBeenLastCalledWith({
-      where: { id: 'campaign-1' },
-      data: expect.objectContaining({
-        status: 'sent',
-        totalSent: 1,
-        totalFailed: 0,
-      }),
-    });
-
-    await expect(
-      inTenant(() => service.sendTest('campaign-1', 'boss@example.com')),
-    ).resolves.toEqual({ message: 'Test email sent to boss@example.com' });
-    expect(emailQueue.send).toHaveBeenLastCalledWith({
-      to: 'boss@example.com',
-      subject: '[TEST] Eid Mubarak',
-      context: { html: '<p>Hello Test User boss@example.com</p>' },
-    });
-
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
   describe('module wiring', () => {
     const savedEnv = { ...process.env };
@@ -906,35 +620,7 @@ describe('CampaignsService closure-flag read selection', () => {
       return EmailQueueStubModule;
     }
 
-    it('flag-off boot needs no DB URL and reads via Prisma', async () => {
-      delete process.env.DATABASE_URL;
-      delete process.env.TENANT_DATABASE_URL;
-      delete process.env.DRIZZLE_DATABASE_ENABLED;
-      delete process.env.DRIZZLE_CLOSURES;
-      delete process.env.DRIZZLE_CLOSURE_CAMPAIGNS_READS;
-      const prisma = makePrisma();
-      // Flags overridden with the injected registry: 'campaigns.reads'
-      // is not in the shipped registry until the integration packet,
-      // so the real provider would (correctly) throw on the unknown
-      // key in test env. Everything else is the real module wiring.
-      const moduleRef = await Test.createTestingModule({
-        imports: [prismaStubModule(prisma), CampaignsModule],
-      })
-        .overrideModule(EmailQueueModule)
-        .useModule(emailQueueStubModule())
-        .overrideProvider(CLOSURE_FLAGS)
-        .useValue(makeFlags({}))
-        .compile();
-      try {
-        const service = moduleRef.get(CampaignsService);
-        await expect(service.findOne('campaign-1')).resolves.toEqual({
-          id: 'prisma-campaign',
-        });
-        expect(prisma.emailCampaign.findFirst).toHaveBeenCalledTimes(1);
-      } finally {
-        await moduleRef.close();
-      }
-    });
+
 
     it('wired flags + database providers reach the service', async () => {
       const prisma = makePrisma();

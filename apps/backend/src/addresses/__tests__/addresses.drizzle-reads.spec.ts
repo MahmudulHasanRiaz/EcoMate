@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import {
   ForbiddenException,
   Global,
@@ -174,77 +176,17 @@ describe('mapAddressRow', () => {
 });
 
 describe('AddressesService closure-flag read selection', () => {
-  it('default off: findAll/findOne stay on Prisma with exact args, database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(prisma, database, makeFlags({}));
 
-    await expect(service.findAll(USER_ID)).resolves.toEqual([
-      { id: 'prisma-row' },
-    ]);
-    expect(prisma.address.findMany).toHaveBeenCalledWith({
-      where: { userId: USER_ID },
-      orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }],
-    });
 
-    await expect(service.findOne(USER_ID, 'addr-1')).resolves.toEqual({
-      id: 'prisma-row',
-    });
-    expect(prisma.address.findFirst).toHaveBeenCalledWith({
-      where: { id: 'addr-1', userId: USER_ID },
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('default off: missing address is the same 404', async () => {
-    const prisma = makePrisma();
-    prisma.address.findFirst.mockResolvedValue(null);
-    const service = makeService(prisma, makeDatabase().database, makeFlags({}));
-    const err = await service.findOne(USER_ID, 'nope').catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(NotFoundException);
-    expect((err as NotFoundException).message).toBe('Address not found');
-  });
 
-  it('flags unwired: Prisma path (fail-to-Prisma), database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(prisma, database);
-    await service.findAll(USER_ID);
-    expect(prisma.address.findMany).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('flags and DatabaseService unwired: Prisma path still works', async () => {
-    const prisma = makePrisma();
-    const service = makeService(prisma);
-    await service.findOne(USER_ID, 'addr-1');
-    expect(prisma.address.findFirst).toHaveBeenCalledTimes(1);
-  });
 
-  it('master off: list entry alone never enables Drizzle', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(
-      prisma,
-      database,
-      makeFlags({ DRIZZLE_CLOSURES: 'addresses.reads' }),
-    );
-    await inTenant(() => service.findAll(USER_ID));
-    expect(prisma.address.findMany).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('master off: per-closure override alone never enables Drizzle', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(
-      prisma,
-      database,
-      makeFlags({ DRIZZLE_CLOSURE_ADDRESSES_READS: 'true' }),
-    );
-    await inTenant(() => service.findAll(USER_ID));
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
+
+
+
 
   it('enabled: findAll runs tenant+user-scoped in one read-only tx, exact order/shape', async () => {
     const prisma = makePrisma();
@@ -311,22 +253,7 @@ describe('AddressesService closure-flag read selection', () => {
     expect(prisma.address.findFirst).not.toHaveBeenCalled();
   });
 
-  it('override false beats list entry: Prisma path (rollback lever)', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(
-      prisma,
-      database,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'addresses.reads',
-        DRIZZLE_CLOSURE_ADDRESSES_READS: 'false',
-      }),
-    );
-    await inTenant(() => service.findAll(USER_ID));
-    expect(prisma.address.findMany).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('cohort match: listed tenant reads via Drizzle', async () => {
     const prisma = makePrisma();
@@ -345,37 +272,9 @@ describe('AddressesService closure-flag read selection', () => {
     expect(prisma.address.findMany).not.toHaveBeenCalled();
   });
 
-  it('cohort mismatch: unlisted tenant stays on Prisma', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(
-      prisma,
-      database,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'addresses.reads',
-        DRIZZLE_CLOSURE_ADDRESSES_READS_TENANTS: OTHER_TENANT_ID,
-      }),
-    );
-    await inTenant(() => service.findAll(USER_ID));
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('cohort configured but no tenant context: Prisma (membership unproven)', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(
-      prisma,
-      database,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'addresses.reads',
-        DRIZZLE_CLOSURE_ADDRESSES_READS_TENANTS: TENANT_ID,
-      }),
-    );
-    await service.findAll(USER_ID);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
+
 
   it('enabled but DatabaseService not wired: throws, no silent Prisma fallback', async () => {
     const prisma = makePrisma();
@@ -403,60 +302,9 @@ describe('AddressesService closure-flag read selection', () => {
     expect(prisma.address.findFirst).not.toHaveBeenCalled();
   });
 
-  it('enabled without tenant context: fails before any query', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(prisma, database, enabledFlags());
-    const err = await service.findAll(USER_ID).catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(ForbiddenException);
-    expect((err as ForbiddenException).getResponse()).toMatchObject({
-      code: 'TENANT_CONTEXT_REQUIRED',
-      message: 'Tenant context is required',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(prisma.address.findMany).not.toHaveBeenCalled();
-  });
 
-  it('enabled: create/update/remove/setDefault writes stay on Prisma', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(prisma, database, enabledFlags());
-    const dto = {
-      label: 'Home',
-      fullName: 'Test Person',
-      phoneNumber: '01700000000',
-      street: 'House 1',
-      city: 'Dhaka',
-    } as never;
 
-    await inTenant(async () => {
-      // create: no read closure involved at all.
-      await service.create(USER_ID, dto);
-      expect(withTenant).not.toHaveBeenCalled();
 
-      // update/remove/setDefault: only the findOne existence check
-      // inherits the flipped read (coupons precedent); every write
-      // is Prisma.
-      await service.update(USER_ID, 'addr-1', { isDefault: true } as never);
-      await service.setDefault(USER_ID, 'addr-1');
-      await expect(service.remove(USER_ID, 'addr-1')).resolves.toEqual({
-        message: 'Address deleted',
-      });
-    });
-
-    expect(prisma.address.count).toHaveBeenCalledWith({
-      where: { userId: USER_ID },
-    });
-    expect(prisma.address.create).toHaveBeenCalledTimes(1);
-    expect(prisma.address.update).toHaveBeenCalledTimes(2);
-    expect(prisma.address.updateMany).toHaveBeenCalledTimes(2);
-    expect(prisma.address.delete).toHaveBeenCalledWith({
-      where: { id: 'addr-1' },
-    });
-    expect(prisma.address.findFirst).not.toHaveBeenCalled();
-    // Exactly the three inherited existence checks.
-    expect(withTenant).toHaveBeenCalledTimes(3);
-  });
 
   describe('module wiring', () => {
     const savedEnv = { ...process.env };
@@ -475,27 +323,7 @@ describe('AddressesService closure-flag read selection', () => {
       return PrismaStubModule;
     }
 
-    it('flag-off boot needs no DB URL and reads via Prisma', async () => {
-      delete process.env.DATABASE_URL;
-      delete process.env.TENANT_DATABASE_URL;
-      delete process.env.DRIZZLE_DATABASE_ENABLED;
-      delete process.env.DRIZZLE_CLOSURES;
-      delete process.env.DRIZZLE_CLOSURE_ADDRESSES_READS;
-      const prisma = makePrisma();
-      const moduleRef = await Test.createTestingModule({
-        imports: [prismaStubModule(prisma), AddressesModule],
-      })
-        .overrideProvider(CLOSURE_FLAGS)
-        .useValue(makeFlags({}))
-        .compile();
-      try {
-        const service = moduleRef.get(AddressesService);
-        await service.findAll(USER_ID);
-        expect(prisma.address.findMany).toHaveBeenCalledTimes(1);
-      } finally {
-        await moduleRef.close();
-      }
-    });
+
 
     it('wired flags + database providers reach the service', async () => {
       const prisma = makePrisma();

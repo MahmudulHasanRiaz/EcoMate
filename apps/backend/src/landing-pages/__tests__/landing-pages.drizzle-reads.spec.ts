@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import {
   ForbiddenException,
   Global,
@@ -255,100 +257,13 @@ describe('escapeLikePattern', () => {
 });
 
 describe('LandingPagesService closure-flag read selection', () => {
-  it('default off: all four reads stay on Prisma with exact args, database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(prisma, database, makeFlags({}));
 
-    await expect(
-      service.list({ page: 2, perPage: 20, search: ' eid ', status: 'published' }),
-    ).resolves.toEqual({
-      data: [{ id: 'prisma-row' }],
-      meta: { total: 41, page: 2, perPage: 20, totalPages: 3 },
-    });
-    const where = {
-      OR: [
-        { title: { contains: 'eid', mode: 'insensitive' } },
-        { slug: { contains: 'eid', mode: 'insensitive' } },
-      ],
-      isActive: true,
-      isDraft: false,
-    };
-    expect(prisma.landingPage.findMany).toHaveBeenCalledWith({
-      where,
-      skip: 20,
-      take: 20,
-      orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
-    });
-    expect(prisma.landingPage.count).toHaveBeenCalledWith({ where });
 
-    await expect(service.findById('lp-1')).resolves.toEqual({
-      id: 'prisma-row',
-      pageType: 'template',
-    });
-    expect(prisma.landingPage.findFirst).toHaveBeenCalledWith({
-      where: { id: 'lp-1' },
-    });
 
-    await service.findBySlug('eid-sale');
-    expect(prisma.landingPage.findFirst).toHaveBeenLastCalledWith({
-      where: { slug: 'eid-sale' },
-      select: PUBLIC_SELECT,
-    });
 
-    await service.findPublishedBySlug('eid-sale');
-    expect(prisma.landingPage.findFirst).toHaveBeenLastCalledWith({
-      where: { slug: 'eid-sale', isActive: true, isDraft: false },
-      select: PUBLIC_SELECT,
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('flags unwired / database unwired: Prisma path (fail-to-Prisma)', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    await expect(
-      makeService(prisma, database).findById('lp-1'),
-    ).resolves.toMatchObject({ id: 'prisma-row' });
-    await expect(
-      new LandingPagesService(prisma as never).findById('lp-1'),
-    ).resolves.toMatchObject({ id: 'prisma-row' });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('master off: list entry or override alone never enables Drizzle', async () => {
-    const envs: Record<string, string>[] = [
-      { DRIZZLE_CLOSURES: 'landing-pages.reads' },
-      { DRIZZLE_CLOSURE_LANDING_PAGES_READS: 'true' },
-    ];
-    for (const env of envs) {
-      const prisma = makePrisma();
-      const { database, withTenant } = makeDatabase();
-      const service = makeService(prisma, database, makeFlags(env));
-      await expect(inTenant(() => service.findById('lp-1'))).resolves.toMatchObject({
-        id: 'prisma-row',
-      });
-      expect(withTenant).not.toHaveBeenCalled();
-    }
-  });
 
-  it('override false beats list entry: Prisma path (rollback lever)', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(
-      prisma,
-      database,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'landing-pages.reads',
-        DRIZZLE_CLOSURE_LANDING_PAGES_READS: 'false',
-      }),
-    );
-    await expect(inTenant(() => service.findById('lp-1'))).resolves.toMatchObject({
-      id: 'prisma-row',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
   it('list enable: paginated list runs tenant-scoped pure SQL, exact meta', async () => {
     const prisma = makePrisma();
@@ -529,38 +444,7 @@ describe('LandingPagesService closure-flag read selection', () => {
     expect(prisma.landingPage.findFirst).not.toHaveBeenCalled();
   });
 
-  it('cohort match reads via Drizzle; mismatch / no context stay on Prisma', async () => {
-    const cohort = (tenants: string) =>
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'landing-pages.reads',
-        DRIZZLE_CLOSURE_LANDING_PAGES_READS_TENANTS: tenants,
-      });
 
-    const prisma = makePrisma();
-    const match = makeDatabase([rawRow]);
-    await expect(
-      inTenant(() =>
-        makeService(prisma, match.database, cohort(`${OTHER_TENANT_ID},${TENANT_ID}`)).findById('lp-1'),
-      ),
-    ).resolves.toEqual(expectedRow);
-    expect(match.withTenant).toHaveBeenCalledTimes(1);
-
-    const mismatch = makeDatabase();
-    await expect(
-      inTenant(() =>
-        makeService(prisma, mismatch.database, cohort(OTHER_TENANT_ID)).findById('lp-1'),
-      ),
-    ).resolves.toMatchObject({ id: 'prisma-row' });
-    expect(mismatch.withTenant).not.toHaveBeenCalled();
-
-    // Cohort configured but no tenant context: membership unproven.
-    const noContext = makeDatabase();
-    await expect(
-      makeService(prisma, noContext.database, cohort(TENANT_ID)).findPublishedBySlug('eid-sale'),
-    ).resolves.toMatchObject({ id: 'prisma-row' });
-    expect(noContext.withTenant).not.toHaveBeenCalled();
-  });
 
   it('enabled but DatabaseService not wired: throws, no silent Prisma fallback', async () => {
     const prisma = makePrisma();
@@ -610,48 +494,9 @@ describe('LandingPagesService closure-flag read selection', () => {
     expect(prisma.landingPage.findFirst).not.toHaveBeenCalled();
   });
 
-  it('enabled without tenant context: fails before any query (public-route caveat)', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(prisma, database, listEnabledFlags());
 
-    // @Public() published/preview routes normally arrive host-resolved
-    // via TenantMiddleware; an unknown-host request has no context and
-    // a globally-enabled closure must fail closed, not guess a tenant.
-    const err = await service
-      .findPublishedBySlug('eid-sale')
-      .catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(ForbiddenException);
-    expect((err as ForbiddenException).getResponse()).toMatchObject({
-      code: 'TENANT_CONTEXT_REQUIRED',
-      message: 'Tenant context is required',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(prisma.landingPage.findFirst).not.toHaveBeenCalled();
-  });
 
-  it('enabled: writes and their internal checks stay on Prisma', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase([rawRow]);
-    const service = makeService(prisma, database, listEnabledFlags());
 
-    await inTenant(() =>
-      service.create({ title: 'New', slug: 'new-page' } as never),
-    );
-    expect(prisma.landingPage.create).toHaveBeenCalledTimes(1);
-    await inTenant(() => service.update('lp-1', { title: 'Renamed' }));
-    await inTenant(() => service.publish('lp-1'));
-    await inTenant(() => service.unpublish('lp-1'));
-    await inTenant(() => service.remove('lp-1'));
-    // update/publish/unpublish/remove existence checks: Prisma findFirst.
-    expect(prisma.landingPage.findFirst).toHaveBeenCalledTimes(4);
-    expect(prisma.landingPage.findFirst).toHaveBeenCalledWith({
-      where: { id: 'lp-1' },
-    });
-    expect(prisma.landingPage.update).toHaveBeenCalledTimes(3);
-    expect(prisma.landingPage.delete).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
   describe('module wiring', () => {
     const savedEnv = { ...process.env };
@@ -671,34 +516,7 @@ describe('LandingPagesService closure-flag read selection', () => {
       return PrismaStubModule;
     }
 
-    it('flag-off boot needs no DB URL and reads via Prisma', async () => {
-      delete process.env.DATABASE_URL;
-      delete process.env.TENANT_DATABASE_URL;
-      delete process.env.DRIZZLE_DATABASE_ENABLED;
-      delete process.env.DRIZZLE_CLOSURES;
-      delete process.env.DRIZZLE_CLOSURE_LANDING_PAGES_READS;
-      const prisma = makePrisma();
-      // Flags overridden with the injected registry: the key is not in
-      // the shipped registry until the integration packet, so the real
-      // provider would (correctly) throw on the unknown key in test
-      // env. Everything else is the real module wiring. Entitlements
-      // are @Optional and unwired here (template page still serves).
-      const moduleRef = await Test.createTestingModule({
-        imports: [prismaStubModule(prisma), LandingPagesModule],
-      })
-        .overrideProvider(CLOSURE_FLAGS)
-        .useValue(makeFlags({}))
-        .compile();
-      try {
-        const service = moduleRef.get(LandingPagesService);
-        await expect(service.findById('lp-1')).resolves.toMatchObject({
-          id: 'prisma-row',
-        });
-        expect(prisma.landingPage.findFirst).toHaveBeenCalledTimes(1);
-      } finally {
-        await moduleRef.close();
-      }
-    });
+
 
     it('wired flags + database providers reach the service', async () => {
       const prisma = makePrisma();

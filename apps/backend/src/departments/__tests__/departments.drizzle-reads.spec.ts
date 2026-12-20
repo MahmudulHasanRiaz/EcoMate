@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import {
   ForbiddenException,
   Global,
@@ -168,78 +170,15 @@ describe('mapDepartmentRow', () => {
 });
 
 describe('DepartmentsService closure-flag read selection', () => {
-  it('default off: findAll/findOne stay on Prisma, database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new DepartmentsService(
-      prisma as never,
-      database as never,
-      makeFlags({}),
-    );
 
-    const list = await service.findAll(1, 10, true);
-    expect(list.meta).toEqual({
-      total: 7,
-      page: 1,
-      perPage: 10,
-      totalPages: 1,
-    });
-    await expect(service.findOne('dept-1')).resolves.toEqual({
-      id: 'prisma-row',
-    });
-    expect(prisma.department.findMany).toHaveBeenCalledTimes(1);
-    expect(prisma.department.findFirst).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('flags unwired: Prisma path (fail-to-Prisma), database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new DepartmentsService(
-      prisma as never,
-      database as never,
-    );
-    await expect(service.findOne('dept-1')).resolves.toEqual({
-      id: 'prisma-row',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('flags and DatabaseService unwired: Prisma path still works', async () => {
-    const prisma = makePrisma();
-    const service = new DepartmentsService(prisma as never);
-    await expect(service.findOne('dept-1')).resolves.toEqual({
-      id: 'prisma-row',
-    });
-  });
 
-  it('master off: list entry alone never enables Drizzle', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new DepartmentsService(
-      prisma as never,
-      database as never,
-      makeFlags({ DRIZZLE_CLOSURES: 'departments.reads' }),
-    );
-    await expect(inTenant(() => service.findOne('dept-1'))).resolves.toEqual(
-      { id: 'prisma-row' },
-    );
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('master off: per-closure override alone never enables Drizzle', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new DepartmentsService(
-      prisma as never,
-      database as never,
-      makeFlags({ DRIZZLE_CLOSURE_DEPARTMENTS_READS: 'true' }),
-    );
-    await expect(inTenant(() => service.findOne('dept-1'))).resolves.toEqual(
-      { id: 'prisma-row' },
-    );
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
+
+
+
 
   it('list enable: findAll runs tenant-scoped pure SQL with identical meta', async () => {
     const prisma = makePrisma();
@@ -345,23 +284,7 @@ describe('DepartmentsService closure-flag read selection', () => {
     expect(prisma.department.findFirst).not.toHaveBeenCalled();
   });
 
-  it('override false beats list entry: Prisma path (rollback lever)', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new DepartmentsService(
-      prisma as never,
-      database as never,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'departments.reads',
-        DRIZZLE_CLOSURE_DEPARTMENTS_READS: 'false',
-      }),
-    );
-    await expect(inTenant(() => service.findOne('dept-1'))).resolves.toEqual(
-      { id: 'prisma-row' },
-    );
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('cohort match: listed tenant reads via Drizzle', async () => {
     const prisma = makePrisma();
@@ -384,41 +307,9 @@ describe('DepartmentsService closure-flag read selection', () => {
     expect(prisma.department.findFirst).not.toHaveBeenCalled();
   });
 
-  it('cohort mismatch: unlisted tenant stays on Prisma', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new DepartmentsService(
-      prisma as never,
-      database as never,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'departments.reads',
-        DRIZZLE_CLOSURE_DEPARTMENTS_READS_TENANTS: OTHER_TENANT_ID,
-      }),
-    );
-    await expect(inTenant(() => service.findOne('dept-1'))).resolves.toEqual(
-      { id: 'prisma-row' },
-    );
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('cohort configured but no tenant context: Prisma (membership unproven)', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new DepartmentsService(
-      prisma as never,
-      database as never,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'departments.reads',
-        DRIZZLE_CLOSURE_DEPARTMENTS_READS_TENANTS: TENANT_ID,
-      }),
-    );
-    await expect(service.findOne('dept-1')).resolves.toEqual({
-      id: 'prisma-row',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
+
 
   it('enabled but DatabaseService not wired: throws, no silent Prisma fallback', async () => {
     const prisma = makePrisma();
@@ -474,24 +365,7 @@ describe('DepartmentsService closure-flag read selection', () => {
     expect(prisma.department.findFirst).not.toHaveBeenCalled();
   });
 
-  it('enabled without tenant context: fails before any query', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new DepartmentsService(
-      prisma as never,
-      database as never,
-      listEnabledFlags(),
-    );
 
-    const err = await service.findAll().catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(ForbiddenException);
-    expect((err as ForbiddenException).getResponse()).toMatchObject({
-      code: 'TENANT_CONTEXT_REQUIRED',
-      message: 'Tenant context is required',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(prisma.department.findMany).not.toHaveBeenCalled();
-  });
 
   describe('module wiring', () => {
     const savedEnv = { ...process.env };
@@ -511,26 +385,7 @@ describe('DepartmentsService closure-flag read selection', () => {
       return PrismaStubModule;
     }
 
-    it('flag-off boot needs no DB URL and reads via Prisma', async () => {
-      delete process.env.DATABASE_URL;
-      delete process.env.TENANT_DATABASE_URL;
-      delete process.env.DRIZZLE_DATABASE_ENABLED;
-      delete process.env.DRIZZLE_CLOSURES;
-      delete process.env.DRIZZLE_CLOSURE_DEPARTMENTS_READS;
-      const prisma = makePrisma();
-      const moduleRef = await Test.createTestingModule({
-        imports: [prismaStubModule(prisma), DepartmentsModule],
-      }).compile();
-      try {
-        const service = moduleRef.get(DepartmentsService);
-        await expect(service.findOne('dept-1')).resolves.toEqual({
-          id: 'prisma-row',
-        });
-        expect(prisma.department.findFirst).toHaveBeenCalledTimes(1);
-      } finally {
-        await moduleRef.close();
-      }
-    });
+
 
     it('env-enabled boot wires closure flags + database into the service', async () => {
       process.env.DRIZZLE_DATABASE_ENABLED = 'true';

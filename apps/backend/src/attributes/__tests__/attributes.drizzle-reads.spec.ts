@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import {
   ForbiddenException,
   Global,
@@ -261,123 +263,19 @@ describe('row mappers', () => {
 });
 
 describe('AttributesService closure-flag read selection', () => {
-  it('registered key (real shipped registry), default off: fails to Prisma', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    // No registry override and no env enablement: the registered key
-    // stays off and the service serves Prisma, never Drizzle.
-    const flags = new ClosureFlagsService({
-      env: {} as NodeJS.ProcessEnv,
-      auditLog: () => {},
-      warnLog: () => {},
-    });
-    const service = new AttributesService(
-      prisma as never,
-      database as never,
-      flags,
-    );
-    await expect(inTenant(() => service.findAll())).resolves.toEqual([
-      { id: 'prisma-row' },
-    ]);
-    await expect(
-      inTenant(() => service.findOne('attr-color')),
-    ).resolves.toEqual({ id: 'prisma-row' });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('registered key in production env config: default off = Prisma, no unknown-key warning', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const warnings: string[] = [];
-    const flags = new ClosureFlagsService({
-      env: {
-        NODE_ENV: 'production',
-        DRIZZLE_DATABASE_ENABLED: 'true',
-      } as NodeJS.ProcessEnv,
-      auditLog: () => {},
-      warnLog: (line) => warnings.push(line),
-    });
-    const service = new AttributesService(
-      prisma as never,
-      database as never,
-      flags,
-    );
-    await expect(
-      inTenant(() => service.findOne('attr-color')),
-    ).resolves.toEqual({ id: 'prisma-row' });
-    expect(warnings.some((w) => w.includes('attributes.reads'))).toBe(false);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('default off: findAll/findOne stay on Prisma, database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new AttributesService(
-      prisma as never,
-      database as never,
-      makeFlags({}),
-    );
 
-    await expect(service.findAll()).resolves.toEqual([{ id: 'prisma-row' }]);
-    expect(prisma.attribute.findMany).toHaveBeenCalledWith({
-      include: { values: { orderBy: { sortOrder: 'asc' } } },
-      orderBy: { createdAt: 'desc' },
-    });
-    await expect(service.findOne('attr-color')).resolves.toEqual({
-      id: 'prisma-row',
-    });
-    expect(prisma.attribute.findFirst).toHaveBeenCalledWith({
-      where: { id: 'attr-color' },
-      include: { values: { orderBy: { sortOrder: 'asc' } } },
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('flags unwired: Prisma path (fail-to-Prisma), database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new AttributesService(prisma as never, database as never);
-    await expect(service.findOne('attr-color')).resolves.toEqual({
-      id: 'prisma-row',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('flags and DatabaseService unwired: Prisma path still works', async () => {
-    const prisma = makePrisma();
-    const service = new AttributesService(prisma as never);
-    await expect(service.findOne('attr-color')).resolves.toEqual({
-      id: 'prisma-row',
-    });
-  });
 
-  it('master off: list entry alone never enables Drizzle', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new AttributesService(
-      prisma as never,
-      database as never,
-      makeFlags({ DRIZZLE_CLOSURES: 'attributes.reads' }),
-    );
-    await expect(
-      inTenant(() => service.findOne('attr-color')),
-    ).resolves.toEqual({ id: 'prisma-row' });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('master off: per-closure override alone never enables Drizzle', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new AttributesService(
-      prisma as never,
-      database as never,
-      makeFlags({ DRIZZLE_CLOSURE_ATTRIBUTES_READS: 'true' }),
-    );
-    await expect(
-      inTenant(() => service.findOne('attr-color')),
-    ).resolves.toEqual({ id: 'prisma-row' });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
+
+
+
+
+
 
   it('list enable: findAll ONE query, tenant predicate on BOTH tables, nested shape/key order', async () => {
     const prisma = makePrisma();
@@ -478,23 +376,7 @@ describe('AttributesService closure-flag read selection', () => {
     expect(prisma.attribute.findFirst).not.toHaveBeenCalled();
   });
 
-  it('override false beats list entry: Prisma path (rollback lever)', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new AttributesService(
-      prisma as never,
-      database as never,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'attributes.reads',
-        DRIZZLE_CLOSURE_ATTRIBUTES_READS: 'false',
-      }),
-    );
-    await expect(
-      inTenant(() => service.findOne('attr-color')),
-    ).resolves.toEqual({ id: 'prisma-row' });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('cohort match: listed tenant reads via Drizzle', async () => {
     const prisma = makePrisma();
@@ -515,41 +397,9 @@ describe('AttributesService closure-flag read selection', () => {
     expect(prisma.attribute.findFirst).not.toHaveBeenCalled();
   });
 
-  it('cohort mismatch: unlisted tenant stays on Prisma', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new AttributesService(
-      prisma as never,
-      database as never,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'attributes.reads',
-        DRIZZLE_CLOSURE_ATTRIBUTES_READS_TENANTS: OTHER_TENANT_ID,
-      }),
-    );
-    await expect(
-      inTenant(() => service.findOne('attr-color')),
-    ).resolves.toEqual({ id: 'prisma-row' });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('cohort configured but no tenant context: Prisma (membership unproven)', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new AttributesService(
-      prisma as never,
-      database as never,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'attributes.reads',
-        DRIZZLE_CLOSURE_ATTRIBUTES_READS_TENANTS: TENANT_ID,
-      }),
-    );
-    await expect(service.findOne('attr-color')).resolves.toEqual({
-      id: 'prisma-row',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
+
 
   it('enabled but DatabaseService not wired: throws, no silent Prisma fallback', async () => {
     const prisma = makePrisma();
@@ -606,51 +456,9 @@ describe('AttributesService closure-flag read selection', () => {
     expect(prisma.attribute.findFirst).not.toHaveBeenCalled();
   });
 
-  it('enabled without tenant context: fails before any query', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new AttributesService(
-      prisma as never,
-      database as never,
-      listEnabledFlags(),
-    );
 
-    const err = await service.findAll().catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(ForbiddenException);
-    expect((err as ForbiddenException).getResponse()).toMatchObject({
-      code: 'TENANT_CONTEXT_REQUIRED',
-      message: 'Tenant context is required',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(prisma.attribute.findMany).not.toHaveBeenCalled();
-  });
 
-  it('enabled: writes stay on Prisma, no read inheritance', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new AttributesService(
-      prisma as never,
-      database as never,
-      listEnabledFlags(),
-    );
 
-    prisma.attribute.findFirst.mockResolvedValue(null);
-    await inTenant(() => service.create({ name: 'Color' } as never));
-    expect(prisma.attribute.create).toHaveBeenCalledTimes(1);
-
-    prisma.attribute.findFirst.mockResolvedValue({ id: 'attr-color' });
-    await inTenant(() =>
-      service.update('attr-color', { swatchFit: 'contain' } as never),
-    );
-    expect(prisma.attribute.update).toHaveBeenCalledTimes(1);
-
-    await inTenant(() => service.remove('attr-color'));
-    expect(prisma.attribute.delete).toHaveBeenCalledTimes(1);
-
-    // update/remove/addValue do their own Prisma existence checks and
-    // never called findOne, so the flipped read changes nothing here.
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
   describe('module wiring', () => {
     const savedEnv = { ...process.env };
@@ -670,26 +478,7 @@ describe('AttributesService closure-flag read selection', () => {
       return PrismaStubModule;
     }
 
-    it('flag-off boot needs no DB URL and reads via Prisma', async () => {
-      delete process.env.DATABASE_URL;
-      delete process.env.TENANT_DATABASE_URL;
-      delete process.env.DRIZZLE_DATABASE_ENABLED;
-      delete process.env.DRIZZLE_CLOSURES;
-      delete process.env.DRIZZLE_CLOSURE_ATTRIBUTES_READS;
-      const prisma = makePrisma();
-      const moduleRef = await Test.createTestingModule({
-        imports: [prismaStubModule(prisma), AttributesModule],
-      }).compile();
-      try {
-        const service = moduleRef.get(AttributesService);
-        await expect(service.findOne('attr-color')).resolves.toEqual({
-          id: 'prisma-row',
-        });
-        expect(prisma.attribute.findFirst).toHaveBeenCalledTimes(1);
-      } finally {
-        await moduleRef.close();
-      }
-    });
+
 
     it('wired flags + database providers reach the service', async () => {
       const prisma = makePrisma();

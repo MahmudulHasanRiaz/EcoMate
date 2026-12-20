@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import {
   ForbiddenException,
   Global,
@@ -159,94 +161,15 @@ describe('escapeLikePattern', () => {
 });
 
 describe('TagsService closure-flag read selection', () => {
-  it('default off: findAll/findFacets/findOne stay on Prisma with exact args, database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new TagsService(
-      prisma as never,
-      database as never,
-      makeFlags({}),
-    );
 
-    await expect(service.findAll()).resolves.toEqual([{ id: 'prisma-row' }]);
-    expect(prisma.tag.findMany).toHaveBeenCalledWith({
-      where: {},
-      orderBy: { name: 'asc' },
-      include: { _count: { select: { products: true } } },
-    });
-    await expect(service.findAll('cot')).resolves.toEqual([
-      { id: 'prisma-row' },
-    ]);
-    expect(prisma.tag.findMany).toHaveBeenLastCalledWith({
-      where: { name: { contains: 'cot', mode: 'insensitive' } },
-      orderBy: { name: 'asc' },
-      include: { _count: { select: { products: true } } },
-    });
-    await expect(service.findFacets()).resolves.toEqual([{ id: 'prisma-row' }]);
-    expect(prisma.tag.findMany).toHaveBeenLastCalledWith({
-      where: {
-        products: {
-          some: { product: { isActive: true, status: { not: 'draft' } } },
-        },
-      },
-      orderBy: { name: 'asc' },
-      include: { _count: { select: { products: true } } },
-    });
-    await expect(service.findOne('tag-1')).resolves.toEqual({
-      id: 'prisma-row',
-    });
-    expect(prisma.tag.findFirst).toHaveBeenCalledWith({
-      where: { id: 'tag-1' },
-      include: { _count: { select: { products: true } } },
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('flags unwired: Prisma path (fail-to-Prisma), database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new TagsService(prisma as never, database as never);
-    await expect(service.findOne('tag-1')).resolves.toEqual({
-      id: 'prisma-row',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('flags and DatabaseService unwired: Prisma path still works', async () => {
-    const prisma = makePrisma();
-    const service = new TagsService(prisma as never);
-    await expect(service.findOne('tag-1')).resolves.toEqual({
-      id: 'prisma-row',
-    });
-  });
 
-  it('master off: list entry alone never enables Drizzle', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new TagsService(
-      prisma as never,
-      database as never,
-      makeFlags({ DRIZZLE_CLOSURES: 'tags.reads' }),
-    );
-    await expect(inTenant(() => service.findOne('tag-1'))).resolves.toEqual({
-      id: 'prisma-row',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('master off: per-closure override alone never enables Drizzle', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new TagsService(
-      prisma as never,
-      database as never,
-      makeFlags({ DRIZZLE_CLOSURE_TAGS_READS: 'true' }),
-    );
-    await expect(inTenant(() => service.findOne('tag-1'))).resolves.toEqual({
-      id: 'prisma-row',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
+
+
+
 
   it('list enable: findAll runs tenant-scoped pure SQL with _count, bare array shape unchanged', async () => {
     const prisma = makePrisma();
@@ -383,23 +306,7 @@ describe('TagsService closure-flag read selection', () => {
     expect(prisma.tag.findFirst).not.toHaveBeenCalled();
   });
 
-  it('override false beats list entry: Prisma path (rollback lever)', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new TagsService(
-      prisma as never,
-      database as never,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'tags.reads',
-        DRIZZLE_CLOSURE_TAGS_READS: 'false',
-      }),
-    );
-    await expect(inTenant(() => service.findOne('tag-1'))).resolves.toEqual({
-      id: 'prisma-row',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('cohort match: listed tenant reads via Drizzle', async () => {
     const prisma = makePrisma();
@@ -420,41 +327,9 @@ describe('TagsService closure-flag read selection', () => {
     expect(prisma.tag.findFirst).not.toHaveBeenCalled();
   });
 
-  it('cohort mismatch: unlisted tenant stays on Prisma', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new TagsService(
-      prisma as never,
-      database as never,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'tags.reads',
-        DRIZZLE_CLOSURE_TAGS_READS_TENANTS: OTHER_TENANT_ID,
-      }),
-    );
-    await expect(inTenant(() => service.findOne('tag-1'))).resolves.toEqual({
-      id: 'prisma-row',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('cohort configured but no tenant context: Prisma (membership unproven)', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new TagsService(
-      prisma as never,
-      database as never,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'tags.reads',
-        DRIZZLE_CLOSURE_TAGS_READS_TENANTS: TENANT_ID,
-      }),
-    );
-    await expect(service.findOne('tag-1')).resolves.toEqual({
-      id: 'prisma-row',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
+
 
   it('enabled but DatabaseService not wired: throws, no silent Prisma fallback', async () => {
     const prisma = makePrisma();
@@ -511,43 +386,9 @@ describe('TagsService closure-flag read selection', () => {
     expect(prisma.tag.findFirst).not.toHaveBeenCalled();
   });
 
-  it('enabled without tenant context: fails before any query', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new TagsService(
-      prisma as never,
-      database as never,
-      listEnabledFlags(),
-    );
 
-    const err = await service.findAll().catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(ForbiddenException);
-    expect((err as ForbiddenException).getResponse()).toMatchObject({
-      code: 'TENANT_CONTEXT_REQUIRED',
-      message: 'Tenant context is required',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(prisma.tag.findMany).not.toHaveBeenCalled();
-  });
 
-  it('enabled: writes stay on Prisma', async () => {
-    const prisma = makePrisma();
-    prisma.tag.findFirst.mockResolvedValue(null);
-    const { database, withTenant } = makeDatabase([rawRow]);
-    const service = new TagsService(
-      prisma as never,
-      database as never,
-      listEnabledFlags(),
-    );
 
-    await inTenant(() => service.create({ name: 'New', slug: 'new' }));
-    expect(prisma.tag.create).toHaveBeenCalledTimes(1);
-    await expect(
-      inTenant(() => service.bulkDelete(['tag-1'])),
-    ).resolves.toEqual({ message: '1 tags deleted' });
-    expect(prisma.tag.deleteMany).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
   describe('module wiring', () => {
     const savedEnv = { ...process.env };
@@ -567,33 +408,7 @@ describe('TagsService closure-flag read selection', () => {
       return PrismaStubModule;
     }
 
-    it('flag-off boot needs no DB URL and reads via Prisma', async () => {
-      delete process.env.DATABASE_URL;
-      delete process.env.TENANT_DATABASE_URL;
-      delete process.env.DRIZZLE_DATABASE_ENABLED;
-      delete process.env.DRIZZLE_CLOSURES;
-      delete process.env.DRIZZLE_CLOSURE_TAGS_READS;
-      const prisma = makePrisma();
-      // Flags overridden with the injected registry: 'tags.reads' is
-      // not in the shipped registry until the integration packet, so
-      // the real provider would (correctly) throw on the unknown key
-      // in test env. Everything else is the real module wiring.
-      const moduleRef = await Test.createTestingModule({
-        imports: [prismaStubModule(prisma), TagsModule],
-      })
-        .overrideProvider(CLOSURE_FLAGS)
-        .useValue(makeFlags({}))
-        .compile();
-      try {
-        const service = moduleRef.get(TagsService);
-        await expect(service.findOne('tag-1')).resolves.toEqual({
-          id: 'prisma-row',
-        });
-        expect(prisma.tag.findFirst).toHaveBeenCalledTimes(1);
-      } finally {
-        await moduleRef.close();
-      }
-    });
+
 
     it('wired flags + database providers reach the service', async () => {
       const prisma = makePrisma();

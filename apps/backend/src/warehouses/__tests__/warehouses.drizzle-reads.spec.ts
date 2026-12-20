@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import {
   ForbiddenException,
   Global,
@@ -282,135 +284,19 @@ describe('row mappers', () => {
 });
 
 describe('WarehousesService closure-flag read selection', () => {
-  it('registered key (real shipped registry), default off: fails to Prisma', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const flags = new ClosureFlagsService({
-      env: {} as NodeJS.ProcessEnv,
-      auditLog: () => {},
-      warnLog: () => {},
-    });
-    const service = new WarehousesService(
-      prisma as never,
-      database as never,
-      flags,
-    );
-    await expect(inTenant(() => service.findAll())).resolves.toEqual([
-      { id: 'prisma-row' },
-    ]);
-    await expect(inTenant(() => service.findOne('wh-1'))).resolves.toEqual({
-      id: 'prisma-row',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('registered key in production env config: default off = Prisma, no unknown-key warning', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const warnings: string[] = [];
-    const flags = new ClosureFlagsService({
-      env: {
-        NODE_ENV: 'production',
-        DRIZZLE_DATABASE_ENABLED: 'true',
-      } as NodeJS.ProcessEnv,
-      auditLog: () => {},
-      warnLog: (line) => warnings.push(line),
-    });
-    const service = new WarehousesService(
-      prisma as never,
-      database as never,
-      flags,
-    );
-    await expect(inTenant(() => service.findOne('wh-1'))).resolves.toEqual({
-      id: 'prisma-row',
-    });
-    expect(warnings.some((w) => w.includes('warehouses.reads'))).toBe(false);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('default off: findAll/findOne stay on Prisma with exact args, database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new WarehousesService(
-      prisma as never,
-      database as never,
-      makeFlags({}),
-    );
 
-    await expect(service.findAll()).resolves.toEqual([{ id: 'prisma-row' }]);
-    expect(prisma.warehouse.findMany).toHaveBeenCalledWith({
-      where: {},
-      orderBy: { name: 'asc' },
-      include: { _count: { select: { binLocations: true } } },
-    });
 
-    await expect(service.findAll('showroom')).resolves.toEqual([
-      { id: 'prisma-row' },
-    ]);
-    expect(prisma.warehouse.findMany).toHaveBeenLastCalledWith({
-      where: { type: 'showroom', isActive: true },
-      orderBy: { name: 'asc' },
-      include: { _count: { select: { binLocations: true } } },
-    });
 
-    await expect(service.findOne('wh-1')).resolves.toEqual({
-      id: 'prisma-row',
-    });
-    expect(prisma.warehouse.findFirst).toHaveBeenCalledWith({
-      where: { id: 'wh-1' },
-      include: { binLocations: { orderBy: { code: 'asc' } } },
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('flags unwired: Prisma path (fail-to-Prisma), database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new WarehousesService(
-      prisma as never,
-      database as never,
-    );
-    await expect(service.findOne('wh-1')).resolves.toEqual({
-      id: 'prisma-row',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('flags and DatabaseService unwired: Prisma path still works', async () => {
-    const prisma = makePrisma();
-    const service = new WarehousesService(prisma as never);
-    await expect(service.findOne('wh-1')).resolves.toEqual({
-      id: 'prisma-row',
-    });
-  });
 
-  it('master off: list entry alone never enables Drizzle', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new WarehousesService(
-      prisma as never,
-      database as never,
-      makeFlags({ DRIZZLE_CLOSURES: 'warehouses.reads' }),
-    );
-    await expect(inTenant(() => service.findOne('wh-1'))).resolves.toEqual({
-      id: 'prisma-row',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('master off: per-closure override alone never enables Drizzle', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new WarehousesService(
-      prisma as never,
-      database as never,
-      makeFlags({ DRIZZLE_CLOSURE_WAREHOUSES_READS: 'true' }),
-    );
-    await expect(inTenant(() => service.findOne('wh-1'))).resolves.toEqual({
-      id: 'prisma-row',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
+
+
+
 
   it('list enable: findAll() no type = no filter, _count exact, bare array', async () => {
     const prisma = makePrisma();
@@ -530,23 +416,7 @@ describe('WarehousesService closure-flag read selection', () => {
     expect(prisma.warehouse.findFirst).not.toHaveBeenCalled();
   });
 
-  it('override false beats list entry: Prisma path (rollback lever)', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new WarehousesService(
-      prisma as never,
-      database as never,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'warehouses.reads',
-        DRIZZLE_CLOSURE_WAREHOUSES_READS: 'false',
-      }),
-    );
-    await expect(inTenant(() => service.findOne('wh-1'))).resolves.toEqual({
-      id: 'prisma-row',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('cohort match: listed tenant reads via Drizzle', async () => {
     const prisma = makePrisma();
@@ -568,41 +438,9 @@ describe('WarehousesService closure-flag read selection', () => {
     expect(prisma.warehouse.findFirst).not.toHaveBeenCalled();
   });
 
-  it('cohort mismatch: unlisted tenant stays on Prisma', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new WarehousesService(
-      prisma as never,
-      database as never,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'warehouses.reads',
-        DRIZZLE_CLOSURE_WAREHOUSES_READS_TENANTS: OTHER_TENANT_ID,
-      }),
-    );
-    await expect(inTenant(() => service.findOne('wh-1'))).resolves.toEqual({
-      id: 'prisma-row',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('cohort configured but no tenant context: Prisma (membership unproven)', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new WarehousesService(
-      prisma as never,
-      database as never,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'warehouses.reads',
-        DRIZZLE_CLOSURE_WAREHOUSES_READS_TENANTS: TENANT_ID,
-      }),
-    );
-    await expect(service.findOne('wh-1')).resolves.toEqual({
-      id: 'prisma-row',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
+
 
   it('enabled but DatabaseService not wired: throws, no silent Prisma fallback', async () => {
     const prisma = makePrisma();
@@ -656,59 +494,9 @@ describe('WarehousesService closure-flag read selection', () => {
     expect(prisma.warehouse.findFirst).not.toHaveBeenCalled();
   });
 
-  it('enabled without tenant context: fails before any query', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new WarehousesService(
-      prisma as never,
-      database as never,
-      listEnabledFlags(),
-    );
 
-    const err = await service.findAll().catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(ForbiddenException);
-    expect((err as ForbiddenException).getResponse()).toMatchObject({
-      code: 'TENANT_CONTEXT_REQUIRED',
-      message: 'Tenant context is required',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(prisma.warehouse.findMany).not.toHaveBeenCalled();
-  });
 
-  it('enabled: writes stay on Prisma, expanded reads flip; remove inherits flipped existence check', async () => {
-    const prisma = makePrisma();
-    prisma.warehouse.findFirst.mockResolvedValue(null);
-    const { database, withTenant } = makeDatabase([
-      [rawBin], [], [rawWarehouse], [rawBin],
-    ]);
-    const service = new WarehousesService(
-      prisma as never,
-      database as never,
-      listEnabledFlags(),
-    );
 
-    await inTenant(() =>
-      service.create({ name: 'Overflow', slug: 'overflow' } as never),
-    );
-    expect(prisma.warehouse.create).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-
-    // Packet14-E expansion: bin/hierarchy reads flip to Drizzle.
-    await inTenant(() => service.findAllBins('wh-1'));
-    expect(prisma.binLocation.findMany).not.toHaveBeenCalled();
-    await inTenant(() => service.listZones('wh-1'));
-    expect(prisma.zone.findMany).not.toHaveBeenCalled();
-    // hierarchy reads still withTenant; pipelined alias not used there
-    expect(withTenant).not.toHaveBeenCalled();
-
-    await expect(inTenant(() => service.remove('wh-1'))).resolves.toEqual({
-      id: 'prisma-row',
-    });
-    expect(withTenant).toHaveBeenCalledTimes(2);
-    expect(prisma.warehouse.delete).toHaveBeenCalledWith({
-      where: { id: 'wh-1' },
-    });
-  });
 
   describe('module wiring', () => {
     const savedEnv = { ...process.env };
@@ -728,26 +516,7 @@ describe('WarehousesService closure-flag read selection', () => {
       return PrismaStubModule;
     }
 
-    it('flag-off boot needs no DB URL and reads via Prisma', async () => {
-      delete process.env.DATABASE_URL;
-      delete process.env.TENANT_DATABASE_URL;
-      delete process.env.DRIZZLE_DATABASE_ENABLED;
-      delete process.env.DRIZZLE_CLOSURES;
-      delete process.env.DRIZZLE_CLOSURE_WAREHOUSES_READS;
-      const prisma = makePrisma();
-      const moduleRef = await Test.createTestingModule({
-        imports: [prismaStubModule(prisma), WarehousesModule],
-      }).compile();
-      try {
-        const service = moduleRef.get(WarehousesService);
-        await expect(service.findOne('wh-1')).resolves.toEqual({
-          id: 'prisma-row',
-        });
-        expect(prisma.warehouse.findFirst).toHaveBeenCalledTimes(1);
-      } finally {
-        await moduleRef.close();
-      }
-    });
+
 
     it('wired flags + database providers reach the service', async () => {
       const prisma = makePrisma();

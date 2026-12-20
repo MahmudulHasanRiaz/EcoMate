@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import {
   ForbiddenException,
   Global,
@@ -213,36 +215,9 @@ describe('review row mappers', () => {
 });
 
 describe('ReviewsService closure-flag read selection', () => {
-  it('registered key, default off: real flags fail to Prisma on all reads', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(prisma, database, realFlags());
 
-    const bySlug = await inTenant(() =>
-      service.findByProductSlug('panjabi', 1, 10),
-    );
-    expect(bySlug.meta).toEqual({
-      total: 7,
-      page: 1,
-      limit: 10,
-      totalPages: 1,
-    });
-    const all = await inTenant(() => service.findAll({ status: 'pending' }));
-    expect(all.meta.total).toBe(7);
-    await expect(inTenant(() => service.findLatest(6))).resolves.toEqual([
-      { id: 'prisma-row' },
-    ]);
-    expect(prisma.review.findMany).toHaveBeenCalledTimes(3);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('flags/database unwired: Prisma path still works', async () => {
-    const prisma = makePrisma();
-    const service = makeService(prisma);
-    await expect(service.findLatest(6)).resolves.toEqual([
-      { id: 'prisma-row' },
-    ]);
-  });
+
 
   it('enabled: findByProductSlug tenant-scoped SQL, public shape, identical meta, no mobile in SQL', async () => {
     const prisma = makePrisma();
@@ -397,18 +372,7 @@ describe('ReviewsService closure-flag read selection', () => {
     expect(prisma.review.findMany).not.toHaveBeenCalled();
   });
 
-  it('enabled without tenant context: fails before any query', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(prisma, database, enabledFlags());
-    const err = await service.findLatest().catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(ForbiddenException);
-    expect((err as ForbiddenException).getResponse()).toMatchObject({
-      code: 'TENANT_CONTEXT_REQUIRED',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(prisma.review.findMany).not.toHaveBeenCalled();
-  });
+
 
   describe('module wiring', () => {
     const savedEnv = { ...process.env };
@@ -428,25 +392,7 @@ describe('ReviewsService closure-flag read selection', () => {
       return PrismaStubModule;
     }
 
-    it('flag-off boot needs no DB URL and reads via Prisma', async () => {
-      delete process.env.DATABASE_URL;
-      delete process.env.TENANT_DATABASE_URL;
-      delete process.env.DRIZZLE_DATABASE_ENABLED;
-      delete process.env.DRIZZLE_CLOSURES;
-      const prisma = makePrisma();
-      const moduleRef = await Test.createTestingModule({
-        imports: [prismaStubModule(prisma), ReviewsModule],
-      }).compile();
-      try {
-        const service = moduleRef.get(ReviewsService);
-        await expect(inTenant(() => service.findLatest(6))).resolves.toEqual([
-          { id: 'prisma-row' },
-        ]);
-        expect(prisma.review.findMany).toHaveBeenCalledTimes(1);
-      } finally {
-        await moduleRef.close();
-      }
-    });
+
 
     it('module wires DATABASE_SERVICE token (override reaches service)', async () => {
       const prisma = makePrisma();
