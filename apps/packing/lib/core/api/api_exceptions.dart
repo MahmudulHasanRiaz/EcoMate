@@ -45,6 +45,8 @@ class ApiException implements Exception {
         strings.noActiveOrganization,
       'Social sign-in failed. Please try again.' =>
         strings.socialSignInFailed,
+      'That social account uses a different email than your EcoMate account. Sign in with the social account for your EcoMate email, or use your password.' =>
+        strings.socialAccountNotLinked,
       'Two-factor authentication is required for this account.' =>
         strings.twoFactorRequired,
       'No organization is assigned to this account yet.' =>

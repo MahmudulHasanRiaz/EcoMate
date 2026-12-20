@@ -63,3 +63,23 @@ test('prod-env: strict production passes with complete env; default secret rejec
     /known default/,
   );
 });
+
+test('prod-env: production warns when SMS/mail are in test mode', () => {
+  const warnings: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => warnings.push(args.join(' '));
+  try {
+    loadConfig({
+      ...base,
+      DEPLOYMENT_ENV: 'production',
+      INTERNAL_SERVICE_SECRET: 'internal-secret-value',
+      AUTH_PUBLIC_URL: 'https://auth.example.com',
+      AUTH_MAIL_MODE: 'test',
+      // AUTH_SMS_MODE unset -> defaults to test capture.
+    });
+  } finally {
+    console.error = original;
+  }
+  assert.ok(warnings.some((w) => w.includes('AUTH_SMS_MODE')), warnings.join('\n'));
+  assert.ok(warnings.some((w) => w.includes('AUTH_MAIL_MODE')), warnings.join('\n'));
+});

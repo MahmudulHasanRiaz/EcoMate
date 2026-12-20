@@ -192,6 +192,9 @@ class BnStrings extends AppStrings {
   String get socialSignInFailed =>
       'সোশ্যাল সাইন ইন হয়নি। আবার চেষ্টা করুন।';
   @override
+  String get socialAccountNotLinked =>
+      'ওই সোশ্যাল অ্যাকাউন্টের ইমেইল আপনার EcoMate অ্যাকাউন্টের ইমেইলের সঙ্গে মেলে না। EcoMate ইমেইলের সোশ্যাল অ্যাকাউন্ট দিয়ে সাইন ইন করুন, অথবা পাসওয়ার্ড ব্যবহার করুন।';
+  @override
   String get twoFactorRequired =>
       'এই অ্যাকাউন্টের জন্য টু-ফ্যাক্টর অথেনটিকেশন লাগবে।';
 

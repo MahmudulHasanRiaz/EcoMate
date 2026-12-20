@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useRef, useState, useCallback } from 'react'
 import { getPosProducts } from '../api/client'
 import { useCartStore } from '../stores/cart-store'
 import { Search, Plus, Layers, RefreshCw, WifiOff } from 'lucide-react'
@@ -26,31 +26,52 @@ export function ProductGrid({ categoryId, searchQuery, barcodeInput, onBarcodeSu
   // Cross-location lookup only means something under physical inventory —
   // in managed-stock mode stock has no location, so no "See where".
   const [inventoryManagement, setInventoryManagement] = useState(false)
+  const [page, setPage] = useState(1)
+  const [total, setTotal] = useState(0)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const requestSeq = useRef(0)
   const [stockTarget, setStockTarget] = useState<StockLookupTarget | null>(null)
   const [stockLookupOpen, setStockLookupOpen] = useState(false)
   const addItem = useCartStore((s) => s.addItem)
 
-  const fetchProducts = useCallback(async () => {
-    setLoading(true)
+  const fetchProducts = useCallback(async (nextPage = 1) => {
+    // Sequence guard: a slow earlier response must never overwrite a
+    // newer search/category/showroom result.
+    const seq = ++requestSeq.current
+    if (nextPage === 1) setLoading(true)
+    else setLoadingMore(true)
     setError(null)
     try {
-      const params: any = { perPage: 100 }
+      const params: any = { perPage: 100, page: nextPage }
       if (categoryId) params.categoryId = categoryId
       if (searchQuery) params.search = searchQuery
       if (barcodeInput) params.barcode = barcodeInput
       if (showroomId) params.showroomId = showroomId
       const res = await getPosProducts(params)
-      setProducts(res.data.data || [])
+      if (seq !== requestSeq.current) return
+      const rows = res.data.data || []
+      setProducts((prev) => (nextPage === 1 ? rows : [...prev, ...rows]))
+      setTotal(typeof res.data?.total === 'number' ? res.data.total : rows.length)
+      setPage(nextPage)
       setInventoryManagement(res.data?.inventoryManagement === true)
     } catch (err: any) {
+      if (seq !== requestSeq.current) return
       // If we have cached products, keep showing them — don't clear on error
       setError(err?.message || 'Failed to load products')
     } finally {
-      setLoading(false)
+      if (seq === requestSeq.current) {
+        setLoading(false)
+        setLoadingMore(false)
+      }
     }
-  }, [categoryId, searchQuery, barcodeInput])
+  }, [categoryId, searchQuery, barcodeInput, showroomId])
 
-  useEffect(() => { fetchProducts() }, [fetchProducts])
+  // Debounce keystroke search; category/showroom changes ride the same
+  // timer (300ms is imperceptible, one request instead of one per key).
+  useEffect(() => {
+    const t = setTimeout(() => { fetchProducts(1) }, 300)
+    return () => clearTimeout(t)
+  }, [fetchProducts])
 
   const openStockLookup = (target: StockLookupTarget) => {
     setStockTarget(target)
@@ -73,7 +94,10 @@ export function ProductGrid({ categoryId, searchQuery, barcodeInput, onBarcodeSu
     }
 
     const price = Number(product.salePrice || product.basePrice || 0)
-    if (!price) return
+    if (!price) {
+      toast.error(`"${product.name}" has no price set — set a price before selling it.`)
+      return
+    }
     const imgUrl = productImageUrl(product)
     addItem({
       productId: product.id,
@@ -96,7 +120,11 @@ export function ProductGrid({ categoryId, searchQuery, barcodeInput, onBarcodeSu
     }
 
     const price = Number(variant.salePrice || variant.price || 0)
-    if (!price || !selectedProduct) return
+    if (!selectedProduct) return
+    if (!price) {
+      toast.error(`"${variantName}" has no price set — set a price before selling it.`)
+      return
+    }
     const imgUrl = variantImageUrl(variant, selectedProduct)
     addItem({
       productId: selectedProduct.id,
@@ -169,7 +197,7 @@ export function ProductGrid({ categoryId, searchQuery, barcodeInput, onBarcodeSu
             You appear to be offline or the server is unreachable. Previously cached products will still be available.
           </p>
           <button
-            onClick={fetchProducts}
+            onClick={() => fetchProducts(1)}
             className="mt-5 inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 active:scale-95 transition-all"
           >
             <RefreshCw size={16} />
@@ -199,7 +227,7 @@ export function ProductGrid({ categoryId, searchQuery, barcodeInput, onBarcodeSu
           <WifiOff size={16} className="shrink-0 text-amber-500" />
           <span className="text-amber-800">
             Showing cached products. The server is unreachable.{' '}
-            <button onClick={fetchProducts} className="ml-1 font-semibold underline hover:text-amber-900">
+            <button onClick={() => fetchProducts(1)} className="ml-1 font-semibold underline hover:text-amber-900">
               Retry
             </button>
           </span>
@@ -273,6 +301,18 @@ export function ProductGrid({ categoryId, searchQuery, barcodeInput, onBarcodeSu
           )
         })}
       </div>
+
+      {products.length < total && (
+        <div className="flex justify-center px-4 pb-4">
+          <button
+            onClick={() => fetchProducts(page + 1)}
+            disabled={loadingMore}
+            className="rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+          >
+            {loadingMore ? 'Loading...' : 'Load more products'}
+          </button>
+        </div>
+      )}
 
       <VariantModal
         open={variantModalOpen}

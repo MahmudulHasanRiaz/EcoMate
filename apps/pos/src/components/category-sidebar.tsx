@@ -9,11 +9,16 @@ interface Props {
 
 export function CategorySidebar({ selectedCategoryId, onSelectCategory }: Props) {
   const [categories, setCategories] = useState<any[]>([])
+  const [loadError, setLoadError] = useState(false)
+  const [reloadKey, setReloadKey] = useState(0)
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
 
   useEffect(() => {
-    getCategoryTree().then((res) => setCategories(res.data || [])).catch(() => {})
-  }, [])
+    setLoadError(false)
+    getCategoryTree()
+      .then((res) => setCategories(res.data || []))
+      .catch(() => setLoadError(true))
+  }, [reloadKey])
 
   const expand = (id: string) => {
     setExpanded((prev) => {
@@ -95,6 +100,12 @@ export function CategorySidebar({ selectedCategoryId, onSelectCategory }: Props)
         >
           All Categories
         </button>
+        {loadError && categories.length === 0 && (
+          <div className="px-4 py-3 text-xs text-rose-600">
+            <p>Could not load categories.</p>
+            <button onClick={() => setReloadKey((k) => k + 1)} className="mt-1 font-bold underline cursor-pointer">Retry</button>
+          </div>
+        )}
         {categories.map((cat) => renderNode(cat))}
       </div>
     </div>

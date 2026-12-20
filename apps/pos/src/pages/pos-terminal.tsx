@@ -241,7 +241,7 @@ export function PosTerminalPage({ onCloseSession }: Props) {
               className="flex h-10 items-center gap-2 rounded-xl sm:h-9 bg-slate-100 border border-slate-200 pl-1.5 pr-2.5 text-slate-600 hover:bg-slate-200 transition cursor-pointer"
             >
               <div className="flex h-6 w-6 items-center justify-center rounded-lg bg-emerald-500 text-white font-black text-[11px] shadow-sm">
-                {cashierName ? cashierName.charAt(0).toUpperCase() : <User size={12} />}
+                <User size={12} />
               </div>
               <span className="hidden text-xs font-bold lg:block max-w-[80px] truncate">{cashierName || 'Cashier'}</span>
             </button>
@@ -253,7 +253,7 @@ export function PosTerminalPage({ onCloseSession }: Props) {
                 <div className="px-4 py-3.5 bg-gradient-to-br from-slate-50 to-emerald-50 border-b border-slate-100">
                   <div className="flex items-center gap-3">
                     <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-emerald-500 text-white font-black text-base shadow-sm">
-                      {cashierName ? cashierName.charAt(0).toUpperCase() : '?'}
+                      <User size={14} />
                     </div>
                     <div className="min-w-0">
                       <p className="text-sm font-bold text-slate-900 truncate">{cashierName || 'Cashier'}</p>

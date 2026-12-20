@@ -142,6 +142,7 @@ abstract class AppStrings {
   String get noOrganizationAssigned;
   String get couldNotLoadSession;
   String get socialSignInFailed;
+  String get socialAccountNotLinked;
   String get twoFactorRequired;
 
   // ---- API / generic errors ------------------------------------------

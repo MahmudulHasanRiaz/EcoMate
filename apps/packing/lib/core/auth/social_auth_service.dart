@@ -122,6 +122,11 @@ class SocialAuthService {
       if (error == 'cancelled' || error == 'access_denied') {
         throw const SocialSignInCancelled();
       }
+      if (error == 'account_not_linked') {
+        throw const ApiException(
+          'That social account uses a different email than your EcoMate account. Sign in with the social account for your EcoMate email, or use your password.',
+        );
+      }
       throw const ApiException('Social sign-in failed. Please try again.');
     }
     final code = result.queryParameters['code'];

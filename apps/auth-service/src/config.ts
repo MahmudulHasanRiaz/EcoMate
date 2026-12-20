@@ -233,6 +233,20 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AuthServiceCon
         'OPS_ALERT_EMAIL is not set in production — ops alerts will be dropped.',
       );
     }
+    // Test-mode traps: AUTH_SMS_MODE defaults to 'test' (OTP captured,
+    // never sent) and AUTH_MAIL_MODE=test captures mail. In production
+    // either one silently kills OTP delivery while endpoints still
+    // answer success (anti-enumeration), so warn loudly at boot.
+    if (env.AUTH_SMS_MODE !== 'live') {
+      warnings.push(
+        'AUTH_SMS_MODE is not "live" in production — phone OTPs are captured, never sent.',
+      );
+    }
+    if (env.AUTH_MAIL_MODE === 'test') {
+      warnings.push(
+        'AUTH_MAIL_MODE=test in production — emails are captured, never sent.',
+      );
+    }
     const sentry = (env.SENTRY_DSN ?? '').trim();
     if (!sentry || sentry.includes('placeholder')) {
       warnings.push(

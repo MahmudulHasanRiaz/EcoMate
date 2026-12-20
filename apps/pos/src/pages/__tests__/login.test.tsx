@@ -89,10 +89,10 @@ describe('POS LoginPage (Phase 3)', () => {
     expect(screen.getByPlaceholderText('Enter password')).toBeInTheDocument()
     // Social buttons render after the branding fetch resolves.
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Google' })).toBeInTheDocument(),
+      expect(screen.getByRole('button', { name: 'Continue with Google' })).toBeInTheDocument(),
     )
-    expect(screen.getByRole('button', { name: 'GitHub' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Facebook' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Continue with GitHub' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Continue with Facebook' })).toBeInTheDocument()
   })
 
   it('signs in via the BA client and enters the terminal for a cashier', async () => {
@@ -227,9 +227,9 @@ describe('POS LoginPage (Phase 3)', () => {
   it('navigates the Google button to the central start page', async () => {
     render(<LoginPage onSuccess={() => {}} />)
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Google' })).toBeInTheDocument(),
+      expect(screen.getByRole('button', { name: 'Continue with Google' })).toBeInTheDocument(),
     )
-    fireEvent.click(screen.getByRole('button', { name: 'Google' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Continue with Google' }))
     expect(assignSpy).toHaveBeenCalledWith(
       'https://auth.staging.em.commercians.com/auth/social/start?provider=google&rt=' +
         encodeURIComponent('http://localhost:3000/pos/'),

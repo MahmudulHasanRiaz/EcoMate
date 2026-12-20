@@ -75,6 +75,13 @@ const PHRASES: Record<string, string> = {
   'Login failed': 'লগইন হয়নি',
   'Invalid email or password': 'ইমেইল বা পাসওয়ার্ড ঠিক না',
   Retry: 'আবার চেষ্টা করুন',
+  'Could not load payment methods. Check the connection and retry.':
+    'পেমেন্ট মেথড লোড করা যায়নি। কানেকশন দেখে আবার চেষ্টা করুন।',
+  'Load more products': 'আরও প্রোডাক্ট দেখুন',
+  'Loading...': 'লোড হচ্ছে...',
+  'Could not load categories.': 'ক্যাটাগরি লোড করা যায়নি।',
+  'Could not load session orders. Check the connection and retry.':
+    'সেশনের অর্ডার লোড করা যায়নি। কানেকশন দেখে আবার চেষ্টা করুন।',
   // Session select / open / close
   'Select Showroom': 'শোরুম সিলেক্ট করুন',
   'Choose a physical terminal to open your session':

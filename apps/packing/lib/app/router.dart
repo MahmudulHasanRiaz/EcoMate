@@ -235,7 +235,8 @@ class _ModuleAccessGate extends StatefulWidget {
   State<_ModuleAccessGate> createState() => _ModuleAccessGateState();
 }
 
-class _ModuleAccessGateState extends State<_ModuleAccessGate> {
+class _ModuleAccessGateState extends State<_ModuleAccessGate>
+    with WidgetsBindingObserver {
   ModuleAccess? _access;
   AccessFailure? _failure;
   bool _loading = true;
@@ -244,10 +245,26 @@ class _ModuleAccessGateState extends State<_ModuleAccessGate> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _load(isRetry: false);
   }
 
-  Future<void> _load({required bool isRetry}) async {
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  /// Permission/package changes made while the app was backgrounded
+  /// (grant or revocation) apply on resume instead of only at entry.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && !_loading) {
+      _load(isRetry: false, silent: true);
+    }
+  }
+
+  Future<void> _load({required bool isRetry, bool silent = false}) async {
     if (isRetry) {
       if (_retrying) return;
       setState(() => _retrying = true);
@@ -268,6 +285,13 @@ class _ModuleAccessGateState extends State<_ModuleAccessGate> {
         _retrying = false;
       });
     } catch (error) {
+      // Silent resume re-check: a transient failure (offline on wake)
+      // keeps the access already granted; only a dead session or a
+      // successful reload may change what the user can enter.
+      if (silent && _access != null) {
+        final failure = AccessFailure.fromError(error);
+        if (failure.reason != AccessFailureReason.sessionExpired) return;
+      }
       final failure = AccessFailure.fromError(error);
       if (failure.reason == AccessFailureReason.sessionExpired) {
         // Dead session: clear it; the route guard redirects to

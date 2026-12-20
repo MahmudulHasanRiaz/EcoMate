@@ -126,8 +126,9 @@ export function CartPanel({ onCloseSession, isMobileDrawer = false, onCloseDrawe
       if (result === 'ok') {
         setPaymentOpen(true)
       } else if (result === 'error') {
-        toast.warning('Stock check unavailable. Proceeding to payment.')
-        setPaymentOpen(true)
+        // Fail closed: never open payment on an unverified stock check
+        // (oversell risk); same posture as handleCompleteCheckout.
+        toast.error('Stock check unavailable — please try again.')
       }
     } finally {
       setValidating(false)

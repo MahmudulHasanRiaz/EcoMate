@@ -44,6 +44,8 @@ export function PaymentModal({ open, onOpenChange, onSuccess }: Props) {
 
   const [gateways, setGateways] = useState<Gateway[]>([])
   const [gatewaysLoading, setGatewaysLoading] = useState(true)
+  const [gatewaysError, setGatewaysError] = useState(false)
+  const [gatewaysReload, setGatewaysReload] = useState(0)
   const [splits, setSplits] = useState<{ method: string; amount: string }[]>([
     { method: 'CASH', amount: cartTotal.toFixed(2) },
   ])
@@ -62,7 +64,9 @@ export function PaymentModal({ open, onOpenChange, onSuccess }: Props) {
 
   // Fetch enabled payment gateways from settings
   useEffect(() => {
+    if (!open) return
     setGatewaysLoading(true)
+    setGatewaysError(false)
     getPaymentGateways()
       .then((res) => {
         const data: Gateway[] = res.data || []
@@ -73,11 +77,13 @@ export function PaymentModal({ open, onOpenChange, onSuccess }: Props) {
         }
       })
       .catch(() => {
-        // Fallback to cash if API fails
-        setGateways([{ id: 'cash', code: 'cash', name: 'Cash', type: 'cash', paymentOptionType: 'CASH_ON_DELIVERY' }])
+        // Never invent a Cash gateway: cash may be disabled in settings.
+        // Show the failure and block checkout until a retry succeeds.
+        setGateways([])
+        setGatewaysError(true)
       })
       .finally(() => setGatewaysLoading(false))
-  }, [open]) // Re-fetch whenever modal opens
+  }, [open, gatewaysReload]) // Re-fetch whenever modal opens / retry
 
   const handleOpenChange = (open: boolean) => {
     if (open && gateways.length > 0) {
@@ -211,7 +217,12 @@ export function PaymentModal({ open, onOpenChange, onSuccess }: Props) {
           <div className="space-y-3 mb-5 max-h-[30vh] overflow-y-auto pr-1">
             <span className="block text-[10px] font-black uppercase tracking-wider text-slate-400">Payment Breakdown</span>
             
-            {gatewaysLoading ? (
+            {gatewaysError ? (
+              <div className="flex flex-col items-center gap-2 py-4 text-center">
+                <span className="text-xs font-semibold text-rose-600">Could not load payment methods. Check the connection and retry.</span>
+                <button type="button" onClick={() => setGatewaysReload((k) => k + 1)} className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700 cursor-pointer">Retry</button>
+              </div>
+            ) : gatewaysLoading ? (
               <div className="flex items-center justify-center gap-2 py-4 text-slate-400 text-xs">
                 <Loader2 size={14} className="animate-spin" />
                 <span>Loading payment methods...</span>
@@ -261,7 +272,7 @@ export function PaymentModal({ open, onOpenChange, onSuccess }: Props) {
             <div className="flex items-center justify-between mt-2.5">
               <button 
                 onClick={addSplit} 
-                disabled={gatewaysLoading}
+                disabled={gatewaysLoading || gatewaysError || gateways.length === 0}
                 className="text-xs font-bold text-emerald-600 hover:text-emerald-700 flex items-center gap-1 cursor-pointer disabled:opacity-40"
               >
                 <Plus size={14} />
@@ -291,7 +302,7 @@ export function PaymentModal({ open, onOpenChange, onSuccess }: Props) {
             
             <button
               onClick={handlePay}
-              disabled={!isValid || loading || gatewaysLoading}
+              disabled={!isValid || loading || gatewaysLoading || gatewaysError || gateways.length === 0}
               className="flex-1 rounded-xl bg-emerald-500 py-3.5 text-xs font-extrabold text-slate-950 hover:bg-emerald-400 disabled:opacity-50 disabled:cursor-not-allowed shadow-md border border-emerald-400 transition cursor-pointer flex items-center justify-center gap-1.5"
             >
               {loading ? (

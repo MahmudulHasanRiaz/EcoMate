@@ -187,6 +187,9 @@ class EnStrings extends AppStrings {
   @override
   String get socialSignInFailed => 'Social sign-in failed. Please try again.';
   @override
+  String get socialAccountNotLinked =>
+      'That social account uses a different email than your EcoMate account. Sign in with the social account for your EcoMate email, or use your password.';
+  @override
   String get twoFactorRequired =>
       'Two-factor authentication is required for this account.';
 

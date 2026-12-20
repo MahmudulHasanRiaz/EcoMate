@@ -54,7 +54,7 @@ export function CashierDashboard({ open, onOpenChange }: Props) {
       setOrders(res.data || [])
       setLastFetched(new Date())
     } catch {
-      // silently ignore
+      toast.error('Could not load session orders. Check the connection and retry.')
     } finally {
       setLoading(false)
     }
