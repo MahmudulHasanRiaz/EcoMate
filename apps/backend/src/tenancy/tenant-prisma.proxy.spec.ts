@@ -35,4 +35,15 @@ describe('createTenantPrismaProxy', () => {
 
     expect(() => proxy.foo()).toThrow(ForbiddenException);
   });
+
+  it('answers framework probes without a tenant context', () => {
+    const manager = { getClient: jest.fn(() => ({})) };
+    const proxy = createTenantPrismaProxy({}, manager as any) as any;
+
+    // Nest promise-likeness check during provider instantiation.
+    expect(proxy.then).toBeUndefined();
+    expect(proxy.catch).toBeUndefined();
+    expect(proxy[Symbol.toStringTag]).toBeUndefined();
+    expect(manager.getClient).not.toHaveBeenCalled();
+  });
 });
