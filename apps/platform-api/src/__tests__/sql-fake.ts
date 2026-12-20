@@ -207,6 +207,10 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
         row[alias] = row.planVersion_limits;
         continue;
       }
+      if (alias === 'pv_planName' || alias === 'spv_planName') {
+        const v = row.planVersion_plan_name ?? row.subscription_planVersion_plan_name;
+        if (v !== undefined) { row[alias] = v; continue; }
+      }
       if (row[alias] !== undefined) continue;
       const suffix = Object.keys(row).find((k) => k.endsWith(`_${alias}`));
       if (suffix) { row[alias] = row[suffix]; continue; }
@@ -228,6 +232,7 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
           `planVersion_${field}`,
           `planVersion_plan_${field.replace(/^plan/, '').replace(/^./, (c) => c.toLowerCase())}`,
           `planVersion_plan_name`,
+          `subscription_planVersion_plan_name`,
         ];
         for (const key of candidates)
           if (row[key] !== undefined) { row[alias] = row[key]; break; }
