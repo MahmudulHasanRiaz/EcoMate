@@ -959,7 +959,7 @@ export async function approvePlanChangePaymentRow(
       proof.status === "APPROVED" &&
       bn(String(proof.amount)).isGreaterThanOrEqualTo(bn(amountDueText));
   }
-  if ((bn(amountDueText).isGreaterThan(0))) {
+  if (!verified && bn(amountDueText).isGreaterThan(0)) {
     const paid = await tx.query(
       'SELECT id FROM "Invoice" WHERE "tenantId" = $1 ' +
         `AND status = 'PAID'::"InvoiceStatus" AND total >= $2::numeric ` +
@@ -968,9 +968,29 @@ export async function approvePlanChangePaymentRow(
     );
     verified = paid.length > 0;
   }
-  throw new ConflictException(
-    "No approved payment found for this plan change — approve the payment proof or wait for the invoice to be paid",
+  if (!verified) {
+    throw new ConflictException(
+      "No approved payment found for this plan change — approve the payment proof or wait for the invoice to be paid",
+    );
+  }
+  const claimed = await tx.query(
+    `UPDATE "PlanChangeRequest" SET ` +
+      `"paymentStatus" = 'APPROVED'::"PlanChangePaymentStatus", ` +
+      `"updatedAt" = (now() AT TIME ZONE 'UTC') ` +
+      `WHERE id = $1 AND status = 'PENDING'::"PlanChangeRequestStatus" ` +
+      `AND "paymentStatus" = 'PENDING_APPROVAL'::"PlanChangePaymentStatus" ` +
+      `RETURNING id`,
+    [id],
   );
+  if (claimed.length === 0) {
+    throw new ConflictException(
+      "This plan change request has already been decided",
+    );
+  }
+  return {
+    tenantId: existing.tenantId as string,
+    amountDueText,
+  };
 }
 
 export interface ApplyPlanChangeRequestResult {

@@ -195,6 +195,18 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
         row[alias] = row.subscription_planVersion_pricing;
         continue;
       }
+      if (alias === 'pv_plan_name') {
+        const nested =
+          row.planVersion_plan?.name ?? row.tenant_planVersion?.plan?.name;
+        if (nested !== undefined) row[alias] = nested;
+        else if (row[alias] === undefined) row[alias] = null;
+        continue;
+      }
+      if (alias === 'currentPrice') {
+        row[alias] =
+          row.currentPrice ?? row.planVersion_price ?? row.pv_price ?? null;
+        continue;
+      }
       if (alias === 'latestPricing') {
         row[alias] =
           row.latestPricing ??
@@ -787,7 +799,8 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
         rows = pool.filter(
           (r) =>
             eq.every(([col, v]) => r[col] !== undefined && String(r[col]) === String(v)) &&
-            wanted.every((c) => r[c] !== undefined),
+            wanted.every((c) => r[c] !== undefined) &&
+            (wanted.length > 0 || Object.keys(r).length >= 5),
         );
       }
     }

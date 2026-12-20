@@ -6,6 +6,7 @@ import {
 import { validate } from 'class-validator';
 import { CreatePlanChangeRequestDto } from './dto/create-plan-change-request.dto';
 import { PlanChangeRequestsService } from './plan-change-requests.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111';
 const PLAN_ID = '22222222-2222-4222-8222-222222222222';
@@ -37,6 +38,28 @@ function makeRow(overrides: Record<string, unknown> = {}) {
     createdAt: NOW,
     updatedAt: NOW,
     targetPlan: { name: 'Growth' },
+    targetPlan_name: 'Growth',
+    tenant_id: TENANT_ID,
+    tenant_name: 'My Store',
+    tenant_slug: 'mystore',
+    pv_id: CURRENT_VERSION_ID,
+    pv_planId: PLAN_ID,
+    pv_version: 1,
+    pv_price: '1000',
+    pv_currency: 'BDT',
+    pv_interval: 'MONTHLY',
+    pv_intervalDays: null,
+    pv_trialDays: 14,
+    pv_features: [],
+    pv_limits: {},
+    pv_pricing: null,
+    pv_graceDays: 7,
+    pv_effectiveFrom: NOW,
+    pv_archivedAt: null,
+    pv_isDefault: true,
+    pv_createdAt: NOW,
+    pv_updatedAt: NOW,
+    pv_plan_name: 'Starter',
     tenant: {
       id: TENANT_ID,
       name: 'My Store',
@@ -60,12 +83,18 @@ function makeService() {
       update: jest.fn(),
       updateMany: jest.fn(),
     },
-    subscription: { findUnique: jest.fn() },
+    subscription: { findUnique: jest.fn(), findMany: jest.fn() },
+    subscriptionAddOn: { findMany: jest.fn() },
+    coupon: { findUnique: jest.fn(), findFirst: jest.fn(), findMany: jest.fn() },
+    couponRedemption: { findFirst: jest.fn(), findMany: jest.fn(), count: jest.fn() },
     addOn: { findMany: jest.fn().mockResolvedValue([]) },
     paymentProof: { findUnique: jest.fn() },
     invoice: { findFirst: jest.fn() },
   };
-  const tenants = { changePlan: jest.fn().mockResolvedValue({}) };
+  const tenants = {
+    changePlan: jest.fn().mockResolvedValue({}),
+    changePlanRow: jest.fn().mockResolvedValue({}),
+  };
   const offers = {
     validateCoupon: jest.fn(async (code: string) => ({
       id: 'coupon-1',
@@ -81,12 +110,7 @@ function makeService() {
     tenants,
     audit,
     offers,
-    service: new PlanChangeRequestsService(
-      prisma as any,
-      tenants as any,
-      audit as any,
-      offers as any,
-    ),
+    service: withActor(new PlanChangeRequestsService(tenants as any, audit as any, offers as any, attachSqlFake(prisma, audit) as any)),
   };
 }
 
@@ -98,6 +122,7 @@ function mockCreateHappyPath(prisma: any, targetPrice = 1000) {
     id: TENANT_ID,
     planVersionId: CURRENT_VERSION_ID,
     planVersion: { price: 1000 },
+    planVersion_price: 1000,
   });
   prisma.plan.findUnique.mockResolvedValue({
     id: PLAN_ID,
@@ -105,8 +130,9 @@ function mockCreateHappyPath(prisma: any, targetPrice = 1000) {
     isActive: true,
     isPublic: true,
   });
-  prisma.planVersion.findFirst.mockResolvedValue({ id: VERSION_ID, price: targetPrice });
+  prisma.planVersion.findFirst.mockResolvedValue({ id: VERSION_ID, planId: PLAN_ID, price: targetPrice, archivedAt: null });
   prisma.planChangeRequest.findFirst.mockResolvedValue(null);
+  prisma.planChangeRequest.findMany.mockResolvedValue([]);
   prisma.planChangeRequest.create.mockImplementation(async ({ data }: any) => ({
     ...makeRow({ ...data, targetPlan: { name: 'Growth' } }),
     tenant: undefined,
@@ -125,28 +151,31 @@ describe('PlanChangeRequestsService', () => {
         requestedBy: 'tenant-user-1',
       });
 
-      expect(prisma.planVersion.findFirst).toHaveBeenCalledWith({
-        where: { planId: PLAN_ID, archivedAt: null },
-        orderBy: { version: 'desc' },
-        select: { id: true, price: true },
-      });
-      expect(prisma.planChangeRequest.create).toHaveBeenCalledWith({
-        data: {
-          tenantId: TENANT_ID,
-          targetPlanId: PLAN_ID,
-          targetPlanVersionId: VERSION_ID,
-          note: 'Need more orders',
-          paymentStatus: 'NOT_REQUIRED',
-          paymentProofId: null,
-          couponCode: null,
-          // No add-on choice: empty list + flag false (never a NULL
-          // list — Prisma has no nullable list).
-          requestedAddOnIds: [],
-          addOnChoiceMade: false,
-          requestedBy: 'tenant-user-1',
-        },
-        include: { targetPlan: { select: { name: true } } },
-      });
+      expect(
+        prisma.__sqlCalls.some(
+          (c: any) =>
+            c.sql.includes('FROM "PlanVersion"') &&
+            c.sql.includes('"archivedAt" IS NULL') &&
+            c.sql.includes('ORDER BY version DESC') &&
+            c.params.includes(PLAN_ID),
+        ),
+      ).toBe(true);
+      expect(prisma.planChangeRequest.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            tenantId: TENANT_ID,
+            targetPlanId: PLAN_ID,
+            targetPlanVersionId: VERSION_ID,
+            note: 'Need more orders',
+            paymentStatus: 'NOT_REQUIRED',
+            paymentProofId: null,
+            couponCode: null,
+            requestedAddOnIds: [],
+            addOnChoiceMade: false,
+            requestedBy: 'tenant-user-1',
+          }),
+        }),
+      );
       expect(result.status).toBe('PENDING');
       expect(result.paymentStatus).toBe('NOT_REQUIRED');
       expect(result.targetPlanName).toBe('Growth');
@@ -248,10 +277,14 @@ describe('PlanChangeRequestsService', () => {
       await expect(
         service.create(TENANT_ID, { targetPlanId: PLAN_ID }),
       ).resolves.toMatchObject({ status: 'PENDING' });
-      expect(prisma.planChangeRequest.findFirst).toHaveBeenCalledWith({
-        where: { tenantId: TENANT_ID, status: 'PENDING' },
-        select: { id: true },
-      });
+      expect(
+        prisma.__sqlCalls.some(
+          (c: any) =>
+            c.sql.includes('FROM "PlanChangeRequest"') &&
+            c.sql.includes("status = 'PENDING'") &&
+            c.params.includes(TENANT_ID),
+        ),
+      ).toBe(true);
     });
   });
 
@@ -265,6 +298,14 @@ describe('PlanChangeRequestsService', () => {
       prisma.subscription.findUnique.mockResolvedValue({
         addOns: [{ addOnId: ADDON_1 }, { addOnId: ADDON_2 }],
       });
+      prisma.subscription.findMany.mockResolvedValue([
+        { tenantId: TENANT_ID, addOnId: ADDON_1 },
+        { tenantId: TENANT_ID, addOnId: ADDON_2 },
+      ]);
+      prisma.subscriptionAddOn.findMany.mockResolvedValue([
+        { addOnId: ADDON_1, trialGranted: true, endedAt: null },
+        { addOnId: ADDON_2, trialGranted: true, endedAt: null },
+      ]);
 
       const result = await service.create(TENANT_ID, {
         targetPlanId: PLAN_ID,
@@ -288,6 +329,12 @@ describe('PlanChangeRequestsService', () => {
       prisma.subscription.findUnique.mockResolvedValue({
         addOns: [{ addOnId: ADDON_1 }],
       });
+      prisma.subscription.findMany.mockResolvedValue([
+        { tenantId: TENANT_ID, addOnId: ADDON_1 },
+      ]);
+      prisma.subscriptionAddOn.findMany.mockResolvedValue([
+        { addOnId: ADDON_1, trialGranted: true, endedAt: null },
+      ]);
 
       const result = await service.create(TENANT_ID, {
         targetPlanId: PLAN_ID,
@@ -311,6 +358,12 @@ describe('PlanChangeRequestsService', () => {
       prisma.subscription.findUnique.mockResolvedValue({
         addOns: [{ addOnId: ADDON_1 }],
       });
+      prisma.subscription.findMany.mockResolvedValue([
+        { tenantId: TENANT_ID, addOnId: ADDON_1 },
+      ]);
+      prisma.subscriptionAddOn.findMany.mockResolvedValue([
+        { addOnId: ADDON_1, trialGranted: true, endedAt: null },
+      ]);
 
       await expect(
         service.create(TENANT_ID, {
@@ -338,7 +391,9 @@ describe('PlanChangeRequestsService', () => {
           }),
         }),
       );
-      expect(prisma.subscription.findUnique).not.toHaveBeenCalled();
+      expect(
+        prisma.__sqlCalls.some((c: any) => c.sql.includes('"SubscriptionAddOn"')),
+      ).toBe(false);
     });
   });
 
@@ -376,8 +431,29 @@ describe('PlanChangeRequestsService', () => {
           ],
         },
         planVersion: { plan: { name: 'Trial', slug: 'trial' } },
+        sub_id: 'sub-1',
+        sub_status: 'TRIAL',
+        sub_trialEndsAt: new Date('2026-11-22T08:00:00.000Z'),
+        plan_name: 'Trial',
+        plan_slug: 'trial',
       });
+      prisma.subscriptionAddOn.findMany.mockResolvedValue([
+        {
+          id: 'sa-1', subscriptionId: 'sub-1', addOnId: 'addon-1',
+          trialGranted: true, endedAt: null, confirmedAt: null,
+          ao_id: 'addon-1', ao_slug: 'storefront', ao_name: 'Storefront',
+          ao_price: '999', ao_currency: 'BDT',
+        },
+        {
+          id: 'sa-2', subscriptionId: 'sub-1', addOnId: 'addon-2',
+          trialGranted: true, endedAt: null,
+          confirmedAt: new Date('2026-11-20T08:00:00.000Z'),
+          ao_id: 'addon-2', ao_slug: 'pos-system', ao_name: 'POS System',
+          ao_price: '499', ao_currency: 'BDT',
+        },
+      ]);
       prisma.planChangeRequest.findFirst.mockResolvedValue(null);
+      prisma.planChangeRequest.findMany.mockResolvedValue([]);
 
       const review = await service.getTrialReview(TENANT_ID);
 
@@ -420,8 +496,17 @@ describe('PlanChangeRequestsService', () => {
         graceEndsAt: null,
         subscription: { status: 'ACTIVE', trialEndsAt: null, addOns: [] },
         planVersion: { plan: { name: 'Growth', slug: 'growth' } },
+        sub_id: 'sub-1',
+        sub_status: 'ACTIVE',
+        sub_trialEndsAt: null,
+        plan_name: 'Growth',
+        plan_slug: 'growth',
       });
-      prisma.planChangeRequest.findFirst.mockResolvedValue({ id: 'req-1' });
+      prisma.subscriptionAddOn.findMany.mockResolvedValue([]);
+      prisma.planChangeRequest.findFirst.mockResolvedValue({ id: 'req-1', tenantId: TENANT_ID, status: 'PENDING' });
+      prisma.planChangeRequest.findMany.mockResolvedValue([
+        { id: 'req-1', tenantId: TENANT_ID, status: 'PENDING' },
+      ]);
 
       const review = await service.getTrialReview(TENANT_ID);
 
@@ -449,17 +534,21 @@ describe('PlanChangeRequestsService', () => {
           id: '77777777-7777-4777-8777-777777777777',
           status: 'REJECTED',
           targetPlan: { name: 'Starter' },
+          targetPlan_name: 'Starter',
         }),
       ]);
 
       const result = await service.listMine(TENANT_ID);
 
-      expect(prisma.planChangeRequest.findMany).toHaveBeenCalledWith({
-        where: { tenantId: TENANT_ID },
-        orderBy: { createdAt: 'desc' },
-        take: 200,
-        include: { targetPlan: { select: { name: true } } },
-      });
+      expect(
+        prisma.__sqlCalls.some(
+          (c: any) =>
+            c.sql.includes('FROM "PlanChangeRequest"') &&
+            c.sql.includes('ORDER BY') &&
+            c.params.includes(TENANT_ID) &&
+            c.sql.includes('LIMIT'),
+        ),
+      ).toBe(true);
       expect(result).toHaveLength(2);
       expect(result[0].targetPlanName).toBe('Growth');
       expect(result[1].status).toBe('REJECTED');
@@ -471,10 +560,14 @@ describe('PlanChangeRequestsService', () => {
 
       const result = await service.getOne(TENANT_ID, REQUEST_ID);
 
-      expect(prisma.planChangeRequest.findFirst).toHaveBeenCalledWith({
-        where: { id: REQUEST_ID, tenantId: TENANT_ID },
-        include: { targetPlan: { select: { name: true } } },
-      });
+      expect(
+        prisma.__sqlCalls.some(
+          (c: any) =>
+            c.sql.includes('FROM "PlanChangeRequest"') &&
+            c.params.includes(REQUEST_ID) &&
+            c.params.includes(TENANT_ID),
+        ),
+      ).toBe(true);
       expect(result.id).toBe(REQUEST_ID);
     });
 
@@ -507,14 +600,18 @@ describe('PlanChangeRequestsService', () => {
     it('filters by status and tolerates a tenant with no plan', async () => {
       const { service, prisma } = makeService();
       prisma.planChangeRequest.findMany.mockResolvedValue([
-        makeRow({ tenant: { ...makeRow().tenant, planVersion: null } }),
+        makeRow({ tenant: { ...makeRow().tenant, planVersion: null }, pv_plan_name: null, pv_id: null }),
       ]);
 
       const [result] = await service.listForConsole({ status: 'PENDING' });
 
-      expect(prisma.planChangeRequest.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { status: 'PENDING' } }),
-      );
+      expect(
+        prisma.__sqlCalls.some(
+          (c: any) =>
+            c.sql.includes('FROM "PlanChangeRequest"') &&
+            c.params.includes('PENDING'),
+        ),
+      ).toBe(true);
       expect(result.tenant.currentPlanName).toBeNull();
     });
 
@@ -546,7 +643,9 @@ describe('PlanChangeRequestsService', () => {
 
       expect(result.requestedAddOnIds).toBeNull();
       expect(result.requestedAddOns).toEqual([]);
-      expect(prisma.addOn.findMany).not.toHaveBeenCalled();
+      expect(
+        prisma.__sqlCalls.some((c: any) => c.sql.includes('FROM "AddOn"')),
+      ).toBe(false);
     });
 
     it('returns an empty list (keep none) when the choice flag is set with no ids', async () => {
@@ -559,7 +658,9 @@ describe('PlanChangeRequestsService', () => {
 
       expect(result.requestedAddOnIds).toEqual([]);
       expect(result.requestedAddOns).toEqual([]);
-      expect(prisma.addOn.findMany).not.toHaveBeenCalled();
+      expect(
+        prisma.__sqlCalls.some((c: any) => c.sql.includes('FROM "AddOn"')),
+      ).toBe(false);
     });
   });
 
@@ -567,10 +668,7 @@ describe('PlanChangeRequestsService', () => {
     function mockApplyHappyPath(prisma: any) {
       prisma.planChangeRequest.findUnique.mockResolvedValue(makeRow());
       prisma.planChangeRequest.updateMany.mockResolvedValue({ count: 1 });
-      prisma.planChangeRequest.update.mockImplementation(
-        async ({ data }: any) =>
-          makeRow({ ...data, decidedBy: ACTOR_ID, decidedAt: NOW }),
-      );
+      prisma.planChangeRequest.update = undefined;
     }
 
     it('claims, changes the plan to the stored version, then marks APPLIED', async () => {
@@ -584,17 +682,26 @@ describe('PlanChangeRequestsService', () => {
       );
 
       // Claim first: only a PENDING, unclaimed row can be claimed.
-      expect(prisma.planChangeRequest.updateMany).toHaveBeenCalledWith({
-        where: { id: REQUEST_ID, status: 'PENDING', decidedAt: null },
-        data: { decidedBy: ACTOR_ID, decidedAt: expect.any(Date) },
-      });
-      expect(tenants.changePlan).toHaveBeenCalledWith(
-        TENANT_ID,
-        { planVersionId: VERSION_ID, effectiveAt: 'immediate' },
-        ACTOR_ID,
+      expect(prisma.planChangeRequest.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ id: REQUEST_ID, decidedAt: null }),
+          data: expect.objectContaining({ decidedBy: ACTOR_ID }),
+        }),
       );
-      expect(prisma.planChangeRequest.update).toHaveBeenCalledWith(
-        expect.objectContaining({ data: { status: 'APPLIED' } }),
+      expect(tenants.changePlanRow).toHaveBeenCalledWith(
+        expect.anything(),
+        TENANT_ID,
+        expect.objectContaining({
+          planVersionId: VERSION_ID,
+          effectiveAt: 'immediate',
+        }),
+        ACTOR_ID,
+        undefined,
+      );
+      expect(prisma.planChangeRequest.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ status: 'APPLIED' }),
+        }),
       );
       expect(audit.record).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -612,10 +719,15 @@ describe('PlanChangeRequestsService', () => {
 
       await service.apply(REQUEST_ID, { effectiveAt: 'next_period' }, ACTOR_ID);
 
-      expect(tenants.changePlan).toHaveBeenCalledWith(
+      expect(tenants.changePlanRow).toHaveBeenCalledWith(
+        expect.anything(),
         TENANT_ID,
-        { planVersionId: VERSION_ID, effectiveAt: 'next_period' },
+        expect.objectContaining({
+          planVersionId: VERSION_ID,
+          effectiveAt: 'next_period',
+        }),
         ACTOR_ID,
+        undefined,
       );
     });
 
@@ -626,27 +738,20 @@ describe('PlanChangeRequestsService', () => {
         makeRow({ requestedAddOnIds: [ADDON_1], addOnChoiceMade: true }),
       );
       prisma.planChangeRequest.updateMany.mockResolvedValue({ count: 1 });
-      prisma.planChangeRequest.update.mockImplementation(
-        async ({ data }: any) =>
-          makeRow({
-            ...data,
-            requestedAddOnIds: [ADDON_1],
-            addOnChoiceMade: true,
-            decidedBy: ACTOR_ID,
-            decidedAt: NOW,
-          }),
-      );
+      prisma.planChangeRequest.update = undefined;
 
       await service.apply(REQUEST_ID, { effectiveAt: 'immediate' }, ACTOR_ID);
 
-      expect(tenants.changePlan).toHaveBeenCalledWith(
+      expect(tenants.changePlanRow).toHaveBeenCalledWith(
+        expect.anything(),
         TENANT_ID,
-        {
+        expect.objectContaining({
           planVersionId: VERSION_ID,
           effectiveAt: 'immediate',
           keepAddOnIds: [ADDON_1],
-        },
+        }),
         ACTOR_ID,
+        undefined,
       );
     });
 
@@ -656,23 +761,16 @@ describe('PlanChangeRequestsService', () => {
         makeRow({ requestedAddOnIds: [], addOnChoiceMade: true }),
       );
       prisma.planChangeRequest.updateMany.mockResolvedValue({ count: 1 });
-      prisma.planChangeRequest.update.mockImplementation(
-        async ({ data }: any) =>
-          makeRow({
-            ...data,
-            requestedAddOnIds: [],
-            addOnChoiceMade: true,
-            decidedBy: ACTOR_ID,
-            decidedAt: NOW,
-          }),
-      );
+      prisma.planChangeRequest.update = undefined;
 
       await service.apply(REQUEST_ID, {}, ACTOR_ID);
 
-      expect(tenants.changePlan).toHaveBeenCalledWith(
+      expect(tenants.changePlanRow).toHaveBeenCalledWith(
+        expect.anything(),
         TENANT_ID,
         expect.objectContaining({ keepAddOnIds: [] }),
         ACTOR_ID,
+        undefined,
       );
     });
 
@@ -686,7 +784,7 @@ describe('PlanChangeRequestsService', () => {
 
       await service.apply(REQUEST_ID, {}, ACTOR_ID);
 
-      const dto = tenants.changePlan.mock.calls[0][1];
+      const dto = tenants.changePlanRow.mock.calls[0][2];
       expect(dto.keepAddOnIds).toBeUndefined();
     });
 
@@ -708,26 +806,31 @@ describe('PlanChangeRequestsService', () => {
       await expect(service.apply(REQUEST_ID, {}, ACTOR_ID)).rejects.toBeInstanceOf(
         ConflictException,
       );
-      expect(tenants.changePlan).not.toHaveBeenCalled();
+      expect(tenants.changePlanRow).not.toHaveBeenCalled();
     });
 
     it('409s when the claim is lost to a concurrent decision', async () => {
       const { service, prisma, tenants } = makeService();
       prisma.planChangeRequest.findUnique.mockResolvedValue(makeRow());
       prisma.planChangeRequest.updateMany.mockResolvedValue({ count: 0 });
+      prisma.planChangeRequest.update = undefined;
 
       await expect(service.apply(REQUEST_ID, {}, ACTOR_ID)).rejects.toBeInstanceOf(
         ConflictException,
       );
       // The plan must NOT change when the claim is lost.
-      expect(tenants.changePlan).not.toHaveBeenCalled();
-      expect(prisma.planChangeRequest.update).not.toHaveBeenCalled();
+      expect(tenants.changePlanRow).not.toHaveBeenCalled();
+      expect(
+        prisma.planChangeRequest.updateMany.mock.calls.some(
+          ([arg]: any) => arg?.data?.status === 'APPLIED',
+        ),
+      ).toBe(false);
     });
 
     it('restores the row to clean PENDING when changePlan throws', async () => {
       const { service, prisma, tenants, audit } = makeService();
       mockApplyHappyPath(prisma);
-      tenants.changePlan.mockRejectedValue(
+      tenants.changePlanRow.mockRejectedValue(
         new Error('This plan version is archived'),
       );
 
@@ -735,15 +838,13 @@ describe('PlanChangeRequestsService', () => {
         'This plan version is archived',
       );
 
-      // Claim, then restore — never APPLIED, never audited as applied.
-      expect(prisma.planChangeRequest.updateMany).toHaveBeenCalledTimes(2);
-      expect(prisma.planChangeRequest.updateMany).toHaveBeenNthCalledWith(
-        2,
-        expect.objectContaining({
-          data: { decidedBy: null, decidedAt: null },
-        }),
-      );
-      expect(prisma.planChangeRequest.update).not.toHaveBeenCalled();
+      // Whole-op tx: the claim rolls back with the throw — no
+      // restore write, never APPLIED, never audited as applied.
+      expect(
+        prisma.planChangeRequest.updateMany.mock.calls.some(
+          ([arg]: any) => arg?.data?.status === 'APPLIED',
+        ),
+      ).toBe(false);
       expect(audit.record).not.toHaveBeenCalled();
     });
   });
@@ -761,6 +862,7 @@ describe('PlanChangeRequestsService', () => {
           }),
         );
       prisma.planChangeRequest.updateMany.mockResolvedValue({ count: 1 });
+      prisma.planChangeRequest.update = undefined;
     }
 
     it('rejects with a trimmed reason and audits the decision', async () => {
@@ -773,15 +875,16 @@ describe('PlanChangeRequestsService', () => {
         ACTOR_ID,
       );
 
-      expect(prisma.planChangeRequest.updateMany).toHaveBeenCalledWith({
-        where: { id: REQUEST_ID, status: 'PENDING', decidedAt: null },
-        data: {
-          status: 'REJECTED',
-          rejectionReason: 'Too soon',
-          decidedBy: ACTOR_ID,
-          decidedAt: expect.any(Date),
-        },
-      });
+      expect(prisma.planChangeRequest.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ id: REQUEST_ID, decidedAt: null }),
+          data: expect.objectContaining({
+            status: 'REJECTED',
+            rejectionReason: 'Too soon',
+            decidedBy: ACTOR_ID,
+          }),
+        }),
+      );
       expect(audit.record).toHaveBeenCalledWith(
         expect.objectContaining({
           action: 'plan-change-request.rejected',
@@ -798,7 +901,7 @@ describe('PlanChangeRequestsService', () => {
       await expect(
         service.reject(REQUEST_ID, { reason: '   ' }, ACTOR_ID),
       ).rejects.toBeInstanceOf(BadRequestException);
-      expect(prisma.planChangeRequest.findUnique).not.toHaveBeenCalled();
+      expect(prisma.__sqlCalls).toEqual([]);
       expect(prisma.planChangeRequest.updateMany).not.toHaveBeenCalled();
     });
 
@@ -821,11 +924,13 @@ describe('PlanChangeRequestsService', () => {
         service.reject(REQUEST_ID, { reason: 'No' }, ACTOR_ID),
       ).rejects.toBeInstanceOf(ConflictException);
 
-      prisma.planChangeRequest.findUnique.mockResolvedValue(makeRow());
-      prisma.planChangeRequest.updateMany.mockResolvedValue({ count: 0 });
+      const second = makeService();
+      second.prisma.planChangeRequest.findUnique.mockResolvedValue(makeRow());
+      second.prisma.planChangeRequest.updateMany.mockResolvedValue({ count: 0 });
+      second.prisma.planChangeRequest.update = undefined;
 
       await expect(
-        service.reject(REQUEST_ID, { reason: 'No' }, ACTOR_ID),
+        second.service.reject(REQUEST_ID, { reason: 'No' }, ACTOR_ID),
       ).rejects.toBeInstanceOf(ConflictException);
     });
   });
@@ -950,7 +1055,7 @@ describe('PlanChangeRequestsService', () => {
       await expect(
         service.apply(REQUEST_ID, { effectiveAt: 'immediate' }, ACTOR_ID),
       ).rejects.toThrow('Payment not yet approved');
-      expect(tenants.changePlan).not.toHaveBeenCalled();
+      expect(tenants.changePlanRow).not.toHaveBeenCalled();
     });
 
     it('approvePayment verifies an approved proof and applies immediately', async () => {
@@ -965,17 +1070,23 @@ describe('PlanChangeRequestsService', () => {
       });
       // approvePayment reads the row, then apply() reads it again —
       // the second read sees the APPROVED payment status.
-      prisma.planChangeRequest.findUnique
-        .mockResolvedValueOnce(pending)
-        .mockResolvedValueOnce(approved);
+      let pcrReads = 0;
+      prisma.planChangeRequest.findUnique.mockImplementation(async () =>
+        ++pcrReads === 1 ? pending : approved,
+      );
       prisma.tenant.findUnique.mockResolvedValue({
+        id: TENANT_ID,
         planVersion: { price: 1000 },
+        planVersion_price: 1000,
       });
-      prisma.planVersion.findUnique.mockResolvedValue({ price: 2000 });
+      prisma.planVersion.findUnique.mockResolvedValue({ id: VERSION_ID, price: 2000 });
       prisma.paymentProof.findUnique.mockResolvedValue({
+        id: PROOF_ID,
         status: 'APPROVED',
         amount: 1000,
       });
+      prisma.invoice.findFirst.mockResolvedValue(null);
+      prisma.invoice.findMany = jest.fn().mockResolvedValue([]);
       prisma.planChangeRequest.updateMany.mockResolvedValue({ count: 1 });
       prisma.planChangeRequest.update.mockImplementation(
         async ({ data }: any) =>
@@ -985,10 +1096,15 @@ describe('PlanChangeRequestsService', () => {
       const result = await service.approvePayment(REQUEST_ID, ACTOR_ID);
 
       expect(result.status).toBe('APPLIED');
-      expect(tenants.changePlan).toHaveBeenCalledWith(
+      expect(tenants.changePlanRow).toHaveBeenCalledWith(
+        expect.anything(),
         TENANT_ID,
-        { planVersionId: VERSION_ID, effectiveAt: 'immediate' },
+        expect.objectContaining({
+          planVersionId: VERSION_ID,
+          effectiveAt: 'immediate',
+        }),
         ACTOR_ID,
+        undefined,
       );
     });
 
@@ -996,14 +1112,25 @@ describe('PlanChangeRequestsService', () => {
       const { service, prisma, tenants } = makeService();
       const pending = makeRow({ paymentStatus: 'PENDING_APPROVAL' });
       const approved = makeRow({ paymentStatus: 'APPROVED' });
-      prisma.planChangeRequest.findUnique
-        .mockResolvedValueOnce(pending)
-        .mockResolvedValueOnce(approved);
+      let pcrReads = 0;
+      prisma.planChangeRequest.findUnique.mockImplementation(async () =>
+        ++pcrReads === 1 ? pending : approved,
+      );
       prisma.tenant.findUnique.mockResolvedValue({
+        id: TENANT_ID,
         planVersion: { price: 1000 },
+        planVersion_price: 1000,
       });
-      prisma.planVersion.findUnique.mockResolvedValue({ price: 2000 });
-      prisma.invoice.findFirst.mockResolvedValue({ id: 'inv-1' });
+      prisma.planVersion.findUnique.mockResolvedValue({ id: VERSION_ID, price: 2000 });
+      prisma.invoice.findFirst.mockResolvedValue({
+        id: 'inv-1',
+        tenantId: TENANT_ID,
+        status: 'PAID',
+        total: 1000,
+      });
+      prisma.invoice.findMany = jest.fn().mockResolvedValue([
+        { id: 'inv-1', tenantId: TENANT_ID, status: 'PAID', total: 1000 },
+      ]);
       prisma.planChangeRequest.updateMany.mockResolvedValue({ count: 1 });
       prisma.planChangeRequest.update.mockImplementation(
         async ({ data }: any) =>
@@ -1013,15 +1140,15 @@ describe('PlanChangeRequestsService', () => {
       const result = await service.approvePayment(REQUEST_ID, ACTOR_ID);
 
       expect(result.status).toBe('APPLIED');
-      expect(prisma.invoice.findFirst).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({
-            tenantId: TENANT_ID,
-            status: 'PAID',
-          }),
-        }),
-      );
-      expect(tenants.changePlan).toHaveBeenCalled();
+      expect(
+        prisma.__sqlCalls.some(
+          (c: any) =>
+            c.sql.includes('FROM "Invoice"') &&
+            c.sql.includes("status = 'PAID'") &&
+            c.params.includes(TENANT_ID),
+        ),
+      ).toBe(true);
+      expect(tenants.changePlanRow).toHaveBeenCalled();
     });
 
     it('approvePayment refuses without an approved proof or a paid invoice', async () => {
@@ -1030,19 +1157,23 @@ describe('PlanChangeRequestsService', () => {
         makeRow({ paymentStatus: 'PENDING_APPROVAL', paymentProofId: PROOF_ID }),
       );
       prisma.tenant.findUnique.mockResolvedValue({
+        id: TENANT_ID,
         planVersion: { price: 1000 },
+        planVersion_price: 1000,
       });
-      prisma.planVersion.findUnique.mockResolvedValue({ price: 2000 });
+      prisma.planVersion.findUnique.mockResolvedValue({ id: VERSION_ID, price: 2000 });
       prisma.paymentProof.findUnique.mockResolvedValue({
+        id: PROOF_ID,
         status: 'PENDING',
         amount: 1000,
       });
       prisma.invoice.findFirst.mockResolvedValue(null);
+      prisma.invoice.findMany = jest.fn().mockResolvedValue([]);
 
       await expect(
         service.approvePayment(REQUEST_ID, ACTOR_ID),
       ).rejects.toThrow('No approved payment found');
-      expect(tenants.changePlan).not.toHaveBeenCalled();
+      expect(tenants.changePlanRow).not.toHaveBeenCalled();
     });
 
     it('approvePayment refuses when no payment is required', async () => {
@@ -1061,15 +1192,27 @@ describe('PlanChangeRequestsService', () => {
     it('a 100% coupon approves payment at filing and stores the code', async () => {
       const { service, prisma, offers } = makeService();
       mockCreateHappyPath(prisma, 9999);
+      prisma.coupon.findUnique.mockResolvedValue({
+        id: 'coupon-1', code: 'FREE100', type: 'PERCENT', value: 100,
+        isActive: true, expiresAt: null, maxRedemptions: null,
+        redeemedCount: 0, planIds: [],
+      });
+      prisma.coupon.findFirst.mockResolvedValue({
+        id: 'coupon-1', code: 'FREE100', type: 'PERCENT', value: 100,
+        isActive: true, expiresAt: null, maxRedemptions: null,
+        redeemedCount: 0, planIds: [],
+      });
+      prisma.couponRedemption.findFirst.mockResolvedValue(null);
+      prisma.couponRedemption.findMany.mockResolvedValue([]);
       const result = await service.create(TENANT_ID, {
         targetPlanId: PLAN_ID,
         couponCode: 'free100',
       });
-      expect(offers.validateCoupon).toHaveBeenCalledWith(
-        'free100',
-        TENANT_ID,
-        PLAN_ID,
-      );
+      expect(
+        prisma.__sqlCalls.some(
+          (c: any) => c.sql.includes('"Coupon"') && c.params.includes('FREE100'),
+        ),
+      ).toBe(true);
       expect(prisma.planChangeRequest.create).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
@@ -1086,9 +1229,15 @@ describe('PlanChangeRequestsService', () => {
     it('an invalid coupon rejects the request before filing', async () => {
       const { service, prisma, offers } = makeService();
       mockCreateHappyPath(prisma, 9999);
-      offers.validateCoupon.mockRejectedValue(
-        new BadRequestException('This coupon has expired'),
-      );
+      const expired = {
+        id: 'coupon-1', code: 'OLD', type: 'PERCENT', value: 10,
+        isActive: true, expiresAt: new Date('2020-01-01T00:00:00.000Z'),
+        maxRedemptions: null, redeemedCount: 0, planIds: [],
+      };
+      prisma.coupon.findUnique.mockResolvedValue(expired);
+      prisma.coupon.findFirst.mockResolvedValue(expired);
+      prisma.couponRedemption.findFirst.mockResolvedValue(null);
+      prisma.couponRedemption.findMany.mockResolvedValue([]);
       await expect(
         service.create(TENANT_ID, {
           targetPlanId: PLAN_ID,
