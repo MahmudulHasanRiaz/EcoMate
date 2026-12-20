@@ -195,6 +195,18 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
         row[alias] = row.subscription_planVersion_pricing;
         continue;
       }
+      if (alias === 'spv_features' && row.subscription_planVersion_features !== undefined) {
+        row[alias] = row.subscription_planVersion_features;
+        continue;
+      }
+      if (alias === 'pv_features' && row.planVersion_features !== undefined) {
+        row[alias] = row.planVersion_features;
+        continue;
+      }
+      if (alias === 'sub_id') {
+        row[alias] = row.subscription_id ?? (row.subscription ? 'sub-1' : null);
+        continue;
+      }
       if ((alias === 'tenantName' || alias === 'tenantSlug') && row[`tenant_${alias.slice(6).toLowerCase()}`] !== undefined) {
         row[alias] = row[`tenant_${alias.slice(6).toLowerCase()}`];
         continue;

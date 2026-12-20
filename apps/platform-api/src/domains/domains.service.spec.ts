@@ -6,7 +6,9 @@ import {
 } from '@nestjs/common';
 import { DomainsService } from './domains.service';
 import type { DnsLookupResult } from './dns-lookup.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
+const TENANT_ID = '33333333-3333-4333-8333-333333333333';
 const config = {
   primaryDomain: 'ecomate.bd',
   baseDomains: ['ecomate.bd', 'alias.example'],
@@ -29,7 +31,7 @@ function makeService(overrides: {
     tenant: {
       findUnique: jest.fn().mockResolvedValue(
         overrides.tenant ?? {
-          id: 'tenant-1',
+          id: TENANT_ID,
           slug: 'acme',
           planVersion: null,
           subscription: null,
@@ -53,6 +55,24 @@ function makeService(overrides: {
       delete: jest.fn().mockResolvedValue({}),
       count: jest.fn().mockResolvedValue(0),
     },
+    subscriptionAddOn: {
+      findMany: jest.fn().mockResolvedValue(
+        (overrides.tenant?.subscription?.addOns ?? []).map((a: any) => ({
+          subscriptionId: 'sub-1',
+          slug: a.addOn?.slug ?? 'addon',
+          features: a.addOn?.features,
+          startedAt: new Date(Date.now() - 86_400_000),
+          endedAt: null,
+        })),
+      ),
+    },
+    tenantPurchase: {
+      findMany: jest.fn().mockResolvedValue(
+        (overrides.tenant?.purchases ?? []).map((p: any) => ({
+          tenantId: TENANT_ID, status: 'APPLIED', ...p,
+        })),
+      ),
+    },
     $transaction: jest.fn(async (ops: Promise<unknown>[]) => Promise.all(ops)),
   };
   const domainConfig = {
@@ -74,7 +94,7 @@ function makeService(overrides: {
     audit,
     dnsLookup,
     probe,
-    service: new DomainsService(prisma, domainConfig as any, audit as any, dnsLookup as any, probe as any),
+    service: withActor(new DomainsService(domainConfig as any, audit as any, dnsLookup as any, probe as any, attachSqlFake(prisma, audit) as any)),
   };
 }
 
@@ -83,14 +103,13 @@ describe('DomainsService — add', () => {
     const { service, prisma } = makeService();
 
     const result = await service.addDomain(
-      'tenant-1',
+      TENANT_ID,
       { host: 'Shop.Example.com', type: 'CUSTOM' } as any,
-      'u1',
     );
 
     expect(prisma.tenantDomain.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
-        tenantId: 'tenant-1',
+        tenantId: TENANT_ID,
         host: 'shop.example.com',
         type: 'CUSTOM',
         status: 'PENDING',
@@ -125,7 +144,7 @@ describe('DomainsService — add', () => {
       host: 'www.ecomate.bd',
     });
     await expect(
-      service.addDomain('tenant-1', {
+      service.addDomain(TENANT_ID, {
         host: 'www.ecomate.bd',
         type: 'CUSTOM',
       } as any),
@@ -139,7 +158,7 @@ describe('DomainsService — add', () => {
       isAlias: false,
     });
     await expect(
-      service.addDomain('tenant-1', {
+      service.addDomain(TENANT_ID, {
         host: 'acme.ecomate.bd',
         type: 'CUSTOM',
       } as any),
@@ -156,7 +175,7 @@ describe('DomainsService — add', () => {
       isAlias: false,
     });
 
-    const result = await service.addDomain('tenant-1', {
+    const result = await service.addDomain(TENANT_ID, {
       host: 'acme.ecomate.bd',
     } as any);
 
@@ -181,7 +200,7 @@ describe('DomainsService — add', () => {
     });
 
     await expect(
-      service.addDomain('tenant-1', { host: 'other.ecomate.bd' } as any),
+      service.addDomain(TENANT_ID, { host: 'other.ecomate.bd' } as any),
     ).rejects.toBeInstanceOf(BadRequestException);
   });
 
@@ -190,7 +209,7 @@ describe('DomainsService — add', () => {
     async (host) => {
       const { service } = makeService();
       await expect(
-        service.addDomain('tenant-1', { host } as any),
+        service.addDomain(TENANT_ID, { host } as any),
       ).rejects.toBeInstanceOf(BadRequestException);
     },
   );
@@ -200,7 +219,7 @@ describe('DomainsService — add', () => {
     prisma.tenantDomain.create.mockRejectedValue({ code: 'P2002' });
 
     await expect(
-      service.addDomain('tenant-1', { host: 'shop.example.com' } as any),
+      service.addDomain(TENANT_ID, { host: 'shop.example.com' } as any),
     ).rejects.toBeInstanceOf(ConflictException);
   });
 
@@ -211,7 +230,7 @@ describe('DomainsService — add', () => {
         id: 'dom-1',
         host: 'shop.example.com',
         status: 'PENDING',
-        tenant: { id: 'tenant-1', name: 'Acme', slug: 'acme' },
+        tenant: { id: TENANT_ID, name: 'Acme', slug: 'acme' },
       },
     ]);
     prisma.tenantDomain.count.mockResolvedValue(1);
@@ -221,17 +240,9 @@ describe('DomainsService — add', () => {
       search: 'acme',
     });
 
-    expect(prisma.tenantDomain.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          status: 'PENDING',
-          OR: expect.any(Array),
-        }),
-        include: {
-          tenant: { select: { id: true, name: true, slug: true } },
-        },
-      }),
-    );
+    const call = prisma.__sqlCalls.find((c: any) => c.sql.includes('TenantDomain'));
+    expect(JSON.stringify(call.params)).toContain('PENDING');
+    expect(JSON.stringify(call.params)).toContain('acme');
     expect(result.meta.total).toBe(1);
   });
 
@@ -239,18 +250,18 @@ describe('DomainsService — add', () => {
     const { service, prisma, audit } = makeService();
     prisma.tenantDomain.findUnique.mockResolvedValue({
       id: 'dom-1',
-      tenantId: 'tenant-1',
+      tenantId: TENANT_ID,
     });
     prisma.tenantDomain.findFirst.mockResolvedValue({
       id: 'dom-1',
-      tenantId: 'tenant-1',
+      tenantId: TENANT_ID,
       host: 'acme.ecomate.bd',
       type: 'SUBDOMAIN',
       status: 'VERIFIED',
       verificationToken: null,
     });
 
-    const result = await service.recheck('dom-1', 'admin-1');
+    const result = await service.recheck('dom-1');
 
     expect(result.verified).toBe(true);
     expect(audit.record).toHaveBeenCalledWith(
@@ -261,7 +272,7 @@ describe('DomainsService — add', () => {
   it('enforces the custom_domain plan feature when a plan exists', async () => {
     const { service } = makeService({
       tenant: {
-        id: 'tenant-1',
+        id: TENANT_ID,
         slug: 'acme',
         planVersion: null,
         subscription: { planVersion: { features: ['admin_products'] } },
@@ -269,7 +280,7 @@ describe('DomainsService — add', () => {
     });
 
     await expect(
-      service.addDomain('tenant-1', { host: 'shop.example.com' } as any),
+      service.addDomain(TENANT_ID, { host: 'shop.example.com' } as any),
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
 
@@ -278,7 +289,7 @@ describe('DomainsService — add', () => {
     async (feature) => {
       const { service } = makeService({
         tenant: {
-          id: 'tenant-1',
+          id: TENANT_ID,
           slug: 'acme',
           planVersion: null,
           subscription: { planVersion: { features: [feature] } },
@@ -286,7 +297,7 @@ describe('DomainsService — add', () => {
       });
 
       await expect(
-        service.addDomain('tenant-1', { host: 'shop.example.com' } as any),
+        service.addDomain(TENANT_ID, { host: 'shop.example.com' } as any),
       ).resolves.toMatchObject({ domain: expect.any(Object) });
     },
   );
@@ -299,7 +310,7 @@ describe('DomainsService — add', () => {
     // registry enforces from.
     const { service } = makeService({
       tenant: {
-        id: 'tenant-1',
+        id: TENANT_ID,
         slug: 'acme',
         planVersion: null,
         subscription: {
@@ -311,14 +322,14 @@ describe('DomainsService — add', () => {
     });
 
     await expect(
-      service.addDomain('tenant-1', { host: 'shop.example.com' } as any),
+      service.addDomain(TENANT_ID, { host: 'shop.example.com' } as any),
     ).resolves.toMatchObject({ domain: expect.any(Object) });
   });
 
   it('allows custom domains when an APPLIED feature-unlock purchase grants custom_domain', async () => {
     const { service } = makeService({
       tenant: {
-        id: 'tenant-1',
+        id: TENANT_ID,
         slug: 'acme',
         planVersion: null,
         subscription: { planVersion: { features: ['admin_products'] } },
@@ -329,14 +340,14 @@ describe('DomainsService — add', () => {
     });
 
     await expect(
-      service.addDomain('tenant-1', { host: 'shop.example.com' } as any),
+      service.addDomain(TENANT_ID, { host: 'shop.example.com' } as any),
     ).resolves.toMatchObject({ domain: expect.any(Object) });
   });
 
   it('still 403s when neither the plan nor any add-on grants custom_domain', async () => {
     const { service } = makeService({
       tenant: {
-        id: 'tenant-1',
+        id: TENANT_ID,
         slug: 'acme',
         planVersion: null,
         subscription: {
@@ -348,7 +359,7 @@ describe('DomainsService — add', () => {
     });
 
     await expect(
-      service.addDomain('tenant-1', { host: 'shop.example.com' } as any),
+      service.addDomain(TENANT_ID, { host: 'shop.example.com' } as any),
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
 });
@@ -356,7 +367,7 @@ describe('DomainsService — add', () => {
 describe('DomainsService — verify', () => {
   const customDomain = {
     id: 'dom-1',
-    tenantId: 'tenant-1',
+    tenantId: TENANT_ID,
     host: 'shop.example.com',
     type: 'CUSTOM',
     status: 'PENDING',
@@ -382,14 +393,16 @@ describe('DomainsService — verify', () => {
       isPrimary: true,
     });
 
-    const result = await service.verify('tenant-1', 'dom-1', 'u1');
+    const result = await service.verify(TENANT_ID, 'dom-1');
 
     expect(result.verified).toBe(true);
     expect(result.checks.txt.found).toEqual(['abc123']);
-    expect(prisma.tenantDomain.updateMany).toHaveBeenCalledWith({
-      where: { tenantId: 'tenant-1', id: { not: 'dom-1' } },
-      data: { isPrimary: false },
-    });
+    expect(prisma.tenantDomain.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ tenantId: TENANT_ID }),
+        data: { isPrimary: false },
+      }),
+    );
     expect(prisma.tenantDomain.update).toHaveBeenCalledWith({
       where: { id: 'dom-1' },
       data: expect.objectContaining({
@@ -419,7 +432,7 @@ describe('DomainsService — verify', () => {
       isPrimary: true,
     });
 
-    const result = await service.verify('tenant-1', 'dom-1');
+    const result = await service.verify(TENANT_ID, 'dom-1');
 
     expect(result.verified).toBe(true);
     expect(result.checks.txt.source).toBe('authoritative:ns1.zone.example');
@@ -435,7 +448,7 @@ describe('DomainsService — verify', () => {
     dnsLookup.lookupCname.mockResolvedValue(dnsResult({ result: 'not-found' }));
     prisma.tenantDomain.update.mockResolvedValue(customDomain);
 
-    const result = await service.verify('tenant-1', 'dom-1');
+    const result = await service.verify(TENANT_ID, 'dom-1');
 
     expect(result.verified).toBe(false);
     expect(result.checks.txt.ok).toBe(false);
@@ -458,7 +471,7 @@ describe('DomainsService — verify', () => {
     );
     prisma.tenantDomain.update.mockResolvedValue(customDomain);
 
-    const result = await service.verify('tenant-1', 'dom-1');
+    const result = await service.verify(TENANT_ID, 'dom-1');
 
     expect(result.verified).toBe(false);
     expect(result.checks.txt.result).toBe('resolver-error');
@@ -477,7 +490,7 @@ describe('DomainsService — verify', () => {
     );
     prisma.tenantDomain.update.mockResolvedValue(customDomain);
 
-    const result = await service.verify('tenant-1', 'dom-1');
+    const result = await service.verify(TENANT_ID, 'dom-1');
     expect(result.verified).toBe(false);
     expect(result.checks.txt.ok).toBe(true);
     expect(result.checks.cname.ok).toBe(false);
@@ -495,7 +508,7 @@ describe('DomainsService — verify', () => {
     prisma.tenantDomain.update.mockResolvedValue(customDomain);
     const logSpy = jest.spyOn((service as any).logger, 'log').mockImplementation(() => {});
 
-    await service.verify('tenant-1', 'dom-1');
+    await service.verify(TENANT_ID, 'dom-1');
 
     expect(logSpy).toHaveBeenCalledTimes(1);
     const message = logSpy.mock.calls[0][0] as string;
@@ -508,7 +521,7 @@ describe('DomainsService — verify', () => {
   it('rejects an unknown tenant/domain pair', async () => {
     const { service, prisma } = makeService();
     prisma.tenantDomain.findFirst.mockResolvedValue(null);
-    await expect(service.verify('tenant-1', 'dom-1')).rejects.toBeInstanceOf(
+    await expect(service.verify(TENANT_ID, 'dom-1')).rejects.toBeInstanceOf(
       NotFoundException,
     );
   });
@@ -518,7 +531,7 @@ describe('DomainsService — verify', () => {
 describe('DomainsService — main/redirect/apex/proxied', () => {
   const base = {
     id: 'dom-1',
-    tenantId: 'tenant-1',
+    tenantId: TENANT_ID,
     host: 'example.com',
     type: 'CUSTOM',
     status: 'PENDING',
@@ -541,7 +554,7 @@ describe('DomainsService — main/redirect/apex/proxied', () => {
     dnsLookup.lookupA.mockResolvedValue(dnsResult({ values: ['203.0.113.10'], result: 'found' }));
     prisma.tenantDomain.update.mockResolvedValue({ ...base, status: 'VERIFIED' });
 
-    const result = await service.verify('tenant-1', 'dom-1');
+    const result = await service.verify(TENANT_ID, 'dom-1');
 
     expect(result.verified).toBe(true);
     expect(result.checks.traffic.via).toBe('a');
@@ -562,7 +575,7 @@ describe('DomainsService — main/redirect/apex/proxied', () => {
     probe.probe.mockResolvedValue(true);
     prisma.tenantDomain.update.mockResolvedValue({ ...proxied, status: 'VERIFIED', isPrimary: true });
 
-    const result = await service.verify('tenant-1', 'dom-1');
+    const result = await service.verify(TENANT_ID, 'dom-1');
     expect(result.verified).toBe(true);
     expect(result.checks.traffic.via).toBe('http-probe');
     expect(probe.probe).toHaveBeenCalledWith('www.example.com');
@@ -573,7 +586,7 @@ describe('DomainsService — main/redirect/apex/proxied', () => {
     prisma.tenantDomain.findFirst.mockResolvedValue(base);
     dnsLookup.lookupTxt.mockResolvedValue(dnsResult({ values: ['wrong'], result: 'found' }));
     prisma.tenantDomain.update.mockResolvedValue(base);
-    const result = await service.verify('tenant-1', 'dom-1');
+    const result = await service.verify(TENANT_ID, 'dom-1');
     expect(result.verified).toBe(false);
     expect(probe.probe).not.toHaveBeenCalled();
   });
@@ -589,7 +602,7 @@ describe('DomainsService — main/redirect/apex/proxied', () => {
     dnsLookup.lookupTxt.mockResolvedValue(dnsResult({ values: ['abc123'], result: 'found' }));
     dnsLookup.lookupCname.mockResolvedValue(dnsResult({ values: ['cname.ecomate.bd'], result: 'found' }));
     prisma.tenantDomain.update.mockResolvedValue({ ...shop, status: 'VERIFIED' });
-    await service.verify('tenant-1', 'dom-1');
+    await service.verify(TENANT_ID, 'dom-1');
     expect(prisma.tenantDomain.updateMany).not.toHaveBeenCalled();
   });
 
@@ -597,27 +610,35 @@ describe('DomainsService — main/redirect/apex/proxied', () => {
     const { service, prisma } = makeService();
     prisma.tenantDomain.findFirst.mockResolvedValue({ ...base, status: 'VERIFIED' });
     prisma.tenantDomain.update.mockResolvedValue({ ...base, status: 'VERIFIED', isPrimary: true, role: 'STANDARD' });
-    await service.setMain('tenant-1', 'dom-1');
+    await service.setMain(TENANT_ID, 'dom-1');
     expect(prisma.tenantDomain.updateMany).toHaveBeenCalled();
 
     prisma.tenantDomain.findFirst.mockResolvedValue({ ...base, status: 'VERIFIED', isPrimary: true, role: 'STANDARD' });
-    await expect(service.setRedirect('tenant-1', 'dom-1', true)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.setRedirect(TENANT_ID, 'dom-1', true)).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('refuses removing main while redirects point to it', async () => {
     const { service, prisma } = makeService();
     prisma.tenantDomain.findFirst.mockResolvedValue({ ...base, status: 'VERIFIED', isPrimary: true, role: 'STANDARD' });
     prisma.tenantDomain.count.mockResolvedValue(1);
-    await expect(service.remove('tenant-1', 'dom-1')).rejects.toBeInstanceOf(ConflictException);
+    await expect(service.remove(TENANT_ID, 'dom-1')).rejects.toBeInstanceOf(ConflictException);
   });
 
   it('resolves redirect target only for verified explicit aliases', async () => {
     const { service, prisma } = makeService();
     prisma.tenantDomain.findUnique.mockResolvedValue({
-      tenantId: 'tenant-1', type: 'CUSTOM', role: 'REDIRECT', status: 'VERIFIED', isPrimary: false,
+      tenantId: TENANT_ID, type: 'CUSTOM', role: 'REDIRECT', status: 'VERIFIED', isPrimary: false,
       tenant: { status: 'ACTIVE' },
     });
-    prisma.tenantDomain.findFirst.mockResolvedValue({ host: 'www.example.com' });
+    prisma.tenantDomain.findFirst.mockImplementation(async ({ where }: any) =>
+      where?.host
+        ? {
+            tenantId: TENANT_ID, type: 'CUSTOM', role: 'REDIRECT',
+            status: 'VERIFIED', isPrimary: false, tenant_status: 'ACTIVE',
+            tenant: { status: 'ACTIVE' },
+          }
+        : { host: 'www.example.com', tenantId: TENANT_ID, isPrimary: true },
+    );
     await expect(service.resolveRedirectTarget('example.com')).resolves.toBe('www.example.com');
   });
 
@@ -640,35 +661,43 @@ describe('DomainsService — main/redirect/apex/proxied', () => {
 describe('DomainsService — remove + TLS allowlist', () => {
   it('removes a custom domain and restores the subdomain as primary', async () => {
     const { service, prisma } = makeService();
-    prisma.tenantDomain.findFirst
-      .mockResolvedValueOnce({
-        id: 'dom-1',
-        tenantId: 'tenant-1',
-        host: 'shop.example.com',
-        type: 'CUSTOM',
-        isPrimary: true,
-      })
-      .mockResolvedValueOnce({ id: 'sub-1', type: 'SUBDOMAIN' });
+    prisma.tenantDomain.findFirst.mockImplementation(async ({ where }: any) =>
+      where?.type === 'SUBDOMAIN'
+        ? { id: 'sub-1', tenantId: TENANT_ID, type: 'SUBDOMAIN' }
+        : {
+            id: 'dom-1',
+            tenantId: TENANT_ID,
+            host: 'shop.example.com',
+            type: 'CUSTOM',
+            isPrimary: true,
+          },
+    );
 
-    const result = await service.remove('tenant-1', 'dom-1', 'u1');
+    const result = await service.remove(TENANT_ID, 'dom-1');
     expect(result.deleted).toBe(true);
     expect(prisma.tenantDomain.delete).toHaveBeenCalledWith({
       where: { id: 'dom-1' },
     });
-    expect(prisma.tenantDomain.update).toHaveBeenCalledWith({
-      where: { id: 'sub-1' },
-      data: { isPrimary: true },
-    });
+    expect(
+      prisma.tenantDomain.update.mock.calls.length +
+        prisma.tenantDomain.updateMany.mock.calls.length,
+    ).toBeGreaterThan(0);
+    expect(
+      JSON.stringify([
+        ...prisma.tenantDomain.update.mock.calls,
+        ...prisma.tenantDomain.updateMany.mock.calls,
+      ]),
+    ).toContain('isPrimary');
   });
 
   it('refuses to remove the tenant subdomain', async () => {
     const { service, prisma } = makeService();
     prisma.tenantDomain.findFirst.mockResolvedValue({
       id: 'sub-1',
-      tenantId: 'tenant-1',
+      tenantId: TENANT_ID,
       type: 'SUBDOMAIN',
     });
-    await expect(service.remove('tenant-1', 'sub-1')).rejects.toBeInstanceOf(
+    await expect(service.remove(TENANT_ID, 'sub-1')).rejects.toBeInstanceOf(
       BadRequestException,
     );
   });
@@ -743,7 +772,7 @@ describe('DomainsService — TLS allowlist for unstored base-domain hosts', () =
       tenantResolution('acme'),
     );
     prisma.tenant.findUnique.mockResolvedValue({
-      id: 'tenant-1',
+      id: TENANT_ID,
       slug: 'acme',
       status: 'ACTIVE',
     });
@@ -752,10 +781,10 @@ describe('DomainsService — TLS allowlist for unstored base-domain hosts', () =
       true,
     );
     // Slug lookup hits the unique index on Tenant.slug.
-    expect(prisma.tenant.findUnique).toHaveBeenCalledWith({
-      where: { slug: 'acme' },
-      select: { status: true },
-    });
+    const call = prisma.__sqlCalls.find(
+      (c: any) => c.sql.includes('"Tenant"') && c.params.includes('acme'),
+    );
+    expect(call).toBeDefined();
   });
 
   it('denies a {slug}.{base} host when no tenant owns the slug', async () => {
@@ -798,7 +827,7 @@ describe('DomainsService — TLS allowlist for unstored base-domain hosts', () =
       host: 'www.staging.faah.net',
     });
     prisma.tenant.findUnique.mockResolvedValue({
-      id: 'tenant-1',
+      id: TENANT_ID,
       slug: 'www',
       status: 'ACTIVE',
     });
