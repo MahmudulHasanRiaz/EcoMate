@@ -412,7 +412,7 @@ async function setRole(
   role: string,
   platformRole?: string,
 ): Promise<void> {
-  await srv.prisma.user.update({
+  await srv.db.user.update({
     where: { id: userId },
     data: { role, ...(platformRole ? { platformRole } : {}) },
   });
@@ -422,7 +422,7 @@ async function makeOrgWithOwner(
   userId: string,
   slug: string,
 ): Promise<{ id: string; slug: string }> {
-  const created = await srv.prisma.organization.create({
+  const created = await srv.db.organization.create({
     data: {
       id: `org_${Date.now()}_${randomBytes(4).toString('hex')}`,
       name: `Store ${slug}`,
@@ -430,7 +430,7 @@ async function makeOrgWithOwner(
       createdAt: new Date(),
     },
   });
-  await srv.prisma.member.create({
+  await srv.db.member.create({
     data: {
       id: `mem_${Date.now()}_${randomBytes(4).toString('hex')}`,
       userId,
@@ -572,7 +572,7 @@ test('consume (registry): unregistered host → 302 sign-in, token claimed (fail
   );
   assert.equal(res.status, 302, res.body);
   assert.equal(res.location, '/admin/sign-in?error=impersonation_failed');
-  const row = await srv.prisma.impersonationHandoff.findUnique({
+  const row = await srv.db.impersonationHandoff.findUnique({
     where: { tokenHash: createHash('sha256').update(token).digest('hex') },
   });
   assert.ok(row?.usedAt, 'rejected consume still claims the token (no retry)');

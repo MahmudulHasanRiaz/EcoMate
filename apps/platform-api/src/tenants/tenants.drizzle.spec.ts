@@ -1,5 +1,5 @@
 import type { PlatformTx } from "../database";
-import { Prisma } from "../generated/prisma/client";
+import BigNumber from 'bignumber.js';
 import {
   detailTenant,
   latestProvisioningJob,
@@ -149,7 +149,7 @@ describe("tenants.drizzle listTenants", () => {
     expect(calls[1].params).toEqual(["ACTIVE", "%a\\%\\_\\\\c%"]);
     expect(data[0].createdAt).toEqual(new Date("2026-12-17T10:30:00.000Z"));
     expect((data[0].domains as any[])[0].verificationToken).toBeNull();
-    expect((data[0].planVersion as any).price).toEqual(new Prisma.Decimal("1500.00"));
+    expect((data[0].planVersion as any).price).toEqual(new BigNumber("1500.00"));
     expect((data[0].subscription as any).planVersion.id).toBe("pv-1");
     expectNoSecrets(calls);
   });
@@ -202,8 +202,8 @@ describe("tenants.drizzle detailTenant", () => {
     ]);
     const tenant = await detailTenant(tx, "tenant-1");
     expect(tenant?._count).toEqual({ invoices: 3, payments: 2 });
-    expect((tenant?.invoices as any[])[0].total).toEqual(new Prisma.Decimal("1500.00"));
-    expect((tenant?.invoices as any[])[0].discount).toEqual(new Prisma.Decimal("0.00"));
+    expect((tenant?.invoices as any[])[0].total).toEqual(new BigNumber("1500.00"));
+    expect((tenant?.invoices as any[])[0].discount).toEqual(new BigNumber("0.00"));
     // HTTP JSON form identical to the Prisma leg (Decimal toJSON).
     expect(JSON.stringify((tenant?.invoices as any[])[0].discount)).toBe('"0"');
     expect(tenant?.externalStoreBindings).toEqual([]);
@@ -236,7 +236,7 @@ describe("tenants.drizzle scalar reads", () => {
     expect(c.calls[0].text).toContain("SELECT t.id, t.slug, t.status");
 
     const d = fakeTx([[RAW_PLAN_VERSION]]);
-    expect((await planVersionById(d.tx, "pv-1"))?.price).toEqual(new Prisma.Decimal("1500.00"));
+    expect((await planVersionById(d.tx, "pv-1"))?.price).toEqual(new BigNumber("1500.00"));
 
     const e = fakeTx([
       [

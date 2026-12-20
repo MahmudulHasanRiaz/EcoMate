@@ -127,14 +127,8 @@ describe('retryDispatch (ad-dispatch.writes)', () => {
   });
 });
 
-describe('AdDispatchService.retry dual-path wiring', () => {
-  function build(enabled: boolean) {
-    const prisma = {
-      adDispatch: {
-        findUnique: jest.fn().mockResolvedValue({ ...FAILED_ROW }),
-        update: jest.fn(),
-      },
-    } as any;
+describe('AdDispatchService.retry Drizzle wiring', () => {
+  function build() {
     const audit = { record: jest.fn().mockResolvedValue(undefined) };
     const withPlatform = jest.fn(async (_ctx: any, fn: any, opts: any) => {
       const { tx } = fakeTx([
@@ -152,20 +146,13 @@ describe('AdDispatchService.retry dual-path wiring', () => {
       return result;
     });
     const platformDb = { withPlatform } as any;
-    const flags = {
-      isEnabled: jest.fn((key: string) =>
-        enabled ? key === 'ad-dispatch.writes' : false,
-      ),
-    } as any;
     const service = new AdDispatchService(
-      prisma,
       {} as any,
       audit as any,
       {} as any,
       platformDb,
-      flags,
     );
-    return { service, prisma, audit, withPlatform, flags };
+    return { service, audit, withPlatform };
   }
 
   const ACTOR = {
@@ -173,32 +160,20 @@ describe('AdDispatchService.retry dual-path wiring', () => {
     role: 'SUPPORT',
   };
 
-  it('flag ON: SQL path, in-tx audit descriptor, no audit.record, no Prisma', async () => {
-    const h = build(true);
+  it('SQL path, in-tx audit descriptor, no audit.record', async () => {
+    const h = build();
     const updated = await h.service.retry('dispatch-1', ACTOR.id, ACTOR);
     expect(updated.status).toBe('pending');
     expect(h.withPlatform).toHaveBeenCalledTimes(1);
     expect(h.audit.record).not.toHaveBeenCalled();
-    expect(h.prisma.adDispatch.findUnique).not.toHaveBeenCalled();
   });
 
-  it('flag ON without operator identity 400s before any DB work', async () => {
-    const h = build(true);
+  it('without operator identity 400s before any DB work', async () => {
+    const h = build();
     await expect(h.service.retry('dispatch-1', ACTOR.id)).rejects.toThrow(
       'Operator identity is required for this write',
     );
     expect(h.withPlatform).not.toHaveBeenCalled();
   });
 
-  it('flag OFF: Prisma path untouched (unknown-key safe)', async () => {
-    const h = build(false);
-    h.prisma.adDispatch.update.mockResolvedValue({
-      ...FAILED_ROW,
-      status: 'pending',
-    });
-    const updated = await h.service.retry('dispatch-1', ACTOR.id, ACTOR);
-    expect(updated.status).toBe('pending');
-    expect(h.withPlatform).not.toHaveBeenCalled();
-    expect(h.audit.record).toHaveBeenCalledTimes(1);
-  });
 });

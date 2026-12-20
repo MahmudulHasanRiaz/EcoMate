@@ -42,7 +42,7 @@ test.before(async () => {
 
 test.after(async () => {
   for (const id of createdUserIds) {
-    await srv.prisma.user.deleteMany({ where: { id } }).catch(() => {});
+    await srv.db.user.deleteMany({ where: { id } }).catch(() => {});
   }
   await srv.close();
 });
@@ -68,7 +68,7 @@ async function totpUser(prefix: string, platformRole?: string) {
   assert.equal(verify.status, 200, verify.text);
   jar.addFrom(verify.setCookie);
   if (platformRole) {
-    await srv.prisma.user.update({
+    await srv.db.user.update({
       where: { id: userId },
       data: { platformRole },
     });
@@ -91,8 +91,8 @@ async function twoFactorCall(
 }
 
 async function mfaState(userId: string) {
-  const user = await srv.prisma.user.findUnique({ where: { id: userId } });
-  const rows = await srv.prisma.twoFactor.count({ where: { userId } });
+  const user = await srv.db.user.findUnique({ where: { id: userId } });
+  const rows = await srv.db.twoFactor.count({ where: { userId } });
   return { twoFactorEnabled: user?.twoFactorEnabled, rows };
 }
 

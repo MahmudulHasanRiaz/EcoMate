@@ -12,7 +12,7 @@ import {
   type PlatformContext,
   type PlatformPurpose,
 } from '../../src/database';
-import { Prisma } from '../../src/generated/prisma/client';
+import BigNumber from 'bignumber.js';
 import { detailTenant, listTenants, tenantBySlug } from '../../src/tenants/tenants.drizzle';
 import { detailPlan, listPlans, latestPlanVersion, currentDefaultVersion } from '../../src/plans/plans.drizzle';
 import { billingSummary, listCoupons, listInvoices, listPaymentMethods } from '../../src/billing/billing.drizzle';
@@ -49,7 +49,7 @@ import { bootGoldenDb, type GoldenDb } from './embedded-pg';
 
 const OP = '11111111-1111-4111-8111-111111111111';
 const T = (iso: string) => new Date(iso);
-const dec = (s: string) => new Prisma.Decimal(s);
+const dec = (s: string) => new BigNumber(s);
 type Row = Record<string, unknown>;
 
 const ctx = (purpose: PlatformPurpose): PlatformContext =>
@@ -61,7 +61,7 @@ const sysCtx = (purpose: PlatformPurpose, job: string): PlatformContext =>
 const PLAN1: Row = { id: 'plan-1', slug: 'starter', name: 'Starter', description: 'Start', isActive: true, isPublic: true, isFree: false, sortOrder: 1, badge: null, createdAt: T('2026-12-01T00:00:00.000Z'), updatedAt: T('2026-12-01T00:00:00.000Z') };
 const PLAN2: Row = { id: 'plan-2', slug: 'growth', name: 'Growth', description: null, isActive: true, isPublic: true, isFree: false, sortOrder: 2, badge: 'Popular', createdAt: T('2026-12-02T00:00:00.000Z'), updatedAt: T('2026-12-02T00:00:00.000Z') };
 // price seeded as DB numeric text; plans mapper emits the Prisma
-// Decimal JSON string form, tenants mapper wraps Prisma.Decimal
+// Decimal JSON string form, tenants mapper wraps BigNumber
 // (run94 parity).
 const PV1_SEED: Row = { id: 'pv-1', planId: 'plan-1', version: 1, price: '999.00', currency: 'BDT', interval: 'MONTHLY', intervalDays: null, trialDays: 14, features: ['storefront'], limits: { orders: 330 }, pricing: { baseFee: { amount: 999 } }, graceDays: 7, effectiveFrom: T('2026-12-01T00:00:00.000Z'), archivedAt: null, isDefault: true, createdAt: T('2026-12-01T00:00:00.000Z'), updatedAt: T('2026-12-01T00:00:00.000Z') };
 const PV2_SEED: Row = { ...PV1_SEED, id: 'pv-2', planId: 'plan-2', version: 2, price: '2499.50', features: ['storefront', 'inbox'], limits: { orders: 1000 }, pricing: { baseFee: { amount: 2499.5 } }, isDefault: false, createdAt: T('2026-12-02T00:00:00.000Z'), updatedAt: T('2026-12-02T00:00:00.000Z') };

@@ -1,5 +1,5 @@
 import type { PlatformTx } from '../database';
-import { Prisma } from '../generated/prisma/client';
+import BigNumber from 'bignumber.js';
 import { metricsOverviewData } from './metrics.drizzle';
 
 /**
@@ -63,7 +63,7 @@ describe('metrics.drizzle (metrics.reads)', () => {
     });
     expect(calls).toHaveLength(7);
     expect(data.subscriptions[0].planVersion?.price).toBeInstanceOf(
-      Prisma.Decimal,
+      BigNumber,
     );
     expect(data.subscriptions[0].planVersion?.price.toString()).toBe('2499');
     expect(data.subscriptions[0].tenant).toEqual({

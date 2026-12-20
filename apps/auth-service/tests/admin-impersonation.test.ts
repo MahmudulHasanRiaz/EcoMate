@@ -52,7 +52,7 @@ async function setRole(
   role: string,
   platformRole?: string,
 ): Promise<void> {
-  await srv.prisma.user.update({
+  await srv.db.user.update({
     where: { id: userId },
     data: { role, ...(platformRole ? { platformRole } : {}) },
   });
@@ -62,7 +62,7 @@ async function makeOrgWithOwner(
   userId: string,
   slug: string,
 ): Promise<{ id: string; slug: string }> {
-  const org = await srv.prisma.organization.create({
+  const org = await srv.db.organization.create({
     data: {
       id: `org_${Date.now()}_${randomBytes(4).toString('hex')}`,
       name: `Store ${slug}`,
@@ -70,7 +70,7 @@ async function makeOrgWithOwner(
       createdAt: new Date(),
     },
   });
-  await srv.prisma.member.create({
+  await srv.db.member.create({
     data: {
       id: `mem_${Date.now()}_${randomBytes(4).toString('hex')}`,
       userId,
@@ -375,7 +375,7 @@ test('D8-1 issue: valid operator + owner target → {url, expiresAt, expiresInSe
   const expiresIn = new Date(String(json?.expiresAt)).getTime() - before;
   assert.ok(Math.abs(expiresIn - 900_000) < 60_000);
   // Row stored hashed, unused, encrypted admin token (never plaintext).
-  const row = await srv.prisma.impersonationHandoff.findUnique({
+  const row = await srv.db.impersonationHandoff.findUnique({
     where: { tokenHash: createHash('sha256').update(rawToken).digest('hex') },
   });
   assert.ok(row, 'handoff row exists');
@@ -424,10 +424,10 @@ test('D8-2 issue failures: bad secret / no session / revoked / no owner / operat
   assert.equal((await issueFor(nonOp.jar, org.id)).status, 403);
   // Revoked session → 401 (getSession returns null before any role check,
   // so plain's revoked session proves the same code path as an operator's).
-  await srv.prisma.session.deleteMany({ where: { userId: plain.userId } });
+  await srv.db.session.deleteMany({ where: { userId: plain.userId } });
   assert.equal((await issueFor(plain.jar, org.id)).status, 401);
   // Tenant with no owner → 409.
-  const ownerless = await srv.prisma.organization.create({
+  const ownerless = await srv.db.organization.create({
     data: {
       id: `org_${Date.now()}_ownerless`,
       name: 'Ownerless',
@@ -456,7 +456,7 @@ test('D8-2b issue with no INTERNAL_SERVICE_SECRET configured → 503 (direct han
   const res = await handleImpersonationIssue(
     {
       auth: srv.auth,
-      prisma: srv.prisma,
+      serviceTables: srv.serviceTables,
       config: { ...srv.config, internalServiceSecret: null },
     },
     {
@@ -494,7 +494,7 @@ test('D8-3 consume: valid token on the right host → 302 /admin/ + impersonated
   assert.equal(sess.json?.session?.impersonatedBy, op.userId);
   assert.equal(sess.json?.session?.activeOrganizationId, org.id);
   // Durable proof in the session row.
-  const row = await srv.prisma.session.findFirst({
+  const row = await srv.db.session.findFirst({
     where: { userId: target.userId, impersonatedBy: op.userId },
     orderBy: { createdAt: 'desc' },
   });
@@ -503,7 +503,7 @@ test('D8-3 consume: valid token on the right host → 302 /admin/ + impersonated
   const ttlMs = new Date(row.expiresAt).getTime() - Date.now();
   assert.ok(ttlMs > 800_000 && ttlMs <= 900_000, `session TTL ~900s, got ${Math.round(ttlMs / 1000)}s`);
   // Handoff row is claimed.
-  const handoff = await srv.prisma.impersonationHandoff.findUnique({
+  const handoff = await srv.db.impersonationHandoff.findUnique({
     where: { tokenHash: createHash('sha256').update(token).digest('hex') },
   });
   assert.ok(handoff?.usedAt, 'handoff row claimed');
@@ -519,7 +519,7 @@ test('D8-4 consume failures: bad format / expired / double-consume / wrong host 
   assert.equal(bad.location, '/admin/sign-in?error=impersonation_failed');
   // Expired row (claim fails first — dummy encrypted token never read).
   const expiredToken = randomBytes(32).toString('hex');
-  await srv.prisma.impersonationHandoff.create({
+  await srv.db.impersonationHandoff.create({
     data: {
       tokenHash: createHash('sha256').update(expiredToken).digest('hex'),
       organizationId: org.id,
@@ -559,7 +559,7 @@ test('D8-4 consume failures: bad format / expired / double-consume / wrong host 
   );
   assert.equal(wrongHost.status, 302);
   assert.equal(wrongHost.location, '/admin/sign-in?error=impersonation_failed');
-  const claimed = await srv.prisma.impersonationHandoff.findUnique({
+  const claimed = await srv.db.impersonationHandoff.findUnique({
     where: { tokenHash: createHash('sha256').update(token2).digest('hex') },
   });
   assert.ok(claimed?.usedAt, 'failed consume still claims the token (no retry)');
@@ -570,7 +570,7 @@ test('D8-5 consume: admin session revoked after issue → 302 sign-in', async ()
   const { status, json } = await issueFor(op2.jar, org.id);
   assert.equal(status, 200, JSON.stringify(json));
   const token = rawTokenFromUrl(String(json?.url));
-  await srv.prisma.session.deleteMany({ where: { userId: op2.userId } });
+  await srv.db.session.deleteMany({ where: { userId: op2.userId } });
   const res = await rawGet(
     `${org.slug}.faah.net`,
     `/api/better-auth/impersonation/consume?token=${token}`,
@@ -583,7 +583,7 @@ test('D8-6 consume: target banned / owner demoted after issue → 302 sign-in', 
   // Banned target.
   const { json } = await issueFor(op.jar, org.id);
   const token = rawTokenFromUrl(String(json?.url));
-  await srv.prisma.user.update({
+  await srv.db.user.update({
     where: { id: target.userId },
     data: { banned: true },
   });
@@ -593,18 +593,18 @@ test('D8-6 consume: target banned / owner demoted after issue → 302 sign-in', 
   );
   assert.equal(banned.status, 302);
   assert.equal(banned.location, '/admin/sign-in?error=impersonation_failed');
-  await srv.prisma.user.update({
+  await srv.db.user.update({
     where: { id: target.userId },
     data: { banned: false },
   });
   // Demoted owner (owner → admin member).
   const { json: json2 } = await issueFor(op.jar, org.id);
   const token2 = rawTokenFromUrl(String(json2?.url));
-  const member = await srv.prisma.member.findFirst({
+  const member = await srv.db.member.findFirst({
     where: { organizationId: org.id, userId: target.userId },
   });
   assert.ok(member);
-  await srv.prisma.member.update({
+  await srv.db.member.update({
     where: { id: member.id },
     data: { role: 'admin' },
   });
@@ -614,7 +614,7 @@ test('D8-6 consume: target banned / owner demoted after issue → 302 sign-in', 
   );
   assert.equal(demoted.status, 302);
   assert.equal(demoted.location, '/admin/sign-in?error=impersonation_failed');
-  await srv.prisma.member.update({
+  await srv.db.member.update({
     where: { id: member.id },
     data: { role: 'owner' },
   });
@@ -707,7 +707,7 @@ test('role-sync: platformRole → BA role mapping (SUPERADMIN/SUPPORT → operat
     const res = await call(u.userId, platformRole);
     assert.equal(res.status, 200, res.text);
     assert.equal(res.json?.role, role);
-    const row = await srv.prisma.user.findUnique({ where: { id: u.userId } });
+    const row = await srv.db.user.findUnique({ where: { id: u.userId } });
     assert.equal(row?.role, role);
     assert.equal(row?.platformRole, platformRole);
   }
@@ -716,7 +716,7 @@ test('role-sync: platformRole → BA role mapping (SUPERADMIN/SUPPORT → operat
   assert.equal((await call('user_does-not-exist', 'SUPERADMIN')).status, 404);
   // No secret configured → 503 (direct handler call).
   const direct = await handleRoleSync(
-    { prisma: srv.prisma, config: { ...srv.config, internalServiceSecret: null } },
+    { serviceTables: srv.serviceTables, config: { ...srv.config, internalServiceSecret: null } },
     {
       body: { userId: u.userId, platformRole: 'SUPERADMIN' },
       headers: new Headers({ 'x-platform-service-token': INTERNAL_SECRET }),

@@ -127,27 +127,26 @@ describe("updateTenantMediaRetention (tenants.writes)", () => {
   });
 });
 
-describe("TenantsService.updateMediaRetention dual-path selection", () => {
-  it("stays on Prisma when flag off (registered P5)", async () => {
-    const prisma: any = {
-      tenant: {
-        findUnique: jest.fn().mockResolvedValue({
-          id: "tenant-1",
-          mediaRetentionDays: null,
-        }),
-        update: jest.fn().mockResolvedValue({
-          id: "tenant-1",
-          mediaRetentionDays: 90,
-        }),
-      },
-    };
+describe("TenantsService.updateMediaRetention Drizzle wiring", () => {
+  it("runs on SQL with in-tx audit descriptor", async () => {
     const audit = { record: jest.fn().mockResolvedValue(undefined) };
-    const platformDb = { withPlatform: jest.fn() };
-    const closureFlags = {
-      isEnabled: jest.fn(() => false),
+    const queue: any[][] = [
+      [{ id: "tenant-1", mediaRetentionDays: null }],
+      [{ id: "tenant-1", mediaRetentionDays: 90 }],
+    ];
+    const tx: any = { query: jest.fn(async () => queue.shift() ?? []) };
+    const platformDb = {
+      withPlatform: jest.fn(async (_ctx: any, fn: any, opts: any) => {
+        const result = await fn(tx);
+        expect(opts.audit(result)).toMatchObject({
+          action: "tenant.media-retention.update",
+          entity: "Tenant",
+          entityId: "tenant-1",
+        });
+        return result;
+      }),
     };
     const service = new TenantsService(
-      prisma,
       { getConfig: () => ({ primaryDomain: "ecomate.bd" }) } as any,
       audit as any,
       {} as any,
@@ -160,7 +159,6 @@ describe("TenantsService.updateMediaRetention dual-path selection", () => {
       {} as any,
       undefined,
       platformDb as any,
-      closureFlags as any,
     );
     const updated = await service.updateMediaRetention(
       "tenant-1",
@@ -168,10 +166,8 @@ describe("TenantsService.updateMediaRetention dual-path selection", () => {
       "op-1",
       { id: "11111111-1111-4111-8111-111111111111", role: "SUPERADMIN" },
     );
-    // Registered P5, flag OFF: Prisma serves, audit post-commit.
     expect(updated.mediaRetentionDays).toBe(90);
-    expect(prisma.tenant.update).toHaveBeenCalledTimes(1);
-    expect(audit.record).toHaveBeenCalledTimes(1);
-    expect(platformDb.withPlatform).not.toHaveBeenCalled();
+    expect(platformDb.withPlatform).toHaveBeenCalledTimes(1);
+    expect(audit.record).not.toHaveBeenCalled();
   });
 });

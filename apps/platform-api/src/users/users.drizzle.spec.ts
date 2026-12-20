@@ -180,73 +180,46 @@ describe('listPendingInvites / listRefreshTokenRows', () => {
   });
 });
 
-describe('UsersService dual-path wiring', () => {
+describe('UsersService Drizzle wiring', () => {
   const actor = { id: 'admin-1', role: 'SUPERADMIN' };
 
-  function makeService(enabled: boolean) {
-    const prisma: any = {
-      platformUser: {
-        findMany: jest.fn().mockResolvedValue([{ id: 'prisma-user' }]),
-        count: jest.fn().mockResolvedValue(1),
-      },
-      $transaction: jest.fn(async (ops: unknown[]) => Promise.all(ops)),
-    };
+  function makeService() {
     const { tx, calls } = fakeTx([[RAW_USER], [{ total: '1' }]]);
     const platformDb: any = {
       withPlatform: jest.fn(async (_ctx: unknown, fn: any) => fn(tx)),
     };
-    const flags: any = { isEnabled: jest.fn().mockReturnValue(enabled) };
     const service = new UsersService(
-      prisma,
       {} as any,
       {} as any,
       {} as any,
       {} as any,
       undefined,
       platformDb,
-      flags,
     );
-    return { service, prisma, platformDb, calls };
+    return { service, platformDb, calls };
   }
 
-  it('flag ON: list runs on SQL, Prisma untouched', async () => {
-    const { service, prisma, platformDb } = makeService(true);
+  it('list runs on SQL', async () => {
+    const { service, platformDb } = makeService();
     const result = await service.list({ role: 'SUPERADMIN' }, actor);
     expect(result.data[0].id).toBe('user-1');
     expect(platformDb.withPlatform).toHaveBeenCalledTimes(1);
-    expect(prisma.platformUser.findMany).not.toHaveBeenCalled();
   });
 
   // list() takes raw @Query() strings (no DTO @IsEnum), so an
   // invalid enum filter is validated against the allowlists
-  // before path selection (billing.service pattern) — a 400 on
-  // both paths, never a Prisma/PG 500. Neither backend is hit.
-  it('flag ON + invalid enum filter: BadRequest, neither path consulted', async () => {
-    const { service, prisma, platformDb } = makeService(true);
+  // before any DB work — a 400, never a PG 500.
+  it('invalid enum filter: BadRequest, DB not consulted', async () => {
+    const { service, platformDb } = makeService();
     await expect(service.list({ role: 'bogus' }, actor)).rejects.toThrow(
       BadRequestException,
     );
     await expect(service.list({ role: 'bogus' }, actor)).rejects.toThrow(
       'Unknown user role',
     );
-    expect(platformDb.withPlatform).not.toHaveBeenCalled();
-    expect(prisma.platformUser.findMany).not.toHaveBeenCalled();
-  });
-
-  it('flag OFF + invalid enum filter: same BadRequest (flag-independent)', async () => {
-    const { service, prisma, platformDb } = makeService(false);
     await expect(service.list({ status: 'bogus' }, actor)).rejects.toThrow(
       'Unknown user status',
     );
     expect(platformDb.withPlatform).not.toHaveBeenCalled();
-    expect(prisma.platformUser.findMany).not.toHaveBeenCalled();
-  });
-
-  it('flag OFF: Prisma path byte-identical', async () => {
-    const { service, prisma, platformDb } = makeService(false);
-    const result = await service.list({}, actor);
-    expect(result.data[0].id).toBe('prisma-user');
-    expect(platformDb.withPlatform).not.toHaveBeenCalled();
-    expect(prisma.$transaction).toHaveBeenCalled();
   });
 });

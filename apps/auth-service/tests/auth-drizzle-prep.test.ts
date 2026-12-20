@@ -1,7 +1,6 @@
-// Packet 27 batch C unit proof (no DB): schema physical names,
-// facade laziness/OFF behaviour, OID-1114 UTC parser, raw-now ban,
-// closure dispatch to Prisma while OFF, adapter seam fail-to-Prisma,
-// and the src census pin (76 delegate sites, 14 service-owned).
+// Drizzle schema/facade unit proof (no DB): schema physical names,
+// facade laziness, OID-1114 UTC parser, raw-now ban, and the src
+// census pin (0 Prisma delegate sites after removal).
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -14,13 +13,7 @@ import {
   parseAuthTimestampUtc,
   prepareAuthRawParams,
 } from '../src/database/auth-db.js';
-import { selectAuthDatabaseAdapter } from '../src/database/adapter-seam.js';
 import * as schema from '../src/database/schema.js';
-import {
-  claimSocialHandoff,
-  upsertLoginLockout,
-  type ServiceTablesPrisma,
-} from '../src/database/service-tables.js';
 
 const TABLES = [
   schema.user,
@@ -112,12 +105,12 @@ test('schema: camelCase columns verbatim, PKs and uniques pinned', () => {
   assert.ok(!indexNames.includes('member_organizationId_userId_idx'));
 });
 
-test('facade: construction + OFF use opens 0 connections', async () => {
+test('facade: construction is lazy, opens 0 connections', async () => {
   const db = new AuthDrizzleDb({
     connectionString: 'postgres://nobody@127.0.0.1:1/none',
     env: {},
   });
-  assert.equal(db.enabled, false);
+  assert.equal(db.enabled, true); // Drizzle is the only path
   assert.deepEqual(db.stats(), {
     poolCreated: false,
     totalCount: 0,
@@ -125,14 +118,7 @@ test('facade: construction + OFF use opens 0 connections', async () => {
     waitingCount: 0,
     poolMax: 4,
   });
-  await assert.rejects(() => db.withDrizzle(async () => 1), AuthDrizzleDisabledError);
-  await assert.rejects(
-    () => db.rawQuery('SELECT 1'),
-    AuthDrizzleDisabledError,
-  );
-  assert.throws(() => db.createBetterAuthAdapter(), AuthDrizzleDisabledError);
-  assert.equal(db.stats().poolCreated, false);
-  await db.close(); // no-op while OFF
+  await db.close(); // no-op before first checkout
 });
 
 test('facade: pool max clamped to dual-pool budget', () => {
@@ -176,7 +162,7 @@ test('raw Date params bind as ISO-UTC under any process TZ (41 F)', () => {
 test('raw now() writes banned before any checkout', async () => {
   const db = new AuthDrizzleDb({
     connectionString: 'postgres://nobody@127.0.0.1:1/none',
-    env: { AUTH_DRIZZLE_DATABASE_ENABLED: 'true' },
+    env: {},
   });
   for (const sql of [
     'UPDATE "session" SET "updatedAt" = now()',
@@ -188,106 +174,7 @@ test('raw now() writes banned before any checkout', async () => {
   assert.equal(db.stats().poolCreated, false);
 });
 
-function fakePrisma(calls: string[]): ServiceTablesPrisma {
-  const row = {
-    id: 'x',
-    codeHash: 'h',
-    userId: 'u',
-    organizationId: 'o',
-    returnTo: 'https://example.test/',
-    expiresAt: new Date(),
-    usedAt: new Date(),
-    consumedIp: null,
-    consumedUserAgent: null,
-    createdAt: new Date(),
-  };
-  return {
-    socialHandoff: {
-      create: async () => (calls.push('social.create'), row),
-      updateMany: async () => (calls.push('social.updateMany'), { count: 1 }),
-      findUnique: async () => (calls.push('social.findUnique'), row),
-      deleteMany: async () => (calls.push('social.deleteMany'), { count: 0 }),
-    },
-    impersonationHandoff: {
-      create: async () => {
-        throw new Error('unused');
-      },
-      updateMany: async () => ({ count: 0 }),
-      findUnique: async () => null,
-      deleteMany: async () => ({ count: 0 }),
-    },
-    loginLockout: {
-      findUnique: async () => null,
-      upsert: async (args) => (
-        calls.push('lockout.upsert'),
-        { ...args.create, updatedAt: new Date() }
-      ),
-      deleteMany: async () => ({ count: 0 }),
-    },
-  } as ServiceTablesPrisma;
-}
-
-test('closures dispatch to Prisma while OFF (authDb untouched)', async () => {
-  const calls: string[] = [];
-  const deps = { prisma: fakePrisma(calls), authDb: null, env: {} };
-  const claim = await claimSocialHandoff(deps, {
-    codeHash: 'h',
-    now: new Date(),
-    consumedIp: null,
-    consumedUserAgent: null,
-  });
-  assert.equal(claim.count, 1);
-  await upsertLoginLockout(deps, {
-    email: 'a@example.test',
-    failedAttempts: 1,
-    lockoutUntil: null,
-  });
-  assert.deepEqual(calls, [
-    'social.updateMany',
-    'social.findUnique',
-    'lockout.upsert',
-  ]);
-});
-
-test('closure flag ON without authDb fails closed, never silent Prisma', async () => {
-  const calls: string[] = [];
-  await assert.rejects(
-    () =>
-      claimSocialHandoff(
-        {
-          prisma: fakePrisma(calls),
-          authDb: null,
-          env: {
-            AUTH_DRIZZLE_DATABASE_ENABLED: 'true',
-            AUTH_DRIZZLE_CLOSURE_AUTH_SOCIAL_HANDOFF: 'true',
-          },
-        },
-        { codeHash: 'h', now: new Date(), consumedIp: null, consumedUserAgent: null },
-      ),
-    /refusing silent Prisma fallback/,
-  );
-  assert.deepEqual(calls, []);
-});
-
-test('adapter seam: OFF selects Prisma, ON without db throws', () => {
-  const prisma = {} as Parameters<typeof selectAuthDatabaseAdapter>[0]['prisma'];
-  const adapter = selectAuthDatabaseAdapter({ prisma, authDb: null, env: {} });
-  assert.equal(typeof adapter, 'function');
-  assert.throws(
-    () =>
-      selectAuthDatabaseAdapter({
-        prisma,
-        authDb: null,
-        env: {
-          AUTH_DRIZZLE_DATABASE_ENABLED: 'true',
-          AUTH_DRIZZLE_CLOSURE_AUTH_ADAPTER: 'true',
-        },
-      }),
-    /refusing silent Prisma fallback/,
-  );
-});
-
-test('census pin: 0 src delegate sites, 0 service-owned (33 D + 34 E + 35 D + 36 D residue)', () => {
+test('census pin: 0 src delegate sites after Prisma removal', () => {
   const srcDir = join(process.cwd(), 'src');
   const delegateRe =
     /\b(?:prisma|tx)\.(user|member|organization|socialHandoff|account|impersonationHandoff|session|loginLockout|twoFactor|verification|organizationRole|invitation)\.(findFirst|findMany|findUnique|count|aggregate|groupBy|create|createMany|update|updateMany|upsert|delete|deleteMany)\s*\(/g;

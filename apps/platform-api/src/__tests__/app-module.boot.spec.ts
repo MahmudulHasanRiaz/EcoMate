@@ -1,6 +1,6 @@
 import { Test } from '@nestjs/testing';
 import { AppModule } from '../app.module';
-import { PlatformPrismaService } from '../prisma/prisma.service';
+import { PLATFORM_DATABASE_SERVICE } from '../database';
 import { RedisRateLimitService } from '../common/rate-limit/redis-rate-limit.service';
 
 /**
@@ -14,7 +14,7 @@ import { RedisRateLimitService } from '../common/rate-limit/redis-rate-limit.ser
  * This compiles the FULL AppModule graph, exactly what `NestFactory.create`
  * does at boot, so any DI-resolution regression fails the test suite
  * (and CI) instead of production. Infra is mocked/disabled: pollers off,
- * Prisma/Redis replaced with inert doubles, no network/DB required.
+ * Drizzle facade/Redis replaced with inert doubles, no network/DB required.
  */
 describe('AppModule (boot DI smoke)', () => {
   const prev = { ...process.env };
@@ -27,8 +27,7 @@ describe('AppModule (boot DI smoke)', () => {
     process.env.PLATFORM_PRIMARY_DOMAIN = 'staging.faah.net';
     // Force the rate limiter into its in-memory path (no Redis connect).
     process.env.REDIS_URL = '';
-    // PrismaService throws in its constructor without this; the provider
-    // is overridden below, but keep env benign regardless.
+    // The Drizzle facade is overridden below; keep env benign regardless.
     process.env.PLATFORM_DATABASE_URL =
       process.env.PLATFORM_DATABASE_URL || 'postgresql://127.0.0.1:5432/unused';
   });
@@ -41,13 +40,9 @@ describe('AppModule (boot DI smoke)', () => {
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
     })
-      .overrideProvider(PlatformPrismaService)
+      .overrideProvider(PLATFORM_DATABASE_SERVICE)
       .useValue({
-        $connect: jest.fn(),
-        $disconnect: jest.fn(),
-        $queryRaw: jest.fn(),
-        $transaction: jest.fn(),
-        onModuleInit: jest.fn(),
+        withPlatform: jest.fn(),
         onModuleDestroy: jest.fn(),
       })
       .overrideProvider(RedisRateLimitService)

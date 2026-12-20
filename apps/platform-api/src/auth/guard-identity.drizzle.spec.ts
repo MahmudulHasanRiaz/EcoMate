@@ -62,23 +62,13 @@ describe('guardIdentityRow', () => {
 });
 
 describe('loadGuardIdentity', () => {
-  it('flag OFF / deps absent -> undefined (guard runs Prisma)', async () => {
+  it('deps absent -> fails closed (no Prisma fallback)', async () => {
     await expect(
       loadGuardIdentity({}, 'auth-guard-legacy', USER),
-    ).resolves.toBeUndefined();
-    const off = {
-      platformDb: { withPlatform: jest.fn() } as never,
-      closureFlags: { isEnabled: () => false } as never,
-    };
-    await expect(
-      loadGuardIdentity(off, 'auth-guard-central', USER),
-    ).resolves.toBeUndefined();
-    expect(
-      (off.platformDb as { withPlatform: jest.Mock }).withPlatform,
-    ).not.toHaveBeenCalled();
+    ).rejects.toThrow();
   });
 
-  it('flag ON mints auth.identity.read system ctx for the exact guard job', async () => {
+  it('mints auth.identity.read system ctx for the exact guard job', async () => {
     const seen: { purpose?: string; identity?: unknown } = {};
     const deps = {
       platformDb: {
@@ -97,7 +87,6 @@ describe('loadGuardIdentity', () => {
           return (fn as (t: PlatformTx) => Promise<unknown>)(tx);
         },
       } as never,
-      closureFlags: { isEnabled: () => true } as never,
     };
     const row = await loadGuardIdentity(deps, 'auth-guard-mfa-pending', USER);
     expect(row?.status).toBe('DISABLED');

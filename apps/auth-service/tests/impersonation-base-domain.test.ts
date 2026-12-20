@@ -42,28 +42,30 @@ function makeDeps(options: {
       userHasPermission: async () => ({ success: true }),
     },
   } as any;
-  const prisma = {
-    organization: {
-      findUnique: async () => ({
-        id: ORG_ID,
-        slug: options.orgSlug ?? 'features-test-store',
-      }),
-    },
-    member: {
-      findFirst: async () => ({ userId: 'target-1', role: 'owner' }),
-    },
-    user: {
-      findUnique: async () => ({
-        id: 'target-1',
-        role: 'admin_employee',
-        banned: false,
-      }),
-    },
-    impersonationHandoff: {
-      create: async (args: unknown) => {
-        created.push(args);
-      },
-    },
+  // Drizzle chain mock: org -> owner member -> target user selects,
+  // then the handoff insert (values recorded in `created`).
+  const queue: unknown[][] = [
+    [{ id: ORG_ID, slug: options.orgSlug ?? 'features-test-store' }],
+    [{ userId: 'target-1', role: 'owner' }],
+    [{ id: 'target-1', role: 'admin_employee', banned: false }],
+    [{ id: 'handoff-1' }],
+  ];
+  const chain = (): Record<string, unknown> => {
+    const rows = queue.shift() ?? [];
+    const c: Record<string, unknown> = {
+      from: () => c,
+      where: () => c,
+      orderBy: () => c,
+      limit: () => c,
+      values: (v: unknown) => (created.push(v), c),
+      returning: () => c,
+      then: (resolve: (r: unknown[]) => void) => resolve(rows),
+    };
+    return c;
+  };
+  const db = { select: chain, insert: chain, update: chain, delete: chain };
+  const serviceTables = {
+    authDb: { withDrizzle: async (fn: (d: unknown) => unknown) => fn(db) },
   } as any;
   const registry =
     options.registryBase === undefined
@@ -71,7 +73,7 @@ function makeDeps(options: {
       : ({
           getPrimaryBaseDomain: async () => options.registryBase,
         } as unknown as TenantRegistry);
-  return { deps: { auth, prisma, config, registry }, created };
+  return { deps: { auth, serviceTables, config, registry }, created };
 }
 
 function issueRequest() {

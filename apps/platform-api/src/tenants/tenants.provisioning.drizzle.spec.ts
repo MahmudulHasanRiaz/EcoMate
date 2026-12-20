@@ -277,39 +277,48 @@ describe("provisioning job steps (prepared, coordinator wires)", () => {
   });
 });
 
-describe("TenantLifecycleService dual-path selection", () => {
-  it("stays on Prisma when the closure flag is off", async () => {
-    const prisma: any = {
-      tenant: {
-        findUnique: jest.fn().mockResolvedValue({
-          id: "tenant-1",
-          slug: "acme",
-          status: "ACTIVE",
-          deletedAt: null,
-        }),
-        update: jest.fn().mockResolvedValue({}),
-      },
-    };
+describe("TenantLifecycleService Drizzle wiring", () => {
+  it("softDelete runs on SQL with in-tx audit descriptor", async () => {
     const audit = { record: jest.fn().mockResolvedValue(undefined) };
-    const platformDb = { withPlatform: jest.fn() };
-    const closureFlags = { isEnabled: jest.fn(() => false) };
+    const state = {
+      id: "tenant-1",
+      slug: "acme",
+      status: "ACTIVE",
+      deletedAt: null,
+    };
+    const deleted = {
+      id: "tenant-1",
+      slug: "acme",
+      deletedAt: "2026-12-20 00:00:00.000",
+    };
+    const queue: any[][] = [[state], [state], [deleted]];
+    const tx: any = { query: jest.fn(async () => queue.shift() ?? []) };
+    const platformDb = {
+      withPlatform: jest.fn(async (_ctx: any, fn: any, opts: any) => {
+        const result = await fn(tx);
+        if (opts?.audit) {
+          expect(opts.audit(result)).toMatchObject({
+            action: "tenant.soft_delete",
+            entity: "Tenant",
+            entityId: "tenant-1",
+          });
+        }
+        return result;
+      }),
+    };
     const service = new TenantLifecycleService(
-      prisma,
       audit as any,
       undefined,
       undefined,
       undefined,
       platformDb as any,
-      closureFlags as any,
     );
     const summary = await service.softDelete("tenant-1", "op-1", {
       id: "11111111-1111-4111-8111-111111111111",
       role: "SUPERADMIN",
     });
     expect(summary.status).toBe("DELETED");
-    expect(prisma.tenant.update).toHaveBeenCalledTimes(1);
-    expect(audit.record).toHaveBeenCalledTimes(1);
-    // Flag OFF: SQL path never reached.
-    expect(platformDb.withPlatform).not.toHaveBeenCalled();
+    expect(platformDb.withPlatform).toHaveBeenCalledTimes(2);
+    expect(audit.record).not.toHaveBeenCalled();
   });
 });

@@ -54,7 +54,7 @@ async function makeOrgWithMember(
   userId: string,
   role = 'owner',
 ): Promise<{ id: string }> {
-  const org = await srv.prisma.organization.create({
+  const org = await srv.db.organization.create({
     data: {
       id: `org_${Date.now()}_${randomBytes(4).toString('hex')}`,
       name: 'Test Store',
@@ -62,7 +62,7 @@ async function makeOrgWithMember(
       createdAt: new Date(),
     },
   });
-  await srv.prisma.member.create({
+  await srv.db.member.create({
     data: {
       id: `mem_${Date.now()}_${randomBytes(4).toString('hex')}`,
       userId,
@@ -172,18 +172,18 @@ test('Q9-5 resolveOrganizationLimit: env fallback, fetch 404 → env, clamping',
 
 test('Q9-1 function form counts member rows: 0–4 allowed, 5 blocks the 6th', async () => {
   const { userId } = await signUpAndIn(srv.baseUrl, 'q9count');
-  const checker = makeOrganizationLimitChecker(srv.prisma, { fallback: 5 });
+  const checker = makeOrganizationLimitChecker(srv.serviceTables, { fallback: 5 });
   assert.equal(await checker({ id: userId }), false, '0 orgs: not at limit');
   for (let i = 1; i <= 4; i++) {
     await makeOrgWithMember(userId);
     assert.equal(
-      await countUserOrganizations(srv.prisma, userId),
+      await countUserOrganizations(srv.serviceTables, userId),
       i,
     );
     assert.equal(await checker({ id: userId }), false, `${i} orgs: not at limit`);
   }
   await makeOrgWithMember(userId);
-  assert.equal(await countUserOrganizations(srv.prisma, userId), 5);
+  assert.equal(await countUserOrganizations(srv.serviceTables, userId), 5);
   assert.equal(await checker({ id: userId }), true, '5 orgs: limit reached');
 });
 
@@ -203,7 +203,7 @@ test('Q9-1 provisioning route: creates 1–5 → 201, #6 → 403 same error code
   const sixth = await call(`q9prov-${Date.now()}-6`);
   assert.equal(sixth.status, 403);
   assert.equal(sixth.json?.error, ORG_LIMIT_ERROR_CODE);
-  assert.equal(await countUserOrganizations(srv.prisma, userId), 5);
+  assert.equal(await countUserOrganizations(srv.serviceTables, userId), 5);
 });
 
 test('Q9-4 provisioning module at the limit throws the same error code', async () => {
@@ -211,7 +211,7 @@ test('Q9-4 provisioning module at the limit throws the same error code', async (
   for (let i = 0; i < 5; i++) await makeOrgWithMember(userId);
   await assert.rejects(
     provisionOrganization(
-      srv.prisma,
+      srv.serviceTables,
       { userId, name: 'One Too Many', slug: `q9mod-${Date.now()}` },
       { fallback: 5 },
     ),
@@ -223,12 +223,12 @@ test('Q9-4 provisioning module at the limit throws the same error code', async (
   // And a user under the limit provisions fine via the module.
   const { userId: freshId } = await signUpAndIn(srv.baseUrl, 'q9modfresh');
   const org = await provisionOrganization(
-    srv.prisma,
+    srv.serviceTables,
     { userId: freshId, name: 'Fresh Store', slug: `q9fresh-${Date.now()}` },
     { fallback: 5 },
   );
   assert.ok(org.id);
-  const member = await srv.prisma.member.findFirst({
+  const member = await srv.db.member.findFirst({
     where: { organizationId: org.id, userId: freshId },
   });
   assert.equal(member?.role, 'owner');

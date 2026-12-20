@@ -88,11 +88,11 @@ test.before(async () => {
   const user = await signUpAndIn(srv.baseUrl, `phone-${Date.now()}`);
   userId = user.userId;
   // Mirror a migrated tenant user: verified email + a BD phone number.
-  await srv.prisma.user.update({
+  await srv.db.user.update({
     where: { id: userId },
     data: { emailVerified: true, phoneNumber: PHONE },
   });
-  await srv.prisma.organization.create({
+  await srv.db.organization.create({
     data: {
       id: ORG_ID,
       name: 'Phone Test Store',
@@ -100,7 +100,7 @@ test.before(async () => {
       createdAt: new Date(),
     },
   });
-  await srv.prisma.member.create({
+  await srv.db.member.create({
     data: {
       id: `mem_phone_${Date.now()}`,
       userId,
@@ -184,7 +184,7 @@ test('verify with the captured code signs in and marks the number verified', asy
   assert.equal(session.status, 200, session.text);
   assert.equal(session.json?.user?.id, userId);
 
-  const user = await srv.prisma.user.findUnique({ where: { id: userId } });
+  const user = await srv.db.user.findUnique({ where: { id: userId } });
   assert.equal(user?.phoneNumberVerified, true);
 });
 
@@ -193,7 +193,7 @@ test('verify for an unknown phone fails and creates no user', async () => {
     body: { phoneNumber: UNKNOWN_PHONE, code: '123456' },
   });
   assert.equal(verify.status, 400, verify.text);
-  const created = await srv.prisma.user.findFirst({
+  const created = await srv.db.user.findFirst({
     where: { phoneNumber: UNKNOWN_PHONE },
   });
   assert.equal(created, null, 'OTP verify must never auto-create a user');

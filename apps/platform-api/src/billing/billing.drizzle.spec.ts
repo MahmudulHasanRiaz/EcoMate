@@ -1,5 +1,5 @@
 import type { PlatformTx } from '../database';
-import { Prisma } from '../generated/prisma/client';
+import BigNumber from 'bignumber.js';
 import {
   billingReadsEnabled,
   billingSummary,
@@ -30,7 +30,7 @@ import {
 /**
  * Fake-tx spec for the billing.reads closure: captures SQL + params
  * and pins exact Prisma shape (scalar key order, relations last),
- * Decimal exact-string handling (::text -> Prisma.Decimal, JSON
+ * Decimal exact-string handling (::text -> BigNumber, JSON
  * identical to Prisma), enum casts, ILIKE escaping, pagination,
  * _count subqueries and the no-secret-columns guarantee. Real-DB
  * shape proof is the golden harness's job, not this.
@@ -110,40 +110,13 @@ function expectNoSecrets(calls: CapturedCall[]) {
   }
 }
 
-describe('billingReadsEnabled (coordinator registry guard)', () => {
-  it('is false without deps (direct-construction specs stay Prisma)', () => {
+describe('billingReadsEnabled (Drizzle-only)', () => {
+  it('is false without platformDb', () => {
     expect(billingReadsEnabled({})).toBe(false);
   });
 
-  it('is false and never calls isEnabled before billing.reads is registered', () => {
-    const closureFlags = {
-      snapshot: () => [{ key: 'leads.reads' }],
-      isEnabled: () => {
-        throw new Error('UnknownClosureError');
-      },
-    };
-    expect(
-      billingReadsEnabled({
-        platformDb: {} as never,
-        closureFlags: closureFlags as never,
-      }),
-    ).toBe(false);
-  });
-
-  it('delegates to isEnabled once registered, requires platformDb', () => {
-    const closureFlags = {
-      snapshot: () => [{ key: 'billing.reads' }],
-      isEnabled: (key: string) => key === 'billing.reads',
-    };
-    expect(
-      billingReadsEnabled({
-        platformDb: {} as never,
-        closureFlags: closureFlags as never,
-      }),
-    ).toBe(true);
-    expect(
-      billingReadsEnabled({ closureFlags: closureFlags as never }),
-    ).toBe(false);
+  it('is true when platformDb is wired (no closure flag)', () => {
+    expect(billingReadsEnabled({ platformDb: {} as never })).toBe(true);
   });
 });
 
@@ -177,14 +150,14 @@ describe('listProofQueue', () => {
     expectNoSecrets(calls);
   });
 
-  it('Decimal exact: ::text in SQL, Prisma.Decimal out, Prisma JSON', async () => {
+  it('Decimal exact: ::text in SQL, BigNumber out, Prisma JSON', async () => {
     const { tx, calls } = fakeTx([[RAW_PROOF], [{ total: '1' }]]);
     const { data } = await listProofQueue(tx, {
       status: 'PENDING', skip: 0, take: 20,
     });
     expect(calls[0].text).toContain('p."amount"::text AS "amount"');
     expect(calls[0].text).toContain('i."total"::text AS "invoice_total"');
-    expect(data[0].amount).toBeInstanceOf(Prisma.Decimal);
+    expect(data[0].amount).toBeInstanceOf(BigNumber);
     expect(data[0].amount.toString()).toBe('123.4');
     expect(JSON.stringify({ amount: data[0].amount })).toBe(
       '{"amount":"123.4"}',
@@ -224,7 +197,7 @@ describe('proofDetail', () => {
     expect(proof?.invoice.payments[0].method.name).toBe('bKash');
     expect(proof?.invoice.proofs[0].method.id).toBe('method-1');
     expect(proof?.method.accountNumber).toBe('01');
-    expect(proof?.payments[0].amount).toBeInstanceOf(Prisma.Decimal);
+    expect(proof?.payments[0].amount).toBeInstanceOf(BigNumber);
     expect(Object.keys(proof!).slice(-4)).toEqual([
       'tenant', 'invoice', 'method', 'payments',
     ]);
@@ -263,7 +236,7 @@ describe('listInvoices', () => {
     expect(total).toBe(1);
     expect(data[0]._count).toEqual({ lines: 2, proofs: 1 });
     expect(data[0].payments).toHaveLength(2);
-    expect(data[0].payments[0].amount).toBeInstanceOf(Prisma.Decimal);
+    expect(data[0].payments[0].amount).toBeInstanceOf(BigNumber);
     expect(data[0].discount.toString()).toBe('0.1');
     expect(data[0].metadata).toEqual({ trace: true });
     expectNoSecrets(calls);
@@ -304,7 +277,7 @@ describe('invoiceDetail', () => {
     const invoice = await invoiceDetail(tx, 'inv-1');
     expect(calls).toHaveLength(6);
     expect(invoice?.tenant.ownerEmail).toBe('owner@example.com');
-    expect(invoice?.lines[0].unitPrice).toBeInstanceOf(Prisma.Decimal);
+    expect(invoice?.lines[0].unitPrice).toBeInstanceOf(BigNumber);
     expect(invoice?.payments[0].method.name).toBe('bKash');
     expect(invoice?.proofs[0].id).toBe('proof-1');
     expect(invoice?.creditNotes[0].amount.toString()).toBe('10');
@@ -380,7 +353,7 @@ describe('listSubscriptions', () => {
     });
     expect(calls[0].text).toContain('s.status = $1::"SubscriptionStatus"');
     expect(calls[0].text).toContain('ORDER BY s."currentPeriodEnd" ASC, s.id ASC');
-    expect(data[0].planVersion.price).toBeInstanceOf(Prisma.Decimal);
+    expect(data[0].planVersion.price).toBeInstanceOf(BigNumber);
     expect(data[0].planVersion.plan).toEqual({
       id: 'plan-1', name: 'Growth', slug: 'growth',
     });
@@ -419,7 +392,7 @@ describe('listCreditNotes / listCoupons', () => {
     expect(calls[0].params).toEqual([true, 20, 0]);
     expect(data[0]._count).toEqual({ redemptions: 3 });
     expect(data[0].planIds).toEqual(['plan-1']);
-    expect(data[0].value).toBeInstanceOf(Prisma.Decimal);
+    expect(data[0].value).toBeInstanceOf(BigNumber);
   });
 });
 
@@ -465,7 +438,7 @@ describe('billing-mode reads', () => {
     const { tx, calls } = fakeTx([[raw]]);
     const rows = await listPostpaidGrants(tx, 'tenant-1');
     expect(calls[0].params).toEqual(['tenant-1']);
-    expect(rows[0].depositHeldAmount).toBeInstanceOf(Prisma.Decimal);
+    expect(rows[0].depositHeldAmount).toBeInstanceOf(BigNumber);
   });
 
   it('trustedStatusRows: no grant -> no metadata query', async () => {
@@ -491,7 +464,7 @@ describe('billing-mode reads', () => {
     expect(calls[1].text).toContain("metadata->>'trustedDepositKind' = $2");
     expect(calls[1].params).toEqual(['tenant-1', 'initial', 'topup']);
     expect(rows.openMetadata).toHaveLength(1);
-    expect(rows.grant?.peakMonthlyAmount).toBeInstanceOf(Prisma.Decimal);
+    expect(rows.grant?.peakMonthlyAmount).toBeInstanceOf(BigNumber);
   });
 });
 
@@ -522,7 +495,7 @@ describe('offers reads', () => {
     const rows = await couponValidationRows(tx, 'OWN100', 'tenant-1');
     expect(rows.alreadyRedeemed).toBe(true);
     expect(calls[1].params).toEqual(['coupon-1', 'tenant-1']);
-    expect(rows.coupon?.value).toBeInstanceOf(Prisma.Decimal);
+    expect(rows.coupon?.value).toBeInstanceOf(BigNumber);
   });
 });
 
@@ -541,7 +514,7 @@ describe('invoiceBalanceRows', () => {
     ]);
     const rows = await invoiceBalanceRows(tx, 'inv-1');
     expect(rows?.total.toString()).toBe('999.9');
-    expect(rows?.payments[0].amount).toBeInstanceOf(Prisma.Decimal);
+    expect(rows?.payments[0].amount).toBeInstanceOf(BigNumber);
     expect(rows?.creditNotes[0].amount.toString()).toBe('10');
     expectNoSecrets(calls);
   });
@@ -584,7 +557,7 @@ describe('quotes / deposits / refunds reads', () => {
   it('deposit/refund console+tenant lists, Decimal amount', async () => {
     const a = fakeTx([[RAW_DEPOSIT]]);
     const deposits = await listDepositsForConsole(a.tx, 'PENDING');
-    expect(deposits[0].amount).toBeInstanceOf(Prisma.Decimal);
+    expect(deposits[0].amount).toBeInstanceOf(BigNumber);
     const b = fakeTx([[RAW_DEPOSIT]]);
     await listDepositsForTenant(b.tx, 'tenant-1');
     expect(b.calls[0].text).toContain('FROM "PrepaidDeposit"');

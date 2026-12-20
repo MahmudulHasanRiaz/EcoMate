@@ -246,7 +246,7 @@ test.before(async () => {
   // are the only required fields; metadata stays null).
   // Upserts: the scratch DB persists across runs, so a second run must
   // not collide on the seeded org ids.
-  await srv.prisma.organization.upsert({
+  await srv.db.organization.upsert({
     where: { id: CANARY_ORG },
     update: {},
     create: {
@@ -256,7 +256,7 @@ test.before(async () => {
       createdAt: new Date(),
     },
   });
-  await srv.prisma.organization.upsert({
+  await srv.db.organization.upsert({
     where: { id: FEATURES_ORG },
     update: {},
     create: {
@@ -282,11 +282,11 @@ test('fixtures: plain user + org member user', async () => {
   // BA only auto-links a provider identity to an existing email user
   // when the email is verified (else `account_not_linked`) — same as
   // the social-totp fixtures.
-  await srv.prisma.user.updateMany({
+  await srv.db.user.updateMany({
     where: { id: { in: [plain.userId, member.userId] } },
     data: { emailVerified: true },
   });
-  await srv.prisma.member.upsert({
+  await srv.db.member.upsert({
     where: { id: 'member_canary_owner' },
     update: { userId: member.userId },
     create: {
@@ -772,7 +772,7 @@ test('member session: org member gets activeOrganizationId', async () => {
 
 test('expired code fails', async () => {
   const code = 'a'.repeat(64);
-  await srv.prisma.socialHandoff.upsert({
+  await srv.db.socialHandoff.upsert({
     where: { codeHash: hashSocialHandoffCode(code) },
     update: { usedAt: null, userId: plainUser.userId, expiresAt: new Date(Date.now() - 1000) },
     create: {
@@ -803,7 +803,7 @@ test('unknown code fails', async () => {
 
 test('consume failure with a valid rt lands back on that surface (storefront /account)', async () => {
   const code = 'c'.repeat(64);
-  await srv.prisma.socialHandoff.upsert({
+  await srv.db.socialHandoff.upsert({
     where: { codeHash: hashSocialHandoffCode(code) },
     update: { usedAt: null, userId: plainUser.userId, expiresAt: new Date(Date.now() - 1000) },
     create: {
@@ -830,7 +830,7 @@ test('consume failure with a forged rt falls back to the admin sign-in', async (
   // The sweeper test below reuses code 'd' with a 60s TTL — a row left
   // over from a previous run could still be live and claimable, so
   // remove it first: this test needs the claim to fail deterministically.
-  await srv.prisma.socialHandoff.deleteMany({
+  await srv.db.socialHandoff.deleteMany({
     where: { codeHash: hashSocialHandoffCode('d'.repeat(64)) },
   });
   const res = await hostGet(
@@ -880,7 +880,7 @@ test('error landing: TOTP goes to the 2FA page, other errors back to the tenant'
 test('sweeper: deletes rows older than 30 days, keeps fresh rows', async () => {
   const oldCode = 'c'.repeat(64);
   const freshCode = 'd'.repeat(64);
-  await srv.prisma.socialHandoff.upsert({
+  await srv.db.socialHandoff.upsert({
     where: { codeHash: hashSocialHandoffCode(oldCode) },
     update: {
       userId: plainUser.userId,
@@ -896,7 +896,7 @@ test('sweeper: deletes rows older than 30 days, keeps fresh rows', async () => {
       createdAt: new Date(Date.now() - 31 * 24 * 60 * 60 * 1000),
     },
   });
-  await srv.prisma.socialHandoff.upsert({
+  await srv.db.socialHandoff.upsert({
     where: { codeHash: hashSocialHandoffCode(freshCode) },
     update: { userId: plainUser.userId, expiresAt: new Date(Date.now() + 60_000) },
     create: {
@@ -907,16 +907,16 @@ test('sweeper: deletes rows older than 30 days, keeps fresh rows', async () => {
       expiresAt: new Date(Date.now() + 60_000),
     },
   });
-  const deleted = await socialHandoffSweeper(srv.prisma);
+  const deleted = await socialHandoffSweeper(srv.serviceTables);
   assert.equal(deleted, 1);
   assert.equal(
-    await srv.prisma.socialHandoff.findUnique({
+    await srv.db.socialHandoff.findUnique({
       where: { codeHash: hashSocialHandoffCode(oldCode) },
     }),
     null,
   );
   assert.ok(
-    await srv.prisma.socialHandoff.findUnique({
+    await srv.db.socialHandoff.findUnique({
       where: { codeHash: hashSocialHandoffCode(freshCode) },
     }),
   );
@@ -924,7 +924,7 @@ test('sweeper: deletes rows older than 30 days, keeps fresh rows', async () => {
 
 test('app-exchange: app code returns a session token usable on /get-session', async () => {
   const code = 'e'.repeat(64);
-  await srv.prisma.socialHandoff.upsert({
+  await srv.db.socialHandoff.upsert({
     where: { codeHash: hashSocialHandoffCode(code) },
     update: {
       usedAt: null,
@@ -977,7 +977,7 @@ test('app-exchange: app code returns a session token usable on /get-session', as
 
 test('app-exchange: a web handoff code is rejected (and burned)', async () => {
   const code = 'f'.repeat(64);
-  await srv.prisma.socialHandoff.upsert({
+  await srv.db.socialHandoff.upsert({
     where: { codeHash: hashSocialHandoffCode(code) },
     update: {
       usedAt: null,
@@ -1019,7 +1019,7 @@ test('app-exchange: malformed, unknown and expired codes are rejected', async ()
   });
   assert.equal(missing.status, 400);
   const code = '1'.repeat(64);
-  await srv.prisma.socialHandoff.upsert({
+  await srv.db.socialHandoff.upsert({
     where: { codeHash: hashSocialHandoffCode(code) },
     update: { usedAt: null, userId: plainUser.userId, expiresAt: new Date(Date.now() - 1000) },
     create: {
@@ -1050,7 +1050,7 @@ test('stale session cookie is cleared when the social 2FA challenge is minted', 
   const userA = await signUpAndIn(srv.baseUrl, 'stale-session-a');
   // User B: TOTP-enrolled (2FA on).
   const userB = await signUpAndIn(srv.baseUrl, 'stale-session-b');
-  await srv.prisma.user.update({
+  await srv.db.user.update({
     where: { id: userB.userId },
     data: { emailVerified: true },
   });

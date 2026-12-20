@@ -132,57 +132,32 @@ describe('auditLogById', () => {
   });
 });
 
-describe('AuditQueryService dual-path wiring', () => {
+describe('AuditQueryService Drizzle wiring', () => {
   const actor = { id: 'admin-1', role: 'SUPERADMIN' };
 
-  function makeService(enabled: boolean) {
-    const prisma: any = {
-      auditLog: {
-        findMany: jest.fn().mockResolvedValue([{ id: 'prisma-log' }]),
-        count: jest.fn().mockResolvedValue(1),
-        findUnique: jest.fn().mockResolvedValue({ id: 'prisma-log' }),
-      },
-      $transaction: jest.fn(async (ops: unknown[]) => Promise.all(ops)),
-    };
+  function makeService() {
     const { tx } = fakeTx([[RAW_ROW], [{ total: '1' }], [RAW_ROW]]);
     const platformDb: any = {
       withPlatform: jest.fn(async (_ctx: unknown, fn: any) => fn(tx)),
     };
-    const flags: any = {
-      isEnabled: jest.fn().mockReturnValue(enabled),
-      snapshot: jest.fn().mockReturnValue(
-        enabled ? [{ key: 'audit.export' }] : [],
-      ),
-    };
-    const service = new AuditQueryService(prisma, platformDb, flags);
-    return { service, prisma, platformDb };
+    const service = new AuditQueryService(platformDb);
+    return { service, platformDb };
   }
 
-  it('flag ON: list + detail run on SQL, Prisma untouched', async () => {
-    const { service, prisma, platformDb } = makeService(true);
+  it('list + detail run on SQL', async () => {
+    const { service, platformDb } = makeService();
     const list = await service.list({}, actor);
     expect(list.data[0].id).toBe('log-1');
     const detail = await service.detail('log-1', actor);
     expect(detail.id).toBe('log-1');
     expect(platformDb.withPlatform).toHaveBeenCalledTimes(2);
-    expect(prisma.auditLog.findMany).not.toHaveBeenCalled();
-    expect(prisma.auditLog.findUnique).not.toHaveBeenCalled();
   });
 
-  it('export closure unregistered: exportRows stays on Prisma', async () => {
-    const { service, prisma, platformDb } = makeService(false);
-    const result = await service.exportRows({}, actor);
-    expect(result.rows[0].id).toBe('prisma-log');
-    expect(platformDb.withPlatform).not.toHaveBeenCalled();
-    expect(prisma.auditLog.findMany).toHaveBeenCalled();
-  });
-
-  it('export registered+ON: SQL rows with D1 audit descriptor, Prisma untouched', async () => {
-    const { service, prisma, platformDb } = makeService(true);
+  it('exportRows: SQL rows with D1 audit descriptor', async () => {
+    const { service, platformDb } = makeService();
     const result = await service.exportRows({ tenantId: 'tenant-1' }, actor);
     expect(result.rows[0].id).toBe('log-1');
     expect(result.truncated).toBe(false);
-    expect(prisma.auditLog.findMany).not.toHaveBeenCalled();
     const [ctx, , options] = platformDb.withPlatform.mock.calls[0];
     expect(ctx).toMatchObject({
       purpose: 'audit.export',
@@ -193,14 +168,5 @@ describe('AuditQueryService dual-path wiring', () => {
       entity: 'AuditLog',
       after: { rows: 1, truncated: false, tenantId: 'tenant-1' },
     });
-  });
-
-  it('flag OFF: Prisma path byte-identical', async () => {
-    const { service, prisma, platformDb } = makeService(false);
-    const list = await service.list({}, actor);
-    expect(list.data[0].id).toBe('prisma-log');
-    expect(platformDb.withPlatform).not.toHaveBeenCalled();
-    // List count+page run via Promise.all, not a $transaction.
-    expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 });

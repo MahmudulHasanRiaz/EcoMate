@@ -103,7 +103,7 @@ test('set-active-org via server-side created org', async () => {
   // worker must pick a path (internal fallback host, or adapter-level
   // creation). This test creates the org + owner member rows directly
   // (the same rows createOrganization writes) and exercises set-active.
-  const org = await srv.prisma.organization.create({
+  const org = await srv.db.organization.create({
     data: {
       id: `org_${Date.now()}`,
       name: 'Test Store',
@@ -111,7 +111,7 @@ test('set-active-org via server-side created org', async () => {
       createdAt: new Date(),
     },
   });
-  await srv.prisma.member.create({
+  await srv.db.member.create({
     data: { id: `mem_${Date.now()}`, userId, organizationId: org.id, role: 'owner', createdAt: new Date() },
   });
   const setActive = await api(srv.baseUrl, '/api/better-auth/organization/set-active', {
@@ -122,7 +122,7 @@ test('set-active-org via server-side created org', async () => {
   // Durable proof is the session row: get-session would serve the
   // cookie-cached session (300 s) captured before set-active, so it can
   // still show activeOrganizationId: null until the cache refreshes.
-  const sessionRow = await srv.prisma.session.findFirst({ where: { userId } });
+  const sessionRow = await srv.db.session.findFirst({ where: { userId } });
   assert.ok(sessionRow, 'session row exists');
   assert.equal(sessionRow.activeOrganizationId, org.id);
 });
@@ -188,13 +188,13 @@ test('bcrypt-verify (legacy hash) and scrypt-verify (new hash) users both sign i
   assert.equal(scryptSignIn.status, 200);
   // Bcrypt user: sign up, then rewrite the stored hash to bcrypt ($2…).
   const bcryptUser = await signUpAndIn(srv.baseUrl, 'bcrypt');
-  const account = await srv.prisma.account.findFirst({
+  const account = await srv.db.account.findFirst({
     where: { userId: bcryptUser.userId, providerId: 'credential' },
   });
   assert.ok(account, 'credential account exists');
   const bcryptHash = await bcrypt.hash(TEST_PASSWORD, 10);
   assert.ok(bcryptHash.startsWith('$2'), 'fixture hash is bcrypt');
-  await srv.prisma.account.update({
+  await srv.db.account.update({
     where: { id: account.id },
     data: { password: bcryptHash },
   });

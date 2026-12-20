@@ -1,12 +1,10 @@
-// Packet 35 batch D unit proof (no DB): internal-ops dispatch.
-// Reads ride auth.direct-reads; writes are guarded behind the
-// proposed auth.internal-writes closure — unregistered, so they
-// stay Prisma even if its env names are set. OFF = exact Prisma
-// delegate args/sequences the handlers issued before.
+// Internal-ops unit proof (no DB): reads select the expected
+// table; guarded writes run in one tx with the expected op order
+// and not-found mapping. Live equivalence is covered by the
+// DB-backed internal-users tests.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  AUTH_INTERNAL_WRITES_CLOSURE,
   deleteInternalUser,
   findAccountId,
   findMembershipRole,
@@ -18,159 +16,96 @@ import {
   revokeUserSession,
   searchInternalUsers,
   syncUserRole,
-  type InternalOpsPrisma,
 } from '../src/database/internal-ops.js';
-import { AUTH_DRIZZLE_CLOSURES } from '../src/database/flags.js';
 
-function fakePrisma(calls: unknown[]): InternalOpsPrisma {
-  const rec =
-    (name: string, result: unknown) =>
-    async (args: unknown): Promise<unknown> => {
-      calls.push([name, args]);
-      return result;
+// Thenable Drizzle chain mock: records op+table, answers queued rows.
+type Call = { op: string; table: string; values?: unknown; set?: unknown };
+function fakeAuthDb(queue: unknown[][]) {
+  const calls: Call[] = [];
+  const tableName = (t: unknown): string =>
+    String((t as Record<symbol, unknown>)[Symbol.for('drizzle:Name')]);
+  const chain = (call: Call): Record<string, unknown> => {
+    const rows = queue.shift() ?? [];
+    const c: Record<string, unknown> = {
+      from: (t: unknown) => ((call.table = tableName(t)), c),
+      where: () => c,
+      orderBy: () => c,
+      limit: () => c,
+      for: () => c,
+      values: (v: unknown) => ((call.values = v), c),
+      set: (v: unknown) => ((call.set = v), c),
+      onConflictDoUpdate: () => c,
+      returning: () => c,
+      then: (resolve: (r: unknown[]) => void) => resolve(rows),
     };
-  return {
-    user: {
-      findUnique: rec('user.findUnique', { id: 'u1' }),
-      findMany: rec('user.findMany', []),
-      update: rec('user.update', {}),
-      delete: rec('user.delete', {}),
-    },
-    session: {
-      findMany: rec('session.findMany', []),
-      findFirst: rec('session.findFirst', { id: 's1' }),
-      delete: rec('session.delete', {}),
-      deleteMany: rec('session.deleteMany', { count: 3 }),
-    },
-    member: {
-      findFirst: rec('member.findFirst', { role: 'cashier' }),
-      findMany: rec('member.findMany', []),
-    },
-    account: { findFirst: rec('account.findFirst', { accountId: 'fb-1' }) },
-    twoFactor: { deleteMany: rec('twoFactor.deleteMany', { count: 1 }) },
-  } as unknown as InternalOpsPrisma;
+    return c;
+  };
+  const db: Record<string, unknown> = {
+    select: () => { const call: Call = { op: 'select', table: '' }; calls.push(call); return chain(call); },
+    insert: (t: unknown) => { const call: Call = { op: 'insert', table: tableName(t) }; calls.push(call); return chain(call); },
+    update: (t: unknown) => { const call: Call = { op: 'update', table: tableName(t) }; calls.push(call); return chain(call); },
+    delete: (t: unknown) => { const call: Call = { op: 'delete', table: tableName(t) }; calls.push(call); return chain(call); },
+    transaction: async (fn: (tx: unknown) => unknown) => fn(db),
+  };
+  const authDb = { withDrizzle: async (fn: (d: unknown) => unknown) => fn(db) };
+  return { authDb: authDb as never, calls };
 }
 
-test('OFF: exact Prisma args for internal reads', async () => {
-  const calls: unknown[] = [];
-  const deps = { prisma: fakePrisma(calls), authDb: null, env: {} };
-  await findUserIdById(deps, 'u1');
-  await searchInternalUsers(deps, 'q', 20);
-  await listUserSessions(deps, 'u1');
-  await findMembershipRole(deps, 'o1', 'u1');
-  await listMemberships(deps, 'o1');
-  await findAccountId(deps, 'u1', 'facebook');
-  assert.deepEqual(calls, [
-    ['user.findUnique', { where: { id: 'u1' }, select: { id: true } }],
-    [
-      'user.findMany',
-      {
-        where: {
-          OR: [
-            { email: { contains: 'q', mode: 'insensitive' } },
-            { name: { contains: 'q', mode: 'insensitive' } },
-          ],
-        },
-        select: { id: true, name: true, email: true },
-        orderBy: { email: 'asc' },
-        take: 20,
-      },
-    ],
-    [
-      'session.findMany',
-      {
-        where: { userId: 'u1' },
-        orderBy: { createdAt: 'desc' },
-        select: {
-          id: true,
-          userAgent: true,
-          ipAddress: true,
-          createdAt: true,
-          updatedAt: true,
-          expiresAt: true,
-        },
-      },
-    ],
-    [
-      'member.findFirst',
-      { where: { organizationId: 'o1', userId: 'u1' }, select: { role: true } },
-    ],
-    [
-      'member.findMany',
-      {
-        where: { organizationId: 'o1' },
-        select: { userId: true, role: true },
-        orderBy: { createdAt: 'asc' },
-      },
-    ],
-    [
-      'account.findFirst',
-      {
-        where: { userId: 'u1', providerId: 'facebook' },
-        select: { accountId: true },
-      },
-    ],
+test('reads select from the expected table', async () => {
+  const { authDb, calls } = fakeAuthDb([
+    [{ id: 'u1' }], [{ id: 'u1' }], [{ id: 's1' }],
+    [{ role: 'owner' }], [{ organizationId: 'o1' }], [{ id: 'a1' }],
   ]);
+  const deps = { authDb };
+  assert.deepEqual(await findUserIdById(deps, 'u1'), { id: 'u1' });
+  assert.equal((await searchInternalUsers(deps, 'q', 10)).length, 1);
+  assert.equal((await listUserSessions(deps, 'u1')).length, 1);
+  assert.deepEqual(await findMembershipRole(deps, 'u1', 'o1'), { role: 'owner' });
+  assert.equal((await listMemberships(deps, 'u1')).length, 1);
+  assert.deepEqual(await findAccountId(deps, 'u1', 'credential'), { id: 'a1' });
+  assert.deepEqual(
+    calls.map((c) => c.table),
+    ['user', 'user', 'session', 'member', 'member', 'account'],
+  );
 });
 
-test('registered write closure OFF: exact Prisma sequences', async () => {
+test('sync/delete map returning rows to boolean', async () => {
+  const hit = fakeAuthDb([[{ id: 'u1' }], [{ id: 'u1' }]]);
+  assert.equal(await syncUserRole({ authDb: hit.authDb }, 'u1', 'admin', 'admin'), true);
+  assert.equal(hit.calls[0].op, 'update');
+  assert.equal(await deleteInternalUser({ authDb: hit.authDb }, 'u1'), true);
+  const miss = fakeAuthDb([[], []]);
+  assert.equal(await syncUserRole({ authDb: miss.authDb }, 'nope', 'a', 'a'), false);
+  assert.equal(await deleteInternalUser({ authDb: miss.authDb }, 'nope'), false);
+});
+
+test('resetUserMfa: tx deletes twoFactor then clears flag; missing user false', async () => {
+  const hit = fakeAuthDb([[{ id: 'u1' }], [], []]);
+  assert.equal(await resetUserMfa({ authDb: hit.authDb }, 'u1'), true);
+  assert.deepEqual(
+    hit.calls.map((c) => `${c.op}:${c.table}`),
+    ['select:user', 'delete:twoFactor', 'update:user'],
+  );
+  const miss = fakeAuthDb([[]]);
+  assert.equal(await resetUserMfa({ authDb: miss.authDb }, 'nope'), false);
+  assert.equal(miss.calls.length, 1);
+});
+
+test('revoke sessions: counts and not-found mapping', async () => {
+  const all = fakeAuthDb([[{ id: 'u1' }], [{ id: 's1' }, { id: 's2' }]]);
+  assert.equal(await revokeAllUserSessions({ authDb: all.authDb }, 'u1'), 2);
+  const noUser = fakeAuthDb([[]]);
+  assert.equal(await revokeAllUserSessions({ authDb: noUser.authDb }, 'nope'), null);
+  const one = fakeAuthDb([[{ id: 'u1' }], [{ id: 's1' }]]);
+  assert.equal(await revokeUserSession({ authDb: one.authDb }, 'u1', 's1'), 'ok');
+  const noSession = fakeAuthDb([[{ id: 'u1' }], []]);
   assert.equal(
-    (AUTH_DRIZZLE_CLOSURES as readonly string[]).includes(
-      AUTH_INTERNAL_WRITES_CLOSURE,
-    ),
-    true,
-    'auth.internal-writes registered at packet35 integration',
+    await revokeUserSession({ authDb: noSession.authDb }, 'u1', 'nope'),
+    'session_not_found',
   );
-  const calls: unknown[] = [];
-  const deps = {
-    prisma: fakePrisma(calls),
-    authDb: null,
-    env: {},
-  };
-  assert.equal(await syncUserRole(deps, 'u1', 'SUPPORT', 'operator'), true);
-  assert.equal(await deleteInternalUser(deps, 'u1'), true);
-  assert.equal(await resetUserMfa(deps, 'u1'), true);
-  assert.equal(await revokeAllUserSessions(deps, 'u1'), 3);
-  assert.equal(await revokeUserSession(deps, 'u1', 's1'), 'ok');
-  assert.deepEqual(calls, [
-    ['user.findUnique', { where: { id: 'u1' } }],
-    [
-      'user.update',
-      { where: { id: 'u1' }, data: { platformRole: 'SUPPORT', role: 'operator' } },
-    ],
-    ['user.findUnique', { where: { id: 'u1' }, select: { id: true } }],
-    ['user.delete', { where: { id: 'u1' } }],
-    ['user.findUnique', { where: { id: 'u1' }, select: { id: true } }],
-    ['twoFactor.deleteMany', { where: { userId: 'u1' } }],
-    ['user.update', { where: { id: 'u1' }, data: { twoFactorEnabled: false } }],
-    ['user.findUnique', { where: { id: 'u1' }, select: { id: true } }],
-    ['session.deleteMany', { where: { userId: 'u1' } }],
-    ['user.findUnique', { where: { id: 'u1' }, select: { id: true } }],
-    [
-      'session.findFirst',
-      { where: { id: 's1', userId: 'u1' }, select: { id: true } },
-    ],
-    ['session.delete', { where: { id: 's1' } }],
-  ]);
-});
-
-test('reads ON without AuthDrizzleDb throws, never silent Prisma', async () => {
-  const calls: unknown[] = [];
-  await assert.rejects(
-    () =>
-      searchInternalUsers(
-        {
-          prisma: fakePrisma(calls),
-          authDb: null,
-          env: {
-            AUTH_DRIZZLE_DATABASE_ENABLED: 'true',
-            AUTH_DRIZZLE_CLOSURE_AUTH_DIRECT_READS: 'true',
-          },
-        },
-        'q',
-        20,
-      ),
-    /auth\.direct-reads flag is ON/,
+  const noUser2 = fakeAuthDb([[]]);
+  assert.equal(
+    await revokeUserSession({ authDb: noUser2.authDb }, 'nope', 's1'),
+    'user_not_found',
   );
-  assert.equal(calls.length, 0);
 });

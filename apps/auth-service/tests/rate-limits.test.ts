@@ -45,7 +45,7 @@ test('account lockout: 4th failed attempt locks the account for 15 minutes', asy
     });
     assert.equal(res.status, 401, `failed attempt ${i} must be 401`);
   }
-  const row = await srv.prisma.loginLockout.findUnique({ where: { email: email.toLowerCase() } });
+  const row = await srv.db.loginLockout.findUnique({ where: { email: email.toLowerCase() } });
   assert.ok(row, 'LoginLockout row exists after the 4th failure');
   assert.ok(row.lockoutUntil, 'lockoutUntil is set');
   const lockoutMs = new Date(String(row.lockoutUntil)).getTime() - Date.now();

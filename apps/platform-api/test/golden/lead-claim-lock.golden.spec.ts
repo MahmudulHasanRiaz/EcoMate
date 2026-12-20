@@ -3,16 +3,16 @@ process.env.TZ = 'UTC';
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { Client, Pool } from 'pg';
-import { PrismaPg } from '@prisma/adapter-pg';
+import { Client } from 'pg';
 import { AuditService } from '../../src/common/audit.service';
 import { LeadsService } from '../../src/leads/leads.service';
-import { PrismaClient } from '../../src/generated/prisma';
+import { PlatformDatabaseService } from '../../src/database';
+import type { DatabaseConfig } from '../../src/database/database.config';
 import { bootGoldenDb, type GoldenDb } from './embedded-pg';
 
 /**
  * Lead claim lock (D5) golden proof on real embedded PostgreSQL:
- * the actual LeadsService (Prisma path) against the pilot schema +
+ * the actual LeadsService (Drizzle path) against the pilot schema +
  * the shipped claim-lock migration (applied twice — idempotent
  * guards). No mocks for the database; only captcha/rate-limit/mail
  * are stubbed (untouched by claim paths).
@@ -30,8 +30,7 @@ const TENANT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 
 let golden: GoldenDb;
 let owner: Client;
-let prisma: PrismaClient;
-let pool: Pool;
+let platformDb: PlatformDatabaseService;
 let service: LeadsService;
 let leadSeq = 0;
 
@@ -90,26 +89,32 @@ beforeAll(async () => {
     [TENANT],
   );
 
-  // Own pool + client (not PlatformPrismaService, whose internal pool
-  // cannot be ended from here — its idle clients would 57P01 on stop).
-  pool = new Pool({ connectionString: golden.appUrl });
-  pool.on('error', () => undefined);
-  prisma = new PrismaClient({ adapter: new PrismaPg(pool) });
-  await prisma.$connect();
+  const config: DatabaseConfig = {
+    enabled: true,
+    connectionString: golden.appUrl,
+    poolMax: 4,
+    idleTimeoutMillis: 30_000,
+    connectionTimeoutMillis: 10_000,
+    statementTimeoutMs: 30_000,
+    lockTimeoutMs: 5_000,
+    idleInTransactionTimeoutMs: 60_000,
+    applicationName: 'ecomate-platform-golden-lead-claim',
+  };
+  platformDb = new PlatformDatabaseService({ config });
   service = new LeadsService(
-    prisma as any,
     { isConfigured: () => false, verify: async () => ({ ok: true }) } as any,
     { assert: async () => undefined } as any,
     { isConfigured: () => false } as any,
-    new AuditService(prisma as any),
+    new AuditService(platformDb),
+    undefined,
+    platformDb,
   );
 });
 
 afterAll(async () => {
-  // Destroy the Prisma pool BEFORE the embedded server stops, or the
+  // Destroy the Drizzle pool BEFORE the embedded server stops, or the
   // pool's idle clients surface 57P01 as an unhandled error.
-  await prisma?.$disconnect().catch(() => undefined);
-  await pool?.end().catch(() => undefined);
+  await platformDb?.onModuleDestroy().catch(() => undefined);
   await owner?.end().catch(() => undefined);
   await golden?.stop().catch(() => undefined);
 });

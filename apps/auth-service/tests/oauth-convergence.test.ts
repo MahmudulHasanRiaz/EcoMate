@@ -41,7 +41,6 @@ process.env['AUTH_OAUTH_SETTINGS_REFRESH_MS'] = '3600000';
 
 import { createAuth } from '../src/auth.js';
 import { loadConfig } from '../src/config.js';
-import { closePrisma } from '../src/prisma.js';
 
 const GOOGLE_CLIENT_ID = 'convergence-google-id';
 const GOOGLE_CLIENT_SECRET = 'convergence-google-secret';
@@ -61,7 +60,7 @@ test('social sign-in converges when platform-api arrives after boot', async () =
   // credentials in right here, permanently.
   process.env['AUTH_PLATFORM_API_URL'] = `http://127.0.0.1:${deadPort}/api`;
   const config = loadConfig();
-  const { auth, oauthRefresher } = await createAuth(config);
+  const { auth, oauthRefresher, authDb } = await createAuth(config);
   let platformStub: http.Server | null = null;
 
   const startSignIn = () =>
@@ -141,6 +140,6 @@ test('social sign-in converges when platform-api arrives after boot', async () =
   } finally {
     oauthRefresher.stop();
     platformStub?.close();
-    await closePrisma();
+    await authDb.close();
   }
 });

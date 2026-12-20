@@ -186,7 +186,7 @@ let plainUser: { email: string; userId: string };
 
 test('fixtures: TOTP user + plain user', async () => {
   // S8 seed: the org row the fake registry maps the Canary host to.
-  await srv.prisma.organization.upsert({
+  await srv.db.organization.upsert({
     where: { id: CANARY_ORG },
     update: {},
     create: {
@@ -199,7 +199,7 @@ test('fixtures: TOTP user + plain user', async () => {
   const totp = await signUpAndIn(srv.baseUrl, 'q11totp');
   // The spike set emailVerified before the OAuth flow; the provider's
   // verified email links the account either way, but match the spike.
-  await srv.prisma.user.update({
+  await srv.db.user.update({
     where: { id: totp.userId },
     data: { emailVerified: true },
   });
@@ -222,7 +222,7 @@ test('fixtures: TOTP user + plain user', async () => {
   assert.equal(signIn.json?.twoFactorRedirect, true);
 
   const plain = await signUpAndIn(srv.baseUrl, 'q11plain');
-  await srv.prisma.user.update({
+  await srv.db.user.update({
     where: { id: plain.userId },
     data: { emailVerified: true },
   });
@@ -328,7 +328,7 @@ test('Q11-4 trusted device: credential login trusts the device → social login 
 
 test('Q11-5 impersonating a TOTP user as operator → 200 (hook must not fire)', async () => {
   const op = await signUpAndIn(srv.baseUrl, 'q11op');
-  await srv.prisma.user.update({
+  await srv.db.user.update({
     where: { id: op.userId },
     data: { role: 'operator', platformRole: 'SUPERADMIN' },
   });

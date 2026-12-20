@@ -84,20 +84,8 @@ describe('insertPublicLead (leads.public-capture)', () => {
   });
 });
 
-describe('LeadsService.create dual-path wiring', () => {
-  function build(enabled: boolean) {
-    const prisma = {
-      lead: {
-        create: jest.fn(async ({ data }: any) => ({
-          id: 'lead-prisma',
-          status: 'NEW',
-          source: 'landing_page_lead_form',
-          createdAt: new Date(),
-          updatedAt: new Date(),
-          ...data,
-        })),
-      },
-    } as any;
+describe('LeadsService.create Drizzle wiring', () => {
+  function build() {
     const captcha = {
       isConfigured: jest.fn().mockReturnValue(false),
       verify: jest.fn(),
@@ -124,22 +112,15 @@ describe('LeadsService.create dual-path wiring', () => {
       return result;
     });
     const platformDb = { withPlatform } as any;
-    const flags = {
-      isEnabled: jest.fn((key: string) =>
-        enabled ? key === 'leads.public-capture' : false,
-      ),
-    } as any;
     const service = new LeadsService(
-      prisma,
       captcha,
       rateLimit as any,
       mail,
       audit as any,
       adDispatch as any,
       platformDb,
-      flags,
     );
-    return { service, prisma, audit, adDispatch, withPlatform, rateLimit };
+    return { service, audit, adDispatch, withPlatform, rateLimit };
   }
 
   const dto = {
@@ -149,12 +130,11 @@ describe('LeadsService.create dual-path wiring', () => {
     monthlyOrders: '500',
   } as any;
 
-  it('flag ON: SQL insert, dispatch hook still fires, no Prisma, no audit.record', async () => {
-    const h = build(true);
+  it('SQL insert, dispatch hook still fires, no audit.record', async () => {
+    const h = build();
     const result = await h.service.create(dto, { ip: '1.2.3.4' });
     expect(result.id).toMatch(/^[0-9a-f-]{36}$/);
     expect(h.withPlatform).toHaveBeenCalledTimes(1);
-    expect(h.prisma.lead.create).not.toHaveBeenCalled();
     expect(h.audit.record).not.toHaveBeenCalled();
     expect(h.rateLimit.assert).toHaveBeenCalledTimes(1);
     expect(h.adDispatch.onLeadCreated).toHaveBeenCalledWith(
@@ -167,58 +147,11 @@ describe('LeadsService.create dual-path wiring', () => {
     );
   });
 
-  it('flag OFF: Prisma create byte-identical data, no withPlatform', async () => {
-    const h = build(false);
-    const result = await h.service.create(dto, {
-      ip: '1.2.3.4',
-      userAgent: 'test-agent',
-    });
-    expect(result).toEqual({ id: 'lead-prisma' });
-    expect(h.withPlatform).not.toHaveBeenCalled();
-    expect(h.prisma.lead.create).toHaveBeenCalledWith({
-      data: {
-        name: 'Ayesha Khan',
-        contact: 'ayesha@example.com',
-        contactType: 'email',
-        message: 'We sell 500 orders a month.',
-        monthlyOrders: '500',
-        consentGiven: false,
-        consentText: null,
-        utmSource: null,
-        utmCampaign: null,
-        fbp: null,
-        fbc: null,
-        eventId: null,
-        ttclid: null,
-        tiktokEventId: null,
-        ip: '1.2.3.4',
-        userAgent: 'test-agent',
-      },
-    });
-  });
 });
 
-describe('leads.writes dual-path wiring (Packet40-E/41-E, flag OFF in prod)', () => {
+describe('leads.writes Drizzle wiring (Packet40-E/41-E)', () => {
   const ACTOR = { id: '22222222-2222-4222-8222-222222222222', role: 'SUPPORT' };
-  function build(enabled: boolean) {
-    const prisma = {
-      lead: {
-        findUnique: jest.fn().mockResolvedValue({ id: 'lead-1', status: 'NEW' }),
-        update: jest
-          .fn()
-          .mockResolvedValue({ id: 'lead-1', status: 'CONTACTED', claimedById: null }),
-      },
-      $queryRaw: jest.fn().mockResolvedValue([
-        {
-          claimedById: 'op-a',
-          claimedAt: new Date(),
-          claimExpiresAt: new Date(Date.now() + 90_000),
-          prevClaimedById: null,
-        },
-      ]),
-      platformUser: { findUnique: jest.fn().mockResolvedValue({ name: 'A' }) },
-      leadClaimRequest: { findMany: jest.fn().mockResolvedValue([]) },
-    } as any;
+  function build() {
     const detailRow = {
       id: 'lead-1', name: 'L', contact: 'l@example.com', contactType: 'email',
       message: null, monthlyOrders: null, source: 'landing_page_lead_form',
@@ -263,20 +196,18 @@ describe('leads.writes dual-path wiring (Packet40-E/41-E, flag OFF in prod)', ()
       return outcome;
     });
     const service = new LeadsService(
-      prisma,
       { isConfigured: () => false, verify: jest.fn() } as any,
       { assert: jest.fn() } as any,
       { isConfigured: () => false } as any,
       { record: jest.fn().mockResolvedValue(undefined) } as any,
       { onLeadStatusChanged: jest.fn() } as any,
       { withPlatform } as any,
-      { isEnabled: (key: string) => enabled && key === 'leads.writes' } as any,
     );
-    return { service, prisma, withPlatform, queries };
+    return { service, withPlatform, queries };
   }
 
-  it('flag ON: audited status leg runs SQL leaf, no Prisma, no audit.record', async () => {
-    const h = build(true);
+  it('audited status leg runs SQL leaf, no audit.record', async () => {
+    const h = build();
     const updated: any = await h.service.updateStatus(
       'lead-1',
       { status: 'CONTACTED' } as never,
@@ -285,41 +216,27 @@ describe('leads.writes dual-path wiring (Packet40-E/41-E, flag OFF in prod)', ()
     );
     expect(updated.status).toBe('CONTACTED');
     expect(h.withPlatform).toHaveBeenCalledTimes(1);
-    expect(h.prisma.lead.update).not.toHaveBeenCalled();
     expect(h.queries.some((q) => q.includes('"claimExpiresAt" <'))).toBe(true);
   });
 
-  it('flag ON: re-claim leg runs SQL leaf audit-null, no Prisma (Packet41-E)', async () => {
-    const h = build(true);
+  it('re-claim leg runs SQL leaf audit-null (Packet41-E)', async () => {
+    const h = build();
     const claimed = await h.service.claim('lead-1', ACTOR.id, ACTOR);
     expect(claimed.isHolder).toBe(true);
     expect(h.withPlatform).toHaveBeenCalledTimes(1);
-    expect(h.prisma.$queryRaw).not.toHaveBeenCalled();
   });
 
-  it('flag ON: claim leg without actor fails closed before any tx', async () => {
-    const h = build(true);
+  it('claim leg without actor fails closed before any tx', async () => {
+    const h = build();
     await expect(h.service.claim('lead-1', ACTOR.id)).rejects.toThrow(
       'Operator identity is required for this write',
     );
     expect(h.withPlatform).not.toHaveBeenCalled();
-    expect(h.prisma.$queryRaw).not.toHaveBeenCalled();
   });
 
-  it('flag OFF: status leg stays Prisma, no withPlatform', async () => {
-    const h = build(false);
-    await h.service.updateStatus(
-      'lead-1',
-      { status: 'CONTACTED' } as never,
-      ACTOR.id,
-      ACTOR,
-    );
-    expect(h.prisma.lead.update).toHaveBeenCalledTimes(1);
-    expect(h.withPlatform).not.toHaveBeenCalled();
-  });
 
-  it('flag ON without actor fails closed before any tx', async () => {
-    const h = build(true);
+  it('without actor fails closed before any tx', async () => {
+    const h = build();
     await expect(
       h.service.updateStatus('lead-1', { status: 'CONTACTED' } as never, ACTOR.id),
     ).rejects.toThrow('Operator identity is required for this write');

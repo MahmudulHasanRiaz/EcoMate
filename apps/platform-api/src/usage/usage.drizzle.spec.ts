@@ -1,5 +1,5 @@
 import type { PlatformTx } from '../database';
-import { Prisma } from '../generated/prisma/client';
+import BigNumber from 'bignumber.js';
 import {
   usageDailyWindow,
   usageLatestSnapshots,
@@ -94,7 +94,7 @@ describe('usage.drizzle (usage.reads)', () => {
       't1',
       new Date('2026-11-17T20:30:00.000Z'),
     );
-    expect(rows[0].value).toBeInstanceOf(Prisma.Decimal);
+    expect(rows[0].value).toBeInstanceOf(BigNumber);
     expect(rows[0].value.toString()).toBe('2.75');
     expect(rows[0].date.toISOString()).toBe('2026-12-16T00:00:00.000Z');
     expect(calls[0].params).toEqual(['t1', '2026-11-17']);

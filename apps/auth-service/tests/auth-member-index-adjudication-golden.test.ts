@@ -14,7 +14,7 @@
 // (createdAt TIMESTAMP(3) wall-UTC contract, AUTH-SPIKE-C diff 1).
 // --test-concurrency=1 with other embedded-PG goldens.
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { Client } from 'pg';
@@ -87,11 +87,11 @@ test(
         baseline.every((r) => r.indisvalid),
         'baseline indexes valid',
       );
-      // Declaration side of the drift is still in the Prisma schema.
-      const prismaSchema = readFileSync(join(process.cwd(), 'prisma', 'schema.prisma'), 'utf8');
+      // Declaration side resolved by Prisma removal (Option B):
+      // no schema.prisma, Drizzle schema follows live DDL (absent).
       check(
-        prismaSchema.includes('@@index([organizationId, userId])'),
-        'prisma schema still declares composite (Option B would remove exactly this line)',
+        !existsSync(join(process.cwd(), 'prisma', 'schema.prisma')),
+        'prisma schema deleted (Option B)',
       );
 
       // --- Seed: duplicate (org,user) pair + scale for plans -------
@@ -189,7 +189,7 @@ test(
       authDb = new AuthDrizzleDb({
         connectionString: golden.appUrl,
         env: {
-          AUTH_DRIZZLE_DATABASE_ENABLED: 'true',
+          
           AUTH_DRIZZLE_CLOSURES: 'auth.direct-reads',
         },
       });

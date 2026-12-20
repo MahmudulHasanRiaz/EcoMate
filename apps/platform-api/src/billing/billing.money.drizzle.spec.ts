@@ -73,18 +73,10 @@ const NOTE = {
   createdAt: NOW,
 };
 
-describe('billingMoneyEnabled / identity', () => {
-  it('fail-to-Prisma when deps absent or closure unregistered', () => {
+describe('billingMoneyEnabled / identity (Drizzle-only)', () => {
+  it('false without platformDb, true when wired (no closure flag)', () => {
     expect(billingMoneyEnabled({})).toBe(false);
-    expect(
-      billingMoneyEnabled({
-        platformDb: {} as never,
-        closureFlags: {
-          snapshot: () => [{ key: 'billing.writes' }],
-          isEnabled: () => true,
-        } as never,
-      }),
-    ).toBe(false);
+    expect(billingMoneyEnabled({ platformDb: {} as never })).toBe(true);
   });
   it('operator money write without role fails closed before checkout', () => {
     const deps = {

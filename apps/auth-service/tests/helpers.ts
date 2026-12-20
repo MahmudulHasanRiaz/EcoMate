@@ -10,20 +10,233 @@
 // advanced.disableOriginCheck: false explicitly, so the origin gate stays
 // ON even when these tests run under NODE_ENV=test — the trustedOrigins
 // tests below prove it.
-import { createHmac } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
+import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, like, lt, lte, ne } from 'drizzle-orm';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { createAuth } from '../src/auth.js';
 import { loadConfig } from '../src/config.js';
 import { createServer } from '../src/server.js';
-import { closePrisma } from '../src/prisma.js';
 import type { AuthServiceConfig } from '../src/config.js';
+import type { AuthDrizzleDb } from '../src/database/auth-db.js';
+import type { ServiceTableDeps } from '../src/database/service-tables.js';
+import * as schema from '../src/database/schema.js';
+
+
+// ---------------------------------------------------------------------------
+// Drizzle-backed test delegate (Prisma removal).
+//
+// Live tests seed/inspect rows directly; this is the test-only
+// replacement for the old PrismaClient delegate, implemented on the
+// scoped AuthDrizzleDb pool + hand schema. Equality where clauses,
+// orderBy, and the create/update/upsert/delete shapes the suite
+// uses — nothing more. Defaults mirror the old Prisma client:
+// id = randomUUID(), createdAt/updatedAt = now when the column
+// exists and the caller did not supply it.
+// ---------------------------------------------------------------------------
+
+export type TestRow = Record<string, any>;
+
+export interface ModelDelegate {
+  findUnique(args: { where: Record<string, unknown> }): Promise<TestRow | null>;
+  findFirst(args?: {
+    where?: Record<string, unknown>;
+    orderBy?: Record<string, 'asc' | 'desc'>;
+  }): Promise<TestRow | null>;
+  findMany(args?: {
+    where?: Record<string, unknown>;
+    orderBy?: Record<string, 'asc' | 'desc'>;
+  }): Promise<TestRow[]>;
+  count(args?: { where?: Record<string, unknown> }): Promise<number>;
+  create(args: { data: Record<string, unknown> }): Promise<TestRow>;
+  update(args: {
+    where: Record<string, unknown>;
+    data: Record<string, unknown>;
+  }): Promise<TestRow>;
+  updateMany(args: {
+    where?: Record<string, unknown>;
+    data: Record<string, unknown>;
+  }): Promise<{ count: number }>;
+  upsert(args: {
+    where: Record<string, unknown>;
+    update: Record<string, unknown>;
+    create: Record<string, unknown>;
+  }): Promise<TestRow>;
+  delete(args: { where: Record<string, unknown> }): Promise<TestRow>;
+  deleteMany(args?: {
+    where?: Record<string, unknown>;
+  }): Promise<{ count: number }>;
+}
+
+export interface TestDb {
+  user: ModelDelegate;
+  session: ModelDelegate;
+  account: ModelDelegate;
+  verification: ModelDelegate;
+  organization: ModelDelegate;
+  organizationRole: ModelDelegate;
+  member: ModelDelegate;
+  invitation: ModelDelegate;
+  twoFactor: ModelDelegate;
+  loginLockout: ModelDelegate;
+  impersonationHandoff: ModelDelegate;
+  socialHandoff: ModelDelegate;
+}
+
+function modelDelegate(authDb: AuthDrizzleDb, table: any): ModelDelegate {
+  const escapeLike = (s: string) => s.replace(/[\\%_]/g, '\\$&');
+  const conds = (where: Record<string, unknown> = {}) =>
+    Object.entries(where).flatMap(([key, value]) => {
+      const col = table[key];
+      if (value === null) return [isNull(col)];
+      if (typeof value === 'object' && !(value instanceof Date) && !Array.isArray(value)) {
+        const ops = value as Record<string, unknown>;
+        return Object.entries(ops).map(([op, v]) => {
+          switch (op) {
+            case 'equals': return v === null ? isNull(col) : eq(col, v);
+            case 'not': return v === null ? isNotNull(col) : ne(col, v);
+            case 'in': return inArray(col, v as unknown[]);
+            case 'startsWith': return like(col, `${escapeLike(String(v))}%`);
+            case 'endsWith': return like(col, `%${escapeLike(String(v))}`);
+            case 'contains': return like(col, `%${escapeLike(String(v))}%`);
+            case 'gt': return gt(col, v);
+            case 'gte': return gte(col, v);
+            case 'lt': return lt(col, v);
+            case 'lte': return lte(col, v);
+            default: throw new Error(`test delegate: unsupported where op ${op}`);
+          }
+        });
+      }
+      return [eq(col, value)];
+    });
+  const withDefaults = (data: Record<string, unknown>) => {
+    const out: Record<string, unknown> = { ...data };
+    if ('id' in table && out['id'] === undefined) out['id'] = randomUUID();
+    if ('createdAt' in table && out['createdAt'] === undefined) {
+      out['createdAt'] = new Date();
+    }
+    if ('updatedAt' in table && out['updatedAt'] === undefined) {
+      out['updatedAt'] = new Date();
+    }
+    return out;
+  };
+  const withUpdateDefaults = (data: Record<string, unknown>) => {
+    const out: Record<string, unknown> = { ...data };
+    if ('updatedAt' in table && out['updatedAt'] === undefined) {
+      out['updatedAt'] = new Date();
+    }
+    return out;
+  };
+  const delegate: ModelDelegate = {
+    async findUnique({ where }) {
+      return delegate.findFirst({ where });
+    },
+    async findFirst(args = {}) {
+      const rows = await delegate.findMany(args);
+      return rows[0] ?? null;
+    },
+    async findMany(args = {}) {
+      return authDb.withDrizzle(async (db) => {
+        let q: any = db.select().from(table);
+        const c = conds(args.where);
+        if (c.length) q = q.where(and(...c));
+        if (args.orderBy) {
+          q = q.orderBy(
+            ...Object.entries(args.orderBy).map(([key, dir]) =>
+              dir === 'desc' ? desc(table[key]) : asc(table[key]),
+            ),
+          );
+        }
+        return q;
+      });
+    },
+    async count(args = {}) {
+      return (await delegate.findMany(args)).length;
+    },
+    async create({ data }) {
+      return authDb.withDrizzle(async (db) => {
+        const [row] = await db
+          .insert(table)
+          .values(withDefaults(data))
+          .returning();
+        return row;
+      });
+    },
+    async update({ where, data }) {
+      const rows = await authDb.withDrizzle(async (db) =>
+        db
+          .update(table)
+          .set(withUpdateDefaults(data))
+          .where(and(...conds(where)))
+          .returning(),
+      );
+      if (!rows[0]) throw new Error('Record to update not found');
+      return rows[0];
+    },
+    async updateMany({ where, data }) {
+      const rows = await authDb.withDrizzle(async (db) => {
+        let q: any = db
+          .update(table)
+          .set(withUpdateDefaults(data));
+        const c = conds(where);
+        if (c.length) q = q.where(and(...c));
+        return q.returning();
+      });
+      return { count: rows.length };
+    },
+    async upsert({ where, update, create }) {
+      const existing = await delegate.findFirst({ where });
+      if (existing) {
+        if (Object.keys(update).length === 0) return existing;
+        return delegate.update({ where, data: update });
+      }
+      return delegate.create({ data: create });
+    },
+    async delete({ where }) {
+      const rows = await authDb.withDrizzle(async (db) =>
+        db.delete(table).where(and(...conds(where))).returning(),
+      );
+      if (!rows[0]) throw new Error('Record to delete not found');
+      return rows[0];
+    },
+    async deleteMany(args = {}) {
+      const rows = await authDb.withDrizzle(async (db) => {
+        let q: any = db.delete(table);
+        const c = conds(args.where);
+        if (c.length) q = q.where(and(...c));
+        return q.returning();
+      });
+      return { count: rows.length };
+    },
+  };
+  return delegate;
+}
+
+export function createTestDb(authDb: AuthDrizzleDb): TestDb {
+  return {
+    user: modelDelegate(authDb, schema.user),
+    session: modelDelegate(authDb, schema.session),
+    account: modelDelegate(authDb, schema.account),
+    verification: modelDelegate(authDb, schema.verification),
+    organization: modelDelegate(authDb, schema.organization),
+    organizationRole: modelDelegate(authDb, schema.organizationRole),
+    member: modelDelegate(authDb, schema.member),
+    invitation: modelDelegate(authDb, schema.invitation),
+    twoFactor: modelDelegate(authDb, schema.twoFactor),
+    loginLockout: modelDelegate(authDb, schema.loginLockout),
+    impersonationHandoff: modelDelegate(authDb, schema.impersonationHandoff),
+    socialHandoff: modelDelegate(authDb, schema.socialHandoff),
+  };
+}
 
 export interface TestServer {
   port: number;
   baseUrl: string;
   auth: Awaited<ReturnType<typeof createAuth>>['auth'];
-  prisma: Awaited<ReturnType<typeof createAuth>>['prisma'];
+  /** Drizzle-backed test delegate (seed/inspect rows directly). */
+  db: TestDb;
+  authDb: AuthDrizzleDb;
+  serviceTables: ServiceTableDeps;
   config: AuthServiceConfig;
   /** Live tenant registry (null when no platform-api is configured). */
   registry: Awaited<ReturnType<typeof createAuth>>['registry'];
@@ -59,11 +272,10 @@ export async function startTestServer(port: number): Promise<TestServer> {
   const config = loadConfig();
   // createAuth is async since the OAuth-settings wiring (2026-11-30):
   // it awaits getOAuthSettings before building the Better Auth instance.
-  // Destructuring the Promise without awaiting left auth/prisma/registry
-  // undefined, so every route failed with auth.handler / $queryRaw /
-  // $transaction on undefined (Build Images #71: 97/145 tests failed).
-  const { auth, prisma, registry, serviceTables } = await createAuth(config);
-  const server = createServer({ auth, prisma, config, registry, serviceTables });
+  // Destructuring the Promise without awaiting left auth/registry
+  // undefined, so every route failed (Build Images #71).
+  const { auth, authDb, registry, serviceTables } = await createAuth(config);
+  const server = createServer({ auth, config, registry, serviceTables });
   await new Promise<void>((resolve, reject) => {
     // Reject on listen error (e.g. EADDRINUSE): without this the
     // promise never settles and the test hangs until its timeout.
@@ -77,14 +289,16 @@ export async function startTestServer(port: number): Promise<TestServer> {
     port,
     baseUrl: `http://127.0.0.1:${port}`,
     auth,
-    prisma,
+    db: createTestDb(authDb),
+    authDb,
+    serviceTables,
     config,
     registry,
     close: async () => {
       await new Promise<void>((resolve) => {
         server.close(() => resolve());
       });
-      await closePrisma();
+      await authDb.close();
     },
   };
 }

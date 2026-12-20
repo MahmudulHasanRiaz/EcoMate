@@ -37,7 +37,7 @@ test.after(async () => {
   // created for the member tests stays, like the orgs other test files
   // leave behind — slugs are run-unique).
   for (const id of createdUserIds) {
-    await srv.prisma.user.deleteMany({ where: { id } }).catch(() => {});
+    await srv.db.user.deleteMany({ where: { id } }).catch(() => {});
   }
   await srv.close();
 });
@@ -187,7 +187,7 @@ test('internal users: org member lifecycle — create with role → change → r
   createdUserIds.push(staffId);
   assert.equal(staff.json?.organizationId, orgId);
   assert.equal(staff.json?.orgRole, 'cashier');
-  let member = await srv.prisma.member.findFirst({
+  let member = await srv.db.member.findFirst({
     where: { organizationId: orgId, userId: staffId },
   });
   assert.equal(member?.role, 'cashier');
@@ -209,7 +209,7 @@ test('internal users: org member lifecycle — create with role → change → r
     headers: SECRET_HEADERS,
   });
   assert.equal(changed.status, 200, changed.text);
-  member = await srv.prisma.member.findFirst({
+  member = await srv.db.member.findFirst({
     where: { organizationId: orgId, userId: staffId },
   });
   assert.equal(member?.role, 'admin');
@@ -246,7 +246,7 @@ test('internal users: org member lifecycle — create with role → change → r
     headers: SECRET_HEADERS,
   });
   assert.equal(removed.status, 200, removed.text);
-  member = await srv.prisma.member.findFirst({
+  member = await srv.db.member.findFirst({
     where: { organizationId: orgId, userId: staffId },
   });
   assert.equal(member, null);
@@ -405,7 +405,7 @@ test('internal users accounts: linked-account lookup by provider, 404 when none'
   assert.equal(missing.json?.error, 'account_not_found');
 
   // Seed a facebook link directly, then it resolves.
-  await srv.prisma.account.create({
+  await srv.db.account.create({
     data: {
       id: randomUUID(),
       accountId: 'fb-987654321',

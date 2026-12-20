@@ -84,18 +84,10 @@ describe('moneyText (DEC-13 bignumber, rounding once)', () => {
   });
 });
 
-describe('billingWritesEnabled / identity', () => {
-  it('fail-to-Prisma when deps absent or closure unregistered', () => {
+describe('billingWritesEnabled / identity (Drizzle-only)', () => {
+  it('false without platformDb, true when wired (no closure flag)', () => {
     expect(billingWritesEnabled({})).toBe(false);
-    expect(
-      billingWritesEnabled({
-        platformDb: {} as never,
-        closureFlags: {
-          snapshot: () => [{ key: 'billing.reads' }],
-          isEnabled: () => true,
-        } as never,
-      }),
-    ).toBe(false);
+    expect(billingWritesEnabled({ platformDb: {} as never })).toBe(true);
   });
   it('operator write without role fails closed before checkout', () => {
     const deps = {

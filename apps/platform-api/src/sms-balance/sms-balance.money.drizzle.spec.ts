@@ -42,27 +42,10 @@ function fakeTx(responses: Response[]) {
 
 const SETTINGS = { ...DEFAULT_SAAS_SMS, pricePerUnit: 0.5 };
 
-describe("smsMoneyEnabled / identity", () => {
-  it("fail-to-Prisma when deps absent or closure unregistered", () => {
+describe("smsMoneyEnabled / identity (Drizzle-only)", () => {
+  it("false without platformDb, true when wired (no closure flag)", () => {
     expect(smsMoneyEnabled({})).toBe(false);
-    expect(
-      smsMoneyEnabled({
-        platformDb: {} as never,
-        closureFlags: {
-          snapshot: () => [{ key: "sms-balance.reads" }],
-          isEnabled: () => true,
-        } as never,
-      }),
-    ).toBe(false);
-    expect(
-      smsMoneyEnabled({
-        platformDb: {} as never,
-        closureFlags: {
-          snapshot: () => [{ key: "sms-balance.money" }],
-          isEnabled: () => false,
-        } as never,
-      }),
-    ).toBe(false);
+    expect(smsMoneyEnabled({ platformDb: {} as never })).toBe(true);
   });
 
   it("operator money write without role fails closed before checkout", () => {

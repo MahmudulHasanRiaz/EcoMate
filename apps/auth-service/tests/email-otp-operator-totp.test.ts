@@ -61,7 +61,7 @@ async function makeUser(opts: {
   withTotp?: boolean;
 }): Promise<{ email: string; userId: string; secret?: string }> {
   const { email, jar, userId } = await signUpAndIn(srv.baseUrl, opts.prefix);
-  await srv.prisma.user.update({
+  await srv.db.user.update({
     where: { id: userId },
     data: {
       emailVerified: true,
@@ -91,7 +91,7 @@ async function makeUser(opts: {
   // setup, or the sign-in under test counts a second session row.
   await api(srv.baseUrl, '/api/better-auth/sign-out', { method: 'POST', jar });
   // Clean slate: no session row may survive fixture setup.
-  const leftover = await srv.prisma.session.findMany({ where: { userId } });
+  const leftover = await srv.db.session.findMany({ where: { userId } });
   assert.equal(leftover.length, 0, 'no session row survives fixture setup');
   return { email, userId, secret };
 }
@@ -108,7 +108,7 @@ test('operator WITHOUT TOTP: email OTP signs straight in (no challenge)', async 
   assert.equal(signIn.status, 200, signIn.text);
   assert.equal(signIn.json?.twoFactorRedirect, undefined);
   assert.equal(signIn.json?.user?.email, email);
-  const sessions = await srv.prisma.session.findMany({ where: { userId } });
+  const sessions = await srv.db.session.findMany({ where: { userId } });
   assert.equal(sessions.length, 1, 'one session row exists');
 });
 
@@ -124,7 +124,7 @@ test('tenant staff WITH TOTP: email OTP signs straight in (tenant design preserv
   assert.equal(signIn.status, 200, signIn.text);
   assert.equal(signIn.json?.twoFactorRedirect, undefined);
   assert.equal(signIn.json?.user?.email, email);
-  const sessions = await srv.prisma.session.findMany({ where: { userId } });
+  const sessions = await srv.db.session.findMany({ where: { userId } });
   assert.equal(sessions.length, 1, 'one session row exists — no challenge minted');
 });
 
@@ -153,9 +153,9 @@ test('operator WITH TOTP: email OTP returns the 200 challenge, no session — th
   assert.ok(!jar.has('session_token'), 'no session cookie during a 2FA challenge');
   assert.ok(jar.has('two_factor'), 'challenge carries the signed 2FA cookie');
   // No session row may exist between challenge and code (Q11 invariant).
-  const sessions = await srv.prisma.session.findMany({ where: { userId } });
+  const sessions = await srv.db.session.findMany({ where: { userId } });
   assert.equal(sessions.length, 0, 'no session row exists during the challenge');
-  const challengeRow = await srv.prisma.verification.findFirst({
+  const challengeRow = await srv.db.verification.findFirst({
     where: { identifier: { startsWith: '2fa-' }, value: userId },
   });
   assert.ok(challengeRow, '2fa-* verification value was minted');

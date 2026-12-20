@@ -634,7 +634,7 @@ async function drainLotsRow(
       kind: input.kind,
       delta: -taken,
       balanceAfter: running,
-      reference: ((input.reference ?? null)),
+      reference: referenceUsed ? null : (input.reference ?? null),
       note: input.note ?? null,
     });
     referenceUsed = true;

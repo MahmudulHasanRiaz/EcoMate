@@ -35,7 +35,7 @@ test.before(async () => {
 
 test.after(async () => {
   for (const id of createdUserIds) {
-    await srv.prisma.user.deleteMany({ where: { id } }).catch(() => {});
+    await srv.db.user.deleteMany({ where: { id } }).catch(() => {});
   }
   await srv.close();
 });
@@ -53,7 +53,7 @@ async function createUser(email: string) {
 }
 
 async function createSession(userId: string, expiresAt: Date) {
-  return srv.prisma.session.create({
+  return srv.db.session.create({
     data: {
       id: randomUUID(),
       token: randomUUID().replace(/-/g, ''),
@@ -104,7 +104,7 @@ test('mfa/sessions routes: unknown user → 404 on all four routes', async () =>
 
 test('mfa reset clears the TwoFactor rows and disables two-factor', async () => {
   const userId = await createUser(`p4-mfa-${RUN}@example.com`);
-  await srv.prisma.twoFactor.create({
+  await srv.db.twoFactor.create({
     data: {
       id: randomUUID(),
       secret: 'JBSWY3DPEHPK3PXP',
@@ -112,7 +112,7 @@ test('mfa reset clears the TwoFactor rows and disables two-factor', async () => 
       userId,
     },
   });
-  await srv.prisma.user.update({
+  await srv.db.user.update({
     where: { id: userId },
     data: { twoFactorEnabled: true },
   });
@@ -129,10 +129,10 @@ test('mfa reset clears the TwoFactor rows and disables two-factor', async () => 
     twoFactorEnabled: false,
   });
   assert.equal(
-    await srv.prisma.twoFactor.count({ where: { userId } }),
+    await srv.db.twoFactor.count({ where: { userId } }),
     0,
   );
-  const user = await srv.prisma.user.findUnique({ where: { id: userId } });
+  const user = await srv.db.user.findUnique({ where: { id: userId } });
   assert.equal(user?.twoFactorEnabled, false);
 });
 

@@ -54,11 +54,11 @@ test.before(async () => {
   // Migration rule (script 01): migrated tenant users are emailVerified.
   // BA sign-up leaves it false, so flip A/B here to mirror a migrated
   // user; C stays false on purpose for the gotcha probe.
-  await srv.prisma.user.update({
+  await srv.db.user.update({
     where: { id: a.userId },
     data: { emailVerified: true },
   });
-  await srv.prisma.user.update({
+  await srv.db.user.update({
     where: { id: b.userId },
     data: { emailVerified: true },
   });
@@ -121,7 +121,7 @@ test('send-verification-otp (sign-in) mails a 6-digit code and it signs in', asy
   assert.ok(jar.has('session_token'), 'OTP sign-in sets a session cookie');
   // A verified user keeps their password account: the gotcha path must
   // NOT have fired.
-  const accounts = await srv.prisma.account.findMany({
+  const accounts = await srv.db.account.findMany({
     where: { userId: userA.userId },
   });
   assert.ok(
@@ -155,7 +155,7 @@ test('wrong OTP 5 times → 6th verify is 403 TOO_MANY_ATTEMPTS, OTP locked', as
   // (the old flow's "5 failures consume all OTPs" behaviour, as a
   // per-OTP counter) — but it is still there for the 6th verify to
   // reject with TOO_MANY_ATTEMPTS instead of a fresh guess.
-  const locked = await srv.prisma.verification.findFirst({
+  const locked = await srv.db.verification.findFirst({
     where: { identifier: `sign-in-otp-${userB.email}` },
   });
   assert.ok(locked, 'verification row still exists after 5 failures');
@@ -171,7 +171,7 @@ test('wrong OTP 5 times → 6th verify is 403 TOO_MANY_ATTEMPTS, OTP locked', as
   // The exhausted record stays consumed: the 6th verify consumed the row
   // and threw without restoring it, so no further guess (right or wrong)
   // can succeed against this OTP.
-  const row = await srv.prisma.verification.findFirst({
+  const row = await srv.db.verification.findFirst({
     where: { identifier: `sign-in-otp-${userB.email}` },
   });
   assert.equal(row, null, 'exhausted OTP record is gone, not reusable');
@@ -196,7 +196,7 @@ test('resend rotates: the first OTP stops working, the new one is live', async (
 
 test('expired OTP → 400 OTP_EXPIRED', async () => {
   await issueOtp(userA.email, 'sign-in');
-  await srv.prisma.verification.updateMany({
+  await srv.db.verification.updateMany({
     where: { identifier: `sign-in-otp-${userA.email}` },
     data: { expiresAt: new Date(Date.now() - 1000) },
   });
@@ -229,7 +229,7 @@ test('unknown email gets a clear 400, no mail, and cannot sign in', async () => 
   });
   assert.equal(signIn.status, 400, signIn.text);
   assert.equal(signIn.json?.code, 'INVALID_OTP');
-  const nobody = await srv.prisma.user.findUnique({ where: { email: unknown } });
+  const nobody = await srv.db.user.findUnique({ where: { email: unknown } });
   assert.equal(nobody, null, 'OTP login never auto-creates a user');
 });
 
@@ -291,7 +291,7 @@ test('password reset end-to-end: request → OTP → new password signs in', asy
 
 test('stored OTPs are encrypted, never plaintext in the DB', async () => {
   const otp = await issueOtp(userB.email, 'sign-in');
-  const row = await srv.prisma.verification.findFirst({
+  const row = await srv.db.verification.findFirst({
     where: { identifier: `sign-in-otp-${userB.email}` },
   });
   assert.ok(row, 'verification row exists');
@@ -317,7 +317,7 @@ test('H4 REGRESSION: OTP sign-in on an UNVERIFIED password user is blocked and t
   // must stop it with an explicit 403 instead. In-process call: no HTTP
   // rate-limit cost, and it runs through the same dispatch pipeline
   // (hooks + endpoint) as the HTTP route.
-  const before = await srv.prisma.account.findMany({
+  const before = await srv.db.account.findMany({
     where: { userId: userC.userId },
   });
   assert.ok(
@@ -336,7 +336,7 @@ test('H4 REGRESSION: OTP sign-in on an UNVERIFIED password user is blocked and t
       return true;
     },
   );
-  const after = await srv.prisma.account.findMany({
+  const after = await srv.db.account.findMany({
     where: { userId: userC.userId },
   });
   assert.ok(
@@ -348,7 +348,7 @@ test('H4 REGRESSION: OTP sign-in on an UNVERIFIED password user is blocked and t
     before.length,
     'no account row is deleted by the blocked sign-in',
   );
-  const user = await srv.prisma.user.findUnique({ where: { id: userC.userId } });
+  const user = await srv.db.user.findUnique({ where: { id: userC.userId } });
   assert.equal(
     user?.emailVerified,
     false,

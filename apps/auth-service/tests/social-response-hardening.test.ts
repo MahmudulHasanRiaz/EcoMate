@@ -38,7 +38,7 @@ function makeServer(reply: HandlerReply): Promise<{
   const config = loadConfig();
   const server = createServer({
     auth: stubAuth,
-    prisma: {} as Parameters<typeof createServer>[0]['prisma'],
+    serviceTables: { authDb: { rawQuery: async () => ({ rows: [], rowCount: 0 }) } } as unknown as Parameters<typeof createServer>[0]['serviceTables'],
     config,
     registry: null,
   });

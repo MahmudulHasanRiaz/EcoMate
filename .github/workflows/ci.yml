@@ -418,8 +418,9 @@ jobs:
         env:
           AUTH_DB_URL: postgresql://postgres:ci-auth-only@127.0.0.1:55434/ecomate_auth
         run: |
-          npx prisma generate
-          npx prisma migrate deploy
+          # Auth runtime is Prisma-free; provision the fresh CI DB
+          # from retained DDL history (no migrate step at runtime).
+          node scripts/apply-migrations-sql.mjs
           npm test
 
       - name: Backend unit tests
@@ -448,10 +449,9 @@ jobs:
         if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.platform-api == true
         working-directory: apps/platform-api
         # Mirrors the backend step. The suite is unit-only with mocked
-        # Prisma (no live DB) — if a spec ever needs Postgres, add a
-        # postgres:16-alpine service container to this job first.
+        # Drizzle (no live DB, no Prisma generate) — if a spec ever
+        # needs Postgres, add a postgres:16-alpine service first.
         run: |
-          npx prisma generate
           npx tsc -p ../../packages/shared-types/tsconfig.json
           npx nest build
           # Nest 12 ships ESM-only, so Jest needs --experimental-vm-modules

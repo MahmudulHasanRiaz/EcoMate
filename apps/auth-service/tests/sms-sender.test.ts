@@ -1,5 +1,5 @@
 // Unit tests for the phone-OTP SMS sender (src/sms-sender.ts).
-// No database, no network — prisma/registry/fetch are fakes.
+// No database, no network — serviceTables/registry/fetch are fakes.
 // Run: node --import tsx --test tests/sms-sender.test.ts
 //
 // The sender is the SMS-burn gate: the phone-number plugin issues a
@@ -18,7 +18,6 @@ import {
   type SmsSender,
 } from '../src/sms-sender.js';
 import type { AuthServiceConfig } from '../src/config.js';
-import type { PrismaClient } from '../src/generated/prisma/index.js';
 import type { TenantRegistry } from '../src/tenant-registry.js';
 
 const PHONE = '+8801712345678';
@@ -32,11 +31,26 @@ function makeConfig(smsMode: 'live' | 'test'): AuthServiceConfig {
   } as AuthServiceConfig;
 }
 
-function makePrisma(user: { id: string } | null, member: { id: string } | null) {
-  return {
-    user: { findFirst: async () => user },
-    member: { findFirst: async () => member },
-  } as unknown as PrismaClient;
+function makeServiceTables(
+  user: { id: string } | null,
+  member: { id: string } | null,
+) {
+  // Drizzle mock: direct-reads chains select().from(table).where()
+  // .limit(1); the first chain answers the user lookup, the second
+  // the member lookup (sms-sender gate order).
+  const queue = [user, member];
+  const chain: any = {
+    from: () => chain,
+    where: () => chain,
+    limit: async () => {
+      const row = queue.shift();
+      return row ? [row] : [];
+    },
+  };
+  const authDb: any = {
+    withDrizzle: async (fn: any) => fn({ select: () => chain }),
+  };
+  return { authDb };
 }
 
 function makeRegistry(tenantId: string | null) {
@@ -63,7 +77,7 @@ function makeSender(opts: {
     config: makeConfig(opts.smsMode),
     // Explicit null must stay null (a missing user/member) — `??`
     // would turn it into the default, hiding the gate under test.
-    prisma: makePrisma(
+    serviceTables: makeServiceTables(
       opts.user === undefined ? { id: 'user_1' } : opts.user,
       opts.member === undefined ? { id: 'mem_1' } : opts.member,
     ),
@@ -166,17 +180,16 @@ test('live mode never throws when the relay rejects or the network fails', async
 });
 
 test('live mode never throws when the user lookup fails', async () => {
-  const prisma = {
-    user: {
-      findFirst: async () => {
+  const serviceTables = {
+    authDb: {
+      withDrizzle: async () => {
         throw new Error('db down');
       },
     },
-    member: { findFirst: async () => null },
-  } as unknown as PrismaClient;
+  } as any;
   const sender = createSmsSender({
     config: makeConfig('live'),
-    prisma,
+    serviceTables,
     registry: makeRegistry('org_1'),
     fetchFn: (async () => ({ ok: true, status: 200 }) as Response) as typeof fetch,
   });

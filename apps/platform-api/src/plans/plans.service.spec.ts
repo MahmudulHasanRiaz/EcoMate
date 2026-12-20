@@ -3,7 +3,7 @@ import {
   ConflictException,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma } from '../generated/prisma';
+import BigNumber from 'bignumber.js';
 import { PlansService } from './plans.service';
 
 const prisma: any = {
@@ -90,8 +90,8 @@ describe('PlansService', () => {
         id: 'plan-1',
         slug: 'growth',
         versions: [
-          { id: 'v2', version: 2, price: new Prisma.Decimal('1500.50') },
-          { id: 'v1', version: 1, price: new Prisma.Decimal('999') },
+          { id: 'v2', version: 2, price: new BigNumber('1500.50') },
+          { id: 'v1', version: 1, price: new BigNumber('999') },
         ],
       },
     ]);

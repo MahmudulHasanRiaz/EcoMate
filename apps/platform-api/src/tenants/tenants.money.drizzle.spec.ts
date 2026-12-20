@@ -12,19 +12,10 @@ const flags = (known: boolean, on: boolean) =>
   }) as never;
 const platformDb = { withPlatform: jest.fn() } as never;
 
-describe("tenantsMoneyEnabled (fail-to-Prisma)", () => {
-  it("off without deps, unregistered, or flag off; on only when registered + on", () => {
+describe("tenantsMoneyEnabled (Drizzle-only)", () => {
+  it("false without platformDb, true when wired (no closure flag)", () => {
     expect(tenantsMoneyEnabled({})).toBe(false);
-    expect(tenantsMoneyEnabled({ platformDb })).toBe(false);
-    expect(
-      tenantsMoneyEnabled({ platformDb, closureFlags: flags(false, true) }),
-    ).toBe(false);
-    expect(
-      tenantsMoneyEnabled({ platformDb, closureFlags: flags(true, false) }),
-    ).toBe(false);
-    expect(
-      tenantsMoneyEnabled({ platformDb, closureFlags: flags(true, true) }),
-    ).toBe(true);
+    expect(tenantsMoneyEnabled({ platformDb })).toBe(true);
   });
 });
 

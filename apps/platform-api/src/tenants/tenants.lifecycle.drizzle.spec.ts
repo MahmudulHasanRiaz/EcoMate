@@ -76,25 +76,11 @@ function fakeTx(subStatus: string | null) {
   return { tx: tx as unknown as PlatformTx, calls };
 }
 
-describe('tenantsLifecycleEnabled guard', () => {
-  it('fail-to-Prisma when deps missing or closure unregistered', () => {
+describe('tenantsLifecycleEnabled guard (Drizzle-only)', () => {
+  it('false without platformDb, true when wired (no closure flag)', () => {
     expect(tenantsLifecycleEnabled({})).toBe(false);
-    const flags: any = {
-      snapshot: () => [{ key: 'tenants.money' }],
-      isEnabled: () => true,
-    };
     expect(
-      tenantsLifecycleEnabled({ platformDb: {} as never, closureFlags: flags }),
-    ).toBe(false);
-  });
-
-  it('enabled only when registered AND flag on', () => {
-    const flags: any = {
-      snapshot: () => [{ key: 'tenants.lifecycle' }],
-      isEnabled: (key: string) => key === 'tenants.lifecycle',
-    };
-    expect(
-      tenantsLifecycleEnabled({ platformDb: {} as never, closureFlags: flags }),
+      tenantsLifecycleEnabled({ platformDb: {} as never }),
     ).toBe(true);
   });
 });

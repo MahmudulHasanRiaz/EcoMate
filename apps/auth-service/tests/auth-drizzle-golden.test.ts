@@ -1,6 +1,6 @@
 // Packet 27 batch C golden proof (DEC-22): real embedded PostgreSQL,
 // live migration DDL, hand schema catalog diff, BA Drizzle adapter
-// flows through the seam, service-table closures, TZ contract.
+// flows, service-table closures, TZ contract.
 // Gated: runs only with AUTH_DRIZZLE_GOLDEN=1 (embedded PG binaries
 // via GOLDEN_PG_BIN_DIR / ~/workspace/ecomate-review/pg, or a
 // disposable GOLDEN_DATABASE_URL). Must pass under BOTH TZ=UTC and
@@ -24,7 +24,6 @@ import { getTableConfig } from 'drizzle-orm/pg-core';
 // Monorepo golden harness (owner/app role split, embedded PG).
 import { bootGoldenDb } from '../../backend/test/golden/embedded-pg.js';
 import { AuthDrizzleDb } from '../src/database/auth-db.js';
-import { selectAuthDatabaseAdapter } from '../src/database/adapter-seam.js';
 import * as schema from '../src/database/schema.js';
 import {
   claimImpersonationHandoff,
@@ -35,7 +34,6 @@ import {
   findLoginLockout,
   sweepSocialHandoffs,
   upsertLoginLockout,
-  type ServiceTablesPrisma,
 } from '../src/database/service-tables.js';
 import {
   findMember,
@@ -48,7 +46,6 @@ import {
   findUserById,
   findUserIdByEmailInsensitive,
   findUserIdByPhone,
-  type DirectReadsPrisma,
 } from '../src/database/direct-reads.js';
 import {
   createInternalUser,
@@ -66,12 +63,10 @@ import {
   syncUserRoleSql,
   updateInternalUser,
   updateInternalUserSql,
-  type InternalOpsPrisma,
 } from '../src/database/internal-ops.js';
 import {
   countUserOrganizationsOp,
   provisionOrganizationOp,
-  type OrgOpsPrisma,
 } from '../src/database/org-ops.js';
 
 const ENABLED = process.env.AUTH_DRIZZLE_GOLDEN === '1';
@@ -97,11 +92,6 @@ test(
   { skip: !ENABLED && 'set AUTH_DRIZZLE_GOLDEN=1 to run' },
   async () => {
     const golden = await bootGoldenDb();
-    const envOn = {
-      AUTH_DRIZZLE_DATABASE_ENABLED: 'true',
-      AUTH_DRIZZLE_CLOSURES:
-        'auth.adapter,auth.social-handoff,auth.impersonation-handoff,auth.login-lockout,auth.direct-reads,auth.internal-writes,auth.org-limits',
-    };
     let authDb: AuthDrizzleDb | null = null;
     try {
       // Apply the exact live migration DDL as owner; runtime app role
@@ -162,17 +152,13 @@ test(
       check(!liveIdx.has('member_organizationId_userId_idx'), 'member composite drift pin: absent live');
       await owner.end();
 
-      // --- OFF facade: 0 connections -------------------------------
+      // --- Facade laziness: 0 connections before first use -------------------------------
       const offDb = new AuthDrizzleDb({ connectionString: golden.appUrl, env: {} });
-      eq(offDb.stats().poolCreated, false, 'OFF pool uncreated');
-      eq(offDb.stats().totalCount, 0, 'OFF 0 connections');
+      eq(offDb.stats().poolCreated, false, 'pool uncreated before use');
+      eq(offDb.stats().totalCount, 0, '0 connections before use');
 
-      authDb = new AuthDrizzleDb({ connectionString: golden.appUrl, env: envOn });
-      const deps = {
-        prisma: null as unknown as ServiceTablesPrisma,
-        authDb,
-        env: envOn,
-      };
+      authDb = new AuthDrizzleDb({ connectionString: golden.appUrl, env: {} });
+      const deps = { authDb };
 
       // --- TZ contract ----------------------------------------------
       const tz = await authDb.rawQuery<{ tz: string }>(
@@ -192,11 +178,7 @@ test(
       const auth = betterAuth({
         secret: 'golden-secret-golden-secret-golden-32ch',
         baseURL: 'http://localhost:3000',
-        database: selectAuthDatabaseAdapter({
-          prisma: null as never,
-          authDb,
-          env: envOn,
-        }),
+        database: authDb.createBetterAuthAdapter(),
         emailAndPassword: { enabled: true },
         user: {
           additionalFields: {
@@ -318,7 +300,7 @@ test(
       eq(
         Object.keys(social),
         ['id', 'codeHash', 'userId', 'organizationId', 'returnTo', 'expiresAt', 'usedAt', 'consumedIp', 'consumedUserAgent', 'createdAt'],
-        'social row key order = Prisma shape',
+        'social row key order = live shape',
       );
       const claim = await claimSocialHandoff(deps, {
         codeHash: 'a'.repeat(64),
@@ -401,11 +383,7 @@ test(
       eq(await findLoginLockout(deps, 'lock@example.test'), null, 'lockout gone');
 
       // --- Direct reads closure (packet 34 E, Drizzle path) ----------
-      const readDeps = {
-        prisma: null as unknown as DirectReadsPrisma,
-        authDb,
-        env: envOn,
-      };
+      const readDeps = { authDb };
       const uid = signUp.response.user.id;
       await authDb.rawQuery(
         'UPDATE "user" SET "phoneNumber" = $1 WHERE id = $2',
@@ -481,11 +459,7 @@ test(
       // directly (dispatch stays Prisma until the proposed
       // auth.internal-writes closure is registered). Secret
       // sentinels must never appear in any returned shape.
-      const opsDeps = {
-        prisma: null as unknown as InternalOpsPrisma,
-        authDb,
-        env: envOn,
-      };
+      const opsDeps = { authDb };
       const p35Now = new Date('2026-12-17T12:00:00.000Z');
       await authDb.rawQuery(
         `INSERT INTO "user" (id, name, email, "emailVerified", "createdAt", "updatedAt", "twoFactorEnabled", role)
@@ -604,11 +578,7 @@ test(
       // Dispatch ON via envOn closures (prisma null proves no Prisma
       // leg is touched). uid/org from BA flows above.
       const p36Now = new Date('2026-12-18T00:30:00.000Z');
-      const orgDeps = {
-        prisma: null as unknown as OrgOpsPrisma,
-        authDb,
-        env: envOn,
-      };
+      const orgDeps = { authDb };
       const beforeCount = await countUserOrganizationsOp(orgDeps, uid);
       check(beforeCount >= 1, 'org count sql >=1');
       const provisioned = await provisionOrganizationOp(

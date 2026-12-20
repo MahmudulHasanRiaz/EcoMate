@@ -1,5 +1,5 @@
 import type { PlatformTx } from '../database';
-import { Prisma } from '../generated/prisma/client';
+import BigNumber from 'bignumber.js';
 import {
   searchAuditRows,
   searchCouponRows,
@@ -26,7 +26,7 @@ jest.mock('../database', () => ({
 /**
  * Fake-tx spec for the search.reads closure (P3-A), representative
  * types: status-as-query OR branch, status filter, ILIKE escaping,
- * Decimal ::text -> Prisma.Decimal (String() byte-identical),
+ * Decimal ::text -> BigNumber (String() byte-identical),
  * secret columns never selected (verificationToken, password/MFA,
  * invite tokenHash, audit before/after), invite over-fetch,
  * landing whole-table order. Service wiring: one tx, sequential,
@@ -119,7 +119,7 @@ describe('searchUserRows / searchDomainRows / searchInviteRows / searchAuditRows
 });
 
 describe('Decimal money rows', () => {
-  it('invoice total ::text -> Prisma.Decimal, String() matches Prisma', async () => {
+  it('invoice total ::text -> BigNumber, String() matches Prisma', async () => {
     const { tx, calls } = fakeTx([
       [
         {
@@ -143,7 +143,7 @@ describe('Decimal money rows', () => {
       5,
     );
     expect(calls[0].text).toContain('i.total::text AS total');
-    expect(rows[0].total).toBeInstanceOf(Prisma.Decimal);
+    expect(rows[0].total).toBeInstanceOf(BigNumber);
     // Decimal.js toString drops the scale: '100', not '100.00' —
     // exactly what String(prismaRow.total) produces today.
     expect(String(rows[0].total)).toBe('100');
@@ -191,23 +191,10 @@ describe('searchLandingRows', () => {
   });
 });
 
-describe('SearchService dual-path wiring', () => {
+describe('SearchService Drizzle wiring', () => {
   const actor = { id: 'admin-1', role: 'SUPERADMIN' };
 
-  function makeService(enabled: boolean) {
-    const prisma: any = {
-      tenant: {
-        findMany: jest.fn().mockResolvedValue([
-          {
-            id: 'tenant-1',
-            name: 'Prisma Shop',
-            slug: 'shop',
-            ownerEmail: 'o@test.com',
-            status: 'ACTIVE',
-          },
-        ]),
-      },
-    };
+  function makeService() {
     const jobs: any = { status: jest.fn().mockReturnValue({ jobs: [] }) };
     const { tx, calls } = fakeTx([
       [
@@ -223,13 +210,12 @@ describe('SearchService dual-path wiring', () => {
     const platformDb: any = {
       withPlatform: jest.fn(async (_ctx: unknown, fn: any) => fn(tx)),
     };
-    const flags: any = { isEnabled: jest.fn().mockReturnValue(enabled) };
-    const service = new SearchService(prisma, jobs, platformDb, flags);
-    return { service, prisma, platformDb, calls };
+    const service = new SearchService(jobs, platformDb);
+    return { service, platformDb, calls };
   }
 
-  it('flag ON: one tx, SQL rows mapped, Prisma untouched', async () => {
-    const { service, prisma, platformDb } = makeService(true);
+  it('one tx, SQL rows mapped', async () => {
+    const { service, platformDb } = makeService();
     const result = await service.search(
       'shop',
       'SUPERADMIN',
@@ -238,11 +224,10 @@ describe('SearchService dual-path wiring', () => {
     );
     expect(result.groups[0].items[0].title).toBe('SQL Shop');
     expect(platformDb.withPlatform).toHaveBeenCalledTimes(1);
-    expect(prisma.tenant.findMany).not.toHaveBeenCalled();
   });
 
-  it('flag ON + job only: no tx minted (in-memory type)', async () => {
-    const { service, platformDb } = makeService(true);
+  it('job only: no tx minted (in-memory type)', async () => {
+    const { service, platformDb } = makeService();
     const result = await service.search(
       'trial',
       'SUPERADMIN',
@@ -251,18 +236,5 @@ describe('SearchService dual-path wiring', () => {
     );
     expect(result.total).toBe(0);
     expect(platformDb.withPlatform).not.toHaveBeenCalled();
-  });
-
-  it('flag OFF: Prisma path byte-identical', async () => {
-    const { service, prisma, platformDb } = makeService(false);
-    const result = await service.search(
-      'shop',
-      'SUPERADMIN',
-      { types: ['tenant'] },
-      actor,
-    );
-    expect(result.groups[0].items[0].title).toBe('Prisma Shop');
-    expect(platformDb.withPlatform).not.toHaveBeenCalled();
-    expect(prisma.tenant.findMany).toHaveBeenCalled();
   });
 });

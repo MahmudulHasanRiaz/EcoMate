@@ -6,12 +6,11 @@
 // apply->rollback->re-apply->rollback cycle, FKs unchanged.
 //
 // The prep migration/rollback live in docs/prep/member-index-a/ --
-// deliberately NOT under prisma/migrations/, because startup.sh runs
-// `prisma migrate deploy` every boot and landing there would be live
-// DDL on next deploy. This file proves:
+// deliberately NOT under prisma/migrations/ (retained DDL history;
+// startup runs no migrate step after Prisma removal). This file proves:
 //  1. (unit, always) prep is unapplied: no migration creates the
 //     composite, Drizzle schema.ts still follows live DDL, drift
-//     allowlist entry still present, Prisma declaration intact.
+//     allowlist entry still present, Prisma schema deleted (Option B).
 //  2. (golden, AUTH_DRIZZLE_GOLDEN=1) migration.sql + rollback.sql
 //     applied VERBATIM in embedded-PG scratch on exact live
 //     migration DDL: catalog/plan/rows/duplicates/TZ contract, then
@@ -92,10 +91,8 @@ test('member A prep is unapplied: no live migration, pins intact', () => {
     const sql = readFileSync(join(migrationsDir, dir, 'migration.sql'), 'utf8');
     assert.ok(!sql.includes(COMPOSITE), `${dir} must not create composite (prep only)`);
   }
-  // Prisma declaration (the thing A satisfies) still present; Drizzle
-  // schema still follows live DDL (companion edit owed at apply).
-  const prismaSchema = readFileSync(join(process.cwd(), 'prisma', 'schema.prisma'), 'utf8');
-  assert.ok(prismaSchema.includes('@@index([organizationId, userId])'));
+  // Prisma declaration resolved by removal (Option B): schema gone.
+  assert.ok(!existsSync(join(process.cwd(), 'prisma', 'schema.prisma')));
   const drizzleSchema = readFileSync(
     join(process.cwd(), 'src', 'database', 'schema.ts'),
     'utf8',
@@ -118,16 +115,15 @@ test('member A prep is unapplied: no live migration, pins intact', () => {
     'Boss/coordinator',
     'allowlist owner untouched',
   );
-  // Prisma Member declares exactly the 3 indexes A reconciles, and
-  // the newest migration is the one README orders A after.
-  const memberBlock = prismaSchema.slice(
-    prismaSchema.indexOf('model Member'),
-    prismaSchema.indexOf('model Invitation'),
+  // Drizzle member declares exactly the 2 live single indexes.
+  const memberBlock = drizzleSchema.slice(
+    drizzleSchema.indexOf("export const member"),
+    drizzleSchema.indexOf('export const invitation'),
   );
   assert.deepEqual(
-    [...memberBlock.matchAll(/@@index\(\[([^\]]+)\]\)/g)].map((m) => m[1]),
-    ['organizationId', 'userId', 'organizationId, userId'],
-    'member @@index declarations exact',
+    [...memberBlock.matchAll(/index\('([^']+)'\)/g)].map((m) => m[1]),
+    ['member_organizationId_idx', 'member_userId_idx'],
+    'member index declarations exact',
   );
   const migrationDirs = readdirSync(migrationsDir)
     .filter((d) => /^\d/.test(d))
@@ -319,7 +315,7 @@ test(
       authDb = new AuthDrizzleDb({
         connectionString: golden.appUrl,
         env: {
-          AUTH_DRIZZLE_DATABASE_ENABLED: 'true',
+          
           AUTH_DRIZZLE_CLOSURES: 'auth.direct-reads',
         },
       });

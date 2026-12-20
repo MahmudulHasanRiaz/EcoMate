@@ -1,16 +1,50 @@
-import { Prisma } from '../generated/prisma';
+import BigNumber from 'bignumber.js';
 import { PublicPlansController } from './public-plans.controller';
 
 function makeController(plans: any[]) {
-  const prisma: any = {
-    plan: { findMany: jest.fn().mockResolvedValue(plans) },
+  // Drizzle mock: fake PlatformTx answering publicPlans' two queries
+  // (active+public plans, then latest version per plan via LATERAL).
+  const calls: string[] = [];
+  const queue: any[][] = [
+    plans.map(({ versions, ...plan }) => ({
+      isActive: true,
+      isPublic: true,
+      createdAt: '2026-12-01 00:00:00.000',
+      updatedAt: '2026-12-01 00:00:00.000',
+      ...plan,
+    })),
+    plans.flatMap((plan) =>
+      plan.versions.slice(0, 1).map((v: any) => ({
+        id: 'version-1',
+        planId: plan.id,
+        version: 1,
+        intervalDays: null,
+        graceDays: null,
+        isDefault: true,
+        effectiveFrom: null,
+        archivedAt: null,
+        createdAt: '2026-12-01 00:00:00.000',
+        updatedAt: '2026-12-01 00:00:00.000',
+        ...v,
+        price: String(v.price),
+      })),
+    ),
+  ];
+  const tx: any = {
+    query: jest.fn(async (text: string) => {
+      calls.push(text);
+      return queue.shift() ?? [];
+    }),
   };
-  return { prisma, controller: new PublicPlansController(prisma) };
+  const platformDb: any = {
+    withPlatform: jest.fn(async (_ctx: unknown, fn: any) => fn(tx)),
+  };
+  return { calls, platformDb, controller: new PublicPlansController(platformDb) };
 }
 
 describe('PublicPlansController', () => {
   it('returns price as a JSON number, not a Decimal string', async () => {
-    const { controller, prisma } = makeController([
+    const { controller, calls } = makeController([
       {
         id: 'plan-1',
         slug: 'growth',
@@ -21,7 +55,7 @@ describe('PublicPlansController', () => {
         sortOrder: 1,
         versions: [
           {
-            price: new Prisma.Decimal('1500'),
+            price: new BigNumber('1500'),
             currency: 'BDT',
             interval: 'MONTHLY',
             trialDays: 14,
@@ -34,11 +68,7 @@ describe('PublicPlansController', () => {
 
     const result = await controller.list();
 
-    expect(prisma.plan.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { isActive: true, isPublic: true },
-      }),
-    );
+    expect(calls[0]).toContain('p."isActive" = true AND p."isPublic" = true');
     expect(result).toHaveLength(1);
     expect(typeof result[0].price).toBe('number');
     expect(result[0].price).toBe(1500);
@@ -82,7 +112,7 @@ describe('PublicPlansController', () => {
         sortOrder: 1,
         versions: [
           {
-            price: new Prisma.Decimal('0'),
+            price: new BigNumber('0'),
             currency: 'BDT',
             interval: 'MONTHLY',
             trialDays: 14,
@@ -141,7 +171,7 @@ describe('PublicPlansController', () => {
         sortOrder: 1,
         versions: [
           {
-            price: new Prisma.Decimal('1500'),
+            price: new BigNumber('1500'),
             currency: 'BDT',
             interval: 'MONTHLY',
             trialDays: 14,
@@ -204,7 +234,7 @@ describe('PublicPlansController', () => {
         sortOrder: 0,
         versions: [
           {
-            price: new Prisma.Decimal('NaN'),
+            price: new BigNumber('NaN'),
             currency: 'BDT',
             interval: 'MONTHLY',
             trialDays: 0,

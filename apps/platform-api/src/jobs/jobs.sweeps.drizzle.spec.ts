@@ -161,18 +161,12 @@ describe('jobs.reads money + secrets', () => {
   });
 });
 
-describe('jobs flag guards', () => {
-  it('fail to Prisma without deps or registration', () => {
+describe('jobs enabled guards (Drizzle-only)', () => {
+  it('false without platformDb, true when wired (no closure flag)', () => {
     expect(jobsReadsEnabled({})).toBe(false);
     expect(jobsSweepsEnabled({})).toBe(false);
-    const deps = {
-      platformDb: {} as never,
-      closureFlags: {
-        snapshot: () => [{ key: 'jobs.writes' }],
-        isEnabled: () => true,
-      } as never,
-    };
-    expect(jobsReadsEnabled(deps)).toBe(false);
-    expect(jobsSweepsEnabled(deps)).toBe(false);
+    const deps = { platformDb: {} as never };
+    expect(jobsReadsEnabled(deps)).toBe(true);
+    expect(jobsSweepsEnabled(deps)).toBe(true);
   });
 });
