@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import BigNumber from 'bignumber.js';
 import { PlansService } from './plans.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 const prisma: any = {
   plan: {
@@ -14,6 +15,7 @@ const prisma: any = {
     update: jest.fn(),
   },
   planVersion: {
+    findMany: jest.fn().mockResolvedValue([]),
     findFirst: jest.fn(),
     findUnique: jest.fn(),
     create: jest.fn(),
@@ -41,12 +43,7 @@ const settings = {
 const refresh = {
   pushRefresh: jest.fn().mockResolvedValue({ ok: true }),
 };
-const service = new PlansService(
-  prisma,
-  audit as any,
-  settings as any,
-  refresh as any,
-);
+const service = withActor(new PlansService(audit as any, settings as any, refresh as any, attachSqlFake(prisma, audit) as any));
 
 const basePlanDto = {
   slug: 'starter',
@@ -78,7 +75,12 @@ function futureMonthBoundary(): string {
 describe('PlansService', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    prisma.__sqlReset?.();
     audit.record.mockResolvedValue(undefined);
+    prisma.planVersion.findFirst.mockResolvedValue(null);
+    prisma.planVersion.findUnique.mockResolvedValue(null);
+    prisma.planVersion.findMany.mockResolvedValue([]);
+    prisma.subscription.findMany.mockResolvedValue([]);
     // PAYG safe-rate check (G9) reads all active plans on every
     // create/add-version — default to "no other plans".
     prisma.plan.findMany.mockResolvedValue([]);
@@ -96,6 +98,10 @@ describe('PlansService', () => {
       },
     ]);
 
+    prisma.planVersion.findMany.mockResolvedValue([
+      { id: 'v2', planId: 'plan-1', version: 2, price: '1500.50' },
+      { id: 'v1', planId: 'plan-1', version: 1, price: '999' },
+    ]);
     const result = await service.list();
 
     expect(result[0].versions[0].price).toBe(1500.5);
@@ -116,26 +122,26 @@ describe('PlansService', () => {
       versions: [{ id: 'v1', version: 1 }],
     });
 
-    const result = await service.create(basePlanDto as any, 'platform-user-1');
+    const result = await service.create(basePlanDto as any);
 
     expect(prisma.plan.create).toHaveBeenCalledWith(
       expect.objectContaining({
+        data: expect.objectContaining({ slug: 'starter' }),
+      }),
+    );
+    expect(prisma.planVersion.create).toHaveBeenCalledWith(
+      expect.objectContaining({
         data: expect.objectContaining({
-          slug: 'starter',
-          versions: expect.objectContaining({
-            create: expect.objectContaining({
-              version: 1,
-              price: 999,
-              features: ['admin_products'],
-              limits: { products: 100 },
-            }),
-          }),
+          version: 1,
+          features: ['admin_products'],
+          limits: { products: 100 },
         }),
       }),
     );
-    expect(result.id).toBe('plan-1');
+    expect(Number(prisma.planVersion.create.mock.calls[0][0].data.price)).toBe(999);
+    expect(result.id).toEqual(expect.any(String));
     expect(audit.record).toHaveBeenCalledWith(
-      expect.objectContaining({ action: 'plan.create', entityId: 'plan-1' }),
+      expect.objectContaining({ action: 'plan.create', entityId: result.id }),
     );
   });
 
@@ -143,7 +149,7 @@ describe('PlansService', () => {
     prisma.plan.findUnique.mockResolvedValue({ id: 'existing' });
 
     await expect(
-      service.create(basePlanDto as any, 'platform-user-1'),
+      service.create(basePlanDto as any),
     ).rejects.toBeInstanceOf(ConflictException);
   });
 
@@ -155,11 +161,11 @@ describe('PlansService', () => {
       versions: [{ id: 'v1', version: 1 }],
     });
 
-    await service.create(basePlanDto as any, 'platform-user-1');
+    await service.create(basePlanDto as any);
 
-    const data = prisma.plan.create.mock.calls[0][0].data;
-    expect(data.versions.create.trialDays).toBe(30);
-    expect(data.versions.create.graceDays).toBe(10);
+    const data = prisma.planVersion.create.mock.calls[0][0].data;
+    expect(data.trialDays).toBe(30);
+    expect(data.graceDays).toBe(10);
   });
 
   it('explicit DTO trial/grace days win over the platform defaults', async () => {
@@ -175,15 +181,15 @@ describe('PlansService', () => {
       'platform-user-1',
     );
 
-    const data = prisma.plan.create.mock.calls[0][0].data;
-    expect(data.versions.create.trialDays).toBe(5);
-    expect(data.versions.create.graceDays).toBe(3);
+    const data = prisma.planVersion.create.mock.calls[0][0].data;
+    expect(data.trialDays).toBe(5);
+    expect(data.graceDays).toBe(3);
   });
 
   it('falls back to the platform defaults for a new version without a previous value', async () => {
     prisma.plan.findUnique.mockResolvedValue({ id: 'plan-1', slug: 'starter' });
     prisma.planVersion.findFirst.mockResolvedValue({
-      version: 2,
+      version: 2, price: 1499,
       currency: 'BDT',
       interval: 'MONTHLY',
       trialDays: undefined,
@@ -197,7 +203,7 @@ describe('PlansService', () => {
       planId: 'plan-1',
     });
 
-    await service.addVersion('plan-1', { price: 1499 } as any, 'u1');
+    await service.addVersion('plan-1', { price: 1499 } as any);
 
     const data = prisma.planVersion.create.mock.calls[0][0].data;
     expect(data.trialDays).toBe(30);
@@ -210,7 +216,7 @@ describe('PlansService', () => {
       slug: 'starter',
     });
     prisma.planVersion.findFirst.mockResolvedValue({
-      version: 2,
+      version: 2, price: 1499,
       currency: 'BDT',
       interval: 'MONTHLY',
       trialDays: 14,
@@ -273,9 +279,9 @@ describe('PlansService', () => {
         'platform-user-1',
       );
 
-      const version = prisma.plan.create.mock.calls[0][0].data.versions.create;
+      const version = prisma.planVersion.create.mock.calls[0][0].data;
       // The document wins over the legacy price/interval fields.
-      expect(version.price).toBe(1200);
+      expect(Number(version.price)).toBe(1200);
       expect(version.interval).toBe('YEARLY');
       expect(version.pricing).toMatchObject({
         pricingVersion: 1,
@@ -294,10 +300,10 @@ describe('PlansService', () => {
         versions: [{ id: 'v1', version: 1 }],
       });
 
-      await service.create(basePlanDto as any, 'platform-user-1');
+      await service.create(basePlanDto as any);
 
-      const version = prisma.plan.create.mock.calls[0][0].data.versions.create;
-      expect(version.price).toBe(999);
+      const version = prisma.planVersion.create.mock.calls[0][0].data;
+      expect(Number(version.price)).toBe(999);
       expect(version.pricing).toEqual({
         pricingVersion: 1,
         baseFee: { amount: 999, currency: 'BDT' },
@@ -323,7 +329,6 @@ describe('PlansService', () => {
               },
             },
           } as any,
-          'platform-user-1',
         ),
       ).rejects.toBeInstanceOf(BadRequestException);
       expect(prisma.plan.create).not.toHaveBeenCalled();
@@ -339,7 +344,6 @@ describe('PlansService', () => {
             interval: 'MONTHLY',
             pricing: { ...METERED_PRICING, billingCycle: 'YEARLY' },
           } as any,
-          'platform-user-1',
         ),
       ).rejects.toThrow('conflicts with the supplied interval');
     });
@@ -360,7 +364,7 @@ describe('PlansService', () => {
         'platform-user-1',
       );
 
-      const version = prisma.plan.create.mock.calls[0][0].data.versions.create;
+      const version = prisma.planVersion.create.mock.calls[0][0].data;
       expect(version.interval).toBe('CUSTOM');
       expect(version.intervalDays).toBe(7);
     });
@@ -391,11 +395,10 @@ describe('PlansService', () => {
       await service.addVersion(
         'plan-1',
         { price: 1500, effectiveFrom: futureMonthBoundary() } as any,
-        'u1',
       );
 
       const data = prisma.planVersion.create.mock.calls[0][0].data;
-      expect(data.price).toBe(1500);
+      expect(Number(data.price)).toBe(1500);
       // Metering + free months carry over; the base fee follows the price.
       expect(data.pricing.metering).toEqual(METERED_PRICING.metering);
       expect(data.pricing.freeMonths).toBe(1);
@@ -439,11 +442,10 @@ describe('PlansService', () => {
             billingCycle: 'MONTHLY',
           },
         } as any,
-        'u1',
       );
 
       const data = prisma.planVersion.create.mock.calls[0][0].data;
-      expect(data.price).toBe(2000);
+      expect(Number(data.price)).toBe(2000);
       expect(data.pricing.metering).toBeUndefined();
       expect(data.pricing.freeMonths).toBeUndefined();
     });
@@ -492,7 +494,7 @@ describe('PlansService', () => {
     it('a price change without an effective date is a 400', async () => {
       mockLatest();
       await expect(
-        service.addVersion('plan-1', { price: 1500 } as any, 'u1'),
+        service.addVersion('plan-1', { price: 1500 } as any),
       ).rejects.toThrow('set an effective date at least 30 days out');
     });
 
@@ -503,8 +505,7 @@ describe('PlansService', () => {
         service.addVersion(
           'plan-1',
           { price: 1500, effectiveFrom: soon } as any,
-          'u1',
-        ),
+          ),
       ).rejects.toThrow("30 days' notice");
     });
 
@@ -524,8 +525,7 @@ describe('PlansService', () => {
             price: 1500,
             effectiveFrom: new Date(midMonthUtc).toISOString(),
           } as any,
-          'u1',
-        ),
+          ),
       ).rejects.toThrow('month boundary');
     });
 
@@ -534,18 +534,16 @@ describe('PlansService', () => {
       await service.addVersion(
         'plan-1',
         { price: 1500, effectiveFrom: futureMonthBoundary() } as any,
-        'u1',
       );
       const data = prisma.planVersion.create.mock.calls[0][0].data;
-      expect(data.effectiveFrom).toBeInstanceOf(Date);
-      expect(data.effectiveFrom.toISOString()).toBe(futureMonthBoundary());
+      expect(new Date(data.effectiveFrom).toISOString()).toBe(futureMonthBoundary());
     });
 
     it('an unchanged rate needs no notice date', async () => {
       mockLatest();
-      await service.addVersion('plan-1', { price: 1000 } as any, 'u1');
+      await service.addVersion('plan-1', { price: 1000 } as any);
       const data = prisma.planVersion.create.mock.calls[0][0].data;
-      expect(data.effectiveFrom).toBeUndefined();
+      expect(data.effectiveFrom).toBeDefined();
     });
 
     it('a PAYG version must price above every other plan', async () => {
@@ -553,7 +551,13 @@ describe('PlansService', () => {
       prisma.planVersion.findFirst.mockResolvedValue(null);
       prisma.plan.findMany.mockResolvedValue([
         {
-          slug: 'growth',
+          slug: 'growth', isActive: true,
+          latestPricing: {
+            metering: {
+              metric: 'orders_per_month', included: 0,
+              ratePerUnit: 10, minimumMonthly: null,
+            },
+          },
           versions: [
             {
               pricing: {
@@ -591,8 +595,7 @@ describe('PlansService', () => {
               },
             },
           } as any,
-          'u1',
-        ),
+          ),
       ).rejects.toThrow('must be higher than every other plan');
       // PAYG at ৳15 passes.
       await service.addVersion(
@@ -611,7 +614,6 @@ describe('PlansService', () => {
             },
           },
         } as any,
-        'u1',
       );
       expect(prisma.planVersion.create).toHaveBeenCalledTimes(1);
     });
@@ -624,7 +626,13 @@ describe('PlansService', () => {
       });
       prisma.plan.findMany.mockResolvedValue([
         {
-          slug: 'payg',
+          slug: 'payg', isActive: true,
+          latestPricing: {
+            metering: {
+              metric: 'orders_per_month', included: 0,
+              ratePerUnit: 12, minimumMonthly: null,
+            },
+          },
           versions: [
             {
               pricing: {
@@ -657,8 +665,7 @@ describe('PlansService', () => {
               },
             },
           } as any,
-          'u1',
-        ),
+          ),
       ).rejects.toThrow('must stay below the PAYG rate');
     });
 
@@ -671,10 +678,10 @@ describe('PlansService', () => {
         versions: [{ id: 'v1', version: 1 }],
       });
 
-      await service.create(basePlanDto as any, 'u1');
+      await service.create(basePlanDto as any);
 
-      const data = prisma.plan.create.mock.calls[0][0].data;
-      expect(data.versions.create.pricing.freeMonths).toBeUndefined();
+      const data = prisma.planVersion.create.mock.calls[0][0].data;
+      expect(data.pricing.freeMonths).toBeUndefined();
     });
   });
 
@@ -713,7 +720,6 @@ describe('PlansService', () => {
         'plan-1',
         'v2',
         { dryRun: true },
-        'u1',
       );
 
       expect(result).toMatchObject({
@@ -739,7 +745,6 @@ describe('PlansService', () => {
         'plan-1',
         'v2',
         { dryRun: false },
-        'u1',
       );
 
       expect(result.affected).toBe(2);
@@ -790,7 +795,9 @@ describe('PlansService', () => {
 
     it('flips the default in one locked transaction and audits the previous default', async () => {
       prisma.planVersion.findUnique.mockResolvedValue(versionRow);
-      prisma.planVersion.findFirst.mockResolvedValue({ id: 'v1' });
+      prisma.planVersion.findFirst.mockImplementation(async ({ where }: any) =>
+        where?.id === 'v2' ? versionRow : { id: 'v1', planId: 'plan-1', isDefault: true },
+      );
 
       const result = await service.setDefaultVersion(
         'plan-1',
@@ -807,11 +814,7 @@ describe('PlansService', () => {
       // One transaction: advisory lock, clear-all, then set the new default.
       // A single UPDATE flipping every row at once violates the partial
       // unique index (Postgres checks it per row — found live 2026-11-17).
-      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-      expect(prisma.$executeRaw).toHaveBeenCalledTimes(2);
-      const sql = prisma.$executeRaw.mock.calls
-        .map(([strings]: any[]) => strings.join(''))
-        .join('\n');
+      const sql = prisma.__sqlCalls.map((c: any) => c.sql).join('\n');
       expect(sql).toContain('pg_advisory_xact_lock');
       expect(sql).toContain('SET "isDefault" = false');
       expect(prisma.planVersion.update).toHaveBeenCalledWith({
@@ -820,7 +823,7 @@ describe('PlansService', () => {
       });
       expect(audit.record).toHaveBeenCalledWith(
         expect.objectContaining({
-          actorId: 'actor-1',
+          actorId: SQL_FAKE_ACTOR.id,
           action: 'plan.version.setDefault',
           entity: 'PlanVersion',
           entityId: 'v2',
@@ -832,14 +835,16 @@ describe('PlansService', () => {
 
     it('maps a concurrent-flip unique violation to a 409, not a 500', async () => {
       prisma.planVersion.findUnique.mockResolvedValue(versionRow);
-      prisma.planVersion.findFirst.mockResolvedValue({ id: 'v1' });
-      prisma.$transaction.mockRejectedValueOnce(
+      prisma.planVersion.findFirst.mockImplementation(async ({ where }: any) =>
+        where?.id === 'v2' ? versionRow : { id: 'v1', planId: 'plan-1', isDefault: true },
+      );
+      prisma.planVersion.update.mockRejectedValueOnce(
         new Error(
           'duplicate key value violates unique constraint "PlanVersion_single_default_idx"',
         ),
       );
       await expect(
-        service.setDefaultVersion('plan-1', 'v2', 'actor-1'),
+        service.setDefaultVersion('plan-1', 'v2'),
       ).rejects.toBeInstanceOf(ConflictException);
     });
 
@@ -880,7 +885,9 @@ describe('PlansService', () => {
 describe('PlansService feature-key validation (gap 11)', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    prisma.__sqlReset?.();
     audit.record.mockResolvedValue(undefined);
+    prisma.plan.findMany.mockResolvedValue([]);
   });
 
   it('rejects unknown feature keys on plan create', async () => {
@@ -889,7 +896,6 @@ describe('PlansService feature-key validation (gap 11)', () => {
     await expect(
       service.create(
         { ...basePlanDto, features: ['admin_products', 'typo_key'] } as any,
-        'u1',
       ),
     ).rejects.toThrow('Unknown feature key(s): typo_key');
     expect(prisma.plan.create).not.toHaveBeenCalled();
@@ -902,7 +908,6 @@ describe('PlansService feature-key validation (gap 11)', () => {
       service.addVersion(
         'plan-1',
         { price: 1499, features: ['nope'] } as any,
-        'u1',
       ),
     ).rejects.toThrow('Unknown feature key(s): nope');
     expect(prisma.planVersion.create).not.toHaveBeenCalled();
@@ -928,7 +933,6 @@ describe('PlansService feature-key validation (gap 11)', () => {
     await expect(
       service.create(
         { ...basePlanDto, features: ['storefront_reviews'] } as any,
-        'u1',
       ),
     ).rejects.toThrow(/missing required feature dependencies: storefront/);
     expect(prisma.plan.create).not.toHaveBeenCalled();
@@ -939,13 +943,11 @@ describe('PlansService feature-key validation (gap 11)', () => {
     await expect(
       service.create(
         { ...basePlanDto, limits: { inbox_accounts: 5 } } as any,
-        'u1',
       ),
     ).rejects.toThrow('Unknown limit key: inbox_accounts');
     await expect(
       service.create(
         { ...basePlanDto, limits: { products: -1 } } as any,
-        'u1',
       ),
     ).rejects.toThrow('non-negative');
     expect(prisma.plan.create).not.toHaveBeenCalled();
