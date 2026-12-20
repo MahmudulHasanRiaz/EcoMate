@@ -3,7 +3,20 @@ name: Shadow Replay (staging)
 # Push-triggered Drizzle shadow replay: no manual Portainer console.
 # Push a replay script / env file under scripts/shadow-replay/ on staging
 # (or dispatch manually) -> set stack env via Portainer API -> redeploy ->
-# exec the replay inside tenant-api -> gates in the run log.
+# exec the replay inside the routed service -> gates in the run log.
+# Routing: platform-* -> saas-api, auth-* -> auth, else tenant-api.
+# Env-set (stack env + redeploy) guard: tenant scripts and
+# platform-verify-on.js as before; platform-* proof scripts exec-env
+# only. Auth: env-set ONLY for auth-flip-* scripts, or auth-flags-check.js
+# paired with a known auth flip env file (auth-adapter-on-env.txt /
+# auth-all-off-env.txt) so the flip lands on the stack and the same run
+# verifies the real container env. Other auth-* (incl.
+# auth-proof-account.js) NEVER env-set: exec-env only, no redeploy, and
+# the auth env file is never exported into the exec shell (that would
+# fake the flags check). AUTH_PROOF_PASSWORD comes only from the GitHub
+# secret of that name, injected into the exec shell for proof-account
+# create; never in repo, env file, or stack env. Missing/short secret
+# STOPs the run before any env-set or exec.
 # Staging only. Production never touched by this workflow.
 
 on:
@@ -22,18 +35,22 @@ on:
         default: platform-verify-on.js
         type: choice
         options:
+          - platform-verify-on.js
+          - auth-flags-check.js
+          - auth-proof-account.js
+          - auth-six.js
+          - auth-adapter-phase.js
           - shadow-replay-next10.js
           - shadow-replay-batchA50.js
           - shadow-replay-batchB.js
           - shadow-replay-batchC.js
-          - shadow-replay-batchB.js
       env_file:
-        description: 'Env file in scripts/shadow-replay/ (blank = none)'
+        description: 'Env file in scripts/shadow-replay/ (blank = none; auth proof MUST be blank, auth-six = auth-six-<part>-on-env.txt, adapter job ignores)'
         required: false
         default: platform-all-on-env.txt
         type: string
       parts:
-        description: 'REPLAY_PART list space-separated (blank = auto 1 2 3 4 5 for batchA50)'
+        description: 'REPLAY_PART (auth-six: direct-reads|login-lockout|social-handoff|impersonation-handoff|org-limits|internal-writes; auth-proof-account: create|delete|check)'
         required: false
         default: ''
         type: string
@@ -47,8 +64,8 @@ concurrency:
 
 jobs:
   replay:
-    name: Shadow replay on staging tenant-api
-    if: github.repository == 'MahmudulHasanRiaz/EcoMate' && vars.SAAS_DEPLOY_ENABLED == 'true'
+    name: Shadow replay on staging (routed service)
+    if: github.repository == 'MahmudulHasanRiaz/EcoMate' && vars.SAAS_DEPLOY_ENABLED == 'true' && inputs.script != 'auth-adapter-phase.js'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -58,27 +75,109 @@ jobs:
       PORTAINER_ENDPOINT_ID: ${{ vars.ENDPOINT_ID }}
       PORTAINER_STACK_NAME: ${{ vars.STACK_NAME }}
       PORTAINER_TLS_INSECURE: "1"
-      REPLAY_SCRIPT: ${{ inputs.script || 'platform-verify-on.js' }}
-      REPLAY_ENV_FILE: ${{ inputs.env_file || 'platform-all-on-env.txt' }}
+      REPLAY_SCRIPT: ${{ inputs.script || 'auth-flags-check.js' }}
+      REPLAY_DEFAULT_PART: 'direct-reads'
+      # Dispatch blank env_file must stay blank (auth proof / verify-only);
+      # only push (no inputs) falls back to the platform flip env file.
+      REPLAY_ENV_FILE: ${{ github.event_name == 'workflow_dispatch' && inputs.env_file || (github.event_name != 'workflow_dispatch' && 'auth-all-off-env.txt' || '') }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
 
+      - name: Route replay (service + env-set guard)
+        id: route
+        env:
+          REPLAY_PARTS: ${{ inputs.parts }}
+          AUTH_PROOF_PASSWORD: ${{ secrets.AUTH_PROOF_PASSWORD }}
+        run: |
+          if [ ! -f "scripts/shadow-replay/${REPLAY_SCRIPT}" ]; then
+            echo "STOP replay script not found: ${REPLAY_SCRIPT}"; exit 1
+          fi
+          SERVICE=tenant-api
+          ENV_SET=false
+          case "$REPLAY_SCRIPT" in
+            platform-verify-on.js)
+              SERVICE=saas-api
+              if [ -n "$REPLAY_ENV_FILE" ]; then ENV_SET=true; fi
+              ;;
+            platform-*)
+              SERVICE=saas-api
+              ;;
+            auth-flip-*)
+              SERVICE=auth
+              case "$REPLAY_ENV_FILE" in
+                auth-*-env.txt) ENV_SET=true ;;
+                *) echo "STOP auth-flip-* requires an auth-*-env.txt env_file, got '${REPLAY_ENV_FILE}'"; exit 1 ;;
+              esac
+              ;;
+            auth-flags-check.js)
+              SERVICE=auth
+              case "$REPLAY_ENV_FILE" in
+                auth-adapter-on-env.txt|auth-all-off-env.txt|auth-six-*-on-env.txt) ENV_SET=true ;;
+                '') ;;
+                *) echo "STOP auth-flags-check env_file must be blank, auth-adapter-on-env.txt, or auth-all-off-env.txt, got '${REPLAY_ENV_FILE}'"; exit 1 ;;
+              esac
+              ;;
+            auth-proof-account.js)
+              SERVICE=auth
+              if [ -n "$REPLAY_ENV_FILE" ]; then
+                echo "STOP auth-proof-account is exec-env only: env_file must be blank, got '${REPLAY_ENV_FILE}'"; exit 1
+              fi
+              MODE="${REPLAY_PARTS:-check}"
+              case "$MODE" in
+                create|delete|check) ;;
+                *) echo "STOP auth-proof-account parts must be create|delete|check, got '${MODE}'"; exit 1 ;;
+              esac
+              if [ "$MODE" = "create" ] && [ "${#AUTH_PROOF_PASSWORD}" -lt 16 ]; then
+                echo "STOP secrets.AUTH_PROOF_PASSWORD missing/short (<16): create the repo Actions secret first; password is never taken from repo/env file/stack env"; exit 1
+              fi
+              ;;
+            auth-six.js)
+              SERVICE=auth
+              PART="${REPLAY_PARTS:-$REPLAY_DEFAULT_PART}"
+              case "$PART" in
+                direct-reads|login-lockout|social-handoff|impersonation-handoff|org-limits|internal-writes) ;;
+                *) echo "STOP auth-six part must be a closure part, got '${PART}'"; exit 1 ;;
+              esac
+              if [ "$REPLAY_ENV_FILE" != "auth-six-${PART}-on-env.txt" ]; then
+                echo "STOP auth-six env_file must be auth-six-${PART}-on-env.txt, got '${REPLAY_ENV_FILE}'"; exit 1
+              fi
+              ENV_SET=true
+              ;;
+            auth-adapter-phase.js)
+              echo "STOP auth-adapter-phase runs only in the dispatch-only auth-adapter job"; exit 1
+              ;;
+            auth-*)
+              SERVICE=auth
+              ;;
+            *)
+              if [ -n "$REPLAY_ENV_FILE" ]; then ENV_SET=true; fi
+              ;;
+          esac
+          if [ "$ENV_SET" = "true" ] && [ ! -f "scripts/shadow-replay/${REPLAY_ENV_FILE}" ]; then
+            echo "STOP env file not found: ${REPLAY_ENV_FILE}"; exit 1
+          fi
+          echo "route script=${REPLAY_SCRIPT} service=${SERVICE} env_set=${ENV_SET} env_file=${REPLAY_ENV_FILE:-<blank>}"
+          echo "service=${SERVICE}" >> "$GITHUB_OUTPUT"
+          echo "env_set=${ENV_SET}" >> "$GITHUB_OUTPUT"
+
       - name: Set shadow env on stack (generic env-set, redeploys)
         timeout-minutes: 12
-        if: env.REPLAY_ENV_FILE != '' && env.REPLAY_SCRIPT == 'platform-verify-on.js' || !startsWith(env.REPLAY_SCRIPT, 'platform-')
+        if: steps.route.outputs.env_set == 'true'
         run: node scripts/portainer-deploy.mjs --env-file "scripts/shadow-replay/${REPLAY_ENV_FILE}"
 
-      - name: Wait for tenant-api to settle after redeploy
-        if: env.REPLAY_ENV_FILE != '' && env.REPLAY_SCRIPT == 'platform-verify-on.js' || !startsWith(env.REPLAY_SCRIPT, 'platform-')
+      - name: Wait for routed service to settle after redeploy
+        if: steps.route.outputs.env_set == 'true'
         run: sleep 45
 
-      - name: Exec replay inside tenant-api
+      - name: Exec replay inside routed service
         timeout-minutes: 20
         env:
           REPLAY_PARTS: ${{ inputs.parts }}
+          SERVICE: ${{ steps.route.outputs.service }}
+          AUTH_PROOF_PASSWORD: ${{ secrets.AUTH_PROOF_PASSWORD }}
         run: |
           PARTS="$REPLAY_PARTS"
           if [ -z "$PARTS" ]; then
@@ -95,13 +194,21 @@ jobs:
               dec29-apply-runner.js) PARTS="1" ;;
               writes-groupD.js) PARTS="2 3 5" ;;
               writes-money1.js) PARTS="1" ;;
-              platform-verify-on.js) PARTS="1" ;;
               shadow-replay-batchC.js) PARTS="1 2" ;;
+              auth-proof-account.js) PARTS="check" ;;
+              auth-six.js) PARTS="$REPLAY_DEFAULT_PART" ;;
+              auth-*) PARTS="" ;;
             esac
           fi
-          SERVICE=tenant-api
-          case "$REPLAY_SCRIPT" in platform-*) SERVICE=saas-api ;; esac
           run_one() {
+            # Proof password: GitHub secret -> this step env -> base64 in
+            # the exec shell only (masked, never logged, never stack env).
+            # Route step already STOPped create mode if secret missing.
+            PROOF_B64=""
+            if [ "$REPLAY_SCRIPT" = "auth-proof-account.js" ] && [ "$1" = "create" ]; then
+              PROOF_B64=$(printf %s "$AUTH_PROOF_PASSWORD" | base64 -w0)
+              echo "::add-mask::${PROOF_B64}"
+            fi
             {
               case "$REPLAY_SCRIPT" in
                 platform-writes.js)
@@ -111,11 +218,19 @@ jobs:
                   grep -E '^[A-Z_]+=' "scripts/shadow-replay/${REPLAY_ENV_FILE}" | sed 's/^/export /'
                   ;;
               esac
+              # auth-*: env file is never exported here (flags check must
+              # read the real container env). Only the proof password is
+              # injected, exec-shell only, for auth-proof-account create.
+              if [ -n "$PROOF_B64" ]; then
+                printf 'export AUTH_PROOF_PASSWORD=$(printf %%s %s | base64 -d)\n' "$PROOF_B64"
+              fi
               echo "pkill -f '^node .*replay[.]js' || true"
               echo "cat > /app/replay.js <<'REPLAY_EOF'"
               cat "scripts/shadow-replay/${REPLAY_SCRIPT}"
               echo "REPLAY_EOF"
-              if [ -n "$1" ]; then
+              if [ "$REPLAY_SCRIPT" = "auth-proof-account.js" ]; then
+                echo "node /app/replay.js $1"
+              elif [ -n "$1" ]; then
                 echo "REPLAY_PART=$1 node --expose-gc --max-old-space-size=768 /app/replay.js"
               else
                 echo "node /app/replay.js"
@@ -138,6 +253,36 @@ jobs:
             if [ -n "$FAILED" ]; then echo "REPLAY FAILED PARTS:$FAILED"; exit 1; fi
             echo "REPLAY ALL PARTS PASS: $PARTS"
           fi
+
+  auth-adapter:
+    name: Auth adapter session-preservation (staging, dispatch only)
+    if: github.repository == 'MahmudulHasanRiaz/EcoMate' && vars.SAAS_DEPLOY_ENABLED == 'true' && github.event_name == 'workflow_dispatch' && inputs.script == 'auth-adapter-phase.js'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      PORTAINER_URL: ${{ vars.PORTAINER_URL }}
+      PORTAINER_API_KEY: ${{ secrets.PORTAINER_API_KEY }}
+      PORTAINER_STACK_ID: ${{ vars.STACK_ID }}
+      PORTAINER_ENDPOINT_ID: ${{ vars.ENDPOINT_ID }}
+      PORTAINER_STACK_NAME: ${{ vars.STACK_NAME }}
+      PORTAINER_TLS_INSECURE: "1"
+      AUTH_ADAPTER_PHASE_CONFIRM: auth-adapter-staging
+      AUTH_ADAPTER_CLEANUP_ON_FAIL: "1"
+      AUTH_ADAPTER_ALLOW_NPX_TSX: "1"
+      AUTH_PROOF_PASSWORD: ${{ secrets.AUTH_PROOF_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Guard proof secret
+        run: |
+          if [ "${#AUTH_PROOF_PASSWORD}" -lt 16 ]; then
+            echo "STOP secrets.AUTH_PROOF_PASSWORD missing/short (<16)"; exit 1
+          fi
+      - name: Adapter session-preservation phase (flip + verify + rollback)
+        timeout-minutes: 50
+        run: node scripts/shadow-replay/auth-adapter-phase.js all
 
 # retry trigger: Portainer ETIMEDOUT run 15
 # retry trigger run26 portainer
