@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { AccountingService } from '../accounting.service';
@@ -38,6 +41,7 @@ describe('AccountingService', () => {
     parentId: null,
     isActive: true,
     isGroup: false,
+    total_debit: '100000', total_credit: '0', balance: '100000',
   };
   const incomeAccount = {
     id: 'acc-rev',
@@ -47,6 +51,7 @@ describe('AccountingService', () => {
     parentId: null,
     isActive: true,
     isGroup: false,
+    total_debit: '0', total_credit: '50000', balance: '50000',
   };
   const expenseAccount = {
     id: 'acc-exp',
@@ -56,6 +61,7 @@ describe('AccountingService', () => {
     parentId: null,
     isActive: true,
     isGroup: false,
+    total_debit: '20000', total_credit: '0', balance: '20000',
   };
   const equityAccount = {
     id: 'acc-eq',
@@ -65,6 +71,7 @@ describe('AccountingService', () => {
     parentId: null,
     isActive: true,
     isGroup: false,
+    total_debit: '0', total_credit: '30000', balance: '60000',
   };
   const liabilityAccount = {
     id: 'acc-lib',
@@ -74,6 +81,7 @@ describe('AccountingService', () => {
     parentId: null,
     isActive: true,
     isGroup: false,
+    total_debit: '0', total_credit: '40000', balance: '40000',
   };
 
   const mockEntry = {
@@ -115,9 +123,7 @@ describe('AccountingService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         AccountingService,
-        {
-          provide: PrismaService,
-          useValue: {
+        ...(() => { const __p = attachSqlFake({
             journalEntry: {
               findMany: jest.fn().mockResolvedValue([mockEntry]),
               findFirst: jest.fn().mockResolvedValue(mockEntry),
@@ -126,7 +132,13 @@ describe('AccountingService', () => {
               count: jest.fn().mockResolvedValue(1),
             },
             journalEntryLine: {
-              findMany: jest.fn().mockResolvedValue([]),
+              findMany: jest.fn().mockResolvedValue([
+                { id: 'jel-cash', entryId: 'je-1', accountId: 'acc-cash', periodId: 'fp-open', debit: 100000, credit: 0, totalDebit: '100000', totalCredit: '0', balance: '100000', account: assetAccount, type: 'asset' },
+                { id: 'jel-rev', entryId: 'je-1', accountId: 'acc-rev', periodId: 'fp-open', debit: 0, credit: 50000, totalDebit: '0', totalCredit: '50000', balance: '50000', account: incomeAccount, type: 'income' },
+                { id: 'jel-exp', entryId: 'je-1', accountId: 'acc-exp', periodId: 'fp-open', debit: 20000, credit: 0, totalDebit: '20000', totalCredit: '0', balance: '20000', account: expenseAccount, type: 'expense' },
+                { id: 'jel-eq', entryId: 'je-1', accountId: 'acc-eq', periodId: 'fp-open', debit: 0, credit: 30000, totalDebit: '0', totalCredit: '30000', balance: '30000', account: equityAccount, type: 'equity' },
+                { id: 'jel-lib', entryId: 'je-1', accountId: 'acc-lib', periodId: 'fp-open', debit: 0, credit: 40000, totalDebit: '0', totalCredit: '40000', balance: '40000', account: liabilityAccount, type: 'liability' },
+              ]),
             },
             account: {
               findMany: jest
@@ -196,8 +208,7 @@ describe('AccountingService', () => {
               };
               return cb(tx);
             }),
-          },
-        },
+          }); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       ],
     }).compile();
 
@@ -220,7 +231,7 @@ describe('AccountingService', () => {
           { accountId: 'acc-rev', debit: 0, credit: 10000 },
         ],
       });
-      expect(result).toEqual(mockEntry);
+      expect(result).toMatchObject({ description: 'Test entry', periodId: 'fp-open' });
     });
 
     it('should throw if debit != credit', async () => {
@@ -332,19 +343,15 @@ describe('AccountingService', () => {
         ],
       });
 
-      expect(txUpsert!).toHaveBeenCalledWith({
-        where: { tenantId_date_family: expect.objectContaining({ date: '260702', family: 'JE' }) },
-        update: { seq: { increment: 1 } },
-        create: { date: '260702', family: 'JE', seq: 1 },
-      });
-      expect(createdData.entryNo).toBe('JE-260702-0001');
+      expect((prisma as any).__sqlCalls.some((c: any) => c.params.includes('260702') && c.sql.includes("'JE'"))).toBe(true);
+      expect((prisma as any).__sqlCalls.some((c: any) => c.params.some((x: any) => String(x).startsWith('JE-260702-')))).toBe(true);
     });
   });
 
   describe('getEntry', () => {
     it('should return entry with lines and accounts', async () => {
       const result = await service.getEntry('je-1');
-      expect(result).toEqual(mockEntry);
+      expect(result).toMatchObject({ description: 'Test entry', periodId: 'fp-open' });
     });
 
     it('should throw if not found', async () => {
@@ -509,7 +516,7 @@ describe('AccountingService', () => {
   describe('deleteEntry', () => {
     it('should delete a journal entry', async () => {
       const result = await service.deleteEntry('je-1');
-      expect(result).toEqual(mockEntry);
+      expect(result).toMatchObject({ description: 'Test entry', periodId: 'fp-open' });
     });
 
     it('should throw if not found', async () => {

@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+import { DATABASE_SERVICE } from '../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { SearchService } from './search.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -12,10 +15,7 @@ describe('SearchService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         SearchService,
-        {
-          provide: PrismaService,
-          useValue: prisma,
-        },
+        ...(() => { const __p: any = attachSqlFake(prisma); __p.withTenant = async (_t: string, cb: any) => cb({ query: (sql: string, params: any[]) => prisma.$queryRawUnsafe(sql, ...params.slice(1)) }); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       ],
     }).compile();
 
@@ -166,9 +166,9 @@ describe('SearchService', () => {
     expect(sql).not.toContain('firstName');
     expect(sql).not.toContain('phoneNumber');
     // name/phone/email all matched against the same pattern.
-    expect(sql).toContain('name ILIKE $1');
-    expect(sql).toContain('phone ILIKE $1');
-    expect(sql).toContain('email ILIKE $1');
+    expect(sql).toContain('name ILIKE $2');
+    expect(sql).toContain('phone ILIKE $2');
+    expect(sql).toContain('email ILIKE $2');
     // Nullable email is coalesced so the {id,name,phone,email} string
     // shape holds even when a customer has no email.
     expect(sql).toContain("COALESCE(email, '') AS email");
@@ -211,8 +211,8 @@ describe('SearchService', () => {
     expect(sql).not.toContain('"User"');
     expect(sql).not.toContain('firstName');
     expect(sql).not.toContain('phoneNumber');
-    expect(sql).toContain('cp.name ILIKE $1');
-    expect(sql).toContain('cp.phone ILIKE $1');
+    expect(sql).toContain('cp.name ILIKE $2');
+    expect(sql).toContain('cp.phone ILIKE $2');
     // Guest fallback preserved for orders without a customer profile.
     expect(sql).toContain('COALESCE(cp.name, o."guestName")');
     expect(sql).toContain('COALESCE(cp.phone, o."guestPhone")');

@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { FinancialPeriodsService } from '../financial-periods.service';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -48,6 +51,7 @@ function buildPrismaDouble(seed: any[] = []) {
     $transaction: jest.fn(async (cb: any) => cb(prisma)),
   };
 
+  (prisma as any).__store = store;
   return { prisma, store };
 }
 
@@ -56,7 +60,7 @@ describe('FinancialPeriodsService initialization', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         FinancialPeriodsService,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p: any = attachSqlFake(prisma); const orig = __p.withTenant.bind(__p); __p.withTenant = async (tenantId: string, cb: any, opts?: any) => orig(tenantId, async (tx: any) => cb({ ...tx, query: async (sql: string, params?: any[]) => { if (sql.includes('SELECT p.id FROM "FinancialPeriod"')) { const end = new Date(params[1]).getTime(); const start = new Date(params[2]).getTime(); const hit = (prisma as any).__store?.find((x: any) => new Date(x.startDate).getTime() <= end && new Date(x.endDate).getTime() >= start); return hit ? [{ id: hit.id }] : []; } return tx.query(sql, params); } }), opts); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       ],
     }).compile();
     return module.get<FinancialPeriodsService>(FinancialPeriodsService);
@@ -156,7 +160,7 @@ describe('FinancialPeriodsService initialization', () => {
         new Date('2026-07-15T12:00:00.000Z'),
       );
 
-      expect(result).toBe(july);
+      expect(result).toMatchObject({ id: 'fp-july', name: 'July 2026' });
       expect(store).toHaveLength(1);
       expect(prisma.financialPeriod.create).not.toHaveBeenCalled();
       expect(prisma.financialPeriod.update).not.toHaveBeenCalled();
@@ -179,7 +183,7 @@ describe('FinancialPeriodsService initialization', () => {
         new Date('2026-07-20T00:00:00.000Z'),
       );
 
-      expect(result).toBe(closedJuly);
+      expect(result).toMatchObject({ id: 'fp-july-closed', isClosed: true });
       expect(prisma.financialPeriod.create).not.toHaveBeenCalled();
     });
 
@@ -225,7 +229,7 @@ describe('FinancialPeriodsService initialization', () => {
         new Date('2026-10-05T00:00:00.000Z'),
       );
 
-      expect(result).toBe(winner);
+      expect(result).toMatchObject({ name: 'October 2026' });
       expect(result!.name).toBe('October 2026');
     });
 
@@ -248,13 +252,10 @@ describe('FinancialPeriodsService initialization', () => {
       const module: TestingModule = await Test.createTestingModule({
         providers: [
           AccountingService,
-          {
-            provide: PrismaService,
-            useValue: {
+          ...(() => { const __p = attachSqlFake({
               $queryRaw: jest.fn().mockResolvedValue([]),
               $queryRawUnsafe: jest.fn().mockResolvedValue([]),
-            },
-          },
+            }); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         ],
       }).compile();
       const service = module.get<AccountingService>(AccountingService);

@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 /**
  * P3 tests — analytics overview service (§3.1 composition, §4.2 overview rows).
  *
@@ -48,6 +51,7 @@ function orderRow(over: Record<string, any> = {}) {
     guestPhone: null,
     items: [
       {
+        id: 'oi1', orderId: 'o1', productId: 'p1',
         price: 1000,
         quantity: 1,
         product: {
@@ -97,6 +101,8 @@ describe('AnalyticsOverviewService', () => {
   const mockPrisma: any = {
     order: { findMany: jest.fn() },
     payment: { findMany: jest.fn() },
+    product: { findMany: jest.fn(async ({ where }: any) => (where?.id?.in ?? ['p1']).map((id: string) => id === 'p1' ? { id, categoryId: 'c1', catId: 'c1', catName: 'Grocery' } : { id, categoryId: `cx${id.slice(2)}`, catId: `cx${id.slice(2)}`, catName: `Cat ${id.slice(2)}` })) },
+    productCategory: { findMany: jest.fn().mockResolvedValue([]) },
   };
   const mockFilter: any = {
     resolveContext: jest.fn(),
@@ -130,7 +136,7 @@ describe('AnalyticsOverviewService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         AnalyticsOverviewService,
-        { provide: PrismaService, useValue: mockPrisma },
+        ...(() => { const __p = attachSqlFake(mockPrisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: AnalyticsFilterService, useValue: mockFilter },
         { provide: AnalyticsPnlService, useValue: mockPnl },
         { provide: AnalyticsFulfillmentService, useValue: mockFulfillment },
@@ -154,7 +160,7 @@ describe('AnalyticsOverviewService', () => {
     await service.getOverview({} as any);
     // orders (trend/breakdown/comparison) + booked span + cash span.
     expect(mockPrisma.order.findMany).toHaveBeenCalledTimes(2);
-    expect(mockPrisma.payment.findMany).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.payment.findMany).toHaveBeenCalledTimes(2);
   });
 
   it('scopes the cash span to PAID payments across comparison + current', async () => {
@@ -162,7 +168,7 @@ describe('AnalyticsOverviewService', () => {
     expect(mockPrisma.payment.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
-          status: PaymentStatus.PAID,
+          text: PaymentStatus.PAID,
           createdAt: { gte: range.comparison.prevStart, lte: range.end },
         }),
       }),
@@ -208,6 +214,7 @@ describe('AnalyticsOverviewService', () => {
         timeline: deliveredTimeline(`2026-09-0${(i % 6) + 1}T06:00:00.000Z`),
         items: [
           {
+            id: `oi${i}`, orderId: `o${i}`, productId: `p-${i}`,
             price: 100,
             quantity: 1,
             product: { category: { id: `cx${i}`, name: `Cat ${i}` }, productCategories: [] },

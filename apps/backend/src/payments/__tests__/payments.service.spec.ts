@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { NotFoundException, BadRequestException } from '@nestjs/common';
 import { PaymentsService } from '../payments.service';
@@ -50,7 +53,7 @@ describe('PaymentsService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         PaymentsService,
-        { provide: PrismaService, useValue: mockPrisma },
+        ...(() => { const __p = attachSqlFake(mockPrisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       ],
     }).compile();
     service = module.get<PaymentsService>(PaymentsService);
@@ -158,6 +161,7 @@ describe('PaymentsService', () => {
       mockPrisma.$transaction.mockImplementation(async (fn: Function) => {
         mockPrisma.$queryRawUnsafe.mockResolvedValue(undefined);
         mockPrisma.order.findFirstOrThrow.mockResolvedValue(codOrder);
+        mockPrisma.order.findFirst.mockResolvedValue(codOrder);
         mockPrisma.payment.create.mockResolvedValue({ id: 'pay-9', ...codDto, status: 'PENDING' });
         return fn(mockPrisma);
       });
@@ -167,7 +171,7 @@ describe('PaymentsService', () => {
       const mod: TestingModule = await Test.createTestingModule({
         providers: [
           PaymentsService,
-          { provide: PrismaService, useValue: mockPrisma },
+          ...(() => { const __p = attachSqlFake(mockPrisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
           { provide: CodMismatchService, useValue: { recompute } },
         ],
       }).compile();

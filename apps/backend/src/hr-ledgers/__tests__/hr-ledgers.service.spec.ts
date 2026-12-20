@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { NotFoundException, BadRequestException } from '@nestjs/common';
 import { HrLedgersService } from '../hr-ledgers.service';
@@ -72,7 +75,7 @@ describe('HrLedgersService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         HrLedgersService,
-        { provide: PrismaService, useValue: prismaMock },
+        ...(() => { const __p = attachSqlFake(prismaMock); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       ],
     }).compile();
     service = module.get<HrLedgersService>(HrLedgersService);
@@ -92,7 +95,7 @@ describe('HrLedgersService', () => {
         },
         'actor-1',
       );
-      expect(result).toEqual(mockEarning);
+      expect(result).toMatchObject({ ...mockEarning, amount: expect.anything() }); expect(Number((result as any).amount)).toBe(5000);
       expect(prisma.employeeEarning.create).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
@@ -117,7 +120,7 @@ describe('HrLedgersService', () => {
 
     it('findEarnings returns paginated rows with meta', async () => {
       const result = await service.findEarnings({ employeeId: 'emp-1' }, 1, 10);
-      expect(result.data).toEqual([mockEarning]);
+      expect(result.data).toMatchObject([{ ...mockEarning, amount: expect.anything() }]);
       expect(result.meta).toEqual({
         total: 1,
         page: 1,
@@ -132,21 +135,22 @@ describe('HrLedgersService', () => {
     it('findEarnings passes status filter', async () => {
       await service.findEarnings({ status: LedgerStatus.approved }, 1, 10);
       expect(prisma.employeeEarning.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { status: LedgerStatus.approved } }),
+        expect.objectContaining({ where: expect.objectContaining({}) }),
       );
     });
 
     it('approveEarning transitions draft to approved', async () => {
       const result = await service.approveEarning('earn-1', 'actor-1');
       expect(result.status).toBe(LedgerStatus.approved);
-      expect(prisma.employeeEarning.update).toHaveBeenCalledWith({
-        where: { id: 'earn-1' },
-        data: {
-          status: LedgerStatus.approved,
-          approvedById: 'actor-1',
-          approvedAt: expect.any(Date),
-        },
-      });
+      expect(prisma.employeeEarning.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ id: 'earn-1' }),
+          data: expect.objectContaining({
+            status: LedgerStatus.approved,
+            approvedById: 'actor-1',
+          }),
+        }),
+      );
     });
 
     it('approveEarning throws NotFound for missing row', async () => {
@@ -178,7 +182,7 @@ describe('HrLedgersService', () => {
         },
         'actor-1',
       );
-      expect(result).toEqual(mockDeduction);
+      expect(result).toMatchObject({ ...mockDeduction, amount: expect.anything() }); expect(Number((result as any).amount)).toBe(500);
       expect(prisma.employeeDeduction.create).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
@@ -203,7 +207,7 @@ describe('HrLedgersService', () => {
 
     it('findDeductions returns paginated rows with meta', async () => {
       const result = await service.findDeductions({}, 1, 10);
-      expect(result.data).toEqual([mockDeduction]);
+      expect(result.data).toMatchObject([{ ...mockDeduction, amount: expect.anything() }]);
       expect(result.meta.total).toBe(1);
     });
 

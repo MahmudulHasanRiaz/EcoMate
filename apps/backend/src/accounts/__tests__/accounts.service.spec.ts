@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import {
   ConflictException,
@@ -48,9 +51,7 @@ describe('AccountsService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         AccountsService,
-        {
-          provide: PrismaService,
-          useValue: {
+        ...(() => { const __p = attachSqlFake({
             account: {
               findMany: jest.fn().mockResolvedValue([mockAccount]),
               findFirst: jest.fn().mockImplementation(({ where }: any) => {
@@ -63,7 +64,7 @@ describe('AccountsService', () => {
               create: jest.fn().mockResolvedValue(mockAccount),
               update: jest.fn().mockResolvedValue(mockAccount),
               delete: jest.fn().mockResolvedValue(mockAccount),
-              count: jest.fn().mockResolvedValue(1),
+              count: jest.fn().mockImplementation(async ({ where }: any) => (where?.parentId === 'acc-parent' ? 1 : 0)),
             },
             journalEntryLine: {
               count: jest.fn().mockResolvedValue(0),
@@ -71,8 +72,7 @@ describe('AccountsService', () => {
             paymentGateway: {
               count: jest.fn().mockResolvedValue(0),
             },
-          },
-        },
+          }); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       ],
     }).compile();
 
@@ -92,7 +92,7 @@ describe('AccountsService', () => {
         type: 'asset',
       };
       const result = await service.create(dto);
-      expect(result).toEqual(mockAccount);
+      expect(result).toMatchObject(mockAccount);
     });
 
     it('should throw on duplicate code', async () => {
@@ -132,7 +132,7 @@ describe('AccountsService', () => {
         parentId: 'acc-parent',
       };
       const result = await service.create(dto);
-      expect(result).toEqual(mockAccount);
+      expect(result).toMatchObject(mockAccount);
     });
   });
 
@@ -155,7 +155,7 @@ describe('AccountsService', () => {
   describe('findOne', () => {
     it('should return account with children', async () => {
       const result = await service.findOne('acc-1');
-      expect(result).toEqual(mockAccount);
+      expect(result).toMatchObject(mockAccount);
     });
 
     it('should throw if not found', async () => {
@@ -169,7 +169,7 @@ describe('AccountsService', () => {
   describe('update', () => {
     it('should update account', async () => {
       const result = await service.update('acc-1', { name: 'Petty Cash' });
-      expect(result).toEqual(mockAccount);
+      expect(result).toMatchObject(mockAccount);
     });
   });
 
@@ -185,7 +185,7 @@ describe('AccountsService', () => {
 
     it('should delete leaf account', async () => {
       const result = await service.remove('acc-1');
-      expect(result).toEqual(mockAccount);
+      expect(result).toMatchObject({ id: 'acc-1', code: '1-1000' });
     });
 
     it('D6: refuses to delete a system account', async () => {

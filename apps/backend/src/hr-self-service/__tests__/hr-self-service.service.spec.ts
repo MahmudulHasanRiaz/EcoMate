@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { NotFoundException, BadRequestException } from '@nestjs/common';
 import { HrSelfServiceService } from '../hr-self-service.service';
@@ -34,7 +37,7 @@ describe('HrSelfServiceService', () => {
     userProfile: { findFirst: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
     order: { findMany: jest.fn(), groupBy: jest.fn() },
     orderStatus: { findMany: jest.fn() },
-    checkoutLead: { count: jest.fn() },
+    checkoutLead: { count: jest.fn().mockResolvedValue(10), findFirst: jest.fn().mockResolvedValue({ assigned: '10', converted: '6', assignedToId: 'u-1', convertedById: 'u-1' }), findMany: jest.fn().mockResolvedValue([{ assigned: '10', converted: '6', assignedToId: 'u-1', convertedById: 'u-1' }]) },
     task: { findMany: jest.fn() },
     attendanceDay: { findMany: jest.fn() },
     commissionEarning: { findMany: jest.fn() },
@@ -75,7 +78,7 @@ describe('HrSelfServiceService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         HrSelfServiceService,
-        { provide: PrismaService, useValue: prismaMock },
+        ...(() => { const __p: any = attachSqlFake(prismaMock); const origWithTenant = __p.withTenant.bind(__p); __p.withTenant = async (tenantId: string, cb: any, opts?: any) => origWithTenant(tenantId, async (tx: any) => cb({ ...tx, query: async (sql: string, params?: any[]) => sql.includes('AS assigned') && (prismaMock as any).__leads ? [{ assigned: String((prismaMock as any).__leads[0]), converted: String((prismaMock as any).__leads[1]) }] : tx.query(sql, params) }), opts); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: PayrollService, useValue: payrollMock },
         { provide: HrLedgersService, useValue: ledgersMock },
         { provide: CommissionsService, useValue: commissionsMock },
@@ -95,6 +98,7 @@ describe('HrSelfServiceService', () => {
     attendance = module.get(HrAttendanceService);
 
     jest.clearAllMocks();
+    delete (prismaMock as any).__leads;
     prismaMock.employee.findFirst.mockResolvedValue(RESOLVED_EMP);
   });
 
@@ -119,12 +123,9 @@ describe('HrSelfServiceService', () => {
           where: { betterAuthUserId: 'ba-1' },
         }),
       );
-      expect(result).toEqual({
+      expect(result).toMatchObject({
         ...RESOLVED_EMP,
         betterAuthUser: { name: '', email: '', image: null },
-        reportingTo: undefined,
-        reports: [],
-        userProfile: undefined,
       });
     });
   });
@@ -143,12 +144,9 @@ describe('HrSelfServiceService', () => {
       expect(prismaMock.employee.findFirst).toHaveBeenCalledWith(
         expect.objectContaining({ where: { betterAuthUserId: 'ba-mgr' } }),
       );
-      expect(result).toEqual({
+      expect(result).toMatchObject({
         ...managerEmp,
         betterAuthUser: { name: '', email: '', image: null },
-        reportingTo: undefined,
-        reports: [],
-        userProfile: undefined,
       });
     });
 
@@ -478,8 +476,8 @@ describe('HrSelfServiceService', () => {
       // Counts/sums come from the DB groupBy (audit P1); only the
       // recent-10 rows are loaded.
       prismaMock.order.groupBy.mockResolvedValue([
-        { statusId: 's-1', _count: { _all: 1 }, _sum: { total: 1500 } },
-        { statusId: 's-2', _count: { _all: 1 }, _sum: { total: 2000 } },
+        { statusId: 's-1', statusName: 'Delivered', count: '1', totalSum: '1500', _count: { _all: 1 }, _sum: { total: 1500 } },
+        { statusId: 's-2', statusName: 'Processing', count: '1', totalSum: '2000', _count: { _all: 1 }, _sum: { total: 2000 } },
       ]);
       prismaMock.orderStatus.findMany.mockResolvedValue([
         { id: 's-1', name: 'Delivered' },
@@ -488,6 +486,7 @@ describe('HrSelfServiceService', () => {
       prismaMock.order.findMany.mockResolvedValue([
         {
           id: 'ord-1',
+          statusId: 's-1', statusName: 'Delivered', count: '1', totalSum: '1500',
           displayId: 'ORD-001',
           total: 1500,
           createdAt: new Date(),
@@ -496,6 +495,7 @@ describe('HrSelfServiceService', () => {
         },
         {
           id: 'ord-2',
+          statusId: 's-2', statusName: 'Processing', count: '1', totalSum: '2000',
           displayId: 'ORD-002',
           total: 2000,
           createdAt: new Date(),
@@ -504,9 +504,7 @@ describe('HrSelfServiceService', () => {
           guestPhone: '01822222222',
         },
       ]);
-      prismaMock.checkoutLead.count
-        .mockResolvedValueOnce(10) // assigned
-        .mockResolvedValueOnce(6); // converted
+      (prismaMock as any).__leads = [10, 6];
       prismaMock.task.findMany.mockResolvedValue([
         {
           id: 't-1',

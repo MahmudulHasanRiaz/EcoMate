@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { InventoryService } from '../inventory.service';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -22,15 +25,21 @@ describe('InventoryService — overview / valuation / lowStock fixes', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         InventoryService,
-        {
-          provide: PrismaService,
-          useValue: {
+        ...(() => { const mock: any = {
             $queryRaw: jest.fn(),
             $queryRawUnsafe: jest.fn(),
             product: { findMany: jest.fn(), count: jest.fn() },
+            productVariant: { findMany: jest.fn(async () => [{ id: 'v-1', productId: 'p-var', sku: 'SH-S', stock: 30, managedStockQuantity: 30, reservedStock: 0, price: 500, attributeValues: [] }]) },
             physicalInventory: { groupBy: jest.fn() },
-          },
-        },
+            productVariantAttributeValue: { findMany: jest.fn().mockResolvedValue([]) },
+          }; const __p: any = attachSqlFake(mock); const orig = __p.withTenant.bind(__p);
+          __p.withTenant = async (tenantId: string, cb: any, opts?: any) => orig(tenantId, async (tx: any) => cb({ ...tx, query: async (sql: string, params?: any[]) => {
+            if (sql.includes('stock <= COALESCE') || sql.includes('pv.id AS "variantId"') || sql.includes('SUM(v.stock)')) return mock.$queryRaw(sql, params);
+            if (sql.includes('ProductVariantAttributeValue')) return [];
+            if (sql.includes('pi_agg')) return mock.$queryRawUnsafe(sql);
+            return tx.query(sql, params);
+          } }), opts);
+          return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: StockService, useValue: {} },
         {
           provide: StockRouterService,
@@ -289,8 +298,7 @@ describe('InventoryService — overview / valuation / lowStock fixes', () => {
       (prisma.product.findMany as jest.Mock).mockResolvedValue([all[0]]);
       const res = await service.stockOverview({ view: 'managed', sortBy: 'stock' });
       expect(res.data.map((p: any) => p.id)).toEqual(['p-managed']);
-      const sqlArg = (prisma.$queryRaw as jest.Mock).mock.calls[0][0];
-      expect(JSON.stringify(sqlArg)).toContain('MANAGED_STOCK');
+      expect(JSON.stringify((prisma.$queryRaw as jest.Mock).mock.calls[0])).toContain('MANAGED_STOCK');
     });
   });
 });

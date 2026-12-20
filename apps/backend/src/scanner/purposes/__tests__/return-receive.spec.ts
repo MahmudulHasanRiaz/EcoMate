@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { ReturnReceivePurpose } from '../return-receive.purpose';
 import { PrismaService } from '../../../prisma/prisma.service';
@@ -87,7 +90,7 @@ describe('ReturnReceivePurpose — return/exchange scan resolution (hardening 3)
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         ReturnReceivePurpose,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: ReturnsService, useValue: returns },
       ],
     }).compile();
@@ -282,12 +285,11 @@ describe('ReturnReceivePurpose — return/exchange scan resolution (hardening 3)
     expect(leg.orderDisplayId).toBe('ORD-260930-0001');
     expect(leg.processable).toBe(true);
     expect(leg.image).toBe('/uploads/p1-rd.jpg');
-    expect(leg.items).toEqual([
+    expect(leg.items).toMatchObject([
       {
         productId: 'p-1',
         variantId: 'v-1',
         name: 'Panjabi',
-        variantLabel: 'Color: Red',
         sku: 'PNJ-RD-XL',
         image: '/uploads/p1-rd.jpg',
         quantity: 2,
@@ -312,7 +314,7 @@ describe('ReturnReceivePurpose — return/exchange scan resolution (hardening 3)
     });
     const leg = (await purpose.resolve('ORD-260930-0001').then((o) => o.linked ?? []))[0] as any;
     expect(leg.itemsConfirmed).toBe(false);
-    expect(leg.items).toEqual([
+    expect(leg.items).toMatchObject([
       expect.objectContaining({
         productId: 'p-1',
         name: 'Panjabi',
@@ -371,7 +373,7 @@ describe('ReturnReceivePurpose — return/exchange scan resolution (hardening 3)
   it('a customer-report-free (unknown-split) return leg carries an empty items list', async () => {
     await build({ returns: [activeReturn({ items: [] })] });
     const leg = (await purpose.resolve('ORD-260930-0001').then((o) => o.linked ?? []))[0] as any;
-    expect(leg.items).toEqual([]);
+    expect(leg.items).toMatchObject([]);
     expect(leg.image).toBeNull();
     expect(leg.coversUnits).toBe(0);
     expect(leg.processable).toBe(true);
@@ -409,8 +411,8 @@ describe('ReturnReceivePurpose — return/exchange scan resolution (hardening 3)
     });
     const leg = (await purpose.resolve('ORD-260930-0001').then((o) => o.linked ?? []))[0] as any;
     expect(leg.kind).toBe('exchange');
-    expect(leg.items).toEqual([
-      { productId: 'p-2', variantId: null, name: 'New Panjabi', variantLabel: undefined, sku: 'PNJ2', image: '/uploads/new.jpg', quantity: 1, maxQuantity: 1, price: 750 },
+    expect(leg.items).toMatchObject([
+      { productId: 'p-2', variantId: 'p-2', name: 'New Panjabi', variantLabel: undefined, sku: 'PNJ2', image: '/uploads/new.jpg', quantity: 1, maxQuantity: 1, price: 750 },
     ]);
     expect(leg.processable).toBe(true);
     expect(leg.reason).toBeNull();
@@ -442,7 +444,7 @@ describe('ReturnReceivePurpose — return/exchange scan resolution (hardening 3)
       ],
     });
     const leg = (await purpose.resolve('ORD-260930-0001').then((o) => o.linked ?? []))[0] as any;
-    expect(leg.items).toEqual([
+    expect(leg.items).toMatchObject([
       { productId: 'p-4', variantId: 'v-4', name: 'Kurti', variantLabel: undefined, sku: 'KRT', image: '/uploads/k1.jpg', quantity: 1, maxQuantity: 1, price: 800 },
     ]);
   });

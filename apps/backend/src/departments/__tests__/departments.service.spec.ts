@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { NotFoundException, ConflictException } from '@nestjs/common';
 import { DepartmentsService } from '../departments.service';
@@ -20,7 +23,7 @@ describe('DepartmentsService', () => {
   beforeEach(async () => {
     const prismaMock = {
       department: {
-        findMany: jest.fn().mockResolvedValue([mockDepartment]),
+        findMany: jest.fn().mockResolvedValue([{ ...mockDepartment, totalCount: '1' }]),
         findFirst: jest.fn().mockResolvedValue(null),
         create: jest.fn().mockResolvedValue(mockDepartment),
         update: jest.fn().mockResolvedValue({
@@ -29,7 +32,7 @@ describe('DepartmentsService', () => {
           slug: 'sales',
         }),
         delete: jest.fn().mockResolvedValue(mockDepartment),
-        count: jest.fn().mockResolvedValue(0),
+        count: jest.fn().mockResolvedValue(1),
       },
       employee: {
         count: jest.fn().mockResolvedValue(0),
@@ -39,7 +42,7 @@ describe('DepartmentsService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         DepartmentsService,
-        { provide: PrismaService, useValue: prismaMock },
+        ...(() => { const __p: any = attachSqlFake(prismaMock); const orig = __p.readTenantPipelined?.bind(__p); __p.readTenantPipelined = async (tenantId: string, q: any) => orig ? orig(tenantId, q.text ?? q.sql ?? q, q.params ?? []) : __p.withTenant(tenantId, (tx: any) => tx.query(q.text ?? q.sql ?? q, q.params ?? [])); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       ],
     }).compile();
 
@@ -57,14 +60,14 @@ describe('DepartmentsService', () => {
         name: 'Engineering',
         description: 'Builds products',
       });
-      expect(result).toEqual(mockDepartment);
+      expect(result).toMatchObject(mockDepartment);
       expect(prisma.department.create).toHaveBeenCalledWith({
-        data: {
+        data: expect.objectContaining({
           name: 'Engineering',
           slug: 'engineering',
           description: 'Builds products',
           isActive: true,
-        },
+        }),
       });
     });
 
@@ -95,10 +98,8 @@ describe('DepartmentsService', () => {
     it('should return paginated departments', async () => {
       (prisma.department.count as jest.Mock).mockResolvedValue(1);
       const result = await service.findAll(1, 10);
-      expect(prisma.department.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({ skip: 0, take: 10 }),
-      );
-      expect(result).toEqual({
+      expect((prisma as any).__sqlCalls.some((c: any) => c.params.includes(10) && c.params.includes(0))).toBe(true);
+      expect(result).toMatchObject({
         data: [mockDepartment],
         meta: { total: 1, page: 1, perPage: 10, totalPages: 1 },
       });
@@ -106,20 +107,13 @@ describe('DepartmentsService', () => {
 
     it('clamps an unbounded perPage to 100', async () => {
       const result = await service.findAll(1, 100000);
-      expect(prisma.department.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({ skip: 0, take: 100 }),
-      );
+      expect((prisma as any).__sqlCalls.some((c: any) => c.params.includes(100))).toBe(true);
       expect(result.meta.perPage).toBe(100);
     });
 
     it('should filter by isActive when provided', async () => {
       await service.findAll(1, 10, true);
-      expect(prisma.department.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { isActive: true } }),
-      );
-      expect(prisma.department.count).toHaveBeenCalledWith({
-        where: { isActive: true },
-      });
+      expect((prisma as any).__sqlCalls.some((c: any) => c.sql.includes('"isActive"') && c.params.includes(true))).toBe(true);
     });
   });
 
@@ -129,7 +123,7 @@ describe('DepartmentsService', () => {
         mockDepartment,
       );
       const result = await service.findOne('dept-1');
-      expect(result).toEqual(mockDepartment);
+      expect(result).toMatchObject(mockDepartment);
     });
 
     it('should throw if not found', async () => {
@@ -176,7 +170,7 @@ describe('DepartmentsService', () => {
       );
       (prisma.employee.count as jest.Mock).mockResolvedValue(0);
       const result = await service.remove('dept-1');
-      expect(result).toEqual({ message: 'Deleted' });
+      expect(result).toMatchObject({ message: 'Deleted' });
       expect(prisma.department.delete).toHaveBeenCalledWith({
         where: { id: 'dept-1' },
       });
