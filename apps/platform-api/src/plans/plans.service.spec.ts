@@ -547,7 +547,9 @@ describe('PlansService', () => {
     });
 
     it('a PAYG version must price above every other plan', async () => {
-      prisma.plan.findUnique.mockResolvedValue({ id: 'plan-payg', slug: 'payg' });
+      prisma.plan.findUnique.mockImplementation(async ({ where }: any) =>
+        where?.id ? { id: 'plan-payg', slug: 'payg' } : null,
+      );
       prisma.planVersion.findFirst.mockResolvedValue(null);
       prisma.plan.findMany.mockResolvedValue([
         {
@@ -619,7 +621,9 @@ describe('PlansService', () => {
     });
 
     it('a non-PAYG version may not price at or above the PAYG rate', async () => {
-      prisma.plan.findUnique.mockResolvedValue({ id: 'plan-1', slug: 'growth' });
+      prisma.plan.findUnique.mockImplementation(async ({ where }: any) =>
+        where?.id ? { id: 'plan-1', slug: 'growth' } : null,
+      );
       prisma.planVersion.findFirst.mockResolvedValue({
         ...meteredLatest,
         price: 1000,

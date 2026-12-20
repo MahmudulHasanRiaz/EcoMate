@@ -199,16 +199,11 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
         row[alias] =
           row.latestPricing ??
           (Array.isArray(row.versions) ? row.versions[0]?.pricing : undefined) ??
-          (row.latestPricing_metering_ratePerUnit !== undefined
-            ? {
-                metering: {
-                  metric: row.latestPricing_metering_metric,
-                  included: row.latestPricing_metering_included,
-                  ratePerUnit: row.latestPricing_metering_ratePerUnit,
-                  minimumMonthly: row.latestPricing_metering_minimumMonthly,
-                },
-              }
-            : null);
+          (row.latestPricing_metering?.ratePerUnit !== undefined
+            ? { metering: row.latestPricing_metering }
+            : row.metering?.ratePerUnit !== undefined
+              ? { metering: row.metering }
+              : null);
         continue;
       }
       if (alias === 'spv_features' && row.subscription_planVersion_features !== undefined) {
