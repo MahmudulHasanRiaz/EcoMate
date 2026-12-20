@@ -210,6 +210,18 @@ export function makeSqlDatabase(prisma: any): any {
     let m: RegExpExecArray | null;
     while ((m = aliasRe.exec(sql))) {
       const [, col, cast, alias] = m;
+      if (alias.includes('__')) {
+        // Join alias entity__id must come from the nested relation
+        // row (salesChannelEntity__id), never the parent id column.
+        if (row[alias] === undefined) {
+          const rest = alias.split('__')[1];
+          const hit = Object.keys(row).find(
+            (k) => k.endsWith(`__${rest}`) && row[k] !== undefined,
+          );
+          if (hit) row[alias] = row[hit];
+        }
+        continue;
+      }
       if (row[alias] === undefined && row[col] !== undefined) row[alias] = row[col];
       if (cast && row[alias] !== undefined && row[alias] !== null) {
         const v = row[alias];
@@ -322,6 +334,9 @@ export function makeSqlDatabase(prisma: any): any {
     // OR groups: (a = $1 OR b = $2) is any-match, not sequential AND.
     const orCols = new Set<string>();
     for (const group of sql.matchAll(/\(([^()]*\bOR\b[^()]*)\)/gi)) {
+      // ($n IS NULL OR col = $n) with null param is always true.
+      const nullGuard = group[1].match(/\$(\d+)::[A-Za-z_]+\s+IS\s+NULL/i);
+      if (nullGuard && params[Number(nullGuard[1]) - 1] == null) continue;
       const eqs = [...group[1].matchAll(/"?([A-Za-z_][A-Za-z0-9_]*)"?\s*=\s*\$(\d+)/g)]
         .map((m) => [m[1], params[Number(m[2]) - 1]] as [string, any]);
       if (!eqs.length) continue;
@@ -527,7 +542,9 @@ export function makeSqlDatabase(prisma: any): any {
             ...sql.matchAll(/"?([A-Za-z_][A-Za-z0-9_]*)"?\s*(?:::text)?\s*(?:,|FROM\b)/gi),
           ].map((x) => x[1]).filter((c) => !/^(SELECT|FROM)$/i.test(c));
           let best = 0;
-          const scored = pool.map((r) => {
+          const scored = pool
+            .filter((r) => r.__poolKey !== undefined)
+            .map((r) => {
             const score = projected.filter((c) => r[c] !== undefined).length;
             if (score > best) best = score;
             return { r, score };
@@ -573,7 +590,11 @@ export function makeSqlDatabase(prisma: any): any {
     // Presence booleans: AS "hasAccessToken" etc.
     for (const alias of aliases) {
       if (/^has[A-Z]/.test(alias)) {
-        const field = alias.charAt(3).toLowerCase() + alias.slice(4);
+        const expr = sql.match(
+          new RegExp(`"?([A-Za-z_][A-Za-z0-9_]*)"?\\s+IS NOT NULL[^)]*\\)\\s+AS\\s+"?${alias}"?`, 'i'),
+        );
+        const field =
+          expr?.[1] ?? alias.charAt(3).toLowerCase() + alias.slice(4);
         for (const row of rows) {
           if (row[alias] === undefined)
             row[alias] = row[field] !== undefined && row[field] !== null && row[field] !== '';

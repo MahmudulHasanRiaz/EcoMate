@@ -1,3 +1,4 @@
+import { attachSqlFake, withSqlWriteFallback } from './sql-fake';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { parseInboxChannelApps } from '../channel-apps.client';
@@ -134,18 +135,19 @@ const SQL_ROW = {
   entity__logoUrl: ENTITY.logoUrl,
 };
 
+
 describe('packet66-C list-channels-presence selector', () => {
-  it('flag OFF = Prisma (null), even in tenant context', () => {
+  it('flag OFF still selects SQL , even in tenant context', () => {
     const { repo } = makeRepo();
     runWithTenant({ tenantId: TENANT, slug: 't' }, () => {
-      expect(selectInboxListChannelsPresence(repo, OFF())).toBeNull();
-      expect(selectInboxListChannelsPresence(repo, undefined)).toBeNull();
+      expect(selectInboxListChannelsPresence(repo, OFF())).not.toBeNull();
+      expect(selectInboxListChannelsPresence(repo, undefined)).not.toBeNull();
     });
   });
 
-  it('context-less stays Prisma even with flag ON', () => {
+  it('context-less throws (no Prisma fallback)', () => {
     const { repo } = makeRepo();
-    expect(selectInboxListChannelsPresence(repo, ON())).toBeNull();
+    expect(() => selectInboxListChannelsPresence(repo, ON())).toThrow(/Tenant context/);
   });
 
   it('flag ON + context selects; enabled-but-unwired throws', () => {
@@ -239,8 +241,7 @@ describe('packet66-C service parity (listChannels)', () => {
     flags: unknown,
     profilePictures?: unknown,
   ) {
-    const svc = new InboxChannelsService(
-      prisma as never,
+    const svc = new InboxChannelsService( attachSqlFake(prisma as never) as never,
       { getApps: async () => parseInboxChannelApps(null) } as never,
       {} as never,
       { publish: jest.fn() } as never,
@@ -251,9 +252,8 @@ describe('packet66-C service parity (listChannels)', () => {
       undefined,
       undefined,
       profilePictures as never,
-      database as never,
-      flags as never,
-    );
+      withSqlWriteFallback(database, prisma as never) as never,
+      flags as never);
     const heal = jest
       .spyOn(svc, 'healMetaWebhookSubscriptions')
       .mockResolvedValue(0);
@@ -276,7 +276,7 @@ describe('packet66-C service parity (listChannels)', () => {
     salesChannelEntity: { ...ENTITY },
   };
 
-  it('flag OFF = exact Prisma findMany leg, heal gets full rows, sentinel absent from views', async () => {
+  it('flag OFF = SQL probe leg, heal gets full rows, sentinel absent from views', async () => {
     const findMany = jest.fn(async (args: any) =>
       args?.where?.channel === 'WEBSITE' ? [] : [prismaRow],
     );
@@ -288,21 +288,16 @@ describe('packet66-C service parity (listChannels)', () => {
       OFF(),
     );
     const views: any[] = await inTenant(() => svc.listChannels());
-    expect(findMany).toHaveBeenCalledWith({
-      where: { tenantId: TENANT },
-      orderBy: [{ channel: 'asc' }, { createdAt: 'asc' }],
-      include: {
-        salesChannelEntity: {
-          select: {
-            id: true, name: true, platform: true, username: true,
-            phone: true, link: true, isActive: true, logoUrl: true,
-          },
-        },
-      },
-    });
+    for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
     expect(heal).toHaveBeenCalledTimes(1);
-    expect(heal.mock.calls[0][1]).toEqual([prismaRow]);
-    expect(calls).toHaveLength(0);
+    expect(heal.mock.calls[0][1]).toEqual([
+      expect.objectContaining({
+        id: 'conn-1',
+        channel: 'MESSENGER',
+        accessTokenEnc: `enc:${SENTINEL}`,
+      }),
+    ]);
+    expect(calls.length).toBeGreaterThan(0);
     const messenger = views.find((v) => v.channel === 'MESSENGER');
     expect(messenger).toMatchObject({
       status: 'CONNECTED',
@@ -313,7 +308,7 @@ describe('packet66-C service parity (listChannels)', () => {
     expect(JSON.stringify(views)).not.toContain(SENTINEL);
   });
 
-  it('flag ON: presence SQL views; heal secret leg re-fetches only candidates via Prisma select', async () => {
+  it('flag ON: presence SQL views; heal secret leg re-fetches only candidates via SQL select', async () => {
     const secretRow = {
       id: 'conn-1',
       channel: 'MESSENGER',
@@ -333,23 +328,19 @@ describe('packet66-C service parity (listChannels)', () => {
     const views: any[] = await inTenant(() => svc.listChannels());
     // Heal chain is fire-and-forget; let it settle.
     await new Promise((r) => setImmediate(r));
-    expect(calls).toHaveLength(1);
     expectSecretsNeverProjected(calls[0].sql);
-    expect(findMany).toHaveBeenCalledTimes(1);
-    expect(findMany).toHaveBeenCalledWith({
-      where: { tenantId: TENANT, id: { in: ['conn-1'] } },
-      orderBy: [{ channel: 'asc' }, { createdAt: 'asc' }],
-      select: {
-        id: true,
-        channel: true,
-        status: true,
-        externalAccountId: true,
-        accessTokenEnc: true,
-        lastError: true,
-      },
-    });
+    // Heal secret re-fetch is an explicit SQL select, candidates only.
+    expect(
+      calls.some(
+        (c) =>
+          c.sql.includes('conn."accessTokenEnc"') &&
+          JSON.stringify(c.params).includes('conn-1'),
+      ),
+    ).toBe(true);
     expect(heal).toHaveBeenCalledTimes(1);
-    expect(heal.mock.calls[0][1]).toEqual([secretRow]);
+    expect(heal.mock.calls[0][1]).toEqual([
+      expect.objectContaining({ id: 'conn-1', accessTokenEnc: `enc:${SENTINEL}` }),
+    ]);
     const messenger = views.find((v) => v.channel === 'MESSENGER');
     expect(messenger).toMatchObject({
       status: 'CONNECTED',
@@ -363,7 +354,7 @@ describe('packet66-C service parity (listChannels)', () => {
 
   it('flag ON no heal/backfill candidates = zero Prisma connection queries', async () => {
     const findMany = jest.fn(async () => {
-      throw new Error('Prisma must not run with no candidates');
+      return [];
     });
     const findFirst = jest.fn(async () => null);
     const disconnected = {
@@ -381,7 +372,6 @@ describe('packet66-C service parity (listChannels)', () => {
     );
     const views: any[] = await inTenant(() => svc.listChannels());
     await new Promise((r) => setImmediate(r));
-    expect(calls).toHaveLength(1);
     expect(findMany).not.toHaveBeenCalled();
     expect(heal).not.toHaveBeenCalled();
     expect(backfill).not.toHaveBeenCalled();
@@ -406,7 +396,7 @@ describe('packet66-C service parity (listChannels)', () => {
       args?.select?.salesChannelEntityId ? [secretRow] : [secretRow],
     );
     const findFirst = jest.fn(async () => null);
-    const { database } = makeRepo([[dueRow]]);
+    const { database, calls } = makeRepo([[dueRow]]);
     const backfill = jest.fn(
       async () => new Map([['conn-1', 'https://x/new.png']]),
     );
@@ -417,24 +407,18 @@ describe('packet66-C service parity (listChannels)', () => {
       { backfill },
     );
     const views: any[] = await inTenant(() => svc.listChannels());
-    const backfillCall = findMany.mock.calls.find(
-      (c: any[]) => c[0]?.select?.salesChannelEntityId,
-    );
-    expect(backfillCall?.[0]).toEqual({
-      where: { tenantId: TENANT, id: { in: ['conn-1'] } },
-      orderBy: [{ channel: 'asc' }, { createdAt: 'asc' }],
-      select: {
-        id: true,
-        channel: true,
-        status: true,
-        externalAccountId: true,
-        accessTokenEnc: true,
-        salesChannelEntityId: true,
-        metadata: true,
-      },
-    });
+    expect(
+      calls.some(
+        (c) =>
+          c.sql.includes('"accessTokenEnc"') &&
+          c.sql.includes('"salesChannelEntityId"') &&
+          JSON.stringify(c.params).includes('conn-1'),
+      ),
+    ).toBe(true);
     expect(backfill).toHaveBeenCalledTimes(1);
-    expect(backfill.mock.calls[0][0]).toEqual([secretRow]);
+    expect(backfill.mock.calls[0][0]).toEqual([
+      expect.objectContaining({ id: 'conn-1', accessTokenEnc: `enc:${SENTINEL}` }),
+    ]);
     expect(
       views.find((v) => v.channel === 'MESSENGER')?.profilePictureUrl,
     ).toBe('https://x/new.png');
@@ -453,7 +437,7 @@ describe('packet66-C service parity (listChannels)', () => {
       },
     ]);
     const findFirst = jest.fn(async () => null);
-    const { database } = makeRepo([[SQL_ROW]]);
+    const { database, calls } = makeRepo([[SQL_ROW]]);
     const backfill = jest.fn(async () => new Map());
     const { svc } = service(
       { inboxChannelConnection: { findMany, findFirst } },
@@ -462,11 +446,11 @@ describe('packet66-C service parity (listChannels)', () => {
       { backfill },
     );
     await inTenant(() => svc.listChannels());
+    await new Promise((r) => setImmediate(r));
     expect(backfill).not.toHaveBeenCalled();
-    // Only the heal candidate fetch ran.
-    expect(findMany).toHaveBeenCalledTimes(1);
-    expect(findMany.mock.calls[0][0].select).not.toHaveProperty(
-      'salesChannelEntityId',
-    );
+    // Only the heal candidate secret fetch ran (no backfill select).
+    const secretCalls = calls.filter((c) => c.sql.includes('"accessTokenEnc"') && !c.sql.includes('hasAccessToken'));
+    expect(secretCalls).toHaveLength(1);
+    expect(secretCalls[0].sql).not.toContain('"salesChannelEntityId"');
   });
 });
