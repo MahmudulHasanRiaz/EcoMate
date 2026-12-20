@@ -1,7 +1,7 @@
 import { courierLabel, formatCollectedAt } from './dispatch-cancel-eligibility';
 import type { DispatchCancelPlan } from './dispatch-cancel.service';
 import type { DatabaseService } from '../database/database.service';
-import type { ClosureFlagsService, ClosureKey } from '../database/flags';
+import type { ClosureFlagsService } from '../database/flags';
 import { getTenantContext } from '../tenancy/tenant-context';
 import { money, type MoneyValue } from '../common/finance/money';
 import { CLOSED_DISPATCH_STATUSES } from './dispatch-cancel-eligibility';
@@ -219,11 +219,11 @@ function selectDispatchCancel(
   key: string,
   flags: ClosureFlagsService | undefined,
   repository: DispatchCancelDrizzleRepository | undefined,
-): { repository: DispatchCancelDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: DispatchCancelDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!tenantId) return null; // context-less: pinned Prisma leg
-  if (!flags.isClosureEnabled(key as ClosureKey, tenantId)) return null;
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path'); // context-less: pinned Prisma leg
+  
   if (!repository) {
     throw new Error(
       `Closure "${key}" is enabled but DatabaseService is not wired ` +

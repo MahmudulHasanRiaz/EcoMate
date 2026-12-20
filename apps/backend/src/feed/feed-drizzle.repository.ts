@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import type { DatabaseService } from '../database/database.service';
-import type { ClosureFlagsService, ClosureKey } from '../database/flags';
+import type { ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 
 /**
@@ -76,11 +76,10 @@ export function selectFeedWrites(
   flags: ClosureFlagsService | undefined,
   repository: FeedDrizzleRepository | undefined,
   tenantHint?: string,
-): { repository: FeedDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: FeedDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId ?? tenantHint;
-  if (!flags.isClosureEnabled('feed.writes' as ClosureKey, tenantId))
-    return null;
+  
   if (!repository)
     throw new Error(
       'Closure "feed.writes" is enabled but DatabaseService is not wired into FeedModule; refusing to silently fall back to Prisma',

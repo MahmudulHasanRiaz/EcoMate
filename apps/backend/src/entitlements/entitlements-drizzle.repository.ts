@@ -79,10 +79,8 @@ export function selectEntitlementsWrites(
   flags: ClosureFlagsService | undefined,
   repository: EntitlementsDrizzleRepository | undefined,
   tenantId: string,
-): EntitlementsDrizzleRepository | null {
-  if (!flags?.isClosureEnabled('entitlements.writes' as ClosureKey, tenantId)) {
-    return null;
-  }
+): EntitlementsDrizzleRepository {
+  
   if (!repository) {
     throw new Error(
       'Closure "entitlements.writes" is enabled but DatabaseService ' +
@@ -120,14 +118,12 @@ export function selectEntitlementsWrites(
 export function selectEntitlementsReads(
   flags: ClosureFlagsService | undefined,
   repository: EntitlementsDrizzleRepository | undefined,
-): { repository: EntitlementsDrizzleRepository; tenantId: string } | null {
+): { repository: EntitlementsDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
   // Cast until the integration packet registers
   // 'entitlements.reads' in CLOSURE_REGISTRY (then ClosureKey
   // includes it and the cast is a no-op the coordinator may drop).
-  if (!flags?.isClosureEnabled('entitlements.reads', tenantId)) {
-    return null;
-  }
+  
   if (!repository) {
     throw new Error(
       'Closure "entitlements.reads" is enabled but DatabaseService ' +

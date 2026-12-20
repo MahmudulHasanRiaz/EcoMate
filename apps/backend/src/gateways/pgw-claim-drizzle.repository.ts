@@ -117,12 +117,10 @@ export type SettleOutcome =
 export function gatewaysDrizzlePgwClaim(
   flags: ClosureFlagsService | undefined,
   repository: PgwClaimDrizzleRepository | undefined,
-): { repository: PgwClaimDrizzleRepository; tenantId: string } | null {
+): { repository: PgwClaimDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
-  if (!tenantId) return null;
-  if (!flags?.isClosureEnabled(GATEWAYS_PGW_CLAIM_CLOSURE, tenantId)) {
-    return null;
-  }
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!repository) {
     throw new Error(
       'Closure "gateways.pgw-claim" is enabled but DatabaseService is ' +

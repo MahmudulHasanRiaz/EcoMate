@@ -6,7 +6,7 @@ import {
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import type { DatabaseService } from '../database/database.service';
-import type { ClosureFlagsService, ClosureKey } from '../database/flags';
+import type { ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import {
   deriveRecognition,
@@ -110,10 +110,10 @@ function selectOwning(
   key: 'dispatch.create' | 'dispatch.update-status',
   flags: ClosureFlagsService | undefined,
   repository: DispatchOwningDrizzleRepository | undefined,
-): { repository: DispatchOwningDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: DispatchOwningDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags.isClosureEnabled(key as ClosureKey, tenantId)) return null;
+  
   if (!repository) {
     throw new Error(
       `Closure "${key}" is enabled but DatabaseService is not wired ` +

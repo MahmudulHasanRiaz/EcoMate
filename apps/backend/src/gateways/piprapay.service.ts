@@ -48,11 +48,7 @@ export class PipraPayService {
 
   private async getCredentials() {
     const selected = this.drizzle();
-    const config: any = selected
-      ? await selected.repository.gatewayConfig(selected.tenantId, 'piprapay')
-      : await this.prisma.paymentGateway.findFirst({
-          where: { code: 'piprapay' },
-        });
+    const config: any = (await selected.repository.gatewayConfig(selected.tenantId, 'piprapay'));
     if (!config || !config.enabled)
       throw new BadRequestException('PipraPay is not enabled');
     if (!isPipraPayConfigured(config.credentials))

@@ -11,7 +11,7 @@ import {
 import { FeedService } from './feed.service';
 import { Roles } from '../common/decorators/roles.decorator';
 import { Public } from '../common/decorators/public.decorator';
-import { CurrentUser } from '../common/decorators/current-user.decorator';
+
 import { RequiresFeature } from '@ecomate/feature-flags';
 import { CreateFeedConfigDto, UpdateFeedConfigDto } from './dto/feed.dto';
 import type { FastifyReply } from 'fastify';

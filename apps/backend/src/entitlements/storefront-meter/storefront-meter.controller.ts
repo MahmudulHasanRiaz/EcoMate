@@ -1,12 +1,4 @@
-import {
-  BadRequestException,
-  Body,
-  Controller,
-  Post,
-  Req,
-  UnauthorizedException,
-  UseGuards,
-} from '@nestjs/common';
+import { BadRequestException, Body, Controller, Post, Req, UnauthorizedException } from '@nestjs/common';
 import { Public } from '../../common/decorators/public.decorator';
 import { isInternalRequest } from '../../common/rate-limit/internal-request';
 import { SkipSubscription } from '../../tenancy/skip-subscription.decorator';

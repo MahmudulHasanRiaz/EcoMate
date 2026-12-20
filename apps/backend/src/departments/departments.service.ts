@@ -72,11 +72,9 @@ export class DepartmentsService {
   private drizzleRead(): {
     repository: DepartmentsDrizzleRepository;
     tenantId: string;
-  } | null {
+  } {
     const tenantId = getTenantContext()?.tenantId;
-    if (!this.flags?.isClosureEnabled('departments.reads', tenantId)) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "departments.reads" is enabled but DatabaseService ' +
@@ -101,14 +99,10 @@ export class DepartmentsService {
   private drizzleWrite(): {
     repository: DepartmentsDrizzleRepository;
     tenantId: string;
-  } | null {
-    if (!this.flags) return null;
+  } {
+    
     const tenantId = getTenantContext()?.tenantId;
-    if (
-      !this.flags.isClosureEnabled('departments.writes' as ClosureKey, tenantId)
-    ) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "departments.writes" is enabled but DatabaseService ' +
@@ -128,24 +122,7 @@ export class DepartmentsService {
    * shadow is unwired/OFF (shipped state), no Drizzle repository is
    * wired, or there is no tenant context to scope the shadow read.
    */
-  private shadowRead<T>(
-    prisma: () => Promise<T>,
-    drizzle: (
-      repository: DepartmentsDrizzleRepository,
-      tenantId: string,
-    ) => Promise<T>,
-  ): Promise<T> | null {
-    if (!this.shadow?.anyEnabled || !this.drizzleReads) return null;
-    const tenantId = getTenantContext()?.tenantId;
-    if (!tenantId) return null;
-    const repository = this.drizzleReads;
-    return this.shadow.runRead({
-      key: 'departments.reads',
-      tenantId,
-      prisma,
-      drizzle: () => drizzle(repository, tenantId),
-    });
-  }
+  
 
   private slugify(name: string) {
     return name.toLowerCase().replace(/\s+/g, '-');
@@ -157,34 +134,13 @@ export class DepartmentsService {
     const drizzle = this.drizzleRead();
     let data: unknown[];
     let total: number;
-    if (drizzle) {
+    {
       ({ data, total } = await drizzle.repository.findAll(
         drizzle.tenantId,
         page,
         perPage,
         isActive,
       ));
-    } else {
-      const where: any = {};
-      if (isActive !== undefined) where.isActive = isActive;
-      const prismaRead = async (): Promise<{
-        data: unknown[];
-        total: number;
-      }> => {
-        const [rows, count] = await Promise.all([
-          this.prisma.department.findMany({
-            where,
-            skip: (page - 1) * perPage,
-            take: perPage,
-            orderBy: { createdAt: 'desc' },
-          }),
-          this.prisma.department.count({ where }),
-        ]);
-        return { data: rows, total: count };
-      };
-      ({ data, total } = await (this.shadowRead(prismaRead, (repo, tenantId) =>
-        repo.findAll(tenantId, page, perPage, isActive),
-      ) ?? prismaRead()));
     }
 
     return {
@@ -195,22 +151,15 @@ export class DepartmentsService {
 
   async findOne(id: string) {
     const drizzle = this.drizzleRead();
-    const prismaRead = () =>
-      this.prisma.department.findFirst({
-        where: { id },
-      });
-    const department = drizzle
-      ? await drizzle.repository.findOne(drizzle.tenantId, id)
-      : await (this.shadowRead(prismaRead, (repo, tenantId) =>
-          repo.findOne(tenantId, id),
-        ) ?? prismaRead());
+    
+    const department = (await drizzle.repository.findOne(drizzle.tenantId, id));
     if (!department) throw new NotFoundException('Department not found');
     return department;
   }
 
   async create(dto: CreateDepartmentDto) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       try {
         return await drizzle.repository.create(drizzle.tenantId, {
           name: dto.name,
@@ -225,35 +174,11 @@ export class DepartmentsService {
         throw err;
       }
     }
-    const existing = await this.prisma.department.findFirst({
-      where: { name: dto.name },
-    });
-    if (existing)
-      throw new ConflictException('Department name already exists');
-
-    try {
-      return await this.prisma.department.create({
-        data: {
-          name: dto.name,
-          slug: this.slugify(dto.name),
-          description: dto.description,
-          isActive: dto.isActive ?? true,
-        },
-      });
-    } catch (err) {
-      // Race + slug-collision guard: names differing only in case share a
-      // slug, and concurrent creates can both pass the pre-check — P2002 on
-      // name/slug surfaces as a friendly 409.
-      if ((err as { code?: string } | null)?.code === 'P2002') {
-        throw new ConflictException('Department name already exists');
-      }
-      throw err;
-    }
   }
 
   async update(id: string, dto: UpdateDepartmentDto) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       try {
         return await drizzle.repository.update(drizzle.tenantId, id, {
           ...(dto.name !== undefined ? { name: dto.name } : {}),
@@ -274,37 +199,11 @@ export class DepartmentsService {
         throw err;
       }
     }
-    await this.findOne(id);
-
-    if (dto.name) {
-      const existing = await this.prisma.department.findFirst({
-        where: { name: dto.name },
-      });
-      if (existing && existing.id !== id)
-        throw new ConflictException('Department name already exists');
-    }
-
-    const data: any = { ...dto };
-    if (dto.name) {
-      data.slug = this.slugify(dto.name);
-    }
-
-    try {
-      return await this.prisma.department.update({
-        where: { id },
-        data,
-      });
-    } catch (err) {
-      if ((err as { code?: string } | null)?.code === 'P2002') {
-        throw new ConflictException('Department name already exists');
-      }
-      throw err;
-    }
   }
 
   async remove(id: string) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       try {
         await drizzle.repository.remove(drizzle.tenantId, id);
       } catch (err) {
@@ -315,15 +214,5 @@ export class DepartmentsService {
       }
       return { message: 'Deleted' };
     }
-    await this.findOne(id);
-
-    const employeeCount = await this.prisma.employee.count({
-      where: { departmentId: id },
-    });
-    if (employeeCount > 0)
-      throw new ConflictException('Department is assigned to employees');
-
-    await this.prisma.department.delete({ where: { id } });
-    return { message: 'Deleted' };
   }
 }

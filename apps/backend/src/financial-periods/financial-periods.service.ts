@@ -16,11 +16,7 @@ import {
   type ClosureFlagsService,
   type ClosureKey,
 } from '../database/flags';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { FinancialPeriodsDrizzleRepository } from './financial-periods-drizzle.repository';
 
@@ -76,11 +72,9 @@ export class FinancialPeriodsService {
   private drizzleRead(): {
     repository: FinancialPeriodsDrizzleRepository;
     tenantId: string;
-  } | null {
+  } {
     const tenantId = getTenantContext()?.tenantId;
-    if (!this.flags?.isClosureEnabled('financial-periods.reads', tenantId)) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "financial-periods.reads" is enabled but ' +
@@ -108,17 +102,10 @@ export class FinancialPeriodsService {
   private drizzleWrite(): {
     repository: FinancialPeriodsDrizzleRepository;
     tenantId: string;
-  } | null {
-    if (!this.flags) return null;
+  } {
+    
     const tenantId = getTenantContext()?.tenantId;
-    if (
-      !this.flags.isClosureEnabled(
-        'financial-periods.writes' as ClosureKey,
-        tenantId,
-      )
-    ) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "financial-periods.writes" is enabled but ' +
@@ -135,66 +122,24 @@ export class FinancialPeriodsService {
     }
 
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       return drizzle.repository.createPeriod(drizzle.tenantId, dto);
     }
-
-    return this.prisma.$transaction(async (tx) => {
-      const overlapping = await tx.financialPeriod.findFirst({
-        where: {
-          startDate: { lte: dto.endDate },
-          endDate: { gte: dto.startDate },
-        },
-      });
-
-      if (overlapping) {
-        throw new ConflictException(
-          'A financial period already exists for this date range',
-        );
-      }
-
-      return tx.financialPeriod.create({ data: dto });
-    });
   }
 
   async findAll() {
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.listPeriods(drizzle.tenantId);
     }
-    // Packet48-G shadow dual-read; period writes/close/open excluded.
-    const prismaRead = () =>
-      this.prisma.financialPeriod.findMany({
-        orderBy: { startDate: 'desc' },
-      });
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'financial-periods.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId ? () => repo.listPeriods(tenantId) : null,
-      ) ?? prismaRead()
-    );
   }
 
   async findOne(id: string) {
     const drizzle = this.drizzleRead();
-    const prismaRead = () =>
-      this.prisma.financialPeriod.findFirst({ where: { id } });
+    
     const repo = this.drizzleReads;
     const tenantId = getTenantContext()?.tenantId;
-    const period = drizzle
-      ? await drizzle.repository.findPeriod(drizzle.tenantId, id)
-      : await (shadowReadOrNull(
-          this.shadow,
-          'financial-periods.reads',
-          tenantId,
-          prismaRead,
-          repo && tenantId ? () => repo.findPeriod(tenantId, id) : null,
-        ) ?? prismaRead());
+    const period = (await drizzle.repository.findPeriod(drizzle.tenantId, id));
 
     if (!period) {
       throw new NotFoundException(`Financial period with ID ${id} not found`);
@@ -205,62 +150,16 @@ export class FinancialPeriodsService {
 
   async closePeriod(id: string) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       return drizzle.repository.closePeriod(drizzle.tenantId, id);
     }
-    return this.prisma.$transaction(async (tx) => {
-      const period = await tx.financialPeriod.findFirst({
-        where: { id },
-      });
-
-      if (!period) {
-        throw new NotFoundException(`Financial period with ID ${id} not found`);
-      }
-
-      if (period.isClosed) {
-        throw new BadRequestException('Financial period is already closed');
-      }
-
-      const entryCount = await tx.journalEntry.count({
-        where: { periodId: id },
-      });
-
-      if (entryCount === 0) {
-        throw new BadRequestException(
-          'Cannot close a financial period with no journal entries',
-        );
-      }
-
-      return tx.financialPeriod.update({
-        where: { id },
-        data: { isClosed: true },
-      });
-    });
   }
 
   async openPeriod(id: string) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       return drizzle.repository.openPeriod(drizzle.tenantId, id);
     }
-    return this.prisma.$transaction(async (tx) => {
-      const period = await tx.financialPeriod.findFirst({
-        where: { id },
-      });
-
-      if (!period) {
-        throw new NotFoundException(`Financial period with ID ${id} not found`);
-      }
-
-      if (!period.isClosed) {
-        throw new BadRequestException('Financial period is already open');
-      }
-
-      return tx.financialPeriod.update({
-        where: { id },
-        data: { isClosed: false },
-      });
-    });
   }
 
   /**
@@ -333,13 +232,9 @@ export class FinancialPeriodsService {
 
   private findCoveringPeriod(date: Date): Promise<FinancialPeriod | null> {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       return drizzle.repository.findCoveringPeriod(drizzle.tenantId, date);
     }
-    return this.prisma.financialPeriod.findFirst({
-      where: { startDate: { lte: date }, endDate: { gte: date } },
-      orderBy: { startDate: 'desc' },
-    });
   }
 
   private isUniqueViolation(err: unknown): boolean {

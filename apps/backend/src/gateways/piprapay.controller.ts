@@ -66,7 +66,7 @@ export class PipraPayController {
   ) {
     await assertGatewayUsableOnSurface(this.prisma, 'piprapay', 'storefront');
     const selected = this.drizzle();
-    if (selected) {
+    {
       const reserved = await selected.repository.reservePayment(
         selected.tenantId,
         { orderId: dto.orderId, gatewayCode: 'piprapay' },
@@ -90,35 +90,6 @@ export class PipraPayController {
         selected,
       );
     }
-    const paymentRecord = await this.prisma.$transaction(async (tx) => {
-      await tx.$queryRawUnsafe('SELECT id FROM "Order" WHERE id = $1 FOR UPDATE', dto.orderId);
-      const order = await tx.order.findFirst({
-        where: { id: dto.orderId },
-        select: {
-          id: true, total: true, viewToken: true, customerId: true,
-          guestName: true, guestPhone: true, customerEmail: true,
-          customerFirstName: true, customerLastName: true, customerPhone: true,
-          payments: { select: { amount: true, status: true } },
-        },
-      });
-      if (!order) throw new NotFoundException('Order not found');
-      const ownsOrder = user?.userId && order.customerId === user.userId;
-      const hasValidToken = dto.token && order.viewToken === dto.token;
-      if (!ownsOrder && !hasValidToken) throw new NotFoundException('Order not found');
-      const email = (dto.email || order.customerEmail || '').trim();
-      if (!email) throw new BadRequestException('Email is required for PipraPay payment');
-      const totalPaidOrPending = order.payments
-        .filter((p) => p.status === PaymentStatus.PAID || p.status === PaymentStatus.PENDING)
-        .reduce((sum, p) => sum + Number(p.amount), 0);
-      const outstanding = Number(order.total) - totalPaidOrPending;
-      if (outstanding <= 0) throw new BadRequestException('Order is already fully paid');
-      const payment = await tx.payment.create({
-        data: { orderId: order.id, gatewayCode: 'piprapay', amount: outstanding, status: PaymentStatus.PENDING },
-      });
-      return { payment, order, email };
-    });
-
-    return this.createWithReservation(paymentRecord as any, null);
   }
 
   private async createWithReservation(
@@ -177,7 +148,7 @@ export class PipraPayController {
     let result: { orderId: string; viewToken: string | null } | null = null;
     let paidPaymentId: string | null = null;
     const selected = this.drizzle();
-    if (selected) {
+    {
       const settled = await selected.repository.settleClaim(
         selected.tenantId,
         { providerPaymentId: ppId, finalGatewayCode: 'piprapay' },
@@ -206,59 +177,6 @@ export class PipraPayController {
       if (paidPaymentId) await this.paymentJournal?.tryPostOrderPayment(paidPaymentId);
       return result;
     }
-    await this.prisma.$transaction(async (tx) => {
-      const pending = await tx.payment.findFirst({
-        where: { providerPaymentId: ppId, status: PaymentStatus.PENDING },
-        select: { id: true, orderId: true, amount: true },
-      });
-      if (!pending) {
-        const paid = await tx.payment.findFirst({
-          where: { providerPaymentId: ppId, status: PaymentStatus.PAID },
-          select: { orderId: true },
-        });
-        if (paid) result = { orderId: paid.orderId, viewToken: null };
-        return;
-      }
-      const meta = typeof verified.metadata === 'string'
-        ? (() => { try { return JSON.parse(verified.metadata); } catch { return {}; } })()
-        : (verified.metadata ?? {});
-      if (meta.payment_id && meta.payment_id !== pending.id) return;
-      if (verified.currency && verified.currency !== 'BDT') return;
-      if (Number(verified.amount) !== Number(pending.amount)) return;
-      const updated = await tx.payment.updateMany({
-        where: { id: pending.id, status: PaymentStatus.PENDING },
-        data: {
-          status: PaymentStatus.PAID,
-          transactionId: verified.transaction_id ? String(verified.transaction_id) : undefined,
-          gatewayCode: 'piprapay',
-          verifiedAt: new Date(),
-          verificationSource: 'auto',
-        },
-      });
-      if (updated.count === 0) { result = { orderId: pending.orderId, viewToken: null }; return; }
-      paidPaymentId = pending.id;
-      const paidAgg = await tx.payment.aggregate({
-        where: { orderId: pending.orderId, status: PaymentStatus.PAID },
-        _sum: { amount: true },
-      });
-      const orderData = await tx.order.findFirst({
-        where: { id: pending.orderId },
-        select: { total: true, viewToken: true },
-      });
-      if (orderData) {
-        result = { orderId: pending.orderId, viewToken: orderData.viewToken };
-        await tx.order.update({
-          where: { id: pending.orderId },
-          data: {
-            paymentStatus: Number(paidAgg._sum.amount || 0) >= Number(orderData.total)
-              ? PaymentStatus.PAID : PaymentStatus.PARTIAL_PAID,
-          },
-          select: { id: true },
-        });
-      }
-    });
-    if (paidPaymentId) await this.paymentJournal?.tryPostOrderPayment(paidPaymentId);
-    return result;
   }
 
   @Public()

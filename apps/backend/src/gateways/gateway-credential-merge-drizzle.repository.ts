@@ -171,12 +171,11 @@ async function ensurePaymentOptionInTx(
 export function selectGatewayCredentialMerge(
   flags: ClosureFlagsService | undefined,
   database: DatabaseService | undefined,
-): { repository: GatewayCredentialMergeDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: GatewayCredentialMergeDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!tenantId) return null;
-  if (!flags.isClosureEnabled(GATEWAYS_CREDENTIAL_MERGE_CLOSURE, tenantId))
-    return null;
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!database) {
     throw new Error(
       'Closure "gateways.credential-merge" is enabled but ' +

@@ -104,15 +104,12 @@ export function selectGatewayBankGatewayPresence(
 ): {
   repository: GatewayBankGatewayPresenceDrizzleRepository;
   tenantId: string;
-} | null {
-  if (!flags) return null;
+} {
+  
   const tenantId = getTenantContext()?.tenantId;
   // Context-less legs stay Prisma (no tenant to scope withTenant to).
-  if (!tenantId) return null;
-  if (
-    !flags.isClosureEnabled(GATEWAYS_BANK_GATEWAY_PRESENCE_CLOSURE, tenantId)
-  )
-    return null;
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!repository) {
     throw new Error(
       'Closure "gateways.bank-gateway-presence" is enabled but ' +

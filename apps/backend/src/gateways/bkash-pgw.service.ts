@@ -35,11 +35,7 @@ export class BkashPgwService {
 
   private async getCredentials() {
     const selected = this.drizzle();
-    const config: any = selected
-      ? await selected.repository.gatewayConfig(selected.tenantId, 'bkash_pgw')
-      : await this.prisma.paymentGateway.findFirst({
-          where: { code: 'bkash_pgw' },
-        });
+    const config: any = (await selected.repository.gatewayConfig(selected.tenantId, 'bkash_pgw'));
     if (!config || !config.enabled)
       throw new BadRequestException('bKash PGW is not enabled');
 

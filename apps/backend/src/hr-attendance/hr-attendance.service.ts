@@ -6,7 +6,7 @@ import {
   ConflictException,
   Optional,
 } from '@nestjs/common';
-import { Prisma, AttendanceStatus, AttendanceMethod } from '@prisma/client';
+import { Prisma, AttendanceStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { ShiftService } from '../hr-shifts/hr-shifts.service';
 import { deriveDayMetrics } from './attendance-derivation';
@@ -50,11 +50,7 @@ import {
   HrAttendanceDayStateDrizzleRepository,
   selectHrAttendanceDayState,
 } from './hr-attendance-day-state-drizzle.repository';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 
 const DAY_INCLUDE = {
   sessions: {
@@ -86,15 +82,7 @@ export interface MachineEventInput {
   occurredAt: Date;
 }
 
-const EMPLOYEE_SELECT = {
-  employeeId: true,
-  status: true,
-  department: { select: { name: true } },
-  designation: { select: { name: true } },
-  // Name is re-attached from UserProfile by withEmployeeNames() —
-  // the tenant BA row is deleted.
-  betterAuthUserId: true,
-} satisfies Prisma.EmployeeSelect;
+
 
 @Injectable()
 export class HrAttendanceService {
@@ -188,11 +176,9 @@ export class HrAttendanceService {
   private drizzleRead(): {
     repository: HrAttendanceDrizzleRepository;
     tenantId: string;
-  } | null {
+  } {
     const tenantId = getTenantContext()?.tenantId;
-    if (!this.flags?.isClosureEnabled('hr-attendance.reads', tenantId)) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "hr-attendance.reads" is enabled but DatabaseService ' +
@@ -219,17 +205,10 @@ export class HrAttendanceService {
   private drizzleWrite(): {
     repository: HrAttendanceDrizzleRepository;
     tenantId: string;
-  } | null {
-    if (!this.flags) return null;
+  } {
+    
     const tenantId = getTenantContext()?.tenantId;
-    if (
-      !this.flags.isClosureEnabled(
-        'hr-attendance.writes' as ClosureKey,
-        tenantId,
-      )
-    ) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "hr-attendance.writes" is enabled but ' +
@@ -333,25 +312,10 @@ export class HrAttendanceService {
     // Packet56-G shadow (OFF): mode-only dual-read compare
     // (Prisma leg projected to {mode}); attendance writes
     // are never dual-executed.
-    const prismaLeg = async (): Promise<{
-      mode: 'APP' | 'MACHINE' | 'BOTH';
-    } | null> => {
-      const row = await this.prisma.attendanceSettings.findFirst({
-        where: { id: 'global' },
-      });
-      return row ? { mode: row.mode } : null;
-    };
+    
     const tenantId = getTenantContext()?.tenantId;
     const repo = this.settingsModeRepo;
-    const settings = drizzle
-      ? await drizzle.repository.findMode(drizzle.tenantId)
-      : ((await shadowReadOrNull(
-          this.shadow,
-          'hr-attendance.settings-mode',
-          tenantId,
-          prismaLeg,
-          repo && tenantId ? () => repo.findMode(tenantId) : null,
-        )) ?? (await prismaLeg()));
+    const settings = (await drizzle.repository.findMode(drizzle.tenantId));
     return { mode: settings?.mode ?? 'APP' };
   }
 
@@ -760,7 +724,7 @@ export class HrAttendanceService {
         `Invalid status '${status}'. Allowed: ABSENT, ON_LEAVE, WEEKLY_OFF`,
       );
     }
-    if (drizzle) {
+    {
       return drizzle.repository.createDay(drizzle.tenantId, {
         employeeId: employee.id,
         date,
@@ -771,39 +735,6 @@ export class HrAttendanceService {
         actorId,
       });
     }
-    const existing = await this.prisma.attendanceDay.findFirst({
-      where: { employeeId: employee.id, date },
-      select: { id: true },
-    });
-    if (existing) {
-      throw new ConflictException(
-        'An attendance day already exists for this date',
-      );
-    }
-    return this.prisma.$transaction(async (tx) => {
-      const day = await tx.attendanceDay.create({
-        data: {
-          employeeId: employee.id,
-          date,
-          status,
-          attendanceMethod: (employee.attendanceMethod ??
-            'APP') as AttendanceMethod,
-          note: dto.note ?? null,
-        },
-      });
-      await tx.attendanceAdjustment.create({
-        data: {
-          employeeId: employee.id,
-          dayId: day.id,
-          field: 'status',
-          originalValue: null,
-          correctedValue: status,
-          reason: dto.reason,
-          adjustedById: actorId ?? null,
-        },
-      });
-      return day;
-    });
   }
 
   async closeSession(dto: { dayId: string; reason: string }, actorId?: string) {
@@ -811,7 +742,7 @@ export class HrAttendanceService {
       throw new BadRequestException('Adjustment reason is required');
     }
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       return drizzle.repository.closeSession(
         drizzle.tenantId,
         dto.dayId,
@@ -821,47 +752,6 @@ export class HrAttendanceService {
           this.computeMinutes(sessions as DayWithSessions['sessions'], at),
       );
     }
-    return this.prisma.$transaction(async (tx) => {
-      const day = await tx.attendanceDay.findFirst({
-        where: { id: dto.dayId },
-        include: DAY_INCLUDE,
-      });
-      if (!day) throw new NotFoundException('Attendance day not found');
-      const open = day.sessions.filter((s) => !s.checkOutAt);
-      if (open.length === 0) {
-        throw new BadRequestException('No open session');
-      }
-      const at = new Date();
-      for (const session of open) {
-        await tx.attendanceSession.update({
-          where: { id: session.id },
-          data: { checkOutAt: at },
-        });
-        await tx.attendanceAdjustment.create({
-          data: {
-            employeeId: day.employeeId,
-            dayId: day.id,
-            field: 'checkOutAt',
-            originalValue: null,
-            correctedValue: at.toISOString(),
-            reason: dto.reason,
-            adjustedById: actorId ?? null,
-          },
-        });
-      }
-      const closedSessions = day.sessions.map((s) =>
-        s.checkOutAt ? s : { ...s, checkOutAt: at },
-      );
-      const { workedMinutes, breakMinutes } = this.computeMinutes(
-        closedSessions as DayWithSessions['sessions'],
-        at,
-      );
-      await tx.attendanceDay.update({
-        where: { id: day.id },
-        data: { workedMinutes, breakMinutes },
-      });
-      return { dayId: day.id, sessionCount: open.length, checkOutAt: at };
-    });
   }
 
   // ------------------------------------------------------------------
@@ -878,12 +768,10 @@ export class HrAttendanceService {
     // statement order; metrics derivation shared, writes Prisma.
     // Context-less stays Prisma; enabled-but-unwired throws.
     const drizzle = selectHrAttendanceDayState(this.flags, this.dayStateRepo);
-    const employee = drizzle
-      ? await drizzle.repository.employeeAttendanceMethod(
+    const employee = (await drizzle.repository.employeeAttendanceMethod(
           drizzle.tenantId,
           employeeId,
-        )
-      : await this.loadEmployee(employeeId);
+        ));
     if (!employee) throw new NotFoundException('Employee not found');
     const access = await this.effectiveMethod(employee);
     const gate = {
@@ -896,24 +784,10 @@ export class HrAttendanceService {
     // Packet57-G shadow (OFF): day+sessions row dual-read
     // compare at the day leg only (employee-method leg above
     // not shadowed); punches/adjust writes never dual-executed.
-    const prismaDayLeg = () =>
-      this.prisma.attendanceDay.findFirst({
-        where: { employeeId, date: d },
-        include: DAY_INCLUDE,
-      }) as Promise<HistoryDayRow | null>;
+    
     const tenantId = getTenantContext()?.tenantId;
     const dayRepo = this.dayStateRepo;
-    const day: HistoryDayRow | null = drizzle
-      ? await drizzle.repository.dayState(drizzle.tenantId, employeeId, d)
-      : ((await shadowReadOrNull(
-          this.shadow,
-          'hr-attendance.day-state',
-          tenantId,
-          prismaDayLeg,
-          dayRepo && tenantId
-            ? () => dayRepo.dayState(tenantId, employeeId, d)
-            : null,
-        )) ?? (await prismaDayLeg()));
+    const day: HistoryDayRow | null = (await drizzle.repository.dayState(drizzle.tenantId, employeeId, d));
     const nowDate = new Date();
 
     // Shift metrics are resolved for EVERY state, including before any punch.
@@ -997,11 +871,7 @@ export class HrAttendanceService {
   // Manager adjustments (audit trail)
   // ------------------------------------------------------------------
 
-  private serializeValue(value: unknown): string | null {
-    if (value === null || value === undefined) return null;
-    if (value instanceof Date) return value.toISOString();
-    return String(value);
-  }
+  
 
   async adjust(
     employeeId: string,
@@ -1038,7 +908,7 @@ export class HrAttendanceService {
     const reason = dto.reason;
     const correctedValue = dto.correctedValue;
 
-    if (drizzle) {
+    {
       return drizzle.repository.adjust(drizzle.tenantId, {
         employeeId,
         field: dto.field,
@@ -1052,117 +922,13 @@ export class HrAttendanceService {
         statusValues: STATUS_VALUES,
       });
     }
-
-    let originalValue: string | null;
-    let apply: (tx: TransactionClient) => Promise<unknown>;
-
-    if (FIELD_DAY.includes(dto.field)) {
-      if (!dto.dayId) {
-        throw new BadRequestException(
-          `dayId is required to adjust field '${dto.field}'`,
-        );
-      }
-      if (dto.field === 'status' && !STATUS_VALUES.includes(correctedValue)) {
-        throw new BadRequestException(
-          `Invalid status value '${correctedValue}'`,
-        );
-      }
-      if (dto.field === 'workedMinutes' || dto.field === 'breakMinutes') {
-        const n = Number(correctedValue);
-        if (!Number.isInteger(n) || n < 0) {
-          throw new BadRequestException(
-            `${dto.field} must be a non-negative integer`,
-          );
-        }
-      }
-      const day = await this.prisma.attendanceDay.findFirst({
-        where: { id: dto.dayId },
-      });
-      if (!day) throw new NotFoundException('Attendance day not found');
-      originalValue = dto.originalValue ?? this.serializeValue(day[dto.field]);
-      apply = (tx) =>
-        tx.attendanceDay.update({
-          where: { id: day.id },
-          data: {
-            ...(dto.field === 'status'
-              ? { status: correctedValue as AttendanceStatus }
-              : { [dto.field]: Number(correctedValue) }),
-          },
-        });
-    } else if (FIELD_SESSION.includes(dto.field)) {
-      if (!dto.sessionId) {
-        throw new BadRequestException(
-          `sessionId is required to adjust field '${dto.field}'`,
-        );
-      }
-      const corrected = new Date(correctedValue);
-      if (Number.isNaN(corrected.getTime())) {
-        throw new BadRequestException('correctedValue must be a valid date');
-      }
-      const session = await this.prisma.attendanceSession.findFirst({
-        where: { id: dto.sessionId },
-      });
-      if (!session) throw new NotFoundException('Attendance session not found');
-      if (dto.field === 'checkOutAt' && corrected < session.checkInAt) {
-        throw new BadRequestException(
-          'checkOutAt must be on or after the session check-in',
-        );
-      }
-      originalValue =
-        dto.originalValue ?? this.serializeValue(session[dto.field]);
-      apply = (tx) =>
-        tx.attendanceSession.update({
-          where: { id: session.id },
-          data: { [dto.field]: corrected },
-        });
-    } else {
-      if (!dto.breakId) {
-        throw new BadRequestException(
-          `breakId is required to adjust field '${dto.field}'`,
-        );
-      }
-      const corrected = new Date(correctedValue);
-      if (Number.isNaN(corrected.getTime())) {
-        throw new BadRequestException('correctedValue must be a valid date');
-      }
-      const brk = await this.prisma.attendanceBreak.findFirst({
-        where: { id: dto.breakId },
-      });
-      if (!brk) throw new NotFoundException('Attendance break not found');
-      if (dto.field === 'endedAt' && brk.startedAt > corrected) {
-        throw new BadRequestException(
-          'endedAt must be on or after the break start',
-        );
-      }
-      originalValue = dto.originalValue ?? this.serializeValue(brk[dto.field]);
-      apply = (tx) =>
-        tx.attendanceBreak.update({
-          where: { id: brk.id },
-          data: { [dto.field]: corrected },
-        });
-    }
-
-    return this.prisma.$transaction(async (tx) => {
-      await apply(tx);
-      return tx.attendanceAdjustment.create({
-        data: {
-          employeeId,
-          dayId: dto.dayId ?? null,
-          field: dto.field,
-          originalValue,
-          correctedValue: correctedValue,
-          reason: reason,
-          adjustedById: actorId ?? null,
-        },
-      });
-    });
   }
 
   async listAdjustments(employeeId?: string, page = 1, perPage = 20) {
     page = Math.max(1, page);
     perPage = Math.max(1, Math.min(100, perPage));
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       const { data, meta } = await drizzle.repository.listAdjustments(
         drizzle.tenantId,
         page,
@@ -1171,47 +937,6 @@ export class HrAttendanceService {
       );
       return { data: await this.withEmployeeNames(data), meta };
     }
-    // Packet46-G shadow dual-read (hr-attendance.reads), OFF
-    // default; compares pre-name {data,meta}; check-in/out,
-    // adjust, machine ingest never shadowed (report packet58-G).
-    const prismaRead = async () => {
-      const where: Prisma.AttendanceAdjustmentWhereInput = employeeId
-        ? { employeeId }
-        : {};
-      const [data, total] = await Promise.all([
-        this.prisma.attendanceAdjustment.findMany({
-          where,
-          skip: (page - 1) * perPage,
-          take: perPage,
-          orderBy: { adjustedAt: 'desc' },
-          include: {
-            employee: {
-              select: {
-                employeeId: true,
-                betterAuthUserId: true,
-              },
-            },
-          },
-        }),
-        this.prisma.attendanceAdjustment.count({ where }),
-      ]);
-      return {
-        data,
-        meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
-      };
-    };
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    const { data, meta } = await (shadowReadOrNull(
-      this.shadow,
-      'hr-attendance.reads',
-      tenantId,
-      prismaRead,
-      repo && tenantId
-        ? () => repo.listAdjustments(tenantId, page, perPage, employeeId)
-        : null,
-    ) ?? prismaRead());
-    return { data: await this.withEmployeeNames(data), meta };
   }
 
   // ------------------------------------------------------------------
@@ -1245,7 +970,7 @@ export class HrAttendanceService {
       dateLt = new Date(dateGte.getTime() + 86400000);
     }
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       const { data, meta } = await drizzle.repository.findAll(
         drizzle.tenantId,
         page,
@@ -1267,66 +992,6 @@ export class HrAttendanceService {
         meta,
       };
     }
-    const prismaRead = async () => {
-      const where: Prisma.AttendanceDayWhereInput = {};
-      if (filter.employeeId) where.employeeId = filter.employeeId;
-      if (filter.status) where.status = filter.status as AttendanceStatus;
-      if (filter.from || filter.to) {
-        where.date = {};
-        if (dateGte) (where.date as any).gte = dateGte;
-        if (dateLte) (where.date as any).lte = dateLte;
-      } else if (filter.date) {
-        where.date = { gte: dateGte, lt: dateLt };
-      }
-      if (filter.departmentId) {
-        where.employee = { departmentId: filter.departmentId };
-      }
-
-      const [data, total] = await Promise.all([
-        this.prisma.attendanceDay.findMany({
-          where,
-          skip: (page - 1) * perPage,
-          take: perPage,
-          orderBy: { date: 'desc' },
-          include: {
-            employee: { select: EMPLOYEE_SELECT },
-            sessions: { include: { breaks: true } },
-            _count: { select: { sessions: true } },
-          },
-        }),
-        this.prisma.attendanceDay.count({ where }),
-      ]);
-      return {
-        data,
-        meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
-      };
-    };
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    const { data, meta } = await (shadowReadOrNull(
-      this.shadow,
-      'hr-attendance.reads',
-      tenantId,
-      prismaRead,
-      repo && tenantId
-        ? () =>
-            repo.findAll(tenantId, page, perPage, {
-              employeeId: filter.employeeId,
-              status: filter.status,
-              departmentId: filter.departmentId,
-              dateGte,
-              dateLte,
-              dateLt,
-            })
-        : null,
-    ) ?? prismaRead());
-    return {
-      data: (await this.withEmployeeNames(data)).map((row) => ({
-        ...row,
-        missingCheckout: this.missingCheckoutOf(row.sessions),
-      })),
-      meta,
-    };
   }
 
   async dailyOverview(dateStr: string) {
@@ -1339,7 +1004,7 @@ export class HrAttendanceService {
       this.flags,
       this.dailyOverviewRepo,
     );
-    if (drizzle) {
+    {
       const data = await drizzle.repository.dailyOverview(
         drizzle.tenantId,
         date,
@@ -1347,88 +1012,6 @@ export class HrAttendanceService {
       );
       return { date, ...data };
     }
-    // Packet55-G shadow (OFF): assembled overview dual-read
-    // compare; punches/adjust never dual-executed (report packet58-G).
-    const prismaLeg = async () => {
-    const [rows, totals, activeSessions, missingCheckoutCount] =
-      await Promise.all([
-        this.prisma.attendanceDay.groupBy({
-          by: ['status'],
-          where: { date },
-          _count: { _all: true },
-        }),
-        this.prisma.attendanceDay.aggregate({
-          where: { date },
-          _sum: {
-            overtimeMinutes: true,
-            lateMinutes: true,
-            workedMinutes: true,
-            breakMinutes: true,
-          },
-        }),
-        this.prisma.attendanceSession.findMany({
-          where: { day: { date }, checkOutAt: null },
-          include: {
-            breaks: { where: { endedAt: null }, select: { id: true } },
-          },
-        }),
-        this.prisma.attendanceSession.count({
-          where: {
-            day: { date: new Date(date.getTime() - 86400000) },
-            checkOutAt: null,
-          },
-        }),
-      ]);
-    const counts: Record<AttendanceStatus, number> = {
-      PRESENT: 0,
-      ABSENT: 0,
-      LATE: 0,
-      HALF_DAY: 0,
-      ON_LEAVE: 0,
-      WEEKLY_OFF: 0,
-    };
-    let total = 0;
-    for (const row of rows) {
-      counts[row.status] = row._count._all;
-      total += row._count._all;
-    }
-
-    const onBreak = activeSessions.filter((s) => s.breaks.length > 0).length;
-    const currentlyWorking = activeSessions.length - onBreak;
-
-    return {
-      date,
-      total,
-      counts,
-      currentlyWorking,
-      onBreak,
-      missingCheckout: missingCheckoutCount,
-      workedMinutes: totals._sum.workedMinutes ?? 0,
-      breakMinutes: totals._sum.breakMinutes ?? 0,
-      overtimeMinutes: totals._sum.overtimeMinutes ?? 0,
-      lateMinutes: totals._sum.lateMinutes ?? 0,
-    };
-    };
-    const tenantId = getTenantContext()?.tenantId;
-    const repo = this.dailyOverviewRepo;
-    return (
-      (await shadowReadOrNull(
-        this.shadow,
-        'hr-attendance.daily-overview',
-        tenantId,
-        prismaLeg,
-        repo && tenantId
-          ? async () => ({
-              date,
-              ...(await repo.dailyOverview(
-                tenantId,
-                date,
-                new Date(date.getTime() - 86400000),
-              )),
-            })
-          : null,
-      )) ?? (await prismaLeg())
-    );
   }
 
   async history(employeeId: string, from?: string, to?: string) {
@@ -1440,41 +1023,13 @@ export class HrAttendanceService {
     const toDate = to ? this.resolveDate(to) : undefined;
     const drizzle = selectHrAttendanceHistory(this.flags, this.historyRepo);
     let rows: HistoryDayRow[];
-    if (drizzle) {
+    {
       rows = await drizzle.repository.history(
         drizzle.tenantId,
         employeeId,
         fromDate,
         toDate,
       );
-    } else {
-      // Packet55-G shadow (OFF): history rows dual-read
-      // compare; punches/adjust never dual-executed.
-      const prismaLeg = () => {
-        const where: Prisma.AttendanceDayWhereInput = { employeeId };
-        if (fromDate || toDate) {
-          where.date = {};
-          if (fromDate) where.date.gte = fromDate;
-          if (toDate) where.date.lte = toDate;
-        }
-        return this.prisma.attendanceDay.findMany({
-          where,
-          orderBy: { date: 'desc' },
-          include: { sessions: { include: { breaks: true } } },
-        });
-      };
-      const tenantId = getTenantContext()?.tenantId;
-      const repo = this.historyRepo;
-      rows =
-        (await shadowReadOrNull(
-          this.shadow,
-          'hr-attendance.history',
-          tenantId,
-          prismaLeg,
-          repo && tenantId
-            ? () => repo.history(tenantId, employeeId, fromDate, toDate)
-            : null,
-        )) ?? (await prismaLeg());
     }
     return rows.map((row) => ({
       ...row,
@@ -1503,7 +1058,7 @@ export class HrAttendanceService {
     // BadRequest, exactly as the Prisma order below.
     // Context-less callers stay Prisma (selector-pinned).
     const drizzle = selectHrAttendanceReport(this.flags, this.reportRepo);
-    if (drizzle) {
+    {
       let range: { fromDate: Date; toDate: Date } | undefined;
       const data = await drizzle.repository.reportData(
         drizzle.tenantId,
@@ -1528,105 +1083,6 @@ export class HrAttendanceService {
         data.weeklyOffs,
       );
     }
-
-    // Packet58-G shadow (OFF): report rollup dual-read
-    // compare (assembled shape only); punches/adjust writes
-    // never dual-executed.
-    const prismaLeg = async () => {
-      await this.loadEmployee(employeeId);
-      const fromDate = this.resolveDate(fromStr);
-      const toDate = this.resolveDate(toStr);
-
-      const [prismaDays, leaves, weeklyOffs] = await Promise.all([
-      this.prisma.attendanceDay.findMany({
-        where: { employeeId, date: { gte: fromDate, lte: toDate } },
-        include: DAY_INCLUDE,
-        orderBy: { date: 'asc' },
-      }),
-      this.prisma.leaveRequest.findMany({
-        where: {
-          employeeId,
-          status: 'approved',
-          startDate: { lte: toDate },
-          endDate: { gte: fromDate },
-        },
-        select: { startDate: true, endDate: true },
-      }),
-      this.prisma.weeklyOff.findMany({
-        where: {
-          employeeId,
-          effectiveFrom: { lte: toDate },
-          OR: [{ effectiveTo: null }, { effectiveTo: { gte: fromDate } }],
-        },
-        select: { dayOfWeek: true, effectiveFrom: true, effectiveTo: true },
-      }),
-    ]);
-
-    // Normalize to the packet47-B leg shape: the rollup reads
-    // only sessions.length > 0 and any-open-session from the
-    // include (breaks were never read by report).
-    const days: ReportDayData[] = prismaDays.map((day) => ({
-      date: day.date,
-      status: day.status,
-      workedMinutes: day.workedMinutes,
-      breakMinutes: day.breakMinutes,
-      scheduledMinutes: day.scheduledMinutes,
-      overtimeMinutes: day.overtimeMinutes,
-      lateMinutes: day.lateMinutes,
-      earlyLeaveMinutes: day.earlyLeaveMinutes,
-      outsideShift: day.outsideShift,
-      hasSessions: (day.sessions?.length ?? 0) > 0,
-      hasOpenSession: this.missingCheckoutOf(day.sessions),
-    }));
-      return this.buildReport(
-        employeeId,
-        fromStr,
-        toStr,
-        fromDate,
-        toDate,
-        days,
-        leaves,
-        weeklyOffs,
-      );
-    };
-    const tenantId = getTenantContext()?.tenantId;
-    const repo = this.reportRepo;
-    return (
-      (await shadowReadOrNull(
-        this.shadow,
-        'hr-attendance.report',
-        tenantId,
-        prismaLeg,
-        repo && tenantId
-          ? async () => {
-              let range: { fromDate: Date; toDate: Date } | undefined;
-              const data = await repo.reportData(
-                tenantId,
-                employeeId,
-                () => {
-                  range = {
-                    fromDate: this.resolveDate(fromStr),
-                    toDate: this.resolveDate(toStr),
-                  };
-                  return range;
-                },
-              );
-              if (!data || !range)
-                throw new NotFoundException('Employee not found');
-              return this.buildReport(
-                employeeId,
-                fromStr,
-                toStr,
-                range.fromDate,
-                range.toDate,
-                data.days,
-                data.leaves,
-                data.weeklyOffs,
-              );
-            }
-          : null,
-      )) ?? (await prismaLeg())
-    );
   }
 
   /** Single-sourced report rollup for both paths (packet47-B). */

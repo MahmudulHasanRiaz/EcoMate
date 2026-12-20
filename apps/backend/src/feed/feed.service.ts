@@ -20,11 +20,7 @@ import {
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import {
   FeedDrizzleRepository,
@@ -35,10 +31,7 @@ import {
   FeedRegenerateTokenPresenceDrizzleRepository,
   selectFeedRegenerateTokenPresence,
 } from './feed-regenerate-token-presence-drizzle.repository';
-import {
-  FeedUpdateConfigPresenceDrizzleRepository,
-  selectFeedUpdateConfigPresence,
-} from './feed-update-config-presence-drizzle.repository';
+import { FeedUpdateConfigPresenceDrizzleRepository } from './feed-update-config-presence-drizzle.repository';
 import {
   FeedCreateConfigPresenceDrizzleRepository,
   selectFeedCreateConfigPresence,
@@ -178,11 +171,9 @@ export class FeedService {
   private drizzleRead(tenantHint?: string): {
     repository: FeedDrizzleRepository;
     tenantId: string;
-  } | null {
+  } {
     const tenantId = getTenantContext()?.tenantId ?? tenantHint;
-    if (!this.flags?.isClosureEnabled('feed.reads', tenantId)) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "feed.reads" is enabled but DatabaseService ' +
@@ -217,16 +208,12 @@ export class FeedService {
 
   private async getStoreName(tenantHint?: string): Promise<string> {
     const drizzle = this.drizzleRead(tenantHint);
-    if (drizzle) {
+    {
       return (
         (await drizzle.repository.settingValue(drizzle.tenantId, 'store_name')) ||
         ''
       );
     }
-    const s = await this.prisma.systemSetting.findFirst({
-      where: { key: 'store_name' },
-    });
-    return s?.value || '';
   }
 
   private stripHtml(str?: string, maxLen?: number): string {
@@ -464,16 +451,11 @@ export class FeedService {
             this.drizzleReads,
             tenantId,
           );
-          if (drizzle) {
+          {
             await drizzle.repository.touchLastFetchedWrite(
               drizzle.tenantId,
               config.id,
             );
-          } else {
-            await this.prisma.productFeedConfig.update({
-              where: { id: config.id },
-              data: { lastFetchedAt: new Date() },
-            });
           }
         }
       })(),
@@ -514,8 +496,7 @@ export class FeedService {
         or.push({ variantId: { in: Array.from(variantIds) } });
       }
       const drizzle = this.drizzleRead(tenantHint);
-      const grouped = drizzle
-        ? (
+      const grouped = ((
             await drizzle.repository.physicalSums(
               drizzle.tenantId,
               Array.from(productIds),
@@ -525,12 +506,7 @@ export class FeedService {
             productId: row.productId,
             variantId: row.variantId,
             _sum: { quantity: row.qty, reservedQuantity: row.reserved },
-          }))
-        : await this.prisma.physicalInventory.groupBy({
-            by: ['productId', 'variantId'],
-            where: { OR: or },
-            _sum: { quantity: true, reservedQuantity: true },
-          });
+          })));
       for (const row of grouped) {
         const entry = {
           qty: row._sum.quantity ?? 0,
@@ -603,29 +579,7 @@ export class FeedService {
    * express — hence the id set via raw SQL, same approach as
    * products.service's hasStock filter.
    */
-  private async findInStockProductIds(): Promise<string[]> {
-    const rows = await this.prisma.$queryRaw<Array<{ id: string }>>`
-      SELECT p.id
-      FROM "Product" p
-      WHERE p."availabilityMode" = 'ALWAYS_IN_STOCK'
-         OR (p."availabilityMode" = 'MANAGED_STOCK' AND p.type <> 'variable'
-             AND p."stock" - p."reservedStock" > 0)
-         OR (p."availabilityMode" = 'MANAGED_STOCK' AND p.type = 'variable'
-             AND EXISTS (SELECT 1 FROM "ProductVariant" v
-                         WHERE v."productId" = p.id AND v."isActive" = true
-                           AND v."stock" - v."reservedStock" > 0))
-         OR (p."availabilityMode" = 'INVENTORY_CONTROLLED' AND p.type <> 'variable'
-             AND EXISTS (SELECT 1 FROM "PhysicalInventory" pi
-                         WHERE pi."productId" = p.id AND pi."variantId" IS NULL
-                           AND pi."quantity" - pi."reservedQuantity" > 0))
-         OR (p."availabilityMode" = 'INVENTORY_CONTROLLED' AND p.type = 'variable'
-             AND EXISTS (SELECT 1 FROM "PhysicalInventory" pi
-                         JOIN "ProductVariant" v ON v.id = pi."variantId"
-                         WHERE pi."productId" = p.id AND v."isActive" = true
-                           AND pi."quantity" - pi."reservedQuantity" > 0))
-    `;
-    return rows.map((r) => r.id);
-  }
+  
 
   private async buildProductFilter(
     config: any,
@@ -643,9 +597,7 @@ export class FeedService {
       // Mode-aware: previously this filter had NO INVENTORY_CONTROLLED
       // branch at all, so every IC product vanished from feeds that
       // excluded out-of-stock items, however much physical stock it had.
-      const ids = drizzle
-        ? await drizzle.repository.inStockProductIds(drizzle.tenantId)
-        : await this.findInStockProductIds();
+      const ids = (await drizzle.repository.inStockProductIds(drizzle.tenantId));
       filter.id = { in: ids };
       feedFilter.ids = ids;
     }
@@ -796,24 +748,12 @@ export class FeedService {
     if (await this.prisma.isRestoreWriteBlocked()) return;
 
     const drizzle = selectFeedWrites(this.flags, this.drizzleReads, tenantId);
-    if (drizzle) {
+    {
       await drizzle.repository
         .createLogWrite(drizzle.tenantId, platform, ipAddress, userAgent, durationMs)
         .catch(() => {});
       return;
     }
-    await this.prisma.productFeedLog
-      .create({
-        data: {
-          tenantId,
-          platform,
-          ipAddress,
-          userAgent,
-          statusCode: 200,
-          durationMs,
-        },
-      })
-      .catch(() => {});
   }
 
   // -- Admin methods --
@@ -826,11 +766,7 @@ export class FeedService {
     items: any[];
   }> {
     const drizzle = this.drizzleRead();
-    const config = drizzle
-      ? await drizzle.repository.configById(drizzle.tenantId, id)
-      : await this.prisma.productFeedConfig.findFirst({
-          where: { id },
-        });
+    const config = (await drizzle.repository.configById(drizzle.tenantId, id));
     if (!config) throw new NotFoundException('Feed config not found');
     this.assertFeedFeature(config.platform);
 
@@ -917,27 +853,9 @@ export class FeedService {
 
   async listConfigs() {
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.listConfigs(drizzle.tenantId);
     }
-    // Packet50-G shadow (OFF): pure list/log reads only, hashed
-    // diffs (config token never logged); config writes, token
-    // regeneration and generation touch/log writes excluded.
-    const tenantId = getTenantContext()?.tenantId;
-    const repo = this.drizzleReads;
-    const prismaRead = () =>
-      this.prisma.productFeedConfig.findMany({
-        orderBy: { platform: 'asc' },
-      });
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'feed.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId ? () => repo.listConfigs(tenantId) : null,
-      ) ?? prismaRead()
-    );
   }
 
   async createConfig(dto: any) {
@@ -956,34 +874,13 @@ export class FeedService {
     // compare (Prisma leg projected to id/platform/
     // hasSecureToken; stored token never compared); the
     // config create write is never dual-executed.
-    const prismaLeg = async () => {
-      const row = await this.prisma.productFeedConfig.findFirst({
-        where: { platform: dto.platform },
-      });
-      return row
-        ? {
-            id: row.id,
-            platform: row.platform,
-            hasSecureToken: Boolean(row.secureToken),
-          }
-        : null;
-    };
+    
     const tenantId = getTenantContext()?.tenantId;
     const repo = this.drizzleCreateConfigPresence;
-    const existing = presence
-      ? await presence.repository.findConfigExistenceByPlatform(
+    const existing = (await presence.repository.findConfigExistenceByPlatform(
           presence.tenantId,
           dto.platform,
-        )
-      : ((await shadowReadOrNull(
-          this.shadow,
-          'feed.create-config-presence',
-          tenantId,
-          prismaLeg,
-          repo && tenantId
-            ? () => repo.findConfigExistenceByPlatform(tenantId, dto.platform)
-            : null,
-        )) ?? (await prismaLeg()));
+        ));
     if (existing)
       throw new BadRequestException(
         `Feed config for ${dto.platform} already exists`,
@@ -1009,7 +906,7 @@ export class FeedService {
     if (dto.minPriceFilter !== undefined) allowed.minPriceFilter = dto.minPriceFilter;
     if (dto.googleProductCategory !== undefined) allowed.googleProductCategory = dto.googleProductCategory;
     const drizzle = selectFeedWrites(this.flags, this.drizzleReads);
-    if (drizzle) {
+    {
       return drizzle.repository.updateConfigWrite(
         drizzle.tenantId,
         id,
@@ -1019,55 +916,6 @@ export class FeedService {
           : undefined,
       );
     }
-    // Activating a feed is generation enablement; deactivating and
-    // plain setting edits stay allowed without the platform micro.
-    if (dto.isActive === true) {
-      // Packet55-C 'feed.update-config-presence' (flag OFF):
-      // activation gate only — id/platform + hasSecureToken
-      // presence boolean in SQL, stored secureToken never
-      // selected. feed.writes above keeps precedence; the
-      // Prisma update leg below is unchanged; missing row
-      // falls through to it exactly as the Prisma gate did.
-      // Flag OFF / context-less = exact pre-packet findFirst.
-      const presence = selectFeedUpdateConfigPresence(
-        this.drizzleUpdateConfigPresence,
-        this.flags,
-      );
-      // Packet56-G shadow (OFF): presence-only dual-read
-      // compare (Prisma leg projected to id/platform/
-      // hasSecureToken; stored token never compared); the
-      // config update write is never dual-executed.
-      const prismaLeg = async () => {
-        const row = await this.prisma.productFeedConfig.findFirst({
-          where: { id },
-        });
-        return row
-          ? {
-              id: row.id,
-              platform: row.platform,
-              hasSecureToken: Boolean(row.secureToken),
-            }
-          : null;
-      };
-      const tenantId = getTenantContext()?.tenantId;
-      const repo = this.drizzleUpdateConfigPresence;
-      const config = presence
-        ? await presence.repository.findConfigExistence(presence.tenantId, id)
-        : ((await shadowReadOrNull(
-            this.shadow,
-            'feed.update-config-presence',
-            tenantId,
-            prismaLeg,
-            repo && tenantId
-              ? () => repo.findConfigExistence(tenantId, id)
-              : null,
-          )) ?? (await prismaLeg()));
-      if (config) this.assertFeedFeature(config.platform);
-    }
-    return this.prisma.productFeedConfig.update({
-      where: { id },
-      data: allowed,
-    });
   }
 
   async regenerateToken(id: string) {
@@ -1086,31 +934,10 @@ export class FeedService {
     // compare (Prisma leg projected to id/platform/
     // hasSecureToken; stored token never compared); token
     // generation + update write are never dual-executed.
-    const prismaLeg = async () => {
-      const row = await this.prisma.productFeedConfig.findFirst({
-        where: { id },
-      });
-      return row
-        ? {
-            id: row.id,
-            platform: row.platform,
-            hasSecureToken: Boolean(row.secureToken),
-          }
-        : null;
-    };
+    
     const tenantId = getTenantContext()?.tenantId;
     const repo = this.drizzleRegenerateTokenPresence;
-    const config = presence
-      ? await presence.repository.findConfigExistence(presence.tenantId, id)
-      : ((await shadowReadOrNull(
-          this.shadow,
-          'feed.regenerate-token-presence',
-          tenantId,
-          prismaLeg,
-          repo && tenantId
-            ? () => repo.findConfigExistence(tenantId, id)
-            : null,
-        )) ?? (await prismaLeg()));
+    const config = (await presence.repository.findConfigExistence(presence.tenantId, id));
     if (config) this.assertFeedFeature(config.platform);
     const token = crypto.randomBytes(32).toString('hex');
     return this.prisma.productFeedConfig.update({
@@ -1121,28 +948,9 @@ export class FeedService {
 
   async getLogs(platform?: string) {
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.logs(drizzle.tenantId, platform);
     }
-    const where: any = {};
-    if (platform) where.platform = platform;
-    const tenantId = getTenantContext()?.tenantId;
-    const repo = this.drizzleReads;
-    const prismaRead = () =>
-      this.prisma.productFeedLog.findMany({
-        where,
-        orderBy: { fetchedAt: 'desc' },
-        take: 100,
-      });
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'feed.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId ? () => repo.logs(tenantId, platform) : null,
-      ) ?? prismaRead()
-    );
   }
 
   async getTaxonomy(): Promise<{ id: number; path: string }[]> {

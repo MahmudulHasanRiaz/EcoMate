@@ -77,10 +77,10 @@ const EXCHANGE_CREATE_KEY = 'exchange.create' as ClosureKey;
 export function selectExchangeCreate(
   flags: ClosureFlagsService | undefined,
   repository: ExchangeCreateDrizzleRepository | undefined,
-): { repository: ExchangeCreateDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: ExchangeCreateDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags.isClosureEnabled(EXCHANGE_CREATE_KEY, tenantId)) return null;
+  
   if (!repository) {
     throw new Error(
       'Closure "exchange.create" is enabled but DatabaseService is not ' +

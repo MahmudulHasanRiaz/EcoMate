@@ -15,11 +15,7 @@ import {
   type ClosureFlagsService,
   type ClosureKey,
 } from '../database/flags';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { ExpenseCategoriesDrizzleRepository } from './expense-categories-drizzle.repository';
 import {
@@ -91,11 +87,9 @@ export class ExpenseCategoriesService {
   private drizzleRead(): {
     repository: ExpenseCategoriesDrizzleRepository;
     tenantId: string;
-  } | null {
+  } {
     const tenantId = getTenantContext()?.tenantId;
-    if (!this.flags?.isClosureEnabled('expense-categories.reads', tenantId)) {
-      return null;
-    }
+    
     if (!this.drizzleRepo) {
       throw new Error(
         'Closure "expense-categories.reads" is enabled but ' +
@@ -123,17 +117,10 @@ export class ExpenseCategoriesService {
   private drizzleWrite(): {
     repository: ExpenseCategoriesDrizzleRepository;
     tenantId: string;
-  } | null {
-    if (!this.flags) return null;
+  } {
+    
     const tenantId = getTenantContext()?.tenantId;
-    if (
-      !this.flags.isClosureEnabled(
-        'expense-categories.writes' as ClosureKey,
-        tenantId,
-      )
-    ) {
-      return null;
-    }
+    
     if (!this.drizzleRepo) {
       throw new Error(
         'Closure "expense-categories.writes" is enabled but ' +
@@ -191,7 +178,7 @@ export class ExpenseCategoriesService {
 
   async create(dto: CreateExpenseCategoryDto) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       let created;
       try {
         created = await drizzle.repository.create(drizzle.tenantId, dto);
@@ -201,78 +188,21 @@ export class ExpenseCategoriesService {
       await this.invalidateAnalytics();
       return created;
     }
-    const existing = await this.prisma.expenseCategory.findFirst({
-      where: { slug: dto.slug },
-    });
-    if (existing)
-      throw new ConflictException(
-        `Category with slug "${dto.slug}" already exists`,
-      );
-
-    if (dto.accountId) {
-      const account = await this.prisma.account.findFirst({
-        where: { id: dto.accountId },
-      });
-      if (!account)
-        throw new NotFoundException(`Account ${dto.accountId} not found`);
-      if (account.type !== 'expense') {
-        throw new BadRequestException(
-          `Account "${account.code}" is of type ${account.type}, not expense`,
-        );
-      }
-    }
-
-    const created = await this.prisma.expenseCategory.create({
-      data: dto,
-      include: this.include,
-    });
-    await this.invalidateAnalytics();
-    return created;
   }
 
   async findAll() {
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.findAll(drizzle.tenantId);
     }
-    // Packet45-G shadow dual-read (expense-categories.reads), OFF
-    // default; expense money paths are never shadowed/dual-executed.
-    const prismaRead = () =>
-      this.prisma.expenseCategory.findMany({
-        orderBy: { sortOrder: 'asc' },
-        include: this.include,
-      });
-    const repo = this.drizzleRepo;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'expense-categories.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId ? () => repo.findAll(tenantId) : null,
-      ) ?? prismaRead()
-    );
   }
 
   async findOne(id: string) {
     const drizzle = this.drizzleRead();
-    const prismaRead = () =>
-      this.prisma.expenseCategory.findFirst({
-        where: { id },
-        include: this.include,
-      });
+    
     const repo = this.drizzleRepo;
     const tenantId = getTenantContext()?.tenantId;
-    const cat = drizzle
-      ? await drizzle.repository.findOne(drizzle.tenantId, id)
-      : await (shadowReadOrNull(
-          this.shadow,
-          'expense-categories.reads',
-          tenantId,
-          prismaRead,
-          repo && tenantId ? () => repo.findOne(tenantId, id) : null,
-        ) ?? prismaRead());
+    const cat = (await drizzle.repository.findOne(drizzle.tenantId, id));
     if (!cat) throw new NotFoundException(`Expense category ${id} not found`);
     return cat;
   }
@@ -282,7 +212,7 @@ export class ExpenseCategoriesService {
       throw new BadRequestException('No fields provided for update');
     }
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       let updated;
       try {
         updated = await drizzle.repository.update(drizzle.tenantId, id, dto);
@@ -292,41 +222,11 @@ export class ExpenseCategoriesService {
       await this.invalidateAnalytics();
       return updated;
     }
-    await this.findOne(id);
-    if (dto.slug) {
-      const existing = await this.prisma.expenseCategory.findFirst({
-        where: { slug: dto.slug },
-      });
-      if (existing && existing.id !== id) {
-        throw new ConflictException(
-          `Category with slug "${dto.slug}" already exists`,
-        );
-      }
-    }
-    if (dto.accountId) {
-      const account = await this.prisma.account.findFirst({
-        where: { id: dto.accountId },
-      });
-      if (!account)
-        throw new NotFoundException(`Account ${dto.accountId} not found`);
-      if (account.type !== 'expense') {
-        throw new BadRequestException(
-          `Account "${account.code}" is of type ${account.type}, not expense`,
-        );
-      }
-    }
-    const updated = await this.prisma.expenseCategory.update({
-      where: { id },
-      data: dto,
-      include: this.include,
-    });
-    await this.invalidateAnalytics();
-    return updated;
   }
 
   async remove(id: string) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       let deleted;
       try {
         deleted = await drizzle.repository.remove(drizzle.tenantId, id);
@@ -336,17 +236,5 @@ export class ExpenseCategoriesService {
       await this.invalidateAnalytics();
       return deleted;
     }
-    await this.findOne(id);
-    const count = await this.prisma.expense.count({
-      where: { categoryId: id },
-    });
-    if (count > 0) {
-      throw new ConflictException(
-        `Cannot delete: ${count} expense(s) use this category`,
-      );
-    }
-    const deleted = await this.prisma.expenseCategory.delete({ where: { id } });
-    await this.invalidateAnalytics();
-    return deleted;
   }
 }

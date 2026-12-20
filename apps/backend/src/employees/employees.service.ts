@@ -37,11 +37,7 @@ import { sanitizePermissions } from '../common/permissions/effective-permissions
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import {
   EmployeesDrizzleRepository,
   employeesDrizzleWrite,
@@ -272,11 +268,9 @@ export class EmployeesService {
   private drizzleRead(): {
     repository: EmployeesDrizzleRepository;
     tenantId: string;
-  } | null {
+  } {
     const tenantId = getTenantContext()?.tenantId;
-    if (!this.flags?.isClosureEnabled('employees.reads', tenantId)) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "employees.reads" is enabled but DatabaseService ' +
@@ -337,7 +331,7 @@ export class EmployeesService {
     // 'employees.reads' (central role resolution unchanged).
     const drizzle = this.drizzleRead();
     const loadDb = async () => {
-      if (drizzle) {
+      {
         const parts = await drizzle.repository.identityParts(
           drizzle.tenantId,
           centralIds,
@@ -359,15 +353,6 @@ export class EmployeesService {
           overrides: parts.overrides as UserPermissionOverride[],
         };
       }
-      const [profiles, overrides] = await Promise.all([
-        loadProfileDisplays(this.prisma, centralIds),
-        centralIds.length
-          ? this.prisma.userPermissionOverride.findMany({
-              where: { betterAuthUserId: { in: centralIds } },
-            })
-          : Promise.resolve([] as UserPermissionOverride[]),
-      ]);
-      return { profiles, overrides };
     };
     const [{ profiles, overrides }, memberRoles] = await Promise.all([
       loadDb(),
@@ -479,47 +464,16 @@ export class EmployeesService {
     // Packet62-G shadow (OFF): id-only resolution dual-read
     // compare ({ id } snapshot, null = unresolved);
     // employee create legs never dual-executed.
-    const prismaLeg = async (): Promise<{ id: string | null }> => {
-      const legacy = await this.prisma.accessPreset.findFirst({
-        where: { id: DEFAULT_ACCESS_PRESET_ID },
-        select: { id: true },
-      });
-      if (legacy) return { id: legacy.id };
-      // SaaS: the fixed id above only exists on single-tenant
-      // installs, and a shared PK cannot repeat per tenant. New
-      // tenants get their own system "Manager" row (auto id);
-      // resolve it by name, RLS-scoped to the tenant.
-      const manager = await this.prisma.accessPreset.findFirst({
-        where: { isSystem: true, name: 'Manager' },
-        select: { id: true },
-      });
-      return { id: manager?.id ?? null };
-    };
+    
     const tenantId = getTenantContext()?.tenantId;
     const repo = this.defaultPresetResolutionRepo;
-    const resolved = drizzle
-      ? {
+    const resolved = ({
           id:
             (await drizzle.repository.resolveDefaultPresetId(
               drizzle.tenantId,
               DEFAULT_ACCESS_PRESET_ID,
             )) ?? null,
-        }
-      : ((await shadowReadOrNull(
-          this.shadow,
-          'employees.default-preset-resolution',
-          tenantId,
-          prismaLeg,
-          repo && tenantId
-            ? async () => ({
-                id:
-                  (await repo.resolveDefaultPresetId(
-                    tenantId,
-                    DEFAULT_ACCESS_PRESET_ID,
-                  )) ?? null,
-              })
-            : null,
-        )) ?? (await prismaLeg()));
+        });
     return resolved.id ?? undefined;
   }
 
@@ -530,142 +484,21 @@ export class EmployeesService {
       Math.max(1, Math.floor(query.perPage ?? 20) || 20),
     );
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       const { data, meta } = await drizzle.repository.findAll(
         drizzle.tenantId,
         { ...query, page, perPage },
       );
       return { data: await this.attachIdentities(data), meta };
     }
-    // Packet46-G shadow dual-read (employees.reads), OFF default;
-    // compares pre-identity {data,meta}; salary/bank writes and
-    // identity assembly are never shadowed/dual-executed.
-    const prismaRead = async () => {
-      const where: any = {};
-      if (query.status) where.status = query.status;
-      if (query.departmentId) where.departmentId = query.departmentId;
-      if (query.designationId) where.designationId = query.designationId;
-      if (query.reportingToId) where.reportingToId = query.reportingToId;
-      if (query.attendanceMethod)
-        where.attendanceMethod = query.attendanceMethod;
-      if (query.search) {
-        // Names/emails live on UserProfile now — resolve the matching
-        // central ids among THIS tenant's employees first (staff-bounded),
-        // then filter on the scalar. The old query filtered through the
-        // deleted betterAuthUser relation.
-        const staffIds = await this.prisma.employee.findMany({
-          select: { betterAuthUserId: true },
-        });
-        const matching = await this.prisma.userProfile.findMany({
-          where: {
-            betterAuthUserId: {
-              in: staffIds.map((e) => e.betterAuthUserId),
-            },
-            OR: [
-              { firstName: { contains: query.search, mode: 'insensitive' } },
-              { lastName: { contains: query.search, mode: 'insensitive' } },
-              { email: { contains: query.search, mode: 'insensitive' } },
-            ],
-          },
-          select: { betterAuthUserId: true },
-        });
-        where.OR = [
-          { employeeId: { contains: query.search, mode: 'insensitive' } },
-          {
-            betterAuthUserId: {
-              in: matching
-                .map((m) => m.betterAuthUserId)
-                .filter((v): v is string => !!v),
-            },
-          },
-        ];
-      }
-
-      const sortDir =
-        query.sortOrder === 'asc' ? ('asc' as const) : ('desc' as const);
-      let orderBy: Prisma.EmployeeOrderByWithRelationInput;
-      switch (query.sortBy) {
-        case 'joiningDate':
-          orderBy = { joiningDate: sortDir };
-          break;
-        case 'employeeId':
-          orderBy = { employeeId: sortDir };
-          break;
-        // NOTE (identity collapse): name lives on UserProfile, not on the
-        // Employee row — a DB sort by name is no longer possible. Fall
-        // back to createdAt; the page still carries the resolved names.
-        case 'name':
-        default:
-          orderBy = { createdAt: sortDir };
-          break;
-      }
-
-      const [data, total] = await Promise.all([
-        this.prisma.employee.findMany({
-          where,
-          skip: (page - 1) * perPage,
-          take: perPage,
-          orderBy,
-          include: {
-            department: { select: { id: true, name: true, slug: true } },
-            designation: {
-              select: { id: true, name: true, slug: true, level: true },
-            },
-            // Preset permissions + custom access ride along so the HR edit dialog can
-            // render the effective access (preset + adds - removes) without a second
-            // fetch. Custom access is HR-only data; this include serves findOne only.
-            accessPreset: {
-              select: { id: true, name: true, permissions: true },
-            },
-            reportingTo: {
-              select: {
-                id: true,
-                employeeId: true,
-                betterAuthUserId: true,
-              },
-            },
-          },
-        }),
-        this.prisma.employee.count({ where }),
-      ]);
-
-      return {
-        data,
-        meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
-      };
-    };
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    const { data, meta } = await (shadowReadOrNull(
-      this.shadow,
-      'employees.reads',
-      tenantId,
-      prismaRead,
-      repo && tenantId
-        ? () => repo.findAll(tenantId, { ...query, page, perPage })
-        : null,
-    ) ?? prismaRead());
-    return { data: await this.attachIdentities(data), meta };
   }
 
   async findOne(id: string) {
     const drizzle = this.drizzleRead();
-    const prismaRead = () =>
-      this.prisma.employee.findFirst({
-        where: { id },
-        include: EMPLOYEE_DETAIL_INCLUDE,
-      });
+    
     const repo = this.drizzleReads;
     const tenantId = getTenantContext()?.tenantId;
-    const employee = drizzle
-      ? await drizzle.repository.findOne(drizzle.tenantId, id)
-      : await (shadowReadOrNull(
-          this.shadow,
-          'employees.reads',
-          tenantId,
-          prismaRead,
-          repo && tenantId ? () => repo.findOne(tenantId, id) : null,
-        ) ?? prismaRead());
+    const employee = (await drizzle.repository.findOne(drizzle.tenantId, id));
     if (!employee) throw new NotFoundException('Employee not found');
     return this.attachIdentity(employee);
   }
@@ -689,25 +522,10 @@ export class EmployeesService {
     // Packet56-G shadow (OFF): mode-only dual-read compare
     // (Prisma leg projected to {mode}); employee writes the
     // gate guards are never dual-executed.
-    const prismaLeg = async (): Promise<{
-      mode: 'APP' | 'MACHINE' | 'BOTH';
-    } | null> => {
-      const row = await this.prisma.attendanceSettings.findFirst({
-        where: { id: 'global' },
-      });
-      return row ? { mode: row.mode } : null;
-    };
+    
     const tenantId = getTenantContext()?.tenantId;
     const repo = this.attendanceMethodGateRepo;
-    const settings = drizzle
-      ? await drizzle.repository.findMode(drizzle.tenantId)
-      : ((await shadowReadOrNull(
-          this.shadow,
-          'employees.attendance-method-gate',
-          tenantId,
-          prismaLeg,
-          repo && tenantId ? () => repo.findMode(tenantId) : null,
-        )) ?? (await prismaLeg()));
+    const settings = (await drizzle.repository.findMode(drizzle.tenantId));
     const mode: AttendanceModeSetting = settings?.mode ?? 'APP';
     if (mode === 'APP' && method === 'MACHINE') {
       throw new BadRequestException(
@@ -734,22 +552,10 @@ export class EmployeesService {
     );
     // Packet55-G shadow (OFF): id-only existence dual-read
     // compare; employee/bank writes never dual-executed.
-    const prismaLeg = () =>
-      this.prisma.employee.findFirst({
-        where: { id },
-        select: { id: true },
-      });
+    
     const tenantId = getTenantContext()?.tenantId;
     const repo = this.employeeExistenceRepo;
-    const employee = drizzle
-      ? await drizzle.repository.findEmployeeId(drizzle.tenantId, id)
-      : ((await shadowReadOrNull(
-          this.shadow,
-          'employees.employee-existence',
-          tenantId,
-          prismaLeg,
-          repo && tenantId ? () => repo.findEmployeeId(tenantId, id) : null,
-        )) ?? (await prismaLeg()));
+    const employee = (await drizzle.repository.findEmployeeId(drizzle.tenantId, id));
     if (!employee) throw new NotFoundException('Employee not found');
     return employee;
   }
@@ -1638,18 +1444,7 @@ export class EmployeesService {
     // still re-checks for races) so a refused delete never strands a
     // removed membership behind a surviving Employee row.
     {
-      const blocked = write
-        ? await write.repository.deleteGuardBlocked(write.tenantId, id)
-        : (
-            await Promise.all(
-              DELETE_GUARD_MODELS.map(async (model) => {
-                const count = await (this.prisma as any)[model].count({
-                  where: { employeeId: id },
-                });
-                return count > 0;
-              }),
-            )
-          ).some(Boolean);
+      const blocked = (await write.repository.deleteGuardBlocked(write.tenantId, id));
       if (blocked) {
         throw new ConflictException(
           'Employee has financial/history records — archive instead of deleting.',
@@ -1686,7 +1481,7 @@ export class EmployeesService {
       return flags.some(Boolean);
     };
 
-    if (write) {
+    {
       try {
         return await write.repository.deleteEmployeeWrite(write.tenantId, id);
       } catch (err) {
@@ -1698,36 +1493,13 @@ export class EmployeesService {
         throw err;
       }
     }
-    return this.prisma.$transaction(async (tx) => {
-      if (await guard(tx)) {
-        throw new ConflictException(
-          'Employee has financial/history records — archive instead of deleting.',
-        );
-      }
-      // Symmetric with create(): employment is being undone, so the
-      // account stops being a staff member — the membership move above
-      // is the whole of it now (the tenant profile stores no role, and
-      // the tenant BA row is deleted).
-      try {
-        return await tx.employee.delete({ where: { id } });
-      } catch (err) {
-        // A FK constraint firing at delete time means the pre-check missed a
-        // related record — treat it as the same archive requirement.
-        if ((err as { code?: string } | null)?.code === 'P2003') {
-          throw new ConflictException(
-            'Employee has financial/history records — archive instead of deleting.',
-          );
-        }
-        throw err;
-      }
-    });
   }
 
   // ---------- Bank accounts (sub-resource) ----------
 
   async listBankAccounts(employeeId: string) {
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       const rows = await drizzle.repository.bankAccountsForEmployee(
         drizzle.tenantId,
         employeeId,
@@ -1735,11 +1507,6 @@ export class EmployeesService {
       if (!rows) throw new NotFoundException('Employee not found');
       return rows;
     }
-    await this.ensureEmployeeExists(employeeId);
-    return this.prisma.employeeBankAccount.findMany({
-      where: { employeeId },
-      orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
-    });
   }
 
   async createBankAccount(
@@ -1932,12 +1699,7 @@ export class EmployeesService {
     const ids = found.map((u) => u.id);
     const drizzle = this.drizzleRead();
     const [employed, memberRoles] = await Promise.all([
-      drizzle
-        ? drizzle.repository.employedCentralIds(drizzle.tenantId, ids)
-        : this.prisma.employee.findMany({
-            where: { betterAuthUserId: { in: ids } },
-            select: { betterAuthUserId: true },
-          }),
+      (drizzle.repository.employedCentralIds(drizzle.tenantId, ids)),
       this.listMemberRolesSafe(),
     ]);
     const employedIds = new Set(employed.map((e) => e.betterAuthUserId));

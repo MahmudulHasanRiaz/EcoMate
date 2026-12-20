@@ -213,23 +213,8 @@ export class StorefrontMeterService implements OnModuleInit, OnModuleDestroy {
           this.drizzleReads,
           tenantId,
         );
-        if (writeRepo) {
+        {
           await writeRepo.flushSwuWrite(tenantId, date, counters);
-        } else {
-          await runWithTenant({ tenantId, slug: '' }, () =>
-            this.prisma.swuDailyCounter.upsert({
-              where: { tenantId_date: { tenantId, date: new Date(date) } },
-              create: { tenantId, date: new Date(date), ...counters },
-              update: {
-                renders: { increment: counters.renders },
-                missHeavy: { increment: counters.missHeavy },
-                missMedium: { increment: counters.missMedium },
-                missLight: { increment: counters.missLight },
-                apiCalls: { increment: counters.apiCalls },
-                enumUnits: { increment: counters.enumUnits },
-              },
-            }),
-          );
         }
         flushed += 1;
       } catch (error) {
@@ -269,7 +254,7 @@ export class StorefrontMeterService implements OnModuleInit, OnModuleDestroy {
     const from = range.from;
     const to = range.to;
     const drizzle = selectEntitlementsReads(this.flags, this.drizzleReads);
-    if (drizzle) {
+    {
       const counters: SwuCounters = {
         ...EMPTY_SWU_COUNTERS,
         ...(await drizzle.repository.swuCounterSums(
@@ -286,34 +271,5 @@ export class StorefrontMeterService implements OnModuleInit, OnModuleDestroy {
         to: window?.to ?? new Date(),
       };
     }
-    const rows = await this.prisma.swuDailyCounter.findMany({
-      where: {
-        date: to ? { gte: from, lt: to } : { gte: from },
-      },
-      select: {
-        renders: true,
-        missHeavy: true,
-        missMedium: true,
-        missLight: true,
-        apiCalls: true,
-        enumUnits: true,
-      },
-    });
-    const counters: SwuCounters = { ...EMPTY_SWU_COUNTERS };
-    for (const row of rows) {
-      counters.renders += row.renders;
-      counters.missHeavy += row.missHeavy;
-      counters.missMedium += row.missMedium;
-      counters.missLight += row.missLight;
-      counters.apiCalls += row.apiCalls;
-      counters.enumUnits += row.enumUnits;
-    }
-    return {
-      counters,
-      swu: computeSwu(counters, SWU_WEIGHTS),
-      weightsVersion: SWU_WEIGHTS_VERSION,
-      from,
-      to: window?.to ?? new Date(),
-    };
   }
 }

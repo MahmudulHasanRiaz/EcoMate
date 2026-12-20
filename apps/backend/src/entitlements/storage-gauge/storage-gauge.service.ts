@@ -1,6 +1,6 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
-import { runWithTenant } from '../../tenancy/tenant-context';
+
 import {
   dhakaDateString,
   startOfDhakaDay,
@@ -106,21 +106,7 @@ export class StorageGaugeService {
       this.drizzleReads,
       tenantId,
     );
-    const bytes = writeRepo
-      ? await writeRepo.recordDailyGaugeWrite(tenantId, date)
-      : await runWithTenant({ tenantId, slug: '' }, async () => {
-          const aggregate = await this.prisma.media.aggregate({
-            _sum: { size: true },
-          });
-          const total = aggregate._sum.size ?? 0;
-          const bytes = BigInt(total);
-          await this.prisma.storageDailyGauge.upsert({
-            where: { tenantId_date: { tenantId, date: day } },
-            create: { tenantId, date: day, bytes },
-            update: { bytes },
-          });
-          return bytes;
-        });
+    const bytes = (await writeRepo.recordDailyGaugeWrite(tenantId, date));
     this.logger.debug(`storage gauge recorded for ${tenantId} on ${date}`);
     return { date, bytes };
   }
@@ -129,7 +115,7 @@ export class StorageGaugeService {
   async getStorageGbMonths(window?: UsageWindow): Promise<StorageGbMonths> {
     const { from, to } = storageWindowRange(window);
     const drizzle = selectEntitlementsReads(this.flags, this.drizzleReads);
-    if (drizzle) {
+    {
       const windowDays = Math.max(
         1,
         Math.round((to.getTime() - from.getTime()) / 86_400_000),
@@ -160,41 +146,6 @@ export class StorageGaugeService {
         to,
       };
     }
-    const rows = await this.prisma.storageDailyGauge.findMany({
-      where: { date: { gte: from, lt: to } },
-      select: { bytes: true },
-    });
-    const windowDays = Math.max(
-      1,
-      Math.round((to.getTime() - from.getTime()) / 86_400_000),
-    );
-    if (rows.length === 0) {
-      // No gauge has ever landed (new tenant, or the job has not run
-      // yet). Fall back to the live count and SAY SO — never present a
-      // point-in-time figure as a measured period average.
-      const aggregate = await this.prisma.media.aggregate({
-        _sum: { size: true },
-      });
-      const bytes = aggregate._sum.size ?? 0;
-      return {
-        gbMonths: bytes / BYTES_PER_GB,
-        gaugeDays: 0,
-        windowDays,
-        fallbackUsed: true,
-        from,
-        to,
-      };
-    }
-    const totalBytes = rows.reduce((sum, row) => sum + row.bytes, 0n);
-    const avgBytes = Number(totalBytes) / rows.length;
-    return {
-      gbMonths: avgBytes / BYTES_PER_GB,
-      gaugeDays: rows.length,
-      windowDays,
-      fallbackUsed: false,
-      from,
-      to,
-    };
   }
 }
 

@@ -423,10 +423,10 @@ const EMPLOYEES_WRITES_KEY = 'employees.writes' as ClosureKey;
 export function employeesDrizzleWrite(
   repository: EmployeesDrizzleRepository | undefined,
   flags: ClosureFlagsService | undefined,
-): { repository: EmployeesDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: EmployeesDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags.isClosureEnabled(EMPLOYEES_WRITES_KEY, tenantId)) return null;
+  
   if (!repository) {
     throw new Error(
       'Closure "employees.writes" is enabled but DatabaseService ' +

@@ -44,10 +44,8 @@ export function selectFeatureFlagsReads(
   flags: ClosureFlagsService | undefined,
   repository: FeatureFlagsDrizzleRepository | undefined,
   tenantId: string,
-): { repository: FeatureFlagsDrizzleRepository; tenantId: string } | null {
-  if (!flags?.isClosureEnabled('feature-flags.reads', tenantId)) {
-    return null;
-  }
+): { repository: FeatureFlagsDrizzleRepository; tenantId: string } {
+  
   if (!repository) {
     throw new Error(
       'Closure "feature-flags.reads" is enabled but DatabaseService ' +

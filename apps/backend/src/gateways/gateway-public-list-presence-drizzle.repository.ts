@@ -132,15 +132,12 @@ export function selectGatewayPublicListPresence(
 ): {
   repository: GatewayPublicListPresenceDrizzleRepository;
   tenantId: string;
-} | null {
-  if (!flags) return null;
+} {
+  
   const tenantId = getTenantContext()?.tenantId;
   // Context-less legs stay Prisma (no tenant to scope withTenant to).
-  if (!tenantId) return null;
-  if (
-    !flags.isClosureEnabled(GATEWAYS_PUBLIC_LIST_PRESENCE_CLOSURE, tenantId)
-  )
-    return null;
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!repository) {
     throw new Error(
       'Closure "gateways.public-list-presence" is ' +

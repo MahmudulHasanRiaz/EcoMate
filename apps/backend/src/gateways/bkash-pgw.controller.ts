@@ -92,7 +92,7 @@ export class BkashPgwController {
     // is disabled or hidden from the storefront.
     await assertGatewayUsableOnSurface(this.prisma, 'bkash_pgw', 'storefront');
     const selected = this.drizzle();
-    if (selected) {
+    {
       const reserved = await selected.repository.reservePayment(
         selected.tenantId,
         { orderId: dto.orderId, gatewayCode: 'bkash_pgw' },
@@ -115,49 +115,6 @@ export class BkashPgwController {
       if (!reserved) throw new NotFoundException('Order not found');
       return this.createWithReservation(reserved.payment, selected);
     }
-    // Tx 1: lock, recheck, reserve PENDING Payment
-    const paymentRecord = await this.prisma.$transaction(async (tx) => {
-      await tx.$queryRawUnsafe(
-        'SELECT id FROM "Order" WHERE id = $1 FOR UPDATE',
-        dto.orderId,
-      );
-
-      const order = await tx.order.findFirst({
-        where: { id: dto.orderId },
-        select: {
-          id: true, total: true, displayId: true, viewToken: true, customerId: true,
-          payments: { select: { amount: true, status: true } },
-        },
-      });
-
-      if (!order) throw new NotFoundException('Order not found');
-
-      const ownsOrder = user?.userId && order.customerId === user.userId;
-      const hasValidToken = dto.token && order.viewToken === dto.token;
-      if (!ownsOrder && !hasValidToken) {
-        throw new NotFoundException('Order not found');
-      }
-
-      const totalPaidOrPending = order.payments
-        .filter((p) => p.status === PaymentStatus.PAID || p.status === PaymentStatus.PENDING)
-        .reduce((sum, p) => sum + Number(p.amount), 0);
-      const outstanding = Number(order.total) - totalPaidOrPending;
-
-      if (outstanding <= 0) {
-        throw new BadRequestException('Order is already fully paid');
-      }
-
-      return tx.payment.create({
-        data: {
-          orderId: order.id,
-          gatewayCode: 'bkash_pgw',
-          amount: outstanding,
-          status: PaymentStatus.PENDING,
-        },
-      });
-    });
-    // Tx 1 committed — order unlocked.
-    return this.createWithReservation(paymentRecord, null);
   }
 
   private async createWithReservation(
@@ -267,7 +224,7 @@ export class BkashPgwController {
       let paidPaymentId: string | null = null;
 
       const selected = this.drizzle();
-      if (selected) {
+      {
         const settled = await selected.repository.settleClaim(
           selected.tenantId,
           { providerPaymentId: paymentID, finalGatewayCode: 'bkash' },
@@ -304,104 +261,7 @@ export class BkashPgwController {
           isDuplicate = true;
           orderIdForRedirect = settled.orderId;
         }
-      } else await this.prisma.$transaction(async (tx) => {
-        const pendingPayment = await tx.payment.findFirst({
-          where: {
-            providerPaymentId: paymentID,
-            status: PaymentStatus.PENDING,
-          },
-          select: { id: true, orderId: true, amount: true },
-        });
-
-        if (!pendingPayment) {
-          // Could be a duplicate of an already-PAID payment, or unknown.
-          const paidCheck = await tx.payment.findFirst({
-            where: { providerPaymentId: paymentID, status: PaymentStatus.PAID },
-            select: { orderId: true },
-          });
-          if (paidCheck) {
-            // True duplicate — same bound payment already PAID
-            isDuplicate = true;
-            orderIdForRedirect = paidCheck.orderId;
-          }
-          // Otherwise unknown/mismatched — leave redirectPending (generic failure)
-          return;
-        }
-
-        // Verify payerReference matches the bound Payment.id
-        if (result.payerReference !== pendingPayment.id) {
-          Logger.error(
-            `bKash callback: payerReference mismatch — provider=${result.payerReference} expected=${pendingPayment.id}`,
-            'BkashPgwController',
-          );
-          return;
-        }
-
-        if (result.currency !== 'BDT') {
-          Logger.error(
-            `bKash callback: invalid currency ${result.currency} for payment ${paymentID}`,
-            'BkashPgwController',
-          );
-          return;
-        }
-
-        if (Number(result.amount) !== Number(pendingPayment.amount)) {
-          Logger.error(
-            `bKash callback: amount mismatch — provider=${result.amount} expected=${pendingPayment.amount}`,
-            'BkashPgwController',
-          );
-          return;
-        }
-
-        // Conditional update: PENDING → PAID
-        const updateResult = await tx.payment.updateMany({
-          where: { id: pendingPayment.id, status: PaymentStatus.PENDING },
-          data: {
-            status: PaymentStatus.PAID,
-            transactionId: result.trxID,
-            gatewayCode: 'bkash',
-            verifiedAt: new Date(),
-            // B: gateway callback — verified by the provider flow, not a human.
-            verificationSource: 'auto',
-          },
-        });
-
-        if (updateResult.count === 0) {
-          // Concurrent processor already handled this
-          isDuplicate = true;
-          orderIdForRedirect = pendingPayment.orderId;
-          return;
-        }
-
-        paidPaymentId = pendingPayment.id;
-
-        // Update order paymentStatus from aggregate
-        const paidAgg = await tx.payment.aggregate({
-          where: { orderId: pendingPayment.orderId, status: PaymentStatus.PAID },
-          _sum: { amount: true },
-        });
-        const totalPaid = Number(paidAgg._sum.amount || 0);
-        const orderData = await tx.order.findFirst({
-          where: { id: pendingPayment.orderId },
-          select: { total: true, viewToken: true },
-        });
-
-        if (orderData) {
-          redirectViewToken = orderData.viewToken;
-          orderIdForRedirect = pendingPayment.orderId;
-
-          const newPaymentStatus =
-            totalPaid >= Number(orderData.total)
-              ? PaymentStatus.PAID
-              : PaymentStatus.PARTIAL_PAID;
-
-          await tx.order.update({
-            where: { id: pendingPayment.orderId },
-            data: { paymentStatus: newPaymentStatus },
-            select: { id: true },
-          });
-        }
-      });
+      }
 
       // Phase 2: the receipt is now RECORDED — post its journal (idempotent,
       // never throws; a COD-classified order posts nothing).

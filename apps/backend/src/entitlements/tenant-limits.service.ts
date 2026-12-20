@@ -18,12 +18,8 @@ import {
   EntitlementsDrizzleRepository,
   selectEntitlementsReads,
 } from './entitlements-drizzle.repository';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
-import { getTenantContext } from '../tenancy/tenant-context';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
+
 
 export interface LimitUsageRow {
   key: LimitKey;
@@ -205,12 +201,9 @@ export class TenantLimitsService {
         // Drafts do not consume the published-product quota; publishing checks
         // the limit separately.
         const drizzle = this.drizzleRead();
-        if (drizzle) {
+        {
           return drizzle.repository.countProducts(drizzle.tenantId);
         }
-        return this.prisma.product.count({
-          where: { status: { not: 'draft' } },
-        });
       }
       case 'staff_users': {
         // Identity collapse (2026-12-07): a staff user is a profile
@@ -218,12 +211,9 @@ export class TenantLimitsService {
         // specs) fall back to linked active profiles.
         if (!this.centralAuth) {
           const drizzle = this.drizzleRead();
-          if (drizzle) {
+          {
             return drizzle.repository.countStaffFallback(drizzle.tenantId);
           }
-          return this.prisma.userProfile.count({
-            where: { status: 'active', betterAuthUserId: { not: null } },
-          });
         }
         const members = await this.centralAuth.listOrganizationMembersInternal(
           this.centralAuth.resolveTenantIdForOrg(),
@@ -231,54 +221,32 @@ export class TenantLimitsService {
         const memberIds = members.map((m) => m.userId);
         if (memberIds.length === 0) return 0;
         const drizzle = this.drizzleRead();
-        if (drizzle) {
+        {
           return drizzle.repository.countStaffByMemberIds(
             drizzle.tenantId,
             memberIds,
           );
         }
-        return this.prisma.userProfile.count({
-          where: { betterAuthUserId: { in: memberIds } },
-        });
       }
       case 'orders_per_month': {
         // With a window, count orders created in [from, to) — the billing
         // engine's subscription period. Without one, the Dhaka calendar
         // month (the console usage view). Non-trashed only, as always.
         const drizzle = this.drizzleRead();
-        if (drizzle) {
+        {
           return drizzle.repository.countOrders(
             drizzle.tenantId,
             window?.from ?? startOfDhakaMonth(),
             window?.to ?? null,
           );
         }
-        if (window) {
-          return this.prisma.order.count({
-            where: {
-              trashedAt: null,
-              createdAt: { gte: window.from, lt: window.to },
-            },
-          });
-        }
-        return this.prisma.order.count({
-          where: {
-            trashedAt: null,
-            createdAt: { gte: startOfDhakaMonth() },
-          },
-        });
       }
       case 'storage_mb': {
         const drizzle = this.drizzleRead();
-        if (drizzle) {
+        {
           const bytes = await drizzle.repository.mediaBytes(drizzle.tenantId);
           return Math.ceil(bytes / BYTES_PER_MB);
         }
-        const aggregate = await this.prisma.media.aggregate({
-          _sum: { size: true },
-        });
-        const bytes = aggregate._sum.size ?? 0;
-        return Math.ceil(bytes / BYTES_PER_MB);
       }
       case 'woocommerce_stores':
       case 'shopify_stores':
@@ -293,12 +261,9 @@ export class TenantLimitsService {
               ? 'SHOPIFY'
               : 'CUSTOM';
         const drizzle = this.drizzleRead();
-        if (drizzle) {
+        {
           return drizzle.repository.countStores(drizzle.tenantId, kind);
         }
-        return this.prisma.store.count({
-          where: { kind, status: { not: 'DISCONNECTED' } },
-        });
       }
       case 'warehouses': {
         // Every warehouse row counts — the provisioned default, extra
@@ -309,10 +274,9 @@ export class TenantLimitsService {
         // already over a newly configured cap is grandfathered: reads,
         // updates and deletes keep working.
         const drizzle = this.drizzleRead();
-        if (drizzle) {
+        {
           return drizzle.repository.countWarehouses(drizzle.tenantId);
         }
-        return this.prisma.warehouse.count();
       }
       case 'courier_accounts_per_courier': {
         // Usage = TOTAL named courier credential accounts across every
@@ -335,10 +299,9 @@ export class TenantLimitsService {
         // POST /landing-pages), so a tenant already over a lowered cap
         // keeps serving/editing existing pages (grandfathered).
         const drizzle = this.drizzleRead();
-        if (drizzle) {
+        {
           return drizzle.repository.countLandingPages(drizzle.tenantId);
         }
-        return this.prisma.landingPage.count();
       }
       default:
         return 0;
@@ -359,7 +322,7 @@ export class TenantLimitsService {
           createdAt: { gte: startOfDhakaMonth() },
         };
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       const counts = await drizzle.repository.ordersBreakdown(
         drizzle.tenantId,
         window?.from ?? startOfDhakaMonth(),
@@ -370,48 +333,6 @@ export class TenantLimitsService {
         other: counts.total - counts.storefront - counts.imported,
       };
     }
-    // Packet52-G shadow (OFF): usage counts only; limit
-    // enforcement decisions never dual-execute.
-    const tenantId = getTenantContext()?.tenantId;
-    const repo = this.drizzleReads;
-    const prismaRead = async (): Promise<OrdersBreakdown> => {
-      const [total, storefront, imported] = await Promise.all([
-        this.prisma.order.count({ where: base }),
-        this.prisma.order.count({
-          where: { ...base, storeId: null, source: 'ECOMMERCE' },
-        }),
-        this.prisma.order.count({
-          where: { ...base, storeId: { not: null } },
-        }),
-      ]);
-      return {
-        total,
-        storefront,
-        imported,
-        other: total - storefront - imported,
-      };
-    };
-    return (
-      (await shadowReadOrNull(
-        this.shadow,
-        'entitlements.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId
-          ? async () => {
-              const counts = await repo.ordersBreakdown(
-                tenantId,
-                window?.from ?? startOfDhakaMonth(),
-                window?.to ?? null,
-              );
-              return {
-                ...counts,
-                other: counts.total - counts.storefront - counts.imported,
-              };
-            }
-          : null,
-      )) ?? prismaRead()
-    );
   }
 
   /**
@@ -423,7 +344,7 @@ export class TenantLimitsService {
     const from = window?.from ?? startOfDhakaMonth();
     const to = window?.to;
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.countSyncOperations(
         drizzle.tenantId,
         SYNC_OPERATION_SCOPES,
@@ -432,24 +353,6 @@ export class TenantLimitsService {
         to ?? null,
       );
     }
-    const groups = await this.prisma.syncRunItem.groupBy({
-      by: ['runId', 'objectType', 'externalObjectId', 'productId'],
-      where: {
-        status: 'SUCCESS',
-        run: {
-          scope: { in: [...SYNC_OPERATION_SCOPES] },
-          startedAt: to ? { gte: from, lt: to } : { gte: from },
-        },
-        // No-write stock outcomes carry a reason starting with one of the
-        // prefixes; a NULL reason (no reason recorded) still counts — every
-        // SUCCESS item the engine writes today carries a reason, and a
-        // missing one must never silently drop a real sync.
-        AND: SYNC_OPERATION_NO_WRITE_REASON_PREFIXES.map((prefix) => ({
-          OR: [{ reason: null }, { reason: { not: { startsWith: prefix } } }],
-        })),
-      },
-    });
-    return groups.length;
   }
 
   /**
@@ -471,7 +374,7 @@ export class TenantLimitsService {
       ? { gte: window.from, lt: window.to }
       : { gte: startOfDhakaMonth() };
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       const [dispatches, attributionIntake] = await Promise.all([
         drizzle.repository.countTrackedDispatches(
           drizzle.tenantId,
@@ -482,13 +385,6 @@ export class TenantLimitsService {
       ]);
       return dispatches + attributionIntake;
     }
-    const [dispatches, attributionIntake] = await Promise.all([
-      this.prisma.trackingDispatch.count({
-        where: { attemptCount: { gte: 1 }, createdAt },
-      }),
-      this.getAttributionIntakeUsage(window),
-    ]);
-    return dispatches + attributionIntake;
   }
 
   /**
@@ -503,16 +399,13 @@ export class TenantLimitsService {
       ? { gte: window.from, lt: window.to }
       : { gte: startOfDhakaMonth() };
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.countAttributionIntake(
         drizzle.tenantId,
         window?.from ?? startOfDhakaMonth(),
         window?.to ?? null,
       );
     }
-    return this.prisma.trackingSnapshot.count({
-      where: { eventType: 'AttributionIntake', createdAt },
-    });
   }
 
   /**
@@ -524,7 +417,7 @@ export class TenantLimitsService {
     maxPerCourier: number;
   }> {
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       const groups = await drizzle.repository.courierGroupCounts(
         drizzle.tenantId,
       );
@@ -533,41 +426,6 @@ export class TenantLimitsService {
         maxPerCourier: groups.reduce((max, g) => Math.max(max, g.count), 0),
       };
     }
-    const tenantId = getTenantContext()?.tenantId;
-    const repo = this.drizzleReads;
-    const prismaRead = async () => {
-      const groups = await this.prisma.courierCredentialSet.groupBy({
-        by: ['courier'],
-        _count: { _all: true },
-      });
-      return {
-        total: groups.reduce((sum, g) => sum + g._count._all, 0),
-        maxPerCourier: groups.reduce(
-          (max, g) => Math.max(max, g._count._all),
-          0,
-        ),
-      };
-    };
-    return (
-      (await shadowReadOrNull(
-        this.shadow,
-        'entitlements.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId
-          ? async () => {
-              const groups = await repo.courierGroupCounts(tenantId);
-              return {
-                total: groups.reduce((sum, g) => sum + g.count, 0),
-                maxPerCourier: groups.reduce(
-                  (max, g) => Math.max(max, g.count),
-                  0,
-                ),
-              };
-            }
-          : null,
-      )) ?? prismaRead()
-    );
   }
 
   async assertWithinLimit(key: LimitKey, amount = 1): Promise<void> {

@@ -65,9 +65,9 @@ const CLOSURE_KEY = 'exchange.reads' as ClosureKey;
 export function selectExchangeReads(
   flags: ClosureFlagsService | undefined,
   repository: ExchangeDrizzleRepository | undefined,
-): { repository: ExchangeDrizzleRepository; tenantId: string } | null {
+): { repository: ExchangeDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled(CLOSURE_KEY, tenantId)) return null;
+  
   if (!repository) {
     throw new Error(
       'Closure "exchange.reads" is enabled but DatabaseService is not ' +
@@ -91,10 +91,9 @@ const EXCHANGE_DISPLAY_ID_KEY = 'exchange.display-id' as ClosureKey;
 export function selectExchangeDisplayId(
   flags: ClosureFlagsService | undefined,
   repository: ExchangeDrizzleRepository | undefined,
-): { repository: ExchangeDrizzleRepository; tenantId: string } | null {
+): { repository: ExchangeDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled(EXCHANGE_DISPLAY_ID_KEY, tenantId))
-    return null;
+  
   if (!repository) {
     throw new Error(
       'Closure "exchange.display-id" is enabled but DatabaseService ' +

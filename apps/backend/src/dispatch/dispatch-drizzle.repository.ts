@@ -1,10 +1,7 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { DatabaseService } from '../database/database.service';
-import type {
-  ClosureFlagsService,
-  ClosureKey,
-} from '../database/flags';
+import type { ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { extractScanIdentifier } from '../scanner/scanner-resolver';
 import type { DispatchQueryDto } from './dto/dispatch-query.dto';
@@ -79,10 +76,10 @@ function codedError(code: string, message: string): Error {
 export function selectDispatchWrites(
   flags: ClosureFlagsService | undefined,
   repository: DispatchDrizzleRepository | undefined,
-): { repository: DispatchDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: DispatchDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags.isClosureEnabled('dispatch.writes' as ClosureKey, tenantId)) return null;
+  
   if (!repository) throw new Error('Closure "dispatch.writes" is enabled but DatabaseService is not wired into DispatchModule; refusing to silently fall back to Prisma');
   return { repository, tenantId: requireTenantId() };
 }
@@ -95,9 +92,9 @@ export function escapeDispatchLike(value: string): string {
 export function selectDispatchReads(
   flags: ClosureFlagsService | undefined,
   repository: DispatchDrizzleRepository | undefined,
-): { repository: DispatchDrizzleRepository; tenantId: string } | null {
+): { repository: DispatchDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled('dispatch.reads' as ClosureKey, tenantId)) return null;
+  
   if (!repository) {
     throw new Error(
       'Closure "dispatch.reads" is enabled but DatabaseService is not wired ' +

@@ -13,11 +13,7 @@ import {
   type ClosureFlagsService,
   type ClosureKey,
 } from '../database/flags';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { ExpensesDrizzleRepository } from './expenses-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
@@ -65,7 +61,7 @@ export class ExpensesService {
    */
   private drizzleRead() {
     const tenantId = getTenantContext()?.tenantId;
-    if (!this.flags?.isClosureEnabled('expenses.reads', tenantId)) return null;
+    
     if (!this.drizzleReads)
       throw new Error(
         'Closure "expenses.reads" is enabled but DatabaseService is not wired into ExpensesModule; refusing to silently fall back to Prisma',
@@ -88,14 +84,10 @@ export class ExpensesService {
   private drizzleWrite(): {
     repository: ExpensesDrizzleRepository;
     tenantId: string;
-  } | null {
-    if (!this.flags) return null;
+  } {
+    
     const tenantId = getTenantContext()?.tenantId;
-    if (
-      !this.flags.isClosureEnabled('expenses.writes' as ClosureKey, tenantId)
-    ) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "expenses.writes" is enabled but DatabaseService is not wired into ExpensesModule; refusing to silently fall back to Prisma',
@@ -140,7 +132,7 @@ export class ExpensesService {
 
   async create(createExpenseDto: CreateExpenseDto, userId?: string) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       const result = await drizzle.repository.createExpense(
         drizzle.tenantId,
         createExpenseDto,
@@ -286,7 +278,7 @@ export class ExpensesService {
     perPage = Math.min(100, Math.max(1, perPage));
 
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.findAll(
         drizzle.tenantId,
         page,
@@ -296,66 +288,14 @@ export class ExpensesService {
         where.expenseDate?.lte,
       );
     }
-
-    // Packet47-G shadow dual-read (expenses.reads), OFF default;
-    // expense journal/summary/writes never shadowed/dual-executed.
-    const prismaRead = async () => {
-      const [data, total] = await Promise.all([
-        this.prisma.expense.findMany({
-          where,
-          skip: (page - 1) * perPage,
-          take: perPage,
-          orderBy: { expenseDate: 'desc' },
-          include: this.expenseInclude,
-        }),
-        this.prisma.expense.count({ where }),
-      ]);
-      return {
-        data,
-        meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
-      };
-    };
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'expenses.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId
-          ? () =>
-              repo.findAll(
-                tenantId,
-                page,
-                perPage,
-                categoryId,
-                where.expenseDate?.gte,
-                where.expenseDate?.lte,
-              )
-          : null,
-      ) ?? prismaRead()
-    );
   }
 
   async findOne(id: string) {
     const drizzle = this.drizzleRead();
-    const prismaRead = () =>
-      this.prisma.expense.findFirst({
-        where: { id },
-        include: this.expenseInclude,
-      });
+    
     const repo = this.drizzleReads;
     const tenantId = getTenantContext()?.tenantId;
-    const expense = drizzle
-      ? await drizzle.repository.findOne(drizzle.tenantId, id)
-      : await (shadowReadOrNull(
-          this.shadow,
-          'expenses.reads',
-          tenantId,
-          prismaRead,
-          repo && tenantId ? () => repo.findOne(tenantId, id) : null,
-        ) ?? prismaRead());
+    const expense = (await drizzle.repository.findOne(drizzle.tenantId, id));
     if (!expense)
       throw new NotFoundException(`Expense with ID ${id} not found`);
     return expense;
@@ -367,7 +307,7 @@ export class ExpensesService {
     userId?: string,
   ) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       const result = await drizzle.repository.updateExpense(
         drizzle.tenantId,
         id,
@@ -517,28 +457,11 @@ export class ExpensesService {
 
   async remove(id: string) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       await drizzle.repository.removeExpense(drizzle.tenantId, id);
       await this.invalidateAnalytics('expense_deleted');
       return { deleted: true };
     }
-    const expense = await this.findOne(id);
-
-    await this.prisma.$transaction(async (tx) => {
-      // Delete journal entry if exists (cascade handles lines)
-      if (expense.journalEntryId) {
-        await tx.expense.update({
-          where: { id },
-          data: { journalEntryId: null },
-        });
-        await tx.journalEntry.delete({ where: { id: expense.journalEntryId } });
-      }
-
-      await tx.expense.delete({ where: { id } });
-    });
-
-    await this.invalidateAnalytics('expense_deleted');
-    return { deleted: true };
   }
 
   async getSummary(fromDate?: string, toDate?: string) {
@@ -557,42 +480,13 @@ export class ExpensesService {
     }
 
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.getSummary(
         drizzle.tenantId,
         where.expenseDate?.gte,
         where.expenseDate?.lte,
       );
     }
-
-    const grouped = await this.prisma.expense.groupBy({
-      by: ['categoryId'],
-      _sum: { amount: true },
-      _count: true,
-      where,
-    });
-
-    const categoryIds = grouped.map((g) => g.categoryId);
-    const categories = await this.prisma.expenseCategory.findMany({
-      where: { id: { in: categoryIds } },
-      include: { account: { select: { id: true, code: true, name: true } } },
-    });
-    const catMap = new Map(
-      categories.map((c) => [
-        c.id,
-        { id: c.id, name: c.name, slug: c.slug, account: c.account },
-      ]),
-    );
-
-    return grouped.map((g) => ({
-      category: catMap.get(g.categoryId) || {
-        id: g.categoryId,
-        name: g.categoryId.slice(0, 8),
-        slug: 'unknown',
-      },
-      total: Number(g._sum.amount) || 0,
-      count: g._count,
-    }));
   }
 
   // ── Private helpers ──

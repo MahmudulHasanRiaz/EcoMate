@@ -1,4 +1,4 @@
-import { getTenantContext, tenantCompound } from '../tenancy/tenant-context';
+
 import {
   BadRequestException,
   ConflictException,
@@ -22,11 +22,7 @@ import { assertNoManualLines } from '../returns/return-guard';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import {
   ExchangeDrizzleRepository,
   selectExchangeDisplayId,
@@ -177,7 +173,7 @@ export class ExchangeService {
   /** Preview for the creation screen: what the customer already paid. */
   async getSettlementPreview(orderId: string) {
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       const read = await drizzle.repository.settlementPreview(
         drizzle.tenantId,
         orderId,
@@ -202,59 +198,6 @@ export class ExchangeService {
         creditAvailable: available,
       };
     }
-    // Packet51-G shadow (OFF): settlement preview read only;
-    // create/settle/stock/display-id mint never dual-execute.
-    // Assembled preview (or null) compared, hashed diffs only.
-    const tenantId = getTenantContext()?.tenantId;
-    const repo = this.drizzleReads;
-    const prismaRead = async () => {
-      const order = await this.prisma.order.findFirst({
-        where: { id: orderId },
-        select: {
-          id: true,
-          displayId: true,
-          kind: true,
-          total: true,
-          trashedAt: true,
-        },
-      });
-      if (!order || order.trashedAt) return null;
-      const available = await this.availableCredit(orderId);
-      return {
-        orderId: order.id,
-        displayId: order.displayId,
-        orderTotal: Number(order.total),
-        originalPaid: available,
-        creditAvailable: available,
-      };
-    };
-    const preview = await (shadowReadOrNull(
-      this.shadow,
-      'exchange.reads',
-      tenantId,
-      prismaRead,
-      repo && tenantId
-        ? async () => {
-            const read = await repo.settlementPreview(tenantId, orderId);
-            if (!read.order || read.order.trashedAt) return null;
-            const available = Math.max(
-              0,
-              Number(read.paidSum || 0) -
-                Number(read.priorCreditSum || 0) -
-                Number(read.refundedSum || 0),
-            );
-            return {
-              orderId: read.order.id,
-              displayId: read.order.displayId,
-              orderTotal: Number(read.order.total),
-              originalPaid: available,
-              creditAvailable: available,
-            };
-          }
-        : null,
-    ) ?? prismaRead());
-    if (!preview) throw new NotFoundException('Order not found');
-    return preview;
   }
 
   /**
@@ -270,12 +213,10 @@ export class ExchangeService {
    */
   async getExchangeReadiness(originalOrderId: string) {
     const drizzle = this.drizzleRead();
-    const drizzleData = drizzle
-      ? await drizzle.repository.exchangeReadiness(
+    const drizzleData = (await drizzle.repository.exchangeReadiness(
           drizzle.tenantId,
           originalOrderId,
-        )
-      : null;
+        ));
     const children = drizzleData
       ? drizzleData.children
       : await this.prisma.order.findMany({
@@ -691,7 +632,7 @@ export class ExchangeService {
       // tx in one withTenant money tx. Pre-tx logic above and
       // post-commit legs below are shared on both paths.
       const drizzleCreate = selectExchangeCreate(this.flags, this.drizzleCreate);
-      if (drizzleCreate) {
+      {
         const outcome = await drizzleCreate.repository.createExchange(
           drizzleCreate.tenantId,
           {
@@ -748,259 +689,6 @@ export class ExchangeService {
           returnRecord: outcome.returnRecord,
         };
       }
-      const result = await this.prisma.$transaction(async (tx) => {
-        // Money-integrity atomic guard: lock the ORIGINAL order row for
-        // the whole transaction. Concurrent exchanges against the same
-        // original (double-submit, two staff) serialise here — the second
-        // only reads sibling credit / refunds AFTER the first commits, so
-        // the same paid taka can never be credited twice. Payment writes
-        // take the same row lock (payments.service), so the recorded-paid
-        // re-read below is stable too.
-        if (typeof tx.$queryRawUnsafe === 'function') {
-          await tx.$queryRawUnsafe(
-            'SELECT id FROM "Order" WHERE id = $1 FOR UPDATE',
-            original.id,
-          );
-        }
-        const freshAgg = await tx.payment.aggregate({
-          where: { orderId: original.id, status: 'PAID' },
-          _sum: { amount: true },
-        });
-        const freshRecordedPaid = Number(freshAgg._sum.amount || 0);
-        if (
-          paidConfirmed !== null &&
-          Math.abs(paidConfirmed - freshRecordedPaid) > 0.005 &&
-          !paidAdjustmentReason
-        ) {
-          throw new BadRequestException(
-            `paidConfirmed (${paidConfirmed}) differs from recorded payments (${freshRecordedPaid}) — ` +
-              `provide paidAdjustmentReason explaining the difference.`,
-          );
-        }
-        const freshPaid = {
-          effectivePaid: paidConfirmed ?? freshRecordedPaid,
-          recordedPaid: freshRecordedPaid,
-          paidConfirmed,
-          paidAdjustmentReason,
-        };
-        const confirmed = await tx.orderStatus.findFirst({
-          where: { name: 'Confirmed' },
-        });
-        const returnPending = await tx.orderStatus.findFirst({
-          where: { name: 'Return Pending' },
-        });
-        if (!confirmed || !returnPending) {
-          throw new Error('Order status configuration is incomplete');
-        }
-
-        const created = await tx.order.create({
-          data: {
-            displayId,
-            kind: 'EXCHANGE',
-            exchangeOfOrderId: original.id,
-            exchangeScope: mode,
-            statusId: confirmed.id,
-            source: 'MANUAL',
-            subtotal,
-            shippingCharge: shipping,
-            discount,
-            discountType,
-            total,
-            paymentOptionType: dto.paymentOptionType ?? 'CASH_ON_DELIVERY',
-            paymentStatus: 'UNPAID',
-            // Customer + shipping snapshot copied from the original (§2) —
-            // identity only, never the original's money.
-            customerId: original.customerId,
-            customerEmail: original.customerEmail,
-            customerPhone: original.customerPhone,
-            customerFirstName: original.customerFirstName,
-            customerLastName: original.customerLastName,
-            customerCity: original.customerCity,
-            customerState: original.customerState,
-            customerZip: original.customerZip,
-            customerCountry: original.customerCountry,
-            guestName: original.guestName,
-            guestPhone: original.guestPhone,
-            shippingAddress: original.shippingAddress as any,
-            customerNotes: dto.customerNotes ?? null,
-            officeNotes: dto.officeNotes ?? null,
-            timeline: [
-              {
-                status: 'Confirmed',
-                oldStatus: null,
-                timestamp: now,
-                note: `Exchange Order created from ${original.displayId}.`,
-                performedBy: actor.email,
-              },
-            ] as any,
-          },
-        });
-
-        for (const line of dto.items) {
-          await tx.orderItem.create({
-            data: {
-              orderId: created.id,
-              productId: line.productId,
-              variantId: line.variantId ?? null,
-              quantity: line.quantity,
-              price: line.price,
-              managedStockReserved: false,
-              managedStockDeducted: false,
-            },
-          });
-        }
-
-        // ---- Reserve stock exactly like a normal new order (§6) -----------
-        // The exchange is a real sale, so it must hold stock from the moment it
-        // exists. This goes through the SAME StockRouterService path the order
-        // lifecycle uses, so managed and physical inventory behave identically
-        // to any other new order. The RTN path deliberately does NOT do this.
-        for (const line of dto.items) {
-          const item = await tx.orderItem.findFirst({
-            where: { orderId: created.id, productId: line.productId },
-            select: { id: true },
-          });
-          await this.ordersService.applyStockForLine(
-            'reserve',
-            line.productId,
-            line.variantId ?? null,
-            line.quantity,
-            displayId,
-            tx,
-            {
-              orderId: created.id,
-              orderItemId: item?.id,
-              performedBy: actor.email,
-            },
-          );
-        }
-
-        // ---- Confirm-time allocation parity --------------------------------
-        // The exchange order is created directly in the Confirmed status, so
-        // the transition hook a normal order passes through never fires for
-        // it. Run the same verification/allocation pass now: for a
-        // MANAGED_STOCK replacement under inventory management this is what
-        // creates the physical allocation that delivery-time deduction later
-        // consumes (its managed leg no-ops — the reserve above already set
-        // managedStockReserved on every line).
-        await this.ordersService.verifyStockForOrder(created.id, tx);
-
-        // ---- Retro-link a courier-first exchange consignment -------------
-        // When the courier-side exchange was booked BEFORE this exchange
-        // existed here (e.g. a Pathao panel exchange under the original's
-        // invoice), its consignment is waiting as an UNMATCHED dispatch.
-        // Attach it to this exchange now (owner design, 2026-11-01).
-        await this.linkUnmatchedDispatches(tx, original, created.id);
-
-        // ---- Settlement against the original's ACTUAL payments (§4) ------
-        const settlement = await this.settle(
-          tx,
-          original,
-          total,
-          created.id,
-          actor,
-          now,
-          freshPaid,
-        );
-
-        // ---- Transfer-linked payment rows (hardening 4) --------------------
-        // The reallocation is recorded transparently: ONE PAID row on the
-        // EXCHANGE (gateway 'exchange_transfer', sourceOrderId = original,
-        // sourcePaymentId = largest PAID row of the original (null when none),
-        // appliedCreditAmount NULL). D-C actuals-only ledger: coverage comes
-        // from `amount` alone — mirroring the customer_credit row convention —
-        // so the same taka is never double-counted, and due(exchange) =
-        // total − ΣPAID(exchange) holds for every reader. The ORIGINAL's rows
-        // are never touched (its financials are append-only history).
-        if (settlement.creditApplied > 0) {
-          let transferSourcePaymentId: string | null = null;
-          try {
-            const largest = await tx.payment.findFirst({
-              where: { orderId: original.id, status: 'PAID' },
-              orderBy: { amount: 'desc' },
-            });
-            transferSourcePaymentId = (largest as any)?.id ?? null;
-          } catch {
-            transferSourcePaymentId = null;
-          }
-          await tx.payment.create({
-            data: {
-              orderId: created.id,
-              gatewayCode: 'exchange_transfer',
-              account: 'exchange_transfer',
-              amount: settlement.creditApplied,
-              appliedCreditAmount: null,
-              status: 'PAID',
-              sourceOrderId: original.id,
-              sourcePaymentId: transferSourcePaymentId,
-              recordedBy: `staff:${actor.userId}`,
-              submittedBy: `staff:${actor.userId}`,
-              verifiedBy: actor.userId,
-              verifiedAt: new Date(now),
-              recordedAt: new Date(now),
-              notes:
-                `Credit transferred from ${original.displayId} ` +
-                `(recorded paid ${settlement.recordedPaid}` +
-                (paidConfirmed !== null ? `, confirmed ${paidConfirmed}` : '') +
-                `, applied ${settlement.creditApplied})` +
-                (paidAdjustmentReason ? ` — ${paidAdjustmentReason}` : ''),
-            },
-          });
-        }
-
-        // ---- Return(EXCHANGE) leg (Task 4 Fix 8) --------------------------
-        // The return leg is a Return RECORD, never a phantom Order. Created in
-        // the SAME transaction as the exchange order (TWO records at once).
-        // Stock is NOT restored here — only on return receipt (markReceived /
-        // reconcile), exactly like every other Return.
-        const returnRecord = await this.returns.create(
-          {
-            orderId: original.id,
-            type: 'EXCHANGE',
-            source: 'EXCHANGE',
-            items: returningItems,
-            reason: dto.returnReason ?? `Exchange ${displayId} return leg`,
-            exchangeOrderId: created.id,
-          },
-          actor.email,
-          tx,
-        );
-
-        // ---- Original → Return Pending (§5) -------------------------------
-        // Even when it was already Delivered: the goods are coming back, and
-        // the return leg must be receivable. Stock is NOT restored here —
-        // only when the return is physically received (§7).
-        await tx.order.update({
-          where: { id: original.id },
-          data: { statusId: returnPending.id },
-        });
-        await appendOrderTimeline(tx, original.id, [
-          {
-            status: 'Return Pending',
-            oldStatus: original.status.name,
-            timestamp: now,
-            note: `Exchange Order ${displayId} created — original goods are being returned. Stock restores on return receipt.`,
-            performedBy: actor.email,
-          },
-        ]);
-
-        return { exchange: created, settlement, returnRecord };
-      });
-
-      this.emitStatusChanged(
-        result.exchange.id,
-        result.exchange.displayId,
-        'Confirmed',
-      );
-      this.emitStatusChanged(original.id, original.displayId, 'Return Pending');
-      this.invalidateAnalytics();
-
-      return {
-        exchange: await this.findById(result.exchange.id),
-        settlement: result.settlement,
-        mode,
-        returnRecord: result.returnRecord,
-      };
     } catch (err) {
       if (
         err instanceof Prisma.PrismaClientKnownRequestError &&
@@ -1288,22 +976,12 @@ export class ExchangeService {
     // Packet23-D ('exchange.display-id', flag-off): counter mint
     // only; settlement + stock legs stay Prisma pinned.
     const drizzle = selectExchangeDisplayId(this.flags, this.drizzleReads);
-    if (drizzle) {
+    {
       return drizzle.repository.mintExchangeDisplayId(
         drizzle.tenantId,
         dateStr,
       );
     }
-    return this.prisma.$transaction(async (tx) => {
-      const counter = await tx.orderCounter.upsert({
-        where: {
-          tenantId_date_family: tenantCompound({ date: dateStr, family: 'Ex' }),
-        },
-        create: { date: dateStr, family: 'Ex', seq: 1 },
-        update: { seq: { increment: 1 } },
-      });
-      return `${prefix}-${String(counter.seq).padStart(4, '0')}`;
-    });
   }
 
   private emitStatusChanged(

@@ -42,12 +42,8 @@ import { DispatchCancelService } from '../dispatch-cancel/dispatch-cancel.servic
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
-import { getTenantContext } from '../tenancy/tenant-context';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import {
   DispatchDrizzleRepository,
   selectDispatchReads,
@@ -267,17 +263,7 @@ export class DispatchService {
    * Returns undefined when the order or helper is unavailable: the column
    * stays NULL and recompute skips the row (correct, never fabricate 0).
    */
-  private async resolveDispatchCourierAmount(
-    orderId: string,
-  ): Promise<number | undefined> {
-    if (!this.courierManager) return undefined;
-    const order = await this.prisma.order.findFirst({
-      where: { id: orderId },
-      include: { payments: true },
-    });
-    if (!order) return undefined;
-    return this.courierManager.getCollectableAmount(order);
-  }
+  
 
   /**
    * Business analytics freshness (P2 §6): dispatches capture the fulfillment
@@ -342,7 +328,7 @@ export class DispatchService {
     );
 
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       const result = await drizzle.repository.findAll(
         drizzle.tenantId,
         query,
@@ -358,95 +344,11 @@ export class DispatchService {
         facets: result.facets,
       };
     }
-
-    // Packet49-G shadow dual-read (dispatch.reads), OFF default;
-    // create/status/stock writes never shadowed/dual-executed.
-    const prismaRead = async () => {
-      const total = await this.prisma.dispatch.count({ where });
-      const rows = await this.prisma.dispatch.findMany({
-        where,
-        include: {
-          order: {
-            select: {
-              id: true,
-              displayId: true,
-              total: true,
-              guestName: true,
-              guestPhone: true,
-              courierStatus: true,
-            },
-          },
-        },
-        orderBy: { createdAt: 'desc' },
-        skip: (page - 1) * perPage,
-        take: perPage,
-      });
-
-      // Facet counts for the dispatch filter dropdowns — computed over the FULL
-      // filtered list (search + date range), never the current page. Each facet
-      // count excludes its own filter so switching a filter never collapses
-      // sibling counts.
-      const facetWhere: Prisma.DispatchWhereInput = { ...where };
-      delete (facetWhere as any).status;
-      delete (facetWhere as any).courier;
-
-      const [statusGroups, courierGroups] = await Promise.all([
-        this.prisma.dispatch.groupBy({
-          by: ['status'],
-          where: facetWhere,
-          _count: { _all: true },
-        }),
-        this.prisma.dispatch.groupBy({
-          by: ['courier'],
-          where: facetWhere,
-          _count: { _all: true },
-        }),
-      ]);
-
-      return {
-        data: rows.map((row) => ({
-          ...row,
-          panelCancelPending: isPanelCancelPending(row),
-        })),
-        total,
-        facets: {
-          status: Object.fromEntries(
-            statusGroups.map((g) => [g.status, g._count._all]),
-          ),
-          courier: Object.fromEntries(
-            courierGroups.map((g) => [g.courier, g._count._all]),
-          ),
-        },
-      };
-    };
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'dispatch.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId
-          ? async () => {
-              const result = await repo.findAll(tenantId, query, page, perPage);
-              return {
-                data: result.rows.map((row: any) => ({
-                  ...row,
-                  panelCancelPending: isPanelCancelPending(row),
-                })),
-                total: result.total,
-                facets: result.facets,
-              };
-            }
-          : null,
-      ) ?? prismaRead()
-    );
   }
 
   async findOne(id: string) {
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       const dispatch = await drizzle.repository.findOne(drizzle.tenantId, id);
       if (!dispatch) throw new NotFoundException('Dispatch not found');
       return {
@@ -454,55 +356,12 @@ export class DispatchService {
         panelCancelPending: isPanelCancelPending(dispatch),
       };
     }
-    // Packet49-G: compare assembled row/null; NotFound after.
-    // Write loaders use prismaFindOne below (never shadowed).
-    const assemble = (dispatch: any) =>
-      dispatch
-        ? { ...dispatch, panelCancelPending: isPanelCancelPending(dispatch) }
-        : null;
-    const prismaRead = async () => assemble(await this.prismaFindOneRaw(id));
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    const dispatch = await (shadowReadOrNull(
-      this.shadow,
-      'dispatch.reads',
-      tenantId,
-      prismaRead,
-      repo && tenantId
-        ? async () => assemble(await repo.findOne(tenantId, id))
-        : null,
-    ) ?? prismaRead());
-    if (!dispatch) throw new NotFoundException('Dispatch not found');
-    return dispatch;
   }
 
-  private prismaFindOneRaw(id: string) {
-    return this.prisma.dispatch.findFirst({
-      where: { id },
-      include: {
-        order: {
-          select: {
-            id: true,
-            displayId: true,
-            total: true,
-            guestName: true,
-            guestPhone: true,
-            courierStatus: true,
-          },
-        },
-      },
-    });
-  }
+  
 
   /** Prisma-only findOne for write paths (never shadowed). */
-  private async prismaFindOne(id: string) {
-    const dispatch = await this.prismaFindOneRaw(id);
-    if (!dispatch) throw new NotFoundException('Dispatch not found');
-    return {
-      ...dispatch,
-      panelCancelPending: isPanelCancelPending(dispatch),
-    };
-  }
+  
 
   /**
    * Analytics cost capture, manual-write path (P2 §3.4). A staff-provided
@@ -516,34 +375,7 @@ export class DispatchService {
    * from. When a rate source lands, it calls this same helper with an
    * explicit source — the manual-wins rule already holds.
    */
-  private async maybeRecordShippingCost(
-    orderId: string,
-    dto: CreateDispatchDto,
-  ): Promise<void> {
-    if (dto.shippingCost === undefined || dto.shippingCost === null) return;
-    const order = await this.prisma.order.findFirst({
-      where: { id: orderId },
-      select: { shippingCost: true, shippingCostSource: true },
-    });
-    if (
-      !order ||
-      order.shippingCost === null ||
-      order.shippingCost === undefined
-    ) {
-      await this.prisma.order.updateMany({
-        where: { id: orderId, shippingCost: null },
-        data: { shippingCost: dto.shippingCost, shippingCostSource: 'manual' },
-      });
-      return;
-    }
-    if (order.shippingCostSource === 'courier_default') {
-      await this.prisma.order.updateMany({
-        where: { id: orderId },
-        data: { shippingCost: dto.shippingCost, shippingCostSource: 'manual' },
-      });
-    }
-    // Existing 'manual' (or any other recorded) cost wins — never overwrite.
-  }
+  
 
   async create(dto: CreateDispatchDto) {
     // Normalize blank identifier inputs to undefined: an empty string is not
@@ -558,7 +390,7 @@ export class DispatchService {
     // Prisma sequence below, byte-identical). Analytics
     // invalidation stays post-commit on both paths.
     const dwCreate = selectDispatchCreate(this.flags, this.drizzleOwning);
-    if (dwCreate) {
+    {
       const created = await dwCreate.repository.createDispatch(
         dwCreate.tenantId,
         dto,
@@ -568,112 +400,6 @@ export class DispatchService {
       this.publishDispatch('changed');
       return created;
     }
-    // Identifier-less manual rows (order + courier only) skip the duplicate
-    // check: there is no consignment to dedupe on, and the unique lookup
-    // would throw on undefined. The courier webhook backfills identifiers.
-    if (dto.consignmentId) {
-      const existing = await this.prisma.dispatch.findFirst({
-        where: {
-          courier: dto.courier as any,
-          consignmentId: dto.consignmentId,
-        },
-      });
-
-      if (existing && existing.status !== 'CANCELLED') {
-        const courierAmount = await this.resolveDispatchCourierAmount(
-          dto.orderId,
-        );
-        const flagged = await this.prisma.dispatch.create({
-          data: {
-            orderId: dto.orderId,
-            courier: dto.courier as any,
-            consignmentId: dto.consignmentId,
-            trackingCode: dto.trackingCode,
-            productMapping: (dto.productMapping ||
-              []) as unknown as Prisma.InputJsonValue,
-            notes: dto.notes,
-            flaggedAt: new Date(),
-            // Feature A: dispatch-time collectable (shared helper, persist-only).
-            ...(courierAmount !== undefined ? { courierAmount } : {}),
-          },
-          include: {
-            order: {
-              select: {
-                id: true,
-                displayId: true,
-                total: true,
-                guestName: true,
-                guestPhone: true,
-                courierStatus: true,
-              },
-            },
-          },
-        });
-
-        await this.prisma.courierDispatchLog.create({
-          data: {
-            orderId: dto.orderId,
-            courier: dto.courier as any,
-            status: 'DUPLICATION_FLAGGED',
-            message: `Duplicate dispatch flagged. Existing: ${existing.id} (${existing.consignmentId}), New: ${flagged.id} (${dto.consignmentId}). Previous status: ${existing.status}`,
-            consignmentId: dto.consignmentId,
-            requestPayload: dto as any,
-          },
-        });
-
-        // Link the order regardless of the duplicate flag: the created row must
-        // be resolvable by webhooks and manual sync keyed on courier+consignment.
-        await this.linkOrderToConsignment(dto);
-        await this.maybeRecordShippingCost(dto.orderId, dto);
-        await this.invalidateAnalytics();
-        this.publishDispatch('changed');
-
-        return {
-          duplicate: true,
-          id: flagged.id,
-          message: 'Duplicate dispatch flagged for review',
-          flagged: true,
-        };
-      }
-    }
-
-    const courierAmount = await this.resolveDispatchCourierAmount(dto.orderId);
-    const created = await this.prisma.dispatch.create({
-      data: {
-        orderId: dto.orderId,
-        courier: dto.courier as any,
-        // NULL until the courier booking exists; the webhook backfills it.
-        consignmentId: dto.consignmentId ?? null,
-        trackingCode: dto.trackingCode,
-        productMapping: (dto.productMapping ||
-          []) as unknown as Prisma.InputJsonValue,
-        notes: dto.notes,
-        // Feature A: dispatch-time collectable (shared helper, persist-only).
-        ...(courierAmount !== undefined ? { courierAmount } : {}),
-      },
-      include: {
-        order: {
-          select: {
-            id: true,
-            displayId: true,
-            total: true,
-            guestName: true,
-            guestPhone: true,
-          },
-        },
-      },
-    });
-
-    // Persist courierService/courierConsignmentId on the Order: without this,
-    // webhooks AND the manual "Sync Status from Courier" lookups keyed on
-    // coupon consignment miss manual dispatch-list rows entirely. The OR
-    // guard keeps an order claimed by a DIFFERENT consignment untouched.
-    await this.linkOrderToConsignment(dto);
-    await this.maybeRecordShippingCost(dto.orderId, dto);
-    await this.invalidateAnalytics();
-    this.publishDispatch('changed');
-
-    return created;
   }
 
   /**
@@ -685,35 +411,7 @@ export class DispatchService {
    * invoice/merchant-id webhook fallbacks can resolve the order) but never a
    * consignment claim.
    */
-  private async linkOrderToConsignment(dto: CreateDispatchDto): Promise<void> {
-    if (!dto.consignmentId) {
-      await this.prisma.order.updateMany({
-        where: {
-          id: dto.orderId,
-          courierConsignmentId: null,
-          courierService: null,
-        },
-        data: {
-          courierService: dto.courier as any,
-        },
-      });
-      return;
-    }
-    await this.prisma.order.updateMany({
-      where: {
-        id: dto.orderId,
-        OR: [
-          { courierConsignmentId: null },
-          { courierConsignmentId: dto.consignmentId },
-        ],
-      },
-      data: {
-        courierService: dto.courier as any,
-        courierConsignmentId: dto.consignmentId,
-        courierTrackingCode: dto.trackingCode || undefined,
-      },
-    });
-  }
+  
 
   async updateStatus(id: string, status: string, performedBy?: string) {
     // Packet30-B 'dispatch.update-status' whole-tx twin (flag
@@ -721,7 +419,7 @@ export class DispatchService {
     // event + referral + analytics/cache invalidation are
     // post-commit intents on both paths.
     const dwUpdate = selectDispatchUpdateStatus(this.flags, this.drizzleOwning);
-    if (dwUpdate) {
+    {
       const result = await dwUpdate.repository.updateDispatchStatus(
         dwUpdate.tenantId,
         id,
@@ -787,141 +485,6 @@ export class DispatchService {
       this.publishDispatch('changed');
       return result.dispatch;
     }
-    // Validate transition BEFORE transaction
-    const current = await this.prisma.dispatch.findFirst({
-      where: { id },
-      select: {
-        status: true,
-        orderId: true,
-        courier: true,
-        pickedUpAt: true,
-        deliveredAt: true,
-      },
-    });
-    if (!current) throw new NotFoundException('Dispatch not found');
-    if (!current.orderId) {
-      throw new BadRequestException(
-        'This dispatch is not assigned to an order yet — assign it before changing its status.',
-      );
-    }
-    const allowed = DISPATCH_TRANSITIONS[current.status] || [];
-    if (!allowed.includes(status)) {
-      throw new BadRequestException(
-        `Cannot transition from "${current.status}" to "${status}". Allowed: ${allowed.join(', ') || 'none'}`,
-      );
-    }
-
-    // Event timestamps. These columns are the authoritative event times for
-    // KPI/reporting, so the transition that defines them MUST persist them.
-    // Pickup/delivery are stamped once (first write wins) — re-entering a
-    // status later must never move the original event time. Only a RETURNED
-    // parcel retracts its delivery claim.
-    const data: any = { status: status as any };
-    switch (status) {
-      case 'HANDED_OVER':
-        data.handedOverAt = new Date();
-        break;
-      case 'DELIVERED':
-        if (!current.deliveredAt) data.deliveredAt = new Date();
-        break;
-      case 'RETURNED':
-        data.deliveredAt = null;
-        break;
-    }
-    // Any status at-or-past physical possession counts as pickup for the
-    // dashboard KPI — e.g. HOLD → IN_TRANSIT / DELIVERED never hits the
-    // explicit PICKED_UP case above.
-    if (impliesPickup(status) && !current.pickedUpAt) {
-      data.pickedUpAt = new Date();
-    }
-
-    // ALL-OR-NOTHING: status claim + stock side effects in single transaction
-    const result = await this.prisma.$transaction(async (tx) => {
-      // Atomic conditional update: only one request wins
-      const updateResult = await tx.dispatch.updateMany({
-        where: { id, status: current.status as any },
-        data,
-      });
-
-      if (updateResult.count === 0) {
-        return { claimed: false, dispatch: await this.prismaFindOne(id) };
-      }
-
-      // Read the row INSIDE the transaction: a client outside it would not see
-      // the update above and would hand a stale status to the order sync.
-      const dispatch = await tx.dispatch.findFirst({ where: { id } });
-      if (!dispatch) return { claimed: false, dispatch: null };
-      // Unreachable (updateStatus rejects unmatched rows up front) — an
-      // unmatched dispatch has no order to deduct/sync against.
-      if (!dispatch.orderId) return { claimed: false, dispatch: null };
-
-      if (
-        status === 'HANDED_OVER' ||
-        status === 'RETURNED' ||
-        status === 'DAMAGED'
-      ) {
-        if (status === 'RETURNED' || status === 'DAMAGED') {
-          return { claimed: true, dispatch };
-        }
-
-        // HANDED_OVER: deduct stock (managed + physical) via shared idempotent service.
-        // Reads the ACTIVE OrderStockCycle to find the correct reservation to fulfill.
-        // Combo children are processed via OrderItemComboComponent snapshots (independent stock targets).
-        const reference = `Dispatch DEDUCT: ${dispatch.consignmentId}`;
-        await this.orderStockDeduct.deductForOrder({
-          orderId: dispatch.orderId,
-          reference,
-          performedBy,
-          tx,
-          strict: true,
-        });
-      }
-
-      // IN_TRANSIT: recheck that deduction was applied (like Confirmed rechecks reservation).
-      // If any managed stock deduction was missed, retry it now via the shared service.
-      if (status === 'IN_TRANSIT') {
-        const reference = `In Transit DEDUCT RECHECK: ${dispatch.consignmentId}`;
-        await this.orderStockDeduct.deductForOrder({
-          orderId: dispatch.orderId,
-          reference,
-          performedBy,
-          tx,
-          strict: false,
-        });
-      }
-
-      return { claimed: true, dispatch };
-    });
-
-    const claimedOrderId = result.dispatch?.orderId;
-    if (result.claimed && result.dispatch && claimedOrderId) {
-      // Sync the ORDER from the status this transition actually applied — not
-      // from a re-read, and not one step behind (which silently dropped the
-      // final Delivered advance).
-      await this.syncOrderStatus(
-        claimedOrderId,
-        status,
-        result.dispatch.courier,
-        performedBy,
-      );
-      // Chunk 1, Piece A: DELIVERED stamps Dispatch.deliveredAt and
-      // RETURNED retracts it — re-derive the order's recognition columns.
-      // The sync above already stamps the timeline path; this refresh
-      // covers the dispatch-fallback path (incl. orders the sync could not
-      // advance: open-Return guard, Partial lock, flow-index guard) and
-      // the retraction case, where the MAX over remaining dispatches drops.
-      if (status === 'DELIVERED' || status === 'RETURNED') {
-        await this.prisma.$transaction((tx) =>
-          refreshOrderRecognition(tx, claimedOrderId),
-        );
-      }
-      // deliveredAt (Delivered-date fallback) and the synced order status are
-      // recognition inputs — drop cached analytics like create() does.
-      await this.invalidateAnalytics();
-      this.publishDispatch('changed');
-    }
-
-    return result.dispatch;
   }
 
   private async syncOrderStatus(
@@ -1150,56 +713,7 @@ export class DispatchService {
     }
   }
 
-  private async getOrderItemsForStock(
-    orderId: string,
-  ): Promise<{ productId?: string; variantId?: string; quantity: number }[]> {
-    const orderItems = await this.prisma.orderItem.findMany({
-      where: { orderId },
-      select: {
-        productId: true,
-        variantId: true,
-        comboId: true,
-        comboSelection: true,
-        quantity: true,
-      },
-    });
-
-    const items: {
-      productId?: string;
-      variantId?: string;
-      quantity: number;
-    }[] = [];
-
-    for (const oi of orderItems) {
-      if (oi.comboId) {
-        const combo = await this.prisma.combo.findFirst({
-          where: { id: oi.comboId },
-          include: { items: true },
-        });
-        if (combo) {
-          for (const ci of combo.items) {
-            const effectiveVariantId =
-              ci.variantId ||
-              (oi.comboSelection as any)?.[ci.productId] ||
-              null;
-            items.push({
-              productId: ci.productId,
-              variantId: effectiveVariantId || undefined,
-              quantity: ci.quantity * oi.quantity,
-            });
-          }
-        }
-      } else {
-        items.push({
-          productId: oi.productId || undefined,
-          variantId: oi.variantId || undefined,
-          quantity: oi.quantity,
-        });
-      }
-    }
-
-    return items;
-  }
+  
 
   /**
    * Bulk "Sync Status from Courier": for every selected dispatch, ask the
@@ -2066,33 +1580,7 @@ export class DispatchService {
 
   async findFlagged() {
     const drizzle = this.drizzleRead();
-    if (drizzle) return drizzle.repository.findFlagged(drizzle.tenantId);
-    const prismaRead = () =>
-      this.prisma.dispatch.findMany({
-        where: { flaggedAt: { not: null } },
-        orderBy: { flaggedAt: 'desc' },
-        include: {
-          order: {
-            select: {
-              displayId: true,
-              total: true,
-              guestName: true,
-              guestPhone: true,
-            },
-          },
-        },
-      });
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'dispatch.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId ? () => repo.findFlagged(tenantId) : null,
-      ) ?? prismaRead()
-    );
+    return drizzle.repository.findFlagged(drizzle.tenantId);
   }
 
   async resolveFlagged(
@@ -2100,32 +1588,11 @@ export class DispatchService {
     action: 'accept' | 'accessories' | 'cancel',
   ) {
     const dw = this.drizzleWrite();
-    if (dw) {
+    {
       const resolved = await dw.repository.resolveFlagged(dw.tenantId, id, action);
       this.publishDispatch('flagged_resolved', { id });
       return resolved;
     }
-    const dispatch = await this.prismaFindOne(id);
-    if (!dispatch.flaggedAt)
-      throw new BadRequestException('Dispatch is not flagged');
-
-    if (action === 'cancel') {
-      await this.prisma.dispatch.delete({ where: { id } });
-      this.publishDispatch('flagged_cancelled', { id });
-      return { message: 'Duplicate dispatch cancelled' };
-    }
-
-    const updated = await this.prisma.dispatch.update({
-      where: { id },
-      data: {
-        flaggedAt: null,
-        notes: dispatch.notes
-          ? `${dispatch.notes}\n[${action === 'accessories' ? 'Accessories' : 'Accepted'}]`
-          : `[${action === 'accessories' ? 'Accessories' : 'Accepted'}]`,
-      },
-    });
-    this.publishDispatch('flagged_resolved', updated);
-    return updated;
   }
 
   /**
@@ -2218,42 +1685,6 @@ export class DispatchService {
     // the SAME filters as the list — selecting a courier/status/search
     // re-scopes every figure, never a global all-time summary.
     const drizzle = this.drizzleRead();
-    if (drizzle) return drizzle.repository.getMetrics(drizzle.tenantId, query);
-    const prismaRead = async () => {
-      const where = this.buildWhere(query);
-      const [byCourier, byStatus, total] = await Promise.all([
-        this.prisma.dispatch.groupBy({
-          by: ['courier'],
-          where,
-          _count: true,
-        }),
-        this.prisma.dispatch.groupBy({
-          by: ['status'],
-          where,
-          _count: true,
-        }),
-        this.prisma.dispatch.count({ where }),
-      ]);
-
-      return {
-        total,
-        byCourier: byCourier.map((g) => ({
-          courier: g.courier,
-          count: g._count,
-        })),
-        byStatus: byStatus.map((g) => ({ status: g.status, count: g._count })),
-      };
-    };
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'dispatch.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId ? () => repo.getMetrics(tenantId, query) : null,
-      ) ?? prismaRead()
-    );
+    return drizzle.repository.getMetrics(drizzle.tenantId, query);
   }
 }
