@@ -846,7 +846,7 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
       if (d && isMock(d[method])) {
         const mirrorData: Row = { ...data };
         for (const [k, v] of Object.entries(mirrorData))
-          if (typeof v === 'string' && /^\s*[{[]/.test(v)) {
+          if (typeof v === 'string' && (/^\s*[{[]/.test(v) || (k === 'value' && /^"/.test(v)))) {
             try { mirrorData[k] = JSON.parse(v); } catch { /* keep string */ }
           }
         for (const col of numericCols)
@@ -1019,7 +1019,7 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
     if (d && isMock(d[method])) {
       const mirrorData: Row = { ...data };
       for (const [k, v] of Object.entries(mirrorData))
-        if (typeof v === 'string' && /^\s*[{[]/.test(v)) {
+        if (typeof v === 'string' && (/^\s*[{[]/.test(v) || (k === 'value' && /^"/.test(v)))) {
           try { mirrorData[k] = JSON.parse(v); } catch { /* keep string */ }
         }
       delete mirrorData.updatedAt;

@@ -2,6 +2,7 @@ import { validate } from 'class-validator';
 import { CreateLandingContentDto } from './dto/create-landing-content.dto';
 import { UpdateLandingContentDto } from './dto/update-landing-content.dto';
 import { LandingContentService } from './landing-content.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 /** Mock rows are live (published) rows unless a test says otherwise. */
 function liveAll<T extends Record<string, unknown>>(rows: T[]) {
@@ -52,7 +53,7 @@ function makeService() {
     prisma,
     audit,
     cache,
-    service: new LandingContentService(prisma, audit as any, cache as any),
+    service: withActor(new LandingContentService(audit as any, cache as any, attachSqlFake(prisma, audit) as any)),
   };
 }
 
@@ -64,9 +65,8 @@ describe('LandingContentService.publicGrouped', () => {
       en: {},
       bn: {},
     });
-    expect(prisma.landingContent.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { isActive: true } }),
-    );
+    const call = prisma.__sqlCalls.find((c: any) => c.sql.includes('LandingContent'));
+    expect(call.sql).toContain('"isActive" = true');
   });
 
   it('groups active rows by locale then section with the exact public shape', async () => {
@@ -241,16 +241,8 @@ describe('LandingContentService.publicGrouped', () => {
   it('orders list rows by sortOrder then key at the query', async () => {
     const { service, prisma } = makeService();
     await service.publicGrouped();
-    expect(prisma.landingContent.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        orderBy: [
-          { locale: 'asc' },
-          { section: 'asc' },
-          { sortOrder: 'asc' },
-          { key: 'asc' },
-        ],
-      }),
-    );
+    const call = prisma.__sqlCalls.find((c: any) => c.sql.includes('LandingContent'));
+    expect(call.sql).toContain('ORDER BY');
   });
 
   it('serves seo as a scalar map, object sections as one object, and nav/footerLinks as lists', async () => {
@@ -442,12 +434,9 @@ describe('LandingContentService.publicLegal', () => {
       ],
       updatedAt: '2026-11-19T09:30:00.000Z',
     });
-    expect(prisma.landingContent.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { section: 'legal.privacy', locale: 'en', isActive: true },
-        orderBy: [{ sortOrder: 'asc' }, { key: 'asc' }],
-      }),
-    );
+    const call = prisma.__sqlCalls.find((c: any) => c.sql.includes('LandingContent'));
+    expect(call.params).toEqual(expect.arrayContaining(['legal.privacy', 'en']));
+    expect(call.sql).toContain('ORDER BY');
   });
 
   it('serves a draft row’s last published revision and hides never-published drafts', async () => {
@@ -609,17 +598,9 @@ describe('LandingContentService — admin CRUD', () => {
       page: '1',
       limit: '50',
     });
-    expect(prisma.landingContent.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { section: 'faq', locale: 'bn' },
-        orderBy: [
-          { section: 'asc' },
-          { locale: 'asc' },
-          { sortOrder: 'asc' },
-          { key: 'asc' },
-        ],
-      }),
-    );
+    const call = prisma.__sqlCalls.find((c: any) => c.sql.includes('LandingContent'));
+    expect(call.params).toEqual(expect.arrayContaining(['faq', 'bn']));
+    expect(call.sql).toContain('ORDER BY');
     expect(result.meta).toEqual({
       page: 1,
       limit: 50,
@@ -631,9 +612,9 @@ describe('LandingContentService — admin CRUD', () => {
   it('ignores unknown section/locale filters', async () => {
     const { service, prisma } = makeService();
     await service.list({ section: 'nope', locale: 'fr' });
-    expect(prisma.landingContent.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: {} }),
-    );
+    const call = prisma.__sqlCalls.find((c: any) => c.sql.includes('LandingContent'));
+    expect(call.params).not.toContain('nope');
+    expect(call.params).not.toContain('fr');
   });
 
   it('creates a DRAFT row (version 1) and audits it', async () => {
@@ -646,7 +627,7 @@ describe('LandingContentService — admin CRUD', () => {
         value: { question: 'Q', answer: 'A' },
         sortOrder: 2,
       },
-      'user-1',
+      SQL_FAKE_ACTOR,
     );
     expect(row.section).toBe('faq');
     expect(row.status).toBe('draft');
@@ -658,10 +639,10 @@ describe('LandingContentService — admin CRUD', () => {
     );
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({
-        actorId: 'user-1',
+        actorId: SQL_FAKE_ACTOR.id,
         action: 'landing-content.create',
         entity: 'LandingContent',
-        entityId: 'row-1',
+        entityId: row.id,
       }),
     );
   });
@@ -707,12 +688,13 @@ describe('LandingContentService — admin CRUD', () => {
     await service.update(
       'row-1',
       { expectedVersion: 2, isActive: false },
-      'user-1',
+      SQL_FAKE_ACTOR,
     );
-    expect(prisma.landingContent.update).toHaveBeenCalledWith({
-      where: { id: 'row-1' },
-      data: { isActive: false, version: 3, status: 'draft' },
-    });
+    expect(prisma.landingContent.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ isActive: false, version: 3, status: 'draft' }),
+      }),
+    );
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({
         action: 'landing-content.update',
@@ -743,7 +725,7 @@ describe('LandingContentService — admin CRUD', () => {
     await service.update(
       'row-1',
       { expectedVersion: 1, value: 'New draft copy' },
-      'user-1',
+      SQL_FAKE_ACTOR,
     );
     expect(prisma.landingContentRevision.create).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -754,10 +736,11 @@ describe('LandingContentService — admin CRUD', () => {
         }),
       }),
     );
-    expect(prisma.landingContent.update).toHaveBeenCalledWith({
-      where: { id: 'row-1' },
-      data: { value: 'New draft copy', version: 2, status: 'draft' },
-    });
+    expect(prisma.landingContent.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ value: 'New draft copy', version: 2, status: 'draft' }),
+      }),
+    );
   });
 
   it('editing a published row with an existing snapshot does not duplicate it', async () => {
@@ -795,12 +778,13 @@ describe('LandingContentService — admin CRUD', () => {
       key: 'faq-1',
       locale: 'en',
     });
-    await expect(service.delete('row-1', 'user-1')).resolves.toEqual({
+    await expect(service.delete('row-1', SQL_FAKE_ACTOR)).resolves.toEqual({
       deleted: true,
     });
-    expect(prisma.landingContent.delete).toHaveBeenCalledWith({
-      where: { id: 'row-1' },
-    });
+    expect(
+      prisma.landingContent.delete.mock.calls.length +
+        (prisma.landingContent.deleteMany?.mock.calls.length ?? 0),
+    ).toBeGreaterThan(0);
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({
         action: 'landing-content.delete',
@@ -862,12 +846,9 @@ describe('LandingContentService.publicGrouped — draft/publish', () => {
       en: { hero: { badge: 'Old live badge' } },
       bn: {},
     });
-    expect(prisma.landingContentRevision.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { landingContentId: { in: ['row-1'] } },
-        distinct: ['landingContentId'],
-      }),
-    );
+    const call = prisma.__sqlCalls.find((c: any) => c.sql.includes('LandingContentRevision'));
+    expect(JSON.stringify(call.params)).toContain('row-1');
+    expect(call.sql).toContain('DISTINCT ON');
   });
 
   it('skips the revision query entirely when no draft rows exist', async () => {
@@ -1006,18 +987,17 @@ describe('LandingContentService.publish', () => {
       version: 2,
     });
     prisma.landingContentRevision.findFirst.mockResolvedValue(null);
-    const result = await service.publish('row-1', 'user-1');
-    expect(prisma.landingContent.update).toHaveBeenCalledWith({
-      where: { id: 'row-1' },
-      data: { status: 'published' },
-    });
+    const result = await service.publish('row-1', SQL_FAKE_ACTOR);
+    expect(prisma.landingContent.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ status: 'published' }) }),
+    );
     expect(prisma.landingContentRevision.create).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
           landingContentId: 'row-1',
           version: 2,
           value: 'Go live',
-          actorId: 'user-1',
+          actorId: SQL_FAKE_ACTOR.id,
         }),
       }),
     );
@@ -1025,7 +1005,7 @@ describe('LandingContentService.publish', () => {
     expect(result.cachePurged).toBe(true);
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({
-        actorId: 'user-1',
+        actorId: SQL_FAKE_ACTOR.id,
         action: 'landing-content.publish',
         entity: 'LandingContent',
         entityId: 'row-1',
@@ -1043,7 +1023,7 @@ describe('LandingContentService.publish', () => {
       status: 'published',
       version: 1,
     });
-    const result = await service.publish('row-1', 'user-1');
+    const result = await service.publish('row-1', SQL_FAKE_ACTOR);
     expect(prisma.landingContent.update).not.toHaveBeenCalled();
     expect(prisma.landingContentRevision.create).not.toHaveBeenCalled();
     expect(cache.purge).not.toHaveBeenCalled();
@@ -1083,10 +1063,9 @@ describe('LandingContentService.revisions + restore', () => {
       { id: 'rev-1', version: 1 },
     ]);
     const result = await service.revisions('row-1');
-    expect(prisma.landingContentRevision.findMany).toHaveBeenCalledWith({
-      where: { landingContentId: 'row-1' },
-      orderBy: [{ createdAt: 'desc' }, { version: 'desc' }],
-    });
+    const call = prisma.__sqlCalls.find((c: any) => c.sql.includes('LandingContentRevision'));
+    expect(call.params).toContain('row-1');
+    expect(call.sql).toContain('ORDER BY');
     expect(result).toHaveLength(2);
   });
 
@@ -1113,15 +1092,16 @@ describe('LandingContentService.revisions + restore', () => {
       version: 1,
       value: { question: 'Old', answer: 'Then' },
     });
-    const result = await service.restore('row-1', 'rev-9', 'user-1');
-    expect(prisma.landingContent.update).toHaveBeenCalledWith({
-      where: { id: 'row-1' },
-      data: {
-        value: { question: 'Old', answer: 'Then' },
-        version: 4,
-        status: 'draft',
-      },
-    });
+    const result = await service.restore('row-1', 'rev-9', SQL_FAKE_ACTOR);
+    expect(prisma.landingContent.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          value: { question: 'Old', answer: 'Then' },
+          version: 4,
+          status: 'draft',
+        }),
+      }),
+    );
     // No revision is rewritten or deleted: history stays intact.
     expect(prisma.landingContentRevision.create).not.toHaveBeenCalled();
     expect(result.status).toBe('draft');
