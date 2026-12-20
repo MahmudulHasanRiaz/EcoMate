@@ -44,6 +44,18 @@ describe('createTenantPrismaProxy', () => {
     expect(proxy.then).toBeUndefined();
     expect(proxy.catch).toBeUndefined();
     expect(proxy[Symbol.toStringTag]).toBeUndefined();
+    // Nest lifecycle hooks absent from PrismaService target.
+    for (const hook of [
+      'onModuleInit',
+      'onApplicationBootstrap',
+      'onModuleDestroy',
+      'beforeApplicationShutdown',
+      'onApplicationShutdown',
+      'inspect',
+      'toJSON',
+    ]) {
+      expect(proxy[hook]).toBeUndefined();
+    }
     expect(manager.getClient).not.toHaveBeenCalled();
   });
 });
