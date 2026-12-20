@@ -190,8 +190,11 @@ describe('OrdersService — return stock authority (hardening 2)', () => {
     prisma.orderItem = {
       findMany: jest.fn().mockResolvedValue([
         {
+          id: 'item-1',
+          orderId: 'order-1',
           productId: 'prod-1',
           variantId: null,
+          quantity: 2,
           customization: {
             groups: [
               {
@@ -201,7 +204,7 @@ describe('OrdersService — return stock authority (hardening 2)', () => {
               },
             ],
           },
-          product: { name: 'Gadget' },
+          product: { id: 'prod-1', name: 'Gadget' },
         },
       ]),
     };

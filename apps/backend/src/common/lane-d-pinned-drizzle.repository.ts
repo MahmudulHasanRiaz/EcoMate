@@ -668,7 +668,7 @@ async function loadRelations(
         const take = childArgs.take as number | undefined;
         delete childArgs.take;
         delete childArgs.skip;
-        const childRows = await selectRows(ctx, target, childArgs, true);
+        const childRows = await selectRows(ctx, target, childArgs, invFk[0]);
         for (const c of childRows) {
           const key = c[`__fk_${invFk[0]}`] ?? c[invFk[0]];
           delete c[`__fk_${invFk[0]}`];
@@ -712,7 +712,10 @@ async function selectRows(
   ctx: Ctx,
   name: string,
   args: Row,
-  keepFk = false,
+  // FK field the caller groups by: select it even when the
+  // caller's select omits it, then hand it back as __fk_<field>
+  // so the returned rows keep exactly the selected shape.
+  keepFkField?: string,
 ): Promise<Row[]> {
   const shape = shapeOf(name, args);
   const params: unknown[] = [];
@@ -734,6 +737,7 @@ async function selectRows(
   const scalars = shape.scalars ? [...shape.scalars] : undefined;
   // Relation loads need FK/ref scalars even when select omits them.
   const extra: string[] = [];
+  if (keepFkField) extra.push(keepFkField);
   for (const { rel } of shape.relations) {
     if (rel[3]) extra.push(rel[3][0]);
     if (rel[7]) extra.push(rel[7][0]);
@@ -770,7 +774,7 @@ async function selectRows(
     for (const r of rows) {
       for (const k of Object.keys(r)) {
         if (!keep.has(k)) {
-          if (keepFk && extra.includes(k)) {
+          if (keepFkField && k === keepFkField) {
             r[`__fk_${k}`] = r[k];
           }
           delete r[k];
