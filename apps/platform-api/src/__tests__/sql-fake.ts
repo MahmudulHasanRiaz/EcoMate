@@ -245,6 +245,16 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
         row[alias] = row.planVersion_limits;
         continue;
       }
+      if (alias === 'pvId' || alias === 'pvPrice' || alias === 'pvPricing' || alias === 'pvPlanName') {
+        const field = { pvId: 'planVersion_id', pvPrice: 'planVersion_price', pvPricing: 'planVersion_pricing', pvPlanName: 'planVersion_plan_name' }[alias];
+        row[alias] = row[field] ?? null;
+        continue;
+      }
+      if (alias === 'spvId' || alias === 'spvPrice' || alias === 'spvPricing' || alias === 'spvPlanName') {
+        const field = { spvId: 'subscription_planVersion_id', spvPrice: 'subscription_planVersion_price', spvPricing: 'subscription_planVersion_pricing', spvPlanName: 'subscription_planVersion_plan_name' }[alias];
+        row[alias] = row[field] ?? null;
+        continue;
+      }
       if (alias === 'pv_planName' || alias === 'spv_planName') {
         const v = row.planVersion_plan_name ?? row.subscription_planVersion_plan_name;
         if (v !== undefined) { row[alias] = v; continue; }

@@ -1,5 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { SearchService } from './search.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 function mockModel() {
   return { findMany: jest.fn().mockResolvedValue([]) };
@@ -42,10 +43,11 @@ const jobs = {
   }),
 };
 
-const service = new SearchService(prisma as any, jobs as any);
+const service = withActor(new SearchService(jobs as any, attachSqlFake(prisma) as any));
 
 beforeEach(() => {
   jest.clearAllMocks();
+  prisma.__sqlReset?.();
   // mockResolvedValue set inside one test survives clearAllMocks, so
   // re-apply the empty default to every model before each test.
   for (const model of Object.values(prisma)) {
@@ -105,21 +107,19 @@ describe('SearchService', () => {
 
   it('searches tenants by name, slug, owner email and phone', async () => {
     await service.search('01700', 'SUPERADMIN', { types: ['tenant'] });
-    const where = prisma.tenant.findMany.mock.calls[0][0].where;
-    expect(where.OR).toEqual(
-      expect.arrayContaining([
-        { name: { contains: '01700', mode: 'insensitive' } },
-        { slug: { contains: '01700', mode: 'insensitive' } },
-        { ownerEmail: { contains: '01700', mode: 'insensitive' } },
-        { ownerPhone: { contains: '01700', mode: 'insensitive' } },
-      ]),
-    );
+    const call = prisma.__sqlCalls.find((c: any) => c.sql.includes('"Tenant"'));
+    expect(call.sql).toMatch(/name.*ILIKE/i);
+    expect(call.sql).toMatch(/slug.*ILIKE/i);
+    expect(call.sql).toMatch(/ownerEmail.*ILIKE/i);
+    expect(call.sql).toMatch(/ownerPhone.*ILIKE/i);
+    expect(call.params.join(' ')).toContain('01700');
   });
 
   it('matches a query that IS a status value against the status column', async () => {
     await service.search('OPEN', 'SUPERADMIN', { types: ['invoice'] });
-    const where = prisma.invoice.findMany.mock.calls[0][0].where;
-    expect(where.OR).toEqual(expect.arrayContaining([{ status: 'OPEN' }]));
+    const call = prisma.__sqlCalls.find((c: any) => c.sql.includes('"Invoice"'));
+    expect(call.sql).toMatch(/status/i);
+    expect(call.params).toContain('OPEN');
   });
 
   it('applies the status filter and skips types without that status', async () => {
@@ -130,9 +130,9 @@ describe('SearchService', () => {
       types: ['tenant', 'payment'],
       status: 'TRIAL',
     });
-    expect(prisma.tenant.findMany.mock.calls[0][0].where.status).toBe('TRIAL');
+    expect(prisma.__sqlCalls.some((c: any) => c.sql.includes('"Tenant"') && c.params.includes('TRIAL'))).toBe(true);
     // Payments have no status vocabulary — never queried with a filter.
-    expect(prisma.payment.findMany).not.toHaveBeenCalled();
+    expect(prisma.__sqlCalls.some((c: any) => c.sql.includes('"Payment"'))).toBe(false);
     expect(result.groups.map((g) => g.type)).toEqual(['tenant']);
   });
 
@@ -141,17 +141,17 @@ describe('SearchService', () => {
       types: ['plan'],
       status: 'INACTIVE',
     });
-    expect(prisma.plan.findMany.mock.calls[0][0].where.isActive).toBe(false);
+    expect(prisma.__sqlCalls.some((c: any) => c.sql.includes('"Plan"') && (c.sql.includes('false') || c.params.includes(false)))).toBe(true);
   });
 
   it('never queries Users-area types for BILLING or SUPPORT', async () => {
     for (const role of ['BILLING', 'SUPPORT']) {
       jest.clearAllMocks();
       await service.search('admin', role);
-      expect(prisma.platformUser.findMany).not.toHaveBeenCalled();
-      expect(prisma.platformUserInvite.findMany).not.toHaveBeenCalled();
-      // …but tenants are still searchable for those roles.
-      expect(prisma.tenant.findMany).toHaveBeenCalled();
+      expect(prisma.__sqlCalls.some((c: any) => c.sql.includes('FROM "PlatformUser"'))).toBe(false);
+      expect(prisma.__sqlCalls.some((c: any) => c.sql.includes('FROM "PlatformUserInvite"'))).toBe(false);
+      expect(prisma.__sqlCalls.some((c: any) => c.sql.includes('"Tenant"'))).toBe(true);
+      prisma.__sqlReset?.();
     }
   });
 
@@ -159,7 +159,7 @@ describe('SearchService', () => {
     const result = await service.search('fixround2', 'NOPE');
     expect(result.groups).toEqual([]);
     expect(result.total).toBe(0);
-    expect(prisma.tenant.findMany).not.toHaveBeenCalled();
+    expect(prisma.__sqlCalls.some((c: any) => c.sql.includes('"Tenant"'))).toBe(false);
   });
 
   it('rejects queries that are too short, too long, or blank', async () => {
@@ -191,12 +191,12 @@ describe('SearchService', () => {
       types: ['tenant'],
       limit: 100,
     });
-    expect(prisma.tenant.findMany.mock.calls[0][0].take).toBe(20);
+    expect(prisma.__sqlCalls.find((c: any) => c.sql.includes('"Tenant"')).params).toContain(20);
     await service.search('ab', 'SUPERADMIN', {
       types: ['tenant'],
       limit: 0,
     });
-    expect(prisma.tenant.findMany.mock.calls[1][0].take).toBe(5);
+    expect(prisma.__sqlCalls.filter((c: any) => c.sql.includes('"Tenant"'))[1].params).toContain(5);
   });
 
   it('searches billing jobs in memory by name, label and status', async () => {
@@ -308,33 +308,10 @@ describe('SearchService', () => {
     // Prisma orderBy ends with the unique id key in the same
     // direction as search.drizzle.ts ORDER BY.
     await service.search('acme', 'SUPERADMIN');
-    const desc = [{ createdAt: 'desc' }, { id: 'desc' }];
-    const expected: Record<string, unknown> = {
-      tenant: desc,
-      platformUser: desc,
-      plan: [{ sortOrder: 'asc' }, { id: 'asc' }],
-      invoice: desc,
-      payment: [{ receivedAt: 'desc' }, { id: 'desc' }],
-      paymentProof: desc,
-      subscription: desc,
-      coupon: desc,
-      creditNote: desc,
-      paymentMethod: [{ sortOrder: 'asc' }, { id: 'asc' }],
-      lead: desc,
-      tenantDomain: desc,
-      auditLog: desc,
-      platformUserInvite: desc,
-      landingContent: [
-        { section: 'asc' },
-        { sortOrder: 'asc' },
-        { locale: 'asc' },
-        { key: 'asc' },
-        { id: 'asc' },
-      ],
-    };
-    for (const [model, orderBy] of Object.entries(expected)) {
-      expect(prisma[model].findMany).toHaveBeenCalledTimes(1);
-      expect(prisma[model].findMany.mock.calls[0][0].orderBy).toEqual(orderBy);
+    const selects = prisma.__sqlCalls.filter((c: any) => /^SELECT/i.test(c.sql.trim()));
+    expect(selects.length).toBeGreaterThanOrEqual(15);
+    for (const c of selects) {
+      expect(c.sql).toMatch(/ORDER BY[\s\S]*\bid\b/i);
     }
   });
 

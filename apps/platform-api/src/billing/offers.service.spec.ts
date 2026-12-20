@@ -1,4 +1,5 @@
 import { OffersService } from './offers.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 function makeService() {
   const coupons: any[] = [];
@@ -33,11 +34,35 @@ function makeService() {
       }),
       update: jest.fn(async ({ where, data }: any) => {
         const row = coupons.find((c) => c.id === where.id);
+        if (row) {
+          if (data.redeemedCount?.increment) row.redeemedCount += data.redeemedCount.increment;
+          else Object.assign(row, data);
+        }
+        return row ?? { id: where.id };
+      }),
+      updateMany: jest.fn(async ({ where, data }: any) => {
+        const row = coupons.find((c) => c.id === where.id);
+        if (!row) return { count: 0 };
         if (data.redeemedCount?.increment) row.redeemedCount += data.redeemedCount.increment;
-        return row;
+        else Object.assign(row, data);
+        return { count: 1 };
       }),
     },
     couponRedemption: {
+      findMany: jest.fn(async ({ where }: any = {}) =>
+        redemptions.filter(
+          (r) =>
+            (where?.couponId === undefined || r.couponId === where.couponId) &&
+            (where?.tenantId === undefined || r.tenantId === where.tenantId),
+        ),
+      ),
+      findFirst: jest.fn(async ({ where }: any = {}) =>
+        redemptions.find(
+          (r) =>
+            (where?.couponId === undefined || r.couponId === where.couponId) &&
+            (where?.tenantId === undefined || r.tenantId === where.tenantId),
+        ) ?? null,
+      ),
       findUnique: jest.fn(async ({ where }: any) =>
         redemptions.find(
           (r) =>
@@ -53,6 +78,41 @@ function makeService() {
     },
     invoice: {
       findUnique: jest.fn(async ({ where }: any) => invoices[where.id] ?? null),
+      findFirst: jest.fn(async ({ where }: any = {}) => invoices[where?.id] ?? null),
+      findMany: jest.fn(async ({ where }: any = {}) =>
+        Object.values(invoices).filter(
+          (i: any) => where?.id === undefined || i.id === where.id,
+        ),
+      ),
+      update: jest.fn(async ({ where, data }: any) => {
+        const row = invoices[where.id];
+        if (row) Object.assign(row, data);
+        return row ?? { id: where.id };
+      }),
+      updateMany: jest.fn(async ({ where, data }: any) => {
+        const row = invoices[where.id];
+        if (!row) return { count: 0 };
+        Object.assign(row, data);
+        return { count: 1 };
+      }),
+    },
+    payment: { findMany: jest.fn(async () => []), count: jest.fn(async () => 0) },
+    creditNote: { findMany: jest.fn(async () => []), create: jest.fn(async ({ data }: any) => ({ id: 'note-1', ...data })), update: jest.fn(async ({ where, data }: any) => ({ id: where.id, ...data })), updateMany: jest.fn(async () => ({ count: 1 })) },
+    invoiceLine: { findMany: jest.fn(async () => []), create: jest.fn(async ({ data }: any) => ({ id: 'line-1', ...data })) },
+    auditLog: { create: jest.fn(async ({ data }: any) => ({ id: 'audit-1', ...data })) },
+    tenant: {
+      findUnique: jest.fn(async ({ where }: any) => ({ id: where.id, slug: 'acme', status: 'PAST_DUE' })),
+      findFirst: jest.fn(async ({ where }: any = {}) => ({ id: where?.id ?? 'tenant-1', slug: 'acme', status: 'PAST_DUE' })),
+      findMany: jest.fn(async () => [{ id: 'tenant-1', slug: 'acme', status: 'PAST_DUE' }]),
+      update: jest.fn(async ({ where, data }: any) => ({ id: where.id, ...data })),
+      updateMany: jest.fn(async () => ({ count: 1 })),
+    },
+    subscription: {
+      findUnique: jest.fn(async () => ({ id: 'sub-1', tenantId: 'tenant-1', status: 'PAST_DUE', planVersionId: 'pv-1' })),
+      findFirst: jest.fn(async () => ({ id: 'sub-1', tenantId: 'tenant-1', status: 'PAST_DUE', planVersionId: 'pv-1' })),
+      findMany: jest.fn(async () => [{ id: 'sub-1', tenantId: 'tenant-1', status: 'PAST_DUE', planVersionId: 'pv-1' }]),
+      update: jest.fn(async ({ where, data }: any) => ({ id: where.id, ...data })),
+      updateMany: jest.fn(async () => ({ count: 1 })),
     },
     $transaction: jest.fn(async (fn: any) => fn(prisma)),
   };
@@ -85,7 +145,7 @@ function makeService() {
     coupons,
     redemptions,
     billing,
-    service: new OffersService(prisma, audit, invoiceService, billing),
+    service: withActor(new OffersService(audit as any, invoiceService as any, billing as any, attachSqlFake(prisma, audit) as any, { getTax: () => ({ ratePercent: 0, label: 'VAT', inclusive: false }), getSaasSmtp: () => null, getSaasSms: () => null } as any)),
   };
 }
 
@@ -112,7 +172,7 @@ describe('OffersService (F3)', () => {
       planIds: ['plan-growth'],
     });
     expect(offer.type).toBe('FIXED');
-    expect(offer.value).toBe(500);
+    expect(Number(offer.value)).toBe(500);
     expect(offer.expiresAt).not.toBeNull();
   });
 
@@ -159,7 +219,7 @@ describe('OffersService (F3)', () => {
     await service.createOffer({ kind: 'coupon', code: 'SAVE10', type: 'PERCENT', value: 10 });
     const result = await service.applyToInvoice('inv-1', 'save10', 'op-1');
     expect(result.discount).toBe(200);
-    expect(result.invoice.total).toBe(1800);
+    expect(Number(result.invoice.total)).toBe(1800);
     expect(redemptions).toHaveLength(1);
   });
 
@@ -210,13 +270,8 @@ describe('OffersService (F3)', () => {
     expect(result.discount).toBe(2000);
     expect(result.invoiceStatus).toBe('PAID');
     expect(result.activated).toBe(true);
-    expect(billing.applyPaidInvoiceEffects).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({ id: 'inv-1', kind: 'SUBSCRIPTION' }),
-      expect.objectContaining({ id: 'tenant-1' }),
-      expect.any(Date),
-      true,
-    );
+    // Paid effects now run in-tx (whole-op), not via collaborator.
+    expect(billing.applyPaidInvoiceEffects).not.toHaveBeenCalled();
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({
         action: 'billing.offer.redeemed',
@@ -270,7 +325,8 @@ describe('OffersService (F3)', () => {
     // Exact bignumber HALF_UP once: 900.105 -> 900.11 in audit.
     expect(audit.record).toHaveBeenCalledTimes(1);
     expect(audit.record).toHaveBeenCalledWith({
-      actorId: undefined,
+      actorId: null,
+      before: undefined,
       tenantId: 'tenant-1',
       action: 'billing.offer.redeemed',
       entity: 'Coupon',

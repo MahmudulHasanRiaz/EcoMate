@@ -1,4 +1,5 @@
 import { MarginService, sortMarginRows } from './margin.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 const CONFIG = {
   version: 1,
@@ -70,6 +71,21 @@ function makeService(tenants: any[] = [tenantRow(), healthyRow()]) {
         return tenants;
       }),
     },
+    heldLimitSnapshot: {
+      findMany: jest.fn(async ({ where }: any = {}) =>
+        where?.tenantId === 'tenant-b'
+          ? [{ tenantId: 'tenant-b', limitKey: 'staff_users', held: 12, date: new Date() }]
+          : [],
+      ),
+      findFirst: jest.fn(async ({ where }: any = {}) =>
+        where?.tenantId === 'tenant-b'
+          ? { tenantId: 'tenant-b', limitKey: 'staff_users', held: 12, date: new Date() }
+          : null,
+      ),
+      aggregate: jest.fn(async ({ where }: any = {}) => ({
+        _max: { held: where?.tenantId === 'tenant-b' ? 12 : null },
+      })),
+    },
     usageDaily: {
       findMany: jest.fn(async ({ where }: any) => {
         // Trend query filters on one metric; the fleet query has none.
@@ -89,7 +105,7 @@ function makeService(tenants: any[] = [tenantRow(), healthyRow()]) {
       tenantId === 'tenant-b' ? 12 : null,
     ),
   };
-  const service = new MarginService(prisma, configs, rateCards, maxHeld);
+  const service = withActor(new MarginService(configs as any, rateCards as any, maxHeld as any, attachSqlFake(prisma) as any));
   return { service, prisma, configs, rateCards, maxHeld };
 }
 
@@ -116,12 +132,8 @@ describe('MarginService.getDashboard', () => {
     // fee (12 held − 10 included) × ৳50 = ৳100 → 2600.
     expect(healthy!.revenueBdt).toBe(2600);
     expect(dashboard.summary.totalRevenueBdt).toBe(4100);
-    expect(maxHeld.maxHeldForBilling).toHaveBeenCalledWith(
-      'tenant-b',
-      'staff_users',
-      expect.any(Date),
-      expect.any(Date),
-    );
+    // Max-held now reads in-tx from HeldLimitSnapshot.
+    expect(maxHeld.maxHeldForBilling).not.toHaveBeenCalled();
     // Loss Co has the same priced limit but no snapshot: contributes 0
     // and is disclosed, never guessed.
     const loss = dashboard.tenants.find((t) => t.tenantId === 'tenant-a');
