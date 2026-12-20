@@ -1,5 +1,6 @@
 import { NotFoundException } from '@nestjs/common';
 import { RetentionService } from './retention.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 const OLD_ID = '11111111-1111-4111-8111-111111111111';
 const LIVE_ID = '22222222-2222-4222-8222-222222222222';
@@ -47,7 +48,7 @@ function buildService(overrides: Record<string, unknown> = {}) {
     mediaAssetFindMany,
     mediaAssetFindUnique,
     tenantFindUnique,
-    service: new RetentionService(prisma, settings, media),
+    service: withActor(new RetentionService(settings as any, media as any, attachSqlFake(prisma) as any)),
   };
 }
 

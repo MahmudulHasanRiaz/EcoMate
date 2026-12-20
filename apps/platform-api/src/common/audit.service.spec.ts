@@ -10,19 +10,15 @@ import { AuditService } from './audit.service';
 describe('AuditService (Packet33-C dual-path guard)', () => {
   const OP = '11111111-1111-4111-8111-111111111111';
 
-  function make(flagOn = false) {
+  function make(_flagOn = true) {
     const create = jest.fn().mockResolvedValue({});
     const withPlatform = jest.fn().mockResolvedValue(undefined);
-    const service = new AuditService(
-      { auditLog: { create } } as never,
-      { withPlatform } as never,
-      { isEnabled: () => flagOn } as never,
-    );
+    const service = new AuditService({ withPlatform } as never);
     return { service, create, withPlatform };
   }
 
-  it('stays Prisma while audit.writes flag is off', async () => {
-    const { service, create, withPlatform } = make();
+  it('writes via the SQL audit descriptor (SQL-only)', async () => {
+    const { service, withPlatform } = make();
     await service.record({
       actorId: OP,
       tenantId: OP,
@@ -31,20 +27,14 @@ describe('AuditService (Packet33-C dual-path guard)', () => {
       entityId: OP,
       after: { atPeriodEnd: true },
     });
-    expect(withPlatform).not.toHaveBeenCalled();
-    expect(create).toHaveBeenCalledWith({
-      data: {
-        actorType: 'PLATFORM',
-        actorId: OP,
-        tenantId: OP,
-        action: 'tenant.cancel',
-        entity: 'Tenant',
-        entityId: OP,
-        before: undefined,
-        after: { atPeriodEnd: true },
-        ip: null,
-        userAgent: null,
-      },
+    expect(withPlatform).toHaveBeenCalledTimes(1);
+    expect(withPlatform.mock.calls[0][2].audit).toMatchObject({
+      actorId: OP,
+      tenantId: OP,
+      action: 'tenant.cancel',
+      entity: 'Tenant',
+      entityId: OP,
+      after: { atPeriodEnd: true },
     });
   });
 
@@ -91,26 +81,6 @@ describe('AuditService (Packet33-C dual-path guard)', () => {
     expect(opts.audit).toMatchObject({ actorId: OP, action: 'auth.login' });
   });
 
-  it('Packet36-C: ip/userAgent records stay Prisma while flag is off (parity)', async () => {
-    const { service, create, withPlatform } = make(false);
-    await service.record({
-      actorId: OP,
-      action: 'auth.login',
-      entity: 'PlatformUser',
-      entityId: OP,
-      ip: '203.0.113.7',
-      userAgent: 'test-agent',
-    });
-    expect(withPlatform).not.toHaveBeenCalled();
-    expect(create).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({
-          ip: '203.0.113.7',
-          userAgent: 'test-agent',
-        }),
-      }),
-    );
-  });
 
   it('never throws and never logs bound values on failure', async () => {
     const { service, withPlatform } = make(true);

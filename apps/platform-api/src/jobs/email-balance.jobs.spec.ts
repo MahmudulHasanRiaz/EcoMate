@@ -1,4 +1,5 @@
 import { BillingJobsService, JOB_NAMES } from './billing-jobs.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 /**
  * Email-balance jobs only (email-balance-expiry + email-balance-reconcile).
@@ -24,7 +25,6 @@ function buildService() {
     reconcile: jest.fn(async () => ({ checked: 0, drifted: 0 })),
   };
   const service = new BillingJobsService(
-    {} as any,
     {} as any,
     {} as any,
     {} as any,

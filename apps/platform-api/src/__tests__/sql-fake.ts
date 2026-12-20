@@ -50,6 +50,16 @@ async function readFixture(fn: any, args: unknown): Promise<any> {
 
 function flattenRow(input: Row): Row {
   const out: Row = { ...input };
+  const walk = (obj: Row, prefix: string) => {
+    for (const [k, v] of Object.entries(obj)) {
+      if (v && typeof v === 'object' && !(v instanceof Date) && !Array.isArray(v)) {
+        if (typeof (v as any).toFixed === 'function') continue;
+        out[`${prefix}${k}`] = v;
+        walk(v as Row, `${prefix}${k}_`);
+      }
+    }
+  };
+  walk(input, '');
   for (const [key, value] of Object.entries(input)) {
     if (value && typeof value === 'object' && !(value instanceof Date)) {
       if (Array.isArray(value)) continue;
@@ -144,6 +154,17 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
           row[alias] = v.toString();
       }
     }
+    for (const [alias, path] of [
+      ['spv_limits', 'subscription_planVersion_limits'],
+      ['pv_limits', 'planVersion_limits'],
+      ['spv_id', 'subscription_planVersion_id'],
+      ['pv_id', 'planVersion_id'],
+    ] as const) {
+      if (sql.includes(`"${alias}"`) && row[path] !== undefined)
+        row[alias] = row[path];
+      else if (sql.includes(`"${alias}"`) && row[alias] === undefined)
+        row[alias] = null;
+    }
     const castAliasRe = /\)::text\s+AS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/gi;
     while ((m = castAliasRe.exec(sql))) {
       const v = row[m[1]];
@@ -217,13 +238,37 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
   function applyWhere(rows: Row[], sql: string, params: unknown[]): Row[] {
     let out = rows;
     for (const [col, value] of equalities(sql, params)) {
-      if (col === 'tenantId' || value === undefined || value === null)
+      if (value === undefined || value === null)
         continue;
       if (typeof value === 'object' && !(value instanceof Date)) continue;
       if (!out.some((r) => r[col] !== undefined)) continue;
       out = out.filter(
         (r) => r[col] === undefined || String(r[col]) === String(value),
       );
+    }
+    // col <= $n / < / >= / > date-or-number comparisons
+    const cmpRe = /"?([A-Za-z_][A-Za-z0-9_]*)"?\s*(<=|>=|<|>)\s*\$(\d+)/g;
+    let cm: RegExpExecArray | null;
+    while ((cm = cmpRe.exec(sql))) {
+      const [, col, op, idx] = cm;
+      const raw = params[Number(idx) - 1];
+      const bound =
+        raw instanceof Date ? raw.getTime()
+        : typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}/.test(raw)
+          ? new Date(raw.endsWith('Z') ? raw : raw + 'Z').getTime()
+          : typeof raw === 'number' ? raw : NaN;
+      if (Number.isNaN(bound)) continue;
+      if (!out.some((r) => r[col] !== undefined && r[col] !== null)) continue;
+      out = out.filter((r) => {
+        if (r[col] === undefined || r[col] === null) return true;
+        const v = r[col] instanceof Date ? r[col].getTime()
+          : typeof r[col] === 'string' && /^\d{4}-/.test(r[col])
+            ? new Date(r[col].endsWith('Z') ? r[col] : r[col] + 'Z').getTime()
+            : Number(r[col]);
+        if (Number.isNaN(v)) return true;
+        return op === '<=' ? v <= bound : op === '<' ? v < bound
+          : op === '>=' ? v >= bound : v > bound;
+      });
     }
     // col = ANY($n)
     const anyRe = /"?([A-Za-z_][A-Za-z0-9_]*)"?\s*=\s*ANY\(\$(\d+)\)/g;
@@ -242,7 +287,20 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
   }
 
   async function select(sql: string, params: unknown[]): Promise<Row[]> {
-    const from = sql.match(/\bFROM\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/i);
+    // Main table: ignore FROMs inside EXISTS (...) subqueries.
+    let mainSql = sql;
+    for (;;) {
+      const m = /\bEXISTS\s*\(/i.exec(mainSql);
+      if (!m) break;
+      let depth = 0;
+      let i = m.index + m[0].length - 1;
+      for (; i < mainSql.length; i++) {
+        if (mainSql[i] === '(') depth++;
+        else if (mainSql[i] === ')' && --depth === 0) break;
+      }
+      mainSql = mainSql.slice(0, m.index) + ' TRUE ' + mainSql.slice(i + 1);
+    }
+    const from = mainSql.match(/\bFROM\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/i);
     const table = from?.[1] ?? '';
     const d = delegate(table);
     const aliases = [...sql.matchAll(/\bAS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/gi)].map(
@@ -290,6 +348,18 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
         row.count = filtered.length;
         row.total = filtered.length;
         // sum(col) over fixture rows when the column is present.
+        const aggCol = sql.match(/\b(?:sum|max|min|avg)\(\s*(?:\w+\.)?"?([A-Za-z_][A-Za-z0-9_]*)"?/i)?.[1];
+        const aggFn = sql.match(/\b(sum|max|min|avg)\(/i)?.[1]?.toLowerCase();
+        if (aggCol && aggFn && aggFn !== 'sum' && filtered.some((r) => r[aggCol] !== undefined)) {
+          const vals = filtered.map((r) => Number(r[aggCol])).filter((v) => !Number.isNaN(v));
+          const v = vals.length
+            ? aggFn === 'max' ? Math.max(...vals)
+            : aggFn === 'min' ? Math.min(...vals)
+            : vals.reduce((a, b) => a + b, 0) / vals.length
+            : null;
+          row[aggCol] = v;
+          row.max = v; row.min = v; row.value = v; row.held = v;
+        }
         const sumCol = sql.match(/\bsum\(\s*(?:\w+\.)?"?([A-Za-z_][A-Za-z0-9_]*)"?/i)?.[1];
         if (sumCol && filtered.some((r) => r[sumCol] !== undefined)) {
           const total = filtered.reduce(
@@ -331,15 +401,20 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
     }
 
     const fixture = await fixtureRows(table, sql, params);
+    const storeFiltered = applyWhere(
+      storeRows(table).map((r) => ({ ...r })),
+      sql,
+      params,
+    );
     let rows =
       fixture && fixture.length
         ? fixture
-        : storeRows(table).length
-          ? storeRows(table).map((r) => ({ ...r }))
+        : storeFiltered.length
+          ? storeFiltered
           : (fixture ?? []);
     if (!rows.length && pool.length) {
       const eq = equalities(sql, params).filter(
-        ([col, v]) => col !== 'tenantId' && v !== undefined && v !== null && typeof v !== 'object',
+        ([col, v]) => col !== 'tenant_id' && v !== undefined && v !== null && typeof v !== 'object',
       );
       if (eq.length)
         rows = pool.filter((r) =>
@@ -357,6 +432,26 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
             row[alias] = row[field] !== undefined && row[field] !== null && row[field] !== '';
         }
       }
+    }
+    if (/AS\s+referenced\b/i.test(sql)) {
+      // EXISTS(position(id in ...)) shape: referenced iff another
+      // delegate fixture mentions the row id.
+      const texts: string[] = [];
+      for (const [name, d] of Object.entries(prisma ?? {})) {
+        if (name === delegateName(table) || !d || typeof d !== 'object') continue;
+        for (const method of ['findMany', 'findFirst', 'findUnique']) {
+          if (isMock((d as any)[method])) {
+            try {
+              const v = await readFixture((d as any)[method], { where: {} });
+              if (v) texts.push(JSON.stringify(v));
+            } catch { /* ignore */ }
+            break;
+          }
+        }
+      }
+      for (const row of rows)
+        if (row.referenced === undefined)
+          row.referenced = texts.some((t) => row.id && t.includes(String(row.id)));
     }
     if (/\bLIMIT\s+1\b/i.test(sql)) rows = rows.slice(0, 1);
     return rows;
@@ -437,6 +532,17 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
     const d = delegate(table);
     const out: Row[] = [];
     for (const data of rows) {
+      if (conflict && conflictCols.length) {
+        const existingRow = storeRows(table).find((r) =>
+          conflictCols.every(
+            (c) => data[c] !== undefined && String(r[c]) === String(data[c]),
+          ),
+        );
+        if (existingRow && /DO\s+NOTHING/i.test(sql)) {
+          out.push({ ...existingRow });
+          continue;
+        }
+      }
       const row: Row = {
         id: data.id ?? `sql-fake-${++seq}`,
         createdAt: new Date(),
@@ -461,6 +567,9 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
         for (const [k, v] of Object.entries(mirrorData))
           if (typeof v === 'string' && /At$/.test(k) && /^\d{4}-\d{2}-\d{2}T/.test(v))
             mirrorData[k] = new Date(v + (v.endsWith('Z') ? '' : 'Z'));
+          else if (typeof v === 'string' && k === 'date' && /^\d{4}-\d{2}-\d{2}/.test(v))
+            mirrorData[k] = new Date(v.length === 10 ? v + 'T00:00:00.000Z' : v.endsWith('Z') ? v : v + 'Z');
+        delete mirrorData.updatedAt;
         const where: Row = conflictCols.length
           ? Object.fromEntries(conflictCols.map((c) => [c, mirrorData[c]]))
           : { id: row.id, ...mirrorData };

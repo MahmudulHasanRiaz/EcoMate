@@ -1,4 +1,5 @@
 import { MaxHeldService } from './max-held.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 function makeService() {
   const rows: any[] = [];
@@ -38,7 +39,7 @@ function makeService() {
       findMany: jest.fn(async () => []),
     },
   };
-  return { prisma, rows, service: new MaxHeldService(prisma) };
+  return { prisma, rows, service: withActor(new MaxHeldService(attachSqlFake(prisma) as any)) };
 }
 
 function day(iso: string): Date {

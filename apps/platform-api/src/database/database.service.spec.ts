@@ -20,6 +20,7 @@ import {
   type PgPoolLike,
 } from './database.service';
 import type { PlatformContext } from './database.types';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 const OPERATOR = '11111111-1111-4111-8111-111111111111';
 const TENANT = '22222222-2222-4222-8222-222222222222';
@@ -136,11 +137,11 @@ const audit = {
 };
 
 describe('parseDatabaseConfig', () => {
-  it('defaults: disabled, pool max 5, 30s/10s/30s/5s/60s timeouts', () => {
+  it('defaults: enabled (SQL-only), pool max 10, 30s/10s/30s/5s/60s timeouts', () => {
     const config = parseDatabaseConfig({});
-    expect(config.enabled).toBe(false);
+    expect(config.enabled).toBe(true);
     expect(config.connectionString).toBeUndefined();
-    expect(config.poolMax).toBe(5);
+    expect(config.poolMax).toBe(10);
     expect(config.idleTimeoutMillis).toBe(30_000);
     expect(config.connectionTimeoutMillis).toBe(10_000);
     expect(config.statementTimeoutMs).toBe(30_000);
@@ -162,18 +163,18 @@ describe('parseDatabaseConfig', () => {
     ).toBe('postgresql://postgres@h/db');
   });
 
-  it('only exact "true" enables; garbled pool max falls back to 5', () => {
+  it('only exact "false" disables (kill-switch); garbled pool max falls back to 5', () => {
     expect(
-      parseDatabaseConfig({ PLATFORM_DRIZZLE_DATABASE_ENABLED: 'true' })
-        .enabled,
-    ).toBe(true);
-    expect(
-      parseDatabaseConfig({ PLATFORM_DRIZZLE_DATABASE_ENABLED: 'TRUE' })
+      parseDatabaseConfig({ PLATFORM_DRIZZLE_DATABASE_ENABLED: 'false' })
         .enabled,
     ).toBe(false);
     expect(
+      parseDatabaseConfig({ PLATFORM_DRIZZLE_DATABASE_ENABLED: 'TRUE' })
+        .enabled,
+    ).toBe(true);
+    expect(
       parseDatabaseConfig({ PLATFORM_DRIZZLE_POOL_MAX: 'banana' }).poolMax,
-    ).toBe(5);
+    ).toBe(10);
   });
 });
 
