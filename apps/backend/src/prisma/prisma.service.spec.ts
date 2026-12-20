@@ -69,6 +69,45 @@ describe('PrismaService tenant resolution', () => {
     expect(manager.getClient).not.toHaveBeenCalled();
   });
 
+  it('fails closed in production when DEFAULT_TENANT_ID is the compose fallback UUID', () => {
+    process.env.NODE_ENV = 'production';
+    process.env.DEFAULT_TENANT_ID = FALLBACK_TENANT_ID;
+    const manager = mockManager();
+    const service = serviceWith(manager);
+    expect(() => void (service as any).userProfile).toThrow(
+      /Tenant context is required/,
+    );
+    expect(manager.getClient).not.toHaveBeenCalled();
+  });
+
+  it('isRestoreWriteBlocked reflects a live restore session', async () => {
+    const query = jest
+      .fn()
+      .mockResolvedValueOnce([{ exists: false }])
+      .mockResolvedValueOnce([{ active: true }]);
+    const manager = { getClient: jest.fn(() => ({ $queryRawUnsafe: query })) };
+    const service = serviceWith(manager);
+    await expect(service.isRestoreWriteBlocked()).resolves.toBe(true);
+  });
+
+  it('isRestoreWriteBlocked is false with no restore signals', async () => {
+    const query = jest
+      .fn()
+      .mockResolvedValueOnce([{ exists: true }])
+      .mockResolvedValueOnce([{ active: false }])
+      .mockResolvedValueOnce([{ active: false }]);
+    const manager = { getClient: jest.fn(() => ({ $queryRawUnsafe: query })) };
+    const service = serviceWith(manager);
+    await expect(service.isRestoreWriteBlocked()).resolves.toBe(false);
+  });
+
+  it('isRestoreWriteBlocked fails closed when the probe throws', async () => {
+    const query = jest.fn().mockRejectedValue(new Error('catalog gone'));
+    const manager = { getClient: jest.fn(() => ({ $queryRawUnsafe: query })) };
+    const service = serviceWith(manager);
+    await expect(service.isRestoreWriteBlocked()).resolves.toBe(true);
+  });
+
   it('fails closed in production for rawQuery without context', async () => {
     process.env.NODE_ENV = 'production';
     delete process.env.DEFAULT_TENANT_ID;
