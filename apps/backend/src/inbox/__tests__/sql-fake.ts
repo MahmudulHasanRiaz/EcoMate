@@ -895,7 +895,15 @@ export function makeSqlDatabase(prisma: any): any {
       (k) => !k.startsWith('$') && !k.startsWith('__') &&
         !['withTenant', 'withPlatform', 'withLookup', 'readTenantPipelined'].includes(k),
     );
-    if (isMock(raw) && raw.getMockImplementation?.() && delegateKeys.length === 0) {
+    const rawBatchSql =
+      /UPDATE\s+"InboxMessage"[\s\S]*"mediaStatus"/.test(sql) ||
+      sql.includes('inbox_refs') ||
+      /^\s*SELECT[\s\S]*FROM "Media"/.test(sql);
+    if (
+      isMock(raw) &&
+      raw.getMockImplementation?.() &&
+      (delegateKeys.length === 0 || rawBatchSql)
+    ) {
       const rows = await raw(sql, ...params);
       return Array.isArray(rows) ? rows : [];
     }

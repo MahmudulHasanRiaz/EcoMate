@@ -1,3 +1,4 @@
+import { attachSqlFake, installTenantContext } from './sql-fake';
 import {
   DEFAULT_INBOX_MEDIA_RETENTION_DAYS,
   MEDIA_CANDIDATE_SQL,
@@ -15,6 +16,8 @@ import { PlatformRetentionClient } from '../platform-retention.client';
 const NOW = new Date('2026-12-07T00:00:00.000Z');
 const OLD = new Date('2026-10-01T00:00:00.000Z');
 const RECENT = new Date('2026-12-01T00:00:00.000Z');
+
+installTenantContext();
 
 describe('inbox media retention helpers', () => {
   it('detects an attachment in metadata', () => {
@@ -102,12 +105,10 @@ function buildService(opts: {
     prisma,
     queryRawUnsafe,
     retentionClient,
-    service: new InboxMediaRetentionService(
-      prisma,
+    service: new InboxMediaRetentionService( attachSqlFake(prisma) as never,
       config,
       registry,
-      retentionClient,
-    ),
+      retentionClient),
   };
 }
 
@@ -323,13 +324,11 @@ describe('chat-origin media deletion (reference-count-safe)', () => {
       queryRawUnsafe,
       deleteMany,
       storageDelete,
-      service: new InboxMediaRetentionService(
-        prisma,
+      service: new InboxMediaRetentionService( attachSqlFake(prisma) as never,
         config,
         undefined,
         undefined,
-        storage,
-      ),
+        storage),
     };
   }
 

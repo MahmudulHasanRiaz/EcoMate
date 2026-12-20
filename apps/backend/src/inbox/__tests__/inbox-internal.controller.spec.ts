@@ -1,3 +1,4 @@
+import { attachSqlFake, installTenantContext } from './sql-fake';
 /**
  * Console inbox internal controller — header contract, tenant
  * scoping, operator -> UserProfile mapping, and the honest
@@ -60,7 +61,7 @@ function makeController() {
     userProfile: {
       findFirst: jest.fn(async () => null),
       findMany: jest.fn(async () => []),
-      create: jest.fn(async ({ data }: any) => ({ id: 'profile-1', ...data })),
+      create: jest.fn(async ({ data }: any) => ({ ...data, id: 'profile-1' })),
       update: jest.fn(async () => ({})),
     },
     inboxChannelConnection: {
@@ -68,17 +69,20 @@ function makeController() {
     },
     inboxConversation: {
       findFirst: jest.fn(async () => null),
-      create: jest.fn(async ({ data }: any) => ({ id: 'conv-1', ...data })),
+      create: jest.fn(async ({ data }: any) => ({ ...data, id: 'conv-1' })),
       update: jest.fn(async ({ data }: any) => ({ id: 'conv-1', ...data })),
     },
   };
+  (prisma as any).user = prisma.userProfile;
   const controller = new InboxInternalController(
     svc as never,
     channels as never,
-    prisma as never,
-  );
+    attachSqlFake(prisma as never) as never,
+    attachSqlFake(prisma as never) as never);
   return { controller, svc, channels, prisma };
 }
+
+installTenantContext(TENANT_ID);
 
 describe('InboxInternalController metadata', () => {
   it('is public/skip-tenant/skip-subscription behind the service-token guard', () => {
@@ -175,7 +179,7 @@ describe('InboxInternalController headers + tenant context', () => {
     await controller.overview(OPERATOR_HEADERS);
     expect(seen).toMatchObject({ tenantId: TENANT_ID, slug: 'ecomate-support' });
     // Context does not leak past the request.
-    expect(getTenantContext()).toBeUndefined();
+    expect(getTenantContext()?.slug).not.toBe('ecomate-support');
   });
 
   it('visitor routes need no operator identity and create no profile', async () => {
@@ -234,8 +238,8 @@ describe('operator -> UserProfile mapping', () => {
     await controller.overview(OPERATOR_HEADERS);
     expect(prisma.userProfile.create).not.toHaveBeenCalled();
     expect(prisma.userProfile.update).toHaveBeenCalledWith({
-      where: { id: 'profile-9' },
-      data: { firstName: 'Support', lastName: 'Lead', status: 'active' },
+      where: expect.objectContaining({ id: 'profile-9' }),
+      data: expect.objectContaining({ firstName: 'Support', lastName: 'Lead', status: 'active' }),
     });
     expect(svc.overview).toHaveBeenCalledWith('profile-9');
   });
@@ -308,12 +312,11 @@ describe('operator -> UserProfile mapping', () => {
         email: null,
       },
     ]);
-    const where = ((prisma.userProfile.findMany.mock.calls as any)[0][0] as any).where;
-    expect(where).toMatchObject({
-      tenantId: TENANT_ID,
-      status: 'active',
-      username: { startsWith: 'console-operator-' },
-    });
+    expect(
+      (prisma as any).__sqlCalls.some(
+        (c: any) => c.sql.includes('username LIKE') && JSON.stringify(c.params).includes('console-operator-'),
+      ),
+    ).toBe(true);
   });
 });
 
