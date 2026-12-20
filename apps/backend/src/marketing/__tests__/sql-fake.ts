@@ -352,9 +352,13 @@ export function makeSqlDatabase(prisma: any): any {
       if (Array.isArray(value)) { for (const r of value) addToPool(r); return value.map((r) => projectRow(sql, flattenRow(r as Row))); }
     }
 
-    let rows = storeRows(table).length
-      ? storeRows(table).map((r) => ({ ...r }))
-      : ((await fixtureRows(table, sql, params)) ?? []);
+    const fixture = await fixtureRows(table, sql, params);
+    let rows =
+      fixture && fixture.length
+        ? fixture
+        : storeRows(table).length
+          ? storeRows(table).map((r) => ({ ...r }))
+          : (fixture ?? []);
     if (!rows.length && pool.length) {
       const eq = equalities(sql, params).filter(
         ([col, v]) => col !== 'tenantId' && v !== undefined && v !== null && typeof v !== 'object',
@@ -570,6 +574,17 @@ export function makeSqlDatabase(prisma: any): any {
 
   async function query(sql: string, params: unknown[] = []): Promise<Row[]> {
     calls.push({ sql, params });
+    // Specs whose only fixture is a $queryRawUnsafe simulator (raw-SQL
+    // batch jobs) keep that simulator as the tx.query handler.
+    const raw = prisma?.$queryRawUnsafe;
+    const delegateKeys = Object.keys(prisma ?? {}).filter(
+      (k) => !k.startsWith('$') && !k.startsWith('__') &&
+        !['withTenant', 'withPlatform', 'withLookup', 'readTenantPipelined'].includes(k),
+    );
+    if (isMock(raw) && raw.getMockImplementation?.() && delegateKeys.length === 0) {
+      const rows = await raw(sql, ...params);
+      return Array.isArray(rows) ? rows : [];
+    }
     const head = sql.trimStart().slice(0, 12).toUpperCase();
     if (head.startsWith('SELECT') || head.startsWith('WITH')) return select(sql, params);
     if (head.startsWith('INSERT')) return insert(sql, params);
