@@ -165,7 +165,7 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
         if (v instanceof Date)
           row[alias] = /date/i.test(col) && !/At$/.test(col)
             ? v.toISOString().slice(0, 10)
-            : v.toISOString();
+            : v.toISOString().replace(/Z$/, '');
         else if (typeof v === 'number' || typeof v === 'bigint')
           row[alias] = String(v);
         else if (typeof v === 'object' && typeof v.toString === 'function')
@@ -271,6 +271,12 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
         const v = row[`subscription_planVersion_${field}`] ?? (field === 'planName' ? row.subscription_planVersion_plan_name : undefined);
         if (v !== undefined) row[alias] = v;
         else if (row[alias] === undefined || field !== 'planName') row[alias] = v ?? null;
+        continue;
+      }
+      if (alias.startsWith('ppv_')) {
+        const field = alias.slice(4);
+        const v = row[`pendingPlanVersion_${field}`] ?? (field === 'plan_name' ? row.pendingPlanVersion_plan_name : field === 'plan_id' ? row.pendingPlanVersion_plan_id : field === 'plan_slug' ? row.pendingPlanVersion_plan_slug : field === 'plan_isFree' ? row.pendingPlanVersion_plan_isFree : undefined);
+        row[alias] = v ?? null;
         continue;
       }
       if (alias.startsWith('bo_')) {
@@ -476,12 +482,35 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
         continue;
       if (typeof value === 'object' && !(value instanceof Date)) continue;
       if (!out.some((r) => r[col] !== undefined)) continue;
+      const norm = (v: unknown) =>
+        v instanceof Date ? v.getTime()
+        : typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(v)
+          ? new Date(v.endsWith('Z') ? v : v + 'Z').getTime()
+          : String(v);
       out = out.filter(
         (r) =>
           r[col] === undefined ||
-          String(r[col]) === String(value) ||
+          norm(r[col]) === norm(value) ||
           (col === 'id' && r.jobId !== undefined && String(r.jobId) === String(value)),
       );
+    }
+    // jsonb containment: metadata @> $n / NOT (metadata @> $n)
+    {
+      const containsRe = /(NOT\s*\()?\s*"?([A-Za-z_][A-Za-z0-9_]*)"?\s*@>\s*\$(\d+)/gi;
+      let cm: RegExpExecArray | null;
+      while ((cm = containsRe.exec(sql))) {
+        const negated = !!cm[1];
+        const col = cm[2];
+        let needle: any = params[Number(cm[3]) - 1];
+        if (typeof needle === 'string') { try { needle = JSON.parse(needle); } catch { continue; } }
+        if (!needle || typeof needle !== 'object') continue;
+        out = out.filter((r) => {
+          const hay = r[col];
+          const contains = !!hay && typeof hay === 'object' &&
+            Object.entries(needle).every(([k, v]) => (hay as any)[k] === v);
+          return negated ? !contains : contains;
+        });
+      }
     }
     // OR-null-comparison: (col IS NULL OR col > $n) — row passes
     // when null or comparison holds (expiry FEFO shape).
@@ -1302,7 +1331,7 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
         }
       delete mirrorData.updatedAt;
       for (const [k, v] of Object.entries(mirrorData))
-        if (typeof v === 'string' && /At$/.test(k) && /^\d{4}-\d{2}-\d{2}T/.test(v))
+        if (typeof v === 'string' && /(At|Start|End)$/.test(k) && /^\d{4}-\d{2}-\d{2}T/.test(v))
           mirrorData[k] = new Date(v + (v.endsWith('Z') ? '' : 'Z'));
       for (const [k, v] of Object.entries(mirrorData))
         if (typeof v === 'string' && /^-?\d+(\.\d+)?$/.test(v) &&

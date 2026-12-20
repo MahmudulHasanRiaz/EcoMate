@@ -793,7 +793,7 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
         // ever arrive to activate the subscription (approveProof is
         // the only other activator), so a PAID invoice activates here
         // instead of stranding a paid tenant in PAST_DUE/grace.
-        const existingTrialInvoice = (await runJobsRead(this.jobsDeps(), 'billing-trial-expiry', (tx) =>
+        const existingTrialInvoiceRow = (await runJobsRead(this.jobsDeps(), 'billing-trial-expiry', (tx) =>
               existingTrialInvoice(
                 tx,
                 subscription.id,
@@ -805,7 +805,7 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
           status: string;
           periodStart: Date | null;
           periodEnd: Date | null;
-        } | null = existingTrialInvoice;
+        } | null = existingTrialInvoiceRow;
         if (!trialInvoice) {
           // Plan-checkout coupon filed with the conversion request:
           // the trial switch created no invoice, so redeem it here
@@ -1013,7 +1013,15 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
           `Trial-expired email failed for ${subscription.tenantId}: ${error instanceof Error ? error.message : String(error)}`,
         );
       }
-      
+      if (mailed) {
+        const claimed = await this.claimReminderRow(
+          'billing-trial-expiry',
+          subscription.tenantId,
+          'TRIAL_EXPIRED',
+          subscription.id,
+        );
+        if (claimed) counts.trialExpiredReminders += 1;
+      }
     }
     if (!(this.sweepsEnabled() && policy !== 'suspend_immediately')) {
       await this.audit.record({
@@ -1540,7 +1548,7 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
             });
           }
         }
-        if ((periodEnded)) {
+        if (periodEnded && !paidRenewal) {
           const graceEndsAt = new Date(now.getTime() + graceDays * DAY_MS);
           await this.transition({
             job: 'billing-renewal-invoices',

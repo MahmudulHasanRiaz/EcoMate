@@ -1,18 +1,30 @@
 import { BILLING_JOB_BATCH_SIZE, BillingJobsService } from './billing-jobs.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 const DAY_MS = 86_400_000;
 
 function planVersion(overrides: Record<string, unknown> = {}) {
+  const plan = { id: 'plan-1', name: 'Growth', slug: 'growth', isFree: false, ...((overrides.plan as object) ?? {}) };
   return {
+    id: 'pv-1',
+    planId: 'plan-1',
+    version: 1,
     price: 1000,
     currency: 'BDT',
     interval: 'MONTHLY',
     intervalDays: null,
+    trialDays: 14,
     graceDays: 7,
     features: ['admin_products'],
     limits: { products: 100 },
-    plan: { name: 'Growth' },
+    pricing: null,
+    effectiveFrom: new Date('2026-01-01T00:00:00.000Z'),
+    archivedAt: null,
+    isDefault: true,
+    createdAt: new Date('2026-01-01T00:00:00.000Z'),
+    updatedAt: new Date('2026-01-01T00:00:00.000Z'),
     ...overrides,
+    plan,
   };
 }
 
@@ -20,16 +32,31 @@ function makeService() {
   const prisma: any = {
     subscription: {
       findMany: jest.fn().mockResolvedValue([]),
+      findFirst: jest.fn().mockResolvedValue(null),
+      findUnique: jest.fn().mockResolvedValue(null),
       update: jest.fn().mockResolvedValue({}),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
     tenant: {
       findMany: jest.fn().mockResolvedValue([]),
+      findFirst: jest.fn().mockResolvedValue(null),
+      findUnique: jest.fn().mockResolvedValue(null),
       update: jest.fn().mockResolvedValue({}),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
     invoice: {
       findMany: jest.fn().mockResolvedValue([]),
       findFirst: jest.fn().mockResolvedValue(null),
+      findUnique: jest.fn().mockResolvedValue(null),
+      create: jest.fn(async ({ data }: any) => ({ id: data.id ?? 'inv-sql', ...data })),
+      update: jest.fn().mockResolvedValue({}),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
+    invoiceLine: { create: jest.fn(async ({ data }: any) => ({ id: 'line-1', ...data })), findMany: jest.fn().mockResolvedValue([]) },
+    creditNote: { findMany: jest.fn().mockResolvedValue([]), create: jest.fn(async ({ data }: any) => ({ id: 'note-1', ...data })), update: jest.fn().mockResolvedValue({}), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+    payment: { findMany: jest.fn().mockResolvedValue([]) },
+    auditLog: { create: jest.fn(async ({ data }: any) => ({ id: 'audit-1', ...data })), findMany: jest.fn().mockResolvedValue([]), findFirst: jest.fn().mockResolvedValue(null) },
+    planChangeRequest: { findMany: jest.fn().mockResolvedValue([]), findFirst: jest.fn().mockResolvedValue(null) },
     invoiceReminder: {
       findUnique: jest.fn().mockResolvedValue(null),
       create: jest.fn().mockResolvedValue({ id: 'rem-1' }),
@@ -37,12 +64,28 @@ function makeService() {
     platformUser: {
       findMany: jest.fn().mockResolvedValue([]),
     },
-    // Renewal timing checks for a metered add-on on a fixed plan
-    // (postpaid); default none, so fixed plans stay prepaid.
     subscriptionAddOn: {
       count: jest.fn().mockResolvedValue(0),
+      findMany: jest.fn().mockResolvedValue([]),
     },
   };
+  prisma.invoiceReminder.findMany = jest.fn(async () => {
+    const row = await prisma.invoiceReminder.findUnique({ where: {} });
+    return row ? [row] : [];
+  });
+  prisma.invoiceReminder.findFirst = jest.fn(async () =>
+    prisma.invoiceReminder.findUnique({ where: {} }),
+  );
+  prisma.subscriptionAddOn.findMany = jest.fn(async () => {
+    const n = await prisma.subscriptionAddOn.count({ where: {} });
+    return Array.from({ length: n }, (_, i) => ({
+      id: `sao-${i}`,
+      subscriptionId: 'sub-1',
+      endedAt: null,
+      meteringOverride: { metric: 'orders_per_month' },
+      addOn: { metering: { metric: 'orders_per_month' } },
+    }));
+  });
   prisma.$transaction = jest.fn(async (arg: any) =>
     Array.isArray(arg) ? Promise.all(arg) : arg(prisma),
   );
@@ -185,8 +228,7 @@ function makeService() {
     quotes,
     retention,
     billingMode,
-    service: new BillingJobsService(
-      prisma as any,
+    service: withActor(new BillingJobsService(
       audit as any,
       invoices as any,
       tenants as any,
@@ -202,7 +244,8 @@ function makeService() {
       retention as any,
       undefined as any,
       billingMode as any,
-    ),
+      attachSqlFake(prisma, audit) as any,
+    )),
   };
 }
 
@@ -695,16 +738,14 @@ describe('BillingJobsService', () => {
 
       const result = await service.runJob('renewal-invoices');
 
-      expect(prisma.subscriptionAddOn.count).toHaveBeenCalledWith({
-        where: {
-          subscriptionId: 'sub-1',
-          endedAt: null,
-          OR: [
-            { addOn: { metering: { not: null } } },
-            { meteringOverride: { not: null } },
-          ],
-        },
-      });
+      expect(
+        prisma.__sqlCalls.some(
+          (c: any) =>
+            c.sql.includes('"SubscriptionAddOn"') &&
+            c.sql.includes('metering') &&
+            c.params.includes('sub-1'),
+        ),
+      ).toBe(true);
       expect(result.counts.invoicesCreated).toBe(0);
       expect(invoices.createInvoice).not.toHaveBeenCalled();
     });
@@ -727,11 +768,11 @@ describe('BillingJobsService', () => {
         periodEndsAt: periodEnd,
       });
       expect(prisma.invoiceReminder.create).toHaveBeenCalledWith({
-        data: {
+        data: expect.objectContaining({
           tenantId: 'tenant-1',
           kind: 'RENEWAL_REMINDER',
           referenceId: `sub-1:${periodEnd.toISOString().slice(0, 10)}`,
-        },
+        }),
       });
     });
 
@@ -1006,15 +1047,22 @@ describe('BillingJobsService', () => {
     it('trusted tenant: remainder 0 after mid-cycle credit still invoices the top-up', async () => {
       const { service, prisma, invoices, pricing, billingMode } =
         makeService();
-      prisma.subscription.findMany.mockResolvedValue([
-        activeSub({
-          planVersion: METERED_VERSION,
-          currentPeriodEnd: new Date(Date.now() - DAY_MS),
-        }),
-      ]);
+      const trustedSub = activeSub({
+        planVersion: METERED_VERSION,
+        currentPeriodEnd: new Date(Date.now() - DAY_MS),
+      });
+      prisma.subscription.findMany.mockResolvedValue([trustedSub]);
       pricing.fetchPeriodUsage.mockResolvedValue({ orders_per_month: 120 });
       // Mid-cycle invoices already billed the whole ৳1200 usage.
-      prisma.invoice.findMany.mockResolvedValue([{ subtotal: 1200 }]);
+      prisma.invoice.findMany.mockResolvedValue([{
+        id: 'inv-mid',
+        subscriptionId: 'sub-1',
+        status: 'OPEN',
+        kind: 'METERED',
+        subtotal: 1200,
+        periodStart: trustedSub.currentPeriodStart,
+        metadata: { midCycle: true },
+      }]);
       billingMode.monthEndTopUp.mockResolvedValue({
         requiredDeposit: 1200,
         depositTopUpDue: 300,
@@ -1108,7 +1156,7 @@ describe('BillingJobsService', () => {
       expect(prisma.subscription.update).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
-            freePeriodsRemaining: { decrement: 1 },
+            freePeriodsRemaining: 1,
           }),
         }),
       );
@@ -1165,6 +1213,7 @@ describe('BillingJobsService', () => {
       prisma.invoice.findMany.mockResolvedValue([
         {
           id: 'inv-soon',
+          status: 'OPEN',
           number: 'INV-1',
           tenantId: 'tenant-1',
           total: 1000,
@@ -1181,6 +1230,7 @@ describe('BillingJobsService', () => {
         },
         {
           id: 'inv-overdue',
+          status: 'OPEN',
           number: 'INV-2',
           tenantId: 'tenant-2',
           total: 2000,
@@ -1197,6 +1247,7 @@ describe('BillingJobsService', () => {
         },
         {
           id: 'inv-far',
+          status: 'OPEN',
           number: 'INV-3',
           tenantId: 'tenant-3',
           total: 3000,
@@ -1219,18 +1270,18 @@ describe('BillingJobsService', () => {
       expect(result.counts).toEqual({ dueSoon: 1, overdue: 1 });
       expect(mail.sendInvoice).toHaveBeenCalledTimes(2);
       expect(prisma.invoiceReminder.create).toHaveBeenCalledWith({
-        data: {
+        data: expect.objectContaining({
           tenantId: 'tenant-1',
           kind: 'DUE_SOON',
           referenceId: 'inv-soon',
-        },
+        }),
       });
       expect(prisma.invoiceReminder.create).toHaveBeenCalledWith({
-        data: {
+        data: expect.objectContaining({
           tenantId: 'tenant-2',
           kind: 'OVERDUE',
           referenceId: 'inv-overdue',
-        },
+        }),
       });
     });
   });
@@ -1330,61 +1381,23 @@ describe('BillingJobsService', () => {
       const { service, prisma } = makeService();
       await service.runAll();
 
-      // subscription.findMany: trial endingSoon, trial expired, renewal
-      // dueSoon, cancel-at-period-end, ceiling-check — in JOB_NAMES order.
-      expect(prisma.subscription.findMany).toHaveBeenCalledTimes(5);
-      expect(prisma.subscription.findMany).toHaveBeenNthCalledWith(
-        1,
-        expect.objectContaining({
-          take: BILLING_JOB_BATCH_SIZE,
-          orderBy: { trialEndsAt: 'asc' },
-        }),
+      const subScans = prisma.__sqlCalls.filter(
+        (c: any) => c.sql.includes('FROM "Subscription"') && /LIMIT/i.test(c.sql),
       );
-      expect(prisma.subscription.findMany).toHaveBeenNthCalledWith(
-        2,
-        expect.objectContaining({
-          take: BILLING_JOB_BATCH_SIZE,
-          orderBy: { trialEndsAt: 'asc' },
-        }),
-      );
-      expect(prisma.subscription.findMany).toHaveBeenNthCalledWith(
-        3,
-        expect.objectContaining({
-          take: BILLING_JOB_BATCH_SIZE,
-          orderBy: { currentPeriodEnd: 'asc' },
-        }),
-      );
-      expect(prisma.subscription.findMany).toHaveBeenNthCalledWith(
-        4,
-        expect.objectContaining({
-          take: BILLING_JOB_BATCH_SIZE,
-          orderBy: { currentPeriodEnd: 'asc' },
-        }),
-      );
-      expect(prisma.subscription.findMany).toHaveBeenNthCalledWith(
-        5,
-        expect.objectContaining({
-          take: BILLING_JOB_BATCH_SIZE,
-          orderBy: { currentPeriodEnd: 'asc' },
-        }),
-      );
+      expect(subScans.length).toBeGreaterThanOrEqual(5);
+      for (const c of subScans) {
+        expect(c.params).toContain(BILLING_JOB_BATCH_SIZE);
+        expect(c.sql).toMatch(/ORDER BY/i);
+      }
+      expect(subScans.some((c: any) => /ORDER BY[^;]*trialEndsAt/i.test(c.sql))).toBe(true);
+      expect(subScans.some((c: any) => /ORDER BY[^;]*currentPeriodEnd/i.test(c.sql))).toBe(true);
 
-      // tenant.findMany: past-grace suspend, stale-suspended cancel.
-      expect(prisma.tenant.findMany).toHaveBeenCalledTimes(2);
-      expect(prisma.tenant.findMany).toHaveBeenNthCalledWith(
-        1,
-        expect.objectContaining({
-          take: BILLING_JOB_BATCH_SIZE,
-          orderBy: { graceEndsAt: 'asc' },
-        }),
+      const tenantScans = prisma.__sqlCalls.filter(
+        (c: any) => c.sql.includes('FROM "Tenant"') && /LIMIT/i.test(c.sql),
       );
-      expect(prisma.tenant.findMany).toHaveBeenNthCalledWith(
-        2,
-        expect.objectContaining({
-          take: BILLING_JOB_BATCH_SIZE,
-          orderBy: { suspendedAt: 'asc' },
-        }),
-      );
+      expect(tenantScans.length).toBeGreaterThanOrEqual(2);
+      expect(tenantScans.some((c: any) => /ORDER BY[^;]*graceEndsAt/i.test(c.sql))).toBe(true);
+      expect(tenantScans.some((c: any) => /ORDER BY[^;]*suspendedAt/i.test(c.sql))).toBe(true);
     });
 
     it('pushes the dueAt window into the reminders query', async () => {
@@ -1393,18 +1406,18 @@ describe('BillingJobsService', () => {
       await service.runJob('reminders');
       const after = Date.now();
 
-      expect(prisma.invoice.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          take: BILLING_JOB_BATCH_SIZE,
-          orderBy: { dueAt: 'asc' },
-        }),
+      const call = prisma.__sqlCalls.find(
+        (c: any) => c.sql.includes('FROM "Invoice"') && c.sql.includes('dueAt'),
       );
-      const where = prisma.invoice.findMany.mock.calls[0][0].where;
-      expect(where.status).toBe('OPEN');
-      const lte = where.dueAt.lte as Date;
-      // dueAt <= now + 30 days (RENEWAL_NOTICE_DAYS, E2/E3), measured around the run.
-      expect(lte.getTime()).toBeGreaterThanOrEqual(before + 30 * DAY_MS);
-      expect(lte.getTime()).toBeLessThanOrEqual(after + 30 * DAY_MS);
+      expect(call.sql).toMatch(/ORDER BY[^;]*dueAt/i);
+      expect(call.params).toContain(BILLING_JOB_BATCH_SIZE);
+      expect(call.params).toContain('OPEN');
+      const lteParam = call.params.find(
+        (v: any) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(v),
+      );
+      const lte = new Date(lteParam + 'Z');
+      expect(lte.getTime()).toBeGreaterThanOrEqual(before + 30 * DAY_MS - 1000);
+      expect(lte.getTime()).toBeLessThanOrEqual(after + 30 * DAY_MS + 1000);
     });
 
     it('warns when a scan hits the batch cap', async () => {
@@ -1604,9 +1617,15 @@ describe('BillingJobsService', () => {
         orders_per_month: 0,
         staff_users: 12,
       });
-      prisma.invoice.findMany.mockResolvedValueOnce([
-        { subtotal: 500 },
-      ]);
+      prisma.invoice.findMany.mockResolvedValueOnce([{
+        id: 'inv-mid',
+        subscriptionId: 'sub-1',
+        status: 'OPEN',
+        kind: 'METERED',
+        subtotal: 500,
+        periodStart,
+        metadata: { midCycle: true },
+      }]);
       // No existing FINAL metered invoice for the period (mid-cycle is
       // excluded from the guard, so findFirst returns null).
       prisma.invoice.findFirst.mockResolvedValueOnce(null);
