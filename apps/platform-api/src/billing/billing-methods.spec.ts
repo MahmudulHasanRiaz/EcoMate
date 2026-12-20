@@ -118,6 +118,7 @@ describe('BillingService payment methods', () => {
   it('rejects updating an unknown method', async () => {
     const { service, prisma } = makeService();
     prisma.paymentMethod.findUnique.mockResolvedValue(null);
+    prisma.paymentMethod.findMany.mockResolvedValue([]);
 
     await expect(
       service.updateMethod(METHOD_ID, { name: 'X' } as any, 'user-1'),
@@ -158,6 +159,7 @@ describe('BillingService payment methods', () => {
   it('rejects deleting an unknown method', async () => {
     const { service, prisma } = makeService();
     prisma.paymentMethod.findUnique.mockResolvedValue(null);
+    prisma.paymentMethod.findMany.mockResolvedValue([]);
 
     await expect(service.deleteMethod(METHOD_ID, 'user-1')).rejects.toBeInstanceOf(
       NotFoundException,

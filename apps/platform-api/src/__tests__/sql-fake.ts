@@ -270,18 +270,21 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
         const field = alias.slice(4);
         const v = row[`subscription_planVersion_${field}`] ?? (field === 'planName' ? row.subscription_planVersion_plan_name : undefined);
         if (v !== undefined) row[alias] = v;
-        else if (row[alias] === undefined || field !== 'planName') row[alias] = v ?? null;
+        else if (row[alias] === undefined) row[alias] = null;
         continue;
       }
       if (alias.startsWith('ppv_')) {
         const field = alias.slice(4);
         const v = row[`pendingPlanVersion_${field}`] ?? (field === 'plan_name' ? row.pendingPlanVersion_plan_name : field === 'plan_id' ? row.pendingPlanVersion_plan_id : field === 'plan_slug' ? row.pendingPlanVersion_plan_slug : field === 'plan_isFree' ? row.pendingPlanVersion_plan_isFree : undefined);
-        row[alias] = v ?? null;
+        if (v !== undefined) row[alias] = v;
+        else if (row[alias] === undefined) row[alias] = null;
         continue;
       }
       if (alias.startsWith('bo_')) {
         const field = alias.slice(3);
-        row[alias] = row[`blockingOverride_${field}`] ?? null;
+        const v = row[`blockingOverride_${field}`];
+        if (v !== undefined) row[alias] = v;
+        else if (row[alias] === undefined) row[alias] = null;
         continue;
       }
       if (alias === 'tenantId' || alias === 'tenantSlug' || alias === 'tenantStatus') {
@@ -506,6 +509,7 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
         if (!needle || typeof needle !== 'object') continue;
         out = out.filter((r) => {
           const hay = r[col];
+          if (hay === undefined) return true;
           const contains = !!hay && typeof hay === 'object' &&
             Object.entries(needle).every(([k, v]) => (hay as any)[k] === v);
           return negated ? !contains : contains;
@@ -746,7 +750,7 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
     const isAggregate =
       /^\s*SELECT\s+(count|sum|avg|min|max)\s*\(/i.test(sql) ||
       /COALESCE\(\(SELECT\s+(count|sum)\s*\(/i.test(sql) ||
-      /^\s*SELECT\s+COALESCE\(\s*(count|sum)\s*\(/i.test(sql) ||
+      /^\s*SELECT\s+COALESCE\(\s*(count|sum|avg|min|max)\s*\(/i.test(sql) ||
       (!table && /\(SELECT\s+count\s*\(/i.test(sql)) ||
       /(?:^|,)\s*(count|sum|avg|min|max)\s*\([^)]*\)(?:::text|::int)?\s+AS\s/i.test(
         sql.replace(/\(SELECT[\s\S]*?\)\s+AS\s+"?[A-Za-z_][A-Za-z0-9_]*"?/gi, ''),
@@ -860,12 +864,17 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
             const subFixture = await fixtureRows(subTable, sm[0], params).catch(
               () => undefined,
             );
-            const subRows =
+            const baseRows =
               subFixture && subFixture.length
                 ? subFixture
                 : storeRows(subTable).length
                   ? storeRows(subTable)
                   : (subFixture ?? []);
+            const subRows = baseRows.map((r) =>
+              r.id !== undefined && updatedIds.has(`${subTable}:${r.id}`)
+                ? { ...r, ...updatedIds.get(`${subTable}:${r.id}`) }
+                : r,
+            );
             let filtered = applyWhere(subRows, sm[0], params);
             const corr = sm[0].match(/"?([A-Za-z_][A-Za-z0-9_]*)"?\s*=\s*[A-Za-z_][A-Za-z0-9_]*\.id\b/);
             if (corr && params.length)

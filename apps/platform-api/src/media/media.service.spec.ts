@@ -308,6 +308,8 @@ describe('MediaService — rename / move / tags', () => {
   it('a missing row is 404 and a malformed id is 400', async () => {
     const { service, prisma } = makeService();
     prisma.mediaAsset.findUnique.mockResolvedValueOnce(null);
+    prisma.mediaAsset.findMany.mockResolvedValueOnce([]);
+    if (prisma.mediaAsset.findFirst) prisma.mediaAsset.findFirst.mockResolvedValueOnce(null);
     await expect(
       service.rename('11111111-1111-4111-8111-111111111111', 'x.png'),
     ).rejects.toThrow(NotFoundException);
@@ -411,6 +413,8 @@ describe('MediaService — getAvatarContent', () => {
   it('404s when the asset row or the stored object is gone', async () => {
     const { service, prisma, store } = avatarSetup();
     prisma.mediaAsset.findUnique.mockResolvedValueOnce(null);
+    prisma.mediaAsset.findMany.mockResolvedValueOnce([]);
+    if (prisma.mediaAsset.findFirst) prisma.mediaAsset.findFirst.mockResolvedValueOnce(null);
     await expect(service.getAvatarContent(USER_ID, KEY)).rejects.toBeInstanceOf(
       NotFoundException,
     );

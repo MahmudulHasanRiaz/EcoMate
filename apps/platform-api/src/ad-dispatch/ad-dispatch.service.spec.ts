@@ -119,7 +119,7 @@ function buildHarness(configs: AdTrackingSettingsInternal) {
       create: jest.fn(async ({ data }: any) => {
         seq += 1;
         const row: Row = {
-          id: `dispatch-${seq}`,
+          id: data.id ?? `dispatch-${seq}`,
           leadId: data.leadId,
           platform: data.platform,
           eventName: data.eventName,
