@@ -6,6 +6,7 @@ import { FeatureGuard } from '@ecomate/feature-flags';
 import { NoStoreMiddleware } from './common/middleware/no-store.middleware';
 import { ObservabilityModule } from './observability/observability.module';
 import { PrismaModule } from './prisma/prisma.module';
+import { DatabaseModule } from './database/database.module';
 import { AuthModule } from './auth/auth.module';
 import { UsersModule } from './users/users.module';
 import { TasksModule } from './tasks/tasks.module';
@@ -136,6 +137,13 @@ import { TenantLimitGuard } from './entitlements/tenant-limit.guard';
     ObservabilityModule,
     SecurityDashboardModule,
     PrismaModule,
+    // Lane D2: the APP_GUARD CentralSessionAuthGuard and
+    // IpBlockMiddleware are provided by THIS module; without
+    // DatabaseModule here their @Optional DATABASE_SERVICE was
+    // undefined in production and laneDPinned silently fell back
+    // to PrismaService on every request. Importing it wires the
+    // pinned SQL client (lazy pool, construction never connects).
+    DatabaseModule,
     FeatureFlagsModule,
     AuthModule,
     UsersModule,
