@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+import { DATABASE_SERVICE } from '../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { UnauthorizedException, NotFoundException } from '@nestjs/common';
 import { CourierWebhookController } from './courier-webhook.controller';
@@ -41,7 +44,7 @@ describe('Webhook echo-auth security blockers (TDD RED)', () => {
       providers: [
         { provide: CourierWebhookService, useValue: webhookSvc },
         { provide: WebhookAttemptService, useValue: attemptSvc },
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       ],
     }).compile();
     controller = module.get<CourierWebhookController>(CourierWebhookController);
@@ -184,7 +187,7 @@ describe('Webhook echo-auth security blockers (TDD RED)', () => {
   describe('LOW: rate-limit capture strips ?token= before storing', () => {
     it('RedX 429 path stores stripped path without query/token', async () => {
       const prismaMock: any = { webhookAttempt: { create: jest.fn().mockResolvedValue({}) } };
-      const mw = new WebhookRateLimitCaptureMiddleware(prismaMock);
+      const mw = new WebhookRateLimitCaptureMiddleware(attachSqlFake(prismaMock), attachSqlFake(prismaMock) as never);
       let finishCb: (() => void) | null = null;
       const req: any = {
         url: '/api/webhooks/courier/redx?token=SECRET123',
@@ -214,7 +217,7 @@ describe('Webhook echo-auth security blockers (TDD RED)', () => {
 
     it('raw res non-429 → no capture, next called', async () => {
       const prismaMock: any = { webhookAttempt: { create: jest.fn() } };
-      const mw = new WebhookRateLimitCaptureMiddleware(prismaMock);
+      const mw = new WebhookRateLimitCaptureMiddleware(attachSqlFake(prismaMock), attachSqlFake(prismaMock) as never);
       let finishCb: (() => void) | null = null;
       const req: any = { url: '/api/webhooks/courier/pathao', method: 'POST', headers: {}, socket: { remoteAddress: '5.5.5.5' } };
       const res: any = { statusCode: 202, on: jest.fn((ev: string, cb: () => void) => { if (ev === 'finish') finishCb = cb; }) };
@@ -228,7 +231,7 @@ describe('Webhook echo-auth security blockers (TDD RED)', () => {
 
     it('non-webhook path → next only, no hook', () => {
       const prismaMock: any = { webhookAttempt: { create: jest.fn() } };
-      const mw = new WebhookRateLimitCaptureMiddleware(prismaMock);
+      const mw = new WebhookRateLimitCaptureMiddleware(attachSqlFake(prismaMock), attachSqlFake(prismaMock) as never);
       const res: any = { statusCode: 429, on: jest.fn() };
       const next = jest.fn();
       mw.use({ url: '/api/orders', method: 'GET', headers: {} } as any, res, next);

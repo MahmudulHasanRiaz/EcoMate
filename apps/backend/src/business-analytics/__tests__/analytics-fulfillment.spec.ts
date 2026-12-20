@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 /**
  * P2 data-layer tests — fulfillment economics (§2.10, D8/D11, §7.1).
  *
@@ -417,7 +420,7 @@ describe('AnalyticsFulfillmentService.getFulfillment range scoping', () => {
     const module = await Test.createTestingModule({
       providers: [
         AnalyticsFulfillmentService,
-        { provide: PrismaService, useValue: mockPrisma },
+        ...(() => { const __p = attachSqlFake(mockPrisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: AnalyticsFilterService, useValue: mockFilter },
         { provide: CacheService, useValue: cache },
       ],

@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+import { DATABASE_SERVICE } from '../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { StockService } from './stock.service';
 import { CancelReturnStockService } from './cancel-return-stock.service';
@@ -53,7 +56,7 @@ describe('Product cache invalidation on direct stock writes', () => {
       const module: TestingModule = await Test.createTestingModule({
         providers: [
           StockService,
-          { provide: PrismaService, useValue: prismaMock },
+          ...(() => { const __p = attachSqlFake(prismaMock); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
           {
             provide: CacheService,
             useValue: {
@@ -94,7 +97,7 @@ describe('Product cache invalidation on direct stock writes', () => {
       const module: TestingModule = await Test.createTestingModule({
         providers: [
           CancelReturnStockService,
-          { provide: PrismaService, useValue: {} },
+          ...(() => { const __p = attachSqlFake({}); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
           {
             provide: StockService,
             useValue: { operate: jest.fn().mockResolvedValue([]) },
@@ -210,7 +213,7 @@ describe('Product cache invalidation on direct stock writes', () => {
       const module: TestingModule = await Test.createTestingModule({
         providers: [
           InventoryService,
-          { provide: PrismaService, useValue: prismaMock },
+          ...(() => { const __p = attachSqlFake(prismaMock); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
           { provide: StockService, useValue: {} },
           { provide: StockRouterService, useValue: {} },
           { provide: CostingLotService, useValue: {} },
@@ -273,7 +276,7 @@ describe('Product cache invalidation on direct stock writes', () => {
               deductCostingLotsForAdjustment: jest.fn().mockResolvedValue(undefined),
             },
           },
-          { provide: PrismaService, useValue: prismaMock },
+          ...(() => { const __p = attachSqlFake(prismaMock); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
           {
             provide: CacheService,
             useValue: {

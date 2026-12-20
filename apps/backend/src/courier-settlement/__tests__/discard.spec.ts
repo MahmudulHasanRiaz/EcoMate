@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 // §9/§15 — discard is a permanent, hard deletion. The invoice row and all
 // invoice-scoped children (rows, exceptions, adjustments, activities,
 // snapshots — all onDelete: Cascade) are removed, so a discarded draft
@@ -35,7 +38,7 @@ async function makeService(state?: string | null) {
   const mod = await Test.createTestingModule({
     providers: [
       CourierSettlementFinalizeService,
-      { provide: PrismaService, useValue: prisma },
+      ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       { provide: CourierSettlementSettingsService, useValue: settings },
       { provide: CourierSettlementAccountingService, useValue: accounting },
       { provide: CourierSettlementCostService, useValue: cost },

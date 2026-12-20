@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+import { DATABASE_SERVICE } from '../database/database.module';
+installTenantContext();
 import * as crypto from 'node:crypto';
 import {
   BadRequestException,
@@ -57,7 +60,7 @@ describe('CourierWebhookController — Task 4 discipline', () => {
       providers: [
         { provide: CourierWebhookService, useValue: webhookSvc },
         { provide: WebhookAttemptService, useValue: attemptSvc },
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       ],
     }).compile();
     controller = module.get<CourierWebhookController>(CourierWebhookController);

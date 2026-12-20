@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 /**
  * Order-owned billing snapshot (plan §5.2, §6.5, §9.3).
  *
@@ -91,7 +94,7 @@ describe('Order billing snapshot separation', () => {
     const moduleRef = await Test.createTestingModule({
       providers: [
         OrdersService,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: TrackingCaptureService, useValue: { capture: jest.fn() } },
         { provide: TrackingSettingsService, useValue: { buildConfigSnapshot: jest.fn().mockResolvedValue({}) } },
         { provide: TrackingContextService, useValue: { getByCtxId: jest.fn().mockResolvedValue(null) } },

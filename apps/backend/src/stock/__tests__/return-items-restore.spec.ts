@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { CancelReturnStockService } from '../cancel-return-stock.service';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -140,7 +143,7 @@ describe('CancelReturnStockService.restoreForReturnItems (Task 6)', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         CancelReturnStockService,
-        { provide: PrismaService, useValue: {} },
+        ...(() => { const __p = attachSqlFake({}); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: StockService, useValue: stockService },
         { provide: StockRouterService, useValue: stockRouter },
         { provide: CostingLotService, useValue: {} },

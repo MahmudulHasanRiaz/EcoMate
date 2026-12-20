@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 /**
  * Production-connected tests for Batch 2 security fixes.
  *
@@ -670,11 +672,7 @@ describe('CourierWebhookController redx (real instance)', () => {
       completeAttempt: jest.fn().mockResolvedValue(undefined),
     };
 
-    controller = new CourierWebhookController(
-      mockSvc,
-      mockPrisma,
-      mockAttemptSvc as unknown as WebhookAttemptService,
-    );
+    controller = new CourierWebhookController(mockSvc, attachSqlFake(mockPrisma), mockAttemptSvc as unknown as WebhookAttemptService, undefined, undefined, attachSqlFake(mockPrisma) as never);
   });
 
   afterEach(() => {

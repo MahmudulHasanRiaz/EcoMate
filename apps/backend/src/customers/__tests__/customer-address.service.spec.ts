@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test } from '@nestjs/testing';
 import { CustomerAddressService } from '../customer-address.service';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -20,7 +23,7 @@ describe('CustomerAddressService', () => {
     const moduleRef = await Test.createTestingModule({
       providers: [
         CustomerAddressService,
-        { provide: PrismaService, useValue: { customerAddress: {} } },
+        ...(() => { const __p = attachSqlFake({ customerAddress: {} }); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       ],
     }).compile();
     service = moduleRef.get(CustomerAddressService);
