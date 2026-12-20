@@ -1,6 +1,5 @@
-import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient } from '@prisma/client';
 import { Client, Pool } from 'pg';
+import { createGoldenDelegateClient } from '../../testing/golden-delegate-client';
 import { DatabaseService, type DatabaseConfig } from '../../database';
 import { CustomerAddressService } from '../customer-address.service';
 import { syncCustomerAddressesFromOrderInTx } from '../customers-drizzle.repository';
@@ -188,7 +187,7 @@ describeGolden('packet25b customer-address sync InTx leaf golden', () => {
     });
     pool.on('error', () => undefined);
     pools.push(pool);
-    prismaA = new PrismaClient({ adapter: new PrismaPg(pool) });
+    prismaA = createGoldenDelegateClient(db, TENANT_A);
     await seedProfile(TENANT_A, 'cust-a', '+8801711111111');
     await seedProfile(TENANT_B, 'cust-b', '+8801822222222');
   }, 120_000);

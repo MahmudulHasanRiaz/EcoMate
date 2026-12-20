@@ -1,6 +1,5 @@
-import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient } from '@prisma/client';
 import { Client, Pool } from 'pg';
+import { createGoldenDelegateClient } from '../../testing/golden-delegate-client';
 import { DatabaseService, type DatabaseConfig } from '../../database';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -237,7 +236,7 @@ describeGolden('packet63-B attributes.add-value-existence golden', () => {
       });
       pool.on('error', () => undefined);
       pools.push(pool);
-      assign(new PrismaClient({ adapter: new PrismaPg(pool) }));
+      assign(createGoldenDelegateClient(db, tenantId));
     }
   }, 120_000);
 

@@ -1,6 +1,5 @@
-import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient } from '@prisma/client';
 import { Client, Pool } from 'pg';
+import { createGoldenDelegateClient } from '../testing/golden-delegate-client';
 import { DatabaseService, type DatabaseConfig } from '../database';
 import { ClosureFlagsService } from '../database/flags';
 import { runWithTenant } from '../tenancy/tenant-context';
@@ -225,7 +224,7 @@ describeGolden('packet38-B residue golden', () => {
     });
     pool.on('error', () => undefined);
     pools.push(pool);
-    prismaA = new PrismaClient({ adapter: new PrismaPg(pool) });
+    prismaA = createGoldenDelegateClient(db, TENANT_A);
     await seed(TENANT_A, 'a');
     await seed(TENANT_B, 'b');
     await seed(TENANT_C, 'c');

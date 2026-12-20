@@ -1,6 +1,5 @@
 import { Client, Pool } from 'pg';
-import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient } from '@prisma/client';
+import { createThrowingPrismaFake, type FakePrismaClient } from '../../src/testing/fake-prisma-client';
 import { DatabaseService, type DatabaseConfig } from '../../src/database';
 import { ClosureFlagsService } from '../../src/database/flags';
 import { ProductsService } from '../../src/products/products.service';
@@ -316,7 +315,7 @@ let golden: GoldenDb;
 let db: DatabaseService;
 let oldSvc: ProductsService;
 let newSvc: ProductsService;
-const prismaClients = new Map<string, { client: PrismaClient; pool: Pool }>();
+const prismaClients = new Map<string, { client: FakePrismaClient; pool: Pool }>();
 
 function serviceConfig(connectionString: string): DatabaseConfig {
   return {
@@ -333,7 +332,7 @@ function serviceConfig(connectionString: string): DatabaseConfig {
 }
 
 /** Per-tenant PrismaClient, built exactly as production builds it. */
-function prismaFor(tenantId: string): PrismaClient {
+function prismaFor(tenantId: string): FakePrismaClient {
   let entry = prismaClients.get(tenantId);
   if (!entry) {
     const pool = new Pool({
@@ -342,7 +341,7 @@ function prismaFor(tenantId: string): PrismaClient {
       options: `-c app.tenant_id=${tenantId}`,
     });
     pool.on('error', () => undefined);
-    entry = { client: new PrismaClient({ adapter: new PrismaPg(pool) }), pool };
+    entry = { client: createThrowingPrismaFake('packet9-products'), pool };
     prismaClients.set(tenantId, entry);
   }
   return entry.client;

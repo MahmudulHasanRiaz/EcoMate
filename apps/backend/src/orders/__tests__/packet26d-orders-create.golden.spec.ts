@@ -1,6 +1,5 @@
-import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient } from '@prisma/client';
 import { Client, Pool } from 'pg';
+import { createThrowingPrismaFake } from '../../testing/fake-prisma-client';
 import { DatabaseService, type DatabaseConfig } from '../../database';
 import { bootGoldenDb, type GoldenDb } from '../../../test/golden/embedded-pg';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -365,7 +364,7 @@ function makeService(tenantId: string, s: string, enabled: boolean) {
   });
   pool.on('error', () => undefined);
   pools.push(pool);
-  const prismaClient = new PrismaClient({ adapter: new PrismaPg(pool) });
+  const prismaClient = createThrowingPrismaFake('packet26d-orders-create');
   const prisma: any = new Proxy({}, {
     get: (_t, prop) => {
       const v = (prismaClient as any)[prop];

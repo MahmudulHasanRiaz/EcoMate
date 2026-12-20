@@ -1,6 +1,5 @@
-import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient } from '@prisma/client';
 import { Client, Pool } from 'pg';
+import { createThrowingPrismaFake, type FakePrismaClient } from '../../testing/fake-prisma-client';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { DatabaseService, type DatabaseConfig } from '../../database';
@@ -86,7 +85,7 @@ END LOOP; END $$;`;
 
 let golden: GoldenDb;
 let db: DatabaseService;
-let prismaA: PrismaClient;
+let prismaA: FakePrismaClient;
 let stockA: StockService;
 let costingA: CostingLotService;
 let inventoryA: InventoryService;
@@ -290,7 +289,7 @@ describeGolden('packet23a stock golden', () => {
     });
     pool.on('error', () => undefined);
     pools.push(pool);
-    prismaA = new PrismaClient({ adapter: new PrismaPg(pool) });
+    prismaA = createThrowingPrismaFake('packet23a-stock');
     costingA = new CostingLotService(prismaA as never);
     stockA = new StockService(prismaA as never, cacheStub, costingA);
     inventoryA = new InventoryService(

@@ -1,6 +1,5 @@
-import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient } from '@prisma/client';
 import { Client, Pool } from 'pg';
+import { createThrowingPrismaFake } from '../../testing/fake-prisma-client';
 import { DatabaseService, type DatabaseConfig } from '../../database';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -284,7 +283,7 @@ describeGolden('packet44-B rotation-resolution golden', () => {
     });
     pool.on('error', () => undefined);
     pools.push(pool);
-    prismaA = new PrismaClient({ adapter: new PrismaPg(pool) });
+    prismaA = createThrowingPrismaFake('packet44b-rotation-resolution');
     await seed(TENANT_A, 'a');
     await seed(TENANT_B, 'b');
     await seed(TENANT_C, 'c');

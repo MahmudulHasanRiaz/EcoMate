@@ -1,6 +1,5 @@
 import { createHash } from 'crypto';
-import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient } from '@prisma/client';
+import { createThrowingPrismaFake } from '../../testing/fake-prisma-client';
 import { Client, Pool } from 'pg';
 import { DatabaseService, type DatabaseConfig } from '../../database';
 import { ClosureFlagsService } from '../../database/flags';
@@ -258,7 +257,7 @@ describeGolden('packet59-C verify-email-token-presence golden', () => {
       });
       pool.on('error', () => undefined);
       pools.push(pool);
-      prismas[tenantId] = new PrismaClient({ adapter: new PrismaPg(pool) });
+      prismas[tenantId] = createThrowingPrismaFake('packet59c-verify-email-token-presence');
     }
   }, 120_000);
 

@@ -1,6 +1,5 @@
-import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient } from '@prisma/client';
 import { Client, Pool } from 'pg';
+import { createThrowingPrismaFake } from '../../testing/fake-prisma-client';
 import { DatabaseService, type DatabaseConfig } from '../../database';
 import { CompensationExpenseService } from '../../expenses/compensation-expense.service';
 import { assertZeroDiff } from '../../../test/golden/canonical';
@@ -578,7 +577,7 @@ describeGolden('packet22d commissions engine golden', () => {
     });
     pool.on('error', () => undefined);
     pools.push(pool);
-    prismaA = new PrismaClient({ adapter: new PrismaPg(pool) });
+    prismaA = createThrowingPrismaFake('packet22d-commissions-engine');
     const compensation = new CompensationExpenseService(prismaA);
     engineA = new CommissionEngineService(prismaA, compensation);
     legacyA = new CommissionsService(prismaA, compensation);

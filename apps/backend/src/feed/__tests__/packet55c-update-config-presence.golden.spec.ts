@@ -1,6 +1,5 @@
-import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient } from '@prisma/client';
 import { Client, Pool } from 'pg';
+import { createThrowingPrismaFake } from '../../testing/fake-prisma-client';
 import { DatabaseService, type DatabaseConfig } from '../../database';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -232,7 +231,7 @@ describeGolden('packet55-C update-config-presence golden', () => {
       });
       pool.on('error', () => undefined);
       pools.push(pool);
-      prismas[tenantId] = new PrismaClient({ adapter: new PrismaPg(pool) });
+      prismas[tenantId] = createThrowingPrismaFake('packet55c-update-config-presence');
     }
   }, 120_000);
 

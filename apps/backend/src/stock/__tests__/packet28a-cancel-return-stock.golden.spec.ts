@@ -1,6 +1,5 @@
-import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient } from '@prisma/client';
 import { Client, Pool } from 'pg';
+import { createThrowingPrismaFake, type FakePrismaClient } from '../../testing/fake-prisma-client';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { DatabaseService, type DatabaseConfig } from '../../database';
@@ -86,7 +85,7 @@ END $$;
 
 let golden: GoldenDb;
 let db: DatabaseService;
-let prismaA: PrismaClient;
+let prismaA: FakePrismaClient;
 let cancelA: CancelReturnStockService;
 let repoB: CancelReturnStockDrizzleRepository;
 const pools: Pool[] = [];
@@ -252,7 +251,7 @@ describeGolden('packet28-A cancel-return-stock golden', () => {
     });
     pool.on('error', () => undefined);
     pools.push(pool);
-    prismaA = new PrismaClient({ adapter: new PrismaPg(pool) });
+    prismaA = createThrowingPrismaFake('packet28a-cancel-return-stock');
     const costingA = new CostingLotService(prismaA as never);
     const stockA = new StockService(prismaA as never, cacheStub, costingA);
     cancelA = new CancelReturnStockService(

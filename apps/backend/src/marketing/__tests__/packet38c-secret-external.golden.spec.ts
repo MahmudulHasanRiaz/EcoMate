@@ -1,7 +1,6 @@
 import { createHmac } from 'node:crypto';
+import { createThrowingPrismaFake } from '../../testing/fake-prisma-client';
 import { Logger } from '@nestjs/common';
-import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient } from '@prisma/client';
 import { Client, Pool } from 'pg';
 
 jest.mock('../oauth/marketing-oauth.providers', () => {
@@ -364,7 +363,7 @@ describeGolden('packet38-C secret/external golden', () => {
     });
     pool.on('error', () => undefined);
     pools.push(pool);
-    prismaA = new PrismaClient({ adapter: new PrismaPg(pool) });
+    prismaA = createThrowingPrismaFake('packet38c-secret-external');
   }, 120_000);
 
   afterAll(async () => {

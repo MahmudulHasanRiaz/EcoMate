@@ -1,6 +1,5 @@
-import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient } from '@prisma/client';
 import { Client, Pool } from 'pg';
+import { createThrowingPrismaFake } from '../../testing/fake-prisma-client';
 import { DatabaseService, type DatabaseConfig } from '../../database';
 import { bootGoldenDb, type GoldenDb } from '../../../test/golden/embedded-pg';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -377,7 +376,7 @@ describeGolden('packet24-C pos sale-create golden', () => {
     });
     pool.on('error', () => undefined);
     pools.push(pool);
-    const prismaA = new PrismaClient({ adapter: new PrismaPg(pool) });
+    const prismaA = createThrowingPrismaFake('packet24c-pos-sale-create');
     const prismaFake: any = new Proxy({}, {
       get: (_t, prop) => {
         const v = (prismaA as any)[prop];
