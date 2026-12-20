@@ -44,3 +44,5 @@ for (const svc of ['tenant-api', 'tenant-worker']) {
   }
 }
 // diag 1797739439
+
+// diag d8a6e5f tenant-api stack
