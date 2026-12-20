@@ -171,7 +171,10 @@ export class TenantEntitlementsService {
     }
     const features = this.currentRecord()?.features;
     if (features) {
-      return features.includes('*') || features.includes(featureKey);
+      return (
+        (features.includes('*') && featureKey !== 'store_migration') ||
+        features.includes(featureKey)
+      );
     }
     return this.devWildcard();
   }

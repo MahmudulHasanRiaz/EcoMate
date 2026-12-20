@@ -6,11 +6,11 @@ import {
 } from './feature-content';
 
 describe('feature-content', () => {
-  it('covers every catalogue key exactly once (99 features)', () => {
+  it('covers every catalogue key exactly once (100 features)', () => {
     const catalogueKeys = Object.keys(FEATURES).sort();
     const contentKeys = Object.keys(FEATURE_CONTENT).sort();
     expect(contentKeys).toEqual(catalogueKeys);
-    expect(contentKeys).toHaveLength(99);
+    expect(contentKeys).toHaveLength(100);
   });
 
   // 68/28 (2026-12-09): integration_clarity added as a Tracking add-on
@@ -27,10 +27,10 @@ describe('feature-content', () => {
   // reclassifications + 15 new add-on keys (gateway_manual/cod/piprapay,
   // admin_advanced_inventory, inbox_* x5, attribution_* x3, feed_* x3);
   // catalogue 84 -> 99.
-  it('classifies 29 initial / 70 add-on', () => {
+  it('classifies 29 initial / 71 add-on', () => {
     const kinds = Object.values(FEATURE_CONTENT).map((c) => c.kind);
     expect(kinds.filter((k) => k === 'initial')).toHaveLength(29);
-    expect(kinds.filter((k) => k === 'add-on')).toHaveLength(70);
+    expect(kinds.filter((k) => k === 'add-on')).toHaveLength(71);
   });
 
   it('classifies merged canonical keys as initial', () => {
@@ -227,7 +227,7 @@ describe('feature-content', () => {
     // console price (Unified Inbox, HR, Accounting, Landing Pages).
     expect(
       ADD_ON_SEED_ROWS.filter((row) => row.isPublic === false),
-    ).toHaveLength(49);
+    ).toHaveLength(50);
     for (const slug of [
       'admin-unified-inbox',
       'admin-hr',
@@ -280,7 +280,13 @@ describe('feature-content', () => {
     expect(covered).toEqual([...ADD_ON_BATCH].sort());
     const slugs = new Set<string>();
     for (const row of ADD_ON_SEED_ROWS) {
-      expect(row.price).toBeGreaterThan(0);
+      // store-migration is the deliberate price-0 console unlock.
+      if (row.slug === 'store-migration') {
+        expect(row.price).toBe(0);
+        expect(row.isPublic).toBe(false);
+      } else {
+        expect(row.price).toBeGreaterThan(0);
+      }
       expect(row.slug).toMatch(/^[a-z0-9-]+$/);
       expect(slugs.has(row.slug)).toBe(false);
       slugs.add(row.slug);

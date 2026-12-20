@@ -25,7 +25,9 @@ export class FeatureFlagsService {
    * Unknown keys declare no prerequisites and stay flat.
    */
   private canUseWithAncestors(featureKey: string, path: Set<string>): boolean {
-    if (this.activeFeatures.has('*')) return true;
+    // '*' never satisfies explicit-only keys (store_migration).
+    if (this.activeFeatures.has('*') && featureKey !== 'store_migration')
+      return true;
     if (!this.activeFeatures.has(featureKey)) return false;
     if (path.has(featureKey)) return false; // dependency cycle: fail closed
     const nextPath = new Set(path).add(featureKey);

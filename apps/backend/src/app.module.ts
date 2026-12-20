@@ -118,6 +118,7 @@ import { AuthSettingsModule } from './auth-settings/auth-settings.module';
 import { PermissionsModule } from './permissions/permissions.module';
 import { BackupModule } from './backup/backup.module';
 import { TenantBackupModule } from './tenant-backup/tenant-backup.module';
+import { TenantMigrationModule } from './tenant-migration/tenant-migration.module';
 import { RateLimitModule } from './common/rate-limit/rate-limit.module';
 import { SecurityDashboardModule } from './security-dashboard/security-dashboard.module';
 import { TenancyModule } from './tenancy/tenancy.module';
@@ -246,6 +247,7 @@ import { TenantLimitGuard } from './entitlements/tenant-limit.guard';
     CentralAuthModule,
     BackupModule,
     TenantBackupModule,
+    TenantMigrationModule,
     AuthSettingsModule,
     PermissionsModule,
     TenancyModule,

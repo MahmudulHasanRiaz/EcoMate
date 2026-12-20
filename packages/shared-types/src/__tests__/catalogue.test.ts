@@ -8,7 +8,7 @@ describe('shared-types', () => {
       // 84 + 15 packaging-alignment add-on keys (Boss 2026-12-10):
       // gateway_manual/cod/piprapay, admin_advanced_inventory,
       // inbox_* x5, attribution_* x3, feed_* x3.
-      expect(Object.keys(FEATURES).length).toBe(99);
+      expect(Object.keys(FEATURES).length).toBe(100);
       // Discount Campaigns micro add-on depends on base Coupons.
       expect(FEATURES['admin_discount_campaigns'].dependencies).toEqual([
         'admin_coupons',

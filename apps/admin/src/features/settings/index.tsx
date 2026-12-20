@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { PageInfo } from '@/components/page-info'
 import { Outlet, useLocation } from '@tanstack/react-router'
-import { Monitor, Palette, HardDrive, CreditCard, Settings as SettingsIcon, Truck, RefreshCw, Store, Package, FileText, Radio, List, Mail, MessageSquare, Globe, Shield, Printer, DatabaseBackup } from 'lucide-react'
+import { Monitor, Palette, HardDrive, CreditCard, Settings as SettingsIcon, Truck, RefreshCw, Store, Package, FileText, Radio, List, Mail, MessageSquare, Globe, Shield, Printer, DatabaseBackup, ArrowRightLeft } from 'lucide-react'
 import { Separator } from '@/components/ui/separator'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
@@ -28,6 +28,7 @@ export function Settings() {
   const showSmtp = hasFeature('smtp_server')
   const showStoreAvailability = hasFeature('admin_stores')
   const showBackup = hasFeature('db_backup')
+  const showMigration = hasFeature('store_migration')
   const showStorefront = hasFeature('storefront')
   const showDomains = hasFeature('custom_domain')
   const showGateways = [
@@ -105,6 +106,9 @@ export function Settings() {
         ...gate(showPriceLabel, { title: 'Price Label', href: '/mon/settings/price-label', icon: <Printer size={18} /> }),
         ...(showBackup
           ? [{ title: 'Backup', href: '/mon/settings/backup', icon: <DatabaseBackup size={18} /> }]
+          : []),
+        ...(showMigration
+          ? [{ title: 'Migration', href: '/mon/settings/migration', icon: <ArrowRightLeft size={18} /> }]
           : []),
       ],
     },

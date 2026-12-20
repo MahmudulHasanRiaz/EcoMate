@@ -1,5 +1,8 @@
 import { BadRequestException } from '@nestjs/common';
-import { FEATURE_KEYS } from '@ecomate/shared-types';
+import {
+  EXPLICIT_ONLY_FEATURE_KEYS,
+  FEATURE_KEYS,
+} from '@ecomate/shared-types';
 
 /**
  * Feature-key validation against the catalogue (deep-read/platform-api
@@ -20,6 +23,16 @@ export function assertKnownFeatureKeys(
   keys: string[] | undefined | null,
 ): void {
   if (!keys || keys.length === 0) return;
+  // Explicit-only keys (store_migration) can never be bundled into a
+  // plan/package — per-subscription unlock only (Boss 2026-12-21).
+  const explicitOnly = keys.filter((key) =>
+    EXPLICIT_ONLY_FEATURE_KEYS.has(key),
+  );
+  if (explicitOnly.length > 0) {
+    throw new BadRequestException(
+      `Feature key(s) ${explicitOnly.join(', ')} are explicit-only and cannot be included in a plan; unlock per subscription instead.`,
+    );
+  }
   const unknown = findUnknownFeatureKeys(keys);
   if (unknown.length > 0) {
     throw new BadRequestException(

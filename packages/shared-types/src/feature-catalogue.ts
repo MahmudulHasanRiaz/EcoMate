@@ -179,11 +179,15 @@ export const FEATURES: Record<string, FeatureFlag> = {
   admin_analytics: { key: 'admin_analytics', enabled: true },
   admin_activity_logs: { key: 'admin_activity_logs', enabled: true },
 
-  // ── O: Infrastructure (5) ──
+  // ── O: Infrastructure (6) ──
   pos_system: { key: 'pos_system', enabled: true, dependencies: ['admin_products'] },
   smtp_server: { key: 'smtp_server', enabled: true },
   s3_storage: { key: 's3_storage', enabled: true },
   db_backup: { key: 'db_backup', enabled: true },
+  // Store migration Single <-> Multi (Boss 2026-12-21): catalogue entry
+  // only — granted to NO plan/package by default (default locked);
+  // unlock is a per-subscription grant/override from the console.
+  store_migration: { key: 'store_migration', enabled: true },
   custom_domain: { key: 'custom_domain', enabled: true },
 
   // ── P: External Stores (4) ──
@@ -208,6 +212,16 @@ export const FEATURES: Record<string, FeatureFlag> = {
 };
 
 export const FEATURE_KEYS = Object.keys(FEATURES);
+
+/**
+ * Explicit-only features (Boss 2026-12-21): default LOCKED in every
+ * plan/package, including '*' wildcard plans and trial. The only way
+ * in is an explicit per-subscription grant (private add-on attach /
+ * unlock), which re-adds the key after wildcard expansion.
+ */
+export const EXPLICIT_ONLY_FEATURE_KEYS: ReadonlySet<string> = new Set([
+  'store_migration',
+]);
 
 /**
  * Dependency lookup, derived from the FEATURES record — the single source

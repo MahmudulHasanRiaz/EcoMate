@@ -42,6 +42,7 @@ const prisma = createPgDelegateClient(pool, PG_DELEGATE_METADATA);
  * console plan editor.
  */
 const TRIAL_EXCLUDED_FEATURES = new Set([
+  'store_migration',
   'custom_domain',
   'admin_unified_inbox',
   'inbox_facebook',

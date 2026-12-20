@@ -114,7 +114,9 @@ export function FeaturesProvider({ children }: { children: React.ReactNode }) {
   // yet" as entitled (the settings subnav used to fail open here).
   const hasFeature = useCallback(
     (key: string) =>
-      !loading && (features.includes('*') || features.includes(key)),
+      !loading &&
+      ((features.includes('*') && key !== 'store_migration') ||
+        features.includes(key)),
     [features, loading],
   )
 

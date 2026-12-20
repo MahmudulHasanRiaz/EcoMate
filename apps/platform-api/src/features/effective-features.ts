@@ -17,6 +17,10 @@
  * can never deny what the registry grants.
  */
 
+import {
+  EXPLICIT_ONLY_FEATURE_KEYS,
+  FEATURE_KEYS,
+} from '@ecomate/shared-types';
 import { pruneToDependencyClosure } from './feature-dependencies';
 
 /**
@@ -124,9 +128,16 @@ export function effectiveTenantFeatures(parts: {
   addOnFeatures?: string[];
   unlockFeatures?: string[];
 }): string[] {
-  const plan = Array.isArray(parts.planFeatures)
+  const rawPlan = Array.isArray(parts.planFeatures)
     ? parts.planFeatures.filter((key): key is string => typeof key === 'string')
     : [];
+  // '*' expands to the catalogue MINUS explicit-only keys
+  // (store_migration: default locked in ALL plans, Boss 2026-12-21).
+  // An explicit plan listing of an explicit-only key is also dropped;
+  // only add-on attach / unlock below can re-add it.
+  const plan = rawPlan.includes('*')
+    ? FEATURE_KEYS.filter((key) => !EXPLICIT_ONLY_FEATURE_KEYS.has(key))
+    : rawPlan.filter((key) => !EXPLICIT_ONLY_FEATURE_KEYS.has(key));
   return pruneToDependencyClosure([
     ...new Set([
       ...plan,

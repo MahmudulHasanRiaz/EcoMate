@@ -824,6 +824,14 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
     withoutAccess:
       'No custom domain; the storefront only answers on its EcoMate subdomain.',
   },
+  store_migration: {
+    kind: ADD_ON,
+    category: 'O: Infrastructure',
+    scope:
+      'Store migration between single-tenant and multi-tenant EcoMate (online live or encrypted .ecomate file). Default locked in every plan; console unlock per subscription only.',
+    withoutAccess:
+      'No Migration section beside Backup; the store cannot be migrated in or out.',
+  },
 
   // ── P: External Stores (4) ──
   // Central commerce (Phase 9, multi-tenant first). The store keys are
@@ -1602,6 +1610,18 @@ export const ADD_ON_SEED_ROWS: AddOnSeedRow[] = [
     price: 149,
     features: ['feed_tiktok'],
     sortOrder: 141,
+    isPublic: false,
+  },
+  {
+    // Boss 2026-12-21: private, price 0 — attach is the console unlock
+    // (no invoice); per-tenant price override can price it later.
+    slug: 'store-migration',
+    name: 'Store Migration',
+    description:
+      'Console-only unlock: store migration (single <-> multi). Not sold publicly.',
+    price: 0,
+    features: ['store_migration'],
+    sortOrder: 142,
     isPublic: false,
   },
 ];
