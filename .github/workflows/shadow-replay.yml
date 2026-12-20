@@ -50,7 +50,7 @@ on:
         default: platform-all-on-env.txt
         type: string
       parts:
-        description: 'REPLAY_PART (auth-six: direct-reads|login-lockout|social-handoff|impersonation-handoff|org-limits|internal-writes; auth-proof-account: create|delete|check)'
+        description: 'REPLAY_PART (auth-six: direct-reads|login-lockout|social-handoff|org-limits|org-limits|internal-writes; auth-proof-account: create|delete|check)'
         required: false
         default: ''
         type: string
@@ -76,10 +76,10 @@ jobs:
       PORTAINER_STACK_NAME: ${{ vars.STACK_NAME }}
       PORTAINER_TLS_INSECURE: "1"
       REPLAY_SCRIPT: ${{ inputs.script || 'auth-six.js' }}
-      REPLAY_DEFAULT_PART: 'impersonation-handoff'
+      REPLAY_DEFAULT_PART: 'org-limits'
       # Dispatch blank env_file must stay blank (auth proof / verify-only);
       # only push (no inputs) falls back to the platform flip env file.
-      REPLAY_ENV_FILE: ${{ github.event_name == 'workflow_dispatch' && inputs.env_file || (github.event_name != 'workflow_dispatch' && 'auth-six-impersonation-handoff-on-env.txt' || '') }}
+      REPLAY_ENV_FILE: ${{ github.event_name == 'workflow_dispatch' && inputs.env_file || (github.event_name != 'workflow_dispatch' && 'auth-six-org-limits-on-env.txt' || '') }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v6
@@ -138,7 +138,7 @@ jobs:
               SERVICE=auth
               PART="${REPLAY_PARTS:-$REPLAY_DEFAULT_PART}"
               case "$PART" in
-                direct-reads|login-lockout|social-handoff|impersonation-handoff|org-limits|internal-writes) ;;
+                direct-reads|login-lockout|social-handoff|org-limits|org-limits|internal-writes) ;;
                 *) echo "STOP auth-six part must be a closure part, got '${PART}'"; exit 1 ;;
               esac
               if [ "$REPLAY_ENV_FILE" != "auth-six-${PART}-on-env.txt" ]; then
