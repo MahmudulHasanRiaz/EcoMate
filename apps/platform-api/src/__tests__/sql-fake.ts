@@ -259,6 +259,35 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
         const v = row.planVersion_plan_name ?? row.subscription_planVersion_plan_name;
         if (v !== undefined) { row[alias] = v; continue; }
       }
+      if (alias.startsWith('sub_')) {
+        const field = alias.slice(4);
+        const v = row[`subscription_${field}`] ?? (field === 'id' && row.subscription ? 'sub-1' : undefined);
+        if (v !== undefined) row[alias] = v;
+        else if (row[alias] === undefined) row[alias] = null;
+        continue;
+      }
+      if (alias.startsWith('spv_')) {
+        const field = alias.slice(4);
+        const v = row[`subscription_planVersion_${field}`] ?? (field === 'planName' ? row.subscription_planVersion_plan_name : undefined);
+        if (v !== undefined) row[alias] = v;
+        else if (row[alias] === undefined || field !== 'planName') row[alias] = v ?? null;
+        continue;
+      }
+      if (alias.startsWith('bo_')) {
+        const field = alias.slice(3);
+        row[alias] = row[`blockingOverride_${field}`] ?? null;
+        continue;
+      }
+      if (alias === 'tenantId' || alias === 'tenantSlug' || alias === 'tenantStatus') {
+        const field = alias.slice(6).toLowerCase();
+        const v = row[`tenant_${field}`] ?? row.tenant?.[field];
+        if (v !== undefined) { row[alias] = v; continue; }
+      }
+      if (alias === 'addOnSlug' || alias === 'addOnFeatures' || alias === 'addOnLimits') {
+        const field = alias.slice(5).toLowerCase();
+        const v = row[`addOn_${field}`] ?? row.addOn?.[field];
+        if (v !== undefined) { row[alias] = v; continue; }
+      }
       if (row[alias] !== undefined) continue;
       const suffix = Object.keys(row).find((k) => k.endsWith(`_${alias}`));
       if (suffix) { row[alias] = row[suffix]; continue; }
@@ -279,8 +308,7 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
         const candidates = [
           `planVersion_${field}`,
           `planVersion_plan_${field.replace(/^plan/, '').replace(/^./, (c) => c.toLowerCase())}`,
-          `planVersion_plan_name`,
-          `subscription_planVersion_plan_name`,
+          ...(field === 'planName' ? [`planVersion_plan_name`, `subscription_planVersion_plan_name`] : []),
         ];
         for (const key of candidates)
           if (row[key] !== undefined) { row[alias] = row[key]; break; }
@@ -1061,7 +1089,8 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
           ),
         );
         if (existingRow && /DO\s+NOTHING/i.test(sql)) {
-          out.push({ ...existingRow });
+          // Postgres DO NOTHING returns no row on conflict; caller
+          // re-reads the winner.
           continue;
         }
       }

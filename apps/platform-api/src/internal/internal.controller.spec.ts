@@ -8,6 +8,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { InternalController } from './internal.controller';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111';
 const HANDOFF_ID = '22222222-2222-4222-8222-222222222222';
@@ -31,9 +32,8 @@ function makeController() {
       return {
         rows,
         findUnique: jest.fn(async ({ where }: any) => {
-          const { channel, externalAccountId } =
-            where.channel_externalAccountId;
-          return rows.get(keyOf(channel, externalAccountId)) ?? null;
+          const key = where.channel_externalAccountId ?? where;
+          return rows.get(keyOf(key.channel, key.externalAccountId)) ?? null;
         }),
         create: jest.fn(async ({ data }: any) => {
           const row = { id: 'binding-1', status: 'ACTIVE', ...data };
@@ -41,8 +41,9 @@ function makeController() {
           return row;
         }),
         update: jest.fn(async ({ where, data }: any) => {
-          const { channel, externalAccountId } =
-            where.channel_externalAccountId;
+          const key = where.channel_externalAccountId ?? where;
+          const channel = key.channel ?? [...rows.values()].find((r: any) => r.id === where.id)?.channel;
+          const externalAccountId = key.externalAccountId ?? [...rows.values()].find((r: any) => r.id === where.id)?.externalAccountId;
           const row = {
             ...rows.get(keyOf(channel, externalAccountId)),
             ...data,
@@ -66,6 +67,113 @@ function makeController() {
       findMany: jest.fn().mockResolvedValue([]),
     },
   };
+  // SQL-path child delegates derive from the tenant fixtures the
+  // tests install on tenant.findMany / findUnique.
+  const fixtureTenants = async (): Promise<any[]> => {
+    const many = await prisma.tenant.findMany().catch(() => []);
+    if (Array.isArray(many) && many.length) return many;
+    const one = await prisma.tenant.findUnique({ where: { id: TENANT_ID } }).catch(() => null);
+    return one ? [one] : [];
+  };
+  prisma.tenantDomain.findMany = jest.fn(async () => {
+    const tenants = await fixtureTenants();
+    const rows = tenants.flatMap((t: any) =>
+      (t.domains ?? []).map((d: any) => ({ tenantId: t.id, ...d })),
+    );
+    if (rows.length) return rows;
+    const single = await prisma.tenantDomain.findUnique({ where: {} }).catch(() => null);
+    return single ? [single] : [];
+  });
+  prisma.tenantDomain.findFirst = jest.fn(async ({ where }: any = {}) => {
+    const rows = await prisma.tenantDomain.findMany();
+    return rows.find((r: any) => !where?.host || r.host === where.host) ?? rows[0] ?? null;
+  });
+  prisma.subscriptionAddOn = {
+    findMany: jest.fn(async () => {
+      const tenants = await fixtureTenants();
+      return tenants.flatMap((t: any) =>
+        (t.subscription?.addOns ?? []).map((a: any) => ({
+          tenantId: t.id,
+          quantity: a.quantity ?? 1,
+          startedAt: new Date(Date.now() - 86400000),
+          endedAt: null,
+          addOn: a.addOn,
+          addOnSlug: a.addOn?.slug,
+          addOnFeatures: a.addOn?.features,
+          addOnLimits: a.addOn?.limits,
+        })),
+      );
+    }),
+  };
+  prisma.tenantLimitOverride = {
+    findMany: jest.fn(async () => {
+      const tenants = await fixtureTenants();
+      return tenants.flatMap((t: any) =>
+        (t.limitOverrides ?? []).map((o: any) => ({ tenantId: t.id, note: null, ...o })),
+      );
+    }),
+  };
+  prisma.tenantPricingOverride = {
+    findMany: jest.fn(async () => {
+      const tenants = await fixtureTenants();
+      return tenants.flatMap((t: any) =>
+        (t.pricingOverrides ?? []).map((o: any) => ({ tenantId: t.id, ...o })),
+      );
+    }),
+  };
+  prisma.tenantPurchase = {
+    findMany: jest.fn(async () => {
+      const tenants = await fixtureTenants();
+      return tenants.flatMap((t: any) =>
+        (t.purchases ?? []).map((o: any) => ({ tenantId: t.id, status: 'APPLIED', ...o })),
+      );
+    }),
+  };
+  prisma.platformSetting.findFirst = jest.fn(async () =>
+    prisma.platformSetting.findUnique({ where: { key: 'organization_limit' } }),
+  );
+  prisma.platformSetting.findMany = jest.fn(async () => {
+    const row = await prisma.platformSetting.findUnique({ where: { key: 'organization_limit' } });
+    return row ? [row] : [];
+  });
+  prisma.auditLog.findMany = jest.fn(async () => {
+    const row = await prisma.auditLog.findFirst({ where: {} });
+    return row ? [row] : [];
+  });
+  prisma.auditLog.create = jest.fn(async ({ data }: any) => ({ id: 'audit-1', ...data }));
+  // Inbox binding stateful flat-where delegates.
+  const bindingRows = prisma.inboxAccountBinding.rows as Map<string, any>;
+  const bindingKey = (w: any) => `${w?.channel}:${w?.externalAccountId}`;
+  prisma.inboxAccountBinding.findMany = jest.fn(async ({ where }: any = {}) =>
+    [...bindingRows.values()].filter(
+      (r: any) =>
+        (where?.channel === undefined || r.channel === where.channel) &&
+        (where?.externalAccountId === undefined || r.externalAccountId === where.externalAccountId) &&
+        (where?.tenantId === undefined || r.tenantId === where.tenantId),
+    ),
+  );
+  prisma.inboxAccountBinding.findFirst = jest.fn(async ({ where }: any = {}) => {
+    const rows = await prisma.inboxAccountBinding.findMany({ where });
+    return rows[0] ?? null;
+  });
+  const origBindingCreate = prisma.inboxAccountBinding.create;
+  prisma.inboxAccountBinding.create = jest.fn(async ({ data }: any) => {
+    const key = bindingKey(data);
+    if (bindingRows.has(key)) {
+      const e: any = new Error('Unique constraint failed');
+      e.code = 'P2002';
+      throw e;
+    }
+    return origBindingCreate({ data });
+  });
+  prisma.inboxAccountBinding.updateMany = jest.fn(async ({ where, data }: any) => {
+    const row = [...bindingRows.values()].find(
+      (r: any) => (where?.id ? r.id === where.id : bindingKey(r) === bindingKey(where)),
+    );
+    if (!row) return { count: 0 };
+    Object.assign(row, data);
+    return { count: 1 };
+  });
   const domainConfig = {
     getConfig: jest.fn().mockReturnValue({
       primaryDomain: 'ecomate.bd',
@@ -187,8 +295,7 @@ function makeController() {
     // SMTP worker's param). Phase 4 removed the ImpersonationService
     // constructor param (the consume route is deleted), so the
     // positional args start at billing.
-    controller: new InternalController(
-      prisma,
+    controller: withActor(new InternalController(
       {} as any,
       billingMode as any,
       {} as any,
@@ -200,7 +307,9 @@ function makeController() {
       rateLimit as any,
       settings as any,
       retention as any,
-    ),
+      undefined,
+      attachSqlFake(prisma, audit) as any,
+    )),
   };
 }
 
@@ -213,11 +322,15 @@ function tenantFixture(overrides: any[] = []) {
     subscription: {
       status: 'ACTIVE',
       trialEndsAt: null,
-      currentPeriodEnd: null,
+      currentPeriodStart: new Date('2026-12-01T00:00:00.000Z'),
+      currentPeriodEnd: new Date('2026-12-31T00:00:00.000Z'),
     },
     planVersion: {
       id: 'pv-1',
       version: 1,
+      price: 1000,
+      currency: 'BDT',
+      pricing: null,
       features: ['admin_products'],
       limits: { products: 100, staff_users: 5 },
       plan: { name: 'Growth' },
@@ -303,8 +416,8 @@ describe('InternalController — effective limits', () => {
       subscription: {
         status: 'ACTIVE',
         trialEndsAt: null,
-        currentPeriodStart: null,
-        currentPeriodEnd: null,
+        currentPeriodStart: new Date('2026-12-01T00:00:00.000Z'),
+        currentPeriodEnd: new Date('2026-12-31T00:00:00.000Z'),
         planVersion: {
           id: 'pv-1',
           version: 1,
@@ -354,9 +467,11 @@ describe('InternalController — organization-limit (Phase 3, D12)', () => {
 
     const result = await controller.organizationLimit();
 
-    expect(prisma.platformSetting.findUnique).toHaveBeenCalledWith({
-      where: { key: 'organization_limit' },
-    });
+    expect(
+      prisma.__sqlCalls.some(
+        (c: any) => c.sql.includes('"PlatformSetting"') && c.params.includes('organization_limit'),
+      ),
+    ).toBe(true);
     expect(result).toEqual({ limit: 3, source: 'setting' });
   });
 
@@ -442,6 +557,8 @@ describe('InternalController — impersonations/consumed (Phase 3, D8)', () => {
 
     expect(result).toEqual({ ok: true, recorded: true });
     expect(audit.record).toHaveBeenCalledWith({
+      actorId: null,
+      before: undefined,
       tenantId: TENANT_ID,
       action: 'tenant.impersonate.consumed',
       entity: 'Tenant',
@@ -455,7 +572,7 @@ describe('InternalController — impersonations/consumed (Phase 3, D8)', () => {
     });
     // The central admin id is recorded in `after`, never as actorId
     // (AuditLog.actorId FKs to PlatformUser, which has no such row).
-    expect(audit.record.mock.calls[0][0].actorId).toBeUndefined();
+    expect(audit.record.mock.calls[0][0].actorId).toBeNull();
   });
 
   it('is idempotent: a retried callback with the same handoffId writes no second row', async () => {
@@ -467,14 +584,14 @@ describe('InternalController — impersonations/consumed (Phase 3, D8)', () => {
 
     expect(result).toEqual({ ok: true, recorded: false, duplicate: true });
     expect(audit.record).not.toHaveBeenCalled();
-    expect(prisma.auditLog.findFirst).toHaveBeenCalledWith({
-      where: {
-        action: 'tenant.impersonate.consumed',
-        entityId: TENANT_ID,
-        after: { path: ['handoffId'], equals: HANDOFF_ID },
-      },
-      select: { id: true },
-    });
+    expect(
+      prisma.__sqlCalls.some(
+        (c: any) =>
+          c.sql.includes('"AuditLog"') &&
+          c.params.includes('tenant.impersonate.consumed') &&
+          c.params.includes(HANDOFF_ID),
+      ),
+    ).toBe(true);
   });
 
   it('404s for an unknown tenant (no audit row)', async () => {
@@ -525,7 +642,8 @@ describe('InternalController — registry pricing + blocking', () => {
       subscription: {
         status: 'PAST_DUE',
         trialEndsAt: null,
-        currentPeriodEnd: null,
+        currentPeriodStart: new Date('2026-12-01T00:00:00.000Z'),
+        currentPeriodEnd: new Date('2026-12-31T00:00:00.000Z'),
       },
     });
     fixture.planVersion.pricing.blocking = {
@@ -547,7 +665,8 @@ describe('InternalController — registry pricing + blocking', () => {
       subscription: {
         status: 'PAST_DUE',
         trialEndsAt: null,
-        currentPeriodEnd: null,
+        currentPeriodStart: new Date('2026-12-01T00:00:00.000Z'),
+        currentPeriodEnd: new Date('2026-12-31T00:00:00.000Z'),
       },
     });
     fixture.planVersion.pricing.blocking = {
@@ -569,7 +688,8 @@ describe('InternalController — registry pricing + blocking', () => {
       subscription: {
         status: 'PAST_DUE',
         trialEndsAt: null,
-        currentPeriodEnd: null,
+        currentPeriodStart: new Date('2026-12-01T00:00:00.000Z'),
+        currentPeriodEnd: new Date('2026-12-31T00:00:00.000Z'),
       },
       blockingOverride: {
         mode: 'block_immediately',
@@ -718,6 +838,7 @@ describe('InternalController — registry pricing + blocking', () => {
     const { controller, prisma } = makeController();
     prisma.tenant.findMany.mockResolvedValue([
       registryFixture({
+        id: 'tenant-pricing-1',
         pricingOverrides: [{ key: 'per_order_rate', value: 2 }],
         purchases: [
           {
@@ -728,6 +849,7 @@ describe('InternalController — registry pricing + blocking', () => {
         ],
       }),
       registryFixture({
+        id: 'tenant-pricing-2',
         purchases: [
           {
             type: 'RATE_TIER',
@@ -736,7 +858,7 @@ describe('InternalController — registry pricing + blocking', () => {
           },
         ],
       }),
-      registryFixture(),
+      registryFixture({ id: 'tenant-pricing-3' }),
     ]);
 
     const result = await controller.registry();
@@ -757,7 +879,8 @@ describe('InternalController — registry pricing + blocking', () => {
     fixture.subscription = {
       status: 'ACTIVE',
       trialEndsAt: null,
-      currentPeriodEnd: null,
+      currentPeriodStart: new Date('2026-12-01T00:00:00.000Z'),
+      currentPeriodEnd: new Date('2026-12-31T00:00:00.000Z'),
       addOns: [
         {
           addOn: {
@@ -797,7 +920,8 @@ describe('InternalController — registry pricing + blocking', () => {
     fixture.subscription = {
       status: 'ACTIVE',
       trialEndsAt: null,
-      currentPeriodEnd: null,
+      currentPeriodStart: new Date('2026-12-01T00:00:00.000Z'),
+      currentPeriodEnd: new Date('2026-12-31T00:00:00.000Z'),
       addOns: [
         { addOn: { features: [], limits: { products: 500, staff_users: 2 } } },
       ],
@@ -816,7 +940,8 @@ describe('InternalController — registry pricing + blocking', () => {
     fixture.subscription = {
       status: 'ACTIVE',
       trialEndsAt: null,
-      currentPeriodEnd: null,
+      currentPeriodStart: new Date('2026-12-01T00:00:00.000Z'),
+      currentPeriodEnd: new Date('2026-12-31T00:00:00.000Z'),
       // admin_discount_campaigns needs admin_coupons, which nobody granted.
       addOns: [
         { addOn: { features: ['admin_discount_campaigns'], limits: {} } },
@@ -1299,9 +1424,11 @@ describe('InternalController — tenants/resolve-host (Go courier intake)', () =
       slug: 'acme',
       status: 'ACTIVE',
     });
-    expect(prisma.tenantDomain.findUnique).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { host: 'shop.example.com' } }),
-    );
+    expect(
+      prisma.__sqlCalls.some(
+        (c: any) => c.sql.includes('"TenantDomain"') && c.params.includes('shop.example.com'),
+      ),
+    ).toBe(true);
   });
 
   it('404s pending custom domains (registry hosts rule)', async () => {
@@ -1411,10 +1538,10 @@ describe('InternalController — system tenant internal entitlements', () => {
 
     await controller.paymentMethods();
 
-    expect(prisma.paymentMethod.findMany).toHaveBeenCalledWith({
-      where: { isActive: true, visibility: 'PUBLIC' },
-      orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
-      select: expect.objectContaining({ qrMediaUrl: true }),
-    });
+    const call = prisma.__sqlCalls.find((c: any) => c.sql.includes('"PaymentMethod"'));
+    expect(call.sql).toContain('qrMediaUrl');
+    expect(call.sql).toMatch(/isActive.*true/i);
+    expect(call.sql).toContain('PUBLIC');
+    expect(call.sql).toMatch(/ORDER BY.*sortOrder.*name/is);
   });
 });
