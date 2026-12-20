@@ -696,7 +696,7 @@ describe('InboxWorkspace', () => {
     await vi.waitFor(async () =>
       expect(await screen.getByText(/Seen$/).all()).toHaveLength(3),
     )
-    expect(window.localStorage.getItem('inbox-read-through:c1')).toBe('m3')
+    expect(window.localStorage.getItem(`inbox-read-through:${window.location.hostname}:c1`)).toBe('m3')
   })
 
   it('renders file, location, contact and sticker attachments', async () => {

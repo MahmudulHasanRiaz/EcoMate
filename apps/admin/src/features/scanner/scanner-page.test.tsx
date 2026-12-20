@@ -83,12 +83,17 @@ async function scanText(page: any, text: string) {
   await userEvent.keyboard('{Enter}')
 }
 
-const RETURN_STAGING_KEY = 'ecomate:scanner:staged-returns'
+const RETURN_STAGING_KEY = `ecomate:scanner:staged-returns:${window.location.hostname}`
 const LEGACY_RETURN_STAGING_KEY = 'ecomate:scanner:return-staged'
 /** The selected scan task is persisted (Part 0) — reset it per test. */
-const SCAN_TASK_KEY = 'ecomate:scanner:task'
+const SCAN_TASK_KEY = `ecomate:scanner:task:${window.location.hostname}`
 
 const resetStagedStorage = () => {
+  // Host-scoped keys (current) + legacy unscoped keys: clear every
+  // scanner key so persisted task/staged state never leaks across tests.
+  for (const key of Object.keys(localStorage)) {
+    if (key.startsWith('ecomate:scanner:')) localStorage.removeItem(key)
+  }
   localStorage.removeItem(RETURN_STAGING_KEY)
   localStorage.removeItem(LEGACY_RETURN_STAGING_KEY)
   localStorage.removeItem(SCAN_TASK_KEY)
