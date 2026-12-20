@@ -1,6 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { EncryptionService } from '../common/encryption.service';
 import { SettingsService } from './settings.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 const TEST_KEY =
   '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
@@ -25,7 +26,7 @@ function buildService(stored: Record<string, unknown> = {}) {
   return {
     prisma,
     stored,
-    service: new SettingsService(prisma, new EncryptionService()),
+    service: withActor(new SettingsService(new EncryptionService(), undefined, attachSqlFake(prisma) as any)),
   };
 }
 
@@ -703,7 +704,7 @@ describe('SettingsService', () => {
         upsert: jest.fn(),
       },
     } as any;
-    const service = new SettingsService(prisma, new EncryptionService());
+    const service = withActor(new SettingsService(new EncryptionService(), undefined, attachSqlFake(prisma) as any));
 
     await expect(service.onModuleInit()).resolves.not.toThrow();
     expect(service.getTrialDefaults()).toEqual({
@@ -892,11 +893,7 @@ describe('SettingsService', () => {
         primaryDomain: 'faah.net',
       }),
     };
-    const service = new SettingsService(
-      prisma,
-      new EncryptionService(),
-      domainConfig as any,
-    );
+    const service = withActor(new SettingsService(new EncryptionService(), domainConfig as any, attachSqlFake(prisma) as any));
     await service.onModuleInit();
     expect(service.getOAuthPublic().redirectUris).toEqual({
       google:
@@ -936,11 +933,7 @@ describe('SettingsService', () => {
         primaryDomain: 'faah.net',
       }),
     };
-    const service = new SettingsService(
-      prisma,
-      new EncryptionService(),
-      domainConfig as any,
-    );
+    const service = withActor(new SettingsService(new EncryptionService(), domainConfig as any, attachSqlFake(prisma) as any));
     await service.onModuleInit();
     await service.updateOAuth({
       google: { enabled: true, clientId: 'g-id', clientSecret: 'g-secret' },

@@ -1,5 +1,6 @@
 import { EncryptionService } from '../common/encryption.service';
 import { OwnTrackingService } from './own-tracking.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 const TEST_KEY =
   '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
@@ -28,7 +29,7 @@ function build(stored: Record<string, unknown> = {}, ad: unknown = {}) {
   } as any;
   return {
     stored,
-    service: new OwnTrackingService(prisma, new EncryptionService(), settings),
+    service: withActor(new OwnTrackingService(new EncryptionService(), settings as any, attachSqlFake(prisma) as any)),
   };
 }
 
