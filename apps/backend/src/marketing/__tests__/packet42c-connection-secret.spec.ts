@@ -96,15 +96,16 @@ function expectSecretFree(queries: { sql: string }[], result: unknown) {
 }
 
 describe('packet42-C marketing.connection-secret selection', () => {
-  it('flag OFF and context-less select Prisma (null)', () => {
+  it('context-less throws (no Prisma fallback)', () => {
     const { repo } = makeRepo(() => []);
+    // Flag OFF still selects SQL (unconditional); context-less throws.
     expect(
       runWithTenant({ tenantId: TENANT, slug: 't' }, () =>
         marketingDrizzleConnectionSecret(makeFlags(false), repo),
       ),
-    ).toBeNull();
-    expect(marketingDrizzleConnectionSecret(makeFlags(true), repo)).toBeNull();
-    expect(marketingDrizzleConnectionSecret(undefined, repo)).toBeNull();
+    ).not.toBeNull();
+    expect(() => marketingDrizzleConnectionSecret(makeFlags(true), repo)).toThrow(/Tenant context/);
+    expect(() => marketingDrizzleConnectionSecret(undefined, repo)).toThrow(/Tenant context/);
   });
 
   it('enabled but unwired throws instead of falling back', () => {
