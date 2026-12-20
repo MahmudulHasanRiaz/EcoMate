@@ -281,7 +281,8 @@ export function makeSqlDatabase(prisma: any): any {
           if (single && method === 'findMany') continue;
           return [];
         }
-        if (single && method === 'findMany' && Array.isArray(value) && !value.length)
+        if (Array.isArray(value) && !value.length &&
+            methods.some((m2) => m2 !== method && isMock(d[m2]) && d[m2].getMockImplementation?.()))
           continue;
         const rows = Array.isArray(value) ? value : [value];
         for (const r of rows) addToPool(r);
@@ -486,7 +487,17 @@ export function makeSqlDatabase(prisma: any): any {
           stripped.charAt(0).toLowerCase() + stripped.slice(1),
         ]);
         const byKey = pool.filter((r) => keys.has(r.__poolKey));
-        if (byKey.length) rows = byKey.slice(0, 1);
+        if (byKey.length) {
+          const seenRows = new Set<string>();
+          rows = byKey.filter((r) => {
+            const { __poolKey, ...rest } = r;
+            for (const k of Object.keys(rest)) if (k === 'id' || /Id$/.test(k)) delete rest[k];
+            const key = JSON.stringify(rest);
+            if (seenRows.has(key)) return false;
+            seenRows.add(key);
+            return true;
+          });
+        }
         else {
           // Child rows nested in a fixture (productCosts, items):
           // score pool rows by projected columns present.
@@ -609,7 +620,8 @@ export function makeSqlDatabase(prisma: any): any {
     const conflictCols =
       sql.match(/ON\s+CONFLICT\s*\(([^)]*)\)/i)?.[1]
         .split(',')
-        .map((c) => c.trim().replace(/"/g, '')) ?? [];
+        .map((c) => c.trim().replace(/"/g, ''))
+        .map((c) => (c === 'tenant_id' ? 'tenantId' : c)) ?? [];
     return {
       table,
       rows,

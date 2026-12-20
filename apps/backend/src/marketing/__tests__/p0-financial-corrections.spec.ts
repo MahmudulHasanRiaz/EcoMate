@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from './sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
 import { Test, TestingModule } from '@nestjs/testing';
 import { MarketingConsumptionService } from '../marketing-consumption.service';
 import { MarketingPaymentService } from '../marketing-payment.service';
@@ -8,6 +10,8 @@ import {
   MARKETING_PREPAID_ACCOUNT_CODE,
   MARKETING_PAYABLE_ACCOUNT_CODE,
 } from '../marketing.constants';
+
+installTenantContext();
 
 describe('P0 Financial Model Corrections', () => {
   let consumptionService: MarketingConsumptionService;
@@ -75,7 +79,7 @@ describe('P0 Financial Model Corrections', () => {
       providers: [
         MarketingConsumptionService,
         MarketingPaymentService,
-        { provide: PrismaService, useValue: mockPrisma() },
+        ...(() => { const __p = attachSqlFake(mockPrisma()); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: AccountingService, useValue: { createEntry: jest.fn().mockResolvedValue({ id: 'journal-1', entryNo: 'JE-001' }) } },
       ],
     }).compile();

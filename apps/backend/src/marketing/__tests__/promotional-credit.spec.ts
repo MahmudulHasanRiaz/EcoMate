@@ -1,9 +1,13 @@
+import { attachSqlFake, installTenantContext } from './sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
 import { Test, TestingModule } from '@nestjs/testing';
 import { MarketingConsumptionService } from '../marketing-consumption.service';
 import { MarketingFundingService } from '../marketing-funding.service';
 import { MarketingPaymentService } from '../marketing-payment.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AccountingService } from '../../accounting/accounting.service';
+
+installTenantContext();
 
 describe('Promotional Credit Accounting', () => {
   let consumptionService: MarketingConsumptionService;
@@ -54,7 +58,11 @@ describe('Promotional Credit Accounting', () => {
     },
     marketingAuditLog: { create: jest.fn().mockResolvedValue({}) },
     account: {
-      findFirst: jest.fn().mockResolvedValue({ id: 'acct-expense', code: 'marketing-expense', name: 'Marketing Expenses' }),
+      findFirst: jest.fn().mockImplementation(async ({ where }: any) =>
+        where?.code === 'marketing-payable'
+          ? { id: 'acct-payable', code: 'marketing-payable', name: 'Marketing Payable' }
+          : { id: 'acct-expense', code: 'marketing-expense', name: 'Marketing Expenses' },
+      ),
       findUnique: jest.fn().mockResolvedValue({ id: 'acct-funding', name: 'Business Visa', isGroup: false }),
       create: jest.fn(),
     },
@@ -92,7 +100,7 @@ describe('Promotional Credit Accounting', () => {
         MarketingConsumptionService,
         MarketingFundingService,
         MarketingPaymentService,
-        { provide: PrismaService, useValue: mockPrisma() },
+        ...(() => { const __p = attachSqlFake(mockPrisma()); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: AccountingService, useValue: { createEntry: jest.fn().mockResolvedValue({ id: 'journal-1', entryNo: 'JE-001' }) } },
       ],
     }).compile();

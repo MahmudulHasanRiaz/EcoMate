@@ -1,9 +1,13 @@
+import { attachSqlFake, installTenantContext } from './__tests__/sql-fake';
+import { DATABASE_SERVICE } from '../database/database.module';
 import { Test, TestingModule } from '@nestjs/testing';
 import { REQUIRES_FEATURE_KEY } from '@ecomate/feature-flags';
 import { MarketingSnapshotService } from './marketing-snapshot.service';
 import { MarketingSnapshotController } from './marketing-snapshot.controller';
 import { PrismaService } from '../prisma/prisma.service';
 import { ROLES_KEY } from '../common/decorators/roles.decorator';
+
+installTenantContext();
 
 describe('MarketingSnapshotService', () => {
   let service: MarketingSnapshotService;
@@ -20,14 +24,20 @@ describe('MarketingSnapshotService', () => {
     allocatedCost: '80',
     productCosts: [
       {
+        id: 'pc-1',
+        allocationId: 'alloc-1',
+        orderItemId: 'item-1',
         allocationRatio: '0.6',
         marketingCost: '48',
-        orderItem: { productId: 'p1', orderId: 'o1', price: '500', quantity: 2 },
+        orderItem: { id: 'item-1', productId: 'p1', orderId: 'o1', price: '500', quantity: 2 },
       },
       {
+        id: 'pc-2',
+        allocationId: 'alloc-1',
+        orderItemId: 'item-2',
         allocationRatio: '0.4',
         marketingCost: '32',
-        orderItem: { productId: 'p2', orderId: 'o1', price: '300', quantity: 1 },
+        orderItem: { id: 'item-2', productId: 'p2', orderId: 'o1', price: '300', quantity: 1 },
       },
     ],
   };
@@ -36,7 +46,7 @@ describe('MarketingSnapshotService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         MarketingSnapshotService,
-        { provide: PrismaService, useValue: mockPrisma() },
+        ...(() => { const __p = attachSqlFake(mockPrisma()); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       ],
     }).compile();
     service = module.get(MarketingSnapshotService);

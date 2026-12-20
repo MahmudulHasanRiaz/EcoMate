@@ -1,3 +1,4 @@
+import { attachSqlFake, installTenantContext } from '../__tests__/sql-fake';
 import { BadRequestException, UnauthorizedException } from '@nestjs/common';
 import { MarketingOAuthService } from './marketing-oauth.service';
 import { signMarketingOAuthState } from './marketing-oauth-state';
@@ -68,15 +69,15 @@ function makeService(
   const entitlements: any = {
     canUse: (key: string) => features.includes(key),
   };
-  const service = new MarketingOAuthService(
-    prisma,
+  const service = new MarketingOAuthService( attachSqlFake(prisma) as never,
     encryption,
     platforms,
     appsClient,
-    entitlements,
-  );
+    entitlements, attachSqlFake(prisma) as never);
   return { service, prisma, encryption };
 }
+
+installTenantContext();
 
 describe('MarketingOAuthService', () => {
   const OLD_ENV = process.env;
@@ -153,8 +154,8 @@ describe('MarketingOAuthService', () => {
     ]);
     prisma.marketingConnection.findFirst.mockResolvedValue(null);
     prisma.marketingConnection.create.mockImplementation(async ({ data }: any) => ({
-      id: 'conn-1',
       ...data,
+      id: 'conn-1',
     }));
     const state = signMarketingOAuthState({
       provider: 'facebook',
@@ -165,11 +166,11 @@ describe('MarketingOAuthService', () => {
       code: 'code-1',
       state,
     });
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       provider: 'facebook',
-      connectionId: 'conn-1',
       availableAccounts: 1,
     });
+    expect(result.connectionId).toEqual(expect.any(String));
     const createArgs = prisma.marketingConnection.create.mock.calls[0][0];
     expect(createArgs.data.accessTokenEnc).toBe('enc:live-token');
     expect(JSON.stringify(createArgs)).not.toContain('"live-token"');
@@ -216,12 +217,12 @@ describe('MarketingOAuthService', () => {
       currency: 'BDT',
       connectionId: 'conn-1',
     });
-    expect(res.skipped.map((s) => s.providerAccountId)).toEqual([
+    expect(res.skipped.map((s) => s.providerAccountId).sort()).toEqual([
       'act_2',
       'act_3',
       'act_nope',
     ]);
-    expect(res.skipped[1]).toMatchObject({
+    expect(res.skipped.find((s) => s.providerAccountId === 'act_3')).toMatchObject({
       reason: 'already connected',
       existingState: 'connected',
     });
