@@ -275,7 +275,7 @@ export function makeSqlDatabase(prisma: any): any {
     const sumRe =
       /SUM\(\s*(?:\w+\.)?"?([A-Za-z_][A-Za-z0-9_]*)"?\s*\)[^,]*?AS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/gi;
     while ((m = sumRe.exec(sql))) {
-      if (row[m[2]] === undefined && row[m[1]] !== undefined)
+      if (row[m[2]] == null && row[m[1]] != null)
         row[m[2]] = String(row[m[1]]);
     }
     return row;
@@ -721,6 +721,13 @@ export function makeSqlDatabase(prisma: any): any {
         for (const col of numericCols)
           if (typeof mirrorData[col] === 'string')
             mirrorData[col] = Number(mirrorData[col]);
+        for (const [k, v] of Object.entries(mirrorData))
+          if (
+            typeof v === 'string' &&
+            /(At|timestamp|date)$/i.test(k) &&
+            /^\d{4}-\d{2}-\d{2}/.test(v)
+          )
+            mirrorData[k] = new Date(v);
         const mappedConflict = conflictCols.map((c) =>
           c === 'tenant_id' ? 'tenantId' : c,
         );

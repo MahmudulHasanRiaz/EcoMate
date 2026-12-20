@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+import { DATABASE_SERVICE } from '../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { CourierTokenService } from './courier-token.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -65,7 +68,7 @@ describe('CourierTokenService (Pathao OAuth store)', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         CourierTokenService,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: CacheService, useValue: cache },
       ],
     }).compile();

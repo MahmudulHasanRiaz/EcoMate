@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 /**
  * P2 §6 — analytics freshness: expense mutations drop `analytics:*`.
  *
@@ -33,7 +36,7 @@ describe('ExpensesService analytics invalidation', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         ExpensesService,
-        { provide: PrismaService, useValue: mockPrisma },
+        ...(() => { const __p = attachSqlFake(mockPrisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: CacheService, useValue: mockCache },
       ],
     }).compile();
@@ -50,9 +53,7 @@ describe('ExpensesService analytics invalidation', () => {
       expenseDate: new Date('2026-09-10T00:00:00Z'),
       journalEntryId: null,
     };
-    jest
-      .spyOn(service, 'findOne')
-      .mockResolvedValue(existing);
+    mockPrisma.expense.findFirst.mockResolvedValue(existing);
     mockPrisma.expense.update.mockResolvedValue(existing);
 
     await service.update('e1', { amount: 120 } as any);
@@ -61,9 +62,10 @@ describe('ExpensesService analytics invalidation', () => {
   });
 
   it('drops analytics:* after remove', async () => {
-    jest
-      .spyOn(service, 'findOne')
-      .mockResolvedValue({ id: 'e1', journalEntryId: null } as any);
+    mockPrisma.expense.findFirst.mockResolvedValue({
+      id: 'e1',
+      journalEntryId: null,
+    });
     mockPrisma.expense.delete.mockResolvedValue({ id: 'e1' });
 
     await service.remove('e1');

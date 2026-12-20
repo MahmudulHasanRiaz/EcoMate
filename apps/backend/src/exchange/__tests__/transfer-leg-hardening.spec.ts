@@ -1,3 +1,7 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
+import { StockRouterService } from '../../stock/stock-router.service';
 import { Test, TestingModule } from '@nestjs/testing';
 import { ExchangeService } from '../exchange.service';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -109,7 +113,7 @@ describe('ExchangeService — transfer leg hardening (MED)', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         ExchangeService,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         {
           provide: OrdersService,
           useValue: {
@@ -120,6 +124,8 @@ describe('ExchangeService — transfer leg hardening (MED)', () => {
             },
             applyStockForLine: jest.fn().mockResolvedValue(undefined),
             verifyStockForOrder: jest.fn().mockResolvedValue(undefined),
+            resolveStockDecision: (mode: any, op: any, im: any, sync: any) =>
+              new StockRouterService({} as never).resolve(mode, op, im, sync),
           },
         },
         { provide: OrdersEventService, useValue: { emit: jest.fn() } },
