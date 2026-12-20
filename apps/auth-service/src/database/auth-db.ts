@@ -1,52 +1,35 @@
-// Scoped auth Drizzle pool/facade — packet 27 batch C, flag-OFF prep.
+// Scoped auth Drizzle pool/facade. Prisma removal: this is the only
+// database path (Drizzle live staging+prod before removal); the flag
+// gate and Prisma fallback are deleted.
 //
 // The Better Auth Drizzle adapter takes a bare `db`, so it is
 // constructed HERE, inside the database module, on its own scoped
-// pool (skill: never hand out the bare db, never the tenant pool).
-// The pool and the Drizzle instance are private fields; callers get
-// only (a) the constructed BA adapter, (b) closure execution via
-// withDrizzle() for the service-table dual-path closures in this
-// package, and (c) a parameterized rawQuery() escape hatch with the
-// raw-now() ban enforced. Wired packet 32 batch C via src/auth.ts
-// only when the adapter flag is ON; OFF it is never constructed.
+// pool (never hand out the bare db, never the tenant pool). The pool
+// and Drizzle instance are private fields; callers get only (a) the
+// constructed BA adapter, (b) closure execution via withDrizzle(),
+// and (c) a parameterized rawQuery() escape hatch with the raw-now()
+// ban enforced. Lazy: constructing AuthDrizzleDb opens nothing; the
+// pool is created on first use.
 //
-// Lazy + flag-gated: constructing AuthDrizzleDb opens nothing. The
-// pool is created on first use and only when the master flag is on —
-// while OFF, any use throws AuthDrizzleDisabledError and the process
-// holds exactly 0 Drizzle connections (boot byte-identical to today).
-//
-// Timezone contract (AUTH-SPIKE-C diff 1, the one real diff):
-//  - Session TimeZone pinned UTC via startup option, so any DB-side
-//    timestamp rendering is UTC wall time.
+// Timezone contract (AUTH-SPIKE-C diff 1):
+//  - Session TimeZone pinned UTC via startup option.
 //  - Raw pg OID 1114 (timestamp without tz) parser returns the stored
-//    wall time AS UTC, matching Prisma/BA. Without it, raw pg parses
-//    1114 as process-local time: under TZ=Asia/Dhaka every raw read
-//    shifts -6h. Drizzle's own queries override types per-query
-//    (1114 -> string, PgTimestamp appends +0000) and are unaffected;
-//    this parser covers rawQuery() and any future raw pool use.
+//    wall time AS UTC, matching Better Auth. Without it, raw pg
+//    parses 1114 as process-local time: under TZ=Asia/Dhaka every
+//    raw read shifts -6h. Drizzle's own queries override types
+//    per-query and are unaffected; this parser covers rawQuery().
 //  - Raw now()/CURRENT_TIMESTAMP writes are banned (see rawQuery):
 //    under a non-UTC DB timezone they store local wall time that BA
-//    reads as UTC. Prep code always binds an explicit JS Date.
+//    reads as UTC. Always bind an explicit JS Date.
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { Pool, types as pgTypes } from 'pg';
 import { drizzleAdapter } from '@better-auth/drizzle-adapter';
 import { authSchema, betterAuthAdapterSchema } from './schema.js';
-import { readAuthDrizzleFlags } from './flags.js';
 import { logger } from '../logger.js';
-
-export class AuthDrizzleDisabledError extends Error {
-  constructor() {
-    super(
-      'Auth Drizzle database is disabled (AUTH_DRIZZLE_DATABASE_ENABLED ' +
-        'is not exactly "true"); failing to Prisma path',
-    );
-    this.name = 'AuthDrizzleDisabledError';
-  }
-}
 
 export class AuthDrizzleNotConfiguredError extends Error {
   constructor() {
-    super('Auth Drizzle database enabled but no connection string configured');
+    super('Auth Drizzle database: no connection string configured');
     this.name = 'AuthDrizzleNotConfiguredError';
   }
 }
@@ -97,9 +80,7 @@ export interface AuthDrizzleDbOptions {
   /** ecomate_auth connection string (config.authDbUrl at wiring). */
   connectionString: string;
   /**
-   * Pool ceiling. Default 4: dual-pool strangler budget must stay
-   * within today's Prisma AUTH_DB_POOL_MAX=10 until measured
-   * (AUTH-SPIKE-B §6/§7 — split e.g. Prisma 6 + Drizzle 4 at wiring;
+   * Pool ceiling. Default 4 (the measured live Drizzle pool size;
    * env AUTH_DRIZZLE_POOL_MAX overrides, clamped 1..10).
    */
   poolMax?: number;
@@ -125,16 +106,16 @@ export class AuthDrizzleDb {
   #db: AuthDrizzleDatabase | null = null;
 
   constructor(options: AuthDrizzleDbOptions) {
-    // No pool, no connection, no env read beyond storing references:
-    // construction must never break boot or open a socket while OFF.
+    // No pool, no connection: construction must never break boot or
+    // open a socket; the pool is created lazily on first use.
     this.#connectionString = options.connectionString;
     this.#env = options.env ?? process.env;
     this.#poolMax = resolvePoolMax(options.poolMax, this.#env);
   }
 
-  /** Master-flag state, re-read per call (restart-bound in practice). */
+  /** Always enabled: Drizzle is the only database path. */
   get enabled(): boolean {
-    return readAuthDrizzleFlags(this.#env).masterEnabled;
+    return true;
   }
 
   /** Observable pool state for proof/monitoring; never creates the pool. */
@@ -155,7 +136,6 @@ export class AuthDrizzleDb {
   }
 
   #getDb(): AuthDrizzleDatabase {
-    if (!this.enabled) throw new AuthDrizzleDisabledError();
     if (!this.#connectionString) throw new AuthDrizzleNotConfiguredError();
     if (!this.#pool) {
       this.#pool = new Pool({
@@ -190,11 +170,10 @@ export class AuthDrizzleDb {
 
   /**
    * Construct the Better Auth adapter on the scoped pool. Parity
-   * defaults for the swap (AUTH-SPIKE-B §3): transaction unset/false
-   * (today's Prisma-adapter behaviour), joins off (advanced.database
-   * .joins stays unset in auth-options), BA-generated text ids
-   * unchanged. Each is a separate later flip gate. camelCase:true is
-   * documentation of intent only (runtime ignores it on v1).
+   * defaults kept from the proven live wiring: transaction
+   * unset/false, joins off (advanced.database.joins stays unset in
+   * auth-options), BA-generated text ids unchanged. camelCase:true
+   * is documentation of intent only (runtime ignores it on v1).
    */
   createBetterAuthAdapter() {
     return drizzleAdapter(this.#getDb(), {
@@ -208,7 +187,7 @@ export class AuthDrizzleDb {
    * Run a service-table closure against the scoped Drizzle instance.
    * Package-internal seam for src/database/service-tables.ts: the
    * bare db is never exported from the module, only lent to the
-   * callback. Throws AuthDrizzleDisabledError while OFF.
+   * callback.
    */
   async withDrizzle<T>(
     fn: (db: AuthDrizzleDatabase) => Promise<T>,
@@ -229,7 +208,7 @@ export class AuthDrizzleDb {
   ): Promise<{ rows: R[]; rowCount: number }> {
     if (RAW_NOW_RE.test(text)) throw new RawNowWriteBannedError();
     const db = this.#getDb();
-    void db; // ensures flag/config gate + pool creation, in that order
+    void db; // ensures config gate + pool creation, in that order
     const res = await (this.#pool as Pool).query(
       text,
       prepareAuthRawParams(params) as never[],
@@ -237,7 +216,7 @@ export class AuthDrizzleDb {
     return { rows: res.rows as R[], rowCount: res.rowCount ?? 0 };
   }
 
-  /** Close the pool if it was ever created; no-op while OFF/unused. */
+  /** Close the pool if it was ever created; no-op if unused. */
   async close(): Promise<void> {
     if (this.#pool) {
       const pool = this.#pool;

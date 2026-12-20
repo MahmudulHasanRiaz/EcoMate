@@ -34,7 +34,6 @@
 // The raw token appears ONLY inside this URL; the response body never
 // contains a session token or the admin token (none was minted).
 import { timingSafeEqual } from 'node:crypto';
-import type { PrismaClient } from './generated/prisma/index.js';
 import type { AuthServiceConfig } from './config.js';
 import type { AuthInstance } from './server.js';
 import type { TenantRegistry } from './tenant-registry.js';
@@ -42,7 +41,6 @@ import { logger } from './logger.js';
 import { isDirectInternalPeer } from './internal-peer.js';
 import {
   createImpersonationHandoff,
-  resolveServiceTableDeps,
   type ServiceTableDeps,
 } from './database/service-tables.js';
 import {
@@ -143,7 +141,6 @@ export function isValidHandoffBaseDomain(domain: string): boolean {
 export async function handleImpersonationIssue(
   deps: {
     auth: AuthInstance;
-    prisma: PrismaClient;
     config: AuthServiceConfig;
     /**
      * Live platform tenant registry. Its snapshot carries the
@@ -154,12 +151,11 @@ export async function handleImpersonationIssue(
      * URL came out as `features-test-store.faah.net` → NXDOMAIN).
      */
     registry?: TenantRegistry | null;
-    /** Boot-snapshot service-table deps (packet 33 D); absent = Prisma. */
-    serviceTables?: ServiceTableDeps;
+    serviceTables: ServiceTableDeps;
   },
   req: IssueRequest,
 ): Promise<IssueResult> {
-  const { auth, prisma, config, registry } = deps;
+  const { auth, config, registry } = deps;
 
   // 1. Internal secret.
   if (!config.internalServiceSecret) {
@@ -232,14 +228,14 @@ export async function handleImpersonationIssue(
 
   // 4. Resolve the target: earliest-created owner member of the org.
   const org = await findOrganizationById(
-    directReadDeps(prisma, deps.serviceTables),
+    directReadDeps(deps.serviceTables),
     organizationId,
   );
   if (!org) {
     return { status: 404, json: { error: 'tenant_not_found' } };
   }
   const ownerMember = await findOwnerMember(
-    directReadDeps(prisma, deps.serviceTables),
+    directReadDeps(deps.serviceTables),
     organizationId,
   );
   if (!ownerMember) {
@@ -269,7 +265,7 @@ export async function handleImpersonationIssue(
 
   // 6. Target checks (local predicate mirroring routes.mjs:601-609).
   const targetUser = await findUserById(
-    directReadDeps(prisma, deps.serviceTables),
+    directReadDeps(deps.serviceTables),
     targetUserId,
   );
   if (
@@ -342,7 +338,7 @@ export async function handleImpersonationIssue(
     adminSessionToken,
   );
   await createImpersonationHandoff(
-    resolveServiceTableDeps(prisma, deps.serviceTables),
+    deps.serviceTables,
     {
       tokenHash: hashHandoffToken(rawToken),
       organizationId,

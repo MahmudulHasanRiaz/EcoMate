@@ -1,27 +1,14 @@
-// Dual-path org-limit / provisioning ops — packet 36 batch D, flag OFF.
-//
-// Closure `auth.org-limits` covers the last org-limits.ts delegates:
-// member count (plugin organizationLimit checker + provisioning) and
-// provisionOrganization whole-op (user/org/member reads, owner repair
-// create/update, org+owner create tx). OFF = the exact Prisma
-// delegate calls/sequences org-limits.ts issued before, including
-// the limit resolver being consulted only at the create branch.
-// ON = one Drizzle tx for provision (checks + repair/create atomic;
-// Prisma today is check-then-act outside the create tx — strictly
-// stronger, same observable result except a concurrent slug/id race
-// now surfaces as a 23505 unique violation instead of Prisma P2002;
-// the route maps neither today, both are 500 provision_failed).
-// The limit value is resolved BEFORE the tx on the SQL path only
-// (no external fetch inside a tx); pinned divergence: the platform
-// settings fetch/cache touch happens even on repair/not-found
-// branches when ON, never when OFF. createdAt bound explicitly,
-// never raw now() (AUTH-SPIKE-C diff 1). Flag ON without
-// AuthDrizzleDb throws (fail closed, as service-tables).
+// Org-limit count + provisionOrganization whole-op on Drizzle.
+// Prisma removal: dual-path dispatch + Prisma legs deleted; the
+// proven SQL leg is the only path. Provision runs as one tx
+// (checks + repair/create atomic; a concurrent slug/id race
+// surfaces as 23505, mapped by the route as provision_failed).
+// The limit is resolved BEFORE the tx (no external fetch inside a
+// tx); createdAt bound explicitly, never raw now().
 import { randomUUID } from 'node:crypto';
 import { and, count, eq } from 'drizzle-orm';
 import { member, organization, user } from './schema.js';
 import type { AuthDrizzleDb } from './auth-db.js';
-import { useDrizzleAuthClosure } from './flags.js';
 import type { ServiceTableDeps } from './service-tables.js';
 
 export interface OrgProvisionInput {
@@ -47,82 +34,21 @@ interface MemberRow {
   role: string;
 }
 
-/** Structural Prisma surface (real PrismaClient satisfies this). */
-export interface OrgOpsPrisma {
-  user: {
-    findUnique(args: { where: { id: string } }): Promise<{ id: string } | null>;
-  };
-  organization: {
-    findUnique(args: {
-      where: { id: string } | { slug: string };
-    }): Promise<OrgRow | null>;
-    create(args: {
-      data: { id: string; name: string; slug: string; createdAt: Date };
-    }): Promise<OrgRow>;
-  };
-  member: {
-    count(args: { where: { userId: string } }): Promise<number>;
-    findFirst(args: {
-      where: { organizationId: string; userId?: string; role?: string };
-    }): Promise<MemberRow | null>;
-    create(args: {
-      data: {
-        id: string;
-        userId: string;
-        organizationId: string;
-        role: string;
-        createdAt: Date;
-      };
-    }): Promise<unknown>;
-    update(args: {
-      where: { id: string };
-      data: { role: string };
-    }): Promise<unknown>;
-  };
-  $transaction<T>(
-    fn: (tx: {
-      organization: OrgOpsPrisma['organization'];
-      member: OrgOpsPrisma['member'];
-    }) => Promise<T>,
-  ): Promise<T>;
-}
 
 export interface OrgOpsDeps {
-  prisma: OrgOpsPrisma;
-  authDb: AuthDrizzleDb | null;
-  env?: Record<string, string | undefined>;
+  authDb: AuthDrizzleDb;
 }
 
-export function orgOpsDeps(
-  prisma: OrgOpsPrisma,
-  serviceTables?: ServiceTableDeps,
-): OrgOpsDeps {
-  return {
-    prisma,
-    authDb: serviceTables?.authDb ?? null,
-    env: serviceTables?.env,
-  };
+export function orgOpsDeps(serviceTables: ServiceTableDeps): OrgOpsDeps {
+  return { authDb: serviceTables.authDb };
 }
 
-function drizzleOrNull(deps: OrgOpsDeps): AuthDrizzleDb | null {
-  if (!useDrizzleAuthClosure('auth.org-limits', deps.env ?? process.env)) {
-    return null;
-  }
-  if (!deps.authDb) {
-    throw new Error(
-      'auth.org-limits flag is ON but no AuthDrizzleDb was supplied; ' +
-        'refusing silent Prisma fallback',
-    );
-  }
-  return deps.authDb;
-}
 
 export async function countUserOrganizationsOp(
   deps: OrgOpsDeps,
   userId: string,
 ): Promise<number> {
-  const authDb = drizzleOrNull(deps);
-  if (!authDb) return deps.prisma.member.count({ where: { userId } });
+  const authDb = deps.authDb;
   return authDb.withDrizzle(async (db) => {
     const [row] = await db
       .select({ n: count() })
@@ -141,8 +67,7 @@ function codedError(message: string, code: string): Error & { code: string } {
 /**
  * Whole-op provision. `resolveLimit` returns the clamped org limit;
  * `limitError` builds the caller's OrgLimitError (kept in
- * org-limits.ts to avoid a cycle). Prisma path consults the limit
- * only at the create branch, exactly as before.
+ * org-limits.ts to avoid a cycle).
  */
 export async function provisionOrganizationOp(
   deps: OrgOpsDeps,
@@ -150,94 +75,11 @@ export async function provisionOrganizationOp(
   resolveLimit: () => Promise<number>,
   limitError: () => Error,
 ): Promise<OrgProvisionResult> {
-  const authDb = drizzleOrNull(deps);
-  if (!authDb) return provisionPrisma(deps.prisma, input, resolveLimit, limitError);
+  const authDb = deps.authDb;
   const limit = await resolveLimit();
   return provisionSql(authDb, input, limit, limitError);
 }
 
-async function provisionPrisma(
-  prisma: OrgOpsPrisma,
-  input: OrgProvisionInput,
-  resolveLimit: () => Promise<number>,
-  limitError: () => Error,
-): Promise<OrgProvisionResult> {
-  const foundUser = await prisma.user.findUnique({ where: { id: input.userId } });
-  if (!foundUser) throw codedError('user not found', 'USER_NOT_FOUND');
-  const [existingById, existingBySlug] = await Promise.all([
-    input.organizationId
-      ? prisma.organization.findUnique({ where: { id: input.organizationId } })
-      : Promise.resolve(null),
-    prisma.organization.findUnique({ where: { slug: input.slug } }),
-  ]);
-  const alreadyExists = () =>
-    codedError('organization already exists', 'ORGANIZATION_ALREADY_EXISTS');
-  if (
-    existingBySlug &&
-    (!input.organizationId || existingBySlug.id !== input.organizationId)
-  ) {
-    throw alreadyExists();
-  }
-  const existing = existingById;
-  if (existing) {
-    if (existing.slug !== input.slug) throw alreadyExists();
-    const existingMember = await prisma.member.findFirst({
-      where: { organizationId: existing.id, userId: input.userId },
-    });
-    if (!existingMember) {
-      const owner = await prisma.member.findFirst({
-        where: { organizationId: existing.id, role: 'owner' },
-      });
-      if (owner) throw alreadyExists();
-      await prisma.member.create({
-        data: {
-          id: `mem_${randomUUID()}`,
-          userId: input.userId,
-          organizationId: existing.id,
-          role: 'owner',
-          createdAt: new Date(),
-        },
-      });
-    } else if (existingMember.role !== 'owner') {
-      const owner = await prisma.member.findFirst({
-        where: { organizationId: existing.id, role: 'owner' },
-      });
-      if (owner) throw alreadyExists();
-      await prisma.member.update({
-        where: { id: existingMember.id },
-        data: { role: 'owner' },
-      });
-    }
-    return { id: existing.id, name: existing.name, slug: existing.slug };
-  }
-  const limit = await resolveLimit();
-  const memberCount = await prisma.member.count({
-    where: { userId: input.userId },
-  });
-  if (memberCount >= limit) throw limitError();
-  const now = new Date();
-  const created = await prisma.$transaction(async (tx) => {
-    const org = await tx.organization.create({
-      data: {
-        id: input.organizationId || `org_${randomUUID()}`,
-        name: input.name,
-        slug: input.slug,
-        createdAt: now,
-      },
-    });
-    await tx.member.create({
-      data: {
-        id: `mem_${randomUUID()}`,
-        userId: input.userId,
-        organizationId: org.id,
-        role: 'owner',
-        createdAt: now,
-      },
-    });
-    return org;
-  });
-  return { id: created.id, name: created.name, slug: created.slug };
-}
 
 /** SQL leg, exported for golden proof against real PG. */
 export async function provisionOrganizationSql(

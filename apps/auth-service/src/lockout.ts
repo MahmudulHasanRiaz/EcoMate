@@ -4,18 +4,16 @@
 // code not the inline comment): the 4th consecutive failed login attempt
 // sets lockoutUntil = now + 15 minutes, and a successful login resets
 // failedLoginAttempts to 0. This module implements the same rule against a
-// dedicated `login_lockout` table in the central auth DB (Prisma model
-// LoginLockout, see prisma/schema.prisma), keyed by lower-cased email.
+// dedicated `login_lockout` table in the central auth DB, keyed by
+// lower-cased email.
 //
 // It is intentionally separate from Better Auth's built-in rate limiter
 // (per-IP+path windows) and from the twoFactor plugin's own account lockout
 // (10 failed verifications / 15 min): those cap bursts, this one locks the
 // *account* after repeated wrong passwords, exactly like the tenant code.
-import type { PrismaClient } from './generated/prisma/index.js';
 import {
   deleteLoginLockout,
   findLoginLockout,
-  resolveServiceTableDeps,
   upsertLoginLockout,
   type ServiceTableDeps,
 } from './database/service-tables.js';
@@ -33,16 +31,11 @@ function normalizeEmail(email: string): string {
 }
 
 export async function checkLockout(
-  prisma: PrismaClient,
+  serviceTables: ServiceTableDeps,
   email: string,
-  serviceTables?: ServiceTableDeps,
 ): Promise<LockoutStatus> {
   const key = normalizeEmail(email);
-  // Closure auth.login-lockout (packet 33 D, flag OFF = exact Prisma).
-  const row = await findLoginLockout(
-    resolveServiceTableDeps(prisma, serviceTables),
-    key,
-  );
+  const row = await findLoginLockout(serviceTables, key);
   if (!row) return { locked: false, lockedUntil: null, failedAttempts: 0 };
   if (row.lockoutUntil && row.lockoutUntil.getTime() > Date.now()) {
     return {
@@ -66,12 +59,11 @@ export async function checkLockout(
  * not keep incrementing).
  */
 export async function recordFailedSignIn(
-  prisma: PrismaClient,
+  serviceTables: ServiceTableDeps,
   email: string,
   config: AuthServiceConfig,
-  serviceTables?: ServiceTableDeps,
 ): Promise<LockoutStatus> {
-  const deps = resolveServiceTableDeps(prisma, serviceTables);
+  const deps = serviceTables;
   const key = normalizeEmail(email);
   const max = config.lockout.maxFailedAttempts;
   const now = new Date();
@@ -115,13 +107,9 @@ export async function recordFailedSignIn(
 
 /** Clear the failure counter after a successful sign-in (tenant parity). */
 export async function clearLockout(
-  prisma: PrismaClient,
+  serviceTables: ServiceTableDeps,
   email: string,
-  serviceTables?: ServiceTableDeps,
 ): Promise<void> {
   const key = normalizeEmail(email);
-  await deleteLoginLockout(
-    resolveServiceTableDeps(prisma, serviceTables),
-    key,
-  );
+  await deleteLoginLockout(serviceTables, key);
 }

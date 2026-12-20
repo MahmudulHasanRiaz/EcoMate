@@ -1,46 +1,18 @@
-// Dual-path internal-route ops — packet 35 batch D, flags OFF.
-//
-// Reads ride the registered closure `auth.direct-reads` (packet 34 E):
-// internal user search, session list, membership(s), linked-account
-// id, user-id existence. OFF = the exact Prisma delegate calls the
-// handlers issued before; ON = parameterized Drizzle builder on the
-// scoped auth pool. Secret columns are never selected on either
-// path beyond today's shapes: session.token, account.password /
-// tokens and twoFactor.secret/backupCodes never leave the DB here
-// (account leg selects accountId only, session list the same
-// explicit column set as Prisma today).
-//
-// Writes are whole-op closures under the PROPOSED closure
-// `auth.internal-writes` (role-sync, user delete, MFA reset,
-// revoke-all, revoke-one). Registration is coordinator-owned
-// (flags.ts entry + env key + compose/.env.example/portainer
-// companions — listed in the batch report, not edited here): until
-// the key exists in AUTH_DRIZZLE_CLOSURES the guard below is false
-// and every write stays Prisma byte-identical, never a mint/flag
-// throw. Once registered + ON, each op is one tx (existence check
-// and mutation atomic; Prisma today is check-then-act across
-// separate delegates, and MFA reset is two non-atomic delegates —
-// the SQL form is strictly stronger, same observable result except
-// a concurrent delete between check and act now yields the 404
-// shape instead of a Prisma P2025 500). user.updatedAt is bound
-// explicitly (Prisma @updatedAt is client-side; no DB trigger).
-// The *Sql legs are exported for golden proof against real PG
-// before registration; production dispatch never reaches them
-// while unregistered.
+// Internal-route ops on the scoped Drizzle pool. Prisma removal:
+// dual-path dispatch + Prisma delegate legs deleted; the proven
+// SQL legs are the only path (live staging+prod before removal).
+// Secret columns are never selected beyond the established shapes:
+// session.token, account.password/tokens and twoFactor.secret /
+// backupCodes never leave the DB here. Writes are whole-op txs
+// (existence check and mutation atomic); user.updatedAt is bound
+// explicitly (no DB trigger). The *Sql legs stay exported for
+// golden proof against real PG.
 import { randomUUID } from 'node:crypto';
 import { and, asc, count, desc, eq, ilike, or } from 'drizzle-orm';
 import { account, member, organization, session, twoFactor, user } from './schema.js';
 import type { AuthDrizzleDb } from './auth-db.js';
 import { escapeIlikeEquals } from './direct-reads.js';
-import {
-  AUTH_DRIZZLE_CLOSURES,
-  useDrizzleAuthClosure,
-  type AuthDrizzleClosure,
-} from './flags.js';
 import type { ServiceTableDeps } from './service-tables.js';
-
-/** Proposed write closure; unregistered = Prisma (see header). */
-export const AUTH_INTERNAL_WRITES_CLOSURE = 'auth.internal-writes';
 
 export interface InternalSessionRow {
   id: string;
@@ -50,6 +22,7 @@ export interface InternalSessionRow {
   updatedAt: Date;
   expiresAt: Date;
 }
+
 
 /** Public-shape user fields the internal create/update ops return. */
 export interface InternalUserRow {
@@ -62,196 +35,27 @@ export interface InternalUserRow {
   createdAt: Date;
 }
 
-/** Structural Prisma surface (real PrismaClient satisfies this). */
-export interface InternalOpsPrisma {
-  user: {
-    findUnique(args: {
-      where: { id: string } | { email: string };
-      select?: { id: true };
-    }): Promise<InternalUserRow | { id: string } | null>;
-    create(args: {
-      data: {
-        id: string;
-        name: string;
-        email: string;
-        emailVerified: boolean;
-        role: string;
-      };
-    }): Promise<InternalUserRow>;
-    findMany(args: {
-      where: {
-        OR: [
-          { email: { contains: string; mode: 'insensitive' } },
-          { name: { contains: string; mode: 'insensitive' } },
-        ];
-      };
-      select: { id: true; name: true; email: true };
-      orderBy: { email: 'asc' };
-      take: number;
-    }): Promise<Array<{ id: string; name: string; email: string }>>;
-    update(args: {
-      where: { id: string };
-      data:
-        | { platformRole: string; role: string }
-        | { twoFactorEnabled: false }
-        | { name?: string; email?: string; emailVerified?: boolean };
-    }): Promise<InternalUserRow>;
-    delete(args: { where: { id: string } }): Promise<unknown>;
-  };
-  session: {
-    findMany(args: {
-      where: { userId: string };
-      orderBy: { createdAt: 'desc' };
-      select: {
-        id: true;
-        userAgent: true;
-        ipAddress: true;
-        createdAt: true;
-        updatedAt: true;
-        expiresAt: true;
-      };
-    }): Promise<InternalSessionRow[]>;
-    findFirst(args: {
-      where: { id: string; userId: string };
-      select: { id: true };
-    }): Promise<{ id: string } | null>;
-    delete(args: { where: { id: string } }): Promise<unknown>;
-    deleteMany(args: {
-      where: { userId: string };
-    }): Promise<{ count: number }>;
-  };
-  member: {
-    count(args: { where: { organizationId: string } }): Promise<number>;
-    findFirst(args: {
-      where: { organizationId: string; userId: string };
-      select?: { role: true };
-    }): Promise<{ id: string; role: string } | { role: string } | null>;
-    create(args: {
-      data: {
-        id: string;
-        organizationId: string;
-        userId: string;
-        role: string;
-        createdAt: Date;
-      };
-    }): Promise<unknown>;
-    update(args: {
-      where: { id: string };
-      data: { role: string };
-    }): Promise<unknown>;
-    deleteMany(args: {
-      where: { organizationId: string; userId: string };
-    }): Promise<{ count: number }>;
-    findMany(args: {
-      where: { organizationId: string };
-      select: { userId: true; role: true };
-      orderBy: { createdAt: 'asc' };
-    }): Promise<Array<{ userId: string; role: string }>>;
-  };
-  account: {
-    findFirst(args: {
-      where: { userId: string; providerId: string };
-      select?: { accountId: true };
-    }): Promise<{ id: string; accountId: string } | { accountId: string } | null>;
-    create(args: {
-      data: {
-        id: string;
-        accountId: string;
-        providerId: string;
-        userId: string;
-        password: string;
-      };
-    }): Promise<unknown>;
-    update(args: {
-      where: { id: string };
-      data: { password: string };
-    }): Promise<unknown>;
-  };
-  organization: {
-    findUnique(args: {
-      where: { id: string };
-      select: { id: true };
-    }): Promise<{ id: string } | null>;
-  };
-  $transaction<T>(
-    fn: (tx: {
-      user: InternalOpsPrisma['user'];
-      account: InternalOpsPrisma['account'];
-      member: InternalOpsPrisma['member'];
-    }) => Promise<T>,
-  ): Promise<T>;
-  twoFactor: {
-    deleteMany(args: {
-      where: { userId: string };
-    }): Promise<{ count: number }>;
-  };
-}
-
 export interface InternalOpsDeps {
-  prisma: InternalOpsPrisma;
-  authDb: AuthDrizzleDb | null;
-  env?: Record<string, string | undefined>;
+  authDb: AuthDrizzleDb;
 }
 
-/** Build internal-ops deps from the boot-snapshot service deps. */
 export function internalOpsDeps(
-  prisma: InternalOpsPrisma,
-  serviceTables?: ServiceTableDeps,
+  serviceTables: ServiceTableDeps,
 ): InternalOpsDeps {
-  return {
-    prisma,
-    authDb: serviceTables?.authDb ?? null,
-    env: serviceTables?.env,
-  };
+  return { authDb: serviceTables.authDb };
 }
 
-function readsDbOrNull(deps: InternalOpsDeps): AuthDrizzleDb | null {
-  if (!useDrizzleAuthClosure('auth.direct-reads', deps.env ?? process.env)) {
-    return null;
-  }
-  if (!deps.authDb) {
-    throw new Error(
-      'auth.direct-reads flag is ON but no AuthDrizzleDb was supplied; ' +
-        'refusing silent Prisma fallback',
-    );
-  }
-  return deps.authDb;
-}
 
-function writesDbOrNull(deps: InternalOpsDeps): AuthDrizzleDb | null {
-  const registered = (AUTH_DRIZZLE_CLOSURES as readonly string[]).includes(
-    AUTH_INTERNAL_WRITES_CLOSURE,
-  );
-  if (!registered) return null;
-  if (
-    !useDrizzleAuthClosure(
-      AUTH_INTERNAL_WRITES_CLOSURE as AuthDrizzleClosure,
-      deps.env ?? process.env,
-    )
-  ) {
-    return null;
-  }
-  if (!deps.authDb) {
-    throw new Error(
-      'auth.internal-writes flag is ON but no AuthDrizzleDb was supplied; ' +
-        'refusing silent Prisma fallback',
-    );
-  }
-  return deps.authDb;
-}
 
 // ---------------------------------------------------------------------------
-// Reads (auth.direct-reads)
+// Reads
 // ---------------------------------------------------------------------------
 
 export async function findUserIdById(
   deps: InternalOpsDeps,
   id: string,
 ): Promise<{ id: string } | null> {
-  const authDb = readsDbOrNull(deps);
-  if (!authDb) {
-    return deps.prisma.user.findUnique({ where: { id }, select: { id: true } });
-  }
+  const authDb = deps.authDb;
   return authDb.withDrizzle(async (db) => {
     const [row] = await db
       .select({ id: user.id })
@@ -267,23 +71,9 @@ export async function searchInternalUsers(
   q: string,
   limit: number,
 ): Promise<Array<{ id: string; name: string; email: string }>> {
-  const authDb = readsDbOrNull(deps);
-  if (!authDb) {
-    return deps.prisma.user.findMany({
-      where: {
-        OR: [
-          { email: { contains: q, mode: 'insensitive' } },
-          { name: { contains: q, mode: 'insensitive' } },
-        ],
-      },
-      select: { id: true, name: true, email: true },
-      orderBy: { email: 'asc' },
-      take: limit,
-    });
-  }
-  // Prisma contains-insensitive = ILIKE %q% with % _ \ escaped
-  // (equals-escaping, PLAN §4.6); email unique, so the email-ASC
-  // order is total on both paths.
+  const authDb = deps.authDb;
+  // Contains-insensitive = ILIKE %q% with % _ \ escaped;
+  // email unique, so email-ASC order is total.
   const pattern = `%${escapeIlikeEquals(q)}%`;
   return authDb.withDrizzle(async (db) =>
     db
@@ -299,23 +89,9 @@ export async function listUserSessions(
   deps: InternalOpsDeps,
   userId: string,
 ): Promise<InternalSessionRow[]> {
-  const authDb = readsDbOrNull(deps);
-  if (!authDb) {
-    return deps.prisma.session.findMany({
-      where: { userId },
-      orderBy: { createdAt: 'desc' },
-      select: {
-        id: true,
-        userAgent: true,
-        ipAddress: true,
-        createdAt: true,
-        updatedAt: true,
-        expiresAt: true,
-      },
-    });
-  }
-  // token column never selected (secret-strict, as Prisma today).
-  // createdAt DESC only: tie order unspecified on both paths.
+  const authDb = deps.authDb;
+  // token column never selected (secret-strict).
+  // createdAt DESC only: tie order unspecified.
   return authDb.withDrizzle(async (db) =>
     db
       .select({
@@ -337,13 +113,7 @@ export async function findMembershipRole(
   organizationId: string,
   userId: string,
 ): Promise<{ role: string } | null> {
-  const authDb = readsDbOrNull(deps);
-  if (!authDb) {
-    return deps.prisma.member.findFirst({
-      where: { organizationId, userId },
-      select: { role: true },
-    });
-  }
+  const authDb = deps.authDb;
   return authDb.withDrizzle(async (db) => {
     const [row] = await db
       .select({ role: member.role })
@@ -360,15 +130,8 @@ export async function listMemberships(
   deps: InternalOpsDeps,
   organizationId: string,
 ): Promise<Array<{ userId: string; role: string }>> {
-  const authDb = readsDbOrNull(deps);
-  if (!authDb) {
-    return deps.prisma.member.findMany({
-      where: { organizationId },
-      select: { userId: true, role: true },
-      orderBy: { createdAt: 'asc' },
-    });
-  }
-  // createdAt ASC only: tie order unspecified on both paths.
+  const authDb = deps.authDb;
+  // createdAt ASC only: tie order unspecified.
   return authDb.withDrizzle(async (db) =>
     db
       .select({ userId: member.userId, role: member.role })
@@ -383,13 +146,7 @@ export async function findAccountId(
   userId: string,
   providerId: string,
 ): Promise<{ accountId: string } | null> {
-  const authDb = readsDbOrNull(deps);
-  if (!authDb) {
-    return deps.prisma.account.findFirst({
-      where: { userId, providerId },
-      select: { accountId: true },
-    });
-  }
+  const authDb = deps.authDb;
   // accountId only: password/access/refresh/id tokens never selected.
   return authDb.withDrizzle(async (db) => {
     const [row] = await db
@@ -402,7 +159,7 @@ export async function findAccountId(
 }
 
 // ---------------------------------------------------------------------------
-// Writes (proposed auth.internal-writes; unregistered = Prisma)
+// Writes
 // ---------------------------------------------------------------------------
 
 export async function syncUserRoleSql(
@@ -428,18 +185,7 @@ export async function syncUserRole(
   platformRole: string,
   role: string,
 ): Promise<boolean> {
-  const authDb = writesDbOrNull(deps);
-  if (!authDb) {
-    const existing = await deps.prisma.user.findUnique({
-      where: { id: userId },
-    });
-    if (!existing) return false;
-    await deps.prisma.user.update({
-      where: { id: userId },
-      data: { platformRole, role },
-    });
-    return true;
-  }
+  const authDb = deps.authDb;
   return syncUserRoleSql(authDb, userId, platformRole, role);
 }
 
@@ -460,16 +206,7 @@ export async function deleteInternalUser(
   deps: InternalOpsDeps,
   userId: string,
 ): Promise<boolean> {
-  const authDb = writesDbOrNull(deps);
-  if (!authDb) {
-    const existing = await deps.prisma.user.findUnique({
-      where: { id: userId },
-      select: { id: true },
-    });
-    if (!existing) return false;
-    await deps.prisma.user.delete({ where: { id: userId } });
-    return true;
-  }
+  const authDb = deps.authDb;
   return deleteInternalUserSql(authDb, userId);
 }
 
@@ -503,20 +240,7 @@ export async function resetUserMfa(
   deps: InternalOpsDeps,
   userId: string,
 ): Promise<boolean> {
-  const authDb = writesDbOrNull(deps);
-  if (!authDb) {
-    const existing = await deps.prisma.user.findUnique({
-      where: { id: userId },
-      select: { id: true },
-    });
-    if (!existing) return false;
-    await deps.prisma.twoFactor.deleteMany({ where: { userId } });
-    await deps.prisma.user.update({
-      where: { id: userId },
-      data: { twoFactorEnabled: false },
-    });
-    return true;
-  }
+  const authDb = deps.authDb;
   return resetUserMfaSql(authDb, userId);
 }
 
@@ -546,18 +270,7 @@ export async function revokeAllUserSessions(
   deps: InternalOpsDeps,
   userId: string,
 ): Promise<number | null> {
-  const authDb = writesDbOrNull(deps);
-  if (!authDb) {
-    const existing = await deps.prisma.user.findUnique({
-      where: { id: userId },
-      select: { id: true },
-    });
-    if (!existing) return null;
-    const { count } = await deps.prisma.session.deleteMany({
-      where: { userId },
-    });
-    return count;
-  }
+  const authDb = deps.authDb;
   return revokeAllUserSessionsSql(authDb, userId);
 }
 
@@ -593,39 +306,19 @@ export async function revokeUserSession(
   userId: string,
   sessionId: string,
 ): Promise<RevokeSessionResult> {
-  const authDb = writesDbOrNull(deps);
-  if (!authDb) {
-    const existing = await deps.prisma.user.findUnique({
-      where: { id: userId },
-      select: { id: true },
-    });
-    if (!existing) return 'user_not_found';
-    const found = await deps.prisma.session.findFirst({
-      where: { id: sessionId, userId },
-      select: { id: true },
-    });
-    if (!found) return 'session_not_found';
-    await deps.prisma.session.delete({ where: { id: sessionId } });
-    return 'ok';
-  }
+  const authDb = deps.authDb;
   return revokeUserSessionSql(authDb, userId, sessionId);
 }
 
 // ---------------------------------------------------------------------------
-// Internal user create/update whole-ops (packet 36 batch D,
-// auth.internal-writes). The last 17 top-level delegates: org/member
-// pre-checks + user/account/member tx writes. OFF = exact Prisma
-// delegate calls/sequences the handlers issued (incl. hashPassword
-// invoked inside the tx at the same point). ON = pre-checks and
-// writes in ONE tx (strictly stronger; member-limit count and
-// email-clash check can no longer race the write), password hashed
-// BEFORE the tx (no CPU-heavy/external work inside), createdAt/
-// updatedAt bound explicitly (Prisma @default(now)/@updatedAt are
-// client-side; one shared `now` per op — Prisma stamps each row
-// separately within ~1ms, pinned). Unique violations normalise to
-// the email_exists result on both paths (Prisma P2002 / PG 23505
-// under DrizzleQueryError.cause; any unique, as today). Password
-// hashes are write-only here, never selected/returned.
+// Internal user create/update whole-ops: org/member pre-checks +
+// user/account/member writes in ONE tx (member-limit count and
+// email-clash check cannot race the write), password hashed BEFORE
+// the tx (no CPU-heavy/external work inside), createdAt/updatedAt
+// bound explicitly (one shared `now` per op). Unique violations
+// normalise to the email_exists result (PG 23505 under
+// DrizzleQueryError.cause; any unique). Password hashes are
+// write-only here, never selected/returned.
 // ---------------------------------------------------------------------------
 
 export interface CreateInternalUserInput {
@@ -669,7 +362,7 @@ export type UpdateInternalUserResult =
 function isUniqueViolation(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const code = (err as { code?: unknown }).code;
-  if (code === 'P2002' || code === '23505') return true;
+  if (code === '23505') return true;
   const cause = (err as { cause?: unknown }).cause;
   return (
     !!cause &&
@@ -684,9 +377,8 @@ export async function createInternalUser(
   deps: InternalOpsDeps,
   input: CreateInternalUserInput,
 ): Promise<CreateInternalUserResult> {
-  const authDb = writesDbOrNull(deps);
+  const authDb = deps.authDb;
   try {
-    if (!authDb) return await createInternalUserPrisma(deps.prisma, input);
     const passwordHash =
       input.password !== undefined
         ? await input.hashPassword(input.password)
@@ -698,59 +390,6 @@ export async function createInternalUser(
   }
 }
 
-async function createInternalUserPrisma(
-  prisma: InternalOpsPrisma,
-  input: CreateInternalUserInput,
-): Promise<CreateInternalUserResult> {
-  if (input.organizationId !== undefined) {
-    const org = await prisma.organization.findUnique({
-      where: { id: input.organizationId },
-      select: { id: true },
-    });
-    if (!org) return { kind: 'organization_not_found' };
-    const memberCount = await prisma.member.count({
-      where: { organizationId: input.organizationId },
-    });
-    if (memberCount >= input.membershipLimit) {
-      return { kind: 'organization_member_limit' };
-    }
-  }
-  const created = await prisma.$transaction(async (tx) => {
-    const createdUser = await tx.user.create({
-      data: {
-        id: randomUUID(),
-        name: input.name,
-        email: input.email,
-        emailVerified: input.emailVerified,
-        role: 'user',
-      },
-    });
-    if (input.password !== undefined) {
-      await tx.account.create({
-        data: {
-          id: `acc_${randomUUID()}`,
-          accountId: createdUser.id,
-          providerId: 'credential',
-          userId: createdUser.id,
-          password: await input.hashPassword(input.password),
-        },
-      });
-    }
-    if (input.organizationId !== undefined) {
-      await tx.member.create({
-        data: {
-          id: `mem_${randomUUID()}`,
-          organizationId: input.organizationId,
-          userId: createdUser.id,
-          role: input.orgRole as string,
-          createdAt: new Date(),
-        },
-      });
-    }
-    return createdUser;
-  });
-  return { kind: 'created', user: created };
-}
 
 /** SQL leg, exported for golden proof against real PG. */
 export async function createInternalUserSql(
@@ -827,9 +466,8 @@ export async function updateInternalUser(
   deps: InternalOpsDeps,
   input: UpdateInternalUserInput,
 ): Promise<UpdateInternalUserResult> {
-  const authDb = writesDbOrNull(deps);
+  const authDb = deps.authDb;
   try {
-    if (!authDb) return await updateInternalUserPrisma(deps.prisma, input);
     const passwordHash =
       input.password !== undefined
         ? await input.hashPassword(input.password)
@@ -848,101 +486,6 @@ export async function updateInternalUser(
   }
 }
 
-async function updateInternalUserPrisma(
-  prisma: InternalOpsPrisma,
-  input: UpdateInternalUserInput,
-): Promise<UpdateInternalUserResult> {
-  const existing = (await prisma.user.findUnique({
-    where: { id: input.userId },
-  })) as InternalUserRow | null;
-  if (!existing) return { kind: 'user_not_found' };
-  if (input.email && input.email !== existing.email) {
-    const clash = await prisma.user.findUnique({
-      where: { email: input.email },
-    });
-    if (clash) return { kind: 'email_exists' };
-  }
-  if (input.organizationId !== undefined) {
-    const org = await prisma.organization.findUnique({
-      where: { id: input.organizationId },
-      select: { id: true },
-    });
-    if (!org) return { kind: 'organization_not_found' };
-  }
-  const updated = await prisma.$transaction(async (tx) => {
-    const userData: { name?: string; email?: string; emailVerified?: boolean } =
-      {};
-    if (input.name !== undefined) userData.name = input.name;
-    if (input.email !== undefined) userData.email = input.email;
-    if (input.emailVerified !== undefined) {
-      userData.emailVerified = input.emailVerified;
-    }
-    const updatedUser =
-      Object.keys(userData).length > 0
-        ? await tx.user.update({ where: { id: input.userId }, data: userData })
-        : existing;
-    if (input.password !== undefined) {
-      const hashed = await input.hashPassword(input.password);
-      const existingAccount = (await tx.account.findFirst({
-        where: { userId: input.userId, providerId: 'credential' },
-      })) as { id: string } | null;
-      if (existingAccount) {
-        await tx.account.update({
-          where: { id: existingAccount.id },
-          data: { password: hashed },
-        });
-      } else {
-        await tx.account.create({
-          data: {
-            id: `acc_${randomUUID()}`,
-            accountId: input.userId,
-            providerId: 'credential',
-            userId: input.userId,
-            password: hashed,
-          },
-        });
-      }
-    }
-    if (input.organizationId !== undefined) {
-      const orgId = input.organizationId;
-      if (input.orgRole === null) {
-        await tx.member.deleteMany({
-          where: { organizationId: orgId, userId: input.userId },
-        });
-      } else {
-        const existingMember = (await tx.member.findFirst({
-          where: { organizationId: orgId, userId: input.userId },
-        })) as { id: string } | null;
-        if (existingMember) {
-          await tx.member.update({
-            where: { id: existingMember.id },
-            data: { role: input.orgRole as string },
-          });
-        } else {
-          const memberCount = await tx.member.count({
-            where: { organizationId: orgId },
-          });
-          if (memberCount >= input.membershipLimit) {
-            throw Object.assign(new Error('organization_member_limit'), {
-              code: MEMBER_LIMIT,
-            });
-          }
-          await tx.member.create({
-            data: {
-              id: `mem_${randomUUID()}`,
-              organizationId: orgId,
-              userId: input.userId,
-              role: input.orgRole as string,
-              createdAt: new Date(),
-            },
-          });
-        }
-      }
-    }
-    return updatedUser;
-  });
-  return { kind: 'updated', user: updated };
-}
 
 /** SQL leg, exported for golden proof against real PG. */
 export async function updateInternalUserSql(
@@ -1086,7 +629,7 @@ export async function updateInternalUserSql(
     );
   } catch (err) {
     // Member-limit throw inside the tx rolls back user/account
-    // writes (as Prisma $transaction does); surface as result kind.
+    // writes; surface as result kind.
     if (
       err &&
       typeof err === 'object' &&

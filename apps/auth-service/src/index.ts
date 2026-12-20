@@ -3,14 +3,13 @@
 import { loadConfig } from './config.js';
 import { createAuth } from './auth.js';
 import { createServer } from './server.js';
-import { closePrisma } from './prisma.js';
 import { handoffSweeper } from './impersonation-handoff.js';
 import { socialHandoffSweeper } from './social-handoff.js';
 import { logger } from './logger.js';
 
 const config = loadConfig();
-const { auth, prisma, registry, authDb, serviceTables } = await createAuth(config);
-const server = createServer({ auth, prisma, config, registry, serviceTables });
+const { auth, registry, authDb, serviceTables } = await createAuth(config);
+const server = createServer({ auth, config, registry, serviceTables });
 
 // Prime the tenant-registry snapshot at boot (best-effort): a newly
 // verified custom domain is usable within one refresh interval, but
@@ -24,12 +23,12 @@ if (registry) {
 // (design §4.2). Sweep once at boot (after the DB is up) and daily after.
 // Social handoff rows share the same retention (plan §4.2 step 8).
 const sweepOnce = (): void => {
-  void handoffSweeper(prisma, serviceTables).catch((err: unknown) => {
+  void handoffSweeper(serviceTables).catch((err: unknown) => {
     logger.warn('auth.impersonation.sweep_failed', {
       error: err instanceof Error ? err.message : String(err),
     });
   });
-  void socialHandoffSweeper(prisma, serviceTables).catch((err: unknown) => {
+  void socialHandoffSweeper(serviceTables).catch((err: unknown) => {
     logger.warn('auth.social_handoff.sweep_failed', {
       error: err instanceof Error ? err.message : String(err),
     });
@@ -52,9 +51,8 @@ server.listen(config.port, config.host, () => {
 function shutdown(signal: string): void {
   logger.info('auth-service.shutdown', { signal });
   server.close(() => {
-    // authDb is null while every Drizzle closure flag is OFF; close()
-    // is a no-op if its lazy pool was never created.
-    void Promise.allSettled([closePrisma(), authDb?.close()]).finally(() =>
+    // close() is a no-op if the lazy pool was never created.
+    void Promise.allSettled([authDb.close()]).finally(() =>
       process.exit(0),
     );
   });

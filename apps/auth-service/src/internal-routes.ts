@@ -21,7 +21,6 @@
 // tenant backend call these on the internal URL (auth:4200).
 import { timingSafeEqual } from 'node:crypto';
 import { hashPassword } from 'better-auth/crypto';
-import type { PrismaClient } from './generated/prisma/index.js';
 import type { AuthServiceConfig } from './config.js';
 import { logger } from './logger.js';
 import { isDirectInternalPeer } from './internal-peer.js';
@@ -118,11 +117,11 @@ function checkInternalSecret(
  * Role sync (design §1 + §6.10 Phase 4): platform-api calls this whenever
  * a console operator's platformRole changes, so BA `user.role` stays in
  * sync with the console matrix. Sets BOTH platformRole and the derived
- * BA role (direct Prisma write — the databaseHooks stripping only applies
+ * BA role (direct DB write — the databaseHooks stripping only applies
  * to BA client writes, not to this service-owned route).
  */
 export async function handleRoleSync(
-  deps: { prisma: PrismaClient; config: AuthServiceConfig; serviceTables?: ServiceTableDeps },
+  deps: { config: AuthServiceConfig; serviceTables: ServiceTableDeps },
   req: InternalRouteRequest,
 ): Promise<InternalRouteResult> {
   const denied = checkInternalSecret(deps.config, req);
@@ -139,11 +138,8 @@ export async function handleRoleSync(
     return { status: 400, json: { error: 'invalid_platformRole' } };
   }
   const role = platformRoleToBaRole(platformRole);
-  // Packet35-D dual-path: reads/writes via internal-ops (flag OFF =
-  // exact Prisma delegates; write leg guarded until the proposed
-  // auth.internal-writes closure is registered).
   const synced = await syncUserRole(
-    internalOpsDeps(deps.prisma, deps.serviceTables),
+    internalOpsDeps(deps.serviceTables),
     userId,
     platformRole,
     role,
@@ -167,7 +163,7 @@ export async function handleRoleSync(
  * never runs on this path, so the check lives here.
  */
 export async function handleProvisionOrganization(
-  deps: { prisma: PrismaClient; config: AuthServiceConfig; serviceTables?: ServiceTableDeps },
+  deps: { config: AuthServiceConfig; serviceTables: ServiceTableDeps },
   req: InternalRouteRequest,
 ): Promise<InternalRouteResult> {
   const denied = checkInternalSecret(deps.config, req);
@@ -191,14 +187,13 @@ export async function handleProvisionOrganization(
   }
   try {
     const org = await provisionOrganization(
-      deps.prisma,
+      deps.serviceTables,
       { userId, name, slug, organizationId: typeof organizationId === 'string' && organizationId ? organizationId : undefined },
       {
         platformApiUrl: deps.config.platformApiUrl,
         internalSecret: deps.config.internalServiceSecret,
         fallback: deps.config.organizationLimit,
       },
-      deps.serviceTables,
     );
     logger.audit('auth.organization.provisioned', {
       requestId: req.requestId,
@@ -233,13 +228,13 @@ export async function handleProvisionOrganization(
 // ---------------------------------------------------------------------------
 //
 // The tenant backend's users/employees/customer-linking services used to
-// write tenant-DB `better_auth_users`/`better_auth_accounts` rows directly
-// (baPrisma). After the cutover those rows live here, in `ecomate_auth`,
+// write tenant-DB `better_auth_users`/`better_auth_accounts` rows directly.
+// After the cutover those rows live here, in `ecomate_auth`,
 // and the backend must never touch this database directly — it calls these
 // internal endpoints instead (same secret + audit conventions as
 // role-sync/provision above).
 //
-// Why adapter-level Prisma, not `auth.api.signUpEmail`: signUpEmail mints a
+// Why direct DB writes, not `auth.api.signUpEmail`: signUpEmail mints a
 // live session for the new user and sends the verification email — both
 // wrong for an admin-created user (the operator never sees that session;
 // no verification mail is wanted at create time). The provision endpoint
@@ -263,9 +258,8 @@ export const TENANT_ORG_ROLES = [
 ] as const;
 
 type InternalUserDeps = {
-  prisma: PrismaClient;
   config: AuthServiceConfig;
-  serviceTables?: ServiceTableDeps;
+  serviceTables: ServiceTableDeps;
 };
 
 function publicUserShape(u: {
@@ -330,11 +324,10 @@ export async function handleCreateInternalUser(
     return { status: 400, json: { error: 'invalid_user_body' } };
   }
   try {
-    // Packet 36 D whole-op dual-path (auth.internal-writes, OFF =
-    // exact Prisma). emailVerified default TRUE (D7): trusted
+    // Whole-op in internal-ops. emailVerified default TRUE (D7): trusted
     // admin/backend-created account; explicit false honoured.
     const result = await createInternalUser(
-      internalOpsDeps(deps.prisma, deps.serviceTables),
+      internalOpsDeps(deps.serviceTables),
       {
         name: (name as string).trim(),
         email,
@@ -401,7 +394,7 @@ export async function handleGetInternalUserById(
     return { status: 400, json: { error: 'userId_required' } };
   }
   const user = await findUserById(
-    directReadDeps(deps.prisma, deps.serviceTables),
+    directReadDeps(deps.serviceTables),
     userId,
   );
   if (!user) {
@@ -426,7 +419,7 @@ export async function handleGetInternalUserByEmail(
     return { status: 400, json: { error: 'email_required' } };
   }
   const user = await findUserByEmail(
-    directReadDeps(deps.prisma, deps.serviceTables),
+    directReadDeps(deps.serviceTables),
     email,
   );
   if (!user) {
@@ -458,7 +451,7 @@ export async function handleSearchInternalUsers(
     ? Math.min(20, Math.max(1, Math.floor(rawLimit)))
     : 20;
   const users = await searchInternalUsers(
-    internalOpsDeps(deps.prisma, deps.serviceTables),
+    internalOpsDeps(deps.serviceTables),
     q,
     limit,
   );
@@ -511,10 +504,9 @@ export async function handleUpdateInternalUser(
     return { status: 400, json: { error: 'invalid_user_body' } };
   }
   try {
-    // Packet 36 D whole-op dual-path (auth.internal-writes, OFF =
-    // exact Prisma pre-checks + tx sequence).
+    // Whole-op in internal-ops (pre-checks + tx).
     const result = await updateInternalUser(
-      internalOpsDeps(deps.prisma, deps.serviceTables),
+      internalOpsDeps(deps.serviceTables),
       {
         userId,
         name: name === undefined ? undefined : (name as string).trim(),
@@ -584,7 +576,7 @@ export async function handleDeleteInternalUser(
     return { status: 400, json: { error: 'userId_required' } };
   }
   const deleted = await deleteInternalUser(
-    internalOpsDeps(deps.prisma, deps.serviceTables),
+    internalOpsDeps(deps.serviceTables),
     userId,
   );
   if (!deleted) {
@@ -627,7 +619,7 @@ export async function handleResetUserMfa(
     return { status: 400, json: { error: 'userId_required' } };
   }
   const reset = await resetUserMfa(
-    internalOpsDeps(deps.prisma, deps.serviceTables),
+    internalOpsDeps(deps.serviceTables),
     userId,
   );
   if (!reset) {
@@ -659,7 +651,7 @@ export async function handleRevokeAllUserSessions(
     return { status: 400, json: { error: 'userId_required' } };
   }
   const count = await revokeAllUserSessions(
-    internalOpsDeps(deps.prisma, deps.serviceTables),
+    internalOpsDeps(deps.serviceTables),
     userId,
   );
   if (count === null) {
@@ -695,7 +687,7 @@ export async function handleListUserSessions(
   if (!userId) {
     return { status: 400, json: { error: 'userId_required' } };
   }
-  const ops = internalOpsDeps(deps.prisma, deps.serviceTables);
+  const ops = internalOpsDeps(deps.serviceTables);
   const existing = await findUserIdById(ops, userId);
   if (!existing) {
     return { status: 404, json: { error: 'user_not_found' } };
@@ -740,7 +732,7 @@ export async function handleRevokeUserSession(
     return { status: 400, json: { error: 'sessionId_required' } };
   }
   const revoked = await revokeUserSession(
-    internalOpsDeps(deps.prisma, deps.serviceTables),
+    internalOpsDeps(deps.serviceTables),
     userId,
     sessionId,
   );
@@ -767,7 +759,7 @@ export async function handleRevokeUserSession(
  * returns every member of the tenant on each cold-cache check.
  */
 export async function handleGetMembership(
-  deps: { prisma: PrismaClient; config: AuthServiceConfig; serviceTables?: ServiceTableDeps },
+  deps: { config: AuthServiceConfig; serviceTables: ServiceTableDeps },
   req: InternalRouteRequest,
 ): Promise<InternalRouteResult> {
   const denied = checkInternalSecret(deps.config, req);
@@ -778,7 +770,7 @@ export async function handleGetMembership(
     return { status: 400, json: { error: 'organizationId_and_userId_required' } };
   }
   const member = await findMembershipRole(
-    internalOpsDeps(deps.prisma, deps.serviceTables),
+    internalOpsDeps(deps.serviceTables),
     organizationId,
     userId,
   );
@@ -794,7 +786,7 @@ export async function handleGetMembership(
  * (an org id that never existed has no members — not an error).
  */
 export async function handleListMemberships(
-  deps: { prisma: PrismaClient; config: AuthServiceConfig; serviceTables?: ServiceTableDeps },
+  deps: { config: AuthServiceConfig; serviceTables: ServiceTableDeps },
   req: InternalRouteRequest,
 ): Promise<InternalRouteResult> {
   const denied = checkInternalSecret(deps.config, req);
@@ -804,7 +796,7 @@ export async function handleListMemberships(
     return { status: 400, json: { error: 'organizationId_required' } };
   }
   const members = await listMemberships(
-    internalOpsDeps(deps.prisma, deps.serviceTables),
+    internalOpsDeps(deps.serviceTables),
     organizationId,
   );
   return { status: 200, json: { members } };
@@ -819,7 +811,7 @@ export async function handleListMemberships(
  * for that provider (not an error — most users have none).
  */
 export async function handleGetUserAccount(
-  deps: { prisma: PrismaClient; config: AuthServiceConfig; serviceTables?: ServiceTableDeps },
+  deps: { config: AuthServiceConfig; serviceTables: ServiceTableDeps },
   req: InternalRouteRequest,
 ): Promise<InternalRouteResult> {
   const denied = checkInternalSecret(deps.config, req);
@@ -830,7 +822,7 @@ export async function handleGetUserAccount(
     return { status: 400, json: { error: 'userId_and_providerId_required' } };
   }
   const account = await findAccountId(
-    internalOpsDeps(deps.prisma, deps.serviceTables),
+    internalOpsDeps(deps.serviceTables),
     userId,
     providerId,
   );

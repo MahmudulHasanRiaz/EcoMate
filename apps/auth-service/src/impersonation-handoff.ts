@@ -18,14 +18,12 @@ import { createAuthEndpoint } from '@better-auth/core/api';
 import { symmetricDecrypt, symmetricEncrypt } from 'better-auth/crypto';
 import { setSessionCookie } from 'better-auth/cookies';
 import type { BetterAuthPlugin } from 'better-auth';
-import type { PrismaClient } from './generated/prisma/index.js';
 import type { AuthServiceConfig } from './config.js';
 import type { TenantRegistry } from './tenant-registry.js';
 import { logger } from './logger.js';
 import { forwardedClientIp, trustedProxyRanges } from './client-ip.js';
 import {
   claimImpersonationHandoff,
-  resolveServiceTableDeps,
   sweepImpersonationHandoffs,
   type ServiceTableDeps,
 } from './database/service-tables.js';
@@ -84,15 +82,10 @@ export async function decryptAdminSessionToken(
 
 /** Daily sweeper: retain handoff rows 30 days for audit, then purge. */
 export async function handoffSweeper(
-  prisma: PrismaClient,
-  serviceTables?: ServiceTableDeps,
+  serviceTables: ServiceTableDeps,
 ): Promise<{ deleted: number }> {
   const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-  // Closure auth.impersonation-handoff (packet 33 D, OFF = exact Prisma).
-  const deleted = await sweepImpersonationHandoffs(
-    resolveServiceTableDeps(prisma, serviceTables),
-    cutoff,
-  );
+  const deleted = await sweepImpersonationHandoffs(serviceTables, cutoff);
   if (deleted > 0) {
     logger.info('auth.impersonation.swept', { deleted });
   }
@@ -103,7 +96,6 @@ const TOKEN_FORMAT = /^[0-9a-f]{64}$/i;
 const FAIL_REDIRECT = '/admin/sign-in?error=impersonation_failed';
 
 export interface HandoffPluginDeps {
-  prisma: PrismaClient;
   config: AuthServiceConfig;
   /**
    * Live platform tenant registry (Phase 3, survey §16.4). Null when
@@ -113,15 +105,13 @@ export interface HandoffPluginDeps {
    * registered host OF THIS ORG, anything else fails closed.
    */
   registry?: TenantRegistry | null;
-  /** Boot-snapshot service-table deps (packet 33 D); absent = Prisma. */
-  serviceTables?: ServiceTableDeps;
+  serviceTables: ServiceTableDeps;
 }
 
 export function createImpersonationHandoffPlugin(
   deps: HandoffPluginDeps,
 ): BetterAuthPlugin {
-  const { prisma, config, registry } = deps;
-  const serviceTables = resolveServiceTableDeps(prisma, deps.serviceTables);
+  const { config, registry, serviceTables } = deps;
 
   const consume = createAuthEndpoint(
     '/impersonation/consume',
@@ -204,7 +194,7 @@ export function createImpersonationHandoffPlugin(
       }
 
       // 4. Target is still an `owner` member of the org.
-      const ownerMember = await findMember(directReadDeps(prisma, serviceTables), {
+      const ownerMember = await findMember(directReadDeps(serviceTables), {
         organizationId: row.organizationId,
         userId: row.targetUserId,
         role: 'owner',
@@ -265,7 +255,7 @@ export function createImpersonationHandoffPlugin(
       if (suffix && bareHost.endsWith(suffix)) {
         const slug = bareHost.slice(0, -suffix.length);
         const org = await findOrganizationById(
-          directReadDeps(prisma, serviceTables),
+          directReadDeps(serviceTables),
           row.organizationId,
         );
         if (!org || org.slug !== slug) {

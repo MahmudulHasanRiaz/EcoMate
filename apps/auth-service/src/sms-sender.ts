@@ -36,7 +36,6 @@
 // audit/server logs carry too.
 import { randomUUID } from 'node:crypto';
 import type { AuthServiceConfig } from './config.js';
-import type { PrismaClient } from './generated/prisma/index.js';
 import { logger } from './logger.js';
 import type { TenantRegistry } from './tenant-registry.js';
 import type { ServiceTableDeps } from './database/service-tables.js';
@@ -96,14 +95,12 @@ export interface SmsSender {
 
 export function createSmsSender(deps: {
   config: AuthServiceConfig;
-  prisma: PrismaClient;
   registry: TenantRegistry | null;
   fetchFn?: typeof fetch;
-  /** Boot-snapshot deps (packet 34 E direct-reads); absent = Prisma. */
-  serviceTables?: ServiceTableDeps;
+  serviceTables: ServiceTableDeps;
 }): SmsSender {
-  const { config, prisma, registry } = deps;
-  const reads = directReadDeps(prisma, deps.serviceTables);
+  const { config, registry } = deps;
+  const reads = directReadDeps(deps.serviceTables);
   const fetchFn = deps.fetchFn ?? fetch;
 
   return {

@@ -12,7 +12,6 @@
 //   2. Fallback: env AUTH_ORG_LIMIT (default 5, D12).
 // The resolved value is clamped to [1, 1000] — a 0/negative setting must
 // never block all org creation.
-import type { PrismaClient } from './generated/prisma/index.js';
 import { logger } from './logger.js';
 import {
   countUserOrganizationsOp,
@@ -110,24 +109,21 @@ export async function resolveOrganizationLimit(
   }
 }
 
-/** Count the organizations a user belongs to (member rows for the user).
- * Packet 36 D: dual-path closure `auth.org-limits`, OFF = exact Prisma. */
+/** Count the organizations a user belongs to (member rows). */
 export async function countUserOrganizations(
-  prisma: PrismaClient,
+  serviceTables: ServiceTableDeps,
   userId: string,
-  serviceTables?: ServiceTableDeps,
 ): Promise<number> {
-  return countUserOrganizationsOp(orgOpsDeps(prisma, serviceTables), userId);
+  return countUserOrganizationsOp(orgOpsDeps(serviceTables), userId);
 }
 
 export async function isOrganizationLimitReached(
-  prisma: PrismaClient,
+  serviceTables: ServiceTableDeps,
   userId: string,
   opts: OrgLimitResolverOptions = {},
-  serviceTables?: ServiceTableDeps,
 ): Promise<boolean> {
   const limit = await resolveOrganizationLimit(opts);
-  const count = await countUserOrganizations(prisma, userId, serviceTables);
+  const count = await countUserOrganizations(serviceTables, userId);
   return count >= limit;
 }
 
@@ -138,18 +134,17 @@ export async function isOrganizationLimitReached(
  * when the awaited return is truthy).
  */
 export function makeOrganizationLimitChecker(
-  prisma: PrismaClient | null | undefined,
+  serviceTables: ServiceTableDeps | null | undefined,
   opts: OrgLimitResolverOptions = {},
-  serviceTables?: ServiceTableDeps,
 ): (user: { id: string }) => Promise<boolean> {
   return async (user) => {
-    if (!prisma) {
+    if (!serviceTables) {
       // No database handle (schema-generation context only — this function
       // never runs there). Fail closed rather than allow unbounded creates.
-      logger.warn('auth.org_limit.no_prisma', { userId: user.id });
+      logger.warn('auth.org_limit.no_db', { userId: user.id });
       return true;
     }
-    return isOrganizationLimitReached(prisma, user.id, opts, serviceTables);
+    return isOrganizationLimitReached(serviceTables, user.id, opts);
   };
 }
 
@@ -177,19 +172,17 @@ export interface ProvisionOrganizationInput {
  * session → 401; with a session → 403 under
  * `allowUserToCreateOrganization: false`). The org limit is enforced here
  * with the SAME module as the plugin function form, since the adapter
- * path skips the plugin entirely.
- * Packet 36 D: whole-op dual-path in database/org-ops.ts (closure
- * `auth.org-limits`, OFF = exact Prisma sequence incl. idempotent
- * repair of the exact tenant org and slug-conflict rules).
+ * path skips the plugin entirely. Whole-op in database/org-ops.ts
+ * (incl. idempotent repair of the exact tenant org and
+ * slug-conflict rules).
  */
 export async function provisionOrganization(
-  prisma: PrismaClient,
+  serviceTables: ServiceTableDeps,
   input: ProvisionOrganizationInput,
   opts: OrgLimitResolverOptions = {},
-  serviceTables?: ServiceTableDeps,
 ): Promise<{ id: string; name: string; slug: string }> {
   return provisionOrganizationOp(
-    orgOpsDeps(prisma, serviceTables),
+    orgOpsDeps(serviceTables),
     input,
     () => resolveOrganizationLimit(opts),
     () => new OrgLimitError(),

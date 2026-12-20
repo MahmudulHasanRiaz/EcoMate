@@ -1,25 +1,23 @@
-// Hand-written Drizzle schema for the central auth DB (`ecomate_auth`)
-// — packet 27 batch C, flag-OFF prep. NOT a DDL owner: Prisma still
-// owns DDL for these tables (DEC-18 fallback); nothing here generates
-// or applies a migration. This is a typed map over the live tables.
+// Hand-written Drizzle schema for the central auth DB (`ecomate_auth`).
+// Prisma removal: this typed map over the live tables is the schema
+// source in code; nothing here generates or applies a migration
+// (DDL/migration ownership after removal is coordinator-owned).
 //
 // Why hand-written (AUTH-SPIKE-B): the Relations-v1 adapter entry has
 // no schema generation, the relations-v2 generator emits Drizzle-1.0
 // API invalid on the 0.45.4 pin, and generator defaults snake_case
-// every name. Live physical names are Prisma `@@map` table names
+// every name. Live physical names are the historical table names
 // (incl. quoted camelCase "organizationRole" / "twoFactor" and the
 // snake_case service tables) with quoted camelCase columns (no @map).
 // Never rename live tables/columns to suit the adapter.
 //
-// Source of truth checked 2026-12-17: prisma/schema.prisma (12 models:
-// 9 Better Auth + 3 service-owned) and prisma/migrations/* (5 files).
-// Column order follows the Prisma model scalar order so a mapped row's
-// key order matches a Prisma row; physical append order differs for
+// 12 tables: 9 Better Auth + 3 service-owned. Column order follows
+// the established row shape; physical append order differs for
 // user (phone/admin fields) and session (impersonatedBy) — irrelevant
 // to row shape.
 //
 // Timestamps: live columns are TIMESTAMP(3) WITHOUT time zone, wall
-// time stored as UTC (Prisma reads them as UTC). Every timestamp is
+// time stored as UTC. Every timestamp is
 // pinned { precision: 3 } (generator default 6 would catalog-diff on
 // every column — AUTH-SPIKE-C diff 2), date mode, withTimezone false.
 // No timestamp column declares a Drizzle default: several live columns
@@ -31,8 +29,8 @@
 // as known-intentional, not "fix" them by adding defaults here.
 // Non-time defaults (booleans, counters, role/status) mirror the DDL.
 //
-// updatedAt has no DB trigger (Prisma @updatedAt is client-side; BA
-// advances it through the adapter). Service-table closures set it
+// updatedAt has no DB trigger (BA advances it through the adapter).
+// Service-table closures set it
 // explicitly. Trigger decision (DEC-5/6/7) is still owed — see report.
 import { relations } from 'drizzle-orm';
 import {
@@ -207,12 +205,10 @@ export const member = pgTable(
   (table) => [
     index('member_organizationId_idx').on(table.organizationId),
     index('member_userId_idx').on(table.userId),
-    // DRIFT (packet 27C): prisma/schema.prisma declares
-    // @@index([organizationId, userId]) but no migration creates
+    // DRIFT (packet 27C): a composite (organizationId, userId)
+    // index was once declared but no migration creates
     // member_organizationId_userId_idx. This map follows the live
-    // migration DDL; staging catalog diff must confirm, and the
-    // Prisma-side drift is owed a decision (add migration or drop
-    // the @@index) before DDL ownership moves.
+    // migration DDL; catalog diff must confirm before DDL changes.
     foreignKey({
       name: 'member_organizationId_fkey',
       columns: [table.organizationId],
@@ -288,8 +284,8 @@ export const twoFactor = pgTable(
 
 // ---------------------------------------------------------------------------
 // Service-owned tables (3) — not Better Auth models. PK ids are
-// Prisma @default(uuid()) client-side; closures supply randomUUID()
-// explicitly, same as Prisma does today. No FKs live (user/org ids are
+// client-side; closures supply randomUUID() explicitly. No FKs live
+// (user/org ids are
 // plain text by design — handoffs must survive user/org deletion for
 // audit retention).
 // ---------------------------------------------------------------------------

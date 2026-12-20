@@ -8,8 +8,7 @@
 //
 // This module is split as buildAuthOptions(deps) so the schema generator
 // (`npx auth generate`) can reuse the exact options with a scratch adapter
-// without importing the production Prisma client (see prisma/README note in
-// the service README).
+// without a production DB connection.
 //
 // OAuth settings convergence (roadmap 2026-12-05): the platform OAuth
 // settings are resolved at boot WITH bounded retry/backoff, and a
@@ -22,17 +21,10 @@
 // lifetime and every swap is invisible to callers.
 import { betterAuth } from 'better-auth';
 import { buildAuthOptions } from './auth-options.js';
-import { selectAuthDatabaseAdapter } from './database/adapter-seam.js';
 import { AuthDrizzleDb } from './database/auth-db.js';
-import {
-  AUTH_DRIZZLE_CLOSURES,
-  readAuthDrizzleFlags,
-  snapshotAuthDrizzleEnv,
-} from './database/flags.js';
 import type { ServiceTableDeps } from './database/service-tables.js';
 import { logger } from './logger.js';
 import type { AuthServiceConfig } from './config.js';
-import { getPrisma } from './prisma.js';
 import { createMailer } from './mailer.js';
 import { createSmsSender } from './sms-sender.js';
 import { createTenantRegistry } from './tenant-registry.js';
@@ -50,18 +42,16 @@ type AuthInstance = ReturnType<typeof betterAuth>;
 
 export async function createAuth(config: AuthServiceConfig): Promise<{
   auth: AuthInstance;
-  prisma: ReturnType<typeof getPrisma>;
   mailer: ReturnType<typeof createMailer>;
   smsSender: ReturnType<typeof createSmsSender>;
   config: AuthServiceConfig;
   registry: ReturnType<typeof createTenantRegistry>;
   oauthRefresher: OAuthSettingsRefresher;
-  /** Scoped Drizzle pool facade; null while every closure flag is OFF. */
-  authDb: AuthDrizzleDb | null;
-  /** Boot-snapshot deps for the service-table closures (packet 33 D). */
+  /** Scoped Drizzle pool facade (the only database path). */
+  authDb: AuthDrizzleDb;
+  /** DB deps threaded to server/plugins/ops. */
   serviceTables: ServiceTableDeps;
 }> {
-  const prisma = getPrisma(config);
   const mailer = createMailer(config);
   // Live platform tenant registry (Phase 3): null when the platform-api
   // is not reachable from this service — trustedOrigins and the consume
@@ -95,66 +85,34 @@ export async function createAuth(config: AuthServiceConfig): Promise<{
     },
   );
 
-  // Drizzle dual-path (packet 32 batch C closure `auth.adapter`;
-  // packet 33 batch D service-table closures auth.social-handoff /
-  // auth.impersonation-handoff / auth.login-lockout; every flag OFF
-  // by default): flags are snapshotted ONCE per process into a
-  // frozen env so OAuth-refresher rebuilds can never split BA ops
-  // or service-table writes across paths; flipping is env change +
-  // restart (rollback = flag off + restart, same tables/rows/ids,
-  // sessions survive — staging proof owed before any production
-  // flip, DEC-4/DEC-18).
-  // All OFF: authDb stays null, the seam returns the exact Prisma
-  // adapter, service closures issue the exact Prisma delegates,
-  // and no Drizzle pool is created (0 new connections). Any closure
-  // ON: AuthDrizzleDb is constructed here but its pool stays lazy
-  // until first query; closures left OFF stay on Prisma, so each
-  // flips/rolls back alone. Remaining direct Prisma delegates are
-  // unaffected either way.
-  const drizzleFlags = readAuthDrizzleFlags();
-  const drizzleAdapterOn = drizzleFlags.closures['auth.adapter'];
-  const anyDrizzleOn = AUTH_DRIZZLE_CLOSURES.some(
-    (name) => drizzleFlags.closures[name],
-  );
-  const drizzleEnv = snapshotAuthDrizzleEnv(drizzleFlags);
-  const authDb = anyDrizzleOn
-    ? new AuthDrizzleDb({
-        connectionString: config.authDbUrl,
-        // Frozen master flag + the operator's pool ceiling, read
-        // once here; later env mutation cannot re-gate the pool.
-        env: {
-          ...drizzleEnv,
-          ...(process.env.AUTH_DRIZZLE_POOL_MAX
-            ? { AUTH_DRIZZLE_POOL_MAX: process.env.AUTH_DRIZZLE_POOL_MAX }
-            : {}),
-        },
-      })
-    : null;
-  const serviceTables: ServiceTableDeps = {
-    prisma,
-    authDb,
-    env: drizzleEnv,
-  };
-  // Phone-OTP SMS sender: created after the flag snapshot so its
-  // user/member gate reads ride closure auth.direct-reads (packet 34 E).
-  const smsSender = createSmsSender({ config, prisma, registry, serviceTables });
-  logger.info('auth.database.adapter', {
-    adapter: drizzleAdapterOn ? 'drizzle' : 'prisma',
-    closures: drizzleFlags.closures,
+  // Drizzle is the only database path (Prisma removal; the Drizzle
+  // adapter + closures were live staging+prod before removal, so no
+  // flag snapshot or fallback remains). AuthDrizzleDb's pool is lazy:
+  // constructed here, first connection on first query. The same
+  // instance serves the BA adapter and every service-table /
+  // direct-read / internal / org op, so OAuth-refresher rebuilds can
+  // never split writes across pools.
+  const authDb = new AuthDrizzleDb({
+    connectionString: config.authDbUrl,
+    env: {
+      ...(process.env.AUTH_DRIZZLE_POOL_MAX
+        ? { AUTH_DRIZZLE_POOL_MAX: process.env.AUTH_DRIZZLE_POOL_MAX }
+        : {}),
+    },
   });
+  const serviceTables: ServiceTableDeps = { authDb };
+  // Phone-OTP SMS sender: its user/member gate reads ride the same
+  // scoped pool via direct-reads.
+  const smsSender = createSmsSender({ config, registry, serviceTables });
+  logger.info('auth.database.adapter', { adapter: 'drizzle' });
 
   const buildInstance = (socialResolved: OAuthSettingsResolved) =>
     betterAuth(
       buildAuthOptions({
         config: { ...config, social: socialResolved },
-        database: selectAuthDatabaseAdapter({
-          prisma,
-          authDb,
-          env: drizzleEnv,
-        }),
+        database: authDb.createBetterAuthAdapter(),
         mailer,
         smsSender,
-        prisma,
         registry,
         serviceTables,
       }),
@@ -190,5 +148,5 @@ export async function createAuth(config: AuthServiceConfig): Promise<{
     initialSocial: social,
   });
 
-  return { auth, prisma, mailer, smsSender, config, registry, oauthRefresher, authDb, serviceTables };
+  return { auth, mailer, smsSender, config, registry, oauthRefresher, authDb, serviceTables };
 }

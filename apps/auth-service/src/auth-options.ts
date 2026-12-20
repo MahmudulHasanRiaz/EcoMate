@@ -1,7 +1,6 @@
-// Better Auth options builder - pure: no Prisma client import, no env reads.
+// Better Auth options builder - pure: no DB client import, no env reads.
 // Split out of src/auth.ts so `npx auth generate` can load these exact
-// options with a scratch adapter (memory) without importing the production
-// Prisma client (which does not exist until `prisma generate` runs).
+// options with a scratch adapter (memory) without a production DB.
 // The schema this produces is therefore the schema the service boots with.
 import { randomBytes } from 'node:crypto';
 import type { BetterAuthOptions } from 'better-auth';
@@ -27,7 +26,6 @@ import bcrypt from 'bcryptjs';
 import type { AuthServiceConfig } from './config.js';
 import type { Mailer } from './mailer.js';
 import type { SmsSender } from './sms-sender.js';
-import type { PrismaClient } from './generated/prisma/index.js';
 import {
   makeOrganizationLimitChecker,
 } from './org-limits.js';
@@ -94,10 +92,6 @@ export function buildAuthOptions(deps: {
    * OTP codes are issued but no SMS is ever sent.
    */
   smsSender?: SmsSender | null;
-  /** Prisma client for org-limit counting + handoff rows. Undefined only
-   * in the schema-generation context (auth-generate.config.ts), where no
-   * request ever runs — the org-limit checker then fails closed. */
-  prisma?: PrismaClient | null;
   /**
    * Live platform tenant registry (Phase 3 swap). Null when the
    * platform-api is not reachable from this service (no
@@ -107,10 +101,13 @@ export function buildAuthOptions(deps: {
    * schema-generation context.
    */
   registry?: TenantRegistry | null;
-  /** Boot-snapshot dual-path deps (auth.direct-reads / org-limits). */
+  /** DB deps for org-limit counting + handoff rows. Undefined only in
+   * the schema-generation context (auth-generate.config.ts), where no
+   * request ever runs — the org-limit checker then fails closed and
+   * the handoff plugins are not wired. */
   serviceTables?: ServiceTableDeps;
 }): BetterAuthOptions {
-  const { config, database, mailer, prisma, registry, serviceTables } = deps;
+  const { config, database, mailer, registry, serviceTables } = deps;
   // No-op SMS sender for the schema-generation context only (see the
   // smsSender dep comment). Production always passes a real sender.
   const smsSender: SmsSender =
@@ -330,7 +327,7 @@ export function buildAuthOptions(deps: {
             // (resolved below via the authoritative session, populated
             // by sensitiveSessionMiddleware before the handler runs).
             // The operator reset endpoint
-            // (POST /internal/users/:id/mfa/reset) writes via Prisma
+            // (POST /internal/users/:id/mfa/reset) writes to the DB
             // directly and never reaches this hook, so it is unaffected
             // by design. Fail OPEN when there is no endpoint/session
             // context: without a session the endpoint itself 401s in
@@ -781,15 +778,11 @@ export function buildAuthOptions(deps: {
         // function form blocks when the awaited return is truthy; the
         // scaffold's "reads inverted — untested" comment was wrong).
         // Shared with the provisioning path via src/org-limits.ts.
-        organizationLimit: makeOrganizationLimitChecker(
-          prisma,
-          {
-            platformApiUrl: config.platformApiUrl,
-            internalSecret: config.internalServiceSecret,
-            fallback: config.organizationLimit,
-          },
-          serviceTables,
-        ),
+        organizationLimit: makeOrganizationLimitChecker(serviceTables, {
+          platformApiUrl: config.platformApiUrl,
+          internalSecret: config.internalServiceSecret,
+          fallback: config.organizationLimit,
+        }),
         // Staff only are members (D4=A); 100 is plenty. Default, explicit.
         membershipLimit: config.membershipLimit,
         allowUserToCreateOrganization: false,
@@ -899,11 +892,11 @@ export function buildAuthOptions(deps: {
           // unknown email (it answers generic success first), so this
           // check normally never fires — it exists so a future BA
           // version that does call it cannot mail a code to a
-          // nonexistent account. `prisma` is null only in the
-          // schema-generation context, where no request ever runs.
-          if (prisma) {
+          // nonexistent account. `serviceTables` is undefined only in
+          // the schema-generation context, where no request ever runs.
+          if (serviceTables) {
             const user = await findUserByEmail(
-              directReadDeps(prisma, serviceTables),
+              directReadDeps(serviceTables),
               email,
             );
             if (!user) {
@@ -980,22 +973,22 @@ export function buildAuthOptions(deps: {
         // adminUserIds: NEVER set (see above).
         impersonationSessionDuration: config.impersonationTtlSeconds,
       }),
-      // D8 handoff — consume endpoint (design §4.4). Only wired when a
-      // Prisma client exists (production/test); the schema-generation
+      // D8 handoff — consume endpoint (design §4.4). Only wired when
+      // DB deps exist (production/test); the schema-generation
       // context has none and never serves a request. The registry is
       // threaded through for the custom-domain host check (null =
       // Phase 1 host rules).
-      ...(prisma
-        ? [createImpersonationHandoffPlugin({ prisma, config, registry, serviceTables })]
+      ...(serviceTables
+        ? [createImpersonationHandoffPlugin({ config, registry, serviceTables })]
         : []),
       // Central-redirect OAuth (plan §4.2) — social session handoff:
       // the central callback lands on /social/landing, the tenant
       // host claims the code at /social/consume. Same wiring rule as
-      // the impersonation plugin above (no Prisma client in the
+      // the impersonation plugin above (no DB deps in the
       // schema-generation context). The registry is threaded through
       // for the return-to allowlist (null = fail closed).
-      ...(prisma
-        ? [createSocialHandoffPlugin({ prisma, config, registry: registry ?? null, serviceTables })]
+      ...(serviceTables
+        ? [createSocialHandoffPlugin({ config, registry: registry ?? null, serviceTables })]
         : []),
       // TEST-ONLY fake generic-OAuth IdP for the Q11 tests (config.fakeIdp
       // is populated only under NODE_ENV=test with AUTH_FAKE_IDP_* set).

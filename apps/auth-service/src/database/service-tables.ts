@@ -1,34 +1,15 @@
-// Dual-path closures for the 3 service-owned auth tables
-// (social_handoff / impersonation_handoff / login_lockout) —
-// packet 27 batch C prep, WIRED packet 33 batch D, flag OFF.
+// Service-owned auth tables (social_handoff / impersonation_handoff /
+// login_lockout) on the scoped Drizzle pool. Prisma removal: the
+// dual-path closure dispatch and Prisma delegate legs are deleted;
+// Drizzle is the only path (live staging+prod before removal).
 //
-// All 14 former live delegate sites now route here
-// (social-handoff.ts 6, impersonation-handoff.ts 3,
-// impersonation-issue.ts 1, lockout.ts 4). src/auth.ts snapshots
-// the flags once per process and threads one ServiceTableDeps
-// through auth-options (plugins), server (lockout + issue) and
-// index (sweepers). OFF the Prisma branch below issues the exact
-// delegate calls the sites issued before, and AuthDrizzleDb is
-// never constructed (0 new connections) unless some closure is ON.
-//
-// Semantics preserved exactly:
-//  - Claim = conditional update (usedAt IS NULL AND expiresAt > now),
-//    never read-then-write; replay/expired/unknown all yield count 0.
-//    The Drizzle path folds claim+read into one UPDATE..RETURNING
-//    (strictly stronger atomicity, same observable result); the
-//    Prisma path keeps today's updateMany+findUnique shape.
-//  - Ids: randomUUID() client-side, as Prisma @default(uuid()) does.
-//  - createdAt/updatedAt: explicit JS Dates, never raw now() (ban,
-//    AUTH-SPIKE-C diff 1). Lockout updatedAt advances on every upsert,
-//    matching Prisma @updatedAt client behaviour; there is no DB
-//    trigger (decision owed, DEC-5/6/7).
-//  - Row shapes are the Prisma row shapes (Dates, nulls, key order
-//    from schema.ts column order).
-//
-// Dispatch: closure flag OFF (or master OFF/garbled) -> Prisma.
-// Flag ON but no AuthDrizzleDb supplied -> throw (fail closed; a
-// silent Prisma fallback after an explicit opt-in would split writes
-// across pools invisibly).
+// Semantics preserved from the proven Drizzle legs:
+//  - Claim = conditional UPDATE..RETURNING (usedAt IS NULL AND
+//    expiresAt > now), never read-then-write; replay/expired/unknown
+//    yield count 0.
+//  - Ids: randomUUID() client-side. createdAt/updatedAt: explicit JS
+//    Dates, never raw now() (AUTH-SPIKE-C diff 1); lockout updatedAt
+//    advances on every upsert (no DB trigger).
 import { randomUUID } from 'node:crypto';
 import { and, eq, gt, isNull, lt } from 'drizzle-orm';
 import {
@@ -40,57 +21,7 @@ import {
   type SocialHandoffRow,
 } from './schema.js';
 import type { AuthDrizzleDb } from './auth-db.js';
-import { useDrizzleAuthClosure, type AuthDrizzleClosure } from './flags.js';
 
-/**
- * Structural Prisma-delegate surface used by these closures. Duck-typed
- * on purpose: prep code must not import the generated Prisma client
- * (absent in some checkouts, and the type surface is part of the
- * DEC-26 removal inventory). The real PrismaClient satisfies this.
- */
-export interface ServiceTablesPrisma {
-  socialHandoff: {
-    create(args: { data: SocialHandoffCreate }): Promise<SocialHandoffRow>;
-    updateMany(args: {
-      where: { codeHash: string; usedAt: null; expiresAt: { gt: Date } };
-      data: { usedAt: Date; consumedIp: string | null; consumedUserAgent: string | null };
-    }): Promise<{ count: number }>;
-    findUnique(args: {
-      where: { codeHash: string };
-    }): Promise<SocialHandoffRow | null>;
-    deleteMany(args: {
-      where: { createdAt: { lt: Date } };
-    }): Promise<{ count: number }>;
-  };
-  impersonationHandoff: {
-    create(args: {
-      data: ImpersonationHandoffCreate;
-    }): Promise<ImpersonationHandoffRow>;
-    updateMany(args: {
-      where: { tokenHash: string; usedAt: null; expiresAt: { gt: Date } };
-      data: { usedAt: Date; consumedIp: string | null; consumedUserAgent: string | null };
-    }): Promise<{ count: number }>;
-    findUnique(args: {
-      where: { tokenHash: string };
-    }): Promise<ImpersonationHandoffRow | null>;
-    deleteMany(args: {
-      where: { createdAt: { lt: Date } };
-    }): Promise<{ count: number }>;
-  };
-  loginLockout: {
-    findUnique(args: {
-      where: { email: string };
-    }): Promise<LoginLockoutRow | null>;
-    upsert(args: {
-      where: { email: string };
-      create: { email: string; failedAttempts: number; lockoutUntil: Date | null };
-      update: { failedAttempts: number; lockoutUntil: Date | null };
-    }): Promise<LoginLockoutRow>;
-    deleteMany(args: {
-      where: { email: string };
-    }): Promise<{ count: number }>;
-  };
-}
 
 export interface SocialHandoffCreate {
   codeHash: string;
@@ -110,38 +41,10 @@ export interface ImpersonationHandoffCreate {
 }
 
 export interface ServiceTableDeps {
-  prisma: ServiceTablesPrisma;
-  authDb: AuthDrizzleDb | null;
-  env?: Record<string, string | undefined>;
+  authDb: AuthDrizzleDb;
 }
 
-/**
- * Caller-side deps resolution: production threads the boot snapshot
- * (src/auth.ts); direct callers/tests that pass nothing get
- * { prisma, authDb: null } with env unset, i.e. process.env is
- * consulted and a flag ON without wiring throws (fail closed)
- * instead of silently staying on Prisma.
- */
-export function resolveServiceTableDeps(
-  prisma: ServiceTablesPrisma,
-  deps?: ServiceTableDeps,
-): ServiceTableDeps {
-  return deps ?? { prisma, authDb: null };
-}
 
-function drizzleOrNull(
-  deps: ServiceTableDeps,
-  closure: AuthDrizzleClosure,
-): AuthDrizzleDb | null {
-  if (!useDrizzleAuthClosure(closure, deps.env ?? process.env)) return null;
-  if (!deps.authDb) {
-    throw new Error(
-      `${closure} flag is ON but no AuthDrizzleDb was supplied; ` +
-        'refusing silent Prisma fallback',
-    );
-  }
-  return deps.authDb;
-}
 
 export interface ClaimResult<Row> {
   count: 0 | 1;
@@ -158,8 +61,7 @@ export async function createSocialHandoff(
   data: SocialHandoffCreate,
   now: Date = new Date(),
 ): Promise<SocialHandoffRow> {
-  const authDb = drizzleOrNull(deps, 'auth.social-handoff');
-  if (!authDb) return deps.prisma.socialHandoff.create({ data });
+  const authDb = deps.authDb;
   return authDb.withDrizzle(async (db) => {
     const [row] = await db
       .insert(socialHandoff)
@@ -185,22 +87,7 @@ export async function claimSocialHandoff(
     consumedUserAgent: string | null;
   },
 ): Promise<ClaimResult<SocialHandoffRow>> {
-  const authDb = drizzleOrNull(deps, 'auth.social-handoff');
-  if (!authDb) {
-    const claimed = await deps.prisma.socialHandoff.updateMany({
-      where: { codeHash: args.codeHash, usedAt: null, expiresAt: { gt: args.now } },
-      data: {
-        usedAt: args.now,
-        consumedIp: args.consumedIp,
-        consumedUserAgent: args.consumedUserAgent,
-      },
-    });
-    if (claimed.count !== 1) return { count: 0, row: null };
-    const row = await deps.prisma.socialHandoff.findUnique({
-      where: { codeHash: args.codeHash },
-    });
-    return { count: 1, row };
-  }
+  const authDb = deps.authDb;
   return authDb.withDrizzle(async (db) => {
     const rows = await db
       .update(socialHandoff)
@@ -227,13 +114,7 @@ export async function sweepSocialHandoffs(
   deps: ServiceTableDeps,
   cutoff: Date,
 ): Promise<number> {
-  const authDb = drizzleOrNull(deps, 'auth.social-handoff');
-  if (!authDb) {
-    const deleted = await deps.prisma.socialHandoff.deleteMany({
-      where: { createdAt: { lt: cutoff } },
-    });
-    return deleted.count;
-  }
+  const authDb = deps.authDb;
   return authDb.withDrizzle(async (db) => {
     const rows = await db
       .delete(socialHandoff)
@@ -254,8 +135,7 @@ export async function createImpersonationHandoff(
   data: ImpersonationHandoffCreate,
   now: Date = new Date(),
 ): Promise<ImpersonationHandoffRow> {
-  const authDb = drizzleOrNull(deps, 'auth.impersonation-handoff');
-  if (!authDb) return deps.prisma.impersonationHandoff.create({ data });
+  const authDb = deps.authDb;
   return authDb.withDrizzle(async (db) => {
     const [row] = await db
       .insert(impersonationHandoff)
@@ -281,22 +161,7 @@ export async function claimImpersonationHandoff(
     consumedUserAgent: string | null;
   },
 ): Promise<ClaimResult<ImpersonationHandoffRow>> {
-  const authDb = drizzleOrNull(deps, 'auth.impersonation-handoff');
-  if (!authDb) {
-    const claimed = await deps.prisma.impersonationHandoff.updateMany({
-      where: { tokenHash: args.tokenHash, usedAt: null, expiresAt: { gt: args.now } },
-      data: {
-        usedAt: args.now,
-        consumedIp: args.consumedIp,
-        consumedUserAgent: args.consumedUserAgent,
-      },
-    });
-    if (claimed.count !== 1) return { count: 0, row: null };
-    const row = await deps.prisma.impersonationHandoff.findUnique({
-      where: { tokenHash: args.tokenHash },
-    });
-    return { count: 1, row };
-  }
+  const authDb = deps.authDb;
   return authDb.withDrizzle(async (db) => {
     const rows = await db
       .update(impersonationHandoff)
@@ -323,13 +188,7 @@ export async function sweepImpersonationHandoffs(
   deps: ServiceTableDeps,
   cutoff: Date,
 ): Promise<number> {
-  const authDb = drizzleOrNull(deps, 'auth.impersonation-handoff');
-  if (!authDb) {
-    const deleted = await deps.prisma.impersonationHandoff.deleteMany({
-      where: { createdAt: { lt: cutoff } },
-    });
-    return deleted.count;
-  }
+  const authDb = deps.authDb;
   return authDb.withDrizzle(async (db) => {
     const rows = await db
       .delete(impersonationHandoff)
@@ -349,8 +208,7 @@ export async function findLoginLockout(
   deps: ServiceTableDeps,
   email: string,
 ): Promise<LoginLockoutRow | null> {
-  const authDb = drizzleOrNull(deps, 'auth.login-lockout');
-  if (!authDb) return deps.prisma.loginLockout.findUnique({ where: { email } });
+  const authDb = deps.authDb;
   return authDb.withDrizzle(async (db) => {
     const rows = await db
       .select()
@@ -366,21 +224,7 @@ export async function upsertLoginLockout(
   args: { email: string; failedAttempts: number; lockoutUntil: Date | null },
   now: Date = new Date(),
 ): Promise<LoginLockoutRow> {
-  const authDb = drizzleOrNull(deps, 'auth.login-lockout');
-  if (!authDb) {
-    return deps.prisma.loginLockout.upsert({
-      where: { email: args.email },
-      create: {
-        email: args.email,
-        failedAttempts: args.failedAttempts,
-        lockoutUntil: args.lockoutUntil,
-      },
-      update: {
-        failedAttempts: args.failedAttempts,
-        lockoutUntil: args.lockoutUntil,
-      },
-    });
-  }
+  const authDb = deps.authDb;
   return authDb.withDrizzle(async (db) => {
     const [row] = await db
       .insert(loginLockout)
@@ -390,7 +234,7 @@ export async function upsertLoginLockout(
         set: {
           failedAttempts: args.failedAttempts,
           lockoutUntil: args.lockoutUntil,
-          // Explicit: no DB trigger, Prisma @updatedAt was client-side.
+          // Explicit: no DB trigger for updatedAt.
           updatedAt: now,
         },
       })
@@ -403,13 +247,7 @@ export async function deleteLoginLockout(
   deps: ServiceTableDeps,
   email: string,
 ): Promise<number> {
-  const authDb = drizzleOrNull(deps, 'auth.login-lockout');
-  if (!authDb) {
-    const deleted = await deps.prisma.loginLockout.deleteMany({
-      where: { email },
-    });
-    return deleted.count;
-  }
+  const authDb = deps.authDb;
   return authDb.withDrizzle(async (db) => {
     const rows = await db
       .delete(loginLockout)
