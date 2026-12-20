@@ -626,7 +626,9 @@ export class SmsBalanceService {
     }
     crossedLowBalance = sqlResult!.crossedLowBalance;
     const { crossedLowBalance: _crossed, ...result } = sqlResult!;
-    
+    if (crossedLowBalance && result.allowed) {
+      await this.sendLowBalanceWarning(tenantId, result.remaining, settings);
+    }
     return result;
   }
 
@@ -673,6 +675,30 @@ export class SmsBalanceService {
     return result.remaining;
   }
 
+  private async sendLowBalanceWarning(
+    tenantId: string,
+    remaining: number,
+    settings: SaasSmsSettings,
+  ): Promise<void> {
+    try {
+      const tenant = await this.decisionRead("sms-low-balance-warn", (tx) =>
+        smsTenantHeader(tx, tenantId),
+      );
+      if (tenant) {
+        await (this.mail as any).sendSmsLowBalance({
+          to: (tenant as any).ownerEmail,
+          tenantName: (tenant as any).name,
+          remaining,
+          threshold: settings.lowBalanceThreshold,
+        });
+      }
+    } catch (error) {
+      this.logger.error(
+        `Low-balance SMS email failed for tenant ${tenantId}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
   // ── Top-up (§7) ─────────────────────────────────────────────────────
 
   /**
@@ -698,7 +724,7 @@ export class SmsBalanceService {
     smsGranted: number;
     expiresAt: Date | null;
   }> {
-    const tenant = await this.decisionRead("sms-topup-tenant", (tx) =>
+    const tenant = await this.decisionRead("internal-sms-topup", (tx) =>
       smsTenantHeader(tx, tenantId),
     );
     if (!tenant) throw new NotFoundException("Tenant not found");
@@ -793,7 +819,7 @@ export class SmsBalanceService {
         "reason is required (at most 500 characters)",
       );
     }
-    const tenant = await this.decisionRead("sms-adjust-tenant", (tx) =>
+    const tenant = await this.decisionRead("sms-low-balance-warn", (tx) =>
       smsTenantHeader(tx, tenantId),
     );
     if (!tenant) throw new NotFoundException("Tenant not found");

@@ -29,11 +29,14 @@ const delegateName = (table: string): string =>
   table.charAt(0).toLowerCase() + table.slice(1);
 
 function isMock(fn: unknown): fn is any {
-  return typeof fn === 'function' && !!(fn as any).mock;
+  // Jest mocks and plain stateful delegate fakes (email/sms balance
+  // specs) both answer fixture reads / receive write mirrors.
+  return typeof fn === 'function';
 }
 
 /** Call a delegate fixture without recording it as a Prisma call. */
 async function readFixture(fn: any, args: unknown): Promise<any> {
+  if (!fn.mock) return fn(args);
   const before = fn.mock.calls.length;
   try {
     return await fn(args);
@@ -343,6 +346,23 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
     return undefined;
   }
 
+  function orParenRanges(sql: string): Array<[number, number]> {
+    const ranges: Array<[number, number]> = [];
+    for (let i = 0; i < sql.length; i++) {
+      if (sql[i] !== '(') continue;
+      let depth = 0;
+      let j = i;
+      for (; j < sql.length; j++) {
+        if (sql[j] === '(') depth++;
+        else if (sql[j] === ')' && --depth === 0) break;
+      }
+      if (/\bOR\b/i.test(sql.slice(i, j))) ranges.push([i, j]);
+    }
+    return ranges;
+  }
+  const inOrParen = (ranges: Array<[number, number]>, idx: number) =>
+    ranges.some(([a, b]) => idx > a && idx < b);
+
   function whereObject(sql: string, params: unknown[]): Row {
     const where: Row = {};
     for (const [col, value] of equalities(sql, params)) where[col] = value;
@@ -352,11 +372,24 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
       const values = params[Number(m[2]) - 1];
       if (Array.isArray(values)) where[m[1]] = { in: values };
     }
+    const orRanges = orParenRanges(sql);
+    const orNull = sql.match(/\(\s*"?([A-Za-z_][A-Za-z0-9_]*)"?\s+IS\s+NULL\s+OR\s+"?\1"?\s*(<=|>=|<|>)\s*\$(\d+)/i);
+    if (orNull) {
+      const raw = params[Number(orNull[3]) - 1];
+      const bound =
+        typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}/.test(raw)
+          ? new Date(raw.endsWith('Z') ? raw : raw + 'Z')
+          : raw;
+      const op = orNull[2] === '<' ? 'lt' : orNull[2] === '<=' ? 'lte' : orNull[2] === '>' ? 'gt' : 'gte';
+      where.OR = [{ [orNull[1]]: null }, { [orNull[1]]: { [op]: bound } }];
+    }
     for (const nm of sql.matchAll(/"?([A-Za-z_][A-Za-z0-9_]*)"?\s+IS\s+NULL/gi)) {
+      if (inOrParen(orRanges, nm.index ?? 0)) continue;
       if (where[nm[1]] === undefined) where[nm[1]] = null;
     }
     const cmpRe = /"?([A-Za-z_][A-Za-z0-9_]*)"?\s*(<=|>=|<|>)\s*\$(\d+)/g;
     while ((m = cmpRe.exec(sql))) {
+      if (inOrParen(orRanges, m.index)) continue;
       const op = m[2] === '<' ? 'lt' : m[2] === '<=' ? 'lte' : m[2] === '>' ? 'gt' : 'gte';
       const raw = params[Number(m[3]) - 1];
       const value =
@@ -412,6 +445,33 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
           (col === 'id' && r.jobId !== undefined && String(r.jobId) === String(value)),
       );
     }
+    // OR-null-comparison: (col IS NULL OR col > $n) — row passes
+    // when null or comparison holds (expiry FEFO shape).
+    {
+      const orNullRe = /\(\s*"?([A-Za-z_][A-Za-z0-9_]*)"?\s+IS\s+NULL\s+OR\s+"?\1"?\s*(<=|>=|<|>)\s*\$(\d+)/gi;
+      let om: RegExpExecArray | null;
+      while ((om = orNullRe.exec(sql))) {
+        const [, col, op, idx] = om;
+        const raw = params[Number(idx) - 1];
+        const bound =
+          raw instanceof Date ? raw.getTime()
+          : typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}/.test(raw)
+            ? new Date(raw.endsWith('Z') ? raw : raw + 'Z').getTime()
+            : Number(raw);
+        if (Number.isNaN(bound)) continue;
+        if (!out.some((r) => r[col] !== undefined)) continue;
+        out = out.filter((r) => {
+          if (r[col] === undefined || r[col] === null) return true;
+          const v = r[col] instanceof Date ? r[col].getTime()
+            : typeof r[col] === 'string' && /^\d{4}-/.test(r[col])
+              ? new Date(r[col].endsWith('Z') ? r[col] : r[col] + 'Z').getTime()
+              : Number(r[col]);
+          if (Number.isNaN(v)) return true;
+          return op === '<=' ? v <= bound : op === '<' ? v < bound
+            : op === '>=' ? v >= bound : v > bound;
+        });
+      }
+    }
     // Literal equalities: col = 'pending' / col = true (not inside an
     // OR parenthetical, and only when the column is constrained once).
     {
@@ -448,24 +508,45 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
       // requiring no OR before it at top level is overkill; apply
       // only when the column value is present-but-null in some row
       // and the clause is AND-joined).
+      const orRanges = orParenRanges(wherePart);
       const nnRe = /"?([A-Za-z_][A-Za-z0-9_]*)"?\s+IS\s+NOT\s+NULL/gi;
       let nm: RegExpExecArray | null;
       while ((nm = nnRe.exec(wherePart))) {
+        if (inOrParen(orRanges, nm.index)) continue;
         const col = nm[1];
         if (out.some((r) => r[col] !== undefined))
           out = out.filter((r) => r[col] !== null);
       }
       const nRe = /"?([A-Za-z_][A-Za-z0-9_]*)"?\s+IS\s+NULL/gi;
       while ((nm = nRe.exec(wherePart))) {
+        if (inOrParen(orRanges, nm.index)) continue;
         const col = nm[1];
         if (out.some((r) => r[col] !== undefined))
           out = out.filter((r) => r[col] === null || r[col] === undefined);
       }
     }
+    // Literal numeric comparisons: col > 0 / col >= 1 (expire scan).
+    {
+      const litCmpRe = /"?([A-Za-z_][A-Za-z0-9_]*)"?\s*(<=|>=|<|>)\s*(-?\d+(?:\.\d+)?)\b/g;
+      let lm2: RegExpExecArray | null;
+      const wherePart2 = sql.split(/\bWHERE\b/i).slice(1).join(' WHERE ');
+      while ((lm2 = litCmpRe.exec(wherePart2))) {
+        const [, col, op, num] = lm2;
+        const bound = Number(num);
+        if (!out.some((r) => typeof r[col] === 'number')) continue;
+        out = out.filter((r) => {
+          if (typeof r[col] !== 'number') return true;
+          return op === '<=' ? r[col] <= bound : op === '<' ? r[col] < bound
+            : op === '>=' ? r[col] >= bound : r[col] > bound;
+        });
+      }
+    }
     // col <= $n / < / >= / > date-or-number comparisons
     const cmpRe = /"?([A-Za-z_][A-Za-z0-9_]*)"?\s*(<=|>=|<|>)\s*\$(\d+)/g;
     let cm: RegExpExecArray | null;
+    const cmpOrRanges = orParenRanges(sql);
     while ((cm = cmpRe.exec(sql))) {
+      if (inOrParen(cmpOrRanges, cm.index)) continue;
       const [, col, op, idx] = cm;
       const raw = params[Number(idx) - 1];
       const bound =
@@ -598,6 +679,7 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
     const isAggregate =
       /^\s*SELECT\s+(count|sum|avg|min|max)\s*\(/i.test(sql) ||
       /COALESCE\(\(SELECT\s+(count|sum)\s*\(/i.test(sql) ||
+      /^\s*SELECT\s+COALESCE\(\s*(count|sum)\s*\(/i.test(sql) ||
       (!table && /\(SELECT\s+count\s*\(/i.test(sql)) ||
       /(?:^|,)\s*(count|sum|avg|min|max)\s*\([^)]*\)(?:::text|::int)?\s+AS\s/i.test(
         sql.replace(/\(SELECT[\s\S]*?\)\s+AS\s+"?[A-Za-z_][A-Za-z0-9_]*"?/gi, ''),
@@ -740,10 +822,16 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
       }
       for (const alias of aliases) {
         if (row[alias] === undefined) {
+          const sumCol = sql.match(
+            /\bsum\(\s*(?:\w+\.)?"?([A-Za-z_][A-Za-z0-9_]*)"?/i,
+          )?.[1];
           row[alias] =
-            row.count !== undefined && /count|total|superadmin|^c$|^n$/i.test(alias)
-              ? row.count
-              : null;
+            alias === 'total' && sumCol && row[sumCol] !== undefined
+              ? String(row[sumCol])
+              : row.count !== undefined &&
+                  /count|total|superadmin|^c$|^n$/i.test(alias)
+                ? row.count
+                : null;
         }
       }
       return [projectRow(sql, row)];
@@ -1118,6 +1206,16 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
       if (caseFlag) {
         if (params[Number(caseFlag[1]) - 1]) data[col] = params[Number(caseFlag[2]) - 1];
         else { data[col] = base[caseFlag[3]] ?? null; untouchedCols.add(col); }
+      }
+      const greatest = expr.match(/GREATEST\(\s*0\s*,\s*"?([A-Za-z_][A-Za-z0-9_]*)"?\s*-\s*\$(\d+)\s*\)/i);
+      if (greatest)
+        data[col] = Math.max(0, (Number(base[greatest[1]]) || 0) - (Number(params[Number(greatest[2]) - 1]) || 0));
+      const caseNullClear = expr.match(/CASE\s+WHEN\s+"?([A-Za-z_][A-Za-z0-9_]*)"?\s*\+\s*\$(\d+)\s*>=\s*\$(\d+)\s+THEN\s+NULL\s+ELSE\s+"?([A-Za-z_][A-Za-z0-9_]*)"?\s+END/i);
+      if (caseNullClear) {
+        const lhs = (Number(base[caseNullClear[1]]) || 0) + (Number(params[Number(caseNullClear[2]) - 1]) || 0);
+        const rhs = Number(params[Number(caseNullClear[3]) - 1]) || 0;
+        if (lhs >= rhs) data[col] = null;
+        else { data[col] = base[caseNullClear[4]] ?? null; untouchedCols.add(col); }
       }
       const caseWhen = expr.match(/CASE\s+WHEN\s+(?:\w+\.)?"?([A-Za-z_][A-Za-z0-9_]*)"?\s*(<=|>=|<|>|=)\s*\$(\d+)\s+THEN\s+'([^']*)'\s+ELSE\s+'([^']*)'\s+END/i);
       if (caseWhen) {

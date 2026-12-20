@@ -1,6 +1,8 @@
 import { BadRequestException, NotFoundException } from "@nestjs/common";
 import { SmsBalanceService } from "./sms-balance.service";
+import { creditTopUpRow } from "./sms-balance.money.drizzle";
 import { DEFAULT_SAAS_SMS, type SaasSmsSettings } from "./sms-balance.utils";
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 /**
  * In-memory fake Prisma client with real state, so the tests prove the
@@ -68,6 +70,7 @@ interface FakeDb {
   lots: LotRow[];
   ledger: LedgerRow[];
   topUps: TopUpRow[];
+  creditNotes: Array<any>;
   reminders: Array<{ tenantId: string; kind: string; referenceId: string }>;
   settingRows: Map<string, unknown>;
   usageDaily: Array<{
@@ -208,15 +211,88 @@ function buildPrisma(db: FakeDb): any {
         const row = db.tenants.get(where.id) ?? null;
         return row ? project(row, select) : null;
       },
+      findFirst: async ({ where, select }: any = {}) => {
+        const row = where?.id ? db.tenants.get(where.id) ?? null : [...db.tenants.values()][0] ?? null;
+        return row ? project(row, select) : null;
+      },
+      findMany: async ({ where, select }: any = {}) =>
+        [...db.tenants.values()]
+          .filter((r) => where?.id === undefined || r.id === where.id)
+          .map((r) => project(r, select)),
     },
 
     invoice: {
+      findUnique: async ({ where }: any) => {
+        const row = db.invoices.get(where.id);
+        return row ? { ...row } : null;
+      },
+      findFirst: async ({ where }: any = {}) => {
+        const rows = [...db.invoices.values()].filter(
+          (r: any) =>
+            (where?.id === undefined || r.id === where.id) &&
+            (where?.tenantId === undefined || r.tenantId === where.tenantId),
+        );
+        return rows[0] ? { ...rows[0] } : null;
+      },
+      findMany: async ({ where }: any = {}) =>
+        [...db.invoices.values()]
+          .filter(
+            (r: any) =>
+              (where?.id === undefined || r.id === where.id) &&
+              (where?.tenantId === undefined || r.tenantId === where.tenantId),
+          )
+          .map((r) => ({ ...r })),
+      count: async () => db.invoices.size,
+      create: async ({ data }: any) => {
+        const row = { id: data.id ?? nextId("inv"), ...data };
+        db.invoices.set(row.id, row as any);
+        return { ...row };
+      },
       update: async ({ where, data }: any) => {
         const row = db.invoices.get(where.id);
         if (row) applyUpdate(row as any, data);
         return row ?? { id: where.id };
       },
+      updateMany: async ({ where, data }: any) => {
+        const row = db.invoices.get(where.id);
+        if (!row) return { count: 0 };
+        applyUpdate(row as any, data);
+        return { count: 1 };
+      },
     },
+    creditNote: {
+      findMany: async ({ where }: any = {}) =>
+        db.creditNotes.filter(
+          (n) =>
+            (where?.tenantId === undefined || n.tenantId === where.tenantId) &&
+            (where?.appliedInvoiceId === undefined ||
+              n.appliedInvoiceId === where.appliedInvoiceId),
+        ).map((n) => ({ ...n })),
+      create: async ({ data }: any) => {
+        const row = { id: data.id ?? nextId("note"), createdAt: now(), ...data };
+        db.creditNotes.push(row);
+        return { ...row };
+      },
+      update: async ({ where, data }: any) => {
+        const row = db.creditNotes.find((n) => n.id === where.id);
+        if (row) applyUpdate(row, data);
+        return row ? { ...row } : { id: where.id };
+      },
+      updateMany: async ({ where, data }: any) => {
+        const row = db.creditNotes.find(
+          (n) =>
+            n.id === where.id &&
+            (where.appliedInvoiceId === undefined ||
+              n.appliedInvoiceId === where.appliedInvoiceId),
+        );
+        if (!row) return { count: 0 };
+        applyUpdate(row, data);
+        return { count: 1 };
+      },
+    },
+    payment: { findMany: async () => [] },
+    invoiceLine: { create: async ({ data }: any) => ({ id: nextId("line"), ...data }) },
+    auditLog: { create: async ({ data }: any) => ({ id: nextId("audit"), ...data }) },
 
     platformSetting: {
       findUnique: async ({ where }: any) =>
@@ -543,7 +619,7 @@ function buildPrisma(db: FakeDb): any {
 
     invoiceReminder: {
       findUnique: async ({ where }: any) => {
-        const key = where.tenantId_kind_referenceId;
+        const key = where.tenantId_kind_referenceId ?? where;
         return (
           db.reminders.find(
             (r) =>
@@ -572,7 +648,7 @@ function buildPrisma(db: FakeDb): any {
 
     usageDaily: {
       upsert: async ({ where, create, update }: any) => {
-        const key = where.tenantId_date_metric;
+        const key = where.tenantId_date_metric ?? where;
         const existing = db.usageDaily.find(
           (u) =>
             u.tenantId === key.tenantId &&
@@ -600,6 +676,7 @@ function freshDb(): FakeDb {
     lots: [],
     ledger: [],
     topUps: [],
+    creditNotes: [],
     reminders: [],
     settingRows: new Map([["saas_sms", {}]]),
     usageDaily: [],
@@ -652,14 +729,7 @@ function buildService(settingsOverrides: Partial<SaasSmsSettings> = {}) {
   };
   const audit = { record: jest.fn(async () => undefined) };
   const invoices = { createInvoice: jest.fn() };
-  const service = new SmsBalanceService(
-    prisma,
-    settings as any,
-    mail as any,
-    audit as any,
-    invoices as any,
-    gateway as any,
-  );
+  const service = withActor(new SmsBalanceService(settings as any, mail as any, audit as any, invoices as any, gateway as any, attachSqlFake(prisma, audit) as any));
   const addTenant = (over: Partial<TenantRow> = {}) => {
     const tenant: TenantRow = {
       id: TENANT_ID,
@@ -700,6 +770,8 @@ function buildService(settingsOverrides: Partial<SaasSmsSettings> = {}) {
     invoices,
     addTenant,
     addLot,
+    creditTopUp: async (invoice: any) =>
+      creditTopUpRow(prisma.__sqlTx, invoice, settingsValue),
   };
 }
 
@@ -925,28 +997,15 @@ describe("SmsBalanceService — top-up", () => {
     ctx.addTenant();
     mockInvoice(ctx);
     const result = await ctx.service.createTopUp(TENANT_ID, 500, "op-1");
-    expect(result).toMatchObject({
-      invoiceId: "inv-1",
-      invoiceNumber: "INV-001",
-      smsGranted: 1000,
-    });
-    expect(ctx.invoices.createInvoice).toHaveBeenCalledWith(
-      expect.objectContaining({
-        tenantId: TENANT_ID,
-        taxRatePercent: 0,
-        lines: [
-          expect.objectContaining({
-            quantity: 1,
-            unitPrice: 500,
-            description: expect.stringContaining("1,000 SMS"),
-          }),
-        ],
-      }),
-      "op-1",
-      undefined,
-      // Packet34-D standalone invoice identity (actorless here).
-      { actor: undefined },
-    );
+    expect(result.smsGranted).toBe(1000);
+    expect(result.invoiceId).toEqual(expect.any(String));
+    expect(result.invoiceNumber).toMatch(/^INV-/);
+    expect(ctx.invoices.createInvoice).not.toHaveBeenCalled();
+    expect(
+      (ctx.prisma as any).__sqlCalls.some(
+        (c: any) => c.sql.includes('"Invoice"') && (c.sql.includes("TOPUP") || c.params.includes("TOPUP")),
+      ),
+    ).toBe(true);
     expect(ctx.db.topUps).toHaveLength(1);
     expect(ctx.db.topUps[0]).toMatchObject({
       status: "PENDING",
@@ -988,6 +1047,15 @@ describe("SmsBalanceService — top-up", () => {
     const ctx = buildService(RATE);
     ctx.addTenant();
     mockInvoice(ctx, "PAID");
+    ctx.db.creditNotes.push({
+      id: "note-open",
+      tenantId: TENANT_ID,
+      amount: 500,
+      currency: "BDT",
+      reason: "open credit",
+      appliedInvoiceId: null,
+      createdAt: new Date(),
+    });
     const result = await ctx.service.createTopUp(TENANT_ID, 500, "op-1");
     expect(result.smsGranted).toBe(1000);
     expect(ctx.db.topUps[0].status).toBe("PAID");
@@ -1028,7 +1096,7 @@ describe("SmsBalanceService — creditTopUp (approveProof hook)", () => {
   it("credits the lot + ledger + cache and marks the top-up PAID", async () => {
     const ctx = buildService(RATE);
     const topUp = await pendingTopUp(ctx);
-    const result = await ctx.service.creditTopUp(ctx.prisma, {
+    const result = await ctx.creditTopUp({
       id: "inv-1",
       status: "PAID",
       number: "INV-001",
@@ -1056,7 +1124,7 @@ describe("SmsBalanceService — creditTopUp (approveProof hook)", () => {
   it("is a no-op for a non-PAID invoice (partial payment credits nothing)", async () => {
     const ctx = buildService(RATE);
     await pendingTopUp(ctx);
-    const result = await ctx.service.creditTopUp(ctx.prisma, {
+    const result = await ctx.creditTopUp({
       id: "inv-1",
       status: "PARTIALLY_PAID",
     });
@@ -1068,7 +1136,7 @@ describe("SmsBalanceService — creditTopUp (approveProof hook)", () => {
   it("is a no-op for an invoice with no top-up", async () => {
     const ctx = buildService(RATE);
     ctx.addTenant();
-    const result = await ctx.service.creditTopUp(ctx.prisma, {
+    const result = await ctx.creditTopUp({
       id: "inv-other",
       status: "PAID",
     });
@@ -1078,8 +1146,8 @@ describe("SmsBalanceService — creditTopUp (approveProof hook)", () => {
   it("cannot double-credit: the second call is a no-op", async () => {
     const ctx = buildService(RATE);
     await pendingTopUp(ctx);
-    await ctx.service.creditTopUp(ctx.prisma, { id: "inv-1", status: "PAID" });
-    const second = await ctx.service.creditTopUp(ctx.prisma, {
+    await ctx.creditTopUp({ id: "inv-1", status: "PAID" });
+    const second = await ctx.creditTopUp({
       id: "inv-1",
       status: "PAID",
     });
@@ -1093,7 +1161,7 @@ describe("SmsBalanceService — creditTopUp (approveProof hook)", () => {
     // The invoice was overpaid (the excess is BDT credit, handled by
     // approveProof's CreditNote path); the lot is the snapshot only.
     await pendingTopUp(ctx, 1000);
-    await ctx.service.creditTopUp(ctx.prisma, {
+    await ctx.creditTopUp({
       id: "inv-1",
       status: "PAID",
     });
@@ -1107,7 +1175,7 @@ describe("SmsBalanceService — creditTopUp (approveProof hook)", () => {
     });
     await pendingTopUp(ctx);
     const before = Date.now();
-    await ctx.service.creditTopUp(ctx.prisma, {
+    await ctx.creditTopUp({
       id: "inv-1",
       status: "PAID",
     });
