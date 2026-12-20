@@ -73,9 +73,9 @@ describe('PageViewBufferService', () => {
     prisma.isRestoreWriteBlocked.mockResolvedValue(true);
     svc.push(makeEntry({ url: '/during-restore' }));
     await (svc as any).flush();
-    // Restore is platform-level; tenant runtime never blocks (parity).
-    expect(createMany).toHaveBeenCalled();
-    expect((svc as any).buffer.length).toBe(0);
+    // Restore probe is real now: flush defers, buffer untouched.
+    expect(createMany).not.toHaveBeenCalled();
+    expect((svc as any).buffer.length).toBe(1);
   });
 
   /* ── 3. Failure requeues, retry sends correct order ── */

@@ -367,7 +367,7 @@ describe('analytics P&L — payroll cost cannot be double counted (Phase 2)', ()
     // the `expense` delegate). The literal "no payment delegate" clause holds
     // in full on the expenses report path (see test 5).
     expect(new Set(accessed)).toEqual(
-      new Set(['order', 'payment', 'marketingConsumption', 'expense', 'dispatch', 'orderItem', 'refund', 'return']),
+      new Set(['order', 'payment', 'marketingConsumption', 'expense', 'dispatch', 'orderItem', 'refund', 'return', 'isRestoreWriteBlocked']),
     );
   });
 
@@ -397,7 +397,7 @@ describe('analytics P&L — payroll cost cannot be double counted (Phase 2)', ()
 
     expect(res.data.total).toBe(4000);
     // Absolutely no journal, payment, order or payrollPayment delegate is read.
-    expect([...new Set(accessed)]).toEqual(['expense']);
+    expect([...new Set(accessed)]).toEqual(['isRestoreWriteBlocked', 'expense']);
     for (const forbidden of [
       'journalEntry',
       'journalEntryLine',
