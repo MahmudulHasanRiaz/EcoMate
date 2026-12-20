@@ -303,3 +303,4 @@ jobs:
 # stock2 retry2
 # verify retry
 # retry social-handoff portainer etimedout run116
+# retry diag portainer exec run121
