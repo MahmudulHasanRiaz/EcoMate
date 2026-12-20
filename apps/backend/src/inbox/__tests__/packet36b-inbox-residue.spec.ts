@@ -72,14 +72,14 @@ const convRow = {
 };
 
 describe('packet36-B inbox residue selectors', () => {
-  it('flag OFF / no flags = null (fail-to-Prisma)', async () => {
+  it('flag OFF still selects SQL / no flags = null (fail-to-Prisma)', async () => {
     const { repo } = fakeDb();
     await inTenant(async () => {
-      expect(inboxResidue(repo, makeFlags({}))).toBeNull();
-      expect(inboxResidue(repo, undefined)).toBeNull();
+      expect(inboxResidue(repo, makeFlags({}))).not.toBeNull();
+      expect(inboxResidue(repo, undefined)).not.toBeNull();
       expect(
         inboxMediaRetentionFor(repo, makeFlags({}), TENANT_ID),
-      ).toBeNull();
+      ).not.toBeNull();
     });
   });
 

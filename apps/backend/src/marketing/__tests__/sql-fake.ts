@@ -623,3 +623,39 @@ export function attachSqlFake<T extends object>(prisma: T): T {
   });
   return prisma;
 }
+
+/**
+ * Wrap a queue-based fake DatabaseService (packet specs): queued row
+ * sets still answer in order (SQL-shape assertions keep working), but
+ * INSERT/UPDATE/DELETE legs the queue never anticipated (they used to
+ * be Prisma legs) fall through to the SQL fake over the Prisma mock,
+ * which synthesizes the row and mirrors the write assertion.
+ */
+export function withSqlWriteFallback(database: any, prisma: any): any {
+  if (!database?.withTenant) return attachSqlFake(prisma);
+  const fake = attachSqlFake(prisma);
+  return {
+    ...database,
+    withTenant: (tenantId: string, fn: (tx: any) => Promise<any>, opts?: unknown) =>
+      database.withTenant(
+        tenantId,
+        async (tx: any) =>
+          fn({
+            query: async (sql: string, params: unknown[] = []) => {
+              const rows = await tx.query(sql, params);
+              if (
+                Array.isArray(rows) &&
+                rows.length === 0 &&
+                /^\s*(INSERT|UPDATE|DELETE)\b/i.test(sql)
+              ) {
+                return fake.withTenant(tenantId, (ftx: any) =>
+                  ftx.query(sql, params),
+                );
+              }
+              return rows;
+            },
+          }),
+        opts,
+      ),
+  };
+}
