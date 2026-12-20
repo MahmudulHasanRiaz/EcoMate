@@ -409,15 +409,17 @@ button {
   flex: none;
 }
 
-/* Global search trigger (StackMate QuickNav pattern): a 260px search
-   button with a ⌘K hint. The icon-only variant shows on mobile instead. */
+/* Global search trigger: grows with the screen (clamp) so the many
+   searchable options never feel squeezed into a narrow box; the
+   icon-only variant shows on mobile instead. */
 .search-trigger {
   display: flex;
   align-items: center;
   gap: var(--em-space-2);
-  width: 260px;
+  width: clamp(320px, 44vw, 680px);
   max-width: 100%;
-  height: 32px;
+  height: 36px;
+  transition: border-color var(--em-transition), box-shadow var(--em-transition);
   padding: 0 var(--em-space-2-5);
   background: var(--em-surface-raised);
   border: 1px solid var(--em-border);
@@ -429,6 +431,7 @@ button {
 .search-trigger:hover {
   border-color: var(--em-border-strong);
   color: var(--em-text);
+  box-shadow: var(--em-shadow-sm, 0 1px 4px rgb(0 0 0 / 0.08));
 }
 .search-trigger:focus-visible {
   outline: none;
@@ -809,12 +812,12 @@ kbd,
 .dialog-backdrop.search-backdrop {
   align-items: flex-start;
   justify-content: center;
-  padding-top: 12vh;
+  padding: clamp(12px, 9vh, 96px) 16px 16px;
 }
 
 .search-palette {
-  width: min(480px, calc(100vw - 32px));
-  max-height: min(80vh, 640px);
+  width: min(760px, calc(100vw - 32px));
+  max-height: min(86dvh, 780px);
   background: var(--em-dialog-bg);
   border: 1px solid var(--em-border);
   border-radius: var(--em-radius-xl);
@@ -844,7 +847,7 @@ kbd,
   display: flex;
   align-items: center;
   gap: var(--em-space-2-5);
-  padding: 8px var(--em-space-4);
+  padding: 12px var(--em-space-4);
   border-bottom: 1px solid var(--em-border);
   color: var(--em-text-muted);
   flex: none;
@@ -857,8 +860,8 @@ kbd,
   background: transparent;
   color: var(--em-text);
   font: inherit;
-  font-size: 14px;
-  line-height: 20px;
+  font-size: 16px;
+  line-height: 24px;
   outline: none;
   padding: 0;
 }
@@ -943,10 +946,11 @@ kbd,
 .search-result-item,
 .search-recent-item {
   width: 100%;
+  min-height: 48px;
   display: flex;
   align-items: center;
   gap: var(--em-space-2-5);
-  padding: 8px var(--em-space-3);
+  padding: 10px var(--em-space-3);
   background: transparent;
   border: none;
   border-radius: var(--em-radius-md);
@@ -3108,7 +3112,31 @@ button.table-link {
   }
 
   .dialog-backdrop.search-backdrop {
-    padding-top: 8px;
+    padding: 8px;
+  }
+
+  .search-palette {
+    width: calc(100vw - 16px);
+    max-height: calc(100dvh - 16px);
+  }
+
+  .search-result-item,
+  .search-recent-item {
+    min-height: 52px;
+  }
+
+  .search-palette-clear {
+    width: 36px;
+    height: 36px;
+  }
+
+  .search-status-filter select {
+    min-height: 36px;
+  }
+
+  /* Keyboard hints are meaningless on touch; keep only the count. */
+  .search-palette-footer span:not(.search-palette-count) {
+    display: none;
   }
 
   .sidebar {

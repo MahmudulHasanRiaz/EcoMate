@@ -367,7 +367,7 @@ export function AppShell({
               onClick={() => setSearchOpen(true)}
             >
               <SearchIcon size={16} strokeWidth={2} aria-hidden="true" />
-              <span className="search-trigger-label">Search…</span>
+              <span className="search-trigger-label">Search tenants, users, invoices…</span>
               <kbd className="search-trigger-kbd">⌘K</kbd>
             </button>
           </div>
