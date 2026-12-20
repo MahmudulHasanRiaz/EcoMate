@@ -1344,3 +1344,5 @@
   console.error('EVIDENCE FAIL auth-six ' + String(e && e.message || e));
   process.exit(1);
 });
+
+// retry social after Portainer ETIMEDOUT run135
