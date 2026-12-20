@@ -37,6 +37,12 @@ describe('PaymentsService', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    // create() dedupe pre-check (prisma.payment.findFirst): no existing
+    // payment by default. Must be re-set here because clearAllMocks keeps
+    // implementations — the verify test's stored row would otherwise leak
+    // into later create() tests and trip the amount-mismatch conflict.
+    // Tests needing an existing row override this (e.g. verify).
+    mockPrisma.payment.findFirst.mockResolvedValue(null);
     // Task 5 ledger defaults: unknown gateway codes resolve as manual,
     // settings absent → S1 ON / S2 OFF code defaults.
     mockPrisma.paymentGateway.findFirst.mockResolvedValue(null);

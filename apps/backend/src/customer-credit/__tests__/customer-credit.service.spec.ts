@@ -324,7 +324,9 @@ describe('PaymentsService.create credit-grant wiring (Task 8)', () => {
     $transaction: jest.fn(),
     $queryRawUnsafe: jest.fn(),
     order: { findFirstOrThrow: jest.fn() },
-    payment: { create: jest.fn() },
+    // create() dedupe pre-check (prisma.payment.findFirst): no existing
+    // payment by default, so it falls through to the transaction.
+    payment: { create: jest.fn(), findFirst: jest.fn().mockResolvedValue(null) },
     paymentGateway: { findFirst: jest.fn() },
     systemSetting: { findMany: jest.fn() },
   };
@@ -333,6 +335,8 @@ describe('PaymentsService.create credit-grant wiring (Task 8)', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    // clearAllMocks keeps implementations; re-assert the dedupe default.
+    mockPrisma.payment.findFirst.mockResolvedValue(null);
     mockCredit.grantFromOverpayment.mockResolvedValue(null);
     mockCod.recompute.mockResolvedValue([]);
   });
