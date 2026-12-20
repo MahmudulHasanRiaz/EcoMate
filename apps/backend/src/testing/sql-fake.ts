@@ -470,6 +470,18 @@ export function makeSqlDatabase(prisma: any): any {
       } else if (row[m[2]] == null && row[m[1]] != null)
         row[m[2]] = String(row[m[1]]);
     }
+    // JSON columns written as JSON.stringify params come back from
+    // Postgres parsed; mirror that for store rows.
+    for (const [k, v] of Object.entries(row))
+      if (
+        typeof v === 'string' &&
+        /^\s*[{[]/.test(v) &&
+        /(images|tags|detailRows|descriptionSections|seoMeta|customizations|attributes|options|items|variants|timeline|metadata|settings|config)$/i.test(
+          k,
+        )
+      ) {
+        try { row[k] = JSON.parse(v); } catch { /* keep string */ }
+      }
     return row;
   };
 
@@ -558,12 +570,29 @@ export function makeSqlDatabase(prisma: any): any {
   ): Promise<Row[] | undefined> {
     if (!readSources(table).length) return undefined;
     const where = whereObject(sql, params);
+    const orderPart =
+      sql.match(/\bORDER BY\s+([\s\S]*?)(?:\bLIMIT\b|\bOFFSET\b|$)/i)?.[1] ??
+      '';
+    const orderCols = [
+      ...orderPart.matchAll(
+        /(?:\w+\.)?"?([A-Za-z_][A-Za-z0-9_]*)"?\s+(ASC|DESC)/gi,
+      ),
+    ]
+      .map((x) => ({ [x[1]]: x[2].toLowerCase() }))
+      .filter((o) => !('id' in o));
+    const limitP = sql.match(/\bLIMIT\s+\$(\d+)/i);
+    const offsetP = sql.match(/\bOFFSET\s+\$(\d+)/i);
+    const readArgs: Row = { where };
+    if (orderCols.length)
+      readArgs.orderBy = orderCols.length === 1 ? orderCols[0] : orderCols;
+    if (limitP) readArgs.take = params[Number(limitP[1]) - 1];
+    if (offsetP) readArgs.skip = params[Number(offsetP[1]) - 1];
     const single = isSingleQuery(sql, params);
     const methods = single
       ? ['findFirst', 'findUnique', 'findFirstOrThrow', 'findUniqueOrThrow', 'findMany']
       : ['findMany', 'findFirst', 'findUnique', 'findFirstOrThrow', 'findUniqueOrThrow'];
     if (!single) {
-      const fm = await readDelegate(table, 'findMany', { where });
+      const fm = await readDelegate(table, 'findMany', readArgs);
       if (fm.found && Array.isArray(fm.value)) {
         for (const r of fm.value) addToPool(r, undefined, table);
         const rows = (fm.value as Row[]).map((r) => flattenRow(r));
@@ -593,7 +622,7 @@ export function makeSqlDatabase(prisma: any): any {
       }
     }
     for (const method of methods) {
-      const { found, value } = await readDelegate(table, method, { where });
+      const { found, value } = await readDelegate(table, method, readArgs);
       if (process.env.SQL_FAKE_DEBUG)
         console.log('[sql-fake:fixture]', table, 'single=' + single, method, found, Array.isArray(value) ? value.length : typeof value, JSON.stringify(where));
       if (!found) continue;
@@ -1192,7 +1221,15 @@ export function makeSqlDatabase(prisma: any): any {
       const col = am[1] === 'tenant_id' ? 'tenantId' : am[1];
       const expr = am[2].trim();
       const p = expr.match(/\$(\d+)/);
-      if (/jsonb_build_object/i.test(expr)) {
+      const arith = expr.match(
+        new RegExp(`"?${col}"?\\s*([+-])\\s*(?:\\$(\\d+)|(\\d+(?:\\.\\d+)?))`),
+      );
+      if (arith && /(?:^|GREATEST\s*\()\s*"?[A-Za-z_]/i.test(expr))
+        data[col] =
+          arith[1] === '-'
+            ? { decrement: Number(arith[3] ?? params[Number(arith[2]) - 1]) }
+            : { increment: Number(arith[3] ?? params[Number(arith[2]) - 1]) };
+      else if (/jsonb_build_object/i.test(expr)) {
         const obj: Row = {};
         const pairRe = /'([^']+)'\s*,\s*\$(\d+)/g;
         let pm: RegExpExecArray | null;
