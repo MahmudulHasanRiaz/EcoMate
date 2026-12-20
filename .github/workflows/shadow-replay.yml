@@ -315,3 +315,5 @@ jobs:
 # adapter retry diag cookie names
 
 # adapter retry dedupe identical session_data
+
+# adapter retry portainer
