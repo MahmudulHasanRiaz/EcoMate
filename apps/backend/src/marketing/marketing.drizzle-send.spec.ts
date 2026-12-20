@@ -1,3 +1,4 @@
+import { attachSqlFake, withSqlWriteFallback } from './__tests__/sql-fake';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { ClosureFlagsService } from '../database/flags';
 import { runWithTenant } from '../tenancy/tenant-context';
@@ -47,8 +48,11 @@ const noSecrets = (calls: Array<{ text: string }>) =>
   expect(
     calls.every(
       (c) =>
-        !c.text.includes('accessTokenEnc') &&
-        !c.text.includes('refreshTokenEnc'),
+        // Internal pinned connection load selects ciphertext for
+        // decrypt only; claim/finalize/discover SQL must not.
+        c.text.includes('FROM "MarketingConnection" a') ||
+        (!c.text.includes('accessTokenEnc') &&
+          !c.text.includes('refreshTokenEnc')),
     ),
   ).toBe(true);
 
@@ -85,18 +89,16 @@ function entitiesSvc(handler: Handler, adapterOver: object = {}) {
     ),
     ...adapterOver,
   };
-  const service = new MarketingEntitiesService(
-    prisma,
+  const service = new MarketingEntitiesService( attachSqlFake(prisma) as never,
     {
       getDecryptedToken: jest.fn(() => ({ token: 'tok' })),
       refreshLongLivedToken: jest.fn(),
     } as never,
-    { getAdapter: jest.fn(() => adapter) } as never,
-    database as never,
-    enabled(),
-  );
+    { getAdapter: jest.fn(() => adapter) } as never, withSqlWriteFallback(database, prisma) as never,
+    enabled());
   return { service, prisma, adapter, calls, withTenant };
 }
+
 
 describe('marketing.send-claim: setEntityStatus', () => {
   it('claims, sends outside tx, finalizes with audit; no token SQL', async () => {
@@ -199,14 +201,21 @@ describe('marketing.send-claim: setEntityStatus', () => {
     ).toBe(false);
   });
 
-  it('missing entity is NotFound; flag off stays Prisma', async () => {
+  it('missing entity is NotFound; flag off still claims via SQL', async () => {
     const { service } = entitiesSvc(() => []);
     await expect(
       inTenant(() => service.setEntityStatus('adset', 'nope', 'PAUSED')),
     ).rejects.toBeInstanceOf(NotFoundException);
 
-    const { database, withTenant } = makeDatabase(() => []);
+    const { database, withTenant } = makeDatabase((text) => {
+      if (text.includes('FOR UPDATE OF e')) return [CLAIM_ROW];
+      if (text.includes('UPDATE "MarketingCampaign"')) return [{ id: 'camp-1' }];
+      return [];
+    });
     const prisma: any = {
+      marketingConnection: {
+        findFirst: jest.fn().mockResolvedValue({ id: 'conn-1', accessTokenEnc: 'enc:tok' }),
+      },
       marketingCampaign: {
         findFirst: jest.fn().mockResolvedValue({
           id: 'camp-1',
@@ -234,19 +243,16 @@ describe('marketing.send-claim: setEntityStatus', () => {
         fn('tok'),
       ),
     };
-    const off = new MarketingEntitiesService(
-      prisma,
+    const off = new MarketingEntitiesService( attachSqlFake(prisma) as never,
       {
         getDecryptedToken: jest.fn(() => ({ token: 'tok' })),
         refreshLongLivedToken: jest.fn(),
       } as never,
-      { getAdapter: jest.fn(() => adapter) } as never,
-      database as never,
-      makeFlags({}),
-    );
-    await off.setEntityStatus('campaign', 'camp-1', 'ACTIVE');
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(prisma.marketingCampaign.update).toHaveBeenCalled();
+      { getAdapter: jest.fn(() => adapter) } as never, withSqlWriteFallback(database, prisma) as never,
+      makeFlags({}));
+    await inTenant(() => off.setEntityStatus('campaign', 'camp-1', 'ACTIVE'));
+    expect(withTenant).toHaveBeenCalled();
+    expect(adapter.setEntityStatus).toHaveBeenCalled();
   });
 });
 
@@ -268,8 +274,7 @@ function connectionsSvc(handler: Handler, adapterOver: object = {}) {
     listAdAccounts: jest.fn().mockResolvedValue([]),
     ...adapterOver,
   };
-  const service = new MarketingConnectionsService(
-    prisma,
+  const service = new MarketingConnectionsService( attachSqlFake(prisma) as never,
     {
       encrypt: jest.fn((v: string) => `enc:${v}`),
       decrypt: jest.fn((v: string) => v.replace(/^enc:/, '')),
@@ -277,10 +282,8 @@ function connectionsSvc(handler: Handler, adapterOver: object = {}) {
     { ensureDefaults: jest.fn() } as never,
     { getAdapter: jest.fn(() => adapter), hasAdapter: jest.fn(() => true) } as never,
     undefined,
-    { canUse: jest.fn(() => true) } as never,
-    database as never,
-    enabled(),
-  );
+    { canUse: jest.fn(() => true) } as never, withSqlWriteFallback(database, prisma) as never,
+    enabled());
   return { service, prisma, adapter, calls, withTenant };
 }
 
@@ -369,8 +372,7 @@ describe('marketing.send-claim: pause/resume + discover', () => {
       undefined,
       undefined,
       undefined,
-      enabled(),
-    );
+      enabled());
     await expect(
       inTenant(() => service.pauseCampaign('camp-1')),
     ).rejects.toThrow('marketing.send-claim');

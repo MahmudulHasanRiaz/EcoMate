@@ -891,8 +891,25 @@ export function withSqlWriteFallback(database: any, prisma: any): any {
               if (
                 Array.isArray(rows) &&
                 rows.length === 0 &&
-                /^\s*(INSERT|UPDATE|DELETE)\b/i.test(sql)
+                /^\s*(INSERT|UPDATE|DELETE|SELECT|WITH)\b/i.test(sql)
               ) {
+                // Queue handler returning [] for a write it anticipated
+                // (claim flip 0 rows, audit insert) must stay []: only
+                // fall through when the spec configured that delegate
+                // write (a former Prisma leg) or a read fixture.
+                const table =
+                  sql.match(/\b(?:INTO|UPDATE|FROM)\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/i)?.[1] ?? '';
+                const d = (prisma as any)?.[delegateName(table)];
+                const head = sql.trimStart().slice(0, 6).toUpperCase();
+                const writeMethods =
+                  head.startsWith('INSERT') ? ['create', 'createMany', 'upsert']
+                  : head.startsWith('UPDATE') ? ['update', 'updateMany', 'upsert']
+                  : head.startsWith('DELETE') ? ['delete', 'deleteMany']
+                  : ['findFirst', 'findUnique', 'findMany', 'aggregate', 'groupBy', 'count'];
+                const configured = writeMethods.some(
+                  (m) => isMock(d?.[m]) && d[m].getMockImplementation?.(),
+                );
+                if (!configured) return rows;
                 return fake.withTenant(tenantId, (ftx: any) =>
                   ftx.query(sql, params),
                 );

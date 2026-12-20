@@ -1,3 +1,4 @@
+import { attachSqlFake, withSqlWriteFallback } from './__tests__/sql-fake';
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../database/flags';
 import { runWithTenant } from '../tenancy/tenant-context';
@@ -117,8 +118,7 @@ function entitiesSvc(database: unknown, flags: ClosureFlagsService) {
     {} as never,
     {} as never,
     database as never,
-    flags,
-  );
+    flags);
 }
 function connectionsSvc(database: unknown, flags: ClosureFlagsService) {
   return new MarketingConnectionsService(
@@ -129,32 +129,30 @@ function connectionsSvc(database: unknown, flags: ClosureFlagsService) {
     undefined,
     { canUse: () => true } as never,
     database as never,
-    flags,
-  );
+    flags);
 }
 
+
 describe('marketing.writes dual-path (packet19-B)', () => {
-  it('flag off: updateAdAccount stays on Prisma', async () => {
+  it('flag off: updateAdAccount still serves SQL', async () => {
     const prisma = {
       adAccount: {
         findFirst: jest.fn().mockResolvedValue({ id: 'acc-1' }),
         update: jest.fn().mockResolvedValue({ id: 'acc-1', name: 'X' }),
       },
     };
-    const { database, withTenant } = makeDatabase(() => []);
-    const svc = new MarketingConnectionsService(
-      prisma as never,
-      {} as never,
-      {} as never,
-      {} as never,
-      undefined,
-      undefined,
-      database as never,
-      makeFlags({}),
+    const { database, withTenant } = makeDatabase((text: string) =>
+      text.includes('UPDATE') ? [{ id: 'acc-1', name: 'X' }] : [{ id: 'acc-1' }],
     );
+    const svc = new MarketingConnectionsService( attachSqlFake(prisma as never) as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      undefined,
+      undefined, withSqlWriteFallback(database, prisma as never) as never,
+      makeFlags({}));
     await inTenant(() => svc.updateAdAccount('acc-1', { name: 'X' }));
-    expect(prisma.adAccount.update).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalled();
   });
 
   it('assignProducts: verify + insert + audit + list in one write tx', async () => {
@@ -363,8 +361,7 @@ describe('marketing.writes dual-path (packet19-B)', () => {
     const svc = new MarketingAttributionService(
       {} as never,
       database as never,
-      enabled(),
-    );
+      enabled());
     const out = await inTenant(() =>
       svc.setCampaignAliases([{ utmValue: 'Eid', campaignId: 'camp-1' }]),
     );
@@ -396,7 +393,7 @@ describe('marketing.writes dual-path (packet19-B)', () => {
     ).rejects.toMatchObject({ code: 'P2002' });
   });
 
-  it('pinned: captureSession stays Prisma with writes enabled', async () => {
+  it('pinned: captureSession goes through SQL with writes enabled', async () => {
     const prisma = {
       marketingCampaign: { findFirst: jest.fn().mockResolvedValue(null) },
       marketingSession: {
@@ -407,16 +404,13 @@ describe('marketing.writes dual-path (packet19-B)', () => {
       systemSetting: { findFirst: jest.fn().mockResolvedValue(null) },
     };
     const { database, withTenant } = makeDatabase(() => []);
-    const svc = new MarketingAttributionService(
-      prisma as never,
-      database as never,
-      enabled(),
-    );
+    const svc = new MarketingAttributionService( attachSqlFake(prisma as never) as never, withSqlWriteFallback(database, prisma as never) as never,
+      enabled());
     const out = await inTenant(() =>
       svc.captureSession({ sessionToken: 'tok-1' } as never),
     );
     expect(out).toEqual({ id: 'sess-1', created: true });
     expect(prisma.marketingSession.create).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalled();
   });
 });

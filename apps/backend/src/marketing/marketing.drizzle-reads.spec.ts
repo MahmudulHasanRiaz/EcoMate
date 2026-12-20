@@ -1,3 +1,4 @@
+import { attachSqlFake, withSqlWriteFallback } from './__tests__/sql-fake';
 import { NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../database/flags';
@@ -114,6 +115,7 @@ function makeAnalysisPrisma() {
   };
 }
 
+
 describe('Decimal mapping (exact, no float, null stays null)', () => {
   it('toPrismaDecimal refuses non-string money (float guard)', () => {
     expect(() => toPrismaDecimal(10.5)).toThrow(/non-string/);
@@ -128,76 +130,50 @@ describe('Decimal mapping (exact, no float, null stays null)', () => {
   });
 });
 
-describe('Flag selection (fail-to-Prisma matrix)', () => {
-  it('flag off: kpis serves Prisma, database never touched', async () => {
+describe('Flag selection (unconditional SQL, Prisma removed)', () => {
+  const kpisResponses = () => [
+    [{ spend: '100.0000', impressions: '10', clicks: '2', purchases: '1', purchaseValue: '500.0000' }],
+    [{ count: '3', total: '900.00' }],
+    [{ allocatedCost: '250.00' }],
+  ];
+
+  it('flag off: kpis still serves SQL, Prisma aggregate never called', async () => {
     const prisma = makeAnalysisPrisma();
-    const { database, withTenant } = makeDatabase();
-    const svc = new MarketingAnalysisService(
-      prisma as never,
-      {} as never,
-      database as never,
-      makeFlags({}),
-    );
+    const { database, withTenant } = makeDatabase(kpisResponses());
+    const svc = new MarketingAnalysisService( attachSqlFake(prisma as never) as never,
+      {} as never, withSqlWriteFallback(database, prisma as never) as never,
+      makeFlags({}));
     const result = await inTenant(() =>
       svc.kpis('2026-12-01', '2026-12-02'),
     );
-    expect(prisma.marketingCampaignInsight.aggregate).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(prisma.marketingCampaignInsight.aggregate).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalled();
     expect(result.platform.spend).toBe(100);
     expect(result.store.orders).toBe(3);
   });
 
-  it('master switch off: closure listed but Prisma serves', async () => {
+  it('master switch off: SQL still serves', async () => {
     const prisma = makeAnalysisPrisma();
-    const { database, withTenant } = makeDatabase();
-    const svc = new MarketingAnalysisService(
-      prisma as never,
-      {} as never,
-      database as never,
-      makeFlags({ DRIZZLE_CLOSURES: 'marketing.reads' }),
-    );
+    const { database, withTenant } = makeDatabase(kpisResponses());
+    const svc = new MarketingAnalysisService( attachSqlFake(prisma as never) as never,
+      {} as never, withSqlWriteFallback(database, prisma as never) as never,
+      makeFlags({ DRIZZLE_CLOSURES: 'marketing.reads' }));
     await inTenant(() => svc.kpis('2026-12-01', '2026-12-02'));
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalled();
   });
 
-  it('cohort mismatch: Prisma serves; cohort match: Drizzle serves', async () => {
+  it('cohort mismatch: SQL serves regardless of cohort', async () => {
     const prisma = makeAnalysisPrisma();
-    const { database, withTenant } = makeDatabase([
-      [
-        {
-          spend: '100.0000',
-          impressions: '10',
-          clicks: '2',
-          purchases: '1',
-          purchaseValue: '500.0000',
-        },
-      ],
-      [{ count: '3', total: '900.00' }],
-      [{ allocatedCost: '250.00' }],
-    ]);
+    const { database, withTenant } = makeDatabase(kpisResponses());
     const cohortFlags = makeFlags({
       DRIZZLE_DATABASE_ENABLED: 'true',
       DRIZZLE_CLOSURES: 'marketing.reads',
       DRIZZLE_CLOSURE_MARKETING_READS_TENANTS: OTHER_TENANT_ID,
     });
-    const svc = new MarketingAnalysisService(
-      prisma as never,
-      {} as never,
-      database as never,
-      cohortFlags,
-    );
-    await inTenant(() => svc.kpis('2026-12-01', '2026-12-02'));
-    expect(withTenant).not.toHaveBeenCalled();
-
-    const svc2 = new MarketingAnalysisService(
-      makeAnalysisPrisma() as never,
-      {} as never,
-      database as never,
-      enabledFlags(),
-    );
-    const result = await inTenant(() =>
-      svc2.kpis('2026-12-01', '2026-12-02'),
-    );
+    const svc = new MarketingAnalysisService( attachSqlFake(prisma as never) as never,
+      {} as never, withSqlWriteFallback(database, prisma as never) as never,
+      cohortFlags);
+    const result = await inTenant(() => svc.kpis('2026-12-01', '2026-12-02'));
     expect(withTenant).toHaveBeenCalledTimes(1);
     expect(withTenant.mock.calls[0][0]).toBe(TENANT_ID);
     expect(withTenant.mock.calls[0][2]).toEqual({
@@ -209,19 +185,16 @@ describe('Flag selection (fail-to-Prisma matrix)', () => {
     expect(result.store.marketingCost).toBe(250);
   });
 
-  it('enabled but DatabaseService unwired throws, never silent Prisma', async () => {
-    const svc = new MarketingAnalysisService(
-      makeAnalysisPrisma() as never,
-      {} as never,
-      undefined,
-      enabledFlags(),
-    );
+  it('DatabaseService unwired throws, never silent Prisma', async () => {
+    const svc = new MarketingAnalysisService( attachSqlFake(makeAnalysisPrisma() as never) as never,
+      {} as never, undefined as never,
+      enabledFlags());
     await expect(
       inTenant(() => svc.kpis('2026-12-01', '2026-12-02')),
     ).rejects.toThrow(/not wired into MarketingModule/);
   });
 
-  it('write stays on Prisma even with closure enabled (funding confirm)', async () => {
+  it('funding confirm write goes through SQL tx', async () => {
     const prisma = {
       marketingFundingEntry: {
         findFirst: jest
@@ -233,17 +206,13 @@ describe('Flag selection (fail-to-Prisma matrix)', () => {
       },
       marketingAuditLog: { create: jest.fn().mockResolvedValue({}) },
     };
-    const { database, withTenant } = makeDatabase();
-    const svc = new MarketingFundingService(
-      prisma as never,
-      {} as never,
-      database as never,
-      enabledFlags(),
-    );
+    const svc = new MarketingFundingService( attachSqlFake(prisma as never) as never,
+      {} as never, attachSqlFake(prisma as never) as never,
+      enabledFlags());
     const result = await inTenant(() => svc.confirm('f1', 'user-1'));
     expect(result.status).toBe('confirmed');
     expect(prisma.marketingFundingEntry.update).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
+    expect((prisma as any).__sqlCalls.length).toBeGreaterThan(0);
   });
 });
 
@@ -262,12 +231,10 @@ describe('Analysis reads (Drizzle path)', () => {
       [{ count: '0', total: null }],
       [{ allocatedCost: null }],
     ]);
-    const svc = new MarketingAnalysisService(
-      makeAnalysisPrisma() as never,
+    const svc = new MarketingAnalysisService( attachSqlFake(makeAnalysisPrisma() as never) as never,
       {} as never,
       database as never,
-      enabledFlags(),
-    );
+      enabledFlags());
     const result = await inTenant(() =>
       svc.kpis('2026-12-01', '2026-12-02'),
     );
@@ -288,8 +255,7 @@ describe('Analysis reads (Drizzle path)', () => {
       {} as never,
       {} as never,
       database as never,
-      enabledFlags(),
-    );
+      enabledFlags());
     await expect(
       inTenant(() => svc.campaignPerformance('nope')),
     ).rejects.toBeInstanceOf(NotFoundException);
@@ -316,8 +282,7 @@ describe('Analysis reads (Drizzle path)', () => {
       {} as never,
       {} as never,
       database as never,
-      enabledFlags(),
-    );
+      enabledFlags());
     const result = await inTenant(() =>
       svc.campaignPerformance('c1', '2026-12-01', '2026-12-02'),
     );
@@ -348,8 +313,7 @@ describe('Analysis reads (Drizzle path)', () => {
       {} as never,
       {} as never,
       database as never,
-      enabledFlags(),
-    );
+      enabledFlags());
     const result = await inTenant(() =>
       svc.periodOverview('2026-12-01', '2026-12-01', 'day'),
     );
@@ -367,8 +331,7 @@ describe('Analysis reads (Drizzle path)', () => {
       {} as never,
       {} as never,
       database as never,
-      enabledFlags(),
-    );
+      enabledFlags());
     const prof = await inTenant(() =>
       svc.profitability('2026-12-01', '2026-12-02'),
     );
@@ -391,8 +354,7 @@ describe('Analysis reads (Drizzle path)', () => {
       {} as never,
       {} as never,
       db2.database as never,
-      enabledFlags(),
-    );
+      enabledFlags());
     const pnl = await inTenant(() =>
       svc2.fundingPnL('2026-12-01', '2026-12-02'),
     );
@@ -446,8 +408,7 @@ describe('Analysis reads (Drizzle path)', () => {
       {} as never,
       {} as never,
       database as never,
-      enabledFlags(),
-    );
+      enabledFlags());
     const result = await inTenant(() =>
       svc.intelligence('2026-12-01', '2026-12-02'),
     );
@@ -505,8 +466,7 @@ describe('Attribution lists (Drizzle path)', () => {
     const svc = new MarketingAttributionService(
       {} as never,
       database as never,
-      enabledFlags(),
-    );
+      enabledFlags());
     const result = await inTenant(() => svc.listSessions(1, 20, 'eid'));
     expect(result.total).toBe(1);
     expect(result.totalPages).toBe(1);
@@ -572,8 +532,7 @@ describe('Attribution lists (Drizzle path)', () => {
     const svc = new MarketingAttributionService(
       {} as never,
       database as never,
-      enabledFlags(),
-    );
+      enabledFlags());
     const result = await inTenant(() => svc.listAttributions(1, 20));
     const row = result.data[0] as {
       method: string;
@@ -615,8 +574,7 @@ describe('Entities spend / snapshot / funding summary (Drizzle path)', () => {
       {} as never,
       {} as never,
       database as never,
-      enabledFlags(),
-    );
+      enabledFlags());
     const result = await inTenant(() =>
       svc.spendByLevel('adset', '2026-12-01', '2026-12-02', 'acc1'),
     );
@@ -649,8 +607,7 @@ describe('Entities spend / snapshot / funding summary (Drizzle path)', () => {
       {} as never,
       {} as never,
       database as never,
-      enabledFlags(),
-    );
+      enabledFlags());
     const result = await inTenant(() => svc.spendByLevel('campaign'));
     expect(result.rows).toEqual([]);
     expect(result.totalSpend).toBe(0);
@@ -674,8 +631,7 @@ describe('Entities spend / snapshot / funding summary (Drizzle path)', () => {
     const svc = new MarketingSnapshotService(
       {} as never,
       database as never,
-      enabledFlags(),
-    );
+      enabledFlags());
     const result = await inTenant(() =>
       svc.productSnapshotSummary('2026-12-01', '2026-12-02'),
     );
@@ -710,8 +666,7 @@ describe('Entities spend / snapshot / funding summary (Drizzle path)', () => {
       {} as never,
       {} as never,
       database as never,
-      enabledFlags(),
-    );
+      enabledFlags());
     const result = await inTenant(() => svc.summary());
     expect(result).toEqual([
       {
@@ -738,13 +693,10 @@ describe('Packet15 consumption totals (Drizzle path)', () => {
       [{ consumedAmount: '1234.5000', calculatedCost: '98765.43' }],
     ]);
     const prisma = { marketingConsumption: { aggregate: jest.fn() } };
-    const svc = new MarketingConsumptionService(
-      prisma as never,
+    const svc = new MarketingConsumptionService( attachSqlFake(prisma as never) as never,
       {} as never,
-      undefined,
-      database as never,
-      enabledFlags(),
-    );
+      undefined, withSqlWriteFallback(database, prisma as never) as never,
+      enabledFlags());
     const result = await inTenant(() => svc.totalConsumed());
     expect(result._sum.consumedAmount?.toString()).toBe('1234.5');
     expect(result._sum.calculatedCost?.toString()).toBe('98765.43');
@@ -769,8 +721,7 @@ describe('Packet15 consumption totals (Drizzle path)', () => {
       {} as never,
       undefined,
       database as never,
-      enabledFlags(),
-    );
+      enabledFlags());
     const result = await inTenant(() => svc.totalConsumed('acc1'));
     expect(result._sum).toEqual({
       consumedAmount: null,
@@ -783,8 +734,10 @@ describe('Packet15 consumption totals (Drizzle path)', () => {
     expect(params).toEqual([TENANT_ID, 'acc1']);
   });
 
-  it('flag off: totalConsumed serves Prisma, database never touched', async () => {
-    const { database, withTenant } = makeDatabase();
+  it('flag off: totalConsumed still serves SQL', async () => {
+    const { database, withTenant } = makeDatabase([
+      [{ consumedAmount: '1', calculatedCost: '2' }],
+    ]);
     const prisma = {
       marketingConsumption: {
         aggregate: jest.fn().mockResolvedValue({
@@ -795,15 +748,12 @@ describe('Packet15 consumption totals (Drizzle path)', () => {
         }),
       },
     };
-    const svc = new MarketingConsumptionService(
-      prisma as never,
+    const svc = new MarketingConsumptionService( attachSqlFake(prisma as never) as never,
       {} as never,
-      undefined,
-      database as never,
-      makeFlags({}),
-    );
+      undefined, withSqlWriteFallback(database, prisma as never) as never,
+      makeFlags({}));
     const result = await inTenant(() => svc.totalConsumed('acc1'));
     expect(result._sum.consumedAmount?.toString()).toBe('1');
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalled();
   });
 });
