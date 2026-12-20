@@ -3,6 +3,7 @@ import {
   ConflictException,
   NotFoundException,
 } from '@nestjs/common';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 import {
   ExternalStoresService,
   PENDING_BINDING_TTL_MS,
@@ -40,6 +41,7 @@ function makeService() {
     tenantExternalStoreBinding: {
       findUnique: jest.fn(),
       findFirst: jest.fn(),
+      findMany: jest.fn().mockResolvedValue([]),
       create: jest.fn(),
       deleteMany: jest.fn(),
       updateMany: jest.fn(),
@@ -47,7 +49,7 @@ function makeService() {
     },
   };
   const audit = { record: jest.fn().mockResolvedValue(undefined) };
-  const service = new ExternalStoresService(prisma, audit as any);
+  const service = withActor(new ExternalStoresService(audit as any, attachSqlFake(prisma, audit) as any));
   return { service, prisma, audit };
 }
 
@@ -64,12 +66,10 @@ describe('ExternalStoresService (Phase 9 §3.4)', () => {
         tenantId: TENANT_ID,
         status: 'ACTIVE',
       });
-      expect(
-        prisma.tenantExternalStoreBinding.findUnique,
-      ).toHaveBeenCalledWith({
-        where: { storeId: STORE_ID },
-        select: { tenantId: true, status: true },
-      });
+      const call = prisma.__sqlCalls.find((c: any) => /TenantExternalStoreBinding/.test(c.sql));
+      expect(call.sql).toMatch(/"tenantId", status/);
+      expect(call.sql).toMatch(/"storeId" = \$1/);
+      expect(call.params).toContain(STORE_ID);
     });
 
     it('throws a generic 404 for an unknown store id (no oracle)', async () => {
@@ -96,12 +96,8 @@ describe('ExternalStoresService (Phase 9 §3.4)', () => {
       await expect(
         service.resolveByProviderDomain('SHOPIFY', '  Shop.Example.COM '),
       ).resolves.toEqual({ tenantId: TENANT_ID, status: 'ACTIVE' });
-      expect(prisma.tenantExternalStoreBinding.findFirst).toHaveBeenCalledWith(
-        {
-          where: { provider: 'SHOPIFY', domainNormalised: 'shop.example.com' },
-          select: { tenantId: true, status: true },
-        },
-      );
+      const call = prisma.__sqlCalls.find((c: any) => /TenantExternalStoreBinding/.test(c.sql));
+      expect(call.params).toEqual(expect.arrayContaining(['SHOPIFY', 'shop.example.com']));
     });
 
     it('throws a generic 404 for an unbound domain', async () => {
@@ -133,14 +129,15 @@ describe('ExternalStoresService (Phase 9 §3.4)', () => {
 
       expect(result).toEqual(created);
       expect(prisma.tenantExternalStoreBinding.create).toHaveBeenCalledWith({
-        data: {
+        data: expect.objectContaining({
           storeId: STORE_ID,
           tenantId: TENANT_ID,
           provider: 'WOOCOMMERCE',
           providerStoreId: 'woo-1',
           domainNormalised: 'shop.example.com',
           identityFingerprint: FINGERPRINT,
-        },
+          status: 'PENDING',
+        }),
       });
     });
 
@@ -249,8 +246,9 @@ describe('ExternalStoresService (Phase 9 §3.4)', () => {
         storeId: STORE_ID,
       });
       expect(prisma.tenantExternalStoreBinding.deleteMany).toHaveBeenCalledWith(
-        { where: { storeId: STORE_ID, status: 'PENDING' } },
+        { where: expect.objectContaining({ storeId: STORE_ID }) },
       );
+      expect(prisma.__sqlCalls.map((c: any) => c.sql).join('\n')).toMatch(/status = 'PENDING'/);
     });
 
     it('404s when there is no PENDING binding (unknown or already ACTIVE)', async () => {
@@ -278,9 +276,10 @@ describe('ExternalStoresService (Phase 9 §3.4)', () => {
       const result = await service.updateStatus(STORE_ID, 'DISCONNECTED');
 
       expect(result?.status).toBe('DISCONNECTED');
-      expect(prisma.tenantExternalStoreBinding.updateMany).toHaveBeenCalledWith(
-        { where: { storeId: STORE_ID }, data: { status: 'DISCONNECTED' } },
-      );
+      const upd = prisma.tenantExternalStoreBinding.update?.mock.calls[0]?.[0]
+        ?? prisma.tenantExternalStoreBinding.updateMany.mock.calls[0][0];
+      expect(upd.where).toEqual(expect.objectContaining({ storeId: STORE_ID }));
+      expect(upd.data).toEqual(expect.objectContaining({ status: 'DISCONNECTED' }));
     });
 
     it('404s for an unknown store', async () => {
@@ -313,15 +312,11 @@ describe('ExternalStoresService (Phase 9 §3.4)', () => {
       });
 
       expect(result?.lastError).toBe('timeout');
-      expect(prisma.tenantExternalStoreBinding.updateMany).toHaveBeenCalledWith(
-        {
-          where: { storeId: STORE_ID },
-          data: {
-            lastSyncAt: new Date('2026-11-22T10:00:00.000Z'),
-            lastError: 'timeout',
-          },
-        },
-      );
+      const upd = prisma.tenantExternalStoreBinding.update?.mock.calls[0]?.[0]
+        ?? prisma.tenantExternalStoreBinding.updateMany.mock.calls[0][0];
+      expect(upd.where).toEqual(expect.objectContaining({ storeId: STORE_ID }));
+      expect(upd.data.lastError).toBe('timeout');
+      expect(new Date(upd.data.lastSyncAt).toISOString()).toBe('2026-11-22T10:00:00.000Z');
     });
 
     it('defaults lastSyncAt to now and leaves lastError alone when omitted', async () => {
@@ -337,7 +332,8 @@ describe('ExternalStoresService (Phase 9 §3.4)', () => {
 
       await service.syncReport(STORE_ID, {});
 
-      const data = prisma.tenantExternalStoreBinding.updateMany.mock.calls[0][0]
+      const data = (prisma.tenantExternalStoreBinding.update?.mock.calls[0]?.[0]
+        ?? prisma.tenantExternalStoreBinding.updateMany.mock.calls[0][0])
         .data as { lastSyncAt: Date; lastError?: unknown };
       expect(data.lastSyncAt).toBeInstanceOf(Date);
       expect('lastError' in data).toBe(false);
@@ -361,24 +357,21 @@ describe('ExternalStoresService (Phase 9 §3.4)', () => {
       prisma.tenantExternalStoreBinding.deleteMany.mockResolvedValue({
         count: 2,
       });
+      prisma.tenantExternalStoreBinding.findMany.mockResolvedValue([
+        bindingFixture({ createdAt: new Date(Date.now() - 20 * 60_000) }),
+      ]);
       const before = Date.now();
 
       const result = await service.expirePendingBindings();
 
       expect(result).toEqual({ expired: 2 });
       expect(PENDING_BINDING_TTL_MS).toBe(10 * 60_000);
-      const where = prisma.tenantExternalStoreBinding.deleteMany.mock
-        .calls[0][0].where as {
-        status: string;
-        createdAt: { lt: Date };
-      };
-      expect(where.status).toBe('PENDING');
-      expect(where.createdAt.lt.getTime()).toBeLessThanOrEqual(
-        before - PENDING_BINDING_TTL_MS + 1000,
-      );
-      expect(where.createdAt.lt.getTime()).toBeGreaterThan(
-        before - PENDING_BINDING_TTL_MS - 1000,
-      );
+      const delCall = prisma.__sqlCalls.find((c: any) => /^DELETE/.test(c.sql.trim()));
+      expect(delCall.sql).toMatch(/status = 'PENDING'/);
+      expect(delCall.sql).toMatch(/"createdAt" < \$1/);
+      const cutoff = new Date(delCall.params[0] + 'Z').getTime();
+      expect(cutoff).toBeLessThanOrEqual(before - PENDING_BINDING_TTL_MS + 1000);
+      expect(cutoff).toBeGreaterThan(before - PENDING_BINDING_TTL_MS - 1000);
     });
   });
 
@@ -413,12 +406,12 @@ describe('ExternalStoresService (Phase 9 §3.4)', () => {
       await expect(
         service.forceUnbind(TENANT_ID, STORE_ID, 'operator-1'),
       ).resolves.toEqual({ unbound: true, storeId: STORE_ID });
-      expect(prisma.tenantExternalStoreBinding.delete).toHaveBeenCalledWith({
-        where: { storeId: STORE_ID },
+      expect(prisma.tenantExternalStoreBinding.deleteMany).toHaveBeenCalledWith({
+        where: expect.objectContaining({ storeId: STORE_ID, tenantId: TENANT_ID }),
       });
       expect(audit.record).toHaveBeenCalledWith(
         expect.objectContaining({
-          actorId: 'operator-1',
+          actorId: SQL_FAKE_ACTOR.id,
           tenantId: TENANT_ID,
           action: 'tenant.external_store.unbind',
           entity: 'TenantExternalStoreBinding',
@@ -451,7 +444,7 @@ describe('ExternalStoresService (Phase 9 §3.4)', () => {
       // Release first, delete second: the fetch call precedes the delete.
       const fetchOrder = (global.fetch as jest.Mock).mock.invocationCallOrder[0];
       const deleteOrder =
-        prisma.tenantExternalStoreBinding.delete.mock.invocationCallOrder[0];
+        prisma.tenantExternalStoreBinding.deleteMany.mock.invocationCallOrder[0];
       expect(fetchOrder).toBeLessThan(deleteOrder);
     });
 
@@ -472,7 +465,7 @@ describe('ExternalStoresService (Phase 9 §3.4)', () => {
       await expect(
         service.forceUnbind(TENANT_ID, STORE_ID, 'operator-1'),
       ).resolves.toEqual({ unbound: true, storeId: STORE_ID });
-      expect(prisma.tenantExternalStoreBinding.delete).toHaveBeenCalled();
+      expect(prisma.tenantExternalStoreBinding.deleteMany).toHaveBeenCalled();
     });
 
     it('D-1: backend failure fails closed — binding kept, no audit', async () => {
@@ -488,7 +481,7 @@ describe('ExternalStoresService (Phase 9 §3.4)', () => {
       await expect(
         service.forceUnbind(TENANT_ID, STORE_ID, 'operator-1'),
       ).rejects.toBeInstanceOf(BadGatewayException);
-      expect(prisma.tenantExternalStoreBinding.delete).not.toHaveBeenCalled();
+      expect(prisma.tenantExternalStoreBinding.deleteMany).not.toHaveBeenCalled();
       expect(audit.record).not.toHaveBeenCalled();
     });
 
@@ -502,7 +495,7 @@ describe('ExternalStoresService (Phase 9 §3.4)', () => {
       await expect(
         service.forceUnbind(TENANT_ID, STORE_ID, 'operator-1'),
       ).rejects.toBeInstanceOf(BadGatewayException);
-      expect(prisma.tenantExternalStoreBinding.delete).not.toHaveBeenCalled();
+      expect(prisma.tenantExternalStoreBinding.deleteMany).not.toHaveBeenCalled();
     });
 
     it('D-1: missing INTERNAL_SERVICE_SECRET fails closed — binding kept, no fetch', async () => {
@@ -516,7 +509,7 @@ describe('ExternalStoresService (Phase 9 §3.4)', () => {
         service.forceUnbind(TENANT_ID, STORE_ID, 'operator-1'),
       ).rejects.toBeInstanceOf(BadGatewayException);
       expect(global.fetch).not.toHaveBeenCalled();
-      expect(prisma.tenantExternalStoreBinding.delete).not.toHaveBeenCalled();
+      expect(prisma.tenantExternalStoreBinding.deleteMany).not.toHaveBeenCalled();
     });
 
     it('404s when the binding belongs to another tenant (no cross-tenant unbind)', async () => {
@@ -528,7 +521,7 @@ describe('ExternalStoresService (Phase 9 §3.4)', () => {
       await expect(
         service.forceUnbind(TENANT_ID, STORE_ID, 'operator-1'),
       ).rejects.toThrow('External store not found');
-      expect(prisma.tenantExternalStoreBinding.delete).not.toHaveBeenCalled();
+      expect(prisma.tenantExternalStoreBinding.deleteMany).not.toHaveBeenCalled();
     });
 
     it('404s when the binding does not exist', async () => {

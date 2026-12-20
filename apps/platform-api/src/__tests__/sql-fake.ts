@@ -691,7 +691,7 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
 
   function parseInsert(sql: string, params: unknown[]) {
     const m = sql.match(
-      /INSERT\s+INTO\s+"?([A-Za-z_][A-Za-z0-9_]*)"?\s*\(([^)]*)\)\s*VALUES\s*(.+?)(?:\bON\s+CONFLICT\b|\bRETURNING\b|$)/is,
+      /INSERT\s+INTO\s+"?([A-Za-z_][A-Za-z0-9_]*)"?(?:\s+(?:AS\s+)?[A-Za-z_][A-Za-z0-9_]*)?\s*\(([^)]*)\)\s*VALUES\s*(.+?)(?:\bON\s+CONFLICT\b|\bRETURNING\b|$)/is,
     );
     if (!m) return undefined;
     const table = m[1];
@@ -912,6 +912,7 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
       applyWhere(storeRows(table), sql, params)[0] ??
       (await fixtureRows(table, sql, params))?.[0] ??
       {};
+    const untouchedCols = new Set<string>();
     // Column-reference assignments (SET "mfaSecret" = "mfaPendingSecret"),
     // array_remove(col, $n), and '{}'::text[] need the base row.
     for (const assign of splitAssignments(setPart)) {
@@ -921,6 +922,11 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
       const expr = am[2].trim();
       const colRef = expr.match(/^"?([A-Za-z_][A-Za-z0-9_]*)"?$/);
       const arrRemove = expr.match(/array_remove\(\s*"?([A-Za-z_][A-Za-z0-9_]*)"?\s*,\s*\$(\d+)\)/i);
+      const caseFlag = expr.match(/CASE\s+WHEN\s+\$(\d+)\s+THEN\s+\$(\d+)\s+ELSE\s+"?([A-Za-z_][A-Za-z0-9_]*)"?\s+END/i);
+      if (caseFlag) {
+        if (params[Number(caseFlag[1]) - 1]) data[col] = params[Number(caseFlag[2]) - 1];
+        else { data[col] = base[caseFlag[3]] ?? null; untouchedCols.add(col); }
+      }
       const caseWhen = expr.match(/CASE\s+WHEN\s+(?:\w+\.)?"?([A-Za-z_][A-Za-z0-9_]*)"?\s*(<=|>=|<|>|=)\s*\$(\d+)\s+THEN\s+'([^']*)'\s+ELSE\s+'([^']*)'\s+END/i);
       if (caseWhen) {
         const lhs = base[caseWhen[1]] instanceof Date ? (base[caseWhen[1]] as Date).getTime() : base[caseWhen[1]];
@@ -969,7 +975,9 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
         if (typeof v === 'string' && /^-?\d+(\.\d+)?$/.test(v) &&
             /(amount|spend|cost|rate|total|price|budget|value|balance|quantity|count)$/i.test(k))
           mirrorData[k] = Number(v);
+      for (const c of untouchedCols) delete mirrorData[c];
       const value = await d[method]({ where, data: mirrorData });
+      if (value && typeof value.count === 'number' && value.count === 0) return [];
       if (value && typeof value === 'object' && !Array.isArray(value) && method === 'update')
         Object.assign(row, flattenRow(value as Row), data);
     }

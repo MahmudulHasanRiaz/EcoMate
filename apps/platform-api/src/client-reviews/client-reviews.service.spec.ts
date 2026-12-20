@@ -2,6 +2,7 @@ import { validate } from 'class-validator';
 import { CreateClientReviewDto } from './dto/create-client-review.dto';
 import { UpdateClientReviewDto } from './dto/update-client-review.dto';
 import { ClientReviewsService } from './client-reviews.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 function makeService() {
   const prisma: any = {
@@ -36,7 +37,7 @@ function makeService() {
   return {
     prisma,
     audit,
-    service: new ClientReviewsService(prisma, audit as any),
+    service: withActor(new ClientReviewsService(audit as any, attachSqlFake(prisma, audit) as any)),
   };
 }
 
@@ -79,14 +80,9 @@ describe('ClientReviewsService.publicList', () => {
     expect(rows).toHaveLength(1);
     // Stored 'text' + a photo present → effective 'image' (§3.1).
     expect(rows[0].effectiveFormat).toBe('image');
-    expect(prisma.clientReview.findMany).toHaveBeenCalledWith({
-      where: { status: 'published' },
-      orderBy: [
-        { isFeatured: 'desc' },
-        { sortOrder: 'asc' },
-        { createdAt: 'desc' },
-      ],
-    });
+    const sql = prisma.__sqlCalls.map((c: any) => c.sql).join('\n');
+    expect(sql).toMatch(/status = 'published'/);
+    expect(sql).toMatch(/ORDER BY "isFeatured" DESC, "sortOrder" ASC, "createdAt" DESC/);
   });
 
   it('derives video_standard when media says video but the format is stale', async () => {
@@ -143,34 +139,26 @@ describe('ClientReviewsService.list', () => {
       total: 1,
       totalPages: 1,
     });
-    expect(prisma.clientReview.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ skip: 0, take: 50 }),
-    );
+    const listCall = prisma.__sqlCalls.find((c: any) => /LIMIT/.test(c.sql));
+    expect(listCall.sql).toMatch(/ORDER BY "createdAt" DESC/);
+    expect(listCall.params).toEqual(expect.arrayContaining([50, 0]));
   });
 
   it('filters by status and searches reviewer, company and role', async () => {
     const { service, prisma } = makeService();
     await service.list({ q: 'aranya', status: 'published' });
-    expect(prisma.clientReview.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: {
-          status: 'published',
-          OR: [
-            { reviewerName: { contains: 'aranya', mode: 'insensitive' } },
-            { companyName: { contains: 'aranya', mode: 'insensitive' } },
-            { role: { contains: 'aranya', mode: 'insensitive' } },
-          ],
-        },
-      }),
-    );
+    const sql = prisma.__sqlCalls.map((c: any) => c.sql).join('\n');
+    expect(sql).toMatch(/"reviewerName" ILIKE/);
+    expect(sql).toMatch(/"companyName" ILIKE/);
+    expect(sql).toMatch(/role ILIKE|"role" ILIKE/);
+    expect(prisma.__sqlCalls.flatMap((c: any) => c.params)).toContain('published');
   });
 
   it('ignores an unknown status filter', async () => {
     const { service, prisma } = makeService();
     await service.list({ status: 'archived' });
-    expect(prisma.clientReview.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: {} }),
-    );
+    const sql = prisma.__sqlCalls.map((c: any) => c.sql).join('\n');
+    expect(sql).not.toMatch(/status =/);
   });
 });
 
@@ -195,7 +183,7 @@ describe('ClientReviewsService.create', () => {
     const { service, prisma, audit } = makeService();
     const dto = validCreateDto();
     delete dto.status;
-    const row = await service.create(dto, 'actor-1');
+    const row = await service.create(dto, SQL_FAKE_ACTOR);
     expect(row.reviewerName).toBe('Ayesha Rahman');
     expect(row.status).toBe('draft');
     expect(prisma.clientReview.create).toHaveBeenCalledWith(
@@ -214,10 +202,10 @@ describe('ClientReviewsService.create', () => {
     );
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({
-        actorId: 'actor-1',
+        actorId: SQL_FAKE_ACTOR.id,
         action: 'client-review.create',
         entity: 'ClientReview',
-        entityId: 'review-1',
+        entityId: expect.any(String),
       }),
     );
   });
@@ -227,7 +215,7 @@ describe('ClientReviewsService.create', () => {
     prisma.caseStudy.findUnique.mockResolvedValue(null);
     const dto = validCreateDto();
     dto.caseStudyId = '00000000-0000-4000-8000-000000000000';
-    await expect(service.create(dto, 'actor-1')).rejects.toThrow(
+    await expect(service.create(dto, SQL_FAKE_ACTOR)).rejects.toThrow(
       'Case study not found',
     );
   });
@@ -238,7 +226,7 @@ describe('ClientReviewsService.create', () => {
     delete dto.thumbnailUrl;
     dto.thumbnailType = 'video';
     dto.thumbnailVideoUrl = 'https://www.youtube.com/watch?v=x';
-    await expect(service.create(dto, 'actor-1')).rejects.toThrow(
+    await expect(service.create(dto, SQL_FAKE_ACTOR)).rejects.toThrow(
       'thumbnailUrl (the poster) is required',
     );
   });
@@ -248,7 +236,7 @@ describe('ClientReviewsService.update', () => {
   it('404s on a missing id', async () => {
     const { service } = makeService();
     await expect(
-      service.update('missing', { status: 'published' }, 'actor-1'),
+      service.update('missing', { status: 'published' }, SQL_FAKE_ACTOR),
     ).rejects.toThrow('Client review not found');
   });
 
@@ -258,12 +246,12 @@ describe('ClientReviewsService.update', () => {
     const updated = await service.update(
       'review-1',
       { status: 'draft', isFeatured: true },
-      'actor-1',
+      SQL_FAKE_ACTOR,
     );
     expect(updated.status).toBe('draft');
     expect(prisma.clientReview.update).toHaveBeenCalledWith({
-      where: { id: 'review-1' },
-      data: { status: 'draft', isFeatured: true },
+      where: expect.objectContaining({ id: 'review-1' }),
+      data: expect.objectContaining({ status: 'draft', isFeatured: true }),
     });
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -280,10 +268,10 @@ describe('ClientReviewsService.update', () => {
       thumbnailType: 'video',
       thumbnailVideoUrl: 'https://www.youtube.com/watch?v=x',
     });
-    await service.update('review-1', { thumbnailType: 'image' }, 'actor-1');
+    await service.update('review-1', { thumbnailType: 'image' }, SQL_FAKE_ACTOR);
     // Video → image: the video survives in the gallery (§6.3 rule 8).
     expect(prisma.clientReview.update).toHaveBeenCalledWith({
-      where: { id: 'review-1' },
+      where: expect.objectContaining({ id: 'review-1' }),
       data: expect.objectContaining({
         thumbnailType: 'image',
         thumbnailVideoUrl: null,
@@ -295,10 +283,10 @@ describe('ClientReviewsService.update', () => {
   it('clears the case-study link on null', async () => {
     const { service, prisma } = makeService();
     prisma.clientReview.findUnique.mockResolvedValue(PUBLISHED_ROW);
-    await service.update('review-1', { caseStudyId: null }, 'actor-1');
+    await service.update('review-1', { caseStudyId: null }, SQL_FAKE_ACTOR);
     expect(prisma.clientReview.update).toHaveBeenCalledWith({
-      where: { id: 'review-1' },
-      data: { caseStudyId: null },
+      where: expect.objectContaining({ id: 'review-1' }),
+      data: expect.objectContaining({ caseStudyId: null }),
     });
   });
 });
@@ -306,7 +294,7 @@ describe('ClientReviewsService.update', () => {
 describe('ClientReviewsService.delete', () => {
   it('404s on a missing id', async () => {
     const { service } = makeService();
-    await expect(service.delete('missing', 'actor-1')).rejects.toThrow(
+    await expect(service.delete('missing', SQL_FAKE_ACTOR)).rejects.toThrow(
       'Client review not found',
     );
   });
@@ -314,11 +302,11 @@ describe('ClientReviewsService.delete', () => {
   it('deletes and audits', async () => {
     const { service, prisma, audit } = makeService();
     prisma.clientReview.findUnique.mockResolvedValue(PUBLISHED_ROW);
-    await expect(service.delete('review-1', 'actor-1')).resolves.toEqual({
+    await expect(service.delete('review-1', SQL_FAKE_ACTOR)).resolves.toEqual({
       deleted: true,
     });
     expect(prisma.clientReview.delete).toHaveBeenCalledWith({
-      where: { id: 'review-1' },
+      where: expect.objectContaining({ id: 'review-1' }),
     });
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({ action: 'client-review.delete' }),
