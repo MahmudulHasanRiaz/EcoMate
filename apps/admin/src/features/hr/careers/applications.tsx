@@ -34,7 +34,7 @@ const STATUS_BADGE: Record<JobApplicationResponse['status'], string> = {
 }
 
 function formatDate(value: string): string {
-  return new Date(value).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
+  return new Date(value).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Dhaka' })
 }
 
 export function CareersApplicationsPage() {

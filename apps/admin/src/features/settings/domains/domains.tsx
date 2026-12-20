@@ -508,7 +508,7 @@ export function DomainsSettings() {
                           ? domain.role === 'REDIRECT'
                             ? `Verified. Every page redirects to ${domain.redirectToHost ?? 'your main domain'}.`
                             : `Verified${domain.verifiedAt ? ` on ${new Date(domain.verifiedAt).toLocaleDateString('en-US', { timeZone: 'Asia/Dhaka' })}` : ''}. Your store is live on this domain.`
-                          : `Waiting for DNS verification.${domain.lastCheckedAt ? ` Last checked ${new Date(domain.lastCheckedAt).toLocaleTimeString()}; EcoMate rechecks automatically.` : ''}`}
+                          : `Waiting for DNS verification.${domain.lastCheckedAt ? ` Last checked ${new Date(domain.lastCheckedAt).toLocaleTimeString(undefined, { timeZone: 'Asia/Dhaka' })}; EcoMate rechecks automatically.` : ''}`}
                     </p>
 
                     {domain.dns && !locked ? (

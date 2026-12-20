@@ -61,8 +61,8 @@ export function TrendsChart({ data, isLoading, interval, error, onRetry }: Trend
                   tickFormatter={(v: string) => {
                     const d = new Date(v)
                     return interval === 'hourly'
-                      ? d.toLocaleTimeString([], { hour: '2-digit' })
-                      : d.toLocaleDateString([], { month: 'short', day: 'numeric' })
+                      ? d.toLocaleTimeString([], { hour: '2-digit', timeZone: 'Asia/Dhaka' })
+                      : d.toLocaleDateString([], { month: 'short', day: 'numeric', timeZone: 'Asia/Dhaka' })
                   }}
                 />
                 <YAxis tick={{ fontSize: 11 }} />

@@ -53,7 +53,10 @@ export interface StagedReturn {
   items: StagedReturnLine[]
 }
 
-export const STAGED_RETURNS_KEY = 'ecomate:scanner:staged-returns'
+// Host-scoped: same origin can serve a different tenant after an org
+// switch — staged rows (customer names/phones) must not carry across.
+export const STAGED_RETURNS_KEY = `ecomate:scanner:staged-returns:${typeof window !== 'undefined' ? window.location.hostname : 'unknown'}`
+export const LEGACY_UNSCOPED_STAGED_RETURNS_KEY = 'ecomate:scanner:staged-returns'
 export const LEGACY_RETURN_STAGING_KEY = 'ecomate:scanner:return-staged'
 export const STAGED_RETURNS_CAP = 200
 
@@ -200,7 +203,7 @@ export function loadStagedReturns(storage: Storage): StagedReturn[] {
       return []
     }
   }
-  const current = parse(STAGED_RETURNS_KEY)
+  const current = dedupe([...parse(STAGED_RETURNS_KEY), ...parse(LEGACY_UNSCOPED_STAGED_RETURNS_KEY)])
   let legacyRaw: string | null = null
   try {
     legacyRaw = storage.getItem(LEGACY_RETURN_STAGING_KEY)
@@ -218,6 +221,7 @@ export function loadStagedReturns(storage: Storage): StagedReturn[] {
   try {
     storage.setItem(STAGED_RETURNS_KEY, JSON.stringify(merged))
     storage.removeItem(LEGACY_RETURN_STAGING_KEY)
+    storage.removeItem(LEGACY_UNSCOPED_STAGED_RETURNS_KEY)
   } catch {
     /* storage unavailable — keep session rows */
   }

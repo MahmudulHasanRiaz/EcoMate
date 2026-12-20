@@ -29,7 +29,7 @@ const WORKFLOW_STEPS: JobApplicationResponse['status'][] = ['NEW', 'SHORTLISTED'
 
 function formatDate(value: string | null | undefined): string {
   if (!value) return '—'
-  return new Date(value).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
+  return new Date(value).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Dhaka' })
 }
 
 function formatDateTime(value: string | null | undefined): string {

@@ -919,7 +919,7 @@ export function OrderDetailPage({ id, backTo = '/op/orders', backLabel = 'Back' 
 
               <div className='flex items-center gap-2 text-xs text-muted-foreground'>
                 <Calendar className='h-3.5 w-3.5 text-muted-foreground/70 shrink-0' />
-                <span>Placed on <strong className='text-foreground font-medium'>{new Date(order.createdAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}</strong> at {new Date(order.createdAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}</span>
+                <span>Placed on <strong className='text-foreground font-medium'>{new Date(order.createdAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Dhaka' })}</strong> at {new Date(order.createdAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Dhaka' })}</span>
               </div>
             </div>
 
@@ -1628,6 +1628,9 @@ export function OrderDetailPage({ id, backTo = '/op/orders', backLabel = 'Back' 
                           <Pencil className='h-3 w-3 mr-1.5' /> Edit
                         </Button>
                       )}
+                      {!editingPayment && !paymentEditAllowed && (
+                        <span className='text-[11px] text-muted-foreground'>Payment editing is disabled — record a correction entry instead.</span>
+                      )}
                     </div>
                   </CardHeader>
                   <CardContent className='p-3 sm:p-6 space-y-3 sm:space-y-4'>
@@ -2071,7 +2074,7 @@ export function OrderDetailPage({ id, backTo = '/op/orders', backLabel = 'Back' 
                                   )}
                                 </div>
                                 <span className='text-[11px] text-muted-foreground'>
-                                  {new Date(d.createdAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })} {new Date(d.createdAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}
+                                  {new Date(d.createdAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short', timeZone: 'Asia/Dhaka' })} {new Date(d.createdAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Dhaka' })}
                                 </span>
                               </div>
                               {d.trackingCode && (
@@ -2535,7 +2538,7 @@ export function OrderDetailPage({ id, backTo = '/op/orders', backLabel = 'Back' 
                         </div>
                         {o.createdAt && (
                           <p className='text-[10px] text-muted-foreground'>
-                            {new Date(o.createdAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}
+                            {new Date(o.createdAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Dhaka' })}
                           </p>
                         )}
                       </div>

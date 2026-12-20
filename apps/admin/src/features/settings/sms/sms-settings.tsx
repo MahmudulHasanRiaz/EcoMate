@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { UnsavedChangesGuard } from '@/components/unsaved-changes-guard'
 import { PageInfo } from '@/components/page-info'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { format } from 'date-fns'
@@ -273,6 +274,7 @@ function SettingsTab() {
 
   return (
     <div className="space-y-4">
+      <UnsavedChangesGuard isDirty={dirty} />
       <BalanceStrip />
 
       <section className="rounded-lg border border-border/60 bg-card px-4 py-2">

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { UnsavedChangesGuard } from '@/components/unsaved-changes-guard'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { toast } from 'sonner'
@@ -175,6 +176,7 @@ function ProfileForm({ data }: { data: MyProfile }) {
 
   return (
     <Card className='rounded-md'>
+      <UnsavedChangesGuard isDirty={dirty} />
       <CardContent className='space-y-3 pt-4'>
         <div className='grid gap-3 sm:grid-cols-2'>
           <div className='space-y-1.5'>

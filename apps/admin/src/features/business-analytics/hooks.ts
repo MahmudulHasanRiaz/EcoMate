@@ -28,7 +28,7 @@ import type { AnalyticsFilters, ExpenseAnalyticsFilters, ProductAnalyticsFilters
 // Polling vs realtime: overview + expenses ride the dashboard/orders
 // topics and inventory rides the inventory topic (TOPIC_QUERY_KEYS in
 // lib/use-tenant-realtime.ts), so those hooks only need the 5-minute
-// safety poll. Products / sales / customers / marketing analytics have
+// safety poll. Products / sales / customers / marketing analytics are
 // covered by the orders topic invalidation (TOPIC_QUERY_KEYS.orders
 // lists every business-analytics-* key), so safety poll is enough.
 export function useBusinessOverview(filters: AnalyticsFilters) {

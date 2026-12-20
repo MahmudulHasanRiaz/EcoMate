@@ -862,6 +862,7 @@ export function IncompleteLeads() {
                                 {new Date(l.lastSeenAt).toLocaleDateString('en-GB', {
                                   day: 'numeric',
                                   month: 'short',
+                                  timeZone: 'Asia/Dhaka',
                                 })}
                               </p>
                               <p className='text-[10px] text-muted-foreground font-medium'>

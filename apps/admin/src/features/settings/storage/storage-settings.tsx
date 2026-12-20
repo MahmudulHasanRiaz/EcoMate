@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react'
+import { UnsavedChangesGuard } from '@/components/unsaved-changes-guard'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { systemSettingsApi } from '../storage-api'
@@ -56,10 +57,20 @@ export function StorageSettings() {
       .catch(() => toast.error('Failed to save some settings'))
   }
 
+  const isDirty = !!settings && (
+    provider !== (settings.storage_provider || 'local') ||
+    r2Endpoint !== (settings.storage_r2_endpoint || '') ||
+    r2AccessKey !== (settings.storage_r2_access_key || '') ||
+    r2SecretKey !== (settings.storage_r2_secret_key || '') ||
+    r2Bucket !== (settings.storage_r2_bucket || '') ||
+    r2PublicUrl !== (settings.storage_r2_public_url || '')
+  )
+
   if (isLoading) return <div className='flex items-center justify-center min-h-[400px]'><EcoMateLoader size='lg' /></div>
 
   return (
     <div className='space-y-6 w-full pb-8'>
+      <UnsavedChangesGuard isDirty={isDirty} />
       <div className='flex items-center gap-1.5'>
         <h2 className='text-2xl font-bold tracking-tight'>Media Storage</h2>
       </div>

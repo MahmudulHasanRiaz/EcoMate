@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { QueryError } from '@/components/query-error'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { useCameraSession } from '@/features/camera/use-camera-session'
@@ -60,11 +61,14 @@ const EXECUTE_ONLY_PURPOSES = new Set(['RETURN_RECEIVE'])
  * the task the operator was working in must survive it too. An unknown or
  * removed task falls back to the first available task.
  */
-const SCAN_TASK_KEY = 'ecomate:scanner:task'
+const LEGACY_SCAN_TASK_KEY = 'ecomate:scanner:task'
+// Host-scoped: the same browser origin can serve a different tenant after
+// an org switch — a stored task must not carry across tenants.
+const SCAN_TASK_KEY = `ecomate:scanner:task:${typeof window !== 'undefined' ? window.location.hostname : 'unknown'}`
 
 const readStoredTask = (): string => {
   try {
-    return localStorage.getItem(SCAN_TASK_KEY) ?? ''
+    return localStorage.getItem(SCAN_TASK_KEY) ?? localStorage.getItem(LEGACY_SCAN_TASK_KEY) ?? ''
   } catch {
     return ''
   }
@@ -125,7 +129,7 @@ function relTime(iso: string, now: number): string {
   if (s < 60) return `${s} sec ago`
   const m = Math.floor(s / 60)
   if (m < 60) return `${m} min ago`
-  return new Date(iso).toLocaleTimeString()
+  return new Date(iso).toLocaleTimeString(undefined, { timeZone: 'Asia/Dhaka' })
 }
 
 interface StagedOrder {
@@ -364,7 +368,7 @@ export default function ScannerPage() {
 
   const queryClient = useQueryClient()
 
-  const { data: purposes } = useQuery({
+  const { data: purposes, isError: purposesError, refetch: refetchPurposes } = useQuery({
     queryKey: ['scanner-purposes'],
     queryFn: () => scannerApi.purposes(),
   })
@@ -1006,6 +1010,9 @@ export default function ScannerPage() {
 
       <Main className="flex-1 flex-col">
         <div className="w-full flex flex-col gap-3">
+          {purposesError && (
+            <QueryError message='Failed to load scan tasks.' onRetry={() => refetchPurposes()} />
+          )}
           {/* ── Scan task (compact configuration, not a dashboard grid) ── */}
           <section aria-label="Scan task" className="animate-rise">
             <div className="flex items-end gap-2">

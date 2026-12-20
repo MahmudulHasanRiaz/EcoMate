@@ -33,6 +33,7 @@ export function relativeTime(iso?: string): string {
   return new Date(iso).toLocaleDateString(undefined, {
     day: 'numeric',
     month: 'short',
+    timeZone: 'Asia/Dhaka',
   })
 }
 

@@ -23,6 +23,7 @@ vi.mock('@tanstack/react-router', () => ({
   Link: ({ to, children, className }: { to: string; children?: React.ReactNode; className?: string }) => (
     <a href={to} className={className}>{children}</a>
   ),
+  useBlocker: () => ({ status: 'idle', proceed: vi.fn(), reset: vi.fn() }),
   useLocation: () => ({ pathname: '/mon/settings/tracking' }),
 }))
 

@@ -35,7 +35,7 @@ const STATUS_BADGE: Record<JobPostingResponse['status'], string> = {
 
 function formatDeadline(value: string | null): string {
   if (!value) return '—'
-  return new Date(value).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
+  return new Date(value).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Dhaka' })
 }
 
 function salaryLabel(posting: JobPostingResponse): string {

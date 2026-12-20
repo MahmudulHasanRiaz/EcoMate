@@ -1,4 +1,5 @@
 import { useEffect, useCallback, useState, useRef } from 'react'
+import { QueryError } from '@/components/query-error'
 import { useNavigate } from '@tanstack/react-router'
 import { useAuthStore } from '@/stores/auth-store'
 import { usePackingQueuePage, usePackingStats, useOpenOrder, useOrderDetail, useMarkDone, useMarkHold, usePackingHistory, useReleaseLock, useCheckOrderStatus } from './hooks'
@@ -114,8 +115,11 @@ export function PackingWorkspace() {
   const lastScanRef = useRef<{ code: string; at: number } | null>(null)
   const autoAdvanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
+  // Host-scoped: same origin can serve a different tenant after an org
+  // switch — a saved checklist must not carry across tenants.
   const checklistKey = useCallback(
-    (orderId: string) => `packing_checklist_v2_${orderId}`,
+    (orderId: string) =>
+      `packing_checklist_v2_${typeof window !== 'undefined' ? window.location.hostname : 'unknown'}_${orderId}`,
     [],
   )
 
@@ -156,7 +160,7 @@ export function PackingWorkspace() {
       return
     }
     let loaded: Record<string, number> = {}
-    const saved = localStorage.getItem(checklistKey(selectedOrderId))
+    const saved = localStorage.getItem(checklistKey(selectedOrderId)) ?? localStorage.getItem(`packing_checklist_v2_${selectedOrderId}`)
     if (saved) {
       try {
         const parsed = JSON.parse(saved)
@@ -178,6 +182,8 @@ export function PackingWorkspace() {
     data: queuePage,
     isLoading: isQueueLoading,
     isSuccess: isQueueLoaded,
+    isError: isQueueError,
+    refetch: refetchQueue,
   } = usePackingQueuePage()
   const queue = queuePage?.orders ?? EMPTY_QUEUE
   // The catalog is shared across the queue page, but an order opened by
@@ -812,6 +818,9 @@ export function PackingWorkspace() {
             {/* The queue page is capped so a single poll never ships the whole
                 backlog. Say so explicitly — otherwise the packer cannot tell
                 "no more orders" from "more orders exist beyond this page". */}
+            {!selectedOrderId && isQueueError && !queuePage && (
+              <QueryError message='Failed to load packing queue.' onRetry={() => refetchQueue()} />
+            )}
             {!selectedOrderId && isQueueTruncated && (
               <div className="p-2 bg-info-soft border border-info/30 rounded text-[11px] sm:text-xs text-info font-semibold text-center select-none">
                 Showing the {queue.length} oldest of {queueTotal} orders in the queue.
@@ -1036,7 +1045,7 @@ export function PackingWorkspace() {
                     <div className="flex flex-col text-start">
                       <span className="font-mono text-sm font-bold text-white">{log.displayId}</span>
                       <span className="text-[10px] text-[var(--ink-muted)] mt-0.5">
-                        {new Date(log.updatedAt).toLocaleTimeString()}
+                        {new Date(log.updatedAt).toLocaleTimeString(undefined, { timeZone: 'Asia/Dhaka' })}
                       </span>
                     </div>
                     <div className="flex items-center gap-2">

@@ -335,7 +335,10 @@ export function LandingPages() {
             return { id, name: found?.name || 'Unknown product' }
           }))
         })
-        .catch(() => setSelectedProducts(pIds.map((id: string) => ({ id, name: 'Unknown product' }))))
+        .catch(() => {
+          toast.error('Failed to load selected product names')
+          setSelectedProducts(pIds.map((id: string) => ({ id, name: 'Unknown product' })))
+        })
     } else {
       setSelectedProducts([])
     }

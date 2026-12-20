@@ -251,7 +251,7 @@ export const sidebarData: SidebarData = {
           ],
         }, 'Insights'),
         // ── Access & Security ──
-        inSection({ title: 'Security Dashboard', url: '/mon/security', icon: ShieldAlert }, 'Access & Security'),
+        inSection({ title: 'Security Dashboard', url: '/mon/security', icon: ShieldAlert, permissions: ['view_security_dashboard'] }, 'Access & Security'),
         inSection({ title: 'Activity Logs', url: '/mon/activity-logs', icon: ScrollText, feature: 'admin_activity_logs', permissions: ['view_users'] }, 'Access & Security'),
         inSection({ title: 'Blocking Settings', url: '/mon/blocking-settings', icon: ShieldCheck, feature: 'admin_blocking' }, 'Access & Security'),
         // User administration lives here rather than under HR, since it governs

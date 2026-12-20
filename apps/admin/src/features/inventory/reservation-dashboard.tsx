@@ -55,7 +55,7 @@ export function ReservationDashboard() {
 
   const { data: warehouses } = useQuery<any[]>({
     queryKey: ['warehouses'],
-    queryFn: () => apiClient.get('/warehouses').then(r => r.data?.data || r.data),
+    queryFn: () => apiClient.get('/warehouses').then(r => r.data?.data || r.data || []),
   })
 
   const { data: reservations, isLoading, isError, refetch } = useQuery<Reservation[]>({

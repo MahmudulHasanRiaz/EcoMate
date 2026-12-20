@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react'
+import { UnsavedChangesGuard } from '@/components/unsaved-changes-guard'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { apiClient } from '@/lib/api-client'
@@ -87,6 +88,12 @@ export function ShippingSettings() {
     }
   }, [sysSettings])
 
+  const generalDirty = !!sysSettings && (
+    shippingMode !== (sysSettings['shipping_mode'] || 'auto_district') ||
+    deliveryCharge !== (sysSettings['delivery_charge'] || '0') ||
+    freeDeliveryMin !== (sysSettings['free_delivery_min'] || '0')
+  )
+
   const saveGeneralMut = useMutation({
     mutationFn: async () => {
       await api.updateSystemSetting('shipping_mode', shippingMode)
@@ -173,6 +180,7 @@ export function ShippingSettings() {
 
   return (
     <div className="p-6 space-y-6">
+      <UnsavedChangesGuard isDirty={generalDirty} />
       <h1 className="text-2xl font-bold">Shipping Settings</h1>
 
       <div className="flex gap-2 border-b pb-2">

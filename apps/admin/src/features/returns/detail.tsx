@@ -322,7 +322,7 @@ export function ReturnDetail() {
   const customerPhone = snapshot ? getCustomerPhone(snapshot) : ''
   const secondaryPhone = snapshot?.secondaryPhone || ''
   const createdDate = ret.createdAt
-    ? new Date(ret.createdAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
+    ? new Date(ret.createdAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Dhaka' })
     : '—'
   // "Received by {staff} · {date, time}" — rows received before the actor was
   // recorded show the date only; no name is ever invented.

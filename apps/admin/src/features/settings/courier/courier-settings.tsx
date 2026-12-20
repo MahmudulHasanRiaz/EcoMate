@@ -741,7 +741,7 @@ function WebhookDiagnosticsSection({ courier }: { courier: string }) {
                     const badge = outcomeBadge(a.outcome)
                     return (
                       <tr key={a.id} className='border-b last:border-0 hover:bg-muted/20'>
-                        <td className='py-1 px-1 whitespace-nowrap'>{new Date(a.receivedAt).toLocaleTimeString()}</td>
+                        <td className='py-1 px-1 whitespace-nowrap'>{new Date(a.receivedAt).toLocaleTimeString(undefined, { timeZone: 'Asia/Dhaka' })}</td>
                         <td className='py-1 px-1'>
                           <Badge variant={badge.variant} className='text-[9px] px-1 py-0'>{badge.label}</Badge>
                         </td>

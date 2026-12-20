@@ -119,7 +119,7 @@ export function ExchangeOrderSection({ order }: { order: ExchangeSectionOrder | 
   const deltaNum = Number(delta)
   const statusLabel = o.settlementStatus ? (STATUS_LABEL[o.settlementStatus] ?? o.settlementStatus) : null
   const settledAt = o.settlementSettledAt
-    ? new Date(o.settlementSettledAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
+    ? new Date(o.settlementSettledAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Dhaka' })
     : null
 
   // Source payment → the payment row that BOOKED credit against the original.

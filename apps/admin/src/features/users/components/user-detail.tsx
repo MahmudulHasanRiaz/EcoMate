@@ -130,17 +130,17 @@ export function UserDetail({ userId }: { userId: string }) {
                 <p className='text-xs text-muted-foreground'>Created</p>
                 <p className='font-medium flex items-center gap-1'>
                   <Clock className='h-3 w-3' />
-                  {new Date(user.createdAt).toLocaleDateString('en-BD', { year: 'numeric', month: 'long', day: 'numeric' })}
+                  {new Date(user.createdAt).toLocaleDateString('en-BD', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'Asia/Dhaka' })}
                 </p>
                 <p className='text-xs text-muted-foreground mt-0.5'>
-                  {new Date(user.createdAt).toLocaleTimeString('en-BD', { hour: '2-digit', minute: '2-digit' })}
+                  {new Date(user.createdAt).toLocaleTimeString('en-BD', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Dhaka' })}
                 </p>
               </div>
               <div>
                 <p className='text-xs text-muted-foreground'>Last Updated</p>
                 <p className='font-medium flex items-center gap-1'>
                   <Clock className='h-3 w-3' />
-                  {new Date(user.updatedAt).toLocaleDateString('en-BD', { year: 'numeric', month: 'long', day: 'numeric' })}
+                  {new Date(user.updatedAt).toLocaleDateString('en-BD', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'Asia/Dhaka' })}
                 </p>
               </div>
             </CardContent>

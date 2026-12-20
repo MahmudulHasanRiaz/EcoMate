@@ -110,6 +110,7 @@ export function expiryPreviewLine(
       day: 'numeric',
       month: 'short',
       year: 'numeric',
+      timeZone: 'Asia/Dhaka',
     })
     return `These emails expire on ${formatted}.`
   }
@@ -124,5 +125,6 @@ export function formatExpiryDate(value: string): string {
     day: 'numeric',
     month: 'short',
     year: 'numeric',
+    timeZone: 'Asia/Dhaka',
   })
 }

@@ -257,6 +257,7 @@ function ConnectionRow({
         day: 'numeric',
         month: 'short',
         year: 'numeric',
+        timeZone: 'Asia/Dhaka',
       })
     : null
   const idSuffix = state.externalAccountId

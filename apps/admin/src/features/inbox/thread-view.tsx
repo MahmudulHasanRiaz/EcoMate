@@ -117,11 +117,16 @@ function filterSavedReplies(replies: SavedReply[], query: string, includeBody = 
  * kept in localStorage and re-sent on next open with the SAME
  * clientMessageId — the server dedupes, so no double-send.
  */
-const pendingSendKey = (conversationId: string) => `inbox-pending-send:${conversationId}`
+const hostScope = () =>
+  typeof window !== 'undefined' ? window.location.hostname : 'unknown'
+const pendingSendKey = (conversationId: string) =>
+  `inbox-pending-send:${hostScope()}:${conversationId}`
+const legacyPendingSendKey = (conversationId: string) =>
+  `inbox-pending-send:${conversationId}`
 type PendingSend = { body: string; kind: 'reply' | 'note'; clientMessageId: string; replyToMessageId?: string }
 function loadPendingSends(conversationId: string): PendingSend[] {
   try {
-    const raw = window.localStorage.getItem(pendingSendKey(conversationId))
+    const raw = window.localStorage.getItem(pendingSendKey(conversationId)) ?? window.localStorage.getItem(legacyPendingSendKey(conversationId))
     const parsed = raw ? JSON.parse(raw) : []
     return Array.isArray(parsed) ? parsed.filter((x) => x && x.clientMessageId) : []
   } catch { return [] }
@@ -130,15 +135,16 @@ function storePendingSends(conversationId: string, sends: PendingSend[]) {
   try {
     if (sends.length) window.localStorage.setItem(pendingSendKey(conversationId), JSON.stringify(sends))
     else window.localStorage.removeItem(pendingSendKey(conversationId))
+    window.localStorage.removeItem(legacyPendingSendKey(conversationId))
   } catch { /* storage unavailable */ }
 }
 
 const readThroughKey = (conversationId: string) =>
-  `inbox-read-through:${conversationId}`
+  `inbox-read-through:${hostScope()}:${conversationId}`
 
 function storedReadThrough(conversationId: string): string | null {
   try {
-    return window.localStorage.getItem(readThroughKey(conversationId))
+    return window.localStorage.getItem(readThroughKey(conversationId)) ?? window.localStorage.getItem(`inbox-read-through:${conversationId}`)
   } catch {
     return null
   }
@@ -1627,7 +1633,7 @@ export function ThreadView({
                   >
                     {showDay && (
                       <span className='my-1.5 self-center rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground'>
-                        {new Date(message.createdAt as string).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}
+                        {new Date(message.createdAt as string).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Dhaka' })}
                       </span>
                     )}
                     {showAuthor && (

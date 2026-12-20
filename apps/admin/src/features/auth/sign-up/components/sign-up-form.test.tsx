@@ -111,12 +111,10 @@ describe('SignUpForm', () => {
 
     const firstNameInput = screen.getByRole('textbox', { name: /First Name/i })
     const lastNameInput = screen.getByRole('textbox', { name: /Last Name/i })
-    const usernameInput = screen.getByRole('textbox', { name: /Username/i })
     const phoneNumberInput = screen.getByRole('textbox', { name: /Phone Number/i })
 
     await userEvent.fill(firstNameInput, 'John')
     await userEvent.fill(lastNameInput, 'Doe')
-    await userEvent.fill(usernameInput, 'johndoe')
     await userEvent.fill(emailInput, 'a@b.com')
     await userEvent.fill(phoneNumberInput, '+1234567890')
     await userEvent.fill(passwordInput, '1234567')

@@ -26,7 +26,6 @@ const formSchema = z
   .object({
     firstName: z.string().min(1, 'First name is required.'),
     lastName: z.string().min(1, 'Last name is required.'),
-    username: z.string().min(1, 'Username is required.'),
     email: z.email({
       error: (iss) =>
         iss.input === '' ? 'Please enter your email.' : undefined,
@@ -52,7 +51,6 @@ export function SignUpForm({
     defaultValues: {
       firstName: '',
       lastName: '',
-      username: '',
       email: '',
       phoneNumber: '',
       password: '',
@@ -68,8 +66,6 @@ export function SignUpForm({
       // stores name/email/password at sign-up — the tenant profile fields
       // (first/last name, phone) are saved best-effort to the backend
       // profile right after, while the fresh session is still alive.
-      // Username has no backend profile field yet; the customer sets it in
-      // the storefront account area.
       const { error } = await authClient.signUp.email({
         name: `${data.firstName} ${data.lastName}`.trim(),
         email: data.email,
@@ -150,24 +146,6 @@ export function SignUpForm({
             )}
           />
         </div>
-        <FormField
-          control={form.control}
-          name='username'
-          render={({ field }) => (
-            <FormItem>
-              <FormLabel>Username</FormLabel>
-              <FormControl>
-                <Input
-                  autoComplete='username'
-                  placeholder='username'
-                  className='auth-field'
-                  {...field}
-                />
-              </FormControl>
-              <FormMessage />
-            </FormItem>
-          )}
-        />
         <FormField
           control={form.control}
           name='email'

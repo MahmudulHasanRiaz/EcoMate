@@ -103,7 +103,7 @@ function Timeline({ event }: { event: PurchaseEventView }) {
       {event.timeline.map((t) => (
         <li key={`${t.at}-${t.toStatus}-${t.attempt}`} className='flex items-start gap-2 text-xs'>
           <span className='w-32 shrink-0 font-mono text-[10px] text-muted-foreground'>
-            {new Date(t.at).toLocaleTimeString()}
+            {new Date(t.at).toLocaleTimeString(undefined, { timeZone: 'Asia/Dhaka' })}
           </span>
           <span className='w-16 shrink-0 font-medium'>{t.provider ?? '—'}</span>
           <span className='shrink-0 font-mono text-[10px] text-muted-foreground'>

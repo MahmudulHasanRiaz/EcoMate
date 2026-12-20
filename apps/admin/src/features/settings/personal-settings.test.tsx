@@ -38,6 +38,7 @@ vi.mock('@/context/features-provider', () => ({
   }),
 }))
 vi.mock('@tanstack/react-router', () => ({
+  useBlocker: () => ({ status: 'idle', proceed: vi.fn(), reset: vi.fn() }),
   useNavigate: () => mockNavigate,
   useLocation: () => ({
     href: '/admin/op/settings/personal?section=security',

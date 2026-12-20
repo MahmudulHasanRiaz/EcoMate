@@ -188,7 +188,7 @@ export function Products() {
       setBulkAction(null); setSelectedIds([]);
       const d = res.data || res;
       toast.success(`${d.success} product(s) deleted${d.failed ? `, ${d.failed} failed` : ''}`);
-      if (d.errors?.length) console.error('Bulk delete errors:', d.errors);
+      if (d.errors?.length && import.meta.env.DEV) console.error('Bulk delete errors:', d.errors);
     },
     onError: (err: any) => toast.error(err?.response?.data?.message || 'Bulk delete failed'),
   })

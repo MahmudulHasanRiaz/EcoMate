@@ -1252,6 +1252,11 @@ const PHRASES: Record<string, string> = {
   'Search customer, mobile, product or review…': 'কাস্টমার, মোবাইল, প্রোডাক্ট বা রিভিউ খুঁজুন…',
   'Product search failed': 'প্রোডাক্ট সার্চ ব্যর্থ হয়েছে',
   'Could not mark conversation as read': 'কনভারসেশন পড়া হিসেবে মার্ক করা যায়নি',
+  'Failed to load packing queue.': 'প্যাকিং কিউ লোড হয়নি।',
+  'Failed to load scan tasks.': 'স্ক্যান টাস্ক লোড হয়নি।',
+  'Failed to load selected product names': 'সিলেক্ট করা প্রোডাক্টের নাম লোড হয়নি',
+  'Payment editing is disabled — record a correction entry instead.': 'পেমেন্ট এডিট বন্ধ আছে — কারেকশন এন্ট্রি দিন।',
+  'Tutorials and guides for using EcoMate.': 'EcoMate ব্যবহারের টিউটোরিয়াল ও গাইড।',
 }
 
 /** Word-level fallback for compound labels: everyday transliteration. */

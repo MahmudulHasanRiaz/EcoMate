@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react'
+import { UnsavedChangesGuard } from '@/components/unsaved-changes-guard'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { systemSettingsApi } from '../storage-api'
@@ -74,10 +75,25 @@ export function BrandingSettings() {
       .catch(() => toast.error('Failed to save branding settings'))
   }
 
+  const isDirty = !!settings && (
+    adminTitle !== (settings.admin_title || '') ||
+    adminFavicon !== (settings.admin_favicon || '') ||
+    adminTagline !== (settings.admin_tagline || 'Admin Dashboard') ||
+    storefrontFavicon !== (settings.storefront_favicon || '') ||
+    storefrontOgImage !== (settings.storefront_og_image || '') ||
+    storeLogo !== (settings.store_logo || '') ||
+    Object.entries(brandColors).some(([key, value]) => value !== (settings[key] || {
+      brand_primary: '#1446CB', brand_primary_dark: '#0F3497', brand_accent: '#E77250',
+      brand_text: '#0a0a0a', brand_bg: '#FFFFFF', brand_success: '#22C55E',
+      brand_danger: '#EF4444', brand_border: '#E5E7EB',
+    }[key]))
+  )
+
   if (isLoading) return <div className='flex items-center justify-center min-h-[400px]'><EcoMateLoader size='lg' /></div>
 
   return (
     <div className='space-y-6 w-full pb-8'>
+      <UnsavedChangesGuard isDirty={isDirty} />
       <div className='flex items-center gap-1.5'>
         <h2 className='text-2xl font-bold tracking-tight'>Branding</h2>
       </div>

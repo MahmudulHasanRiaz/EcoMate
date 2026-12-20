@@ -153,7 +153,7 @@ export function Transfers() {
 
   const { data: warehouses } = useQuery<Warehouse[]>({
     queryKey: ['warehouses'],
-    queryFn: () => apiClient.get('/warehouses').then(r => r.data),
+    queryFn: () => apiClient.get('/warehouses').then(r => r.data?.data || r.data || []),
   })
 
   const transfers = historyRes?.data ?? []

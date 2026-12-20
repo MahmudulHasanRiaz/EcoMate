@@ -48,6 +48,7 @@ export function PaymentLogo({ method, size = 'md', showName = true }: { method: 
   return (
     <div className='flex items-center gap-2'>
       <img
+        loading='lazy'
         src={logo}
         alt={label}
         className={`${size === 'sm' ? 'h-7' : size === 'lg' ? 'h-12' : 'h-9'} w-auto shrink-0 bg-white rounded px-1.5 py-0.5`}

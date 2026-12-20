@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { PageInfo } from '@/components/page-info'
 import { ChevronDown } from 'lucide-react'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
@@ -38,16 +39,13 @@ export function HelpCenterPage() {
   return (
     <>
       <Header fixed>
-        <h1 className="font-semibold">Help Center</h1>
+        <h1 className="flex items-center gap-1.5 font-semibold">Help Center<PageInfo text='Tutorials and guides for using EcoMate.' /></h1>
         <div className="ml-auto flex items-center gap-2">
           <ThemeSwitch />
           <ProfileDropdown />
         </div>
       </Header>
       <Main>
-        <p className="mb-4 text-sm text-muted-foreground">
-          Tutorials and guides for using EcoMate — you will find them here.
-        </p>
         <div className="space-y-4">
           {HELP_SECTIONS.map(({ id, title, summary, Content }) => {
             const open = openId === id

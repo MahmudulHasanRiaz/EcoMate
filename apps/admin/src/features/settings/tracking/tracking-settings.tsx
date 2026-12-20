@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react'
+import { UnsavedChangesGuard } from '@/components/unsaved-changes-guard'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { systemSettingsApi } from '../storage-api'
@@ -121,6 +122,29 @@ export function TrackingSettings() {
     }
   }, [settings])
 
+  const isDirty = !!settings && (
+    metaEnabled !== (settings.tracking_meta_enabled === 'true') ||
+    metaPurchaseMode !== (settings.tracking_meta_purchase_mode || 'validated') ||
+    metaValidatedStatus !== (settings.tracking_meta_validated_status || 'Confirmed') ||
+    metaDestinations !== (settings.tracking_meta_destinations || '') ||
+    tiktokEnabled !== (settings.tracking_tiktok_enabled === 'true') ||
+    tiktokPixelCode !== (settings.tracking_tiktok_pixel_code || '') ||
+    tiktokAccessToken !== (settings.tracking_tiktok_access_token || '') ||
+    tiktokTestCode !== (settings.tracking_tiktok_test_code || '') ||
+    tiktokTestMode !== (settings.tracking_tiktok_test_mode === 'true') ||
+    tiktokPurchaseMode !== (settings.tracking_tiktok_purchase_mode || 'validated') ||
+    tiktokValidatedStatus !== (settings.tracking_tiktok_validated_status || 'Confirmed') ||
+    relayEnabled !== (settings.tracking_relay_enabled === 'true') ||
+    ga4Enabled !== (settings.tracking_ga4_enabled === 'true') ||
+    ga4MeasurementId !== (settings.tracking_ga4_measurement_id || '') ||
+    ga4ApiSecret !== '' ||
+    ga4ServerEvents !== (settings.tracking_ga4_server_events_enabled === 'true') ||
+    consentRequired !== (settings.tracking_consent_required === 'true') ||
+    clarityEnabled !== (settings.tracking_clarity_enabled === 'true') ||
+    clarityProjectId !== (settings.tracking_clarity_project_id || '') ||
+    GOOGLE_ADS_LABEL_FIELDS.some((f) => (googleAdsLabels[f.key] || '') !== (settings[f.key] || ''))
+  )
+
   const setMut = useMutation({
     mutationFn: ({ key, value }: { key: string; value: string }) => systemSettingsApi.set(key, value),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['system-settings'] }),
@@ -207,6 +231,7 @@ export function TrackingSettings() {
 
   return (
     <div className='space-y-6 w-full pb-8'>
+      <UnsavedChangesGuard isDirty={isDirty} />
       <div className='flex items-center gap-1.5'>
         <h2 className='text-2xl font-bold tracking-tight'>Tracking Configuration</h2>
         <PageInfo text="Configure Meta (Facebook) Conversions API and TikTok Events API for server-side event tracking." />

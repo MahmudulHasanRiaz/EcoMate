@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react'
+import { UnsavedChangesGuard } from '@/components/unsaved-changes-guard'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { systemSettingsApi } from '../storage-api'
@@ -57,6 +58,14 @@ export function PriceLabelSettings() {
       .catch(() => toast.error('Failed to save settings'))
   }
 
+  const savedDims = (() => {
+    try {
+      const parsed = settings?.price_label ? JSON.parse(settings.price_label) : {}
+      return { width: parsed.width || DEFAULT_WIDTH, height: parsed.height || DEFAULT_HEIGHT }
+    } catch { return { width: DEFAULT_WIDTH, height: DEFAULT_HEIGHT } }
+  })()
+  const isDirty = !!settings && !parseError && (width !== savedDims.width || height !== savedDims.height)
+
   if (isLoading) return <div className='flex items-center justify-center min-h-[400px]'><EcoMateLoader size='lg' /></div>
 
   if (isError || parseError) {
@@ -72,6 +81,7 @@ export function PriceLabelSettings() {
 
   return (
     <div className='space-y-6 w-full pb-8'>
+      <UnsavedChangesGuard isDirty={isDirty} />
       <div className='flex items-center gap-1.5'>
         <h2 className='text-2xl font-bold tracking-tight'>Price Label</h2>
       </div>

@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react'
+import { UnsavedChangesGuard } from '@/components/unsaved-changes-guard'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { apiClient } from '@/lib/api-client'
@@ -264,6 +265,7 @@ export function SmtpSettings() {
 
   return (
     <div className='space-y-6'>
+      <UnsavedChangesGuard isDirty={isDirty} />
       <EmailBalanceBanner />
 
       <SectionShell

@@ -104,7 +104,7 @@ function downloadCsv(
 function formatDate(value: string | null | undefined): string {
   if (!value) return '—'
   const d = new Date(value)
-  return isNaN(d.getTime()) ? '—' : d.toLocaleDateString()
+  return isNaN(d.getTime()) ? '—' : d.toLocaleDateString('en-GB', { timeZone: 'Asia/Dhaka' })
 }
 
 function formatMoney(value: number | null | undefined): string {
