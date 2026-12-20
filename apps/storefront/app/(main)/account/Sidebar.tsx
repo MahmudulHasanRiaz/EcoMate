@@ -51,6 +51,7 @@ export function Sidebar({
           <img
             src={user.image}
             alt=""
+            width={64} height={64}
             className="h-16 w-16 shrink-0 rounded-full object-cover ring-2 ring-brand-blue/20"
           />
         ) : (

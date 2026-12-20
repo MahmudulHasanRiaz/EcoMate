@@ -65,6 +65,7 @@ function YouTubeEmbed({ videoId }: { videoId: string }) {
           src={`https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`}
           alt=""
           loading="lazy"
+          width={480} height={360}
           onError={() => setThumbFailed(true)}
           className="absolute inset-0 w-full h-full object-cover rounded-lg"
         />

@@ -572,6 +572,7 @@ export default function ThankYouContent({
                         <img
                           src={item.product.images[0]}
                           alt={item.product?.name || item.combo?.name || 'Product'}
+                          width={40} height={40}
                           className="w-full h-full object-cover rounded"
                           onError={(e) => {
                             (e.currentTarget as HTMLImageElement).src = '/placeholder.svg';

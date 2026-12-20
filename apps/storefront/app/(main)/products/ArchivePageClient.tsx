@@ -154,7 +154,7 @@ function CategoryNode({ category, selectedSlug, onSelect, depth = 0 }: { categor
         className={`flex items-center justify-between py-1.5 px-2 rounded-lg transition-all duration-200 cursor-pointer group ${
           isSelected 
             ? 'bg-brand-blue/5 text-brand-blue font-semibold border-l-2 border-brand-blue rounded-l-none' 
-            : 'text-gray-650 hover:text-gray-900 hover:bg-gray-50/80'
+            : 'text-gray-600 hover:text-gray-900 hover:bg-gray-50/80'
         }`}
       >
         <div className="flex items-center gap-2 flex-1 min-w-0">

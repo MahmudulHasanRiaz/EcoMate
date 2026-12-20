@@ -70,7 +70,7 @@ export default async function ComboDetailPage({ params }: { params: Promise<{ id
           </svg>
         </div>
         <h2 className="text-2xl font-bold text-gray-900 mb-3">Not Available</h2>
-        <p className="text-gray-500 max-w-md">Combo deals are not available on your current plan.</p>
+        <p className="text-gray-500 max-w-md">Combo deals are not available at this store.</p>
       </div>
     );
   }

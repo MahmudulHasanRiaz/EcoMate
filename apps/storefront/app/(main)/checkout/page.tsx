@@ -1033,9 +1033,9 @@ export default function CheckoutPage() {
           </div>
         )}
         <div className="flex justify-between items-center pt-3.5 border-t border-gray-200 mt-2">
-          <span className="text-sm font-bold text-gray-850">Total</span>
+          <span className="text-sm font-bold text-gray-900">Total</span>
           <span className="text-base font-black text-gray-900 flex items-baseline gap-1">
-            <span className="text-[10px] text-gray-450 font-normal">{config.currency.code}</span>
+            <span className="text-[10px] text-gray-500 font-normal">{config.currency.code}</span>
             {s}{totalWithDelivery.toLocaleString('en-US', {minimumFractionDigits: 2})}
           </span>
         </div>
@@ -1046,7 +1046,7 @@ export default function CheckoutPage() {
   const renderPaymentSection = () => {
     return (
       <div className="space-y-4">
-        <h2 className="text-base font-bold text-gray-805">Payment</h2>
+        <h2 className="text-base font-bold text-gray-800">Payment</h2>
         
         <div className="space-y-3">
           {hasCodGateway && (
@@ -1067,7 +1067,7 @@ export default function CheckoutPage() {
                   className="accent-brand-blue h-4 w-4"
                 />
                 <div className="flex flex-col">
-                  <span className="text-xs font-bold text-gray-805">Cash on Delivery</span>
+                  <span className="text-xs font-bold text-gray-800">Cash on Delivery</span>
                   <span className="text-[10px] text-gray-400 mt-0.5 font-medium">Pay with cash upon delivery</span>
                 </div>
               </div>
@@ -1093,7 +1093,7 @@ export default function CheckoutPage() {
                   className="accent-brand-blue h-4 w-4"
                 />
                 <div className="flex flex-col">
-                  <span className="text-xs font-bold text-gray-805">Pay Online (Full)</span>
+                  <span className="text-xs font-bold text-gray-800">Pay Online (Full)</span>
                   <span className="text-[10px] text-gray-400 mt-0.5 font-medium">Pay the full amount online</span>
                 </div>
               </div>
@@ -1122,7 +1122,7 @@ export default function CheckoutPage() {
                   className="accent-brand-blue h-4 w-4"
                 />
                 <div className="flex flex-col">
-                  <span className="text-xs font-bold text-gray-805">Pay Partial Online</span>
+                  <span className="text-xs font-bold text-gray-800">Pay Partial Online</span>
                   <span className="text-[10px] text-gray-400 mt-0.5 font-medium">Pay a deposit online, rest on delivery</span>
                 </div>
               </div>
@@ -1146,7 +1146,7 @@ export default function CheckoutPage() {
               className="w-full border border-gray-200 rounded-md px-3.5 py-2 text-xs outline-none focus:border-brand-blue bg-white font-semibold"
             />
             <p className="text-[11px] text-gray-500">
-              Remaining <span className="font-bold text-gray-850">{s}{Math.max(0, totalWithDelivery - (parseFloat(partialAmount) || 0)).toLocaleString('en-US', {minimumFractionDigits: 2})}</span> will be collected on delivery
+              Remaining <span className="font-bold text-gray-900">{s}{Math.max(0, totalWithDelivery - (parseFloat(partialAmount) || 0)).toLocaleString('en-US', {minimumFractionDigits: 2})}</span> will be collected on delivery
             </p>
           </div>
         )}
@@ -1180,7 +1180,7 @@ export default function CheckoutPage() {
           <div className="w-16 h-16 bg-brand-blue/10 rounded-full flex items-center justify-center mx-auto text-brand-blue">
             <Package2 size={32} />
           </div>
-          <h1 className="text-xl font-bold text-gray-805">Your cart is empty</h1>
+          <h1 className="text-xl font-bold text-gray-800">Your cart is empty</h1>
           <p className="text-xs text-gray-500 font-medium">
             You don't have any items in your shopping cart. Please add some products to checkout.
           </p>
@@ -1218,7 +1218,7 @@ export default function CheckoutPage() {
             {config.branding?.storeLogo ? (
               <img src={resolveDerivativeUrl(config._mediaMeta, config.branding.storeLogo, 'small')} alt={config.store?.name || 'EcoMate'} className="h-6 w-auto object-contain" />
             ) : (
-              <span className="text-base font-black tracking-tight text-gray-805">
+              <span className="text-base font-black tracking-tight text-gray-800">
                 {config.store?.name || 'EcoMate'}
               </span>
             )}
@@ -1234,7 +1234,7 @@ export default function CheckoutPage() {
         <div className="max-w-screen-xl mx-auto px-4 flex justify-between items-center">
           <button
             onClick={() => setIsMobileSummaryOpen(!isMobileSummaryOpen)}
-            className="flex items-center gap-2 text-xs font-bold text-gray-805 outline-none cursor-pointer"
+            className="flex items-center gap-2 text-xs font-bold text-gray-800 outline-none cursor-pointer"
           >
             <Package2 size={16} className="text-gray-600" />
             <span className="text-brand-blue">{isMobileSummaryOpen ? 'Hide order summary' : 'Show order summary'}</span>
@@ -1366,7 +1366,7 @@ export default function CheckoutPage() {
               {user && (
                 <div className="bg-[#f9fafb] rounded-lg p-3 border border-gray-100 flex items-center justify-between">
                   <div className="text-xs">
-                    <p className="font-bold text-gray-855">{[user.firstName, user.lastName].filter(Boolean).join(' ') || 'Logged in user'}</p>
+                    <p className="font-bold text-gray-900">{[user.firstName, user.lastName].filter(Boolean).join(' ') || 'Logged in user'}</p>
                     <p className="text-gray-400 font-medium mt-0.5">{user.phoneNumber || user.email}</p>
                   </div>
                   <span className="text-[10px] bg-green-50 text-green-600 font-bold border border-green-200 rounded px-1.5 py-0.5">Verified</span>
@@ -1480,7 +1480,7 @@ export default function CheckoutPage() {
               ) : (
                 <div className="space-y-3">
                   <div className="flex justify-between items-center">
-                    <h2 className="text-xs font-bold text-gray-805 uppercase tracking-wider">Order notes</h2>
+                    <h2 className="text-xs font-bold text-gray-800 uppercase tracking-wider">Order notes</h2>
                     <button
                       type="button"
                       onClick={() => { setIsNotesExpanded(false); setCustomerNotes(''); }}
@@ -1497,7 +1497,7 @@ export default function CheckoutPage() {
                     className="w-full border border-gray-250 rounded-md px-3.5 py-2.5 text-xs outline-none focus:border-brand-blue focus:ring-2 focus:ring-brand-blue/10 resize-none bg-white transition-all"
                     maxLength={90}
                   />
-                  <div className="text-[10px] text-gray-450 text-right">{customerNotes.length} / 90 characters</div>
+                  <div className="text-[10px] text-gray-500 text-right">{customerNotes.length} / 90 characters</div>
                 </div>
               )}
             </div>
@@ -1568,7 +1568,7 @@ export default function CheckoutPage() {
       <div className="fixed bottom-0 left-0 right-0 z-40 bg-white/90 backdrop-blur-md border-t border-gray-200/80 px-4 py-3 flex items-center justify-between lg:hidden shadow-[0_-4px_12px_rgba(0,0,0,0.05)]">
         <div className="flex flex-col">
           <span className="text-[10px] text-gray-400 font-bold uppercase tracking-wider">Total</span>
-          <span className="text-sm font-black text-gray-805">
+          <span className="text-sm font-black text-gray-800">
             {s}{totalWithDelivery.toLocaleString('en-US', {minimumFractionDigits: 2})}
           </span>
         </div>
