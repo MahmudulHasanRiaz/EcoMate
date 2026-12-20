@@ -278,7 +278,7 @@ export class ReturnsService {
     hasAdjustments: boolean,
   ) {
     const db = (tx ?? this.db) as TransactionClient & {
-      order: { findUnique: (...args: any[]) => Promise<any> };
+      order: { findUnique: (...args: any[]) => Promise<any>; findFirst: (...args: any[]) => Promise<any>; update: (...args: any[]) => Promise<any> };
       orderStatus: { findUnique: (...args: any[]) => Promise<any> };
     };
     const order = await db.order.findFirst({

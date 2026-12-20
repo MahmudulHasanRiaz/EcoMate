@@ -119,7 +119,7 @@ export class CourierSettlementCostService {
       if (list) list.push(r);
       else rowsByOrder.set(r.orderId, [r]);
     }
-    const orderById = new Map(orders.map((o) => [o.id, o]));
+    const orderById = new Map((orders as any[]).map((o) => [o.id, o]));
 
     const results: WriteBackResult[] = [];
     const zeroCostCreates: {

@@ -1080,6 +1080,11 @@ export const Decimal = Object.assign(DecimalImpl, {
 export interface TransactionClient {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   [delegate: string]: any;
+  // Named delegates: index signature alone does not satisfy
+  // LaneDPinnedClient's explicit members (TS2739 in stock legs).
+  userProfile: any;
+  userPermissionOverride: any;
+  employee: any;
   // Raw escape hatches. Method syntax (bivariant) so pinned and
   // Lane-D clients satisfy this interface; tagged-template,
   // fragment and string forms all fit.
