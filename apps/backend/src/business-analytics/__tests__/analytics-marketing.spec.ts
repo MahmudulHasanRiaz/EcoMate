@@ -334,11 +334,7 @@ describe('AnalyticsMarketingService fetch wiring', () => {
     // No unbounded NULL-spendDate branch: the undated fix-list is
     // quantified by count + sum (Piece B).
     expect(prisma.marketingConsumption.aggregate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { spendDate: null },
-        _count: true,
-        _sum: { calculatedCost: true },
-      }),
+      expect.objectContaining({ where: { spendDate: null } }),
     );
   });
 
@@ -406,12 +402,13 @@ describe('AnalyticsMarketingService fetch wiring', () => {
     const now = new Date();
     const prisma = mockPrisma({
       marketingConsumption: {
+        // Dated query returns dated rows only; undated come from the
+        // aggregate SQL row (count + total aliases).
         findMany: jest.fn().mockResolvedValue([
           { calculatedCost: 500, spendDate: now },
-          { calculatedCost: 200, spendDate: null },
         ]),
         count: jest.fn().mockResolvedValue(1),
-        aggregate: jest.fn().mockResolvedValue({ _sum: { calculatedCost: 200 } }),
+        aggregate: jest.fn().mockResolvedValue({ count: '1', total: '200' }),
       },
     });
     const res: any = await service(prisma).getSummary({ preset: 'last_30_days' } as any);

@@ -1,8 +1,8 @@
-import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import * as net from 'net';
 import { ClosureFlagsService } from '../../database/flags';
-import { runWithTenant } from '../../tenancy/tenant-context';
+import { runWithTenant, tenantStorage } from '../../tenancy/tenant-context';
 import { AttendanceDevicesService } from '../attendance-devices.service';
 import {
   AttendanceDeviceSyncStatusPresenceDrizzleRepository,
@@ -21,7 +21,6 @@ import {
  * golden.
  */
 const TENANT = '11111111-2222-4333-8444-555555555555';
-installTenantContext(TENANT);
 const SENTINEL = 'SENTINEL-51C-SECRET';
 const REGISTRY = {
   'attendance-devices.crud': {
@@ -132,7 +131,14 @@ afterAll(async () => {
 describe('packet51-C sync-status-presence selector', () => {
 
 
-
+  it('context-less throws (no Prisma fallback) even with flag ON', () => {
+    const { repo } = makeRepo();
+    tenantStorage.exit(() =>
+      expect(() =>
+        selectAttendanceDeviceSyncStatusPresence(repo, makeFlags(true)),
+      ).toThrow(/Tenant context/),
+    );
+  });
 
   it('flag ON + context selects; enabled-but-unwired throws', () => {
     const { repo } = makeRepo();
@@ -222,10 +228,10 @@ describe('packet51-C service parity', () => {
 
   function service(prisma: unknown, database: unknown, on: boolean) {
     return new AttendanceDevicesService(
-      attachSqlFake(prisma) as never,
+      prisma as never,
       encryption as never,
       {} as never,
-      (database ?? attachSqlFake(prisma)) as never,
+      database as never,
       makeFlags(on),
     );
   }

@@ -1,4 +1,5 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -15,7 +16,6 @@ import { CommissionsService } from '../commissions.service';
  */
 
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
-installTenantContext(TENANT_ID);
 const REGISTERED = {
   'commissions.reads': {
     owner: 'drizzle-migration',
@@ -53,7 +53,7 @@ describe('commissions.reads dual-path', () => {
 
 
   it('enabled but unwired throws instead of silent Prisma fallback', async () => {
-    const svc = new CommissionReportsService(attachSqlFake({} as never), undefined, enabled() as never);
+    const svc = new CommissionReportsService(attachSqlFake({} as never), undefined as never, enabled() as never);
     await expect(inTenant(() => svc.summary({}))).rejects.toThrow(
       'not wired into CommissionsModule',
     );

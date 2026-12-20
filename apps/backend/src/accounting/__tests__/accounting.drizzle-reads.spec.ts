@@ -1,4 +1,5 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -7,7 +8,6 @@ import { AccountingDrizzleRepository } from '../accounting-drizzle.repository';
 
 /** Packet11-E dual-path tests, 'accounting.reads' (stock pattern). */
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
-installTenantContext(TENANT_ID);
 const CREATED = new Date('2026-12-01T10:00:00.000Z');
 
 function makeDatabase(responses: Record<string, unknown>[][] = [[]]) {
@@ -122,7 +122,7 @@ describe('accounting.reads selection', () => {
   });
 
   it('enabled but unwired: throws', async () => {
-    const svc = new AccountingService(attachSqlFake({} as never), undefined, enabled());
+    const svc = new AccountingService(attachSqlFake({} as never), undefined as never, enabled());
     await expect(inTenant(() => svc.getEntry('je-1'))).rejects.toThrow(
       /not wired/,
     );

@@ -1,4 +1,5 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -11,7 +12,6 @@ import { CombosDrizzleRepository } from '../combos-drizzle.repository';
  * pricing, ILIKE escaping. Fakes only — golden proof separate.
  */
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
-installTenantContext(TENANT_ID);
 const CREATED = new Date('2026-12-01T10:00:00.000Z');
 
 function makeDatabase(responses: Record<string, unknown>[][] = [[]]) {
@@ -107,10 +107,10 @@ describe('combos.reads selection', () => {
       [itemRow],
     ]);
     const svc = new CombosService(
-      attachSqlFake(prisma) as never,
+      prisma as never,
       {} as never,
       {} as never,
-      (database ?? attachSqlFake(prisma)) as never,
+      database as never,
       enabled(),
     );
     const result: any = await inTenant(() =>
@@ -136,7 +136,7 @@ describe('combos.reads selection', () => {
   });
 
   it('enabled but no DatabaseService wired: throws, never silent Prisma', async () => {
-    const svc = new CombosService(attachSqlFake({} as never), {} as never, {} as never, undefined, enabled());
+    const svc = new CombosService(attachSqlFake({} as never), {} as never, {} as never, undefined as never, enabled());
     await expect(inTenant(() => svc.findOne('combo-1'))).rejects.toThrow(
       /not wired/,
     );

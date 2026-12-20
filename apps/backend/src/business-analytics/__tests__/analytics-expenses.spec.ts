@@ -179,6 +179,10 @@ function makeService(opts: {
     expenseCategory: {
       findMany: jest.fn().mockResolvedValue(opts.categories ?? []),
     },
+    // SQL table is expense_categories (delegate name differs).
+    expenseCategories: {
+      findMany: jest.fn().mockResolvedValue(opts.categories ?? []),
+    },
   };
   const filters = new AnalyticsFilterService(attachSqlFake(prisma), attachSqlFake(prisma) as never);
   const cache: any = {

@@ -1,10 +1,77 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
 installTenantContext();
 import { ChannelEntitiesService, isOpenNowHours, slugify } from '../channel-entities.service';
+
+/**
+ * DatabaseService fake for these specs.
+ *
+ * Production now reads through Drizzle/SQL. The shared sql-fake
+ * reconstructs most legs from the Prisma fixtures below, but three
+ * shapes it cannot faithfully reconstruct are served explicitly here:
+ *  - the Dhaka by-day GROUP BY (the old $queryRaw fixture is the
+ *    intended row set; the captured SQL is asserted instead);
+ *  - the scalar-subquery staff/terminal/session counts (no FROM
+ *    clause for sql-fake to route; the count fixtures answer);
+ *  - SUM(...) over zero rows: real Postgres returns NULL, sql-fake
+ *    stringifies the fixture's null sum to "null".
+ * Every other query delegates to sql-fake unchanged. Captured
+ * (sql, params) pairs land on prisma.__capturedSql for assertions
+ * that used to inspect Prisma where-objects.
+ */
+function databaseFor(prisma: any): any {
+  const fake = attachSqlFake(prisma);
+  const captured: { sql: string; params: unknown[] }[] = [];
+  prisma.__capturedSql = captured;
+  const originalWithTenant = fake.withTenant.bind(fake);
+  return {
+    withTenant: (
+      tenantId: string,
+      fn: (tx: any) => Promise<any>,
+      opts?: unknown,
+    ) =>
+      originalWithTenant(
+        tenantId,
+        (tx: any) =>
+          fn({
+            ...tx,
+            query: async (sql: string, params: unknown[] = []) => {
+              captured.push({ sql, params });
+              if (
+                sql.includes("AT TIME ZONE 'Asia/Dhaka'") &&
+                sql.includes('AS date') &&
+                prisma.$queryRaw
+              ) {
+                return prisma.$queryRaw();
+              }
+              if (sql.includes('(SELECT COUNT(*)::int FROM "PosShowroomStaff"')) {
+                const [staff, terminals, sessions] = await Promise.all([
+                  prisma.posShowroomStaff.count(),
+                  prisma.posTerminal.count(),
+                  prisma.posSession.count(),
+                ]);
+                return [{ staff, terminals, sessions }];
+              }
+              const rows = await tx.query(sql, params);
+              if (Array.isArray(rows)) {
+                for (const row of rows) {
+                  if (row && typeof row === 'object') {
+                    if (row._sumAmount === 'null') row._sumAmount = null;
+                    if (row._sumTotal === 'null') row._sumTotal = null;
+                  }
+                }
+              }
+              return rows;
+            },
+          }),
+        opts,
+      ),
+  };
+}
+
 describe('ChannelEntitiesService', () => {
   it('slugify showroom name', () => { expect(slugify('Dhaka Flagship!')).toBe('dhaka-flagship'); });
   it('rejects unknown messaging platform', async () => {
-    const svc = new ChannelEntitiesService(attachSqlFake({} as any), undefined, undefined, attachSqlFake({} as any) as never);
+    const svc = new ChannelEntitiesService(attachSqlFake({} as any), undefined, undefined, databaseFor({} as any) as never);
     await expect(svc.createEntity({ channel: 'MESSAGING', platform: 'myspace', name: 'X' })).rejects.toThrow('Select a messaging platform');
   });
   it('assignStaff dedupes roles', async () => {
@@ -14,7 +81,7 @@ describe('ChannelEntitiesService', () => {
       userProfile: { findFirst: jest.fn(async () => ({ id: 'u1' })) },
       posShowroomStaff: { upsert },
     };
-    const svc = new ChannelEntitiesService(attachSqlFake(prisma), undefined, undefined, attachSqlFake(prisma) as never);
+    const svc = new ChannelEntitiesService(attachSqlFake(prisma), undefined, undefined, databaseFor(prisma) as never);
     const r: any = await svc.assignStaff('w1', { userId: 'u1', roles: ['POS_CASHIER','POS_CASHIER','POS_SALESMAN'] });
     expect(r.roles).toEqual(['POS_CASHIER','POS_SALESMAN']);
   });
@@ -43,9 +110,15 @@ describe('showroomReport gaps', () => {
       ]),
       refund: { aggregate: jest.fn(async () => ({ _count: 1, _sum: { amount: 20 } })) },
     };
-    const svc = new ChannelEntitiesService(attachSqlFake(prisma), undefined, undefined, attachSqlFake(prisma) as never);
+    const svc = new ChannelEntitiesService(attachSqlFake(prisma), undefined, undefined, databaseFor(prisma) as never);
     const r: any = await svc.showroomReport('w1', undefined, undefined, undefined, 'cash');
-    expect(orderFind.mock.calls[0][0].where.payments).toEqual({ some: { gatewayCode: 'cash', status: 'PAID' } });
+    const paymentLeg = prisma.__capturedSql.find((c: any) =>
+      c.sql.includes('EXISTS (SELECT 1 FROM "Payment" p'),
+    );
+    expect(paymentLeg.sql).toContain('p."gatewayCode" = $3');
+    expect(paymentLeg.sql).toContain("p.status::text = 'PAID'");
+    expect(paymentLeg.params).toContain('cash');
+    expect(orderFind).toHaveBeenCalled();
     expect(r.refunds).toBe(20); expect(r.refundCount).toBe(1);
     expect(r.orders).toBe(2); expect(r.sales).toBe(150); expect(r.avgOrder).toBe(75);
     expect(r.truncated).toBe(false);
@@ -78,7 +151,7 @@ describe('showroomReport gaps', () => {
       $queryRaw: jest.fn(async () => [{ date: '2026-12-01', orders: '600', sales: '6000' }]),
       refund: { aggregate: jest.fn(async () => ({ _count: 0, _sum: { amount: null } })) },
     };
-    const svc = new ChannelEntitiesService(attachSqlFake(prisma), undefined, undefined, attachSqlFake(prisma) as never);
+    const svc = new ChannelEntitiesService(attachSqlFake(prisma), undefined, undefined, databaseFor(prisma) as never);
     const r: any = await svc.showroomReport('w1');
     expect(r.orders).toBe(600); expect(r.sales).toBe(6000); expect(r.avgOrder).toBe(10);
     expect(r.rows).toHaveLength(500); expect(r.truncated).toBe(true);
@@ -92,7 +165,7 @@ describe('terminal heartbeat + day close', () => {
     const prisma: any = { posTerminal: {
       findFirst: jest.fn(async () => ({ id: 't1', offlineQueueCount: 0 })),
       update: jest.fn(async (a: any) => a.data) } };
-    const svc = new ChannelEntitiesService(attachSqlFake(prisma), undefined, undefined, attachSqlFake(prisma) as never);
+    const svc = new ChannelEntitiesService(attachSqlFake(prisma), undefined, undefined, databaseFor(prisma) as never);
     const r: any = await svc.terminalHeartbeat('w1', 't1', { offlineQueueCount: 3 });
     expect(r.offlineQueueCount).toBe(3); expect(r.lastSeenAt).toBeInstanceOf(Date);
   });
@@ -101,23 +174,26 @@ describe('terminal heartbeat + day close', () => {
       warehouse: { findFirst: jest.fn(async () => ({ id: 'w1' })) },
       posSession: { findMany: jest.fn(async () => [{ id: 's1', cashierId: 'u1', terminalId: 't1', status: 'open',
         openingBalance: 1000, closingBalance: null, expectedBalance: null, openedAt: new Date(), closedAt: null }]) },
-      order: { findMany: jest.fn(async () => [{ total: 500, payments: [{ gatewayCode: 'cash', amount: 500 }] }]) },
+      order: { findMany: jest.fn(async () => [{ id: 'o1', total: 500, payments: [{ gatewayCode: 'cash', amount: 500 }] }]) },
       refund: { aggregate: jest.fn(async () => ({ _count: 1, _sum: { amount: 50 } })) },
     };
-    const svc = new ChannelEntitiesService(attachSqlFake(prisma), undefined, undefined, attachSqlFake(prisma) as never);
+    const svc = new ChannelEntitiesService(attachSqlFake(prisma), undefined, undefined, databaseFor(prisma) as never);
     const z: any = await svc.dayCloseReport('w1', '2026-12-04');
     expect(z.expectedCash).toBe(1450); expect(z.openSessions).toBe(1);
     expect(z.date).toBe('2026-12-04');
-    // Asia/Dhaka day: 2026-12-04 00:00 Dhaka = 2026-12-03T18:00:00Z.
-    const range = prisma.order.findMany.mock.calls[0][0].where.createdAt;
-    expect(range.gte.toISOString()).toBe('2026-12-03T18:00:00.000Z');
-    expect(range.lt.toISOString()).toBe('2026-12-04T18:00:00.000Z');
+    // Asia/Dhaka day: 2026-12-04 00:00 Dhaka = 2026-12-03T18:00:00Z,
+    // bound as the day-range params on the orders SQL leg.
+    const orderLeg = prisma.__capturedSql.find((c: any) =>
+      c.sql.includes('FROM "Order" o') && c.sql.includes('o."createdAt" >='),
+    );
+    expect(orderLeg.params[2]).toBe('2026-12-03T18:00:00.000Z');
+    expect(orderLeg.params[3]).toBe('2026-12-04T18:00:00.000Z');
   });
 });
 
 describe('audit validation + showroom close', () => {
   it('requires WhatsApp phone and phone-call phone', async () => {
-    const svc = new ChannelEntitiesService(attachSqlFake({} as any), undefined, undefined, attachSqlFake({} as any) as never);
+    const svc = new ChannelEntitiesService(attachSqlFake({} as any), undefined, undefined, databaseFor({} as any) as never);
     await expect(svc.createEntity({ channel: 'MESSAGING', platform: 'whatsapp', name: 'WA' })).rejects.toThrow('WhatsApp number is required');
     await expect(svc.createEntity({ channel: 'PHONE_CALL', name: 'Desk' })).rejects.toThrow('Phone number is required');
   });
@@ -125,7 +201,7 @@ describe('audit validation + showroom close', () => {
     const update = jest.fn(async (a:any)=>({id:'w1',...a.data}));
     const prisma:any={ warehouse:{findFirst:jest.fn(async()=>({id:'w1',name:'Main'})),update},
       posSession:{count:jest.fn(async()=>0)}, posShowroomStaff:{count:jest.fn(async()=>1)}, posTerminal:{count:jest.fn(async()=>0)} };
-    const svc=new ChannelEntitiesService(attachSqlFake(prisma), undefined, undefined, attachSqlFake(prisma) as never);
+    const svc=new ChannelEntitiesService(attachSqlFake(prisma), undefined, undefined, databaseFor(prisma) as never);
     await expect(svc.removeShowroom('w1')).resolves.toMatchObject({closed:true});
     expect(update).toHaveBeenCalledWith(expect.objectContaining({data:{isActive:false}}));
   });
@@ -133,7 +209,7 @@ describe('audit validation + showroom close', () => {
     const update = jest.fn(async (a:any)=>({id:'w1',...a.data}));
     const prisma:any={ warehouse:{findFirst:jest.fn(async()=>({id:'w1',name:'Shop'})),update},
       posSession:{count:jest.fn(async()=>0)}, posShowroomStaff:{count:jest.fn(async()=>0)}, posTerminal:{count:jest.fn(async()=>0)} };
-    const svc=new ChannelEntitiesService(attachSqlFake(prisma), undefined, undefined, attachSqlFake(prisma) as never);
+    const svc=new ChannelEntitiesService(attachSqlFake(prisma), undefined, undefined, databaseFor(prisma) as never);
     await expect(svc.removeShowroom('w1')).resolves.toMatchObject({closed:false});
     expect(update).toHaveBeenCalledWith({where:{id:'w1'},data:{type:'storage',isActive:false}});
   });
@@ -169,7 +245,7 @@ describe('POS openNow consistency (overview vs listShowrooms)', () => {
       posTerminal: { findMany: jest.fn(async () => []) },
       storeSyncIssue: { groupBy: jest.fn(async () => []), findMany: jest.fn(async () => []) },
     };
-    const svc = new ChannelEntitiesService(attachSqlFake(prisma), undefined, undefined, attachSqlFake(prisma) as never);
+    const svc = new ChannelEntitiesService(attachSqlFake(prisma), undefined, undefined, databaseFor(prisma) as never);
     const list: any[] = await svc.listShowrooms();
     const overview: any = await svc.overview();
     expect(overview.pos.showrooms).toBe(list.length);
@@ -200,11 +276,13 @@ describe('showroomReport by-day timezone (Asia/Dhaka regression)', () => {
       $queryRaw: queryRaw,
       refund: { aggregate: jest.fn(async () => ({ _count: 0, _sum: { amount: null } })) },
     };
-    const svc = new ChannelEntitiesService(attachSqlFake(prisma), undefined, undefined, attachSqlFake(prisma) as never);
+    const svc = new ChannelEntitiesService(attachSqlFake(prisma), undefined, undefined, databaseFor(prisma) as never);
     const r: any = await svc.showroomReport('w1');
     expect(r.byDay).toEqual([{ date: '2026-12-02', orders: 1, sales: 100 }]);
-    const sqlArg: any = queryRaw.mock.calls[0][0];
-    const sqlText: string = (sqlArg.strings ?? []).join('?');
+    expect(queryRaw).toHaveBeenCalled();
+    const sqlText: string = prisma.__capturedSql.find((c: any) =>
+      c.sql.includes("AT TIME ZONE 'Asia/Dhaka'"),
+    ).sql;
     const dhaka = "((o.\"createdAt\" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Dhaka')::date";
     expect(sqlText.split(dhaka).length - 1).toBe(2); // SELECT + GROUP BY
     expect(sqlText).not.toContain("DATE(o.\"createdAt\" AT TIME ZONE 'UTC')");

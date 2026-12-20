@@ -83,7 +83,7 @@ describe('AnalyticsPnlService fetch wiring', () => {
     expect(mockPrisma.payment.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
-          text: PaymentStatus.PAID,
+          status: PaymentStatus.PAID,
           createdAt: { gte: range.start, lte: range.end },
         }),
       }),

@@ -225,6 +225,20 @@ class FakeDb {
     };
   }
 
+  get journalEntryLine() {
+    return {
+      create: async ({ data }: any) => {
+        const row = { id: `jel-${this.lines.length + 1}`, ...data };
+        this.lines.push(row);
+        return row;
+      },
+      findMany: async ({ where }: any = {}) =>
+        this.lines.filter((l) => this.matches(l, where)),
+      findFirst: async ({ where }: any = {}) =>
+        this.lines.find((l) => this.matches(l, where)) ?? null,
+    };
+  }
+
   get payment() {
     return {
       findFirst: async ({ where }: any) => {
@@ -364,6 +378,161 @@ function makeHarness(opts: { accountingEnabled?: boolean } = {}) {
   const journal = new PaymentJournalService(attachSqlFake(db as any), accounting, periods, attachSqlFake(db as any) as never);
   const settlementSettings = new CourierSettlementSettingsService(attachSqlFake(db as any), attachSqlFake(db as any) as never);
   const settlement = new CourierSettlementAccountingService(attachSqlFake(db as any), accounting, settlementSettings, attachSqlFake(db as any) as never);
+
+  // Production reads/writes through Drizzle/SQL now. sql-fake mirrors
+  // most legs onto the in-memory delegates above, but three SQL shapes
+  // it cannot faithfully reconstruct are answered here with their exact
+  // SQL semantics over the same in-memory tables:
+  //  - FinancialPeriod covering/overlap lookups (date predicates);
+  //  - report aggregates (Account LEFT JOIN JournalEntryLine/Entry);
+  //  - backfill candidate scans (IS NULL / IS NOT NULL + LIMIT $n).
+  // Every other query delegates to sql-fake unchanged.
+  const fake = db as any;
+  const originalWithTenant = fake.withTenant.bind(fake);
+  fake.withTenant = (
+    tenantId: string,
+    fn: (tx: any) => Promise<any>,
+    opts?: unknown,
+  ) =>
+    originalWithTenant(
+      tenantId,
+      (tx: any) =>
+        fn({
+          ...tx,
+          query: async (sql: string, params: unknown[] = []) => {
+            const asDate = (v: unknown) => new Date(v as string);
+            if (
+              sql.includes('FROM "FinancialPeriod"') &&
+              sql.includes('"startDate" <=') &&
+              sql.includes('ORDER BY "startDate" DESC')
+            ) {
+              const at = asDate(params[1]);
+              const period = db.periods
+                .filter(
+                  (p) => asDate(p.startDate) <= at && asDate(p.endDate) >= at,
+                )
+                .sort(
+                  (a, b) =>
+                    asDate(b.startDate).getTime() -
+                    asDate(a.startDate).getTime(),
+                )[0];
+              return period
+                ? [{ id: period.id, name: period.name, isClosed: period.isClosed }]
+                : [];
+            }
+            if (
+              sql.startsWith('SELECT id FROM "FinancialPeriod"') &&
+              sql.includes('"startDate" <=')
+            ) {
+              const period = db.periods.find(
+                (p) =>
+                  asDate(p.startDate) <= asDate(params[1]) &&
+                  asDate(p.endDate) >= asDate(params[2]),
+              );
+              return period ? [{ id: period.id }] : [];
+            }
+            if (
+              sql.includes('AS account_code') &&
+              sql.includes('LEFT JOIN "JournalEntryLine"')
+            ) {
+              const periodId = params[1] as string;
+              const types = sql.includes("'income', 'expense'")
+                ? ['income', 'expense']
+                : sql.includes("'asset', 'liability', 'equity'")
+                  ? ['asset', 'liability', 'equity']
+                  : null;
+              const rows = (db as any).reportRows(periodId, types);
+              if (sql.includes('total_debit')) {
+                return rows.map((r: any) => {
+                  const lines = db.lines.filter((l) => {
+                    if (l.accountId !== r.account_id) return false;
+                    const entry = db.entries.find((e) => e.id === l.entryId);
+                    return entry && entry.periodId === periodId;
+                  });
+                  return {
+                    ...r,
+                    total_debit: String(
+                      lines.reduce((s, l) => s + Number(l.debit), 0),
+                    ),
+                    total_credit: String(
+                      lines.reduce((s, l) => s + Number(l.credit), 0),
+                    ),
+                  };
+                });
+              }
+              return rows.map((r: any) => ({
+                ...r,
+                balance: String(r.balance),
+              }));
+            }
+            // INSERT ... ON CONFLICT (tenant_id, code) DO NOTHING: when
+            // the lazy system account already exists, Postgres inserts
+            // nothing; sql-fake would mirror it onto account.create,
+            // whose unique-code guard throws instead.
+            if (
+              sql.startsWith('INSERT INTO "Account"') &&
+              sql.includes('ON CONFLICT (tenant_id, code) DO NOTHING') &&
+              db.accounts.some((a) => a.code === params[1])
+            ) {
+              return [];
+            }
+            const candidate = (
+              table: string,
+              rows: any[],
+              keep: (r: any) => boolean,
+              dateKey: string,
+            ) => {
+              if (
+                !sql.includes(`FROM "${table}"`) ||
+                !sql.includes('"journalEntryId" IS NULL') ||
+                !sql.includes('LIMIT $2')
+              ) {
+                return null;
+              }
+              const limit = Number(params[1]);
+              return rows
+                .filter(keep)
+                .sort(
+                  (a, b) =>
+                    asDate(b[dateKey]).getTime() -
+                      asDate(a[dateKey]).getTime() ||
+                    String(b.id).localeCompare(String(a.id)),
+                )
+                .slice(0, limit)
+                .map((r) => ({ id: r.id, amount: String(r.amount) }));
+            };
+            const scanned =
+              candidate(
+                'PayrollPayment',
+                db.payrollPayments,
+                (r) =>
+                  r.journalEntryId == null &&
+                  r.voidedAt == null &&
+                  r.accountId != null,
+                'paidAt',
+              ) ??
+              candidate(
+                'SupplierPayment',
+                db.supplierPayments,
+                (r) => r.journalEntryId == null && r.accountId != null,
+                'paidAt',
+              ) ??
+              candidate(
+                'Payment',
+                db.payments,
+                (r) =>
+                  r.journalEntryId == null &&
+                  r.status === 'PAID' &&
+                  r.accountId != null &&
+                  Number(r.amount) > 0,
+                'recordedAt',
+              );
+            if (scanned) return scanned;
+            return tx.query(sql, params);
+          },
+        }),
+      opts,
+    );
 
   return { db, accounting, periods, journal, settlement };
 }

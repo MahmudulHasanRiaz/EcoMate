@@ -1,7 +1,7 @@
-import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
-import { runWithTenant } from '../../tenancy/tenant-context';
+import { runWithTenant, tenantStorage } from '../../tenancy/tenant-context';
 import { AttributesService } from '../attributes.service';
 import {
   AttributesUpdateExistenceDrizzleRepository,
@@ -23,7 +23,6 @@ import {
  * golden.
  */
 const TENANT = '11111111-2222-4333-8444-555555555555';
-installTenantContext(TENANT);
 const KEY = 'attributes.update-existence';
 // update/updateValue check 'attributes.writes'
 // first; the test registry mirrors the real one.
@@ -75,18 +74,33 @@ function makeDatabase(state: { attr: boolean; value: boolean }) {
           if (sql.includes('SELECT id FROM "AttributeValue" WHERE')) {
             return state.value ? [{ id: params?.[1] }] : [];
           }
-          // 'attributes.writes' repository legs (precedence test):
+          // 'attributes.writes' repository legs (one-tx update):
           // current-row selects are aliased + wider.
+          if (sql.includes('FROM "AttributeValue" av')) {
+            return state.value
+              ? [{
+                  tenantId: TENANT, id: params?.[1], value: 'Red',
+                  hexCode: '#EF4444', image: null, attributeId: 'a-1',
+                  sortOrder: 0,
+                }]
+              : [];
+          }
+          if (sql.includes('UPDATE "AttributeValue" AS av')) {
+            return [{
+              tenantId: TENANT, id: params?.[1], value: 'Red',
+              hexCode: '#111111', image: '', attributeId: 'a-1', sortOrder: 0,
+            }];
+          }
           if (sql.includes('FROM "Attribute" a')) {
-            return [
-              {
-                tenantId: TENANT,
-                id: params?.[1],
-                name: 'Color',
-                swatchFit: null,
-                createdAt: new Date('2026-12-18T00:00:00.000Z'),
-              },
-            ];
+            return state.attr
+              ? [{
+                  tenantId: TENANT,
+                  id: params?.[1],
+                  name: 'Color',
+                  swatchFit: null,
+                  createdAt: new Date('2026-12-18T00:00:00.000Z'),
+                }]
+              : [];
           }
           if (sql.includes('UPDATE "Attribute" AS a')) {
             return [
@@ -159,8 +173,8 @@ function service(
   writesOn = false,
 ): AttributesService {
   return new AttributesService(
-    attachSqlFake(prisma) as never,
-    (database ?? attachSqlFake(prisma)) as never,
+    prisma as never,
+    database as never,
     flags(on, writesOn),
   );
 }
@@ -168,7 +182,17 @@ function service(
 describe('packet65-B update-existence selector', () => {
 
 
-
+  it('context-less throws (no Prisma fallback) even with flag ON', () => {
+    const { database } = makeDatabase({ attr: true, value: true });
+    const repo = new AttributesUpdateExistenceDrizzleRepository(
+      database as never,
+    );
+    tenantStorage.exit(() =>
+      expect(() => selectAttributesUpdateExistence(flags(true), repo)).toThrow(
+        /Tenant context/,
+      ),
+    );
+  });
 
   it('flag ON + context selects; enabled-but-unwired throws', () => {
     const { database } = makeDatabase({ attr: true, value: true });
@@ -235,21 +259,8 @@ describe('packet65-B update-existence SQL shape', () => {
   });
 });
 
-describe('packet65-B update gate parity', () => {
-  it('missing attribute -> 404 on both paths, update untouched', async () => {
-    const off = prismaFake({ attr: false, value: true });
-    await expect(
-      inTenant(() =>
-        service(off.prisma, undefined, false).update('a-x', { name: 'N' }),
-      ),
-    ).rejects.toThrow('Attribute not found');
-    expect(off.attrFindFirst.mock.calls[0][0]).toEqual({
-      // packet66-G: probe narrowed to consumed id (shadow compare shape)
-      where: { id: 'a-x' },
-      select: { id: true },
-    });
-    expect(off.attrUpdate).not.toHaveBeenCalled();
-
+describe('packet65-B update gate (SQL one-tx)', () => {
+  it('missing attribute -> 404, update untouched, Prisma untouched', async () => {
     const { database, calls } = makeDatabase({ attr: false, value: true });
     const on = prismaFake({ attr: false, value: true });
     await expect(
@@ -262,18 +273,21 @@ describe('packet65-B update gate parity', () => {
     expect(calls.map((c) => c.params)).toEqual([[TENANT, 'a-x']]);
   });
 
+  it('existing attribute: gate passes, UPDATE via SQL', async () => {
+    const dto = { name: 'Colour', swatchFit: 'contain' };
+    const { database, calls } = makeDatabase({ attr: true, value: true });
+    const on = prismaFake({ attr: true, value: true });
+    const b: any = await inTenant(() =>
+      service(on.prisma, database, true).update('a-1', dto),
+    );
+    expect(b).toMatchObject({ id: 'a-1', name: 'Colour' });
+    expect(on.attrFindFirst).not.toHaveBeenCalled();
+    expect(on.attrUpdate).not.toHaveBeenCalled();
+    expect(calls[0].params).toEqual([TENANT, 'a-1']);
+    expect(calls.some((c) => c.sql.startsWith('UPDATE "Attribute" AS a'))).toBe(true);
+  });
 
-
-  it('gate before swatchFit validation on both paths (404 beats 400)', async () => {
-    const off = prismaFake({ attr: false, value: true });
-    await expect(
-      inTenant(() =>
-        service(off.prisma, undefined, false).update('a-x', {
-          swatchFit: 'bogus',
-        }),
-      ),
-    ).rejects.toThrow('Attribute not found');
-
+  it('gate before swatchFit validation (404 beats 400)', async () => {
     const { database } = makeDatabase({ attr: false, value: true });
     const on = prismaFake({ attr: false, value: true });
     await expect(
@@ -284,15 +298,6 @@ describe('packet65-B update gate parity', () => {
       ),
     ).rejects.toThrow('Attribute not found');
 
-    // Existing + invalid swatchFit -> 400 both paths, no update.
-    const off2 = prismaFake({ attr: true, value: true });
-    await expect(
-      inTenant(() =>
-        service(off2.prisma, undefined, false).update('a-1', {
-          swatchFit: 'bogus',
-        }),
-      ),
-    ).rejects.toThrow('swatchFit must be cover or contain');
     const db2 = makeDatabase({ attr: true, value: true });
     const on2 = prismaFake({ attr: true, value: true });
     await expect(
@@ -302,27 +307,13 @@ describe('packet65-B update gate parity', () => {
         }),
       ),
     ).rejects.toThrow('swatchFit must be cover or contain');
-    expect(off2.attrUpdate).not.toHaveBeenCalled();
     expect(on2.attrUpdate).not.toHaveBeenCalled();
+    expect(db2.calls.some((c) => c.sql.startsWith('UPDATE'))).toBe(false);
   });
 });
 
-describe('packet65-B updateValue gate parity', () => {
-  it('missing value -> 404 on both paths, update untouched', async () => {
-    const off = prismaFake({ attr: true, value: false });
-    await expect(
-      inTenant(() =>
-        service(off.prisma, undefined, false).updateValue('v-x', {
-          hexCode: '#000000',
-        }),
-      ),
-    ).rejects.toThrow('Attribute value not found');
-    expect(off.valueFindFirst.mock.calls[0][0]).toEqual({
-      where: { id: 'v-x' },
-      select: { id: true },
-    });
-    expect(off.valueUpdate).not.toHaveBeenCalled();
-
+describe('packet65-B updateValue gate (SQL one-tx)', () => {
+  it('missing value -> 404, update untouched, Prisma untouched', async () => {
     const { database, calls } = makeDatabase({ attr: true, value: false });
     const on = prismaFake({ attr: true, value: false });
     await expect(
@@ -337,41 +328,45 @@ describe('packet65-B updateValue gate parity', () => {
     expect(calls.map((c) => c.params)).toEqual([[TENANT, 'v-x']]);
   });
 
+  it('existing value: gate passes, UPDATE via SQL', async () => {
+    const dto = { hexCode: '#111111', image: '' };
+    const { database, calls } = makeDatabase({ attr: true, value: true });
+    const on = prismaFake({ attr: true, value: true });
+    const b: any = await inTenant(() =>
+      service(on.prisma, database, true).updateValue('v-1', dto),
+    );
+    expect(b).toMatchObject({ id: 'v-1', hexCode: '#111111' });
+    expect(on.valueFindFirst).not.toHaveBeenCalled();
+    expect(on.valueUpdate).not.toHaveBeenCalled();
+    expect(calls[0].params).toEqual([TENANT, 'v-1']);
+  });
 
+  it('context-less throws tenant-required (both gates)', async () => {
+    const fake = prismaFake({ attr: false, value: false });
+    const { database } = makeDatabase({ attr: false, value: false });
+    await tenantStorage.exit(async () => {
+      await expect(
+        service(fake.prisma, database, true).update('a-x', { name: 'N' }),
+      ).rejects.toThrow(/Tenant context/);
+      await expect(
+        service(fake.prisma, database, true).updateValue('v-x', {}),
+      ).rejects.toThrow(/Tenant context/);
+    });
+    expect(fake.attrFindFirst).not.toHaveBeenCalled();
+  });
 
-
-
-  it('flag ON in context but unwired throws, Prisma untouched', async () => {
+  it('unwired throws writes-not-wired, Prisma untouched', async () => {
     const fake = prismaFake({ attr: true, value: true });
     await expect(
       inTenant(() =>
         service(fake.prisma, undefined, true).update('a-1', { name: 'N' }),
       ),
-    ).rejects.toThrow(/attributes\.update-existence.*not wired/);
+    ).rejects.toThrow(/attributes\.writes.*not wired/);
     await expect(
       inTenant(() =>
         service(fake.prisma, undefined, true).updateValue('v-1', {}),
       ),
-    ).rejects.toThrow(/attributes\.update-existence.*not wired/);
-    expect(fake.attrFindFirst).not.toHaveBeenCalled();
-    expect(fake.valueFindFirst).not.toHaveBeenCalled();
-    expect(fake.attrUpdate).not.toHaveBeenCalled();
-    expect(fake.valueUpdate).not.toHaveBeenCalled();
-  });
-
-  it('attributes.writes ON keeps precedence over existence flag', async () => {
-    const { database, calls } = makeDatabase({ attr: true, value: true });
-    const fake = prismaFake({ attr: true, value: true });
-    const result = await inTenant(() =>
-      service(fake.prisma, database, true, true).update('a-1', {
-        name: 'Colour',
-      }),
-    );
-    expect(result).toMatchObject({ id: 'a-1', name: 'Colour' });
-    // Writes-repository SQL only; existence probe never ran.
-    expect(
-      calls.some((c) => c.sql.includes('SELECT id FROM "Attribute" WHERE')),
-    ).toBe(false);
+    ).rejects.toThrow(/attributes\.writes.*not wired/);
     expect(fake.attrFindFirst).not.toHaveBeenCalled();
     expect(fake.attrUpdate).not.toHaveBeenCalled();
   });

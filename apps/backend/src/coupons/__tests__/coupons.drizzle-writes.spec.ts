@@ -1,5 +1,5 @@
-import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
@@ -13,7 +13,6 @@ import { CouponsService } from '../coupons.service';
  * Golden embedded PG proof: packet18a (DEC-22).
  */
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
-installTenantContext(TENANT_ID);
 const REGISTRY = {
   'coupons.reads': { owner: 'drizzle-migration', description: 't', expiry: 't' },
   'coupons.writes': { owner: 'drizzle-migration', description: 't', expiry: 't' },
@@ -70,7 +69,7 @@ function makePrisma() {
   };
 }
 const makeService = (prisma: unknown, database: unknown, flags: ClosureFlagsService) =>
-  new CouponsService(attachSqlFake(prisma) as never, undefined, (database ?? attachSqlFake(prisma)) as never, flags);
+  new CouponsService(prisma as never, undefined, database as never, flags);
 const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT_ID, slug: 'test' }, fn);
 /** code-dup empty; current flat 500; writes return raw row. */
@@ -150,5 +149,23 @@ describe('CouponsService writes closure', () => {
     });
   });
 
-
+  it('validate + apply via SQL (tenant-scoped, FOR UPDATE lock)', async () => {
+    const prisma = makePrisma();
+    const couponSqlRow = {
+      ...rawRow, maxUses: null, maxUsesPerCustomer: null,
+    };
+    const { database, withTenant, calls } = makeDatabase((text) =>
+      text.startsWith('SELECT') ? [couponSqlRow] : [{ id: 'cpn-1' }],
+    );
+    const svc = makeService(prisma, database, enabled());
+    const validated = await inTenant(() => svc.validate('EID10'));
+    expect(validated.valid).toBe(true);
+    const applied = await inTenant(() => svc.apply('EID10', 'ord-1', 'user-1', 50));
+    expect(applied).toEqual({ success: true, discount: 50 });
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(prisma.coupon.findFirst).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalled();
+    expect(calls.some((c) => c.text.includes('FOR UPDATE'))).toBe(true);
+    expect(calls.every((c) => c.params?.[0] === TENANT_ID)).toBe(true);
+  });
 });

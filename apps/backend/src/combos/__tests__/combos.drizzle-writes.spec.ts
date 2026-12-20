@@ -1,5 +1,5 @@
-import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ConflictException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
@@ -13,7 +13,6 @@ import { CombosService } from '../combos.service';
  * pass-through (bound as text, returned Prisma.Decimal).
  */
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
-installTenantContext(TENANT_ID);
 const comboRow = {
   tenantId: TENANT_ID,
   id: 'combo-1',
@@ -111,7 +110,7 @@ const stockRouter = {
 const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT_ID, slug: 'test' }, fn);
 const svc = (prisma: any, db: any, flags: any) =>
-  new CombosService(attachSqlFake(prisma) as never, media as never, stockRouter as never, (db ?? attachSqlFake(prisma)) as never, flags);
+  new CombosService(prisma, media as never, stockRouter as never, db, flags);
 const dto = {
   name: 'Eid Combo',
   slug: 'eid-combo',
@@ -120,7 +119,12 @@ const dto = {
   items: [{ productId: 'prod-1', quantity: 2, price: 600.25 }],
 };
 const happy: Handler = (text) =>
-  text.includes('c.slug = $2')
+  text.includes('FROM "Product" WHERE')
+    ? [{
+        id: 'prod-1', name: 'Panjabi', availabilityMode: 'ALWAYS_IN_STOCK',
+        managedStockQuantity: 0, reservedStock: 0, manageStock: false,
+      }]
+    : text.includes('c.slug = $2')
     ? []
     : text.includes('SELECT c.id AS id')
       ? [{ id: 'combo-1', slug: 'eid-combo', image: null, images: [] }]
@@ -133,7 +137,7 @@ const happy: Handler = (text) =>
 describe('combos.writes selection', () => {
 
 
-  it('enabled: slug guard -> stock validation (Prisma) -> one-tx insert', async () => {
+  it('enabled: slug guard -> stock validation (SQL) -> one-tx insert', async () => {
     const prisma = makePrisma();
     const { database, calls, options } = makeDb(happy);
     const s = svc(prisma, database, writesOn());
@@ -142,8 +146,9 @@ describe('combos.writes selection', () => {
     expect(result.basePrice.toString()).toBe('1500');
     expect(result.category).toBeNull();
     expect(result.items).toEqual([]);
-    // stock guard still Prisma
-    expect(prisma.product.findMany).toHaveBeenCalled();
+    // stock guard is SQL now
+    expect(prisma.product.findMany).not.toHaveBeenCalled();
+    expect(calls.some((c) => c.text.includes('FROM "Product" WHERE'))).toBe(true);
     expect(prisma.combo.create).not.toHaveBeenCalled();
     const insert = calls.find((c) => c.text.startsWith('INSERT INTO "Combo"'));
     expect(insert?.params?.[0]).toBe(TENANT_ID);

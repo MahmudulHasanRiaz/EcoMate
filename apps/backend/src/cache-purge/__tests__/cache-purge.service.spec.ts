@@ -1,7 +1,8 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext('00000000-0000-4000-8000-000000000001');
 import { CachePurgeService } from '../cache-purge.service';
 import { CacheService } from '../../cache/cache.service';
-import { runWithTenant } from '../../tenancy/tenant-context';
+import { runWithTenant, tenantStorage } from '../../tenancy/tenant-context';
 
 /**
  * Cache-purge service tests (P0 stale-bundle round, 2026-11-12).
@@ -19,7 +20,6 @@ import { runWithTenant } from '../../tenancy/tenant-context';
 
 const ORIGINAL_ENV = { ...process.env };
 const TENANT_ID = '00000000-0000-4000-8000-000000000001';
-installTenantContext(TENANT_ID);
 
 function mockFetchOnce(responses: Array<{ ok: boolean; status: number; body: any }>) {
   const calls: Array<{ url: string; init: any }> = [];
@@ -130,7 +130,7 @@ describe('CachePurgeService', () => {
     process.env['STOREFRONT_URL'] = 'https://shop.example.com';
     const { fetchMock } = mockFetchOnce([]);
 
-    const result = await service.purgeAll();
+    const result = await tenantStorage.exit(() => service.purgeAll());
 
     expect(result.layers.storefront.status).toBe('failed');
     expect(result.layers.storefront.detail).toContain('No tenant context');

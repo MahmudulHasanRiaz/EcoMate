@@ -347,7 +347,6 @@ describe('scheduler bootstrap guards (worker mode skips, api mode runs)', () => 
       {} as any,
       {} as any,
       {} as any,
-      {} as any,
       workerQueue as any,
     );
     await workerSvc.onModuleInit();
@@ -370,7 +369,6 @@ describe('scheduler bootstrap guards (worker mode skips, api mode runs)', () => 
       const apiQueue = repeatableQueue();
       setMode('api');
       const apiSvc = new StockStatusSyncService(
-        {} as any,
         {} as any,
         {} as any,
         {} as any,

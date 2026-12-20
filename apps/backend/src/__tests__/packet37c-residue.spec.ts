@@ -1,6 +1,7 @@
 import { attachSqlFake } from '../testing/sql-fake';
 import { installTenantContext } from '../testing/sql-fake';
-import { runWithTenant } from '../tenancy/tenant-context';
+installTenantContext();
+import { runWithTenant, tenantStorage } from '../tenancy/tenant-context';
 import { ManagedStockLedgerService } from '../inventory/managed-stock-ledger.service';
 import { MediaQueueProcessor } from '../media/media-queue/media-queue.processor';
 import { OutboxRelayService } from '../tracking/outbox-relay.service';
@@ -14,7 +15,6 @@ import { loadLinkedReturnCandidates } from '../scanner/purposes/linked-return-ca
  * proof: packet37c-residue.golden.spec.ts (PACKET37C_GOLDEN=1).
  */
 const TENANT = '22222222-2222-4222-8222-222222222222';
-installTenantContext(TENANT);
 const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT, slug: 't' }, fn);
 
@@ -46,7 +46,37 @@ const prismaBoom = new Proxy(
 ) as never;
 
 describe('packet37-C residue selectors', () => {
-
+  it('ledger: SQL regardless of flag, context-less throws, caller-tx stays caller', async () => {
+    const prisma = {
+      managedStockLedger: {
+        findFirst: jest.fn(async () => ({ id: 'l1' })),
+        create: jest.fn(async () => ({ id: 'l2' })),
+      },
+    } as never;
+    const off = new ManagedStockLedgerService(attachSqlFake(prisma), attachSqlFake(prisma) as never, flagsOff);
+    await expect(inTenant(() => off.hasExistingRestock('ord-1'))).resolves.toBe(true);
+    const { db, calls } = fakeDb(() => []);
+    const on = new ManagedStockLedgerService(prisma, db, flagsOn);
+    await tenantStorage.exit(async () => {
+      await expect(on.hasExistingRestock('ord-1')).rejects.toThrow(/Tenant context/);
+    });
+    expect(calls).toHaveLength(0);
+    await expect(inTenant(() => on.hasExistingRestock('ord-1'))).resolves.toBe(false);
+    expect(calls[0].params).toEqual([TENANT, 'ord-1']);
+    expect(calls[0].sql).toContain('tenant_id = $1');
+    // Caller tx leg never splits to Drizzle even when ON.
+    const tx = {
+      managedStockLedger: { create: jest.fn(async () => ({ id: 'tx1' })) },
+    } as never;
+    await expect(
+      inTenant(() =>
+        on.record(
+          { quantity: 1, direction: 'IN' as never, type: 'RETURN' as never },
+          tx,
+        ),
+      ),
+    ).resolves.toEqual({ id: 'tx1' });
+  });
 
   it('media processor: non-image READY via SQL, missing skips', async () => {
     const { db, calls } = fakeDb((sql) =>
@@ -55,11 +85,11 @@ describe('packet37-C residue selectors', () => {
         : [{ id: 'm1' }],
     );
     const proc = new MediaQueueProcessor(
-      attachSqlFake(prismaBoom) as never,
+      prismaBoom,
       {} as never,
       {} as never,
       undefined,
-      (db ?? attachSqlFake(prismaBoom)) as never,
+      db,
       flagsOn,
     );
     await proc.process({
@@ -85,11 +115,11 @@ describe('packet37-C residue selectors', () => {
       }),
     } as never;
     const relay = new OutboxRelayService(
-      attachSqlFake(prismaBoom) as never,
+      prismaBoom,
       queue,
       { get: async () => 'true' } as never,
       { list: () => [{ id: TENANT, slug: 't', status: 'ACTIVE' }] } as never,
-      (db ?? attachSqlFake(prismaBoom)) as never,
+      db,
       flagsOn,
     );
     await expect(relay.poll(10, 'relay-x')).resolves.toBe(0);
@@ -138,7 +168,7 @@ describe('packet37-C residue selectors', () => {
   });
 
   it('enabled but unwired throws instead of silent Prisma', async () => {
-    const svc = new ManagedStockLedgerService(attachSqlFake(prismaBoom), undefined, flagsOn);
+    const svc = new ManagedStockLedgerService(prismaBoom, undefined as never, flagsOn);
     await expect(inTenant(() => svc.hasExistingRestock('x'))).rejects.toThrow(
       'not wired',
     );

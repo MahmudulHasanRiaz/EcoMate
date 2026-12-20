@@ -1,7 +1,7 @@
-import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
-import { runWithTenant } from '../../tenancy/tenant-context';
+import { runWithTenant, tenantStorage } from '../../tenancy/tenant-context';
 import { AttributesService } from '../attributes.service';
 import {
   AttributesAddValueExistenceDrizzleRepository,
@@ -21,7 +21,6 @@ import {
  * equivalence + isolation is the packet63b golden.
  */
 const TENANT = '11111111-2222-4333-8444-555555555555';
-installTenantContext(TENANT);
 const KEY = 'attributes.add-value-existence';
 // addValue checks 'attributes.writes' first; the test
 // registry mirrors the real one for both keys.
@@ -72,9 +71,11 @@ function makeDatabase(state: { attr: boolean; duplicate: boolean }) {
           if (sql.includes('FROM "AttributeValue" WHERE')) {
             return state.duplicate ? [{ id: 'v-existing' }] : [];
           }
-          // 'attributes.writes' repository legs (precedence test).
-          if (sql.includes('FROM "Attribute" a')) return [{ id: 'a1' }];
-          if (sql.includes('FROM "AttributeValue" av')) return [];
+          // 'attributes.writes' repository legs (one-tx addValue).
+          if (sql.includes('FROM "Attribute" a'))
+            return state.attr ? [{ id: 'a1' }] : [];
+          if (sql.includes('FROM "AttributeValue" av'))
+            return state.duplicate ? [{ id: 'v-existing' }] : [];
           if (sql.includes('INSERT INTO "AttributeValue"')) {
             return [
               {
@@ -132,8 +133,8 @@ function service(
   writesOn = false,
 ): AttributesService {
   return new AttributesService(
-    attachSqlFake(prisma) as never,
-    (database ?? attachSqlFake(prisma)) as never,
+    prisma as never,
+    database as never,
     flags(on, writesOn),
   );
 }
@@ -141,7 +142,17 @@ function service(
 describe('packet63-B add-value-existence selector', () => {
 
 
-
+  it('context-less throws (no Prisma fallback) even with flag ON', () => {
+    const { database } = makeDatabase({ attr: true, duplicate: false });
+    const repo = new AttributesAddValueExistenceDrizzleRepository(
+      database as never,
+    );
+    tenantStorage.exit(() =>
+      expect(() => selectAttributesAddValueExistence(flags(true), repo)).toThrow(
+        /Tenant context/,
+      ),
+    );
+  });
 
   it('flag ON + context selects; enabled-but-unwired throws', () => {
     const { database } = makeDatabase({ attr: true, duplicate: false });
@@ -217,7 +228,7 @@ describe('packet63-B add-value-existence SQL shape', () => {
   });
 });
 
-describe('packet63-B addValue gate parity', () => {
+describe('packet63-B addValue gate (SQL one-tx)', () => {
   it.each([
     [{ attr: false, duplicate: false }, 'Attribute not found'],
     [{ attr: false, duplicate: true }, 'Attribute not found'],
@@ -225,19 +236,7 @@ describe('packet63-B addValue gate parity', () => {
       { attr: true, duplicate: true },
       'Value already exists for this attribute',
     ],
-  ] as const)('state=%j -> %s on both paths', async (state, message) => {
-    const off = prismaFake(state);
-    await expect(
-      inTenant(() =>
-        service(off.prisma, undefined, false).addValue('a1', {
-          value: 'Black',
-        } as never),
-      ),
-    ).rejects.toThrow(message);
-    // 404 gate runs first: duplicate probe only after attr hit.
-    expect(off.valueFindFirst).toHaveBeenCalledTimes(state.attr ? 1 : 0);
-    expect(off.valueCreate).not.toHaveBeenCalled();
-
+  ] as const)('state=%j -> %s, Prisma untouched', async (state, message) => {
     const { database, calls } = makeDatabase(state);
     const on = prismaFake(state);
     await expect(
@@ -247,19 +246,46 @@ describe('packet63-B addValue gate parity', () => {
         } as never),
       ),
     ).rejects.toThrow(message);
-    // Prisma probes untouched on the Drizzle path.
     expect(on.attrFindFirst).not.toHaveBeenCalled();
     expect(on.valueFindFirst).not.toHaveBeenCalled();
     expect(on.valueCreate).not.toHaveBeenCalled();
+    // 404 gate first: duplicate probe only after attr hit.
     expect(calls).toHaveLength(state.attr ? 2 : 1);
     for (const call of calls) expect(call.params?.[0]).toBe(TENANT);
   });
 
+  it('free value: gates pass, INSERT via SQL', async () => {
+    const state = { attr: true, duplicate: false };
+    const { database, calls } = makeDatabase(state);
+    const on = prismaFake(state);
+    const b = await inTenant(() =>
+      service(on.prisma, database, true).addValue('a1', {
+        value: 'Green',
+      } as never),
+    );
+    expect(b).toMatchObject({ id: 'v-new', value: 'Green' });
+    expect(on.attrFindFirst).not.toHaveBeenCalled();
+    expect(on.valueCreate).not.toHaveBeenCalled();
+    expect(calls[0].params).toEqual([TENANT, 'a1']);
+    expect(calls[1].params).toEqual([TENANT, 'a1', 'Green']);
+    expect(calls[2].sql).toContain('INSERT INTO "AttributeValue"');
+  });
 
+  it('context-less throws tenant-required, Prisma untouched', async () => {
+    const state = { attr: true, duplicate: true };
+    const fake = prismaFake(state);
+    const { database } = makeDatabase(state);
+    await tenantStorage.exit(async () => {
+      await expect(
+        service(fake.prisma, database, true).addValue('a1', {
+          value: 'Black',
+        } as never),
+      ).rejects.toThrow(/Tenant context/);
+    });
+    expect(fake.attrFindFirst).not.toHaveBeenCalled();
+  });
 
-
-
-  it('flag ON in context but unwired throws, Prisma probes untouched', async () => {
+  it('unwired throws writes-not-wired, Prisma untouched', async () => {
     const fake = prismaFake({ attr: true, duplicate: false });
     await expect(
       inTenant(() =>
@@ -267,31 +293,7 @@ describe('packet63-B addValue gate parity', () => {
           value: 'Green',
         } as never),
       ),
-    ).rejects.toThrow(/attributes\.add-value-existence.*not wired/);
-    expect(fake.attrFindFirst).not.toHaveBeenCalled();
-    expect(fake.valueFindFirst).not.toHaveBeenCalled();
-    expect(fake.valueCreate).not.toHaveBeenCalled();
-  });
-
-  it('attributes.writes ON keeps precedence over existence flag', async () => {
-    const { database, calls } = makeDatabase({
-      attr: false,
-      duplicate: true,
-    });
-    const fake = prismaFake({ attr: false, duplicate: true });
-    const result = await inTenant(() =>
-      service(fake.prisma, database, true, true).addValue('a1', {
-        value: 'Green',
-      } as never),
-    );
-    expect(result).toMatchObject({ id: 'v-new', value: 'Green' });
-    // Writes-repository SQL only; existence probes never ran.
-    expect(calls.some((c) => c.sql.includes('FROM "Attribute" WHERE'))).toBe(
-      false,
-    );
-    expect(
-      calls.some((c) => c.sql.includes('FROM "AttributeValue" WHERE')),
-    ).toBe(false);
+    ).rejects.toThrow(/attributes\.writes.*not wired/);
     expect(fake.attrFindFirst).not.toHaveBeenCalled();
     expect(fake.valueCreate).not.toHaveBeenCalled();
   });

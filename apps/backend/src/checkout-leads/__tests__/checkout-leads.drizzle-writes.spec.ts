@@ -1,5 +1,5 @@
-import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -11,7 +11,6 @@ import { CheckoutLeadsService } from '../checkout-leads.service';
  * PII synthetic. Golden: packet18c (DEC-22).
  */
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
-installTenantContext(TENANT_ID);
 const REGISTRY = {
   'checkout-leads.reads': { owner: 'drizzle-migration', description: 't', expiry: 't' },
   'checkout-leads.writes': { owner: 'drizzle-migration', description: 't', expiry: 't' },
@@ -67,8 +66,8 @@ function makePrisma() {
 }
 function makeService(prisma: unknown, database: unknown, flags: ClosureFlagsService) {
   return new CheckoutLeadsService(
-    attachSqlFake(prisma) as never, {} as never, {} as never, {} as never, {} as never,
-    {} as never, {} as never, undefined, (database ?? attachSqlFake(prisma)) as never, flags,
+    prisma as never, {} as never, {} as never, {} as never, {} as never,
+    {} as never, {} as never, undefined, database as never, flags,
   );
 }
 const inTenant = <T,>(fn: () => Promise<T>) =>
@@ -123,7 +122,38 @@ describe('checkout-leads.writes closure', () => {
     expect(calls[1].params).toEqual([TENANT_ID, ['a', 'b'], 'DISMISSED', 'CONVERTED']);
   });
 
+  it('enabled fingerprint hit: merge + occurrences increment; miss -> SQL counter + create', async () => {
+    const prisma = makePrisma();
+    const { database, calls } = makeDatabase(happy);
+    const svc = makeService(prisma, database, enabled());
+    const out = await inTenant(() => svc.upsert({
+      fingerprint: 'fp-1', name: 'Test 2', payload: { fresh: 2 },
+    }));
+    expect(out).toMatchObject({ id: 'lead-1' });
+    const upd = calls.find((c) => c.text.startsWith('UPDATE'));
+    expect(upd?.text).toContain('occurrences = occurrences + 1');
+    expect(upd?.text).toContain('::jsonb');
+    expect(upd?.params).toContain(JSON.stringify({ prior: 1, fresh: 2 }));
+    expect(prisma.checkoutLead.create).not.toHaveBeenCalled();
 
+    const miss = makeDatabase((text) =>
+      text.includes('"OrderCounter"')
+        ? [{ seq: 1 }]
+        : text.startsWith('INSERT INTO "CheckoutLead"')
+          ? [leadRow]
+          : [],
+    );
+    const svc2 = makeService(prisma, miss.database, enabled());
+    await inTenant(() => svc2.upsert({ fingerprint: 'fp-new' }));
+    expect(prisma.checkoutLead.create).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(
+      miss.calls.some((c) => c.text.includes('INSERT INTO "OrderCounter"')),
+    ).toBe(true);
+    expect(
+      miss.calls.some((c) => c.text.startsWith('INSERT INTO "CheckoutLead"')),
+    ).toBe(true);
+  });
 
   it('assign FK race 23503 -> P2003 raw', async () => {
     const race = makeDatabase((text) => {

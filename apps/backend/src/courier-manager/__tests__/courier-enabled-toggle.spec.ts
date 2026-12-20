@@ -11,54 +11,61 @@ import { UpdateCourierEnabledDto } from '../dto/update-courier-enabled.dto';
  * failed write is surfaced instead of being reported as success.
  */
 const createController = () => {
-  const prisma = {
-    courierCredentials: {
-      update: jest.fn(),
-    },
+  // Explicit DatabaseService fake: capture the UPDATE SQL/params and
+  // serve the RETURNING row the test configured (persisted shape).
+  const calls: Array<{ sql: string; params?: unknown[] }> = [];
+  let returning: Array<Record<string, unknown>> = [];
+  let failure: Error | undefined;
+  const database = {
+    withTenant: async (_t: string, fn: any) =>
+      fn({
+        query: async (sql: string, params?: unknown[]) => {
+          calls.push({ sql, params });
+          if (failure) throw failure;
+          return returning;
+        },
+      }),
   };
-  const controller = new CourierManagerController({} as any, {} as any, attachSqlFake(prisma as any), {} as any, {} as any, undefined, undefined, undefined, attachSqlFake(prisma as any) as never);
-  return { controller, prisma };
+  const prisma = { courierCredentials: { update: jest.fn() } };
+  const controller = new CourierManagerController({} as any, {} as any, prisma as any, {} as any, {} as any, undefined, undefined, undefined, database as never);
+  return {
+    controller,
+    prisma,
+    calls,
+    setReturning: (rows: Array<Record<string, unknown>>) => (returning = rows),
+    setFailure: (err: Error) => (failure = err),
+  };
 };
 
 describe('CourierManagerController — PATCH credentials/:courier/enabled', () => {
   it('writes only the enabled flag (no credential columns, no credentials reset)', async () => {
-    const { controller, prisma } = createController();
-    prisma.courierCredentials.update.mockResolvedValue({
-      courier: 'steadfast',
-      enabled: true,
-    });
+    const { controller, prisma, calls, setReturning } = createController();
+    setReturning([{ courier: 'steadfast', enabled: true }]);
 
     await controller.setCourierEnabled('steadfast', { enabled: true });
 
-    expect(prisma.courierCredentials.update).toHaveBeenCalledTimes(1);
-    expect(prisma.courierCredentials.update).toHaveBeenCalledWith({
-      where: { tenantId_courier: expect.objectContaining({ courier: 'steadfast' }) },
-      data: { enabled: true },
-      // Narrow select: no apiKey/secretKey/webhookSecret can leak back.
-      select: { courier: true, enabled: true },
-    });
+    expect(prisma.courierCredentials.update).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(1);
+    // Only enabled (+updatedAt) is SET; tenant+courier bound; narrow
+    // RETURNING so no credential column can leak back.
+    expect(calls[0].sql).toContain('SET enabled = $3');
+    expect(calls[0].sql).not.toMatch(/apiKey|secretKey|webhookSecret|credentials =/);
+    expect(calls[0].sql).toContain('RETURNING c.courier, c.enabled');
+    expect(calls[0].params?.slice(1)).toEqual(['steadfast', true]);
   });
 
   it('persists disabling as well', async () => {
-    const { controller, prisma } = createController();
-    prisma.courierCredentials.update.mockResolvedValue({
-      courier: 'pathao',
-      enabled: false,
-    });
+    const { controller, calls, setReturning } = createController();
+    setReturning([{ courier: 'pathao', enabled: false }]);
 
     await controller.setCourierEnabled('pathao', { enabled: false });
 
-    expect(prisma.courierCredentials.update).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { enabled: false } }),
-    );
+    expect(calls[0].params?.slice(1)).toEqual(['pathao', false]);
   });
 
   it('returns the persisted row instead of a hardcoded success payload', async () => {
-    const { controller, prisma } = createController();
-    prisma.courierCredentials.update.mockResolvedValue({
-      courier: 'redx',
-      enabled: false,
-    });
+    const { controller, setReturning } = createController();
+    setReturning([{ courier: 'redx', enabled: false }]);
 
     await expect(
       controller.setCourierEnabled('redx', { enabled: true }),
@@ -66,12 +73,8 @@ describe('CourierManagerController — PATCH credentials/:courier/enabled', () =
   });
 
   it('propagates a failed write (no false success)', async () => {
-    const { controller, prisma } = createController();
-    prisma.courierCredentials.update.mockRejectedValue(
-      Object.assign(new Error('Record to update not found.'), {
-        code: 'P2025',
-      }),
-    );
+    const { controller, setReturning } = createController();
+    setReturning([]); // no row -> coded P2025, as Prisma surfaced
 
     await expect(
       controller.setCourierEnabled('carrybee', { enabled: true }),

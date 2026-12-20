@@ -1,4 +1,4 @@
-import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+import { installTenantContext } from '../testing/sql-fake';
 installTenantContext();
 import { AnalyticsService } from './analytics.service';
 
@@ -15,12 +15,12 @@ import { AnalyticsService } from './analytics.service';
 describe('AnalyticsService.getRevenueTrend timezone handling', () => {
   function makeService() {
     const queryRawUnsafe = jest.fn().mockResolvedValue([]);
-    const prisma = { $queryRawUnsafe: queryRawUnsafe } as never;
+    const database = { withTenant: async (_t: string, fn: any) => fn({ query: (sql: string, params?: unknown[]) => queryRawUnsafe(sql, params) }) } as never;
     const cache = {
       get: jest.fn().mockResolvedValue(null),
       set: jest.fn().mockResolvedValue(undefined),
     } as never;
-    return { service: new AnalyticsService(attachSqlFake(prisma), cache, attachSqlFake(prisma) as never), queryRawUnsafe };
+    return { service: new AnalyticsService({} as never, cache, database), queryRawUnsafe };
   }
 
   it('buckets by Dhaka day via UTC-then-Dhaka conversion', async () => {
@@ -37,8 +37,8 @@ describe('AnalyticsService.getRevenueTrend timezone handling', () => {
     const { service, queryRawUnsafe } = makeService();
     await service.getRevenueTrend('2026-11-25', '2026-11-26');
     const sql = queryRawUnsafe.mock.calls[0][0] as string;
-    expect(sql).toContain(`(p."createdAt" AT TIME ZONE 'UTC') >= $1`);
-    expect(sql).toContain(`(p."createdAt" AT TIME ZONE 'UTC') <= $2`);
+    expect(sql).toContain(`(p."createdAt" AT TIME ZONE 'UTC') >= $2`);
+    expect(sql).toContain(`(p."createdAt" AT TIME ZONE 'UTC') <= $3`);
   });
 });
 
@@ -52,12 +52,12 @@ describe('AnalyticsService.getRevenueTrend timezone handling', () => {
 describe('AnalyticsService.getMarketingKpi single query', () => {
   function makeService(row: Record<string, string>) {
     const queryRawUnsafe = jest.fn().mockResolvedValue([row]);
-    const prisma = { $queryRawUnsafe: queryRawUnsafe } as never;
+    const database = { withTenant: async (_t: string, fn: any) => fn({ query: (sql: string, params?: unknown[]) => queryRawUnsafe(sql, params) }) } as never;
     const cache = {
       get: jest.fn().mockResolvedValue(null),
       set: jest.fn().mockResolvedValue(undefined),
     } as never;
-    return { service: new AnalyticsService(attachSqlFake(prisma), cache, attachSqlFake(prisma) as never), queryRawUnsafe };
+    return { service: new AnalyticsService({} as never, cache, database), queryRawUnsafe };
   }
 
   it('runs exactly one query with bounce counted in SQL', async () => {
@@ -74,8 +74,8 @@ describe('AnalyticsService.getMarketingKpi single query', () => {
     expect(sql).toContain('cnt = 1');
     // Bound-side UTC conversion (index-usable), never the row-side form
     // that seq-scanned PageView, and never a bare Dhaka conversion.
-    expect(sql).toContain(`"timestamp" >= ($1::timestamptz AT TIME ZONE 'UTC')`);
-    expect(sql).toContain(`"timestamp" <= ($2::timestamptz AT TIME ZONE 'UTC')`);
+    expect(sql).toContain(`"timestamp" >= ($2::timestamptz AT TIME ZONE 'UTC')`);
+    expect(sql).toContain(`"timestamp" <= ($3::timestamptz AT TIME ZONE 'UTC')`);
     expect(sql).not.toContain(`"timestamp" AT TIME ZONE`);
     expect(result).toEqual({
       pageViews: 100,
@@ -113,20 +113,20 @@ describe('AnalyticsService.getMarketingKpi single query', () => {
 describe('AnalyticsService date-range bounds', () => {
   function makeService(rows: unknown[] = []) {
     const queryRawUnsafe = jest.fn().mockResolvedValue(rows);
-    const prisma = { $queryRawUnsafe: queryRawUnsafe } as never;
+    const database = { withTenant: async (_t: string, fn: any) => fn({ query: (sql: string, params?: unknown[]) => queryRawUnsafe(sql, params) }) } as never;
     const cache = {
       get: jest.fn().mockResolvedValue(null),
       set: jest.fn().mockResolvedValue(undefined),
     } as never;
-    return { service: new AnalyticsService(attachSqlFake(prisma), cache, attachSqlFake(prisma) as never), queryRawUnsafe };
+    return { service: new AnalyticsService({} as never, cache, database), queryRawUnsafe };
   }
 
   function bounds(queryRawUnsafe: jest.Mock) {
-    const [, start, end] = queryRawUnsafe.mock.calls[0] as [
+    const [, params] = queryRawUnsafe.mock.calls[0] as [
       string,
-      Date | null,
-      Date | null,
+      [string, Date | null, Date | null],
     ];
+    const [, start, end] = params;
     return {
       start: start ? start.toISOString() : null,
       end: end ? end.toISOString() : null,

@@ -1,4 +1,5 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { NotFoundException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -13,7 +14,6 @@ import { AccountsService } from '../accounts.service';
  */
 
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
-installTenantContext(TENANT_ID);
 
 const REGISTERED = {
   'accounts.reads': {
@@ -109,8 +109,8 @@ describe('AccountsService closure-flag selection', () => {
       [child],
     ]);
     const svc = new AccountsService(
-      attachSqlFake(prisma) as never,
-      (database ?? attachSqlFake(prisma)) as never,
+      prisma as never,
+      database as never,
       enabled() as never,
     );
     const result = (await inTenant(() => svc.findAll('asset'))) as Record<
@@ -174,28 +174,28 @@ describe('AccountsService closure-flag selection', () => {
     expect(sql).toContain('ORDER BY a.type ASC, a.code ASC, a.id ASC');
   });
 
-  it('reads on, writes off: update still loads via Prisma', async () => {
+  it('update loads + writes via SQL regardless of flag', async () => {
     const prisma = makePrisma();
-    prisma.account.findFirst.mockResolvedValue({
-      ...accountRow(),
-      children: [],
-    });
-    const { database, withTenant } = makeDatabase([]);
+    const { database, withTenant } = makeDatabase([
+      [accountRow()],
+      [accountRow()],
+      [],
+    ]);
     const svc = new AccountsService(
-      attachSqlFake(prisma) as never,
-      (database ?? attachSqlFake(prisma)) as never,
+      prisma as never,
+      database as never,
       enabled() as never,
     );
     await expect(
       inTenant(() => svc.update('acc-1', {} as never)),
-    ).resolves.toEqual({ id: 'acc-1' });
-    expect(prisma.account.findFirst).toHaveBeenCalled();
-    expect(prisma.account.update).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
+    ).resolves.toMatchObject({ id: 'acc-1', children: [] });
+    expect(prisma.account.findFirst).not.toHaveBeenCalled();
+    expect(prisma.account.update).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalledTimes(1);
   });
 
   it('flag on but unwired database: throws, no silent Prisma', async () => {
-    const svc = new AccountsService(attachSqlFake(makePrisma() as never), undefined, enabled() as never);
+    const svc = new AccountsService(attachSqlFake(makePrisma() as never), undefined as never, enabled() as never);
     await expect(inTenant(() => svc.findAll())).rejects.toThrow(/not wired/);
   });
 });

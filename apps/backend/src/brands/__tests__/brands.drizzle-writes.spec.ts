@@ -1,4 +1,5 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -11,7 +12,6 @@ import { BrandsService } from '../brands.service';
  * Real-DB equivalence is the packet17d golden spec (DEC-22).
  */
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
-installTenantContext(TENANT_ID);
 const OTHER_TENANT_ID = '99999999-8888-4777-a666-555555555555';
 const REGISTRY = {
   'brands.reads': { owner: 'drizzle-migration', description: 't', expiry: 't' },
@@ -89,25 +89,25 @@ const happy: Handler = (text) =>
       : [rawRow];
 
 describe('BrandsService writes closure', () => {
-  it('default off + master off + cohort mismatch: Prisma, db untouched; cohort match: Drizzle', async () => {
+  it('flag/cohort irrelevant: always Drizzle SQL, Prisma untouched', async () => {
     const prisma = makePrisma();
     prisma.brand.findFirst.mockResolvedValue(null);
     const { database, withTenant } = makeDatabase(happy);
     const off = new BrandsService(
-      attachSqlFake(prisma) as never,
-      (database ?? attachSqlFake(prisma)) as never,
+      prisma as never,
+      database as never,
       makeFlags({}),
     );
     await inTenant(() => off.create({ name: 'Acme', slug: 'acme' }));
     const masterOff = new BrandsService(
-      attachSqlFake(prisma) as never,
-      (database ?? attachSqlFake(prisma)) as never,
+      prisma as never,
+      database as never,
       makeFlags({ DRIZZLE_CLOSURES: 'brands.writes' }),
     );
     await inTenant(() => masterOff.create({ name: 'Acme', slug: 'acme' }));
     const cohort = new BrandsService(
-      attachSqlFake(prisma) as never,
-      (database ?? attachSqlFake(prisma)) as never,
+      prisma as never,
+      database as never,
       makeFlags({
         DRIZZLE_DATABASE_ENABLED: 'true',
         DRIZZLE_CLOSURES: 'brands.writes',
@@ -115,22 +115,22 @@ describe('BrandsService writes closure', () => {
       }),
     );
     await inTenant(() => cohort.create({ name: 'Acme', slug: 'acme' }));
-    expect(prisma.brand.create).toHaveBeenCalledTimes(3);
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(prisma.brand.create).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalledTimes(3);
     await inTenant(
       () => cohort.create({ name: 'Acme', slug: 'acme' }),
       OTHER_TENANT_ID,
     );
-    expect(withTenant).toHaveBeenCalledTimes(1);
-    expect(withTenant.mock.calls[0][0]).toBe(OTHER_TENANT_ID);
+    expect(withTenant).toHaveBeenCalledTimes(4);
+    expect(withTenant.mock.calls[3][0]).toBe(OTHER_TENANT_ID);
   });
 
   it('enabled create: slug check + INSERT AS b in one write tx, tenant_id=$1', async () => {
     const prisma = makePrisma();
     const { database, calls, options } = makeDatabase(happy);
     const svc = new BrandsService(
-      attachSqlFake(prisma) as never,
-      (database ?? attachSqlFake(prisma)) as never,
+      prisma as never,
+      database as never,
       enabled(),
     );
     await expect(
@@ -229,7 +229,7 @@ describe('BrandsService writes closure', () => {
 
   it('enabled but unwired / Drizzle error: throws, never Prisma fallback', async () => {
     const prisma = makePrisma();
-    const unwired = new BrandsService(attachSqlFake(prisma as never), undefined, enabled());
+    const unwired = new BrandsService(attachSqlFake(prisma as never), undefined as never, enabled());
     await expect(
       inTenant(() => unwired.create({ name: 'A', slug: 'a' })),
     ).rejects.toThrow('brands.writes');
@@ -237,8 +237,8 @@ describe('BrandsService writes closure', () => {
       throw new Error('boom');
     });
     const svc = new BrandsService(
-      attachSqlFake(prisma) as never,
-      undefined,
+      prisma as never,
+      boom.database as never,
       enabled(),
     );
     await expect(

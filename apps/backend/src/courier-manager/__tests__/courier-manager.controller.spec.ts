@@ -5,7 +5,16 @@ import { CourierManagerController } from '../courier-manager.controller';
 
 const createController = () => {
   const prisma = {
-    order: { findMany: jest.fn().mockResolvedValue([]) },
+    order: {
+      findMany: jest.fn().mockResolvedValue([
+        {
+          id: 'ord-1',
+          customer: { id: 'cust-1', name: 'A', phone: '01' },
+          items: [{ id: 'item-1', product: { name: 'P' } }],
+          payments: [{ id: 'pay-1', amount: '100', status: 'PAID' }],
+        },
+      ]),
+    },
   };
   const svc = {
     bulkCreateSteadfastOrders: jest.fn().mockResolvedValue({ results: [] }),
@@ -55,6 +64,7 @@ describe('CourierManagerController', () => {
         webhookSecret: null,
         pathaoIntegrationSecret: null,
         credentials: { secretKey: 'legacy-secret' },
+        fieldsPresent: ['apiKey', 'secretKey', 'clientSecret'],
         createdAt: new Date(),
         updatedAt: new Date(),
       };
@@ -85,16 +95,20 @@ describe('CourierManagerController', () => {
     // (getCollectableAmount). Without `payments` in the include, the due
     // amount silently falls back to partialAmount / the full total.
     it('loads payments alongside items so the COD amount reflects advances', async () => {
-      const { controller, prisma } = createController();
+      const { controller, prisma, svc } = createController();
 
       await controller.bulkCreateSteadfastOrders({ orderIds: ['ord-1'] });
 
       expect(prisma.order.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: { id: { in: ['ord-1'] } },
-          include: expect.objectContaining({ payments: true }),
-        }),
+        expect.objectContaining({ where: { id: { in: ['ord-1'] } } }),
       );
+      // Payments (and items/customer) must reach the service, or the
+      // COD amount falls back to partialAmount / the full total.
+      const orders = (svc.bulkCreateSteadfastOrders as jest.Mock).mock.calls[0][0];
+      expect(orders[0].payments).toEqual([
+        expect.objectContaining({ id: 'pay-1', status: 'PAID' }),
+      ]);
+      expect(orders[0].items).toHaveLength(1);
     });
   });
 });

@@ -1,4 +1,5 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -16,7 +17,6 @@ import {
  * Fakes only — golden proof is test/golden/packet12a*.spec.ts.
  */
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
-installTenantContext(TENANT_ID);
 const CREATED = new Date('2026-12-01T10:00:00.000Z');
 
 function makeDatabase(responses: Record<string, unknown>[][] = [[]]) {
@@ -61,8 +61,8 @@ describe('business-analytics.reads selection', () => {
     const prisma = { order: { findMany: jest.fn() } };
     const { database, query } = makeDatabase([[{ id: 'o2' }]]);
     const svc = new AnalyticsFilterService(
-      attachSqlFake(prisma) as never,
-      (database ?? attachSqlFake(prisma)) as never,
+      prisma as never,
+      database as never,
       enabled(),
     );
     await expect(
@@ -75,7 +75,7 @@ describe('business-analytics.reads selection', () => {
   });
 
   it('enabled but no DatabaseService wired: throws, never silent Prisma', async () => {
-    const svc = new AnalyticsFilterService(attachSqlFake({} as never), undefined, enabled());
+    const svc = new AnalyticsFilterService(attachSqlFake({} as never), undefined as never, enabled());
     await expect(
       inTenant(() => svc.resolveMarketingOrderIds('unattributed')),
     ).rejects.toThrow(/not wired/);

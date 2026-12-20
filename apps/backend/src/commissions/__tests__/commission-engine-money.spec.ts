@@ -174,10 +174,14 @@ describe('calculateCommissionMoney vs calculateCommission', () => {
 });
 
 describe('commissionsEngineDrizzle selector', () => {
-  it('flag off / unwired flags -> null (Prisma identical)', () => {
-    expect(commissionsEngineDrizzle(undefined, undefined)).toBeNull();
+  it('flag off / unwired flags + unwired database -> throws (no Prisma)', () => {
+    expect(() => commissionsEngineDrizzle(undefined, undefined)).toThrow(
+      'commissions.engine',
+    );
     const flags = { isClosureEnabled: () => false } as never;
-    expect(commissionsEngineDrizzle(undefined, flags)).toBeNull();
+    expect(() => commissionsEngineDrizzle(undefined, flags)).toThrow(
+      'commissions.engine',
+    );
   });
 
   it('enabled but DatabaseService unwired -> throws, never silent Prisma', () => {

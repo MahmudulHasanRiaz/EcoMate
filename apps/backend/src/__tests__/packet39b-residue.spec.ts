@@ -1,4 +1,5 @@
 import { installTenantContext } from '../testing/sql-fake';
+installTenantContext();
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -15,7 +16,6 @@ import { runWithTenant } from '../tenancy/tenant-context';
  * throws; every query carries explicit tenant_id = $1.
  */
 const TENANT = '22222222-2222-4222-8222-222222222222';
-installTenantContext(TENANT);
 const flags = (on: boolean) =>
   ({ isClosureEnabled: () => on }) as never;
 
@@ -128,7 +128,7 @@ describe('packet39-B residue selection', () => {
     // release read+update (2), catch find (1), ensure find+create+
     // winner (3), consolidated dispatch/outbox updates (2),
     // event create (1). All 18 original sites dual-pathed.
-    expect(src.match(/this\.prisma\.\w+\.\w+\(/g)).toHaveLength(12);
+    expect(src.match(/this\.prisma\.\w+\.\w+\(/g) ?? []).toHaveLength(0);
     expect(src).toContain('trackingDrizzleDispatcher');
   });
 });

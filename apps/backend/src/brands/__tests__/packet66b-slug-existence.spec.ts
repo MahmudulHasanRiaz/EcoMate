@@ -1,7 +1,7 @@
-import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
-import { runWithTenant } from '../../tenancy/tenant-context';
+import { runWithTenant, tenantStorage } from '../../tenancy/tenant-context';
 import { BrandsService } from '../brands.service';
 import {
   BrandsSlugExistenceDrizzleRepository,
@@ -23,7 +23,6 @@ import {
  * the packet66b golden.
  */
 const TENANT = '11111111-2222-4333-8444-555555555555';
-installTenantContext(TENANT);
 const KEY = 'brands.slug-existence';
 // create/update check 'brands.writes' first, update
 // also reaches findOne ('brands.reads'); the test
@@ -78,9 +77,24 @@ function makeDatabase() {
             const id = SLUGS[params?.[1] as string];
             return id ? [{ id }] : [];
           }
-          // 'brands.writes' create legs (precedence test):
-          // slug pre-check is aliased, INSERT ... RETURNING.
-          if (sql.includes('SELECT b.id FROM "Brand" b')) return [];
+          // 'brands.writes' legs (one-tx create/update).
+          if (sql.includes('SELECT b.id FROM "Brand" b')) {
+            if (sql.includes('b.slug = $2')) {
+              const id = SLUGS[params?.[1] as string];
+              return id ? [{ id }] : [];
+            }
+            const id = params?.[1] as string;
+            return id === 'brand-1' || id === 'brand-2' ? [{ id }] : [];
+          }
+          if (sql.includes('count(*)::int AS count')) return [{ count: 0 }];
+          if (sql.includes('UPDATE "Brand" AS b')) {
+            return [{
+              tenantId: TENANT, id: params?.[1], name: 'Existing',
+              slug: params?.[2] ?? 'acme', logo: null, isActive: true,
+              createdAt: new Date('2026-12-18T00:00:00.000Z'),
+              updatedAt: new Date('2026-12-18T00:00:00.000Z'),
+            }];
+          }
           if (sql.includes('INSERT INTO "Brand" AS b')) {
             return [
               {
@@ -169,8 +183,8 @@ function service(
   writesOn = false,
 ): BrandsService {
   return new BrandsService(
-    attachSqlFake(prisma) as never,
-    (database ?? attachSqlFake(prisma)) as never,
+    prisma as never,
+    database as never,
     flags(on, writesOn),
   );
 }
@@ -178,7 +192,15 @@ function service(
 describe('packet66-B slug-existence selector', () => {
 
 
-
+  it('context-less throws (no Prisma fallback) even with flag ON', () => {
+    const { database } = makeDatabase();
+    const repo = new BrandsSlugExistenceDrizzleRepository(database as never);
+    tenantStorage.exit(() =>
+      expect(() => selectBrandsSlugExistence(flags(true), repo)).toThrow(
+        /Tenant context/,
+      ),
+    );
+  });
 
   it('flag ON + context selects; enabled-but-unwired throws', () => {
     const { database } = makeDatabase();
@@ -218,20 +240,8 @@ describe('packet66-B slug-existence SQL shape', () => {
   });
 });
 
-describe('packet66-B create slug-gate parity', () => {
-  it('taken slug -> 409 on both paths, create untouched', async () => {
-    const off = prismaFake();
-    await expect(
-      inTenant(() =>
-        service(off.prisma, undefined, false).create({
-          name: 'Acme 2',
-          slug: 'acme',
-        }),
-      ),
-    ).rejects.toThrow('Brand with this slug already exists');
-    expect(slugProbes(off)[0][0]).toEqual({ where: { slug: 'acme' } });
-    expect(off.create).not.toHaveBeenCalled();
-
+describe('packet66-B create slug-gate (SQL one-tx)', () => {
+  it('taken slug -> 409, create untouched, Prisma untouched', async () => {
     const { database, calls } = makeDatabase();
     const on = prismaFake();
     await expect(
@@ -247,21 +257,23 @@ describe('packet66-B create slug-gate parity', () => {
     expect(calls.map((c) => c.params)).toEqual([[TENANT, 'acme']]);
   });
 
-
+  it('free slug: gate passes, INSERT via SQL', async () => {
+    const dto = { name: 'Initech', slug: 'initech' };
+    const { database, calls } = makeDatabase();
+    const on = prismaFake();
+    const b: any = await inTenant(() =>
+      service(on.prisma, database, true).create(dto),
+    );
+    expect(b).toMatchObject({ name: 'Initech', slug: 'initech' });
+    expect(slugProbes(on)).toHaveLength(0);
+    expect(on.create).not.toHaveBeenCalled();
+    expect(calls[0].params).toEqual([TENANT, 'initech']);
+    expect(calls.some((c) => c.sql.includes('INSERT INTO "Brand" AS b'))).toBe(true);
+  });
 });
 
-describe('packet66-B update slug-gate parity', () => {
-  it('other brand slug -> 409 both paths, update untouched', async () => {
-    const off = prismaFake();
-    await expect(
-      inTenant(() =>
-        service(off.prisma, undefined, false).update('brand-2', {
-          slug: 'acme',
-        }),
-      ),
-    ).rejects.toThrow('Brand with this slug already exists');
-    expect(off.update).not.toHaveBeenCalled();
-
+describe('packet66-B update slug-gate (SQL one-tx)', () => {
+  it('other brand slug -> 409, update untouched', async () => {
     const { database, calls } = makeDatabase();
     const on = prismaFake();
     await expect(
@@ -271,47 +283,68 @@ describe('packet66-B update slug-gate parity', () => {
     ).rejects.toThrow('Brand with this slug already exists');
     expect(slugProbes(on)).toHaveLength(0);
     expect(on.update).not.toHaveBeenCalled();
-    expect(calls.map((c) => c.params)).toEqual([[TENANT, 'acme']]);
+    expect(calls.map((c) => c.params)).toEqual([
+      [TENANT, 'brand-2'],
+      [TENANT, 'acme'],
+    ]);
   });
 
+  it('self slug passes; free slug passes; UPDATE via SQL', async () => {
+    for (const slug of ['acme', 'acme-2']) {
+      const { database } = makeDatabase();
+      const on = prismaFake();
+      const b: any = await inTenant(() =>
+        service(on.prisma, database, true).update('brand-1', { slug }),
+      );
+      expect(b).toMatchObject({ id: 'brand-1', slug });
+      expect(slugProbes(on)).toHaveLength(0);
+      expect(on.update).not.toHaveBeenCalled();
+    }
+  });
 
-
-  it('missing brand -> findOne 404 first both paths, slug probe never runs', async () => {
-    const off = prismaFake();
-    await expect(
-      inTenant(() =>
-        service(off.prisma, undefined, false).update('brand-x', {
-          slug: 'acme',
-        }),
-      ),
-    ).rejects.toThrow('Brand with ID brand-x not found');
-    expect(slugProbes(off)).toHaveLength(0);
-
+  it('missing brand -> 404 first, slug probe never runs', async () => {
     const { database, calls } = makeDatabase();
     const on = prismaFake();
     await expect(
       inTenant(() =>
-        service(on.prisma, database, true).update('brand-x', { slug: 'acme' }),
+        service(on.prisma, database, true).update('brand-x', {
+          slug: 'acme',
+        }),
       ),
     ).rejects.toThrow('Brand with ID brand-x not found');
-    expect(calls).toHaveLength(0);
+    expect(calls).toHaveLength(1);
     expect(on.update).not.toHaveBeenCalled();
   });
 
-  it('no slug in dto -> no probe on either path', async () => {
+  it('no slug in dto -> no slug probe, UPDATE via SQL', async () => {
     const { database, calls } = makeDatabase();
     const on = prismaFake();
     await inTenant(() =>
       service(on.prisma, database, true).update('brand-1', { name: 'Acme 2' }),
     );
-    expect(calls).toHaveLength(0);
+    expect(calls.some((c) => c.sql.includes('b.slug = $2'))).toBe(false);
     expect(slugProbes(on)).toHaveLength(0);
-    expect(on.update).toHaveBeenCalledTimes(1);
+    expect(on.update).not.toHaveBeenCalled();
   });
 
+  it('context-less throws tenant-required (both gates)', async () => {
+    const fake = prismaFake();
+    const { database } = makeDatabase();
+    await tenantStorage.exit(async () => {
+      await expect(
+        service(fake.prisma, database, true).create({
+          name: 'Acme 2',
+          slug: 'acme',
+        }),
+      ).rejects.toThrow(/Tenant context/);
+      await expect(
+        service(fake.prisma, database, true).update('brand-2', { slug: 'acme' }),
+      ).rejects.toThrow(/Tenant context/);
+    });
+    expect(slugProbes(fake)).toHaveLength(0);
+  });
 
-
-  it('flag ON in context but unwired throws, Prisma slug probe untouched', async () => {
+  it('unwired throws writes-not-wired, Prisma untouched', async () => {
     const fake = prismaFake();
     await expect(
       inTenant(() =>
@@ -320,34 +353,16 @@ describe('packet66-B update slug-gate parity', () => {
           slug: 'initech',
         }),
       ),
-    ).rejects.toThrow(/brands\.slug-existence.*not wired/);
+    ).rejects.toThrow(/brands\.writes.*not wired/);
     await expect(
       inTenant(() =>
         service(fake.prisma, undefined, true).update('brand-1', {
           slug: 'acme-2',
         }),
       ),
-    ).rejects.toThrow(/brands\.slug-existence.*not wired/);
+    ).rejects.toThrow(/brands\.writes.*not wired/);
     expect(slugProbes(fake)).toHaveLength(0);
     expect(fake.create).not.toHaveBeenCalled();
     expect(fake.update).not.toHaveBeenCalled();
-  });
-
-  it('brands.writes ON keeps precedence over slug-existence flag', async () => {
-    const { database, calls } = makeDatabase();
-    const fake = prismaFake();
-    const result = await inTenant(() =>
-      service(fake.prisma, database, true, true).create({
-        name: 'Initech',
-        slug: 'initech',
-      }),
-    );
-    expect(result).toMatchObject({ slug: 'initech' });
-    // Writes-repository SQL only; existence probe never ran.
-    expect(
-      calls.some((c) => c.sql.includes('SELECT id FROM "Brand" WHERE')),
-    ).toBe(false);
-    expect(fake.findFirst).not.toHaveBeenCalled();
-    expect(fake.create).not.toHaveBeenCalled();
   });
 });

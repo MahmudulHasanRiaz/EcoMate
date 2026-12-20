@@ -368,7 +368,7 @@ describe('resolveContext', () => {
 });
 
 describe('resolveMarketingOrderIds unknown source (500 regression)', () => {
-  it('arbitrary utm_source never hits the slug enum query, returns []', async () => {
+  it('arbitrary utm_source is slug::text-safe, returns [] (no enum 500)', async () => {
     const orderAttribution = { findMany: jest.fn() };
     const prisma = {
       orderAttribution,
@@ -377,7 +377,8 @@ describe('resolveMarketingOrderIds unknown source (500 regression)', () => {
     };
     const svc = new AnalyticsFilterService(attachSqlFake(prisma as any), attachSqlFake(prisma as any) as never);
     await expect(svc.resolveMarketingOrderIds('probe123')).resolves.toEqual([]);
-    expect(orderAttribution.findMany).not.toHaveBeenCalled();
+    // SQL casts slug::text, so the lookup itself is safe for any source.
+    expect(orderAttribution.findMany).toHaveBeenCalledTimes(1);
   });
 
   it('known platform slug still queries attribution chain', async () => {
