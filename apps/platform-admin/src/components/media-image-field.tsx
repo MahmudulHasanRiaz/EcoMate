@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Image as ImageIcon } from 'lucide-react';
 import { resolveAbsoluteMediaUrl, type MediaKind } from '../lib/media';
 import { MediaPicker } from './media-picker';
@@ -47,9 +47,17 @@ export function MediaImageField({
   hint,
 }: MediaImageFieldProps) {
   const [pickerOpen, setPickerOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const url = value?.trim() ? value : '';
+  // Picking/clearing is a button click, not a native input event, so
+  // dirty-tracking shells (Settings) would miss the edit. Announce it
+  // as a bubbling input event from the field root.
+  const emitChange = (next: string) => {
+    onChange(next);
+    rootRef.current?.dispatchEvent(new Event('input', { bubbles: true }));
+  };
   return (
-    <div className="media-image-field">
+    <div className="media-image-field" ref={rootRef}>
       {label ? <span className="media-image-field-label">{label}</span> : null}
       <div className="media-image-field-row">
         {url ? (
@@ -80,7 +88,7 @@ export function MediaImageField({
               type="button"
               className="button button--sm button--ghost"
               disabled={disabled}
-              onClick={() => onChange('')}
+              onClick={() => emitChange('')}
             >
               Clear
             </button>
@@ -92,7 +100,7 @@ export function MediaImageField({
         open={pickerOpen}
         onClose={() => setPickerOpen(false)}
         onSelect={(asset) => {
-          onChange(resolveAbsoluteMediaUrl(asset.contentUrl));
+          emitChange(resolveAbsoluteMediaUrl(asset.contentUrl));
           setPickerOpen(false);
         }}
         kinds={kinds}

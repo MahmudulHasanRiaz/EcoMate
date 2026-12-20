@@ -319,6 +319,21 @@ export function normalizeConversations(
     .filter((c) => c.id.length > 0);
 }
 
+/** Cursor page meta from a conversations list payload. The backend
+ *  returns { data, total, nextCursor, limit }; without reading
+ *  nextCursor the console silently capped the inbox at the first 50. */
+export function conversationPageMeta(payload: unknown): {
+  nextCursor: string | null;
+  total: number | null;
+} {
+  const raw = asRecord(payload);
+  const cursor = asString(raw.nextCursor);
+  return {
+    nextCursor: cursor && cursor.length > 0 ? cursor : null,
+    total: asNumber(raw.total) ?? null,
+  };
+}
+
 export function normalizeMessage(rawInput: unknown): ConsoleMessage {
   const raw = asRecord(rawInput);
   const direction = asString(pick(raw, ['direction', 'kind', 'type']));

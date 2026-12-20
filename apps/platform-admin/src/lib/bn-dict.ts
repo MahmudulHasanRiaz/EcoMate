@@ -2030,6 +2030,7 @@ export const BN_DICT: Record<string, string> = {
   "Loading profile…": "প্রোফাইল লোড হচ্ছে…",
   "Loading revisions…": "Revision লোড হচ্ছে…",
   "Loading…": "লোড হচ্ছে…",
+  "Load more": "আরও লোড করুন",
   "Local path is set by MEDIA_LOCAL_PATH in the server environment.": "লোকাল পাথ সার্ভার এনভায়রনমেন্টে MEDIA_LOCAL_PATH দিয়ে সেট করা।",
   "Local server volume": "লোকাল সার্ভার ভলিউম",
   "Local volume": "লোকাল ভলিউম",

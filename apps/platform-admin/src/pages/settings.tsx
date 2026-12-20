@@ -100,17 +100,31 @@ export function SettingsPage() {
       dirtyRef.current = true;
       apply();
     };
+    // A plain click (opening a picker, expanding a card, pressing a
+    // non-Save button) is not an edit. Only toggle-style controls that
+    // change state on click count; text/select edits arrive via
+    // input/change above.
+    const onToggleClick = (event: Event) => {
+      const target = event.target as HTMLElement | null;
+      if (
+        target?.closest(
+          '.sx-toggle, [role="switch"], input[type="checkbox"], input[type="radio"]',
+        )
+      ) {
+        onEdit();
+      }
+    };
     apply();
     const observer = new MutationObserver(apply);
     observer.observe(root, { childList: true, subtree: true });
     root.addEventListener('input', onEdit);
     root.addEventListener('change', onEdit);
-    root.addEventListener('click', onEdit);
+    root.addEventListener('click', onToggleClick);
     return () => {
       observer.disconnect();
       root.removeEventListener('input', onEdit);
       root.removeEventListener('change', onEdit);
-      root.removeEventListener('click', onEdit);
+      root.removeEventListener('click', onToggleClick);
     };
   }, [sectionId, refresh, settings]);
 

@@ -175,7 +175,7 @@ export function OverviewPage() {
                   <strong>{emailOverview.topUpVolume.count}</strong>
                   <small>
                     {emailOverview.topUpVolume.emailsGranted.toLocaleString(
-                      'en-US',
+                      'en-BD',
                     )}{' '}
                     emails · {formatMoney(emailOverview.topUpVolume.revenueBDT, 'BDT')}
                   </small>
@@ -269,7 +269,7 @@ export function OverviewPage() {
                   <strong>{smsOverview.topUpVolume.count}</strong>
                   <small>
                     {smsOverview.topUpVolume.smsGranted.toLocaleString(
-                      'en-US',
+                      'en-BD',
                     )}{' '}
                     SMS · {formatMoney(smsOverview.topUpVolume.revenueBDT, 'BDT')}
                   </small>

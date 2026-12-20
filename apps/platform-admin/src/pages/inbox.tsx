@@ -16,6 +16,7 @@ import {
   CONSOLE_CONVERSATION_STATUSES,
   CONSOLE_INBOX_CHANNELS,
   conversationIdFrom,
+  conversationPageMeta,
   conversationStatusLabel,
   normalizeConversation,
   normalizeConversations,
@@ -117,6 +118,9 @@ export function InboxPage() {
   const [sending, setSending] = useState(false);
   const [patching, setPatching] = useState(false);
 
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [listTotal, setListTotal] = useState<number | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [staff, setStaff] = useState<ConsoleStaffCandidate[]>([]);
   const [staleError, setStaleError] = useState<string | null>(null);
   const pollFailuresRef = useRef(0);
@@ -165,7 +169,24 @@ export function InboxPage() {
             : Promise.resolve(null),
         ]);
         if (listResult.status === 'rejected') throw listResult.reason;
-        setConversations(normalizeConversations(listResult.value));
+        const page = normalizeConversations(listResult.value);
+        const meta = conversationPageMeta(listResult.value);
+        setListTotal(meta.total);
+        if (quiet) {
+          // Poll refreshes the first page; keep any extra pages the
+          // operator already loaded instead of dropping them every 5s.
+          setConversations((current) => {
+            const seen = new Set(page.map((c) => c.id));
+            const extras = current.filter((c) => !seen.has(c.id));
+            return extras.length > 0 ? [...page, ...extras] : page;
+          });
+          // Cursor stays valid only while extras are kept; if the
+          // first page now covers everything, adopt the fresh cursor.
+          setNextCursor((current) => current ?? meta.nextCursor);
+        } else {
+          setConversations(page);
+          setNextCursor(meta.nextCursor);
+        }
         if (overviewResult.status === 'fulfilled' && overviewResult.value) {
           setOverview(normalizeOverview(overviewResult.value));
         }
@@ -193,6 +214,36 @@ export function InboxPage() {
     },
     [api, status, channel, search],
   );
+
+  const loadMore = useCallback(async () => {
+    if (!nextCursor || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const params = new URLSearchParams();
+      if (status) params.set('status', status);
+      if (channel) params.set('channel', channel);
+      if (search) params.set('search', search);
+      params.set('limit', '50');
+      params.set('cursor', nextCursor);
+      const payload = await api(
+        `/console-inbox/conversations?${params.toString()}`,
+      ).then((r) => readJson<unknown>(r));
+      const page = normalizeConversations(payload);
+      const meta = conversationPageMeta(payload);
+      setConversations((current) => {
+        const seen = new Set(current.map((c) => c.id));
+        return [...current, ...page.filter((c) => !seen.has(c.id))];
+      });
+      setNextCursor(meta.nextCursor);
+      if (meta.total !== null) setListTotal(meta.total);
+    } catch (err) {
+      setStaleError(
+        `More conversations could not be loaded: ${errorMessage(err)}`,
+      );
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [api, status, channel, search, nextCursor, loadingMore]);
 
   const loadThread = useCallback(
     async (id: string, quiet = false) => {
@@ -604,6 +655,21 @@ export function InboxPage() {
                     ) : null}
                   </button>
                 ))}
+                {nextCursor ? (
+                  <button
+                    type="button"
+                    className="button button--ghost"
+                    style={{ width: '100%', margin: '8px 0' }}
+                    disabled={loadingMore}
+                    onClick={() => void loadMore()}
+                  >
+                    {loadingMore
+                      ? 'Loading…'
+                      : listTotal !== null
+                        ? `Load more (${conversations.length} of ${listTotal})`
+                        : 'Load more'}
+                  </button>
+                ) : null}
               </div>
             )}
           </section>

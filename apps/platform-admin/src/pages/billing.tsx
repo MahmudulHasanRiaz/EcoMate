@@ -284,7 +284,11 @@ export function BillingPage() {
   const [busy, setBusy] = useState<string | null>(null);
   const [refresh, setRefresh] = useState(0);
 
-  const load = useCallback(async () => {
+  // Filter/page/search changes refetch only the lists they affect.
+  // Summary/plans/tenants/jobs/methods are reference data: they load
+  // once and again only on an explicit refresh (after a mutation),
+  // not on every keystroke-filter change (was 12 endpoints each time).
+  const loadLists = useCallback(async () => {
     setBusy('load');
     setError(null);
     const q = search ? `&search=${encodeURIComponent(search)}` : '';
@@ -292,7 +296,6 @@ export function BillingPage() {
     // allSettled: one failing list must not blank the whole page;
     // failures are named, the rest still render.
     const results = await Promise.allSettled([
-      api('/billing/summary').then((r) => readJson<BillingSummary>(r)),
       api(`/billing/proofs?status=${proofStatus}&${pg('proofs')}${q}`).then((r) =>
         readJson<Page<PaymentProof>>(r),
       ),
@@ -316,20 +319,14 @@ export function BillingPage() {
       api(`/billing/coupons?${pg('coupons')}${q}`).then((r) =>
         readJson<Page<Coupon>>(r),
       ),
-      api('/plans').then((r) => readJson<Plan[]>(r)),
-      api('/tenants?limit=20').then((r) => readJson<Page<Tenant>>(r)),
-      api('/jobs').then((r) => readJson<JobsStatus>(r)),
-      api('/billing/methods').then((r) => readJson<PaymentMethod[]>(r)),
     ]);
     const labels = [
-      'summary', 'proofs', 'invoices', 'payments', 'subscriptions',
-      'plan requests', 'credit notes', 'coupons', 'plans', 'tenants',
-      'jobs', 'payment methods',
+      'proofs', 'invoices', 'payments', 'subscriptions',
+      'plan requests', 'credit notes', 'coupons',
     ];
     const setters = [
-      setSummary, setProofs, setInvoices, setPayments, setSubscriptions,
-      setRequests, setCreditNotes, setCoupons, setPlans, setTenants,
-      setJobs, setMethods,
+      setProofs, setInvoices, setPayments, setSubscriptions,
+      setRequests, setCreditNotes, setCoupons,
     ] as const;
     const failed: string[] = [];
     results.forEach((result, index) => {
@@ -350,9 +347,41 @@ export function BillingPage() {
     setBusy(null);
   }, [api, invoiceStatus, invoiceKind, proofStatus, requestStatus, pages, pageLimit, search]);
 
+  const loadReference = useCallback(async () => {
+    const results = await Promise.allSettled([
+      api('/billing/summary').then((r) => readJson<BillingSummary>(r)),
+      api('/plans').then((r) => readJson<Plan[]>(r)),
+      api('/tenants?limit=20').then((r) => readJson<Page<Tenant>>(r)),
+      api('/jobs').then((r) => readJson<JobsStatus>(r)),
+      api('/billing/methods').then((r) => readJson<PaymentMethod[]>(r)),
+    ]);
+    const labels = ['summary', 'plans', 'tenants', 'jobs', 'payment methods'];
+    const setters = [setSummary, setPlans, setTenants, setJobs, setMethods] as const;
+    const failed: string[] = [];
+    results.forEach((result, index) => {
+      if (result.status === 'fulfilled') {
+        (setters[index] as (value: never) => void)(result.value as never);
+      } else {
+        failed.push(labels[index]);
+      }
+    });
+    if (failed.length > 0) {
+      const first = results.find((r) => r.status === 'rejected') as
+        | PromiseRejectedResult
+        | undefined;
+      setError(
+        `Could not load: ${failed.join(', ')}.${first ? ` ${errorMessage(first.reason)}` : ''}`,
+      );
+    }
+  }, [api]);
+
   useEffect(() => {
-    void load();
-  }, [load, refresh]);
+    void loadLists();
+  }, [loadLists, refresh]);
+
+  useEffect(() => {
+    void loadReference();
+  }, [loadReference, refresh]);
 
   async function approveProof(proof: PaymentProof) {
     setBusy(`approve:${proof.id}`);

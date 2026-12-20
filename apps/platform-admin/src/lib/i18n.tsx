@@ -54,7 +54,8 @@ export function translateString(s: string, dict: Record<string, string>): string
     .replace(/\/order\b/g, '/অর্ডার')
     .replace(/\bper month\b/gi, 'প্রতি মাসে')
     .replace(/\bper year\b/gi, 'প্রতি বছরে')
-    .replace(/\bper day\b/gi, 'প্রতি দিনে');
+    .replace(/\bper day\b/gi, 'প্রতি দিনে')
+    .replace(/\bLoad more\b/g, 'আরও লোড করুন');
   return out;
 }
 
