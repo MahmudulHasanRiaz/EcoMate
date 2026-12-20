@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+import { DATABASE_SERVICE } from '../database/database.module';
+installTenantContext();
 import { Test } from '@nestjs/testing';
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
@@ -32,8 +35,10 @@ describe('OrderEditLockService', () => {
       findFirst: jest.fn().mockResolvedValue({ id: 'order-1' }),
       update: jest.fn().mockResolvedValue({}),
     },
-    userProfile: {
+    // SQL display-name lookup reads the User table.
+    user: {
       findFirst: jest.fn().mockResolvedValue({
+        id: 'user-a',
         firstName: 'Ayesha',
         lastName: 'Khan',
       }),
@@ -45,7 +50,7 @@ describe('OrderEditLockService', () => {
     const moduleRef = await Test.createTestingModule({
       providers: [
         OrderEditLockService,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       ],
     }).compile();
     service = moduleRef.get(OrderEditLockService);

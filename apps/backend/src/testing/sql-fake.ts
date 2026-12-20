@@ -307,17 +307,27 @@ export function makeSqlDatabase(prisma: any): any {
     return row;
   };
 
+  // Single-row read: LIMIT 1, id equality, or identity-column
+  // equality (email / betterAuthUserId are unique) without LIMIT.
+  const isSingleQuery = (sql: string, params: unknown[]): boolean => {
+    const limitParam = sql.match(/\bLIMIT\s+\$(\d+)/i);
+    return (
+      (/\bLIMIT\s+1\b/i.test(sql) ||
+        /(?<![A-Za-z0-9_])"?id"?\s*=\s*\$\d+/.test(sql) ||
+        /"?(?:email|betterAuthUserId)"?\s*=\s*\$\d+/.test(sql) ||
+        (limitParam && Number(params[Number(limitParam[1]) - 1]) === 1)) &&
+      !/\bOFFSET\b/i.test(sql) &&
+      !(limitParam && Number(params[Number(limitParam[1]) - 1]) > 1)
+    );
+  };
+
   // Record the SQL read on the delegate mock with reconstructed
   // Prisma args, so read-call assertions (findMany/findFirst/count
   // called with where) assert the real query filter at the SQL
   // boundary instead of seeing zero Prisma calls.
   function recordRead(table: string, sql: string, params: unknown[]): void {
     const name = delegateName(table);
-    const limitParam = sql.match(/\bLIMIT\s+\$(\d+)/i);
-    const single =
-      (/\bLIMIT\s+1\b/i.test(sql) || /(?<![A-Za-z0-9_])"?id"?\s*=\s*\$\d+/.test(sql)) &&
-      !/\bOFFSET\b/i.test(sql) &&
-      !(limitParam && Number(params[Number(limitParam[1]) - 1]) > 1);
+    const single = isSingleQuery(sql, params);
     const method = /\bGROUP BY\b/i.test(sql)
       ? 'groupBy'
       : /\bcount\s*\(/i.test(sql) && !/\b(sum|avg|min|max)\s*\(/i.test(sql)
@@ -374,12 +384,7 @@ export function makeSqlDatabase(prisma: any): any {
   ): Promise<Row[] | undefined> {
     if (!readSources(table).length) return undefined;
     const where = whereObject(sql, params);
-    const limitParam = sql.match(/\bLIMIT\s+\$(\d+)/i);
-    const single =
-      (/\bLIMIT\s+1\b/i.test(sql) ||
-        /(?<![A-Za-z0-9_])"?id"?\s*=\s*\$\d+/.test(sql) ||
-        (limitParam && Number(params[Number(limitParam[1]) - 1]) === 1)) &&
-      !/\bOFFSET\b/i.test(sql);
+    const single = isSingleQuery(sql, params);
     const methods = single
       ? ['findFirst', 'findUnique', 'findFirstOrThrow', 'findUniqueOrThrow', 'findMany']
       : ['findMany', 'findFirst', 'findUnique', 'findFirstOrThrow', 'findUniqueOrThrow'];
@@ -881,7 +886,15 @@ export function makeSqlDatabase(prisma: any): any {
     if (row.id === undefined && where.id !== undefined) row.id = where.id;
     const d = delegate(table);
     const single = where.id !== undefined;
-    const method = single && d && isMock(d.update) ? 'update' : 'updateMany';
+    // Mirror to updateMany when defined; specs that only mock the
+    // singular update still assert the write (WHERE may key on a
+    // unique non-id column, e.g. orderId).
+    const method =
+      d && isMock(d.updateMany) && !single
+        ? 'updateMany'
+        : d && isMock(d.update)
+          ? 'update'
+          : 'updateMany';
     if (d && isMock(d[method])) {
       const mirrorData: Row = { ...data };
       delete mirrorData.tenantId;
@@ -920,7 +933,12 @@ export function makeSqlDatabase(prisma: any): any {
       (await fixtureRows(table, sql, params))?.[0] ??
       { ...where };
     const d = delegate(table);
-    const method = where.id !== undefined && d && isMock(d.delete) ? 'delete' : 'deleteMany';
+    const method =
+      d && isMock(d.deleteMany) && where.id === undefined
+        ? 'deleteMany'
+        : d && isMock(d.delete)
+          ? 'delete'
+          : 'deleteMany';
     if (d && isMock(d[method])) {
       const mirrorWhere: Row = { ...where };
       delete mirrorWhere.tenantId;
