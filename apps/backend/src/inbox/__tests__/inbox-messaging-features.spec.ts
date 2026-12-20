@@ -1,3 +1,4 @@
+import { attachSqlFake, installTenantContext } from './sql-fake';
 import {
   BadRequestException,
   ForbiddenException,
@@ -78,7 +79,8 @@ function mockPrisma() {
 }
 
 function makeService(prisma = mockPrisma(), channels: any = undefined, events: any = undefined) {
-  const svc = new InboxService(prisma, channels, events);
+  prisma.user = prisma.userProfile;
+  const svc = new InboxService( attachSqlFake(prisma) as never, channels, events);
   return { prisma, svc };
 }
 
@@ -94,6 +96,8 @@ const staffMessage = {
   deletedAt: null,
   createdAt: new Date('2026-12-10T09:00:00Z'),
 };
+
+installTenantContext(TENANT);
 
 describe('reactions', () => {
   it('upserts one staff reaction and publishes inbox.reaction', async () => {
@@ -421,7 +425,7 @@ describe('maybeAutoReply', () => {
       svc.maybeAutoReply('conv-1', 'What is the PRICE please?', 'WEBSITE'),
     );
     expect(result).toEqual(
-      expect.objectContaining({ sent: true, ruleId: 'rule-1', messageId: 'msg-new' }),
+      expect.objectContaining({ sent: true, ruleId: 'rule-1', messageId: expect.any(String) }),
     );
     expect(prisma.inboxMessage.create).toHaveBeenCalledWith(
       expect.objectContaining({

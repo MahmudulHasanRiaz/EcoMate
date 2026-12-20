@@ -371,8 +371,13 @@ export function makeSqlDatabase(prisma: any): any {
         .map((m) => [m[1], params[Number(m[2]) - 1]] as [string, any]);
       if (!eqs.length) continue;
       for (const [col] of eqs) orCols.add(col);
-      out = out.filter((r) =>
-        eqs.some(([col, v]) => r[col] === undefined || String(r[col]) === String(v)),
+      const nullCols = [
+        ...group[1].matchAll(/(?:\w+\.)?"?([A-Za-z_][A-Za-z0-9_]*)"?\s+IS\s+NULL/gi),
+      ].map((m) => m[1]);
+      out = out.filter(
+        (r) =>
+          nullCols.some((col) => r[col] === null) ||
+          eqs.some(([col, v]) => r[col] === undefined || String(r[col]) === String(v)),
       );
     }
     for (const [col, value] of equalities(sql, params)) {
