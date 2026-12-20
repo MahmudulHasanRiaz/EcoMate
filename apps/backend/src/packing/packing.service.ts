@@ -18,7 +18,11 @@ import {
   selectPackingReads,
   selectPackingWrites,
 } from './packing-drizzle.repository';
-import type { Prisma } from '@prisma/client';
+import {
+  PackingPinnedDrizzleRepository,
+  packingPinned,
+  type PinnedOps,
+} from './packing-pinned-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
 import { OrdersService } from '../orders/orders.service';
 import { orderRecipientPhone } from '../orders/order-recipient';
@@ -163,6 +167,15 @@ export class PackingService {
     this.drizzleReads = database
       ? new PackingDrizzleRepository(database)
       : undefined;
+    this.pinnedRepo = database
+      ? new PackingPinnedDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly pinnedRepo?: PackingPinnedDrizzleRepository;
+
+  private pinned() {
+    return packingPinned(this.pinnedRepo);
   }
   private drizzleRead() {
     return selectPackingReads(this.flags, this.drizzleReads);
@@ -417,22 +430,35 @@ export class PackingService {
    * verification, never calls /scan) proceeds exactly as today.
    */
   private async getScanVerification(orderId: string) {
-    const [order, events] = await Promise.all([
-      this.prisma.order.findFirst({
-        where: { id: orderId },
-        select: { items: { select: { id: true, quantity: true } } },
-      }),
-      this.prisma.packingEvent.findMany({
-        where: { orderId, type: 'SCAN_VERIFIED' },
-        select: { itemId: true },
-      }),
-    ]);
+    const pinned = this.pinned();
+    const [items, events] = await pinned.repository.read(
+      pinned.tenantId,
+      async (ops) => {
+        const order = await ops.one('Order', [['id', 'eq', orderId]], {
+          select: ['id'],
+        });
+        const orderItems = order
+          ? await ops.many('OrderItem', [['orderId', 'eq', orderId]], {
+              select: ['id', 'quantity'],
+            })
+          : [];
+        const packingEvents = await ops.many(
+          'PackingEvent',
+          [
+            ['orderId', 'eq', orderId],
+            ['type', 'eq', 'SCAN_VERIFIED'],
+          ],
+          { select: ['itemId'] },
+        );
+        return [orderItems, packingEvents] as const;
+      },
+    );
     const verifiedByItem = new Map<string, number>();
     for (const e of events ?? []) {
       if (!e.itemId) continue;
       verifiedByItem.set(e.itemId, (verifiedByItem.get(e.itemId) ?? 0) + 1);
     }
-    const items = order?.items ?? [];
+    // items already loaded above
     const allVerified =
       items.length > 0 &&
       items.every((i) => (verifiedByItem.get(i.id) ?? 0) >= i.quantity);
@@ -478,9 +504,14 @@ export class PackingService {
    * validate up front and to build the compare-and-set filter.
    */
   private async getPackableStatusIds() {
+    const pinned = this.pinned();
     const [confirmed, hold] = await Promise.all([
-      this.prisma.orderStatus.findFirst({ where: { name: 'Confirmed' } }),
-      this.prisma.orderStatus.findFirst({ where: { name: 'Packing Hold' } }),
+      pinned.repository.one(pinned.tenantId, 'OrderStatus', [
+        ['name', 'eq', 'Confirmed'],
+      ]),
+      pinned.repository.one(pinned.tenantId, 'OrderStatus', [
+        ['name', 'eq', 'Packing Hold'],
+      ]),
     ]);
     if (!confirmed || !hold) {
       throw new NotFoundException('Required statuses not found');
@@ -497,10 +528,16 @@ export class PackingService {
     orderId: string,
     allowedStatusIds: string[],
   ) {
-    const current = await this.prisma.order.findFirst({
-      where: { id: orderId, trashedAt: null },
-      select: { statusId: true },
-    });
+    const pinned = this.pinned();
+    const current = await pinned.repository.one(
+      pinned.tenantId,
+      'Order',
+      [
+        ['id', 'eq', orderId],
+        ['trashedAt', 'isNull'],
+      ],
+      { select: ['statusId'] },
+    );
     if (!current) throw new NotFoundException('Order not found');
     if (!allowedStatusIds.includes(current.statusId)) {
       throw new BadRequestException(
@@ -521,13 +558,15 @@ export class PackingService {
    * left a window for a racing admin/packer to change the status in between.
    */
   private async lockAndAssertPackable(
-    tx: Prisma.TransactionClient,
+    ops: PinnedOps,
     orderId: string,
     allowedStatusIds: string[],
+    tenantId: string,
   ) {
-    const rows = await tx.$queryRaw<
-      { id: string; statusId: string }[]
-    >`SELECT id, "statusId" FROM "Order" WHERE id = ${orderId} FOR UPDATE`;
+    const rows = await ops.query(
+      'SELECT id, "statusId" FROM "Order" WHERE tenant_id = $1 AND id = $2 FOR UPDATE',
+      [tenantId, orderId],
+    );
     const row = rows[0];
     if (!row) throw new NotFoundException('Order not found');
     if (!allowedStatusIds.includes(row.statusId)) {
@@ -543,25 +582,30 @@ export class PackingService {
     packerId: string,
     verificationMode: VerificationMode,
   ) {
-    const lock = await this.prisma.packingLock.findFirst({
-      where: { orderId },
-    });
+    const pinned = this.pinned();
+    const lock = await pinned.repository.one(pinned.tenantId, 'PackingLock', [
+      ['orderId', 'eq', orderId],
+    ]);
     if (!lock) throw new BadRequestException('Order is not opened for packing');
     if (lock.packerId !== packerId)
       throw new ConflictException('Order is locked by another packer');
 
-    const packedStatus = await this.prisma.orderStatus.findFirst({
-      where: { name: 'Packed' },
-    });
+    const packedStatus = await pinned.repository.one(
+      pinned.tenantId,
+      'OrderStatus',
+      [['name', 'eq', 'Packed']],
+    );
     if (!packedStatus) throw new NotFoundException('Packed status not found');
 
     const { confirmed, hold } = await this.getPackableStatusIds();
     const allowedStatusIds = [confirmed.id, hold.id];
 
-    const packer = await this.prisma.userProfile.findFirst({
-      where: { id: packerId },
-      select: { firstName: true, lastName: true },
-    });
+    const packer = await pinned.repository.one(
+      pinned.tenantId,
+      'UserProfile',
+      [['id', 'eq', packerId]],
+      { select: ['firstName', 'lastName'] },
+    );
     const packerName = packer
       ? `${packer.firstName} ${packer.lastName}`
       : 'System Packer';
@@ -583,24 +627,29 @@ export class PackingService {
     // between them used to leave an already-Packed order holding a lock that
     // blocked every other packer for 30 minutes.
     const note = `Order packed successfully. Verification mode: ${verificationMode}.`;
-    await this.prisma.$transaction(async (tx) => {
-      await this.lockAndAssertPackable(tx, orderId, allowedStatusIds);
+    // Pinned write tx; OrdersService.updateStatus joins it via
+    // DatabaseService same-tenant nesting (its tx param is unused).
+    await pinned.repository.write(pinned.tenantId, async (ops) => {
+      await this.lockAndAssertPackable(
+        ops,
+        orderId,
+        allowedStatusIds,
+        pinned.tenantId,
+      );
       await this.ordersService.updateStatus(
         orderId,
         { statusId: packedStatus.id, note },
         packerId,
         packerName,
-        tx,
+        undefined,
       );
-      await tx.packingEvent.create({
-        data: {
-          orderId,
-          packerId,
-          type: 'PACKED',
-          verificationMode,
-        },
+      await ops.create('PackingEvent', {
+        orderId,
+        packerId,
+        type: 'PACKED',
+        verificationMode,
       });
-      await tx.packingLock.deleteMany({ where: { orderId } });
+      await ops.deleteMany('PackingLock', [['orderId', 'eq', orderId]]);
     });
 
     this.publishPacking('packed', orderId, true);
@@ -613,26 +662,31 @@ export class PackingService {
     reason: string,
     notes?: string,
   ) {
-    const lock = await this.prisma.packingLock.findFirst({
-      where: { orderId },
-    });
+    const pinned = this.pinned();
+    const lock = await pinned.repository.one(pinned.tenantId, 'PackingLock', [
+      ['orderId', 'eq', orderId],
+    ]);
     if (!lock) throw new BadRequestException('Order is not opened for packing');
     if (lock.packerId !== packerId)
       throw new ConflictException('Order is locked by another packer');
 
-    const holdStatus = await this.prisma.orderStatus.findFirst({
-      where: { name: 'Packing Hold' },
-    });
+    const holdStatus = await pinned.repository.one(
+      pinned.tenantId,
+      'OrderStatus',
+      [['name', 'eq', 'Packing Hold']],
+    );
     if (!holdStatus)
       throw new NotFoundException('Packing Hold status not found');
 
     const { confirmed, hold } = await this.getPackableStatusIds();
     const allowedStatusIds = [confirmed.id, hold.id];
 
-    const packer = await this.prisma.userProfile.findFirst({
-      where: { id: packerId },
-      select: { firstName: true, lastName: true },
-    });
+    const packer = await pinned.repository.one(
+      pinned.tenantId,
+      'UserProfile',
+      [['id', 'eq', packerId]],
+      { select: ['firstName', 'lastName'] },
+    );
     const packerName = packer
       ? `${packer.firstName} ${packer.lastName}`
       : 'System Packer';
@@ -646,34 +700,34 @@ export class PackingService {
 
     // Status change, office notes and lock release are one unit of work — they
     // were previously three independent writes.
-    await this.prisma.$transaction(async (tx) => {
-      await this.lockAndAssertPackable(tx, orderId, allowedStatusIds);
+    await pinned.repository.write(pinned.tenantId, async (ops) => {
+      await this.lockAndAssertPackable(
+        ops,
+        orderId,
+        allowedStatusIds,
+        pinned.tenantId,
+      );
       await this.ordersService.updateStatus(
         orderId,
         { statusId: holdStatus.id, note },
         packerId,
         packerName,
-        tx,
+        undefined,
       );
       // The holder is now a fact, not an inference: getHistory's "My Hold"
       // rule reads the latest HELD event (markHold never sets assignedToId
       // and must not start — assignment is a separate feature).
-      await tx.packingEvent.create({
-        data: {
-          orderId,
-          packerId,
-          type: 'HELD',
-          reason,
-          notes,
-        },
+      await ops.create('PackingEvent', {
+        orderId,
+        packerId,
+        type: 'HELD',
+        reason,
+        notes,
       });
       if (notes) {
-        await tx.order.update({
-          where: { id: orderId },
-          data: { officeNotes: notes },
-        });
+        await ops.update('Order', orderId, { officeNotes: notes });
       }
-      await tx.packingLock.deleteMany({ where: { orderId } });
+      await ops.deleteMany('PackingLock', [['orderId', 'eq', orderId]]);
     });
 
     this.publishPacking('held', orderId, true);

@@ -257,9 +257,9 @@ export class InventoryController {
     // add) is ONE transaction. Passing the tx into transfer() also puts the
     // idempotency check inside it, so two concurrent requests with the same key
     // cannot both pass the check and move stock twice.
-    return this.prisma.$transaction((tx) =>
-      this.inventoryService.transfer(body, user.email, tx),
-    );
+    // No caller tx: transfer() runs its whole pinned write closure
+    // (header, deduction, FIFO, destination add) atomically itself.
+    return this.inventoryService.transfer(body, user.email);
   }
 
   /**

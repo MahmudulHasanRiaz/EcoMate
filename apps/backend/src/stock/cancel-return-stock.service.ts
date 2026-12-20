@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { StockService } from './stock.service';
 import { StockRouterService } from './stock-router.service';
@@ -7,6 +7,12 @@ import { CacheService } from '../cache/cache.service';
 import { Prisma } from '@prisma/client';
 import { TenantEventsService } from '../realtime/tenant-events.service';
 import { publishTenantTopics } from '../realtime/publish-tenant-topic';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  StockPinnedDrizzleRepository,
+  stockPinned,
+} from './stock-pinned-drizzle.repository';
 
 function stockKeyOf(productId: string, variantId?: string | null): string {
   return `${productId}::${variantId ?? ''}`;
@@ -65,6 +71,7 @@ function stockKeyOf(productId: string, variantId?: string | null): string {
 @Injectable()
 export class CancelReturnStockService {
   private readonly logger = new Logger(CancelReturnStockService.name);
+  private readonly pinned?: StockPinnedDrizzleRepository;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -75,7 +82,12 @@ export class CancelReturnStockService {
     // WS-first topic publisher (ADR-010). Optional so unit constructions
     // without RealtimeModule keep working; publish is fail-closed.
     @Optional() private readonly tenantEvents?: TenantEventsService,
-  ) {}
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+  ) {
+    this.pinned = database
+      ? new StockPinnedDrizzleRepository(database)
+      : undefined;
+  }
 
   /** WS-first (ADR-010): direct physical restores bypass StockService,
    * so the restore exit points publish inventory + dashboard here. */
@@ -107,44 +119,82 @@ export class CancelReturnStockService {
    * are already reserved and pass through untouched.
    */
   async holdReservationForReturnPending(orderId: string): Promise<void> {
-    const already = await this.prisma.managedStockLedger.findFirst({
-      where: { referenceId: orderId, type: 'RETURN_HOLD' },
-    });
-    if (already) return;
-
-    const order = await this.prisma.order.findFirst({
-      where: { id: orderId },
-      include: {
-        items: {
-          include: {
-            product: {
-              select: {
-                id: true,
-                availabilityMode: true,
-                manageStock: true,
-                syncManagedStock: true,
-                warehouseId: true,
-              },
-            },
-            combo: { select: { id: true, name: true } },
-          },
+    const { repository, tenantId } = stockPinned(this.pinned);
+    const loaded = await repository.read(tenantId, async (ops) => {
+      const already = await ops.one('ManagedStockLedger', [
+        ['referenceId', 'eq', orderId],
+        ['type', 'eq', 'RETURN_HOLD'],
+      ]);
+      if (already) return null;
+      const order = await ops.one('Order', [['id', 'eq', orderId]]);
+      if (!order) return null;
+      const items = await ops.many('OrderItem', [['orderId', 'eq', orderId]], {
+        orderBy: [['createdAt', 'asc'], ['id', 'asc']],
+      });
+      const productIds = [
+        ...new Set(items.map((i) => i.productId).filter(Boolean)),
+      ] as string[];
+      const comboIds = [
+        ...new Set(items.map((i) => i.comboId).filter(Boolean)),
+      ] as string[];
+      const products = productIds.length
+        ? await ops.many('Product', [['id', 'in', productIds]], {
+            select: [
+              'id',
+              'availabilityMode',
+              'manageStock',
+              'syncManagedStock',
+              'warehouseId',
+            ],
+          })
+        : [];
+      const combos = comboIds.length
+        ? await ops.many('Combo', [['id', 'in', comboIds]], {
+            select: ['id', 'name'],
+          })
+        : [];
+      const productById = new Map(products.map((x) => [x.id, x]));
+      const comboById = new Map(combos.map((x) => [x.id, x]));
+      const cycle = await ops.one('OrderStockCycle', [
+        ['orderId', 'eq', orderId],
+        ['status', 'eq', 'ACTIVE'],
+      ]);
+      return {
+        order: {
+          ...order,
+          items: items.map((i) => ({
+            ...i,
+            product: i.productId
+              ? (productById.get(i.productId) ?? null)
+              : null,
+            combo: i.comboId ? (comboById.get(i.comboId) ?? null) : null,
+          })),
         },
-      },
+        cycleId: cycle?.id ?? null,
+      };
     });
-    if (!order) return;
+    if (!loaded) return;
+    const order = loaded.order;
 
     const reference = `Return Hold: ${order.displayId || order.id}`;
 
-    const cycle = await this.prisma.orderStockCycle.findFirst({
-      where: { orderId, status: 'ACTIVE' },
-    });
-    const cycleId = cycle?.id ?? null;
+    const cycleId = loaded.cycleId;
 
     for (const item of order.items) {
       if (item.comboId) {
-        const snapshots = await this.prisma.orderItemComboComponent.findMany({
-          where: { orderItemId: item.id },
-          include: { product: true },
+        const snapshots = await repository.read(tenantId, async (ops) => {
+          const rows = await ops.many('OrderItemComboComponent', [
+            ['orderItemId', 'eq', item.id],
+          ]);
+          const pids = [...new Set(rows.map((r) => r.productId))];
+          const prods = pids.length
+            ? await ops.many('Product', [['id', 'in', pids]])
+            : [];
+          const byId = new Map(prods.map((x) => [x.id, x]));
+          return rows.map((r) => ({
+            ...r,
+            product: byId.get(r.productId) ?? null,
+          }));
         });
         for (const snap of snapshots) {
           if (!snap.managedStockDeducted || !snap.managedStockReserved)
@@ -248,24 +298,22 @@ export class CancelReturnStockService {
 
     // Only re-hold when the physical engine actually tracks this item: a
     // reservation exists for this order item / combo component.
-    const reservationExists = comboComponentId
-      ? Boolean(
-          await this.prisma.comboComponentPhysicalReservation.findUnique({
-            where: {
-              componentId_cycleId: {
-                componentId: comboComponentId,
-                cycleId,
-              },
-            },
-          }),
-        )
-      : Boolean(
-          await this.prisma.physicalReservation.findUnique({
-            where: {
-              orderItemId_cycleId: { orderItemId: itemId!, cycleId },
-            },
-          }),
-        );
+    const { repository, tenantId } = stockPinned(this.pinned);
+    const reservationExists = await repository.read(tenantId, async (ops) =>
+      comboComponentId
+        ? Boolean(
+            await ops.one('ComboComponentPhysicalReservation', [
+              ['componentId', 'eq', comboComponentId],
+              ['cycleId', 'eq', cycleId],
+            ]),
+          )
+        : Boolean(
+            await ops.one('PhysicalReservation', [
+              ['orderItemId', 'eq', itemId!],
+              ['cycleId', 'eq', cycleId],
+            ]),
+          ),
+    );
     if (!reservationExists) return;
 
     try {

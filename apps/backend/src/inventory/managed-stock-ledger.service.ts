@@ -61,7 +61,7 @@ export class ManagedStockLedgerService {
         }) as never;
       }
     }
-    const client = tx || this.prisma;
+    const client = tx as Prisma.TransactionClient;
     return client.managedStockLedger.create({
       data: {
         productId: params.productId ?? null,

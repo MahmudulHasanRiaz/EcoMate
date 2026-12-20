@@ -2,10 +2,18 @@ import {
   CanActivate,
   ExecutionContext,
   ForbiddenException,
+  Inject,
   Injectable,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { readPaymentSettings } from '../payments/payment-settings';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  RefundsPinnedDrizzleRepository,
+  refundsPinned,
+} from './refunds-pinned-drizzle.repository';
 
 /**
  * Who may record a refund (owner decision, 2026-10-21; clarified
@@ -28,7 +36,16 @@ import { readPaymentSettings } from '../payments/payment-settings';
  */
 @Injectable()
 export class RefundPermissionGuard implements CanActivate {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+  ) {
+    this.pinnedRepo = database
+      ? new RefundsPinnedDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly pinnedRepo?: RefundsPinnedDrizzleRepository;
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest();
@@ -45,7 +62,15 @@ export class RefundPermissionGuard implements CanActivate {
       throw new ForbiddenException('Insufficient permissions');
     }
 
-    const settings = await readPaymentSettings(this.prisma);
+    const pinned = refundsPinned(this.pinnedRepo);
+    const settings = await readPaymentSettings({
+      systemSetting: {
+        findMany: async (args: any) =>
+          pinned.repository.many(pinned.tenantId, 'SystemSetting', [
+            ['key', 'in', args?.where?.key?.in ?? []],
+          ]) as Promise<Array<{ key: string; value: string }>>,
+      },
+    });
     if (!settings.staffRefundsAllowed) {
       throw new ForbiddenException(
         'Refunds are restricted to administrators — ask an admin to record this refund. ' +

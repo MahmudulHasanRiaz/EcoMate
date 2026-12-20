@@ -59,7 +59,7 @@ export class StockRouterService {
       const gate = selectStockGate(this.flags, this.drizzleGate);
       return gate.repository.inventoryEnabled(gate.tenantId);
     }
-    const setting = await (tx ?? this.prisma).systemSetting.findFirst({
+    const setting = await tx.systemSetting.findFirst({
       where: { key: 'inventory_enabled' },
     });
     return setting?.value === 'true';

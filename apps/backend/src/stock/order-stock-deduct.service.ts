@@ -3,6 +3,11 @@ import { PrismaService } from '../prisma/prisma.service';
 import { StockService } from './stock.service';
 import { StockRouterService } from './stock-router.service';
 import { Prisma } from '@prisma/client';
+import type { PinnedOps } from './stock-pinned-drizzle.repository';
+import {
+  fulfillAllocatedInTx,
+  operateManagedInTx,
+} from './stock-write-drizzle.repository';
 
 /**
  * Outcome of a deductForOrder pass. `moved` is true when at least one leg
@@ -359,5 +364,248 @@ export class OrderStockDeductService {
         skipCostingLotDeduct,
       });
     }
+  }
+
+  /**
+   * Pinned SQL twin of deductForOrder for owning pinned closures
+   * (stock-reconciliation heal). Same idempotency, router decisions,
+   * strict errors and moved accounting; managed leg via
+   * operateManagedInTx, physical via fulfillAllocatedInTx.
+   */
+  async deductForOrderPinned(
+    ops: PinnedOps,
+    tenantId: string,
+    params: {
+      orderId: string;
+      reference: string;
+      performedBy?: string;
+      strict?: boolean;
+      skipManagedUnitIds?: Set<string>;
+    },
+  ): Promise<DeductForOrderResult> {
+    const { orderId, reference, performedBy } = params;
+    const strict = params.strict !== false;
+    const skipManagedUnitIds = params.skipManagedUnitIds ?? new Set<string>();
+    const imEnabled = await this.stockRouter.isInventoryManagementEnabled();
+    const activeCycle = await ops.one('OrderStockCycle', [
+      ['orderId', 'eq', orderId],
+      ['status', 'eq', 'ACTIVE'],
+    ]);
+    const cycleId = (activeCycle?.id as string | undefined) ?? null;
+    const items = await ops.many('OrderItem', [['orderId', 'eq', orderId]], {
+      orderBy: [['createdAt', 'asc'], ['id', 'asc']],
+    });
+    const productIds = [
+      ...new Set(items.map((i) => i.productId).filter(Boolean)),
+    ] as string[];
+    const products = productIds.length
+      ? await ops.many('Product', [['id', 'in', productIds]], {
+          select: [
+            'id',
+            'availabilityMode',
+            'manageStock',
+            'syncManagedStock',
+            'warehouseId',
+            'name',
+          ],
+        })
+      : [];
+    const productById = new Map(products.map((x) => [x.id, x]));
+    const result: DeductForOrderResult = {
+      moved: false,
+      managedDeductedUnits: 0,
+      physicalFulfilledUnits: 0,
+    };
+    const deductManaged = async (
+      productId: string,
+      variantId: string | undefined,
+      quantity: number,
+      skipCostingLotDeduct: boolean,
+    ) => {
+      await operateManagedInTx(ops, tenantId, 'deduct', {
+        ...(variantId ? { variantId } : { productId }),
+        quantity,
+        reference,
+        performedBy: performedBy || 'system',
+        skipCostingLotDeduct,
+      });
+    };
+    for (const oi of items) {
+      if ((oi as any).isManual || (!oi.productId && !oi.comboId)) continue;
+      if (oi.comboId) {
+        const snapshots = await ops.many('OrderItemComboComponent', [
+          ['orderItemId', 'eq', oi.id],
+        ]);
+        const snapProductIds = [
+          ...new Set(snapshots.map((x) => x.productId)),
+        ] as string[];
+        const snapProducts = snapProductIds.length
+          ? await ops.many('Product', [['id', 'in', snapProductIds]])
+          : [];
+        const snapProductById = new Map(snapProducts.map((x) => [x.id, x]));
+        for (const snap of snapshots) {
+          const compProduct = snapProductById.get(snap.productId);
+          const decision = this.stockRouter.resolve(
+            compProduct.availabilityMode,
+            'deduct',
+            imEnabled,
+            compProduct.syncManagedStock ?? undefined,
+          );
+          if (
+            decision.ms === 'deduct' &&
+            !snap.managedStockDeducted &&
+            !skipManagedUnitIds.has(snap.id)
+          ) {
+            await deductManaged(
+              snap.productId,
+              snap.variantId ?? undefined,
+              snap.totalQuantity,
+              decision.pi === 'fulfill',
+            );
+            await ops.update('OrderItemComboComponent', snap.id, {
+              managedStockDeducted: true,
+            });
+            result.managedDeductedUnits += 1;
+            result.moved = true;
+          }
+          if (decision.pi === 'fulfill' && cycleId) {
+            const compRes = await ops.one(
+              'ComboComponentPhysicalReservation',
+              [
+                ['componentId', 'eq', snap.id],
+                ['cycleId', 'eq', cycleId],
+              ],
+              { select: ['id', 'status'] },
+            );
+            if (compRes?.status === 'CONSUMED') continue;
+            if (compRes?.status === 'ACTIVE') {
+              await fulfillAllocatedInTx(ops, tenantId, {
+                cycleId,
+                comboComponentId: snap.id,
+                quantity: snap.totalQuantity,
+                reference,
+                performedBy: performedBy || 'system',
+              });
+              result.physicalFulfilledUnits += 1;
+              result.moved = true;
+            } else if (!compRes) {
+              if (strict) {
+                const hasPhysicalInventory = await ops.one(
+                  'PhysicalInventory',
+                  [
+                    ['productId', 'eq', snap.productId],
+                    ['variantId', 'eq', snap.variantId || null],
+                  ],
+                  { select: ['id'] },
+                );
+                if (!hasPhysicalInventory) {
+                  throw new BadRequestException(
+                    `"${compProduct.name}" এর Physical Inventory-তে কোনো Stock রেকর্ড নেই।`,
+                  );
+                }
+                throw new BadRequestException(
+                  `"${compProduct.name}" এর Combo Component Physical Reservation পাওয়া যায়নি — Delivery Deduction ঠিক করা যাবে না।`,
+                );
+              }
+              this.logger.warn(
+                `Strict-flag off: combo component ${snap.id} has no ACTIVE physical reservation; skipped physical fulfill.`,
+              );
+            } else {
+              this.logger.warn(
+                `Combo component ${snap.id} physical reservation has status "${compRes.status}"; skipped physical fulfill (matches prior behavior).`,
+              );
+            }
+          }
+        }
+        continue;
+      }
+      const product = oi.productId
+        ? productById.get(oi.productId)
+        : undefined;
+      if (!product || !oi.productId) continue;
+      const decision = this.stockRouter.resolve(
+        product.availabilityMode,
+        'deduct',
+        imEnabled,
+        product.syncManagedStock ?? undefined,
+      );
+      if (
+        decision.ms === 'deduct' &&
+        !oi.managedStockDeducted &&
+        !skipManagedUnitIds.has(oi.id)
+      ) {
+        await deductManaged(
+          oi.productId,
+          oi.variantId ?? undefined,
+          oi.quantity,
+          decision.pi === 'fulfill',
+        );
+        await ops.update('OrderItem', oi.id, { managedStockDeducted: true });
+        result.managedDeductedUnits += 1;
+        result.moved = true;
+      }
+      if (decision.pi === 'fulfill' && cycleId) {
+        const reservation = await ops.one(
+          'PhysicalReservation',
+          [
+            ['orderItemId', 'eq', oi.id],
+            ['cycleId', 'eq', cycleId],
+          ],
+          { select: ['id', 'status'] },
+        );
+        if (reservation?.status === 'CONSUMED') continue;
+        if (reservation?.status === 'ACTIVE') {
+          await fulfillAllocatedInTx(ops, tenantId, {
+            cycleId,
+            orderItemId: oi.id,
+            quantity: oi.quantity,
+            reference,
+            performedBy: performedBy || 'system',
+          });
+          result.physicalFulfilledUnits += 1;
+          result.moved = true;
+          const consumptions = await ops.many('CostingLotConsumption', [
+            ['type', 'eq', 'FULFILLMENT'],
+            ['referenceType', 'eq', 'ORDER_ITEM'],
+            ['referenceId', 'eq', oi.id],
+            ['cycleId', 'eq', cycleId],
+          ]);
+          if (consumptions.length > 0) {
+            const totalCost = consumptions.reduce(
+              (sum, c) => sum + Number(c.unitCost) * c.quantity,
+              0,
+            );
+            const totalQty = consumptions.reduce(
+              (sum, c) => sum + c.quantity,
+              0,
+            );
+            const actualCost = totalQty > 0 ? totalCost / totalQty : 0;
+            await ops.update('OrderItem', oi.id, {
+              costSnapshot: actualCost,
+              costType: 'actual',
+            });
+          }
+        } else if (strict) {
+          const hasPhysicalInventory = await ops.one('PhysicalInventory', [
+            ['productId', 'eq', oi.productId],
+            ['variantId', 'eq', oi.variantId || null],
+          ], { select: ['id'] });
+          if (!hasPhysicalInventory) {
+            throw new BadRequestException(
+              `"${product.name}" এর Physical Inventory-তে কোনো Stock রেকর্ড নেই। ` +
+                `Inventory Management চালু থাকলে Physical Stock ছাড়া Deduction করা যাবে না।`,
+            );
+          }
+          throw new BadRequestException(
+            `"${product.name}" এর Physical Reservation পাওয়া যায়নি — Delivery Deduction ঠিক করা যাবে না।`,
+          );
+        } else {
+          this.logger.warn(
+            `Strict-flag off: orderItem ${oi.id} has no ACTIVE physical reservation; skipped physical fulfill.`,
+          );
+        }
+      }
+    }
+    return result;
   }
 }

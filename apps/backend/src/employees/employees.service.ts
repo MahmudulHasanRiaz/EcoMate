@@ -1,7 +1,6 @@
 import {
   getTenantContext,
   requireTenantId,
-  tenantCompound,
 } from '../tenancy/tenant-context';
 import {
   Inject,
@@ -56,6 +55,11 @@ import {
   EmployeesDefaultPresetResolutionDrizzleRepository,
   selectEmployeesDefaultPresetResolution,
 } from './employees-default-preset-resolution-drizzle.repository';
+import {
+  EmployeesPinnedDrizzleRepository,
+  employeesPinned,
+  type PinnedOps,
+} from './employees-pinned-drizzle.repository';
 
 const TERMINAL_STATUSES: EmployeeStatus[] = ['terminated', 'resigned'];
 
@@ -239,6 +243,56 @@ export class EmployeesService {
     this.defaultPresetResolutionRepo = database
       ? new EmployeesDefaultPresetResolutionDrizzleRepository(database)
       : undefined;
+    this.pinnedRepo = database
+      ? new EmployeesPinnedDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly pinnedRepo?: EmployeesPinnedDrizzleRepository;
+
+  private pinned() {
+    return employeesPinned(this.pinnedRepo);
+  }
+
+  /** Employee row + department/designation/accessPreset include shape. */
+  private async withEmployeeIncludes(
+    ops: PinnedOps,
+    employee: any,
+    bankAccounts = false,
+  ) {
+    const department = employee.departmentId
+      ? await ops.one('Department', [['id', 'eq', employee.departmentId]], {
+          select: ['id', 'name', 'slug'],
+        })
+      : null;
+    const designation = employee.designationId
+      ? await ops.one(
+          'Designation',
+          [['id', 'eq', employee.designationId]],
+          { select: ['id', 'name', 'slug', 'level'] },
+        )
+      : null;
+    const accessPreset = employee.accessPresetId
+      ? await ops.one(
+          'AccessPreset',
+          [['id', 'eq', employee.accessPresetId]],
+          { select: ['id', 'name', 'permissions'] },
+        )
+      : null;
+    const out: any = { ...employee, department, designation, accessPreset };
+    if (bankAccounts) {
+      out.bankAccounts = await ops.many(
+        'EmployeeBankAccount',
+        [['employeeId', 'eq', employee.id]],
+        {
+          orderBy: [
+            ['isPrimary', 'desc'],
+            ['createdAt', 'asc'],
+          ],
+        },
+      );
+    }
+    return out;
   }
 
   /**
@@ -576,29 +630,38 @@ export class EmployeesService {
     }
     const baUserName = centralUser.name;
 
-    const existing = await this.prisma.employee.findFirst({
-      where: { betterAuthUserId: dto.betterAuthUserId },
-    });
+    const pinned = this.pinned();
+    const existing = await pinned.repository.one(
+      pinned.tenantId,
+      'Employee',
+      [['betterAuthUserId', 'eq', dto.betterAuthUserId]],
+    );
     if (existing) throw new ConflictException('User is already an employee');
 
     await this.validateAttendanceMethod(dto.attendanceMethod);
 
     if (dto.departmentId) {
-      const dept = await this.prisma.department.findFirst({
-        where: { id: dto.departmentId },
-      });
+      const dept = await pinned.repository.one(
+        pinned.tenantId,
+        'Department',
+        [['id', 'eq', dto.departmentId]],
+      );
       if (!dept) throw new NotFoundException('Department not found');
     }
     if (dto.designationId) {
-      const desig = await this.prisma.designation.findFirst({
-        where: { id: dto.designationId },
-      });
+      const desig = await pinned.repository.one(
+        pinned.tenantId,
+        'Designation',
+        [['id', 'eq', dto.designationId]],
+      );
       if (!desig) throw new NotFoundException('Designation not found');
     }
     if (dto.accessPresetId) {
-      const preset = await this.prisma.accessPreset.findFirst({
-        where: { id: dto.accessPresetId },
-      });
+      const preset = await pinned.repository.one(
+        pinned.tenantId,
+        'AccessPreset',
+        [['id', 'eq', dto.accessPresetId]],
+      );
       if (!preset) throw new NotFoundException('Access preset not found');
       // Preset supremacy: an explicitly requested preset must fit inside
       // the actor's own access (the resolved DEFAULT preset is exempt — it
@@ -606,9 +669,11 @@ export class EmployeesService {
       assertNoEscalation(actorPermissions, preset.permissions, 'access preset');
     }
     if (dto.reportingToId) {
-      const manager = await this.prisma.employee.findFirst({
-        where: { id: dto.reportingToId },
-      });
+      const manager = await pinned.repository.one(
+        pinned.tenantId,
+        'Employee',
+        [['id', 'eq', dto.reportingToId]],
+      );
       if (!manager) throw new NotFoundException('Employee not found');
     }
 
@@ -659,27 +724,24 @@ export class EmployeesService {
       }
     }
 
-    const created = await this.prisma.$transaction(async (tx) => {
-      const counter = await tx.orderCounter.upsert({
-        where: {
-          tenantId_date_family: tenantCompound({
-            date: this.dateStr(),
-            family: 'EMP',
-          }),
-        },
-        create: { date: this.dateStr(), family: 'EMP', seq: 1 },
-        update: { seq: { increment: 1 } },
-      });
+    const created = await pinned.repository.write(
+      pinned.tenantId,
+      async (tx) => {
+        const counter = await tx.upsert(
+          'OrderCounter',
+          ['tenantId', 'date', 'family'],
+          { date: this.dateStr(), family: 'EMP', seq: 1 },
+          { seq: { increment: 1 } },
+        );
 
       const employeeId = `EMP-${this.dateStr()}-${String(counter.seq).padStart(4, '0')}`;
 
       // Race guard: two concurrent creates for the same BA user can both pass
       // the pre-check above; the unique betterAuthUserId constraint then fires
       // P2002 — surface as a friendly 409, not a raw Prisma error.
-      let employee;
-      try {
-        employee = await tx.employee.create({
-          data: {
+        let employee;
+        try {
+          const employeeRow = await tx.create('Employee', {
             betterAuthUserId: dto.betterAuthUserId,
             employeeId,
             departmentId: dto.departmentId,
@@ -708,21 +770,9 @@ export class EmployeesService {
               : undefined,
             exitReason: dto.exitReason,
             attendanceMethod: dto.attendanceMethod,
-          },
-          include: {
-            department: { select: { id: true, name: true, slug: true } },
-            designation: {
-              select: { id: true, name: true, slug: true, level: true },
-            },
-            // Preset permissions + custom access ride along so the HR edit dialog can
-            // render the effective access (preset + adds - removes) without a second
-            // fetch. Custom access is HR-only data; this include serves findOne only.
-            accessPreset: {
-              select: { id: true, name: true, permissions: true },
-            },
-          },
-        });
-      } catch (err) {
+          });
+          employee = await this.withEmployeeIncludes(tx, employeeRow);
+        } catch (err) {
         if ((err as { code?: string } | null)?.code === 'P2002') {
           throw new ConflictException('User is already an employee');
         }
@@ -759,8 +809,7 @@ export class EmployeesService {
           dto.salaryStructure.effectiveFrom ?? employee.joiningDate,
         );
 
-        createdStructure = await tx.salaryStructure.create({
-          data: {
+        createdStructure = await tx.create('SalaryStructure', {
             employeeId: employee.id,
             basicSalary,
             houseAllowance,
@@ -777,13 +826,9 @@ export class EmployeesService {
             effectiveTo: null,
             isActive: true,
             createdById: actorId ?? null,
-          },
         });
 
-        await tx.employee.update({
-          where: { id: employee.id },
-          data: { salary: netSalary },
-        });
+        await tx.update('Employee', employee.id, { salary: netSalary });
       }
 
       // G-15 nested bank account: the first account is primary regardless of
@@ -803,7 +848,7 @@ export class EmployeesService {
           verificationStatus: 'PENDING' as const,
           createdById: actorId ?? null,
         };
-        createdBank = await tx.employeeBankAccount.create({ data: bankData });
+        createdBank = await tx.create('EmployeeBankAccount', bankData);
       }
 
       // Shift assignment during creation
@@ -818,9 +863,9 @@ export class EmployeesService {
           const days = Array.isArray(dto.shiftDays)
             ? dto.shiftDays
             : [0, 1, 2, 3, 4];
-          const preset = await tx.shiftPreset.findFirst({
-            where: { id: dto.shiftPresetId },
-          });
+          const preset = await tx.one('ShiftPreset', [
+            ['id', 'eq', dto.shiftPresetId],
+          ]);
           if (!preset) {
             throw new BadRequestException(
               `Shift preset ${dto.shiftPresetId} does not exist`,
@@ -832,31 +877,27 @@ export class EmployeesService {
             );
           }
           for (const dayOfWeek of days) {
-            await tx.shiftAssignment.create({
-              data: {
+            await tx.create('ShiftAssignment', {
                 employeeId: employee.id,
                 shiftPresetId: preset.id,
                 dayOfWeek,
                 effectiveFrom: now,
                 createdById: actorId ?? null,
-              },
-            });
-            await tx.employmentHistory.create({
-              data: {
+              });
+            await tx.create('EmploymentHistory', {
                 employeeId: employee.id,
                 field: 'shift',
                 oldValue: null,
                 newValue: `${dayOfWeek}:${preset.name}`,
                 effectiveFrom: now,
                 changedById: actorId ?? null,
-              },
-            });
+              });
           }
         } else if (dto.shiftRotations) {
           for (const item of dto.shiftRotations) {
-            const preset = await tx.shiftPreset.findFirst({
-              where: { id: item.shiftPresetId },
-            });
+            const preset = await tx.one('ShiftPreset', [
+              ['id', 'eq', item.shiftPresetId],
+            ]);
             if (!preset) {
               throw new BadRequestException(
                 `Shift preset ${item.shiftPresetId} does not exist`,
@@ -867,35 +908,32 @@ export class EmployeesService {
                 'That shift preset is retired and cannot be assigned',
               );
             }
-            await tx.shiftAssignment.create({
-              data: {
+            await tx.create('ShiftAssignment', {
                 employeeId: employee.id,
                 shiftPresetId: preset.id,
                 dayOfWeek: item.dayOfWeek,
                 effectiveFrom: now,
                 createdById: actorId ?? null,
-              },
-            });
-            await tx.employmentHistory.create({
-              data: {
+              });
+            await tx.create('EmploymentHistory', {
                 employeeId: employee.id,
                 field: 'shift',
                 oldValue: null,
                 newValue: `${item.dayOfWeek}:${preset.name}`,
                 effectiveFrom: now,
                 changedById: actorId ?? null,
-              },
-            });
+              });
           }
         }
       }
 
-      return {
-        ...employee,
-        bankAccounts: dto.bankAccount ? [createdBank] : [],
-        salaryStructures: dto.salaryStructure ? [createdStructure] : [],
-      } as any;
-    });
+        return {
+          ...employee,
+          bankAccounts: dto.bankAccount ? [createdBank] : [],
+          salaryStructures: dto.salaryStructure ? [createdStructure] : [],
+        } as any;
+      },
+    );
 
     // Attach the `betterAuthUser` compatibility shape. The central
     // user is the name/email fallback: a hire before first sign-in has
@@ -912,45 +950,67 @@ export class EmployeesService {
     actorId?: string,
     actorPermissions?: string[],
   ) {
-    const current = await this.prisma.employee.findFirst({
-      where: { id },
-      select: {
-        id: true,
-        betterAuthUserId: true,
-        status: true,
-        employmentType: true,
-        departmentId: true,
-        designationId: true,
-        accessPresetId: true,
-        reportingToId: true,
-        joiningDate: true,
-        exitDate: true,
-        exitReason: true,
-        confirmationDate: true,
-        dateOfBirth: true,
-        gender: true,
-        nationality: true,
-        nidNumber: true,
-        presentAddress: true,
-        permanentAddress: true,
-        emergencyContactName: true,
-        emergencyContactPhone: true,
-        emergencyContactRelation: true,
-        attendanceMethod: true,
-        salary: true,
-        bankAccountNo: true,
-        bankName: true,
-        department: { select: { id: true, name: true } },
-        designation: { select: { id: true, name: true } },
-        reportingTo: {
-          select: {
-            id: true,
-            employeeId: true,
-            betterAuthUserId: true,
-          },
-        },
+    const pinned = this.pinned();
+    const currentRow = await pinned.repository.one(
+      pinned.tenantId,
+      'Employee',
+      [['id', 'eq', id]],
+      {
+        select: [
+          'id',
+          'betterAuthUserId',
+          'status',
+          'employmentType',
+          'departmentId',
+          'designationId',
+          'accessPresetId',
+          'reportingToId',
+          'joiningDate',
+          'exitDate',
+          'exitReason',
+          'confirmationDate',
+          'dateOfBirth',
+          'gender',
+          'nationality',
+          'nidNumber',
+          'presentAddress',
+          'permanentAddress',
+          'emergencyContactName',
+          'emergencyContactPhone',
+          'emergencyContactRelation',
+          'attendanceMethod',
+          'salary',
+          'bankAccountNo',
+          'bankName',
+        ],
       },
-    });
+    );
+    const current = currentRow
+      ? await pinned.repository.read(pinned.tenantId, async (ops) => ({
+          ...currentRow,
+          department: currentRow.departmentId
+            ? await ops.one(
+                'Department',
+                [['id', 'eq', currentRow.departmentId]],
+                { select: ['id', 'name'] },
+              )
+            : null,
+          designation: currentRow.designationId
+            ? await ops.one(
+                'Designation',
+                [['id', 'eq', currentRow.designationId]],
+                { select: ['id', 'name'] },
+              )
+            : null,
+          reportingTo: currentRow.reportingToId
+            ? await ops.one(
+                'Employee',
+                [['id', 'eq', currentRow.reportingToId]],
+                { select: ['id', 'employeeId', 'betterAuthUserId'] },
+              )
+            : null,
+        }))
+      : null;
     if (!current) throw new NotFoundException('Employee not found');
 
     if (dto.attendanceMethod !== undefined) {
@@ -962,9 +1022,11 @@ export class EmployeesService {
       dto.departmentId !== undefined &&
       dto.departmentId !== current.departmentId
     ) {
-      newDepartment = await this.prisma.department.findFirst({
-        where: { id: dto.departmentId },
-      });
+      newDepartment = await pinned.repository.one(
+        pinned.tenantId,
+        'Department',
+        [['id', 'eq', dto.departmentId]],
+      );
       if (!newDepartment) throw new NotFoundException('Department not found');
     }
     let newDesignation: { id: string; name: string } | null = null;
@@ -972,18 +1034,22 @@ export class EmployeesService {
       dto.designationId !== undefined &&
       dto.designationId !== current.designationId
     ) {
-      newDesignation = await this.prisma.designation.findFirst({
-        where: { id: dto.designationId },
-      });
+      newDesignation = await pinned.repository.one(
+        pinned.tenantId,
+        'Designation',
+        [['id', 'eq', dto.designationId]],
+      );
       if (!newDesignation) throw new NotFoundException('Designation not found');
     }
     if (
       dto.accessPresetId !== undefined &&
       dto.accessPresetId !== current.accessPresetId
     ) {
-      const preset = await this.prisma.accessPreset.findFirst({
-        where: { id: dto.accessPresetId },
-      });
+      const preset = await pinned.repository.one(
+        pinned.tenantId,
+        'AccessPreset',
+        [['id', 'eq', dto.accessPresetId]],
+      );
       if (!preset) throw new NotFoundException('Access preset not found');
       assertNoEscalation(actorPermissions, preset.permissions, 'access preset');
     }
@@ -999,21 +1065,36 @@ export class EmployeesService {
       if (dto.reportingToId === current.id) {
         throw new BadRequestException('Employee cannot report to themselves');
       }
-      newManager = await this.prisma.employee.findFirst({
-        where: { id: dto.reportingToId },
-        select: {
-          id: true,
-          employeeId: true,
-          betterAuthUserId: true,
-        },
-      });
+      newManager = await pinned.repository.one(
+        pinned.tenantId,
+        'Employee',
+        [['id', 'eq', dto.reportingToId]],
+        { select: ['id', 'employeeId', 'betterAuthUserId'] },
+      );
       if (!newManager) throw new NotFoundException('Employee not found');
     }
 
     // Manager display names live on UserProfile now — resolve them in
     // one batch for the history rows below.
     const managerProfiles = await loadProfileDisplays(
-      this.prisma,
+      {
+        userProfile: {
+          findMany: async (args: any) =>
+            pinned.repository.many(
+              pinned.tenantId,
+              'UserProfile',
+              [['betterAuthUserId', 'in', args?.where?.betterAuthUserId?.in ?? []]],
+              {
+                select: [
+                  'betterAuthUserId',
+                  'firstName',
+                  'lastName',
+                  'email',
+                ],
+              },
+            ) as Promise<any[]>,
+        },
+      } as any,
       [
         current.reportingTo?.betterAuthUserId,
         newManager?.betterAuthUserId,
@@ -1245,23 +1326,13 @@ export class EmployeesService {
           shiftPlan,
           actorId,
         )
-      : await this.prisma.$transaction(async (tx) => {
-          const employee = await tx.employee.update({
-            where: { id },
-            data: updateData,
-            include: {
-              department: { select: { id: true, name: true, slug: true } },
-              designation: {
-                select: { id: true, name: true, slug: true, level: true },
-              },
-              accessPreset: {
-                select: { id: true, name: true, permissions: true },
-              },
-              bankAccounts: {
-                orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
-              },
-            },
-          });
+      : await pinned.repository.write(pinned.tenantId, async (tx) => {
+          const employeeRow = await tx.update('Employee', id, updateData);
+          const employee = await this.withEmployeeIncludes(
+            tx,
+            employeeRow,
+            true,
+          );
 
           // Update shift rotation if passed in update DTO
           if (dto.shiftPresetId || dto.shiftRotations) {
@@ -1271,9 +1342,9 @@ export class EmployeesService {
               const days = Array.isArray(dto.shiftDays)
                 ? dto.shiftDays
                 : [0, 1, 2, 3, 4];
-              const preset = await tx.shiftPreset.findFirst({
-                where: { id: dto.shiftPresetId },
-              });
+              const preset = await tx.one('ShiftPreset', [
+                ['id', 'eq', dto.shiftPresetId],
+              ]);
               if (!preset) {
                 throw new BadRequestException(
                   `Shift preset ${dto.shiftPresetId} does not exist`,
@@ -1285,26 +1356,30 @@ export class EmployeesService {
                 );
               }
               for (const dayOfWeek of days) {
-                const open = await tx.shiftAssignment.findFirst({
-                  where: { employeeId: id, dayOfWeek, effectiveTo: null },
-                  include: { shiftPreset: true },
-                });
+                const openRow = await tx.one('ShiftAssignment', [
+                  ['employeeId', 'eq', id],
+                  ['dayOfWeek', 'eq', dayOfWeek],
+                  ['effectiveTo', 'isNull'],
+                ]);
+                const open = openRow
+                  ? {
+                      ...openRow,
+                      shiftPreset: await tx.one('ShiftPreset', [
+                        ['id', 'eq', openRow.shiftPresetId],
+                      ]),
+                    }
+                  : null;
                 if (open?.shiftPresetId !== dto.shiftPresetId) {
                   if (open) {
-                    await tx.shiftAssignment.update({
-                      where: { id: open.id },
-                      data: { effectiveTo: now },
-                    });
+                    await tx.update('ShiftAssignment', open.id, { effectiveTo: now });
                   }
-                  await tx.shiftAssignment.create({
-                    data: {
+                  await tx.create('ShiftAssignment', {
                       employeeId: id,
                       shiftPresetId: preset.id,
                       dayOfWeek,
                       effectiveFrom: now,
                       createdById: changedById,
-                    },
-                  });
+                    });
                   historyRows.push({
                     employeeId: id,
                     field: 'shift',
@@ -1319,17 +1394,22 @@ export class EmployeesService {
               }
             } else if (dto.shiftRotations) {
               for (const item of dto.shiftRotations) {
-                const open = await tx.shiftAssignment.findFirst({
-                  where: {
-                    employeeId: id,
-                    dayOfWeek: item.dayOfWeek,
-                    effectiveTo: null,
-                  },
-                  include: { shiftPreset: true },
-                });
-                const preset = await tx.shiftPreset.findFirst({
-                  where: { id: item.shiftPresetId },
-                });
+                const openRow = await tx.one('ShiftAssignment', [
+                  ['employeeId', 'eq', id],
+                  ['dayOfWeek', 'eq', item.dayOfWeek],
+                  ['effectiveTo', 'isNull'],
+                ]);
+                const open = openRow
+                  ? {
+                      ...openRow,
+                      shiftPreset: await tx.one('ShiftPreset', [
+                        ['id', 'eq', openRow.shiftPresetId],
+                      ]),
+                    }
+                  : null;
+                const preset = await tx.one('ShiftPreset', [
+                  ['id', 'eq', item.shiftPresetId],
+                ]);
                 if (!preset) {
                   throw new BadRequestException(
                     `Shift preset ${item.shiftPresetId} does not exist`,
@@ -1342,20 +1422,15 @@ export class EmployeesService {
                 }
                 if (open?.shiftPresetId !== item.shiftPresetId) {
                   if (open) {
-                    await tx.shiftAssignment.update({
-                      where: { id: open.id },
-                      data: { effectiveTo: now },
-                    });
+                    await tx.update('ShiftAssignment', open.id, { effectiveTo: now });
                   }
-                  await tx.shiftAssignment.create({
-                    data: {
+                  await tx.create('ShiftAssignment', {
                       employeeId: id,
                       shiftPresetId: preset.id,
                       dayOfWeek: item.dayOfWeek,
                       effectiveFrom: now,
                       createdById: changedById,
-                    },
-                  });
+                    });
                   historyRows.push({
                     employeeId: id,
                     field: 'shift',
@@ -1372,7 +1447,7 @@ export class EmployeesService {
           }
 
           if (historyRows.length > 0) {
-            await tx.employmentHistory.createMany({ data: historyRows });
+            await tx.createMany('EmploymentHistory', historyRows as any[]);
           }
 
           return employee;
@@ -1412,21 +1487,17 @@ export class EmployeesService {
           dto.customAccessRemoves,
         );
       }
-      await this.prisma.userPermissionOverride.upsert({
-        where: {
-          tenantId_betterAuthUserId: {
-            tenantId: tenantCompound({}).tenantId,
-            betterAuthUserId: current.betterAuthUserId,
-          },
-        },
-        create: {
-          tenantId: tenantCompound({}).tenantId,
+      await pinned.repository.upsert(
+        pinned.tenantId,
+        'UserPermissionOverride',
+        ['tenantId', 'betterAuthUserId'],
+        {
           betterAuthUserId: current.betterAuthUserId,
           overridePermissions: overrideData.overridePermissions ?? [],
           deniedPermissions: overrideData.deniedPermissions ?? [],
         },
-        update: overrideData,
-      });
+        overrideData,
+      );
     }
 
     return this.attachIdentity(employee);
@@ -1515,17 +1586,24 @@ export class EmployeesService {
     actorId?: string,
   ) {
     await this.ensureEmployeeExists(employeeId);
-    const existingCount = await this.prisma.employeeBankAccount.count({
-      where: { employeeId },
-    });
+    const pinned = this.pinned();
+    const existingCount = await pinned.repository.count(
+      pinned.tenantId,
+      'EmployeeBankAccount',
+      [['employeeId', 'eq', employeeId]],
+    );
     const isPrimary = dto.isPrimary === true || existingCount === 0;
 
-    return this.prisma.$transaction(async (tx) => {
+    return pinned.repository.write(pinned.tenantId, async (tx) => {
       if (isPrimary && existingCount > 0) {
-        await tx.employeeBankAccount.updateMany({
-          where: { employeeId, isPrimary: true },
-          data: { isPrimary: false },
-        });
+        await tx.updateMany(
+          'EmployeeBankAccount',
+          [
+            ['employeeId', 'eq', employeeId],
+            ['isPrimary', 'eq', true],
+          ],
+          { isPrimary: false },
+        );
       }
       const bankData = {
         bankName: dto.bankName,
@@ -1539,13 +1617,13 @@ export class EmployeesService {
         notes: dto.notes ?? null,
         createdById: actorId ?? null,
       };
-      const account = await tx.employeeBankAccount.create({
-        data: { ...bankData, employeeId },
+      const account = await tx.create('EmployeeBankAccount', {
+        ...bankData,
+        employeeId,
       });
 
       // G-19: bank account created → audit row.
-      await tx.employmentHistory.createMany({
-        data: [
+      await tx.createMany('EmploymentHistory', [
           {
             employeeId,
             field: 'bankAccount' as EmploymentHistoryField,
@@ -1554,8 +1632,7 @@ export class EmployeesService {
             effectiveFrom: new Date(),
             changedById: actorId ?? null,
           },
-        ],
-      });
+        ]);
 
       return account;
     });
@@ -1566,9 +1643,12 @@ export class EmployeesService {
     dto: UpdateBankAccountDto,
     actorId?: string,
   ) {
-    const account = await this.prisma.employeeBankAccount.findFirst({
-      where: { id },
-    });
+    const pinned = this.pinned();
+    const account = await pinned.repository.one(
+      pinned.tenantId,
+      'EmployeeBankAccount',
+      [['id', 'eq', id]],
+    );
     if (!account) throw new NotFoundException('Bank account not found');
 
     const wantPrimary = dto.isPrimary === true;
@@ -1584,20 +1664,19 @@ export class EmployeesService {
       verificationNote: dto.verificationNote ?? account.verificationNote,
     });
 
-    return this.prisma.$transaction(async (tx) => {
+    return pinned.repository.write(pinned.tenantId, async (tx) => {
       if (wantPrimary) {
-        await tx.employeeBankAccount.updateMany({
-          where: {
-            employeeId: account.employeeId,
-            isPrimary: true,
-            NOT: { id },
-          },
-          data: { isPrimary: false },
-        });
+        await tx.updateMany(
+          'EmployeeBankAccount',
+          [
+            ['employeeId', 'eq', account.employeeId],
+            ['isPrimary', 'eq', true],
+            ['id', 'ne', id],
+          ],
+          { isPrimary: false },
+        );
       }
-      const updated = await tx.employeeBankAccount.update({
-        where: { id },
-        data: {
+      const updated = await tx.update('EmployeeBankAccount', id, {
           bankName: dto.bankName,
           branchName: dto.branchName,
           accountName: dto.accountName,
@@ -1609,12 +1688,10 @@ export class EmployeesService {
           verificationNote: dto.verificationNote,
           notes: dto.notes,
           updatedById: actorId ?? null,
-        },
       });
 
       // G-19: bank account patched → audit row with old/new JSON.
-      await tx.employmentHistory.createMany({
-        data: [
+      await tx.createMany('EmploymentHistory', [
           {
             employeeId: account.employeeId,
             field: 'bankAccount' as EmploymentHistoryField,
@@ -1623,35 +1700,37 @@ export class EmployeesService {
             effectiveFrom: new Date(),
             changedById: actorId ?? null,
           },
-        ],
-      });
+        ]);
 
       return updated;
     });
   }
 
   async setPrimaryBankAccount(id: string, actorId?: string) {
-    const account = await this.prisma.employeeBankAccount.findFirst({
-      where: { id },
-    });
+    const pinned = this.pinned();
+    const account = await pinned.repository.one(
+      pinned.tenantId,
+      'EmployeeBankAccount',
+      [['id', 'eq', id]],
+    );
     if (!account) throw new NotFoundException('Bank account not found');
 
-    return this.prisma.$transaction(async (tx) => {
-      await tx.employeeBankAccount.updateMany({
-        where: {
-          employeeId: account.employeeId,
-          isPrimary: true,
-          NOT: { id },
-        },
-        data: { isPrimary: false },
-      });
-      const updated = await tx.employeeBankAccount.update({
-        where: { id },
-        data: { isPrimary: true, updatedById: actorId ?? null },
+    return pinned.repository.write(pinned.tenantId, async (tx) => {
+      await tx.updateMany(
+        'EmployeeBankAccount',
+        [
+          ['employeeId', 'eq', account.employeeId],
+          ['isPrimary', 'eq', true],
+          ['id', 'ne', id],
+        ],
+        { isPrimary: false },
+      );
+      const updated = await tx.update('EmployeeBankAccount', id, {
+        isPrimary: true,
+        updatedById: actorId ?? null,
       });
 
-      await tx.employmentHistory.createMany({
-        data: [
+      await tx.createMany('EmploymentHistory', [
           {
             employeeId: account.employeeId,
             field: 'bankAccount' as EmploymentHistoryField,
@@ -1660,22 +1739,24 @@ export class EmployeesService {
             effectiveFrom: new Date(),
             changedById: actorId ?? null,
           },
-        ],
-      });
+        ]);
 
       return updated;
     });
   }
 
   async deleteBankAccount(id: string, actorId?: string) {
-    const account = await this.prisma.employeeBankAccount.findFirst({
-      where: { id },
-    });
+    const pinned = this.pinned();
+    const account = await pinned.repository.one(
+      pinned.tenantId,
+      'EmployeeBankAccount',
+      [['id', 'eq', id]],
+    );
     if (!account) throw new NotFoundException('Bank account not found');
-    return this.prisma.$transaction(async (tx) => {
-      const deleted = await tx.employeeBankAccount.delete({ where: { id } });
-      await tx.employmentHistory.createMany({
-        data: [
+    return pinned.repository.write(pinned.tenantId, async (tx) => {
+      const deleted = await tx.one('EmployeeBankAccount', [['id', 'eq', id]]);
+      await tx.delete('EmployeeBankAccount', id);
+      await tx.createMany('EmploymentHistory', [
           {
             employeeId: account.employeeId,
             field: 'bankAccount' as EmploymentHistoryField,
@@ -1684,8 +1765,7 @@ export class EmployeesService {
             effectiveFrom: new Date(),
             changedById: actorId ?? null,
           },
-        ],
-      });
+        ]);
       return deleted;
     });
   }

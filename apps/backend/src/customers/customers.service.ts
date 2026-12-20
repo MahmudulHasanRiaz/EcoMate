@@ -27,6 +27,10 @@ import {
   CustomersOrderMoneySummaryDrizzleRepository,
   selectCustomersOrderMoneySummary,
 } from './customers-order-money-summary-drizzle.repository';
+import {
+  CustomersPinnedDrizzleRepository,
+  customersPinned,
+} from './customers-pinned-drizzle.repository';
 
 @Injectable()
 export class CustomersService {
@@ -61,6 +65,15 @@ export class CustomersService {
     this.drizzleMoneySummary = database
       ? new CustomersOrderMoneySummaryDrizzleRepository(database)
       : undefined;
+    this.pinnedRepo = database
+      ? new CustomersPinnedDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly pinnedRepo?: CustomersPinnedDrizzleRepository;
+
+  private pinned() {
+    return customersPinned(this.pinnedRepo);
   }
 
   /**
@@ -478,7 +491,7 @@ export class CustomersService {
         );
       }
     }
-    const client = tx ?? this.prisma;
+    const client = tx;
     const linked: string[] = [];
     for (const phone of normalized) {
       const existing = await client.customerPhone.findFirst({
@@ -510,17 +523,29 @@ export class CustomersService {
     const parts = (await drizzle.repository.linkedPhoneParts(drizzle.tenantId, customerProfileId));
     const [profile, rows] = parts
       ? [{ phone: parts.profilePhone }, parts.rows] as const
-      : await Promise.all([
-          this.prisma.customerProfile.findFirst({
-            where: { id: customerProfileId },
-            select: { phone: true },
-          }),
-          this.prisma.customerPhone.findMany({
-            where: { customerProfileId },
-            orderBy: [{ source: 'asc' }, { createdAt: 'asc' }],
-            select: { phone: true, source: true },
-          }),
-        ]);
+      : await (async () => {
+          const pinned = this.pinned();
+          return Promise.all([
+            pinned.repository.one(
+              pinned.tenantId,
+              'CustomerProfile',
+              [['id', 'eq', customerProfileId]],
+              { select: ['phone'] },
+            ),
+            pinned.repository.many(
+              pinned.tenantId,
+              'CustomerPhone',
+              [['customerProfileId', 'eq', customerProfileId]],
+              {
+                orderBy: [
+                  ['source', 'asc'],
+                  ['createdAt', 'asc'],
+                ],
+                select: ['phone', 'source'],
+              },
+            ),
+          ]);
+        })();
     const seen = new Set<string>();
     const out: Array<{ phone: string; source: string; isPrimary: boolean }> = [];
     if (profile?.phone && normalizePhone(profile.phone)) {
@@ -594,18 +619,23 @@ export class CustomersService {
 
     // Typing ANY linked number (primary or secondary) resolves the same
     // customer: the link table is checked before the primary column.
+    const pinned = this.pinned();
     const linked = await this.resolveCustomerIdByPhones([normalized]);
     if (linked.customerId && !linked.conflicted) {
-      const owner = await this.prisma.customerProfile.findFirst({
-        where: { id: linked.customerId },
-        select: { id: true, email: true, phone: true },
-      });
+      const owner = await pinned.repository.one(
+        pinned.tenantId,
+        'CustomerProfile',
+        [['id', 'eq', linked.customerId]],
+        { select: ['id', 'email', 'phone'] },
+      );
       if (owner) {
         if (email && this.isSyntheticEmail(owner.email, owner.phone)) {
-          await this.prisma.customerProfile.update({
-            where: { id: owner.id },
-            data: { email },
-          });
+          await pinned.repository.update(
+            pinned.tenantId,
+            'CustomerProfile',
+            owner.id,
+            { email },
+          );
         }
         // Backfill the primary link row for profiles predating CustomerPhone.
         await this.linkPhones(owner.id, [owner.phone], 'primary').catch(() => undefined);
@@ -614,9 +644,11 @@ export class CustomersService {
     }
 
     // First, check if a CustomerProfile exists for this phone
-    const existingProfile = await this.prisma.customerProfile.findFirst({
-      where: { phone: normalized },
-    });
+    const existingProfile = await pinned.repository.one(
+      pinned.tenantId,
+      'CustomerProfile',
+      [['phone', 'eq', normalized]],
+    );
 
     if (existingProfile) {      // OWNERSHIP: an existing customer's canonical identity is NEVER rewritten
       // by a repeat checkout. This function's job is find-or-create, nothing
@@ -633,10 +665,12 @@ export class CustomersService {
       // destructive overwrite. A REAL existing email is never replaced by an
       // order — that stays an explicit profile-edit decision.
       if (email && this.isSyntheticEmail(existingProfile.email, existingProfile.phone)) {
-        await this.prisma.customerProfile.update({
-          where: { id: existingProfile.id },
-          data: { email },
-        });
+        await pinned.repository.update(
+          pinned.tenantId,
+          'CustomerProfile',
+          existingProfile.id,
+          { email },
+        );
       }
       await this.linkPhones(existingProfile.id, [existingProfile.phone], 'primary').catch(() => undefined);
       return { id: existingProfile.id };
@@ -645,18 +679,22 @@ export class CustomersService {
     // Check UserProfile by phone (legacy). A STAFF profile matching
     // this phone is NOT the customer — fall through to creating a
     // customer-owned profile (the old role filter did the same).
-    const existingUser = await this.prisma.userProfile.findFirst({
-      where: { phoneNumber: normalized },
-    });
+    const existingUser = await pinned.repository.one(
+      pinned.tenantId,
+      'UserProfile',
+      [['phoneNumber', 'eq', normalized]],
+    );
 
     if (existingUser && !(await this.isOrgMember(existingUser.betterAuthUserId))) {
       // Same rule as above: a legacy UserProfile keeps its own name/email.
       // Only the missing CustomerProfile is created.
-      await this.prisma.customerProfile.upsert({
-        where: { id: existingUser.id },
-        create: { id: existingUser.id, phone: normalized, name, ...(email ? { email } : {}) },
-        update: { phone: normalized },
-      });
+      await pinned.repository.upsert(
+        pinned.tenantId,
+        'CustomerProfile',
+        ['id'],
+        { id: existingUser.id, phone: normalized, name, ...(email ? { email } : {}) },
+        { phone: normalized },
+      );
       await this.linkPhones(existingUser.id, [normalized], 'primary').catch(() => undefined);
       return { id: existingUser.id };
     }
@@ -670,28 +708,24 @@ export class CustomersService {
     // the order path).
     void clientIp;
 
-    const user = await this.prisma.userProfile.create({
-      data: {
-        firstName,
-        lastName,
-        username: `cust_${phoneKey}`,
-        email: email || `cust_${phoneKey}@${domain}`,
-        phoneNumber: normalized,
-      },
+    const user = await pinned.repository.create(pinned.tenantId, 'UserProfile', {
+      firstName,
+      lastName,
+      username: `cust_${phoneKey}`,
+      email: email || `cust_${phoneKey}@${domain}`,
+      phoneNumber: normalized,
     });
 
-    await this.prisma.userSettings.create({
-      data: { userId: user.id },
+    await pinned.repository.create(pinned.tenantId, 'UserSettings', {
+      userId: user.id,
     });
 
     // Create CustomerProfile with same id
-    await this.prisma.customerProfile.create({
-      data: {
-        id: user.id,
-        phone: normalized,
-        name,
-        ...(email ? { email } : {}),
-      },
+    await pinned.repository.create(pinned.tenantId, 'CustomerProfile', {
+      id: user.id,
+      phone: normalized,
+      name,
+      ...(email ? { email } : {}),
     });
     await this.linkPhones(user.id, [normalized], 'primary').catch(() => undefined);
 

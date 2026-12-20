@@ -1,7 +1,6 @@
 import {
   getTenantContext,
   requireTenantId,
-  tenantCompound,
 } from '../tenancy/tenant-context';
 import { ModuleRef } from '@nestjs/core';
 import { notifyBridgeConfigChanged } from '../stores/bridge-notify';
@@ -85,6 +84,10 @@ import {
   SystemSettingsTrackingDestinationSecretDrizzleRepository,
   systemSettingsDrizzleTrackingDestinationSecret,
 } from './system-settings-tracking-destination-secret-drizzle.repository';
+import {
+  SystemSettingsPinnedDrizzleRepository,
+  systemSettingsPinned,
+} from './system-settings-pinned-drizzle.repository';
 
 interface HeroSlide {
   image: string;
@@ -426,6 +429,15 @@ export class SystemSettingsController {
     this.drizzleTrackingDestinationSecretRepo = database
       ? new SystemSettingsTrackingDestinationSecretDrizzleRepository(database)
       : undefined;
+    this.pinnedRepo = database
+      ? new SystemSettingsPinnedDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly pinnedRepo?: SystemSettingsPinnedDrizzleRepository;
+
+  private pinned() {
+    return systemSettingsPinned(this.pinnedRepo);
   }
 
   private readonly drizzleReads?: SystemSettingsDrizzleRepository;
@@ -1173,9 +1185,12 @@ export class SystemSettingsController {
         allPages = (
           drizzle
             ? await drizzle.repository.footerPages(drizzle.tenantId)
-            : await this.prisma.cmsPage.findMany({
-                select: pageSelect,
-              })
+            : await this.pinned().repository.many(
+                this.pinned().tenantId,
+                'CmsPage',
+                [],
+                { select: Object.keys(pageSelect) },
+              )
         ) as FooterPageRef[];
       } catch {
         // Footer must never take the whole storefront config down.
@@ -1189,11 +1204,14 @@ export class SystemSettingsController {
         // a failed write still serves the migrated footer this request.
         try {
           const nextMenu = { ...menuConfig, footer: migrated };
-          await this.prisma.systemSetting.upsert({
-            where: { tenantId_key: tenantCompound({ key: 'menu_config' }) },
-            create: { key: 'menu_config', value: JSON.stringify(nextMenu) },
-            update: { value: JSON.stringify(nextMenu) },
-          });
+          const pinned = this.pinned();
+          await pinned.repository.upsert(
+            pinned.tenantId,
+            'SystemSetting',
+            ['tenantId', 'key'],
+            { key: 'menu_config', value: JSON.stringify(nextMenu) },
+            { value: JSON.stringify(nextMenu) },
+          );
         } catch {
           /* serve migrated config without persisting */
         }
@@ -1221,10 +1239,12 @@ export class SystemSettingsController {
                       drizzle.tenantId,
                       pageIds,
                     )
-                  : this.prisma.cmsPage.findMany({
-                      where: { id: { in: pageIds } },
-                      select: pageSelect,
-                    })) as Promise<FooterPageRef[]>,
+                  : this.pinned().repository.many(
+                      this.pinned().tenantId,
+                      'CmsPage',
+                      [['id', 'in', pageIds]],
+                      { select: Object.keys(pageSelect) },
+                    )) as Promise<FooterPageRef[]>,
             )
           : Promise.resolve([] as FooterPageRef[]),
       categoryIds.length
@@ -1234,30 +1254,24 @@ export class SystemSettingsController {
                   drizzle.tenantId,
                   categoryIds,
                 )
-              : this.prisma.category.findMany({
-                  where: { id: { in: categoryIds } },
-                  select: {
-                    id: true,
-                    name: true,
-                    slug: true,
-                    isActive: true,
-                  },
-                }),
+              : this.pinned().repository.many(
+                  this.pinned().tenantId,
+                  'Category',
+                  [['id', 'in', categoryIds]],
+                  { select: ['id', 'name', 'slug', 'isActive'] },
+                ),
           )
         : Promise.resolve([] as FooterEntityRef[]),
       brandIds.length
         ? safe(() =>
             drizzle
               ? drizzle.repository.footerBrandsByIds(drizzle.tenantId, brandIds)
-              : this.prisma.brand.findMany({
-                  where: { id: { in: brandIds } },
-                  select: {
-                    id: true,
-                    name: true,
-                    slug: true,
-                    isActive: true,
-                  },
-                }),
+              : this.pinned().repository.many(
+                  this.pinned().tenantId,
+                  'Brand',
+                  [['id', 'in', brandIds]],
+                  { select: ['id', 'name', 'slug', 'isActive'] },
+                ),
           )
         : Promise.resolve([] as FooterEntityRef[]),
     ]);
@@ -1311,7 +1325,12 @@ export class SystemSettingsController {
       // data. The settings dump itself stays Prisma: it reads
       // secret values (tracking access token) internally.
       const drizzle = this.drizzleRead();
-      const settings = await this.prisma.systemSetting.findMany();
+      const pinned = this.pinned();
+      const settings = await pinned.repository.many(
+        pinned.tenantId,
+        'SystemSetting',
+        [],
+      );
       const map: Record<string, string> = {};
       for (const s of settings) map[s.key] = s.value;
 
@@ -1868,9 +1887,12 @@ export class SystemSettingsController {
     const keepStoredSecret =
       (value === '' || value === '********') && isSecretSettingKey(key);
     if (keepStoredSecret && !secretWrite) {
-      const stored = await this.prisma.systemSetting.findFirst({
-        where: { key },
-      });
+      const pinned = this.pinned();
+      const stored = await pinned.repository.one(
+        pinned.tenantId,
+        'SystemSetting',
+        [['key', 'eq', key]],
+      );
       if (stored?.value) value = stored.value;
     }
 
@@ -1915,9 +1937,12 @@ export class SystemSettingsController {
         if (trackingDestinationSecret) {
           trackingDestinationParsed = parsed;
         } else {
-          const stored = await this.prisma.systemSetting.findFirst({
-            where: { key },
-          });
+          const pinned = this.pinned();
+          const stored = await pinned.repository.one(
+            pinned.tenantId,
+            'SystemSetting',
+            [['key', 'eq', key]],
+          );
           const storedDestinations = stored?.value
             ? resolveMetaDestinations(stored.value, null, null)
             : [];
@@ -2025,13 +2050,18 @@ export class SystemSettingsController {
     // with the same parseCanonicalDomain() that validates saves (so an
     // invalid/legacy stored value counts as not saved).
     if (key === 'search_engine_indexing' && value === 'true') {
-      const stored = await this.prisma.systemSetting.findFirst({
-        where: { key: 'search_engine_indexing' },
-      });
+      const pinned = this.pinned();
+      const stored = await pinned.repository.one(
+        pinned.tenantId,
+        'SystemSetting',
+        [['key', 'eq', 'search_engine_indexing']],
+      );
       if (stored?.value === 'false') {
-        const savedDomain = await this.prisma.systemSetting.findFirst({
-          where: { key: 'canonical_domain' },
-        });
+        const savedDomain = await pinned.repository.one(
+          pinned.tenantId,
+          'SystemSetting',
+          [['key', 'eq', 'canonical_domain']],
+        );
         const parsed = parseCanonicalDomain(savedDomain?.value || '');
         const tenantId = getTenantContext()?.tenantId;
         const mainHost = tenantId
@@ -2073,24 +2103,22 @@ export class SystemSettingsController {
         const { pageIds, categoryIds, brandIds } = footerRefIds(
           validated.value,
         );
+        const pinned = this.pinned();
         const [pages, categories, brands] = await Promise.all([
           pageIds.length
-            ? this.prisma.cmsPage.findMany({
-                where: { id: { in: pageIds } },
-                select: { id: true },
-              })
+            ? pinned.repository.many(pinned.tenantId, 'CmsPage', [
+                ['id', 'in', pageIds],
+              ], { select: ['id'] })
             : Promise.resolve([]),
           categoryIds.length
-            ? this.prisma.category.findMany({
-                where: { id: { in: categoryIds } },
-                select: { id: true },
-              })
+            ? pinned.repository.many(pinned.tenantId, 'Category', [
+                ['id', 'in', categoryIds],
+              ], { select: ['id'] })
             : Promise.resolve([]),
           brandIds.length
-            ? this.prisma.brand.findMany({
-                where: { id: { in: brandIds } },
-                select: { id: true },
-              })
+            ? pinned.repository.many(pinned.tenantId, 'Brand', [
+                ['id', 'in', brandIds],
+              ], { select: ['id'] })
             : Promise.resolve([]),
         ]);
         const broken = findBrokenFooterItems(validated.value, {
@@ -2184,11 +2212,14 @@ export class SystemSettingsController {
         value,
       );
     } else {
-      await this.prisma.systemSetting.upsert({
-        where: { tenantId_key: tenantCompound({ key }) },
-        create: { key, value },
-        update: { value },
-      });
+      const pinned = this.pinned();
+      await pinned.repository.upsert(
+        pinned.tenantId,
+        'SystemSetting',
+        ['tenantId', 'key'],
+        { key, value },
+        { value },
+      );
     }
     await this.cache.delete(this.storefrontConfigCacheKey());
     if (key === 'canonical_domain' || key === 'menu_config') {
@@ -2284,9 +2315,12 @@ export class SystemSettingsController {
       'smtp_from_email',
       'smtp_from_name',
     ];
-    const settings = await this.prisma.systemSetting.findMany({
-      where: { key: { in: keys } },
-    });
+    const pinned = this.pinned();
+    const settings = await pinned.repository.many(
+      pinned.tenantId,
+      'SystemSetting',
+      [['key', 'in', keys]],
+    );
     const map: Record<string, string> = {};
     for (const s of settings) map[s.key] = s.value;
 

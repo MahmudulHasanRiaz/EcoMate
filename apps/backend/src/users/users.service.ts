@@ -25,6 +25,10 @@ import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { UsersDrizzleRepository } from './users-drizzle.repository';
+import {
+  UsersPinnedDrizzleRepository,
+  usersPinned,
+} from './users-pinned-drizzle.repository';
 
 function emptyHandover() {
   return {
@@ -70,9 +74,17 @@ export class UsersService {
     this.drizzleReads = database
       ? new UsersDrizzleRepository(database)
       : undefined;
+    this.pinnedRepo = database
+      ? new UsersPinnedDrizzleRepository(database)
+      : undefined;
   }
 
   private readonly drizzleReads?: UsersDrizzleRepository;
+  private readonly pinnedRepo?: UsersPinnedDrizzleRepository;
+
+  private pinned() {
+    return usersPinned(this.pinnedRepo);
+  }
 
   /** 'users.reads' selection; null = Prisma path (tags pattern). */
   private drizzleRead(): {
@@ -294,11 +306,19 @@ export class UsersService {
   }
 
   async create(dto: CreateUserDto) {
-    const existingUser = await this.prisma.userProfile.findFirst({
-      where: {
-        OR: [{ email: dto.email }, { username: dto.username }],
-      },
-    });
+    const pinned = this.pinned();
+    const existingUser = await pinned.repository.one(
+      pinned.tenantId,
+      'UserProfile',
+      [
+        {
+          or: [
+            ['email', 'eq', dto.email],
+            ['username', 'eq', dto.username],
+          ],
+        },
+      ],
+    );
 
     if (existingUser) {
       throw new ConflictException(
@@ -344,9 +364,10 @@ export class UsersService {
     }
 
     try {
-      return await this.prisma.$transaction(async (tx) => {
-        const user = await tx.userProfile.create({
-          data: {
+      return await pinned.repository.write(pinned.tenantId, async (ops) => {
+        const user = await ops.create(
+          'UserProfile',
+          {
             firstName: dto.firstName,
             lastName: dto.lastName,
             username: dto.username,
@@ -355,23 +376,23 @@ export class UsersService {
             betterAuthUserId: centralUserId,
             moduleAccess,
           },
-          select: {
-            id: true,
-            firstName: true,
-            lastName: true,
-            username: true,
-            email: true,
-            phoneNumber: true,
-            status: true,
-            moduleAccess: true,
-            createdAt: true,
-            updatedAt: true,
+          {
+            select: [
+              'id',
+              'firstName',
+              'lastName',
+              'username',
+              'email',
+              'phoneNumber',
+              'status',
+              'moduleAccess',
+              'createdAt',
+              'updatedAt',
+            ],
           },
-        });
+        );
 
-        await tx.userSettings.create({
-          data: { userId: user.id },
-        });
+        await ops.create('UserSettings', { userId: user.id });
 
         // The role in the response is the membership just granted
         // (dto.role), not a stored column.
@@ -393,27 +414,34 @@ export class UsersService {
   }
 
   async update(id: string, dto: UpdateUserDto) {
-    const existingUser = await this.prisma.userProfile.findFirst({
-      where: { id },
-    });
+    const pinned = this.pinned();
+    const existingUser = await pinned.repository.one(
+      pinned.tenantId,
+      'UserProfile',
+      [['id', 'eq', id]],
+    );
 
     if (!existingUser) {
       throw new NotFoundException('User not found');
     }
 
     if (dto.email && dto.email !== existingUser.email) {
-      const emailTaken = await this.prisma.userProfile.findFirst({
-        where: { email: dto.email },
-      });
+      const emailTaken = await pinned.repository.one(
+        pinned.tenantId,
+        'UserProfile',
+        [['email', 'eq', dto.email]],
+      );
       if (emailTaken) {
         throw new ConflictException('Email already in use');
       }
     }
 
     if (dto.username && dto.username !== existingUser.username) {
-      const usernameTaken = await this.prisma.userProfile.findFirst({
-        where: { username: dto.username },
-      });
+      const usernameTaken = await pinned.repository.one(
+        pinned.tenantId,
+        'UserProfile',
+        [['username', 'eq', dto.username]],
+      );
       if (usernameTaken) {
         throw new ConflictException('Username already in use');
       }
@@ -462,22 +490,26 @@ export class UsersService {
       data.moduleAccess = [];
     }
 
-    const updated = await this.prisma.userProfile.update({
-      where: { id },
+    const updated = await pinned.repository.update(
+      pinned.tenantId,
+      'UserProfile',
+      id,
       data,
-      select: {
-        id: true,
-        firstName: true,
-        lastName: true,
-        username: true,
-        email: true,
-        phoneNumber: true,
-        status: true,
-        moduleAccess: true,
-        createdAt: true,
-        updatedAt: true,
+      {
+        select: [
+          'id',
+          'firstName',
+          'lastName',
+          'username',
+          'email',
+          'phoneNumber',
+          'status',
+          'moduleAccess',
+          'createdAt',
+          'updatedAt',
+        ],
       },
-    });
+    );
 
     // Sync to the central service (the only user record now).
     // Warn-and-swallow (H13): the tenant row is saved. No password
@@ -541,11 +573,14 @@ export class UsersService {
     id: string,
     actor?: { userId?: string; role?: string },
   ) {
-    const user = await this.prisma.userProfile.findFirst({ where: { id } });
+    const pinned = this.pinned();
+    const user = await pinned.repository.one(pinned.tenantId, 'UserProfile', [
+      ['id', 'eq', id],
+    ]);
     if (!user) {
       throw new NotFoundException('User not found');
     }
-    const role = await this.resolveRoleForProfile(user);
+    const role = await this.resolveRoleForProfile(user as any);
     if (role === 'customer') {
       throw new BadRequestException(
         'Customers are not staff and cannot be deactivated here',
@@ -566,9 +601,14 @@ export class UsersService {
       const ownerIds = [...memberRoles.entries()]
         .filter(([, orgRole]) => mapOrgRoleToUserRole(orgRole) === 'superadmin')
         .map(([centralId]) => centralId);
-      const activeOwners = await this.prisma.userProfile.count({
-        where: { betterAuthUserId: { in: ownerIds }, status: 'active' },
-      });
+      const activeOwners = await pinned.repository.count(
+        pinned.tenantId,
+        'UserProfile',
+        [
+          ['betterAuthUserId', 'in', ownerIds],
+          ['status', 'eq', 'active'],
+        ],
+      );
       if (user.status === 'active' && activeOwners <= 1) {
         throw new BadRequestException(
           'The last active owner cannot be deactivated',
@@ -579,41 +619,52 @@ export class UsersService {
       return { ...this.publicUser(user, role), handover: emptyHandover() };
     }
 
-    const openPosSessions = await this.prisma.posSession.count({
-      where: { cashierId: id, status: 'open' },
-    });
+    const openPosSessions = await pinned.repository.count(
+      pinned.tenantId,
+      'PosSession',
+      [
+        ['cashierId', 'eq', id],
+        ['status', 'eq', 'open'],
+      ],
+    );
     if (openPosSessions > 0) {
       throw new ConflictException(
         'This user has an open POS session. Close the POS session and count the cash before deactivating.',
       );
     }
 
-    const handover = await this.prisma.$transaction(async (tx) => {
-      const packingLocks = await tx.packingLock.deleteMany({
-        where: { packerId: id },
-      });
-      const editLocks = await tx.orderEditLock.deleteMany({
-        where: { userId: id },
-      });
-      const orders = await tx.order.updateMany({
-        where: { assignedToId: id, status: { isFinal: false } },
-        data: { assignedToId: null, assignedAt: null },
-      });
-      await tx.userProfile.update({
-        where: { id },
-        data: { status: 'inactive' },
-      });
-      return {
-        packingLocksReleased: packingLocks.count,
-        editLocksReleased: editLocks.count,
-        ordersUnassigned: orders.count,
-      };
-    });
+    const handover = await pinned.repository.write(
+      pinned.tenantId,
+      async (ops) => {
+        const packingLocksReleased = await ops.deleteMany('PackingLock', [
+          ['packerId', 'eq', id],
+        ]);
+        const editLocksReleased = await ops.deleteMany('OrderEditLock', [
+          ['userId', 'eq', id],
+        ]);
+        const orderRows = await ops.query(
+          'UPDATE "Order" o SET "assignedToId" = NULL, "assignedAt" = NULL, ' +
+            '"updatedAt" = (now() AT TIME ZONE \'UTC\') ' +
+            'FROM "OrderStatus" st WHERE st.id = o."statusId" ' +
+            'AND st.tenant_id = $1 AND o.tenant_id = $1 ' +
+            'AND o."assignedToId" = $2 AND st."isFinal" = false RETURNING o.id',
+          [pinned.tenantId, id],
+        );
+        await ops.update('UserProfile', id, { status: 'inactive' });
+        return {
+          packingLocksReleased,
+          editLocksReleased,
+          ordersUnassigned: orderRows.length,
+        };
+      },
+    );
 
-    await this.revokeStoreAccess(user);
-    const updated = await this.prisma.userProfile.findFirst({
-      where: { id },
-    });
+    await this.revokeStoreAccess(user as any);
+    const updated = await pinned.repository.one(
+      pinned.tenantId,
+      'UserProfile',
+      [['id', 'eq', id]],
+    );
     return { ...this.publicUser(updated ?? user, role), handover };
   }
 
@@ -632,12 +683,15 @@ export class UsersService {
    * role the reactivation fails closed with a clear error.
    */
   async reactivate(id: string, role?: UserRole | null) {
-    const user = await this.prisma.userProfile.findFirst({ where: { id } });
+    const pinned = this.pinned();
+    const user = await pinned.repository.one(pinned.tenantId, 'UserProfile', [
+      ['id', 'eq', id],
+    ]);
     if (!user) {
       throw new NotFoundException('User not found');
     }
     if (user.status === 'active') {
-      return this.publicUser(user, role ?? (await this.resolveRoleForProfile(user)));
+      return this.publicUser(user, role ?? (await this.resolveRoleForProfile(user as any)));
     }
     if (user.status !== 'inactive') {
       throw new BadRequestException(
@@ -647,7 +701,7 @@ export class UsersService {
 
     let restoreRole: UserRole | null = role ?? null;
     if (!restoreRole && user.betterAuthUserId) {
-      restoreRole = await this.resolveRoleForProfile(user);
+      restoreRole = await this.resolveRoleForProfile(user as any);
     }
     if (!restoreRole || restoreRole === 'customer') {
       if (restoreRole === 'customer') {
@@ -674,10 +728,12 @@ export class UsersService {
       }
     }
 
-    const updated = await this.prisma.userProfile.update({
-      where: { id },
-      data: { status: 'active' },
-    });
+    const updated = await pinned.repository.update(
+      pinned.tenantId,
+      'UserProfile',
+      id,
+      { status: 'active' },
+    );
     return this.publicUser(updated, restoreRole);
   }
 
@@ -736,11 +792,14 @@ export class UsersService {
   }
 
   async remove(id: string) {
-    const user = await this.prisma.userProfile.findFirst({ where: { id } });
+    const pinned = this.pinned();
+    const user = await pinned.repository.one(pinned.tenantId, 'UserProfile', [
+      ['id', 'eq', id],
+    ]);
     if (!user) {
       throw new NotFoundException('User not found');
     }
-    const role = await this.resolveRoleForProfile(user);
+    const role = await this.resolveRoleForProfile(user as any);
     if (role !== 'customer') {
       // Staff rows back work history/audit — never hard-delete them.
       throw new BadRequestException(
@@ -761,15 +820,20 @@ export class UsersService {
       }
     }
 
-    await this.prisma.userProfile.delete({ where: { id } });
+    await pinned.repository.write(pinned.tenantId, (ops) =>
+      ops.delete('UserProfile', id),
+    );
     return { message: 'User deleted successfully' };
   }
 
   async bulkDelete(ids: string[]) {
-    const users = await this.prisma.userProfile.findMany({
-      where: { id: { in: ids } },
-      select: { id: true, betterAuthUserId: true },
-    });
+    const pinned = this.pinned();
+    const users = await pinned.repository.many(
+      pinned.tenantId,
+      'UserProfile',
+      [['id', 'in', ids]],
+      { select: ['id', 'betterAuthUserId'] },
+    );
     const memberRoles = await this.resolveMemberRoles();
     const isStaff = (u: { betterAuthUserId: string | null }) =>
       !!u.betterAuthUserId && memberRoles.has(u.betterAuthUserId);
@@ -794,10 +858,12 @@ export class UsersService {
       }
     }
 
-    const result = await this.prisma.userProfile.deleteMany({
-      where: { id: { in: ids } },
-    });
-    return { message: `${result.count} users deleted successfully` };
+    const count = await pinned.repository.deleteMany(
+      pinned.tenantId,
+      'UserProfile',
+      [['id', 'in', ids]],
+    );
+    return { message: `${count} users deleted successfully` };
   }
 
   async bulkUpdateStatus(

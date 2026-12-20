@@ -31,6 +31,10 @@ import {
   selectStockWrite,
 } from './stock-write-drizzle.repository';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import {
+  StockPinnedDrizzleRepository,
+  stockPinned,
+} from './stock-pinned-drizzle.repository';
 import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 
 export interface StockOperationParams {
@@ -108,6 +112,7 @@ export class StockService {
   private readonly logger = new Logger(StockService.name);
   private readonly drizzleReads?: StockDrizzleRepository;
   private readonly drizzleWrites?: StockWriteDrizzleRepository;
+  private readonly pinned?: StockPinnedDrizzleRepository;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -137,6 +142,9 @@ export class StockService {
       : undefined;
     this.drizzleWrites = database
       ? new StockWriteDrizzleRepository(database)
+      : undefined;
+    this.pinned = database
+      ? new StockPinnedDrizzleRepository(database)
       : undefined;
   }
 
@@ -192,11 +200,6 @@ export class StockService {
     } catch {
       // never propagate into the hot mutation path
     }
-  }
-
-  private client(tx?: Prisma.TransactionClient) {
-    if (tx) return tx;
-    return this.prisma;
   }
 
   private async expandComboItems(
@@ -1399,7 +1402,7 @@ export class StockService {
     variantId?: string,
     tx?: Prisma.TransactionClient,
   ) {
-    const client = tx ?? this.prisma;
+    const client = tx as Prisma.TransactionClient;
     if (variantId) {
       const v = await client.productVariant.findFirst({
         where: { id: variantId },
@@ -1671,7 +1674,7 @@ export class StockService {
         return res;
       }
     }
-    const client = params.tx || this.prisma;
+    const client = params.tx as Prisma.TransactionClient;
 
     let parent: any;
     if (params.comboComponentId) {
@@ -1742,7 +1745,7 @@ export class StockService {
         return;
       }
     }
-    const client = params.tx || this.prisma;
+    const client = params.tx as Prisma.TransactionClient;
 
     let parent: any;
     if (params.comboComponentId) {
@@ -1885,7 +1888,28 @@ export class StockService {
     // tx: inside an order transaction this must read on the tx
     // connection — the pool client cannot see the tx's own uncommitted
     // reservation and burns a second pool connection per line.
-    const client = tx ?? this.prisma;
+    if (!tx) {
+      const { repository, tenantId } = stockPinned(this.pinned);
+      return repository.read(tenantId, async (ops) => {
+        if (comboComponentId) {
+          const conds: Array<[string, string, unknown]> = [
+            ['orderId', 'eq', orderId],
+            ['status', 'in', ['ACTIVE', 'CONSUMED']],
+            ['componentId', 'eq', comboComponentId],
+          ];
+          if (cycleId) conds.push(['cycleId', 'eq', cycleId]);
+          return !!(await ops.one('ComboComponentPhysicalReservation', conds));
+        }
+        const conds: Array<[string, string, unknown]> = [
+          ['orderId', 'eq', orderId],
+          ['status', 'in', ['ACTIVE', 'CONSUMED']],
+        ];
+        if (orderItemId) conds.push(['orderItemId', 'eq', orderItemId]);
+        if (cycleId) conds.push(['cycleId', 'eq', cycleId]);
+        return !!(await ops.one('PhysicalReservation', conds));
+      });
+    }
+    const client = tx;
     if (comboComponentId) {
       const where: any = { orderId, status: { in: ['ACTIVE', 'CONSUMED'] } };
       where.componentId = comboComponentId;
@@ -1902,12 +1926,13 @@ export class StockService {
   }
 
   async hasExistingPhysicalRelease(referenceId: string): Promise<boolean> {
-    const existing = await this.prisma.physicalReservation.findFirst({
-      where: {
-        orderId: referenceId,
-        status: { in: ['RELEASED', 'CONSUMED'] },
-      },
-    });
+    const { repository, tenantId } = stockPinned(this.pinned);
+    const existing = await repository.read(tenantId, (ops) =>
+      ops.one('PhysicalReservation', [
+        ['orderId', 'eq', referenceId],
+        ['status', 'in', ['RELEASED', 'CONSUMED']],
+      ]),
+    );
     return !!existing;
   }
 
@@ -1928,7 +1953,7 @@ export class StockService {
       }
     }
     const lotNumber = `ADJ-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    await (params.tx ?? this.prisma).costingLot.create({
+    await (params.tx as Prisma.TransactionClient).costingLot.create({
       data: {
         productId: params.productId,
         variantId: params.variantId,
@@ -2030,13 +2055,7 @@ export class StockService {
       const where: any = { reservedQuantity: { gt: 0 } };
       if (warehouseId && warehouseId !== 'all') where.warehouseId = warehouseId;
       if (productId) where.productId = productId;
-      const phys = bundle
-        ? bundle.phys
-        : await this.prisma.physicalInventory.findMany({
-            where,
-            include: { product: { select: { id: true, name: true, sku: true, images: true } }, warehouse: true },
-            orderBy: { updatedAt: 'desc' },
-          });
+      const phys = bundle.phys;
 
       // Attach the order reference + "reserved since" date from the
       // reservation RECORDS. A PhysicalInventory row is an aggregate — it
@@ -2047,28 +2066,13 @@ export class StockService {
       const reservationWhere: any = { status: 'ACTIVE' };
       if (warehouseId && warehouseId !== 'all') reservationWhere.warehouseId = warehouseId;
       if (productId) reservationWhere.productId = productId;
-      const [itemReservations, comboReservations] = bundle
-        ? [bundle.itemReservations, bundle.comboReservations]
-        : await Promise.all([
-            this.prisma.physicalReservation.findMany({
-              where: reservationWhere,
-              orderBy: { createdAt: 'asc' },
-            }),
-            this.prisma.comboComponentPhysicalReservation.findMany({
-              where: reservationWhere,
-              orderBy: { createdAt: 'asc' },
-            }),
-          ]);
+      const [itemReservations, comboReservations] = [
+        bundle.itemReservations,
+        bundle.comboReservations,
+      ];
       const allReservations = [...itemReservations, ...comboReservations];
       const reservationOrderIds = [...new Set(allReservations.map((r) => r.orderId))];
-      const reservationOrders = bundle
-        ? bundle.reservationOrders
-        : reservationOrderIds.length
-          ? await this.prisma.order.findMany({
-              where: { id: { in: reservationOrderIds } },
-              select: { id: true, displayId: true },
-            })
-          : [];
+      const reservationOrders = bundle.reservationOrders;
       const displayIdByOrderId = new Map(
         reservationOrders.map((o) => [o.id, o.displayId]),
       );
@@ -2129,53 +2133,23 @@ export class StockService {
         managedStockDeducted: false,
       };
       if (productId) orderItemWhere.productId = productId;
-      const managedItems = bundle
-        ? bundle.managedItems
-        : await this.prisma.orderItem.findMany({
-        where: orderItemWhere,
-        include: {
-          product: { select: { id: true, name: true, sku: true, images: true } },
-          variant: { select: { id: true, sku: true, managedStockQuantity: true, reservedStock: true } },
-          order: { select: { id: true, displayId: true, updatedAt: true } },
-          },
-        });
+      const managedItems = bundle.managedItems;
 
       const comboCompWhere: any = {
         managedStockReserved: true,
         managedStockDeducted: false,
       };
       if (productId) comboCompWhere.productId = productId;
-      const managedComboComps = bundle
-        ? bundle.managedComboComps
-        : await this.prisma.orderItemComboComponent.findMany({
-        where: comboCompWhere,
-        include: {
-          orderItem: { include: { order: { select: { id: true, displayId: true, updatedAt: true } } } },
-          },
-        });
+      const managedComboComps = bundle.managedComboComps;
 
       // Load products for combo components manually
       const compProductIds = [...new Set(managedComboComps.map(c => c.productId))] as string[];
-      const compProducts = bundle
-        ? bundle.compProducts
-        : compProductIds.length
-          ? await this.prisma.product.findMany({
-            where: { id: { in: compProductIds } },
-              select: { id: true, name: true, sku: true, images: true, managedStockQuantity: true },
-            })
-          : [];
+      const compProducts = bundle.compProducts;
       const productMap = new Map((compProducts as Array<{id:string;name:string;sku:string;images:unknown;managedStockQuantity:number}>).map(p => [p.id, p]));
 
       // Load variants for combo components manually
       const compVariantIds = [...new Set(managedComboComps.map(c => c.variantId).filter(Boolean))] as string[];
-      const compVariants = bundle
-        ? bundle.compVariants
-        : compVariantIds.length
-          ? await this.prisma.productVariant.findMany({
-            where: { id: { in: compVariantIds } },
-              select: { id: true, sku: true, managedStockQuantity: true, reservedStock: true },
-            })
-          : [];
+      const compVariants = bundle.compVariants;
       const variantMap = new Map((compVariants as Array<{id:string;sku:string;managedStockQuantity:number;reservedStock:number}>).map(v => [v.id, v]));
 
       const formattedManaged = managedItems.map((item) => {
@@ -2258,30 +2232,8 @@ export class StockService {
   async getTotalValuation() {
     const drizzle = this.drizzleRead();
     const valuationData = (await drizzle.repository.totalValuationData(drizzle.tenantId));
-    const products = valuationData
-      ? valuationData.products
-      : await this.prisma.product.findMany({
-      where: { availabilityMode: 'MANAGED_STOCK' },
-      select: {
-        id: true,
-        name: true,
-        managedStockQuantity: true,
-        basePrice: true,
-          salePrice: true,
-        },
-      });
-    const variants = valuationData
-      ? valuationData.variants
-      : await this.prisma.productVariant.findMany({
-      where: { product: { availabilityMode: 'MANAGED_STOCK' } },
-      select: {
-        id: true,
-        productId: true,
-        managedStockQuantity: true,
-        price: true,
-          sku: true,
-        },
-      });
+    const products = valuationData.products;
+    const variants = valuationData.variants;
 
     let totalValue = 0;
     let totalStock = 0;

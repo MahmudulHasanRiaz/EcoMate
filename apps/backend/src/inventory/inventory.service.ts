@@ -22,6 +22,11 @@ import { InventoryDrizzleRepository } from './inventory-drizzle.repository';
 import { InventoryWriteDrizzleRepository } from './inventory-write-drizzle.repository';
 import { StockCostingShortfallError } from '../stock/stock-write-drizzle.repository';
 import { TenantEventsService } from '../realtime/tenant-events.service';
+import {
+  InventoryPinnedDrizzleRepository,
+  inventoryPinned,
+  type PinnedOps,
+} from './inventory-pinned-drizzle.repository';
 import { publishTenantTopics } from '../realtime/publish-tenant-topic';
 
 /**
@@ -97,10 +102,80 @@ export class InventoryService {
     this.drizzleWrites = database
       ? new InventoryWriteDrizzleRepository(database)
       : undefined;
+    this.pinnedRepo = database
+      ? new InventoryPinnedDrizzleRepository(database)
+      : undefined;
   }
 
   private readonly drizzleReads?: InventoryDrizzleRepository;
   private readonly drizzleWrites?: InventoryWriteDrizzleRepository;
+  private readonly pinnedRepo?: InventoryPinnedDrizzleRepository;
+
+  private pinned() {
+    return inventoryPinned(this.pinnedRepo);
+  }
+
+  /** Variants (+ attribute values) for a page of products, batched. */
+  private async variantsForProducts(
+    ops: PinnedOps,
+    productIds: string[],
+    opts: {
+      select: string[];
+      activeOnly?: boolean;
+      orderBy?: ReadonlyArray<readonly [string, 'asc' | 'desc']>;
+      withAttributeName?: boolean;
+    },
+  ): Promise<Map<string, any[]>> {
+    const byProduct = new Map<string, any[]>();
+    if (productIds.length === 0) return byProduct;
+    const conds: any[] = [['productId', 'in', productIds]];
+    if (opts.activeOnly) conds.push(['isActive', 'ne', false]);
+    const variants = await ops.many('ProductVariant', conds, {
+      select: [...new Set(['id', 'productId', ...opts.select])],
+      orderBy: opts.orderBy,
+    });
+    const variantIds = variants.map((v) => v.id);
+    const attrRows = variantIds.length
+      ? await ops.query(
+          'SELECT pvav."variantId" AS "variantId", av.value AS value' +
+            (opts.withAttributeName
+              ? ', a.name AS "attributeName"'
+              : '') +
+            ' FROM "ProductVariantAttributeValue" pvav' +
+            ' JOIN "AttributeValue" av ON av.id = pvav."attributeValueId"' +
+            ' AND av.tenant_id = $1' +
+            (opts.withAttributeName
+              ? ' LEFT JOIN "Attribute" a ON a.id = av."attributeId" AND a.tenant_id = $1'
+              : '') +
+            ' WHERE pvav.tenant_id = $1 AND pvav."variantId" = ANY($2::text[])',
+          [this.pinned().tenantId, variantIds],
+        )
+      : [];
+    const attrsByVariant = new Map<string, any[]>();
+    for (const r of attrRows) {
+      const list = attrsByVariant.get(r.variantId) ?? [];
+      list.push({
+        attributeValue: {
+          value: r.value,
+          ...(opts.withAttributeName
+            ? { attribute: { name: r.attributeName ?? null } }
+            : {}),
+        },
+      });
+      attrsByVariant.set(r.variantId, list);
+    }
+    for (const v of variants) {
+      const { productId, ...rest } = v;
+      const row = {
+        ...rest,
+        attributeValues: attrsByVariant.get(v.id) ?? [],
+      };
+      const list = byProduct.get(productId) ?? [];
+      list.push(row);
+      byProduct.set(productId, list);
+    }
+    return byProduct;
+  }
 
   private drizzleRead(): { repository: InventoryDrizzleRepository; tenantId: string } {
     const tenantId = getTenantContext()?.tenantId;
@@ -202,25 +277,19 @@ export class InventoryService {
       return null;
     };
 
-    const products = await this.prisma.$queryRaw<
-      Array<{
-        id: string;
-        name: string;
-        slug: string;
-        stock: number;
-        lowStockQty: number | null;
-        sku: string | null;
-        images: any;
-      }>
-    >`
-      SELECT id, name, slug, stock, "lowStockQty", sku, images
-      FROM "Product"
-      WHERE "availabilityMode" = 'MANAGED_STOCK'
-        AND "isActive" = true
-        AND "type" != 'variable'
-        AND stock <= COALESCE("lowStockQty", 5)
-      ORDER BY name ASC
-    `;
+    const pinned = this.pinned();
+    const products: any[] = await pinned.repository.read(
+      pinned.tenantId,
+      (ops) =>
+        ops.query(
+          'SELECT id, name, slug, stock, "lowStockQty", sku, images ' +
+            'FROM "Product" WHERE tenant_id = $1 ' +
+            "AND \"availabilityMode\" = 'MANAGED_STOCK' " +
+            'AND "isActive" = true AND "type" != \'variable\' ' +
+            'AND stock <= COALESCE("lowStockQty", 5) ORDER BY name ASC',
+          [pinned.tenantId],
+        ),
+    );
     const lowStockProducts = products.map((p) => ({
       id: p.id,
       // productId on EVERY row (2026-11-03): consumers dedupe by
@@ -237,47 +306,29 @@ export class InventoryService {
       type: 'product' as const,
     }));
 
-    const variableProducts = await this.prisma.$queryRaw<
-      Array<{
-        id: string;
-        name: string;
-        slug: string;
-        sku: string | null;
-        lowStockQty: number | null;
-        images: any;
-        variantId: string;
-        variantSku: string | null;
-        variantStock: number;
-        variantImage: string | null;
-        variantAttributes: string | null;
-      }>
-    >`
-      SELECT
-        p.id,
-        p.name,
-        p.slug,
-        p.sku,
-        p."lowStockQty",
-        p.images,
-        pv.id AS "variantId",
-        pv.sku AS "variantSku",
-        pv.stock AS "variantStock",
-        pv.image AS "variantImage",
-        COALESCE(
-          (SELECT string_agg(av.value, ' / ' ORDER BY av.value)
-           FROM "ProductVariantAttributeValue" pvav
-           JOIN "AttributeValue" av ON av.id = pvav."attributeValueId"
-           WHERE pvav."variantId" = pv.id),
-          pv.sku
-        ) AS "variantAttributes"
-      FROM "Product" p
-      JOIN "ProductVariant" pv ON pv."productId" = p.id
-      WHERE p."isActive" = true
-        AND p."type" = 'variable'
-        AND p."availabilityMode" = 'MANAGED_STOCK'
-        AND pv.stock <= COALESCE(p."lowStockQty", 5)
-      ORDER BY p.name ASC
-    `;
+    const variableProducts: any[] = await pinned.repository.read(
+      pinned.tenantId,
+      (ops) =>
+        ops.query(
+          'SELECT p.id, p.name, p.slug, p.sku, p."lowStockQty", p.images, ' +
+            'pv.id AS "variantId", pv.sku AS "variantSku", ' +
+            'pv.stock AS "variantStock", pv.image AS "variantImage", ' +
+            "COALESCE((SELECT string_agg(av.value, ' / ' ORDER BY av.value) " +
+            'FROM "ProductVariantAttributeValue" pvav ' +
+            'JOIN "AttributeValue" av ON av.id = pvav."attributeValueId" ' +
+            'AND av.tenant_id = $1 ' +
+            'WHERE pvav.tenant_id = $1 AND pvav."variantId" = pv.id), pv.sku) ' +
+            'AS "variantAttributes" ' +
+            'FROM "Product" p JOIN "ProductVariant" pv ' +
+            'ON pv."productId" = p.id AND pv.tenant_id = $1 ' +
+            'WHERE p.tenant_id = $1 AND p."isActive" = true ' +
+            "AND p.\"type\" = 'variable' " +
+            "AND p.\"availabilityMode\" = 'MANAGED_STOCK' " +
+            'AND pv.stock <= COALESCE(p."lowStockQty", 5) ' +
+            'ORDER BY p.name ASC',
+          [pinned.tenantId],
+        ),
+    );
     const lowStockVariants = variableProducts.map((v) => ({
       // `id` stays the VARIANT id (existing semantics); productId is the
       // PARENT product (v.id from the raw query's p.id) so consumers can
@@ -315,7 +366,26 @@ export class InventoryService {
       HAVING SUM(pi.quantity) - SUM(pi."reservedQuantity") <= COALESCE(p."lowStockQty", 5)
       ORDER BY p.name ASC
     `;
-    const products = await this.prisma.$queryRawUnsafe<any[]>(sql);
+    const pinned = this.pinned();
+    const tenantSql = sql
+      .replace(
+        'JOIN "PhysicalInventory" pi ON pi."productId" = p.id',
+        'JOIN "PhysicalInventory" pi ON pi."productId" = p.id AND pi.tenant_id = $1',
+      )
+      .replace(
+        'WHERE p."isActive" = true',
+        'WHERE p.tenant_id = $1 AND p."isActive" = true',
+      );
+    const products = await pinned.repository.read(pinned.tenantId, (ops) =>
+      ops.query(tenantSql, [pinned.tenantId]),
+    );
+    // pg returns SUM(int) as bigint strings; Prisma raw returned numbers
+    // for these aggregates in the mapped response shape consumers read.
+    for (const row of products) {
+      for (const k of ['physical_qty', 'reserved_qty', 'available']) {
+        if (row[k] !== null && row[k] !== undefined) row[k] = Number(row[k]);
+      }
+    }
     return { products, count: products.length };
   }
 
@@ -450,157 +520,245 @@ export class InventoryService {
       ...(status === 'requested' ? ['REQUESTED'] : []),
     ];
 
-    const and: any[] = [
-      {
-        OR: [
-          {
-            idempotencyKey: { startsWith: 'POS_TRF_' },
-            status: { in: REQUEST_REP },
-          },
-          {
-            NOT: { idempotencyKey: { startsWith: 'APPROVE_' } },
-            status: { in: EXECUTED },
-          },
-        ],
-      },
-    ];
-
-    if (status === 'completed') {
-      and.push({
-        OR: [
-          { status: 'FULFILLED' },
-          { status: 'COMPLETED', NOT: { idempotencyKey: { startsWith: 'APPROVE_' } } },
-        ],
-      });
-    } else if (status === 'transit') {
-      and.push({
-        status: 'IN_PROGRESS',
-        NOT: { idempotencyKey: { startsWith: 'APPROVE_' } },
-      });
-    } else if (status === 'partial') {
-      // Derived PARTIAL rows come from POS requests whose approval failed
-      // partway (APPROVAL_FAILED) and from manual PARTIAL headers.
-      and.push({
-        OR: [
-          { idempotencyKey: { startsWith: 'POS_TRF_' }, status: 'APPROVAL_FAILED' },
-          { status: 'PARTIAL', NOT: { idempotencyKey: { startsWith: 'APPROVE_' } } },
-        ],
-      });
-    } else if (status === 'requested') {
-      // Pending POS transfer requests (see the widened representation sets
-      // above — without them this condition ANDed to an empty list).
-      and.push({ status: 'REQUESTED' });
-    } else if (status === 'failed') {
-      // Approval failures live on the POS_TRF_ request header as
-      // APPROVAL_FAILED — the same rows the 'partial' mapping above folds
-      // in. The representation filter already scopes them to POS_TRF_
-      // headers, so the bare status condition is exact.
-      and.push({ status: 'APPROVAL_FAILED' });
-    } else if (status) {
-      // Status honesty (2026-11-02 audit): an unrecognised filter value
-      // used to add NO condition at all, silently returning the whole
-      // unfiltered history (?status=IN_PROGRESS did exactly that). Fail
-      // loudly instead of lying with a full list.
+    if (
+      status &&
+      !['completed', 'transit', 'partial', 'requested', 'failed'].includes(
+        status,
+      )
+    ) {
       throw new BadRequestException(
         `Unknown transfer status filter: '${status}'`,
       );
     }
 
-    if (search && search.trim()) {
-      const q = search.trim();
-      and.push({
-        OR: [
-          { id: { contains: q, mode: Prisma.QueryMode.insensitive } },
-          { idempotencyKey: { contains: q, mode: Prisma.QueryMode.insensitive } },
-          { notes: { contains: q, mode: Prisma.QueryMode.insensitive } },
-          { sourceWarehouse: { name: { contains: q, mode: Prisma.QueryMode.insensitive } } },
-          { destWarehouse: { name: { contains: q, mode: Prisma.QueryMode.insensitive } } },
-          { items: { some: { product: { name: { contains: q, mode: Prisma.QueryMode.insensitive } } } } },
-        ],
-      });
-    }
-
-    const where: any = { AND: and };
-    const variantInclude = {
-      attributeValues: {
-        include: {
-          attributeValue: { select: { value: true, attribute: { select: { name: true } } } },
-        },
+    // Pinned SQL twin of the Prisma where/include above: same
+    // representation/status/search semantics, tenant-scoped.
+    const pinned = this.pinned();
+    const escLike = (v: string) => v.replace(/[\\%_]/g, (c) => `\\${c}`);
+    const { rows, total, children, legs } = await pinned.repository.read(
+      pinned.tenantId,
+      async (ops) => {
+        const params: unknown[] = [pinned.tenantId];
+        const bind = (v: unknown) => {
+          params.push(v);
+          return `$${params.length}`;
+        };
+        const conds: string[] = [
+          't.tenant_id = $1',
+          `((t."idempotencyKey" LIKE 'POS\_TRF\_%' AND t.status = ANY(${bind(REQUEST_REP)}::text[]))` +
+            ` OR (t."idempotencyKey" NOT LIKE 'APPROVE\_%' AND t.status = ANY(${bind(EXECUTED)}::text[])))`,
+        ];
+        if (status === 'completed') {
+          conds.push(
+            "(t.status = 'FULFILLED' OR (t.status = 'COMPLETED' AND t.\"idempotencyKey\" NOT LIKE 'APPROVE\_%'))",
+          );
+        } else if (status === 'transit') {
+          conds.push(
+            "(t.status = 'IN_PROGRESS' AND t.\"idempotencyKey\" NOT LIKE 'APPROVE\_%')",
+          );
+        } else if (status === 'partial') {
+          conds.push(
+            "((t.\"idempotencyKey\" LIKE 'POS\_TRF\_%' AND t.status = 'APPROVAL_FAILED')" +
+              " OR (t.status = 'PARTIAL' AND t.\"idempotencyKey\" NOT LIKE 'APPROVE\_%'))",
+          );
+        } else if (status === 'requested') {
+          conds.push("t.status = 'REQUESTED'");
+        } else if (status === 'failed') {
+          conds.push("t.status = 'APPROVAL_FAILED'");
+        }
+        if (search && search.trim()) {
+          const like = bind(`%${escLike(search.trim())}%`);
+          conds.push(
+            `(t.id ILIKE ${like} OR t."idempotencyKey" ILIKE ${like} OR t.notes ILIKE ${like}` +
+              ` OR sw.name ILIKE ${like} OR dw.name ILIKE ${like}` +
+              ' OR EXISTS (SELECT 1 FROM "StockTransferItem" sti' +
+              ' JOIN "Product" pr ON pr.id = sti."productId" AND pr.tenant_id = $1' +
+              ` WHERE sti.tenant_id = $1 AND sti."transferId" = t.id AND pr.name ILIKE ${like}))`,
+          );
+        }
+        const from =
+          ' FROM "StockTransfer" t' +
+          ' JOIN "Warehouse" sw ON sw.id = t."sourceWarehouseId" AND sw.tenant_id = $1' +
+          ' JOIN "Warehouse" dw ON dw.id = t."destWarehouseId" AND dw.tenant_id = $1';
+        const whereSql = ` WHERE ${conds.join(' AND ')}`;
+        const countRows = await ops.query(
+          `SELECT count(*)::text AS n${from}${whereSql}`,
+          params,
+        );
+        const total = Number(countRows[0]?.n ?? 0);
+        const pageParams = [...params, perPage, (page - 1) * perPage];
+        const transferRows = await ops.query(
+          'SELECT t.id, t."idempotencyKey", t."sourceWarehouseId", ' +
+            't."destWarehouseId", t.status, t.notes, t."performedBy", ' +
+            't."requestedBy", (t."createdAt" AT TIME ZONE \'UTC\') AS "createdAt", ' +
+            '(t."completedAt" AT TIME ZONE \'UTC\') AS "completedAt", ' +
+            'sw.id AS "swId", sw.name AS "swName", sw.type AS "swType", ' +
+            'dw.id AS "dwId", dw.name AS "dwName", dw.type AS "dwType"' +
+            `${from}${whereSql}` +
+            ` ORDER BY t."createdAt" DESC, t.id DESC LIMIT $${pageParams.length - 1} OFFSET $${pageParams.length}`,
+          pageParams,
+        );
+        const rows: any[] = transferRows.map((r) => ({
+          ...r,
+          createdAt: r.createdAt ? new Date(r.createdAt) : null,
+          completedAt: r.completedAt ? new Date(r.completedAt) : null,
+          sourceWarehouse: { id: r.swId, name: r.swName, type: r.swType },
+          destWarehouse: { id: r.dwId, name: r.dwName, type: r.dwType },
+          items: [] as any[],
+        }));
+        const rowIds = rows.map((r) => r.id);
+        if (rowIds.length) {
+          const itemRows = await ops.query(
+            'SELECT sti.id, sti."transferId", sti."productId", sti."variantId", ' +
+              'sti.quantity, pr.id AS "pId", pr.name AS "pName", pr.sku AS "pSku", ' +
+              'pv.id AS "vId", pv.sku AS "vSku" FROM "StockTransferItem" sti' +
+              ' LEFT JOIN "Product" pr ON pr.id = sti."productId" AND pr.tenant_id = $1' +
+              ' LEFT JOIN "ProductVariant" pv ON pv.id = sti."variantId" AND pv.tenant_id = $1' +
+              ' WHERE sti.tenant_id = $1 AND sti."transferId" = ANY($2::text[])',
+            [pinned.tenantId, rowIds],
+          );
+          const variantIds = [
+            ...new Set(itemRows.map((i) => i.variantId).filter(Boolean)),
+          ];
+          const attrRows = variantIds.length
+            ? await ops.query(
+                'SELECT pvav."variantId" AS "variantId", av.value AS value, ' +
+                  'a.name AS "attributeName" FROM "ProductVariantAttributeValue" pvav' +
+                  ' JOIN "AttributeValue" av ON av.id = pvav."attributeValueId" AND av.tenant_id = $1' +
+                  ' LEFT JOIN "Attribute" a ON a.id = av."attributeId" AND a.tenant_id = $1' +
+                  ' WHERE pvav.tenant_id = $1 AND pvav."variantId" = ANY($2::text[])',
+                [pinned.tenantId, variantIds],
+              )
+            : [];
+          const attrsByVariant = new Map<string, any[]>();
+          for (const r of attrRows) {
+            const list = attrsByVariant.get(r.variantId) ?? [];
+            list.push({
+              attributeValue: {
+                value: r.value,
+                attribute: { name: r.attributeName ?? null },
+              },
+            });
+            attrsByVariant.set(r.variantId, list);
+          }
+          const itemsByTransfer = new Map<string, any[]>();
+          for (const i of itemRows) {
+            const list = itemsByTransfer.get(i.transferId) ?? [];
+            list.push({
+              ...i,
+              product: i.pId
+                ? { id: i.pId, name: i.pName, sku: i.pSku }
+                : null,
+              variant: i.vId
+                ? {
+                    id: i.vId,
+                    sku: i.vSku,
+                    attributeValues: attrsByVariant.get(i.vId) ?? [],
+                  }
+                : null,
+            });
+            itemsByTransfer.set(i.transferId, list);
+          }
+          for (const r of rows) r.items = itemsByTransfer.get(r.id) ?? [];
+        }
+        const requestIds = rows
+          .filter((r) => r.idempotencyKey.startsWith('POS_TRF_'))
+          .map((r) => r.id);
+        const children = requestIds.length
+          ? await ops.query(
+              'SELECT id, "idempotencyKey" FROM "StockTransfer" ' +
+                'WHERE tenant_id = $1 AND (' +
+                requestIds
+                  .map((_, i) => `"idempotencyKey" LIKE $${i + 2}`)
+                  .join(' OR ') +
+                ')',
+              [
+                pinned.tenantId,
+                ...requestIds.map((id) => `APPROVE_${escLike(id)}_%`),
+              ],
+            )
+          : [];
+        const headerIds = [
+          ...rows.map((r) => r.id),
+          ...children.map((c) => c.id),
+        ];
+        const legWarehouseIds = [
+          ...new Set(
+            rows.flatMap((r) => [r.sourceWarehouseId, r.destWarehouseId]),
+          ),
+        ];
+        let legs: any[] = [];
+        if (headerIds.length) {
+          const legParams: unknown[] = [
+            pinned.tenantId,
+            legWarehouseIds,
+          ];
+          const reasonOr = headerIds
+            .map((id) => {
+              legParams.push(`%${escLike(id)}%`);
+              return `l.reason LIKE $${legParams.length}`;
+            })
+            .join(' OR ');
+          const legRows = await ops.query(
+            'SELECT l.id, l."productId", l."variantId", l."warehouseId", ' +
+              'l.quantity, l.direction::text AS direction, l."stockBefore", ' +
+              'l."stockAfter", l.type, l.reason, l."performedBy", ' +
+              '(l."createdAt" AT TIME ZONE \'UTC\') AS "createdAt", ' +
+              'w.id AS "wId", w.name AS "wName", pr.id AS "pId", ' +
+              'pr.name AS "pName", pr.sku AS "pSku", pv.id AS "vId", ' +
+              'pv.sku AS "vSku" FROM "PhysicalInventoryLedger" l' +
+              ' LEFT JOIN "Warehouse" w ON w.id = l."warehouseId" AND w.tenant_id = $1' +
+              ' LEFT JOIN "Product" pr ON pr.id = l."productId" AND pr.tenant_id = $1' +
+              ' LEFT JOIN "ProductVariant" pv ON pv.id = l."variantId" AND pv.tenant_id = $1' +
+              ` WHERE l.tenant_id = $1 AND (${reasonOr})` +
+              " AND l.type IN ('transfer', 'TRANSFER', 'TRANSFER_IN', 'TRANSFER_OUT')" +
+              ' AND l."warehouseId" = ANY($2::text[])' +
+              ' ORDER BY l."createdAt" ASC, l.id ASC',
+            legParams,
+          );
+          const legVariantIds = [
+            ...new Set(legRows.map((l) => l.variantId).filter(Boolean)),
+          ];
+          const legAttrRows = legVariantIds.length
+            ? await ops.query(
+                'SELECT pvav."variantId" AS "variantId", av.value AS value, ' +
+                  'a.name AS "attributeName" FROM "ProductVariantAttributeValue" pvav' +
+                  ' JOIN "AttributeValue" av ON av.id = pvav."attributeValueId" AND av.tenant_id = $1' +
+                  ' LEFT JOIN "Attribute" a ON a.id = av."attributeId" AND a.tenant_id = $1' +
+                  ' WHERE pvav.tenant_id = $1 AND pvav."variantId" = ANY($2::text[])',
+                [pinned.tenantId, legVariantIds],
+              )
+            : [];
+          const legAttrs = new Map<string, any[]>();
+          for (const r of legAttrRows) {
+            const list = legAttrs.get(r.variantId) ?? [];
+            list.push({
+              attributeValue: {
+                value: r.value,
+                attribute: { name: r.attributeName ?? null },
+              },
+            });
+            legAttrs.set(r.variantId, list);
+          }
+          legs = legRows.map((l) => ({
+            ...l,
+            createdAt: l.createdAt ? new Date(l.createdAt) : null,
+            warehouse: l.wId ? { id: l.wId, name: l.wName } : null,
+            product: l.pId
+              ? { id: l.pId, name: l.pName, sku: l.pSku }
+              : null,
+            variant: l.vId
+              ? {
+                  id: l.vId,
+                  sku: l.vSku,
+                  attributeValues: legAttrs.get(l.vId) ?? [],
+                }
+              : null,
+          }));
+        }
+        return { rows, total, children, legs };
       },
-    } as const;
-
-    const [rows, total] = await Promise.all([
-      this.prisma.stockTransfer.findMany({
-        where,
-        include: {
-          sourceWarehouse: { select: { id: true, name: true, type: true } },
-          destWarehouse: { select: { id: true, name: true, type: true } },
-          items: {
-            include: {
-              product: { select: { id: true, name: true, sku: true } },
-              variant: { include: variantInclude },
-            },
-          },
-        },
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-        skip: (page - 1) * perPage,
-        take: perPage,
-      }),
-      this.prisma.stockTransfer.count({ where }),
-    ]);
-
-    // Children of the POS requests on this page (one APPROVE_-keyed header
-    // per requested item) — their ledger legs belong to the request's row.
-    const requestIds = rows
-      .filter((r) => r.idempotencyKey.startsWith('POS_TRF_'))
-      .map((r) => r.id);
-    const children = requestIds.length
-      ? await this.prisma.stockTransfer.findMany({
-          where: {
-            OR: requestIds.map((id) => ({
-              idempotencyKey: { startsWith: `APPROVE_${id}_` },
-            })),
-          },
-          select: { id: true, idempotencyKey: true },
-        })
-      : [];
-
-    const headerIds = [...rows.map((r) => r.id), ...children.map((c) => c.id)];
-
-    // Index-friendly leg lookup.
-    //
-    // A leg's reason is "Transfer <id> to <warehouse>", so matching the legs of
-    // a page means a MIDDLE substring match — `reason LIKE '%<id>%'` — which no
-    // B-tree can serve. With an unbounded ledger and a 30s UI poll that is a
-    // sequential scan per poll. Two things make it index-friendly:
-    //
-    //  1. `contains` (ILIKE '%…%') is served by the pg_trgm GIN index added in
-    //     migration 20261006090000_ledger_reason_trgm_index — same predicate,
-    //     now an index scan instead of a table scan.
-    //  2. The query is additionally narrowed to the warehouses on this page
-    //     (every transfer leg is written to its transfer's own source or
-    //     destination warehouse, so this drops nothing) which bounds the rows
-    //     considered before the trigram match is applied.
-    const legWarehouseIds = [
-      ...new Set(rows.flatMap((r) => [r.sourceWarehouseId, r.destWarehouseId])),
-    ];
-    const legs = headerIds.length
-      ? await this.prisma.physicalInventoryLedger.findMany({
-          where: {
-            AND: [
-              { OR: headerIds.map((id) => ({ reason: { contains: id } })) },
-              { type: { in: ['transfer', 'TRANSFER', 'TRANSFER_IN', 'TRANSFER_OUT'] } },
-              { warehouseId: { in: legWarehouseIds } },
-            ],
-          },
-          include: {
-            warehouse: { select: { id: true, name: true } },
-            product: { select: { id: true, name: true, sku: true } },
-            variant: { include: variantInclude },
-          },
-          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-        })
-      : [];
+    );
 
     const variantLabelOf = (v: any): string | null =>
       v
@@ -862,86 +1020,153 @@ export class InventoryService {
     let data: any[];
     let total: number;
 
+    const pinned = this.pinned();
+    const overviewFields = [
+      'id',
+      'name',
+      'slug',
+      'sku',
+      'type',
+      'availabilityMode',
+      'managedStockQuantity',
+      'manageStock',
+      'reservedStock',
+      'lowStockQty',
+      'basePrice',
+      'salePrice',
+      'images',
+      'categoryId',
+    ];
+    const assembleOverview = async (ops: PinnedOps, rows: any[]) => {
+      const ids = rows.map((r) => r.id);
+      const variantsByProduct = await this.variantsForProducts(ops, ids, {
+        select: ['sku', 'managedStockQuantity', 'reservedStock', 'price'],
+      });
+      const categoryIds = [
+        ...new Set(rows.map((r) => r.categoryId).filter(Boolean)),
+      ];
+      const categories = categoryIds.length
+        ? await ops.many('Category', [['id', 'in', categoryIds]], {
+            select: ['id', 'name'],
+          })
+        : [];
+      const categoryById = new Map(categories.map((c) => [c.id, c]));
+      const counts = ids.length
+        ? await ops.groupBy('OrderItem', ['productId'], [
+            ['productId', 'in', ids],
+          ], { count: true })
+        : [];
+      const countByProduct = new Map(
+        counts.map((c) => [c.productId, c._count]),
+      );
+      return rows.map((r) => ({
+        ...r,
+        category: r.categoryId
+          ? (categoryById.get(r.categoryId) ?? null)
+          : null,
+        variants: variantsByProduct.get(r.id) ?? [],
+        _count: { orderItems: countByProduct.get(r.id) ?? 0 },
+      }));
+    };
+
     if (params.sortBy === 'stock') {
-      // Sort by the stock figure the response actually reports (2026-11-03
-      // audit): for a VARIABLE product that figure is the SUM of its
-      // variants' managedStockQuantity, recomputed in JS below — ordering
-      // by the parent column (0 for variable products) buried every
-      // variable product at one end of the list while the UI showed a
-      // completely different order. Prisma cannot order by that sum, so
-      // order the ids with raw SQL over the SAME filters and page through
-      // the ids; the row fetch and the response shape are unchanged.
-      // (managedStockQuantity is @map("stock") on Product AND
-      // ProductVariant.)
       const dir = params.sortOrder === 'asc' ? 'ASC' : 'DESC';
-      const conds: Prisma.Sql[] = [Prisma.sql`p."isActive" = true`];
+      const condParams: unknown[] = [pinned.tenantId];
+      const conds: string[] = ['p.tenant_id = $1', 'p."isActive" = true'];
+      const bind = (v: unknown) => {
+        condParams.push(v);
+        return `$${condParams.length}`;
+      };
       if (scopedMode) {
-        conds.push(Prisma.sql`p."availabilityMode" = ${scopedMode}`);
+        conds.push(`p."availabilityMode"::text = ${bind(scopedMode)}`);
       }
-      if (params.productId) {
-        conds.push(Prisma.sql`p.id = ${params.productId}`);
-      }
+      if (params.productId) conds.push(`p.id = ${bind(params.productId)}`);
       if (params.search) {
-        // Same LIKE-wildcard escaping as valuation(): a search of "%"
-        // must not match the whole catalogue.
         const escaped = params.search
           .replace(/\\/g, '\\\\')
           .replace(/%/g, '\\%')
           .replace(/_/g, '\\_');
+        const like = bind(`%${escaped}%`);
         conds.push(
-          Prisma.sql`(p.name ILIKE ${`%${escaped}%`} ESCAPE '\\' OR p.sku ILIKE ${`%${escaped}%`} ESCAPE '\\')`,
+          `(p.name ILIKE ${like} ESCAPE '\\' OR p.sku ILIKE ${like} ESCAPE '\\')`,
         );
       }
       if (params.categoryId) {
-        conds.push(Prisma.sql`p."categoryId" = ${params.categoryId}`);
+        conds.push(`p."categoryId" = ${bind(params.categoryId)}`);
       }
-      if (params.type) {
-        conds.push(Prisma.sql`p.type = ${params.type}`);
-      }
-      const ordered = await this.prisma.$queryRaw<Array<{ id: string }>>(
-        Prisma.sql`
-          SELECT p.id
-          FROM "Product" p
-          WHERE ${Prisma.join(conds, ' AND ')}
-          ORDER BY (
-            CASE WHEN p.type = 'variable'
-              THEN COALESCE((SELECT SUM(v."stock") FROM "ProductVariant" v WHERE v."productId" = p.id), 0)
-              ELSE p."stock"
-            END
-          ) ${Prisma.raw(dir)}, p.id ASC
-        `,
+      if (params.type) conds.push(`p.type = ${bind(params.type)}`);
+      const ordered = await pinned.repository.read(pinned.tenantId, (ops) =>
+        ops.query(
+          'SELECT p.id FROM "Product" p WHERE ' +
+            conds.join(' AND ') +
+            " ORDER BY (CASE WHEN p.type = 'variable' THEN COALESCE(" +
+            '(SELECT SUM(v.stock) FROM "ProductVariant" v ' +
+            'WHERE v."productId" = p.id AND v.tenant_id = $1), 0) ' +
+            `ELSE p.stock END) ${dir}, p.id ASC`,
+          condParams,
+        ),
       );
       total = ordered.length;
       const pageIds = ordered
         .slice((page - 1) * perPage, page * perPage)
         .map((r) => r.id);
       const rows = pageIds.length
-        ? await this.prisma.product.findMany({
-            where: { id: { in: pageIds } },
-            select: overviewSelect,
+        ? await pinned.repository.read(pinned.tenantId, async (ops) => {
+            const found = await ops.many(
+              'Product',
+              [['id', 'in', pageIds]],
+              { select: overviewFields },
+            );
+            return assembleOverview(ops, found);
           })
         : [];
       const byId = new Map(rows.map((r: any) => [r.id, r]));
       data = pageIds.map((id) => byId.get(id)).filter(Boolean);
     } else {
-      const orderBy: any = {};
-      if (params.sortBy === 'name') orderBy.name = params.sortOrder || 'asc';
-      else if (params.sortBy === 'price')
-        orderBy.basePrice = params.sortOrder || 'desc';
-      // The fallback honours sortOrder too (2026-11-03): ?sortOrder=asc on
-      // its own used to be silently ignored behind a hard-coded desc.
-      else orderBy.updatedAt = params.sortOrder === 'asc' ? 'asc' : 'desc';
-
-      [data, total] = await Promise.all([
-        this.prisma.product.findMany({
-          where,
-          skip: (page - 1) * perPage,
-          take: perPage,
-          orderBy,
-          select: overviewSelect,
-        }),
-        this.prisma.product.count({ where }),
-      ]);
+      const orderField =
+        params.sortBy === 'name'
+          ? 'name'
+          : params.sortBy === 'price'
+            ? 'basePrice'
+            : 'updatedAt';
+      const orderDir =
+        params.sortBy === 'name'
+          ? params.sortOrder || 'asc'
+          : params.sortBy === 'price'
+            ? params.sortOrder || 'desc'
+            : params.sortOrder === 'asc'
+              ? 'asc'
+              : 'desc';
+      const conds: any[] = [['isActive', 'eq', true]];
+      if (scopedMode) conds.push(['availabilityMode', 'eq', scopedMode]);
+      if (params.productId) conds.push(['id', 'eq', params.productId]);
+      if (params.search) {
+        conds.push({
+          or: [
+            ['name', 'contains', params.search],
+            ['sku', 'contains', params.search],
+          ],
+        });
+      }
+      if (params.categoryId) {
+        conds.push(['categoryId', 'eq', params.categoryId]);
+      }
+      if (params.type) conds.push(['type', 'eq', params.type]);
+      const result = await pinned.repository.read(
+        pinned.tenantId,
+        async (ops) => {
+          const found = await ops.many('Product', conds, {
+            select: overviewFields,
+            orderBy: [[orderField, orderDir as 'asc' | 'desc']],
+            skip: (page - 1) * perPage,
+            take: perPage,
+          });
+          const count = await ops.count('Product', conds);
+          return { rows: await assembleOverview(ops, found), count };
+        },
+      );
+      data = result.rows;
+      total = result.count;
     }
 
     const productIds = data.map((p) => p.id);
@@ -949,11 +1174,16 @@ export class InventoryService {
 
     // Group physical inventory by (productId, variantId) to get per-variant sums.
     // variantId=null rows belong to simple (non-variant) products.
-    const physicalSums = imEnabled ? await this.prisma.physicalInventory.groupBy({
-      by: ['productId', 'variantId'],
-      _sum: { quantity: true, reservedQuantity: true },
-      where: { productId: { in: productIds } },
-    }) : [];
+    const physicalSums = imEnabled
+      ? await pinned.repository.read(pinned.tenantId, (ops) =>
+          ops.groupBy(
+            'PhysicalInventory',
+            ['productId', 'variantId'],
+            [['productId', 'in', productIds]],
+            { sum: ['quantity', 'reservedQuantity'] },
+          ),
+        )
+      : [];
 
     // Per-variant physical stock maps (keyed by ProductVariant.id)
     const variantPhysicalSumMap = new Map<string, number>();
@@ -1165,27 +1395,97 @@ export class InventoryService {
       });
     };
 
+    const pinned = this.pinned();
+    const lookupFields = [
+      'id',
+      'name',
+      'sku',
+      'type',
+      'images',
+      'availabilityMode',
+      'managedStockQuantity',
+      'reservedStock',
+    ];
+    const assembleLookup = async (
+      ops: PinnedOps,
+      rows: any[],
+    ): Promise<ProductLookupRow[]> => {
+      const variantsByProduct = await this.variantsForProducts(
+        ops,
+        rows.map((r) => r.id),
+        {
+          select: ['sku', 'managedStockQuantity', 'reservedStock'],
+          activeOnly: true,
+          orderBy: [
+            ['sortOrder', 'asc'],
+            ['sku', 'asc'],
+          ],
+        },
+      );
+      return rows.map((r) => ({
+        ...r,
+        variants: variantsByProduct.get(r.id) ?? [],
+      })) as ProductLookupRow[];
+    };
+    const lookupQuery = async (
+      extraConds: string[],
+      extraParams: unknown[],
+      take: number,
+      cursorId?: string,
+    ): Promise<ProductLookupRow[]> =>
+      pinned.repository.read(pinned.tenantId, async (ops) => {
+        const sqlParams: unknown[] = [pinned.tenantId, ...extraParams];
+        const conds = [
+          'p.tenant_id = $1',
+          'p."isActive" = true',
+          ...extraConds,
+        ];
+        if (params.availabilityMode) {
+          sqlParams.push(params.availabilityMode);
+          conds.push(`p."availabilityMode"::text = $${sqlParams.length}`);
+        }
+        if (cursorId) {
+          const cursorRows = await ops.query(
+            'SELECT name FROM "Product" WHERE tenant_id = $1 AND id = $2',
+            [pinned.tenantId, cursorId],
+          );
+          sqlParams.push(cursorRows[0]?.name ?? '', cursorId);
+          conds.push(
+            `(p.name > $${sqlParams.length - 1} OR (p.name = $${sqlParams.length - 1} AND p.id > $${sqlParams.length}))`,
+          );
+        }
+        sqlParams.push(take);
+        const idRows = await ops.query(
+          `SELECT p.id FROM "Product" p WHERE ${conds.join(' AND ')} ` +
+            `ORDER BY p.name ASC, p.id ASC LIMIT $${sqlParams.length}`,
+          sqlParams,
+        );
+        const ids = idRows.map((r) => r.id);
+        if (ids.length === 0) return [];
+        const found = await ops.many('Product', [['id', 'in', ids]], {
+          select: lookupFields,
+        });
+        const byId = new Map(found.map((r) => [r.id, r]));
+        return assembleLookup(
+          ops,
+          ids.map((id) => byId.get(id)).filter(Boolean),
+        );
+      });
+
     // Phase 1 — exact SKU first (indexed equality). With thousands of products
     // a `contains` query ordered by id can bury the exact hit hundreds of rows
     // deep and the old 13-product scan never reached it, so typing a full SKU
     // returned "No products found." Equality uses the sku indexes and finds the
     // buried row no matter how large the catalogue is.
-    const exactWhere: Prisma.ProductWhereInput = {
-      isActive: true,
-      ...(params.availabilityMode
-        ? { availabilityMode: params.availabilityMode as any }
-        : {}),
-      OR: [
-        { sku: { equals: q, mode: 'insensitive' } },
-        { variants: { some: { sku: { equals: q, mode: 'insensitive' } } } },
+    const exactPage: ProductLookupRow[] = await lookupQuery(
+      [
+        '(lower(p.sku) = lower($2) OR EXISTS (SELECT 1 FROM "ProductVariant" pv' +
+          ' WHERE pv.tenant_id = $1 AND pv."productId" = p.id' +
+          ' AND lower(pv.sku) = lower($2)))',
       ],
-    };
-    const exactPage: ProductLookupRow[] = await this.prisma.product.findMany({
-      where: exactWhere,
-      take: perPage,
-      orderBy: [{ name: 'asc' }, { id: 'asc' }],
-      select: PRODUCT_LOOKUP_SELECT,
-    });
+      [q],
+      perPage,
+    );
     const exactFull = exactPage.length >= perPage;
     for (const p of exactPage) {
       if (matches.length >= perPage) break;
@@ -1206,23 +1506,16 @@ export class InventoryService {
       // must match the name or a SKU (AND of per-token ORs); a single token
       // behaves exactly as the old whole-string contains did.
       const tokens = q.split(/\s+/).filter(Boolean);
-      const tokenClauses: Prisma.ProductWhereInput[] = tokens.map((t) => ({
-        OR: [
-          { name: { contains: t, mode: 'insensitive' } },
-          { sku: { contains: t, mode: 'insensitive' } },
-          { variants: { some: { sku: { contains: t, mode: 'insensitive' } } } },
-        ],
-      }));
-      const fuzzyWhere: Prisma.ProductWhereInput = {
-        isActive: true,
-        ...(params.availabilityMode
-          ? { availabilityMode: params.availabilityMode as any }
-          : {}),
-        AND: [
-          ...tokenClauses,
-          ...(seen.size > 0 ? [{ id: { notIn: [...seen] } }] : []),
-        ],
-      };
+      const escLike = (v: string) =>
+        v.replace(/[\\%_]/g, (c) => `\\${c}`);
+      const tokenConds = tokens.map(
+        (_, i) =>
+          `(p.name ILIKE $${i + 2} OR p.sku ILIKE $${i + 2} OR EXISTS ` +
+          '(SELECT 1 FROM "ProductVariant" pv WHERE pv.tenant_id = $1 ' +
+          `AND pv."productId" = p.id AND pv.sku ILIKE $${i + 2}))`,
+      );
+      const tokenParams = tokens.map((t) => `%${escLike(t)}%`);
+      const seenIds = [...seen];
 
       // Bounded scan: at most two 25-row product pages per keystroke. Enough to
       // fill the 25-row combobox even when every product is variable, small
@@ -1231,13 +1524,17 @@ export class InventoryService {
       let cursor: string | undefined;
       hasMore = false;
       for (let pages = 0; pages < 2 && matches.length < perPage; pages++) {
-        const page: ProductLookupRow[] = await this.prisma.product.findMany({
-          where: fuzzyWhere,
-          take: pageSize,
-          ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
-          orderBy: [{ name: 'asc' }, { id: 'asc' }],
-          select: PRODUCT_LOOKUP_SELECT,
-        });
+        const page: ProductLookupRow[] = await lookupQuery(
+          [
+            ...tokenConds,
+            ...(seenIds.length
+              ? [`p.id <> ALL($${tokenParams.length + 2}::text[])`]
+              : []),
+          ],
+          [...tokenParams, ...(seenIds.length ? [seenIds] : [])],
+          pageSize,
+          cursor,
+        );
         if (page.length === 0) break;
         let added = 0;
         for (const p of page) {
@@ -1275,14 +1572,25 @@ export class InventoryService {
       { onHand: number; reserved: number; available: number }
     >();
     if (matches.length > 0) {
-      const physical = await this.prisma.physicalInventory.groupBy({
-        by: ['productId', 'variantId'],
-        where: {
-          productId: { in: [...new Set(matches.map((m) => m.productId))] },
-          ...(params.warehouseId ? { warehouseId: params.warehouseId } : {}),
-        },
-        _sum: { quantity: true, reservedQuantity: true },
-      });
+      const physical = await pinned.repository.read(
+        pinned.tenantId,
+        (ops) =>
+          ops.groupBy(
+            'PhysicalInventory',
+            ['productId', 'variantId'],
+            [
+              [
+                'productId',
+                'in',
+                [...new Set(matches.map((m) => m.productId))],
+              ],
+              ...(params.warehouseId
+                ? [['warehouseId', 'eq', params.warehouseId] as const]
+                : []),
+            ],
+            { sum: ['quantity', 'reservedQuantity'] },
+          ),
+      );
       for (const s of physical) {
         const onHand = s._sum.quantity ?? 0;
         const reserved = s._sum.reservedQuantity ?? 0;
@@ -1402,7 +1710,34 @@ export class InventoryService {
       ORDER BY p.name ASC
     `;
 
-    const rows = await this.prisma.$queryRawUnsafe<any[]>(sql, ...params);
+    const pinned = this.pinned();
+    const tenantSql = sql
+      .replace(
+        'FROM "PhysicalInventory"',
+        'FROM "PhysicalInventory" WHERE tenant_id = $' +
+          String(params.length + 1),
+      )
+      .replace(
+        'FROM "CostingLot"\n        WHERE "remainingQty" > 0',
+        'FROM "CostingLot"\n        WHERE tenant_id = $' +
+          String(params.length + 1) +
+          ' AND "remainingQty" > 0',
+      )
+      .replace(
+        'FROM "Product" p',
+        'FROM "Product" p',
+      );
+    const rows = await pinned.repository.read(pinned.tenantId, (ops) =>
+      ops.query(
+        tenantSql.replace(
+          'WHERE p."isActive" = true',
+          'WHERE p.tenant_id = $' +
+            String(params.length + 1) +
+            ' AND p."isActive" = true',
+        ),
+        [...params, pinned.tenantId],
+      ),
+    );
 
     let totalValue = 0;
     let totalPhysicalQty = 0;
@@ -1456,23 +1791,45 @@ export class InventoryService {
       ];
     }
 
-    const products = await this.prisma.product.findMany({
-      where,
-      select: {
-        id: true,
-        name: true,
-        sku: true,
-        managedStockQuantity: true,
-        standardCost: true,
-        variants: {
-          select: {
-            id: true,
-            sku: true,
-            managedStockQuantity: true,
-          },
-        },
+    const pinned = this.pinned();
+    const conds: any[] = [
+      ['isActive', 'eq', true],
+      ['availabilityMode', 'eq', 'MANAGED_STOCK'],
+    ];
+    if (query.categoryId) conds.push(['categoryId', 'eq', query.categoryId]);
+    if (query.search) {
+      conds.push({
+        or: [
+          ['name', 'contains', query.search],
+          ['sku', 'contains', query.search],
+        ],
+      });
+    }
+    const products = await pinned.repository.read(
+      pinned.tenantId,
+      async (ops) => {
+        const rows = await ops.many('Product', conds, {
+          select: [
+            'id',
+            'name',
+            'sku',
+            'managedStockQuantity',
+            'standardCost',
+          ],
+        });
+        const variantsByProduct = await this.variantsForProducts(
+          ops,
+          rows.map((r) => r.id),
+          { select: ['sku', 'managedStockQuantity'] },
+        );
+        return rows.map((r) => ({
+          ...r,
+          variants: (variantsByProduct.get(r.id) ?? []).map(
+            ({ attributeValues, ...v }: any) => v,
+          ),
+        }));
       },
-    });
+    );
 
     let totalValue = 0;
     let totalStock = 0;
@@ -1521,31 +1878,29 @@ export class InventoryService {
     const windowDays = Math.min(3650, Math.max(1, days || 180));
     const cutoff = new Date(Date.now() - windowDays * 86_400_000);
 
-    const [physicalSums, physicalLast, managedLast, products] = await Promise.all([
-      this.prisma.physicalInventory.groupBy({
-        by: ['productId'],
-        _sum: { quantity: true },
-      }),
-      this.prisma.physicalInventoryLedger.groupBy({
-        by: ['productId'],
-        _max: { createdAt: true },
-      }),
-      this.prisma.managedStockLedger.groupBy({
-        by: ['productId'],
-        _max: { performedAt: true },
-      }),
-      this.prisma.product.findMany({
-        where: { isActive: true },
-        select: {
-          id: true,
-          name: true,
-          sku: true,
-          images: true,
-          standardCost: true,
-          managedStockQuantity: true,
-        },
-      }),
-    ]);
+    const pinned = this.pinned();
+    const [physicalSums, physicalLast, managedLast, products] =
+      await pinned.repository.read(pinned.tenantId, async (ops) => [
+        await ops.groupBy('PhysicalInventory', ['productId'], [], {
+          sum: ['quantity'],
+        }),
+        await ops.groupBy('PhysicalInventoryLedger', ['productId'], [], {
+          max: ['createdAt'],
+        }),
+        await ops.groupBy('ManagedStockLedger', ['productId'], [], {
+          max: ['performedAt'],
+        }),
+        await ops.many('Product', [['isActive', 'eq', true]], {
+          select: [
+            'id',
+            'name',
+            'sku',
+            'images',
+            'standardCost',
+            'managedStockQuantity',
+          ],
+        }),
+      ] as const);
 
     const physQty = new Map(physicalSums.map((r) => [r.productId, r._sum.quantity ?? 0]));
     const lastMove = new Map<string, Date>();
@@ -1600,25 +1955,32 @@ export class InventoryService {
    */
   async fastMoving(limit = 50) {
     const cap = Math.min(200, Math.max(1, limit || 50));
-    const [physical, managed] = await Promise.all([
-      this.prisma.physicalInventoryLedger.groupBy({
-        by: ['productId'],
-        where: {
-          direction: 'OUT',
-          type: { in: ['sale', 'SALE', 'order_fulfilled', 'ORDER_FULFILLED', 'DEDUCTION'] },
-        },
-        _sum: { quantity: true },
-        _max: { createdAt: true },
-        _count: true,
-      }),
-      this.prisma.managedStockLedger.groupBy({
-        by: ['productId'],
-        where: { type: 'ORDER_DEDUCTION' as any },
-        _sum: { quantity: true },
-        _max: { performedAt: true },
-        _count: true,
-      }),
-    ]);
+    const pinned = this.pinned();
+    const [physical, managed] = await pinned.repository.read(
+      pinned.tenantId,
+      async (ops) =>
+        [
+          await ops.groupBy(
+            'PhysicalInventoryLedger',
+            ['productId'],
+            [
+              ['direction', 'eq', 'OUT'],
+              [
+                'type',
+                'in',
+                ['sale', 'SALE', 'order_fulfilled', 'ORDER_FULFILLED', 'DEDUCTION'],
+              ],
+            ],
+            { sum: ['quantity'], max: ['createdAt'], count: true },
+          ),
+          await ops.groupBy(
+            'ManagedStockLedger',
+            ['productId'],
+            [['type', 'eq', 'ORDER_DEDUCTION']],
+            { sum: ['quantity'], max: ['performedAt'], count: true },
+          ),
+        ] as const,
+    );
 
     const merged = new Map<
       string,
@@ -1637,10 +1999,12 @@ export class InventoryService {
 
     const ids = [...merged.keys()];
     const products = ids.length
-      ? await this.prisma.product.findMany({
-          where: { id: { in: ids } },
-          select: { id: true, name: true, sku: true, images: true, basePrice: true },
-        })
+      ? await pinned.repository.many(
+          pinned.tenantId,
+          'Product',
+          [['id', 'in', ids]],
+          { select: ['id', 'name', 'sku', 'images', 'basePrice'] },
+        )
       : [];
     const byId = new Map(products.map((p) => [p.id, p]));
 
@@ -1673,16 +2037,16 @@ export class InventoryService {
    * The tab previously listed plain stock figures with no age at all.
    */
   async stockAging() {
-    const lots = await this.prisma.costingLot.findMany({
-      where: { remainingQty: { gt: 0 } },
-      select: {
-        productId: true,
-        receivedAt: true,
-        remainingQty: true,
-        unitCost: true,
+    const pinned = this.pinned();
+    const lots = await pinned.repository.many(
+      pinned.tenantId,
+      'CostingLot',
+      [['remainingQty', 'gt', 0]],
+      {
+        select: ['productId', 'receivedAt', 'remainingQty', 'unitCost'],
+        orderBy: [['receivedAt', 'asc']],
       },
-      orderBy: { receivedAt: 'asc' },
-    });
+    );
 
     const perProduct = new Map<
       string,
@@ -1704,10 +2068,12 @@ export class InventoryService {
 
     const ids = [...perProduct.keys()];
     const products = ids.length
-      ? await this.prisma.product.findMany({
-          where: { id: { in: ids } },
-          select: { id: true, name: true, sku: true, images: true },
-        })
+      ? await pinned.repository.many(
+          pinned.tenantId,
+          'Product',
+          [['id', 'in', ids]],
+          { select: ['id', 'name', 'sku', 'images'] },
+        )
       : [];
     const byId = new Map(products.map((p) => [p.id, p]));
 
@@ -1790,7 +2156,8 @@ export class InventoryService {
         }
       }
     }
-    const prisma = tx ?? this.prisma;
+    // Caller-tx leg only: without tx the transfer repo above handled it.
+    const prisma = tx as Prisma.TransactionClient;
 
     const [product, sourceWarehouse, destWarehouse] = await Promise.all([
       prisma.product.findFirst({
@@ -1885,7 +2252,7 @@ export class InventoryService {
         err.code === 'P2002' &&
         this.isStockTransferIdempotencyConflict(err)
       ) {
-        const winner = await this.prisma.stockTransfer.findFirst({
+        const winner = await prisma.stockTransfer.findFirst({
           where: { idempotencyKey },
         });
         if (winner) return winner;

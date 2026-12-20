@@ -270,7 +270,7 @@ export class CostingLotService {
     consumed: { lotId: string; quantity: number; unitCost: Prisma.Decimal }[];
     remaining: number;
   }> {
-    const client = params.tx ?? this.prisma;
+    const client = params.tx as Prisma.TransactionClient;
     const consumed: { lotId: string; quantity: number; unitCost: Prisma.Decimal }[] = [];
     let remaining = params.quantity;
     if (remaining <= 0) return { consumed, remaining: 0 };
@@ -427,7 +427,7 @@ export class CostingLotService {
       const read = selectStockCostingRestorable(this.flags, this.drizzleReads);
       return read.repository.restorableQuantity(read.tenantId, consumptionId);
     }
-    const client = tx ?? this.prisma;
+    const client = tx as Prisma.TransactionClient;
     const consumption = await client.costingLotConsumption.findFirst({
       where: { id: consumptionId },
       include: { restorations: { select: { quantity: true } } },
@@ -470,7 +470,7 @@ export class CostingLotService {
         return drizzle.repository.restoreForReturn(drizzle.tenantId, params);
       }
     }
-    const client = params.tx ?? this.prisma;
+    const client = params.tx as Prisma.TransactionClient;
     const lotScope = {
       productId: params.productId,
       variantId: params.variantId ?? null,

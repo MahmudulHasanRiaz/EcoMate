@@ -13,6 +13,7 @@ import {
   type DispatchCancelPlan,
 } from '../dispatch-cancel/dispatch-cancel.service';
 import { CancelReturnStockService } from '../stock/cancel-return-stock.service';
+import { restoreForOrderInTx } from '../stock/cancel-return-stock-drizzle.repository';
 
 import { Prisma } from '@prisma/client';
 import { CreateRefundDto, UpdateRefundStatusDto } from './dto/refund.dto';
@@ -28,6 +29,11 @@ import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 
 import { RefundsDrizzleRepository, RefundsTargetCancelledPinnedError, selectRefundsCancelToo, selectRefundsCreateApprove, selectRefundsCreateTargetStatus, selectRefundsReads, selectRefundsWrites } from './refunds-drizzle.repository';
 import { TenantEventsService } from '../realtime/tenant-events.service';
+import {
+  RefundsPinnedDrizzleRepository,
+  refundsPinned,
+  type PinnedOps,
+} from './refunds-pinned-drizzle.repository';
 import { publishTenantTopics } from '../realtime/publish-tenant-topic';
 
 function round2(value: number): number {
@@ -91,6 +97,67 @@ export class RefundsService {
     this.drizzleReads = database
       ? new RefundsDrizzleRepository(database)
       : undefined;
+    this.pinnedRepo = database
+      ? new RefundsPinnedDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly pinnedRepo?: RefundsPinnedDrizzleRepository;
+
+  private pinned() {
+    return refundsPinned(this.pinnedRepo);
+  }
+
+  /**
+   * Structural client for payments/payment-account helpers
+   * (requireConfiguredGateway / resolvePaymentAccountId), backed by
+   * pinned SQL — same delegates/args those helpers issue.
+   */
+  private paymentAccountClient() {
+    const pinned = this.pinned();
+    return {
+      paymentGateway: {
+        findFirst: async (args: any) => {
+          const code = args?.where?.code;
+          const conds: any[] =
+            code && typeof code === 'object'
+              ? [['code', 'ilikeEq', code.equals]]
+              : [['code', 'eq', code]];
+          return pinned.repository.one(
+            pinned.tenantId,
+            'PaymentGateway',
+            conds,
+            {
+              select: args?.select ? Object.keys(args.select) : undefined,
+            },
+          );
+        },
+      },
+      account: {
+        findFirst: async (args: any) =>
+          pinned.repository.one(
+            pinned.tenantId,
+            'Account',
+            [['id', 'eq', args?.where?.id]],
+            {
+              select: args?.select ? Object.keys(args.select) : undefined,
+            },
+          ),
+      },
+    };
+  }
+
+  /** Refund row + order/processor include shape (Prisma include parity). */
+  private async withRefundIncludes(ops: PinnedOps, refund: any) {
+    const order = await ops.one('Order', [['id', 'eq', refund.orderId]], {
+      select: ['id', 'displayId'],
+    });
+    const processor = refund.processedBy
+      ? await ops.one('UserProfile', [['id', 'eq', refund.processedBy]], {
+          select: ['id', 'firstName', 'lastName'],
+        })
+      : null;
+    return { ...refund, order, processor };
   }
 
   /**
@@ -253,10 +320,13 @@ export class RefundsService {
         return refund;
       }
     }
-    const order = await this.prisma.order.findFirst({
-      where: { id: dto.orderId },
-      select: { id: true, total: true, kind: true, timeline: true },
-    });
+    const pinned = this.pinned();
+    const order = await pinned.repository.one(
+      pinned.tenantId,
+      'Order',
+      [['id', 'eq', dto.orderId]],
+      { select: ['id', 'total', 'kind', 'timeline'] },
+    );
     if (!order) throw new NotFoundException('Order not found');
 
     // Refunds return MONEY, so the ceiling is what was actually collected —
@@ -304,18 +374,26 @@ export class RefundsService {
     // code). The mapped account is stamped unless an eligible one is supplied.
     const refundGatewayCode = dto.gatewayCode || dto.method;
     const refundGateway = await requireConfiguredGateway(
-      this.prisma,
+      this.paymentAccountClient(),
       refundGatewayCode,
     );
-    const refundAccountId = await resolvePaymentAccountId(this.prisma, {
-      accountId: dto.accountId,
-      gatewayAccountId: refundGateway?.accountId,
-    });
+    const refundAccountId = await resolvePaymentAccountId(
+      this.paymentAccountClient(),
+      {
+        accountId: dto.accountId,
+        gatewayAccountId: refundGateway?.accountId,
+      },
+    );
 
-    const paidAgg = await this.prisma.payment.aggregate({
-      where: { orderId: dto.orderId, status: 'PAID' },
-      _sum: { amount: true },
-    });
+    const paidAgg = await pinned.repository.aggregate(
+      pinned.tenantId,
+      'Payment',
+      [
+        ['orderId', 'eq', dto.orderId],
+        ['status', 'eq', 'PAID'],
+      ],
+      { sum: ['amount'] },
+    );
     const paidAmount = Number(paidAgg._sum.amount || 0);
     if (paidAmount <= 0) {
       throw new BadRequestException(
@@ -330,14 +408,16 @@ export class RefundsService {
     // NULL (recorded before ledger mirroring). Every new-flow refund carries
     // method + a matching negative payment row, so counting new rows here
     // would double-count — they are counted via the ledger instead.
-    const legacyAgg = await this.prisma.refund.aggregate({
-      where: {
-        orderId: dto.orderId,
-        status: { in: ['approved', 'completed'] },
-        method: null,
-      },
-      _sum: { amount: true },
-    });
+    const legacyAgg = await pinned.repository.aggregate(
+      pinned.tenantId,
+      'Refund',
+      [
+        ['orderId', 'eq', dto.orderId],
+        ['status', 'in', ['approved', 'completed']],
+        ['method', 'isNull'],
+      ],
+      { sum: ['amount'] },
+    );
     const legacyRefunded = Number(legacyAgg._sum.amount || 0);
     const outstanding = round2(paidAmount - legacyRefunded);
     if (dto.amount > outstanding) {
@@ -400,22 +480,28 @@ export class RefundsService {
     // total. Oldest first, so partial refunds consume payments in order.
     let sourcePaymentId = dto.sourcePaymentId;
     if (!sourcePaymentId && !allocations) {
-      const alreadyRefundedPayments = await this.prisma.refund.findMany({
-        where: {
-          orderId: dto.orderId,
-          status: 'completed',
-          sourcePaymentId: { not: null },
-        },
-        select: { sourcePaymentId: true },
-      });
+      const alreadyRefundedPayments = await pinned.repository.many(
+        pinned.tenantId,
+        'Refund',
+        [
+          ['orderId', 'eq', dto.orderId],
+          ['status', 'eq', 'completed'],
+          ['sourcePaymentId', 'notNull'],
+        ],
+        { select: ['sourcePaymentId'] },
+      );
       const consumed = new Set(
         alreadyRefundedPayments.map((r) => r.sourcePaymentId),
       );
-      const candidate = await this.prisma.payment.findFirst({
-        where: { orderId: dto.orderId, status: 'PAID' },
-        orderBy: { createdAt: 'asc' },
-        select: { id: true },
-      });
+      const candidate = await pinned.repository.one(
+        pinned.tenantId,
+        'Payment',
+        [
+          ['orderId', 'eq', dto.orderId],
+          ['status', 'eq', 'PAID'],
+        ],
+        { orderBy: [['createdAt', 'asc']], select: ['id'] },
+      );
       sourcePaymentId =
         candidate && !consumed.has(candidate.id) ? candidate.id : undefined;
     }
@@ -428,13 +514,13 @@ export class RefundsService {
     // is unavailable the slice keeps the call-level resolution, exactly as
     // before this change.
     const singleSource =
-      !allocations &&
-      sourcePaymentId &&
-      typeof this.prisma.payment.findUnique === 'function'
-        ? await this.prisma.payment.findFirst({
-            where: { id: sourcePaymentId },
-            select: { gatewayCode: true, accountId: true, account: true },
-          })
+      !allocations && sourcePaymentId
+        ? await pinned.repository.one(
+            pinned.tenantId,
+            'Payment',
+            [['id', 'eq', sourcePaymentId]],
+            { select: ['gatewayCode', 'accountId', 'account'] },
+          )
         : null;
 
     // Single $transaction: Refund row(s) + negative ledger row(s) (+ optional
@@ -450,32 +536,39 @@ export class RefundsService {
       paymentId: string;
       sourcePaymentId: string | null;
     }[] = [];
-    const refund = await this.prisma.$transaction(async (tx) => {
+    const refund = await pinned.repository.write(
+      pinned.tenantId,
+      async (tx) => {
       // Race guard (audit 2026-12-09): the outstanding check above ran
       // OUTSIDE this transaction with no lock, so two concurrent refunds
       // (or a refund racing a payment verify) could both pass it and
       // over-refund past what was collected. Lock the order row — the
       // same lock payments.create/verify take — then re-read the ledger
       // and re-apply the cap under the lock before any write.
-      if (typeof tx.$queryRawUnsafe === 'function') {
-        await tx.$queryRawUnsafe(
-          'SELECT id FROM "Order" WHERE id = $1 FOR UPDATE',
-          dto.orderId,
+      {
+        await tx.query(
+          'SELECT id FROM "Order" WHERE tenant_id = $1 AND id = $2 FOR UPDATE',
+          [pinned.tenantId, dto.orderId],
         );
-        const [paidNow, legacyNow] = await Promise.all([
-          tx.payment.aggregate({
-            where: { orderId: dto.orderId, status: 'PAID' },
-            _sum: { amount: true },
-          }),
-          tx.refund.aggregate({
-            where: {
-              orderId: dto.orderId,
-              status: { in: ['approved', 'completed'] },
-              method: null,
-            },
-            _sum: { amount: true },
-          }),
-        ]);
+        const [paidNow, legacyNow] = [
+          await tx.aggregate(
+            'Payment',
+            [
+              ['orderId', 'eq', dto.orderId],
+              ['status', 'eq', 'PAID'],
+            ],
+            { sum: ['amount'] },
+          ),
+          await tx.aggregate(
+            'Refund',
+            [
+              ['orderId', 'eq', dto.orderId],
+              ['status', 'in', ['approved', 'completed']],
+              ['method', 'isNull'],
+            ],
+            { sum: ['amount'] },
+          ),
+        ];
         const outstandingNow = round2(
           Number(paidNow._sum.amount || 0) - Number(legacyNow._sum.amount || 0),
         );
@@ -515,27 +608,24 @@ export class RefundsService {
         const sliceGatewayCode = source?.gatewayCode || refundGatewayCode;
         const sliceAccountId = source?.accountId ?? refundAccountId;
         const sliceMethod = source?.account || dto.method;
-        const created = await tx.refund.create({
-          data: {
-            orderId: dto.orderId,
-            amount,
-            method: sliceMethod,
-            reason: dto.reason,
-            notes: dto.notes,
-            // Exchange-sourced refunds carry their lineage so the money is
-            // traceable back to the exchange that produced it.
-            ...(dto.exchangeOrderId
-              ? { exchangeOrderId: dto.exchangeOrderId }
-              : {}),
-            ...(pinId ? { sourcePaymentId: pinId } : {}),
-          },
-          include: {
-            order: { select: { displayId: true } },
-            processor: {
-              select: { id: true, firstName: true, lastName: true },
-            },
-          },
+        const createdRow = await tx.create('Refund', {
+          orderId: dto.orderId,
+          amount,
+          method: sliceMethod,
+          reason: dto.reason,
+          notes: dto.notes,
+          // Exchange-sourced refunds carry their lineage so the money is
+          // traceable back to the exchange that produced it.
+          ...(dto.exchangeOrderId
+            ? { exchangeOrderId: dto.exchangeOrderId }
+            : {}),
+          ...(pinId ? { sourcePaymentId: pinId } : {}),
         });
+        const created = await this.withRefundIncludes(tx, createdRow);
+        // Include parity: create include selected order.displayId only.
+        if (created.order) {
+          created.order = { displayId: created.order.displayId };
+        }
 
         // Negative ledger mirror. PAID-direct (never PENDING): a refund is a
         // staff-verified money movement by construction — created through an
@@ -543,19 +633,17 @@ export class RefundsService {
         // verification. Routing it through PENDING would understate the ledger
         // (every reader sums Σ PAID) and strand the very refund that is
         // supposed to unblock cancellation.
-        const refundPayment = await tx.payment.create({
-          data: {
-            orderId: dto.orderId,
-            gatewayCode: sliceGatewayCode,
-            amount: -amount,
-            accountId: sliceAccountId,
-            account: sliceMethod,
-            status: 'PAID',
-            notes: dto.reason,
-            recordedBy: recordedBy ? `staff:${recordedBy}` : undefined,
-            submittedBy: recordedBy ? `staff:${recordedBy}` : undefined,
-            recordedAt: new Date(),
-          },
+        const refundPayment = await tx.create('Payment', {
+          orderId: dto.orderId,
+          gatewayCode: sliceGatewayCode,
+          amount: -amount,
+          accountId: sliceAccountId,
+          account: sliceMethod,
+          status: 'PAID',
+          notes: dto.reason,
+          recordedBy: recordedBy ? `staff:${recordedBy}` : undefined,
+          submittedBy: recordedBy ? `staff:${recordedBy}` : undefined,
+          recordedAt: new Date(),
         });
         refundMirrors.push({
           paymentId: refundPayment.id,
@@ -590,9 +678,9 @@ export class RefundsService {
       // lookup by name, like cancelByCustomer) with timeline entries for
       // BOTH the refund(s) and the cancel. cancelToo=false refunds only.
       if (dto.cancelToo) {
-        const cancelled = await tx.orderStatus.findFirst({
-          where: { name: 'Cancelled' },
-        });
+        const cancelled = await tx.one('OrderStatus', [
+          ['name', 'eq', 'Cancelled'],
+        ]);
         if (!cancelled) {
           throw new BadRequestException('Cancelled status not configured');
         }
@@ -602,13 +690,10 @@ export class RefundsService {
           note: `Cancelled atomically with refund (${dto.reason})`,
           performedBy: actor,
         });
-        await tx.order.update({
-          where: { id: dto.orderId },
-          data: {
-            statusId: cancelled.id,
-            paymentStatus: 'REFUNDED',
-            timeline: current as any,
-          },
+        await tx.update('Order', dto.orderId, {
+          statusId: cancelled.id,
+          paymentStatus: 'REFUNDED',
+          timeline: current as any,
         });
         // Shared cancellation release — same routine as the plain cancel
         // path. Inside the SAME transaction: an order can never commit as
@@ -617,39 +702,45 @@ export class RefundsService {
         await this.cancelReturnStock.releaseForCancellation({
           orderId: dto.orderId,
           performedBy: recordedBy,
-          tx,
+          // Unreachable: cancelToo returns via the cancel-too repo
+          // above. Kept for shape parity with the Prisma closure.
+          tx: tx as any,
         });
         // The dispatch is cancelled with the courier in the SAME transaction
         // as the refund + the order cancel (the courier push already
         // succeeded above). After the order write: that write REPLACES the
         // timeline column, so the audit entry is appended last.
         if (dispatchPlan) {
-          await this.dispatchCancel!.apply(tx, dispatchPlan, recordedBy);
+          await this.dispatchCancel!.apply(tx as any, dispatchPlan, recordedBy);
         }
       } else {
         current.push(...refundEntries);
-        await tx.order.update({
-          where: { id: dto.orderId },
-          data: { timeline: current as any },
+        await tx.update('Order', dto.orderId, {
+          timeline: current as any,
         });
       }
 
-      return isBulk ? createdRefunds : createdRefunds[0];
-    });
+        return isBulk ? createdRefunds : createdRefunds[0];
+      },
+    );
 
     if (dto.targetStatusId && !dto.cancelToo) {
-      const targetStatus = await this.prisma.orderStatus.findFirst({
-        where: { id: dto.targetStatusId },
-      });
+      const targetStatus = await pinned.repository.one(
+        pinned.tenantId,
+        'OrderStatus',
+        [['id', 'eq', dto.targetStatusId]],
+      );
       if (!targetStatus) throw new BadRequestException('Invalid target status');
 
-      const allRefunds = await this.prisma.refund.findMany({
-        where: {
-          orderId: dto.orderId,
-          status: { in: ['completed', 'approved'] },
-        },
-        select: { amount: true },
-      });
+      const allRefunds = await pinned.repository.many(
+        pinned.tenantId,
+        'Refund',
+        [
+          ['orderId', 'eq', dto.orderId],
+          ['status', 'in', ['completed', 'approved']],
+        ],
+        { select: ['amount'] },
+      );
       const totalRefunded = allRefunds.reduce(
         (sum, r) => sum + Number(r.amount),
         0,
@@ -660,27 +751,24 @@ export class RefundsService {
       // the status write and the shared managed+physical release must commit
       // atomically, exactly like cancelToo.
       if (targetStatus.name === 'Cancelled') {
-        await this.prisma.$transaction(async (tx) => {
-          await tx.order.update({
-            where: { id: dto.orderId },
-            data: {
-              statusId: dto.targetStatusId,
-              paymentStatus: isFullRefund ? 'REFUNDED' : 'PARTIAL_REFUNDED',
-            },
+        // Status flip + stock release in ONE pinned tx via the
+        // packet28-A restore leaf (same closure the Prisma
+        // $transaction provided).
+        await pinned.repository.write(pinned.tenantId, async (ops) => {
+          await ops.update('Order', dto.orderId, {
+            statusId: dto.targetStatusId,
+            paymentStatus: isFullRefund ? 'REFUNDED' : 'PARTIAL_REFUNDED',
           });
-          await this.cancelReturnStock.releaseForCancellation({
+          await restoreForOrderInTx(ops as any, pinned.tenantId, {
             orderId: dto.orderId,
+            referencePrefix: 'cancel',
             performedBy: recordedBy,
-            tx,
           });
         });
       } else {
-        await this.prisma.order.update({
-          where: { id: dto.orderId },
-          data: {
-            statusId: dto.targetStatusId,
-            paymentStatus: isFullRefund ? 'REFUNDED' : 'PARTIAL_REFUNDED',
-          },
+        await pinned.repository.update(pinned.tenantId, 'Order', dto.orderId, {
+          statusId: dto.targetStatusId,
+          paymentStatus: isFullRefund ? 'REFUNDED' : 'PARTIAL_REFUNDED',
         });
       }
     }
@@ -729,18 +817,23 @@ export class RefundsService {
       account?: string | null;
     }[]
   > {
-    const rows = await this.prisma.payment.findMany({
-      where: { id: { in: ids } },
-      select: {
-        id: true,
-        orderId: true,
-        status: true,
-        amount: true,
-        gatewayCode: true,
-        accountId: true,
-        account: true,
+    const pinned = this.pinned();
+    const rows = await pinned.repository.many(
+      pinned.tenantId,
+      'Payment',
+      [['id', 'in', ids]],
+      {
+        select: [
+          'id',
+          'orderId',
+          'status',
+          'amount',
+          'gatewayCode',
+          'accountId',
+          'account',
+        ],
       },
-    });
+    );
     if (rows.length !== ids.length) {
       throw new BadRequestException(
         'One or more source payments were not found.',
@@ -761,13 +854,15 @@ export class RefundsService {
     const remainders = new Map<string, number>();
     let totalRemainder = 0;
     for (const row of rows) {
-      const agg = await this.prisma.refund.aggregate({
-        where: {
-          sourcePaymentId: row.id,
-          status: { in: ['pending', 'approved', 'completed'] },
-        },
-        _sum: { amount: true },
-      });
+      const agg = await pinned.repository.aggregate(
+        pinned.tenantId,
+        'Refund',
+        [
+          ['sourcePaymentId', 'eq', row.id],
+          ['status', 'in', ['pending', 'approved', 'completed']],
+        ],
+        { sum: ['amount'] },
+      );
       const remainder = round2(
         Number(row.amount) - Number((agg._sum as any)?.amount || 0),
       );
@@ -807,9 +902,15 @@ export class RefundsService {
   }
 
   private async assertNoActiveDispatches(orderId: string): Promise<void> {
-    const activeDispatch = await this.prisma.dispatch.findFirst({
-      where: { orderId, status: { not: 'CANCELLED' } },
-    });
+    const pinned = this.pinned();
+    const activeDispatch = await pinned.repository.one(
+      pinned.tenantId,
+      'Dispatch',
+      [
+        ['orderId', 'eq', orderId],
+        ['status', 'ne', 'CANCELLED'],
+      ],
+    );
     if (activeDispatch) {
       throw new BadRequestException(
         `Cannot process refund while order has active dispatch (${activeDispatch.status}). Please cancel the dispatch first.`,
@@ -844,7 +945,10 @@ export class RefundsService {
         return updated;
       }
     }
-    const refund = await this.prisma.refund.findFirst({ where: { id } });
+    const pinned = this.pinned();
+    const refund = await pinned.repository.one(pinned.tenantId, 'Refund', [
+      ['id', 'eq', id],
+    ]);
     if (!refund) throw new NotFoundException('Refund not found');
 
     if (dto.status === 'completed') {
@@ -876,47 +980,44 @@ export class RefundsService {
       }
     }
 
-    const updated = await this.prisma.$transaction(async (tx) => {
-      const updated = await tx.refund.update({
-        where: { id },
-        data: {
+    const updated = await pinned.repository.write(
+      pinned.tenantId,
+      async (tx) => {
+        const updatedRow = await tx.update('Refund', id, {
           status: dto.status,
           processedBy,
           processedAt: new Date(),
           notes: dto.notes ?? refund.notes,
-        },
-        include: {
-          order: { select: { id: true, displayId: true } },
-          processor: { select: { id: true, firstName: true, lastName: true } },
-        },
-      });
+        });
+        const updated = await this.withRefundIncludes(tx, updatedRow);
 
-      if (dto.status === 'completed') {
-        const [orderData, refundSum] = await Promise.all([
-          tx.order.findFirst({
-            where: { id: updated.order.id },
-            select: { total: true },
-          }),
-          tx.refund.aggregate({
-            where: { orderId: updated.order.id, status: 'completed' },
-            _sum: { amount: true },
-          }),
-        ]);
+        if (dto.status === 'completed') {
+          const orderData = await tx.one(
+            'Order',
+            [['id', 'eq', updated.order.id]],
+            { select: ['total'] },
+          );
+          const refundSum = await tx.aggregate(
+            'Refund',
+            [
+              ['orderId', 'eq', updated.order.id],
+              ['status', 'eq', 'completed'],
+            ],
+            { sum: ['amount'] },
+          );
 
-        const totalRefunded = round2(Number(refundSum._sum.amount || 0));
-        const orderTotal = Number(orderData?.total || 0);
+          const totalRefunded = round2(Number(refundSum._sum.amount || 0));
+          const orderTotal = Number(orderData?.total || 0);
 
-        await tx.order.update({
-          where: { id: updated.order.id },
-          data: {
+          await tx.update('Order', updated.order.id, {
             paymentStatus:
               totalRefunded >= orderTotal ? 'REFUNDED' : 'PARTIAL_REFUNDED',
-          },
-        });
-      }
+          });
+        }
 
-      return updated;
-    });
+        return updated;
+      },
+    );
     await this.invalidateAnalytics();
     this.publishRefund('refund_status_changed', updated.id, updated.orderId, updated.status);
     return updated;
