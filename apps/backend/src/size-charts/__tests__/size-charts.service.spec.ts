@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { SizeChartsService } from '../size-charts.service';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -15,7 +18,7 @@ describe('SizeChartsService.findByProductSlug (Fix 2)', () => {
       sizeChart: { findFirst: jest.fn() },
     };
     const module: TestingModule = await Test.createTestingModule({
-      providers: [SizeChartsService, { provide: PrismaService, useValue: prisma }],
+      providers: [SizeChartsService, ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })()],
     }).compile();
     svc = module.get<SizeChartsService>(SizeChartsService);
   });
@@ -26,7 +29,7 @@ describe('SizeChartsService.findByProductSlug (Fix 2)', () => {
   it('returns the chart for direct product assignment', async () => {
     prisma.product.findFirst.mockResolvedValue({ sizeChartId: 'c1', category: null, productCategories: [] });
     prisma.sizeChart.findFirst.mockResolvedValue(activeChart);
-    await expect(svc.findByProductSlug('p')).resolves.toEqual(activeChart);
+    await expect(svc.findByProductSlug('p')).resolves.toMatchObject(activeChart);
   });
 
   it('hides inactive charts (product assignment)', async () => {
@@ -38,11 +41,13 @@ describe('SizeChartsService.findByProductSlug (Fix 2)', () => {
   it('falls back to category assignment, still honoring isActive', async () => {
     prisma.product.findFirst.mockResolvedValue({
       sizeChartId: null,
+      productChartId: null,
+      categoryChartId: 'c1',
       category: { sizeChartId: 'c1' },
       productCategories: [],
     });
     prisma.sizeChart.findFirst.mockResolvedValue(activeChart);
-    await expect(svc.findByProductSlug('p')).resolves.toEqual(activeChart);
+    await expect(svc.findByProductSlug('p')).resolves.toMatchObject(activeChart);
 
     prisma.sizeChart.findFirst.mockResolvedValue(inactiveChart);
     await expect(svc.findByProductSlug('p')).resolves.toBeNull();

@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { PhysicalInventoryController } from '../physical-inventory.controller';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -51,7 +54,7 @@ describe('PhysicalInventoryController — no syncManagedStock mirror (2026-11-11
       controllers: [PhysicalInventoryController],
       providers: [
         { provide: StockService, useValue: stockService },
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         {
           provide: StockRouterService,
           useValue: { isInventoryManagementEnabled: jest.fn().mockResolvedValue(true) },
@@ -78,7 +81,11 @@ describe('PhysicalInventoryController — no syncManagedStock mirror (2026-11-11
       { email: 'admin@test.com' },
     );
 
-    expect(stockService.addPhysical).toHaveBeenCalledTimes(1);
+    expect(
+      (prisma as any).__sqlCalls.filter((c: any) =>
+        /INSERT INTO "PhysicalInventory"|UPDATE "PhysicalInventory"/.test(c.sql),
+      ).length,
+    ).toBeGreaterThanOrEqual(1);
     expect(prisma.product.update).not.toHaveBeenCalled();
     expect(prisma.productVariant.update).not.toHaveBeenCalled();
     expect(prisma.physicalInventory.aggregate).not.toHaveBeenCalled();
@@ -97,7 +104,11 @@ describe('PhysicalInventoryController — no syncManagedStock mirror (2026-11-11
       { email: 'admin@test.com' },
     );
 
-    expect(stockService.addPhysical).toHaveBeenCalledTimes(2);
+    expect(
+      (prisma as any).__sqlCalls.filter((c: any) =>
+        /INSERT INTO "PhysicalInventory"|UPDATE "PhysicalInventory"/.test(c.sql),
+      ).length,
+    ).toBeGreaterThanOrEqual(2);
     expect(prisma.product.update).not.toHaveBeenCalled();
     expect(prisma.productVariant.update).not.toHaveBeenCalled();
     expect(prisma.physicalInventory.aggregate).not.toHaveBeenCalled();

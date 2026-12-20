@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { TasksService } from '../tasks.service';
@@ -42,7 +45,7 @@ describe('TasksService — timer concurrency', () => {
     };
 
     const module: TestingModule = await Test.createTestingModule({
-      providers: [TasksService, { provide: PrismaService, useValue: prisma }],
+      providers: [TasksService, ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })()],
     }).compile();
 
     service = module.get(TasksService);
@@ -71,7 +74,7 @@ describe('TasksService — timer concurrency', () => {
     // Its P2002 must surface as the same friendly 400, not a raw 500.
     it('maps the unique-index violation to a BadRequestException', async () => {
       prisma.taskTimeEntry.create.mockRejectedValue(
-        Object.assign(new Error('Unique constraint failed'), { code: 'P2002' }),
+        Object.assign(new Error('Unique constraint failed'), { code: '23505' }),
       );
 
       await expect(service.startTimer('task-1', { employeeId: 'emp-1' })).rejects.toBeInstanceOf(
@@ -126,7 +129,7 @@ describe('TasksService — timer concurrency', () => {
         .mockResolvedValueOnce({ id: 'te-paused', source: 'manual', notes: null })
         .mockResolvedValueOnce(null);
       prisma.taskTimeEntry.create.mockRejectedValue(
-        Object.assign(new Error('Unique constraint failed'), { code: 'P2002' }),
+        Object.assign(new Error('Unique constraint failed'), { code: '23505' }),
       );
 
       await expect(service.resumeTimer('task-1', { employeeId: 'emp-1' })).rejects.toBeInstanceOf(

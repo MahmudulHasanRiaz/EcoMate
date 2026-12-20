@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { TagsService } from '../tags.service';
 import { PrismaService } from '../../prisma/prisma.service';
 
@@ -11,28 +13,29 @@ import { PrismaService } from '../../prisma/prisma.service';
  * array of tag rows with _count.products, name-ordered.
  */
 describe('TagsService.findFacets (PLP scale round)', () => {
-  const findMany = jest.fn();
-  const prisma = { tag: { findMany } } as unknown as PrismaService;
-  const service = new TagsService(prisma);
+  const query = jest.fn();
+  const database = {
+    withTenant: jest.fn(async (_t: string, fn: any) => fn({ query })),
+  };
+  const service = new TagsService(
+    {} as never,
+    database as never,
+  );
 
   beforeEach(() => {
     jest.clearAllMocks();
   });
 
   it('queries only tags used by at least one active, non-draft product', async () => {
-    findMany.mockResolvedValue([]);
+    query.mockResolvedValue([]);
     await service.findFacets();
-    expect(findMany).toHaveBeenCalledWith({
-      where: {
-        products: {
-          some: {
-            product: { isActive: true, status: { not: 'draft' } },
-          },
-        },
-      },
-      orderBy: { name: 'asc' },
-      include: { _count: { select: { products: true } } },
-    });
+    const [sql, params] = query.mock.calls[0];
+    expect(sql).toContain('FROM "Tag" t');
+    expect(sql).toContain('EXISTS');
+    expect(sql).toContain('p."isActive" = $2');
+    expect(sql).toContain('p.status <> $3');
+    expect(sql).toContain('ORDER BY t.name ASC');
+    expect(params).toEqual([expect.any(String), true, 'draft']);
   });
 
   it('returns the tag rows untouched (bare array, findAll shape)', async () => {
@@ -52,8 +55,26 @@ describe('TagsService.findFacets (PLP scale round)', () => {
         _count: { products: 1 },
       },
     ];
-    findMany.mockResolvedValue(rows);
+    query.mockResolvedValue(
+      rows.map((r) => ({
+        tenantId: 't1',
+        ...r,
+        productsCount: String(r._count.products),
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      })),
+    );
     const result = await service.findFacets();
-    expect(result).toEqual(rows);
+    expect(result).toEqual(
+      rows.map((r) =>
+        expect.objectContaining({
+          id: r.id,
+          name: r.name,
+          slug: r.slug,
+          productCount: r.productCount,
+          _count: r._count,
+        }),
+      ),
+    );
   });
 });

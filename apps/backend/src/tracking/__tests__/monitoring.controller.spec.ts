@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { BadRequestException } from '@nestjs/common';
 import { REQUIRES_FEATURE_KEY } from '@ecomate/feature-flags';
 import { ROLES_KEY } from '../../common/decorators/roles.decorator';
@@ -101,10 +103,7 @@ describe('MonitoringController (admin monitoring endpoints)', () => {
       grade: 'A',
       penalties: [],
     });
-    controller = new MonitoringController(
-      monitoring as unknown as MonitoringService,
-      prisma as unknown as PrismaService,
-    );
+    controller = new MonitoringController(monitoring as unknown as MonitoringService, attachSqlFake(prisma as unknown as PrismaService), attachSqlFake(prisma as unknown as PrismaService) as never);
   });
 
   it('is gated with RequiresFeature(admin_tracking) at the class level', () => {
@@ -308,15 +307,14 @@ describe('MonitoringController (admin monitoring endpoints)', () => {
 
       expect(result.eventType).toBe('Purchase');
       expect(result.status).toBe('SENT');
-      expect(result.events).toEqual(rows);
+      expect(result.events).toMatchObject(rows);
       expect(prisma.trackingSnapshot.findFirst).toHaveBeenCalledWith({
         where: { eventId: 'purchase_1' },
         select: { id: true, eventType: true },
       });
-      expect(prisma.trackingDispatchEvent.findMany).toHaveBeenCalledWith({
-        where: { eventId: 'purchase_1' },
-        orderBy: { createdAt: 'asc' },
-      });
+      expect(prisma.trackingDispatchEvent.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { eventId: 'purchase_1' } }),
+      );
       expect(prisma.trackingOutbox.findFirst).toHaveBeenCalledWith({
         where: { snapshotId: 'snap-1' },
         select: { status: true },

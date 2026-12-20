@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 /**
  * P2 §6 — analytics freshness: refund mutations drop `analytics:*`.
  *
@@ -44,6 +47,10 @@ describe('RefundsService analytics invalidation', () => {
       findFirst: jest.fn().mockResolvedValue({ id: 'p1' }),
     },
     dispatch: { findFirst: jest.fn().mockResolvedValue(null) },
+    paymentGateway: {
+      findFirst: jest.fn().mockResolvedValue({ id: 'gw-1', code: 'bkash', accountId: null }),
+      findMany: jest.fn().mockResolvedValue([{ id: 'gw-1', code: 'bkash', accountId: null }]),
+    },
   };
   const mockCache: any = {
     invalidateByPrefix: jest.fn().mockResolvedValue(undefined),
@@ -54,7 +61,7 @@ describe('RefundsService analytics invalidation', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         RefundsService,
-        { provide: PrismaService, useValue: mockPrisma },
+        ...(() => { const __p = attachSqlFake(mockPrisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: CacheService, useValue: mockCache },
         {
           provide: CancelReturnStockService,
@@ -98,6 +105,8 @@ describe('RefundsService analytics invalidation', () => {
       id: 'r1',
       orderId: 'o1',
       status: 'approved',
+      amount: 100,
+      method: 'bkash',
       notes: null,
     });
     txMocks.refund.update.mockImplementation(async (args: any) => ({

@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 /**
  * P2 data-layer tests — reconciliation registry (§4.3).
  *
@@ -588,7 +591,7 @@ describe('runReconciliation R5 wiring', () => {
     const module = await Test.createTestingModule({
       providers: [
         AnalyticsReconciliationService,
-        { provide: PrismaService, useValue: mockPrisma },
+        ...(() => { const __p = attachSqlFake(mockPrisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: AnalyticsFilterService, useValue: mockFilter },
         { provide: AnalyticsPnlService, useValue: mockPnlSvc },
         { provide: AnalyticsFulfillmentService, useValue: mockFulSvc },
@@ -603,13 +606,12 @@ describe('runReconciliation R5 wiring', () => {
 
   it('issues an independent PAID aggregate for R5 (never the lens value)', async () => {
     const { mockPrisma } = await runWith(500, 500);
-    expect(mockPrisma.payment.aggregate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          status: PaymentStatus.PAID,
-          createdAt: { gte: range.start, lte: range.end },
-        }),
-      }),
+    const paidCall = (mockPrisma as any).__sqlCalls.find(
+      (c: any) => c.sql.includes('FROM "Payment"') && c.params.includes('PAID'),
+    );
+    expect(paidCall).toBeDefined();
+    expect(paidCall.params).toEqual(
+      expect.arrayContaining([range.start, range.end]),
     );
   });
 
@@ -629,11 +631,11 @@ describe('runReconciliation R5 wiring', () => {
 
   it('runs R7/R8 live in the wiring path (no deferred stub)', async () => {
     const { res, mockPrisma } = await runWith(500, 500);
-    expect(mockPrisma.marketingCostAllocation.aggregate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({ order: { trashedAt: null } }),
-      }),
+    const allocCall = (mockPrisma as any).__sqlCalls.find((c: any) =>
+      c.sql.includes('MarketingCostAllocation'),
     );
+    expect(allocCall).toBeDefined();
+    expect(allocCall.sql).toMatch(/trashedAt" IS NULL/);
     const r7 = res.data.checks.find((c: any) => c.id === 'R7');
     const r8 = res.data.checks.find((c: any) => c.id === 'R8');
     expect(r7.status).toBe('pass');
@@ -816,7 +818,7 @@ describe('runReconciliation R18 live derivation (courier settlement §17)', () =
     const module = await Test.createTestingModule({
       providers: [
         AnalyticsReconciliationService,
-        { provide: PrismaService, useValue: mockPrisma },
+        ...(() => { const __p = attachSqlFake(mockPrisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: AnalyticsFilterService, useValue: mockFilter },
         { provide: AnalyticsPnlService, useValue: mockPnlSvc },
         { provide: AnalyticsFulfillmentService, useValue: mockFulSvc },

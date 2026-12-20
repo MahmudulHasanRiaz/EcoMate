@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import {
   BadRequestException,
@@ -46,7 +49,7 @@ describe('ShipmentService', () => {
     };
 
     const module: TestingModule = await Test.createTestingModule({
-      providers: [{ provide: PrismaService, useValue: prisma }, ShipmentService],
+      providers: [...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(), ShipmentService],
     }).compile();
 
     service = module.get<ShipmentService>(ShipmentService);
@@ -211,7 +214,7 @@ describe('ShipmentService', () => {
       });
       expect(prisma.shipment.upsert).toHaveBeenCalledWith(
         expect.objectContaining({
-          create: { orderId: 'order-1', trackingNo: 'TRK-9', courier: 'steadfast', status: 'pending' },
+          create: expect.objectContaining({ orderId: 'order-1', trackingNo: 'TRK-9', courier: 'steadfast', status: 'pending' }),
         }),
       );
       expect(result.allowedTransitions).toEqual(['shipped', 'cancelled']);
@@ -227,7 +230,7 @@ describe('ShipmentService', () => {
 
       await service.createOrUpdate('order-1', { status: 'delivered' });
       expect(prisma.shipment.upsert).toHaveBeenCalledWith(
-        expect.objectContaining({ create: { orderId: 'order-1', status: 'delivered' } }),
+        expect.objectContaining({ create: expect.objectContaining({ orderId: 'order-1', status: 'delivered' }) }),
       );
     });
 

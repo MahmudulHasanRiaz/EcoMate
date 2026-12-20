@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { ReturnPurpose } from '../return.purpose';
 import { PrismaService } from '../../../prisma/prisma.service';
@@ -38,6 +41,8 @@ describe('ReturnPurpose — DISPATCH_RETURN resolve (real query shapes)', () => 
     quantity: 1,
     price: 1250,
     product: { id: 'p1', name: 'Panjabi', sku: 'PNJ', images: ['/uploads/p1.jpg'] },
+    productImages: ['/uploads/p1.jpg'],
+    images: ['/uploads/p1.jpg'],
     variant: {
       id: 'v1',
       sku: 'PNJ-BLUE',
@@ -84,8 +89,8 @@ describe('ReturnPurpose — DISPATCH_RETURN resolve (real query shapes)', () => 
         ),
       },
       return: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]) },
-      product: { findMany: jest.fn().mockResolvedValue([]) },
-      productVariant: { findMany: jest.fn().mockResolvedValue([]) },
+      product: { findMany: jest.fn().mockResolvedValue([{ id: 'p1', name: 'Panjabi', sku: 'PNJ', images: ['/uploads/p1.jpg'] }, { id: 'p2', name: 'Lungi', sku: 'LNG', images: ['/uploads/p2.jpg'] }]) },
+      productVariant: { findMany: jest.fn().mockResolvedValue([{ id: 'v1', sku: 'PNJ-BLUE', image: null, images: [], productId: 'p1' }]) },
       dispatch: {
         findFirst: jest.fn(async () => ({
           consignmentId: 'CONS-1',
@@ -98,7 +103,7 @@ describe('ReturnPurpose — DISPATCH_RETURN resolve (real query shapes)', () => 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         ReturnPurpose,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: RtnService, useValue: { finalizeDispatchReturn: jest.fn() } },
       ],
     }).compile();
