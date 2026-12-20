@@ -986,7 +986,7 @@ export function buildAuthOptions(deps: {
       // threaded through for the custom-domain host check (null =
       // Phase 1 host rules).
       ...(prisma
-        ? [createImpersonationHandoffPlugin({ prisma, config, registry })]
+        ? [createImpersonationHandoffPlugin({ prisma, config, registry, serviceTables })]
         : []),
       // Central-redirect OAuth (plan §4.2) — social session handoff:
       // the central callback lands on /social/landing, the tenant
@@ -995,7 +995,7 @@ export function buildAuthOptions(deps: {
       // schema-generation context). The registry is threaded through
       // for the return-to allowlist (null = fail closed).
       ...(prisma
-        ? [createSocialHandoffPlugin({ prisma, config, registry: registry ?? null })]
+        ? [createSocialHandoffPlugin({ prisma, config, registry: registry ?? null, serviceTables })]
         : []),
       // TEST-ONLY fake generic-OAuth IdP for the Q11 tests (config.fakeIdp
       // is populated only under NODE_ENV=test with AUTH_FAKE_IDP_* set).
