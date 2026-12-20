@@ -7,10 +7,7 @@ import type {
   LinkedReturnCandidatesDrizzleRepository,
 } from './linked-return-candidates-drizzle.repository';
 import { getTenantContext } from '../../tenancy/tenant-context';
-import {
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../../database/shadow';
+import { type ShadowCompareService } from '../../database/shadow';
 
 export interface LinkedDualPath {
   repository: LinkedReturnCandidatesDrizzleRepository;
@@ -213,16 +210,8 @@ export async function loadLinkedReturnCandidates(
   };
   const tenantId = getTenantContext()?.tenantId;
   const repo = shadowCtx?.repository;
-  return shadowReadOrNull(
-    shadowCtx?.shadow,
-    'scanner.linked-return-candidates',
-    tenantId,
-    prismaLeg,
-    repo && tenantId
-      ? async () =>
-          shapeLinkedCandidates(await repo.loadLinked(tenantId, orderId))
-      : null,
-  ) ?? prismaLeg();
+  return (async () =>
+          shapeLinkedCandidates(await repo!.loadLinked(tenantId!, orderId)))() ?? prismaLeg();
 }
 
 /**

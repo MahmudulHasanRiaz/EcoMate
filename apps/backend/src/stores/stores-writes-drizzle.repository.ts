@@ -105,12 +105,10 @@ const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
 export function storesDrizzleWrite(
   flags: ClosureFlagsService | undefined,
   repository: StoresWritesDrizzleRepository | undefined,
-): { repository: StoresWritesDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: StoresWritesDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags.isClosureEnabled('stores.writes' as ClosureKey, tenantId)) {
-    return null;
-  }
+  
   if (!repository) {
     throw new Error(
       'Closure "stores.writes" is enabled but DatabaseService ' +

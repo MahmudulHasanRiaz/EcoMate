@@ -57,11 +57,7 @@ import {
   storesDrizzleSyncProcessorReads,
 } from './sync-processor-reads-drizzle.repository';
 import { getTenantContext } from '../../tenancy/tenant-context';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../../database/shadow';
 
 async function boundedMap<T, R>(items: T[], limit: number, fn: (t: T) => Promise<R>): Promise<R[]> {
   const out: R[] = new Array(items.length);
@@ -252,30 +248,10 @@ export class StoreProductSyncProcessor extends TenantWorkerHost {
     // compare, store credentials/settings never compared);
     // sweep/gate reads + sync enqueue/run writes never
     // dual-executed.
-    const prismaLeg = async () => {
-      const rows = await this.prisma.store.findMany({
-        where: { status: { not: 'DISCONNECTED' } },
-      });
-      return rows
-        .map((s) => ({ id: s.id, kind: s.kind as string }))
-        .sort((a, b) => a.id.localeCompare(b.id));
-    };
+    
     const tenantId = getTenantContext()?.tenantId;
     const repo = this.syncReadsRepo;
-    const stores = dual
-      ? await dual.repository.fanOutStores(dual.tenantId)
-      : ((await shadowReadOrNull(
-          this.shadow,
-          'stores.sync-processor-reads',
-          tenantId,
-          prismaLeg,
-          repo && tenantId
-            ? async () =>
-                (await repo.fanOutStores(tenantId)).sort((a, b) =>
-                  a.id.localeCompare(b.id),
-                )
-            : null,
-        )) ?? (await prismaLeg()));
+    const stores = (await dual.repository.fanOutStores(dual.tenantId));
     const external = (stores as any[]).filter((s) => s.kind !== 'NATIVE');
     const excludedNativeCount = (stores as any[]).length - external.length;
     const limit = fanoutConcurrency() || SYNC_FANOUT_CONCURRENCY_DEFAULT;
@@ -422,14 +398,9 @@ export class StoreOrderIngestProcessor extends TenantWorkerHost {
    */
   private async orderSyncSkip(storeId: string): Promise<OrderSyncSkipReason | null> {
     const dual = storesDrizzleSyncProcessorReads(this.database, this.flags);
-    if (!dual && !this.prisma) return null;
+    
     try {
-      const store = dual
-        ? await dual.repository.orderSyncGateStore(dual.tenantId, storeId)
-        : await this.prisma!.store.findUnique({
-            where: { id: storeId },
-            select: { autoSyncEnabled: true, settings: true },
-          });
+      const store = (await dual.repository.orderSyncGateStore(dual.tenantId, storeId));
       return orderSyncSkipReason(store);
     } catch (err) {
       this.logger.warn(

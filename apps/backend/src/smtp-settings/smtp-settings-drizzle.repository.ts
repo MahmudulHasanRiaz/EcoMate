@@ -74,11 +74,11 @@ export function smtpSettingsSecret(
   flags: ClosureFlagsService | undefined,
   repository: SmtpSettingsDrizzleRepository | undefined,
   explicitTenantId: string,
-): { repository: SmtpSettingsDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: SmtpSettingsDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!tenantId || tenantId !== explicitTenantId) return null;
-  if (!flags.isClosureEnabled(KEY, tenantId)) return null;
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!repository) {
     throw new Error(
       'Closure "smtp-settings.secret" is enabled but DatabaseService ' +

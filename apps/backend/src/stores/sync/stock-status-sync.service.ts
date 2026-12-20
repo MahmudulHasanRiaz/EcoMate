@@ -383,25 +383,7 @@ export class StockStatusSyncService implements OnModuleInit {
         return;
       if (!productId) return;
       const dzNotify = this.drizzle();
-      const storeIds = dzNotify
-        ? await dzNotify.repository.notifyStoreIds(dzNotify.tenantId, productId)
-        : await (async () => {
-            const assignments =
-              await this.prisma.productStoreAssignment.findMany({
-                where: { productId },
-                select: { storeId: true },
-              });
-            if (assignments.length === 0) return [] as string[];
-            const stores = await this.prisma.store.findMany({
-              where: {
-                id: { in: assignments.map((a) => a.storeId) },
-                kind: { not: 'NATIVE' },
-                status: 'CONNECTED',
-              },
-              select: { id: true },
-            });
-            return stores.map((s) => s.id);
-          })();
+      const storeIds = (await dzNotify.repository.notifyStoreIds(dzNotify.tenantId, productId));
       for (const storeId of storeIds) {
         const s = { id: storeId };
         const jobId = `stock:${s.id}:${productId}:${variantId ?? '-'}`;
@@ -512,9 +494,7 @@ export class StockStatusSyncService implements OnModuleInit {
     opts: { audit: boolean; explicit?: boolean },
   ): Promise<StockTargetResult[]> {
     const dzStore = this.drizzle();
-    const store: any = dzStore
-      ? await dzStore.repository.stockStore(dzStore.tenantId, storeId)
-      : await this.prisma.store.findUnique({ where: { id: storeId } });
+    const store: any = (await dzStore.repository.stockStore(dzStore.tenantId, storeId));
     if (!store || store.kind === 'NATIVE') {
       await this.runs.recordItem(runId, {
         storeId,
@@ -538,15 +518,10 @@ export class StockStatusSyncService implements OnModuleInit {
       return [{ status: 'SKIPPED', pushed: false, reason: 'FLAG_OFF' }];
     }
     const dzProduct = this.drizzle();
-    const product: any = dzProduct
-      ? await dzProduct.repository.productWithVariants(
+    const product: any = (await dzProduct.repository.productWithVariants(
           dzProduct.tenantId,
           productId,
-        )
-      : await this.prisma.product.findUnique({
-          where: { id: productId },
-          include: { variants: true },
-        });
+        ));
     if (!product) {
       await this.runs.recordItem(runId, {
         storeId,
@@ -567,14 +542,10 @@ export class StockStatusSyncService implements OnModuleInit {
       const dzVariant = this.drizzle();
       const variant =
         variants.find((v) => v.id === variantId) ??
-        (dzVariant
-          ? await dzVariant.repository.variantById(
+        ((await dzVariant.repository.variantById(
               dzVariant.tenantId,
               variantId,
-            )
-          : await this.prisma.productVariant.findUnique({
-              where: { id: variantId },
-            }));
+            )));
       if (!variant || (variant as any).productId !== productId) {
         await this.runs.recordItem(runId, {
           storeId,
@@ -630,8 +601,7 @@ export class StockStatusSyncService implements OnModuleInit {
 
     const version = await this.computeVersion(product, variant);
     const dzMapping = this.drizzle();
-    const mapping: any = dzMapping
-      ? variant
+    const mapping: any = (variant
         ? await dzMapping.repository.variantMapping(
             dzMapping.tenantId,
             store.id,
@@ -641,18 +611,7 @@ export class StockStatusSyncService implements OnModuleInit {
             dzMapping.tenantId,
             store.id,
             product.id,
-          )
-      : variant
-        ? await this.prisma.storeVariantMapping.findUnique({
-            where: {
-              storeId_variantId: { storeId: store.id, variantId: variant.id },
-            },
-          })
-        : await this.prisma.storeProductMapping.findUnique({
-            where: {
-              storeId_productId: { storeId: store.id, productId: product.id },
-            },
-          });
+          ));
 
     // Race safety: a stale event can never resurrect state. The audit owns
     // remote truth and always re-verifies, so it is exempt from this guard.
@@ -1226,15 +1185,7 @@ export class StockStatusSyncService implements OnModuleInit {
     const counts = { pushed: 0, skipped: 0, failed: 0 };
     const dzSweep = this.drizzle();
     const assignments = (
-      dzSweep
-        ? await dzSweep.repository.sweepProductIds(dzSweep.tenantId, storeId)
-        : (
-            await this.prisma.productStoreAssignment.findMany({
-              where: { storeId, available: true },
-              select: { productId: true },
-              take: 500,
-            })
-          ).map((a) => a.productId)
+      (await dzSweep.repository.sweepProductIds(dzSweep.tenantId, storeId))
     ).map((productId) => ({ productId }));
     for (const a of assignments as { productId: string }[]) {
       try {
@@ -1302,16 +1253,7 @@ export class StockStatusSyncService implements OnModuleInit {
     let cursor = jobData.cursor;
     try {
       const dzAudit = this.drizzle();
-      const stores: any[] = dzAudit
-        ? await dzAudit.repository.auditStores(dzAudit.tenantId)
-        : await this.prisma.store.findMany({
-            where: {
-              kind: { not: 'NATIVE' },
-              status: 'CONNECTED',
-              autoSyncEnabled: true,
-            },
-            orderBy: { id: 'asc' },
-          });
+      const stores: any[] = (await dzAudit.repository.auditStores(dzAudit.tenantId));
       let storeStarted = !cursor?.storeId;
       for (const store of stores) {
         if (!storeStarted) {
@@ -1325,24 +1267,12 @@ export class StockStatusSyncService implements OnModuleInit {
         for (;;) {
           const dzPage = this.drizzle();
           const batch = (
-            dzPage
-              ? await dzPage.repository.auditAssignmentPage(
+            (await dzPage.repository.auditAssignmentPage(
                   dzPage.tenantId,
                   store.id,
                   pageCursor,
                   STOCK_AUDIT_PAGE_SIZE,
-                )
-              : (
-                  await this.prisma.productStoreAssignment.findMany({
-                    where: {
-                      storeId: store.id,
-                      ...(pageCursor ? { productId: { gt: pageCursor } } : {}),
-                    },
-                    orderBy: { productId: 'asc' },
-                    take: STOCK_AUDIT_PAGE_SIZE,
-                    select: { productId: true },
-                  })
-                ).map((a) => a.productId)
+                ))
           ).map((productId) => ({ productId }));
           if (batch.length === 0) break;
           const evaluated = await boundedMap(
@@ -1491,28 +1421,7 @@ export class StockStatusSyncService implements OnModuleInit {
     let min: number | null = null;
     try {
       const dzCombo = this.drizzle();
-      const items: any[] = dzCombo
-        ? await dzCombo.repository.comboChildren(dzCombo.tenantId, product.id)
-        : await this.prisma.comboItem.findMany({
-            where: { productId: product.id },
-            include: {
-              product: {
-                select: {
-                  id: true,
-                  availabilityMode: true,
-                  managedStockQuantity: true,
-                  reservedStock: true,
-                },
-              },
-              variant: {
-                select: {
-                  id: true,
-                  managedStockQuantity: true,
-                  reservedStock: true,
-                },
-              },
-            },
-          });
+      const items: any[] = (await dzCombo.repository.comboChildren(dzCombo.tenantId, product.id));
       for (const ci of items ?? []) {
         const childQty = ci.variant
           ? (ci.variant.managedStockQuantity ?? 0) -
@@ -1560,27 +1469,12 @@ export class StockStatusSyncService implements OnModuleInit {
     }
     if (mode === 'INVENTORY_CONTROLLED') {
       const dzPhysical = this.drizzle();
-      const qty = dzPhysical
-        ? await dzPhysical.repository.physicalQuantity(
+      const qty = (await dzPhysical.repository.physicalQuantity(
             dzPhysical.tenantId,
             product.id,
             variant?.id ?? null,
             !variant && product.type === 'variable',
-          )
-        : await (async () => {
-            const where: any =
-              variant || product.type !== 'variable'
-                ? { productId: product.id, variantId: variant?.id ?? null }
-                : { productId: product.id };
-            const rows = await this.prisma.physicalInventory.findMany({
-              where,
-              select: { quantity: true, reservedQuantity: true },
-            });
-            return rows.reduce(
-              (s, r) => s + ((r.quantity ?? 0) - (r.reservedQuantity ?? 0)),
-              0,
-            );
-          })();
+          ));
       return { ...desiredFromQty(qty, threshold), qty, threshold };
     }
     // MANAGED_STOCK and any unknown mode (fail-closed to managed fields).
@@ -1603,7 +1497,7 @@ export class StockStatusSyncService implements OnModuleInit {
     const dz = this.drizzle();
     let ledgerAt: Date | null = null;
     let physicalAt: Date | null = null;
-    if (dz) {
+    {
       // One read tx for both inputs; failure parity: Prisma
       // caught each leg to null, so a failed combined read
       // degrades both to null (version still row-based).
@@ -1617,28 +1511,6 @@ export class StockStatusSyncService implements OnModuleInit {
         .catch(() => null);
       ledgerAt = inputs?.ledgerAt ?? null;
       physicalAt = inputs?.physicalAt ?? null;
-    } else {
-      const ledger = await this.prisma.managedStockLedger
-        .findFirst({
-          where: variant
-            ? { productId: product.id, variantId: variant.id }
-            : { productId: product.id, variantId: null },
-          orderBy: { performedAt: 'desc' },
-          select: { performedAt: true },
-        })
-        .catch(() => null);
-      ledgerAt = ledger?.performedAt ?? null;
-      if (inventoryControlled) {
-        const agg = await this.prisma.physicalInventory
-          .aggregate({
-            where: variant
-              ? { productId: product.id, variantId: variant.id }
-              : { productId: product.id },
-            _max: { updatedAt: true },
-          })
-          .catch(() => null);
-        physicalAt = agg?._max?.updatedAt ?? null;
-      }
     }
     const rowMs = Math.max(
       new Date(rowUpdatedAt).getTime(),
@@ -1654,7 +1526,7 @@ export class StockStatusSyncService implements OnModuleInit {
     version: string,
   ): Promise<void> {
     const dz = this.drizzle();
-    if (dz) {
+    {
       // Monotonic-conditional bump (repo header): a slow older
       // evaluation can never regress lastEvaluatedVersion.
       if (variant) {
@@ -1673,17 +1545,6 @@ export class StockStatusSyncService implements OnModuleInit {
         );
       }
       return;
-    }
-    if (variant) {
-      await this.prisma.storeVariantMapping.updateMany({
-        where: { storeId, variantId: variant.id },
-        data: { lastEvaluatedVersion: version },
-      });
-    } else {
-      await this.prisma.storeProductMapping.updateMany({
-        where: { storeId, productId },
-        data: { lastEvaluatedVersion: version },
-      });
     }
   }
 
@@ -1739,15 +1600,11 @@ export class StockStatusSyncService implements OnModuleInit {
     void storeId;
     if (variant) {
       const dzParent = this.drizzle();
-      const productMapping: any = dzParent
-        ? await dzParent.repository.productMapping(
+      const productMapping: any = (await dzParent.repository.productMapping(
             dzParent.tenantId,
             storeId,
             product.id,
-          )
-        : await this.prisma.storeProductMapping.findUnique({
-            where: { storeId_productId: { storeId, productId: product.id } },
-          });
+          ));
       if (!productMapping) return null;
       const parentRef: RemoteRef = { providerId: productMapping.externalId };
       const variantRef: RemoteRef = { providerId: mapping.externalId };
@@ -1774,15 +1631,11 @@ export class StockStatusSyncService implements OnModuleInit {
     void storeId;
     if (variant) {
       const dzParent = this.drizzle();
-      const productMapping: any = dzParent
-        ? await dzParent.repository.productMapping(
+      const productMapping: any = (await dzParent.repository.productMapping(
             dzParent.tenantId,
             storeId,
             product.id,
-          )
-        : await this.prisma.storeProductMapping.findUnique({
-            where: { storeId_productId: { storeId, productId: product.id } },
-          });
+          ));
       if (!productMapping) return null;
       const parentRef: RemoteRef = { providerId: productMapping.externalId };
       const variantRef: RemoteRef = { providerId: mapping.externalId };
@@ -1850,15 +1703,11 @@ export class StockStatusSyncService implements OnModuleInit {
     void storeId;
     if (variant) {
       const dzParent = this.drizzle();
-      const productMapping: any = dzParent
-        ? await dzParent.repository.productMapping(
+      const productMapping: any = (await dzParent.repository.productMapping(
             dzParent.tenantId,
             storeId,
             product.id,
-          )
-        : await this.prisma.storeProductMapping.findUnique({
-            where: { storeId_productId: { storeId, productId: product.id } },
-          });
+          ));
       if (!productMapping) return null;
       const parentRef: RemoteRef = { providerId: productMapping.externalId };
       const variantRef: RemoteRef = { providerId: mapping.externalId };
@@ -1920,15 +1769,11 @@ export class StockStatusSyncService implements OnModuleInit {
     void storeId;
     if (variant) {
       const dzParent = this.drizzle();
-      const productMapping: any = dzParent
-        ? await dzParent.repository.productMapping(
+      const productMapping: any = (await dzParent.repository.productMapping(
             dzParent.tenantId,
             storeId,
             product.id,
-          )
-        : await this.prisma.storeProductMapping.findUnique({
-            where: { storeId_productId: { storeId, productId: product.id } },
-          });
+          ));
       if (!productMapping) return null;
       const parentRef: RemoteRef = { providerId: productMapping.externalId };
       const variantRef: RemoteRef = { providerId: mapping.externalId };

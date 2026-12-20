@@ -31,11 +31,7 @@ import {
   selectStockWrite,
 } from './stock-write-drizzle.repository';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 
 export interface StockOperationParams {
   productId?: string;
@@ -1062,7 +1058,7 @@ export class StockService {
       return res;
     }
     const drizzlePhys = this.drizzleWrite('stock.physical-operate');
-    if (drizzlePhys) {
+    {
       const res = await drizzlePhys.repository.operatePhysical(
         drizzlePhys.tenantId,
         operation,
@@ -1071,26 +1067,6 @@ export class StockService {
       await this.cache.invalidateByPrefix('product:');
       for (const t of res) this.notifyStockChanged(t.productId, t.variantId, `managed:${operation}`);
       return res;
-    }
-    const MAX_RETRIES = 3;
-    for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
-      try {
-        const res = await this.prisma.$transaction(exec, {
-          isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
-        });
-        await this.cache.invalidateByPrefix('product:');
-        for (const t of res) this.notifyStockChanged(t.productId, t.variantId, `managed:${operation}`);
-        return res;
-      } catch (error) {
-        if (
-          error instanceof Prisma.PrismaClientKnownRequestError &&
-          error.code === 'P2034' &&
-          attempt < MAX_RETRIES
-        ) {
-          continue;
-        }
-        throw error;
-      }
     }
   }
 
@@ -1352,13 +1328,11 @@ export class StockService {
       return res;
     }
     const drizzleManaged = this.drizzleWrite('stock.managed-operate');
-    const res = drizzleManaged
-      ? await drizzleManaged.repository.operateManaged(
+    const res = (await drizzleManaged.repository.operateManaged(
           drizzleManaged.tenantId,
           operation,
           params,
-        )
-      : await this.prisma.$transaction(exec);
+        ));
     await this.cache.invalidateByPrefix('product:');
     for (const t of res) this.notifyStockChanged(t.productId, t.variantId, `managed:${operation}`);
     return res;
@@ -1413,19 +1387,9 @@ export class StockService {
           available: row.managedStockQuantity - row.reservedStock,
         };
       };
-      if (drizzle) {
+      {
         return drizzleRead(drizzle.repository, drizzle.tenantId);
       }
-      const repo = this.drizzleReads;
-      const tenantId = getTenantContext()?.tenantId;
-      const shadowed = shadowReadOrNull(
-        this.shadow,
-        'stock.reads',
-        tenantId,
-        () => this.getAvailableStockPrisma(productId, variantId),
-        repo && tenantId ? () => drizzleRead(repo, tenantId) : null,
-      );
-      if (shadowed) return shadowed;
     }
     return this.getAvailableStockPrisma(productId, variantId, tx);
   }
@@ -1483,54 +1447,9 @@ export class StockService {
         availableStock,
       };
     };
-    if (drizzle) {
+    {
       return drizzleRead(drizzle.repository, drizzle.tenantId);
     }
-    // Packet40-B shadow dual-read (stock.reads; stock writes are
-    // readback-only and never dual-executed). OFF = direct Prisma.
-    const prismaRead = async () => {
-    const where: any = { productId, warehouseId };
-    if (variantId) {
-      where.variantId = variantId;
-    }
-    // One aggregate instead of loading every bin row to sum in JS.
-    const agg = await this.prisma.physicalInventory.aggregate({
-      where,
-      _sum: { quantity: true, reservedQuantity: true },
-      _count: { _all: true },
-    });
-    if (agg._count._all === 0) {
-      return {
-        available: false,
-        currentStock: 0,
-        reserved: 0,
-        availableStock: 0,
-      };
-    }
-    const totalQty = agg._sum.quantity ?? 0;
-    const totalReserved = agg._sum.reservedQuantity ?? 0;
-    const availableStock = totalQty - totalReserved;
-    return {
-      // Available means something can actually be taken: stock that is
-      // fully reserved (availableStock 0) is NOT available, even though
-      // on-hand is positive.
-      available: availableStock > 0,
-      currentStock: totalQty,
-      reserved: totalReserved,
-      availableStock,
-    };
-    };
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'stock.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId ? () => drizzleRead(repo, tenantId) : null,
-      ) ?? prismaRead()
-    );
   }
 
   reservePhysical(params: StockOperationParams) {
@@ -1727,30 +1646,10 @@ export class StockService {
       return res;
     }
     const drizzleRes = this.drizzleWrite('stock.physical-reservation');
-    if (drizzleRes) {
+    {
       const res = await drizzleRes.repository.reserveAllocated(drizzleRes.tenantId, params);
       this.notifyStockChanged(params.productId, params.variantId ?? null, 'physical:reserve-allocated');
       return res;
-    }
-
-    const MAX_RETRIES = 3;
-    for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
-      try {
-        const res = await this.prisma.$transaction(exec, {
-          isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
-        });
-        this.notifyStockChanged(params.productId, params.variantId ?? null, 'physical:reserve-allocated');
-        return res;
-      } catch (error) {
-        if (
-          error instanceof Prisma.PrismaClientKnownRequestError &&
-          error.code === 'P2034' &&
-          attempt < MAX_RETRIES
-        ) {
-          continue;
-        }
-        throw error;
-      }
     }
   }
 
@@ -1766,7 +1665,7 @@ export class StockService {
   }) {
     if (!params.tx) {
       const drizzleRel = this.drizzleWrite('stock.physical-reservation');
-      if (drizzleRel) {
+      {
         const res = await drizzleRel.repository.releaseAllocated(drizzleRel.tenantId, params);
         this.publishInventory('physical:release-allocated');
         return res;
@@ -1836,7 +1735,7 @@ export class StockService {
   }) {
     if (!params.tx) {
       const drizzleFul = this.drizzleWrite('stock.physical-reservation');
-      if (drizzleFul) {
+      {
         await drizzleFul.repository.fulfillAllocated(drizzleFul.tenantId, params);
         await this.cache.invalidateByPrefix('product:');
         this.publishInventory('physical:fulfill-reservation');
@@ -2024,7 +1923,7 @@ export class StockService {
   }) {
     if (!params.tx) {
       const drizzleLot = this.drizzleWrite('stock.costing-fifo');
-      if (drizzleLot) {
+      {
         return drizzleLot.repository.createAdjustmentLot(drizzleLot.tenantId, params);
       }
     }
@@ -2054,7 +1953,7 @@ export class StockService {
   }) {
     if (!params.tx) {
       const drizzleDed = this.drizzleWrite('stock.costing-fifo');
-      if (drizzleDed) {
+      {
         return drizzleDed.repository.deductAdjustmentLots(drizzleDed.tenantId, params);
       }
     }
@@ -2088,123 +1987,10 @@ export class StockService {
       unitCost?: number;
     }[];
   }) {
-    const exec = async (tx: Prisma.TransactionClient) => {
-      for (const item of params.items) {
-        const targets = await this.resolveTargets(
-          {
-            productId: item.productId,
-            variantId: item.variantId,
-            quantity: item.quantity,
-            reference: params.reason,
-          },
-          tx,
-        );
-
-        let finalTargets = targets;
-        let finalOp: 'add' | 'deduct' = item.quantity < 0 ? 'deduct' : 'add';
-
-        if (item.quantity < 0) {
-          finalTargets = targets.map((t) => ({ ...t, qty: Math.abs(t.qty) }));
-        }
-
-        for (const t of finalTargets) {
-          const product = await tx.product.findFirst({
-            where: { id: t.productId },
-            select: { availabilityMode: true },
-          });
-          if (product) {
-            if (product.availabilityMode === 'ALWAYS_IN_STOCK') {
-              throw new BadRequestException(
-                `Product is always in stock — no physical adjustments allowed`,
-              );
-            }
-            if (product.availabilityMode === 'ALWAYS_OUT_OF_STOCK') {
-              throw new BadRequestException(
-                `Product is always out of stock — no physical adjustments allowed`,
-              );
-            }
-          }
-        }
-
-        const physicalTargets = finalTargets.map((t) => ({
-          productId: t.productId,
-          variantId: t.variantId,
-          warehouseId: params.warehouseId,
-          qty: t.qty,
-          binLocationId: item.binLocationId,
-        }));
-
-        if (finalOp === 'deduct') {
-          const snaps = await this.applyPhysicalChange(
-            physicalTargets,
-            'decrement',
-            'quantity',
-            tx,
-          );
-          await this.logPhysicalInventoryLedger({
-            snapshots: snaps,
-            warehouseId: params.warehouseId,
-            direction: 'OUT',
-            type: 'PHYSICAL_ADJUSTMENT',
-            reference: params.reason,
-            performedBy: undefined,
-            unitCost: item.unitCost,
-            tx,
-          });
-          // Costing joins THIS transaction: previously the helper wrote
-          // through the root client, so a rolled-back adjustment still
-          // consumed/created lots (and a committed one could lose them).
-          await this.deductCostingLotsForAdjustment({
-            productId: item.productId,
-            variantId: item.variantId,
-            warehouseId: params.warehouseId,
-            quantity: Math.abs(item.quantity),
-            tx,
-          });
-        } else if (finalOp === 'add') {
-          const snaps = await this.applyPhysicalChange(
-            physicalTargets,
-            'increment',
-            'quantity',
-            tx,
-          );
-          await this.logPhysicalInventoryLedger({
-            snapshots: snaps,
-            warehouseId: params.warehouseId,
-            direction: 'IN',
-            type: 'PHYSICAL_ADJUSTMENT',
-            reference: params.reason,
-            performedBy: undefined,
-            unitCost: item.unitCost,
-            tx,
-          });
-          if (item.unitCost) {
-            await this.createCostingLotForAdjustment({
-              productId: item.productId,
-              variantId: item.variantId,
-              warehouseId: params.warehouseId,
-              quantity: item.quantity,
-              unitCost: item.unitCost,
-              reference: params.reason,
-              tx,
-            });
-          }
-          if (item.binLocationId) {
-            for (const t of finalTargets) {
-              if (t.variantId) {
-                await tx.productVariant.update({
-                  where: { id: t.variantId },
-                  data: { binLocationId: item.binLocationId },
-                });
-              }
-            }
-          }
-        }
-      }
-    };
+    
 
     const drizzleBulk = this.drizzleWrite('stock.physical-bulk-adjust');
-    if (drizzleBulk) {
+    {
       await drizzleBulk.repository.bulkAdjustPhysical(drizzleBulk.tenantId, params);
       await this.cache.invalidateByPrefix('product:');
       for (const item of params.items) {
@@ -2212,36 +1998,11 @@ export class StockService {
       }
       return;
     }
-    const MAX_RETRIES = 3;
-    for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
-      try {
-        const res = await this.prisma.$transaction(exec, {
-          isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
-        });
-        await this.cache.invalidateByPrefix('product:');
-        // P5 §8.4 (SaaS-only method — no upstream site): bulk physical
-        // adjustments change stock too; the exec returns void, so notify
-        // from the request items.
-        for (const item of params.items) {
-          this.notifyStockChanged(item.productId, item.variantId ?? null, 'physical:bulk-adjust');
-        }
-        return res;
-      } catch (error) {
-        if (
-          error instanceof Prisma.PrismaClientKnownRequestError &&
-          error.code === 'P2034' &&
-          attempt < MAX_RETRIES
-        ) {
-          continue;
-        }
-        throw error;
-      }
-    }
   }
 
   async listPhysical(productId?: string, warehouseId?: string, binLocationId?: string) {
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.listPhysical(
         drizzle.tenantId,
         productId,
@@ -2249,34 +2010,6 @@ export class StockService {
         binLocationId,
       );
     }
-    const where: any = {};
-    if (productId) where.productId = productId;
-    if (warehouseId) where.warehouseId = warehouseId;
-    if (binLocationId) {
-      where.binLocationId = binLocationId;
-    } else if (binLocationId === '') {
-      where.binLocationId = null;
-    }
-    return this.prisma.physicalInventory.findMany({
-      where,
-      include: {
-        product: { select: { id: true, name: true, sku: true, images: true, lowStockQty: true } },
-        variant: {
-          include: {
-            attributeValues: {
-              include: {
-                attributeValue: {
-                  select: { id: true, value: true, attribute: { select: { name: true } } },
-                },
-              },
-            },
-          },
-        },
-        warehouse: true,
-        binLocation: true,
-      },
-      orderBy: { updatedAt: 'desc' },
-    });
   }
 
   async listReservations(warehouseId?: string, productId?: string) {
@@ -2287,13 +2020,11 @@ export class StockService {
     // Drizzle bundle (flag-on): all 8 reads in one read-only tx;
     // shaping below is shared verbatim with the Prisma path.
     const drizzle = this.drizzleRead();
-    const bundle: any = drizzle
-      ? await drizzle.repository.listReservationsData(
+    const bundle: any = (await drizzle.repository.listReservationsData(
           drizzle.tenantId,
           warehouseId,
           productId,
-        )
-      : null;
+        ));
 
     if (showPhysical) {
       const where: any = { reservedQuantity: { gt: 0 } };
@@ -2519,20 +2250,14 @@ export class StockService {
 
   async getPhysicalRecord(id: string) {
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.getPhysicalRecord(drizzle.tenantId, id);
     }
-    return this.prisma.physicalInventory.findFirst({
-      where: { id },
-      include: { product: { select: { id: true, name: true, sku: true, images: true } }, warehouse: true },
-    });
   }
 
   async getTotalValuation() {
     const drizzle = this.drizzleRead();
-    const valuationData = drizzle
-      ? await drizzle.repository.totalValuationData(drizzle.tenantId)
-      : null;
+    const valuationData = (await drizzle.repository.totalValuationData(drizzle.tenantId));
     const products = valuationData
       ? valuationData.products
       : await this.prisma.product.findMany({

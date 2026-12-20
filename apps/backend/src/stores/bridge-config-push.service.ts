@@ -33,11 +33,7 @@ import { getTenantContext, runWithTenant } from '../tenancy/tenant-context';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import {
   StoresBridgeDistributionDrizzleRepository,
   storesBridgeConfigPush,
@@ -247,16 +243,7 @@ export class BridgeConfigPushService {
     try {
       await this.withTenant(tenantId, async () => {
         const drizzle = this.drizzle(tenantId);
-        const stores = drizzle
-          ? await drizzle.repository.connectedCustomStores(drizzle.tenantId)
-          : await this.prisma.store.findMany({
-          where: {
-            kind: 'CUSTOM' as any,
-            status: 'CONNECTED' as any,
-            ...(tenantId ? { tenantId } : {}),
-          },
-            select: { id: true, kind: true, status: true, settings: true },
-          });
+        const stores = (await drizzle.repository.connectedCustomStores(drizzle.tenantId));
         if (stores.length === 0) return;
         const payload = await this.buildPayload();
         for (const store of stores) {
@@ -291,62 +278,13 @@ export class BridgeConfigPushService {
 
   private async buildPayload(): Promise<Record<string, unknown>> {
     const drizzle = this.drizzle();
-    if (drizzle) {
+    {
       const sources = await drizzle.repository.configSources(
         drizzle.tenantId,
         CONFIG_SETTING_KEYS,
       );
       return buildBridgeConfigPayload(sources as BridgeConfigSources);
     }
-    // Packet64-G shadow (OFF): built config-payload
-    // dual-read compare only (payload builder normalises
-    // both legs; diffs hashed, amounts never logged);
-    // provider push and store secrets are never
-    // dual-executed — the push sends the Prisma payload
-    // exactly once.
-    const prismaLeg = async () => {
-      const [coupons, settingRows, shippingOptions, zoneGroups] =
-        await Promise.all([
-          this.prisma.coupon.findMany({ orderBy: { createdAt: 'desc' } }),
-          this.prisma.systemSetting.findMany({
-            where: { key: { in: CONFIG_SETTING_KEYS } },
-          }),
-          this.prisma.shippingOption.findMany({
-            where: { isActive: true },
-            orderBy: { sortOrder: 'asc' },
-          }),
-          this.prisma.shippingZoneGroup.findMany({
-            where: { isActive: true },
-          }),
-        ]);
-      const settings: Record<string, string> = {};
-      for (const row of settingRows as any[]) settings[row.key] = row.value;
-      return buildBridgeConfigPayload({
-        coupons: coupons as any[],
-        settings,
-        shippingOptions: shippingOptions as any[],
-        zoneGroups: zoneGroups as any[],
-      });
-    };
-    const tenantId = getTenantContext()?.tenantId;
-    const repo = this.drizzleRepo;
-    return (
-      (await shadowReadOrNull(
-        this.shadow,
-        'stores.bridge-config-push',
-        tenantId,
-        prismaLeg,
-        repo && tenantId
-          ? async () =>
-              buildBridgeConfigPayload(
-                (await repo.configSources(
-                  tenantId,
-                  CONFIG_SETTING_KEYS,
-                )) as BridgeConfigSources,
-              )
-          : null,
-      )) ?? (await prismaLeg())
-    );
   }
 
   private async pushConfigToStoreRow(
@@ -387,7 +325,7 @@ export class BridgeConfigPushService {
       let mapping: { storeId: string; externalOrderId: string } | null;
       let store: { id: string; kind: string; settings?: unknown } | null;
       let displayId: string | null | undefined;
-      if (drizzle) {
+      {
         const inputs = await drizzle.repository.paymentVerdictInputs(
           drizzle.tenantId,
           orderId,
@@ -395,15 +333,6 @@ export class BridgeConfigPushService {
         mapping = inputs.mapping;
         store = inputs.store;
         displayId = inputs.displayId;
-      } else {
-        mapping = await this.prisma.storeOrderMapping.findUnique({
-          where: { orderId },
-        });
-        if (!mapping) return;
-        store = await this.prisma.store.findUnique({
-          where: { id: mapping.storeId },
-          select: { id: true, kind: true, settings: true },
-        });
       }
       if (!mapping) return;
       if (!store || store.kind !== 'CUSTOM') return;
@@ -413,12 +342,7 @@ export class BridgeConfigPushService {
       // Dual-number tracking (Boss 2026-12-15): the verdict body also
       // carries EcoMate's order number for the starter to store.
       // Best-effort lookup — a missing order row never blocks the verdict.
-      if (!drizzle) {
-        const orderRow = await (this.prisma as any).order
-          ?.findUnique?.({ where: { id: orderId }, select: { displayId: true } })
-          .catch(() => null);
-        displayId = orderRow?.displayId ?? undefined;
-      }
+      
       const result = await provider.pushOrderPayment(
         secrets,
         { providerId: mapping.externalOrderId },
@@ -455,7 +379,7 @@ export class BridgeConfigPushService {
       const drizzle = this.drizzle();
       let review: any;
       let drizzleStores: any[] | null = null;
-      if (drizzle) {
+      {
         const inputs = await drizzle.repository.reviewPushInputs(
           drizzle.tenantId,
           reviewId,
@@ -464,11 +388,6 @@ export class BridgeConfigPushService {
           ? { ...inputs.review, product: { sku: inputs.review.productSku } }
           : null;
         drizzleStores = inputs.stores;
-      } else {
-        review = await this.prisma.review.findFirst({
-          where: { id: reviewId },
-          include: { product: { select: { sku: true } } },
-        });
       }
       if (!review) return;
       const sku = review.product?.sku;

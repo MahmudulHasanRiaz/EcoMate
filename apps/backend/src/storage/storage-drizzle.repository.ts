@@ -47,14 +47,12 @@ export function storageExternalConfig(
   flags: ClosureFlagsService | undefined,
   repository: StorageDrizzleRepository | undefined,
   explicitTenantId?: string,
-): { repository: StorageDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: StorageDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!tenantId) return null;
-  if (explicitTenantId !== undefined && explicitTenantId !== tenantId) {
-    return null;
-  }
-  if (!flags.isClosureEnabled(KEY, tenantId)) return null;
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  if (explicitTenantId !== undefined && explicitTenantId !== tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!repository) {
     throw new Error(
       'Closure "storage.external-config" is enabled but DatabaseService ' +

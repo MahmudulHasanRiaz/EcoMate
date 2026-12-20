@@ -196,22 +196,9 @@ export class WebhookFailuresService {
       : undefined;
     const where: Record<string, unknown> = { storeId, ...(status ? { status } : {}) };
     const drizzle = storesDrizzleRead(this.flags, this.drizzleReads);
-    const { total, data } = drizzle
-      ? await drizzle.repository.webhookFailuresPage(
+    const { total, data } = (await drizzle.repository.webhookFailuresPage(
           drizzle.tenantId, storeId, status, (page - 1) * limit, limit,
-        )
-      : await (async () => {
-          const [total, data] = await Promise.all([
-            this.prisma.storeWebhookFailure.count({ where: where as any }),
-            this.prisma.storeWebhookFailure.findMany({
-              where: where as any,
-              orderBy: { lastSeenAt: 'desc' },
-              skip: (page - 1) * limit,
-              take: limit,
-            }),
-          ]);
-          return { total, data };
-        })();
+        ));
     return {
       data: data as unknown[],
       meta: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
@@ -232,11 +219,7 @@ export class WebhookFailuresService {
     actorId?: string,
   ): Promise<{ replayed: boolean; runId: string; jobId: string }> {
     const drizzle = this.drizzleSyncOnce();
-    const row: any = drizzle
-      ? await drizzle.repository.webhookFailureById(drizzle.tenantId, failureId)
-      : await this.prisma.storeWebhookFailure.findUnique({
-          where: { id: failureId },
-        });
+    const row: any = (await drizzle.repository.webhookFailureById(drizzle.tenantId, failureId));
     if (!row || row.storeId !== storeId) {
       throw new NotFoundException('Webhook failure not found');
     }
@@ -310,20 +293,11 @@ export class WebhookFailuresService {
    */
   async resolveReplay(failureId: string, storeId: string, externalOrderId: string): Promise<boolean> {
     const drizzle = this.drizzleSyncOnce();
-    if (drizzle) {
+    {
       return drizzle.repository.resolveReplayFailure(
         drizzle.tenantId, failureId, storeId, externalOrderId,
       );
     }
-    const mapping = await this.prisma.storeOrderMapping.findUnique({
-      where: { storeId_externalOrderId: { storeId, externalOrderId } },
-    });
-    if (!mapping) return false;
-    const res = await this.prisma.storeWebhookFailure.updateMany({
-      where: { id: failureId, status: 'OPEN' as any },
-      data: { status: 'RESOLVED' as any, resolvedAt: new Date() },
-    });
-    return res.count > 0;
   }
 
   /**
@@ -332,39 +306,21 @@ export class WebhookFailuresService {
    */
   async resolveByDeliveryKey(deliveryKey: string): Promise<number> {
     const drizzle = this.drizzleSyncOnce();
-    if (drizzle) {
+    {
       return drizzle.repository.resolveFailuresByDeliveryKey(
         drizzle.tenantId, deliveryKey,
       );
     }
-    const res = await this.prisma.storeWebhookFailure.updateMany({
-      where: { deliveryKey, status: 'OPEN' as any },
-      data: { status: 'RESOLVED' as any, resolvedAt: new Date() },
-    });
-    return res.count;
   }
 
   /** Operator dismiss: OPEN → IGNORED. RESOLVED rows stay RESOLVED. */
   async ignore(failureId: string, storeId: string): Promise<unknown> {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       return drizzle.repository.ignoreWebhookFailure(
         drizzle.tenantId, failureId, storeId,
       );
     }
-    const row: any = await this.prisma.storeWebhookFailure.findUnique({
-      where: { id: failureId },
-    });
-    if (!row || row.storeId !== storeId) {
-      throw new NotFoundException('Webhook failure not found');
-    }
-    if (row.status !== 'OPEN') {
-      throw new ConflictException(`Webhook failure is ${row.status}`);
-    }
-    return this.prisma.storeWebhookFailure.update({
-      where: { id: failureId },
-      data: { status: 'IGNORED' as any, resolvedAt: new Date() },
-    });
   }
 
   // ── Internals ─────────────────────────────────────────────────────────
@@ -379,7 +335,7 @@ export class WebhookFailuresService {
   private async recordByDeliveryKey(input: FailurePayloadInput): Promise<unknown> {
     const deliveryKey = input.deliveryKey as string;
     const drizzle = this.drizzleSyncOnce();
-    if (drizzle) {
+    {
       return drizzle.repository.recordFailureByDeliveryKey(drizzle.tenantId, {
         storeId: input.storeId ?? null,
         deliveryKey,
@@ -387,42 +343,6 @@ export class WebhookFailuresService {
         reason: input.reason,
         payload: input.payload ?? null,
       });
-    }
-    const existing: any = await this.prisma.storeWebhookFailure.findUnique({
-      where: { deliveryKey },
-    });
-    if (existing) {
-      return this.prisma.storeWebhookFailure.update({
-        where: { deliveryKey },
-        data: {
-          occurrences: { increment: 1 },
-          status: 'OPEN' as any,
-          resolvedAt: null,
-          ...this.refresh(input),
-        },
-      });
-    }
-    try {
-      return await this.prisma.storeWebhookFailure.create({
-        data: {
-          storeId: input.storeId ?? null,
-          deliveryKey,
-          topic: input.topic ?? null,
-          reason: input.reason,
-          payload: input.payload ?? undefined,
-        } as any,
-      });
-    } catch (err: any) {
-      // P2002 race net: two concurrent failures for the same delivery
-      // both missed the lookup — the loser bumps instead of erroring.
-      if (err?.code === 'P2002') {
-        await this.prisma.storeWebhookFailure.updateMany({
-          where: { deliveryKey },
-          data: { occurrences: { increment: 1 }, status: 'OPEN' as any, resolvedAt: null },
-        });
-        return this.prisma.storeWebhookFailure.findUnique({ where: { deliveryKey } });
-      }
-      throw err;
     }
   }
 
@@ -435,7 +355,7 @@ export class WebhookFailuresService {
     // day-bucket write dual-paths under 'stores.writes'.
     if (getTenantContext()?.tenantId) {
       const drizzle = this.drizzleWrite();
-      if (drizzle) {
+      {
         return drizzle.repository.recordFailureDayBucket(
           drizzle.tenantId, input, dayStart,
         );

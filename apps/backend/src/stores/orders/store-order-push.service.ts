@@ -358,9 +358,7 @@ export class StoreOrderPushService {
 
   private async mappingFor(orderId: string): Promise<any> {
     const drizzle = this.drizzle();
-    return drizzle
-      ? drizzle.repository.mappingByOrderId(drizzle.tenantId, orderId)
-      : this.prisma.storeOrderMapping.findUnique({ where: { orderId } });
+    return (drizzle.repository.mappingByOrderId(drizzle.tenantId, orderId));
   }
 
   private async orderFor(
@@ -368,38 +366,14 @@ export class StoreOrderPushService {
     withDispatches = false,
   ): Promise<any> {
     const drizzle = this.drizzle();
-    if (drizzle) {
+    {
       return drizzle.repository.orderForPush(drizzle.tenantId, orderId);
     }
-    // Flag OFF: exact pre-packet Prisma shapes per caller.
-    return withDispatches
-      ? this.prisma.order.findUnique({
-          where: { id: orderId },
-          include: {
-            status: true,
-            dispatches: {
-              orderBy: { createdAt: 'desc' },
-              take: 1,
-              select: {
-                courier: true,
-                trackingCode: true,
-                consignmentId: true,
-                trackingUrl: true,
-              },
-            },
-          },
-        })
-      : this.prisma.order.findUnique({
-          where: { id: orderId },
-          include: { status: true },
-        });
   }
 
   private async storeFor(storeId: string): Promise<any> {
     const drizzle = this.drizzle();
-    return drizzle
-      ? drizzle.repository.storeGate(drizzle.tenantId, storeId)
-      : this.prisma.store.findUnique({ where: { id: storeId } });
+    return (drizzle.repository.storeGate(drizzle.tenantId, storeId));
   }
 
   // ── Change notification (§8.6: post-commit, non-propagating) ──────────
@@ -811,13 +785,8 @@ export class StoreOrderPushService {
 
       // (7) Record the confirmed target — the idempotency key for replays.
       const drizzle = this.drizzle();
-      if (drizzle) {
+      {
         await drizzle.repository.markPushed(drizzle.tenantId, mapping.id, target);
-      } else {
-        await this.prisma.storeOrderMapping.update({
-          where: { id: mapping.id },
-          data: { lastPushedStatus: target },
-        });
       }
       await this.runs.recordItem(runId, {
         storeId: job.storeId,

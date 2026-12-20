@@ -189,45 +189,11 @@ export class WebhookHealthScheduler implements OnModuleInit {
       `Webhook health check healed this store (recreated: ${recreated.join(', ') || 'none'}; hooks deleted: ${deleted}).`;
     try {
       const drizzle = storesDrizzleWrite(this.flags, this.drizzleWrites);
-      if (drizzle) {
+      {
         await drizzle.repository.recordHealedIssue(
           drizzle.tenantId, storeId, WEBHOOK_HEALED_CODE, message,
         );
         return;
-      }
-      const existing = await this.prisma.storeSyncIssue.findUnique({
-        where: {
-          storeId_code_objectKey: {
-            storeId,
-            code: WEBHOOK_HEALED_CODE,
-            objectKey: 'webhook-heal',
-          },
-        },
-      });
-      if (existing) {
-        await this.prisma.storeSyncIssue.update({
-          where: { id: existing.id },
-          data: {
-            occurrences: { increment: 1 },
-            message,
-            status: 'RESOLVED' as any,
-            resolvedAt: new Date(),
-            resolveNote: 'Auto-healed by the hourly webhook health check.',
-          },
-        });
-      } else {
-        await this.prisma.storeSyncIssue.create({
-          data: {
-            storeId,
-            code: WEBHOOK_HEALED_CODE,
-            objectType: 'ORDER' as any,
-            objectKey: 'webhook-heal',
-            message,
-            status: 'RESOLVED' as any,
-            resolvedAt: new Date(),
-            resolveNote: 'Auto-healed by the hourly webhook health check.',
-          },
-        });
       }
     } catch (err) {
       this.logger.warn(

@@ -14,11 +14,7 @@ import { correlationHeaders } from '../common/middleware/correlation-id.middlewa
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { getTenantContext } from '../tenancy/tenant-context';
 import {
   SmtpSettingsDrizzleRepository,
@@ -169,11 +165,7 @@ export class SmtpSettingsService {
    */
   async resolve(tenantId: string): Promise<ResolvedSmtpConfig> {
     const drizzle = this.drizzleSecret(tenantId);
-    let row: SmtpConfigRow | null = drizzle
-      ? await drizzle.repository.findConfig(drizzle.tenantId)
-      : await this.prisma.smtpConfig.findUnique({
-          where: { tenantId },
-        });
+    let row: SmtpConfigRow | null = (await drizzle.repository.findConfig(drizzle.tenantId));
     if (!row) {
       row = await this.createFromLegacyOrDefault(tenantId);
     } else if (!row.passwordEncrypted) {
@@ -198,17 +190,11 @@ export class SmtpSettingsService {
         fromName: legacy['smtp_from_name'] ?? null,
       };
       const drizzle = this.drizzleSecret(tenantId);
-      const created = drizzle
-        ? await drizzle.repository.createConfig(drizzle.tenantId, data)
-        : await this.prisma.smtpConfig.create({
-            data: { tenantId, ...data },
-          });
+      const created = (await drizzle.repository.createConfig(drizzle.tenantId, data));
       return (await this.migrateLegacyPassword(tenantId, created)) ?? created;
     }
     const drizzle = this.drizzleSecret(tenantId);
-    return drizzle
-      ? drizzle.repository.createConfig(drizzle.tenantId, {})
-      : this.prisma.smtpConfig.create({ data: { tenantId } });
+    return (drizzle.repository.createConfig(drizzle.tenantId, {}));
   }
 
   /**
@@ -223,13 +209,7 @@ export class SmtpSettingsService {
   ) {
     if (row.passwordEncrypted) return null;
     const drizzle = this.drizzleSecret(tenantId);
-    const legacyValue = drizzle
-      ? await drizzle.repository.legacyPassword(drizzle.tenantId)
-      : (
-          await this.prisma.systemSetting.findUnique({
-            where: { tenantId_key: { tenantId, key: 'smtp_pass' } },
-          })
-        )?.value;
+    const legacyValue = (await drizzle.repository.legacyPassword(drizzle.tenantId));
     if (!legacyValue) return null;
     if (!this.encryption.isConfigured()) {
       this.logger.error(
@@ -239,20 +219,12 @@ export class SmtpSettingsService {
     }
     const passwordEncrypted = this.encryption.encrypt(legacyValue);
     let updated;
-    if (drizzle) {
+    {
       // One tx: conditional ciphertext write + plaintext delete.
       updated = await drizzle.repository.applyLegacyPasswordMigration(
         drizzle.tenantId,
         passwordEncrypted,
       );
-    } else {
-      updated = await this.prisma.smtpConfig.update({
-        where: { tenantId },
-        data: { passwordEncrypted },
-      });
-      await this.prisma.systemSetting.delete({
-        where: { tenantId_key: { tenantId, key: 'smtp_pass' } },
-      });
     }
     this.logger.log(
       `Migrated legacy plaintext smtp_pass for tenant ${tenantId} to encrypted storage`,
@@ -264,13 +236,9 @@ export class SmtpSettingsService {
     tenantId: string,
   ): Promise<Record<string, string>> {
     const drizzle = this.drizzleSecret(tenantId);
-    if (drizzle) {
+    {
       return drizzle.repository.legacyKeys(drizzle.tenantId, LEGACY_SMTP_KEYS);
     }
-    const settings = await this.prisma.systemSetting.findMany({
-      where: { tenantId, key: { in: [...LEGACY_SMTP_KEYS] } },
-    });
-    return Object.fromEntries(settings.map((s) => [s.key, s.value]));
   }
 
   private toResolved(row: {
@@ -377,40 +345,12 @@ export class SmtpSettingsService {
     // falls through to resolve() below, whose create
     // + legacy-migration legs are never dual-run.
     // OFF = no probe query, exact resolve() leg.
-    const prismaLeg = async () => {
-      const row = await this.prisma.smtpConfig.findUnique({
-        where: { tenantId },
-        select: {
-          mode: true,
-          enabled: true,
-          host: true,
-          port: true,
-          username: true,
-          passwordEncrypted: true,
-          encryption: true,
-          fromEmail: true,
-          fromName: true,
-        },
-      });
-      if (!row) return null;
-      const { passwordEncrypted, ...pub } = row;
-      return { ...pub, hasPassword: Boolean(passwordEncrypted) };
-    };
+    
     const ctxTenantId = getTenantContext()?.tenantId;
     const shadowTenantId =
       ctxTenantId === tenantId ? ctxTenantId : undefined;
     const repo = this.presenceDrizzle;
-    const probe = presence
-      ? await presence.repository.findPublicPresence(presence.tenantId)
-      : ((await shadowReadOrNull(
-          this.shadow,
-          'smtp-settings.public-presence',
-          shadowTenantId,
-          prismaLeg,
-          repo && shadowTenantId
-            ? () => repo.findPublicPresence(shadowTenantId)
-            : null,
-        )) ?? null);
+    const probe = (await presence.repository.findPublicPresence(presence.tenantId));
     const pub: SmtpSettingsPublic =
       probe && probe.hasPassword
         ? probe
@@ -518,26 +458,11 @@ export class SmtpSettingsService {
     }
 
     const drizzle = this.drizzleSecret(tenantId);
-    const updated = drizzle
-      ? await drizzle.repository.upsertConfig(
+    const updated = (await drizzle.repository.upsertConfig(
           drizzle.tenantId,
           next,
           passwordEncrypted,
-        )
-      : await this.prisma.smtpConfig.upsert({
-          where: { tenantId },
-          create: {
-            tenantId,
-            ...next,
-            passwordEncrypted: passwordEncrypted ?? null,
-          },
-          update: {
-            ...next,
-            ...(passwordEncrypted !== undefined
-              ? { passwordEncrypted }
-              : {}),
-          },
-        });
+        ));
     return this.toPublic(this.toResolved(updated));
   }
 

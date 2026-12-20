@@ -91,15 +91,12 @@ export function selectSmtpPublicPresence(
 ): {
   repository: SmtpPublicPresenceDrizzleRepository;
   tenantId: string;
-} | null {
-  if (!flags) return null;
+} {
+  
   const tenantId = getTenantContext()?.tenantId;
   // Context-less/mismatched legs stay Prisma (packet32-E rule).
-  if (!tenantId || tenantId !== explicitTenantId) return null;
-  if (
-    !flags.isClosureEnabled(SMTP_SETTINGS_PUBLIC_PRESENCE_CLOSURE, tenantId)
-  )
-    return null;
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!repository) {
     throw new Error(
       'Closure "smtp-settings.public-presence" is ' +

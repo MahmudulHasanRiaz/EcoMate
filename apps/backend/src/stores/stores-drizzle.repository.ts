@@ -1,7 +1,7 @@
 import { Prisma } from '@prisma/client';
 import type { DatabaseService } from '../database/database.service';
 import type { TenantTx } from '../database/database.types';
-import type { ClosureFlagsService, ClosureKey } from '../database/flags';
+import type { ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import {
   mapProductRow,
@@ -155,11 +155,9 @@ const READ_OPTIONS = {
 export function storesDrizzleRead(
   flags: ClosureFlagsService | undefined,
   repository: StoresDrizzleRepository | undefined,
-): { repository: StoresDrizzleRepository; tenantId: string } | null {
+): { repository: StoresDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled('stores.reads' as ClosureKey, tenantId)) {
-    return null;
-  }
+  
   if (!repository) {
     throw new Error(
       'Closure "stores.reads" is enabled but DatabaseService ' +

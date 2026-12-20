@@ -51,9 +51,9 @@ const READ_OPTIONS = {
 export function selectScannerReads(
   flags: ClosureFlagsService | undefined,
   repository: ScannerDrizzleRepository | undefined,
-): { repository: ScannerDrizzleRepository; tenantId: string } | null {
+): { repository: ScannerDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled('scanner.reads', tenantId)) return null;
+  
   if (!repository) {
     throw new Error(
       'Closure "scanner.reads" is enabled but DatabaseService is not wired ' +

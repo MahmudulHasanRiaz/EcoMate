@@ -182,7 +182,7 @@ export class StoreWebhookHealthService {
     const oneHourAgo = new Date(now - 3600_000);
     const oneDayAgo = new Date(now - 24 * 3600_000);
     const drizzle = storesDrizzleRead(this.flags, this.drizzleReads);
-    if (drizzle) {
+    {
       const inputs = await drizzle.repository.webhookHealthInputs(
         drizzle.tenantId, storeId, oneHourAgo, oneDayAgo, WEBHOOK_ISSUE_CODES,
       );
@@ -191,86 +191,6 @@ export class StoreWebhookHealthService {
       }
       return this.shapeHealth(storeId, inputs.store, now, inputs);
     }
-    const store = await this.prisma.store.findUnique({
-      where: { id: storeId },
-    });
-    if (!store) {
-      throw new NotFoundException(`Store ${storeId} not found`);
-    }
-    const s = store as any;
-
-    const [deliveriesLastHour, deliveriesLast24h, lastDelivery, runsLastHour, lastRun, openIssues, intakeFailures24h, lastIntakeFailure] =
-      await Promise.all([
-        this.prisma.storeWebhookDelivery.count({
-          where: { storeId, firstSeenAt: { gte: oneHourAgo } },
-        }),
-        this.prisma.storeWebhookDelivery.count({
-          where: { storeId, firstSeenAt: { gte: oneDayAgo } },
-        }),
-        this.prisma.storeWebhookDelivery.findFirst({
-          where: { storeId },
-          orderBy: { firstSeenAt: 'desc' },
-          select: { firstSeenAt: true, topic: true },
-        }),
-        this.prisma.syncRun.findMany({
-          where: {
-            storeId,
-            scope: 'ORDER_INGEST' as any,
-            startedAt: { gte: oneHourAgo },
-          },
-          select: {
-            createdCount: true,
-            updatedCount: true,
-            skippedCount: true,
-            failedCount: true,
-          },
-        }),
-        this.prisma.syncRun.findFirst({
-          where: { storeId, scope: 'ORDER_INGEST' as any },
-          orderBy: { startedAt: 'desc' },
-          select: {
-            id: true,
-            status: true,
-            startedAt: true,
-            finishedAt: true,
-            failedCount: true,
-          },
-        }),
-        this.prisma.storeSyncIssue.findMany({
-          where: {
-            storeId,
-            status: 'OPEN' as any,
-            OR: [
-              { code: { in: WEBHOOK_ISSUE_CODES } },
-              { code: { startsWith: 'WEBHOOK' } },
-            ],
-          },
-          orderBy: { lastSeenAt: 'desc' },
-          take: 5,
-          select: {
-            code: true,
-            message: true,
-            occurrences: true,
-            lastSeenAt: true,
-          },
-        }),
-        // Intake failures (StoreWebhookFailure, Builder B) — defensive:
-        // a stale generated client without the delegate degrades to
-        // zeros instead of failing the whole summary.
-        this.intakeFailureCount(storeId, oneDayAgo),
-        this.lastIntakeFailure(storeId),
-      ]);
-
-    return this.shapeHealth(storeId, s, now, {
-      deliveriesLastHour,
-      deliveriesLast24h,
-      lastDelivery,
-      runsLastHour,
-      lastRun,
-      openIssues,
-      intakeFailures24h,
-      lastIntakeFailure,
-    });
   }
 
   /** Shared getHealth shaping for both paths (packet13f). */
@@ -410,18 +330,7 @@ export class StoreWebhookHealthService {
    * OPEN StoreWebhookFailure rows seen in the last 24h (0 when the
    * delegate is absent — stale generated client — never throws).
    */
-  private async intakeFailureCount(storeId: string, since: Date): Promise<number> {
-    try {
-      const delegate = (this.prisma as any)?.storeWebhookFailure;
-      if (!delegate?.count) return 0;
-      return await delegate.count({
-        where: { storeId, status: 'OPEN', lastSeenAt: { gte: since } },
-      });
-    } catch (err) {
-      this.logger.warn(`intake failure count failed for store ${storeId}: ${err}`);
-      return 0;
-    }
-  }
+  
 
   /** Most recent OPEN intake failure, or null (never throws). */
   private async lastIntakeFailure(

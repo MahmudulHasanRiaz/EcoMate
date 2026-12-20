@@ -13,11 +13,7 @@ import {
   type ClosureKey,
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { StoreLocationsDrizzleRepository } from './store-locations-drizzle.repository';
 import {
   CreateStoreLocationDto,
@@ -60,11 +56,9 @@ export class StoreLocationsService {
   private drizzleRead(): {
     repository: StoreLocationsDrizzleRepository;
     tenantId: string;
-  } | null {
+  } {
     const tenantId = getTenantContext()?.tenantId;
-    if (!this.flags?.isClosureEnabled('store-locations.reads', tenantId)) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "store-locations.reads" is enabled but DatabaseService ' +
@@ -88,17 +82,10 @@ export class StoreLocationsService {
   private drizzleWrite(): {
     repository: StoreLocationsDrizzleRepository;
     tenantId: string;
-  } | null {
-    if (!this.flags) return null;
+  } {
+    
     const tenantId = getTenantContext()?.tenantId;
-    if (
-      !this.flags.isClosureEnabled(
-        'store-locations.writes' as ClosureKey,
-        tenantId,
-      )
-    ) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "store-locations.writes" is enabled but DatabaseService ' +
@@ -112,42 +99,16 @@ export class StoreLocationsService {
   /** Public storefront list: active locations only, in admin sort order. */
   async findAllPublic() {
     const drizzle = this.drizzleRead();
-    if (drizzle) return drizzle.repository.findAllPublic(drizzle.tenantId);
-    // Packet43-G shadow dual-read (store-locations.reads), OFF default.
-    const prismaRead = () =>
-      this.prisma.storeLocation.findMany({
-        where: { isActive: true },
-        orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
-      });
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'store-locations.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId ? () => repo.findAllPublic(tenantId) : null,
-      ) ?? prismaRead()
-    );
+    return drizzle.repository.findAllPublic(drizzle.tenantId);
   }
 
   /** Public single location: inactive locations behave as not found. */
   async findOnePublic(id: string) {
     const drizzle = this.drizzleRead();
-    const prismaRead = () =>
-      this.prisma.storeLocation.findFirst({ where: { id, isActive: true } });
+    
     const repo = this.drizzleReads;
     const tenantId = getTenantContext()?.tenantId;
-    const location = drizzle
-      ? await drizzle.repository.findOnePublic(drizzle.tenantId, id)
-      : await (shadowReadOrNull(
-          this.shadow,
-          'store-locations.reads',
-          tenantId,
-          prismaRead,
-          repo && tenantId ? () => repo.findOnePublic(tenantId, id) : null,
-        ) ?? prismaRead());
+    const location = (await drizzle.repository.findOnePublic(drizzle.tenantId, id));
     if (!location) throw new NotFoundException('Store location not found');
     return location;
   }
@@ -155,58 +116,30 @@ export class StoreLocationsService {
   /** Admin list: every location, including inactive ones. */
   async findAllAdmin() {
     const drizzle = this.drizzleRead();
-    if (drizzle) return drizzle.repository.findAllAdmin(drizzle.tenantId);
-    // Packet43-G shadow dual-read (store-locations.reads), OFF default.
-    const prismaRead = () =>
-      this.prisma.storeLocation.findMany({
-        orderBy: [{ sortOrder: 'asc' }, { createdAt: 'desc' }],
-      });
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'store-locations.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId ? () => repo.findAllAdmin(tenantId) : null,
-      ) ?? prismaRead()
-    );
+    return drizzle.repository.findAllAdmin(drizzle.tenantId);
   }
 
   /** Admin single location, regardless of isActive. */
   async findOneAdmin(id: string) {
     const drizzle = this.drizzleRead();
-    const prismaRead = () =>
-      this.prisma.storeLocation.findFirst({ where: { id } });
+    
     const repo = this.drizzleReads;
     const tenantId = getTenantContext()?.tenantId;
-    const location = drizzle
-      ? await drizzle.repository.findOneAdmin(drizzle.tenantId, id)
-      : await (shadowReadOrNull(
-          this.shadow,
-          'store-locations.reads',
-          tenantId,
-          prismaRead,
-          repo && tenantId ? () => repo.findOneAdmin(tenantId, id) : null,
-        ) ?? prismaRead());
+    const location = (await drizzle.repository.findOneAdmin(drizzle.tenantId, id));
     if (!location) throw new NotFoundException('Store location not found');
     return location;
   }
 
   async create(dto: CreateStoreLocationDto) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       return drizzle.repository.create(drizzle.tenantId, this.toData(dto));
     }
-    return this.prisma.storeLocation.create({
-      data: this.toData(dto),
-    });
   }
 
   async update(id: string, dto: UpdateStoreLocationDto) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       try {
         return await drizzle.repository.update(
           drizzle.tenantId,
@@ -220,14 +153,6 @@ export class StoreLocationsService {
         throw err;
       }
     }
-    const existing = await this.prisma.storeLocation.findFirst({
-      where: { id },
-    });
-    if (!existing) throw new NotFoundException('Store location not found');
-    return this.prisma.storeLocation.update({
-      where: { id },
-      data: this.toData(dto),
-    });
   }
 
   /**
@@ -239,7 +164,7 @@ export class StoreLocationsService {
    */
   async remove(id: string) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       try {
         await drizzle.repository.remove(drizzle.tenantId, id);
       } catch (err) {
@@ -250,12 +175,6 @@ export class StoreLocationsService {
       }
       return { message: 'Store location deleted' };
     }
-    const existing = await this.prisma.storeLocation.findFirst({
-      where: { id },
-    });
-    if (!existing) throw new NotFoundException('Store location not found');
-    await this.prisma.storeLocation.delete({ where: { id } });
-    return { message: 'Store location deleted' };
   }
 
   /**

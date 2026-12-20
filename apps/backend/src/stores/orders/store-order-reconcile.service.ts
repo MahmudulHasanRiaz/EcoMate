@@ -138,12 +138,7 @@ export class StoreOrderReconcileService {
       return { enqueued: [], excludedNativeCount: 0 };
     }
     const drizzle = this.drizzle();
-    const stores = drizzle
-      ? await drizzle.repository.connectedAutoSyncStores(drizzle.tenantId)
-      : await this.prisma.store.findMany({
-          where: { status: 'CONNECTED' as any, autoSyncEnabled: true },
-          select: { id: true, kind: true },
-        });
+    const stores = (await drizzle.repository.connectedAutoSyncStores(drizzle.tenantId));
     const external = (stores as any[]).filter((s) => s.kind !== 'NATIVE');
     const enqueued: string[] = [];
     for (const store of external) {
@@ -187,7 +182,7 @@ export class StoreOrderReconcileService {
     // window — a resume is an optimization, never a precondition.
     let resume: ReconcileResume | null = null;
     const drizzle = this.drizzle();
-    if (drizzle) {
+    {
       // Window stamp + metadata in one tx; stamp failure
       // (missing run) propagates exactly as Prisma update.
       const stamped = await drizzle.repository.stampSyncRunWindow(
@@ -198,20 +193,6 @@ export class StoreOrderReconcileService {
       );
       try {
         resume = readResume(stamped.metadata);
-      } catch {
-        resume = null;
-      }
-    } else {
-      await this.prisma.syncRun.update({
-        where: { id: runId },
-        data: { windowDays, wideningReason },
-      });
-      try {
-        const runRow = await this.prisma.syncRun.findUnique({
-          where: { id: runId },
-          select: { metadata: true },
-        });
-        resume = readResume((runRow as any)?.metadata);
       } catch {
         resume = null;
       }

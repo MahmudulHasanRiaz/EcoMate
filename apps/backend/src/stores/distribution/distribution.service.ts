@@ -36,11 +36,7 @@ import {
   storesDistributionBulk,
 } from '../stores-bridge-distribution-drizzle.repository';
 import { getTenantContext } from '../../tenancy/tenant-context';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../../database/shadow';
 
 export const BULK_BG_THRESHOLD = 50;
 export const DISABLE_ALL_CONFIRM = 'DISABLE';
@@ -149,72 +145,13 @@ export class DistributionService {
     // Packet54-G shadow (OFF): assembled availability inputs
     // dual-read compare, secret-free projections only (store
     // id/kind/name); connect/credentials/sync/stock never shadowed.
-    const prismaInputs = async () => {
-      const rawProduct: any = await this.requireProduct(productId);
-      const rawStores = await this.prisma.store.findMany({
-        orderBy: { createdAt: 'asc' },
-      });
-      const rawAssignments =
-        await this.prisma.productStoreAssignment.findMany({
-          where: { productId },
-        });
-      const rawRules = await this.prisma.storeAvailabilityRule.findMany({
-        where: { storeId: { in: rawStores.map((s) => s.id) } },
-      });
-      const categories = await this.prisma.category.findMany({
-        select: { id: true, parentId: true },
-      });
-      return {
-        product: {
-          id: rawProduct.id,
-          status: rawProduct.status,
-          isActive: rawProduct.isActive,
-          categoryId: rawProduct.categoryId ?? null,
-          productCategories: (rawProduct.productCategories ?? []).map(
-            (pc: any) => ({ categoryId: pc.categoryId }),
-          ),
-        },
-        stores: rawStores.map((s: any) => ({
-          id: s.id,
-          kind: s.kind,
-          name: s.name,
-        })),
-        assignments: rawAssignments.map((a: any) => ({
-          storeId: a.storeId,
-          available: a.available,
-        })),
-        rules: rawRules.map((r: any) => ({
-          tenantId: r.tenantId,
-          id: r.id,
-          storeId: r.storeId,
-          categoryId: r.categoryId,
-          available: r.available,
-          inheritFromParent: r.inheritFromParent,
-          createdAt: r.createdAt,
-          updatedAt: r.updatedAt,
-        })),
-        categories: categories.map((c: any) => ({
-          id: c.id,
-          parentId: c.parentId ?? null,
-        })),
-      };
-    };
+    
     const tenantId = getTenantContext()?.tenantId;
     const repo = this.drizzleReads;
-    const inputs = drizzle
-      ? await drizzle.repository.availabilityInputs(
+    const inputs = (await drizzle.repository.availabilityInputs(
           drizzle.tenantId,
           productId,
-        )
-      : ((await shadowReadOrNull(
-          this.shadow,
-          'stores.reads',
-          tenantId,
-          prismaInputs,
-          repo && tenantId
-            ? () => repo.availabilityInputs(tenantId, productId)
-            : null,
-        )) ?? (await prismaInputs()));
+        ));
     if (!inputs.product) throw new NotFoundException('Product not found');
     const product: any = inputs.product;
     const stores: any[] = inputs.stores;
@@ -276,7 +213,7 @@ export class DistributionService {
    */
   async ensureAssignment(productId: string, storeId: string): Promise<{ created: boolean }> {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       try {
         return await drizzle.repository.ensureAssignment(
           drizzle.tenantId, productId, storeId,
@@ -285,21 +222,6 @@ export class DistributionService {
         if ((err as any)?.code === 'P2002') return { created: false };
         throw err;
       }
-    }
-    await this.requireExternalStore(storeId);
-    await this.requireProduct(productId);
-    const existing = await this.prisma.productStoreAssignment.findUnique({
-      where: { storeId_productId: { storeId, productId } },
-    });
-    if (existing) return { created: false };
-    try {
-      await this.prisma.productStoreAssignment.create({
-        data: { storeId, productId, source: 'MANUAL', available: true },
-      });
-      return { created: true };
-    } catch (err) {
-      if ((err as any)?.code === 'P2002') return { created: false };
-      throw err;
     }
   }
 
@@ -324,7 +246,7 @@ export class DistributionService {
     let rules: any[];
     let parentOf: Map<string, string | null>;
     let candidates: any[];
-    if (drizzle) {
+    {
       const inputs = await drizzle.repository.ruleMatchedInputs(
         drizzle.tenantId, storeId, RULE_MATCH_CANDIDATE_TAKE,
       );
@@ -335,26 +257,6 @@ export class DistributionService {
         inputs.categories.map((c) => [c.id as string, c.parentId as string | null]),
       );
       candidates = inputs.candidates;
-    } else {
-      const store = await this.prisma.store.findUnique({ where: { id: storeId } });
-      if (!store || (store as any).kind === 'NATIVE') return [];
-      rules = await this.prisma.storeAvailabilityRule.findMany({ where: { storeId } });
-      if (rules.length === 0) return [];
-      parentOf = await this.categoryParentMap();
-      candidates = await this.prisma.product.findMany({
-        where: {
-          status: 'active',
-          isActive: true,
-          storeAssignments: { none: { storeId } },
-        },
-        select: {
-          id: true,
-          categoryId: true,
-          productCategories: { select: { categoryId: true } },
-        },
-        orderBy: { createdAt: 'asc' },
-        take: RULE_MATCH_CANDIDATE_TAKE,
-      });
     }
     const ruleRecords: RuleRecord[] = (rules as any[]).map((r) => ({
       categoryId: r.categoryId,
@@ -373,7 +275,7 @@ export class DistributionService {
 
   async setOverride(productId: string, storeId: string, available: boolean | null) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       if (available === null) {
         await drizzle.repository.clearAssignment(
           drizzle.tenantId, productId, storeId,
@@ -384,18 +286,6 @@ export class DistributionService {
         drizzle.tenantId, productId, storeId, available, { guard: true },
       );
     }
-    const store = await this.requireExternalStore(storeId);
-    await this.requireProduct(productId);
-    if (available === null) {
-      await this.prisma.productStoreAssignment.deleteMany({ where: { productId, storeId } });
-      return { cleared: true, productId, storeId };
-    }
-    void store;
-    return this.prisma.productStoreAssignment.upsert({
-      where: { storeId_productId: { storeId, productId } },
-      create: { storeId, productId, source: 'MANUAL', available },
-      update: { source: 'MANUAL', available },
-    });
   }
 
   // ── Bulk ─────────────────────────────────────────────────────────
@@ -426,15 +316,7 @@ export class DistributionService {
       ? await bulk.repository.distributionBulkInputs(
           bulk.tenantId, productId,
         )
-      : ((await shadowReadOrNull(
-          this.shadow,
-          'stores.distribution-bulk',
-          tenantId,
-          prismaLeg,
-          repo && tenantId
-            ? () => repo.distributionBulkInputs(tenantId, productId)
-            : null,
-        )) ?? (await prismaLeg()));
+      : ((await (() => repo!.distributionBulkInputs(tenantId!, productId))()) ?? (await prismaLeg()));
     if (!inputs.productExists) {
       throw new NotFoundException('Product not found');
     }
@@ -471,16 +353,10 @@ export class DistributionService {
     for (const store of external) {
       // Per-row tx on the Drizzle path: bulk partial-progress
       // semantics preserved exactly (no all-or-nothing change).
-      if (drizzle) {
+      {
         await drizzle.repository.upsertAssignment(
           drizzle.tenantId, productId, store.id, available,
         );
-      } else {
-        await this.prisma.productStoreAssignment.upsert({
-          where: { storeId_productId: { storeId: store.id, productId } },
-          create: { storeId: store.id, productId, source: 'MANUAL', available },
-          update: { source: 'MANUAL', available },
-        });
       }
       updated += 1;
     }
@@ -516,16 +392,10 @@ export class DistributionService {
       const drizzle = this.drizzleWrite();
       for (const store of stores.filter((s) => s.kind !== 'NATIVE')) {
         try {
-          if (drizzle) {
+          {
             await drizzle.repository.upsertAssignment(
               drizzle.tenantId, productId, store.id, available,
             );
-          } else {
-            await this.prisma.productStoreAssignment.upsert({
-              where: { storeId_productId: { storeId: store.id, productId } },
-              create: { storeId: store.id, productId, source: 'MANUAL', available },
-              update: { source: 'MANUAL', available },
-            });
           }
           job.done += 1;
         } catch (err) {
@@ -546,7 +416,7 @@ export class DistributionService {
     const drizzle = this.drizzleRead();
     let rules: any[];
     let categories: any[];
-    if (drizzle) {
+    {
       const inputs = await drizzle.repository.availabilityRulesInputs(
         drizzle.tenantId, storeId,
       );
@@ -557,20 +427,6 @@ export class DistributionService {
       if (inputs.storeKind === 'NATIVE') return [];
       rules = inputs.rules;
       categories = inputs.categories;
-    } else {
-      let storeFilter: { storeId: string } | Record<string, never> = {};
-      if (storeId) {
-        const store = await this.requireStore(storeId);
-        if (store.kind === 'NATIVE') return [];
-        storeFilter = { storeId };
-      }
-      [rules, categories] = await Promise.all([
-        this.prisma.storeAvailabilityRule.findMany({
-          where: storeFilter,
-          orderBy: { createdAt: 'asc' },
-        }),
-        this.prisma.category.findMany({ select: { id: true, name: true, slug: true, parentId: true } }),
-      ]);
     }
     const byId = new Map(categories.map((c) => [c.id, c]));
     return rules.map((r) => ({
@@ -589,25 +445,11 @@ export class DistributionService {
     input: { available: boolean; inheritFromParent?: boolean },
   ) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       return drizzle.repository.upsertAvailabilityRule(
         drizzle.tenantId, storeId, categoryId, input,
       );
     }
-    await this.requireExternalStore(storeId);
-    const category = await this.prisma.category.findUnique({ where: { id: categoryId } });
-    if (!category) throw new NotFoundException('Category not found');
-    // An explicit merchant toggle is an own-value rule (inherit=false) unless
-    // the caller says otherwise; an update without the flag preserves it.
-    const existing = await this.prisma.storeAvailabilityRule.findUnique({
-      where: { storeId_categoryId: { storeId, categoryId } },
-    });
-    const inheritFromParent = input.inheritFromParent ?? existing?.inheritFromParent ?? false;
-    return this.prisma.storeAvailabilityRule.upsert({
-      where: { storeId_categoryId: { storeId, categoryId } },
-      create: { storeId, categoryId, available: input.available, inheritFromParent },
-      update: { available: input.available, inheritFromParent },
-    });
   }
 
   // ── Rule resolution (pure over loaded rows) ──────────────────────
@@ -660,25 +502,12 @@ export class DistributionService {
     return product;
   }
 
-  private async requireStore(storeId: string) {
-    const store = await this.prisma.store.findUnique({ where: { id: storeId } });
-    if (!store) throw new NotFoundException('Store not found');
-    return store;
-  }
+  
 
   /** Row-level storeId validation + BR-20 write rejection. */
-  private async requireExternalStore(storeId: string) {
-    const store = await this.requireStore(storeId);
-    if (store.kind === 'NATIVE') {
-      throw new BadRequestException('NATIVE store is never a distribution target (BR-20)');
-    }
-    return store;
-  }
+  
 
-  private async categoryParentMap(): Promise<Map<string, string | null>> {
-    const cats = await this.prisma.category.findMany({ select: { id: true, parentId: true } });
-    return new Map(cats.map((c) => [c.id, c.parentId]));
-  }
+  
 
   private directCategories(product: {
     categoryId?: string | null;

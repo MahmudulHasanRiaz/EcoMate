@@ -85,9 +85,7 @@ export class SyncRetryService {
   async retryByIds(attemptIds: string[], actorId?: string, correlationId?: string): Promise<RetryEnqueueResult> {
     const cid = resolveCorrelationId(correlationId);
     const drizzle = this.drizzleSyncOnce();
-    const rows = (drizzle
-      ? await drizzle.repository.syncAttemptsByIds(drizzle.tenantId, attemptIds)
-      : await this.prisma.syncAttempt.findMany({ where: { id: { in: attemptIds } } })) as any[];
+    const rows = ((await drizzle.repository.syncAttemptsByIds(drizzle.tenantId, attemptIds))) as any[];
     const byId = new Map(rows.map((r) => [r.id, r]));
     const retryable = rows.filter((r) => r.status !== 'SUCCESS' && r.status !== 'SKIPPED');
     const skippedIds = attemptIds.filter((id) => !byId.has(id) || (byId.get(id).status as string) === 'SUCCESS' || (byId.get(id).status as string) === 'SKIPPED');
@@ -100,16 +98,7 @@ export class SyncRetryService {
   async retryAllEligible(storeId?: string, actorId?: string, correlationId?: string, now: Date = new Date()): Promise<RetryEnqueueResult> {
     const cid = resolveCorrelationId(correlationId);
     const drizzle = this.drizzleSyncOnce();
-    const rows = (drizzle
-      ? await drizzle.repository.eligibleSyncAttempts(drizzle.tenantId, storeId)
-      : await this.prisma.syncAttempt.findMany({
-          where: {
-            ...(storeId ? { storeId } : {}),
-            status: { in: ['PENDING', 'FAILED'] as any },
-          },
-          orderBy: { createdAt: 'asc' },
-          take: 500,
-        })) as any[];
+    const rows = ((await drizzle.repository.eligibleSyncAttempts(drizzle.tenantId, storeId))) as any[];
     const due = rows.filter((r) => isAttemptEligible(r, now));
     const skippedIds = rows.filter((r) => !isAttemptEligible(r, now)).map((r) => r.id);
     if (due.length === 0) return { runIds: [], retried: 0, skipped: skippedIds.length, skippedIds };
@@ -124,16 +113,9 @@ export class SyncRetryService {
    */
   async ignoreAttempt(attemptId: string, note?: string): Promise<unknown> {
     const drizzle = this.drizzleSyncOnce();
-    if (drizzle) {
+    {
       return drizzle.repository.ignoreSyncAttempt(drizzle.tenantId, attemptId, note);
     }
-    const row = await this.prisma.syncAttempt.findUnique({ where: { id: attemptId } });
-    if (!row) return null;
-    const suffix = note ? ` | ignored by operator: ${note}` : ' | ignored by operator';
-    return this.prisma.syncAttempt.update({
-      where: { id: attemptId },
-      data: { status: 'SKIPPED' as any, errorMessage: `${(row.errorMessage ?? '').slice(0, 1500)}${suffix}`.slice(0, 2000) },
-    });
   }
 
   /**
@@ -144,9 +126,7 @@ export class SyncRetryService {
    */
   async executeRetry(attemptId: string, runId: string): Promise<{ executed: boolean; deduped: boolean }> {
     const drizzle = this.drizzleSyncOnce();
-    const attempt: any = drizzle
-      ? await drizzle.repository.syncAttemptById(drizzle.tenantId, attemptId)
-      : await this.prisma.syncAttempt.findUnique({ where: { id: attemptId } });
+    const attempt: any = (await drizzle.repository.syncAttemptById(drizzle.tenantId, attemptId));
     if (!attempt || attempt.status === 'SUCCESS' || attempt.status === 'SKIPPED') return { executed: false, deduped: false };
     const objectType = attempt.objectType as string;
     const productFamily = ['PRODUCT', 'VARIANT', 'CATEGORY', 'MEDIA', 'PUBLICATION', 'DELETION'].includes(objectType);
@@ -155,12 +135,7 @@ export class SyncRetryService {
       if (products?.syncProduct) {
         const before = attempt.objectKey as string;
         await products.syncProduct(attempt.storeId, attempt.productId, runId);
-        await (drizzle
-          ? drizzle.repository.markSyncAttemptRetriedOk(drizzle.tenantId, attemptId, runId)
-          : this.prisma.syncAttempt.update({
-              where: { id: attemptId },
-              data: { status: 'SUCCESS' as any, errorMessage: `retried ok (run ${runId})` },
-            })
+        await ((drizzle.repository.markSyncAttemptRetriedOk(drizzle.tenantId, attemptId, runId))
         ).catch(() => undefined);
         void before;
         return { executed: true, deduped: true };

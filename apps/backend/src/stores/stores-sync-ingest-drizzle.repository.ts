@@ -133,11 +133,11 @@ function selector(
   key: ClosureKey,
   flags: ClosureFlagsService | undefined,
   repository: StoresSyncIngestDrizzleRepository | undefined,
-): { repository: StoresSyncIngestDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: StoresSyncIngestDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!tenantId) return null;
-  if (!flags.isClosureEnabled(key, tenantId)) return null;
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!repository) {
     throw new Error(
       `Closure "${key}" is enabled but DatabaseService is not ` +

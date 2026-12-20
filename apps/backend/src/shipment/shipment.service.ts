@@ -1,17 +1,7 @@
-import {
-  Inject,
-  Injectable,
-  NotFoundException,
-  BadRequestException,
-  Optional,
-} from '@nestjs/common';
+import { Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { Prisma } from '@prisma/client';
-import {
-  CreateOrUpdateShipmentDto,
-  getAllowedTransitions,
-  isValidTransition,
-} from './dto/shipment.dto';
+import { CreateOrUpdateShipmentDto, getAllowedTransitions } from './dto/shipment.dto';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import {
@@ -19,11 +9,7 @@ import {
   type ClosureFlagsService,
   type ClosureKey,
 } from '../database/flags';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { ShipmentDrizzleRepository } from './shipment-drizzle.repository';
 
@@ -35,19 +21,7 @@ interface ShipmentQuery {
   status?: string;
 }
 
-const orderInclude = {
-  customer: {
-    select: {
-      id: true,
-      name: true,
-      email: true,
-      phone: true,
-    },
-  },
-  items: {
-    include: { product: { select: { id: true, name: true, images: true } } },
-  },
-} satisfies Prisma.OrderInclude;
+
 
 @Injectable()
 export class ShipmentService {
@@ -86,13 +60,9 @@ export class ShipmentService {
   private drizzleRead(): {
     repository: ShipmentDrizzleRepository;
     tenantId: string;
-  } | null {
+  } {
     const tenantId = getTenantContext()?.tenantId;
-    if (
-      !this.flags?.isClosureEnabled('shipment.reads' as ClosureKey, tenantId)
-    ) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "shipment.reads" is enabled but ' +
@@ -116,13 +86,9 @@ export class ShipmentService {
   private drizzleWrite(): {
     repository: ShipmentDrizzleRepository;
     tenantId: string;
-  } | null {
+  } {
     const tenantId = getTenantContext()?.tenantId;
-    if (
-      !this.flags?.isClosureEnabled('shipment.writes' as ClosureKey, tenantId)
-    ) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "shipment.writes" is enabled but ' +
@@ -152,7 +118,7 @@ export class ShipmentService {
     if (query.status) where.status = query.status;
 
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       const read = await drizzle.repository.findAllPage(drizzle.tenantId, {
         page,
         perPage,
@@ -173,68 +139,11 @@ export class ShipmentService {
         },
       };
     }
-
-    // Packet47-G shadow dual-read (shipment.reads), OFF default;
-    // createOrUpdate is never shadowed/dual-executed.
-    const prismaRead = async () => {
-      const [data, total] = await Promise.all([
-        this.prisma.shipment.findMany({
-          where,
-          skip: (page - 1) * perPage,
-          take: perPage,
-          orderBy: { createdAt: 'desc' },
-          include: { order: { include: orderInclude } },
-        }),
-        this.prisma.shipment.count({ where }),
-      ]);
-      return {
-        data: data.map((shipment) => ({
-          ...shipment,
-          allowedTransitions: getAllowedTransitions(shipment.status),
-        })),
-        meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
-      };
-    };
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'shipment.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId
-          ? async () => {
-              const read = await repo.findAllPage(tenantId, {
-                page,
-                perPage,
-                search: query.search,
-                courier: query.courier,
-                status: query.status,
-              });
-              return {
-                data: read.data.map((shipment) => ({
-                  ...shipment,
-                  allowedTransitions: getAllowedTransitions(
-                    shipment.status as string,
-                  ),
-                })),
-                meta: {
-                  total: read.total,
-                  page,
-                  perPage,
-                  totalPages: Math.ceil(read.total / perPage),
-                },
-              };
-            }
-          : null,
-      ) ?? prismaRead()
-    );
   }
 
   async findByOrderId(orderId: string) {
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       const shipment = await drizzle.repository.findByOrderId(
         drizzle.tenantId,
         orderId,
@@ -246,47 +155,11 @@ export class ShipmentService {
         allowedTransitions: getAllowedTransitions(shipment.status as string),
       };
     }
-    const prismaRead = async () => {
-      const shipment = await this.prisma.shipment.findFirst({
-        where: { orderId },
-        include: { order: { include: orderInclude } },
-      });
-      return shipment
-        ? {
-            ...shipment,
-            allowedTransitions: getAllowedTransitions(shipment.status),
-          }
-        : null;
-    };
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    const shipment = await (shadowReadOrNull(
-      this.shadow,
-      'shipment.reads',
-      tenantId,
-      prismaRead,
-      repo && tenantId
-        ? async () => {
-            const row = await repo.findByOrderId(tenantId, orderId);
-            return row
-              ? {
-                  ...row,
-                  allowedTransitions: getAllowedTransitions(
-                    row.status as string,
-                  ),
-                }
-              : null;
-          }
-        : null,
-    ) ?? prismaRead());
-    if (!shipment)
-      throw new NotFoundException('Shipment not found for this order');
-    return shipment;
   }
 
   async createOrUpdate(orderId: string, dto: CreateOrUpdateShipmentDto) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       const cleanDto = Object.fromEntries(
         Object.entries(dto).filter(([, v]) => v !== undefined),
       );
@@ -300,36 +173,5 @@ export class ShipmentService {
         allowedTransitions: getAllowedTransitions(saved.status as string),
       };
     }
-    const order = await this.prisma.order.findFirst({
-      where: { id: orderId, trashedAt: null },
-    });
-    if (!order) throw new NotFoundException('Order not found');
-
-    const existing = await this.prisma.shipment.findFirst({
-      where: { orderId },
-    });
-
-    if (dto.status && existing) {
-      if (!isValidTransition(existing.status, dto.status)) {
-        throw new BadRequestException(
-          `Cannot transition shipment from '${existing.status}' to '${dto.status}'`,
-        );
-      }
-    }
-
-    const cleanDto = Object.fromEntries(
-      Object.entries(dto).filter(([, v]) => v !== undefined),
-    );
-
-    const saved = await this.prisma.shipment.upsert({
-      where: { orderId },
-      update: cleanDto,
-      create: { orderId, ...cleanDto },
-      include: { order: { include: orderInclude } },
-    });
-    return {
-      ...saved,
-      allowedTransitions: getAllowedTransitions(saved.status),
-    };
   }
 }

@@ -195,12 +195,11 @@ export class StoresService implements OnModuleInit {
    * row otherwise. Same 404 either way. */
   private async requireStoreForRead(id: string) {
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       const exists = await drizzle.repository.storeExists(drizzle.tenantId, id);
       if (!exists) throw new NotFoundException('Store not found');
       return { id };
     }
-    return this.requireStore(id);
   }
 
   /**
@@ -310,13 +309,9 @@ export class StoresService implements OnModuleInit {
     if ((store as any).kind !== NATIVE_STORE_KIND
       && ((store as any).status === 'PENDING' || (store as any).status === 'CONNECTED')) {
       const credDrizzle = this.drizzleCredential();
-      const credCount = credDrizzle
-        ? await credDrizzle.repository
+      const credCount = (await credDrizzle.repository
             .credentialCount(credDrizzle.tenantId, id)
-            .catch(() => 0)
-        : await this.prisma.storeCredential
-            ?.count?.({ where: { storeId: id } })
-            .catch(() => 0);
+            .catch(() => 0));
       if (credCount > 0) {
         const row = { ...store, _count: { credentials: credCount } };
         const probed = (store as any).status === 'PENDING'
@@ -412,30 +407,9 @@ export class StoresService implements OnModuleInit {
     const ids = stores.map((s) => s.id);
     const start = startOfDhakaDay();
     const drizzle = this.drizzleRead();
-    const [orders, assignments, mappings, runs, issues] = drizzle
-      ? await drizzle.repository
+    const [orders, assignments, mappings, runs, issues] = (await drizzle.repository
           .storeListAggregates(drizzle.tenantId, ids, start)
-          .then((a) => [a.orders, a.assignments, a.mappings, a.runs, a.issues] as const)
-      : await Promise.all([
-      (this.prisma.order?.groupBy?.bind(this.prisma.order) ?? (async () => []))({ by: ['storeId'], where: { storeId: { in: ids }, createdAt: { gte: start } }, _count: true }),
-      this.prisma.productStoreAssignment?.findMany ? this.prisma.productStoreAssignment.findMany({ where: { storeId: { in: ids }, available: true }, select: { storeId: true, productId: true }, take: 10000 }) : (async () => [])(),
-      // Products-tab universe is assigned-available ∪ mapped; count must match it.
-      this.prisma.storeProductMapping?.findMany
-        ? this.prisma.storeProductMapping.findMany({ where: { storeId: { in: ids } }, select: { storeId: true, productId: true }, take: 10000 })
-        : (async () => [])(),
-      (this.prisma.syncRun?.findMany?.bind(this.prisma.syncRun) ?? (async () => []))({ where: { storeId: { in: ids } }, orderBy: { startedAt: 'desc' },
-        select: { storeId: true, status: true, startedAt: true, finishedAt: true }, take: ids.length * 14 }),
-      // Deduped identity (issue-message), NOT a raw row count: the
-      // issues list collapses duplicates, so aggregates must too or
-      // the banner/store counts disagree with the Issues badge.
-      this.prisma.storeSyncIssue?.findMany
-        ? this.prisma.storeSyncIssue.findMany({ where: { storeId: { in: ids }, status: 'OPEN' },
-            // Same window (and same order) as GET /sync/issues + the overview
-            // count — the badge these aggregates must agree with.
-            orderBy: { lastSeenAt: 'desc' },
-            select: { storeId: true, code: true, message: true, productId: true, field: true, status: true }, take: 500 })
-        : (async () => [])(),
-    ]);
+          .then((a) => [a.orders, a.assignments, a.mappings, a.runs, a.issues] as const));
     const oMap = new Map(orders.map((o: any) => [o.storeId, o._count]));
     const productSets = new Map<string, Set<string>>();
     for (const a of [...(assignments as any[]), ...(mappings as any[])]) {
@@ -479,17 +453,7 @@ export class StoresService implements OnModuleInit {
    */
   private async productSyncStates(id: string) {
     const drizzle = this.drizzleRead();
-    const { assignments, mappings, items } = drizzle
-      ? await drizzle.repository.productSyncStateInputs(drizzle.tenantId, id)
-      : await (async () => {
-          const [assignments, mappings, items] = await Promise.all([
-            this.prisma.productStoreAssignment.findMany({ where: { storeId: id, available: true }, select: { productId: true } }),
-            this.prisma.storeProductMapping.findMany({ where: { storeId: id }, select: { productId: true } }),
-            this.prisma.syncRunItem.findMany({ where: { storeId: id, productId: { not: null } },
-              orderBy: { createdAt: 'desc' }, select: { productId: true, status: true, reason: true }, take: 5000 }),
-          ]);
-          return { assignments, mappings, items };
-        })();
+    const { assignments, mappings, items } = (await drizzle.repository.productSyncStateInputs(drizzle.tenantId, id));
     const assigned = new Set(assignments.map((a: any) => a.productId));
     const mapped = new Set(mappings.map((m: any) => m.productId));
     const latest = new Map<string, any>();
@@ -512,12 +476,7 @@ export class StoresService implements OnModuleInit {
    *  summed occurrences — counts and rows must tell the same story. */
   private async openOrderFailures(id: string) {
     const drizzle = this.drizzleRead();
-    const rows = drizzle
-      ? await drizzle.repository.openWebhookFailures(drizzle.tenantId, id)
-      : await this.prisma.storeWebhookFailure.findMany({
-          where: { storeId: id, status: 'OPEN' },
-          orderBy: { lastSeenAt: 'desc' },
-        });
+    const rows = (await drizzle.repository.openWebhookFailures(drizzle.tenantId, id));
     const orderRows = (rows as any[]).filter((r) => {
       const topic = String(r.topic ?? '').trim().toLowerCase();
       const externalOrderId = (r.payload as any)?.externalOrderId;
@@ -556,9 +515,7 @@ export class StoresService implements OnModuleInit {
   async syncStates(id: string) {
     await this.requireStoreForRead(id);
     const drizzle = this.drizzleRead();
-    const countsPromise = drizzle
-      ? drizzle.repository.syncStateCounts(drizzle.tenantId, id)
-      : null;
+    const countsPromise = (drizzle.repository.syncStateCounts(drizzle.tenantId, id));
     const [{ states }, orderTotal, failures, orderPending] = await Promise.all([
       this.productSyncStates(id),
       countsPromise
@@ -590,20 +547,9 @@ export class StoresService implements OnModuleInit {
     const search = (query.search ?? '').trim();
     const drizzle = this.drizzleRead();
     const products = states.size
-      ? drizzle
-        ? await drizzle.repository.storeTabProducts(
+      ? (await drizzle.repository.storeTabProducts(
             drizzle.tenantId, [...states.keys()], search,
-          )
-        : await this.prisma.product.findMany({
-          where: {
-            id: { in: [...states.keys()] },
-            ...(search ? { OR: [
-              { name: { contains: search, mode: 'insensitive' as const } },
-              { sku: { contains: search, mode: 'insensitive' as const } },
-            ] } : {}),
-          },
-            select: { id: true, name: true, sku: true, status: true, isActive: true, basePrice: true, salePrice: true },
-          })
+          ))
       : [];
     const counts = { synced: 0, failed: 0, pending: 0 };
     const rows = (products as any[]).map((p) => {
@@ -660,12 +606,7 @@ export class StoresService implements OnModuleInit {
         [r.externalOrderId, r.topic, r.reason].some((v) => String(v ?? '').toLowerCase().includes(search)));
     } else {
       const drizzle = this.drizzleRead();
-      const attempts = drizzle
-        ? await drizzle.repository.pendingOrderAttempts(drizzle.tenantId, id)
-        : await this.prisma.syncAttempt.findMany({
-            where: { storeId: id, objectType: 'ORDER' as any, status: 'PENDING' },
-            orderBy: { createdAt: 'desc' },
-          });
+      const attempts = (await drizzle.repository.pendingOrderAttempts(drizzle.tenantId, id));
       rows = (attempts as any[]).map((a) => ({
         id: a.id, kind: 'pending' as const,
         externalOrderId: null, topic: null,
@@ -714,15 +655,9 @@ export class StoresService implements OnModuleInit {
     });
 
     const drizzle = this.drizzleWrite();
-    const existing: any = drizzle
-      ? await drizzle.repository.findStoreIdentityConflict(
+    const existing: any = (await drizzle.repository.findStoreIdentityConflict(
           drizzle.tenantId, fingerprint, dto.kind, domainNormalised,
-        )
-      : await this.prisma.store.findFirst({
-          where: {
-            OR: [{ identityFingerprint: fingerprint }, { kind: dto.kind as any, domainNormalised }],
-          },
-        });
+        ));
     if (existing) {
       // §8.10: reconnect onto the same row — never a duplicate row.
       throw new ConflictException({
@@ -772,27 +707,14 @@ export class StoresService implements OnModuleInit {
 
     let store: any;
     try {
-      store = drizzle
-        ? await drizzle.repository.createStore(drizzle.tenantId, {
+      store = (await drizzle.repository.createStore(drizzle.tenantId, {
             id: storeId,
             kind: dto.kind,
             name: dto.name,
             domainNormalised,
             identityFingerprint: fingerprint,
             providerStoreId: dto.providerStoreId,
-          })
-        : await this.prisma.store.create({
-            data: {
-              id: storeId,
-              kind: dto.kind as any,
-              name: dto.name,
-              domainNormalised,
-              identityFingerprint: fingerprint,
-              providerStoreId: dto.providerStoreId,
-              status: 'PENDING',
-              healthState: 'DISCONNECTED',
-            },
-          });
+          }));
     } catch (err: any) {
       if (claimed) {
         await this.bindingClient?.release(storeId).catch(() => undefined);
@@ -801,15 +723,9 @@ export class StoresService implements OnModuleInit {
       // between the check and the insert — answer with the reconnect
       // payload instead of a raw unique error.
       if (err?.code === 'P2002') {
-        const raced: any = drizzle
-          ? await drizzle.repository.findStoreIdentityConflict(
+        const raced: any = (await drizzle.repository.findStoreIdentityConflict(
               drizzle.tenantId, fingerprint, dto.kind, domainNormalised,
-            )
-          : await this.prisma.store.findFirst({
-              where: {
-                OR: [{ identityFingerprint: fingerprint }, { kind: dto.kind as any, domainNormalised }],
-              },
-            });
+            ));
         if (raced) {
           throw new ConflictException({
             message: 'This store is already registered. Reconnect to the existing store.',
@@ -912,24 +828,12 @@ export class StoresService implements OnModuleInit {
         }
       : undefined;
     const drizzle = this.drizzleWrite();
-    const updated = drizzle
-      ? await drizzle.repository.updateStore(drizzle.tenantId, id, {
+    const updated = (await drizzle.repository.updateStore(drizzle.tenantId, id, {
           ...(dto.name !== undefined ? { name: dto.name } : {}),
           ...(nextSettings !== undefined ? { settings: nextSettings } : {}),
           ...(dto.autoSyncEnabled !== undefined ? { autoSyncEnabled: dto.autoSyncEnabled } : {}),
           ...(dto.logoUrl !== undefined ? { logoUrl: dto.logoUrl || null } : {}),
-        })
-      : await this.prisma.store.update({
-          where: { id },
-          data: {
-            ...(dto.name !== undefined ? { name: dto.name } : {}),
-            ...(nextSettings !== undefined
-              ? { settings: nextSettings as unknown as Prisma.InputJsonValue }
-              : {}),
-            ...(dto.autoSyncEnabled !== undefined ? { autoSyncEnabled: dto.autoSyncEnabled } : {}),
-            ...(dto.logoUrl !== undefined ? { logoUrl: dto.logoUrl || null } : {}),
-          },
-        });
+        }));
     return sanitizeStore(updated);
   }
 
@@ -1007,7 +911,7 @@ export class StoresService implements OnModuleInit {
         ? 'license-key'
         : 'default-key';
     const drizzle = this.drizzleCredential();
-    if (drizzle) {
+    {
       return drizzle.repository.insertCredential(drizzle.tenantId, {
         storeId,
         credentialsEnc,
@@ -1015,16 +919,6 @@ export class StoresService implements OnModuleInit {
         rotatedById: actorId,
       });
     }
-    return this.prisma.storeCredential.create({
-      data: {
-        storeId,
-        credentialsEnc,
-        // SaaS §3.6: key label follows the canonical key name
-        // (computed above, shared by both paths).
-        keyFingerprint,
-        rotatedById: actorId,
-      },
-    });
   }
 
   /**
@@ -1046,14 +940,7 @@ export class StoresService implements OnModuleInit {
   /** Latest credential payload, decrypted. Server-side only — never returned by reads. */
   async loadSecrets(storeId: string): Promise<Record<string, unknown> | null> {
     const drizzle = this.drizzleCredential();
-    const credentialsEnc = drizzle
-      ? await drizzle.repository.latestCredentialEnc(drizzle.tenantId, storeId)
-      : (
-          await this.prisma.storeCredential.findFirst({
-            where: { storeId },
-            orderBy: { rotatedAt: 'desc' },
-          })
-        )?.credentialsEnc;
+    const credentialsEnc = (await drizzle.repository.latestCredentialEnc(drizzle.tenantId, storeId));
     if (!credentialsEnc) return null;
     try {
       return JSON.parse(this.encryption.decrypt(credentialsEnc));
@@ -1207,19 +1094,10 @@ export class StoresService implements OnModuleInit {
   private async persistWebhookEnsureOutcome(storeId: string, outcome: WebhookEnsureOutcome): Promise<void> {
     try {
       const drizzle = this.drizzleWrite();
-      if (drizzle) {
+      {
         await drizzle.repository.mergeStoreSettingsKey(
           drizzle.tenantId, storeId, WEBHOOK_ENSURE_SETTINGS_KEY, outcome,
         );
-      } else {
-        const store = await this.requireStore(storeId);
-        const prevSettings = ((store.settings as Record<string, unknown> | null) ?? {});
-        await this.prisma.store.update({
-          where: { id: storeId },
-          data: {
-            settings: { ...prevSettings, [WEBHOOK_ENSURE_SETTINGS_KEY]: outcome } as unknown as Prisma.InputJsonValue,
-          },
-        });
       }
     } catch (err) {
       this.logger.warn(
@@ -1285,7 +1163,7 @@ export class StoresService implements OnModuleInit {
     // first authenticated probe. DISCONNECTED is untouched (reconnect flows
     // through PENDING first); health vocabulary stays in healthState.
     const probeDrizzle = this.drizzleWrite();
-    if (probeDrizzle) {
+    {
       await probeDrizzle.repository.applyProbeStoreUpdates(
         probeDrizzle.tenantId, id, {
           ...(result.providerStoreId && !store.providerStoreId
@@ -1294,19 +1172,6 @@ export class StoresService implements OnModuleInit {
             ? { markConnected: true } : {}),
         },
       );
-    } else {
-      if (result.providerStoreId && !store.providerStoreId) {
-        await this.prisma.store.update({
-          where: { id },
-          data: { providerStoreId: result.providerStoreId },
-        });
-      }
-      if (result.authenticated && (store as any).status === 'PENDING') {
-        await this.prisma.store.update({
-          where: { id },
-          data: { status: 'CONNECTED' as any },
-        });
-      }
     }
     // Webhook lifecycle (G-01): a successful probe against the STORED
     // credentials auto-creates/heals the webhooks. Best-effort — never
@@ -1340,13 +1205,9 @@ export class StoresService implements OnModuleInit {
   async health(id: string) {
     await this.requireStoreForRead(id);
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.latestStoreHealthCheck(drizzle.tenantId, id);
     }
-    return this.prisma.storeHealthCheck.findFirst({
-      where: { storeId: id },
-      orderBy: { checkedAt: 'desc' },
-    });
   }
 
   // ── Reconnect / disconnect (§8.10: identity + history retained) ─────
@@ -1398,12 +1259,7 @@ export class StoresService implements OnModuleInit {
     await this.storeCredentialRow(id, credentials, actorId);
     this.clearProviderTokenCache(store.kind as string, id);
     const drizzle = this.drizzleWrite();
-    const updated = drizzle
-      ? await drizzle.repository.reconnectStore(drizzle.tenantId, id)
-      : await this.prisma.store.update({
-          where: { id },
-          data: { status: 'PENDING', lastError: null },
-        });
+    const updated = (await drizzle.repository.reconnectStore(drizzle.tenantId, id));
     // D9: the retained binding returns to ACTIVE (reconnect reuses it).
     // Best-effort: intake re-checks the tenant row status, so a failed
     // update only delays webhook resolution until the operator retries.
@@ -1443,12 +1299,7 @@ export class StoresService implements OnModuleInit {
     }
     // Retains identity, credential rows, mappings, history, ownership state.
     const drizzle = this.drizzleWrite();
-    const updated = drizzle
-      ? await drizzle.repository.disconnectStore(drizzle.tenantId, id)
-      : await this.prisma.store.update({
-          where: { id },
-          data: { status: 'DISCONNECTED', healthState: 'DISCONNECTED' },
-        });
+    const updated = (await drizzle.repository.disconnectStore(drizzle.tenantId, id));
     await this.recordHealthCheck(id, {
       state: 'DISCONNECTED',
       reason: 'disabled',
@@ -1491,16 +1342,7 @@ export class StoresService implements OnModuleInit {
    */
   async releaseIdentity(storeId: string): Promise<{ released: boolean; storeId: string }> {
     const drizzle = this.drizzleWrite();
-    const count = drizzle
-      ? await drizzle.repository.releaseStoreIdentity(drizzle.tenantId, storeId)
-      : (await this.prisma.store.updateMany({
-          where: { id: storeId, kind: { not: 'NATIVE' } },
-          data: {
-            identityFingerprint: null,
-            domainNormalised: null,
-            status: 'DISCONNECTED',
-          },
-        })).count;
+    const count = (await drizzle.repository.releaseStoreIdentity(drizzle.tenantId, storeId));
     if (count > 0) {
       this.logger.log(`Store identity released (force-unbind): ${storeId}`);
     }
@@ -1511,37 +1353,10 @@ export class StoresService implements OnModuleInit {
 
   async ensureNativeStore(): Promise<Record<string, unknown>> {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       return sanitizeStore(
         await drizzle.repository.ensureNativeStore(drizzle.tenantId),
       );
-    }
-    const existing = await this.prisma.store.findFirst({
-      where: { kind: 'NATIVE' as any },
-    });
-    if (existing) return sanitizeStore(existing);
-    try {
-      const created = await this.prisma.store.create({
-        data: {
-          kind: 'NATIVE' as any,
-          name: 'Native Website',
-          status: 'CONNECTED',
-          healthState: 'HEALTHY',
-        },
-      });
-      return sanitizeStore(created);
-    } catch (err: any) {
-      // Two concurrent first-lists racing the create: the loser re-reads
-      // the winner's row instead of failing (NATIVE rows carry a NULL
-      // domain, so the [kind, domain] unique cannot arbitrate — the
-      // re-read is the guard).
-      if (err?.code === 'P2002') {
-        const raced = await this.prisma.store.findFirst({
-          where: { kind: 'NATIVE' as any },
-        });
-        if (raced) return sanitizeStore(raced);
-      }
-      throw err;
     }
   }
 
@@ -1652,27 +1467,11 @@ export class StoresService implements OnModuleInit {
     },
   ) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       await drizzle.repository.recordHealthCheck(
         drizzle.tenantId, storeId, check,
       );
       return;
     }
-    await this.prisma.storeHealthCheck.create({
-      data: {
-        storeId,
-        state: check.state as any,
-        reason: check.reason,
-        reachable: check.reachable,
-        authenticated: check.authenticated,
-        permissionsOk: check.permissionsOk,
-        mediaReachable: check.mediaReachable,
-        detail: check.detail as unknown as Prisma.InputJsonValue,
-      },
-    });
-    await this.prisma.store.update({
-      where: { id: storeId },
-      data: { healthState: check.state as any, lastHealthCheckAt: new Date() },
-    });
   }
 }

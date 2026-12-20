@@ -87,11 +87,11 @@ const STOCK_SYNC_KEY = 'stores.stock-sync' as ClosureKey;
 export function storesStockSync(
   flags: ClosureFlagsService | undefined,
   repository: StoresStockSyncDrizzleRepository | undefined,
-): { repository: StoresStockSyncDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: StoresStockSyncDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!tenantId) return null;
-  if (!flags.isClosureEnabled(STOCK_SYNC_KEY, tenantId)) return null;
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!repository) {
     throw new Error(
       `Closure "${STOCK_SYNC_KEY}" is enabled but DatabaseService is not ` +

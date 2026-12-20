@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseService } from '../../database/database.service';
-import type { ClosureFlagsService, ClosureKey } from '../../database/flags';
+import type { ClosureFlagsService } from '../../database/flags';
 import {
   getTenantContext,
   requireTenantId,
@@ -81,10 +81,8 @@ export function selectSecurityWrites(
   flags: ClosureFlagsService | undefined,
   repository: SecurityDashboardDrizzleRepository | undefined,
   tenantId: string,
-): SecurityDashboardDrizzleRepository | null {
-  if (!flags?.isClosureEnabled('security.writes' as ClosureKey, tenantId)) {
-    return null;
-  }
+): SecurityDashboardDrizzleRepository {
+  
   if (!repository) {
     throw new Error(
       'Closure "security.writes" is enabled but DatabaseService ' +
@@ -130,16 +128,12 @@ export interface SecurityEventWriteInput {
 export function selectSecurityDashboardReads(
   flags: ClosureFlagsService | undefined,
   repository: SecurityDashboardDrizzleRepository | undefined,
-): { repository: SecurityDashboardDrizzleRepository; tenantId: string } | null {
+): { repository: SecurityDashboardDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
   // Cast until coordinator registers 'security-dashboard.reads' +
   // env companions (packet12 integration; defaults off until then
   // — must not ship ahead of it, unknown key throws in dev/test).
-  if (
-    !flags?.isClosureEnabled('security-dashboard.reads' as ClosureKey, tenantId)
-  ) {
-    return null;
-  }
+  
   if (!repository) {
     throw new Error(
       'Closure "security-dashboard.reads" is enabled but DatabaseService ' +
@@ -767,16 +761,10 @@ export class SecurityDashboardDrizzleRepository {
 export function selectSecurityAggregator(
   flags: ClosureFlagsService | undefined,
   repository: SecurityDashboardDrizzleRepository | undefined,
-): { repository: SecurityDashboardDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: SecurityDashboardDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (
-    !flags.isClosureEnabled(
-      'security-dashboard.aggregator' as ClosureKey,
-      tenantId,
-    )
-  )
-    return null;
+  
   if (!repository) {
     throw new Error(
       'Closure "security-dashboard.aggregator" is enabled but ' +

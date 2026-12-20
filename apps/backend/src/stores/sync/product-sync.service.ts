@@ -18,7 +18,7 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
-import { createHash, randomUUID } from 'crypto';
+import { createHash } from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { Prisma } from '@prisma/client';
 import { ProviderRegistryService } from '../providers/provider-registry.service';
@@ -147,10 +147,7 @@ export class ProductSyncService {
 
   private async mappingFor(storeId: string, productId: string): Promise<any> {
     const d = this.drizzle();
-    if (d) return d.repository.productMapping(d.tenantId, storeId, productId);
-    return this.prisma.storeProductMapping.findUnique({
-      where: { storeId_productId: { storeId, productId } },
-    });
+    return d.repository.productMapping(d.tenantId, storeId, productId);
   }
 
   // ── Single-product sync (the ownership engine) ──────────────────────
@@ -383,15 +380,11 @@ export class ProductSyncService {
     );
 
     const dStates = this.drizzle();
-    const states: any[] = dStates
-      ? await dStates.repository.fieldStates(
+    const states: any[] = (await dStates.repository.fieldStates(
           dStates.tenantId,
           storeId,
           productId,
-        )
-      : await this.prisma.productStoreFieldState.findMany({
-          where: { storeId, productId },
-        });
+        ));
     const stateByField = new Map(states.map((s: any) => [s.field, s]));
 
     const pushPayload: Record<string, unknown> = {};
@@ -604,7 +597,7 @@ export class ProductSyncService {
       if (staleMapping) {
         try {
           const d = this.drizzle();
-          if (d) {
+          {
             // Remap + variant reset in ONE tx (Prisma: two autocommits).
             mapping = await d.repository.remapStaleMapping(d.tenantId, {
               id: staleMapping.id,
@@ -612,20 +605,6 @@ export class ProductSyncService {
               productId,
               externalId: ref.providerId,
               externalUrl: ref.url ?? null,
-            });
-          } else {
-            mapping = await this.prisma.storeProductMapping.update({
-              where: { id: staleMapping.id },
-              data: {
-                externalId: ref.providerId,
-                externalUrl: ref.url ?? null,
-              },
-            });
-            // Variant mappings point at variants of the DEAD remote
-            // product — reset them so syncVariants creates fresh ones
-            // under the new remote product instead of PUTting dead ids.
-            await this.prisma.storeVariantMapping.deleteMany({
-              where: { storeId, productId },
             });
           }
         } catch (err) {
@@ -639,21 +618,12 @@ export class ProductSyncService {
       } else {
         try {
           const d = this.drizzle();
-          mapping = d
-            ? await d.repository.createProductMapping(d.tenantId, {
+          mapping = (await d.repository.createProductMapping(d.tenantId, {
                 storeId,
                 productId,
                 externalId: ref.providerId,
                 externalUrl: ref.url ?? null,
-              })
-            : await this.prisma.storeProductMapping.create({
-                data: {
-                  storeId,
-                  productId,
-                  externalId: ref.providerId,
-                  externalUrl: ref.url,
-                },
-              });
+              }));
         } catch (err) {
           if ((err as any)?.code !== 'P2002') throw err;
           // Concurrent first sync created the mapping first — adopt it
@@ -780,22 +750,11 @@ export class ProductSyncService {
     // SKU secondary index.
     if (product.sku) {
       const d = this.drizzle();
-      if (d) {
+      {
         await d.repository.upsertSkuMapping(d.tenantId, {
           storeId,
           sku: product.sku as string,
           productId,
-        });
-      } else {
-        await this.prisma.storeSkuMapping.upsert({
-          where: { storeId_sku: { storeId, sku: product.sku as string } },
-          create: {
-            storeId,
-            sku: product.sku as string,
-            productId,
-            lastVerifiedAt: new Date(),
-          },
-          update: { productId, lastVerifiedAt: new Date() },
         });
       }
     }
@@ -825,17 +784,9 @@ export class ProductSyncService {
 
   async resetAll(storeId: string, productId: string, actorId?: string) {
     const d = this.drizzle();
-    const states = d
-      ? await d.repository.fieldStates(d.tenantId, storeId, productId, {
+    const states = (await d.repository.fieldStates(d.tenantId, storeId, productId, {
           ownershipIn: ['EXTERNAL', 'CONFLICT'],
-        })
-      : await this.prisma.productStoreFieldState.findMany({
-          where: {
-            storeId,
-            productId,
-            ownership: { in: ['EXTERNAL', 'CONFLICT'] as any },
-          },
-        });
+        }));
     return this.applyOverride(
       storeId,
       productId,
@@ -916,16 +867,12 @@ export class ProductSyncService {
     // per field). The per-field provider pushes below stay sequential:
     // they write the same remote product, so ordering is preserved.
     const dOverride = this.drizzle();
-    const overrideStates = dOverride
-      ? await dOverride.repository.fieldStates(
+    const overrideStates = (await dOverride.repository.fieldStates(
           dOverride.tenantId,
           storeId,
           productId,
           { fields },
-        )
-      : await this.prisma.productStoreFieldState.findMany({
-          where: { storeId, productId, field: { in: fields } },
-        });
+        ));
     const overrideStateByField = new Map(
       (overrideStates as any[]).map((r: any) => [r.field, r]),
     );
@@ -1030,7 +977,7 @@ export class ProductSyncService {
     // ad-hoc run so every override is traceable.
     const reason = `override:${action} actor=${actorId ?? 'unknown'} prevExternal=${prevExternal ?? 'null'} prevBaseline=${prevBaseline ?? 'null'}`;
     const d = this.drizzle();
-    if (d) {
+    {
       // Run + item in ONE tx (Prisma: two autocommits).
       await d.repository.auditOverride(d.tenantId, {
         storeId,
@@ -1042,28 +989,6 @@ export class ProductSyncService {
       });
       return;
     }
-    const run = await this.prisma.syncRun.create({
-      data: {
-        scope: 'PRODUCT' as any,
-        triggerType: 'MANUAL' as any,
-        storeId,
-        initiatedById: actorId,
-        status: 'SUCCESS' as any,
-        finishedAt: new Date(),
-      },
-    });
-    await this.prisma.syncRunItem.create({
-      data: {
-        runId: run.id,
-        storeId,
-        productId,
-        objectType: 'PRODUCT' as any,
-        status: 'SUCCESS' as any,
-        field,
-        auditLevel: matrixRowFor(field)?.audit ?? 'F',
-        reason,
-      },
-    });
   }
 
   // ── Publication (§8.8) ─────────────────────────────────────────────
@@ -1135,11 +1060,7 @@ export class ProductSyncService {
     });
     if (res.ok) {
       const d = this.drizzle();
-      if (d) await d.repository.deleteProductMapping(d.tenantId, mapping.id);
-      else
-        await this.prisma.storeProductMapping.delete({
-          where: { id: mapping.id },
-        });
+      await d.repository.deleteProductMapping(d.tenantId, mapping.id);
       return { deleted: true, reason: 'deleted' };
     }
     await this.runs.upsertIssue({
@@ -1204,9 +1125,7 @@ export class ProductSyncService {
     // Packet32-B ('stores.product-sync', flag OFF): non-secret
     // scalars + settings subkeys only; same 404 either path.
     const d = this.drizzle();
-    const store = d
-      ? await d.repository.requireStoreRow(d.tenantId, storeId)
-      : await this.prisma.store.findUnique({ where: { id: storeId } });
+    const store = (await d.repository.requireStoreRow(d.tenantId, storeId));
     if (!store) throw new NotFoundException('Store not found');
     return store;
   }
@@ -1243,22 +1162,7 @@ export class ProductSyncService {
     // Packet32-B ('stores.product-sync', flag OFF): deep-include
     // twin in one tenant-predicated read tx (repo header).
     const d = this.drizzle();
-    if (d) return d.repository.loadProductDeep(d.tenantId, productId);
-    return this.prisma.product.findUnique({
-      where: { id: productId },
-      include: {
-        variants: { include: { attributeValues: true } },
-        brand: true,
-        productTags: true,
-        // Bridge extension §6: size chart resolution product → category →
-        // multi-categories (custom_fields.size_chart on bridge pushes).
-        sizeChart: true,
-        category: { select: { sizeChart: true } },
-        productCategories: {
-          include: { category: { select: { sizeChart: true } } },
-        },
-      },
-    });
+    return d.repository.loadProductDeep(d.tenantId, productId);
   }
 
   private async withVariantAttributeNames(
@@ -1274,26 +1178,14 @@ export class ProductSyncService {
     }
     if (ids.size === 0 || payload.length === 0) return payload;
     const d = this.drizzle();
-    const byId = d
-      ? new Map(
+    const byId = (new Map(
           (await d.repository.attributeValueNames(d.tenantId, [...ids])).map(
             (r) => [
               r.id,
               { name: r.attributeName ?? undefined, value: r.value },
             ],
           ),
-        )
-      : new Map(
-          (
-            (await this.prisma.attributeValue.findMany({
-              where: { id: { in: [...ids] } },
-              include: { attribute: true },
-            })) as any[]
-          ).map((r: any) => [
-            r.id,
-            { name: r.attribute?.name, value: r.value },
-          ]),
-        );
+        ));
     const attrsBySku = new Map<string, Record<string, string>>();
     for (const v of locals) {
       const obj: Record<string, string> = {};
@@ -1359,16 +1251,11 @@ export class ProductSyncService {
       return null;
     }
     const d = this.drizzle();
-    if (d)
-      return d.repository.categoryExternalTermId(
+    return d.repository.categoryExternalTermId(
         d.tenantId,
         store.id,
         categoryId,
       );
-    const mapping = await this.prisma.storeCategoryMapping.findUnique({
-      where: { storeId_categoryId: { storeId: store.id, categoryId } },
-    });
-    return mapping?.externalTermId ?? null;
   }
 
   /** BR-05: adopt pre-existing external values as the baseline. */
@@ -1415,15 +1302,11 @@ export class ProductSyncService {
     }
     await this.upsertFieldStates(storeId, productId, adoptWrites);
     const d = this.drizzle();
-    if (d) {
+    {
       await d.repository.createProductMapping(d.tenantId, {
         storeId,
         productId,
         externalId: preexisting.providerId,
-      });
-    } else {
-      await this.prisma.storeProductMapping.create({
-        data: { storeId, productId, externalId: preexisting.providerId },
       });
     }
     // No kick here: syncProduct kicks once after syncVariants (variant
@@ -1446,21 +1329,14 @@ export class ProductSyncService {
     // twice and thrown on the unique.
     const uniqueImages = [...new Set(images)];
     const dMedia = this.drizzle();
-    const mediaDelegate = this.prisma.storeMediaMapping as any;
-    const mappedRows = dMedia
-      ? (
+    
+    const mappedRows = ((
           await dMedia.repository.mediaMappedKeys(
             dMedia.tenantId,
             storeId,
             uniqueImages,
           )
-        ).map((mediaKey) => ({ mediaKey }))
-      : typeof mediaDelegate.findMany === 'function'
-        ? await mediaDelegate.findMany({
-            where: { storeId, mediaKey: { in: uniqueImages } },
-            select: { mediaKey: true },
-          })
-        : null;
+        ).map((mediaKey) => ({ mediaKey })));
     const mappedKeys = mappedRows
       ? new Set((mappedRows as any[]).map((r: any) => r.mediaKey))
       : null;
@@ -1484,12 +1360,8 @@ export class ProductSyncService {
     for (const item of unmapped) {
       const ref = refs.get(item.src);
       if (!ref) continue;
-      if (dMedia) {
+      {
         mediaCreates.push({ mediaKey: item.src, externalId: ref.providerId });
-      } else {
-        await this.prisma.storeMediaMapping.create({
-          data: { storeId, mediaKey: item.src, externalId: ref.providerId },
-        });
       }
       mediaItems.push({
         storeId,
@@ -1501,7 +1373,7 @@ export class ProductSyncService {
         auditLevel: 'F',
       });
     }
-    if (dMedia && mediaCreates.length > 0) {
+    if ((mediaCreates.length > 0)) {
       await dMedia.repository.createMediaMappings(
         dMedia.tenantId,
         storeId,
@@ -1532,15 +1404,11 @@ export class ProductSyncService {
     // duplicate's id. Shopify/Custom prefer the id too (their SKU match is
     // the fallback). Only genuinely-unmapped variants are created.
     const dVariants = this.drizzle();
-    const existing = dVariants
-      ? await dVariants.repository.variantMappings(
+    const existing = (await dVariants.repository.variantMappings(
           dVariants.tenantId,
           storeId,
           variants.map((v: any) => v.id),
-        )
-      : await this.prisma.storeVariantMapping.findMany({
-          where: { storeId, variantId: { in: variants.map((v: any) => v.id) } },
-        });
+        ));
     const externalByVariantId = new Map(
       (existing as any[]).map((m: any) => [m.variantId, m.externalId]),
     );
@@ -1623,7 +1491,7 @@ export class ProductSyncService {
     // variant). Distinct (storeId, variantId) keys — no interdependence;
     // a failure rolls the batch back and the next sync re-upserts from
     // the provider refs, so no mapping is silently half-written.
-    if (dVariants) {
+    {
       await dVariants.repository.upsertVariantMappings(
         dVariants.tenantId,
         variantMappingWrites.map((args: any) => ({
@@ -1634,12 +1502,6 @@ export class ProductSyncService {
           externalImageId: args.create.externalImageId,
           imageSrcHash: args.create.imageSrcHash,
         })),
-      );
-    } else {
-      await this.batchWrites(
-        variantMappingWrites.map(
-          (args) => () => this.prisma.storeVariantMapping.upsert(args),
-        ),
       );
     }
     await this.runs.recordItem(runId, {
@@ -1664,15 +1526,12 @@ export class ProductSyncService {
     data: FieldStateData,
   ) {
     const d = this.drizzle();
-    if (d) {
+    {
       await d.repository.upsertFieldStates(d.tenantId, storeId, productId, [
         { field, ...data },
       ]);
       return;
     }
-    await this.prisma.productStoreFieldState.upsert(
-      this.fieldStateUpsertArgs(storeId, productId, field, data),
-    );
   }
 
   /**
@@ -1694,7 +1553,7 @@ export class ProductSyncService {
   ) {
     if (writes.length === 0) return;
     const d = this.drizzle();
-    if (d) {
+    {
       await d.repository.upsertFieldStates(
         d.tenantId,
         storeId,
@@ -1703,17 +1562,6 @@ export class ProductSyncService {
       );
       return;
     }
-    const byField = new Map<string, FieldStateData>();
-    for (const w of writes) byField.set(w.field, w.data);
-    await this.batchWrites(
-      [...byField.entries()].map(
-        ([field, data]) =>
-          () =>
-            this.prisma.productStoreFieldState.upsert(
-              this.fieldStateUpsertArgs(storeId, productId, field, data),
-            ),
-      ),
-    );
   }
 
   /**
@@ -1722,59 +1570,9 @@ export class ProductSyncService {
    * (unit-spec stubs; production Prisma always has it). Thunks, not
    * promises, so the fallback never pre-executes a write.
    */
-  private async batchWrites(writes: Array<() => Promise<unknown>>) {
-    if (writes.length === 0) return;
-    const prisma = this.prisma as any;
-    if (typeof prisma.$transaction === 'function') {
-      await prisma.$transaction(writes.map((w) => w()));
-    } else {
-      for (const w of writes) await w();
-    }
-  }
+  
 
-  private fieldStateUpsertArgs(
-    storeId: string,
-    productId: string,
-    field: string,
-    data: FieldStateData,
-  ) {
-    // externalValue semantics: undefined = snapshot carried no value,
-    // keep whatever was recorded; null = clear (EcoMate value pushed /
-    // adopted equal); anything else = the drifted external value.
-    const externalValue =
-      data.externalValue === undefined
-        ? undefined
-        : data.externalValue === null
-          ? Prisma.DbNull
-          : (data.externalValue as any);
-    return {
-      where: { storeId_productId_field: { storeId, productId, field } },
-      create: {
-        storeId,
-        productId,
-        field,
-        ownership: data.ownership as any,
-        baselineHash: data.baselineHash,
-        externalHash: data.externalHash,
-        ...(externalValue !== undefined ? { externalValue } : {}),
-        ecoMateHashAtRebase: data.ecoMateHashAtRebase,
-        evidence: (data.evidence as any) ?? 'INFERRED',
-        lastPushedAt: data.lastPushedAt,
-      } as any,
-      // BR-26: sync NEVER resolves — ownership from the decision is written
-      // verbatim; no upsert here may flip EXTERNAL/CONFLICT back to ECOMATE
-      // except via the PUSH path that just proved the remote write.
-      update: {
-        ownership: data.ownership as any,
-        baselineHash: data.baselineHash,
-        externalHash: data.externalHash,
-        ...(externalValue !== undefined ? { externalValue } : {}),
-        ecoMateHashAtRebase: data.ecoMateHashAtRebase,
-        evidence: (data.evidence as any) ?? 'INFERRED',
-        lastPushedAt: data.lastPushedAt,
-      } as any,
-    };
-  }
+  
 
   /** Retry helper: 30s→6h ladder, 5 attempts → DEAD + issue (§8.1). */
   nextRetry(attemptNo: number): Date | null {

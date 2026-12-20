@@ -826,15 +826,13 @@ function recognitionSet(
 export function selectCancelReturnStock(
   flags: ClosureFlagsService | undefined,
   repository: CancelReturnStockDrizzleRepository | undefined,
-): { repository: CancelReturnStockDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: CancelReturnStockDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
   // Context-less legs (worker/heal without tenant) stay
   // Prisma: no tenant exists to scope a withTenant write to.
-  if (!tenantId) return null;
-  if (!flags.isClosureEnabled('orders.cancel-return-stock', tenantId)) {
-    return null;
-  }
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!repository) {
     throw new Error(
       'Closure "orders.cancel-return-stock" is enabled but ' +

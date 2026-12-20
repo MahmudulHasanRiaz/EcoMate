@@ -2,11 +2,7 @@ import { Inject, Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
-import {
-  CLOSURE_FLAGS,
-  type ClosureFlagsService,
-  type ClosureKey,
-} from '../database/flags';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { SettingsDrizzleRepository } from './settings-drizzle.repository';
 import { UpdateProfileDto } from './dto/update-profile.dto';
@@ -63,11 +59,9 @@ export class SettingsService {
   private drizzleWrite(): {
     repository: SettingsDrizzleRepository;
     tenantId: string;
-  } | null {
+  } {
     const tenantId = getTenantContext()?.tenantId;
-    if (!this.flags?.isClosureEnabled('settings.writes', tenantId)) {
-      return null;
-    }
+    
     if (!this.drizzleWrites) {
       throw new Error(
         'Closure "settings.writes" is enabled but DatabaseService ' +
@@ -82,13 +76,9 @@ export class SettingsService {
   private drizzleRead(): {
     repository: SettingsDrizzleRepository;
     tenantId: string;
-  } | null {
+  } {
     const tenantId = getTenantContext()?.tenantId;
-    if (
-      !this.flags?.isClosureEnabled('settings.reads' as ClosureKey, tenantId)
-    ) {
-      return null;
-    }
+    
     if (!this.drizzleWrites) {
       throw new Error(
         'Closure "settings.reads" is enabled but DatabaseService ' +
@@ -101,9 +91,7 @@ export class SettingsService {
 
   async getSettings(userId: string) {
     const drizzle = this.drizzleRead();
-    const legs = drizzle
-      ? await drizzle.repository.getSettingsLegs(drizzle.tenantId, userId)
-      : null;
+    const legs = (await drizzle.repository.getSettingsLegs(drizzle.tenantId, userId));
     let settings = legs
       ? legs.settings
       : await this.prisma.userSettings.findFirst({
@@ -168,18 +156,12 @@ export class SettingsService {
     if (dto.urls !== undefined) data.urls = JSON.stringify(dto.urls);
 
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       await drizzle.repository.upsertPreferences(
         drizzle.tenantId,
         userId,
         data,
       );
-    } else {
-      await this.prisma.userSettings.upsert({
-        where: { userId },
-        create: { userId, ...data },
-        update: data,
-      });
     }
 
     return this.getSettings(userId);
@@ -192,18 +174,12 @@ export class SettingsService {
     if (dto.language !== undefined) data.accountLanguage = dto.language;
 
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       await drizzle.repository.upsertPreferences(
         drizzle.tenantId,
         userId,
         data,
       );
-    } else {
-      await this.prisma.userSettings.upsert({
-        where: { userId },
-        create: { userId, ...data },
-        update: data,
-      });
     }
 
     return this.getSettings(userId);
@@ -215,18 +191,12 @@ export class SettingsService {
     if (dto.font !== undefined) data.font = dto.font;
 
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       await drizzle.repository.upsertPreferences(
         drizzle.tenantId,
         userId,
         data,
       );
-    } else {
-      await this.prisma.userSettings.upsert({
-        where: { userId },
-        create: { userId, ...data },
-        update: data,
-      });
     }
 
     return this.getSettings(userId);
@@ -246,18 +216,12 @@ export class SettingsService {
       data.notificationSecurityEmail = dto.security_emails;
 
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       await drizzle.repository.upsertPreferences(
         drizzle.tenantId,
         userId,
         data,
       );
-    } else {
-      await this.prisma.userSettings.upsert({
-        where: { userId },
-        create: { userId, ...data },
-        update: data,
-      });
     }
 
     return this.getSettings(userId);
@@ -271,18 +235,12 @@ export class SettingsService {
       dto.items === undefined ? undefined : JSON.stringify(dto.items);
 
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       await drizzle.repository.upsertDisplay(
         drizzle.tenantId,
         userId,
         displayItems,
       );
-    } else {
-      await this.prisma.userSettings.upsert({
-        where: { userId },
-        create: { userId, displayItems },
-        update: { displayItems },
-      });
     }
 
     return this.getSettings(userId);

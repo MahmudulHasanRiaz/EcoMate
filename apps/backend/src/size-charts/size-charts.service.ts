@@ -13,11 +13,7 @@ import {
   type ClosureKey,
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { CreateSizeChartDto, UpdateSizeChartDto } from './dto/size-chart.dto';
 import { SizeChartsDrizzleRepository } from './size-charts-drizzle.repository';
 import {
@@ -80,11 +76,9 @@ export class SizeChartsService {
   private drizzleRead(): {
     repository: SizeChartsDrizzleRepository;
     tenantId: string;
-  } | null {
+  } {
     const tenantId = getTenantContext()?.tenantId;
-    if (!this.flags?.isClosureEnabled('size-charts.reads', tenantId)) {
-      return null;
-    }
+    
     if (!this.drizzleRepo) {
       throw new Error(
         'Closure "size-charts.reads" is enabled but DatabaseService ' +
@@ -110,14 +104,10 @@ export class SizeChartsService {
   private drizzleWrite(): {
     repository: SizeChartsDrizzleRepository;
     tenantId: string;
-  } | null {
-    if (!this.flags) return null;
+  } {
+    
     const tenantId = getTenantContext()?.tenantId;
-    if (
-      !this.flags.isClosureEnabled('size-charts.writes' as ClosureKey, tenantId)
-    ) {
-      return null;
-    }
+    
     if (!this.drizzleRepo) {
       throw new Error(
         'Closure "size-charts.writes" is enabled but DatabaseService ' +
@@ -130,39 +120,17 @@ export class SizeChartsService {
 
   async findAll() {
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.findAll(drizzle.tenantId);
     }
-    // Packet43-G shadow dual-read (size-charts.reads), OFF default.
-    const prismaRead = () =>
-      this.prisma.sizeChart.findMany({ orderBy: { createdAt: 'desc' } });
-    const repo = this.drizzleRepo;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'size-charts.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId ? () => repo.findAll(tenantId) : null,
-      ) ?? prismaRead()
-    );
   }
 
   async findOne(id: string) {
     const drizzle = this.drizzleRead();
-    const prismaRead = () => this.prisma.sizeChart.findFirst({ where: { id } });
+    
     const repo = this.drizzleRepo;
     const tenantId = getTenantContext()?.tenantId;
-    const chart = drizzle
-      ? await drizzle.repository.findOne(drizzle.tenantId, id)
-      : await (shadowReadOrNull(
-          this.shadow,
-          'size-charts.reads',
-          tenantId,
-          prismaRead,
-          repo && tenantId ? () => repo.findOne(tenantId, id) : null,
-        ) ?? prismaRead());
+    const chart = (await drizzle.repository.findOne(drizzle.tenantId, id));
     if (!chart) throw new NotFoundException('Size chart not found');
     return chart;
   }
@@ -172,17 +140,14 @@ export class SizeChartsService {
   // probe with their own prisma.sizeChart.findFirst.
   async create(dto: CreateSizeChartDto) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       return drizzle.repository.create(drizzle.tenantId, dto);
     }
-    return this.prisma.sizeChart.create({
-      data: dto as any,
-    });
   }
 
   async update(id: string, dto: UpdateSizeChartDto) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       try {
         return await drizzle.repository.update(drizzle.tenantId, id, dto);
       } catch (err) {
@@ -192,17 +157,11 @@ export class SizeChartsService {
         throw err;
       }
     }
-    const chart = await this.prisma.sizeChart.findFirst({ where: { id } });
-    if (!chart) throw new NotFoundException('Size chart not found');
-    return this.prisma.sizeChart.update({
-      where: { id },
-      data: dto as any,
-    });
   }
 
   async remove(id: string) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       try {
         await drizzle.repository.remove(drizzle.tenantId, id);
       } catch (err) {
@@ -213,10 +172,6 @@ export class SizeChartsService {
       }
       return { message: 'Size chart deleted' };
     }
-    const chart = await this.prisma.sizeChart.findFirst({ where: { id } });
-    if (!chart) throw new NotFoundException('Size chart not found');
-    await this.prisma.sizeChart.delete({ where: { id } });
-    return { message: 'Size chart deleted' };
   }
 
   // Storefront resolution: product → legacy category → multi categories.
@@ -233,7 +188,7 @@ export class SizeChartsService {
       this.flags,
       this.productResolutionRepo,
     );
-    if (drizzle) {
+    {
       const result = await drizzle.repository.resolveByProductSlug(
         drizzle.tenantId,
         slug,
@@ -243,48 +198,5 @@ export class SizeChartsService {
       }
       return result.chart;
     }
-    // Packet55-G shadow (OFF): resolution shape dual-read
-    // compare; chart writes never dual-executed.
-    const prismaLeg = async () => {
-      const product = await this.prisma.product.findFirst({
-        where: { slug },
-        select: {
-          sizeChartId: true,
-          category: { select: { sizeChartId: true } },
-          productCategories: {
-            select: { category: { select: { sizeChartId: true } } },
-          },
-        },
-      });
-      if (!product) return { productFound: false, chart: null };
-      const ids = [
-        product.sizeChartId,
-        product.category?.sizeChartId,
-        ...product.productCategories.map((pc) => pc.category.sizeChartId),
-      ].filter(Boolean) as string[];
-      for (const id of ids) {
-        const chart = await this.findOne(id).catch(() => null);
-        if (chart && chart.isActive !== false) {
-          return { productFound: true, chart };
-        }
-      }
-      return { productFound: true, chart: null };
-    };
-    const tenantId = getTenantContext()?.tenantId;
-    const repo = this.productResolutionRepo;
-    const result =
-      (await shadowReadOrNull(
-        this.shadow,
-        'size-charts.product-resolution',
-        tenantId,
-        prismaLeg,
-        repo && tenantId
-          ? () => repo.resolveByProductSlug(tenantId, slug)
-          : null,
-      )) ?? (await prismaLeg());
-    if (!result.productFound) {
-      throw new NotFoundException('Product not found');
-    }
-    return result.chart;
   }
 }

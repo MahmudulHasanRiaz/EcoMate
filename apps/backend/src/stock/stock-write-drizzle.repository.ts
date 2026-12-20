@@ -1930,8 +1930,8 @@ export function selectStockWrite(
   key: string,
   tenantId: string | undefined,
   requireTenant: () => string,
-): { repository: StockWriteDrizzleRepository; tenantId: string } | null {
-  if (!flags?.isClosureEnabled(key as never, tenantId)) return null;
+): { repository: StockWriteDrizzleRepository; tenantId: string } {
+  
   if (!repository)
     throw new Error(
       `Closure "${key}" is enabled but DatabaseService is not wired; ` +

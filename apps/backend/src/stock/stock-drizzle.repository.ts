@@ -131,11 +131,9 @@ type Row = Record<string, unknown>;
 export function selectStockReads(
   flags: ClosureFlagsService | undefined,
   repository: StockDrizzleRepository | undefined,
-): { repository: StockDrizzleRepository; tenantId: string } | null {
+): { repository: StockDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled('stock.reads' as ClosureKey, tenantId)) {
-    return null;
-  }
+  
   if (!repository) {
     throw new Error(
       'Closure "stock.reads" is enabled but DatabaseService is ' +
@@ -1422,11 +1420,11 @@ function selectStockPacket34(
   key: string,
   flags: ClosureFlagsService | undefined,
   repository: StockDrizzleRepository | undefined,
-): { repository: StockDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: StockDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!tenantId) return null;
-  if (!flags.isClosureEnabled(key as ClosureKey, tenantId)) return null;
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!repository) {
     throw new Error(
       `Closure "${key}" is enabled but DatabaseService is not wired ` +

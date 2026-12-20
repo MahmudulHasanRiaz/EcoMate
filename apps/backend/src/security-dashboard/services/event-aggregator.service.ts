@@ -46,7 +46,7 @@ export class EventAggregatorService {
    */
   async recalculateHourly(from: Date, to: Date): Promise<number> {
     const drizzle = this.drizzle();
-    if (drizzle) {
+    {
       const count = await drizzle.repository.recalculateHourly(
         drizzle.tenantId,
         from,
@@ -55,40 +55,6 @@ export class EventAggregatorService {
       this.logger.log(`Recalculated ${count} hourly aggregate rows`);
       return count;
     }
-    // Delete existing aggregates in the range, then re-insert from raw events
-    await this.prisma.securityEventHourly.deleteMany({
-      where: {
-        bucket: { gte: from, lte: to },
-      },
-    });
-
-    const result = await this.prisma.$executeRawUnsafe(
-      `
-      INSERT INTO "SecurityEventHourly" ("id", "tenant_id", "tenant", "bucket", "eventType", "severity", "category", "count", "updatedAt")
-      SELECT
-        gen_random_uuid()::text,
-        "tenant_id",
-        "tenant",
-        date_trunc('hour', "timestamp" AT TIME ZONE 'Asia/Dhaka') AT TIME ZONE 'Asia/Dhaka' as bucket,
-        "eventType",
-        "severity",
-        "category",
-        COUNT(*)::int as count,
-        NOW() as "updatedAt"
-      FROM "SecurityEvent"
-      WHERE "timestamp" >= $1 AND "timestamp" <= $2
-        AND "tenant_id" = (NULLIF(current_setting('app.tenant_id', true), ''))::uuid
-      GROUP BY "tenant_id", "tenant", date_trunc('hour', "timestamp" AT TIME ZONE 'Asia/Dhaka') AT TIME ZONE 'Asia/Dhaka', "eventType", "severity", "category"
-      ON CONFLICT ("tenant_id", "tenant", "bucket", "eventType", "severity", "category")
-      DO UPDATE SET "count" = EXCLUDED."count", "updatedAt" = NOW()
-    `,
-      from.toISOString(),
-      to.toISOString(),
-    );
-
-    const count = Number(result) || 0;
-    this.logger.log(`Recalculated ${count} hourly aggregate rows`);
-    return count;
   }
 
   /**
@@ -96,7 +62,7 @@ export class EventAggregatorService {
    */
   async recalculateDaily(from: Date, to: Date): Promise<number> {
     const drizzle = this.drizzle();
-    if (drizzle) {
+    {
       const count = await drizzle.repository.recalculateDaily(
         drizzle.tenantId,
         from,
@@ -105,39 +71,6 @@ export class EventAggregatorService {
       this.logger.log(`Recalculated ${count} daily aggregate rows`);
       return count;
     }
-    await this.prisma.securityEventDaily.deleteMany({
-      where: {
-        date: { gte: from, lte: to },
-      },
-    });
-
-    const result = await this.prisma.$executeRawUnsafe(
-      `
-      INSERT INTO "SecurityEventDaily" ("id", "tenant_id", "tenant", "date", "eventType", "severity", "category", "count", "updatedAt")
-      SELECT
-        gen_random_uuid()::text,
-        "tenant_id",
-        "tenant",
-        date_trunc('day', "timestamp" AT TIME ZONE 'Asia/Dhaka')::date as day,
-        "eventType",
-        "severity",
-        "category",
-        COUNT(*)::int as count,
-        NOW() as "updatedAt"
-      FROM "SecurityEvent"
-      WHERE "timestamp" >= $1 AND "timestamp" <= $2
-        AND "tenant_id" = (NULLIF(current_setting('app.tenant_id', true), ''))::uuid
-      GROUP BY "tenant_id", "tenant", date_trunc('day', "timestamp" AT TIME ZONE 'Asia/Dhaka')::date, "eventType", "severity", "category"
-      ON CONFLICT ("tenant_id", "tenant", "date", "eventType", "severity", "category")
-      DO UPDATE SET "count" = EXCLUDED."count", "updatedAt" = NOW()
-    `,
-      from.toISOString(),
-      to.toISOString(),
-    );
-
-    const count = Number(result) || 0;
-    this.logger.log(`Recalculated ${count} daily aggregate rows`);
-    return count;
   }
 
   /**
@@ -152,9 +85,7 @@ export class EventAggregatorService {
     // Packet28: one flag evaluation for the whole sweep; the
     // restore-gate checks + batch/yield loop below are shared.
     const drizzle = this.drizzle();
-    const policies: any[] = drizzle
-      ? await drizzle.repository.retentionPolicies(drizzle.tenantId)
-      : await this.prisma.securityRetentionPolicy.findMany();
+    const policies: any[] = (await drizzle.repository.retentionPolicies(drizzle.tenantId));
     let totalDeleted = 0;
 
     // Application-level defaults when no DB policy row exists
@@ -242,26 +173,13 @@ export class EventAggregatorService {
           return { deleted: totalDeleted };
         }
 
-        batch = drizzle
-          ? await drizzle.repository.deleteExpiredBatch(
+        batch = (await drizzle.repository.deleteExpiredBatch(
               drizzle.tenantId,
               cutoff,
               category,
               severity,
               false,
-            )
-          : await this.prisma.$executeRaw`
-          DELETE FROM "SecurityEvent"
-          WHERE "id" IN (
-            SELECT "id" FROM "SecurityEvent"
-            WHERE "createdAt" < ${cutoff}
-              AND "category"::text = ${category}
-              AND "severity"::text = ${severity}
-              AND "retentionOverride" = false
-            LIMIT 1000
-            FOR UPDATE SKIP LOCKED
-          )
-        `;
+            ));
         totalDeleted += Number(batch);
         if (Number(batch) === 1000) {
           await new Promise((r) => setTimeout(r, 50)); // yield between batches
@@ -278,26 +196,13 @@ export class EventAggregatorService {
             return { deleted: totalDeleted };
           }
 
-          batch = drizzle
-            ? await drizzle.repository.deleteExpiredBatch(
+          batch = (await drizzle.repository.deleteExpiredBatch(
                 drizzle.tenantId,
                 criticalCutoff,
                 category,
                 severity,
                 true,
-              )
-            : await this.prisma.$executeRaw`
-            DELETE FROM "SecurityEvent"
-            WHERE "id" IN (
-              SELECT "id" FROM "SecurityEvent"
-              WHERE "createdAt" < ${criticalCutoff}
-                AND "category"::text = ${category}
-                AND "severity"::text = ${severity}
-                AND "retentionOverride" = true
-              LIMIT 1000
-              FOR UPDATE SKIP LOCKED
-            )
-          `;
+              ));
           totalDeleted += Number(batch);
           if (Number(batch) === 1000) {
             await new Promise((r) => setTimeout(r, 50));
@@ -312,48 +217,36 @@ export class EventAggregatorService {
     }
 
     const aggCutoff = new Date(Date.now() - 365 * 86400000);
-    if (drizzle) {
+    {
       await drizzle.repository.deleteStaleAggregates(
         drizzle.tenantId,
         'hourly',
         aggCutoff,
       );
-    } else {
-      await this.prisma.securityEventHourly.deleteMany({
-        where: { bucket: { lt: aggCutoff } },
-      });
     }
 
     if (await this.prisma.isRestoreWriteBlocked()) {
       return { deleted: totalDeleted };
     }
 
-    if (drizzle) {
+    {
       await drizzle.repository.deleteStaleAggregates(
         drizzle.tenantId,
         'daily',
         aggCutoff,
       );
-    } else {
-      await this.prisma.securityEventDaily.deleteMany({
-        where: { date: { lt: aggCutoff } },
-      });
     }
 
     if (await this.prisma.isRestoreWriteBlocked()) {
       return { deleted: totalDeleted };
     }
 
-    if (drizzle) {
+    {
       await drizzle.repository.deleteStaleAggregates(
         drizzle.tenantId,
         'blockDaily',
         aggCutoff,
       );
-    } else {
-      await this.prisma.securityBlockDaily.deleteMany({
-        where: { date: { lt: aggCutoff } },
-      });
     }
 
     if (totalDeleted > 0) {

@@ -285,13 +285,13 @@ const SYNC_EXACTLY_ONCE_KEY = 'stores.sync-exactly-once' as ClosureKey;
 export function storesSyncExactlyOnce(
   flags: ClosureFlagsService | undefined,
   repository: StoresSyncExactlyOnceDrizzleRepository | undefined,
-): { repository: StoresSyncExactlyOnceDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: StoresSyncExactlyOnceDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
   // Context-less intake/worker legs stay Prisma (see header):
   // no tenant exists to scope a withTenant write to.
-  if (!tenantId) return null;
-  if (!flags.isClosureEnabled(SYNC_EXACTLY_ONCE_KEY, tenantId)) return null;
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!repository) {
     throw new Error(
       'Closure "stores.sync-exactly-once" is enabled but ' +

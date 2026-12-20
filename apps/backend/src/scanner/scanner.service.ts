@@ -2,12 +2,8 @@ import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
-import { getTenantContext } from '../tenancy/tenant-context';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
+
 import {
   ScannerDrizzleRepository,
   selectScannerReads,
@@ -77,30 +73,9 @@ export class ScannerService {
     const handler = purpose ? this.handlers.get(purpose) : undefined;
     if (handler) return handler.resolve(identifier);
     const drizzle = selectScannerReads(this.flags, this.drizzleReads);
-    if (drizzle) {
+    {
       return resolveScanIdentifier(this.prisma, identifier, drizzle);
     }
-    // Packet50-G shadow (OFF): generic resolve is read-only;
-    // execute()/purpose handlers are never shadowed/dual-executed.
-    const tenantId = getTenantContext()?.tenantId;
-    const repo = this.drizzleReads;
-    const prismaRead = () =>
-      resolveScanIdentifier(this.prisma, identifier, null);
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'scanner.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId
-          ? () =>
-              resolveScanIdentifier(this.prisma, identifier, {
-                repository: repo,
-                tenantId,
-              })
-          : null,
-      ) ?? prismaRead()
-    );
   }
 
   async execute(

@@ -86,15 +86,11 @@ export class SyncProcessorReadsDrizzleRepository {
 export function storesDrizzleSyncProcessorReads(
   database: DatabaseService | undefined,
   flags: ClosureFlagsService | undefined,
-): { repository: SyncProcessorReadsDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: SyncProcessorReadsDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!tenantId) return null;
-  if (
-    !flags.isClosureEnabled('stores.sync-processor-reads' as ClosureKey, tenantId)
-  ) {
-    return null;
-  }
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!database) {
     throw new Error(
       'Closure "stores.sync-processor-reads" is enabled but ' +

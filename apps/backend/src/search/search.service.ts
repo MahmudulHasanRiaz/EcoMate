@@ -6,11 +6,7 @@ import {
   SearchDrizzleRepository,
   selectSearchReads,
 } from './search-drizzle.repository';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { getTenantContext } from '../tenancy/tenant-context';
 import { PrismaService } from '../prisma/prisma.service';
 import { extractScanIdentifier } from '../scanner/scanner-resolver';
@@ -100,30 +96,22 @@ export class SearchService {
     const repo = this.drizzleReads;
     const tenantId = getTenantContext()?.tenantId;
     return (
-      shadowReadOrNull(
-        this.shadow,
-        'search.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId
-          ? async (): Promise<SearchResult> => {
+      (async (): Promise<SearchResult> => {
               const [orders, products, customers] = await Promise.all([
-                repo
-                  .orders(tenantId, sanitized, cappedLimit)
+                repo!
+                  .orders(tenantId!, sanitized, cappedLimit)
                   .then((rows) =>
                     rows.map((r: any) => ({ ...r, total: Number(r.total) })),
                   ),
-                repo
-                  .products(tenantId, sanitized, cappedLimit)
+                repo!
+                  .products(tenantId!, sanitized, cappedLimit)
                   .then((rows) =>
                     rows.map((r: any) => ({ ...r, price: Number(r.price) })),
                   ),
-                repo.customers(tenantId, sanitized, cappedLimit),
+                repo!.customers(tenantId!, sanitized, cappedLimit),
               ]);
               return { orders, products, customers };
-            }
-          : null,
-      ) ?? prismaRead()
+            })() ?? prismaRead()
     );
   }
 
@@ -148,49 +136,10 @@ export class SearchService {
     sanitized: string,
   ) {
     const d = this.drizzleRead();
-    if (d) {
+    {
       const rows = await d.repository.orders(d.tenantId, sanitized, limit);
       return rows.map((r: any) => ({ ...r, total: Number(r.total) }));
     }
-    type OrderRow = {
-      id: string;
-      displayId: string;
-      total: string;
-      status: string;
-      customerName: string | null;
-      phone: string | null;
-    };
-    // Tenant scoping: this service receives no tenant id; isolation is RLS.
-    // PrismaService resolves the request tenant and its pool sets
-    // app.tenant_id, so the tenant_isolation policy filters every table
-    // below (Order, CustomerProfile, Product) — same mechanism the
-    // products branch already relies on. ci-guards raw-sql-tenant-column
-    // only forbids the wrong column name in raw SQL; it does not require
-    // an explicit tenant_id predicate here.
-    // Identity collapse: Order.customerId references CustomerProfile
-    // (name/phone/email), not the dropped staff "User" identity.
-    const rows = await this.prisma.$queryRawUnsafe<OrderRow[]>(
-      `SELECT o.id, o."displayId" AS "displayId", o.total::text AS total,
-              os.name AS status,
-              COALESCE(cp.name, o."guestName") AS "customerName",
-              COALESCE(cp.phone, o."guestPhone") AS phone
-       FROM "Order" o
-       LEFT JOIN "OrderStatus" os ON os.id = o."statusId"
-       LEFT JOIN "CustomerProfile" cp ON cp.id = o."customerId"
-       WHERE o."displayId" ILIKE $1
-          OR o."guestName" ILIKE $1
-          OR o."guestPhone" ILIKE $1
-          OR cp.phone ILIKE $1
-          OR cp.name ILIKE $1
-       ORDER BY (o."displayId" ILIKE $3 OR o."guestPhone" ILIKE $3
-                 OR cp.phone ILIKE $3) DESC,
-                o."createdAt" DESC
-       LIMIT $2::int`,
-      pattern,
-      limit,
-      prefix,
-    );
-    return rows.map((r) => ({ ...r, total: Number(r.total) }));
   }
 
   private async searchProducts(
@@ -200,33 +149,10 @@ export class SearchService {
     sanitized: string,
   ) {
     const d = this.drizzleRead();
-    if (d) {
+    {
       const rows = await d.repository.products(d.tenantId, sanitized, limit);
       return rows.map((r: any) => ({ ...r, price: Number(r.price) }));
     }
-    type ProductRow = {
-      id: string;
-      name: string;
-      sku: string | null;
-      price: string;
-    };
-    const rows = await this.prisma.$queryRawUnsafe<ProductRow[]>(
-      `SELECT id, name, sku,
-        CASE
-          WHEN type = 'variable' THEN COALESCE((SELECT MIN(COALESCE("salePrice", price)) FROM "ProductVariant" WHERE "productId" = id AND COALESCE("salePrice", price) IS NOT NULL), "basePrice")
-          ELSE COALESCE("salePrice", "basePrice")
-        END::text AS price
-       FROM "Product"
-       WHERE "isActive" = true AND (name ILIKE $1 OR sku ILIKE $1
-          OR EXISTS (SELECT 1 FROM "ProductVariant" pv
-                     WHERE pv."productId" = "Product".id AND pv.sku ILIKE $1))
-       ORDER BY (sku ILIKE $3 OR name ILIKE $3) DESC, name ASC
-       LIMIT $2::int`,
-      pattern,
-      limit,
-      prefix,
-    );
-    return rows.map((r) => ({ ...r, price: Number(r.price) }));
   }
 
   private async searchCustomers(
@@ -236,31 +162,6 @@ export class SearchService {
     sanitized: string,
   ) {
     const d = this.drizzleRead();
-    if (d) return d.repository.customers(d.tenantId, sanitized, limit);
-    type CustomerRow = {
-      id: string;
-      name: string;
-      phone: string;
-      email: string;
-    };
-    // CustomerProfile is the canonical customer identity (name/phone are
-    // NOT NULL, email is nullable — COALESCE keeps the string shape).
-    // Tenant isolation via RLS, as documented in searchOrders.
-    const rows = await this.prisma.$queryRawUnsafe<CustomerRow[]>(
-      `SELECT id,
-              name,
-              phone,
-              COALESCE(email, '') AS email
-       FROM "CustomerProfile"
-       WHERE (name ILIKE $1
-          OR email ILIKE $1
-          OR phone ILIKE $1)
-       ORDER BY (phone ILIKE $3 OR name ILIKE $3) DESC, name ASC
-       LIMIT $2::int`,
-      pattern,
-      limit,
-      prefix,
-    );
-    return rows;
+    return d.repository.customers(d.tenantId, sanitized, limit);
   }
 }

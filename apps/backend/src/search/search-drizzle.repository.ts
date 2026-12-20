@@ -30,9 +30,9 @@ const READ_OPTIONS = {
 export function selectSearchReads(
   flags: ClosureFlagsService | undefined,
   repository: SearchDrizzleRepository | undefined,
-): { repository: SearchDrizzleRepository; tenantId: string } | null {
+): { repository: SearchDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled('search.reads', tenantId)) return null;
+  
   if (!repository) {
     throw new Error(
       'Closure "search.reads" is enabled but DatabaseService is not wired ' +

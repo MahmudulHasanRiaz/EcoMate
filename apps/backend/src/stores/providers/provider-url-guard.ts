@@ -5,7 +5,7 @@ import {
   resolveAndPin,
   type DnsResolver,
 } from '../../images/ip-classifier';
-import type { FetchFn, ProbeHttpResponse } from './base-provider';
+import type { FetchFn } from './base-provider';
 
 /**
  * ProviderUrlGuard — Phase 9 §3.7 (NEW: exists neither upstream nor in

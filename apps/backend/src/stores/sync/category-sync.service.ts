@@ -84,11 +84,7 @@ export class CategorySyncService {
     for (let i = 0; i < chain.length; i++) {
       const level = chain[i] as { id: string; name: string };
       const dz = this.drizzle();
-      const existing: any = dz
-        ? await dz.repository.categoryMapping(dz.tenantId, store.id, level.id)
-        : await this.prisma.storeCategoryMapping.findUnique({
-            where: { storeId_categoryId: { storeId: store.id, categoryId: level.id } },
-          });
+      const existing: any = (await dz.repository.categoryMapping(dz.tenantId, store.id, level.id));
       if (existing) {
         parentRef = { providerId: existing.externalTermId };
         if (i === chain.length - 1) leafRef = parentRef;
@@ -111,7 +107,7 @@ export class CategorySyncService {
       // winner's mapping instead of P2002 (see repository).
       let adoptedRef = ref;
       const dzCreate = this.drizzle();
-      if (dzCreate) {
+      {
         const { row, created } =
           await dzCreate.repository.createCategoryMapping(dzCreate.tenantId, {
             storeId: store.id,
@@ -122,15 +118,6 @@ export class CategorySyncService {
         if (!created) {
           adoptedRef = { providerId: String(row.externalTermId) };
         }
-      } else {
-        await this.prisma.storeCategoryMapping.create({
-          data: {
-            storeId: store.id,
-            categoryId: level.id,
-            externalTermId: ref.providerId,
-            externalPath: names.slice(0, i + 1).join(' / '),
-          },
-        });
       }
       if (runId) {
         await this.runs.recordItem(runId, {
@@ -156,11 +143,7 @@ export class CategorySyncService {
     nextName: string,
   ): Promise<void> {
     const dz = this.drizzle();
-    const mapping: any = dz
-      ? await dz.repository.categoryMapping(dz.tenantId, storeId, categoryId)
-      : await this.prisma.storeCategoryMapping.findUnique({
-          where: { storeId_categoryId: { storeId, categoryId } },
-        });
+    const mapping: any = (await dz.repository.categoryMapping(dz.tenantId, storeId, categoryId));
     if (!mapping) return;
     await provider.renameCategory(
       storeWithSecrets,
@@ -170,15 +153,10 @@ export class CategorySyncService {
     const nextPath =
       mapping.externalPath?.replace(/[^/]+$/, nextName) ?? nextName;
     const dzUpdate = this.drizzle();
-    if (dzUpdate) {
+    {
       await dzUpdate.repository.updateCategoryMappingPath(
         dzUpdate.tenantId, mapping.id, nextPath,
       );
-    } else {
-      await this.prisma.storeCategoryMapping.update({
-        where: { id: mapping.id },
-        data: { externalPath: nextPath },
-      });
     }
   }
 
@@ -192,19 +170,10 @@ export class CategorySyncService {
     const dz = this.drizzle();
     let mapping: any;
     let parent: any = null;
-    if (dz) {
+    {
       ({ mapping, parent } = await dz.repository.categoryMoveRefs(
         dz.tenantId, storeId, categoryId, newParentCategoryId,
       ));
-    } else {
-      mapping = await this.prisma.storeCategoryMapping.findUnique({
-        where: { storeId_categoryId: { storeId, categoryId } },
-      });
-      if (mapping && newParentCategoryId) {
-        parent = await this.prisma.storeCategoryMapping.findUnique({
-          where: { storeId_categoryId: { storeId, categoryId: newParentCategoryId } },
-        });
-      }
     }
     if (!mapping) return;
     let parentRef: RemoteRef | null = null;
@@ -227,17 +196,6 @@ export class CategorySyncService {
 
   private async categoryChain(leafId: string): Promise<{ id: string; name: string; parentId: string | null }[]> {
     const dz = this.drizzle();
-    if (dz) return dz.repository.categoryChain(dz.tenantId, leafId);
-    const out: { id: string; name: string; parentId: string | null }[] = [];
-    const seen = new Set<string>();
-    let cur: string | null = leafId;
-    while (cur && !seen.has(cur)) {
-      seen.add(cur);
-      const cat = await this.prisma.category.findUnique({ where: { id: cur }, select: { id: true, name: true, parentId: true } });
-      if (!cat) break;
-      out.unshift(cat);
-      cur = cat.parentId;
-    }
-    return out;
+    return dz.repository.categoryChain(dz.tenantId, leafId);
   }
 }

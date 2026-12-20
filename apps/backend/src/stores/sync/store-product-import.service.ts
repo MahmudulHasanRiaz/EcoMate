@@ -1786,12 +1786,7 @@ export class StoreProductImportService {
   /** Exact per-reason-prefix counts across a batch + its children (§10.4). */
   async reasonCounts(batchRunId: string): Promise<{ counts: Record<string, number>; total: number }> {
     const drizzle = this.drizzleRead();
-    const rows = drizzle
-      ? await drizzle.repository.importReasonRows(drizzle.tenantId, batchRunId)
-      : await (async () => {
-          const children = await this.runs.childRuns(batchRunId);
-          return this.runs.countItemsByReason([batchRunId, ...children.map((c) => c.id)]);
-        })();
+    const rows = (await drizzle.repository.importReasonRows(drizzle.tenantId, batchRunId));
     const counts: Record<string, number> = {};
     let total = 0;
     for (const row of rows) {
@@ -1805,12 +1800,7 @@ export class StoreProductImportService {
   /** Background image progress for a batch (§10.4, R5). */
   async imageStatus(batchRunId: string, storeId?: string): Promise<ImageStatus> {
     const drizzle = this.drizzleRead();
-    const batch = drizzle
-      ? await drizzle.repository.importBatchMeta(drizzle.tenantId, batchRunId)
-      : await this.prisma.syncRun.findUnique({
-          where: { id: batchRunId },
-          select: { metadata: true, storeId: true },
-        });
+    const batch = (await drizzle.repository.importBatchMeta(drizzle.tenantId, batchRunId));
     if (!batch) throw new BadRequestException(`No run ${batchRunId}.`);
     if (storeId && (batch as any).storeId !== storeId) {
       throw new BadRequestException(`Run ${batchRunId} does not belong to this store.`);
@@ -1820,12 +1810,7 @@ export class StoreProductImportService {
     // IMAGES_OK:n / IMAGES_PARTIAL:d/f / IMAGES_FAILED:f carry counts in
     // the detail suffix; groupBy is on the full reason, so parse the raw
     // rows here (reasonCounts groups by prefix and would lose the detail).
-    const rows = drizzle
-      ? await drizzle.repository.importReasonRows(drizzle.tenantId, batchRunId)
-      : await (async () => {
-          const children = await this.runs.childRuns(batchRunId);
-          return this.runs.countItemsByReason([batchRunId, ...children.map((c) => c.id)]);
-        })();
+    const rows = (await drizzle.repository.importReasonRows(drizzle.tenantId, batchRunId));
     let completed = 0;
     let failed = 0;
     let downloaded = 0;
@@ -1936,12 +1921,7 @@ export class StoreProductImportService {
    */
   async importSummary(batchRunId: string, storeId?: string): Promise<ImportSummary> {
     const drizzle = this.drizzleRead();
-    const batch = drizzle
-      ? await drizzle.repository.importBatchMeta(drizzle.tenantId, batchRunId)
-      : await this.prisma.syncRun.findUnique({
-          where: { id: batchRunId },
-          select: { metadata: true, storeId: true },
-        });
+    const batch = (await drizzle.repository.importBatchMeta(drizzle.tenantId, batchRunId));
     if (!batch) throw new BadRequestException(`No run ${batchRunId}.`);
     if (storeId && (batch as any).storeId !== storeId) {
       throw new BadRequestException(`Run ${batchRunId} does not belong to this store.`);
@@ -1990,14 +1970,8 @@ export class StoreProductImportService {
   ): Promise<Array<{ remoteId: string; note?: string; skippedAt?: Date; skippedBy?: string }>> {
     await this.stores.detail(storeId);
     const drizzle = this.drizzleRead();
-    const rows = drizzle
-      ? await drizzle.repository.importSkips(drizzle.tenantId, storeId)
-      : await this.prisma.storeProductImportSkip.findMany({
-          where: { storeId },
-          orderBy: { skippedAt: 'desc' },
-          take: 200,
-        });
-    return rows.map((r) => ({
+    const rows = (await drizzle.repository.importSkips(drizzle.tenantId, storeId));
+    return rows.map((r: any) => ({
       remoteId: r.externalId,
       note: r.note ?? undefined,
       skippedAt: r.skippedAt,

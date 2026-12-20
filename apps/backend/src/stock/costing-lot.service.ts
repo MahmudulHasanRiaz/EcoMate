@@ -18,11 +18,7 @@ import {
   selectStockWrite,
 } from './stock-write-drizzle.repository';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 
 /**
  * The costing lots at a location do not cover the requested movement.
@@ -161,7 +157,7 @@ export class CostingLotService {
   }): Promise<{ lotId: string; quantity: number; unitCost: Prisma.Decimal }[]> {
     if (!params.tx) {
       const drizzle = this.drizzleWrite();
-      if (drizzle) {
+      {
         try {
           return await drizzle.repository.consumeFifo(drizzle.tenantId, params);
         } catch (err) {
@@ -206,7 +202,7 @@ export class CostingLotService {
   }): Promise<{ lotId: string; quantity: number; unitCost: Prisma.Decimal }[]> {
     if (!params.tx) {
       const drizzle = this.drizzleWrite();
-      if (drizzle) {
+      {
         return drizzle.repository.consumeFifoAggregated(drizzle.tenantId, params);
       }
     }
@@ -429,35 +425,7 @@ export class CostingLotService {
     // caller-tx stays Prisma).
     if (!tx) {
       const read = selectStockCostingRestorable(this.flags, this.drizzleReads);
-      if (read)
-        return read.repository.restorableQuantity(read.tenantId, consumptionId);
-      // Packet63-G shadow (OFF): no-tx quantity dual-read
-      // compare only; FIFO/restore writes and the caller-tx
-      // form below are never dual-executed.
-      const prismaLeg = async () => {
-        const consumption =
-          await this.prisma.costingLotConsumption.findFirst({
-            where: { id: consumptionId },
-            include: { restorations: { select: { quantity: true } } },
-          });
-        if (!consumption) return 0;
-        const restored = consumption.restorations.reduce(
-          (sum, r) => sum + r.quantity,
-          0,
-        );
-        return consumption.quantity - restored;
-      };
-      const tenantId = getTenantContext()?.tenantId;
-      const repo = this.drizzleReads;
-      return shadowReadOrNull(
-        this.shadow,
-        'stock.costing-restorable',
-        tenantId,
-        prismaLeg,
-        repo && tenantId
-          ? () => repo.restorableQuantity(tenantId, consumptionId)
-          : null,
-      ) ?? prismaLeg();
+      return read.repository.restorableQuantity(read.tenantId, consumptionId);
     }
     const client = tx ?? this.prisma;
     const consumption = await client.costingLotConsumption.findFirst({
@@ -498,7 +466,7 @@ export class CostingLotService {
   }): Promise<void> {
     if (!params.tx) {
       const drizzle = this.drizzleWrite();
-      if (drizzle) {
+      {
         return drizzle.repository.restoreForReturn(drizzle.tenantId, params);
       }
     }
@@ -632,31 +600,9 @@ export class CostingLotService {
     warehouseId?: string;
   }) {
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.consumptionHistory(drizzle.tenantId, params);
     }
-    const where: any = {
-      type: 'FULFILLMENT',
-      referenceType: 'ORDER_ITEM',
-    };
-    if (params.productId) {
-      where.costingLot = {
-        productId: params.productId,
-        ...(params.variantId !== undefined && { variantId: params.variantId ?? null }),
-        ...(params.warehouseId && { warehouseId: params.warehouseId }),
-      };
-    }
-
-    return this.prisma.costingLotConsumption.findMany({
-      where,
-      include: {
-        costingLot: {
-          select: { productId: true, variantId: true, warehouseId: true, lotNumber: true },
-        },
-        restorations: { select: { quantity: true, returnReferenceId: true } },
-      },
-      orderBy: { createdAt: 'desc' },
-    });
   }
 
   /**
@@ -665,29 +611,13 @@ export class CostingLotService {
    */
   async getValuation(warehouseId?: string) {
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       const lots = await drizzle.repository.costingValuationLots(
         drizzle.tenantId,
         warehouseId,
       );
       return this.aggregateValuation(lots);
     }
-    const where: any = { remainingQty: { gt: 0 } };
-    if (warehouseId) where.warehouseId = warehouseId;
-
-    const lots = await this.prisma.costingLot.findMany({
-      where,
-      select: {
-        productId: true,
-        variantId: true,
-        warehouseId: true,
-        unitCost: true,
-        remainingQty: true,
-        totalCost: true,
-      },
-    });
-
-    return this.aggregateValuation(lots);
   }
 
   /** Shared valuation aggregation (both read paths). */

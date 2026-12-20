@@ -126,13 +126,9 @@ export class SyncRetentionService {
     const cid = resolveCorrelationId(correlationId);
     const cutoffs = retentionCutoffs(now);
     const dzBegin = this.drizzle();
-    const auditRunId = dzBegin
-      ? await dzBegin.repository
+    const auditRunId = (await dzBegin.repository
           .retentionAuditBegin(dzBegin.tenantId, cid)
-          .catch(() => undefined)
-      : ((await this.prisma.syncRun
-          .create({ data: { scope: 'MAINTENANCE' as any, triggerType: 'SYSTEM' as any, status: 'RUNNING' as any, correlationId: cid } })
-          .catch(() => null)) as any)?.id as string | undefined;
+          .catch(() => undefined));
     try {
       const items = await this.purgeIds('syncRunItem', { createdAt: { lt: cutoffs.runCutoff } }, cutoffs.runCutoff);
       const runs = await this.purgeIds('syncRun', { startedAt: { lt: cutoffs.runCutoff } }, cutoffs.runCutoff);
@@ -145,26 +141,11 @@ export class SyncRetentionService {
         const total =
           runs + items + attempts + issues + deliveries + healthChecks;
         const dzFinish = this.drizzle();
-        if (dzFinish) {
+        {
           await dzFinish.repository
             .retentionAuditFinish(dzFinish.tenantId, auditRunId, {
               status: 'SUCCESS', finishedAt: now,
               totalCount: total, failedCount: 0,
-            })
-            .catch(() => undefined);
-        } else {
-          await this.prisma.syncRun
-            .update({
-              where: { id: auditRunId },
-              data: {
-                status: 'SUCCESS' as any,
-                finishedAt: now,
-                skippedCount: 0,
-                createdCount: 0,
-                updatedCount: 0,
-                failedCount: 0,
-                totalCount: total,
-              },
             })
             .catch(() => undefined);
         }
@@ -186,16 +167,12 @@ export class SyncRetentionService {
       // Self-report: FAILED audit run + compact OPEN issue (best-effort each).
       if (auditRunId) {
         const dzFail = this.drizzle();
-        if (dzFail) {
+        {
           await dzFail.repository
             .retentionAuditFinish(dzFail.tenantId, auditRunId, {
               status: 'FAILED', finishedAt: now,
               totalCount: 1, failedCount: 1,
             })
-            .catch(() => undefined);
-        } else {
-          await this.prisma.syncRun
-            .update({ where: { id: auditRunId }, data: { status: 'FAILED' as any, finishedAt: now, failedCount: 1, totalCount: 1 } })
             .catch(() => undefined);
         }
       }
@@ -212,7 +189,7 @@ export class SyncRetentionService {
    */
   private async purgeIds(model: RetentionPurgeModel, where: Record<string, unknown>, cutoff: Date): Promise<number> {
     const dz = this.drizzle();
-    if (dz) {
+    {
       // One bounded DELETE per batch/tx — partial progress
       // per batch exactly as Prisma autocommits.
       let total = 0;
@@ -225,21 +202,6 @@ export class SyncRetentionService {
       }
       return total;
     }
-    // Dynamic delegate lookup — the model is a runtime string, so a
-    // typed index is impossible; the union above bounds it to the five
-    // purgeable models.
-    const delegate = (this.prisma as any)[model];
-    if (!delegate?.findMany || !delegate?.deleteMany) return 0;
-    let total = 0;
-    for (let batch = 0; batch < RETENTION_PURGE_MAX_BATCHES; batch += 1) {
-      const rows = await delegate.findMany({ where, select: { id: true }, take: RETENTION_PURGE_BATCH });
-      if (rows.length === 0) break;
-      const res = await delegate.deleteMany({ where: { id: { in: rows.map((r: any) => r.id) } } });
-      const deleted = (res?.count ?? 0) as number;
-      total += deleted;
-      if (rows.length < RETENTION_PURGE_BATCH || deleted === 0) break;
-    }
-    return total;
   }
 
   /**
@@ -248,7 +210,7 @@ export class SyncRetentionService {
    */
   private async purgeResolvedIssues(cutoff: Date): Promise<number> {
     const dz = this.drizzle();
-    if (dz) {
+    {
       let total = 0;
       for (let batch = 0; batch < RETENTION_PURGE_MAX_BATCHES; batch += 1) {
         const deleted = await dz.repository.retentionPurgeIssuesBatch(
@@ -259,25 +221,6 @@ export class SyncRetentionService {
       }
       return total;
     }
-    const delegate = this.prisma.storeSyncIssue;
-    if (!delegate?.findMany || !delegate?.deleteMany) return 0;
-    let total = 0;
-    for (let batch = 0; batch < RETENTION_PURGE_MAX_BATCHES; batch += 1) {
-      const rows = await delegate.findMany({
-        where: {
-          status: { in: ['RESOLVED', 'IGNORED'] as any },
-          OR: [{ resolvedAt: { lt: cutoff } }, { resolvedAt: null, lastSeenAt: { lt: cutoff } }],
-        },
-        select: { id: true },
-        take: RETENTION_PURGE_BATCH,
-      });
-      if (rows.length === 0) break;
-      const res = await delegate.deleteMany({ where: { id: { in: rows.map((r: any) => r.id) } } });
-      const deleted = (res?.count ?? 0) as number;
-      total += deleted;
-      if (rows.length < RETENTION_PURGE_BATCH || deleted === 0) break;
-    }
-    return total;
   }
 
   /**
@@ -288,7 +231,7 @@ export class SyncRetentionService {
    */
   private async reportPurgeFailure(message: string): Promise<void> {
     const dz = this.drizzle();
-    if (dz) {
+    {
       const reported = await dz.repository
         .reportRetentionFailure(
           dz.tenantId, `Retention purge failed: ${message}`,
@@ -297,32 +240,6 @@ export class SyncRetentionService {
       // Prisma path returns before the email when no store
       // exists — preserve that exactly.
       if (!reported) return;
-    } else {
-    const store = await this.prisma.store.findFirst({ select: { id: true } }).catch(() => null);
-    if (!(store as any)?.id) return;
-    const storeId = (store as any).id as string;
-    const key = 'global:retention-purge';
-    const existing = await this.prisma.storeSyncIssue
-      .findUnique({ where: { storeId_code_objectKey: { storeId, code: 'RETENTION_PURGE_FAILED', objectKey: key } } })
-      .catch(() => null);
-    if (existing) {
-      await this.prisma.storeSyncIssue
-        .update({ where: { id: existing.id }, data: { occurrences: { increment: 1 }, message: `Retention purge failed: ${message}` } })
-        .catch(() => undefined);
-    } else {
-      await this.prisma.storeSyncIssue
-        .create({
-          data: {
-            storeId,
-            code: 'RETENTION_PURGE_FAILED',
-            objectType: 'PRODUCT' as any,
-            objectKey: key,
-            message: `Retention purge failed: ${message}`,
-            status: 'OPEN' as any,
-          },
-        })
-        .catch(() => undefined);
-    }
     }
     // Best-effort operator email (never throws, post-commit).
     try {
