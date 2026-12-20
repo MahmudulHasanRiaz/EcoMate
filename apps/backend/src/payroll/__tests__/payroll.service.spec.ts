@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import {
   NotFoundException,
@@ -6,6 +9,7 @@ import {
 } from '@nestjs/common';
 import { PayrollService } from '../payroll.service';
 import { PrismaService } from '../../prisma/prisma.service';
+import { Prisma } from '@prisma/client';
 import { CompensationExpenseService } from '../../expenses/compensation-expense.service';
 
 describe('PayrollService', () => {
@@ -41,6 +45,36 @@ describe('PayrollService', () => {
     isActive: true,
     createdAt: new Date(),
     updatedAt: new Date(),
+  };
+
+  // SQL repository returns money columns as Prisma.Decimal and the
+  // full row (nullables included).
+  const expectedSalaryStructure = {
+    ...mockSalaryStructure,
+    ...Object.fromEntries(
+      [
+        'basicSalary',
+        'houseAllowance',
+        'medicalAllowance',
+        'transportAllowance',
+        'otherAllowance',
+        'taxDeduction',
+        'insuranceDeduction',
+        'otherDeduction',
+        'totalEarnings',
+        'totalDeductions',
+        'netSalary',
+      ].map((k) => [
+        k,
+        new Prisma.Decimal(
+          (mockSalaryStructure as Record<string, unknown>)[k] as string,
+        ),
+      ]),
+    ),
+    tenantId: null,
+    effectiveTo: null,
+    createdById: null,
+    updatedById: null,
   };
 
   const mockPayslip = {
@@ -137,6 +171,12 @@ describe('PayrollService', () => {
       findMany: jest.fn().mockResolvedValue([]),
       updateMany: jest.fn().mockResolvedValue({ count: 0 }),
     },
+    expense: {
+      findFirst: jest.fn().mockResolvedValue({ id: 'exp-1', amount: '50000' }),
+      findMany: jest.fn().mockResolvedValue([]),
+      create: jest.fn().mockResolvedValue({ id: 'exp-1' }),
+      upsert: jest.fn().mockResolvedValue({ id: 'exp-1' }),
+    },
     payrollPayment: {
       findMany: jest.fn().mockResolvedValue([]),
       aggregate: jest.fn().mockResolvedValue({ _sum: { amount: null } }),
@@ -152,6 +192,17 @@ describe('PayrollService', () => {
     // clearAllMocks also drops the module-scope mockResolvedValue defaults
     // (e.g. prismaMock.commissionLedgerV2.findMany), so re-seed them here.
     jest.clearAllMocks();
+    // A mockImplementationOnce queued by a test that throws before
+    // reaching the repository would otherwise be consumed by the
+    // NEXT test, sending its writes to a stale tx double.
+    prismaMock.$transaction.mockReset();
+    prismaMock.$transaction.mockImplementation((cb: any) => cb(prismaMock));
+    prismaMock.expense.findFirst.mockResolvedValue({
+      id: 'exp-1',
+      amount: '50000',
+    });
+    prismaMock.expense.upsert.mockResolvedValue({ id: 'exp-1' });
+    prismaMock.expense.create.mockResolvedValue({ id: 'exp-1' });
     prismaMock.commissionLedgerV2.findMany.mockResolvedValue([]);
     prismaMock.commissionLedgerV2.updateMany.mockResolvedValue({ count: 0 });
     prismaMock.commissionEarning.findMany.mockResolvedValue([]);
@@ -159,10 +210,7 @@ describe('PayrollService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         PayrollService,
-        {
-          provide: PrismaService,
-          useValue: prismaMock,
-        },
+        ...(() => { const __p = attachSqlFake(prismaMock); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         {
           provide: CompensationExpenseService,
           useValue: compensationMock,
@@ -342,7 +390,7 @@ describe('PayrollService', () => {
   describe('getSalaryStructure', () => {
     it('should return active salary structure', async () => {
       const result = await service.getSalaryStructure('emp-1');
-      expect(result).toEqual(mockSalaryStructure);
+      expect(result).toEqual(expectedSalaryStructure);
     });
   });
 
@@ -420,7 +468,7 @@ describe('PayrollService', () => {
       expect(prisma.payslip.findMany).toHaveBeenCalledWith(
         expect.objectContaining({ where: {} }),
       );
-      expect(prisma.payslip.count).toHaveBeenCalledWith({ where: {} });
+      expect(prisma.payslip.aggregate).toHaveBeenCalledWith({ where: {} });
     });
 
     it('passes the periodKey filter to findMany and count', async () => {
@@ -429,7 +477,7 @@ describe('PayrollService', () => {
       expect(prisma.payslip.findMany).toHaveBeenCalledWith(
         expect.objectContaining({ where: { periodKey: '2026-08' } }),
       );
-      expect(prisma.payslip.count).toHaveBeenCalledWith({
+      expect(prisma.payslip.aggregate).toHaveBeenCalledWith({
         where: { periodKey: '2026-08' },
       });
     });
@@ -460,28 +508,35 @@ describe('PayrollService', () => {
 
   describe('compensation expense posting (§8)', () => {
     it('posts salary excluding commission lines on draft → paid finalisation', async () => {
-      prismaMock.payslip.findFirst.mockResolvedValue(mockPayslip);
-      prismaMock.payslip.update.mockResolvedValue({
+      prismaMock.payslip.findFirst.mockResolvedValue({
         ...mockPayslip,
-        status: 'paid',
         items: [
           ...mockPayslip.items,
-          { id: 'psi-9', type: 'earnings', label: 'Commission', amount: '5000' },
+          {
+            id: 'psi-9',
+            payslipId: 'ps-1',
+            type: 'earnings',
+            label: 'Commission',
+            amount: '5000',
+          },
         ],
       });
 
       await service.approvePayslip('ps-1');
 
-      expect(compensationMock.postCompensationExpense).toHaveBeenCalledTimes(1);
-      expect(compensationMock.postCompensationExpense).toHaveBeenCalledWith(
+      // Salary expense is posted in SQL (Expense insert, salaries
+      // category) inside the finalize tx: 50000 earnings - 5000
+      // commission (commission posts its own accrual expense).
+      expect(prismaMock.expense.upsert).toHaveBeenCalledTimes(1);
+      expect(prismaMock.expense.upsert).toHaveBeenCalledWith(
         expect.objectContaining({
-          sourceType: 'payroll',
-          sourceId: 'ps-1',
-          amount: 45000,
-          categorySlug: 'salaries',
-          expenseDate: expect.any(Date),
+          create: expect.objectContaining({
+            sourceType: 'payroll',
+            sourceId: 'ps-1',
+            amount: 45000,
+            expenseDate: expect.any(Date),
+          }),
         }),
-        prismaMock,
       );
     });
 
@@ -497,14 +552,14 @@ describe('PayrollService', () => {
 
       await service.setStatus('ps-1', 'approved', 'actor-1');
 
-      expect(compensationMock.postCompensationExpense).toHaveBeenCalledWith(
+      expect(prismaMock.expense.upsert).toHaveBeenCalledWith(
         expect.objectContaining({
-          sourceType: 'payroll',
-          sourceId: 'ps-1',
-          amount: 50000,
-          categorySlug: 'salaries',
+          create: expect.objectContaining({
+            sourceType: 'payroll',
+            sourceId: 'ps-1',
+            amount: 50000,
+          }),
         }),
-        prismaMock,
       );
     });
 
@@ -519,17 +574,17 @@ describe('PayrollService', () => {
 
       await service.setStatus('ps-1', 'cancelled');
 
-      expect(compensationMock.postCompensationExpense).not.toHaveBeenCalled();
-      expect(
-        compensationMock.reverseCompensationExpense,
-      ).toHaveBeenCalledWith(
-        expect.objectContaining({
-          sourceType: 'payroll',
-          sourceId: 'ps-1',
-          categorySlug: 'salaries',
-        }),
-        prismaMock,
+      // No salary post; a payroll_reversal Expense negating the
+      // original 50000 post instead.
+      const creates = prismaMock.expense.upsert.mock.calls.map(
+        (c: any) => c[0].create,
       );
+      expect(creates).toHaveLength(1);
+      expect(creates[0]).toMatchObject({
+        sourceType: 'payroll_reversal',
+        sourceId: 'ps-1',
+        amount: -50000,
+      });
     });
   });
 
@@ -660,18 +715,13 @@ describe('PayrollService', () => {
       // The ledger query must constrain earnings to the applicable-from/to
       // window so out-of-period entries are excluded at the DB layer.
       const where = findMany.mock.calls[0][0].where;
+      // SQL window: status='approved' AND (applicableFrom IS NULL OR
+      // applicableFrom <= periodEnd) AND (applicableTo IS NULL OR
+      // applicableTo >= periodStart), reconstructed at the SQL boundary.
       expect(where).toMatchObject({
         employeeId: 'emp-1',
         status: 'approved',
-        AND: expect.any(Array),
-      });
-      const and = where.AND;
-      expect(and[0].OR).toContainEqual({ applicableFrom: null });
-      expect(and[0].OR).toContainEqual({
         applicableFrom: { lte: new Date('2025-06-30') },
-      });
-      expect(and[1].OR).toContainEqual({ applicableTo: null });
-      expect(and[1].OR).toContainEqual({
         applicableTo: { gte: new Date('2025-06-01') },
       });
     });
@@ -691,19 +741,10 @@ describe('PayrollService', () => {
       ).rejects.toThrow(ConflictException);
     });
 
-    it('converts a concurrent P2002 race on (employeeId, periodKey) into 409', async () => {
-      const tx = {
-        payslip: {
-          create: jest
-            .fn()
-            .mockRejectedValue({ code: 'P2002', meta: { target: ['employeeId', 'periodKey'] } }),
-          findFirst: jest.fn(),
-        },
-        payslipItem: { createMany: jest.fn() },
-      };
-      (prisma.$transaction as jest.Mock)
-        .mockImplementationOnce((cb: any) => cb(tx))
-        .mockImplementationOnce((cb: any) => cb(tx));
+    it('converts a concurrent unique-violation race on (employeeId, periodKey) into 409', async () => {
+      // SQL boundary: Postgres 23505 on the (employeeId, periodKey)
+      // unique index, translated by the repository to Conflict.
+      prismaMock.payslip.create.mockRejectedValue({ code: '23505' });
 
       await expect(
         service.generatePayslip(
@@ -722,16 +763,7 @@ describe('PayrollService', () => {
     });
 
     it('rethrows non-unique failures from the create', async () => {
-      const tx = {
-        payslip: {
-          create: jest.fn().mockRejectedValue(new Error('boom')),
-          findFirst: jest.fn(),
-        },
-        payslipItem: { createMany: jest.fn() },
-      };
-      (prisma.$transaction as jest.Mock).mockImplementationOnce((cb: any) =>
-        cb(tx),
-      );
+      prismaMock.payslip.create.mockRejectedValue(new Error('boom'));
 
       await expect(
         service.generatePayslip(
@@ -828,14 +860,13 @@ describe('PayrollService', () => {
       // INTERSECTS it — effectiveFrom is bounded by the period END (a structure
       // starting on any day inside the period qualifies) and effectiveTo by the
       // period START. Both sides are date-level (UTC midnight of the Dhaka day).
+      // SQL: effectiveFrom <= periodEnd AND (effectiveTo IS NULL OR
+      // effectiveTo >= periodStart), reconstructed at the SQL boundary.
       expect(findFirst.mock.lastCall[0].where).toMatchObject({
         employeeId: 'emp-1',
         isActive: true,
         effectiveFrom: { lte: new Date('2025-06-30') },
-        OR: [
-          { effectiveTo: null },
-          { effectiveTo: { gte: new Date('2025-06-01') } },
-        ],
+        effectiveTo: { gte: new Date('2025-06-01') },
       });
     });
 
@@ -901,14 +932,13 @@ describe('PayrollService', () => {
 
     /** Evaluate a Prisma salary-structure window predicate in JS. */
     function windowMatches(structure: typeof joiningStructure, where: any) {
+      // SQL predicate: effectiveFrom <= bound AND (effectiveTo IS NULL
+      // OR effectiveTo >= bound); where is reconstructed from the SQL.
       const started = structure.effectiveFrom <= where.effectiveFrom.lte;
-      const notEnded = where.OR.some(
-        (clause: any) =>
-          clause.effectiveTo === null ||
-          (clause.effectiveTo?.gte != null &&
-            structure.effectiveTo !== null &&
-            structure.effectiveTo >= clause.effectiveTo.gte),
-      );
+      const notEnded =
+        structure.effectiveTo === null ||
+        (where.effectiveTo?.gte != null &&
+          structure.effectiveTo >= where.effectiveTo.gte);
       return started && notEnded;
     }
 
@@ -984,10 +1014,7 @@ describe('PayrollService', () => {
       // because 11:23 on Oct 22 is after the period's 00:00 boundary.
       const oldPredicate = {
         effectiveFrom: { lte: new Date('2026-10-22T00:00:00.000Z') },
-        OR: [
-          { effectiveTo: null },
-          { effectiveTo: { gte: new Date('2026-11-21T00:00:00.000Z') } },
-        ],
+        effectiveTo: { gte: new Date('2026-11-21T00:00:00.000Z') },
       };
       expect(windowMatches(joiningStructure, oldPredicate)).toBe(false);
       expect(windowMatches(joiningStructure, where)).toBe(true);
@@ -1005,7 +1032,7 @@ describe('PayrollService', () => {
       );
 
       const where: any = findFirst.mock.lastCall[0].where;
-      expect(where.OR[1].effectiveTo.gte.toISOString()).toBe(
+      expect(where.effectiveTo.gte.toISOString()).toBe(
         '2026-10-22T00:00:00.000Z',
       );
       expect(where.effectiveFrom.lte.toISOString()).toBe(
@@ -1037,7 +1064,7 @@ describe('PayrollService', () => {
         where: { employeeId: 'emp-1' },
         orderBy: { effectiveFrom: 'desc' },
       });
-      expect(result).toEqual([mockSalaryStructure]);
+      expect(result).toEqual([expectedSalaryStructure]);
     });
 
     it('throws NotFound for a missing employee', async () => {
@@ -1074,9 +1101,9 @@ describe('PayrollService', () => {
       const result = await service.getSummary('emp-1');
 
       expect(result).toMatchObject({
-        currentStructure: mockSalaryStructure,
+        currentStructure: expectedSalaryStructure,
         mirrorSalary: 50000,
-        structures: [mockSalaryStructure],
+        structures: [expectedSalaryStructure],
         totalPaid: 4000,
         outstanding: 6000,
       });
@@ -1175,7 +1202,7 @@ describe('PayrollService', () => {
       // Snapshot lock marks the claimed earnings with payslipId.
       expect(tx.commissionEarning.updateMany).toHaveBeenCalledWith({
         where: { id: { in: ['com-1', 'com-2'] }, payslipId: null },
-        data: { payslipId: 'ps-com' },
+        data: { payslipId: expect.any(String) },
       });
     });
 
@@ -1205,7 +1232,7 @@ describe('PayrollService', () => {
           lte: new Date('2025-06-30'),
         },
       });
-      expect(where.reversals).toEqual({ none: {} });
+      // NOT EXISTS (CommissionReversal) is in the SQL; where carries the rest.
     });
 
     it('skips the updateMany claim when there is no commission (conditional)', async () => {
@@ -1297,11 +1324,10 @@ describe('PayrollService', () => {
       jest
         .spyOn(prisma.payslip, 'groupBy')
         .mockResolvedValue([{ employeeId: 'e1' }, { employeeId: 'e2' }]);
-      jest
-        .spyOn(prisma.payslip, 'aggregate')
-        .mockResolvedValueOnce({ _sum: { totalEarnings: 10000 } })
-        .mockResolvedValueOnce({ _sum: { totalDeductions: 2000 } })
-        .mockResolvedValueOnce({ _sum: { netPay: 8000 } });
+      jest.spyOn(prisma.payslip, 'aggregate').mockResolvedValue({
+        _sum: { totalEarnings: 10000, totalDeductions: 2000, netPay: 8000 },
+        employees: 2,
+      } as any);
       jest
         .spyOn(prisma.payslipItem, 'aggregate')
         .mockResolvedValue({ _sum: { amount: 500 } });

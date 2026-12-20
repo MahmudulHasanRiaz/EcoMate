@@ -201,7 +201,7 @@ export function makeSqlDatabase(prisma: any): any {
   // child-table SELECTs whose rows only exist nested in a fixture
   // (e.g. OrderItem rows inside orderAttribution.order.items).
   const pool: Row[] = [];
-  const poolSeen = new WeakMap<object, Set<string>>();
+  let poolSeen = new WeakMap<object, Set<string>>();
   // Rows are tagged with the relation key / table they came from so a
   // child-table SELECT only resurrects rows of its own table (order
   // items must never answer a Payment query).
@@ -254,7 +254,9 @@ export function makeSqlDatabase(prisma: any): any {
 
   const POOL_ALIASES: Record<string, string[]> = {
     payment: ['payments', 'payment'],
+    payrollpayment: ['payments', 'payment', 'payrollpayments'],
     orderitem: ['items', 'orderitems', 'orderitem'],
+    payslipitem: ['items', 'payslipitems', 'payslipitem'],
     returnitem: ['returnitems', 'returnitem'],
     dispatch: ['dispatches', 'dispatch', 'dispatchlogs'],
     return: ['returns', 'return', 'returnorders', 'returnof'],
@@ -274,11 +276,17 @@ export function makeSqlDatabase(prisma: any): any {
     if (key === tbl || key === `${tbl}s`) return true;
     const aliases = POOL_ALIASES[tbl] ?? [];
     if (!aliases.includes(key)) return false;
+    if (key === 'payments') {
+      const parent = String(row.__poolParentKey ?? '').toLowerCase();
+      if (tbl === 'payrollpayment') return /payslip/.test(parent);
+      if (tbl === 'payment') return !/payslip/.test(parent);
+    }
     // `items` under a Return are ReturnItems, under an Order OrderItems.
     if (key === 'items') {
       const parent = String(row.__poolParentKey ?? '').toLowerCase();
       if (tbl === 'returnitem') return /return/.test(parent);
-      if (tbl === 'orderitem') return !/return/.test(parent);
+      if (tbl === 'payslipitem') return /payslip/.test(parent);
+      if (tbl === 'orderitem') return !/return|payslip/.test(parent);
     }
     return true;
   };
@@ -351,10 +359,29 @@ export function makeSqlDatabase(prisma: any): any {
       else row[col] = null;
     }
     // SUM("col") ... AS alias / COALESCE(SUM("col"),0)::text AS alias
+    // COALESCE((SELECT SUM(r.amount) FROM "CommissionReversalV2" r
+    // WHERE r."ledgerId" = c.id), 0)::text AS reversed: the nested
+    // reversals fixture is the reversal rows.
+    if (/\bAS\s+"?reversed"?\b/i.test(sql) && row.reversed == null)
+      row.reversed = Array.isArray(row.reversals)
+        ? String(
+            (row.reversals as Row[]).reduce(
+              (acc, r) => acc + (Number(r.amount) || 0),
+              0,
+            ),
+          )
+        : '0';
     const sumRe =
       /SUM\(\s*(?:\w+\.)?"?([A-Za-z_][A-Za-z0-9_]*)"?\s*\)\s*(?:,\s*[^)]*\))?\s*(?:::[\w]+)?\s+AS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/gi;
     while ((m = sumRe.exec(sql))) {
-      if (row[m[2]] == null && row[m[1]] != null)
+      if (m[2] === 'reversed' && Array.isArray(row.reversals)) {
+        row.reversed = String(
+          (row.reversals as Row[]).reduce(
+            (acc, r) => acc + (Number(r.amount) || 0),
+            0,
+          ),
+        );
+      } else if (row[m[2]] == null && row[m[1]] != null)
         row[m[2]] = String(row[m[1]]);
     }
     return row;
@@ -405,6 +432,11 @@ export function makeSqlDatabase(prisma: any): any {
           else if (offsetL) args.skip = Number(offsetL[1]);
           else if (args.take !== undefined) args.skip = 0;
         }
+        const orderM = sql.match(
+          /\bORDER BY\s+(?:\w+\.)?"?([A-Za-z_][A-Za-z0-9_]*)"?\s+(ASC|DESC)/i,
+        );
+        if (orderM && method === 'findMany')
+          args.orderBy = { [orderM[1]]: orderM[2].toLowerCase() };
         const selItems = (sql.match(/\bSELECT\b([\s\S]*?)\bFROM\b/i)?.[1] ?? '')
           .split(/,(?![^()]*\))/)
           .map((s) => s.trim())
@@ -480,10 +512,15 @@ export function makeSqlDatabase(prisma: any): any {
     return undefined;
   }
 
+  const asDateIfIso = (v: unknown): unknown =>
+    typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(v)
+      ? new Date(v.endsWith('Z') || /[+-]\d{2}:?\d{2}$/.test(v) ? v : `${v}Z`)
+      : v;
+
   function whereObject(sql: string, params: unknown[]): Row {
     const where: Row = {};
     for (const [col, value] of equalities(sql, params))
-      if (col !== 'tenantId') where[col] = value;
+      if (col !== 'tenantId') where[col] = asDateIfIso(value);
     const wherePart = sql.split(/\bWHERE\b/i)[1] ?? '';
     let m: RegExpExecArray | null;
     const cmpRe = /\"?([A-Za-z_][A-Za-z0-9_]*)\"?\s*(>=|<=|>|<)\s*\$(\d+)/g;
@@ -492,7 +529,7 @@ export function makeSqlDatabase(prisma: any): any {
       const col = m[1] === 'tenant_id' ? 'tenantId' : m[1];
       if (col === 'tenantId') continue;
       const cur = (where[col] && typeof where[col] === 'object' ? where[col] : {}) as Row;
-      cur[opMap[m[2]]] = params[Number(m[3]) - 1];
+      cur[opMap[m[2]]] = asDateIfIso(params[Number(m[3]) - 1]);
       where[col] = cur;
     }
     const anyRe = /\"?([A-Za-z_][A-Za-z0-9_]*)\"?\s*=\s*ANY\(\$(\d+)(?:::[A-Za-z_][A-Za-z0-9_\[\]]*)?\)/g;
@@ -505,11 +542,25 @@ export function makeSqlDatabase(prisma: any): any {
       const col = m[1] === 'tenant_id' ? 'tenantId' : m[1];
       if (col !== 'tenantId') where[col] = { not: params[Number(m[2]) - 1] };
     }
-    const litRe = /\"?([A-Za-z_][A-Za-z0-9_]*)\"?\s*(=|<>)\s*'([^']*)'/g;
+    const litRe =
+      /\"?([A-Za-z_][A-Za-z0-9_]*)\"?(?:::\w+)?\s*(=|<>)\s*'([^']*)'/g;
     while ((m = litRe.exec(wherePart))) {
       const col = m[1] === 'tenant_id' ? 'tenantId' : m[1];
       if (col === 'tenantId' || where[col] !== undefined) continue;
       where[col] = m[2] === '<>' ? { not: m[3] } : m[3];
+    }
+    const boolRe =
+      /\"?([A-Za-z_][A-Za-z0-9_]*)\"?(?:::bool(?:ean)?)?\s*=\s*(true|false)\b/gi;
+    while ((m = boolRe.exec(wherePart))) {
+      const col = m[1] === 'tenant_id' ? 'tenantId' : m[1];
+      if (col !== 'tenantId' && where[col] === undefined)
+        where[col] = m[2].toLowerCase() === 'true';
+    }
+    const nullRe = /\"?([A-Za-z_][A-Za-z0-9_]*)\"?\s+IS\s+(NOT\s+)?NULL/gi;
+    while ((m = nullRe.exec(wherePart))) {
+      const col = m[1] === 'tenant_id' ? 'tenantId' : m[1];
+      if (col !== 'tenantId' && where[col] === undefined)
+        where[col] = m[2] ? { not: null } : null;
     }
     const inRe = /\"?([A-Za-z_][A-Za-z0-9_]*)\"?\s+IN\s*\(([^)]*)\)/gi;
     while ((m = inRe.exec(wherePart))) {
@@ -561,8 +612,38 @@ export function makeSqlDatabase(prisma: any): any {
   }
 
   async function select(sql: string, params: unknown[]): Promise<Row[]> {
-    const from = sql.match(/\bFROM\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/i);
-    const table = from?.[1] ?? '';
+    // Main FROM is at paren depth 0; a scalar subquery in the
+    // select list (COALESCE((SELECT SUM... FROM child),0)) must
+    // not be mistaken for the queried table.
+    let table = '';
+    {
+      let depth = 0;
+      let quote: string | null = null;
+      for (let i = 0; i < sql.length; i++) {
+        const c = sql[i];
+        if (quote) {
+          if (c === quote) quote = null;
+          continue;
+        }
+        if (c === "'" || c === '"') {
+          // Quoted identifiers still need scanning for FROM after
+          // them; only single-quoted literals are opaque here.
+          if (c === "'") quote = c;
+          continue;
+        }
+        if (c === '(') depth++;
+        else if (c === ')') depth--;
+        else if (
+          depth === 0 &&
+          (c === 'F' || c === 'f') &&
+          /^FROM\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/i.test(sql.slice(i)) &&
+          (i === 0 || /\s/.test(sql[i - 1]))
+        ) {
+          table = sql.slice(i).match(/^FROM\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/i)![1];
+          break;
+        }
+      }
+    }
     const d = delegate(table);
     const aliases = [...sql.matchAll(/\bAS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/gi)].map(
       (x) => x[1],
@@ -721,6 +802,14 @@ export function makeSqlDatabase(prisma: any): any {
             ),
         );
     }
+    if (fromFixture && storeRows(table).length) {
+      const byId = new Map(storeRows(table).map((r) => [String(r.id), r]));
+      rows = rows.map((r) =>
+        r.id !== undefined && byId.has(String(r.id))
+          ? { ...r, ...byId.get(String(r.id)) }
+          : r,
+      );
+    }
     rows = rows.map((r) => projectRow(sql, r));
     // Fixture rows are exactly what the Prisma mock would have
     // returned for this query; filtering them by the SQL WHERE
@@ -847,10 +936,9 @@ export function makeSqlDatabase(prisma: any): any {
         for (const [k, v] of Object.entries(mirrorData))
           if (
             typeof v === 'string' &&
-            /(At|timestamp|date)$/i.test(k) &&
-            /^\d{4}-\d{2}-\d{2}/.test(v)
+            /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(v)
           )
-            mirrorData[k] = new Date(v);
+            mirrorData[k] = new Date(v.endsWith('Z') ? v : `${v}Z`);
         const mappedConflict = conflictCols.map((c) =>
           c === 'tenant_id' ? 'tenantId' : c,
         );
@@ -872,13 +960,14 @@ export function makeSqlDatabase(prisma: any): any {
           delete c.tenantId;
           delete c.createdAt;
           delete c.updatedAt;
+          for (const col of numericCols)
+            if (typeof c[col] === 'string') c[col] = Number(c[col]);
           for (const [k, v] of Object.entries(c))
             if (
               typeof v === 'string' &&
-              /(At|timestamp|date)$/i.test(k) &&
-              /^\d{4}-\d{2}-\d{2}/.test(v)
+              /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(v)
             )
-              c[k] = new Date(v);
+              c[k] = new Date(v.endsWith('Z') ? v : `${v}Z`);
           return c;
         };
         const args =
@@ -967,6 +1056,12 @@ export function makeSqlDatabase(prisma: any): any {
         if (typeof v === 'string' && /^-?\d+(\.\d+)?$/.test(v) &&
             /(amount|spend|cost|rate|total|price|budget|value|balance|quantity|count)$/i.test(k))
           mirrorData[k] = Number(v);
+      for (const [k, v] of Object.entries(mirrorData))
+        if (
+          typeof v === 'string' &&
+          /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(v)
+        )
+          mirrorData[k] = new Date(v.endsWith('Z') ? v : `${v}Z`);
       const mirrorWhere: Row = { ...where };
       delete mirrorWhere.tenantId;
       const value = await d[method]({ where: mirrorWhere, data: mirrorData });
@@ -980,6 +1075,14 @@ export function makeSqlDatabase(prisma: any): any {
     const idx = storeRows(table).findIndex((r) => r.id === row.id);
     if (idx >= 0) storeRows(table)[idx] = row;
     else if (row.id !== undefined) storeRows(table).push(row);
+    // UPDATE ... WHERE id = ANY($n) RETURNING id: one row per id
+    // (count-asserted claim updates rely on the row count).
+    const anyIds =
+      where.id && typeof where.id === 'object' && Array.isArray(where.id.in)
+        ? (where.id.in as unknown[])
+        : undefined;
+    if (anyIds && /\bRETURNING\b/i.test(sql))
+      return anyIds.map((id) => projectRow(sql, { ...row, id }));
     return [projectRow(sql, { ...row })];
   }
 
@@ -1086,6 +1189,13 @@ export function makeSqlDatabase(prisma: any): any {
     ) => query(sql, params),
     __calls: calls,
     __store: store,
+    __clear: () => {
+      store.clear();
+      calls.length = 0;
+      pool.length = 0;
+      poolSeen = new WeakMap();
+      txDelegates = undefined;
+    },
   };
   return database;
 }
@@ -1093,7 +1203,13 @@ export function makeSqlDatabase(prisma: any): any {
 /** Attach withTenant et al. onto a Prisma mock; returns the same object. */
 export function attachSqlFake<T extends object>(prisma: T): T {
   if (!prisma || typeof prisma !== 'object') return prisma;
-  if ((prisma as any).__sqlAttached) return prisma;
+  if ((prisma as any).__sqlAttached) {
+    // Re-attaching the same shared mock in beforeEach means a
+    // fresh test: reset the in-memory DB so rows written by an
+    // earlier test cannot leak into this one.
+    (prisma as any).__sqlClear?.();
+    return prisma;
+  }
   const database = makeSqlDatabase(prisma);
   Object.assign(prisma as any, {
     withTenant: database.withTenant,
@@ -1103,6 +1219,7 @@ export function attachSqlFake<T extends object>(prisma: T): T {
     readTenantPipelined: database.readTenantPipelined,
     __sqlCalls: database.__calls,
     __sqlStore: database.__store,
+    __sqlClear: database.__clear,
     __sqlAttached: true,
   });
   return prisma;
