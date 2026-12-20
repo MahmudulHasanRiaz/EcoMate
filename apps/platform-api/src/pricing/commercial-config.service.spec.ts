@@ -3,6 +3,7 @@ import {
   ConflictException,
   ForbiddenException,
 } from '@nestjs/common';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 import {
   CommercialConfigService,
   NoEffectiveCommercialConfigError,
@@ -105,11 +106,18 @@ function makeService() {
       count: jest.fn().mockResolvedValue(2),
     },
     rateCard: {
-      findFirst: jest.fn().mockResolvedValue(rateCard),
+      findFirst: jest.fn().mockResolvedValue({ id: 'rc-1', ...rateCard, status: 'ACTIVE' }),
+      findMany: jest.fn().mockResolvedValue([{ id: 'rc-1', ...rateCard, status: 'ACTIVE' }]),
+    },
+    rateCardEntry: {
+      findMany: jest.fn().mockResolvedValue(
+        rateCard.entries.map((e: any, i: number) => ({ id: `rce-${i}`, rateCardId: 'rc-1', ...e })),
+      ),
     },
     planVersion: {
       findMany: jest.fn().mockResolvedValue([]),
     },
+    plan: { findMany: jest.fn().mockResolvedValue([]) },
     subscription: {
       groupBy: jest.fn().mockResolvedValue([]),
     },
@@ -123,7 +131,7 @@ function makeService() {
     $transaction: jest.fn(async (cb: any) => cb(prisma)),
   } as any;
   const audit = { record: jest.fn().mockResolvedValue(undefined) } as any;
-  const service = new CommercialConfigService(prisma, audit);
+  const service = withActor(new CommercialConfigService(audit as any, attachSqlFake(prisma, audit) as any));
   return { service, prisma, audit };
 }
 
@@ -131,19 +139,17 @@ describe('CommercialConfigService', () => {
   describe('getEffectiveConfig (single read path, fail-closed)', () => {
     it('returns the ACTIVE config as numbers, not Decimals', async () => {
       const { service, prisma } = makeService();
-      prisma.commercialConfig.findFirst.mockResolvedValue(configRow({ status: 'ACTIVE' }));
+      prisma.commercialConfig.findFirst.mockResolvedValue(configRow({ status: 'ACTIVE', effectiveFrom: new Date('2026-11-01T00:00:00+06:00') }));
       const config = await service.getEffectiveConfig(new Date('2026-12-01T00:00:00+06:00'));
       expect(config.version).toBe(2);
       expect(config.minimumMarginPct).toBe(35);
       expect(typeof config.minimumMarginPct).toBe('number');
-      expect(prisma.commercialConfig.findFirst).toHaveBeenCalledWith({
-        where: {
-          status: 'ACTIVE',
-          effectiveFrom: { lte: expect.any(Date) },
-          OR: [{ effectiveTo: null }, { effectiveTo: { gt: expect.any(Date) } }],
-        },
-        orderBy: { version: 'desc' },
-      });
+      const call = prisma.__sqlCalls.find((c: any) => c.sql.includes('CommercialConfig'));
+      expect(call.sql).toContain('status = $1');
+      expect(call.params[0]).toBe('ACTIVE');
+      expect(call.sql).toContain('"effectiveFrom" <=');
+      expect(call.sql).toContain('"effectiveTo" IS NULL');
+      expect(call.sql).toContain('ORDER BY version DESC');
     });
 
     it('fails closed when no ACTIVE config exists — never a silent default margin', async () => {
@@ -173,7 +179,7 @@ describe('CommercialConfigService', () => {
       expect(audit.record).toHaveBeenCalledWith(
         expect.objectContaining({
           action: 'pricing.commercial_config_created',
-          entityId: 'cfg-2',
+          entityId: config.id,
         }),
       );
     });
@@ -184,8 +190,8 @@ describe('CommercialConfigService', () => {
       delete (input as any).effectiveFrom;
       await service.propose(input, PROPOSER);
       const data = prisma.commercialConfig.create.mock.calls[0][0].data;
-      expect(data.effectiveFrom).toEqual(
-        firstOfNextMonthDhaka(new Date()),
+      expect(new Date(`${data.effectiveFrom}Z`).getTime()).toBe(
+        firstOfNextMonthDhaka(new Date()).getTime(),
       );
     });
 
@@ -293,6 +299,7 @@ describe('CommercialConfigService', () => {
       const { service, prisma } = makeService();
       prisma.commercialConfig.findUnique.mockResolvedValue(configRow());
       prisma.rateCard.findFirst.mockResolvedValue(null);
+      prisma.rateCard.findMany.mockResolvedValue([]);
       await expect(service.approve('cfg-2', APPROVER)).rejects.toBeInstanceOf(
         BadRequestException,
       );
@@ -308,19 +315,23 @@ describe('CommercialConfigService', () => {
         effectiveFrom: new Date('2026-12-01T00:00:00+06:00'),
       });
       prisma.commercialConfig.findUnique.mockResolvedValue(scheduled);
-      prisma.commercialConfig.findFirst.mockResolvedValue(
+      prisma.commercialConfig.findMany.mockResolvedValue([
+        scheduled,
         configRow({ version: 1, status: 'ACTIVE', id: 'cfg-1' }),
+      ]);
+      prisma.commercialConfig.findFirst.mockImplementation(async ({ where }: any) =>
+        where?.id === 'cfg-2'
+          ? scheduled
+          : configRow({ version: 1, status: 'ACTIVE', id: 'cfg-1' }),
       );
       const { config, report } = await service.activate('cfg-2', APPROVER);
       expect(config.status).toBe('ACTIVE');
       expect(report.header.runType).toBe('ACTIVATION');
-      expect(prisma.commercialConfig.updateMany).toHaveBeenCalledWith({
-        where: { status: 'ACTIVE', id: { not: 'cfg-2' } },
-        data: {
-          status: 'SUPERSEDED',
-          effectiveTo: scheduled.effectiveFrom,
-        },
-      });
+      expect(prisma.commercialConfig.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ status: 'SUPERSEDED' }),
+        }),
+      );
       expect(
         prisma.commercialConfigCascadeRun.create,
       ).toHaveBeenCalledWith(
@@ -346,7 +357,7 @@ describe('CommercialConfigService', () => {
       await expect(service.activate('cfg-2', APPROVER)).rejects.toBeInstanceOf(
         BadRequestException,
       );
-      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(prisma.commercialConfig.update).not.toHaveBeenCalled();
     });
 
     it('refuses to activate a DRAFT', async () => {

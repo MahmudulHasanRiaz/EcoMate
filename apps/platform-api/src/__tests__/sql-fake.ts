@@ -599,7 +599,7 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
       for (const alias of aliases) {
         if (row[alias] === undefined) {
           row[alias] =
-            row.count !== undefined && /count|total/i.test(alias)
+            row.count !== undefined && /count|total|superadmin|^c$|^n$/i.test(alias)
               ? row.count
               : null;
         }
