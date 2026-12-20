@@ -256,11 +256,17 @@ export function makeSqlDatabase(prisma: any): any {
       if (/(amount|total|price|cost|balance|due|paid|fee|rate|value|salary|wage|charge|discount|tax|subtotal|revenue|spend|budget|credit|debit|payable|receivable|commission|bonus|allowance|deduction|gross|net)/i.test(col))
         row[col] = '0';
       else if (/(At|Date|_at|_date)$/.test(col) || /date/i.test(col))
-        row[col] = new RegExp(`"${col}"[^,]*::text`).test(sql)
-          ? new Date().toISOString()
-          : new Date();
+        // Only audit timestamps default to now; trashedAt/deletedAt/
+        // deliveredAt etc. are nullable and must stay null.
+        row[col] = /^(createdAt|updatedAt)$/.test(col)
+          ? new RegExp(`"${col}"[^,]*::text`).test(sql)
+            ? new Date().toISOString()
+            : new Date()
+          : null;
       else if (/(count|qty|quantity|stock|seq|sortOrder|version|days|minutes|hours|percent|ratio|score|rating|attempts|retries|number|level|priority|weight|age|year|month|day)$/i.test(col))
         row[col] = col === 'seq' ? 1 : 0;
+      else if (/^is(Active|Enabled|Visible|Published|Available)$/.test(col))
+        row[col] = true;
       else if (/^(is|can|should)[A-Z]/.test(col) || /(enabled|active|visible|published|deleted|verified|approved|paidFlag)$/i.test(col))
         row[col] = false;
       else row[col] = null;
@@ -281,8 +287,11 @@ export function makeSqlDatabase(prisma: any): any {
   // boundary instead of seeing zero Prisma calls.
   function recordRead(table: string, sql: string, params: unknown[]): void {
     const name = delegateName(table);
+    const limitParam = sql.match(/\bLIMIT\s+\$(\d+)/i);
     const single =
-      /\bLIMIT\s+1\b/i.test(sql) || /"?id"?\s*=\s*\$\d+/.test(sql);
+      (/\bLIMIT\s+1\b/i.test(sql) || /(?<![A-Za-z0-9_])"?id"?\s*=\s*\$\d+/.test(sql)) &&
+      !/\bOFFSET\b/i.test(sql) &&
+      !(limitParam && Number(params[Number(limitParam[1]) - 1]) > 1);
     const method = /\bGROUP BY\b/i.test(sql)
       ? 'groupBy'
       : /\bcount\s*\(/i.test(sql) && !/\b(sum|avg|min|max)\s*\(/i.test(sql)
@@ -295,7 +304,19 @@ export function makeSqlDatabase(prisma: any): any {
     for (const src of [prisma?.[name], txDelegates?.[name]]) {
       const fn = src?.[method];
       if (fn && fn.mock) {
-        fn.mock.calls.push([{ where: whereObject(sql, params) }]);
+        const args: Row = { where: whereObject(sql, params) };
+        const limitP = sql.match(/\bLIMIT\s+\$(\d+)/i);
+        const offsetP = sql.match(/\bOFFSET\s+\$(\d+)/i);
+        const limitL = sql.match(/\bLIMIT\s+(\d+)\b/i);
+        const offsetL = sql.match(/\bOFFSET\s+(\d+)\b/i);
+        if (method === 'findMany') {
+          if (limitP) args.take = params[Number(limitP[1]) - 1];
+          else if (limitL) args.take = Number(limitL[1]);
+          if (offsetP) args.skip = params[Number(offsetP[1]) - 1];
+          else if (offsetL) args.skip = Number(offsetL[1]);
+          else if (args.take !== undefined) args.skip = 0;
+        }
+        fn.mock.calls.push([args]);
         fn.mock.results?.push({ type: 'return', value: undefined });
         return;
       }
@@ -310,13 +331,15 @@ export function makeSqlDatabase(prisma: any): any {
     if (!readSources(table).length) return undefined;
     const where = whereObject(sql, params);
     const single =
-      /\bLIMIT\s+1\b/i.test(sql) || /"?id"?\s*=\s*\$\d+/.test(sql) ||
+      /\bLIMIT\s+1\b/i.test(sql) || /(?<![A-Za-z0-9_])"?id"?\s*=\s*\$\d+/.test(sql) ||
       /\bLIMIT\s+\$\d+/.test(sql);
     const methods = single
       ? ['findFirst', 'findUnique', 'findFirstOrThrow', 'findUniqueOrThrow', 'findMany']
       : ['findMany', 'findFirst', 'findUnique', 'findFirstOrThrow', 'findUniqueOrThrow'];
     for (const method of methods) {
       const { found, value } = await readDelegate(table, method, { where });
+      if (process.env.SQL_FAKE_DEBUG)
+        console.log('[sql-fake:fixture]', table, 'single=' + single, method, found, Array.isArray(value) ? value.length : typeof value, JSON.stringify(where));
       if (!found) continue;
       if (value === null) {
         if (single && method === 'findMany') continue;
@@ -350,6 +373,12 @@ export function makeSqlDatabase(prisma: any): any {
     while ((m = anyRe.exec(wherePart))) {
       const col = m[1] === 'tenant_id' ? 'tenantId' : m[1];
       if (col !== 'tenantId') where[col] = { in: params[Number(m[2]) - 1] };
+    }
+    const litRe = /\"?([A-Za-z_][A-Za-z0-9_]*)\"?\s*(=|<>)\s*'([^']*)'/g;
+    while ((m = litRe.exec(wherePart))) {
+      const col = m[1] === 'tenant_id' ? 'tenantId' : m[1];
+      if (col === 'tenantId' || where[col] !== undefined) continue;
+      where[col] = m[2] === '<>' ? { not: m[3] } : m[3];
     }
     const inRe = /\"?([A-Za-z_][A-Za-z0-9_]*)\"?\s+IN\s*\(([^)]*)\)/gi;
     while ((m = inRe.exec(wherePart))) {
@@ -408,8 +437,19 @@ export function makeSqlDatabase(prisma: any): any {
       (x) => x[1],
     );
 
-    // Aggregate / count / groupBy shapes.
-    if (/\b(count|sum|avg|min|max)\s*\(/i.test(sql) && !/\bGROUP BY\b/i.test(sql)) {
+    // Aggregate / count / groupBy shapes. A row SELECT that merely
+    // contains a count subquery / window is NOT an aggregate query:
+    // aggregate only when (nearly) every select item is an aggregate.
+    const selectItems = (sql.match(/\bSELECT\b([\s\S]*?)\bFROM\b/i)?.[1] ?? '')
+      .split(/,(?![^()]*\))/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const aggItems = selectItems.filter((s) =>
+      /\b(count|sum|avg|min|max)\s*\(/i.test(s),
+    );
+    const isAggregate =
+      aggItems.length > 0 && aggItems.length >= selectItems.length - 1;
+    if (isAggregate && !/\bGROUP BY\b/i.test(sql)) {
       const row: Row = {};
       let handled = false;
       {
@@ -756,17 +796,22 @@ export function makeSqlDatabase(prisma: any): any {
       return Array.isArray(rows) ? rows : [];
     }
     const head = sql.trimStart().slice(0, 12).toUpperCase();
+    const dbg = (rows: Row[]) => {
+      if (process.env.SQL_FAKE_DEBUG)
+        console.log('[sql-fake:rows]', rows.length, JSON.stringify(rows[0] ?? null)?.slice(0, 400));
+      return rows;
+    };
     if (head.startsWith('WITH')) {
-      if (/\bINSERT\s+INTO\b/i.test(sql)) return insert(sql, params);
+      if (/\bINSERT\s+INTO\b/i.test(sql)) return dbg(await insert(sql, params));
       if (/\bUPDATE\s+\"?[A-Za-z_]/i.test(sql) && !/\bSELECT\b[\s\S]*\bUPDATE\b/i.test(sql.slice(0, sql.search(/\bUPDATE\b/i))))
-        return update(sql, params);
-      if (/\bDELETE\s+FROM\b/i.test(sql)) return remove(sql, params);
-      return select(sql, params);
+        return dbg(await update(sql, params));
+      if (/\bDELETE\s+FROM\b/i.test(sql)) return dbg(await remove(sql, params));
+      return dbg(await select(sql, params));
     }
-    if (head.startsWith('SELECT')) return select(sql, params);
-    if (head.startsWith('INSERT')) return insert(sql, params);
-    if (head.startsWith('UPDATE')) return update(sql, params);
-    if (head.startsWith('DELETE')) return remove(sql, params);
+    if (head.startsWith('SELECT')) return dbg(await select(sql, params));
+    if (head.startsWith('INSERT')) return dbg(await insert(sql, params));
+    if (head.startsWith('UPDATE')) return dbg(await update(sql, params));
+    if (head.startsWith('DELETE')) return dbg(await remove(sql, params));
     return [];
   }
 
