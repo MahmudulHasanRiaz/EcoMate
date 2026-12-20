@@ -36,6 +36,8 @@ image build — all three retire in the same DEC-26 change.
 | `scripts/seed-rehearsal-fixtures.ts` | 368 | 0 delegate (raw `pg`) | rehearsal DB only | archive-delete |
 | `scripts/verify-rehearsal.ts` | 384 | 0 delegate (raw `pg`+HTTP) | rehearsal only | archive-delete |
 | `scripts/lib/clients.ts` | 58 | 0 (3 Prisma constructors: tenant `@prisma/client`, platform generated, auth generated) | all three | archive-delete |
+| `scripts/lib/pg-delegate-client.ts` | - | 0 (pg delegate engine, Prisma removal) | all three | archive-delete |
+| `scripts/lib/pg-delegate-metadata.ts` | - | 0 (generated metadata) | all three | archive-delete |
 | `scripts/lib/migration-common.ts` | 430 | 0 pure | none | archive-delete |
 | `scripts/lib/phone-conflict.ts` | 272 | 0 pure | none | archive-delete |
 | `scripts/lib/phone-merge.ts` | 246 | 0 pure | none | archive-delete |

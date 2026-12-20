@@ -41,7 +41,7 @@ test('retire manifest: exact file set + sha256 of current bytes', () => {
   ].sort();
   const manifest = manifestEntries();
   assert.deepEqual([...manifest.keys()].sort(), expected);
-  assert.equal(manifest.size, 15);
+  assert.equal(manifest.size, 17);
   for (const [file, hash] of manifest) {
     const actual = createHash('sha256')
       .update(readFileSync(join(ROOT, file)))
