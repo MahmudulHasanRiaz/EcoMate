@@ -454,6 +454,11 @@
       "name": "RUN_SEED"
     },
     {
+      "default": "prisma",
+      "label": "Migration runner on boot: prisma (default) | db-migrate (SQL runner, staging soak first)",
+      "name": "ECOMATE_MIGRATE_RUNNER"
+    },
+    {
       "default": "false",
       "label": "Seed dummy data on first deploy? (true/false)",
       "name": "SEED_DUMMY_DATA"

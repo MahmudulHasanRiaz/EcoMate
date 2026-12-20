@@ -81,6 +81,12 @@ RUN node --input-type=module -e "for (const m of ['@ecomate/shared-types', '@fas
 # the compiled dist (2026-12-18 ask 404 after allowlist deploy —
 # a stale/missing controller must fail the build, not production).
 RUN grep -q "EDGE_TLS_ASK_ALLOW_HOSTS" dist/src/domains/tls-ask.controller.js && grep -q "reason=no-match" dist/src/domains/tls-ask.controller.js && echo "tls-ask allowlist present in dist"
+# db-migrate SQL migration runner (Prisma removal STEP 3): startup.sh runs
+# `node db-migrate/migrate.mjs up` when ECOMATE_MIGRATE_RUNNER=db-migrate.
+# It resolves `pg` from /app/node_modules. Syntax gate so a broken runner
+# fails the image build, not the boot.
+COPY packages/db-migrate ./db-migrate
+RUN node --check db-migrate/migrate.mjs && echo 'db-migrate runner ok'
 COPY apps/platform-api/startup.sh ./startup.sh
 RUN mkdir -p /app/data/tenant-exports /app/data/media && \
     chown -R nestjs:nodejs /app/data && \

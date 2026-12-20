@@ -36,8 +36,25 @@ if ! psql "$ADMIN_URL" -tAc "SELECT 1 FROM pg_database WHERE datname = '${PLATFO
   psql "$ADMIN_URL" -c "CREATE DATABASE \"${PLATFORM_DB}\""
 fi
 
-echo "[Startup] Applying platform migrations..."
-npx prisma migrate deploy 2>&1
+# Migration runner selection (Prisma removal STEP 3, packages/db-migrate).
+# Default `prisma` = unchanged behaviour. ECOMATE_MIGRATE_RUNNER=db-migrate
+# selects the pg-only SQL runner, which adopts _prisma_migrations history
+# on first run. Rollback = set it back to `prisma` and redeploy. See
+# packages/db-migrate/README.md (soak contract).
+case "${ECOMATE_MIGRATE_RUNNER:-prisma}" in
+  db-migrate)
+    echo "[Startup] Applying platform migrations with db-migrate (pg SQL runner)..."
+    node db-migrate/migrate.mjs up --app platform-api
+    ;;
+  prisma)
+    echo "[Startup] Applying platform migrations..."
+    npx prisma migrate deploy 2>&1
+    ;;
+  *)
+    echo "[Startup] ERROR: ECOMATE_MIGRATE_RUNNER must be 'prisma' or 'db-migrate' (got '${ECOMATE_MIGRATE_RUNNER}')"
+    exit 1
+    ;;
+esac
 echo "[Startup] Migrations applied successfully"
 
 # The seed is idempotent (upserts), so an accidental re-run is safe — but

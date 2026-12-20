@@ -196,6 +196,12 @@ RUN ffmpeg -hide_banner -encoders 2>/dev/null | grep -q ' aac ' && \
     ffmpeg -nostdin -hide_banner -loglevel error -f lavfi -i sine=frequency=440:duration=1 -ac 1 -c:a aac -b:a 32k -f mp4 -y /tmp/voice-gate.m4a && \
     test -s /tmp/voice-gate.m4a && rm /tmp/voice-gate.m4a && \
     echo 'ffmpeg voice-transcode gate ok'
+# db-migrate SQL migration runner (Prisma removal STEP 3): startup.sh runs
+# `node db-migrate/migrate.mjs up` when ECOMATE_MIGRATE_RUNNER=db-migrate.
+# It resolves `pg` from /app/node_modules. Syntax gate so a broken runner
+# fails the image build, not the boot.
+COPY packages/db-migrate ./db-migrate
+RUN node --check db-migrate/migrate.mjs && echo 'db-migrate runner ok'
 COPY apps/backend/startup.sh ./startup.sh
 COPY apps/backend/scripts/resolve-failed-migrations.sh ./resolve-failed-migrations.sh
 COPY apps/backend/scripts/reconcile-hr-base.sql ./reconcile-hr-base.sql

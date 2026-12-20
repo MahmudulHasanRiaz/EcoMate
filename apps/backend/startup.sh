@@ -39,12 +39,29 @@ if [ -f "$APP_KEYS_DIR/encryption.key" ]; then
   chmod 600 "$APP_KEYS_DIR/encryption.key"
 fi
 
-echo "[Startup] Resolving failed migrations (self-heal before migrate deploy)..."
-# Reads the same DATABASE_URL env the migrate step uses. A failed migration row
-# would otherwise block `migrate deploy` (P3009) on every redeploy until fixed by
-# hand; this resolves known ones safely and aborts on unknowns.
-./resolve-failed-migrations.sh
-npx prisma migrate deploy 2>&1
+# Migration runner selection (Prisma removal STEP 3, packages/db-migrate).
+# Default `prisma` = unchanged behaviour (self-heal + prisma migrate deploy).
+# ECOMATE_MIGRATE_RUNNER=db-migrate selects the pg-only SQL runner, which
+# adopts _prisma_migrations history on first run. Rollback = set it back to
+# `prisma` and redeploy. See packages/db-migrate/README.md (soak contract).
+case "${ECOMATE_MIGRATE_RUNNER:-prisma}" in
+  db-migrate)
+    echo "[Startup] Applying migrations with db-migrate (pg SQL runner)..."
+    node db-migrate/migrate.mjs up --app backend
+    ;;
+  prisma)
+    echo "[Startup] Resolving failed migrations (self-heal before migrate deploy)..."
+    # Reads the same DATABASE_URL env the migrate step uses. A failed migration row
+    # would otherwise block `migrate deploy` (P3009) on every redeploy until fixed by
+    # hand; this resolves known ones safely and aborts on unknowns.
+    ./resolve-failed-migrations.sh
+    npx prisma migrate deploy 2>&1
+    ;;
+  *)
+    echo "[Startup] ERROR: ECOMATE_MIGRATE_RUNNER must be 'prisma' or 'db-migrate' (got '${ECOMATE_MIGRATE_RUNNER}')"
+    exit 1
+    ;;
+esac
 echo "[Startup] Migrations applied successfully"
 
 # Tenant runtime role (SaaS): the app must NOT run as the superuser —
