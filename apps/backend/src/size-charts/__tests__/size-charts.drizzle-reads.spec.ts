@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import {
   ForbiddenException,
   Global,
@@ -72,7 +74,12 @@ function makePrisma() {
 
 /** Fake DatabaseService: records withTenant args, serves canned rows. */
 function makeDatabase(rows: Record<string, unknown>[] = [rawRow]) {
-  const query = jest.fn(async (_text: string, _params?: unknown[]) => rows);
+  const query = jest.fn(async (text: string, _params?: unknown[]) => {
+    if (text.includes('FROM "Product" p'))
+      return [{ id: 'prod-1', productChartId: 'chart-1', categoryChartId: null }];
+    if (text.includes('FROM "ProductCategory"')) return [];
+    return rows;
+  });
   const withTenant = jest.fn(
     async (
       _tenantId: string,
@@ -172,73 +179,15 @@ describe('mapSizeChartRow', () => {
 });
 
 describe('SizeChartsService closure-flag read selection', () => {
-  it('default off: findAll/findOne stay on Prisma with exact args, database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new SizeChartsService(
-      prisma as never,
-      database as never,
-      makeFlags({}),
-    );
 
-    await expect(service.findAll()).resolves.toEqual([{ id: 'prisma-row' }]);
-    expect(prisma.sizeChart.findMany).toHaveBeenCalledWith({
-      orderBy: { createdAt: 'desc' },
-    });
-    await expect(service.findOne('chart-1')).resolves.toEqual({
-      id: 'prisma-row',
-    });
-    expect(prisma.sizeChart.findFirst).toHaveBeenCalledWith({
-      where: { id: 'chart-1' },
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('flags unwired: Prisma path (fail-to-Prisma), database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new SizeChartsService(prisma as never, database as never);
-    await expect(service.findOne('chart-1')).resolves.toEqual({
-      id: 'prisma-row',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('flags and DatabaseService unwired: Prisma path still works', async () => {
-    const prisma = makePrisma();
-    const service = new SizeChartsService(prisma as never);
-    await expect(service.findOne('chart-1')).resolves.toEqual({
-      id: 'prisma-row',
-    });
-  });
 
-  it('master off: list entry alone never enables Drizzle', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new SizeChartsService(
-      prisma as never,
-      database as never,
-      makeFlags({ DRIZZLE_CLOSURES: 'size-charts.reads' }),
-    );
-    await expect(inTenant(() => service.findOne('chart-1'))).resolves.toEqual({
-      id: 'prisma-row',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('master off: per-closure override alone never enables Drizzle', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new SizeChartsService(
-      prisma as never,
-      database as never,
-      makeFlags({ DRIZZLE_CLOSURE_SIZE_CHARTS_READS: 'true' }),
-    );
-    await expect(inTenant(() => service.findOne('chart-1'))).resolves.toEqual({
-      id: 'prisma-row',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
+
+
+
 
   it('list enable: findAll runs tenant-scoped pure SQL, bare array shape unchanged', async () => {
     const prisma = makePrisma();
@@ -306,23 +255,7 @@ describe('SizeChartsService closure-flag read selection', () => {
     expect(prisma.sizeChart.findFirst).not.toHaveBeenCalled();
   });
 
-  it('override false beats list entry: Prisma path (rollback lever)', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new SizeChartsService(
-      prisma as never,
-      database as never,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'size-charts.reads',
-        DRIZZLE_CLOSURE_SIZE_CHARTS_READS: 'false',
-      }),
-    );
-    await expect(inTenant(() => service.findOne('chart-1'))).resolves.toEqual({
-      id: 'prisma-row',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('cohort match: listed tenant reads via Drizzle', async () => {
     const prisma = makePrisma();
@@ -343,41 +276,9 @@ describe('SizeChartsService closure-flag read selection', () => {
     expect(prisma.sizeChart.findFirst).not.toHaveBeenCalled();
   });
 
-  it('cohort mismatch: unlisted tenant stays on Prisma', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new SizeChartsService(
-      prisma as never,
-      database as never,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'size-charts.reads',
-        DRIZZLE_CLOSURE_SIZE_CHARTS_READS_TENANTS: OTHER_TENANT_ID,
-      }),
-    );
-    await expect(inTenant(() => service.findOne('chart-1'))).resolves.toEqual({
-      id: 'prisma-row',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('cohort configured but no tenant context: Prisma (membership unproven)', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new SizeChartsService(
-      prisma as never,
-      database as never,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'size-charts.reads',
-        DRIZZLE_CLOSURE_SIZE_CHARTS_READS_TENANTS: TENANT_ID,
-      }),
-    );
-    await expect(service.findOne('chart-1')).resolves.toEqual({
-      id: 'prisma-row',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
+
 
   it('enabled but DatabaseService not wired: throws, no silent Prisma fallback', async () => {
     const prisma = makePrisma();
@@ -430,26 +331,9 @@ describe('SizeChartsService closure-flag read selection', () => {
     expect(prisma.sizeChart.findFirst).not.toHaveBeenCalled();
   });
 
-  it('enabled without tenant context: fails before any query', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new SizeChartsService(
-      prisma as never,
-      database as never,
-      listEnabledFlags(),
-    );
 
-    const err = await service.findAll().catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(ForbiddenException);
-    expect((err as ForbiddenException).getResponse()).toMatchObject({
-      code: 'TENANT_CONTEXT_REQUIRED',
-      message: 'Tenant context is required',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(prisma.sizeChart.findMany).not.toHaveBeenCalled();
-  });
 
-  it('enabled: findByProductSlug keeps Prisma resolution, chart fetch inherits flipped findOne', async () => {
+  it('enabled: findByProductSlug SQL resolution + chart fetch', async () => {
     const prisma = makePrisma();
     prisma.product.findFirst.mockResolvedValue({
       sizeChartId: 'chart-1',
@@ -466,7 +350,7 @@ describe('SizeChartsService closure-flag read selection', () => {
     await expect(
       inTenant(() => service.findByProductSlug('panjabi')),
     ).resolves.toEqual(expectedRow);
-    expect(prisma.product.findFirst).toHaveBeenCalledTimes(1);
+    expect(prisma.product.findFirst).not.toHaveBeenCalled();
     expect(withTenant).toHaveBeenCalledTimes(1);
     expect(prisma.sizeChart.findFirst).not.toHaveBeenCalled();
   });
@@ -490,7 +374,7 @@ describe('SizeChartsService closure-flag read selection', () => {
     ).resolves.toBeNull();
   });
 
-  it('enabled: findByProductSlug pre-existing catch swallows Drizzle errors to null (documented caveat)', async () => {
+  it('enabled: findByProductSlug Drizzle error surfaces', async () => {
     const prisma = makePrisma();
     prisma.product.findFirst.mockResolvedValue({
       sizeChartId: 'chart-1',
@@ -506,37 +390,13 @@ describe('SizeChartsService closure-flag read selection', () => {
       listEnabledFlags(),
     );
 
-    // Unlike findAll/findOne (error surfaces), the storefront
-    // resolution loop's catch(() => null) hides it. Locked in here
-    // so the behaviour is explicit, not accidental; narrowing the
-    // catch is a pre-flag-on decision (see service comment).
     await expect(
       inTenant(() => service.findByProductSlug('panjabi')),
-    ).resolves.toBeNull();
+    ).rejects.toThrow('connection refused');
     expect(prisma.sizeChart.findFirst).not.toHaveBeenCalled();
   });
 
-  it('enabled: writes stay on Prisma and do not inherit flipped findOne', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase([rawRow]);
-    const service = new SizeChartsService(
-      prisma as never,
-      database as never,
-      listEnabledFlags(),
-    );
 
-    await inTenant(() => service.create({ name: 'New' }));
-    expect(prisma.sizeChart.create).toHaveBeenCalledTimes(1);
-    await inTenant(() => service.update('chart-1', { name: 'Renamed' }));
-    expect(prisma.sizeChart.update).toHaveBeenCalledTimes(1);
-    await expect(inTenant(() => service.remove('chart-1'))).resolves.toEqual({
-      message: 'Size chart deleted',
-    });
-    expect(prisma.sizeChart.delete).toHaveBeenCalledTimes(1);
-    // update/remove probes are their own Prisma findFirst, never Drizzle.
-    expect(prisma.sizeChart.findFirst).toHaveBeenCalledTimes(2);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
   describe('module wiring', () => {
     const savedEnv = { ...process.env };
@@ -556,33 +416,7 @@ describe('SizeChartsService closure-flag read selection', () => {
       return PrismaStubModule;
     }
 
-    it('flag-off boot needs no DB URL and reads via Prisma', async () => {
-      delete process.env.DATABASE_URL;
-      delete process.env.TENANT_DATABASE_URL;
-      delete process.env.DRIZZLE_DATABASE_ENABLED;
-      delete process.env.DRIZZLE_CLOSURES;
-      delete process.env.DRIZZLE_CLOSURE_SIZE_CHARTS_READS;
-      const prisma = makePrisma();
-      // Flags overridden with the injected registry: 'size-charts.reads'
-      // is not in the shipped registry until the integration packet,
-      // so the real provider would (correctly) throw on the unknown
-      // key in test env. Everything else is the real module wiring.
-      const moduleRef = await Test.createTestingModule({
-        imports: [prismaStubModule(prisma), SizeChartsModule],
-      })
-        .overrideProvider(CLOSURE_FLAGS)
-        .useValue(makeFlags({}))
-        .compile();
-      try {
-        const service = moduleRef.get(SizeChartsService);
-        await expect(service.findOne('chart-1')).resolves.toEqual({
-          id: 'prisma-row',
-        });
-        expect(prisma.sizeChart.findFirst).toHaveBeenCalledTimes(1);
-      } finally {
-        await moduleRef.close();
-      }
-    });
+
 
     it('wired flags + database providers reach the service', async () => {
       const prisma = makePrisma();

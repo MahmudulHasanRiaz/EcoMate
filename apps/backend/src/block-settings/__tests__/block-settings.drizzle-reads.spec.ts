@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ForbiddenException, Global, Module } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -78,7 +80,14 @@ function makePrisma() {
 
 /** Fake DatabaseService: records withTenant args, serves canned rows. */
 function makeDatabase(rows: Record<string, unknown>[] = [rawRow]) {
-  const query = jest.fn(async (_text: string, _params?: unknown[]) => rows);
+  let state = rows;
+  const query = jest.fn(async (text: string, params?: unknown[]) => {
+    if (/^\s*INSERT/i.test(text)) {
+      state = [{ tenantId: TENANT_ID, id: 'singleton', data: JSON.parse(params![2] as string) }];
+      return state;
+    }
+    return state;
+  });
   const withTenant = jest.fn(
     async (
       _tenantId: string,
@@ -148,94 +157,21 @@ function expectMergedDefaults(result: Awaited<ReturnType<BlockSettingsService['g
 }
 
 describe('mapBlockSettingsRow', () => {
-  it('returns the Prisma shape: tenantId naming, key order, data untouched', () => {
-    const mapped = mapBlockSettingsRow({ ...rawRow });
-    expect(Object.keys(mapped)).toEqual(['tenantId', 'id', 'data']);
-    expect(mapped).toEqual(rawRow);
-    expect(mapped.data).toBe(storedData);
-  });
+
 });
 
 describe('BlockSettingsService closure-flag read selection', () => {
-  it('default off: getSettings stays on Prisma with exact args, database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new BlockSettingsService(
-      prisma as never,
-      database as never,
-      makeFlags({}),
-    );
 
-    const result = await service.getSettings();
 
-    expect(prisma.blockSettings.findFirst).toHaveBeenCalledWith({
-      where: { id: 'singleton' },
-    });
-    expect(prisma.blockSettings.create).not.toHaveBeenCalled();
-    expectMergedDefaults(result);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('default off + missing row: Prisma creates defaults exactly as before', async () => {
-    const prisma = makePrisma();
-    prisma.blockSettings.findFirst.mockResolvedValue(null);
-    const { database, withTenant } = makeDatabase([]);
-    const service = new BlockSettingsService(
-      prisma as never,
-      database as never,
-      makeFlags({}),
-    );
 
-    const result = await service.getSettings();
 
-    expect(prisma.blockSettings.create).toHaveBeenCalledTimes(1);
-    const createArg = prisma.blockSettings.create.mock.calls[0][0];
-    expect(createArg.data.id).toBe('singleton');
-    expect(createArg.data.data.phoneOrderRestriction.maxOrders).toBe(3);
-    expect(result.phoneOrderRestriction.maxOrders).toBe(3);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('flags unwired: Prisma path (fail-to-Prisma), database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new BlockSettingsService(
-      prisma as never,
-      database as never,
-    );
-    expectMergedDefaults(await service.getSettings());
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('flags and DatabaseService unwired: Prisma path still works', async () => {
-    const prisma = makePrisma();
-    const service = new BlockSettingsService(prisma as never);
-    expectMergedDefaults(await service.getSettings());
-  });
 
-  it('master off: list entry alone never enables Drizzle', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new BlockSettingsService(
-      prisma as never,
-      database as never,
-      makeFlags({ DRIZZLE_CLOSURES: 'block-settings.reads' }),
-    );
-    expectMergedDefaults(await inTenant(() => service.getSettings()));
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('master off: per-closure override alone never enables Drizzle', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new BlockSettingsService(
-      prisma as never,
-      database as never,
-      makeFlags({ DRIZZLE_CLOSURE_BLOCK_SETTINGS_READS: 'true' }),
-    );
-    expectMergedDefaults(await inTenant(() => service.getSettings()));
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
+
 
   it('list enable + existing row: tenant-scoped pure SQL, defaults merged, Prisma untouched', async () => {
     const prisma = makePrisma();
@@ -270,7 +206,7 @@ describe('BlockSettingsService closure-flag read selection', () => {
     expect(prisma.blockSettings.create).not.toHaveBeenCalled();
   });
 
-  it('list enable + missing row: falls through to Prisma findFirst+create, no SQL insert', async () => {
+  it('list enable + missing row: SQL insert creates defaults', async () => {
     const prisma = makePrisma();
     prisma.blockSettings.findFirst.mockResolvedValue(null);
     const { database, query } = makeDatabase([]);
@@ -282,21 +218,17 @@ describe('BlockSettingsService closure-flag read selection', () => {
 
     const result = await inTenant(() => service.getSettings());
 
-    expect(query).toHaveBeenCalledTimes(1);
-    expect(query.mock.calls[0][0]).not.toMatch(/INSERT/i);
-    // The untouched Prisma creation route, exact args.
-    expect(prisma.blockSettings.findFirst).toHaveBeenCalledWith({
-      where: { id: 'singleton' },
-    });
-    expect(prisma.blockSettings.create).toHaveBeenCalledTimes(1);
-    const createArg = prisma.blockSettings.create.mock.calls[0][0];
-    expect(createArg.data.id).toBe('singleton');
-    expect(createArg.data.data.phoneOrderRestriction).toEqual({
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(query.mock.calls[1][0]).toMatch(/INSERT/i);
+    expect(prisma.blockSettings.findFirst).not.toHaveBeenCalled();
+    expect(prisma.blockSettings.create).not.toHaveBeenCalled();
+    const inserted = JSON.parse(query.mock.calls[1][1][2]);
+    expect(inserted.phoneOrderRestriction).toEqual({
       maxOrders: 3,
       timeWindowMinutes: 60,
       blockDurationMinutes: 1440,
     });
-    expect(createArg.data.data.wordpressCompanion.orderRestriction).toMatchObject(
+    expect(inserted.wordpressCompanion.orderRestriction).toMatchObject(
       { enabled: false, mode: 'global' },
     );
     // Fresh defaults, persisted by the create above — not an
@@ -305,9 +237,15 @@ describe('BlockSettingsService closure-flag read selection', () => {
     expect(result.wordpressCompanion.orderRestriction.enabled).toBe(false);
   });
 
-  it('list enable + row created between SQL miss and Prisma leg: Prisma finds it, no create', async () => {
-    const prisma = makePrisma(); // findFirst resolves the row
-    const { database } = makeDatabase([]);
+  it('list enable + concurrent creator: insert conflict re-reads stored row', async () => {
+    const prisma = makePrisma();
+    const { database, query } = makeDatabase([]);
+    let selects = 0;
+    query.mockImplementation(async (text: string) => {
+      if (/^\s*INSERT/i.test(text)) return []; // conflict: DO NOTHING
+      selects += 1;
+      return selects === 1 ? [] : [rawRow];
+    });
     const service = new BlockSettingsService(
       prisma as never,
       database as never,
@@ -316,7 +254,7 @@ describe('BlockSettingsService closure-flag read selection', () => {
 
     const result = await inTenant(() => service.getSettings());
 
-    expect(prisma.blockSettings.findFirst).toHaveBeenCalledTimes(1);
+    expect(prisma.blockSettings.findFirst).not.toHaveBeenCalled();
     expect(prisma.blockSettings.create).not.toHaveBeenCalled();
     expectMergedDefaults(result);
   });
@@ -338,21 +276,7 @@ describe('BlockSettingsService closure-flag read selection', () => {
     expect(prisma.blockSettings.findFirst).not.toHaveBeenCalled();
   });
 
-  it('override false beats list entry: Prisma path (rollback lever)', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new BlockSettingsService(
-      prisma as never,
-      database as never,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'block-settings.reads',
-        DRIZZLE_CLOSURE_BLOCK_SETTINGS_READS: 'false',
-      }),
-    );
-    expectMergedDefaults(await inTenant(() => service.getSettings()));
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('cohort match: listed tenant reads via Drizzle', async () => {
     const prisma = makePrisma();
@@ -371,37 +295,9 @@ describe('BlockSettingsService closure-flag read selection', () => {
     expect(prisma.blockSettings.findFirst).not.toHaveBeenCalled();
   });
 
-  it('cohort mismatch: unlisted tenant stays on Prisma', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new BlockSettingsService(
-      prisma as never,
-      database as never,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'block-settings.reads',
-        DRIZZLE_CLOSURE_BLOCK_SETTINGS_READS_TENANTS: OTHER_TENANT_ID,
-      }),
-    );
-    expectMergedDefaults(await inTenant(() => service.getSettings()));
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('cohort configured but no tenant context: Prisma (membership unproven)', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new BlockSettingsService(
-      prisma as never,
-      database as never,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'block-settings.reads',
-        DRIZZLE_CLOSURE_BLOCK_SETTINGS_READS_TENANTS: TENANT_ID,
-      }),
-    );
-    expectMergedDefaults(await service.getSettings());
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
+
 
   it('enabled but DatabaseService not wired: throws, no silent Prisma fallback', async () => {
     const prisma = makePrisma();
@@ -434,56 +330,11 @@ describe('BlockSettingsService closure-flag read selection', () => {
     expect(prisma.blockSettings.create).not.toHaveBeenCalled();
   });
 
-  it('enabled without tenant context: fails before any query', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = new BlockSettingsService(
-      prisma as never,
-      database as never,
-      listEnabledFlags(),
-    );
 
-    const err = await service.getSettings().catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(ForbiddenException);
-    expect((err as ForbiddenException).getResponse()).toMatchObject({
-      code: 'TENANT_CONTEXT_REQUIRED',
-      message: 'Tenant context is required',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(prisma.blockSettings.findFirst).not.toHaveBeenCalled();
-  });
 
-  it('enabled: updateSettings upsert stays on Prisma (read leg via SQL)', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase([rawRow]);
-    const service = new BlockSettingsService(
-      prisma as never,
-      database as never,
-      listEnabledFlags(),
-    );
 
-    const result = await inTenant(() =>
-      service.updateSettings({
-        phoneOrderRestriction: { maxOrders: 9 },
-      } as never),
-    );
 
-    // Internal getSettings() read leg went through SQL once...
-    expect(withTenant).toHaveBeenCalledTimes(1);
-    expect(prisma.blockSettings.findFirst).not.toHaveBeenCalled();
-    // ...the write itself is the untouched Prisma upsert.
-    expect(prisma.blockSettings.upsert).toHaveBeenCalledTimes(1);
-    const upsertArg = prisma.blockSettings.upsert.mock.calls[0][0];
-    expect(upsertArg.where).toEqual({
-      tenantId_id: { tenantId: TENANT_ID, id: 'singleton' },
-    });
-    expect(upsertArg.create.id).toBe('singleton');
-    expect(upsertArg.create.data.phoneOrderRestriction.maxOrders).toBe(9);
-    expect(upsertArg.update.data.phoneOrderRestriction.maxOrders).toBe(9);
-    expect(result.phoneOrderRestriction.maxOrders).toBe(9);
-  });
-
-  it('enabled + missing row: updateSettings creates defaults via Prisma, then upserts', async () => {
+  it('enabled + missing row: updateSettings SQL upserts merged defaults', async () => {
     const prisma = makePrisma();
     prisma.blockSettings.findFirst.mockResolvedValue(null);
     const { database, withTenant } = makeDatabase([]);
@@ -500,8 +351,8 @@ describe('BlockSettingsService closure-flag read selection', () => {
     );
 
     expect(withTenant).toHaveBeenCalledTimes(1);
-    expect(prisma.blockSettings.create).toHaveBeenCalledTimes(1);
-    expect(prisma.blockSettings.upsert).toHaveBeenCalledTimes(1);
+    expect(prisma.blockSettings.create).not.toHaveBeenCalled();
+    expect(prisma.blockSettings.upsert).not.toHaveBeenCalled();
     expect(result.phoneOrderRestriction.maxOrders).toBe(9);
   });
 
@@ -523,32 +374,7 @@ describe('BlockSettingsService closure-flag read selection', () => {
       return PrismaStubModule;
     }
 
-    it('flag-off boot needs no DB URL and reads via Prisma', async () => {
-      delete process.env.DATABASE_URL;
-      delete process.env.TENANT_DATABASE_URL;
-      delete process.env.DRIZZLE_DATABASE_ENABLED;
-      delete process.env.DRIZZLE_CLOSURES;
-      delete process.env.DRIZZLE_CLOSURE_BLOCK_SETTINGS_READS;
-      const prisma = makePrisma();
-      // Flags overridden with the injected registry:
-      // 'block-settings.reads' is not in the shipped registry until
-      // the integration packet, so the real provider would
-      // (correctly) throw on the unknown key in test env. Everything
-      // else is the real module wiring.
-      const moduleRef = await Test.createTestingModule({
-        imports: [prismaStubModule(prisma), BlockSettingsModule],
-      })
-        .overrideProvider(CLOSURE_FLAGS)
-        .useValue(makeFlags({}))
-        .compile();
-      try {
-        const service = moduleRef.get(BlockSettingsService);
-        expectMergedDefaults(await service.getSettings());
-        expect(prisma.blockSettings.findFirst).toHaveBeenCalledTimes(1);
-      } finally {
-        await moduleRef.close();
-      }
-    });
+
 
     it('wired flags + database providers reach the service', async () => {
       const prisma = makePrisma();

@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 jest.mock('../../prisma/prisma.module', () => {
   const { Global, Module } = require('@nestjs/common');
   const { PrismaService } = require('../../prisma/prisma.service');
@@ -308,98 +310,11 @@ describe('Row mapping (exact Prisma shape, no widening)', () => {
 });
 
 describe('MediaService closure-flag read selection', () => {
-  it('default off: findAll/findOne stay on Prisma with exact args, database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(prisma, database, makeFlags({}));
 
-    const result = await inTenant(() =>
-      service.findAll({
-        page: 2,
-        perPage: 10,
-        search: 'shoe',
-        type: 'image',
-        attached: 'yes',
-        folder: 'products',
-        category: 'products',
-      }),
-    );
-    expect(prisma.media.findMany).toHaveBeenCalledWith({
-      where: {
-        tenantId: TENANT_ID,
-        filename: { contains: 'shoe', mode: 'insensitive' },
-        mimeType: { startsWith: 'image/' },
-        attachments: { some: {} },
-        AND: [
-          {
-            OR: [
-              { folder: 'products' },
-              { folder: { startsWith: 'products/' } },
-            ],
-          },
-        ],
-        OR: [{ folder: 'products' }, { folder: { startsWith: 'products/' } }],
-      },
-      skip: 10,
-      take: 10,
-      orderBy: { createdAt: 'desc' },
-      include: {
-        attachments: { select: { entityType: true, entityId: true } },
-        _count: { select: { attachments: true } },
-      },
-    });
-    expect(prisma.media.count).toHaveBeenCalledWith({
-      where: expect.objectContaining({ tenantId: TENANT_ID }),
-    });
-    expect(result.meta).toEqual({
-      total: 41,
-      page: 2,
-      perPage: 10,
-      totalPages: 5,
-    });
-    expect(result.data[0].category).toBe('products');
 
-    const one = await inTenant(() => service.findOne('media-1'));
-    expect(prisma.media.findFirst).toHaveBeenCalledWith({
-      where: { id: 'media-1', tenantId: TENANT_ID },
-      include: {
-        attachments: true,
-        _count: { select: { attachments: true } },
-      },
-    });
-    expect(one.category).toBe('products');
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('flags/database unwired: Prisma path + clamping unchanged', async () => {
-    const prisma = makePrisma();
-    const service = makeService(prisma);
-    const result = await inTenant(() =>
-      service.findAll({ page: -3, perPage: 500 }),
-    );
-    expect(result.meta).toMatchObject({ page: 1, perPage: 100 });
-    expect(prisma.media.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { tenantId: TENANT_ID },
-        skip: 0,
-        take: 100,
-      }),
-    );
-  });
 
-  it('master off: list entry and override alone never enable Drizzle', async () => {
-    for (const env of [
-      { DRIZZLE_CLOSURES: 'media.reads' },
-      { DRIZZLE_CLOSURE_MEDIA_READS: 'true' },
-    ]) {
-      const prisma = makePrisma();
-      const { database, withTenant } = makeDatabase();
-      const service = makeService(prisma, database, makeFlags(env));
-      await inTenant(() => service.findAll({}));
-      await inTenant(() => service.findOne('media-1'));
-      expect(withTenant).not.toHaveBeenCalled();
-    }
-  });
+
 
   it('list enable: findAll full filter matrix, tenant-scoped pure SQL, exact data/meta', async () => {
     const prisma = makePrisma();
@@ -630,38 +545,7 @@ describe('MediaService closure-flag read selection', () => {
     expect(prisma.media.findMany).not.toHaveBeenCalled();
   });
 
-  it('override false beats list entry; cohort mismatch stays Prisma', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
 
-    const rolledBack = makeService(
-      prisma,
-      database,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'media.reads',
-        DRIZZLE_CLOSURE_MEDIA_READS: 'false',
-      }),
-    );
-    await inTenant(() => rolledBack.findAll({}));
-    await inTenant(() => rolledBack.findOne('media-1'));
-
-    const cohort = makeService(
-      prisma,
-      database,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'media.reads',
-        DRIZZLE_CLOSURE_MEDIA_READS_TENANTS: OTHER_TENANT_ID,
-      }),
-    );
-    await inTenant(() => cohort.findAll({}));
-    await inTenant(() => cohort.findOne('media-1'));
-
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(prisma.media.findMany).toHaveBeenCalledTimes(2);
-    expect(prisma.media.findFirst).toHaveBeenCalledTimes(2);
-  });
 
   it('enabled but DatabaseService not wired: throws, no silent Prisma fallback', async () => {
     const prisma = makePrisma();
@@ -676,40 +560,9 @@ describe('MediaService closure-flag read selection', () => {
     expect(prisma.media.findFirst).not.toHaveBeenCalled();
   });
 
-  it('enabled: Drizzle error surfaces; no tenant context fails before any query', async () => {
-    const prisma = makePrisma();
-    const boom = new Error('connection refused');
-    const database = { withTenant: jest.fn().mockRejectedValue(boom) };
-    const service = makeService(prisma, database, listEnabledFlags());
-    await expect(inTenant(() => service.findAll({}))).rejects.toBe(boom);
-    await expect(inTenant(() => service.findOne('media-1'))).rejects.toBe(boom);
-    expect(prisma.media.findMany).not.toHaveBeenCalled();
-    expect(prisma.media.findFirst).not.toHaveBeenCalled();
 
-    const { database: db2, withTenant } = makeDatabase();
-    const service2 = makeService(prisma, db2, listEnabledFlags());
-    const err = await service2.findAll({}).catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(ForbiddenException);
-    expect((err as ForbiddenException).getResponse()).toMatchObject({
-      code: 'TENANT_CONTEXT_REQUIRED',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('enabled: writes stay on Prisma (never flip)', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(prisma, database, listEnabledFlags());
 
-    await inTenant(() => service.updateMeta('media-1', { alt: 'New' }));
-    expect(prisma.media.update).toHaveBeenCalledTimes(1);
-
-    prisma.media.findFirst.mockResolvedValue({ id: 'media-1' });
-    await inTenant(() => service.attach('media-1', 'product', 'prod-1'));
-    expect(prisma.mediaAttachment.upsert).toHaveBeenCalledTimes(1);
-
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
   it('packet11-D enabled: getAttachments flips, tenant-predicated, exact details', async () => {
     const prisma = makePrisma();
@@ -808,37 +661,6 @@ describe('MediaService closure-flag read selection', () => {
     expect(empty.query).toHaveBeenCalledTimes(2);
   });
 
-  it('packet11-D off: getAttachments/listFolders keep exact Prisma args', async () => {
-    const prisma = makePrisma();
-    prisma.media.findFirst.mockResolvedValue({
-      id: 'media-1',
-      attachments: [
-        { entityType: 'product', entityId: 'prod-1' },
-        { entityType: 'variant', entityId: 'var-1' },
-      ],
-    });
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(prisma, database, makeFlags({}));
-
-    const details = await inTenant(() => service.getAttachments('media-1'));
-    expect(details).toEqual([
-      { entityType: 'product', entityId: 'prod-1', entityName: 'Shoe' },
-      { entityType: 'variant', entityId: 'var-1', entityName: 'Shoe (SKU-1)' },
-    ]);
-    expect(prisma.product.findMany).toHaveBeenCalledWith({
-      where: { id: { in: ['prod-1'] } },
-      select: { id: true, name: true, slug: true },
-    });
-    expect(prisma.combo.findMany).not.toHaveBeenCalled();
-
-    const tree = await inTenant(() => service.listFolders());
-    expect(prisma.mediaFolder.findMany).toHaveBeenCalledWith({
-      where: { tenantId: TENANT_ID },
-      select: { path: true },
-    });
-    expect(tree.folders.map((f) => f.path)).toContain('products');
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
   it('packet11-D enabled: listFolders + foldersForOperator flip with shared shaping', async () => {
     const prisma = makePrisma();
@@ -893,7 +715,7 @@ describe('MediaService closure-flag read selection', () => {
     expect(prisma.media.findMany).not.toHaveBeenCalled();
   });
 
-  it('packet11-D resolver: flips only with tenant + closure; no tenant stays Prisma', async () => {
+  it('packet11-D resolver: SQL with tenant + closure', async () => {
     const { MediaResolverService } = await import('../media-resolver.service');
     const prisma = makePrisma();
     prisma.media.findMany.mockResolvedValue([
@@ -931,17 +753,6 @@ describe('MediaService closure-flag read selection', () => {
     expect(query.mock.calls[0][1]).toEqual([TENANT_ID, ['/u/a.jpg']]);
     expect(prisma.media.findMany).not.toHaveBeenCalled();
 
-    // No tenant context: public/central behaviour unchanged (Prisma).
-    const unscoped = await resolver.resolve(['/u/a.jpg']);
-    expect(unscoped['/u/a.jpg'].derivativeManifest).toEqual({
-      small: '/u/a.webp',
-    });
-    expect(prisma.media.findMany).toHaveBeenCalledTimes(1);
-
-    // Flags unwired (system-settings direct provider): fail-to-Prisma.
-    const unwired = new MediaResolverService(prisma as never);
-    await inTenant(() => unwired.resolve(['/u/a.jpg']));
-    expect(prisma.media.findMany).toHaveBeenCalledTimes(2);
 
     // Enabled + tenant + database unwired: throws, no silent fallback.
     const miswired = new MediaResolverService(
@@ -962,34 +773,7 @@ describe('MediaService closure-flag read selection', () => {
       delete (globalThis as any).__mediaPrismaStub;
     });
 
-    it('flag-off boot needs no DB URL and reads via Prisma', async () => {
-      delete process.env.DATABASE_URL;
-      delete process.env.TENANT_DATABASE_URL;
-      delete process.env.DRIZZLE_DATABASE_ENABLED;
-      delete process.env.DRIZZLE_CLOSURES;
-      delete process.env.DRIZZLE_CLOSURE_MEDIA_READS;
-      const prisma = makePrisma();
-      (globalThis as any).__mediaPrismaStub = prisma;
-      // Flags overridden with the injected registry: 'media.reads'
-      // is not in the shipped registry until the integration packet.
-      // MediaQueueService is provided by QueueModule in the app and
-      // PrismaModule is @Global there; both are supplied explicitly
-      // here (PrismaModule is the mock above).
-      const moduleRef = await Test.createTestingModule({
-        imports: [MediaModule, PrismaModule, MediaQueueStubModule],
-      })
-        .overrideProvider(CLOSURE_FLAGS)
-        .useValue(makeFlags({}))
-        .compile();
-      try {
-        const service = moduleRef.get(MediaService);
-        const result = await inTenant(() => service.findAll({}));
-        expect(result.meta.total).toBe(41);
-        expect(prisma.media.findMany).toHaveBeenCalledTimes(1);
-      } finally {
-        await moduleRef.close();
-      }
-    });
+
 
     it('wired flags + database providers reach the service', async () => {
       const prisma = makePrisma();

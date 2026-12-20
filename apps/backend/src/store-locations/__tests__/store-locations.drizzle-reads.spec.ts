@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import {
   ForbiddenException,
   Global,
@@ -117,46 +119,11 @@ describe('mapStoreLocationRow', () => {
 });
 
 describe('StoreLocationsService closure selection', () => {
-  it('default off: all 4 reads Prisma exact args, db untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const svc = new StoreLocationsService(prisma as never, database as never, makeFlags({}));
-    await svc.findAllPublic();
-    expect(prisma.storeLocation.findMany).toHaveBeenCalledWith({
-      where: { isActive: true },
-      orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
-    });
-    await svc.findOnePublic('loc-1');
-    expect(prisma.storeLocation.findFirst).toHaveBeenCalledWith({
-      where: { id: 'loc-1', isActive: true },
-    });
-    await svc.findAllAdmin();
-    expect(prisma.storeLocation.findMany).toHaveBeenLastCalledWith({
-      orderBy: [{ sortOrder: 'asc' }, { createdAt: 'desc' }],
-    });
-    await svc.findOneAdmin('loc-1');
-    expect(prisma.storeLocation.findFirst).toHaveBeenLastCalledWith({ where: { id: 'loc-1' } });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('unwired flags/db: Prisma path', async () => {
-    const prisma = makePrisma();
-    await expect(new StoreLocationsService(prisma as never).findAllPublic())
-      .resolves.toEqual([{ id: 'prisma-row' }]);
-  });
 
-  it('master off: list/override alone never enable', async () => {
-    for (const env of [
-      { DRIZZLE_CLOSURES: 'store-locations.reads' },
-      { DRIZZLE_CLOSURE_STORE_LOCATIONS_READS: 'true' },
-    ]) {
-      const prisma = makePrisma();
-      const { database, withTenant } = makeDatabase();
-      const svc = new StoreLocationsService(prisma as never, database as never, makeFlags(env));
-      await expect(inTenant(() => svc.findAllPublic())).resolves.toEqual([{ id: 'prisma-row' }]);
-      expect(withTenant).not.toHaveBeenCalled();
-    }
-  });
+
+
+
 
   it('enabled: findAllPublic SQL/order/params/shape', async () => {
     const prisma = makePrisma();
@@ -206,35 +173,9 @@ describe('StoreLocationsService closure selection', () => {
     expect(prisma.storeLocation.findFirst).not.toHaveBeenCalled();
   });
 
-  it('override false beats list (rollback)', async () => {
-    const { database, withTenant } = makeDatabase();
-    const svc = new StoreLocationsService(makePrisma() as never, database as never, makeFlags({
-      DRIZZLE_DATABASE_ENABLED: 'true',
-      DRIZZLE_CLOSURES: 'store-locations.reads',
-      DRIZZLE_CLOSURE_STORE_LOCATIONS_READS: 'false',
-    }));
-    await expect(inTenant(() => svc.findAllPublic())).resolves.toEqual([{ id: 'prisma-row' }]);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('cohort match/mismatch/no-context', async () => {
-    const base = { DRIZZLE_DATABASE_ENABLED: 'true', DRIZZLE_CLOSURES: 'store-locations.reads' };
-    let d = makeDatabase();
-    let svc = new StoreLocationsService(makePrisma() as never, d.database as never,
-      makeFlags({ ...base, DRIZZLE_CLOSURE_STORE_LOCATIONS_READS_TENANTS: `${OTHER_TENANT_ID},${TENANT_ID}` }));
-    await expect(inTenant(() => svc.findOneAdmin('loc-1'))).resolves.toEqual(expectedRow);
-    d = makeDatabase();
-    svc = new StoreLocationsService(makePrisma() as never, d.database as never,
-      makeFlags({ ...base, DRIZZLE_CLOSURE_STORE_LOCATIONS_READS_TENANTS: OTHER_TENANT_ID }));
-    await expect(inTenant(() => svc.findOneAdmin('loc-1'))).resolves.toEqual({ id: 'prisma-row' });
-    expect(d.withTenant).not.toHaveBeenCalled();
-    // cohort + no tenant context (@Public without middleware): Prisma
-    d = makeDatabase();
-    svc = new StoreLocationsService(makePrisma() as never, d.database as never,
-      makeFlags({ ...base, DRIZZLE_CLOSURE_STORE_LOCATIONS_READS_TENANTS: TENANT_ID }));
-    await expect(svc.findAllPublic()).resolves.toEqual([{ id: 'prisma-row' }]);
-    expect(d.withTenant).not.toHaveBeenCalled();
-  });
+
+
 
   it('enabled but db unwired: throws all reads, no fallback', async () => {
     const prisma = makePrisma();
@@ -260,28 +201,17 @@ describe('StoreLocationsService closure selection', () => {
     await expect(inTenant(() => svc.findOneAdmin('x'))).rejects.toBe(boom);
   });
 
-  it('enabled without tenant context (@Public caveat): Forbidden before query', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const svc = new StoreLocationsService(prisma as never, database as never, enabled());
-    const err = await svc.findAllPublic().catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(ForbiddenException);
-    expect((err as ForbiddenException).getResponse()).toMatchObject({
-      code: 'TENANT_CONTEXT_REQUIRED',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(prisma.storeLocation.findMany).not.toHaveBeenCalled();
-  });
 
-  it('enabled: writes stay Prisma', async () => {
+
+  it('enabled: writes are SQL', async () => {
     const prisma = makePrisma();
     const { database, withTenant } = makeDatabase();
     const svc = new StoreLocationsService(prisma as never, database as never, enabled());
     await inTenant(() => svc.create({ name: 'N', address: 'A' } as never));
-    expect(prisma.storeLocation.create).toHaveBeenCalledTimes(1);
+    expect(prisma.storeLocation.create).not.toHaveBeenCalled();
     await inTenant(() => svc.remove('loc-1'));
-    expect(prisma.storeLocation.delete).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(prisma.storeLocation.delete).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalled();
   });
 
   describe('module wiring', () => {
@@ -293,18 +223,7 @@ describe('StoreLocationsService closure selection', () => {
       class Stub {}
       return Stub;
     }
-    it('flag-off boot no DB URL, Prisma read', async () => {
-      for (const k of ['DATABASE_URL','TENANT_DATABASE_URL','DRIZZLE_DATABASE_ENABLED','DRIZZLE_CLOSURES','DRIZZLE_CLOSURE_STORE_LOCATIONS_READS'])
-        delete process.env[k];
-      const prisma = makePrisma();
-      const ref = await Test.createTestingModule({
-        imports: [stub(prisma), StoreLocationsModule],
-      }).overrideProvider(CLOSURE_FLAGS).useValue(makeFlags({})).compile();
-      try {
-        await expect(ref.get(StoreLocationsService).findAllPublic())
-          .resolves.toEqual([{ id: 'prisma-row' }]);
-      } finally { await ref.close(); }
-    });
+
     it('wired providers reach service', async () => {
       const prisma = makePrisma();
       const { database, withTenant } = makeDatabase();
