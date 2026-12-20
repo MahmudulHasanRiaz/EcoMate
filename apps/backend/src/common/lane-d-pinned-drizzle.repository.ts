@@ -583,8 +583,13 @@ function shapeOf(name: string, args: Row): Shape {
   const relations: Shape['relations'] = [];
   const countRelations: string[] = [];
   let scalars: string[] | undefined;
-  const collect = (tree: Row | undefined, isSelect: boolean) => {
+  const collect = (tree: Row | string[] | undefined, isSelect: boolean) => {
     if (!tree) return;
+    if (Array.isArray(tree)) {
+      // Internal array-form select (relation re-key fallback).
+      scalars = [...tree];
+      return;
+    }
     if (isSelect) scalars = [];
     for (const [key, value] of Object.entries(tree)) {
       if (value === undefined || value === false) continue;

@@ -336,6 +336,27 @@ export function makeSqlDatabase(prisma: any): any {
     const methods = single
       ? ['findFirst', 'findUnique', 'findFirstOrThrow', 'findUniqueOrThrow', 'findMany']
       : ['findMany', 'findFirst', 'findUnique', 'findFirstOrThrow', 'findUniqueOrThrow'];
+    // findFirst-only fakes + WHERE name IN (...): collect per value.
+    const inEntry = Object.entries(where).find(
+      ([, v]) => v && typeof v === 'object' && Array.isArray((v as Row).in),
+    );
+    if (!single && inEntry) {
+      const [col, cond] = inEntry as [string, Row];
+      const collected: Row[] = [];
+      for (const v of cond.in as unknown[]) {
+        const { found, value } = await readDelegate(table, 'findFirst', {
+          where: { ...where, [col]: v },
+        });
+        if (found && value && typeof value === 'object' && !Array.isArray(value))
+          collected.push(value as Row);
+      }
+      if (process.env.SQL_FAKE_DEBUG)
+        console.log('[sql-fake:incollect]', table, col, collected.length);
+      if (collected.length) {
+        for (const r of collected) addToPool(r);
+        return collected.map((r) => flattenRow(r));
+      }
+    }
     for (const method of methods) {
       const { found, value } = await readDelegate(table, method, { where });
       if (process.env.SQL_FAKE_DEBUG)
@@ -369,7 +390,7 @@ export function makeSqlDatabase(prisma: any): any {
       cur[opMap[m[2]]] = params[Number(m[3]) - 1];
       where[col] = cur;
     }
-    const anyRe = /\"?([A-Za-z_][A-Za-z0-9_]*)\"?\s*=\s*ANY\(\$(\d+)\)/g;
+    const anyRe = /\"?([A-Za-z_][A-Za-z0-9_]*)\"?\s*=\s*ANY\(\$(\d+)(?:::[A-Za-z_][A-Za-z0-9_\[\]]*)?\)/g;
     while ((m = anyRe.exec(wherePart))) {
       const col = m[1] === 'tenant_id' ? 'tenantId' : m[1];
       if (col !== 'tenantId') where[col] = { in: params[Number(m[2]) - 1] };
@@ -414,7 +435,7 @@ export function makeSqlDatabase(prisma: any): any {
       );
     }
     // col = ANY($n)
-    const anyRe = /"?([A-Za-z_][A-Za-z0-9_]*)"?\s*=\s*ANY\(\$(\d+)\)/g;
+    const anyRe = /"?([A-Za-z_][A-Za-z0-9_]*)"?\s*=\s*ANY\(\$(\d+)(?:::[A-Za-z_][A-Za-z0-9_\[\]]*)?\)/g;
     let m: RegExpExecArray | null;
     while ((m = anyRe.exec(sql))) {
       const values = params[Number(m[2]) - 1];
@@ -537,7 +558,7 @@ export function makeSqlDatabase(prisma: any): any {
         const vals = [...mm[2].matchAll(/\$(\d+)/g)].map((x) => params[Number(x[1]) - 1]);
         if (vals.length && mm[1] !== 'tenant_id') conds.push([mm[1], vals]);
       }
-      const anyRe2 = /"?([A-Za-z_][A-Za-z0-9_]*)"?\s*=\s*ANY\(\$(\d+)\)/g;
+      const anyRe2 = /"?([A-Za-z_][A-Za-z0-9_]*)"?\s*=\s*ANY\(\$(\d+)(?:::[A-Za-z_][A-Za-z0-9_\[\]]*)?\)/g;
       while ((mm = anyRe2.exec(sql))) {
         const vals = params[Number(mm[2]) - 1];
         if (Array.isArray(vals) && mm[1] !== 'tenant_id') conds.push([mm[1], vals]);
@@ -679,11 +700,30 @@ export function makeSqlDatabase(prisma: any): any {
           where[conflictCols.join('_')] = Object.fromEntries(
             conflictCols.map((c) => [c, mirrorData[c]]),
           );
+        const cleanRow = (r: Row): Row => {
+          const c: Row = { ...r };
+          delete c.tenantId;
+          delete c.createdAt;
+          delete c.updatedAt;
+          for (const [k, v] of Object.entries(c))
+            if (
+              typeof v === 'string' &&
+              /(At|timestamp|date)$/i.test(k) &&
+              /^\d{4}-\d{2}-\d{2}/.test(v)
+            )
+              c[k] = new Date(v);
+          return c;
+        };
         const args =
           method === 'upsert'
             ? { where, create: mirrorData, update: mirrorData }
             : method === 'createMany'
-              ? { data: rows }
+              ? {
+                  data: rows.map(cleanRow),
+                  ...(/ON\s+CONFLICT[\s\S]*DO\s+NOTHING/i.test(sql)
+                    ? { skipDuplicates: true }
+                    : {}),
+                }
               : { data: mirrorData };
         if (method !== 'createMany' || out.length === 0) {
           const value = await d[method](args);
