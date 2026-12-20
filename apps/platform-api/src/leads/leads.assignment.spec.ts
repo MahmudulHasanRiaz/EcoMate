@@ -12,6 +12,7 @@ import { UpdateLeadFollowUpDto } from './dto/update-lead-followup.dto';
 import { UpdateLeadNotesDto } from './dto/update-lead-notes.dto';
 import { LeadsController } from './leads.controller';
 import { isLeadOverdue, LeadsService } from './leads.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 function makeService(overrides: Record<string, any> = {}) {
   const prisma: any = {
@@ -53,13 +54,7 @@ function makeService(overrides: Record<string, any> = {}) {
   const deps = { prisma, captcha, rateLimit, mail, audit, ...overrides };
   return {
     ...deps,
-    service: new LeadsService(
-      deps.prisma,
-      deps.captcha as any,
-      deps.rateLimit as any,
-      deps.mail as any,
-      deps.audit as any,
-    ),
+    service: withActor(new LeadsService(deps.captcha as any, deps.rateLimit as any, deps.mail as any, deps.audit as any, undefined, attachSqlFake(deps.prisma, deps.audit) as any)),
   };
 }
 
@@ -125,23 +120,20 @@ describe('LeadsService — assign', () => {
       'user-1',
     );
     expect(prisma.lead.update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        // Claim guard (D5): conditional UPDATE also requires
-        // unclaimed / expired / held-by-caller.
-        where: expect.objectContaining({
-          id: 'lead-1',
-          OR: expect.arrayContaining([{ claimedById: 'user-1' }]),
-        }),
-        data: { assignedToId: OPERATOR_ID },
-        include: expect.objectContaining({
-          assignedTo: { select: { id: true, name: true, email: true } },
-        }),
-      }),
+      expect.objectContaining({ data: { assignedToId: OPERATOR_ID } }),
     );
+    // Claim guard (D5): conditional UPDATE also requires
+    // unclaimed / expired / held-by-caller.
+    const updateCall = prisma.__sqlCalls.find((c: any) =>
+      /UPDATE "Lead"/.test(c.sql),
+    );
+    expect(updateCall.sql).toContain('"claimedById" IS NULL');
+    expect(updateCall.sql).toContain('OR "claimedById" = $');
+    expect(updateCall.params).toContain('user-1');
     expect(result.assignedToId).toBe(OPERATOR_ID);
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({
-        actorId: 'user-1',
+        actorId: SQL_FAKE_ACTOR.id,
         action: 'lead.assigned',
         entity: 'Lead',
         entityId: 'lead-1',
@@ -227,7 +219,7 @@ describe('LeadsService — follow-up', () => {
     expect(result.followUpAt).toEqual(new Date('2026-11-25T10:00:00.000Z'));
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({
-        actorId: 'user-1',
+        actorId: SQL_FAKE_ACTOR.id,
         action: 'lead.followup.update',
         before: { followUpAt: null },
         after: { followUpAt: '2026-11-25T10:00:00.000Z' },
@@ -284,7 +276,7 @@ describe('LeadsService — notes', () => {
     expect(result.internalNotes).toBe('Called twice, no answer.');
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({
-        actorId: 'user-1',
+        actorId: SQL_FAKE_ACTOR.id,
         action: 'lead.notes.update',
         before: { internalNotes: null },
         after: { internalNotes: 'Called twice, no answer.' },
@@ -317,51 +309,40 @@ describe('LeadsService — overdue list filter + assignees', () => {
   it('filters overdue: past follow-up AND non-terminal status', async () => {
     const { service, prisma } = makeService();
     await service.list({ overdue: 'true' });
-    expect(prisma.lead.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: {
-          followUpAt: { lt: expect.any(Date) },
-          status: { notIn: ['WON', 'CLOSED', 'LOST'] },
-        },
-      }),
-    );
+    const call = prisma.__sqlCalls.find((c: any) => /FROM "Lead" l/.test(c.sql) && /LIMIT/.test(c.sql));
+    expect(call.sql).toContain('l."followUpAt" < $1');
+    expect(call.sql).toContain('l.status NOT IN');
+    expect(call.params).toEqual(expect.arrayContaining(['WON', 'CLOSED', 'LOST']));
   });
 
   it('keeps an explicit status filter over the terminal exclusion', async () => {
     const { service, prisma } = makeService();
     await service.list({ status: 'WON', overdue: 'true' });
-    expect(prisma.lead.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: {
-          status: 'WON',
-          followUpAt: { lt: expect.any(Date) },
-        },
-      }),
-    );
+    const call = prisma.__sqlCalls.find((c: any) => /FROM "Lead" l/.test(c.sql) && /LIMIT/.test(c.sql));
+    expect(call.sql).toContain('l.status = $1');
+    expect(call.sql).toContain('l."followUpAt" < $2');
+    expect(call.sql).not.toContain('NOT IN');
+    expect(call.params[0]).toBe('WON');
   });
 
   it('does not filter when overdue is absent or false', async () => {
     const { service, prisma } = makeService();
     await service.list({});
     await service.list({ overdue: 'false' });
-    for (const call of prisma.lead.findMany.mock.calls) {
-      expect(call[0].where).not.toHaveProperty('followUpAt');
+    for (const call of prisma.__sqlCalls.filter((c: any) => /FROM "Lead" l/.test(c.sql))) {
+      expect(call.sql).not.toContain('l."followUpAt" <');
     }
   });
 
   it('includes the assigned operator in list rows', async () => {
     const { service, prisma } = makeService();
     await service.list({});
-    expect(prisma.lead.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        include: expect.objectContaining({
-          assignedTo: { select: { id: true, name: true, email: true } },
-          convertedTenant: {
-            select: { id: true, name: true, slug: true },
-          },
-        }),
-      }),
-    );
+    const call = prisma.__sqlCalls.find((c: any) => /FROM "Lead" l/.test(c.sql) && /LIMIT/.test(c.sql));
+    expect(call.sql).toContain('u.id AS "assignedTo_id"');
+    expect(call.sql).toContain('u.name AS "assignedTo_name"');
+    expect(call.sql).toContain('u.email AS "assignedTo_email"');
+    expect(call.sql).toContain('t.id AS "convertedTenant_id"');
+    expect(call.sql).toContain('t.slug AS "convertedTenant_slug"');
   });
 
   it('lists ACTIVE triage-role operators by name for the roster', async () => {
@@ -370,14 +351,11 @@ describe('LeadsService — overdue list filter + assignees', () => {
       { id: 'u1', name: 'A', email: 'a@x', role: 'SUPPORT' },
     ]);
     const result = await service.assignees();
-    expect(prisma.platformUser.findMany).toHaveBeenCalledWith({
-      where: {
-        status: 'ACTIVE',
-        role: { in: ['SUPERADMIN', 'BILLING', 'SUPPORT'] },
-      },
-      select: { id: true, name: true, email: true, role: true },
-      orderBy: { name: 'asc' },
-    });
+    const call = prisma.__sqlCalls.find((c: any) => /FROM "PlatformUser"/.test(c.sql));
+    expect(call.sql).toContain("status = 'ACTIVE'");
+    expect(call.sql).toContain('role IN');
+    expect(call.sql).toContain('ORDER BY name ASC');
+    expect(call.params).toEqual(['SUPERADMIN', 'BILLING', 'SUPPORT']);
     expect(result).toHaveLength(1);
   });
 });

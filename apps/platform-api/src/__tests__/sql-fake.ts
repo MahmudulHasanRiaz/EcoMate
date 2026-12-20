@@ -56,6 +56,8 @@ function flattenRow(input: Row): Row {
         if (typeof (v as any).toFixed === 'function') continue;
         out[`${prefix}${k}`] = v;
         walk(v as Row, `${prefix}${k}_`);
+      } else if (prefix) {
+        out[`${prefix}${k}`] = v;
       }
     }
   };
@@ -89,6 +91,7 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
   const calls: Array<{ sql: string; params: unknown[] }> = [];
   let txDelegates: any = undefined;
   let seq = 0;
+  const updatedIds = new Set<string>();
 
   const delegate = (table: string): any =>
     txDelegates?.[delegateName(table)] ?? prisma?.[delegateName(table)];
@@ -141,7 +144,11 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
     let m: RegExpExecArray | null;
     while ((m = aliasRe.exec(sql))) {
       const [, col, cast, alias] = m;
-      if (row[alias] === undefined && row[col] !== undefined) row[alias] = row[col];
+      if (row[alias] === undefined && alias.includes('_')) {
+        const suffix = Object.keys(row).find((k) => k.endsWith(`_${alias}`));
+        if (suffix) row[alias] = row[suffix];
+      }
+      if (row[alias] === undefined && row[col] !== undefined && !alias.startsWith('pv_')) row[alias] = row[col];
       if (cast && row[alias] !== undefined && row[alias] !== null) {
         const v = row[alias];
         if (v instanceof Date)
@@ -184,6 +191,16 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
         if (row[key] !== undefined) row[alias] = row[key];
         else if (alias === 'planVersion_id' && row.subscription_planVersion)
           row[alias] = 'plan-version-1';
+      }
+      if (alias.startsWith('pv_')) {
+        const field = alias.slice(3);
+        const candidates = [
+          `planVersion_${field}`,
+          `planVersion_plan_${field.replace(/^plan/, '').replace(/^./, (c) => c.toLowerCase())}`,
+          `planVersion_plan_name`,
+        ];
+        for (const key of candidates)
+          if (row[key] !== undefined) { row[alias] = row[key]; break; }
       }
       if (alias.startsWith('subscription_')) {
         const key = alias;
@@ -250,6 +267,16 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
     while ((m = anyRe.exec(sql))) {
       const values = params[Number(m[2]) - 1];
       if (Array.isArray(values)) where[m[1]] = { in: values };
+    }
+    const cmpRe = /"?([A-Za-z_][A-Za-z0-9_]*)"?\s*(<=|>=|<|>)\s*\$(\d+)/g;
+    while ((m = cmpRe.exec(sql))) {
+      const op = m[2] === '<' ? 'lt' : m[2] === '<=' ? 'lte' : m[2] === '>' ? 'gt' : 'gte';
+      const raw = params[Number(m[3]) - 1];
+      const value =
+        typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}/.test(raw)
+          ? new Date(raw.endsWith('Z') ? raw : raw + 'Z')
+          : raw;
+      where[m[1]] = { ...(where[m[1]] ?? {}), [op]: value };
     }
     return where;
   }
@@ -504,8 +531,13 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
       return [projectRow(sql, row)];
     }
     if (/\bGROUP BY\b/i.test(sql) && d && isMock(d.groupBy)) {
+      const byCols = (sql.match(/GROUP BY\s+([^)]+?)(?:\s+ORDER BY|\s+LIMIT|$)/i)?.[1] ?? '')
+        .split(',')
+        .map((c) => c.trim().replace(/^(?:\w+\.)?"?/, '').replace(/"$/, ''))
+        .filter(Boolean);
       const value = await readFixture(d.groupBy, {
         where: whereObject(sql, params),
+        by: byCols,
       });
       if (Array.isArray(value)) {
         for (const r of value) addToPool(r);
@@ -517,7 +549,12 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
           }
           const sum = (r as Row)._sum;
           if (sum && typeof sum === 'object')
-            for (const v of Object.values(sum)) { row.bytes = String(v); row.sum = String(v); }
+            for (const [k, v] of Object.entries(sum)) {
+              row.bytes = String(v); row.sum = String(v);
+              if (k !== 'total' && k !== 'count') row[k] = String(v);
+              row.amount = String(v);
+              row.total_amount = String(v);
+            }
           return row;
         });
       }
@@ -559,6 +596,15 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
         );
       }
     }
+    // Write-then-read: rows updated through the fake reflect the
+    // update over the static fixture (real DB parity).
+    rows = rows.map((r) => {
+      if (r.id !== undefined && updatedIds.has(`${table}:${r.id}`)) {
+        const stored = storeRows(table).find((x) => x.id === r.id);
+        if (stored) return { ...r, ...stored };
+      }
+      return r;
+    });
     rows = rows.map((r) => projectRow(sql, r));
     rows = applyWhere(rows, sql, params);
     // Presence booleans: AS "hasAccessToken" etc.
@@ -821,6 +867,7 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
     const idx = storeRows(table).findIndex((r) => r.id === row.id);
     if (idx >= 0) storeRows(table)[idx] = row;
     else if (row.id !== undefined) storeRows(table).push(row);
+    if (row.id !== undefined) updatedIds.add(`${table}:${row.id}`);
     return [{ ...row }];
   }
 

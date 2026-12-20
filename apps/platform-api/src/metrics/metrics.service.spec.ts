@@ -1,4 +1,5 @@
 import { MetricsService } from './metrics.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 const TENANT_A = '11111111-1111-4111-8111-111111111111';
 const TENANT_B = '22222222-2222-4222-8222-222222222222';
@@ -50,7 +51,7 @@ function makeService(overrides: any = {}) {
     $queryRaw: jest.fn().mockResolvedValue([]),
     ...overrides,
   };
-  return { prisma, service: new MetricsService(prisma, () => NOW) };
+  return { prisma, service: withActor(new MetricsService((() => NOW) as any, attachSqlFake(prisma) as any)) };
 }
 
 describe('MetricsService.overview', () => {
@@ -78,9 +79,8 @@ describe('MetricsService.overview', () => {
 
     const result = await service.overview(30);
 
-    expect(prisma.tenant.groupBy).toHaveBeenCalledWith(
-      expect.objectContaining({ by: ['status'] }),
-    );
+    const call = prisma.__sqlCalls.find((c: any) => /FROM "Tenant"/.test(c.sql) && /GROUP BY status/.test(c.sql));
+    expect(call.sql).toContain('count(*)::text AS total');
     expect(result.tenants).toMatchObject({
       total: 3,
       active: 2,
@@ -161,10 +161,14 @@ describe('MetricsService.overview', () => {
 
   it('builds a six-month series of collections, new tenants and churn', async () => {
     const { service, prisma } = makeService();
-    prisma.$queryRaw.mockResolvedValue([
-      { month: '2026-11', currency: 'BDT', amount: 1500 },
-      { month: '2026-10', currency: 'BDT', amount: 700 },
-    ]);
+    prisma.payment.groupBy.mockImplementation(async ({ by }: any) =>
+      by?.includes('month')
+        ? [
+            { month: '2026-11', currency: 'BDT', _sum: { amount: 1500 } },
+            { month: '2026-10', currency: 'BDT', _sum: { amount: 700 } },
+          ]
+        : [],
+    );
     prisma.tenant.findMany.mockResolvedValue([
       { createdAt: new Date('2026-11-02T00:00:00.000Z') },
       { createdAt: new Date('2026-11-03T00:00:00.000Z') },
@@ -229,17 +233,15 @@ describe('MetricsService.overview', () => {
 
     await service.overview(Number.NaN);
 
-    expect(prisma.payment.groupBy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        by: ['currency'],
-        where: expect.objectContaining({
-          receivedAt: expect.objectContaining({ gte: expect.any(Date) }),
-        }),
-      }),
+    const collected = prisma.__sqlCalls.find((c: any) =>
+      /FROM "Payment"/.test(c.sql) && /GROUP BY currency/.test(c.sql),
     );
-    // The series aggregate is one parameterized raw query, never a
+    expect(collected.sql).toContain('"receivedAt" >= $1');
+    expect(collected.params[0]).toEqual(expect.any(String));
+    // The series aggregate is one parameterized query, never a
     // whole-table row load.
-    expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+    const series = prisma.__sqlCalls.filter((c: any) => /GROUP BY month, currency/.test(c.sql));
+    expect(series).toHaveLength(1);
     expect(prisma.payment.findMany).toBeUndefined();
   });
 });
@@ -256,9 +258,11 @@ describe('MetricsService.overview aggregates (opt-next)', () => {
     expect(result.collections.byCurrency).toEqual([
       { currency: 'BDT', amount: 9900, payments: 9 },
     ]);
-    const where = prisma.payment.groupBy.mock.calls[0][0].where;
+    const collected = prisma.__sqlCalls.find((c: any) =>
+      /FROM "Payment"/.test(c.sql) && /GROUP BY currency/.test(c.sql),
+    );
     const days =
-      (NOW.getTime() - where.receivedAt.gte.getTime()) / 86_400_000;
+      (NOW.getTime() - new Date(collected.params[0] + 'Z').getTime()) / 86_400_000;
     expect(days).toBe(365);
   });
 
@@ -267,10 +271,9 @@ describe('MetricsService.overview aggregates (opt-next)', () => {
 
     await service.overview(30);
 
-    const arg = prisma.subscription.findMany.mock.calls[0][0];
-    expect(arg.include).toBeUndefined();
-    expect(arg.select.planVersion.select).not.toHaveProperty('pricing');
-    expect(arg.select.planVersion.select).not.toHaveProperty('features');
-    expect(arg.select.planVersion.select).not.toHaveProperty('limits');
+    const call = prisma.__sqlCalls.find((c: any) => /FROM "Subscription" s/.test(c.sql));
+    expect(call.sql).not.toContain('pv.pricing');
+    expect(call.sql).not.toContain('pv.features');
+    expect(call.sql).not.toContain('pv.limits');
   });
 });
