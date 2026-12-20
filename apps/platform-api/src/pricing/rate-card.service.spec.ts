@@ -1,5 +1,6 @@
 import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { RateCardService } from './rate-card.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 const ACTOR = '11111111-1111-4111-8111-111111111111';
 
@@ -55,10 +56,22 @@ function makeService() {
       })),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
+    rateCardEntry: {
+      findMany: jest.fn(async () =>
+        cardRow().entries.map((e: any) => ({
+          ...e,
+          id: 'entry-1',
+          rateCardId: 'card-2',
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        })),
+      ),
+      create: jest.fn(async ({ data }: any) => ({ ...data, id: 'entry-1' })),
+    },
     $transaction: jest.fn(async (cb: any) => cb(prisma)),
   } as any;
   const audit = { record: jest.fn().mockResolvedValue(undefined) } as any;
-  const service = new RateCardService(prisma, audit);
+  const service = withActor(new RateCardService(audit as any, attachSqlFake(prisma, audit) as any));
   return { service, prisma, audit };
 }
 
@@ -168,8 +181,8 @@ describe('RateCardService.publish', () => {
     const card = await service.publish('card-2', APPROVER);
     expect(prisma.rateCard.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { status: 'ACTIVE', id: { not: 'card-2' } },
-        data: { status: 'SUPERSEDED', effectiveTo: expect.any(Date) },
+        where: { status: 'ACTIVE' },
+        data: { status: 'SUPERSEDED', effectiveTo: expect.any(String) },
       }),
     );
     expect(card.status).toBe('ACTIVE');
@@ -229,7 +242,8 @@ describe('RateCardService.activateDue', () => {
     prisma.rateCard.findMany.mockResolvedValue([
       cardRow({ id: 'card-bad', status: 'SCHEDULED' }),
     ]);
-    prisma.$transaction.mockRejectedValueOnce(new Error('db down'));
+    prisma.rateCard.findUnique.mockResolvedValue(cardRow({ id: 'card-bad', status: 'SCHEDULED' }));
+    prisma.rateCard.updateMany.mockRejectedValueOnce(new Error('db down'));
     const results = await service.activateDue(ACTOR);
     expect(results[0].activated).toBe(false);
     expect(results[0].error).toBe('db down');

@@ -91,7 +91,7 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
   const calls: Array<{ sql: string; params: unknown[] }> = [];
   let txDelegates: any = undefined;
   let seq = 0;
-  const updatedIds = new Set<string>();
+  const updatedIds = new Map<string, Row>();
 
   const delegate = (table: string): any =>
     txDelegates?.[delegateName(table)] ?? prisma?.[delegateName(table)];
@@ -139,6 +139,14 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
   /** Fill SQL projection aliases / ::text casts from fixture fields. */
   const projectRow = (sql: string, input: Row): Row => {
     const row = { ...input };
+    for (const m of sql.matchAll(/cardinality\(\s*(?:\w+\.)?"?([A-Za-z_][A-Za-z0-9_]*)"?\s*\).*?AS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/gi)) {
+      row[m[2]] = Array.isArray(row[m[1]]) ? row[m[1]].length : 0;
+    }
+    // ("col" IS NOT NULL) AS "alias" / IS NULL presence booleans.
+    for (const m of sql.matchAll(/\(\s*(?:\w+\.)?"?([A-Za-z_][A-Za-z0-9_]*)"?\s+IS\s+(NOT\s+)?NULL\s*\)\s+AS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/gi)) {
+      const present = row[m[1]] !== null && row[m[1]] !== undefined;
+      row[m[3]] = m[2] ? present : !present;
+    }
     const aliasRe =
       /(?:\b\w+\.)?"?([A-Za-z_][A-Za-z0-9_]*)"?\s*(::text)?\s+AS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/gi;
     let m: RegExpExecArray | null;
@@ -246,8 +254,10 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
         const value = await readFixture(d[method], { where });
         if (value === undefined) continue;
         if (value === null) {
-          if (single && method === 'findMany') continue;
-          return [];
+          // A null from one single-row fixture must not mask a
+          // configured sibling (findFirst default null vs a set
+          // findUnique); exhaust methods before answering [].
+          continue;
         }
         if (single && method === 'findMany' && Array.isArray(value) && !value.length)
           continue;
@@ -267,6 +277,9 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
     while ((m = anyRe.exec(sql))) {
       const values = params[Number(m[2]) - 1];
       if (Array.isArray(values)) where[m[1]] = { in: values };
+    }
+    for (const nm of sql.matchAll(/"?([A-Za-z_][A-Za-z0-9_]*)"?\s+IS\s+NULL/gi)) {
+      if (where[nm[1]] === undefined) where[nm[1]] = null;
     }
     const cmpRe = /"?([A-Za-z_][A-Za-z0-9_]*)"?\s*(<=|>=|<|>)\s*\$(\d+)/g;
     while ((m = cmpRe.exec(sql))) {
@@ -445,8 +458,14 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
         if (value && typeof value === 'object') {
           handled = true;
           for (const [k, v] of Object.entries(value as Row)) {
-            if (v && typeof v === 'object') Object.assign(row, v);
-            else row[k] = v;
+            if (v && typeof v === 'object' && !Array.isArray(v)) {
+              Object.assign(row, v);
+              // _max: { version } also answers MAX(version) AS "maxVersion".
+              const fn = k.replace(/^_/, '');
+              for (const [col, val] of Object.entries(v as Row)) {
+                row[`${fn}${col[0].toUpperCase()}${col.slice(1)}`] = val;
+              }
+            } else row[k] = v;
           }
         }
       }
@@ -600,8 +619,7 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
     // update over the static fixture (real DB parity).
     rows = rows.map((r) => {
       if (r.id !== undefined && updatedIds.has(`${table}:${r.id}`)) {
-        const stored = storeRows(table).find((x) => x.id === r.id);
-        if (stored) return { ...r, ...stored };
+        return { ...r, ...updatedIds.get(`${table}:${r.id}`) };
       }
       return r;
     });
@@ -810,12 +828,30 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
     return out;
   }
 
+  function splitAssignments(setPart: string): string[] {
+    const parts: string[] = [];
+    let depth = 0; let quote: string | null = null; let start = 0;
+    for (let i = 0; i < setPart.length; i++) {
+      const c = setPart[i];
+      if (quote) { if (c === quote) quote = null; continue; }
+      if (c === "'" || c === '"') quote = c;
+      else if (c === '(') depth++;
+      else if (c === ')') depth--;
+      else if (c === ',' && depth === 0) {
+        parts.push(setPart.slice(start, i));
+        start = i + 1;
+      }
+    }
+    parts.push(setPart.slice(start));
+    return parts;
+  }
+
   async function update(sql: string, params: unknown[]): Promise<Row[]> {
     const m = sql.match(/UPDATE\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/i);
     const table = m?.[1] ?? '';
     const setPart = sql.match(/\bSET\b(.+?)(?:\bWHERE\b|\bRETURNING\b|$)/is)?.[1] ?? '';
     const data: Row = {};
-    for (const assign of setPart.split(/,(?![^()]*\))(?![^']*')/)) {
+    for (const assign of splitAssignments(setPart)) {
       const am = assign.match(/"?([A-Za-z_][A-Za-z0-9_]*)"?\s*=\s*(.+)$/s);
       if (!am) continue;
       const col = am[1] === 'tenant_id' ? 'tenantId' : am[1];
@@ -841,8 +877,35 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
       applyWhere(storeRows(table), sql, params)[0] ??
       (await fixtureRows(table, sql, params))?.[0] ??
       {};
+    // Column-reference assignments (SET "mfaSecret" = "mfaPendingSecret"),
+    // array_remove(col, $n), and '{}'::text[] need the base row.
+    for (const assign of splitAssignments(setPart)) {
+      const am = assign.match(/"?([A-Za-z_][A-Za-z0-9_]*)"?\s*=\s*(.+)$/s);
+      if (!am) continue;
+      const col = am[1] === 'tenant_id' ? 'tenantId' : am[1];
+      const expr = am[2].trim();
+      const colRef = expr.match(/^"?([A-Za-z_][A-Za-z0-9_]*)"?$/);
+      const arrRemove = expr.match(/array_remove\(\s*"?([A-Za-z_][A-Za-z0-9_]*)"?\s*,\s*\$(\d+)\)/i);
+      if (arrRemove) {
+        const arr = Array.isArray(base[arrRemove[1]]) ? base[arrRemove[1]] : [];
+        data[col] = arr.filter((v: unknown) => v !== params[Number(arrRemove[2]) - 1]);
+      } else if (/^'\{\}'::/.test(expr)) {
+        data[col] = [];
+      } else if (colRef && colRef[1] !== col && base[colRef[1]] !== undefined) {
+        data[col] = base[colRef[1]];
+      } else if (/^"?([A-Za-z_][A-Za-z0-9_]*)"?\s*\+\s*1$/.test(expr)) {
+        const src = expr.match(/^"?([A-Za-z_][A-Za-z0-9_]*)"?/)![1];
+        data[col] = (Number(base[src]) || 0) + 1;
+      } else if (/^"?([A-Za-z_][A-Za-z0-9_]*)"?\s*-\s*1$/.test(expr)) {
+        const src = expr.match(/^"?([A-Za-z_][A-Za-z0-9_]*)"?/)![1];
+        data[col] = (Number(base[src]) || 0) - 1;
+      }
+    }
     const row: Row = { ...base, ...data, updatedAt: new Date() };
     if (row.id === undefined && where.id !== undefined) row.id = where.id;
+    // RETURNING cardinality(col) AS remaining
+    const card = sql.match(/cardinality\(\s*"?([A-Za-z_][A-Za-z0-9_]*)"?\s*\)\s+AS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/i);
+    if (card) row[card[2]] = Array.isArray(row[card[1]]) ? row[card[1]].length : 0;
     const d = delegate(table);
     const single = where.id !== undefined || /\bRETURNING\b/i.test(sql);
     const method = single && d && isMock(d.update) ? 'update' : 'updateMany';
@@ -867,7 +930,10 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
     const idx = storeRows(table).findIndex((r) => r.id === row.id);
     if (idx >= 0) storeRows(table)[idx] = row;
     else if (row.id !== undefined) storeRows(table).push(row);
-    if (row.id !== undefined) updatedIds.add(`${table}:${row.id}`);
+    if (row.id !== undefined) {
+      const key = `${table}:${row.id}`;
+      updatedIds.set(key, { ...(updatedIds.get(key) ?? {}), ...data });
+    }
     return [{ ...row }];
   }
 

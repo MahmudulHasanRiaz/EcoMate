@@ -3,6 +3,7 @@ import { EncryptionService } from '../common/encryption.service';
 import { RedisRateLimitService } from '../common/rate-limit/redis-rate-limit.service';
 import { MfaService, MFA_RECOVERY_CODE_COUNT } from './mfa.service';
 import { totpCode } from './totp';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 const TEST_KEY =
   '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
@@ -63,7 +64,7 @@ describe('MfaService', () => {
     audit = { record: jest.fn().mockResolvedValue(undefined) };
     encryption = new EncryptionService();
     const limiter = new RedisRateLimitService('memory');
-    service = new MfaService(prisma, encryption, audit, limiter);
+    service = withActor(new MfaService(encryption as any, audit as any, limiter as any, attachSqlFake(prisma, audit) as any));
   });
 
   it('setup stores an ENCRYPTED pending secret and returns the plaintext once', async () => {
@@ -264,7 +265,7 @@ describe('MfaService', () => {
     expect(marked.presentedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({
-        actorId: 'user-1',
+        actorId: SQL_FAKE_ACTOR.id,
         action: 'auth.mfa.backup-codes.presented',
         entityId: 'user-1',
       }),
