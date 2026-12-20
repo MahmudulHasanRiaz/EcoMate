@@ -76,10 +76,10 @@ jobs:
       PORTAINER_STACK_NAME: ${{ vars.STACK_NAME }}
       PORTAINER_TLS_INSECURE: "1"
       REPLAY_SCRIPT: ${{ inputs.script || 'auth-six.js' }}
-      REPLAY_DEFAULT_PART: 'social-handoff'
+      REPLAY_DEFAULT_PART: 'impersonation-handoff'
       # Dispatch blank env_file must stay blank (auth proof / verify-only);
       # only push (no inputs) falls back to the platform flip env file.
-      REPLAY_ENV_FILE: ${{ github.event_name == 'workflow_dispatch' && inputs.env_file || (github.event_name != 'workflow_dispatch' && 'auth-six-social-handoff-on-env.txt' || '') }}
+      REPLAY_ENV_FILE: ${{ github.event_name == 'workflow_dispatch' && inputs.env_file || (github.event_name != 'workflow_dispatch' && 'auth-six-impersonation-handoff-on-env.txt' || '') }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v6
