@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 /**
  * P2 cost-capture tests — orders shippingCost writes (§3.2, §3.4).
  *
@@ -129,7 +132,7 @@ describe('OrdersService.updateOrder cost capture', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         OrdersService,
-        { provide: PrismaService, useValue: mockPrisma },
+        ...(() => { const __p = attachSqlFake(mockPrisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: TrackingCaptureService, useValue: stub() },
         { provide: TrackingSettingsService, useValue: stub() },
         { provide: TrackingContextService, useValue: stub() },
@@ -235,7 +238,7 @@ describe('OrdersService.verifyPayment fee capture', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         OrdersService,
-        { provide: PrismaService, useValue: mockPrisma },
+        ...(() => { const __p = attachSqlFake(mockPrisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: TrackingCaptureService, useValue: stub() },
         { provide: TrackingSettingsService, useValue: stub() },
         { provide: TrackingContextService, useValue: stub() },

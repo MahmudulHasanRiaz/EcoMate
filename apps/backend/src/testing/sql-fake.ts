@@ -130,6 +130,32 @@ function flattenRow(input: Row): Row {
   return out;
 }
 
+
+/** Split on commas that are not inside parentheses or quotes. */
+function splitTopLevel(s: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  let quote: string | null = null;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (quote) {
+      if (c === quote) {
+        if (s[i + 1] === quote) i++;
+        else quote = null;
+      }
+    } else if (c === "'" || c === '"') quote = c;
+    else if (c === '(') depth++;
+    else if (c === ')') depth--;
+    else if (c === ',' && depth === 0) {
+      parts.push(s.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(s.slice(start));
+  return parts;
+}
+
 export function makeSqlDatabase(prisma: any): any {
   const store = new Map<string, Row[]>();
   const calls: Array<{ sql: string; params: unknown[] }> = [];
@@ -792,7 +818,7 @@ export function makeSqlDatabase(prisma: any): any {
     const table = m?.[1] ?? '';
     const setPart = sql.match(/\bSET\b(.+?)(?:\bWHERE\b|\bRETURNING\b|$)/is)?.[1] ?? '';
     const data: Row = {};
-    for (const assign of setPart.split(/,(?![^()]*\))(?![^']*')/)) {
+    for (const assign of splitTopLevel(setPart)) {
       const am = assign.match(/"?([A-Za-z_][A-Za-z0-9_]*)"?\s*=\s*(.+)$/s);
       if (!am) continue;
       const col = am[1] === 'tenant_id' ? 'tenantId' : am[1];

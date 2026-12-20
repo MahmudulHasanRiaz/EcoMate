@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test } from '@nestjs/testing';
 import { NotFoundException } from '@nestjs/common';
 import { OrderOthersService } from '../order-others.service';
@@ -50,7 +53,7 @@ function makePrisma(overrides: any = {}) {
 
 async function buildService(prisma: any) {
   const moduleRef = await Test.createTestingModule({
-    providers: [OrderOthersService, { provide: PrismaService, useValue: prisma }],
+    providers: [OrderOthersService, ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })()],
   }).compile();
   return moduleRef.get(OrderOthersService);
 }
@@ -163,7 +166,7 @@ describe('OrderOthersService', () => {
     const prisma = makePrisma({ snapshotById: { s1: { ...SNAPSHOT_BASE, payload: { value: 100, currency: 'BDT', access_token: 'LEAK_ME' } } } });
     prisma.trackingSnapshot.findMany.mockResolvedValue([{ ...SNAPSHOT_BASE, payload: { value: 100, currency: 'BDT', access_token: 'LEAK_ME' } }]);
     prisma.trackingDispatch.findMany.mockResolvedValue([{
-      id: 'd1', provider: 'meta', destinationId: 'default', pixelId: 'px1',
+      id: 'd1', snapshotId: 's1', provider: 'meta', destinationId: 'default', pixelId: 'px1',
       status: 'SENT', attemptCount: 2, httpStatus: 200,
       responseBody: '{"events":[{"event_id":"e1"}]}', errorMsg: null,
       providerEventId: 'e1',
@@ -198,7 +201,7 @@ describe('OrderOthersService', () => {
     });
     prisma.trackingSnapshot.findMany.mockResolvedValue([SNAPSHOT_BASE]);
     prisma.trackingDispatch.findMany.mockResolvedValue([{
-      id: 'd1', provider: 'meta', destinationId: 'default', pixelId: null,
+      id: 'd1', snapshotId: 's1', provider: 'meta', destinationId: 'default', pixelId: null,
       status: 'SENT', attemptCount: 3, httpStatus: 200, responseBody: null,
       errorMsg: null, providerEventId: null, payloadSnapshot: null,
       updatedAt: new Date(), createdAt: new Date(),
@@ -220,15 +223,15 @@ describe('OrderOthersService', () => {
     const prisma = makePrisma({ snapshotById: { s1: SNAPSHOT_BASE } });
     prisma.trackingSnapshot.findMany.mockResolvedValue([SNAPSHOT_BASE]);
     prisma.trackingDispatch.findMany.mockResolvedValue([{
-      id: 'd1', provider: 'meta', destinationId: 'default', pixelId: null,
+      id: 'd1', snapshotId: 's1', provider: 'meta', destinationId: 'default', pixelId: null,
       status: 'SENT', attemptCount: 3, httpStatus: 200,
       responseBody: '{"events":[{"event_id":"e1"}]}', errorMsg: null,
       providerEventId: null, payloadSnapshot: null,
       updatedAt: new Date(), createdAt: new Date(),
     }]);
     prisma.trackingDispatchEvent.findMany.mockResolvedValue([
-      { id: 'e1', provider: 'meta', fromStatus: 'SENDING', toStatus: 'FAILED', attempt: 1, message: 'x', createdAt: new Date() },
-      { id: 'e2', provider: 'meta', fromStatus: 'RETRY', toStatus: 'SENT', attempt: 3, message: 'y', createdAt: new Date() },
+      { id: 'e1', snapshotId: 's1', provider: 'meta', fromStatus: 'SENDING', toStatus: 'FAILED', attempt: 1, message: 'x', createdAt: new Date() },
+      { id: 'e2', snapshotId: 's1', provider: 'meta', fromStatus: 'RETRY', toStatus: 'SENT', attempt: 3, message: 'y', createdAt: new Date() },
     ]);
 
     const service = await buildService(prisma);
