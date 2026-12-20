@@ -687,14 +687,21 @@ export function withActor<T extends object>(
         // Only append when the trailing declared parameter is the
         // actor (compiled param names survive); otherwise the
         // trailing slot is a real option (e.g. an `at` date).
-        const params = value
-          .toString()
-          .match(/^[^(]*\(([^)]*)\)/)?.[1]
+        const src = value.toString();
+        const open = src.indexOf('(');
+        let depth = 0;
+        let close = open;
+        for (; close < src.length; close++) {
+          if (src[close] === '(') depth++;
+          else if (src[close] === ')' && --depth === 0) break;
+        }
+        const params = src
+          .slice(open + 1, close)
           .split(',')
           .map((x: string) => x.trim().split('=')[0].trim())
           .filter(Boolean);
         const lastParam = params?.[params.length - 1] ?? '';
-        if (!/actor|operator|identity/i.test(lastParam))
+        if (!/actor|operator|identity|writeCtx/i.test(lastParam))
           return value.apply(target, args);
         const last = args[args.length - 1];
         const actorLike =
@@ -703,7 +710,11 @@ export function withActor<T extends object>(
           // Actor is the trailing declared parameter; pad any
           // omitted actorId/options slots before it.
           while (args.length < value.length - 1) args.push(undefined);
-          args.push(actor);
+          args.push(
+            /writeCtx/i.test(lastParam)
+              ? { actor, action: 'settings.update', entityId: 'settings' }
+              : actor,
+          );
         }
         return value.apply(target, args);
       };

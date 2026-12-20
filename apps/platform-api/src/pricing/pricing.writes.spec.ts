@@ -35,49 +35,15 @@ describe('decimalText (bignumber rounding-once, HALF_UP)', () => {
   });
 });
 
-describe('pricingWritesEnabled (fail-to-Prisma)', () => {
-  const flags = (known: string[], enabled: boolean) =>
-    ({
-      snapshot: () => known.map((key) => ({ key })),
-      isEnabled: () => enabled,
-    }) as never;
-
-  it('is off without deps, before registration, and when flag off', () => {
+describe('pricingWritesEnabled (SQL-only: platformDb presence)', () => {
+  it('is off without platformDb, on with it (closure flags removed)', () => {
     expect(pricingWritesEnabled({}, PRICING_WRITES_CLOSURE)).toBe(false);
     expect(
-      pricingWritesEnabled(
-        { platformDb: {} as never, closureFlags: flags([], true) },
-        PRICING_WRITES_CLOSURE,
-      ),
-    ).toBe(false);
+      pricingWritesEnabled({ platformDb: {} as never }, PRICING_WRITES_CLOSURE),
+    ).toBe(true);
     expect(
       pricingWritesEnabled(
-        {
-          platformDb: {} as never,
-          closureFlags: flags([PRICING_WRITES_CLOSURE], false),
-        },
-        PRICING_WRITES_CLOSURE,
-      ),
-    ).toBe(false);
-    // The two closures gate independently.
-    expect(
-      pricingWritesEnabled(
-        {
-          platformDb: {} as never,
-          closureFlags: flags([PRICING_WRITES_CLOSURE], true),
-        },
-        PRICING_CONFIG_WRITES_CLOSURE,
-      ),
-    ).toBe(false);
-  });
-
-  it('is on only when registered and enabled', () => {
-    expect(
-      pricingWritesEnabled(
-        {
-          platformDb: {} as never,
-          closureFlags: flags([PRICING_CONFIG_WRITES_CLOSURE], true),
-        },
+        { platformDb: {} as never },
         PRICING_CONFIG_WRITES_CLOSURE,
       ),
     ).toBe(true);

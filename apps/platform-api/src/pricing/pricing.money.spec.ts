@@ -11,49 +11,15 @@ import {
  * fail-closed. Real-DB conditional-guard/audit proof is
  * pricing-money.golden.spec.ts (embedded PG).
  */
-describe('pricingMoneyEnabled (fail-to-Prisma)', () => {
-  const flags = (known: string[], enabled: boolean) =>
-    ({
-      snapshot: () => known.map((key) => ({ key })),
-      isEnabled: () => enabled,
-    }) as never;
-
-  it('is off without deps, before registration, and when flag off', () => {
+describe('pricingMoneyEnabled (SQL-only: platformDb presence)', () => {
+  it('is off without platformDb, on with it (closure flags removed)', () => {
     expect(pricingMoneyEnabled({}, PRICING_MONEY_CLOSURE)).toBe(false);
     expect(
-      pricingMoneyEnabled(
-        { platformDb: {} as never, closureFlags: flags([], true) },
-        PRICING_MONEY_CLOSURE,
-      ),
-    ).toBe(false);
+      pricingMoneyEnabled({ platformDb: {} as never }, PRICING_MONEY_CLOSURE),
+    ).toBe(true);
     expect(
       pricingMoneyEnabled(
-        {
-          platformDb: {} as never,
-          closureFlags: flags([PRICING_MONEY_CLOSURE], false),
-        },
-        PRICING_MONEY_CLOSURE,
-      ),
-    ).toBe(false);
-    // The two money closures gate independently.
-    expect(
-      pricingMoneyEnabled(
-        {
-          platformDb: {} as never,
-          closureFlags: flags([PRICING_MONEY_CLOSURE], true),
-        },
-        PRICING_CONFIG_MONEY_CLOSURE,
-      ),
-    ).toBe(false);
-  });
-
-  it('is on only when registered and enabled', () => {
-    expect(
-      pricingMoneyEnabled(
-        {
-          platformDb: {} as never,
-          closureFlags: flags([PRICING_CONFIG_MONEY_CLOSURE], true),
-        },
+        { platformDb: {} as never },
         PRICING_CONFIG_MONEY_CLOSURE,
       ),
     ).toBe(true);

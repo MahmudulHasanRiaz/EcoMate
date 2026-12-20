@@ -4,6 +4,7 @@ import {
   DomainProbeService,
   domainProbeSignature,
 } from './domain-probe.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 describe('DomainProbeService', () => {
   const original = { ...process.env };
@@ -65,7 +66,7 @@ describe('DomainProbeController', () => {
       },
     };
     const probe = { sign: jest.fn().mockReturnValue('sig') };
-    const controller = new DomainProbeController(prisma as any, probe as any);
+    const controller = new DomainProbeController(probe as any, attachSqlFake(prisma) as any);
     const nonce = 'a'.repeat(32);
     await expect(controller.check('www.example.com', nonce)).resolves.toEqual({
       host: 'www.example.com', nonce, signature: 'sig',

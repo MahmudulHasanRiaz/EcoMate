@@ -32,42 +32,9 @@ describe('usageValueText (bignumber rounding-once, HALF_UP 4dp)', () => {
   });
 });
 
-describe('usageBalancesEnabled (fail-to-Prisma)', () => {
-  const flags = (known: string[], enabled: boolean) =>
-    ({
-      snapshot: () => known.map((key) => ({ key })),
-      isEnabled: () => enabled,
-    }) as never;
-
-  it('is off without deps, before registration, and when flag off', () => {
+describe('usageBalancesEnabled (SQL-only: platformDb presence)', () => {
+  it('is off without platformDb, on with it (closure flags removed)', () => {
     expect(usageBalancesEnabled({})).toBe(false);
-    expect(
-      usageBalancesEnabled({
-        platformDb: {} as never,
-        closureFlags: flags([], true),
-      }),
-    ).toBe(false);
-    expect(
-      usageBalancesEnabled({
-        platformDb: {} as never,
-        closureFlags: flags([USAGE_BALANCES_CLOSURE], false),
-      }),
-    ).toBe(false);
-    // usage.writes registration does not enable balances.
-    expect(
-      usageBalancesEnabled({
-        platformDb: {} as never,
-        closureFlags: flags(['usage.writes'], true),
-      }),
-    ).toBe(false);
-  });
-
-  it('is on only when registered and enabled', () => {
-    expect(
-      usageBalancesEnabled({
-        platformDb: {} as never,
-        closureFlags: flags([USAGE_BALANCES_CLOSURE], true),
-      }),
-    ).toBe(true);
+    expect(usageBalancesEnabled({ platformDb: {} as never })).toBe(true);
   });
 });

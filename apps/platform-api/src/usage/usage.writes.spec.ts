@@ -5,33 +5,10 @@ import {
 } from './usage.writes.drizzle';
 
 /** usage.writes unit proof (P5-C): flag + identity fail-closed. */
-describe('usageWritesEnabled (fail-to-Prisma)', () => {
-  const flags = (known: string[], enabled: boolean) =>
-    ({
-      snapshot: () => known.map((key) => ({ key })),
-      isEnabled: () => enabled,
-    }) as never;
-
-  it('is off without deps / before registration / flag off', () => {
+describe('usageWritesEnabled (SQL-only: platformDb presence)', () => {
+  it('is off without platformDb, on with it (closure flags removed)', () => {
     expect(usageWritesEnabled({})).toBe(false);
-    expect(
-      usageWritesEnabled({
-        platformDb: {} as never,
-        closureFlags: flags([], true),
-      }),
-    ).toBe(false);
-    expect(
-      usageWritesEnabled({
-        platformDb: {} as never,
-        closureFlags: flags([USAGE_WRITES_CLOSURE], false),
-      }),
-    ).toBe(false);
-    expect(
-      usageWritesEnabled({
-        platformDb: {} as never,
-        closureFlags: flags([USAGE_WRITES_CLOSURE], true),
-      }),
-    ).toBe(true);
+    expect(usageWritesEnabled({ platformDb: {} as never })).toBe(true);
   });
 });
 

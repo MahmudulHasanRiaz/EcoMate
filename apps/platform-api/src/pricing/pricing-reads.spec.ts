@@ -29,17 +29,17 @@ function fakeDeps(enabled: boolean) {
 }
 
 describe('P2-D read contexts', () => {
-  it('unwired deps = disabled (Prisma serves everything)', () => {
-    expect(new PricingReads().enabled()).toBe(false);
-    expect(new FeaturesReads().enabled()).toBe(false);
-    expect(new DomainsReads().enabled()).toBe(false);
-  });
-
-  it('flag OFF = disabled even when wired', () => {
+  it('SQL-only: enabled always; useSql still actor-gated', () => {
+    expect(new PricingReads().enabled()).toBe(true);
+    expect(new FeaturesReads().enabled()).toBe(true);
+    expect(new DomainsReads().enabled()).toBe(true);
     const { platformDb, closureFlags } = fakeDeps(false);
-    expect(new PricingReads(platformDb, closureFlags).enabled()).toBe(false);
+    expect(new PricingReads(platformDb, closureFlags).enabled()).toBe(true);
     expect(
       new PricingReads(platformDb, closureFlags).useSql(ACTOR),
+    ).toBe(true);
+    expect(
+      new PricingReads(platformDb, closureFlags).useSql(undefined),
     ).toBe(false);
   });
 
