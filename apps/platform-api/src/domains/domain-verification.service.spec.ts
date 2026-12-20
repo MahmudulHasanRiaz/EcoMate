@@ -1,4 +1,5 @@
 import { DomainVerificationService } from './domain-verification.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 function makeService() {
   const prisma: any = {
@@ -20,7 +21,7 @@ function makeService() {
   return {
     prisma,
     domains,
-    service: new DomainVerificationService(prisma as any, domains as any),
+    service: withActor(new DomainVerificationService(domains as any, attachSqlFake(prisma) as any)),
   };
 }
 
@@ -30,19 +31,15 @@ describe('DomainVerificationService', () => {
 
     const result = await service.poll();
 
-    expect(prisma.tenantDomain.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          type: 'CUSTOM',
-          status: { in: ['PENDING', 'FAILED'] },
-          OR: [
-            { lastCheckedAt: null },
-            { lastCheckedAt: { lt: expect.any(Date) } },
-          ],
-        }),
-        take: 25,
-      }),
-    );
+    expect(
+      prisma.__sqlCalls.some(
+        (c: any) =>
+          c.sql.includes('"TenantDomain"') &&
+          (c.sql.includes('CUSTOM') || c.params.includes('CUSTOM')) &&
+          c.params.includes('PENDING') &&
+          c.sql.includes('lastCheckedAt'),
+      ),
+    ).toBe(true);
     expect(domains.verify).toHaveBeenCalledTimes(3);
     expect(result).toEqual({ checked: 3, verified: 1 });
   });

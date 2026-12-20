@@ -1,4 +1,5 @@
 import { HealthController } from './health.controller';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 function makeController(primaryHealthy = true, fallbackDomain?: string) {
   const prisma = { $queryRaw: jest.fn().mockResolvedValue([{ '?column?': 1 }]) };
@@ -25,7 +26,7 @@ function makeController(primaryHealthy = true, fallbackDomain?: string) {
   return {
     prisma,
     domainConfig,
-    controller: new HealthController(prisma as any, domainConfig as any),
+    controller: new HealthController(domainConfig as any, attachSqlFake(prisma) as any),
   };
 }
 

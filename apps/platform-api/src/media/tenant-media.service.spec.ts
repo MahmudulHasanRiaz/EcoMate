@@ -5,6 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { TenantMediaService } from './tenant-media.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111';
 const MEDIA_ID = '22222222-2222-4222-8222-222222222222';
@@ -40,7 +41,7 @@ function makeService(tenant: any = { id: TENANT_ID, slug: 'acme' }) {
   return {
     prisma,
     audit,
-    service: new TenantMediaService(prisma, audit as any),
+    service: withActor(new TenantMediaService(audit as any, attachSqlFake(prisma, audit) as any)),
   };
 }
 
@@ -84,10 +85,14 @@ describe('TenantMediaService.list', () => {
       perPage: 48,
     });
 
-    expect(prisma.tenant.findUnique).toHaveBeenCalledWith({
-      where: { id: TENANT_ID },
-      select: { id: true, slug: true },
-    });
+    expect(
+      prisma.__sqlCalls.some(
+        (c: any) =>
+          c.sql.includes('"Tenant"') &&
+          c.sql.includes('slug') &&
+          c.params.includes(TENANT_ID),
+      ),
+    ).toBe(true);
     expect(fetchMock).toHaveBeenCalledWith(
       `http://tenant.test/api/internal/media?tenantId=${TENANT_ID}&slug=acme&q=shoe&category=products&page=1&perPage=48`,
       expect.objectContaining({

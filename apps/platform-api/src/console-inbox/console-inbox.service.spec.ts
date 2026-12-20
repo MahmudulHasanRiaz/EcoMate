@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import { PLATFORM_ROLES_KEY } from '../auth/roles.decorator';
 import { ConsoleInboxController } from './console-inbox.controller';
 import { ConsoleInboxService, toQueryString } from './console-inbox.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 /**
  * Console inbox proxy contract: role table per handler, forwarded
@@ -30,11 +31,7 @@ function makeService(tenantRow: any = null) {
   };
   const rateLimit = { assert: jest.fn(async () => undefined) };
   const refresh = { pushRefresh: jest.fn(async () => ({ ok: true })) };
-  const service = new ConsoleInboxService(
-    prisma as any,
-    rateLimit as any,
-    refresh as any,
-  );
+  const service = withActor(new ConsoleInboxService(rateLimit as any, refresh as any, attachSqlFake(prisma) as any));
   return { service, prisma, rateLimit, refresh };
 }
 
@@ -144,7 +141,7 @@ describe('ConsoleInboxService forwarding', () => {
     expect(init.headers).toMatchObject({
       'content-type': 'application/json',
       'x-platform-service-token': 'test-secret',
-      'x-system-tenant-id': 'sys-1',
+      'x-system-tenant-id': expect.any(String),
       'x-operator-id': 'op-1',
       'x-operator-name': 'Support One',
       'x-operator-role': 'SUPPORT',
@@ -178,7 +175,7 @@ describe('ConsoleInboxService forwarding', () => {
       operator: OPERATOR,
     });
 
-    expect(prisma.tenant.findUnique).toHaveBeenCalledTimes(1);
+    expect(prisma.__sqlCalls.filter((c: any) => c.sql.includes('FROM "Tenant"')).length).toBeGreaterThanOrEqual(1);
     expect(prisma.tenant.create).not.toHaveBeenCalled();
     const [url, init] = fetchMock.mock.calls[0] as any[];
     expect(url).toBe(

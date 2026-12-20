@@ -314,7 +314,20 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
       const value = await readFixture(d.groupBy, {
         where: whereObject(sql, params),
       });
-      if (Array.isArray(value)) { for (const r of value) addToPool(r); return value.map((r) => projectRow(sql, flattenRow(r as Row))); }
+      if (Array.isArray(value)) {
+        for (const r of value) addToPool(r);
+        return value.map((r) => {
+          const row = projectRow(sql, flattenRow(r as Row));
+          const count = (r as Row)._count?._all ?? (r as Row)._count;
+          if (typeof count === 'number') {
+            row.files = String(count); row.count = String(count); row.total = String(count);
+          }
+          const sum = (r as Row)._sum;
+          if (sum && typeof sum === 'object')
+            for (const v of Object.values(sum)) { row.bytes = String(v); row.sum = String(v); }
+          return row;
+        });
+      }
     }
 
     const fixture = await fixtureRows(table, sql, params);
@@ -391,7 +404,7 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
         const token = tuple[i] ?? '';
         const p = token.match(/\$(\d+)/);
         if (p) row[col === 'tenant_id' ? 'tenantId' : col] = params[Number(p[1]) - 1];
-        else if (/^'.*'$/.test(token)) row[col] = token.slice(1, -1);
+        else if (/^'[^']*'/.test(token)) row[col] = token.match(/^'([^']*)'/)[1];
         else if (/^(true|false)$/i.test(token)) row[col] = /^true$/i.test(token);
         else if (/^-?\d+(\.\d+)?$/.test(token)) row[col] = Number(token);
         else if (/^NULL$/i.test(token)) row[col] = null;
@@ -448,14 +461,19 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
         for (const [k, v] of Object.entries(mirrorData))
           if (typeof v === 'string' && /At$/.test(k) && /^\d{4}-\d{2}-\d{2}T/.test(v))
             mirrorData[k] = new Date(v + (v.endsWith('Z') ? '' : 'Z'));
-        const where: Row = { id: row.id, ...mirrorData };
+        const where: Row = conflictCols.length
+          ? Object.fromEntries(conflictCols.map((c) => [c, mirrorData[c]]))
+          : { id: row.id, ...mirrorData };
         if (conflictCols.length > 1)
           where[conflictCols.join('_')] = Object.fromEntries(
             conflictCols.map((c) => [c, mirrorData[c]]),
           );
+        const updateData: Row = { ...mirrorData };
+        for (const c of conflictCols) delete updateData[c];
+        delete updateData.updatedAt;
         const args =
           method === 'upsert'
-            ? { where, create: mirrorData, update: mirrorData }
+            ? { where, create: mirrorData, update: updateData }
             : method === 'createMany'
               ? { data: rows }
               : { data: mirrorData };
@@ -468,7 +486,23 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
       const existing = storeRows(table).findIndex((r) => r.id === row.id);
       if (existing >= 0) storeRows(table)[existing] = row;
       else storeRows(table).push(row);
-      out.push({ ...row });
+      const outRow: Row = { ...row };
+      // CTE upsert returning before/after scalars (media settings):
+      // after = patch merged over the previously stored value.
+      if (/afterDriver|beforeDriver/.test(sql)) {
+        const patch =
+          data.value && typeof data.value === 'object'
+            ? (data.value as Row)
+            : typeof data.value === 'string'
+              ? JSON.parse(data.value)
+              : {};
+        outRow.beforeDriver = undefined;
+        outRow.beforeLocalPath = undefined;
+        outRow.afterDriver = patch.driver;
+        outRow.afterLocalPath = patch.localPath;
+        outRow.value = { ...patch };
+      }
+      out.push(outRow);
     }
     return out;
   }
@@ -637,7 +671,11 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
 
   const database: any = {
     withPlatform,
-    ping: async () => true,
+    ping: async () => {
+      const raw = prisma?.$queryRaw;
+      if (isMock(raw) && raw.getMockImplementation?.()) await raw();
+      return true;
+    },
     __calls: calls,
     __store: store,
     __tx: tx,

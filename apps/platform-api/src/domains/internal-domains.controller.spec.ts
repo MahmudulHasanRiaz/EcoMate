@@ -1,5 +1,6 @@
 import { NotFoundException } from '@nestjs/common';
 import { InternalDomainsController } from './internal-domains.controller';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111';
 const OTHER_TENANT_ID = '22222222-2222-4222-8222-222222222222';
@@ -52,7 +53,7 @@ function makeController() {
   return {
     domains,
     prisma,
-    controller: new InternalDomainsController(domains as any, prisma as any),
+    controller: new InternalDomainsController(domains as any, attachSqlFake(prisma) as any),
   };
 }
 
@@ -146,10 +147,15 @@ describe('InternalDomainsController', () => {
     await expect(controller.recheck(TENANT_ID, DOMAIN_ID)).rejects.toBeInstanceOf(
       NotFoundException,
     );
-    expect(prisma.tenantDomain.findFirst).toHaveBeenCalledWith({
-      where: { id: DOMAIN_ID, tenantId: TENANT_ID },
-      select: { id: true },
-    });
+    // SQL read scoped by domain id + tenant id (Prisma where/select gone).
+    expect(
+      prisma.__sqlCalls.some(
+        (c: any) =>
+          c.sql.includes('"TenantDomain"') &&
+          c.params.includes(DOMAIN_ID) &&
+          c.params.includes(TENANT_ID),
+      ),
+    ).toBe(true);
     expect(domains.recheck).not.toHaveBeenCalled();
   });
 

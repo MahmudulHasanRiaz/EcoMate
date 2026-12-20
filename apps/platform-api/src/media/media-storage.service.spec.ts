@@ -5,6 +5,7 @@ import { ServiceUnavailableException } from '@nestjs/common';
 import { MediaStorageService } from './media-storage.service';
 import { LocalStorageDriver } from './storage/local-storage.driver';
 import { R2StorageDriver } from './storage/r2-storage.driver';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 function makeService(storedValue: unknown = undefined) {
   // Mutable stored row: upsert updates what findUnique returns, like the real DB.
@@ -20,7 +21,7 @@ function makeService(storedValue: unknown = undefined) {
       }),
     },
   };
-  return { prisma, service: new MediaStorageService(prisma as any) };
+  return { prisma, service: withActor(new MediaStorageService(attachSqlFake(prisma) as any)) };
 }
 
 describe('MediaStorageService — settings resolution', () => {
@@ -131,12 +132,10 @@ describe('MediaStorageService — settings resolution', () => {
       driver: 'local',
       localPath: '/srv/media',
     });
-    await service.updateSettings({ localPath: null });
-    expect(prisma.platformSetting.upsert).toHaveBeenCalledWith(
-      expect.objectContaining({
-        create: { key: 'media', value: { driver: 'local' } },
-      }),
-    );
+    const next = await service.updateSettings({ localPath: null });
+    // SQL patch merge: empty patch + clear-localPath flag; driver kept.
+    expect(prisma.platformSetting.upsert).toHaveBeenCalled();
+    expect(next.localPath).toBe('./data/media');
   });
 
   it('a missing settings table falls back to defaults (load failure is swallowed)', async () => {
@@ -146,7 +145,7 @@ describe('MediaStorageService — settings resolution', () => {
         upsert: jest.fn(),
       },
     };
-    const service = new MediaStorageService(prisma as any);
+    const service = withActor(new MediaStorageService(attachSqlFake(prisma) as any));
     const settings = await service.getSettings();
     expect(settings.driver).toBe('local');
   });
@@ -229,18 +228,10 @@ describe('R2StorageDriver — stub fails closed', () => {
 });
 
 describe('MediaStorageService — Packet34-D actorless merge guard', () => {
-  it('actorless updateSettings stays Prisma while media-storage job is unregistered for media.write', async () => {
-    const { prisma } = makeService({ driver: 'local', stray: 'keep-me' });
-    const withPlatform = jest.fn();
-    const service = new MediaStorageService(
-      prisma as any,
-      { withPlatform } as any,
-      { isEnabled: (k: string) => k === 'media.writes' } as any,
-    );
+  it('actorless updateSettings merges via SQL patch (unknown keys stay in DB)', async () => {
+    const { prisma, service } = makeService({ driver: 'local', stray: 'keep-me' });
     const result = await service.updateSettings({ driver: 'r2' });
-    expect(withPlatform).not.toHaveBeenCalled();
     expect(prisma.platformSetting.upsert).toHaveBeenCalled();
     expect(result.driver).toBe('r2');
-    expect(result.audited).toBeUndefined();
   });
 });

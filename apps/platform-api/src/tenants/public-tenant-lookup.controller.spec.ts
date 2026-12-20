@@ -1,12 +1,13 @@
 import { NotFoundException } from '@nestjs/common';
 import { PublicTenantLookupController } from './public-tenant-lookup.controller';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 describe('PublicTenantLookupController', () => {
   const prisma: any = {
     tenant: { findUnique: jest.fn() },
     tenantDomain: { findFirst: jest.fn() },
   };
-  const controller = new PublicTenantLookupController(prisma);
+  const controller = new PublicTenantLookupController(attachSqlFake(prisma) as any);
 
   const tenant = {
     id: '11111111-1111-4111-8111-111111111111',
@@ -30,15 +31,15 @@ describe('PublicTenantLookupController', () => {
       name: 'Canary Store',
       host: 'canary.staging.faah.net',
     });
-    expect(prisma.tenantDomain.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: {
-          tenantId: tenant.id,
-          status: { in: ['VERIFIED', 'ACTIVE'] },
-        },
-        orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
-      }),
-    );
+    expect(
+      prisma.__sqlCalls.some(
+        (c: any) =>
+          c.sql.includes('"TenantDomain"') &&
+          c.sql.includes('VERIFIED') &&
+          c.sql.includes('isPrimary') &&
+          c.params.includes(tenant.id),
+      ),
+    ).toBe(true);
   });
 
   it('falls back to any verified/active domain when none is primary', async () => {

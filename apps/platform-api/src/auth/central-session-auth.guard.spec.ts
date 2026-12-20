@@ -4,6 +4,7 @@ import {
 } from '@nestjs/common';
 import { CentralSessionAuthGuard } from './central-session-auth.guard';
 import type { CentralSession } from './central-auth.client';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 function makeSession(platformRole: string | null, overrides: any = {}): CentralSession {
   return {
@@ -41,7 +42,7 @@ function makeGuard(central: any, prismaUser: any) {
   };
   return {
     prisma,
-    guard: new CentralSessionAuthGuard(central as any, prisma as any),
+    guard: new CentralSessionAuthGuard(central as any, attachSqlFake(prisma) as any),
   };
 }
 
@@ -67,10 +68,14 @@ describe('CentralSessionAuthGuard', () => {
       role: 'SUPERADMIN',
     });
     expect(request.centralSession.user.platformRole).toBe('SUPERADMIN');
-    expect(prisma.platformUser.findUnique).toHaveBeenCalledWith({
-      where: { id: 'user-1' },
-      select: expect.objectContaining({ status: true }),
-    });
+    expect(
+      prisma.__sqlCalls.some(
+        (c: any) =>
+          c.sql.includes('"PlatformUser"') &&
+          c.sql.includes('status') &&
+          c.params.includes('user-1'),
+      ),
+    ).toBe(true);
   });
 
   it('uses platformRole, NOT the BA admin-plugin user.role, for every role', async () => {
