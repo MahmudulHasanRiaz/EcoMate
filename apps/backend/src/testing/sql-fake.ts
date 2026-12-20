@@ -588,6 +588,39 @@ export function makeSqlDatabase(prisma: any): any {
         where: whereObject(sql, params),
       });
       if (Array.isArray(value)) { for (const r of value) addToPool(r); recordRead(table, sql, params); return value.map((r) => projectRow(sql, flattenRow(r as Row))); }
+      // count(*) GROUP BY col with only a Prisma count fixture (or
+      // findMany rows): synthesize the grouped counts the SQL would
+      // return. Group keys come from fixture rows when present,
+      // else from the col = ANY($n) parameter the query scoped to.
+      const countAlias = sql.match(/count\(\*\)(?:::\w+)?\s+AS\s+"?(\w+)"?/i)?.[1];
+      const groupCol = sql.match(/\bGROUP BY\s+(?:\w+\.)?"?(\w+)"?/i)?.[1];
+      if (countAlias && groupCol) {
+        const rows = (await fixtureRows(table, sql, params)) ?? [];
+        const groups = new Map<string, Row>();
+        for (const r of rows) {
+          if (r[groupCol] === undefined) continue;
+          const key = String(r[groupCol]);
+          const g = groups.get(key) ?? { [groupCol]: r[groupCol], [countAlias]: 0 };
+          g[countAlias] = Number(g[countAlias]) + 1;
+          groups.set(key, g);
+        }
+        if (!groups.size) {
+          const { value: counted } = await readDelegate(table, 'count', {
+            where: whereObject(sql, params),
+          });
+          const anyParam = sql.match(
+            new RegExp(`"?${groupCol}"?\\s*=\\s*ANY\\(\\$(\\d+)`, 'i'),
+          );
+          const keys = anyParam ? params[Number(anyParam[1]) - 1] : undefined;
+          if (typeof counted === 'number' && counted > 0 && Array.isArray(keys))
+            for (const k of keys)
+              groups.set(String(k), { [groupCol]: k, [countAlias]: counted });
+        }
+        if (groups.size) {
+          recordRead(table, sql, params);
+          return [...groups.values()].map((r) => projectRow(sql, r));
+        }
+      }
     }
 
     const fixture = await fixtureRows(table, sql, params);

@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 /**
  * Purchase delivery metrics (plan §3.2, §3.4, §9.5).
  *
@@ -43,9 +46,9 @@ const ORDER = {
   attribution: null,
 };
 
-function makePrisma(over: { dispatches?: any[]; events?: any[]; deadOutbox?: number } = {}) {
+function makePrisma(over: { dispatches?: any[]; events?: any[]; deadOutbox?: number; order?: any } = {}) {
   return {
-    order: { findFirst: jest.fn().mockResolvedValue(ORDER), findUnique: jest.fn().mockResolvedValue(null) },
+    order: { findFirst: jest.fn().mockResolvedValue(over.order ?? ORDER), findUnique: jest.fn().mockResolvedValue(null) },
     trackingSnapshot: {
       findMany: jest.fn().mockResolvedValue([SNAPSHOT]),
       findFirst: jest.fn().mockResolvedValue(SNAPSHOT),
@@ -59,15 +62,16 @@ function makePrisma(over: { dispatches?: any[]; events?: any[]; deadOutbox?: num
 }
 
 const d = (provider: string, destinationId: string, status: string, attemptCount: number, responseBody: string | null) => ({
+  id: `d-${destinationId}`, snapshotId: 's1',
   provider, destinationId, pixelId: null, status, attemptCount,
   httpStatus: 200, responseBody, errorMsg: null, providerEventId: null,
   payloadSnapshot: null, updatedAt: new Date(), createdAt: new Date(),
 });
 
-async function serviceFor(over: { dispatches?: any[]; events?: any[]; deadOutbox?: number } = {}) {
+async function serviceFor(over: { dispatches?: any[]; events?: any[]; deadOutbox?: number; order?: any } = {}) {
   const prisma = makePrisma(over);
   const moduleRef = await Test.createTestingModule({
-    providers: [OrderOthersService, { provide: PrismaService, useValue: prisma }],
+    providers: [OrderOthersService, ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })()],
   }).compile();
   return moduleRef.get(OrderOthersService) as OrderOthersService;
 }
@@ -103,9 +107,9 @@ describe('Purchase delivery metrics', () => {
 
   it('3 attempts, all failed, with the transition log available', async () => {
     const events = [
-      { id: '1', provider: 'meta', fromStatus: 'SENDING', toStatus: 'FAILED', attempt: 1, message: 'x', createdAt: new Date() },
-      { id: '2', provider: 'meta', fromStatus: 'RETRY', toStatus: 'FAILED', attempt: 2, message: 'x', createdAt: new Date() },
-      { id: '3', provider: 'meta', fromStatus: 'RETRY', toStatus: 'FAILED', attempt: 3, message: 'x', createdAt: new Date() },
+      { id: '1', snapshotId: 's1', provider: 'meta', fromStatus: 'SENDING', toStatus: 'FAILED', attempt: 1, message: 'x', createdAt: new Date() },
+      { id: '2', snapshotId: 's1', provider: 'meta', fromStatus: 'RETRY', toStatus: 'FAILED', attempt: 2, message: 'x', createdAt: new Date() },
+      { id: '3', snapshotId: 's1', provider: 'meta', fromStatus: 'RETRY', toStatus: 'FAILED', attempt: 3, message: 'x', createdAt: new Date() },
     ];
     const rows = await rowFor([d('meta', 'px', 'FAILED', 3, null)], events);
     expect(rows[0]).toMatchObject({ attempts: 3, dispatched: 1, failed: 1, rejected: 1, failedAttempts: 3 });
@@ -157,11 +161,8 @@ describe('Purchase delivery metrics', () => {
     const svc = await serviceFor({
       dispatches: [d('meta', 'px', 'SENT', 3, null)],
       events: [],
-    });
-    // Force the order to look older than the 30-day transition-log horizon.
-    (svc as any).prisma.order.findFirst.mockResolvedValue({
-      ...ORDER,
-      createdAt: new Date(Date.now() - 60 * 86_400_000),
+      // Older than the 30-day transition-log horizon.
+      order: { ...ORDER, createdAt: new Date(Date.now() - 60 * 86_400_000) },
     });
     const out: any = await svc.getForOrder('o1');
     const row = out.purchase.events[0].dispatches[0];

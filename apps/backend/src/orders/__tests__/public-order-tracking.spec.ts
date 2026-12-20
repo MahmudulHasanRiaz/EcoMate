@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { NotFoundException } from '@nestjs/common';
 import { OrdersService } from '../orders.service';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -21,7 +23,14 @@ describe('OrdersService public tracking DTO', () => {
   // unrelated services.
   beforeEach(() => {
     prisma = { order: { findFirst: jest.fn(), findMany: jest.fn() } };
-    service = new (OrdersService as any)(prisma as unknown as PrismaService);
+    // DATABASE_SERVICE is ctor param 34; the SQL fake answers the
+    // repository SELECTs from the order fixture below.
+    const db = attachSqlFake(prisma as any);
+    service = new (OrdersService as any)(
+      db,
+      ...Array(33).fill(undefined),
+      db,
+    );
   });
 
   const baseOrder = (overrides: Record<string, any> = {}) => ({
