@@ -65,7 +65,7 @@ concurrency:
 jobs:
   replay:
     name: Shadow replay on staging (routed service)
-    if: github.repository == 'MahmudulHasanRiaz/EcoMate' && vars.SAAS_DEPLOY_ENABLED == 'true' && inputs.script != 'auth-adapter-phase.js'
+    if: github.repository == 'MahmudulHasanRiaz/EcoMate' && vars.SAAS_DEPLOY_ENABLED == 'true' && inputs.script != 'auth-adapter-phase.js' && github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -261,7 +261,7 @@ jobs:
 
   auth-adapter:
     name: Auth adapter session-preservation (staging, dispatch only)
-    if: github.repository == 'MahmudulHasanRiaz/EcoMate' && vars.SAAS_DEPLOY_ENABLED == 'true' && github.event_name == 'workflow_dispatch' && inputs.script == 'auth-adapter-phase.js'
+    if: github.repository == 'MahmudulHasanRiaz/EcoMate' && vars.SAAS_DEPLOY_ENABLED == 'true' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.script == 'auth-adapter-phase.js'))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
