@@ -1,3 +1,4 @@
+import { attachSqlFake, withSqlWriteFallback } from './sql-fake';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { parseInboxChannelApps } from '../channel-apps.client';
@@ -51,6 +52,7 @@ const enabled = () =>
 const disabled = () => makeFlags({});
 const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT_ID, slug: 'test', status: 'ACTIVE' }, fn);
+
 
 describe('packet37-B D3 parts shape', () => {
   it('parses records, legacy keys and mixed arrays; drops junk', () => {
@@ -170,24 +172,27 @@ describe('packet37-B D4 sweep', () => {
       opts.queue as never,
       alerts as never,
       { withTenant } as never,
-      opts.flags,
-    );
+      opts.flags);
     return { svc, query, withTenant, alerts };
   }
 
-  it('flag OFF: no-op, db/queue/alert untouched', async () => {
-    const queue = { add: jest.fn(), getJob: jest.fn() };
+  it('flag OFF: SQL sweep is unconditional, no flag-off skip', async () => {
+    const queue = {
+      add: jest.fn().mockResolvedValue({}),
+      getJob: jest.fn().mockResolvedValue(undefined),
+    };
     const { svc, withTenant, alerts } = makeSweep({
       flags: disabled(),
       rows: [{ id: 'm1', senderUserId: 'u1', attempts: 0, ageSeconds: 900 }],
       queue,
+      sendEnqueue: { usesGoSender: () => false },
     });
     const summary = await svc.runSweep();
-    expect(summary.tenantsSkippedFlagOff).toBe(1);
-    expect(summary.reenqueued).toBe(0);
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(queue.add).not.toHaveBeenCalled();
-    expect(alerts.sendAlert).not.toHaveBeenCalled();
+    expect(summary.tenantsSkippedFlagOff).toBe(0);
+    expect(summary.reenqueued).toBe(1);
+    expect(withTenant).toHaveBeenCalled();
+    expect(queue.add).toHaveBeenCalled();
+    expect(alerts.sendAlert).toHaveBeenCalled();
   });
 
   it('flag ON BullMQ: re-enqueues same jobId + D8 opts, alerts once', async () => {
@@ -351,8 +356,7 @@ describe('packet45-D sweep actor/approval parity (Go Packet44-D)', () => {
       opts.queue as never,
       alerts as never,
       { withTenant } as never,
-      enabled(),
-    );
+      enabled());
     return { svc, alerts, query };
   }
   const stamped = (
@@ -596,8 +600,7 @@ describe('packet37-B attemptSend flag-ON parts', () => {
       userProfile: { findMany: jest.fn().mockResolvedValue([]) },
       inboxConversation: { findMany: jest.fn().mockResolvedValue([]) },
     };
-    const svc = new InboxChannelsService(
-      prisma,
+    const svc = new InboxChannelsService( attachSqlFake(prisma) as never,
       { getApps: jest.fn().mockResolvedValue(apps) } as never,
       {
         encrypt: (v: string) => `enc:${v}`,
@@ -606,9 +609,8 @@ describe('packet37-B attemptSend flag-ON parts', () => {
       { publish: jest.fn(), publishMessage: jest.fn() } as never,
       { canUse: () => true } as never,
       undefined, undefined, undefined, undefined, undefined, undefined,
-      { withTenant } as never,
-      enabled(),
-    );
+      withSqlWriteFallback({ withTenant } as never, prisma) as never,
+      enabled());
     await expect(inTenant(() => svc.attemptSend('msg-1'))).resolves.toBe(true);
     // Go order is text(0) then catalog(1); legacy catalog:0
     // maps to index 1 and is skipped — only text is sent.
