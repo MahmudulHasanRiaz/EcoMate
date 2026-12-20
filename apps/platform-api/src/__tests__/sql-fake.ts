@@ -497,7 +497,8 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
         scanned = fm.index;
         if (depth === 0) { table = fm[1]; break; }
       }
-      if (!table) table = mainSql.match(/\bFROM\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/i)?.[1] ?? '';
+      if (!table && !/^\s*SELECT\s+\(SELECT/i.test(sql))
+        table = mainSql.match(/\bFROM\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/i)?.[1] ?? '';
     }
     const d = delegate(table);
     const aliases = [...sql.matchAll(/\bAS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/gi)].map(
@@ -508,6 +509,7 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
     const isAggregate =
       /^\s*SELECT\s+(count|sum|avg|min|max)\s*\(/i.test(sql) ||
       /COALESCE\(\(SELECT\s+(count|sum)\s*\(/i.test(sql) ||
+      (!table && /\(SELECT\s+count\s*\(/i.test(sql)) ||
       /(?:^|,)\s*(count|sum|avg|min|max)\s*\([^)]*\)(?:::text|::int)?\s+AS\s/i.test(
         sql.replace(/\(SELECT[\s\S]*?\)\s+AS\s+"?[A-Za-z_][A-Za-z0-9_]*"?/gi, ''),
       );
@@ -589,6 +591,17 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
           row.total = String(total);
         }
       }
+      if (/total::text\s+AS\s+total/i.test(sql)) {
+        const fixture = await fixtureRows(table, sql, params);
+        const rows = fixture && fixture.length ? fixture : storeRows(table);
+        const filtered = applyWhere(rows, sql, params);
+        if (filtered.length === 1) {
+          const keep = { ...row };
+          Object.assign(row, filtered[0], keep);
+          if (filtered[0].total !== undefined) row.total = String(filtered[0].total);
+          if (filtered[0].status !== undefined) row.status = filtered[0].status;
+        }
+      }
       // Scalar count subqueries: (SELECT count(*) FROM "PaymentProof"
       // WHERE "methodId" = $1) AS proofs — answer from that table's
       // count fixture.
@@ -609,7 +622,12 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
             const subRows =
               (await fixtureRows(subTable, sm[0], params).catch(() => undefined)) ??
               storeRows(subTable);
-            const filtered = applyWhere(subRows, sm[0], params);
+            let filtered = applyWhere(subRows, sm[0], params);
+            const corr = sm[0].match(/"?([A-Za-z_][A-Za-z0-9_]*)"?\s*=\s*[A-Za-z_][A-Za-z0-9_]*\.id\b/);
+            if (corr && params.length)
+              filtered = filtered.filter(
+                (r) => r[corr[1]] === undefined || String(r[corr[1]]) === String(params[0]),
+              );
             row[alias] = sumCol
               ? String(filtered.reduce((acc, r) => acc + (Number(r[sumCol]) || 0), 0))
               : String(filtered.length);
