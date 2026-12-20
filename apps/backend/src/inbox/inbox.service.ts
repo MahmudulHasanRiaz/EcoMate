@@ -16,7 +16,7 @@ import {
   realtimeMessage,
   responseTimeStats,
 } from './inbox-events.service';
-import { fetchResponseTimeStats } from './response-time-stats';
+
 import { InboxSendEnqueueService } from './inbox-send-enqueue';
 import { PrismaService } from '../prisma/prisma.service';
 import { CentralAuthClient, mapOrgRoleToUserRole } from '../auth/central-auth.client';
@@ -27,11 +27,7 @@ import {
   CLOSURE_FLAGS,
   type ClosureFlagsService,
 } from '../database/flags';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import {
   InboxDrizzleRepository,
   inboxDrizzleRead,
@@ -286,10 +282,7 @@ export class InboxService {
     },
   >(tenantId: string, rows: T[]) {
     const drizzle = this.drizzleRead();
-    if (drizzle) return drizzle.repository.attachSenderNames(tenantId, rows);
-    const claim = this.drizzleClaim();
-    if (claim) return claim.repository.attachSenderNames(tenantId, rows);
-    return attachSenderNames(this.prisma as never, tenantId, rows as never);
+    return drizzle.repository.attachSenderNames(tenantId, rows);
   }
 
   // ── Overview ────────────────────────────────────────────────────────
@@ -301,79 +294,12 @@ export class InboxService {
     // compared, shaping below shared. Conversation list/detail/thread
     // and guard reads inside write/send flows are NOT shadowed here.
     // Prisma live truth; OFF = direct Prisma.
-    const prismaRead = async () => {
-      const [
-        byStatusRows, byChannelRows, byConnectionRows, unread,
-        awaitingReply, unassigned, unreadConversations, mine,
-      ] = await Promise.all([
-        this.prisma.inboxConversation.groupBy({
-          by: ['status'],
-          where: { tenantId },
-          orderBy: { status: 'asc' },
-          _count: { _all: true },
-        }),
-        this.prisma.inboxConversation.groupBy({
-          by: ['channel'],
-          where: { tenantId },
-          orderBy: { channel: 'asc' },
-          _count: { _all: true },
-        }),
-        this.prisma.inboxConversation.groupBy({
-          by: ['connectionId'],
-          where: { tenantId },
-          orderBy: { connectionId: 'asc' },
-          _count: { _all: true },
-          _sum: { unreadCount: true },
-        }),
-        this.prisma.inboxConversation.aggregate({
-          where: { tenantId },
-          _sum: { unreadCount: true },
-        }),
-        this.prisma.inboxConversation.count({
-          where: {
-            tenantId,
-            status: { in: ['OPEN', 'PENDING'] },
-            unreadCount: { gt: 0 },
-          },
-        }),
-        this.prisma.inboxConversation.count({
-          where: {
-            tenantId,
-            status: { in: ['OPEN', 'PENDING'] },
-            assignedToUserId: null,
-          },
-        }),
-        this.prisma.inboxConversation.count({
-          where: { tenantId, unreadCount: { gt: 0 } },
-        }),
-        currentUserId
-          ? this.prisma.inboxConversation.count({
-              where: {
-                tenantId,
-                assignedToUserId: currentUserId,
-                status: { in: ['OPEN', 'PENDING'] },
-              },
-            })
-          : Promise.resolve(0),
-        ]);
-      return {
-        byStatusRows, byChannelRows, byConnectionRows, unread,
-        awaitingReply, unassigned, unreadConversations, mine,
-      };
-    };
+    
     const repo = this.drizzleReads;
     const {
       byStatusRows, byChannelRows, byConnectionRows, unread,
       awaitingReply, unassigned, unreadConversations, mine,
-    } = drizzle
-      ? await drizzle.repository.overview(tenantId, currentUserId)
-      : await (shadowReadOrNull(
-          this.shadow,
-          'inbox.reads',
-          tenantId,
-          prismaRead,
-          repo ? () => repo.overview(tenantId, currentUserId) : null,
-        ) ?? prismaRead());
+    } = (await drizzle.repository.overview(tenantId, currentUserId));
 
     const byStatus: Record<string, number> = {
       OPEN: 0,
@@ -483,34 +409,10 @@ export class InboxService {
   private async setWebsiteConnection(status: 'CONNECTED' | 'DISCONNECTED') {
     const tenantId = requireTenantId();
     const write = this.drizzleWrite();
-    const connection = write
-      ? await write.repository.upsertWebsiteConnectionWrite(
+    const connection = (await write.repository.upsertWebsiteConnectionWrite(
           write.tenantId,
           status,
-        )
-      : await this.prisma.inboxChannelConnection.upsert({
-          where: {
-            tenantId_channel_externalAccountId: {
-              tenantId,
-              channel: 'WEBSITE',
-              externalAccountId: 'website',
-            },
-          },
-          create: {
-            tenantId,
-            channel: 'WEBSITE',
-            externalAccountId: 'website',
-            status,
-            displayName: 'Website chat',
-            connectedAt: status === 'CONNECTED' ? new Date() : null,
-          },
-          update: {
-            status,
-            displayName: 'Website chat',
-            lastError: null,
-            connectedAt: status === 'CONNECTED' ? new Date() : null,
-          },
-        });
+        ));
     return this.channelState('WEBSITE', connection);
   }
 
@@ -581,27 +483,16 @@ export class InboxService {
   async listMessages(conversationId: string, cursor?: string, limit?: number) {
     const tenantId = requireTenantId();
     const drizzle = this.drizzleRead();
-    const conversation = drizzle
-      ? await drizzle.repository.conversationExists(tenantId, conversationId)
-      : await this.prisma.inboxConversation.findFirst({
-          where: { tenantId, id: conversationId },
-          select: { id: true },
-        });
+    const conversation = (await drizzle.repository.conversationExists(tenantId, conversationId));
     if (!conversation) throw new NotFoundException('Conversation not found');
     if (this.channels) {
       return this.channels.messagePage(tenantId, conversationId, cursor, limit);
     }
-    const rows = drizzle
-      ? await drizzle.repository.threadMessagesDesc(
+    const rows = (await drizzle.repository.threadMessagesDesc(
           tenantId,
           conversationId,
           Math.min(100, Math.max(1, limit || 50)),
-        )
-      : await this.prisma.inboxMessage.findMany({
-          where: { tenantId, conversationId },
-          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-          take: Math.min(100, Math.max(1, limit || 50)),
-        });
+        ));
     const named = await this.namedRows(tenantId, rows as never);
     const withReactions = await this.attachReactions(tenantId, named);
     return { items: withReactions.map((row) => realtimeMessage(row as never)), nextCursor: null };
@@ -652,11 +543,7 @@ export class InboxService {
     // channel+entity pair is rejected instead of silently empty.
     const entityId = query.salesChannelEntityId || query.entityId;
     if (entityId) {
-      const entity = drizzle
-        ? await drizzle.repository.entityForList(tenantId, entityId)
-        : await this.prisma.salesChannelEntity.findFirst({
-            where: { tenantId, id: entityId },
-          });
+      const entity = (await drizzle.repository.entityForList(tenantId, entityId));
       if (!entity) throw new NotFoundException('Sales channel entity not found');
       const entityChannel = (
         Object.entries(
@@ -678,12 +565,7 @@ export class InboxService {
       where.connection = { salesChannelEntityId: entityId };
     }
     if (query.connectionId) {
-      const connection = drizzle
-        ? await drizzle.repository.connectionForList(tenantId, query.connectionId)
-        : await this.prisma.inboxChannelConnection.findFirst({
-            where: { tenantId, id: query.connectionId },
-            select: { id: true, channel: true },
-          });
+      const connection = (await drizzle.repository.connectionForList(tenantId, query.connectionId));
       if (!connection) throw new NotFoundException('Connection not found');
       if (channel && connection.channel !== channel) {
         throw new BadRequestException(
@@ -878,9 +760,7 @@ export class InboxService {
     }
     if (and.length) where.AND = and;
 
-    const listed = drizzle
-      ? await drizzle.repository.listConversations(tenantId, plan, limit)
-      : null;
+    const listed = (await drizzle.repository.listConversations(tenantId, plan, limit));
     const { AND: _cursorAnd, ...countWhere } = where;
     // Count and page are independent: run them together (the
     // response-time stats below still wait for the page ids).
@@ -924,16 +804,10 @@ export class InboxService {
     // with no completed segment has no entry and maps to null below,
     // exactly as the JS computation returned null.
     const statsByConversation = page.length
-      ? drizzle
-        ? await drizzle.repository.responseTimeStats(
+      ? (await drizzle.repository.responseTimeStats(
             tenantId,
             page.map((row) => row.id),
-          )
-        : await fetchResponseTimeStats(
-            this.prisma,
-            tenantId,
-            page.map((row) => row.id),
-          )
+          ))
       : new Map();
     return {
       data: page.map((row) => ({
@@ -990,15 +864,10 @@ export class InboxService {
       }
       if (dto.assignedToUserId) {
         const drizzle = this.drizzleRead();
-        const user = drizzle
-          ? await drizzle.repository.activeUserId(
+        const user = (await drizzle.repository.activeUserId(
               tenantId,
               dto.assignedToUserId,
-            )
-          : await this.prisma.userProfile.findFirst({
-              where: { tenantId, id: dto.assignedToUserId, status: 'active' },
-              select: { id: true },
-            });
+            ));
         if (!user) throw new NotFoundException('Assignee not found');
       }
       data.assignedToUserId = dto.assignedToUserId;
@@ -1013,18 +882,11 @@ export class InboxService {
       throw new BadRequestException('Unknown bulk action');
     }
     const write = this.drizzleWrite();
-    const updated = write
-      ? await write.repository.bulkUpdateConversations(
+    const updated = (await write.repository.bulkUpdateConversations(
           write.tenantId,
           ids,
           data,
-        )
-      : (
-          await this.prisma.inboxConversation.updateMany({
-            where: { tenantId, id: { in: ids } },
-            data: data as never,
-          })
-        ).count;
+        ));
     this.events?.publish({ type: 'inbox.updated', tenantId });
     return { updated, requested: ids.length };
   }
@@ -1039,7 +901,7 @@ export class InboxService {
     let messagesDesc: any[];
     let messageCount: number;
     let customerSummary: unknown;
-    if (drizzle) {
+    {
       const detail = await drizzle.repository.conversationDetail(
         tenantId,
         id,
@@ -1050,36 +912,6 @@ export class InboxService {
       messagesDesc = detail.messagesDesc;
       messageCount = detail.messageCount;
       customerSummary = await this.customerSummary(conversation);
-    } else {
-      conversation = await this.prisma.inboxConversation.findFirst({
-        where: { tenantId, id },
-        include: {
-          tags: { include: { tag: true } },
-          connection: {
-            select: {
-              id: true, channel: true, displayName: true,
-              externalAccountId: true, status: true,
-              salesChannelEntityId: true,
-              salesChannelEntity: {
-                select: { id: true, name: true, platform: true, username: true, phone: true },
-              },
-            },
-          },
-        },
-      });
-      if (!conversation) throw new NotFoundException('Conversation not found');
-
-      [messagesDesc, messageCount, customerSummary] = await Promise.all([
-        this.prisma.inboxMessage.findMany({
-          where: { tenantId, conversationId: id },
-          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-          take: THREAD_MESSAGE_LIMIT,
-        }),
-        this.prisma.inboxMessage.count({
-          where: { tenantId, conversationId: id },
-        }),
-        this.customerSummary(conversation),
-      ]);
     }
 
     const named = await this.attachReactions(
@@ -1100,23 +932,14 @@ export class InboxService {
   async staffName(userId: string): Promise<string> {
     const tenantId = requireTenantId();
     const drizzle = this.drizzleRead();
-    const user = drizzle
-      ? await drizzle.repository.staffNameRow(tenantId, userId)
-      : await this.prisma.userProfile.findFirst({
-          where: { tenantId, id: userId },
-          select: { firstName: true, lastName: true },
-        });
+    const user = (await drizzle.repository.staffNameRow(tenantId, userId));
     return user ? `${user.firstName} ${user.lastName}`.trim() || 'Staff' : 'Staff';
   }
 
   async updateConversation(id: string, dto: UpdateConversationDto) {
     const tenantId = requireTenantId();
     const drizzle = this.drizzleRead();
-    const existing = drizzle
-      ? await drizzle.repository.conversationRow(tenantId, id)
-      : await this.prisma.inboxConversation.findFirst({
-          where: { tenantId, id },
-        });
+    const existing = (await drizzle.repository.conversationRow(tenantId, id));
     if (!existing) throw new NotFoundException('Conversation not found');
     if (
       dto.assignedToUserId === undefined &&
@@ -1141,29 +964,11 @@ export class InboxService {
     }
 
     const write = this.drizzleWrite();
-    const updated = write
-      ? await write.repository.updateConversationWrite(
+    const updated = (await write.repository.updateConversationWrite(
           write.tenantId,
           id,
           data,
-        )
-      : await this.prisma.inboxConversation.update({
-          where: { id },
-          data: data as never,
-          include: {
-            tags: { include: { tag: true } },
-            connection: {
-              select: {
-                id: true, channel: true, displayName: true,
-                externalAccountId: true, status: true,
-                salesChannelEntityId: true,
-                salesChannelEntity: {
-                  select: { id: true, name: true, platform: true, username: true, phone: true },
-                },
-              },
-            },
-          },
-        });
+        ));
     if (dto.markRead) {
       const seam = this.channelsSeam();
       if (existing.channel !== 'WEBSITE' && seam?.markSeen) {
@@ -1232,11 +1037,7 @@ export class InboxService {
     const tenantId = requireTenantId();
     await this.assertConversation(conversationId);
     const drizzle = this.drizzleRead();
-    const message = drizzle
-      ? await drizzle.repository.messageRow(tenantId, conversationId, messageId)
-      : await this.prisma.inboxMessage.findFirst({
-          where: { tenantId, conversationId, id: messageId },
-        });
+    const message = (await drizzle.repository.messageRow(tenantId, conversationId, messageId));
     if (!message) throw new NotFoundException('Message not found');
     const metadata = asRecord(message.metadata);
     const attachment = asRecord(metadata.attachment);
@@ -1246,17 +1047,12 @@ export class InboxService {
       attachment: { ...attachment, status },
     };
     const write = this.drizzleWrite();
-    const updated = write
-      ? await write.repository.updateMessageMetadata(
+    const updated = (await write.repository.updateMessageMetadata(
           write.tenantId,
           conversationId,
           message.id,
           nextMetadata,
-        )
-      : await this.prisma.inboxMessage.update({
-          where: { id: message.id },
-          data: { metadata: nextMetadata as never },
-        });
+        ));
     await this.channels?.audit(
       tenantId,
       status === 'blocked' ? 'inbox.message.media.blocked' : 'inbox.message.media.restored',
@@ -1277,12 +1073,7 @@ export class InboxService {
   async assertConversation(id: string) {
     const tenantId = requireTenantId();
     const drizzle = this.drizzleRead();
-    const row = drizzle
-      ? await drizzle.repository.conversationGuard(tenantId, id)
-      : await this.prisma.inboxConversation.findFirst({
-          where: { tenantId, id },
-          select: { id: true, channel: true },
-        });
+    const row = (await drizzle.repository.conversationGuard(tenantId, id));
     if (!row) throw new NotFoundException('Conversation not found');
     return { id: row.id, channel: row.channel };
   }
@@ -1493,8 +1284,7 @@ export class InboxService {
     // after commit. Flag OFF: today's Prisma create, enqueue,
     // then conversation update, byte-identical order.
     const claim = this.drizzleClaim();
-    const message = claim
-      ? await claim.repository.createPostMessage(claim.tenantId, {
+    const message = (await claim.repository.createPostMessage(claim.tenantId, {
           conversationId: id,
           direction: dto.direction,
           body,
@@ -1503,40 +1293,12 @@ export class InboxService {
           ...quote,
           metadata: metadata ?? null,
           preview: richPreview({ body, attachment, catalog, template }),
-        })
-      : await this.prisma.inboxMessage.create({
-          data: {
-            tenantId,
-            conversationId: id,
-            direction: dto.direction,
-            body,
-            senderUserId: userId ?? null,
-            status,
-            ...quote,
-            ...(metadata ? { metadata: metadata as never } : {}),
-          },
-        });
+        }));
 
     if (dto.direction === 'OUTBOUND' && status === 'QUEUED') {
       await this.enqueueOutbound(tenantId, message.id, userId);
     }
-    if (!claim && dto.direction === 'OUTBOUND') {
-      await this.prisma.inboxConversation.update({
-        where: { id },
-        data: {
-          lastMessageAt: message.createdAt,
-          lastMessagePreview: richPreview({ body, attachment, catalog, template }),
-          ...(conversation.firstResponseAt
-            ? {}
-            : { firstResponseAt: message.createdAt }),
-          // First staff reply on an unassigned conversation auto-assigns
-          // it to the replier. Never reassigns an assigned conversation.
-          ...(!conversation.assignedToUserId && userId
-            ? { assignedToUserId: userId }
-            : {}),
-        },
-      });
-    }
+    
     // The ack + realtime event must already carry the author's name.
     const [named] = await this.namedRows(tenantId, [message] as never);
     this.events?.publishMessage({ tenantId, channel: conversation.channel, message: named as never });
@@ -1558,7 +1320,7 @@ export class InboxService {
   ): Promise<Array<T & { reactions: unknown[] }>> {
     const ids = rows.map((row) => (row as { id: string }).id);
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       if (!rows.length) return rows.map((row) => ({ ...row, reactions: [] }));
       const reactions = await drizzle.repository.reactionsForMessages(
         tenantId,
@@ -1575,31 +1337,6 @@ export class InboxService {
         reactions: byMessage.get((row as { id: string }).id) ?? [],
       }));
     }
-    const model = (this.prisma as Record<string, any>).inboxMessageReaction;
-    if (!rows.length || !model?.findMany) {
-      return rows.map((row) => ({ ...row, reactions: [] }));
-    }
-    const reactions = await model.findMany({
-      where: { tenantId, messageId: { in: ids } },
-      orderBy: { createdAt: 'asc' },
-      select: {
-        messageId: true,
-        emoji: true,
-        actorType: true,
-        actorKey: true,
-        actorUserId: true,
-      },
-    });
-    const byMessage = new Map<string, unknown[]>();
-    for (const reaction of reactions) {
-      const list = byMessage.get(reaction.messageId) ?? [];
-      list.push(reaction);
-      byMessage.set(reaction.messageId, list);
-    }
-    return rows.map((row) => ({
-      ...row,
-      reactions: byMessage.get((row as { id: string }).id) ?? [],
-    }));
   }
 
   private async messageInConversation(
@@ -1608,23 +1345,14 @@ export class InboxService {
     messageId: string,
   ) {
     const drizzle = this.drizzleRead();
-    const guard = drizzle
-      ? await drizzle.repository.conversationGuard(tenantId, conversationId)
-      : await this.prisma.inboxConversation.findFirst({
-          where: { tenantId, id: conversationId },
-          select: { id: true, channel: true, lastMessagePreview: true },
-        });
+    const guard = (await drizzle.repository.conversationGuard(tenantId, conversationId));
     if (!guard) throw new NotFoundException('Conversation not found');
     const conversation = {
       id: guard.id,
       channel: guard.channel,
       lastMessagePreview: guard.lastMessagePreview,
     };
-    const message = drizzle
-      ? await drizzle.repository.messageRow(tenantId, conversationId, messageId)
-      : await this.prisma.inboxMessage.findFirst({
-          where: { tenantId, conversationId, id: messageId },
-        });
+    const message = (await drizzle.repository.messageRow(tenantId, conversationId, messageId));
     if (!message) throw new NotFoundException('Message not found');
     return { conversation, message };
   }
@@ -1764,22 +1492,15 @@ export class InboxService {
       throw new BadRequestException('Deleted messages cannot be edited');
     }
     const thread = this.drizzleThread();
-    const updated = thread
-      ? await thread.repository.mutateMessage(thread.tenantId, {
+    const updated = (await thread.repository.mutateMessage(thread.tenantId, {
           conversationId,
           messageId,
           kind: 'edit',
           body,
           preview: body,
           authorGuard: { kind: 'staff', userId: userId as string },
-        })
-      : await this.prisma.inboxMessage.update({
-          where: { id: messageId },
-          data: { body, editedAt: new Date() } as never,
-        });
-    if (!thread) {
-      await this.refreshPreviewIfLatest(tenantId, conversationId, messageId, body);
-    }
+        }));
+    
     return this.publishMessageUpdated(
       tenantId,
       conversation.channel,
@@ -1818,27 +1539,15 @@ export class InboxService {
       throw new BadRequestException('Message is already deleted');
     }
     const thread = this.drizzleThread();
-    const updated = thread
-      ? await thread.repository.mutateMessage(thread.tenantId, {
+    const updated = (await thread.repository.mutateMessage(thread.tenantId, {
           conversationId,
           messageId,
           kind: 'delete',
           body: '',
           preview: 'Message deleted',
           authorGuard: { kind: 'staff', userId: userId as string },
-        })
-      : await this.prisma.inboxMessage.update({
-          where: { id: messageId },
-          data: { body: '', deletedAt: new Date() } as never,
-        });
-    if (!thread) {
-      await this.refreshPreviewIfLatest(
-        tenantId,
-        conversationId,
-        messageId,
-        'Message deleted',
-      );
-    }
+        }));
+    
     return this.publishMessageUpdated(
       tenantId,
       conversation.channel,
@@ -1846,24 +1555,7 @@ export class InboxService {
     );
   }
 
-  private async refreshPreviewIfLatest(
-    tenantId: string,
-    conversationId: string,
-    messageId: string,
-    preview: string,
-  ): Promise<void> {
-    const latest = await this.prisma.inboxMessage.findFirst({
-      where: { tenantId, conversationId, direction: { not: 'INTERNAL_NOTE' } },
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      select: { id: true },
-    } as never);
-    if (latest?.id === messageId) {
-      await this.prisma.inboxConversation.update({
-        where: { id: conversationId },
-        data: { lastMessagePreview: preview.slice(0, 200) },
-      });
-    }
-  }
+  
 
   private async publishMessageUpdated(
     tenantId: string,
@@ -1988,30 +1680,20 @@ export class InboxService {
     if (wantsAssign) {
       if (dto.assignedToUserId) {
         const drizzle = this.drizzleRead();
-        const user = drizzle
-          ? await drizzle.repository.activeUserId(
+        const user = (await drizzle.repository.activeUserId(
               tenantId,
               dto.assignedToUserId,
-            )
-          : await this.prisma.userProfile.findFirst({
-              where: { tenantId, id: dto.assignedToUserId, status: 'active' },
-              select: { id: true },
-            });
+            ));
         if (!user) throw new NotFoundException('Assignee not found');
       }
       assignedToUserId = dto.assignedToUserId ?? null;
       const thread = this.drizzleThread();
-      if (thread) {
+      {
         await thread.repository.assignConversation(
           thread.tenantId,
           conversationId,
           assignedToUserId,
         );
-      } else {
-        await this.prisma.inboxConversation.update({
-          where: { id: conversationId },
-          data: { assignedToUserId },
-        });
       }
     }
     if (wantsAssign || !wantsProvider) {
@@ -2047,7 +1729,7 @@ export class InboxService {
     const tenantId = requireTenantId();
     const when = at ?? new Date();
     const write = this.drizzleWrite();
-    if (write) {
+    {
       const result = await write.repository.markCustomerReadWrite(
         write.tenantId,
         conversationId,
@@ -2068,39 +1750,6 @@ export class InboxService {
         customerReadThroughAt: result.customerReadThroughAt.toISOString(),
       };
     }
-    const drizzle = this.drizzleRead();
-    const guard = drizzle
-      ? await drizzle.repository.conversationGuard(tenantId, conversationId)
-      : await this.prisma.inboxConversation.findFirst({
-          where: { tenantId, id: conversationId },
-          select: { id: true, channel: true, customerReadThroughAt: true },
-        } as never);
-    const conversation = guard
-      ? {
-          id: guard.id,
-          channel: guard.channel,
-          customerReadThroughAt: guard.customerReadThroughAt,
-        }
-      : null;
-    if (!conversation) throw new NotFoundException('Conversation not found');
-    const current = (conversation as { customerReadThroughAt?: Date | null })
-      .customerReadThroughAt;
-    if (current && current.getTime() >= when.getTime()) {
-      return { ok: true, customerReadThroughAt: current.toISOString() };
-    }
-    await this.prisma.inboxConversation.update({
-      where: { id: conversationId },
-      data: { customerReadThroughAt: when } as never,
-    });
-    this.events?.publish({
-      type: 'inbox.read',
-      tenantId,
-      conversationId,
-      channel: conversation.channel,
-      actor: 'visitor',
-      readThrough: when.toISOString(),
-    });
-    return { ok: true, customerReadThroughAt: when.toISOString() };
   }
 
   /**
@@ -2305,11 +1954,7 @@ export class InboxService {
   async listTags() {
     const tenantId = requireTenantId();
     const drizzle = this.drizzleRead();
-    if (drizzle) return drizzle.repository.listTags(tenantId);
-    return this.prisma.inboxTag.findMany({
-      where: { tenantId },
-      orderBy: { name: 'asc' },
-    });
+    return drizzle.repository.listTags(tenantId);
   }
 
   async addConversationTag(id: string, dto: AddConversationTagDto) {
@@ -2317,16 +1962,11 @@ export class InboxService {
     const name = dto.name?.trim();
     if (!name) throw new BadRequestException('name must not be empty');
     const drizzle = this.drizzleRead();
-    const conversation = drizzle
-      ? await drizzle.repository.conversationGuard(tenantId, id)
-      : await this.prisma.inboxConversation.findFirst({
-          where: { tenantId, id },
-          select: { id: true },
-        });
+    const conversation = (await drizzle.repository.conversationGuard(tenantId, id));
     if (!conversation) throw new NotFoundException('Conversation not found');
 
     const write = this.drizzleWrite();
-    if (write) {
+    {
       return write.repository.addConversationTagWrite(
         write.tenantId,
         id,
@@ -2334,33 +1974,16 @@ export class InboxService {
         dto.color,
       );
     }
-    const tag = await this.prisma.inboxTag.upsert({
-      where: { tenantId_name: { tenantId, name } },
-      create: { tenantId, name, ...(dto.color ? { color: dto.color } : {}) },
-      update: dto.color ? { color: dto.color } : {},
-    });
-    await this.prisma.inboxConversationTag.upsert({
-      where: { conversationId_tagId: { conversationId: id, tagId: tag.id } },
-      create: { tenantId, conversationId: id, tagId: tag.id },
-      update: {},
-    });
-    return tag;
   }
 
   async removeConversationTag(id: string, tagId: string) {
     const tenantId = requireTenantId();
     const write = this.drizzleWrite();
-    const removedCount = write
-      ? await write.repository.removeConversationTagWrite(
+    const removedCount = (await write.repository.removeConversationTagWrite(
           write.tenantId,
           id,
           tagId,
-        )
-      : (
-          await this.prisma.inboxConversationTag.deleteMany({
-            where: { tenantId, conversationId: id, tagId },
-          })
-        ).count;
+        ));
     if (removedCount === 0) {
       throw new NotFoundException('Tag is not on this conversation');
     }
@@ -2378,7 +2001,7 @@ export class InboxService {
       where.OR = [{ channel }, { channel: null }];
     }
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.listSavedReplies(
         tenantId,
         channelParam !== undefined
@@ -2386,10 +2009,6 @@ export class InboxService {
           : undefined,
       );
     }
-    return this.prisma.inboxSavedReply.findMany({
-      where: where as never,
-      orderBy: [{ isActive: 'desc' }, { title: 'asc' }],
-    });
   }
 
   async createSavedReply(dto: CreateSavedReplyDto, userId?: string) {
@@ -2399,7 +2018,7 @@ export class InboxService {
     if (!title) throw new BadRequestException('title must not be empty');
     if (!body) throw new BadRequestException('body must not be empty');
     const write = this.drizzleWrite();
-    if (write) {
+    {
       return write.repository.createSavedReplyWrite(write.tenantId, {
         title,
         body,
@@ -2408,16 +2027,6 @@ export class InboxService {
         createdByUserId: userId ?? null,
       });
     }
-    return this.prisma.inboxSavedReply.create({
-      data: {
-        tenantId,
-        title,
-        body,
-        channel: dto.channel ?? null,
-        isActive: dto.isActive ?? true,
-        createdByUserId: userId ?? null,
-      },
-    });
   }
 
   async updateSavedReply(id: string, dto: UpdateSavedReplyDto) {
@@ -2440,37 +2049,22 @@ export class InboxService {
       throw new BadRequestException('Nothing to update');
     }
     const write = this.drizzleWrite();
-    if (write) {
+    {
       return write.repository.updateSavedReplyWrite(write.tenantId, id, data);
     }
-    return this.prisma.inboxSavedReply.update({
-      where: { id },
-      data: data as never,
-    });
   }
 
   async deleteSavedReply(id: string) {
     const tenantId = requireTenantId();
     const write = this.drizzleWrite();
-    const removedCount = write
-      ? await write.repository.deleteSavedReplyWrite(write.tenantId, id)
-      : (
-          await this.prisma.inboxSavedReply.deleteMany({
-            where: { tenantId, id },
-          })
-        ).count;
+    const removedCount = (await write.repository.deleteSavedReplyWrite(write.tenantId, id));
     if (removedCount === 0) throw new NotFoundException('Saved reply not found');
     return { removed: true };
   }
 
   private async assertSavedReply(tenantId: string, id: string) {
     const drizzle = this.drizzleRead();
-    const row = drizzle
-      ? await drizzle.repository.savedReplyId(tenantId, id)
-      : await this.prisma.inboxSavedReply.findFirst({
-          where: { tenantId, id },
-          select: { id: true },
-        });
+    const row = (await drizzle.repository.savedReplyId(tenantId, id));
     if (!row) throw new NotFoundException('Saved reply not found');
   }
 
@@ -2479,11 +2073,7 @@ export class InboxService {
   async listAutoReplyRules() {
     const tenantId = requireTenantId();
     const drizzle = this.drizzleRead();
-    if (drizzle) return drizzle.repository.listAutoReplyRules(tenantId);
-    return this.prisma.inboxAutoReplyRule.findMany({
-      where: { tenantId },
-      orderBy: { name: 'asc' },
-    });
+    return drizzle.repository.listAutoReplyRules(tenantId);
   }
 
   async createAutoReplyRule(dto: CreateAutoReplyRuleDto) {
@@ -2501,7 +2091,7 @@ export class InboxService {
       );
     }
     const write = this.drizzleWrite();
-    if (write) {
+    {
       return write.repository.createAutoReplyRuleWrite(write.tenantId, {
         name,
         triggerKeywords,
@@ -2510,26 +2100,12 @@ export class InboxService {
         isEnabled,
       });
     }
-    return this.prisma.inboxAutoReplyRule.create({
-      data: {
-        tenantId,
-        name,
-        triggerKeywords,
-        replyBody,
-        channel: dto.channel ?? null,
-        isEnabled,
-      },
-    });
   }
 
   async updateAutoReplyRule(id: string, dto: UpdateAutoReplyRuleDto) {
     const tenantId = requireTenantId();
     const drizzle = this.drizzleRead();
-    const existing = drizzle
-      ? await drizzle.repository.autoReplyRuleRow(tenantId, id)
-      : await this.prisma.inboxAutoReplyRule.findFirst({
-          where: { tenantId, id },
-        });
+    const existing = (await drizzle.repository.autoReplyRuleRow(tenantId, id));
     if (!existing) throw new NotFoundException('Auto-reply rule not found');
     const data: Record<string, unknown> = {};
     if (dto.name !== undefined) {
@@ -2561,29 +2137,19 @@ export class InboxService {
       );
     }
     const write = this.drizzleWrite();
-    if (write) {
+    {
       return write.repository.updateAutoReplyRuleWrite(
         write.tenantId,
         id,
         data,
       );
     }
-    return this.prisma.inboxAutoReplyRule.update({
-      where: { id },
-      data: data as never,
-    });
   }
 
   async deleteAutoReplyRule(id: string) {
     const tenantId = requireTenantId();
     const write = this.drizzleWrite();
-    const removedCount = write
-      ? await write.repository.deleteAutoReplyRuleWrite(write.tenantId, id)
-      : (
-          await this.prisma.inboxAutoReplyRule.deleteMany({
-            where: { tenantId, id },
-          })
-        ).count;
+    const removedCount = (await write.repository.deleteAutoReplyRuleWrite(write.tenantId, id));
     if (removedCount === 0)
       throw new NotFoundException('Auto-reply rule not found');
     return { removed: true };
@@ -2602,13 +2168,7 @@ export class InboxService {
   async staffCandidates() {
     const tenantId = requireTenantId();
     const drizzle = this.drizzleRead();
-    const users = drizzle
-      ? await drizzle.repository.staffCandidateUsers(tenantId)
-      : await this.prisma.userProfile.findMany({
-          where: { tenantId, status: 'active' },
-          select: { id: true, firstName: true, lastName: true, betterAuthUserId: true },
-          orderBy: { firstName: 'asc' },
-        });
+    const users = (await drizzle.repository.staffCandidateUsers(tenantId));
     // Identity collapse (2026-12-07): role comes from org membership —
     // only superadmin/admin/employee members are staff candidates.
     if (!this.centralAuth) return [];
@@ -2647,28 +2207,9 @@ export class InboxService {
       avgFirstResponseMs: string | number | null;
     };
     const drizzle = this.drizzleRead();
-    const [counts, responded] = drizzle
-      ? await drizzle.repository
+    const [counts, responded] = (await drizzle.repository
           .staffPerformanceRows(tenantId)
-          .then((r) => [r.counts, r.responded] as const)
-      : await Promise.all([
-      this.prisma.inboxConversation.groupBy({
-        by: ['assignedToUserId', 'status'],
-        where: { tenantId, assignedToUserId: { not: null } },
-        _count: { _all: true },
-      }),
-      this.prisma.$queryRawUnsafe<FirstResponseRow[]>(
-        `SELECT "assignedToUserId" AS "assignedToUserId",
-                COUNT(*)::int AS "firstResponseCount",
-                AVG(EXTRACT(EPOCH FROM ("firstResponseAt" - "createdAt")) * 1000) AS "avgFirstResponseMs"
-         FROM "InboxConversation"
-         WHERE tenant_id = $1::uuid
-           AND "assignedToUserId" IS NOT NULL
-           AND "firstResponseAt" IS NOT NULL
-         GROUP BY "assignedToUserId"`,
-        tenantId,
-      ),
-        ]);
+          .then((r) => [r.counts, r.responded] as const));
 
     interface Perf {
       userId: string;
@@ -2717,12 +2258,7 @@ export class InboxService {
 
     const userIds = [...byUser.keys()];
     const users = userIds.length
-      ? drizzle
-        ? await drizzle.repository.userNames(tenantId, userIds)
-        : await this.prisma.userProfile.findMany({
-            where: { tenantId, id: { in: userIds } },
-            select: { id: true, firstName: true, lastName: true },
-          })
+      ? (await drizzle.repository.userNames(tenantId, userIds))
       : [];
     const names = new Map(
       users.map((u) => [u.id, `${u.firstName} ${u.lastName}`.trim()]),
@@ -3106,7 +2642,7 @@ export class InboxService {
       _min: { createdAt: Date | null };
       _max: { createdAt: Date | null };
     };
-    if (drizzle) {
+    {
       const rows = await drizzle.repository.customerSummaryRows(
         tenantId,
         conversation.customerId,
@@ -3136,110 +2672,6 @@ export class InboxService {
         };
       }
       ({ profile, grouped, recentOrders, addressRow, conversationRange, statuses, spentAgg } = rows);
-    } else {
-      profile = await this.resolveCustomerProfile(conversation);
-
-      // Orders match by linked customer OR by phone in any order phone
-      // column, in any stored form. Guest orders (customerId null,
-      // guestPhone set) are included — that was the "0 orders" bug.
-      const orderWhere: Record<string, unknown> | null =
-        profile || variants.length
-          ? {
-              tenantId,
-              OR: [
-                ...(profile ? [{ customerId: profile.id }] : []),
-                ...(variants.length
-                  ? [
-                      { customerPhone: { in: variants } },
-                      { guestPhone: { in: variants } },
-                      { secondaryPhone: { in: variants } },
-                    ]
-                  : []),
-              ],
-            }
-          : null;
-
-      if (!orderWhere) {
-        return {
-          matched: false,
-          customer: null,
-          totalOrders: 0,
-          byStatus: {},
-          delivered: 0,
-          deliveredRatio: null,
-          returnedCancelledFailed: 0,
-          returnedCancelledFailedRatio: null,
-          recentOrders: [],
-          email: null,
-          dateOfBirth: null,
-          company: null,
-          address: null,
-          firstOrderAt: null,
-          lastOrderAt: null,
-          totalSpent: 0,
-          firstSeenAt: null,
-          lastSeenAt: null,
-          totalConversations: 0,
-        };
-      }
-
-      [grouped, recentOrders, addressRow, conversationRange] =
-          await Promise.all([
-          this.prisma.order.groupBy({
-            by: ['statusId'],
-            where: orderWhere as never,
-            _count: { _all: true },
-          }),
-          this.prisma.order.findMany({
-            where: orderWhere as never,
-            orderBy: { createdAt: 'desc' },
-            take: 10,
-            select: {
-              id: true,
-              displayId: true,
-              total: true,
-              paymentStatus: true,
-              createdAt: true,
-              shippingAddress: true,
-              status: { select: { name: true } },
-            },
-          }),
-          // Delivery address: default address book entry first, else the
-          // latest order's shipping snapshot. Never invented.
-          profile
-            ? this.prisma.customerAddress.findFirst({
-                where: { tenantId, customerProfileId: profile.id },
-                orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }],
-                select: { addressLine: true, area: true, thana: true, district: true },
-              })
-            : Promise.resolve(null),
-          this.prisma.inboxConversation.aggregate({
-            where: {
-              tenantId,
-              ...(profile
-                ? { customerId: profile.id }
-                : variants.length
-                  ? { customerPhone: { in: variants } }
-                  : {}),
-            },
-            _min: { createdAt: true },
-            _max: { createdAt: true },
-            _count: { _all: true },
-          }),
-        ]);
-      const statusIds = grouped.map((g) => g.statusId);
-      statuses = statusIds.length
-        ? await this.prisma.orderStatus.findMany({
-            where: { tenantId, id: { in: statusIds } },
-            select: { id: true, name: true },
-          })
-        : [];
-      spentAgg = await this.prisma.order.aggregate({
-        where: orderWhere as never,
-        _sum: { total: true },
-        _min: { createdAt: true },
-        _max: { createdAt: true },
-      });
     }
 
     const nameById = new Map(statuses.map((s) => [s.id, s.name]));

@@ -1,11 +1,5 @@
-import { tenantCompound } from '../tenancy/tenant-context';
-import {
-  Injectable,
-  Logger,
-  BadRequestException,
-  Inject,
-  Optional,
-} from '@nestjs/common';
+
+import { Injectable, Logger, Inject, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CaptureSessionDto } from './dto/marketing.dto';
 import { DATABASE_SERVICE } from '../database/database.module';
@@ -441,29 +435,12 @@ export class MarketingAttributionService {
     const where: any = {};
     if (utmCampaign) where.utmCampaign = utmCampaign;
     const drizzle = this.drizzleRead();
-    const { data, total } = drizzle
-      ? await drizzle.repository.listSessions(
+    const { data, total } = (await drizzle.repository.listSessions(
           drizzle.tenantId,
           page,
           perPage,
           utmCampaign,
-        )
-      : await (async () => {
-          const [data, total] = await Promise.all([
-            this.prisma.marketingSession.findMany({
-              where,
-              include: {
-                campaign: { select: { id: true, name: true } },
-                orderAttributions: { select: { orderId: true } },
-              },
-              orderBy: { createdAt: 'desc' },
-              skip: (page - 1) * perPage,
-              take: perPage,
-            }),
-            this.prisma.marketingSession.count({ where }),
-          ]);
-          return { data, total };
-        })();
+        ));
     return {
       data,
       total,
@@ -478,36 +455,12 @@ export class MarketingAttributionService {
     const where: any = {};
     if (campaignId) where.campaignId = campaignId;
     const drizzle = this.drizzleRead();
-    const { data, total } = drizzle
-      ? await drizzle.repository.listAttributions(
+    const { data, total } = (await drizzle.repository.listAttributions(
           drizzle.tenantId,
           page,
           perPage,
           campaignId,
-        )
-      : await (async () => {
-          const [data, total] = await Promise.all([
-            this.prisma.orderAttribution.findMany({
-              where,
-              include: {
-                order: {
-                  select: {
-                    id: true,
-                    displayId: true,
-                    total: true,
-                    createdAt: true,
-                  },
-                },
-                campaign: { select: { id: true, name: true } },
-              },
-              orderBy: { attributedAt: 'desc' },
-              skip: (page - 1) * perPage,
-              take: perPage,
-            }),
-            this.prisma.orderAttribution.count({ where }),
-          ]);
-          return { data, total };
-        })();
+        ));
     return {
       data,
       total,
@@ -603,19 +556,12 @@ export class MarketingAttributionService {
     Array<{ utmValue: string; campaignId: string; campaignName: string | null }>
   > {
     const drizzle = this.drizzleRead();
-    const map = drizzle
-      ? this.parseCampaignAliases(
+    const map = (this.parseCampaignAliases(
           await drizzle.repository.campaignAliasSettingValue(drizzle.tenantId),
-        )
-      : await this.campaignAliases();
+        ));
     const ids = [...new Set(Object.values(map))];
     if (!ids.length) return [];
-    const campaigns: any[] = drizzle
-      ? await drizzle.repository.campaignNamesByIds(drizzle.tenantId, ids)
-      : await this.prisma.marketingCampaign.findMany({
-          where: { id: { in: ids } },
-          select: { id: true, name: true },
-        });
+    const campaigns: any[] = (await drizzle.repository.campaignNamesByIds(drizzle.tenantId, ids));
     const nameById = new Map(campaigns.map((c) => [c.id, c.name]));
     return Object.entries(map)
       .map(([utmValue, campaignId]) => ({
@@ -647,7 +593,7 @@ export class MarketingAttributionService {
       map[alias.utmValue.toLowerCase()] = alias.campaignId;
 
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       // Campaign verify folds into the write tx (packet19-B).
       return drizzle.repository.setCampaignAliasesWrite(
         drizzle.tenantId,
@@ -655,32 +601,5 @@ export class MarketingAttributionService {
         map,
       );
     }
-
-    for (const alias of cleaned) {
-      const exists = await this.prisma.marketingCampaign.findFirst({
-        where: { id: alias.campaignId },
-        select: { id: true },
-      });
-      if (!exists) {
-        throw new BadRequestException(
-          `Unknown campaign for alias "${alias.utmValue}"`,
-        );
-      }
-    }
-
-    await this.prisma.systemSetting.upsert({
-      where: {
-        tenantId_key: tenantCompound({
-          key: MarketingAttributionService.CAMPAIGN_ALIAS_KEY,
-        }),
-      },
-      create: {
-        key: MarketingAttributionService.CAMPAIGN_ALIAS_KEY,
-        value: JSON.stringify(map),
-      },
-      update: { value: JSON.stringify(map) },
-    });
-
-    return this.listCampaignAliases();
   }
 }

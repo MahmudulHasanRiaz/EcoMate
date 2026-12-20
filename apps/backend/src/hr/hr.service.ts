@@ -9,11 +9,7 @@ import {
   selectHrReads,
   type HrOverviewLegs,
 } from './hr-drizzle.repository';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { dhakaToday, dhakaStartOfDay } from '../hr-attendance/attendance-date';
 import { OrderStaffPerformanceService } from '../orders/order-staff-performance.service';
 import { loadProfileDisplays } from '../common/identity/profile-display';
@@ -76,17 +72,9 @@ export class HrService {
       yesterdayDate: new Date(todayDate.getTime() - 86400000),
       now,
     };
-    const prismaLegs = () => this.overviewLegsPrisma(legsArgs);
+    
     const repo = this.drizzleReads;
-    const legs = drizzle
-      ? await drizzle.repository.overviewLegs(drizzle.tenantId, legsArgs)
-      : ((await shadowReadOrNull(
-          this.shadow,
-          'hr.reads',
-          tenantId,
-          prismaLegs,
-          repo && tenantId ? () => repo.overviewLegs(tenantId, legsArgs) : null,
-        )) ?? (await prismaLegs()));
+    const legs = (await drizzle.repository.overviewLegs(drizzle.tenantId, legsArgs));
     const {
       employeeCounts,
       pendingApprovals,
@@ -317,166 +305,5 @@ export class HrService {
    * strings) so packet53-G shadow compares like-for-like.
    * Queries verbatim from the pre-shadow inline legs.
    */
-  private async overviewLegsPrisma(args: {
-    monthStart: Date;
-    todayDate: Date;
-    yesterdayDate: Date;
-    now: Date;
-  }): Promise<HrOverviewLegs> {
-    const { monthStart, todayDate, yesterdayDate, now } = args;
-    const [
-      employeeCounts,
-      pendingApprovals,
-      paidThisMonth,
-      lastPeriodPayslip,
-      payable,
-      recentPayments,
-      attendanceToday,
-      attendanceTotals,
-      activeSessions,
-      pendingLeaves,
-      tasksCreatedToday,
-      tasksCompletedToday,
-      tasksPending,
-    ] = await Promise.all([
-      this.prisma.employee.groupBy({ by: ['status'], _count: { _all: true } }),
-      this.prisma.payslip.count({
-        where: { status: { in: ['draft', 'reviewed'] } },
-      }),
-      this.prisma.payslip.aggregate({
-        where: { status: 'paid', paidAt: { gte: monthStart } },
-        _sum: { netPay: true },
-      }),
-      this.prisma.payslip.findFirst({
-        where: {
-          status: { in: ['paid', 'approved'] },
-          periodKey: { not: null },
-        },
-        orderBy: { periodStart: 'desc' },
-        select: { periodKey: true },
-      }),
-      this.prisma.payslip.aggregate({
-        where: { status: { in: ['approved', 'partially_paid'] } },
-        _sum: { netPay: true },
-      }),
-      this.prisma.payslip.findMany({
-        where: { paidAt: { not: null } },
-        orderBy: { paidAt: 'desc' },
-        take: 5,
-        select: {
-          id: true,
-          netPay: true,
-          paidAt: true,
-          periodKey: true,
-          employee: {
-            select: {
-              employeeId: true,
-              betterAuthUserId: true,
-            },
-          },
-        },
-      }),
-      // Attendance day status counts for today
-      this.prisma.attendanceDay.groupBy({
-        by: ['status'],
-        where: { date: todayDate },
-        _count: { _all: true },
-      }),
-      // Worked + break minutes totals for today
-      this.prisma.attendanceDay.aggregate({
-        where: { date: todayDate },
-        _sum: {
-          workedMinutes: true,
-          breakMinutes: true,
-          overtimeMinutes: true,
-        },
-      }),
-      // Live sessions (active = no checkOutAt, not on break)
-      this.prisma.attendanceSession.findMany({
-        where: { day: { date: todayDate }, checkOutAt: null },
-        include: {
-          breaks: { where: { endedAt: null }, select: { id: true } },
-        },
-      }),
-      this.prisma.leaveRequest.count({ where: { status: 'pending' } }),
-      // Tasks today
-      this.prisma.task.count({
-        where: {
-          createdAt: {
-            gte: todayDate,
-            lt: new Date(todayDate.getTime() + 86400000),
-          },
-        },
-      }),
-      this.prisma.task.count({
-        where: {
-          status: 'done',
-          updatedAt: {
-            gte: todayDate,
-            lt: new Date(todayDate.getTime() + 86400000),
-          },
-        },
-      }),
-      this.prisma.task.count({
-        where: { status: { notIn: ['done', 'canceled'] } },
-      }),
-    ]);
-    const lastPeriodNetSum = lastPeriodPayslip?.periodKey
-      ? ((
-          await this.prisma.payslip.aggregate({
-            where: {
-              periodKey: lastPeriodPayslip.periodKey,
-              status: { in: ['paid', 'approved'] },
-            },
-            _sum: { netPay: true },
-          })
-        )._sum.netPay?.toString() ?? null)
-      : null;
-    const missingCheckout = await this.prisma.attendanceSession.count({
-      where: { day: { date: yesterdayDate }, checkOutAt: null },
-    });
-    const overdueTasksTotal = await this.prisma.task.count({
-      where: {
-        status: { notIn: ['done', 'canceled'] },
-        dueDate: { lt: now },
-      },
-    });
-    return {
-      employeeCounts: employeeCounts.map((r) => ({
-        status: r.status as string,
-        _count: { _all: r._count._all },
-      })),
-      pendingApprovals,
-      paidThisMonth: {
-        _sum: { netPay: paidThisMonth._sum.netPay?.toString() ?? null },
-      },
-      lastPeriodPayslip,
-      payable: {
-        _sum: { netPay: payable._sum.netPay?.toString() ?? null },
-      },
-      recentPayments: recentPayments.map((r) => ({
-        id: r.id,
-        netPay: r.netPay.toString(),
-        paidAt: r.paidAt,
-        periodKey: r.periodKey,
-        employee: r.employee,
-      })),
-      attendanceToday: attendanceToday.map((r) => ({
-        status: r.status as string,
-        _count: { _all: r._count._all },
-      })),
-      attendanceTotals,
-      activeSessions: activeSessions.map((s) => ({
-        id: s.id,
-        breaks: s.breaks.map((b) => ({ id: b.id })),
-      })),
-      pendingLeaves,
-      tasksCreatedToday,
-      tasksCompletedToday,
-      tasksPending,
-      lastPeriodNetSum,
-      missingCheckout,
-      overdueTasksTotal,
-    };
-  }
+  
 }

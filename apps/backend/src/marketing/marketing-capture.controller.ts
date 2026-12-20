@@ -1,4 +1,4 @@
-import { Controller, Post, Body, Req, BadRequestException } from '@nestjs/common';
+import { Controller, Post, Body, Req } from '@nestjs/common';
 import { Public } from '../common/decorators/public.decorator';
 import { RateLimitPolicy } from '../common/rate-limit/rate-limit-policy.decorator';
 import { MarketingAttributionService } from './marketing-attribution.service';

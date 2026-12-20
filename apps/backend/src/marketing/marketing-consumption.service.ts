@@ -242,18 +242,12 @@ export class MarketingConsumptionService {
 
   async totalConsumed(adAccountId?: string) {
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.consumptionTotals(
         drizzle.tenantId,
         adAccountId,
       );
     }
-    return this.prisma.marketingConsumption.aggregate({
-      _sum: { consumedAmount: true, calculatedCost: true },
-      where: adAccountId
-        ? { ledger: { adAccountId } }
-        : undefined,
-    });
   }
 
   /**

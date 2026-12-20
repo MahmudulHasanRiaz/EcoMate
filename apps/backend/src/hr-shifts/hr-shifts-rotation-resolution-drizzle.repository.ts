@@ -76,11 +76,11 @@ export function selectHrShiftsRotationResolution(
 ): {
   repository: HrShiftsRotationResolutionDrizzleRepository;
   tenantId: string;
-} | null {
-  if (!flags) return null;
+} {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!tenantId) return null;
-  if (!flags.isClosureEnabled(KEY, tenantId)) return null;
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!repository) {
     throw new Error(
       'Closure "hr-shifts.rotation-resolution" is enabled but ' +

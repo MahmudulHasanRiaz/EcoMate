@@ -19,7 +19,7 @@ import {
   marketingDrizzleWebhookSecret,
 } from './marketing-secret-drizzle.repository';
 import { Logger } from '@nestjs/common';
-import { createHmac, timingSafeEqual } from 'crypto';
+import { timingSafeEqual } from 'crypto';
 import { Public } from '../common/decorators/public.decorator';
 import { RateLimitPolicy } from '../common/rate-limit/rate-limit-policy.decorator';
 import { PrismaService } from '../prisma/prisma.service';
@@ -88,20 +88,11 @@ export class MarketingWebhooksController {
     @Query('hub.challenge') challenge?: string,
   ) {
     const selected = this.drizzle();
-    const tokenOk = selected
-      ? await selected.repository.verifyTokenMatches(
+    const tokenOk = (await selected.repository.verifyTokenMatches(
           selected.tenantId,
           WEBHOOK_VERIFY_TOKEN_SETTING,
           token,
-        )
-      : await (async () => {
-          const setting = await this.prisma.systemSetting.findFirst({
-            where: { key: WEBHOOK_VERIFY_TOKEN_SETTING },
-          });
-          return Boolean(
-            setting?.value && token && timingSafeEqualText(token, setting.value),
-          );
-        })();
+        ));
     if (mode === 'subscribe' && tokenOk) {
       return challenge;
     }
@@ -124,29 +115,12 @@ export class MarketingWebhooksController {
         ? signature.slice('sha256='.length)
         : '';
     const selected = this.drizzle();
-    const signatureOk = selected
-      ? await selected.repository.signatureMatches(
+    const signatureOk = (await selected.repository.signatureMatches(
           selected.tenantId,
           WEBHOOK_APP_SECRET_SETTING,
           raw,
           provided,
-        )
-      : await (async () => {
-          const appSecret = await this.prisma.systemSetting.findFirst({
-            where: { key: WEBHOOK_APP_SECRET_SETTING },
-          });
-          const expected = appSecret?.value
-            ? createHmac('sha256', appSecret.value)
-                .update(raw ?? Buffer.alloc(0))
-                .digest('hex')
-            : '';
-          return Boolean(
-            appSecret?.value &&
-              raw &&
-              provided &&
-              timingSafeEqualText(provided.toLowerCase(), expected),
-          );
-        })();
+        ));
     if (!signatureOk) {
       throw new UnauthorizedException('Invalid signature');
     }
@@ -174,23 +148,13 @@ export class MarketingWebhooksController {
       }
     }
 
-    if (selected) {
+    {
       await selected.repository.createRawPayload(selected.tenantId, {
         provider: 'facebook',
         endpoint: 'webhook',
         objectType: payload?.object ?? 'unknown',
         objectId: typeof payload?.id === 'string' ? payload.id : null,
         payloadJson: payload,
-      });
-    } else {
-      await this.prisma.marketingRawPayload.create({
-        data: {
-          provider: 'facebook',
-          endpoint: 'webhook',
-          objectType: payload?.object ?? 'unknown',
-          objectId: typeof payload?.id === 'string' ? payload.id : null,
-          payloadJson: payload as any,
-        },
       });
     }
 

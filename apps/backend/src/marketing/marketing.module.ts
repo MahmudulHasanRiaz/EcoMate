@@ -20,7 +20,7 @@ import { MetaProviderAdapter } from './meta-provider.adapter';
 import { GoogleProviderAdapter } from './google-provider.adapter';
 import { TikTokProviderAdapter } from './tiktok-provider.adapter';
 import { ProviderAdapterFactory } from './provider-factory';
-import { AdProviderAdapter, AD_PROVIDER_ADAPTER } from './ad-provider.adapter';
+import { AD_PROVIDER_ADAPTER } from './ad-provider.adapter';
 import { MarketingSyncProcessor } from './marketing-sync.processor';
 import { MarketingController } from './marketing.controller';
 import { MarketingFundingController } from './marketing-funding.controller';

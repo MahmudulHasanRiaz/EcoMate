@@ -7,7 +7,7 @@ import {
 import { Prisma } from '@prisma/client';
 import type { DatabaseService } from '../database/database.service';
 import type { TenantTx } from '../database/database.types';
-import type { ClosureFlagsService, ClosureKey } from '../database/flags';
+import type { ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 
 /**
@@ -306,11 +306,9 @@ function toNullableIntSum(value: unknown): number | null {
 export function marketingDrizzleRead(
   flags: ClosureFlagsService | undefined,
   repository: MarketingDrizzleRepository | undefined,
-): { repository: MarketingDrizzleRepository; tenantId: string } | null {
+): { repository: MarketingDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled('marketing.reads' as ClosureKey, tenantId)) {
-    return null;
-  }
+  
   if (!repository) {
     throw new Error(
       'Closure "marketing.reads" is enabled but DatabaseService ' +
@@ -334,11 +332,9 @@ export function marketingDrizzleRead(
 export function marketingDrizzleWrite(
   flags: ClosureFlagsService | undefined,
   repository: MarketingDrizzleRepository | undefined,
-): { repository: MarketingDrizzleRepository; tenantId: string } | null {
+): { repository: MarketingDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled('marketing.writes' as ClosureKey, tenantId)) {
-    return null;
-  }
+  
   if (!repository) {
     throw new Error(
       'Closure "marketing.writes" is enabled but DatabaseService ' +

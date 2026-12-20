@@ -122,9 +122,9 @@ function select(
   flags: ClosureFlagsService | undefined,
   key: ClosureKey,
   tenantId: string | undefined,
-): { repository: InboxResidueDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
-  if (!flags.isClosureEnabled(key, tenantId)) return null;
+): { repository: InboxResidueDrizzleRepository; tenantId: string } {
+  
+  
   if (!repository) {
     throw new Error(
       `Closure "${key}" is enabled but DatabaseService ` +

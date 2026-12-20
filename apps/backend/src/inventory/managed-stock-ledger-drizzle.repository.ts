@@ -244,15 +244,11 @@ export class ManagedStockLedgerDrizzleRepository {
 export function inventoryDrizzleManagedLedger(
   database: DatabaseService | undefined,
   flags: ClosureFlagsService | undefined,
-): { repository: ManagedStockLedgerDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: ManagedStockLedgerDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!tenantId) return null;
-  if (
-    !flags.isClosureEnabled('inventory.managed-ledger' as ClosureKey, tenantId)
-  ) {
-    return null;
-  }
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!database) {
     throw new Error(
       'Closure "inventory.managed-ledger" is enabled but ' +

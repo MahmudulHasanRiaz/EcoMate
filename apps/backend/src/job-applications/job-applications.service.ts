@@ -27,11 +27,7 @@ import {
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { JobApplicationsDrizzleRepository } from './job-applications-drizzle.repository';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { ApplyJobDto } from './dto/apply-job.dto';
 import { UpdateJobApplicationDto } from './dto/update-job-application.dto';
 
@@ -97,11 +93,9 @@ export class JobApplicationsService {
   private drizzleRead(): {
     repository: JobApplicationsDrizzleRepository;
     tenantId: string;
-  } | null {
+  } {
     const tenantId = getTenantContext()?.tenantId;
-    if (!this.flags?.isClosureEnabled('job-applications.reads', tenantId)) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "job-applications.reads" is enabled but ' +
@@ -126,17 +120,10 @@ export class JobApplicationsService {
   private drizzleWrite(): {
     repository: JobApplicationsDrizzleRepository;
     tenantId: string;
-  } | null {
-    if (!this.flags) return null;
+  } {
+    
     const tenantId = getTenantContext()?.tenantId;
-    if (
-      !this.flags.isClosureEnabled(
-        'job-applications.writes' as ClosureKey,
-        tenantId,
-      )
-    ) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "job-applications.writes" is enabled but ' +
@@ -165,12 +152,7 @@ export class JobApplicationsService {
     }
 
     const drizzle = this.drizzleWrite();
-    const posting = drizzle
-      ? await drizzle.repository.postingForApply(drizzle.tenantId, slug)
-      : await this.prisma.jobPosting.findFirst({
-          where: { slug },
-          select: { id: true, status: true, deadline: true },
-        });
+    const posting = (await drizzle.repository.postingForApply(drizzle.tenantId, slug));
     if (!posting) throw new NotFoundException('Job posting not found');
     if (posting.status !== 'PUBLISHED') {
       throw new NotFoundException('Job posting not found');
@@ -196,8 +178,7 @@ export class JobApplicationsService {
     }
 
     try {
-      const created = drizzle
-        ? await drizzle.repository.createApplication(drizzle.tenantId, {
+      const created = (await drizzle.repository.createApplication(drizzle.tenantId, {
             jobPostingId: posting.id,
             fullName: dto.fullName.trim(),
             email: dto.email.trim().toLowerCase(),
@@ -206,21 +187,7 @@ export class JobApplicationsService {
             cvUrl: key,
             cvOriginalName: sanitizeCvOriginalName(cv.originalname),
             portfolioUrl: dto.portfolioUrl?.trim() || null,
-          })
-        : await this.prisma.jobApplication.create({
-            data: {
-              jobPostingId: posting.id,
-              fullName: dto.fullName.trim(),
-              email: dto.email.trim().toLowerCase(),
-              phone: dto.phone.trim(),
-              coverLetter: dto.coverLetter?.trim() || null,
-              cvUrl: key,
-              cvOriginalName: sanitizeCvOriginalName(cv.originalname),
-              portfolioUrl: dto.portfolioUrl?.trim() || null,
-              status: 'NEW',
-            },
-            select: { id: true },
-          });
+          }));
       return {
         id: created.id,
         message: 'Application received. Thank you!',
@@ -244,7 +211,7 @@ export class JobApplicationsService {
     const page = toPage(query.page);
     const perPage = toPerPage(query.perPage);
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.listAdmin(drizzle.tenantId, {
         jobId: query.jobId,
         status: query.status,
@@ -252,55 +219,12 @@ export class JobApplicationsService {
         perPage,
       });
     }
-    // Packet46-G shadow dual-read (job-applications.reads), OFF
-    // default; apply/update/deleteCv/CV download never shadowed.
-    const prismaRead = async () => {
-      const where: Record<string, unknown> = {};
-      if (query.jobId) where.jobPostingId = query.jobId;
-      if (query.status) where.status = query.status;
-
-      const [data, total] = await Promise.all([
-        this.prisma.jobApplication.findMany({
-          where,
-          include: {
-            jobPosting: { select: { id: true, title: true, slug: true } },
-          },
-          skip: (page - 1) * perPage,
-          take: perPage,
-          orderBy: { createdAt: 'desc' },
-        }),
-        this.prisma.jobApplication.count({ where }),
-      ]);
-      return {
-        data,
-        meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
-      };
-    };
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'job-applications.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId
-          ? () =>
-              repo.listAdmin(tenantId, {
-                jobId: query.jobId,
-                status: query.status,
-                page,
-                perPage,
-              })
-          : null,
-      ) ?? prismaRead()
-    );
   }
 
   async findAdmin(id: string) {
     assertCareersFeature(this.featureFlags);
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       const application = await drizzle.repository.findAdmin(
         drizzle.tenantId,
         id,
@@ -308,38 +232,12 @@ export class JobApplicationsService {
       if (!application) throw new NotFoundException('Application not found');
       return application;
     }
-    const prismaRead = () =>
-      this.prisma.jobApplication.findFirst({
-        where: { id },
-        include: {
-          jobPosting: {
-            select: {
-              id: true,
-              title: true,
-              slug: true,
-              location: true,
-              employmentType: true,
-            },
-          },
-        },
-      });
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    const application = await (shadowReadOrNull(
-      this.shadow,
-      'job-applications.reads',
-      tenantId,
-      prismaRead,
-      repo && tenantId ? () => repo.findAdmin(tenantId, id) : null,
-    ) ?? prismaRead());
-    if (!application) throw new NotFoundException('Application not found');
-    return application;
   }
 
   async update(id: string, dto: UpdateJobApplicationDto, reviewerId?: string) {
     assertCareersFeature(this.featureFlags);
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       return drizzle.repository.updateApplication(
         drizzle.tenantId,
         id,
@@ -348,34 +246,6 @@ export class JobApplicationsService {
         ALLOWED_TRANSITIONS,
       );
     }
-    const existing = await this.prisma.jobApplication.findFirst({
-      where: { id },
-    });
-    if (!existing) throw new NotFoundException('Application not found');
-
-    if (dto.status !== undefined && dto.status !== existing.status) {
-      const allowed = ALLOWED_TRANSITIONS[existing.status] ?? [];
-      if (!allowed.includes(dto.status)) {
-        throw new BadRequestException(
-          `Cannot move an application from ${existing.status} to ${dto.status}`,
-        );
-      }
-    }
-
-    const data: Record<string, unknown> = {
-      reviewedById: reviewerId ?? existing.reviewedById,
-      reviewedAt: new Date(),
-    };
-    if (dto.status !== undefined) data.status = dto.status;
-    if (dto.internalNote !== undefined) data.internalNote = dto.internalNote;
-
-    return this.prisma.jobApplication.update({
-      where: { id },
-      data,
-      include: {
-        jobPosting: { select: { id: true, title: true, slug: true } },
-      },
-    });
   }
 
   /**
@@ -386,11 +256,7 @@ export class JobApplicationsService {
   async deleteCv(id: string, deletedById?: string) {
     assertCareersFeature(this.featureFlags);
     const drizzle = this.drizzleWrite();
-    const existing = drizzle
-      ? await drizzle.repository.applicationCvState(drizzle.tenantId, id)
-      : await this.prisma.jobApplication.findFirst({
-          where: { id },
-        });
+    const existing = (await drizzle.repository.applicationCvState(drizzle.tenantId, id));
     if (!existing) throw new NotFoundException('Application not found');
     if (!existing.cvUrl) {
       throw new BadRequestException('This application has no CV to delete');
@@ -402,20 +268,9 @@ export class JobApplicationsService {
       // reference must still be cleared so staff are never stuck.
     });
 
-    if (drizzle) {
+    {
       return drizzle.repository.clearCv(drizzle.tenantId, id, deletedById);
     }
-    return this.prisma.jobApplication.update({
-      where: { id },
-      data: {
-        cvUrl: null,
-        cvDeletedAt: new Date(),
-        cvDeletedById: deletedById ?? null,
-      },
-      include: {
-        jobPosting: { select: { id: true, title: true, slug: true } },
-      },
-    });
   }
 
   /**
@@ -430,12 +285,7 @@ export class JobApplicationsService {
   }> {
     assertCareersFeature(this.featureFlags);
     const drizzle = this.drizzleRead();
-    const application = drizzle
-      ? await drizzle.repository.findCvMeta(drizzle.tenantId, id)
-      : await this.prisma.jobApplication.findFirst({
-          where: { id },
-          select: { cvUrl: true, cvOriginalName: true },
-        });
+    const application = (await drizzle.repository.findCvMeta(drizzle.tenantId, id));
     if (!application) throw new NotFoundException('Application not found');
     if (!application.cvUrl) {
       throw new NotFoundException('CV not available for this application');

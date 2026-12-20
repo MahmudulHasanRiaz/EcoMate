@@ -20,14 +20,7 @@ import {
   MarketingPaymentStatus,
   Prisma,
 } from '@prisma/client';
-import {
-  MARKETING_EXPENSE_ACCOUNT_CODE,
-  MARKETING_EXPENSE_ACCOUNT_NAME,
-  MARKETING_PREPAID_ACCOUNT_CODE,
-  MARKETING_PREPAID_ACCOUNT_NAME,
-  MARKETING_PAYABLE_ACCOUNT_CODE,
-  MARKETING_PAYABLE_ACCOUNT_NAME,
-} from './marketing.constants';
+import { MARKETING_PAYABLE_ACCOUNT_CODE, MARKETING_PAYABLE_ACCOUNT_NAME } from './marketing.constants';
 
 export interface CreatePaymentDto {
   adAccountId: string;
@@ -248,23 +241,9 @@ export class MarketingPaymentService {
     if (status) where.status = status;
 
     const drizzle = this.drizzleRead();
-    const { data, total } = drizzle
-      ? await drizzle.repository.paymentsPage(
+    const { data, total } = (await drizzle.repository.paymentsPage(
           drizzle.tenantId, page, perPage, adAccountId, status,
-        )
-      : await (async () => {
-          const [data, total] = await Promise.all([
-            this.prisma.marketingPayment.findMany({
-        where,
-        include: { adAccount: true, sourceAccount: true, journalEntry: true },
-        orderBy: { paymentDate: 'desc' },
-        skip: (page - 1) * perPage,
-        take: perPage,
-      }),
-            this.prisma.marketingPayment.count({ where }),
-          ]);
-          return { data, total };
-        })();
+        ));
 
     return {
       data,
@@ -277,12 +256,7 @@ export class MarketingPaymentService {
 
   async getById(id: string) {
     const drizzle = this.drizzleRead();
-    const payment = drizzle
-      ? await drizzle.repository.paymentDetail(drizzle.tenantId, id)
-      : await this.prisma.marketingPayment.findFirst({
-      where: { id },
-      include: { adAccount: true, sourceAccount: true, journalEntry: true },
-    });
+    const payment = (await drizzle.repository.paymentDetail(drizzle.tenantId, id));
     if (!payment) throw new NotFoundException('Payment not found');
     return payment;
   }
@@ -299,36 +273,11 @@ export class MarketingPaymentService {
    */
   async creditDuePosition(adAccountId?: string) {
     const drizzle = this.drizzleRead();
-    const inputs = drizzle
-      ? await drizzle.repository.creditDueInputs(
+    const inputs = (await drizzle.repository.creditDueInputs(
           drizzle.tenantId,
           adAccountId,
           MARKETING_PAYABLE_ACCOUNT_CODE,
-        )
-      : await (async () => {
-          const accounts = await this.prisma.adAccount.findMany({
-            where: adAccountId ? { id: adAccountId } : {},
-            include: {
-              fundingLedger: true,
-              payments: true,
-            },
-          });
-          const accountIds = accounts.map((a) => a.id);
-          const campaigns = await this.prisma.marketingCampaign.findMany({
-            where: { adAccountId: { in: accountIds } },
-            select: { id: true, adAccountId: true },
-          });
-          const payableAccount = await this.prisma.account.findFirst({
-            where: { code: MARKETING_PAYABLE_ACCOUNT_CODE },
-          });
-          const payableLines = payableAccount
-            ? await this.prisma.journalEntryLine.findMany({
-                where: { accountId: payableAccount.id, credit: { gt: 0 } },
-                select: { credit: true, entry: { select: { description: true } } },
-              })
-            : [];
-          return { accounts, campaigns, payableLines };
-        })();
+        ));
     const accounts: any[] = inputs.accounts as any[];
     const campaigns: any[] = inputs.campaigns as any[];
     const campaignToAccount = new Map(campaigns.map((c) => [c.id, c.adAccountId]));
@@ -358,7 +307,7 @@ export class MarketingPaymentService {
 
     // Step 2: Subtract payments (reconciled, from MarketingPayment table)
     const allPayments: any[] =
-      drizzle && 'reconciledPayments' in inputs
+      ('reconciledPayments' in inputs)
         ? (inputs as any).reconciledPayments
         : await this.prisma.marketingPayment.findMany({
             where: { status: 'reconciled', actualCost: { gt: 0 } },
@@ -425,43 +374,9 @@ export class MarketingPaymentService {
     });
   }
 
-  private async ensureMarketingExpenseAccount() {
-    const account = await this.prisma.account.findFirst({
-      where: { code: MARKETING_EXPENSE_ACCOUNT_CODE },
-    });
-    if (account) return account;
-    const created = await this.prisma.account.create({
-      data: {
-        code: MARKETING_EXPENSE_ACCOUNT_CODE,
-        name: MARKETING_EXPENSE_ACCOUNT_NAME,
-        type: 'expense',
-        isGroup: false,
-      },
-    });
-    this.logger.log(
-      `Created marketing expense account ${created.code} (${created.id})`,
-    );
-    return created;
-  }
+  
 
-  private async ensureMarketingPrepaidAccount() {
-    const account = await this.prisma.account.findFirst({
-      where: { code: MARKETING_PREPAID_ACCOUNT_CODE },
-    });
-    if (account) return account;
-    const created = await this.prisma.account.create({
-      data: {
-        code: MARKETING_PREPAID_ACCOUNT_CODE,
-        name: MARKETING_PREPAID_ACCOUNT_NAME,
-        type: 'asset',
-        isGroup: false,
-      },
-    });
-    this.logger.log(
-      `Created marketing prepaid account ${created.code} (${created.id})`,
-    );
-    return created;
-  }
+  
 
   private async ensureMarketingPayableAccount() {
     const account = await this.prisma.account.findFirst({

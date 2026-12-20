@@ -61,40 +61,7 @@ export class MarketingAnalysisService {
     const { from, to } = this.range(fromDate, toDate);
 
     const drizzle = this.drizzleRead();
-    const { spend, orderAgg, allocationStats } = drizzle
-      ? await drizzle.repository.kpis(drizzle.tenantId, from, to)
-      : await (async () => {
-          const [spend, orderAgg, allocationStats] = await Promise.all([
-            this.prisma.marketingCampaignInsight.aggregate({
-              _sum: {
-                spend: true,
-                impressions: true,
-                clicks: true,
-                purchases: true,
-                purchaseValue: true,
-              },
-              where: { date: { gte: from, lte: to } },
-            }),
-            // Aggregate in the DB: OrderAttribution.orderId is unique, so
-            // counting/summing Orders through the 1-1 relation is exactly the
-            // attribution-row count/sum the previous findMany computed in JS
-            // after shipping every attributed order row in the window.
-            this.prisma.order.aggregate({
-              where: {
-                orderAttribution: {
-                  is: { attributedAt: { gte: from, lte: to } },
-                },
-              },
-              _count: true,
-              _sum: { total: true },
-            }),
-            this.prisma.marketingCostAllocation.aggregate({
-              _sum: { allocatedCost: true },
-              where: { calculatedAt: { gte: from, lte: to } },
-            }),
-          ]);
-          return { spend, orderAgg, allocationStats };
-        })();
+    const { spend, orderAgg, allocationStats } = (await drizzle.repository.kpis(drizzle.tenantId, from, to));
 
     const platformSpend = Number(spend._sum.spend ?? 0);
     const platformPurchases = Number(spend._sum.purchases ?? 0);
@@ -150,14 +117,12 @@ export class MarketingAnalysisService {
     const { from, to } = this.range(fromDate, toDate);
 
     const drizzle = this.drizzleRead();
-    const perf = drizzle
-      ? await drizzle.repository.campaignPerformance(
+    const perf = (await drizzle.repository.campaignPerformance(
           drizzle.tenantId,
           campaignId,
           from,
           to,
-        )
-      : null;
+        ));
     const campaign = perf
       ? perf.campaign
       : await this.prisma.marketingCampaign.findFirst({
@@ -268,20 +233,7 @@ export class MarketingAnalysisService {
     const prevFrom = new Date(prevTo.getTime() - lengthMs);
 
     const drizzle = this.drizzleRead();
-    const rows = drizzle
-      ? await drizzle.repository.dailySummaries(drizzle.tenantId, prevFrom, to)
-      : await this.prisma.marketingDailySummary.findMany({
-          where: { date: { gte: prevFrom, lte: to } },
-          orderBy: { date: 'asc' },
-          select: {
-            date: true,
-            spend: true,
-            revenue: true,
-            marketingCost: true,
-            profit: true,
-            orders: true,
-          },
-        });
+    const rows = (await drizzle.repository.dailySummaries(drizzle.tenantId, prevFrom, to));
 
     const seg = (dateFrom: Date, dateTo: Date) => {
       const inRange = rows.filter(
@@ -457,30 +409,7 @@ export class MarketingAnalysisService {
     const { from, to } = this.range(fromDate, toDate);
 
     const drizzle = this.drizzleRead();
-    const { revenueRows, marketingCostStat, platformSpend } = drizzle
-      ? await drizzle.repository.profitability(drizzle.tenantId, from, to)
-      : await (async () => {
-          const [revenueRows, marketingCostStat, platformSpend] =
-            await Promise.all([
-              this.prisma.order.aggregate({
-                where: {
-                  createdAt: { gte: from, lte: to },
-                  orderAttribution: { isNot: null },
-                },
-                _count: true,
-                _sum: { total: true },
-              }),
-              this.prisma.marketingCostAllocation.aggregate({
-                _sum: { allocatedCost: true },
-                where: { calculatedAt: { gte: from, lte: to } },
-              }),
-              this.prisma.marketingCampaignInsight.aggregate({
-                _sum: { spend: true, purchases: true, purchaseValue: true },
-                where: { date: { gte: from, lte: to } },
-              }),
-            ]);
-          return { revenueRows, marketingCostStat, platformSpend };
-        })();
+    const { revenueRows, marketingCostStat, platformSpend } = (await drizzle.repository.profitability(drizzle.tenantId, from, to));
 
     const storeRevenue = Number(revenueRows._sum.total ?? 0);
     const cost = Number(marketingCostStat._sum.allocatedCost ?? 0);
@@ -644,28 +573,11 @@ export class MarketingAnalysisService {
   async fundingPnL(fromDate?: string, toDate?: string) {
     const { from, to } = this.range(fromDate, toDate);
     const drizzle = this.drizzleRead();
-    const entries = drizzle
-      ? await drizzle.repository.fundingJournalEntries(
+    const entries = (await drizzle.repository.fundingJournalEntries(
           drizzle.tenantId,
           from,
           to,
-        )
-      : await this.prisma.journalEntry.findMany({
-          where: {
-            referenceNo: { startsWith: 'FUND-' },
-            entryDate: { gte: from, lte: to },
-          },
-          // Only the mapped fields — the previous query also loaded every
-          // journal line and its account, none of which the response reads.
-          select: {
-            id: true,
-            entryNo: true,
-            entryDate: true,
-            description: true,
-            totalDebit: true,
-          },
-          orderBy: { entryDate: 'asc' },
-        });
+        ));
     return {
       entries: entries.map((e) => ({
         id: e.id,
@@ -686,48 +598,7 @@ export class MarketingAnalysisService {
     const { from, to } = this.range(fromDate, toDate);
 
     const drizzle = this.drizzleRead();
-    const { attributions, allocations, purchases } = drizzle
-      ? await drizzle.repository.intelligence(drizzle.tenantId, from, to)
-      : await (async () => {
-          const [attributions, allocations, purchases] = await Promise.all([
-            this.prisma.orderAttribution.findMany({
-              where: { order: { createdAt: { gte: from, lte: to } } },
-              select: {
-                method: true,
-                confidence: true,
-                order: {
-                  select: {
-                    createdAt: true,
-                    total: true,
-                    items: {
-                      select: {
-                        id: true,
-                        quantity: true,
-                        price: true,
-                        product: { select: { id: true, name: true } },
-                      },
-                    },
-                  },
-                },
-              },
-            }),
-            this.prisma.marketingCostAllocation.findMany({
-              where: { calculatedAt: { gte: from, lte: to } },
-              select: {
-                calculatedAt: true,
-                allocatedCost: true,
-                productCosts: {
-                  select: { orderItemId: true, marketingCost: true },
-                },
-              },
-            }),
-            this.prisma.marketingDailySummary.aggregate({
-              _sum: { purchases: true },
-              where: { date: { gte: from, lte: to } },
-            }),
-          ]);
-          return { attributions, allocations, purchases };
-        })();
+    const { attributions, allocations, purchases } = (await drizzle.repository.intelligence(drizzle.tenantId, from, to));
 
     const dayKey = (d: Date) => d.toISOString().slice(0, 10);
     const days: string[] = [];

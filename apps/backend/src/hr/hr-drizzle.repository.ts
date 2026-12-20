@@ -1,5 +1,5 @@
 import type { DatabaseService } from '../database/database.service';
-import type { ClosureFlagsService, ClosureKey } from '../database/flags';
+import type { ClosureFlagsService } from '../database/flags';
 
 /**
  * Drizzle read path for HR overview (packet27-A, dual-path
@@ -50,11 +50,9 @@ export function selectHrReads(
   flags: ClosureFlagsService | undefined,
   repository: HrDrizzleRepository | undefined,
   tenantId: string | undefined,
-): { repository: HrDrizzleRepository; tenantId: string } | null {
-  if (!flags || !tenantId) return null;
-  if (!flags.isClosureEnabled('hr.reads' as ClosureKey, tenantId)) {
-    return null;
-  }
+): { repository: HrDrizzleRepository; tenantId: string } {
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!repository) {
     throw new Error(
       'Closure "hr.reads" is enabled but DatabaseService is not ' +

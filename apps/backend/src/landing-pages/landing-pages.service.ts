@@ -17,17 +17,9 @@ import { assertValidCustomCode } from './custom-code-validation';
 import { TenantEntitlementsService } from '../tenancy/tenant-entitlements.service';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
-import {
-  CLOSURE_FLAGS,
-  type ClosureFlagsService,
-  type ClosureKey,
-} from '../database/flags';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { LandingPagesDrizzleRepository } from './landing-pages-drizzle.repository';
 
 /**
@@ -139,11 +131,9 @@ export class LandingPagesService {
   private drizzleRead(): {
     repository: LandingPagesDrizzleRepository;
     tenantId: string;
-  } | null {
+  } {
     const tenantId = getTenantContext()?.tenantId;
-    if (!this.flags?.isClosureEnabled('landing-pages.reads', tenantId)) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "landing-pages.reads" is enabled but DatabaseService ' +
@@ -191,17 +181,10 @@ export class LandingPagesService {
   private drizzleWrite(): {
     repository: LandingPagesDrizzleRepository;
     tenantId: string;
-  } | null {
-    if (!this.flags) return null;
+  } {
+    
     const tenantId = getTenantContext()?.tenantId;
-    if (
-      !this.flags.isClosureEnabled(
-        'landing-pages.writes' as ClosureKey,
-        tenantId,
-      )
-    ) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "landing-pages.writes" is enabled but DatabaseService ' +
@@ -242,7 +225,7 @@ export class LandingPagesService {
       : 20;
     const search = query.search?.trim();
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.list(
         drizzle.tenantId,
         page,
@@ -251,69 +234,14 @@ export class LandingPagesService {
         query.status,
       );
     }
-    // Packet43-G shadow dual-read (landing-pages.reads), OFF default.
-    const prismaRead = async () => {
-      const where: any = {
-        ...(search
-          ? {
-              OR: [
-                { title: { contains: search, mode: 'insensitive' } },
-                { slug: { contains: search, mode: 'insensitive' } },
-              ],
-            }
-          : {}),
-        ...(query.status === 'published'
-          ? { isActive: true, isDraft: false }
-          : query.status === 'draft'
-            ? { isDraft: true }
-            : query.status === 'unpublished'
-              ? { isActive: false, isDraft: false }
-              : {}),
-      };
-      const [data, total] = await Promise.all([
-        this.prisma.landingPage.findMany({
-          where,
-          skip: (page - 1) * perPage,
-          take: perPage,
-          orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
-        }),
-        this.prisma.landingPage.count({ where }),
-      ]);
-      return {
-        data,
-        meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
-      };
-    };
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'landing-pages.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId
-          ? () => repo.list(tenantId, page, perPage, search, query.status)
-          : null,
-      ) ?? prismaRead()
-    );
   }
 
   async findById(id: string) {
     const drizzle = this.drizzleRead();
-    const prismaRead = () =>
-      this.prisma.landingPage.findFirst({ where: { id } });
+    
     const repo = this.drizzleReads;
     const tenantId = getTenantContext()?.tenantId;
-    const page = drizzle
-      ? await drizzle.repository.findById(drizzle.tenantId, id)
-      : await (shadowReadOrNull(
-          this.shadow,
-          'landing-pages.reads',
-          tenantId,
-          prismaRead,
-          repo && tenantId ? () => repo.findById(tenantId, id) : null,
-        ) ?? prismaRead());
+    const page = (await drizzle.repository.findById(drizzle.tenantId, id));
     if (!page) throw new NotFoundException('Landing page not found');
     return page;
   }
@@ -332,22 +260,10 @@ export class LandingPagesService {
 
   async findBySlug(slug: string) {
     const drizzle = this.drizzleRead();
-    const prismaRead = () =>
-      this.prisma.landingPage.findFirst({
-        where: { slug },
-        select: PUBLIC_PAGE_SELECT,
-      });
+    
     const repo = this.drizzleReads;
     const tenantId = getTenantContext()?.tenantId;
-    const page = drizzle
-      ? await drizzle.repository.findBySlug(drizzle.tenantId, slug)
-      : await (shadowReadOrNull(
-          this.shadow,
-          'landing-pages.reads',
-          tenantId,
-          prismaRead,
-          repo && tenantId ? () => repo.findBySlug(tenantId, slug) : null,
-        ) ?? prismaRead());
+    const page = (await drizzle.repository.findBySlug(drizzle.tenantId, slug));
     if (!page) throw new NotFoundException('Landing page not found');
     this.assertCustomServingAllowed(page.pageType);
     return page;
@@ -362,24 +278,10 @@ export class LandingPagesService {
 
   async findPublishedBySlug(slug: string) {
     const drizzle = this.drizzleRead();
-    const prismaRead = () =>
-      this.prisma.landingPage.findFirst({
-        where: { slug, isActive: true, isDraft: false },
-        select: PUBLIC_PAGE_SELECT,
-      });
+    
     const repo = this.drizzleReads;
     const tenantId = getTenantContext()?.tenantId;
-    const page = drizzle
-      ? await drizzle.repository.findPublishedBySlug(drizzle.tenantId, slug)
-      : await (shadowReadOrNull(
-          this.shadow,
-          'landing-pages.reads',
-          tenantId,
-          prismaRead,
-          repo && tenantId
-            ? () => repo.findPublishedBySlug(tenantId, slug)
-            : null,
-        ) ?? prismaRead());
+    const page = (await drizzle.repository.findPublishedBySlug(drizzle.tenantId, slug));
     if (!page) throw new NotFoundException('Landing page not found');
     this.assertCustomServingAllowed(page.pageType);
     return page;
@@ -397,7 +299,7 @@ export class LandingPagesService {
     this.validateSlug(dto.slug);
     const drizzle = this.drizzleWrite();
     try {
-      if (drizzle) {
+      {
         return await drizzle.repository.create(drizzle.tenantId, {
           title: dto.title,
           slug: dto.slug,
@@ -412,21 +314,6 @@ export class LandingPagesService {
           trackingJson: dto.trackingJson || {},
         });
       }
-      return await this.prisma.landingPage.create({
-        data: {
-          title: dto.title,
-          slug: dto.slug,
-          pageType: dto.pageType || 'template',
-          templateId: dto.templateId,
-          sections: dto.sections || [],
-          customHtml: dto.customHtml,
-          customCss: dto.customCss,
-          customJs: dto.customJs,
-          productIds: dto.productIds || [],
-          comboIds: dto.comboIds || [],
-          trackingJson: dto.trackingJson || {},
-        },
-      });
     } catch (e) {
       this.handlePrismaError(e, dto.slug);
     }
@@ -436,7 +323,7 @@ export class LandingPagesService {
     // Fail fast on oversize/misshapen payloads before any DB read or write.
     assertValidCustomCode(dto);
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       try {
         return await drizzle.repository.update(
           drizzle.tenantId,
@@ -478,45 +365,11 @@ export class LandingPagesService {
         this.mapWriteError(e, dto.slug);
       }
     }
-    const existing = await this.findByIdPrisma(id);
-    // Resulting type decides: saving a custom page needs the micro
-    // flag; switching it to template mode is always allowed.
-    this.assertCustomCodeAllowed(dto.pageType ?? existing.pageType);
-    if (dto.title !== undefined && !dto.title.trim()) {
-      throw new BadRequestException('Page title must not be empty');
-    }
-    if (dto.slug !== undefined) {
-      this.validateSlug(dto.slug);
-    }
-    try {
-      return await this.prisma.landingPage.update({
-        where: { id },
-        data: {
-          ...(dto.title !== undefined && { title: dto.title }),
-          ...(dto.slug !== undefined && { slug: dto.slug }),
-          ...(dto.pageType !== undefined && { pageType: dto.pageType }),
-          ...(dto.templateId !== undefined && { templateId: dto.templateId }),
-          // sections: null means "not sent" (older admin sent null in
-          // custom mode) — preserve stored sections, never wipe them.
-          ...(dto.sections != null && { sections: dto.sections }),
-          ...(dto.customHtml !== undefined && { customHtml: dto.customHtml }),
-          ...(dto.customCss !== undefined && { customCss: dto.customCss }),
-          ...(dto.customJs !== undefined && { customJs: dto.customJs }),
-          ...(dto.productIds !== undefined && { productIds: dto.productIds }),
-          ...(dto.comboIds !== undefined && { comboIds: dto.comboIds }),
-          ...(dto.trackingJson !== undefined && {
-            trackingJson: dto.trackingJson,
-          }),
-        },
-      });
-    } catch (e) {
-      this.handlePrismaError(e, dto.slug);
-    }
   }
 
   async publish(id: string) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       try {
         return await drizzle.repository.publish(drizzle.tenantId, id, (t) =>
           this.assertCustomCodeAllowed(t),
@@ -525,40 +378,27 @@ export class LandingPagesService {
         this.mapWriteError(e);
       }
     }
-    const page = await this.findByIdPrisma(id);
-    this.assertCustomCodeAllowed(page.pageType);
-    return this.prisma.landingPage.update({
-      where: { id },
-      data: { isActive: true, isDraft: false, publishedAt: new Date() },
-    });
   }
 
   async unpublish(id: string) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       try {
         return await drizzle.repository.unpublish(drizzle.tenantId, id);
       } catch (e) {
         this.mapWriteError(e);
       }
     }
-    await this.findByIdPrisma(id);
-    return this.prisma.landingPage.update({
-      where: { id },
-      data: { isActive: false },
-    });
   }
 
   async remove(id: string) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       try {
         return await drizzle.repository.remove(drizzle.tenantId, id);
       } catch (e) {
         this.mapWriteError(e);
       }
     }
-    await this.findByIdPrisma(id);
-    return this.prisma.landingPage.delete({ where: { id } });
   }
 }

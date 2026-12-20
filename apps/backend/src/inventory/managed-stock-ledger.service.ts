@@ -41,7 +41,7 @@ export class ManagedStockLedgerService {
   ) {
     if (!tx) {
       const dual = inventoryDrizzleManagedLedger(this.database, this.flags);
-      if (dual) {
+      {
         return dual.repository.record(dual.tenantId, {
           productId: params.productId ?? null,
           variantId: params.variantId ?? null,
@@ -102,7 +102,7 @@ export class ManagedStockLedgerService {
     if (params.referenceId) where.referenceId = params.referenceId;
 
     const dual = inventoryDrizzleManagedLedger(this.database, this.flags);
-    if (dual) {
+    {
       const bundle = await dual.repository.find(
         dual.tenantId,
         {
@@ -117,50 +117,6 @@ export class ManagedStockLedgerService {
       );
       return this.shapeFindPage(bundle, page, perPage);
     }
-    const [data, total] = await Promise.all([
-      this.prisma.managedStockLedger.findMany({
-        where,
-        orderBy: { performedAt: 'desc' },
-        skip: (page - 1) * perPage,
-        take: perPage,
-      }),
-      this.prisma.managedStockLedger.count({ where }),
-    ]);
-
-    const productIds = [
-      ...new Set(data.map((l) => l.productId).filter(Boolean)),
-    ] as string[];
-    const variantIds = [
-      ...new Set(data.map((l) => l.variantId).filter(Boolean)),
-    ] as string[];
-
-    const [products, variants] = await Promise.all([
-      productIds.length
-        ? this.prisma.product.findMany({
-            where: { id: { in: productIds } },
-            select: { id: true, name: true, sku: true, images: true },
-          })
-        : [],
-      variantIds.length
-        ? this.prisma.productVariant.findMany({
-            where: { id: { in: variantIds } },
-            select: {
-              id: true,
-              sku: true,
-              productId: true,
-              attributeValues: {
-                include: {
-                  attributeValue: {
-                    select: { id: true, value: true, attribute: { select: { name: true } } },
-                  },
-                },
-              },
-            },
-          })
-        : [],
-    ]);
-
-    return this.shapeFindPage({ data, total, products, variants }, page, perPage);
   }
 
   private shapeFindPage(
@@ -203,21 +159,8 @@ export class ManagedStockLedgerService {
 
   async hasExistingRestock(referenceId: string): Promise<boolean> {
     const dual = inventoryDrizzleManagedLedger(this.database, this.flags);
-    if (dual) {
+    {
       return dual.repository.hasExistingRestock(dual.tenantId, referenceId);
     }
-    const existing = await this.prisma.managedStockLedger.findFirst({
-      where: {
-        referenceType: ReferenceEntity.ORDER,
-        referenceId,
-        type: {
-          in: [
-            ManagedStockMovementType.RETURN,
-            ManagedStockMovementType.CANCEL_RELEASE,
-          ],
-        },
-      },
-    });
-    return !!existing;
   }
 }

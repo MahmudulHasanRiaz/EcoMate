@@ -123,10 +123,10 @@ function rethrowMapped(err: unknown): never {
 export function inboxThreadMutate(
   repository: InboxThreadMutateDrizzleRepository | undefined,
   flags: ClosureFlagsService | undefined,
-): { repository: InboxThreadMutateDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: InboxThreadMutateDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags.isClosureEnabled(THREAD_MUTATE_KEY, tenantId)) return null;
+  
   if (!repository) {
     throw new Error(
       'Closure "inbox.thread-mutate" is enabled but DatabaseService ' +
@@ -142,9 +142,9 @@ export function inboxThreadMutateFor(
   repository: InboxThreadMutateDrizzleRepository | undefined,
   flags: ClosureFlagsService | undefined,
   tenantId: string,
-): { repository: InboxThreadMutateDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
-  if (!flags.isClosureEnabled(THREAD_MUTATE_KEY, tenantId)) return null;
+): { repository: InboxThreadMutateDrizzleRepository; tenantId: string } {
+  
+  
   if (!repository) {
     throw new Error(
       'Closure "inbox.thread-mutate" is enabled but DatabaseService ' +

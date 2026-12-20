@@ -239,7 +239,7 @@ export class MarketingOAuthService {
         };
         let connection: { id: string };
         const selected = this.drizzle();
-        if (selected) {
+        {
           const written = await selected.repository.callbackWrite(
             selected.tenantId,
             {
@@ -260,45 +260,6 @@ export class MarketingOAuthService {
             );
           }
           connection = { id: written.connectionId };
-        } else {
-          const platform = await this.prisma.marketingPlatform.findFirst({
-            where: { slug: provider as any },
-          });
-          if (!platform) {
-            throw new BadRequestException(`Unsupported provider "${provider}"`);
-          }
-          // Multiple ad accounts unrestricted (Boss 2026-12-09): same
-          // provider user / multiple Business Managers each get their
-          // own connection. Tokens replace an existing row ONLY for an
-          // explicit reconnect (state.reconnectConnectionId, verified
-          // inside this tenant + platform).
-          const existing = state.reconnectConnectionId
-            ? await this.prisma.marketingConnection.findFirst({
-                where: { id: state.reconnectConnectionId, platformId: platform.id },
-              })
-            : null;
-          if (state.reconnectConnectionId && !existing) {
-            throw new BadRequestException(
-              'The connection to reconnect was not found. Start a new connect instead.',
-            );
-          }
-          connection = existing
-            ? await this.prisma.marketingConnection.update({
-                where: { id: existing.id },
-                data,
-              })
-            : await this.prisma.marketingConnection.create({
-                data: { platformId: platform.id, ...data },
-              });
-          await this.prisma.marketingAuditLog.create({
-            data: {
-              action: existing ? 'connection.oauth_reconnect' : 'connection.oauth_create',
-              entityType: 'connection',
-              entityId: connection.id,
-              actorId: state.userId,
-              metadata: { provider },
-            },
-          });
         }
 
         // Count what the admin can pick from; a listing failure here
@@ -339,23 +300,10 @@ export class MarketingOAuthService {
       throw this.providerFailure(provider, err);
     }
     const selectedLocal = this.drizzle();
-    const local: any[] = selectedLocal
-      ? await selectedLocal.repository.localAdAccounts(
+    const local: any[] = (await selectedLocal.repository.localAdAccounts(
           selectedLocal.tenantId,
           accounts.map((a) => a.providerAccountId),
-        )
-      : await this.prisma.adAccount.findMany({
-          where: {
-            providerAccountId: { in: accounts.map((a) => a.providerAccountId) },
-          },
-          select: {
-            providerAccountId: true,
-            connectionId: true,
-            isActive: true,
-            status: true,
-            connection: { select: { status: true } },
-          },
-        });
+        ));
     const localById = new Map(local.map((a) => [a.providerAccountId, a]));
     return {
       connectionId: connection.id,
@@ -415,7 +363,7 @@ export class MarketingOAuthService {
     const byId = new Map(accounts.map((a) => [a.providerAccountId, a]));
 
     const selectedApply = this.drizzle();
-    if (selectedApply) {
+    {
       const candidates: any[] = [];
       const skippedBefore: any[] = [];
       for (const id of [...new Set(providerAccountIds.map(String))]) {
@@ -447,97 +395,6 @@ export class MarketingOAuthService {
         },
       ) as Promise<any>;
     }
-
-    const connected: any[] = [];
-    const reEnabled: any[] = [];
-    const skipped: {
-      providerAccountId: string;
-      reason: string;
-      existingState?: string;
-    }[] = [];
-    for (const id of [...new Set(providerAccountIds.map(String))]) {
-      const acc = byId.get(id);
-      if (!acc) {
-        skipped.push({ providerAccountId: id, reason: 'not accessible with this connection' });
-        continue;
-      }
-      if (!acc.currency) {
-        // Without currency, financial records would be attributed to
-        // the wrong currency — refuse rather than manufacture USD.
-        skipped.push({ providerAccountId: id, reason: 'provider returned no currency' });
-        continue;
-      }
-      const existing = await this.prisma.adAccount.findFirst({
-        where: { providerAccountId: id },
-        include: { connection: { select: { status: true } } },
-      });
-      if (existing) {
-        const isDisconnected =
-          !existing.isActive ||
-          existing.status === 'DISCONNECTED' ||
-          existing.connection?.status !== 'connected';
-        if (isDisconnected) {
-          // Re-enable the SAME row on this connection (Boss
-          // 2026-12-09): campaigns/spend/P&L history stay attached,
-          // nothing is duplicated. Currency is kept from the
-          // existing row so historical records stay consistent.
-          const row = await this.prisma.adAccount.update({
-            where: { id: existing.id },
-            data: {
-              connectionId: connection.id,
-              name: acc.name,
-              status: acc.status,
-              isActive: true,
-            },
-          });
-          connected.push(row);
-          reEnabled.push(row);
-        } else if (existing.connectionId === connection.id) {
-          connected.push(
-            await this.prisma.adAccount.update({
-              where: { id: existing.id },
-              data: { name: acc.name, status: acc.status, isActive: true },
-            }),
-          );
-        } else {
-          skipped.push({
-            providerAccountId: id,
-            reason: 'already connected',
-            existingState: 'connected',
-          });
-        }
-        continue;
-      }
-      connected.push(
-        await this.prisma.adAccount.create({
-          data: {
-            connectionId: connection.id,
-            providerAccountId: acc.providerAccountId,
-            name: acc.name,
-            currency: acc.currency,
-            timezone: acc.timezone,
-            status: acc.status,
-            isActive: true,
-          },
-        }),
-      );
-    }
-
-    await this.prisma.marketingAuditLog.create({
-      data: {
-        action: 'ad_account.oauth_select',
-        entityType: 'connection',
-        entityId: connection.id,
-        actorId: userId,
-        metadata: {
-          provider,
-          connected: connected.length,
-          reEnabled: reEnabled.length,
-          skipped: skipped.length,
-        },
-      },
-    });
-    return { connected, reEnabled, skipped };
   }
 
   /**
@@ -593,8 +450,7 @@ export class MarketingOAuthService {
 
   private async loadConnection(connectionId: string) {
     const selected = this.drizzle();
-    const connection: any = selected
-      ? await (async () => {
+    const connection: any = (await (async () => {
           const row = await selected.repository.loadConnectionSecret(
             selected.tenantId,
             connectionId,
@@ -607,11 +463,7 @@ export class MarketingOAuthService {
                 platform: { slug: row.platformSlug },
               }
             : null;
-        })()
-      : await this.prisma.marketingConnection.findFirst({
-          where: { id: connectionId },
-          include: { platform: true },
-        });
+        })());
     if (!connection) throw new NotFoundException('Connection not found');
     const slug = connection.platform?.slug ?? '';
     // Account listing/selection is connect/use of this provider.

@@ -143,12 +143,12 @@ function selectSecret(
   flags: ClosureFlagsService | undefined,
   repository: MarketingSecretDrizzleRepository | undefined,
   key: ClosureKey,
-): { repository: MarketingSecretDrizzleRepository; tenantId: string } | null {
+): { repository: MarketingSecretDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
   // Context-less (bootstrap seed, unresolved public webhook)
   // stays Prisma even when the flag is on.
-  if (!tenantId) return null;
-  if (!flags?.isClosureEnabled(key, tenantId)) return null;
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!repository) {
     throw new Error(
       `Closure "${key}" is enabled but DatabaseService is not wired ` +

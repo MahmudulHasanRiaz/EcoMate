@@ -79,11 +79,11 @@ export function selectJobPostingsDepartmentDesignationExistence(
 ): {
   repository: JobPostingsDepartmentDesignationExistenceDrizzleRepository;
   tenantId: string;
-} | null {
-  if (!flags) return null;
+} {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!tenantId) return null;
-  if (!flags.isClosureEnabled(KEY, tenantId)) return null;
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!repository) {
     throw new Error(
       'Closure "job-postings.department-designation-existence" is enabled but ' +

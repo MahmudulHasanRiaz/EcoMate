@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseService } from '../database/database.service';
-import type { ClosureFlagsService, ClosureKey } from '../database/flags';
+import type { ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 
 /**
@@ -638,11 +638,9 @@ export interface ImportDrizzleRead {
 export function selectImportDrizzleRead(
   flags: ClosureFlagsService | undefined,
   repository: ImportDrizzleRepository | undefined,
-): ImportDrizzleRead | null {
+): ImportDrizzleRead {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled('import.reads', tenantId)) {
-    return null;
-  }
+  
   if (!repository) {
     throw new Error(
       'Closure "import.reads" is enabled but DatabaseService ' +
@@ -657,11 +655,10 @@ export function selectImportDrizzleRead(
 export function selectImportEnsureStatuses(
   flags: ClosureFlagsService | undefined,
   repository: ImportDrizzleRepository | undefined,
-): ImportDrizzleRead | null {
-  if (!flags) return null;
+): ImportDrizzleRead {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags.isClosureEnabled('import.ensure-statuses' as ClosureKey, tenantId))
-    return null;
+  
   if (!repository) {
     throw new Error(
       'Closure "import.ensure-statuses" is enabled but ' +

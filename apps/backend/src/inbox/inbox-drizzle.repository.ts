@@ -171,10 +171,10 @@ const INBOX_WRITES_KEY = 'inbox.writes' as ClosureKey;
 export function inboxDrizzleWrite(
   repository: InboxDrizzleRepository | undefined,
   flags: ClosureFlagsService | undefined,
-): { repository: InboxDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: InboxDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags.isClosureEnabled(INBOX_WRITES_KEY, tenantId)) return null;
+  
   if (!repository) {
     throw new Error(
       'Closure "inbox.writes" is enabled but DatabaseService ' +
@@ -190,9 +190,9 @@ export function inboxDrizzleWriteFor(
   repository: InboxDrizzleRepository | undefined,
   flags: ClosureFlagsService | undefined,
   tenantId: string,
-): { repository: InboxDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
-  if (!flags.isClosureEnabled(INBOX_WRITES_KEY, tenantId)) return null;
+): { repository: InboxDrizzleRepository; tenantId: string } {
+  
+  
   if (!repository) {
     throw new Error(
       'Closure "inbox.writes" is enabled but DatabaseService ' +
@@ -232,11 +232,9 @@ export function escapeLikePattern(value: string): string {
 export function inboxDrizzleRead(
   repository: InboxDrizzleRepository | undefined,
   flags: ClosureFlagsService | undefined,
-): { repository: InboxDrizzleRepository; tenantId: string } | null {
+): { repository: InboxDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled('inbox.reads' as ClosureKey, tenantId)) {
-    return null;
-  }
+  
   if (!repository) {
     throw new Error(
       'Closure "inbox.reads" is enabled but DatabaseService ' +
@@ -258,10 +256,8 @@ export function inboxDrizzleReadFor(
   repository: InboxDrizzleRepository | undefined,
   flags: ClosureFlagsService | undefined,
   tenantId: string,
-): { repository: InboxDrizzleRepository; tenantId: string } | null {
-  if (!flags?.isClosureEnabled('inbox.reads' as ClosureKey, tenantId)) {
-    return null;
-  }
+): { repository: InboxDrizzleRepository; tenantId: string } {
+  
   if (!repository) {
     throw new Error(
       'Closure "inbox.reads" is enabled but DatabaseService ' +

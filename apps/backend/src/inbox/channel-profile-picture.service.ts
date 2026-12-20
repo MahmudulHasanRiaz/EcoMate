@@ -86,7 +86,7 @@ export class ChannelProfilePictureService {
   }
 
   private drizzleThreadFor(tenantId?: string) {
-    if (!tenantId) return null;
+    if (!tenantId) throw new Error('Tenant context required for Drizzle path');
     return inboxThreadMutateFor(this.drizzleThreadRepo, this.flags, tenantId);
   }
 
@@ -147,24 +147,13 @@ export class ChannelProfilePictureService {
           const previous = connectionProfilePicture(connection.metadata);
           const fetchedAt = new Date().toISOString();
           const thread = this.drizzleThreadFor(tenantId);
-          if (thread) {
+          {
             await thread.repository.stampProfilePicture(
               thread.tenantId,
               connection.id,
               url,
               fetchedAt,
             );
-          } else {
-            await this.prisma.inboxChannelConnection.update({
-              where: { id: connection.id },
-              data: {
-                metadata: {
-                  ...asRecord(connection.metadata),
-                  profilePictureUrl: url,
-                  profilePictureFetchedAt: fetchedAt,
-                } as never,
-              },
-            });
           }
           if (connection.salesChannelEntityId) {
             await this.applyToEntity(
@@ -216,7 +205,7 @@ export class ChannelProfilePictureService {
     tenantId?: string,
   ): Promise<void> {
     const thread = this.drizzleThreadFor(tenantId);
-    if (thread) {
+    {
       await thread.repository.applyEntityLogo(
         thread.tenantId,
         entityId,
@@ -225,16 +214,5 @@ export class ChannelProfilePictureService {
       );
       return;
     }
-    await this.prisma.salesChannelEntity.updateMany({
-      where: {
-        id: entityId,
-        OR: [
-          { logoUrl: null },
-          { logoUrl: '' },
-          ...(previousUrl ? [{ logoUrl: previousUrl }] : []),
-        ],
-      },
-      data: { logoUrl: url },
-    });
   }
 }

@@ -8,12 +8,8 @@ import {
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
-import { getTenantContext } from '../tenancy/tenant-context';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
+
 import {
   ImportDrizzleRepository,
   selectImportDrizzleRead,
@@ -841,7 +837,7 @@ export class OrderImportService {
     // closure one tx; Prisma legs below are the fallback.
     const drizzle = selectImportEnsureStatuses(this.flags, this.drizzleReads);
     let nameToId: Map<string, string>;
-    if (drizzle) {
+    {
       const wanted = [...new Set(Object.values(STATUS_MAP))].map((name) => ({
         name,
         color: this.getStatusColor(name),
@@ -853,44 +849,6 @@ export class OrderImportService {
       nameToId = result.nameToId;
       for (const name of result.created) {
         this.logger.log(`Created missing status: ${name}`);
-      }
-    } else {
-      // Packet65-G shadow (OFF): existing-status list
-      // dual-read compare only (id-sorted compare
-      // shape; map outcome unchanged); create-missing
-      // is never dual-executed.
-      const tenantId = getTenantContext()?.tenantId;
-      const repo = this.drizzleReads;
-      const prismaLeg = async () => {
-        const rows = await this.prisma.orderStatus.findMany({
-          select: { id: true, name: true },
-        });
-        return [...rows].sort((a, b) => a.id.localeCompare(b.id));
-      };
-      const existing =
-        (await shadowReadOrNull(
-          this.shadow,
-          'import.ensure-statuses',
-          tenantId,
-          prismaLeg,
-          repo && tenantId ? () => repo.existingStatuses(tenantId) : null,
-        )) ?? (await prismaLeg());
-      nameToId = new Map(existing.map((s) => [s.name, s.id]));
-
-      for (const wcStatus of Object.keys(STATUS_MAP)) {
-        const localName = STATUS_MAP[wcStatus];
-        if (!nameToId.has(localName)) {
-          const created = await this.prisma.orderStatus.create({
-            data: {
-              name: localName,
-              color: this.getStatusColor(localName),
-              sortOrder: 0,
-              nextStatuses: [],
-            },
-          });
-          nameToId.set(localName, created.id);
-          this.logger.log(`Created missing status: ${localName}`);
-        }
       }
     }
 

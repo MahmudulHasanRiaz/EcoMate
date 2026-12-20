@@ -161,12 +161,7 @@ export class MarketingSnapshotService {
     const { from, to } = this.range(fromDate, toDate);
 
     const drizzle = this.drizzleRead();
-    const rows = drizzle
-      ? await drizzle.repository.productSnapshotRows(drizzle.tenantId, from, to)
-      : await this.prisma.marketingDailyProductCost.findMany({
-          where: { date: { gte: from, lte: to } },
-          orderBy: { date: 'asc' },
-        });
+    const rows = (await drizzle.repository.productSnapshotRows(drizzle.tenantId, from, to));
 
     const byProduct = new Map<
       string,

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseService } from '../database/database.service';
-import type { ClosureFlagsService, ClosureKey } from '../database/flags';
+import type { ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import type { MarketingEntityLevelName } from './marketing-drizzle.repository';
 
@@ -136,11 +136,9 @@ function mapAdAccount(r: Row): Row {
 export function marketingDrizzleSend(
   flags: ClosureFlagsService | undefined,
   repository: MarketingSendDrizzleRepository | undefined,
-): { repository: MarketingSendDrizzleRepository; tenantId: string } | null {
+): { repository: MarketingSendDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled('marketing.send-claim' as ClosureKey, tenantId)) {
-    return null;
-  }
+  
   if (!repository) {
     throw new Error(
       'Closure "marketing.send-claim" is enabled but DatabaseService ' +

@@ -317,13 +317,11 @@ export class MarketingAllocationDrizzleRepository {
 export function marketingDrizzleAllocation(
   database: DatabaseService | undefined,
   flags: ClosureFlagsService | undefined,
-): { repository: MarketingAllocationDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: MarketingAllocationDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!tenantId) return null;
-  if (!flags.isClosureEnabled('marketing.allocation' as ClosureKey, tenantId)) {
-    return null;
-  }
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!database) {
     throw new Error(
       'Closure "marketing.allocation" is enabled but DatabaseService ' +

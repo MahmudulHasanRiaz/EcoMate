@@ -203,7 +203,7 @@ export class MarketingEntitiesService {
     userId?: string,
   ) {
     const send = this.drizzleSendClaim();
-    if (send) {
+    {
       // Claim tx: row lock + identical validation + conditional
       // status flip (exactly one sender). Provider send and the
       // Prisma secret leg (token load/decrypt/refresh — tokens
@@ -297,70 +297,6 @@ export class MarketingEntitiesService {
       );
       return { ok: true, level, id, status };
     }
-    const entity = await this.loadEntity(level, id);
-    if (entity.deletedFromProvider || entity.status === 'DELETED') {
-      throw new BadRequestException(
-        `This ${level} was deleted at the provider and cannot be re-enabled. Duplicate it in the provider ads manager instead.`,
-      );
-    }
-    if (entity.connection.status !== 'connected') {
-      throw new BadRequestException(
-        'The ad account connection is not active. Reconnect it first.',
-      );
-    }
-    const adapter = this.providerFactory.getAdapter(entity.platformSlug);
-    if (!adapter.setEntityStatus) {
-      throw new BadRequestException(
-        `On/off control is not available for ${entity.platformSlug} yet.`,
-      );
-    }
-    try {
-      await adapter.withTokenRefresh(
-        entity.connection,
-        (c) => this.connections.getDecryptedToken(c),
-        (connId) => this.connections.refreshLongLivedToken(connId),
-        (token) =>
-          adapter.setEntityStatus!(
-            token,
-            level,
-            entity.providerEntityId,
-            status,
-            {
-              providerAccountId: entity.providerAccountId,
-              providerParentId: entity.providerParentId,
-            },
-          ),
-      );
-    } catch (err) {
-      throw new BadRequestException(
-        `Failed to ${status === 'ACTIVE' ? 'enable' : 'pause'} ${level}: ${err instanceof Error ? err.message : 'unknown error'}`,
-      );
-    }
-    const data = {
-      status,
-      isArchived: false,
-      lastSyncedAt: new Date(),
-    };
-    if (level === 'campaign') {
-      await this.prisma.marketingCampaign.update({
-        where: { id },
-        data: { ...data, effectiveStatus: status },
-      });
-    } else if (level === 'adset') {
-      await this.prisma.marketingAdSet.update({ where: { id }, data });
-    } else {
-      await this.prisma.marketingAd.update({ where: { id }, data });
-    }
-    await this.prisma.marketingAuditLog.create({
-      data: {
-        action: `${level}.${status === 'ACTIVE' ? 'enable' : 'pause'}`,
-        entityType: level,
-        entityId: id,
-        actorId: userId,
-        metadata: { provider: entity.platformSlug },
-      },
-    });
-    return { ok: true, level, id, status };
   }
 
   // ── Spend by date range ─────────────────────────────────────────────
@@ -389,38 +325,13 @@ export class MarketingEntitiesService {
       else where.ad = { adSet: { campaign: { adAccountId } } };
     }
     const drizzle = this.drizzleRead();
-    const { grouped, names, assignments } = drizzle
-      ? await drizzle.repository.spendByLevel(
+    const { grouped, names, assignments } = (await drizzle.repository.spendByLevel(
           drizzle.tenantId,
           level,
           fromDate ? new Date(`${fromDate}T00:00:00Z`) : undefined,
           toDate ? new Date(`${toDate}T00:00:00Z`) : undefined,
           adAccountId,
-        )
-      : await (async () => {
-          const model: any =
-            level === 'campaign'
-              ? this.prisma.marketingCampaignInsight
-              : level === 'adset'
-                ? this.prisma.marketingAdSetInsight
-                : this.prisma.marketingAdInsight;
-          const grouped = await model.groupBy({
-            by: [groupKey],
-            where,
-            _sum: {
-              spend: true,
-              impressions: true,
-              clicks: true,
-              purchases: true,
-              purchaseValue: true,
-            },
-            orderBy: { _sum: { spend: 'desc' } },
-          });
-          const ids = grouped.map((g: any) => g[groupKey]);
-          const names = await this.entityNames(level, ids);
-          const assignments = await this.assignmentsFor(level, ids);
-          return { grouped, names, assignments };
-        })();
+        ));
     return {
       level,
       fromDate: fromDate ?? null,
@@ -442,42 +353,15 @@ export class MarketingEntitiesService {
     };
   }
 
-  private async entityNames(
-    level: MarketingEntityLevel,
-    ids: string[],
-  ): Promise<Map<string, string>> {
-    if (ids.length === 0) return new Map();
-    const rows: { id: string; name: string }[] =
-      level === 'campaign'
-        ? await this.prisma.marketingCampaign.findMany({
-            where: { id: { in: ids } },
-            select: { id: true, name: true },
-          })
-        : level === 'adset'
-          ? await this.prisma.marketingAdSet.findMany({
-              where: { id: { in: ids } },
-              select: { id: true, name: true },
-            })
-          : await this.prisma.marketingAd.findMany({
-              where: { id: { in: ids } },
-              select: { id: true, name: true },
-            });
-    return new Map(rows.map((r) => [r.id, r.name]));
-  }
+  
 
   // ── Product assignment ──────────────────────────────────────────────
 
-  private entityFk(level: MarketingEntityLevel, id: string) {
-    return level === 'campaign'
-      ? { campaignId: id }
-      : level === 'adset'
-        ? { adSetId: id }
-        : { adId: id };
-  }
+  
 
   async listAssignments(level: MarketingEntityLevel, id: string) {
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       // Secret-free entity existence check (packet13f): the
       // Prisma loadEntity joins the token-bearing connection,
       // which a pure read must never select.
@@ -497,12 +381,6 @@ export class MarketingEntitiesService {
         drizzle.tenantId, level, id,
       );
     }
-    await this.loadEntity(level, id);
-    const rows = await this.prisma.marketingProductAssignment.findMany({
-      where: { level, ...this.entityFk(level, id) },
-      orderBy: { createdAt: 'asc' },
-    });
-    return this.withProductNames(rows);
   }
 
   async assignProducts(
@@ -514,7 +392,7 @@ export class MarketingEntitiesService {
     confidence?: number,
   ) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       return drizzle.repository.assignProductsWrite(
         drizzle.tenantId,
         level,
@@ -525,51 +403,6 @@ export class MarketingEntitiesService {
         confidence,
       );
     }
-    await this.loadEntity(level, id);
-    const unique = [...new Set(productIds)];
-    const products = await this.prisma.product.findMany({
-      where: { id: { in: unique } },
-      select: { id: true },
-    });
-    if (products.length !== unique.length) {
-      throw new BadRequestException('One or more products were not found');
-    }
-    const fk = this.entityFk(level, id);
-    for (const productId of unique) {
-      const existing = await this.prisma.marketingProductAssignment.findFirst({
-        where: { level, ...fk, productId },
-      });
-      if (existing) {
-        // Manual assignment overrides an auto guess's provenance.
-        if (source === 'manual' && existing.source !== 'manual') {
-          await this.prisma.marketingProductAssignment.update({
-            where: { id: existing.id },
-            data: { source: 'manual', confidence: null, createdBy: userId },
-          });
-        }
-        continue;
-      }
-      await this.prisma.marketingProductAssignment.create({
-        data: {
-          level,
-          ...fk,
-          productId,
-          source,
-          confidence: source === 'auto' ? confidence : null,
-          createdBy: userId,
-        },
-      });
-    }
-    await this.prisma.marketingAuditLog.create({
-      data: {
-        action: 'product_assignment.assign',
-        entityType: level,
-        entityId: id,
-        actorId: userId,
-        metadata: { productIds: unique, source },
-      },
-    });
-    return this.listAssignments(level, id);
   }
 
   /**
@@ -586,7 +419,7 @@ export class MarketingEntitiesService {
     userId?: string,
   ) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       const rows = await drizzle.repository.setSingleAssignmentWrite(
         drizzle.tenantId,
         level,
@@ -596,36 +429,6 @@ export class MarketingEntitiesService {
       );
       return this.shapeSingleAssignment(rows);
     }
-    await this.loadEntity(level, id);
-    const fk = this.entityFk(level, id);
-    if (productId) {
-      const product = await this.prisma.product.findFirst({
-        where: { id: productId },
-        select: { id: true },
-      });
-      if (!product) throw new BadRequestException('Product not found');
-    }
-    await this.prisma.marketingProductAssignment.deleteMany({
-      where: {
-        level,
-        ...fk,
-        ...(productId ? { productId: { not: productId } } : {}),
-      },
-    });
-    if (productId) {
-      await this.assignProducts(level, id, [productId], userId, 'manual');
-    } else {
-      await this.prisma.marketingAuditLog.create({
-        data: {
-          action: 'product_assignment.clear',
-          entityType: level,
-          entityId: id,
-          actorId: userId,
-        },
-      });
-    }
-    const rows = await this.listAssignments(level, id);
-    return this.shapeSingleAssignment(rows);
   }
 
   private shapeSingleAssignment(rows: any[]) {
@@ -650,7 +453,7 @@ export class MarketingEntitiesService {
     userId?: string,
   ) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       await drizzle.repository.unassignProductWrite(
         drizzle.tenantId,
         level,
@@ -660,64 +463,11 @@ export class MarketingEntitiesService {
       );
       return { success: true };
     }
-    const fk = this.entityFk(level, id);
-    const existing = await this.prisma.marketingProductAssignment.findFirst({
-      where: { level, ...fk, productId },
-    });
-    if (!existing) throw new NotFoundException('Assignment not found');
-    await this.prisma.marketingProductAssignment.delete({
-      where: { id: existing.id },
-    });
-    await this.prisma.marketingAuditLog.create({
-      data: {
-        action: 'product_assignment.unassign',
-        entityType: level,
-        entityId: id,
-        actorId: userId,
-        metadata: { productId },
-      },
-    });
-    return { success: true };
   }
 
-  private async assignmentsFor(level: MarketingEntityLevel, ids: string[]) {
-    const map = new Map<string, any[]>();
-    if (ids.length === 0) return map;
-    const fkKey =
-      level === 'campaign'
-        ? 'campaignId'
-        : level === 'adset'
-          ? 'adSetId'
-          : 'adId';
-    const rows = await this.prisma.marketingProductAssignment.findMany({
-      where: { level, [fkKey]: { in: ids } },
-    });
-    const enriched = await this.withProductNames(rows);
-    for (const row of enriched) {
-      const key = (row as any)[fkKey];
-      if (!map.has(key)) map.set(key, []);
-      map.get(key)!.push({
-        productId: row.productId,
-        productName: (row as any).productName,
-        source: row.source,
-      });
-    }
-    return map;
-  }
+  
 
-  private async withProductNames(rows: any[]) {
-    if (rows.length === 0) return rows;
-    const products = await this.prisma.product.findMany({
-      where: { id: { in: [...new Set(rows.map((r) => r.productId))] } },
-      select: { id: true, name: true, slug: true },
-    });
-    const byId = new Map(products.map((p) => [p.id, p]));
-    return rows.map((r) => ({
-      ...r,
-      productName: byId.get(r.productId)?.name ?? null,
-      productSlug: byId.get(r.productId)?.slug ?? null,
-    }));
-  }
+  
 
   // ── Auto-detection ──────────────────────────────────────────────────
 
@@ -730,8 +480,7 @@ export class MarketingEntitiesService {
    */
   async suggestProducts(level: MarketingEntityLevel, id: string) {
     const drizzle = this.drizzleRead();
-    const entity: { name: string; landingUrl?: string | null } = drizzle
-      ? await (async () => {
+    const entity: { name: string; landingUrl?: string | null } = (await (async () => {
           const read = await drizzle.repository.entityRead(
             drizzle.tenantId, level, id,
           );
@@ -745,17 +494,11 @@ export class MarketingEntitiesService {
             );
           }
           return read;
-        })()
-      : await this.loadEntity(level, id);
+        })());
     const assigned = new Set(
       (await this.listAssignments(level, id)).map((a: any) => a.productId),
     );
-    const products: any[] = drizzle
-      ? await drizzle.repository.productSlugScan(drizzle.tenantId)
-      : await this.prisma.product.findMany({
-          select: { id: true, name: true, slug: true },
-          take: 5000,
-        });
+    const products: any[] = (await drizzle.repository.productSlugScan(drizzle.tenantId));
     const suggestions = new Map<
       string,
       {
@@ -803,11 +546,9 @@ export class MarketingEntitiesService {
         : level === 'adset'
           ? { adSetId: id }
           : { adId: id };
-    const mix = drizzle
-      ? await drizzle.repository.attributionMixInputs(
+    const mix = (await drizzle.repository.attributionMixInputs(
           drizzle.tenantId, level, id,
-        )
-      : null;
+        ));
     const attributions = mix
       ? mix.orderIds.map((orderId) => ({ orderId }))
       : await this.prisma.orderAttribution.findMany({

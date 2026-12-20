@@ -2002,10 +2002,10 @@ export function inboxClaimOutbox(
 ): {
   repository: InboxClaimOutboxDrizzleRepository;
   tenantId: string;
-} | null {
-  if (!flags) return null;
+} {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags.isClosureEnabled('inbox.claim-outbox', tenantId)) return null;
+  
   if (!repository) {
     throw new Error(
       'Closure "inbox.claim-outbox" is enabled but DatabaseService ' +
@@ -2030,9 +2030,9 @@ export function inboxClaimOutboxFor(
 ): {
   repository: InboxClaimOutboxDrizzleRepository;
   tenantId: string;
-} | null {
-  if (!flags) return null;
-  if (!flags.isClosureEnabled('inbox.claim-outbox', tenantId)) return null;
+} {
+  
+  
   if (!repository) {
     throw new Error(
       'Closure "inbox.claim-outbox" is enabled but DatabaseService ' +

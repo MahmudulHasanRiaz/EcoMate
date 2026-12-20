@@ -30,31 +30,20 @@ export class MarketingPlatformsService {
     // Packet38-C 'marketing.oauth-secret' (flag OFF): context-less
     // bootstrap seeding stays Prisma; tenant-context calls dual-path.
     const selected = marketingDrizzleOAuthSecret(this.flags, this.drizzleSecret);
-    if (selected) {
+    {
       await selected.repository.ensurePlatforms(
         selected.tenantId,
         MARKETING_PLATFORMS,
       );
       return;
     }
-    for (const platform of MARKETING_PLATFORMS) {
-      await this.prisma.marketingPlatform.upsert({
-        where: { slug: platform.slug },
-        update: { name: platform.name, status: 'active' },
-        create: { slug: platform.slug, name: platform.name, status: 'active' },
-      });
-    }
   }
 
   async list() {
     await this.ensureDefaults();
     const selected = marketingDrizzleOAuthSecret(this.flags, this.drizzleSecret);
-    if (selected) {
+    {
       return selected.repository.listPlatforms(selected.tenantId);
     }
-    return this.prisma.marketingPlatform.findMany({
-      orderBy: { name: 'asc' },
-      include: { _count: { select: { connections: true } } },
-    });
   }
 }

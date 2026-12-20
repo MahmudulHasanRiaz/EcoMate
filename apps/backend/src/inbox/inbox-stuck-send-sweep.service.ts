@@ -249,10 +249,7 @@ export class InboxStuckSendSweepService
       this.flags,
       tenantId,
     );
-    if (!claim) {
-      summary.tenantsSkippedFlagOff += 1;
-      return;
-    }
+    
     summary.tenantsSwept += 1;
     const rows = await claim.repository.stuckQueued(
       tenantId,

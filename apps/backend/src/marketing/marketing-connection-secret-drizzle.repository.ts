@@ -161,12 +161,11 @@ async function auditInTx(
 export function marketingDrizzleConnectionSecret(
   flags: ClosureFlagsService | undefined,
   repository: MarketingConnectionSecretDrizzleRepository | undefined,
-): { repository: MarketingConnectionSecretDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: MarketingConnectionSecretDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!tenantId) return null;
-  if (!flags.isClosureEnabled(MARKETING_CONNECTION_SECRET_CLOSURE, tenantId))
-    return null;
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!repository) {
     throw new Error(
       'Closure "marketing.connection-secret" is enabled but ' +

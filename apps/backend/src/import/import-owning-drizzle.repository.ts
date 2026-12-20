@@ -808,10 +808,10 @@ function selectOwning(
   key: ClosureKey,
   flags: ClosureFlagsService | undefined,
   repository: ImportOwningDrizzleRepository | undefined,
-): ImportOwningSelection | null {
-  if (!flags) return null;
+): ImportOwningSelection {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags.isClosureEnabled(key, tenantId)) return null;
+  
   if (!repository) {
     throw new Error(
       `Closure "${key}" is enabled but DatabaseService is not wired ` +

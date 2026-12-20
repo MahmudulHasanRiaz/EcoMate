@@ -16,20 +16,10 @@ import {
   type ClosureKey,
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { JobPostingsDrizzleRepository } from './job-postings-drizzle.repository';
-import {
-  JobPostingsDepartmentDesignationExistenceDrizzleRepository,
-  selectJobPostingsDepartmentDesignationExistence,
-} from './job-postings-department-designation-existence-drizzle.repository';
-import {
-  JobPostingsUniqueSlugProbeDrizzleRepository,
-  selectJobPostingsUniqueSlugProbe,
-} from './job-postings-unique-slug-probe-drizzle.repository';
+import { JobPostingsDepartmentDesignationExistenceDrizzleRepository } from './job-postings-department-designation-existence-drizzle.repository';
+import { JobPostingsUniqueSlugProbeDrizzleRepository } from './job-postings-unique-slug-probe-drizzle.repository';
 import { assertCareersFeature } from './careers-feature';
 import { CreateJobPostingDto } from './dto/create-job-posting.dto';
 import { UpdateJobPostingDto } from './dto/update-job-posting.dto';
@@ -149,11 +139,9 @@ export class JobPostingsService {
   private drizzleRead(): {
     repository: JobPostingsDrizzleRepository;
     tenantId: string;
-  } | null {
+  } {
     const tenantId = getTenantContext()?.tenantId;
-    if (!this.flags?.isClosureEnabled('job-postings.reads', tenantId)) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "job-postings.reads" is enabled but DatabaseService ' +
@@ -177,17 +165,10 @@ export class JobPostingsService {
   private drizzleWrite(): {
     repository: JobPostingsDrizzleRepository;
     tenantId: string;
-  } | null {
-    if (!this.flags) return null;
+  } {
+    
     const tenantId = getTenantContext()?.tenantId;
-    if (
-      !this.flags.isClosureEnabled(
-        'job-postings.writes' as ClosureKey,
-        tenantId,
-      )
-    ) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "job-postings.writes" is enabled but DatabaseService ' +
@@ -215,7 +196,7 @@ export class JobPostingsService {
     const perPage = toPerPage(query.perPage);
     const now = new Date();
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.listPublic(drizzle.tenantId, {
         department: query.department,
         type: query.type,
@@ -225,85 +206,14 @@ export class JobPostingsService {
         now,
       });
     }
-    // Packet43-G shadow dual-read (job-postings.reads), OFF default;
-    // shared `now` so deadline boundary cannot invent a diff.
-    const prismaRead = async () => {
-      const where: Record<string, unknown> = publicWhere(now);
-      if (query.type) where.employmentType = query.type;
-      if (query.location) {
-        where.location = { contains: query.location, mode: 'insensitive' };
-      }
-      if (query.department) {
-        const dept = await this.prisma.department.findFirst({
-          where: {
-            OR: [{ id: query.department }, { slug: query.department }],
-          },
-          select: { id: true },
-        });
-        if (!dept) {
-          return {
-            data: [],
-            meta: { total: 0, page, perPage, totalPages: 0 },
-          };
-        }
-        where.departmentId = dept.id;
-      }
-      const [data, total] = await Promise.all([
-        this.prisma.jobPosting.findMany({
-          where,
-          include: POSTING_INCLUDE,
-          skip: (page - 1) * perPage,
-          take: perPage,
-          orderBy: [{ sortOrder: 'asc' }, { createdAt: 'desc' }],
-        }),
-        this.prisma.jobPosting.count({ where }),
-      ]);
-      return {
-        data,
-        meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
-      };
-    };
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'job-postings.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId
-          ? () =>
-              repo.listPublic(tenantId, {
-                department: query.department,
-                type: query.type,
-                location: query.location,
-                page,
-                perPage,
-                now,
-              })
-          : null,
-      ) ?? prismaRead()
-    );
   }
 
   async findPublicBySlug(slug: string) {
     const drizzle = this.drizzleRead();
-    const prismaRead = () =>
-      this.prisma.jobPosting.findFirst({
-        where: { slug },
-        include: POSTING_INCLUDE,
-      });
+    
     const repo = this.drizzleReads;
     const tenantId = getTenantContext()?.tenantId;
-    const posting = drizzle
-      ? await drizzle.repository.findPublicBySlug(drizzle.tenantId, slug)
-      : await (shadowReadOrNull(
-          this.shadow,
-          'job-postings.reads',
-          tenantId,
-          prismaRead,
-          repo && tenantId ? () => repo.findPublicBySlug(tenantId, slug) : null,
-        ) ?? prismaRead());
+    const posting = (await drizzle.repository.findPublicBySlug(drizzle.tenantId, slug));
     if (!posting) throw new NotFoundException('Job posting not found');
     if (posting.status !== 'PUBLISHED') {
       throw new NotFoundException('Job posting not found');
@@ -321,72 +231,22 @@ export class JobPostingsService {
     const page = toPage(query.page);
     const perPage = toPerPage(query.perPage);
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.listAdmin(drizzle.tenantId, {
         status: query.status,
         page,
         perPage,
       });
     }
-    const prismaRead = async () => {
-      const where: Record<string, unknown> = {};
-      if (query.status) where.status = query.status;
-      const [data, total] = await Promise.all([
-        this.prisma.jobPosting.findMany({
-          where,
-          include: {
-            ...POSTING_INCLUDE,
-            _count: { select: { applications: true } },
-          },
-          skip: (page - 1) * perPage,
-          take: perPage,
-          orderBy: [{ sortOrder: 'asc' }, { createdAt: 'desc' }],
-        }),
-        this.prisma.jobPosting.count({ where }),
-      ]);
-      return {
-        data,
-        meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
-      };
-    };
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'job-postings.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId
-          ? () =>
-              repo.listAdmin(tenantId, { status: query.status, page, perPage })
-          : null,
-      ) ?? prismaRead()
-    );
   }
 
   async findAdmin(id: string) {
     assertCareersFeature(this.featureFlags);
     const drizzle = this.drizzleRead();
-    const prismaRead = () =>
-      this.prisma.jobPosting.findFirst({
-        where: { id },
-        include: {
-          ...POSTING_INCLUDE,
-          _count: { select: { applications: true } },
-        },
-      });
+    
     const repo = this.drizzleReads;
     const tenantId = getTenantContext()?.tenantId;
-    const posting = drizzle
-      ? await drizzle.repository.findAdmin(drizzle.tenantId, id)
-      : await (shadowReadOrNull(
-          this.shadow,
-          'job-postings.reads',
-          tenantId,
-          prismaRead,
-          repo && tenantId ? () => repo.findAdmin(tenantId, id) : null,
-        ) ?? prismaRead());
+    const posting = (await drizzle.repository.findAdmin(drizzle.tenantId, id));
     if (!posting) throw new NotFoundException('Job posting not found');
     return posting;
   }
@@ -423,7 +283,7 @@ export class JobPostingsService {
       createdById: createdById ?? null,
     };
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       return drizzle.repository.create(
         drizzle.tenantId,
         data,
@@ -431,16 +291,6 @@ export class JobPostingsService {
         validateSalary,
       );
     }
-    await this.assertDepartmentAndDesignation(
-      dto.departmentId,
-      dto.designationId,
-    );
-    validateSalary();
-    const slug = await this.uniqueSlug(slugify(dto.title));
-    return this.prisma.jobPosting.create({
-      data: { slug, ...data },
-      include: POSTING_INCLUDE,
-    });
   }
 
   async update(id: string, dto: UpdateJobPostingDto) {
@@ -488,7 +338,7 @@ export class JobPostingsService {
     if (dto.sortOrder !== undefined) data.sortOrder = dto.sortOrder;
 
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       try {
         return await drizzle.repository.update(
           drizzle.tenantId,
@@ -503,146 +353,9 @@ export class JobPostingsService {
         throw err;
       }
     }
-
-    const existing = await this.prisma.jobPosting.findFirst({
-      where: { id },
-    });
-    if (!existing) throw new NotFoundException('Job posting not found');
-    await this.assertDepartmentAndDesignation(
-      dto.departmentId ?? undefined,
-      dto.designationId ?? undefined,
-    );
-    validateSalary(existing);
-
-    return this.prisma.jobPosting.update({
-      where: { id },
-      data,
-      include: POSTING_INCLUDE,
-    });
   }
 
-  private async assertDepartmentAndDesignation(
-    departmentId?: string | null,
-    designationId?: string | null,
-  ): Promise<void> {
-    // Packet59-B dual-path
-    // ('job-postings.department-designation-existence',
-    // flag OFF = exact Prisma legs below): the existence
-    // reads only, standalone before the posting
-    // create/update + salary legs they gate (those stay
-    // Prisma / 'job-postings.writes' on both paths; no
-    // transaction split — the Prisma leg is sequential
-    // calls). The 404 throws stay shared, department
-    // first and short-circuiting. Prisma already selects
-    // id only, so no divergence. Id-less gate is a no-op
-    // (selector not consulted); context-less stays Prisma;
-    // enabled-but-unwired throws. See
-    // job-postings-department-designation-existence-drizzle.repository.ts.
-    const drizzle =
-      departmentId || designationId
-        ? selectJobPostingsDepartmentDesignationExistence(
-            this.flags,
-            this.departmentDesignationExistenceRepo,
-          )
-        : null;
-    // Packet60-G shadow (OFF): id-only existence dual-read
-    // compare per leg (department first, short-circuiting,
-    // exactly as live); posting create/update/salary/slug
-    // legs never dual-executed.
-    const tenantId = getTenantContext()?.tenantId;
-    const repo = this.departmentDesignationExistenceRepo;
-    if (departmentId) {
-      const prismaLeg = async () =>
-        this.prisma.department.findFirst({
-          where: { id: departmentId },
-          select: { id: true },
-        });
-      const dept = drizzle
-        ? await drizzle.repository.findDepartmentId(
-            drizzle.tenantId,
-            departmentId,
-          )
-        : ((await shadowReadOrNull(
-            this.shadow,
-            'job-postings.department-designation-existence',
-            tenantId,
-            prismaLeg,
-            repo && tenantId
-              ? () => repo.findDepartmentId(tenantId, departmentId)
-              : null,
-          )) ?? (await prismaLeg()));
-      if (!dept) throw new NotFoundException('Department not found');
-    }
-    if (designationId) {
-      const prismaLeg = async () =>
-        this.prisma.designation.findFirst({
-          where: { id: designationId },
-          select: { id: true },
-        });
-      const des = drizzle
-        ? await drizzle.repository.findDesignationId(
-            drizzle.tenantId,
-            designationId,
-          )
-        : ((await shadowReadOrNull(
-            this.shadow,
-            'job-postings.department-designation-existence',
-            tenantId,
-            prismaLeg,
-            repo && tenantId
-              ? () => repo.findDesignationId(tenantId, designationId)
-              : null,
-          )) ?? (await prismaLeg()));
-      if (!des) throw new NotFoundException('Designation not found');
-    }
-  }
+  
 
-  private async uniqueSlug(base: string): Promise<string> {
-    // Packet62-B dual-path ('job-postings.unique-slug-probe',
-    // flag OFF = exact Prisma probe below): the id-only
-    // slug-existence reads only, standalone before the
-    // posting create they feed (create/salary legs stay
-    // Prisma / 'job-postings.writes' on both paths; no
-    // transaction split — sequential standalone probes,
-    // one read-only tx per candidate). The candidate loop
-    // stays shared; Prisma already selects id only, so no
-    // divergence. Context-less stays Prisma;
-    // enabled-but-unwired throws before any probe. See
-    // job-postings-unique-slug-probe-drizzle.repository.ts.
-    const drizzle = selectJobPostingsUniqueSlugProbe(
-      this.flags,
-      this.uniqueSlugProbeRepo,
-    );
-    let candidate = base;
-    let n = 2;
-    // Packet64-G shadow (OFF): candidate id-probe dual-read
-    // compare only; posting create/salary legs are never
-    // dual-executed. Prisma probe is live truth per candidate.
-    const tenantId = getTenantContext()?.tenantId;
-    const repo = this.uniqueSlugProbeRepo;
-    for (;;) {
-      const slug = candidate;
-      const prismaLeg = () =>
-        this.prisma.jobPosting.findFirst({
-          where: { slug },
-          select: { id: true },
-        });
-      const hit = drizzle
-        ? await drizzle.repository.findPostingIdBySlug(
-            drizzle.tenantId,
-            slug,
-          )
-        : ((await shadowReadOrNull(
-            this.shadow,
-            'job-postings.unique-slug-probe',
-            tenantId,
-            prismaLeg,
-            repo && tenantId
-              ? () => repo.findPostingIdBySlug(tenantId, slug)
-              : null,
-          )) ?? (await prismaLeg()));
-      if (!hit) return candidate;
-      candidate = `${base}-${n++}`;
-    }
-  }
+  
 }

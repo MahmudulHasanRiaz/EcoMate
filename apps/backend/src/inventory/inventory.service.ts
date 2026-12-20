@@ -1,10 +1,4 @@
-import {
-  Injectable,
-  BadRequestException,
-  ConflictException,
-  NotFoundException,
-  Optional,
-} from '@nestjs/common';
+import { Injectable, BadRequestException, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { StockService } from '../stock/stock.service';
 // Value import: Nest needs the runtime token for DI. Acyclic: the
@@ -14,29 +8,16 @@ import { StockRouterService } from '../stock/stock-router.service';
 import { CostingLotService, CostingLotShortfallError } from '../stock/costing-lot.service';
 import { CacheService } from '../cache/cache.service';
 import { ManagedStockLedgerService } from './managed-stock-ledger.service';
-import {
-  Prisma,
-  ManagedStockMovementType,
-  MovementDirection,
-  ReferenceEntity,
-} from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { ValuationQueryDto, StockTransferDto } from './dto/valuation.dto';
 import { LedgerQueryDto } from './dto/ledger-query.dto';
 import { Inject } from '@nestjs/common';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
-import {
-  CLOSURE_FLAGS,
-  type ClosureFlagsService,
-  type ClosureKey,
-} from '../database/flags';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { InventoryDrizzleRepository } from './inventory-drizzle.repository';
 import { InventoryWriteDrizzleRepository } from './inventory-write-drizzle.repository';
 import { StockCostingShortfallError } from '../stock/stock-write-drizzle.repository';
@@ -121,9 +102,9 @@ export class InventoryService {
   private readonly drizzleReads?: InventoryDrizzleRepository;
   private readonly drizzleWrites?: InventoryWriteDrizzleRepository;
 
-  private drizzleRead(): { repository: InventoryDrizzleRepository; tenantId: string } | null {
+  private drizzleRead(): { repository: InventoryDrizzleRepository; tenantId: string } {
     const tenantId = getTenantContext()?.tenantId;
-    if (!this.flags?.isClosureEnabled('inventory.reads', tenantId)) return null;
+    
     if (!this.drizzleReads)
       throw new Error(
         'Closure "inventory.reads" is enabled but DatabaseService is not wired; ' +
@@ -144,11 +125,10 @@ export class InventoryService {
   private drizzleWrite(): {
     repository: InventoryDrizzleRepository;
     tenantId: string;
-  } | null {
-    if (!this.flags) return null;
+  } {
+    
     const tenantId = getTenantContext()?.tenantId;
-    if (!this.flags.isClosureEnabled('inventory.writes' as ClosureKey, tenantId))
-      return null;
+    
     if (!this.drizzleReads)
       throw new Error(
         'Closure "inventory.writes" is enabled but DatabaseService ' +
@@ -163,10 +143,9 @@ export class InventoryService {
    * stays Prisma (owning closure).
    */
   private drizzleHarderWrite(key: string) {
-    if (!this.flags) return null;
+    
     const tenantId = getTenantContext()?.tenantId;
-    if (!this.flags.isClosureEnabled(key as ClosureKey, tenantId))
-      return null;
+    
     if (!this.drizzleWrites)
       throw new Error(
         `Closure "${key}" is enabled but DatabaseService is ` +
@@ -382,51 +361,12 @@ export class InventoryService {
     // Packet40-B shadow dual-read (inventory.reads; adjust/transfer
     // stock writes never dual-execute): raw {data,total} compared,
     // mapper below shared. Prisma live truth. OFF = direct Prisma.
-    const prismaRead = async () => {
-      const [rows, count] = await Promise.all([
-      this.prisma.physicalInventoryLedger.findMany({
-        where,
-        include: {
-          product: { select: { id: true, name: true, sku: true, images: true } },
-          variant: {
-            select: {
-              id: true,
-              sku: true,
-              price: true,
-              attributeValues: {
-                include: {
-                  attributeValue: {
-                    select: { id: true, value: true, attribute: { select: { name: true } } },
-                  },
-                },
-              },
-            },
-          },
-          warehouse: { select: { id: true, name: true } },
-        },
-        skip: (page - 1) * perPage,
-        take: perPage,
-        orderBy: { createdAt: 'desc' },
-      }),
-      this.prisma.physicalInventoryLedger.count({ where }),
-        ]);
-      return { data: rows, total: count };
-    };
+    
     const repo = this.drizzleReads;
     const tenantId = getTenantContext()?.tenantId;
-    const { data, total } = drizzle
-      ? await drizzle.repository.logs(
+    const { data, total } = (await drizzle.repository.logs(
           drizzle.tenantId, page, perPage, type, warehouseId, productId, search,
-        )
-      : await (shadowReadOrNull(
-          this.shadow,
-          'inventory.reads',
-          tenantId,
-          prismaRead,
-          repo && tenantId
-            ? () => repo.logs(tenantId, page, perPage, type, warehouseId, productId, search)
-            : null,
-        ) ?? prismaRead());
+        ));
 
     const mapped = data.map((l: any) => {
       const prodImages = l.product?.images;
@@ -811,39 +751,7 @@ export class InventoryService {
    * one mis-keyed entry cannot silently zero a managed position — including
    * the reserved-aware case where nothing is available at all.
    */
-  private assertNotDestructiveManaged(params: {
-    itemName: string;
-    onHand: number;
-    reserved: number;
-    removalQty: number;
-    confirmed?: boolean;
-  }): void {
-    if (params.removalQty <= 0) return;
-    if (params.confirmed === true) return;
-    const available = params.onHand - params.reserved;
-    if (
-      available > 0 &&
-      params.removalQty / available < InventoryService.DESTRUCTIVE_RATIO
-    ) {
-      return;
-    }
-    if (available <= 0) {
-      throw new BadRequestException({
-        code: 'DESTRUCTIVE_ADJUSTMENT',
-        message:
-          `This adjustment would remove ${params.removalQty} from "${params.itemName}", ` +
-          `which has no available stock (${params.onHand} on hand, ${params.reserved} reserved). ` +
-          `Re-submit with confirmDestructive=true if this is intentional.`,
-      });
-    }
-    throw new BadRequestException({
-      code: 'DESTRUCTIVE_ADJUSTMENT',
-      message:
-        `This adjustment would remove ${params.removalQty} of ${available} available for ` +
-        `"${params.itemName}" (${Math.round((params.removalQty / available) * 100)}%). ` +
-        `Re-submit with confirmDestructive=true if this is intentional.`,
-    });
-  }
+  
 
   async adjust(
     productId?: string,
@@ -855,7 +763,7 @@ export class InventoryService {
     confirmDestructive?: boolean,
   ) {
     const drizzleAdjust = this.drizzleHarderWrite('inventory.adjust');
-    if (drizzleAdjust) {
+    {
       const outcome = await drizzleAdjust.repository.adjust(
         drizzleAdjust.tenantId,
         {
@@ -873,347 +781,9 @@ export class InventoryService {
         this.notifyStockChanged(n.productId, n.variantId, n.reason);
       return outcome.result;
     }
-    {
-      const guardProduct: any = productId
-        ? await this.prisma.product.findFirst({ where: { id: productId } })
-        : variantId
-          ? (
-              await this.prisma.productVariant.findFirst({
-                where: { id: variantId },
-                include: { product: true },
-              })
-            )?.product
-          : null;
-
-      if (guardProduct) {
-        if (guardProduct.availabilityMode === 'ALWAYS_IN_STOCK') {
-          throw new BadRequestException(
-            'Product is always in stock — no adjustments allowed',
-          );
-        }
-        if (guardProduct.availabilityMode === 'ALWAYS_OUT_OF_STOCK') {
-          throw new BadRequestException(
-            'Product is always out of stock — no adjustments allowed',
-          );
-        }
-        if (guardProduct.availabilityMode === 'INVENTORY_CONTROLLED') {
-          throw new BadRequestException(
-            'Use Purchase Orders for inventory-controlled products',
-          );
-        }
-        if (!guardProduct.manageStock) {
-          throw new BadRequestException(
-            'Stock tracking is disabled for this product',
-          );
-        }
-      }
-    }
-
-    if (comboId) {
-      const combo = await this.prisma.combo.findFirst({
-        where: { id: comboId },
-        include: {
-          items: {
-            include: {
-              product: {
-                select: {
-                  id: true,
-                  name: true,
-                  type: true,
-                  manageStock: true,
-                  managedStockQuantity: true,
-                  reservedStock: true,
-                  availabilityMode: true,
-                  warehouseId: true,
-                },
-              },
-              variant: {
-                select: {
-                  id: true,
-                  sku: true,
-                  managedStockQuantity: true,
-                  reservedStock: true,
-                },
-              },
-            },
-          },
-        },
-      });
-      if (!combo) throw new NotFoundException('Combo not found');
-
-      const adjusted: {
-        productId: string;
-        productName: string;
-        quantity: number;
-      }[] = [];
-      const skipped: string[] = [];
-
-      for (const item of combo.items) {
-        const qty = (quantity || 0) * item.quantity;
-
-        if (item.variantId) {
-          const avail = item.variant?.managedStockQuantity ?? 0;
-          if (qty < 0 && avail + qty < 0) {
-            throw new BadRequestException(
-              `Insufficient stock for variant ${item.variant?.sku ?? 'unknown'}. Available: ${avail}, needed: ${Math.abs(qty)}.`,
-            );
-          }
-          this.assertNotDestructiveManaged({
-            itemName: `variant ${item.variant?.sku ?? 'unknown'}`,
-            onHand: avail,
-            reserved: item.variant?.reservedStock ?? 0,
-            removalQty: Math.abs(Math.min(qty, 0)),
-            confirmed: confirmDestructive,
-          });
-          await this.prisma.productVariant.update({
-            where: { id: item.variantId },
-            data: { managedStockQuantity: { increment: qty } },
-          });
-          const before = item.variant?.managedStockQuantity ?? 0;
-          await this.managedStockLedgerService.record({
-            productId: item.productId,
-            variantId: item.variantId,
-            quantity: Math.abs(qty),
-            direction: qty > 0 ? MovementDirection.IN : MovementDirection.OUT,
-            type:
-              qty > 0
-                ? ManagedStockMovementType.MANUAL_ADD
-                : ManagedStockMovementType.MANUAL_REMOVE,
-            stockBefore: before,
-            stockAfter: before + qty,
-            referenceType: ReferenceEntity.ADJUSTMENT,
-            referenceId: comboId,
-            note: reason || `Combo "${combo.name}" stock adjustment`,
-            performedById: performedBy,
-          });
-          adjusted.push({
-            productId: item.productId,
-            productName: item.product.name,
-            quantity: qty,
-          });
-          // P5 §8.4: direct managed-stock write committed above (bypasses
-          // StockService.operate — notify explicitly).
-          this.notifyStockChanged(item.productId, item.variantId ?? null, 'inventory-combo-adjust');
-        } else if (item.product.manageStock) {
-          const avail = item.product.managedStockQuantity;
-          if (qty < 0 && avail + qty < 0) {
-            throw new BadRequestException(
-              `Insufficient stock for product ${item.product.name}. Available: ${avail}, needed: ${Math.abs(qty)}.`,
-            );
-          }
-          this.assertNotDestructiveManaged({
-            itemName: item.product.name,
-            onHand: avail,
-            reserved: item.product.reservedStock ?? 0,
-            removalQty: Math.abs(Math.min(qty, 0)),
-            confirmed: confirmDestructive,
-          });
-          await this.prisma.product.update({
-            where: { id: item.productId },
-            data: { managedStockQuantity: { increment: qty } },
-          });
-          const before = item.product.managedStockQuantity;
-          await this.managedStockLedgerService.record({
-            productId: item.productId,
-            quantity: Math.abs(qty),
-            direction: qty > 0 ? MovementDirection.IN : MovementDirection.OUT,
-            type:
-              qty > 0
-                ? ManagedStockMovementType.MANUAL_ADD
-                : ManagedStockMovementType.MANUAL_REMOVE,
-            stockBefore: before,
-            stockAfter: before + qty,
-            referenceType: ReferenceEntity.ADJUSTMENT,
-            referenceId: comboId,
-            note: reason || `Combo "${combo.name}" stock adjustment`,
-            performedById: performedBy,
-          });
-          adjusted.push({
-            productId: item.productId,
-            productName: item.product.name,
-            quantity: qty,
-          });
-          // P5 §8.4: direct managed-stock write committed above (bypasses
-          // StockService.operate — notify explicitly).
-          this.notifyStockChanged(item.productId, null, 'inventory-combo-adjust');
-        } else {
-          skipped.push(
-            `${item.product.name} (stock tracking not enabled — no change needed)`,
-          );
-        }
-      }
-
-      // Combo adjustment writes managedStockQuantity directly (bypassing
-      // stockService.operate), so the product cache must be invalidated here.
-      await this.cache.invalidateByPrefix('product:');
-
-      return {
-        id: combo.id,
-        name: combo.name,
-        items: adjusted,
-        ...(skipped.length > 0 && {
-          info: `${skipped.length} item(s) skipped: ${skipped.join('; ')}`,
-        }),
-      };
-    }
-
-    if (variantId) {
-      const variant = await this.prisma.productVariant.findFirst({
-        where: { id: variantId },
-        include: {
-          product: {
-            select: {
-              id: true,
-              name: true,
-              type: true,
-              availabilityMode: true,
-              warehouseId: true,
-            },
-          },
-        },
-      });
-      if (!variant) throw new NotFoundException('Variant not found');
-      const q = quantity ?? 0;
-      if (q < 0 && variant.managedStockQuantity + q < 0) {
-        throw new BadRequestException(
-          `Insufficient stock for variant ${variant.sku}. Available: ${variant.managedStockQuantity}, needed: ${Math.abs(q)}.`,
-        );
-      }
-      this.assertNotDestructiveManaged({
-        itemName: `variant ${variant.sku}`,
-        onHand: variant.managedStockQuantity,
-        reserved: variant.reservedStock ?? 0,
-        removalQty: Math.abs(Math.min(q, 0)),
-        confirmed: confirmDestructive,
-      });
-      // Layers are independent (owner decision 2026-11-11): a managed
-      // adjust writes ONLY the managed counter — no warehouse is resolved
-      // and no physical row is touched, so it succeeds even when no
-      // warehouse exists anywhere.
-      const op =
-        q >= 0
-          ? this.stockService.add.bind(this.stockService)
-          : this.stockService.scrap.bind(this.stockService);
-      const targets = await op({
-        productId: variant.productId,
-        variantId,
-        quantity: Math.abs(q),
-        reference: reason ? `adjust-${reason}` : 'manual-adjustment',
-        performedBy,
-        ledgerType: ManagedStockMovementType.ADJUSTMENT,
-      });
-      void targets;
-      // P5 §8.4: variant stock committed above (StockService.operate also
-      // notifies at the choke point — coalesced by jobId).
-      this.notifyStockChanged(variant.productId, variantId, 'inventory-variant-adjust');
-      return {
-        id: variant.id,
-        sku: variant.sku,
-        stock: variant.managedStockQuantity + q,
-        productId: variant.productId,
-        productName: variant.product.name,
-      };
-    }
-
-    if (!productId)
-      throw new BadRequestException(
-        'Either productId, variantId, or comboId is required',
-      );
-    const q = quantity ?? 0;
-
-    const product = await this.prisma.product.findFirst({
-      where: { id: productId },
-    });
-    if (!product) throw new NotFoundException('Product not found');
-
-    if (!product.manageStock) {
-      throw new BadRequestException(
-        'This product does not manage stock. Stock adjustments are disabled.',
-      );
-    }
-
-    if (product.type === 'variable') {
-      throw new BadRequestException(
-        'Variable products use variant-level stock management. Select a specific variant instead.',
-      );
-    }
-
-    if (q < 0 && product.managedStockQuantity + q < 0) {
-      throw new BadRequestException(
-        `Insufficient stock for product ${product.name}. Available: ${product.managedStockQuantity}, needed: ${Math.abs(q)}.`,
-      );
-    }
-    this.assertNotDestructiveManaged({
-      itemName: product.name,
-      onHand: product.managedStockQuantity,
-      reserved: product.reservedStock ?? 0,
-      removalQty: Math.abs(Math.min(q, 0)),
-      confirmed: confirmDestructive,
-    });
-
-    const adjustedProduct = await this.adjustProductWithRetry(
-      productId,
-      q,
-      reason || 'Manual stock adjustment',
-      performedBy,
-    );
-    // P5 §8.4: product stock committed above.
-    this.notifyStockChanged(productId, null, 'inventory-product-adjust');
-    return adjustedProduct;
   }
 
-  private async adjustProductWithRetry(
-    productId: string,
-    quantity: number,
-    reason: string,
-    performedBy?: string,
-  ) {
-    const MAX_RETRIES = 3;
-    for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
-      try {
-        return await this.prisma.$transaction(
-          async (tx) => {
-            const product = await tx.product.findFirst({
-              where: { id: productId },
-            });
-            if (!product) throw new NotFoundException('Product not found');
-
-            const op =
-              quantity >= 0
-                ? this.stockService.add.bind(this.stockService)
-                : this.stockService.scrap.bind(this.stockService);
-            await op({
-              productId,
-              quantity: Math.abs(quantity),
-              reference: `adjust-${reason}`,
-              performedBy,
-              tx,
-              ledgerType: ManagedStockMovementType.ADJUSTMENT,
-            });
-            return tx.product.findFirst({
-              where: { id: productId },
-              select: {
-                id: true,
-                name: true,
-                managedStockQuantity: true,
-                sku: true,
-              },
-            });
-          },
-          { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
-        );
-      } catch (error) {
-        if (
-          error instanceof Prisma.PrismaClientKnownRequestError &&
-          error.code === 'P2034' &&
-          attempt < MAX_RETRIES
-        ) {
-          continue;
-        }
-        throw error;
-      }
-    }
-  }
+  
 
   async stockOverview(params: {
     page?: number;
@@ -2206,7 +1776,7 @@ export class InventoryService {
   ) {
     if (!tx) {
       const drizzleTransfer = this.drizzleHarderWrite('inventory.transfer');
-      if (drizzleTransfer) {
+      {
         try {
           const transferred = await drizzleTransfer.repository.transfer(
             drizzleTransfer.tenantId,
@@ -2502,22 +2072,7 @@ export class InventoryService {
     'APPROVAL_FAILED',
   ];
 
-  private async attachRequesters<T extends { requestedBy: string | null }>(
-    rows: T[],
-  ): Promise<Array<T & { requestedByUser: { id: string; firstName: string; lastName: string; email: string } | null }>> {
-    const ids = [...new Set(rows.map((r) => r.requestedBy).filter(Boolean))] as string[];
-    const users = ids.length
-      ? await this.prisma.userProfile.findMany({
-          where: { id: { in: ids } },
-          select: { id: true, firstName: true, lastName: true, email: true },
-        })
-      : [];
-    const byId = new Map(users.map((u) => [u.id, u]));
-    return rows.map((row) => ({
-      ...row,
-      requestedByUser: row.requestedBy ? byId.get(row.requestedBy) ?? null : null,
-    }));
-  }
+  
 
   /**
    * POS transfer requests, newest first (pending + recently handled).
@@ -2542,67 +2097,12 @@ export class InventoryService {
         meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
       };
     };
-    if (drizzle) {
+    {
       return drizzleRead(drizzle.repository, drizzle.tenantId);
     }
-    const prismaRead = async () => {
-    const where = { status: { in: InventoryService.REQUEST_STATUSES } };
-    const [rows, total] = await Promise.all([
-      this.prisma.stockTransfer.findMany({
-        where,
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-        skip: (page - 1) * perPage,
-        take: perPage,
-        include: {
-          sourceWarehouse: { select: { id: true, name: true, type: true } },
-          destWarehouse: { select: { id: true, name: true, type: true } },
-          items: {
-            include: {
-              product: { select: { id: true, name: true, sku: true } },
-              variant: { select: { id: true, sku: true } },
-            },
-            orderBy: { createdAt: 'asc' },
-          },
-        },
-      }),
-      this.prisma.stockTransfer.count({ where }),
-    ]);
-    return {
-      data: await this.attachRequesters(rows),
-      meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
-    };
-    };
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'inventory.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId ? () => drizzleRead(repo, tenantId) : null,
-      ) ?? prismaRead()
-    );
   }
 
-  private async getTransferRequest(id: string) {
-    const row = await this.prisma.stockTransfer.findFirst({
-      where: { id },
-      include: {
-        sourceWarehouse: { select: { id: true, name: true, type: true } },
-        destWarehouse: { select: { id: true, name: true, type: true } },
-        items: {
-          include: {
-            product: { select: { id: true, name: true, sku: true } },
-            variant: { select: { id: true, sku: true } },
-          },
-        },
-      },
-    });
-    if (!row) throw new NotFoundException('Transfer request not found');
-    const [enriched] = await this.attachRequesters([row]);
-    return enriched;
-  }
+  
 
   /**
    * Execute a POS transfer request: claims it with a compare-and-swap so two
@@ -2613,7 +2113,7 @@ export class InventoryService {
    */
   async approveTransferRequest(id: string, performedBy: string) {
     const drizzleApprove = this.drizzleHarderWrite('inventory.transfer');
-    if (drizzleApprove) {
+    {
       try {
         const approved = await drizzleApprove.repository.approveTransferRequest(
           drizzleApprove.tenantId,
@@ -2626,90 +2126,11 @@ export class InventoryService {
         this.rethrowTransferShortfall(err);
       }
     }
-    // Claim → move every item → confirm, all inside ONE transaction.
-    //
-    // Previously each item ran its own transaction, so an N-item request that
-    // failed on item N had already moved N-1 items' stock: a rejected shelf
-    // quantity left the source warehouse short with no way to unwind it, and
-    // the request was left APPROVAL_FAILED with a partial movement nobody could
-    // reconcile. One transaction means all-or-nothing: a failure rolls back
-    // every deduction, destination add and costing-lot movement together.
-    const executed: string[] = [];
-    let requestItems: any[] = [];
-    try {
-      await this.prisma.$transaction(async (tx) => {
-        const request = await tx.stockTransfer.findFirst({
-          where: { id },
-          include: { items: true },
-        });
-        if (!request) throw new NotFoundException('Transfer request not found');
-        if (request.items.length === 0) {
-          throw new BadRequestException('Transfer request has no items to move');
-        }
-        if (request.status !== 'REQUESTED') {
-          throw new ConflictException(
-            `Transfer request is already ${request.status.toLowerCase().replace('_', ' ')}`,
-          );
-        }
-        requestItems = request.items;
-
-        // Compare-and-swap claim: two approvers can never both move the stock.
-        const claimed = await tx.stockTransfer.updateMany({
-          where: { id, status: 'REQUESTED' },
-          data: { status: 'APPROVING' },
-        });
-        if (claimed.count !== 1) {
-          throw new ConflictException('Transfer request was already handled');
-        }
-
-        for (const item of request.items) {
-          const movement = await this.transfer(
-            {
-              productId: item.productId,
-              variantId: item.variantId ?? undefined,
-              sourceLocation: request.sourceWarehouseId,
-              destinationLocation: request.destWarehouseId,
-              quantity: item.quantity,
-              notes: `Approved POS transfer request ${request.id}`,
-              idempotencyKey: `APPROVE_${request.id}_${item.id}`,
-            },
-            performedBy,
-            tx,
-          );
-          executed.push(movement.id as string);
-        }
-
-        await tx.stockTransfer.update({
-          where: { id },
-          data: {
-            status: 'FULFILLED',
-            completedAt: new Date(),
-            notes: `${request.notes ?? ''} — fulfilled: ${executed.join(', ')}`.trim(),
-          },
-        });
-      });
-    } catch (err) {
-      // The movement transaction rolled back, so no stock moved. The request is
-      // closed out explicitly (outside the rolled-back transaction) so it is
-      // never silently left APPROVING and re-approvable.
-      const failure = (err as Error).message ?? 'unknown error';
-      await this.prisma.stockTransfer.updateMany({
-        where: { id, status: { in: ['REQUESTED', 'APPROVING'] } },
-        data: {
-          status: 'APPROVAL_FAILED',
-          notes: `approval failed, no stock moved (0/${requestItems.length || '?'} item(s)): ${failure}`.trim(),
-        },
-      });
-      throw err;
-    }
-
-    this.publishInventory('transfer_request_approved', id);
-    return this.getTransferRequest(id);
   }
 
   async rejectTransferRequest(id: string, performedBy: string, reason?: string) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       const rejected = await drizzle.repository.rejectTransferRequest(
         drizzle.tenantId,
         id,
@@ -2719,34 +2140,5 @@ export class InventoryService {
       this.publishInventory('transfer_request_rejected', id);
       return rejected;
     }
-    const request = await this.prisma.stockTransfer.findFirst({
-      where: { id },
-      select: { id: true, status: true, notes: true },
-    });
-    if (!request) throw new NotFoundException('Transfer request not found');
-
-    const detail = [
-      'rejected',
-      reason?.trim() ? `reason: ${reason.trim()}` : null,
-      `by ${performedBy}`,
-    ]
-      .filter(Boolean)
-      .join(', ');
-
-    const updated = await this.prisma.stockTransfer.updateMany({
-      where: { id, status: 'REQUESTED' },
-      data: {
-        status: 'REJECTED',
-        notes: `${request.notes ?? ''} — ${detail}`.trim(),
-      },
-    });
-    if (updated.count !== 1) {
-      throw new ConflictException(
-        `Transfer request is already ${request.status.toLowerCase().replace('_', ' ')}`,
-      );
-    }
-
-    this.publishInventory('transfer_request_rejected', id);
-    return this.getTransferRequest(id);
   }
 }

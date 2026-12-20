@@ -731,10 +731,10 @@ function select(
   repository: InboxWebhookDrizzleRepository | undefined,
   flags: ClosureFlagsService | undefined,
   key: ClosureKey,
-): { repository: InboxWebhookDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: InboxWebhookDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags.isClosureEnabled(key, tenantId)) return null;
+  
   if (!repository) {
     throw new Error(
       `Closure "${key}" is enabled but DatabaseService ` +

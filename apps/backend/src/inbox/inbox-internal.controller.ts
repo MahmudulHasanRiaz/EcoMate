@@ -76,11 +76,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { SkipSubscription } from '../tenancy/skip-subscription.decorator';
 import { SkipTenant } from '../tenancy/skip-tenant.decorator';
 import { getTenantContext, runWithTenant } from '../tenancy/tenant-context';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import {
@@ -477,50 +473,13 @@ export class InboxInternalController {
       // to presence booleans, never compared; earliest
       // tie id ASC pinned); operator-profile mapping and
       // conversation create/reopen are never dual-executed.
-      const prismaLeg = async () => {
-        const row = body?.connectionId
-          ? await this.prisma.inboxChannelConnection.findFirst({
-              where: {
-                tenantId,
-                id: body.connectionId,
-                channel: 'WHATSAPP',
-                status: 'CONNECTED',
-              },
-            })
-          : await this.prisma.inboxChannelConnection.findFirst({
-              where: { tenantId, channel: 'WHATSAPP', status: 'CONNECTED' },
-              orderBy: { createdAt: 'asc' },
-            });
-        return row
-          ? {
-              id: row.id,
-              channel: row.channel as string,
-              status: row.status as string,
-              hasAccessToken: Boolean((row as any).accessTokenEnc),
-              hasRefreshToken: Boolean((row as any).refreshTokenEnc),
-            }
-          : null;
-      };
+      
       const shadowTenantId = getTenantContext()?.tenantId;
       const repo = this.drizzleInternalStartPresenceRepo;
-      const connection = presence
-        ? await presence.repository.findConnectedWhatsAppConnection(
+      const connection = (await presence.repository.findConnectedWhatsAppConnection(
             presence.tenantId,
             body?.connectionId,
-          )
-        : ((await shadowReadOrNull(
-            this.shadow,
-            'inbox.internal-start-connection-presence',
-            shadowTenantId,
-            prismaLeg,
-            repo && shadowTenantId
-              ? () =>
-                  repo.findConnectedWhatsAppConnection(
-                    shadowTenantId,
-                    body?.connectionId,
-                  )
-              : null,
-          )) ?? (await prismaLeg()));
+          ));
       if (!connection) {
         throw new ConflictException(
           'WhatsApp is not connected for EcoMate Support; connect it in channel settings before starting a chat',

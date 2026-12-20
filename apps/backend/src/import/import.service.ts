@@ -14,11 +14,7 @@ import {
   selectImportDrizzleRead,
   type ProductImportPreload,
 } from './import-drizzle.repository';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import {
   ImportOwningDrizzleRepository,
   selectImportProductGroup,
@@ -312,52 +308,10 @@ export class ImportService {
     // Packet54-G shadow (OFF): preload legs dual-read compare
     // before any row is written; product/order/stock writes are
     // never shadowed/dual-executed.
-    const prismaPreload = async (): Promise<ProductImportPreload> => {
-      const categories = await this.prisma.category.findMany({ orderBy: { id: 'asc' } });
-      const tags = await this.prisma.tag.findMany({ orderBy: { id: 'asc' } });
-      const brands = await this.prisma.brand.findMany({ orderBy: { id: 'asc' } });
-      const attributes = await this.prisma.attribute.findMany({
-        orderBy: { id: 'asc' },
-        include: { values: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] } },
-      });
-      const mediaItems = await this.prisma.media.findMany({
-        where: { sourceUrl: { not: null } },
-        select: { sourceUrl: true, url: true },
-        orderBy: { id: 'asc' },
-      });
-      const dbProducts = await this.prisma.product.findMany({
-        select: { id: true, sku: true, slug: true, availabilityMode: true },
-        orderBy: { id: 'asc' },
-      });
-      const dbVariants = await this.prisma.productVariant.findMany({
-        select: { id: true, sku: true },
-        orderBy: { id: 'asc' },
-      });
-      const maxSortOrderResult = await this.prisma.category.aggregate({
-        _max: { sortOrder: true },
-      });
-      return {
-        categories,
-        tags,
-        brands,
-        attributes,
-        mediaItems,
-        dbProducts,
-        dbVariants,
-        maxSortOrderResult,
-      } as unknown as ProductImportPreload;
-    };
+    
     const tenantId = getTenantContext()?.tenantId;
     const repo = this.drizzleReads;
-    const preload: ProductImportPreload = drizzle
-      ? await drizzle.repository.preloadProductImport(drizzle.tenantId)
-      : ((await shadowReadOrNull(
-          this.shadow,
-          'import.reads',
-          tenantId,
-          prismaPreload,
-          repo && tenantId ? () => repo.preloadProductImport(tenantId) : null,
-        )) ?? (await prismaPreload()));
+    const preload: ProductImportPreload = (await drizzle.repository.preloadProductImport(drizzle.tenantId));
 
     // 1. Categories
     const categories = preload.categories;

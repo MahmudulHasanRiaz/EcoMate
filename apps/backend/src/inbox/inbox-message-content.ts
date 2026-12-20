@@ -1,17 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import {
-  CHAT_UNSUPPORTED_TYPE_MESSAGE,
-  CHAT_VIDEO_MAX_SECONDS,
-  CHAT_VIDEO_TOO_LARGE_MESSAGE,
-  CHAT_VIDEO_TOO_LONG_MESSAGE,
-  CHAT_VOICE_MAX_SECONDS,
-  CHAT_VOICE_TOO_LARGE_MESSAGE,
-  CHAT_VOICE_TOO_LONG_MESSAGE,
-  chatMediaMaxBytes,
-  chatMediaTooLargeMessage,
-  isAllowedChatMime,
-  type ChatMediaKind,
-} from './chat-media';
+import { CHAT_UNSUPPORTED_TYPE_MESSAGE, CHAT_VIDEO_MAX_SECONDS, CHAT_VIDEO_TOO_LONG_MESSAGE, CHAT_VOICE_MAX_SECONDS, CHAT_VOICE_TOO_LONG_MESSAGE, chatMediaMaxBytes, chatMediaTooLargeMessage, isAllowedChatMime, type ChatMediaKind } from './chat-media';
 
 /**
  * Rich Inbox message content: reply quotes, media attachments and product
