@@ -1,5 +1,11 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  ReconciliationPinnedDrizzleRepository,
+  ReconciliationPinnedClient,
+} from './reconciliation-pinned-drizzle.repository';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
 import { StockReconciliationService } from '../stock/stock-reconciliation.service';
 
 /**
@@ -80,9 +86,21 @@ export interface Q8SettleResult {
 export class Q8SettleService {
   private readonly logger = new Logger(Q8SettleService.name);
 
+  private pinnedRepo?: ReconciliationPinnedDrizzleRepository;
+  private pinnedClient(): any {
+    if (!this.pinnedRepo) {
+      const database =
+        (this as any).pinnedDatabase ?? (this as any).database;
+      if (database)
+        this.pinnedRepo = new ReconciliationPinnedDrizzleRepository(database);
+    }
+    return ReconciliationPinnedClient(this.pinnedRepo, this.legacyClient);
+  }
+
   constructor(
-    private readonly prisma: PrismaService,
+    private readonly legacyClient: PrismaService,
     private readonly reconciliation: StockReconciliationService,
+    @Optional() @Inject(DATABASE_SERVICE) private readonly pinnedDatabase?: DatabaseService,
   ) {}
 
   /** One flagged order line holding (or having held) a managed reservation. */
@@ -294,7 +312,7 @@ export class Q8SettleService {
     const performedBy = input.performedBy ?? 'system';
 
     // Preview read (also the dry-run result): what is orphaned right now.
-    const preview = await this.findOrphanedUnits(this.prisma);
+    const preview = await this.findOrphanedUnits(this.pinnedClient());
     const previewKeys = preview.units.map((u) => this.unitKey(u));
 
     if (dryRun) {
@@ -330,7 +348,7 @@ export class Q8SettleService {
     // Real run: re-derive the plan INSIDE one transaction, so a concurrent
     // settle (or a mode fix landing first) cannot double-release the same
     // line — the tx plan is what is applied, and the response reports it.
-    const applied = await this.prisma.$transaction(async (tx: any) => {
+    const applied = await this.pinnedClient().$transaction(async (tx: any) => {
       const fresh = await this.findOrphanedUnits(tx);
       let releasedUnits = 0;
       let flagsCleared = 0;

@@ -7,6 +7,10 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  CourierSettlementPinnedDrizzleRepository,
+  CourierSettlementPinnedClient,
+} from './courier-settlement-pinned-drizzle.repository';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
@@ -31,8 +35,19 @@ export interface WriteBackResult {
 export class CourierSettlementCostService {
   private readonly logger = new Logger(CourierSettlementCostService.name);
 
+  private pinnedRepo?: CourierSettlementPinnedDrizzleRepository;
+  private pinnedClient(): any {
+    if (!this.pinnedRepo) {
+      const database =
+        (this as any).pinnedDatabase ?? (this as any).database;
+      if (database)
+        this.pinnedRepo = new CourierSettlementPinnedDrizzleRepository(database);
+    }
+    return CourierSettlementPinnedClient(this.pinnedRepo, this.legacyClient);
+  }
+
   constructor(
-    private readonly prisma: PrismaService,
+    private readonly legacyClient: PrismaService,
     @Optional() @Inject(DATABASE_SERVICE) private database?: DatabaseService,
     @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
   ) {}
@@ -77,7 +92,7 @@ export class CourierSettlementCostService {
     actor?: string | null,
   ): Promise<WriteBackResult[]> {
     if (orderIds.length === 0) return [];
-    const client = tx ?? (this.prisma as unknown as Tx);
+    const client = tx ?? (this.pinnedClient() as unknown as Tx);
     const [rows, orders] = await Promise.all([
       client.courierSettlementRow.findMany({
         where: { orderId: { in: orderIds } },

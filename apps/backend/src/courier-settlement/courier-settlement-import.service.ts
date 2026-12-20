@@ -23,6 +23,10 @@ import { createHash } from 'crypto';
 import { CourierSettlementInvoice, CourierSettlementInvoiceState } from '@prisma/client';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  CourierSettlementPinnedDrizzleRepository,
+  CourierSettlementPinnedClient,
+} from './courier-settlement-pinned-drizzle.repository';
 import { StorageService } from '../storage/storage.service';
 import { CustomerCreditService } from '../customer-credit/customer-credit.service';
 import { parseInvoiceFile, type ParseAlias } from './parsing/invoice-parser.service';
@@ -196,8 +200,19 @@ interface Prepared {
 export class CourierSettlementImportService {
   private readonly logger = new Logger(CourierSettlementImportService.name);
 
+  private pinnedRepo?: CourierSettlementPinnedDrizzleRepository;
+  private pinnedClient(): any {
+    if (!this.pinnedRepo) {
+      const database =
+        (this as any).pinnedDatabase ?? (this as any).database;
+      if (database)
+        this.pinnedRepo = new CourierSettlementPinnedDrizzleRepository(database);
+    }
+    return CourierSettlementPinnedClient(this.pinnedRepo, this.legacyClient);
+  }
+
   constructor(
-    private readonly prisma: PrismaService,
+    private readonly legacyClient: PrismaService,
     private readonly activity: CourierSettlementActivityService,
     @Optional() @Inject(StorageService) private readonly storage?: StorageService,
     // D-C settlement real rows: marginal over-settlement grants customer
@@ -229,12 +244,12 @@ export class CourierSettlementImportService {
 
     // Same file, still a draft ⇒ resume it. Re-analysing never forks a second
     // invoice for the same bytes (§13 duplicate safety / Q8).
-    const draft = await this.prisma.courierSettlementInvoice.findFirst({
+    const draft = await this.pinnedClient().courierSettlementInvoice.findFirst({
       where: { fileSha256: sha256, isRevision: false, state: { in: DRAFT_STATES } },
       select: { id: true, displayId: true, state: true },
     });
     if (draft && !input.revisionOfId) {
-      const full = (await this.prisma.courierSettlementInvoice.findFirst({
+      const full = (await this.pinnedClient().courierSettlementInvoice.findFirst({
         where: { id: draft.id },
       })) as CourierSettlementInvoice;
       const preview = await this.previewFrom(input, draft.id, full);
@@ -260,7 +275,7 @@ export class CourierSettlementImportService {
       ? 'MAPPING_REQUIRED'
       : 'ANALYZED';
 
-    const created = await this.prisma.courierSettlementInvoice.create({
+    const created = await this.pinnedClient().courierSettlementInvoice.create({
       data: {
         displayId,
         courier: prepared.courier,
@@ -301,7 +316,7 @@ export class CourierSettlementImportService {
 
   // ── Step 2: preview for a stored draft (reopen / resume). ──
   async previewFor(invoiceId: string): Promise<InvoicePreview> {
-    const invoice = await this.prisma.courierSettlementInvoice.findFirst({ where: { id: invoiceId } });
+    const invoice = await this.pinnedClient().courierSettlementInvoice.findFirst({ where: { id: invoiceId } });
     if (!invoice) throw new BadRequestException('Invoice not found');
     if (!DRAFT_STATES.includes(invoice.state)) {
       throw new ConflictException(
@@ -566,7 +581,7 @@ export class CourierSettlementImportService {
           sha256,
           selfId,
         )
-      : !!(await this.prisma.courierSettlementInvoice.findFirst({
+      : !!(await this.pinnedClient().courierSettlementInvoice.findFirst({
           where: {
             fileSha256: sha256,
             isRevision: false,
@@ -932,7 +947,7 @@ export class CourierSettlementImportService {
     // a reviewed-but-unfinalized invoice has moved no money.
     const finalizedStates = FINALIZED_INVOICE_STATES as unknown as CourierSettlementInvoiceState[];
     const [rows, orders] = await Promise.all([
-      this.prisma.courierSettlementRow.findMany({
+      this.pinnedClient().courierSettlementRow.findMany({
         where: {
           orderId: { in: orderIds },
           invoiceId: { not: selfId },
@@ -949,7 +964,7 @@ export class CourierSettlementImportService {
         },
         take: 2000,
       }),
-      this.prisma.order.findMany({
+      this.pinnedClient().order.findMany({
         where: { id: { in: orderIds } },
         select: { id: true, displayId: true },
       }),
@@ -1041,7 +1056,7 @@ export class CourierSettlementImportService {
   private async expectedForOrders(orderIds: string[]) {
     const map = new Map<string, { value: number; divergence: boolean }>();
     if (orderIds.length === 0) return map;
-    const orders = await this.prisma.order.findMany({
+    const orders = await this.pinnedClient().order.findMany({
       where: { id: { in: [...new Set(orderIds)] } },
       select: {
         id: true,
@@ -1105,7 +1120,7 @@ export class CourierSettlementImportService {
     const displayIds = uniq(parsed.rows.map((r) => r.displayId));
     const trackings = uniq(parsed.rows.map((r) => r.trackingCode));
 
-    const dispatches = await this.prisma.dispatch.findMany({
+    const dispatches = await this.pinnedClient().dispatch.findMany({
       where: {
         OR: [
           consignments.length ? { consignmentId: { in: consignments } } : undefined,
@@ -1121,7 +1136,7 @@ export class CourierSettlementImportService {
       if (d.trackingCode) indexes.dispatchByTracking.set(norm(d.trackingCode), ref);
     }
 
-    const orders = await this.prisma.order.findMany({
+    const orders = await this.pinnedClient().order.findMany({
       where: {
         OR: [
           displayIds.length ? { displayId: { in: displayIds } } : undefined,
@@ -1147,7 +1162,7 @@ export class CourierSettlementImportService {
   private async nextDisplayId(): Promise<string> {
     const { year, month, day } = dhakaDateParts();
     const dateStr = `${String(year).slice(2)}${String(month).padStart(2, '0')}${String(day).padStart(2, '0')}`;
-    return this.prisma.$transaction(async (tx) => {
+    return this.pinnedClient().$transaction(async (tx) => {
       const counter = await tx.orderCounter.upsert({
         // CSYYMMDD is already a namespaced date key (never the shared order
         // row); family 'ORD' is the default — the compound PK (date, family)
@@ -1194,7 +1209,7 @@ export class CourierSettlementImportService {
   }
 
   private async loadAliases(): Promise<ParseAlias[]> {
-    return this.prisma.courierSettlementColumnAlias.findMany({
+    return this.pinnedClient().courierSettlementColumnAlias.findMany({
       where: { active: true },
       select: { courier: true, sourceHeader: true, field: true, active: true },
       take: 500,

@@ -10,6 +10,10 @@ import {
 } from './reconciliation-drizzle.repository';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  ReconciliationPinnedDrizzleRepository,
+  ReconciliationPinnedClient,
+} from './reconciliation-pinned-drizzle.repository';
 import { StockService } from '../stock/stock.service';
 import { CostingLotService } from '../stock/costing-lot.service';
 import {
@@ -131,8 +135,19 @@ export class ReconciliationApplyService {
 
   private readonly drizzleReads?: ReconciliationDrizzleRepository;
 
+  private pinnedRepo?: ReconciliationPinnedDrizzleRepository;
+  private pinnedClient(): any {
+    if (!this.pinnedRepo) {
+      const database =
+        (this as any).pinnedDatabase ?? (this as any).database;
+      if (database)
+        this.pinnedRepo = new ReconciliationPinnedDrizzleRepository(database);
+    }
+    return ReconciliationPinnedClient(this.pinnedRepo, this.legacyClient);
+  }
+
   constructor(
-    private readonly prisma: PrismaService,
+    private readonly legacyClient: PrismaService,
     private readonly finder: ReconciliationFinderService,
     private readonly stockService: StockService,
     private readonly costingLotService: CostingLotService,
@@ -140,13 +155,13 @@ export class ReconciliationApplyService {
     // flag-off). Optional appended last: unit specs / script
     // construction without database modules stay Prisma;
     // InventoryModule already imports Database+ClosureFlags.
-    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(DATABASE_SERVICE) private readonly pinnedDatabase?: DatabaseService,
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
   ) {
-    this.drizzleReads = database
-      ? new ReconciliationDrizzleRepository(database)
+    this.drizzleReads = this.pinnedDatabase
+      ? new ReconciliationDrizzleRepository(this.pinnedDatabase)
       : undefined;
   }
 
@@ -343,7 +358,7 @@ export class ReconciliationApplyService {
       };
     }
     const returnId = row.returnId;
-    return this.prisma.$transaction(async (tx) => {
+    return this.pinnedClient().$transaction(async (tx) => {
       const ret = await tx.return.findFirst({
         where: { id: returnId },
         select: { id: true, orderId: true, items: true, status: true },
@@ -529,7 +544,7 @@ export class ReconciliationApplyService {
     row: ReconRow,
     performedBy: string,
   ): Promise<{ applied: true } | { applied: false; reason: string }> {
-    return this.prisma.$transaction(async (tx) => {
+    return this.pinnedClient().$transaction(async (tx) => {
       const existing = await tx.return.findFirst({
         where: { orderId: row.orderId },
         select: { id: true },
@@ -756,7 +771,7 @@ export class ReconciliationApplyService {
     row: ReconRow,
     performedBy: string,
   ): Promise<{ applied: true } | { applied: false; reason: string }> {
-    return this.prisma.$transaction(async (tx) => {
+    return this.pinnedClient().$transaction(async (tx) => {
       const product = await tx.product.findFirst({
         where: { id: row.productId },
         select: {

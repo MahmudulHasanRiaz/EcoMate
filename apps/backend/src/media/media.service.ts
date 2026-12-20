@@ -21,6 +21,10 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  MediaPinnedDrizzleRepository,
+  MediaPinnedClient,
+} from './media-pinned-drizzle.repository';
 import { StorageService, type UploadFile } from '../storage/storage.service';
 import { extname } from 'path';
 import { readFile, unlink } from 'fs/promises';
@@ -65,14 +69,25 @@ export class MediaService {
    * (fail-to-Prisma). MediaModule imports both; construction never
    * connects (lazy pool), so flag-off boot is unchanged.
    */
+  private pinnedRepo?: MediaPinnedDrizzleRepository;
+  private pinnedClient(): any {
+    if (!this.pinnedRepo) {
+      const database =
+        (this as any).pinnedDatabase ?? (this as any).database;
+      if (database)
+        this.pinnedRepo = new MediaPinnedDrizzleRepository(database);
+    }
+    return MediaPinnedClient(this.pinnedRepo, this.legacyClient);
+  }
+
   constructor(
-    private readonly prisma: PrismaService,
+    private readonly legacyClient: PrismaService,
     private readonly storage: StorageService,
     private readonly mediaQueue: MediaQueueService,
     @Optional()
     @Inject(SecureFetcher)
     secureFetcher?: SecureFetcher,
-    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(DATABASE_SERVICE) private readonly pinnedDatabase?: DatabaseService,
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
@@ -80,11 +95,11 @@ export class MediaService {
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
-    this.drizzleReads = database
-      ? new MediaDrizzleRepository(database)
+    this.drizzleReads = this.pinnedDatabase
+      ? new MediaDrizzleRepository(this.pinnedDatabase)
       : undefined;
-    this.drizzleIngestSync = database
-      ? new MediaIngestSyncDrizzleRepository(database)
+    this.drizzleIngestSync = this.pinnedDatabase
+      ? new MediaIngestSyncDrizzleRepository(this.pinnedDatabase)
       : undefined;
     // Default: the shared DNS-pinned fetcher. Tests inject a mock; the
     // module does not register SecureFetcher as a provider, so @Optional
@@ -297,7 +312,7 @@ export class MediaService {
 
   async remove(id: string, force = false) {
     const tenantId = requireTenantId();
-    const media = await this.prisma.media.findFirst({
+    const media = await this.pinnedClient().media.findFirst({
       where: { id, tenantId },
       include: { _count: { select: { attachments: true } } },
     });
@@ -331,7 +346,7 @@ export class MediaService {
       );
     }
     try {
-      await this.prisma.media.delete({ where: { id } });
+      await this.pinnedClient().media.delete({ where: { id } });
     } catch (err) {
       const e = err as { code?: string };
       if (e.code === 'P2025') throw new NotFoundException('Media not found');
@@ -572,7 +587,7 @@ export class MediaService {
       await drizzle.detachAll(tenantId, entityType, entityId);
       return;
     }
-    await this.prisma.mediaAttachment.deleteMany({
+    await this.pinnedClient().mediaAttachment.deleteMany({
       where: { entityType, entityId },
     });
   }
@@ -925,7 +940,7 @@ export class MediaService {
       await ingest.syncAttachments(tenantId, entityType, entityId, unique);
       return;
     }
-    await this.prisma.mediaAttachment.deleteMany({
+    await this.pinnedClient().mediaAttachment.deleteMany({
       where: {
         entityType,
         entityId,
@@ -933,7 +948,7 @@ export class MediaService {
       },
     });
     for (const mId of unique) {
-      await this.prisma.mediaAttachment.upsert({
+      await this.pinnedClient().mediaAttachment.upsert({
         where: {
           mediaId_entityType_entityId: { mediaId: mId, entityType, entityId },
         },
@@ -1005,7 +1020,7 @@ export class MediaService {
     await scan(
       'product',
       async () => {
-        const list = await this.prisma.product.findMany({
+        const list = await this.pinnedClient().product.findMany({
           select: { id: true, images: true },
         });
         return list.map((p) => ({
@@ -1014,7 +1029,7 @@ export class MediaService {
         }));
       },
       async (id, urls) => {
-        await this.prisma.product.update({
+        await this.pinnedClient().product.update({
           where: { id },
           data: { images: urls as any },
         });
@@ -1024,7 +1039,7 @@ export class MediaService {
     await scan(
       'combo',
       async () => {
-        const list = await this.prisma.combo.findMany({
+        const list = await this.pinnedClient().combo.findMany({
           select: { id: true, image: true, images: true },
         });
         return list.map((c) => ({
@@ -1036,7 +1051,7 @@ export class MediaService {
         }));
       },
       async (id, urls) => {
-        await this.prisma.combo.update({
+        await this.pinnedClient().combo.update({
           where: { id },
           data: { image: urls[0] || null, images: urls.slice(1) as any },
         });
@@ -1046,7 +1061,7 @@ export class MediaService {
     await scan(
       'category',
       async () => {
-        const list = await this.prisma.category.findMany({
+        const list = await this.pinnedClient().category.findMany({
           select: { id: true, image: true },
         });
         return list
@@ -1054,7 +1069,7 @@ export class MediaService {
           .map((c) => ({ id: c.id, urls: [c.image as string] }));
       },
       async (id, urls) => {
-        await this.prisma.category.update({
+        await this.pinnedClient().category.update({
           where: { id },
           data: { image: urls[0] || null },
         });
@@ -1064,7 +1079,7 @@ export class MediaService {
     await scan(
       'variant',
       async () => {
-        const list = await this.prisma.productVariant.findMany({
+        const list = await this.pinnedClient().productVariant.findMany({
           select: { id: true, image: true },
         });
         return list
@@ -1072,7 +1087,7 @@ export class MediaService {
           .map((v) => ({ id: v.id, urls: [v.image as string] }));
       },
       async (id, urls) => {
-        await this.prisma.productVariant.update({
+        await this.pinnedClient().productVariant.update({
           where: { id },
           data: { image: urls[0] || null },
         });
@@ -1080,7 +1095,7 @@ export class MediaService {
     );
 
     // Storefront hero slides & secondary banner
-    const heroRow = await this.prisma.systemSetting.findFirst({
+    const heroRow = await this.pinnedClient().systemSetting.findFirst({
       where: { key: 'hero_slides' },
     });
     if (heroRow?.value) {
@@ -1099,7 +1114,7 @@ export class MediaService {
           return { ...s, image: resolved[i]?.url || s.image };
         });
         if (changed) {
-          await this.prisma.systemSetting.update({
+          await this.pinnedClient().systemSetting.update({
             where: { tenantId_key: tenantCompound({ key: 'hero_slides' }) },
             data: { value: JSON.stringify(nextSlides) },
           });
@@ -1112,7 +1127,7 @@ export class MediaService {
         /* ignore malformed */
       }
     }
-    const sec = await this.prisma.systemSetting.findFirst({
+    const sec = await this.pinnedClient().systemSetting.findFirst({
       where: { key: 'hero_secondary_banner' },
     });
     if (sec?.value) {
@@ -1120,7 +1135,7 @@ export class MediaService {
       const [r] = await this.resolveUrlsToMedia([sec.value], opts);
       if (r && r.url !== sec.value) {
         migrated++;
-        await this.prisma.systemSetting.update({
+        await this.pinnedClient().systemSetting.update({
           where: {
             tenantId_key: tenantCompound({ key: 'hero_secondary_banner' }),
           },
@@ -1135,7 +1150,7 @@ export class MediaService {
     }
 
     // Storefront store systems (logo images)
-    const sysRow = await this.prisma.systemSetting.findFirst({
+    const sysRow = await this.pinnedClient().systemSetting.findFirst({
       where: { key: 'store_systems' },
     });
     if (sysRow?.value) {
@@ -1153,7 +1168,7 @@ export class MediaService {
           return { ...s, logo: resolved[i]?.url || s.logo };
         });
         if (changed) {
-          await this.prisma.systemSetting.update({
+          await this.pinnedClient().systemSetting.update({
             where: { tenantId_key: tenantCompound({ key: 'store_systems' }) },
             data: { value: JSON.stringify(nextSystems) },
           });
@@ -1173,7 +1188,7 @@ export class MediaService {
       'storefront_favicon',
       'admin_favicon',
     ] as const) {
-      const row = await this.prisma.systemSetting.findFirst({
+      const row = await this.pinnedClient().systemSetting.findFirst({
         where: { key },
       });
       if (row?.value) {
@@ -1181,7 +1196,7 @@ export class MediaService {
         const [r] = await this.resolveUrlsToMedia([row.value], opts);
         if (r && r.url !== row.value) {
           migrated++;
-          await this.prisma.systemSetting.update({
+          await this.pinnedClient().systemSetting.update({
             where: { tenantId_key: tenantCompound({ key }) },
             data: { value: r.url },
           });
@@ -1229,12 +1244,12 @@ export class MediaService {
 
   async reprocess(mediaId: string): Promise<void> {
     const tenantId = requireTenantId();
-    const media = await this.prisma.media.findFirst({
+    const media = await this.pinnedClient().media.findFirst({
       where: { id: mediaId, tenantId },
       select: { id: true, derivativeManifest: true },
     });
     if (!media) throw new NotFoundException('Media not found');
-    await this.prisma.media.update({
+    await this.pinnedClient().media.update({
       where: { id: mediaId },
       data: {
         processingStatus: 'UPLOADED',
@@ -1251,13 +1266,13 @@ export class MediaService {
 
   async reprocessFailed(batchSize = 50): Promise<{ queued: number }> {
     const tenantId = requireTenantId();
-    const failed = await this.prisma.media.findMany({
+    const failed = await this.pinnedClient().media.findMany({
       where: { processingStatus: 'FAILED', tenantId },
       take: batchSize,
       select: { id: true, derivativeManifest: true },
     });
     for (const media of failed) {
-      await this.prisma.media.update({
+      await this.pinnedClient().media.update({
         where: { id: media.id },
         data: {
           processingStatus: 'UPLOADED',
@@ -1416,7 +1431,7 @@ export class MediaService {
    */
   async renameMedia(id: string, rawName: string) {
     const tenantId = requireTenantId();
-    const media = await this.prisma.media.findFirst({
+    const media = await this.pinnedClient().media.findFirst({
       where: { id, tenantId },
       include: { _count: { select: { attachments: true } } },
     });
@@ -1463,7 +1478,7 @@ export class MediaService {
       throw new BadRequestException('Could not rename this file');
     }
     await this.storage.renameObject(oldKey, newFilename);
-    return this.prisma.media.update({
+    return this.pinnedClient().media.update({
       where: { id },
       data: { filename: newFilename, url: newUrl },
     });

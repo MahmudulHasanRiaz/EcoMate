@@ -1,5 +1,9 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  MediaPinnedDrizzleRepository,
+  MediaPinnedClient,
+} from './media-pinned-drizzle.repository';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import {
@@ -42,15 +46,26 @@ export class MediaResolverService {
    * misconfiguration and throws rather than silently serving
    * Prisma (MediaService contract).
    */
+  private pinnedRepo?: MediaPinnedDrizzleRepository;
+  private pinnedClient(): any {
+    if (!this.pinnedRepo) {
+      const database =
+        (this as any).pinnedDatabase ?? (this as any).database;
+      if (database)
+        this.pinnedRepo = new MediaPinnedDrizzleRepository(database);
+    }
+    return MediaPinnedClient(this.pinnedRepo, this.legacyClient);
+  }
+
   constructor(
-    private readonly prisma: PrismaService,
-    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    private readonly legacyClient: PrismaService,
+    @Optional() @Inject(DATABASE_SERVICE) private readonly pinnedDatabase?: DatabaseService,
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private readonly flags?: ClosureFlagsService,
   ) {
-    this.drizzleReads = database
-      ? new MediaDrizzleRepository(database)
+    this.drizzleReads = this.pinnedDatabase
+      ? new MediaDrizzleRepository(this.pinnedDatabase)
       : undefined;
   }
 
@@ -75,7 +90,7 @@ export class MediaResolverService {
       }
       media = await this.drizzleReads.resolveDerivatives(tenantId, unique);
     } else {
-      media = await this.prisma.media.findMany({
+      media = await this.pinnedClient().media.findMany({
         where: { url: { in: unique } },
         select: {
           url: true,

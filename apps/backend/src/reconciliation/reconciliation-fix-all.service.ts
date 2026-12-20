@@ -1,11 +1,18 @@
 import {
   BadRequestException,
   ConflictException,
+  Inject,
   Injectable,
   Logger,
   Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  ReconciliationPinnedDrizzleRepository,
+  ReconciliationPinnedClient,
+} from './reconciliation-pinned-drizzle.repository';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
 import { BackupService } from '../backup/backup.service';
 import {
   ReconciliationFinderService,
@@ -90,8 +97,19 @@ const sleep = (ms: number) =>
 export class ReconciliationFixAllService {
   private readonly logger = new Logger(ReconciliationFixAllService.name);
 
+  private pinnedRepo?: ReconciliationPinnedDrizzleRepository;
+  private pinnedClient(): any {
+    if (!this.pinnedRepo) {
+      const database =
+        (this as any).pinnedDatabase ?? (this as any).database;
+      if (database)
+        this.pinnedRepo = new ReconciliationPinnedDrizzleRepository(database);
+    }
+    return ReconciliationPinnedClient(this.pinnedRepo, this.legacyClient);
+  }
+
   constructor(
-    private readonly prisma: PrismaService,
+    private readonly legacyClient: PrismaService,
     private readonly finder: ReconciliationFinderService,
     private readonly reconApply: ReconciliationApplyService,
     private readonly backupService: BackupService,
@@ -109,6 +127,7 @@ export class ReconciliationFixAllService {
       pollIntervalMs?: number;
       pollTimeoutMs?: number;
     } = {},
+    @Optional() @Inject(DATABASE_SERVICE) private readonly pinnedDatabase?: DatabaseService,
   ) {}
 
   private get pollIntervalMs(): number {
@@ -132,7 +151,7 @@ export class ReconciliationFixAllService {
     // service's advisory lock remains the authoritative guard; this just
     // avoids creating a backup for a run that cannot proceed.
     const staleBefore = new Date(Date.now() - RUNNING_STALE_MS);
-    const running = await this.prisma.reconciliationRun.findFirst({
+    const running = await this.pinnedClient().reconciliationRun.findFirst({
       where: { status: 'RUNNING', createdAt: { gte: staleBefore } },
       select: { id: true },
     });

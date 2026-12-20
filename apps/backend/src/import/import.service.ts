@@ -41,6 +41,10 @@ const emptyIntents = (): ImportGroupIntents => ({
   notify: [],
 });
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  ImportPinnedDrizzleRepository,
+  ImportPinnedClient,
+} from './import-pinned-drizzle.repository';
 import { MediaService } from '../media/media.service';
 import { CacheService } from '../cache/cache.service';
 import { StockService } from '../stock/stock.service';
@@ -82,8 +86,19 @@ export class ImportService {
   private readonly drizzleReads?: ImportDrizzleRepository;
   private readonly drizzleOwning?: ImportOwningDrizzleRepository;
 
+  private pinnedRepo?: ImportPinnedDrizzleRepository;
+  private pinnedClient(): any {
+    if (!this.pinnedRepo) {
+      const database =
+        (this as any).pinnedDatabase ?? (this as any).database;
+      if (database)
+        this.pinnedRepo = new ImportPinnedDrizzleRepository(database);
+    }
+    return ImportPinnedClient(this.pinnedRepo, this.legacyClient);
+  }
+
   constructor(
-    private readonly prisma: PrismaService,
+    private readonly legacyClient: PrismaService,
     private readonly media: MediaService,
     private readonly cache: CacheService,
     // Used only to re-level physical stock when a re-import updates an
@@ -112,7 +127,7 @@ export class ImportService {
     // Prisma path (fail-to-Prisma). ImportModule imports both;
     // construction never connects (lazy pool), so flag-off boot is
     // unchanged. See import-drizzle.repository.ts for scope.
-    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(DATABASE_SERVICE) private readonly pinnedDatabase?: DatabaseService,
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private readonly flags?: ClosureFlagsService,
@@ -124,11 +139,11 @@ export class ImportService {
     // constructions without RealtimeModule keep working; fail-closed.
     @Optional() private readonly tenantEvents?: TenantEventsService,
   ) {
-    this.drizzleReads = database
-      ? new ImportDrizzleRepository(database)
+    this.drizzleReads = this.pinnedDatabase
+      ? new ImportDrizzleRepository(this.pinnedDatabase)
       : undefined;
-    this.drizzleOwning = database
-      ? new ImportOwningDrizzleRepository(database)
+    this.drizzleOwning = this.pinnedDatabase
+      ? new ImportOwningDrizzleRepository(this.pinnedDatabase)
       : undefined;
   }
 
@@ -560,18 +575,18 @@ export class ImportService {
       );
     }
 
-    const setting = await this.prisma.systemSetting.findFirst({
+    const setting = await this.pinnedClient().systemSetting.findFirst({
       where: { key: 'inventory_enabled' },
     });
     if (setting?.value !== 'true') return null;
 
     const warehouse =
-      (await this.prisma.warehouse.findFirst({
+      (await this.pinnedClient().warehouse.findFirst({
         where: { isActive: true, type: 'main' },
         orderBy: { createdAt: 'asc' },
         select: { id: true },
       })) ??
-      (await this.prisma.warehouse.findFirst({
+      (await this.pinnedClient().warehouse.findFirst({
         where: { isActive: true },
         orderBy: { createdAt: 'asc' },
         select: { id: true },
@@ -845,7 +860,7 @@ export class ImportService {
       existingMode = tx
         ? await tx.productMode(existingProductId)
         : ((
-            (await this.prisma.product.findFirst({
+            (await this.pinnedClient().product.findFirst({
               where: { id: existingProductId },
               select: { availabilityMode: true },
             })) as any
@@ -924,12 +939,12 @@ export class ImportService {
           const filled = tx
             ? await tx.fillParentPriceIfZero(productId, lowestVariantPrice)
             : await (async () => {
-                const current = await this.prisma.product.findFirst({
+                const current = await this.pinnedClient().product.findFirst({
                   where: { id: productId },
                   select: { basePrice: true },
                 });
                 if (!current || Number(current.basePrice) === 0) {
-                  await this.prisma.product.update({
+                  await this.pinnedClient().product.update({
                     where: { id: productId },
                     data: { basePrice: lowestVariantPrice },
                   });
@@ -1088,7 +1103,7 @@ export class ImportService {
           isFeatured,
           isActive,
         })
-      : await this.prisma.product.create({
+      : await this.pinnedClient().product.create({
           data: {
             name,
             slug,
@@ -1194,7 +1209,7 @@ export class ImportService {
       );
       return;
     }
-    const existing = await this.prisma.physicalInventory.findFirst({
+    const existing = await this.pinnedClient().physicalInventory.findFirst({
       where: {
         productId,
         variantId: variantId ?? null,
@@ -1269,7 +1284,7 @@ export class ImportService {
     const existingMode = tx
       ? await tx.productMode(productId)
       : ((
-          (await this.prisma.product.findFirst({
+          (await this.pinnedClient().product.findFirst({
             where: { id: productId },
             select: { availabilityMode: true },
           })) as any
@@ -1358,7 +1373,7 @@ export class ImportService {
     if (tx) {
       await tx.updateProduct(productId, updateData);
     } else {
-      await this.prisma.product.update({
+      await this.pinnedClient().product.update({
         where: { id: productId },
         data: updateData,
       });
@@ -1442,7 +1457,7 @@ export class ImportService {
         }
       }
     } else {
-      const existingStandalone = await this.prisma.product.findFirst({
+      const existingStandalone = await this.pinnedClient().product.findFirst({
         where: { sku: varSku },
         include: { orderItems: { take: 1 } },
       });
@@ -1455,7 +1470,7 @@ export class ImportService {
           this.logger.log(
             `Found incorrect standalone product for variation SKU ${varSku}. Deleting it to fix variation structure.`,
           );
-          await this.prisma.product.delete({
+          await this.pinnedClient().product.delete({
             where: { id: existingStandalone.id },
           });
           productCache.delete(varSku);
@@ -1549,7 +1564,7 @@ export class ImportService {
       if (tx) {
         await tx.updateVariant(existingId, productId, updateData);
       } else {
-        await this.prisma.productVariant.update({
+        await this.pinnedClient().productVariant.update({
           where: { id: existingId },
           data: {
             ...updateData,
@@ -1588,10 +1603,10 @@ export class ImportService {
             resolvedVarAttrs.flatMap((attr) => attr.values.map((av) => av.id)),
           );
         } else {
-          await this.prisma.productVariantAttributeValue.deleteMany({
+          await this.pinnedClient().productVariantAttributeValue.deleteMany({
             where: { variantId: existingId },
           });
-          await this.prisma.productVariantAttributeValue.createMany({
+          await this.pinnedClient().productVariantAttributeValue.createMany({
             data: resolvedVarAttrs.flatMap((attr) =>
               attr.values.map((av) => ({
                 variantId: existingId,
@@ -1631,7 +1646,7 @@ export class ImportService {
             attr.values.map((av) => av.id),
           ),
         })
-      : await this.prisma.productVariant.create({
+      : await this.pinnedClient().productVariant.create({
           data: {
             productId,
             sku: varSku,
@@ -1754,7 +1769,7 @@ export class ImportService {
           synced,
         );
       } else {
-        await this.prisma.product.update({
+        await this.pinnedClient().product.update({
           where: { id: productId },
           data: { images: synced as any },
         });
@@ -1804,7 +1819,7 @@ export class ImportService {
   ): Promise<boolean> {
     const current = tx
       ? ((await tx.productUnchangedRow(productId)) as any)
-      : await this.prisma.product.findFirst({
+      : await this.pinnedClient().product.findFirst({
           where: { id: productId },
           select: {
             name: true,
@@ -1917,7 +1932,7 @@ export class ImportService {
   ): Promise<boolean> {
     const current = tx
       ? ((await tx.variantUnchangedRow(variantId)) as any)
-      : await this.prisma.productVariant.findFirst({
+      : await this.pinnedClient().productVariant.findFirst({
           where: { id: variantId },
           select: {
             price: true,
@@ -2006,7 +2021,7 @@ export class ImportService {
           // Fallback: check if category with same slug already exists (handles path-format mismatches)
           const slugMatch = tx
             ? await tx.categoryBySlug(slug, parentId)
-            : await this.prisma.category.findFirst({
+            : await this.pinnedClient().category.findFirst({
                 where: { slug, parentId: parentId ?? undefined },
                 select: { id: true },
               });
@@ -2023,7 +2038,7 @@ export class ImportService {
                   parentId,
                   sortOrder: sortOrderObj.value++,
                 })
-              : await this.prisma.category.create({
+              : await this.pinnedClient().category.create({
                   data: {
                     name: seg,
                     slug,
@@ -2067,7 +2082,7 @@ export class ImportService {
       } else {
         const created = tx
           ? await tx.createTag({ name, slug })
-          : await this.prisma.tag.create({
+          : await this.pinnedClient().tag.create({
               data: { name, slug, productCount: 1 },
             });
         if (!tx || (created as { created?: boolean }).created) {
@@ -2093,7 +2108,7 @@ export class ImportService {
 
     const upserted = tx
       ? await tx.upsertBrand({ name: brandName.trim(), slug })
-      : await this.prisma.brand.upsert({
+      : await this.pinnedClient().brand.upsert({
           where: { tenantId_slug: tenantCompound({ slug }) },
           create: {
             name: brandName.trim(),
@@ -2243,7 +2258,7 @@ export class ImportService {
           attribute = createdAttr;
         } else
           try {
-            attribute = await this.prisma.attribute.create({
+            attribute = await this.pinnedClient().attribute.create({
               data: { name: normalizedName },
               include: { values: true },
             });
@@ -2251,7 +2266,7 @@ export class ImportService {
           } catch (err) {
             // Concurrent import created it first ((tenantId, name) unique).
             if ((err as { code?: string })?.code !== 'P2002') throw err;
-            attribute = await this.prisma.attribute.findFirst({
+            attribute = await this.pinnedClient().attribute.findFirst({
               where: { name: normalizedName },
               include: { values: true },
             });
@@ -2286,7 +2301,7 @@ export class ImportService {
             valId = av.id;
           } else
             try {
-              const av = await this.prisma.attributeValue.create({
+              const av = await this.pinnedClient().attributeValue.create({
                 data: {
                   value: v,
                   sortOrder: cachedAttr.values.size,
@@ -2298,7 +2313,7 @@ export class ImportService {
               // Concurrent import won the (tenantId, attributeId, value)
               // unique — adopt the winner's row, never fail the import.
               if ((err as { code?: string })?.code !== 'P2002') throw err;
-              const winner = await this.prisma.attributeValue.findFirst({
+              const winner = await this.pinnedClient().attributeValue.findFirst({
                 where: { attributeId: cachedAttr.id, value: v },
                 select: { id: true },
               });
@@ -2352,7 +2367,7 @@ export class ImportService {
           attributeValueIds: combo.map((v) => v.id),
         });
       } else {
-        await this.prisma.productVariant.create({
+        await this.pinnedClient().productVariant.create({
           data: {
             productId,
             sku: varSku,
@@ -2372,7 +2387,7 @@ export class ImportService {
       if (tx) {
         await tx.setProductVariable(productId);
       } else {
-        await this.prisma.product.update({
+        await this.pinnedClient().product.update({
           where: { id: productId },
           data: { type: 'variable' },
         });

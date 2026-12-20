@@ -6,6 +6,10 @@
 
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  CourierSettlementPinnedDrizzleRepository,
+  CourierSettlementPinnedClient,
+} from './courier-settlement-pinned-drizzle.repository';
 import { CourierSettlementActivityService } from './activity.service';
 import { CourierSettlementExceptionsService } from './exceptions.service';
 import { CourierSettlementImportService } from './courier-settlement-import.service';
@@ -27,8 +31,19 @@ import {
 
 @Injectable()
 export class CourierSettlementReconciliationService {
+  private pinnedRepo?: CourierSettlementPinnedDrizzleRepository;
+  private pinnedClient(): any {
+    if (!this.pinnedRepo) {
+      const database =
+        (this as any).pinnedDatabase ?? (this as any).database;
+      if (database)
+        this.pinnedRepo = new CourierSettlementPinnedDrizzleRepository(database);
+    }
+    return CourierSettlementPinnedClient(this.pinnedRepo, this.legacyClient);
+  }
+
   constructor(
-    private readonly prisma: PrismaService,
+    private readonly legacyClient: PrismaService,
     private readonly activity: CourierSettlementActivityService,
     private readonly exceptions: CourierSettlementExceptionsService,
     private readonly importer: CourierSettlementImportService,
@@ -159,7 +174,7 @@ export class CourierSettlementReconciliationService {
         `Unknown courier "${input.courier}". Supported couriers: ${SUPPORTED_COURIERS.join(', ')}.`,
       );
     }
-    const credentials = (this.prisma as any).courierCredentials;
+    const credentials = (this.pinnedClient() as any).courierCredentials;
     if (credentials?.findFirst) {
       const configured = await credentials.findFirst({
         where: { courier: input.courier, enabled: true },

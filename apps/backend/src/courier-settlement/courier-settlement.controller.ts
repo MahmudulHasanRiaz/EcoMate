@@ -9,6 +9,8 @@ import {
   Body,
   Controller,
   Get,
+  Inject,
+  Optional,
   Param,
   Post,
   Query,
@@ -32,6 +34,12 @@ import { CourierSettlementReconciliationService } from './reconciliation.service
 import { CourierSettlementCostService } from './cost-projection.service';
 import { CourierSettlementMappingService } from './column-mapping.service';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  CourierSettlementPinnedDrizzleRepository,
+  CourierSettlementPinnedClient,
+} from './courier-settlement-pinned-drizzle.repository';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
 import { StorageService } from '../storage/storage.service';
 import { DiscardInvoiceDto, MappingDto, MappingActionDto, AdjustmentDto, BalanceQueryDto, CorrectionPreviewDto, FinanceRuleDto, FinanceRuleTestDto, InvoiceListQueryDto, ManualMatchDto, ReverseAdjustmentDto } from './dto/courier-settlement.dto';
 import { MAX_UPLOAD_BYTES } from './courier-settlement.constants';
@@ -44,6 +52,17 @@ interface User {
 @RequiresFeature('admin_courier_settlement')
 @Roles('superadmin', 'admin', 'employee')
 export class CourierSettlementController {
+  private pinnedRepo?: CourierSettlementPinnedDrizzleRepository;
+  private pinnedClient(): any {
+    if (!this.pinnedRepo) {
+      const database =
+        (this as any).pinnedDatabase ?? (this as any).database;
+      if (database)
+        this.pinnedRepo = new CourierSettlementPinnedDrizzleRepository(database);
+    }
+    return CourierSettlementPinnedClient(this.pinnedRepo, this.legacyClient);
+  }
+
   constructor(
     private readonly importer: CourierSettlementImportService,
     private readonly finalize: CourierSettlementFinalizeService,
@@ -54,8 +73,9 @@ export class CourierSettlementController {
     private readonly reconciliation: CourierSettlementReconciliationService,
     private readonly cost: CourierSettlementCostService,
     private readonly mappings: CourierSettlementMappingService,
-    private readonly prisma: PrismaService,
+    private readonly legacyClient: PrismaService,
     private readonly storage: StorageService,
+    @Optional() @Inject(DATABASE_SERVICE) private readonly pinnedDatabase?: DatabaseService,
   ) {}
 
   // ── Read models ──
@@ -104,7 +124,7 @@ export class CourierSettlementController {
     const page = Math.max(1, Number(rowsPage) || 1);
     const limit = Math.min(500, Math.max(1, Number(rowsLimit) || 250));
     const exceptionLimit = Math.min(1000, Math.max(1, Number(exceptionsLimit) || 200));
-    const invoice = await this.prisma.courierSettlementInvoice.findFirst({
+    const invoice = await this.pinnedClient().courierSettlementInvoice.findFirst({
       where: { id },
       include: {
         rows: {
@@ -176,7 +196,7 @@ export class CourierSettlementController {
     @Param('id') id: string,
     @Res({ passthrough: true }) res: fastify.FastifyReply,
   ) {
-    const invoice = await this.prisma.courierSettlementInvoice.findFirst({
+    const invoice = await this.pinnedClient().courierSettlementInvoice.findFirst({
       where: { id },
       select: { fileStorageId: true, fileOriginalName: true, fileMime: true },
     });
@@ -210,7 +230,7 @@ export class CourierSettlementController {
   @Get('invoices/:id/activity')
   @Permissions('view_courier_settlement')
   activity(@Param('id') id: string) {
-    return this.prisma.courierSettlementActivity.findMany({
+    return this.pinnedClient().courierSettlementActivity.findMany({
       where: { invoiceId: id },
       orderBy: { timestamp: 'asc' },
     });
@@ -225,7 +245,7 @@ export class CourierSettlementController {
   @Get('rows/:rowId')
   @Permissions('view_courier_settlement')
   async getRow(@Param('rowId') rowId: string) {
-    const row = await this.prisma.courierSettlementRow.findFirst({
+    const row = await this.pinnedClient().courierSettlementRow.findFirst({
       where: { id: rowId },
       include: { exceptions: true, adjustments: true },
     });
@@ -338,8 +358,8 @@ export class CourierSettlementController {
         query.credentialSetId === 'legacy' ? null : query.credentialSetId;
     }
     const [total, invoices] = await Promise.all([
-      this.prisma.courierSettlementInvoice.count({ where }),
-      this.prisma.courierSettlementInvoice.findMany({
+      this.pinnedClient().courierSettlementInvoice.count({ where }),
+      this.pinnedClient().courierSettlementInvoice.findMany({
         where,
         orderBy: { createdAt: 'desc' },
         skip: (page - 1) * limit,
@@ -363,7 +383,7 @@ export class CourierSettlementController {
       }),
     ]);
     const matchedGroups = invoices.length
-      ? await this.prisma.courierSettlementRow.groupBy({
+      ? await this.pinnedClient().courierSettlementRow.groupBy({
           by: ['invoiceId'],
           where: {
             invoiceId: { in: invoices.map((i) => i.id) },

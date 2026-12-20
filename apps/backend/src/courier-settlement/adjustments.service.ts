@@ -15,6 +15,10 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  CourierSettlementPinnedDrizzleRepository,
+  CourierSettlementPinnedClient,
+} from './courier-settlement-pinned-drizzle.repository';
 import { CacheService } from '../cache/cache.service';
 import { CourierSettlementAccountingService } from './courier-settlement-accounting.service';
 import { CourierSettlementActivityService } from './activity.service';
@@ -64,8 +68,19 @@ const PRE_FINALIZE_STATES = [
 export class CourierSettlementAdjustmentsService {
   private readonly logger = new Logger(CourierSettlementAdjustmentsService.name);
 
+  private pinnedRepo?: CourierSettlementPinnedDrizzleRepository;
+  private pinnedClient(): any {
+    if (!this.pinnedRepo) {
+      const database =
+        (this as any).pinnedDatabase ?? (this as any).database;
+      if (database)
+        this.pinnedRepo = new CourierSettlementPinnedDrizzleRepository(database);
+    }
+    return CourierSettlementPinnedClient(this.pinnedRepo, this.legacyClient);
+  }
+
   constructor(
-    private readonly prisma: PrismaService,
+    private readonly legacyClient: PrismaService,
     private readonly accounting: CourierSettlementAccountingService,
     private readonly activity: CourierSettlementActivityService,
     private readonly cost: CourierSettlementCostService,
@@ -94,13 +109,13 @@ export class CourierSettlementAdjustmentsService {
         return record;
       }
     }
-    const invoice = await this.prisma.courierSettlementInvoice.findFirst({
+    const invoice = await this.pinnedClient().courierSettlementInvoice.findFirst({
       where: { id: input.invoiceId },
     });
     if (!invoice) throw new NotFoundException('Invoice not found');
 
     const row = input.rowId
-      ? await this.prisma.courierSettlementRow.findFirst({ where: { id: input.rowId } })
+      ? await this.pinnedClient().courierSettlementRow.findFirst({ where: { id: input.rowId } })
       : null;
 
     // Class A never touches money: identification fields are opaque strings
@@ -133,7 +148,7 @@ export class CourierSettlementAdjustmentsService {
     const originalValue = readRawTarget(row, input.field);
     const adjustedValue = String(input.adjustedValue ?? '').trim();
 
-    const record = await this.prisma.courierSettlementAdjustment.create({
+    const record = await this.pinnedClient().courierSettlementAdjustment.create({
       data: {
         invoiceId: input.invoiceId,
         rowId: input.rowId ?? null,
@@ -150,7 +165,7 @@ export class CourierSettlementAdjustmentsService {
     if (row) {
       const normalized = { ...((row.normalized as object) ?? {}) } as Record<string, unknown>;
       normalized[input.field] = adjustedValue;
-      await this.prisma.courierSettlementRow.update({
+      await this.pinnedClient().courierSettlementRow.update({
         where: { id: row.id },
         data: {
           hasAdjustment: true,
@@ -212,7 +227,7 @@ export class CourierSettlementAdjustmentsService {
       journalEntryId = posted.journalEntryId;
     }
 
-    const record = await this.prisma.courierSettlementAdjustment.create({
+    const record = await this.pinnedClient().courierSettlementAdjustment.create({
       data: {
         invoiceId: input.invoiceId,
         rowId: input.rowId ?? null,
@@ -229,7 +244,7 @@ export class CourierSettlementAdjustmentsService {
     });
 
     if (row) {
-      await this.prisma.courierSettlementRow.update({
+      await this.pinnedClient().courierSettlementRow.update({
         where: { id: row.id },
         data: {
           effectiveCharges: adjusted,
@@ -284,7 +299,7 @@ export class CourierSettlementAdjustmentsService {
       actor: input.actor ?? null,
     });
 
-    const record = await this.prisma.courierSettlementAdjustment.create({
+    const record = await this.pinnedClient().courierSettlementAdjustment.create({
       data: {
         invoiceId: input.invoiceId,
         rowId: input.rowId ?? null,
@@ -301,7 +316,7 @@ export class CourierSettlementAdjustmentsService {
     });
 
     if (row) {
-      await this.prisma.courierSettlementRow.update({
+      await this.pinnedClient().courierSettlementRow.update({
         where: { id: row.id },
         data: {
           ...(isNet ? { effectiveNet: adjusted } : {}),
@@ -359,10 +374,10 @@ export class CourierSettlementAdjustmentsService {
 
   /** Recompute invoice counters + invalidate derived caches (§8.3). */
   private async afterCascade(invoiceId: string, actor: string | null | undefined, financial: boolean) {
-    const adjustments = await this.prisma.courierSettlementAdjustment.count({
+    const adjustments = await this.pinnedClient().courierSettlementAdjustment.count({
       where: { invoiceId, reversalOfId: null },
     });
-    const current = await this.prisma.courierSettlementInvoice.findFirst({
+    const current = await this.pinnedClient().courierSettlementInvoice.findFirst({
       where: { id: invoiceId },
       select: { state: true },
     });
@@ -380,8 +395,8 @@ export class CourierSettlementAdjustmentsService {
     // accounting repair path — it must track the correction, or every surface
     // that reads the column shows pre-adjustment figures. Aggregate in the DB
     // (constant queries) instead of loading every row of the invoice.
-    const { totals } = await aggregateInvoiceTotals(this.prisma, invoiceId);
-    await this.prisma.courierSettlementInvoice.update({
+    const { totals } = await aggregateInvoiceTotals(this.pinnedClient(), invoiceId);
+    await this.pinnedClient().courierSettlementInvoice.update({
       where: { id: invoiceId },
       data: {
         effectiveTotals: totals as never,
@@ -424,7 +439,7 @@ export class CourierSettlementAdjustmentsService {
   }
 
   private async threshold(): Promise<number> {
-    const s = await this.prisma.systemSetting.findFirst({
+    const s = await this.pinnedClient().systemSetting.findFirst({
       where: { key: 'courier_settlement_residual_threshold' },
     });
     const v = Number(s?.value);

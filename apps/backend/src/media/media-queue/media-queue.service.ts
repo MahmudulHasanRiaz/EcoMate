@@ -4,6 +4,10 @@ import { Queue } from 'bullmq';
 import { CacheService } from '../../cache/cache.service';
 import { schedulersEnabled } from '../../common/worker-mode';
 import { PrismaService } from '../../prisma/prisma.service';
+import {
+  MediaPinnedDrizzleRepository,
+  MediaPinnedClient,
+} from '../media-pinned-drizzle.repository';
 import { StorageService } from '../../storage/storage.service';
 import { storageKeyFromUrl } from '../../storage/storage-keys';
 import { classifyManifests } from '../media-compute-rs.adapter';
@@ -34,9 +38,20 @@ export class MediaQueueService implements OnModuleInit {
   private readonly logger = new Logger(MediaQueueService.name);
   private readonly queueScansRepo?: MediaQueueDrizzleRepository;
 
+  private pinnedRepo?: MediaPinnedDrizzleRepository;
+  private pinnedClient(): any {
+    if (!this.pinnedRepo) {
+      const database =
+        (this as any).pinnedDatabase ?? (this as any).database;
+      if (database)
+        this.pinnedRepo = new MediaPinnedDrizzleRepository(database);
+    }
+    return MediaPinnedClient(this.pinnedRepo, this.legacyClient);
+  }
+
   constructor(
     @InjectQueue('media') private mediaQueue: Queue,
-    private readonly prisma: PrismaService,
+    private readonly legacyClient: PrismaService,
     private readonly storage: StorageService,
     private readonly cache: CacheService,
     @Optional()
@@ -75,12 +90,12 @@ export class MediaQueueService implements OnModuleInit {
     const maintenance = maintenanceRaw?.mode === 'restore' ? maintenanceRaw : null;
     let durableOwner = true;
     try {
-      const hasControlTable = await this.prisma.rawSystemQuery<{ exists: boolean }>(
+      const hasControlTable = await this.pinnedClient().rawSystemQuery<{ exists: boolean }>(
         `SELECT to_regclass('ecomate_control.backup_restore_operation') IS NOT NULL AS "exists"`,
       );
       let durableRestoring = false;
       if (hasControlTable[0]?.exists === true) {
-        const restoreRows = await this.prisma.rawSystemQuery<{ active: boolean }>(
+        const restoreRows = await this.pinnedClient().rawSystemQuery<{ active: boolean }>(
           `SELECT EXISTS (
             SELECT 1
             FROM "ecomate_control"."backup_restore_operation"
@@ -89,7 +104,7 @@ export class MediaQueueService implements OnModuleInit {
         );
         durableRestoring = restoreRows[0]?.active === true;
       }
-      const sessionRows = await this.prisma.rawSystemQuery<{ active: boolean }>(
+      const sessionRows = await this.pinnedClient().rawSystemQuery<{ active: boolean }>(
         `SELECT EXISTS (
           SELECT 1
           FROM pg_stat_activity
@@ -100,7 +115,7 @@ export class MediaQueueService implements OnModuleInit {
       durableOwner =
         sessionRows[0]?.active === true || durableRestoring ||
         Boolean(
-          await this.prisma.backupJob
+          await this.pinnedClient().backupJob
             .findFirst({
               where: { status: 'restoring' },
               select: { id: true },

@@ -32,6 +32,10 @@ import { schedulersEnabled } from '../common/worker-mode';
 import { MediaQueueService } from '../media/media-queue/media-queue.service';
 import { OpsAlertsService } from '../observability/ops-alerts.service';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  BackupPinnedDrizzleRepository,
+  BackupPinnedClient,
+} from './backup-pinned-drizzle.repository';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
@@ -224,8 +228,19 @@ export class BackupService implements OnModuleInit {
     1000,
   );
 
+  private pinnedRepo?: BackupPinnedDrizzleRepository;
+  private pinnedClient(): any {
+    if (!this.pinnedRepo) {
+      const database =
+        (this as any).pinnedDatabase ?? (this as any).database;
+      if (database)
+        this.pinnedRepo = new BackupPinnedDrizzleRepository(database);
+    }
+    return BackupPinnedClient(this.pinnedRepo, this.legacyClient);
+  }
+
   constructor(
-    private readonly prisma: PrismaService,
+    private readonly legacyClient: PrismaService,
     private readonly storage: StorageService,
     private readonly mediaQueue: MediaQueueService,
     private readonly cache: CacheService,
@@ -244,7 +259,7 @@ export class BackupService implements OnModuleInit {
     @Inject(OpsAlertsService)
     private readonly alerts?: OpsAlertsService,
     // Dual-path Drizzle reads ('backup.reads', packet15-H).
-    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(DATABASE_SERVICE) private readonly pinnedDatabase?: DatabaseService,
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private readonly closureFlags?: ClosureFlagsService,
@@ -252,8 +267,8 @@ export class BackupService implements OnModuleInit {
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
-    this.drizzleReads = database
-      ? new BackupDrizzleRepository(database)
+    this.drizzleReads = this.pinnedDatabase
+      ? new BackupDrizzleRepository(this.pinnedDatabase)
       : undefined;
   }
 
@@ -317,7 +332,7 @@ export class BackupService implements OnModuleInit {
     executionRole: string | null = null,
   ): Promise<void> {
     if (phase === 'preparing') {
-      const inserted = await this.prisma.$executeRaw(
+      const inserted = await this.pinnedClient().$executeRaw(
         Prisma.sql`
           INSERT INTO "ecomate_control"."backup_restore_operation"
             ("operation_id", "phase", "execution_role", "updated_at")
@@ -338,7 +353,7 @@ export class BackupService implements OnModuleInit {
       return;
     }
 
-    const updated = await this.prisma.$executeRaw(
+    const updated = await this.pinnedClient().$executeRaw(
       Prisma.sql`
         UPDATE "ecomate_control"."backup_restore_operation"
         SET
@@ -358,7 +373,7 @@ export class BackupService implements OnModuleInit {
   private async listRestoreControlOperations(): Promise<
     RestoreControlOperation[]
   > {
-    return this.prisma.$queryRaw<RestoreControlOperation[]>(
+    return this.pinnedClient().$queryRaw<RestoreControlOperation[]>(
       Prisma.sql`
         SELECT
           "operation_id" AS "operationId",
@@ -375,7 +390,7 @@ export class BackupService implements OnModuleInit {
   private async getRestoreControlOperation(
     operationId: string,
   ): Promise<RestoreControlOperation | null> {
-    const rows = await this.prisma.$queryRaw<RestoreControlOperation[]>(
+    const rows = await this.pinnedClient().$queryRaw<RestoreControlOperation[]>(
       Prisma.sql`
         SELECT
           "operation_id" AS "operationId",
@@ -392,7 +407,7 @@ export class BackupService implements OnModuleInit {
   }
 
   private async getActiveRestoreControl(
-    client: Prisma.TransactionClient | PrismaService = this.prisma,
+    client: any = this.pinnedClient(),
   ): Promise<{ operationId: string; phase: RestoreControlPhase } | null> {
     // The journal table is created by migration 0003. On a database where
     // that migration has not run yet there cannot be an active restore
@@ -425,7 +440,7 @@ export class BackupService implements OnModuleInit {
   ): Promise<void> {
     const sourceJson = JSON.stringify(sourceSnapshot);
     const catalogJson = JSON.stringify(catalogSnapshots);
-    const updated = await this.prisma.$executeRaw(
+    const updated = await this.pinnedClient().$executeRaw(
       Prisma.sql`
         UPDATE "ecomate_control"."backup_restore_operation"
         SET
@@ -445,7 +460,7 @@ export class BackupService implements OnModuleInit {
   private async clearRestoreControlOperation(
     operationId: string,
   ): Promise<void> {
-    await this.prisma.$executeRaw(
+    await this.pinnedClient().$executeRaw(
       Prisma.sql`
         DELETE FROM "ecomate_control"."backup_restore_operation"
         WHERE "operation_id" = ${operationId}
@@ -557,7 +572,7 @@ export class BackupService implements OnModuleInit {
     let inFlight: Promise<unknown> = Promise.resolve();
     const timer = setInterval(() => {
       if (!active) return;
-      inFlight = this.prisma.backupJob
+      inFlight = this.pinnedClient().backupJob
         .updateMany({
           where: { id: backupId, status: { in: statuses } },
           data: { updatedAt: new Date() },
@@ -579,7 +594,7 @@ export class BackupService implements OnModuleInit {
   private async createBackupJob(
     scope: 'db_only' | 'db_files',
     type: 'manual' | 'scheduled' | 'safety',
-    client: Prisma.TransactionClient | PrismaService = this.prisma,
+    client: any = this.pinnedClient(),
   ) {
     return client.backupJob.create({
       data: { type, scope, status: 'pending' },
@@ -617,7 +632,7 @@ export class BackupService implements OnModuleInit {
         },
       );
     } catch (error) {
-      await this.prisma.backupJob
+      await this.pinnedClient().backupJob
         .update({
           where: { id: record.id },
           data: {
@@ -641,7 +656,7 @@ export class BackupService implements OnModuleInit {
     action: (tx: Prisma.TransactionClient) => Promise<T>,
     timeoutMs = 30_000,
   ): Promise<T> {
-    return this.prisma.$transaction(
+    return this.pinnedClient().$transaction(
       async (tx) => {
         await tx.$executeRawUnsafe(
           `SELECT pg_advisory_xact_lock(${BACKUP_LIFECYCLE_ADVISORY_LOCK.toString()})`,
@@ -760,7 +775,7 @@ export class BackupService implements OnModuleInit {
   }
 
   private async runQueuedRestoreOwned(data: QueuedRestoreData): Promise<void> {
-    const current = await this.prisma.backupJob.findFirst({
+    const current = await this.pinnedClient().backupJob.findFirst({
       where: { id: data.backupId },
       select: { status: true, errorMessage: true },
     });
@@ -797,7 +812,7 @@ export class BackupService implements OnModuleInit {
   private async migrateLegacyBackupOwned(
     data: LegacyBackupMigrationData,
   ): Promise<void> {
-    const record = await this.prisma.backupJob.findFirst({
+    const record = await this.pinnedClient().backupJob.findFirst({
       where: { id: data.backupId },
     });
     if (!record) return;
@@ -806,7 +821,7 @@ export class BackupService implements OnModuleInit {
     // failing only while deleting the old public object.
     if (!record.fileKey?.startsWith('backups/')) {
       await this.deleteLegacyArtifactEverywhere(data.legacyKey);
-      await this.prisma.backupJob.update({
+      await this.pinnedClient().backupJob.update({
         where: { id: record.id },
         data: { errorMessage: null },
       });
@@ -890,7 +905,7 @@ export class BackupService implements OnModuleInit {
           : new Error(`Legacy backup artifact ${data.legacyKey} was not found`);
       }
 
-      await this.prisma.backupJob.update({
+      await this.pinnedClient().backupJob.update({
         where: { id: record.id },
         data: {
           status: 'completed',
@@ -901,10 +916,10 @@ export class BackupService implements OnModuleInit {
       });
       await this.deleteLegacyArtifactEverywhere(data.legacyKey);
     } catch (error) {
-      const current = await this.prisma.backupJob
+      const current = await this.pinnedClient().backupJob
         .findFirst({ where: { id: record.id } })
         .catch(() => null);
-      await this.prisma.backupJob
+      await this.pinnedClient().backupJob
         .update({
           where: { id: record.id },
           data: {
@@ -955,7 +970,7 @@ export class BackupService implements OnModuleInit {
     backupId: string,
     options: { allowDuringRestore?: boolean } = {},
   ): Promise<void> {
-    const record = await this.prisma.backupJob.findFirst({
+    const record = await this.pinnedClient().backupJob.findFirst({
       where: { id: backupId },
     });
     if (!record) throw new Error(`BackupJob ${backupId} not found`);
@@ -1134,7 +1149,7 @@ export class BackupService implements OnModuleInit {
       // Reserve the deterministic object key in the catalog before publishing
       // bytes. A crash or ambiguous storage response then leaves a visible,
       // deletable failed record instead of an orphaned multi-gigabyte object.
-      await this.prisma.backupJob.update({
+      await this.pinnedClient().backupJob.update({
         where: { id: backupId },
         data: {
           // Keep the lifecycle reservation until maintenance and the media
@@ -1159,7 +1174,7 @@ export class BackupService implements OnModuleInit {
       const message = safeErrorMessage(error);
       this.logger.error(`Backup ${backupId} failed: ${message}`);
       if (publishedStorageKey) {
-        const current = await this.prisma.backupJob
+        const current = await this.pinnedClient().backupJob
           .findFirst({
             where: { id: backupId },
             select: { fileKey: true },
@@ -1197,7 +1212,7 @@ export class BackupService implements OnModuleInit {
     }
 
     if (pipelineFailure) {
-      await this.prisma.backupJob
+      await this.pinnedClient().backupJob
         .update({
           where: { id: backupId },
           data: {
@@ -1221,7 +1236,7 @@ export class BackupService implements OnModuleInit {
       throw pipelineFailure;
     }
 
-    await this.prisma.backupJob.update({
+    await this.pinnedClient().backupJob.update({
       where: { id: backupId },
       data: {
         status: 'completed',
@@ -1374,7 +1389,7 @@ export class BackupService implements OnModuleInit {
       throw new InternalServerErrorException('DATABASE_URL not configured');
     }
 
-    const estimatedRows = await this.prisma.$queryRaw<
+    const estimatedRows = await this.pinnedClient().$queryRaw<
       Array<{ bytes: string }>
     >(
       Prisma.sql`
@@ -1536,7 +1551,7 @@ export class BackupService implements OnModuleInit {
     const safetyLimit = positiveInteger(values[5] || undefined, 2);
 
     let deleted = 0;
-    const all = await this.prisma.backupJob.findMany({
+    const all = await this.pinnedClient().backupJob.findMany({
       where: { status: 'completed', locked: false, type: 'scheduled' },
       orderBy: { completedAt: 'desc' },
     });
@@ -1570,11 +1585,11 @@ export class BackupService implements OnModuleInit {
       }
     }
 
-    const remaining = await this.prisma.backupJob.count({
+    const remaining = await this.pinnedClient().backupJob.count({
       where: { status: 'completed', locked: false, type: 'scheduled' },
     });
     if (remaining > maxTotal) {
-      const excess = await this.prisma.backupJob.findMany({
+      const excess = await this.pinnedClient().backupJob.findMany({
         where: { status: 'completed', locked: false, type: 'scheduled' },
         orderBy: { completedAt: 'asc' },
         take: remaining - maxTotal,
@@ -1584,7 +1599,7 @@ export class BackupService implements OnModuleInit {
       }
     }
 
-    const safetyBackups = await this.prisma.backupJob.findMany({
+    const safetyBackups = await this.pinnedClient().backupJob.findMany({
       where: { status: 'completed', locked: false, type: 'safety' },
       orderBy: { completedAt: 'desc' },
     });
@@ -1643,7 +1658,7 @@ export class BackupService implements OnModuleInit {
       });
       return true;
     } catch (error) {
-      await this.prisma.backupJob
+      await this.pinnedClient().backupJob
         .updateMany({
           where: { id, status: 'deleting' },
           data: {
@@ -1912,7 +1927,7 @@ export class BackupService implements OnModuleInit {
   }
 
   private async ensureRestoreCanStart(
-    client: Prisma.TransactionClient | PrismaService = this.prisma,
+    client: any = this.pinnedClient(),
   ): Promise<void> {
     const [durableRestore, activeRestore, activeBackup] = await Promise.all([
       this.getActiveRestoreControl(client),
@@ -2067,7 +2082,7 @@ export class BackupService implements OnModuleInit {
       stopHeartbeat = this.startLifecycleHeartbeat(job.id, ['running']);
 
       const storageKey = this.storage.createBackupKey(job.id, safeFilename);
-      await this.prisma.backupJob.update({
+      await this.pinnedClient().backupJob.update({
         where: { id: job.id },
         data: { fileKey: storageKey },
       });
@@ -2076,7 +2091,7 @@ export class BackupService implements OnModuleInit {
         createReadStream(managedPath),
         'application/gzip',
       );
-      await this.prisma.backupJob.update({
+      await this.pinnedClient().backupJob.update({
         where: { id: job.id },
         data: {
           status: 'completed',
@@ -2088,7 +2103,7 @@ export class BackupService implements OnModuleInit {
       return { id: job.id };
     } catch (error) {
       if (job) {
-        await this.prisma.backupJob
+        await this.pinnedClient().backupJob
           .update({
             where: { id: job.id },
             data: {
@@ -2433,7 +2448,7 @@ export class BackupService implements OnModuleInit {
 
     const safety = await this.createBackupJob('db_files', 'safety');
     await this.runBackupPipeline(safety.id, { allowDuringRestore: true });
-    return this.prisma.backupJob.findFirst({ where: { id: safety.id } });
+    return this.pinnedClient().backupJob.findFirst({ where: { id: safety.id } });
   }
 
   private async runRestorePipeline(
@@ -2456,7 +2471,7 @@ export class BackupService implements OnModuleInit {
     let postRestoreReady = false;
     const sourceSnapshot =
       options.sourceSnapshot ||
-      (await this.prisma.backupJob.findFirst({ where: { id: backupId } }));
+      (await this.pinnedClient().backupJob.findFirst({ where: { id: backupId } }));
     if (!sourceSnapshot) throw new Error('Restore source record not found');
 
     try {
@@ -2479,7 +2494,7 @@ export class BackupService implements OnModuleInit {
       // Restoring an older SQL dump also restores its old BackupJob table.
       // Preserve every still-downloadable current backup so newer objects do
       // not become invisible/orphaned after a successful historical restore.
-      catalogSnapshots = await this.prisma.backupJob.findMany({
+      catalogSnapshots = await this.pinnedClient().backupJob.findMany({
         where: { status: 'completed', fileKey: { not: null } },
       });
       await this.setRestoreControlSnapshots(
@@ -2708,7 +2723,7 @@ export class BackupService implements OnModuleInit {
       // The archive deliberately excludes backup artifacts themselves.
       // Completed rows that exist only inside the historical dump would be
       // ghost download links on a new installation.
-      await this.prisma.backupJob.deleteMany({
+      await this.pinnedClient().backupJob.deleteMany({
         where: {
           status: 'completed',
           fileKey: { not: null },
@@ -3374,7 +3389,7 @@ export class BackupService implements OnModuleInit {
     overrides: { status: string; errorMessage: string | null },
   ): Promise<void> {
     const data = this.snapshotData(snapshot, overrides);
-    await this.prisma.backupJob.upsert({
+    await this.pinnedClient().backupJob.upsert({
       where: { id: snapshot.id },
       create: {
         id: snapshot.id,
@@ -3401,7 +3416,7 @@ export class BackupService implements OnModuleInit {
       String(source.id),
       ...catalog.map((snapshot) => String(snapshot.id)),
     ]);
-    await this.prisma.backupJob.deleteMany({
+    await this.pinnedClient().backupJob.deleteMany({
       where: {
         status: 'completed',
         fileKey: { not: null },
@@ -3552,7 +3567,7 @@ export class BackupService implements OnModuleInit {
     const restoreCacheVersion = new Date();
 
     while (true) {
-      const batch = await this.prisma.media.findMany({
+      const batch = await this.pinnedClient().media.findMany({
         where: { mimeType: { startsWith: 'image/' } },
         ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
         orderBy: { id: 'asc' },
@@ -3615,7 +3630,7 @@ export class BackupService implements OnModuleInit {
 
         if (originalError) {
           missing += 1;
-          await this.prisma.media.update({
+          await this.pinnedClient().media.update({
             where: { id: media.id },
             data: {
               processingStatus: 'FAILED',
@@ -3702,7 +3717,7 @@ export class BackupService implements OnModuleInit {
         }
 
         if (derivativesMissing) {
-          await this.prisma.media.update({
+          await this.pinnedClient().media.update({
             where: { id: media.id },
             data: {
               processingStatus: 'UPLOADED',
@@ -3725,7 +3740,7 @@ export class BackupService implements OnModuleInit {
       if (localMediaIds.length > 0) {
         // Every restored local URL gets a fresh cache version, including media
         // whose derivatives were present and healthy in the archive.
-        await this.prisma.media.updateMany({
+        await this.pinnedClient().media.updateMany({
           where: { id: { in: localMediaIds } },
           data: { updatedAt: restoreCacheVersion },
         });
@@ -3782,7 +3797,7 @@ export class BackupService implements OnModuleInit {
   }
 
   async getSetting(key: string, defaultValue?: string): Promise<string | null> {
-    const row = await this.prisma.systemSetting.findFirst({ where: { key } });
+    const row = await this.pinnedClient().systemSetting.findFirst({ where: { key } });
     return row?.value ?? defaultValue ?? null;
   }
 
@@ -3797,7 +3812,7 @@ export class BackupService implements OnModuleInit {
   }
 
   async getSettings(): Promise<Record<string, string>> {
-    const rows = await this.prisma.systemSetting.findMany({
+    const rows = await this.pinnedClient().systemSetting.findMany({
       where: { key: { startsWith: 'backup_' } },
     });
     return Object.fromEntries(rows.map((row) => [row.key, row.value]));
@@ -3844,7 +3859,7 @@ export class BackupService implements OnModuleInit {
 
     for (const [key, value] of Object.entries(normalizedBody)) {
       if (!key.startsWith('backup_')) continue;
-      await this.prisma.systemSetting.upsert({
+      await this.pinnedClient().systemSetting.upsert({
         where: { tenantId_key: tenantCompound({  key  }) },
         create: { key, value: String(value) },
         update: { value: String(value) },
@@ -3958,7 +3973,7 @@ export class BackupService implements OnModuleInit {
       Date.now() -
         positiveInteger(process.env.BACKUP_ORPHAN_GRACE_MS, 5 * 60 * 1000),
     );
-    const active = await this.prisma.backupJob.findMany({
+    const active = await this.pinnedClient().backupJob.findMany({
       where: {
         status: { in: ['pending', 'running', 'restoring'] },
         updatedAt: { lt: orphanCutoff },
@@ -4005,7 +4020,7 @@ export class BackupService implements OnModuleInit {
       });
     }
 
-    const staleDeletions = await this.prisma.backupJob.findMany({
+    const staleDeletions = await this.pinnedClient().backupJob.findMany({
       where: { status: 'deleting', updatedAt: { lt: orphanCutoff } },
       select: { id: true },
     });
@@ -4020,7 +4035,7 @@ export class BackupService implements OnModuleInit {
     const uploadRoot = join(process.cwd(), 'uploads');
     let controlOperations: RestoreControlOperation[] = [];
     try {
-      const hasTable = await this.prisma.rawQuery<{ exists: boolean }>(
+      const hasTable = await this.pinnedClient().rawQuery<{ exists: boolean }>(
         `SELECT to_regclass('ecomate_control.backup_restore_operation') IS NOT NULL AS "exists"`,
       );
       if (hasTable[0]?.exists === true) {
@@ -4134,7 +4149,7 @@ export class BackupService implements OnModuleInit {
   }
 
   private async enqueueLegacyBackupMigrations(): Promise<void> {
-    const legacyBackups = await this.prisma.backupJob.findMany({
+    const legacyBackups = await this.pinnedClient().backupJob.findMany({
       where: {
         fileKey: { startsWith: 'backups/' },
         status: { in: ['completed', 'failed'] },

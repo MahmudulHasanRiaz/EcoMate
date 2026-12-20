@@ -23,6 +23,10 @@ import {
 } from './import-owning-drizzle.repository';
 import { CentralAuthClient } from '../auth/central-auth.client';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  ImportPinnedDrizzleRepository,
+  ImportPinnedClient,
+} from './import-pinned-drizzle.repository';
 import { CustomersService } from '../customers/customers.service';
 import { normalizePhone } from '../common/utils/phone-utils';
 import { randomUUID } from 'node:crypto';
@@ -61,8 +65,19 @@ export class OrderImportService {
   private readonly drizzleReads?: ImportDrizzleRepository;
   private readonly drizzleOwning?: ImportOwningDrizzleRepository;
 
+  private pinnedRepo?: ImportPinnedDrizzleRepository;
+  private pinnedClient(): any {
+    if (!this.pinnedRepo) {
+      const database =
+        (this as any).pinnedDatabase ?? (this as any).database;
+      if (database)
+        this.pinnedRepo = new ImportPinnedDrizzleRepository(database);
+    }
+    return ImportPinnedClient(this.pinnedRepo, this.legacyClient);
+  }
+
   constructor(
-    private readonly prisma: PrismaService,
+    private readonly legacyClient: PrismaService,
     private readonly customersService: CustomersService,
     // Identity collapse (2026-12-07): customers are profiles with NO
     // org membership — the phone lookup excludes members.
@@ -73,7 +88,7 @@ export class OrderImportService {
     // (fail-to-Prisma). ImportModule imports both modules;
     // construction never connects (lazy pool). See
     // import-drizzle.repository.ts for scope.
-    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(DATABASE_SERVICE) private readonly pinnedDatabase?: DatabaseService,
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private readonly flags?: ClosureFlagsService,
@@ -84,11 +99,11 @@ export class OrderImportService {
     @Inject(SHADOW_COMPARE)
     private readonly shadow?: ShadowCompareService,
   ) {
-    this.drizzleReads = database
-      ? new ImportDrizzleRepository(database)
+    this.drizzleReads = this.pinnedDatabase
+      ? new ImportDrizzleRepository(this.pinnedDatabase)
       : undefined;
-    this.drizzleOwning = database
-      ? new ImportOwningDrizzleRepository(database)
+    this.drizzleOwning = this.pinnedDatabase
+      ? new ImportOwningDrizzleRepository(this.pinnedDatabase)
       : undefined;
   }
 
@@ -255,7 +270,7 @@ export class OrderImportService {
       preloaded
         ? preloaded.dbProducts
         : skuList.length > 0 || nameList.length > 0
-          ? this.prisma.product.findMany({
+          ? this.pinnedClient().product.findMany({
               where: {
                 OR: [
                   skuList.length > 0
@@ -272,7 +287,7 @@ export class OrderImportService {
       preloaded
         ? preloaded.dbVariants
         : skuList.length > 0
-          ? this.prisma.productVariant.findMany({
+          ? this.pinnedClient().productVariant.findMany({
               where: {
                 sku: { in: skuList, mode: 'insensitive' },
               },
@@ -282,7 +297,7 @@ export class OrderImportService {
       preloaded
         ? preloaded.dbCustomers
         : phoneList.length > 0
-          ? this.prisma.userProfile.findMany({
+          ? this.pinnedClient().userProfile.findMany({
               where: { phoneNumber: { in: phoneList } },
               select: { id: true, phoneNumber: true, betterAuthUserId: true },
             })
@@ -392,7 +407,7 @@ export class OrderImportService {
       ? (await owning.repository.orderExists(owning.tenantId, displayId))
         ? { id: 'existing' }
         : null
-      : await this.prisma.order.findFirst({
+      : await this.pinnedClient().order.findFirst({
           where: { displayId },
           select: { id: true },
         });
@@ -587,7 +602,7 @@ export class OrderImportService {
         return;
       }
     } else {
-      await this.prisma.$transaction(async (tx) => {
+      await this.pinnedClient().$transaction(async (tx) => {
         const order = await tx.order.create({
           data: {
             displayId,

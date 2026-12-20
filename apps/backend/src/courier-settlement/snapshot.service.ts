@@ -69,7 +69,7 @@ export function computeInvoiceTotals(
  * filtered aggregates rather than a plain column sum.
  */
 export async function aggregateInvoiceTotals(
-  prisma: PrismaService,
+  prisma: any,
   invoiceId: string,
 ): Promise<{ totals: InvoiceTotals; currentRows: number; supersededRows: number }> {
   const base = { invoiceId, rowClass: 'DATA' as const, supersededByRowId: null };

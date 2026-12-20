@@ -5,8 +5,14 @@
 // between the cash-payment sum and Order.total is surfaced as a flag; the
 // caller turns it into the YELLOW `EXPECTED_COD_DIVERGENCE` exception.
 
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  CourierSettlementPinnedDrizzleRepository,
+  CourierSettlementPinnedClient,
+} from './courier-settlement-pinned-drizzle.repository';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
 import {
   expectedCod,
   type ExpectedCodResult,
@@ -17,10 +23,24 @@ export type { ExpectedCodResult } from './economics';
 
 @Injectable()
 export class ExpectedCodResolver {
-  constructor(private readonly prisma: PrismaService) {}
+  private pinnedRepo?: CourierSettlementPinnedDrizzleRepository;
+  private pinnedClient(): any {
+    if (!this.pinnedRepo) {
+      const database =
+        (this as any).pinnedDatabase ?? (this as any).database;
+      if (database)
+        this.pinnedRepo = new CourierSettlementPinnedDrizzleRepository(database);
+    }
+    return CourierSettlementPinnedClient(this.pinnedRepo, this.legacyClient);
+  }
+
+  constructor(
+    private readonly legacyClient: PrismaService,
+    @Optional() @Inject(DATABASE_SERVICE) private readonly pinnedDatabase?: DatabaseService,
+  ) {}
 
   async resolveForOrder(orderId: string): Promise<ExpectedCodResult | null> {
-    const order = await this.prisma.order.findFirst({
+    const order = await this.pinnedClient().order.findFirst({
       where: { id: orderId },
       select: {
         paymentOptionType: true,

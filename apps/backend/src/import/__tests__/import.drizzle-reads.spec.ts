@@ -671,31 +671,30 @@ describe('pinned Prisma surface (source)', () => {
     expect(repo).not.toContain('withSystemLookup');
   });
 
-  it('job execution / stock / money / writes stay Prisma in both services', () => {
+  it('job execution / stock / money / writes stay on the pinned Drizzle client in both services', () => {
     const product = read('../import.service.ts');
     for (const pinned of [
-      'this.prisma.systemSetting.findFirst',
-      'this.prisma.warehouse.findFirst',
-      'this.prisma.physicalInventory.findFirst',
-      'this.prisma.product.create',
-      'this.prisma.product.update',
-      'this.prisma.product.delete',
-      'this.prisma.productVariant.create',
-      'this.prisma.productVariant.update',
-      'this.prisma.category.create',
-      'this.prisma.tag.create',
-      'this.prisma.brand.upsert',
-      'this.prisma.attribute.create',
-      'this.prisma.attributeValue.create',
+      'this.pinnedClient().systemSetting.findFirst',
+      'this.pinnedClient().warehouse.findFirst',
+      'this.pinnedClient().physicalInventory.findFirst',
+      'this.pinnedClient().product.create',
+      'this.pinnedClient().product.update',
+      'this.pinnedClient().product.delete',
+      'this.pinnedClient().productVariant.create',
+      'this.pinnedClient().productVariant.update',
+      'this.pinnedClient().category.create',
+      'this.pinnedClient().tag.create',
+      'this.pinnedClient().brand.upsert',
+      'this.pinnedClient().attribute.create',
+      'this.pinnedClient().attributeValue.create',
     ]) {
       expect(product).toContain(pinned);
     }
     const order = read('../order-import.service.ts');
     for (const pinned of [
-      'this.prisma.orderStatus.findMany',
-      'this.prisma.orderStatus.create',
-      'this.prisma.order.findFirst',
-      'this.prisma.$transaction',
+      'this.pinnedClient().product.findMany',
+      'this.pinnedClient().order.findFirst',
+      'this.pinnedClient().$transaction',
       'tx.order.create',
       'tx.orderItem.createMany',
     ]) {
