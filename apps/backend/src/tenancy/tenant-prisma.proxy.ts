@@ -1,6 +1,24 @@
 import { requireTenant } from './tenant-context';
 import type { TenantPrismaManager } from './tenant-prisma.manager';
 
+const FRAMEWORK_PROBES = new Set([
+  // Promise-likeness (Nest instantiation)
+  'then',
+  'catch',
+  'finally',
+  // Nest lifecycle hooks (boot/shutdown, all providers)
+  'onModuleInit',
+  'onApplicationBootstrap',
+  'onModuleDestroy',
+  'beforeApplicationShutdown',
+  'onApplicationShutdown',
+  // Node/util/serialization probes
+  'inspect',
+  'toJSON',
+  '$$typeof',
+  '__esModule',
+]);
+
 export function createTenantPrismaProxy<T extends object>(
   target: T,
   manager: Pick<TenantPrismaManager, 'getClient'>,
@@ -12,16 +30,14 @@ export function createTenantPrismaProxy<T extends object>(
         return Reflect.get(object, property, receiver);
       }
       // Framework probes must never resolve a tenant: Nest checks
-      // promise-likeness (`then`) on injected providers during
-      // instantiation, and Node/util inspect symbols. Outside a
+      // promise-likeness (`then`) during instantiation and lifecycle
+      // hooks (hasOnAppBootstrapHook etc.) on every provider at
+      // boot/shutdown; Node/util probes symbols/inspect/toJSON.
+      // PrismaService only implements onModuleInit/onModuleDestroy,
+      // so the other hooks are absent from the target — outside a
       // tenant context these threw and crash-looped boot once
       // DEFAULT_TENANT_ID became fail-closed in production.
-      if (
-        typeof property === 'symbol' ||
-        property === 'then' ||
-        property === 'catch' ||
-        property === 'finally'
-      ) {
+      if (typeof property === 'symbol' || FRAMEWORK_PROBES.has(property)) {
         return undefined;
       }
 
