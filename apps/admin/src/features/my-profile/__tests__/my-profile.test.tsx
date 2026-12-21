@@ -18,6 +18,10 @@ vi.mock('@/components/layout/header', () => ({
   Header: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
 }))
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+// Header placement is desktop-only (mobile instance lives in the sidebar);
+// pin desktop so the header widget renders in the test viewport.
+vi.mock('@/hooks/use-mobile', () => ({ useIsMobile: () => false }))
+
 
 const mockGet = vi.hoisted(() => vi.fn())
 const mockPost = vi.hoisted(() => vi.fn())

@@ -37,7 +37,7 @@ const mockAuthState = vi.hoisted(() => ({
     id: 'u1',
     email: 'admin@test.com',
     role: 'admin',
-    permissions: [] as string[],
+    permissions: ['view_billing', 'manage_billing'] as string[],
   },
 }))
 
@@ -296,6 +296,7 @@ describe('SubscriptionSettings', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockAuthState.user.role = 'admin'
+    mockAuthState.user.permissions = ['view_billing', 'manage_billing']
     mockData = {}
     mockApi()
     postMock.mockResolvedValue({ data: planRequest({ status: 'PENDING' }) })
@@ -740,6 +741,8 @@ describe('SubscriptionSettings', () => {
   describe('role gating', () => {
     beforeEach(() => {
       mockAuthState.user.role = 'employee'
+      // Granted view_billing only: hub visible, actions gated.
+      mockAuthState.user.permissions = ['view_billing']
     })
 
     it('employee sees the overview and invoice list but no action forms', async () => {
