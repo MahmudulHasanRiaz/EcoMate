@@ -35,6 +35,7 @@ import { PurgeCacheDialogs } from "@/features/cache-purge/components/purge-all-c
 import { usePwaInstall } from "@/lib/pwa";
 import { toast } from "sonner";
 import { useMyHrProfileQuery } from "@/features/hr-attendance/hooks";
+import { gravatarUrl } from "@/lib/gravatar";
 
 const THEME_OPTIONS = [
   { value: "system", label: "System", icon: Monitor },
@@ -75,7 +76,10 @@ export function HeaderUserMenu() {
     .find((n) => !!n);
   const displayName = fullName || email.split("@")[0] || "Account";
   const initials = displayName.slice(0, 2).toUpperCase();
-  const avatarImage = employee?.betterAuthUser?.image || undefined;
+  // Custom photo first, Gravatar second (d=404 -> Radix shows initials),
+  // initials last — same chain as the console avatar.
+  const avatarImage =
+    employee?.betterAuthUser?.image || gravatarUrl(email) || undefined;
   const roleLabel = String(role).replace(/_/g, " ");
   const subtitle = employee
     ? employee.designation?.name || roleLabel
@@ -102,9 +106,9 @@ export function HeaderUserMenu() {
             variant="ghost"
             aria-label="Account menu"
             title={displayName}
-            className="h-9 shrink-0 gap-1.5 rounded-md px-1 hover:bg-accent data-[state=open]:bg-accent sm:px-1.5"
+            className="h-8 shrink-0 gap-1.5 rounded-md px-1 hover:bg-accent data-[state=open]:bg-accent sm:px-1.5"
           >
-            <Avatar className="size-7 shrink-0 rounded-md border border-border/70">
+            <Avatar className="size-6 shrink-0 rounded-md border border-border/70">
               {avatarImage && (
                 <AvatarImage src={avatarImage} alt={displayName} />
               )}
@@ -116,7 +120,7 @@ export function HeaderUserMenu() {
                 "Features Test Store" mid-word at 1412px); the flexible
                 header middle/search shrinks instead. Mobile stays
                 avatar-only, title/aria carry the full name. */}
-            <span className="hidden max-w-44 truncate text-[13px] font-medium text-ink md:block lg:max-w-60 xl:max-w-72">
+            <span className="hidden max-w-32 truncate text-[13px] font-medium text-ink md:block lg:max-w-44">
               {displayName}
             </span>
             <ChevronDown

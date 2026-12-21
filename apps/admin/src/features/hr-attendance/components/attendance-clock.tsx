@@ -138,21 +138,21 @@ function ClockBody() {
           aria-label={`Attendance: ${STATE_LABEL[state]}`}
           title={`Attendance: ${STATE_LABEL[state]}`}
           className={cn(
-            'group inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-xs min-[420px]:gap-2 min-[420px]:px-2',
+            'group inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md px-1 text-xs sm:gap-2 sm:px-1.5',
             'border border-transparent transition-all duration-150',
             'hover:bg-accent/80 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
           )}
         >
-          <div className='hidden items-center gap-1 text-[11px] font-medium tabular-nums text-muted-foreground transition-colors group-hover:text-foreground min-[420px]:flex'>
+          <div className='hidden items-center gap-1 text-[11px] font-medium tabular-nums text-muted-foreground transition-colors group-hover:text-foreground sm:flex'>
             <Clock className='size-3 shrink-0 text-muted-foreground/70' />
             <span>{clock}</span>
           </div>
 
-          <span className='hidden h-3 w-px bg-border/60 min-[420px]:block' />
+          <span className='hidden h-3 w-px bg-border/60 sm:block' />
 
           <span
             className={cn(
-              'inline-flex items-center gap-1.5 rounded-full px-1.5 py-0.5 text-[11px] font-semibold border transition-colors shadow-2xs min-[360px]:px-2',
+              'inline-flex items-center gap-1.5 rounded-full px-1.5 py-0.5 text-[11px] font-semibold border transition-colors shadow-2xs',
               STATE_TONE[state]
             )}
           >
@@ -169,7 +169,7 @@ function ClockBody() {
             ) : (
               <span className={cn('size-1.5 rounded-full', STATE_DOT[state])} />
             )}
-            <span className='hidden min-[360px]:inline'>{STATE_LABEL[state]}</span>
+            <span className='hidden min-[480px]:inline'>{STATE_LABEL[state]}</span>
           </span>
         </button>
       </PopoverTrigger>
