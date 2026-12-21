@@ -1072,7 +1072,7 @@ export function AddOnsPage() {
                   : attaching.interval === 'CUSTOM'
                     ? `/${attaching.intervalDays ?? 30}d`
                     : '/mo'}
-              {attaching.price === 0 ? ' — no invoice will be created.' : ''}
+              {Number(attaching.price) === 0 ? ' — no invoice will be created.' : ''}
             </p>
             <div className="inline-form">
               <label>
@@ -1122,7 +1122,7 @@ export function AddOnsPage() {
                 >
                   <option value="immediate">
                     Immediately
-                    {attaching.price > 0 ? ' (prorated invoice)' : ''}
+                    {Number(attaching.price) > 0 ? ' (prorated invoice)' : ''}
                   </option>
                   <option value="next_period">Next period (no invoice)</option>
                 </select>
