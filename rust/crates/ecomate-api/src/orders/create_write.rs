@@ -1,0 +1,566 @@
+//! Order-create write legs 7-27 (shipping, coupon/manual discount,
+//! counter mint, order/items insert, lead supersede/convert,
+//! partial payment, coupon usage, managed-stock reserve, telemetry,
+//! SKU freeze). Auto-discount evaluate (leg 8/9 leaf), attribution
+//! snapshot (leg 14), physical allocation + tracking (legs 23/28/29)
+//! remaining — see ORDERS-COVERAGE.md.
+
+use std::collections::HashMap;
+use std::str::FromStr;
+
+use ecomate_core::error::HttpError;
+use ecomate_domain::orders::{
+    CouponType, dhaka_date_str, display_id, effective_discount, normalize_phone, payment_status,
+    round_money, split_name,
+};
+use rust_decimal::Decimal;
+use serde_json::{Value, json};
+use sqlx::{PgConnection, Row};
+use uuid::Uuid;
+
+use super::create::{OrderActor, Prepared};
+use super::create_leads;
+use super::create_pricing;
+use super::create_repo as repo;
+use super::create_response;
+use super::create_stock;
+use super::create_tx::Line;
+
+pub(super) fn bad(m: impl Into<String>) -> HttpError {
+    HttpError::bad_request(m)
+}
+pub(super) fn dec_str(s: &str) -> Result<Decimal, HttpError> {
+    Decimal::from_str(s).map_err(|_| HttpError::internal())
+}
+pub(super) fn persist(v: Decimal) -> String {
+    round_money(v).to_string()
+}
+pub(super) const NOW: &str = "(now() AT TIME ZONE 'UTC')";
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn write_order(
+    conn: &mut PgConnection,
+    tid: &str,
+    prep: &Prepared,
+    actor: &OrderActor,
+    client_ip: &str,
+    user_agent: &str,
+    lines: &[Line],
+    subtotal: Decimal,
+    product_map: &HashMap<String, repo::ProductRow>,
+    combo_map: &HashMap<String, repo::ComboRow>,
+) -> Result<Value, HttpError> {
+    let dto = &prep.dto;
+    let (shipping, shipping_overridden) =
+        create_pricing::resolve_shipping(&mut *conn, tid, prep, subtotal).await?;
+    // Legs 8/9: auto-discount evaluate leaf remaining (auto = 0).
+    let auto_discount = Decimal::ZERO;
+    let discount_base = (subtotal - auto_discount).max(Decimal::ZERO);
+    // Legs 10-12: coupon FOR UPDATE or staff manual discount.
+    let mut eff_discount = Decimal::ZERO;
+    let mut eff_type = "flat".to_string();
+    let mut eff_monetary = Decimal::ZERO;
+    let mut coupon_id: Option<String> = None;
+    if let Some(code) = &dto.coupon_code {
+        let row = repo::coupon_for_update(&mut *conn, tid, code)
+            .await?
+            .ok_or_else(|| bad("Coupon not found"))?;
+        if !row.get::<bool, _>("isActive") {
+            return Err(bad("Coupon is no longer active"));
+        }
+        let max_uses: Option<i64> = row.try_get("maxUses").ok().flatten();
+        let used: i64 = row.get("usedCount");
+        if let Some(m) = max_uses
+            && used >= m
+        {
+            return Err(bad("Coupon usage limit reached"));
+        }
+        if row.get::<bool, _>("expired") {
+            return Err(bad("Coupon has expired"));
+        }
+        if row.get::<bool, _>("not_started") {
+            return Err(bad("Coupon is not yet active"));
+        }
+        let min_order: Option<String> = row.try_get("minOrderValue").ok().flatten();
+        if let Some(min) = &min_order
+            && subtotal < dec_str(min)?
+        {
+            return Err(bad(format!(
+                "Minimum order value of {min} required for this coupon"
+            )));
+        }
+        let customer_key = dto.customer_id.clone().or_else(|| {
+            dto.guest_phone
+                .as_deref()
+                .and_then(normalize_phone)
+                .map(|n| format!("guest:{n}"))
+        });
+        let cid: String = row.get("id");
+        let max_per: Option<i64> = row.try_get("maxUsesPerCustomer").ok().flatten();
+        if let (Some(key), Some(m)) = (&customer_key, max_per) {
+            let n: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM \"CouponUsage\" cu WHERE cu.tenant_id = $1 \
+                 AND cu.\"couponId\" = $2 AND cu.\"userId\" = $3",
+            )
+            .bind(tid)
+            .bind(&cid)
+            .bind(key)
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(|_| HttpError::internal())?;
+            if n >= m {
+                return Err(bad("Per-customer usage limit reached for this coupon"));
+            }
+        }
+        let raw = dec_str(&row.get::<String, _>("value"))?;
+        let kind = if row.get::<String, _>("type") == "percentage" {
+            CouponType::Percentage
+        } else {
+            CouponType::Flat
+        };
+        let cap = row
+            .try_get::<Option<String>, _>("percentageCap")
+            .ok()
+            .flatten()
+            .map(|s| dec_str(&s))
+            .transpose()?;
+        let (v, monetary) = effective_discount(kind, raw, cap, discount_base);
+        eff_discount = v;
+        eff_monetary = monetary;
+        eff_type = if kind == CouponType::Percentage {
+            "percentage".into()
+        } else {
+            "flat".into()
+        };
+        coupon_id = Some(cid);
+    } else if prep.is_staff
+        && let Some(d) = &dto.discount
+    {
+        let disc = dec_str(&d.to_string())?;
+        if disc > Decimal::ZERO {
+            let kind = if dto.discount_type.as_deref() == Some("percentage") {
+                CouponType::Percentage
+            } else {
+                CouponType::Flat
+            };
+            let (v, monetary) = effective_discount(kind, disc, None, discount_base);
+            eff_discount = v;
+            eff_monetary = monetary;
+            eff_type = if kind == CouponType::Percentage {
+                "percentage".into()
+            } else {
+                "flat".into()
+            };
+        }
+    }
+    // Leg 13: total + partial bounds.
+    let total = (subtotal + shipping - auto_discount - eff_monetary).max(Decimal::ZERO);
+    let partial = dto
+        .partial_amount
+        .as_ref()
+        .map(|n| dec_str(&n.to_string()))
+        .transpose()?;
+    if dto.payment_option_type.as_deref() == Some("PARTIAL_PAYMENT")
+        && let Some(p) = partial
+        && (p <= Decimal::ZERO || p > total)
+    {
+        return Err(bad(
+            "Partial payment amount must be greater than 0 and not exceed the order total",
+        ));
+    }
+    // Leg 14 snapshot fields (attribution snapshot JSON remaining).
+    let addr = dto.shipping_address.clone().unwrap_or_else(|| json!({}));
+    let addr_str = |k: &str| addr.get(k).and_then(Value::as_str).map(String::from);
+    let email = dto
+        .guest_email
+        .clone()
+        .or_else(|| prep.linked.as_ref().and_then(|l| l.email.clone()))
+        .or_else(|| {
+            if prep.is_customer {
+                actor.email.clone()
+            } else {
+                None
+            }
+        });
+    let phone = dto
+        .guest_phone
+        .clone()
+        .or_else(|| prep.linked.as_ref().and_then(|l| l.phone.clone()))
+        .or_else(|| {
+            if prep.is_customer {
+                actor.phone.clone()
+            } else {
+                None
+            }
+        });
+    let (first, last) = match &dto.guest_name {
+        Some(n) => {
+            let (f, l) = split_name(n);
+            (Some(f), Some(l))
+        }
+        None => (
+            prep.linked
+                .as_ref()
+                .and_then(|l| l.first_name.clone())
+                .or_else(|| {
+                    if prep.is_customer {
+                        actor.first_name.clone()
+                    } else {
+                        None
+                    }
+                }),
+            prep.linked
+                .as_ref()
+                .and_then(|l| l.last_name.clone())
+                .or_else(|| {
+                    if prep.is_customer {
+                        actor.last_name.clone()
+                    } else {
+                        None
+                    }
+                }),
+        ),
+    };
+    // Leg 15: channel defaults + showroom resolve (canonical mapper
+    // remaining; dto-provided values pass through).
+    let sales_channel = dto
+        .sales_channel
+        .clone()
+        .unwrap_or_else(|| "WEBSITE".into());
+    let mut showroom_id: Option<String> = None;
+    if let Some(sid) = &dto.showroom_id {
+        let row = sqlx::query(
+            "SELECT w.id FROM \"Warehouse\" w WHERE w.tenant_id = $1 AND w.id = $2 \
+             AND w.type = 'showroom' LIMIT 1",
+        )
+        .bind(tid)
+        .bind(sid)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(|_| HttpError::internal())?;
+        showroom_id = row.map(|r| r.get("id"));
+    }
+    // Leg 16: mint displayId LAST.
+    let now_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let date_str = dhaka_date_str(now_unix);
+    let seq = repo::mint_counter(&mut *conn, tid, &date_str).await?;
+    let display = display_id(&date_str, seq);
+    let pay_status = payment_status(
+        dto.payment_option_type.as_deref(),
+        prep.is_staff,
+        partial,
+        total,
+    );
+    let timeline = json!([{
+        "status": prep.status_name,
+        "timestamp": time::OffsetDateTime::now_utc()
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap_or_default(),
+        "note": "Order created",
+        "performedBy": actor.email.clone().unwrap_or_else(|| "Customer".into()),
+    }]);
+    let mut shipping_addr = addr.clone();
+    if let Some(obj) = shipping_addr.as_object_mut() {
+        obj.insert("district".into(), json!(dto.district));
+        obj.insert("thana".into(), json!(dto.thana));
+    }
+    // Leg 17: order + items insert.
+    let order_id = Uuid::new_v4().to_string();
+    let shipping_cost = dto
+        .shipping_cost
+        .as_ref()
+        .map(|n| dec_str(&n.to_string()))
+        .transpose()?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO \"Order\" (tenant_id, id, \"displayId\", \"customerId\", \"statusId\", \
+         subtotal, \"shippingCharge\", \"shippingChargeOverridden\", \"selectedShippingOptionId\", \
+         discount, \"discountType\", \"autoDiscount\", total, \"viewToken\", \"shippingAddress\", \
+         \"customerNotes\", \"officeNotes\", \"billingAddress\", source, \"salesChannel\", \
+         \"sourcePlatform\", \"sourceType\", \"sourceEntity\", channel, \"channelEntity\", \
+         \"sourceSlug\", \"acquisitionType\", \"channelMappedAt\", \"showroomId\", \
+         \"trackingSessionId\", \"ipAddress\", \"userAgent\", \"guestName\", \"guestPhone\", \
+         \"secondaryPhone\", \"customerEmail\", \"customerPhone\", \"customerFirstName\", \
+         \"customerLastName\", \"customerCity\", \"customerState\", \"customerZip\", \
+         \"customerCountry\", \"paymentOptionType\", \"paymentStatus\", \"shippingCost\", \
+         \"shippingCostSource\", \"partialAmount\", timeline, \"paymentProof\", \
+         \"ingestFlags\", \"createdAt\", \"updatedAt\") \
+         VALUES ($1,$2,$3,$4,$5,$6::numeric,$7::numeric,$8,$9,$10::numeric,$11,$12::numeric, \
+         $13::numeric,$14,$15::jsonb,$16,$17,$18::jsonb,$19::\"OrderSource\", \
+         $20::\"SalesChannel\",$21,$22,$23,$24::\"SalesChannelV2\",$25,$26, \
+         $27::\"AcquisitionType\",{NOW},$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40, \
+         $41,$42,$43::\"PaymentOptionType\",$44::\"PaymentStatus\",$45::numeric,$46, \
+         $47::numeric,$48::jsonb,'{{}}'::jsonb,'{{}}'::text[],{NOW},{NOW})"
+    )))
+    .bind(tid)
+    .bind(&order_id)
+    .bind(&display)
+    .bind(&dto.customer_id)
+    .bind(&prep.status_id)
+    .bind(persist(subtotal))
+    .bind(persist(shipping))
+    .bind(shipping_overridden)
+    .bind(&dto.selected_shipping_option_id)
+    .bind(persist(eff_discount))
+    .bind(&eff_type)
+    .bind(persist(auto_discount))
+    .bind(persist(total))
+    .bind(Uuid::new_v4().to_string())
+    .bind(shipping_addr.to_string())
+    .bind(&dto.customer_notes)
+    .bind(&prep.office_notes)
+    .bind(
+        dto.billing_address
+            .clone()
+            .unwrap_or_else(|| json!({}))
+            .to_string(),
+    )
+    .bind(if prep.is_staff { "MANUAL" } else { "ECOMMERCE" })
+    .bind(&sales_channel)
+    .bind(&dto.source_platform)
+    .bind(&dto.source_type)
+    .bind(&dto.source_entity)
+    .bind(&dto.channel)
+    .bind(&dto.channel_entity)
+    .bind(&dto.source_slug)
+    .bind(&dto.acquisition_type)
+    .bind(&showroom_id)
+    .bind(&dto.tracking_session_id)
+    .bind(if client_ip.is_empty() {
+        None
+    } else {
+        Some(client_ip)
+    })
+    .bind(if user_agent.is_empty() {
+        None
+    } else {
+        Some(user_agent)
+    })
+    .bind(&dto.guest_name)
+    .bind(&dto.guest_phone)
+    .bind(&dto.secondary_phone)
+    .bind(&email)
+    .bind(&phone)
+    .bind(&first)
+    .bind(&last)
+    .bind(addr_str("city").or_else(|| addr_str("district")))
+    .bind(addr_str("state").or_else(|| addr_str("division")))
+    .bind(
+        addr_str("zip")
+            .or_else(|| addr_str("zipCode"))
+            .or_else(|| addr_str("postalCode"))
+            .or_else(|| addr_str("postcode")),
+    )
+    .bind(addr_str("country").unwrap_or_else(|| "BD".into()))
+    .bind(&dto.payment_option_type)
+    .bind(pay_status)
+    .bind(shipping_cost.map(persist))
+    .bind(shipping_cost.map(|_| {
+        dto.shipping_cost_source
+            .clone()
+            .unwrap_or_else(|| "manual".into())
+    }))
+    .bind(
+        if dto.payment_option_type.as_deref() == Some("PARTIAL_PAYMENT") {
+            partial.map(persist)
+        } else {
+            None
+        },
+    )
+    .bind(timeline.to_string())
+    .execute(&mut *conn)
+    .await
+    .map_err(repo::map_pg)?;
+    let mut item_ids: Vec<String> = vec![];
+    for (item, line) in dto.items.iter().zip(lines) {
+        let item_id = Uuid::new_v4().to_string();
+        let manual = item.is_manual == Some(true);
+        let (cost_snapshot, cost_type): (Option<String>, Option<String>) = if manual {
+            match &item.cost {
+                Some(c) => (
+                    Some(persist(dec_str(&c.to_string())?)),
+                    Some("actual".into()),
+                ),
+                None => (Some(persist(line.price)), Some("not_set".into())),
+            }
+        } else {
+            (None, None)
+        };
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO \"OrderItem\" (tenant_id, id, \"orderId\", \"productId\", \"variantId\", \
+             \"comboId\", \"comboSelection\", quantity, price, \"costSnapshot\", \"costType\", \
+             \"isManual\", \"manualName\", \"createdAt\") \
+             VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9::numeric,$10::numeric,$11,$12,$13,{NOW})"
+        )))
+        .bind(tid)
+        .bind(&item_id)
+        .bind(&order_id)
+        .bind(&line.product_id)
+        .bind(&line.variant_id)
+        .bind(&line.combo_id)
+        .bind(
+            item.combo_selection
+                .as_ref()
+                .map(|s| serde_json::to_string(s).unwrap_or_default()),
+        )
+        .bind(item.quantity)
+        .bind(persist(line.price))
+        .bind(&cost_snapshot)
+        .bind(&cost_type)
+        .bind(manual)
+        .bind(if manual {
+            Some(
+                item.manual_name
+                    .clone()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string(),
+            )
+        } else {
+            None
+        })
+        .execute(&mut *conn)
+        .await
+        .map_err(repo::map_pg)?;
+        item_ids.push(item_id);
+    }
+    create_leads::post_insert(
+        conn,
+        tid,
+        prep,
+        actor,
+        &order_id,
+        &phone,
+        partial,
+        &coupon_id,
+        eff_monetary,
+    )
+    .await?;
+    // Leg 23: stock reserve (managed) + combo component snapshots.
+    for (idx, item) in dto.items.iter().enumerate() {
+        if item.is_manual == Some(true) {
+            continue;
+        }
+        if let Some(combo_id) = &item.combo_id {
+            let combo = combo_map.get(combo_id).ok_or_else(HttpError::internal)?;
+            for sub in &combo.components {
+                let resolved_variant = sub.variant_id.clone().or_else(|| {
+                    item.combo_selection
+                        .as_ref()
+                        .and_then(|s| s.get(&sub.product_id).cloned())
+                });
+                let total_qty = sub.quantity * item.quantity;
+                let snapshot_id = Uuid::new_v4().to_string();
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "INSERT INTO \"OrderItemComboComponent\" (tenant_id, id, \"orderItemId\", \
+                     \"comboItemId\", \"productId\", \"variantId\", \"unitQuantity\", \"totalQuantity\", \
+                     \"managedStockReserved\", \"managedStockDeducted\", \"createdAt\", \"updatedAt\") \
+                     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,false,false,{NOW},{NOW})"
+                )))
+                .bind(tid)
+                .bind(&snapshot_id)
+                .bind(&item_ids[idx])
+                .bind(&sub.combo_item_id)
+                .bind(&sub.product_id)
+                .bind(&resolved_variant)
+                .bind(sub.quantity)
+                .bind(total_qty)
+                .execute(&mut *conn)
+                .await
+                .map_err(repo::map_pg)?;
+                if sub.availability_mode.as_deref() == Some("MANAGED_STOCK") && sub.manage_stock {
+                    create_stock::reserve_managed(
+                        conn,
+                        tid,
+                        &sub.product_id,
+                        resolved_variant.as_deref(),
+                        total_qty,
+                        &display,
+                        &order_id,
+                    )
+                    .await?;
+                    sqlx::query(sqlx::AssertSqlSafe(format!(
+                        "UPDATE \"OrderItemComboComponent\" occ SET \"managedStockReserved\" = true, \
+                         \"updatedAt\" = {NOW} WHERE occ.tenant_id = $1 AND occ.id = $2"
+                    )))
+                    .bind(tid)
+                    .bind(&snapshot_id)
+                    .execute(&mut *conn)
+                    .await
+                    .map_err(|_| HttpError::internal())?;
+                } else if sub.availability_mode.as_deref() == Some("INVENTORY_CONTROLLED") {
+                    tracing::error!("order create: physical allocation not yet ported");
+                    return Err(HttpError::internal());
+                }
+            }
+        } else {
+            let line = &lines[idx];
+            let product = line
+                .product_id
+                .as_ref()
+                .and_then(|pid| product_map.get(pid));
+            match product.map(|p| p.availability_mode.as_str()) {
+                Some("MANAGED_STOCK") if product.map(|p| p.manage_stock).unwrap_or(false) => {
+                    create_stock::reserve_managed(
+                        conn,
+                        tid,
+                        line.product_id.as_deref().unwrap_or_default(),
+                        line.variant_id.as_deref(),
+                        item.quantity,
+                        &display,
+                        &order_id,
+                    )
+                    .await?;
+                    sqlx::query(
+                        "UPDATE \"OrderItem\" oi SET \"managedStockReserved\" = true \
+                         WHERE oi.tenant_id = $1 AND oi.id = $2",
+                    )
+                    .bind(tid)
+                    .bind(&item_ids[idx])
+                    .execute(&mut *conn)
+                    .await
+                    .map_err(|_| HttpError::internal())?;
+                }
+                Some("INVENTORY_CONTROLLED") => {
+                    tracing::error!("order create: physical allocation not yet ported");
+                    return Err(HttpError::internal());
+                }
+                _ => {}
+            }
+        }
+    }
+    // Legs 25/26: customer telemetry (address sync remaining).
+    if let Some(cid) = &dto.customer_id {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE \"CustomerProfile\" cp SET \"lastOrderAt\" = {NOW}, \"lastOrderIp\" = $3, \
+             \"updatedAt\" = {NOW} WHERE cp.tenant_id = $1 AND cp.id = $2 \
+             AND (cp.\"lastOrderAt\" IS NULL OR cp.\"lastOrderAt\" < {NOW})"
+        )))
+        .bind(tid)
+        .bind(cid)
+        .bind(if client_ip.is_empty() {
+            None
+        } else {
+            Some(client_ip)
+        })
+        .execute(&mut *conn)
+        .await
+        .map_err(|_| HttpError::internal())?;
+    }
+    // Leg 27: SKU freeze from variant/product.
+    sqlx::query(
+        "UPDATE \"OrderItem\" oi SET \"skuSnapshot\" = COALESCE(v.sku, p.sku) \
+         FROM \"Product\" p LEFT JOIN \"ProductVariant\" v ON v.id = oi.\"variantId\" AND v.tenant_id = $1 \
+         WHERE oi.tenant_id = $1 AND oi.\"orderId\" = $2 AND oi.\"skuSnapshot\" IS NULL \
+         AND p.id = oi.\"productId\" AND p.tenant_id = $1 \
+         AND COALESCE(v.sku, p.sku) IS NOT NULL",
+    )
+    .bind(tid)
+    .bind(&order_id)
+    .execute(&mut *conn)
+    .await
+    .map_err(|_| HttpError::internal())?;
+    create_response::build_response(&mut *conn, tid, prep, lines, &item_ids, &order_id).await
+}

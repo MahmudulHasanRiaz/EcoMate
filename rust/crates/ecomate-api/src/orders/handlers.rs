@@ -33,7 +33,7 @@ fn err_response(e: &HttpError, path: &str) -> Response {
 }
 
 /// Tx error wrapper: with_tenant needs E: From<DbError>.
-struct ApiErr(HttpError);
+pub(super) struct ApiErr(pub(super) HttpError);
 
 impl From<DbError> for ApiErr {
     fn from(_: DbError) -> Self {
@@ -181,5 +181,38 @@ pub async fn list_customers(
     match result {
         Ok(items) => Json(json!({ "data": items })).into_response(),
         Err(ApiErr(e)) => err_response(&e, "/api/customers"),
+    }
+}
+
+/// POST /api/orders — native create (staff/guest/customer).
+/// Actor extension optional until auth middleware lands; absent
+/// actor = guest checkout exactly as Node unauthenticated path.
+pub async fn create_order_handler(
+    State(state): State<Arc<OrdersState>>,
+    Extension(ctx): Extension<Arc<TenantContext>>,
+    actor: Option<Extension<super::create::OrderActor>>,
+    headers: axum::http::HeaderMap,
+    Json(dto): Json<super::dto::CreateOrderDto>,
+) -> Response {
+    let tid = match tenant_uuid(&ctx) {
+        Ok(t) => t,
+        Err(e) => return err_response(&e, "/api/orders"),
+    };
+    let ip = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let ua = headers
+        .get("user-agent")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let actor = actor.map(|Extension(a)| a).unwrap_or_default();
+    match super::create::create_order(state.db.clone(), tid, dto, actor, ip, ua).await {
+        Ok(v) => (StatusCode::CREATED, Json(v)).into_response(),
+        Err(e) => err_response(&e, "/api/orders"),
     }
 }

@@ -27,6 +27,14 @@ publish = false
 # Exact pins for 0.x / fast-moving crates (PLAN section 1, 15).
 # Bump = its own batch, never drive-by.
 [workspace.dependencies]
+# Batch 3 spike decision (PLAN section 7): socketioxide exact pin.
+socketioxide = "=0.19.1"
+# Webhook signature verification (Batch 3): HMAC-SHA256, constant-time
+# compare, base64 for Woo/Shopify. Versions already in lockfile.
+hmac = "=0.13.0"
+sha2 = "=0.11.3"
+subtle = "=2.6.1"
+base64 = "=0.22.1"
 tokio = { version = "=1.54.2", features = ["full"] }
 axum = { version = "=0.8.9", features = ["ws"] }
 tower = "=0.5.3"

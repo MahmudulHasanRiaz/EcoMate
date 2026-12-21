@@ -1,0 +1,383 @@
+//! HTTP handlers: extract -> domain rules -> repo -> Node shape.
+//! Guard chain (tenant/subscription/feature/roles/permissions) runs
+//! in middleware before these, as in Node. Provider side-effects
+//! (Meta/TikTok sends, typing, reactions, handover, enqueue, event
+//! fanout) go through seams on [`InboxState`]; absent seam =
+//! local-only honest behaviour, never a fake delivered.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use axum::Json;
+use axum::extract::{Extension, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use ecomate_core::error::HttpError;
+use ecomate_db::{AccessMode, DbError, DbPool, TxOptions, with_tenant};
+use ecomate_domain::inbox::{
+    Channel, ConversationStatus, InboxRuleError, base64url_encode, waiting_priority,
+};
+use serde_json::{Value, json};
+use sqlx::PgConnection;
+use uuid::Uuid;
+
+use super::dto::InboxActor;
+use super::repo;
+use crate::tenant_middleware::TenantContext;
+
+/// Event fanout seam (realtime lane): receives the Node event object.
+pub type PublishFn = Arc<dyn Fn(Value) + Send + Sync>;
+/// Outbound enqueue seam (worker lane): (tenant_id, message_id).
+pub type EnqueueFn = Arc<dyn Fn(String, String) + Send + Sync>;
+
+/// Shared inbox handler state.
+pub struct InboxState {
+    /// Tenant DB pool.
+    pub db: Arc<DbPool>,
+    /// Realtime publish seam; absent = no fanout (DB still truth).
+    pub publish: Option<PublishFn>,
+    /// Provider send enqueue seam; absent = QUEUED rows wait for the
+    /// stuck-send sweep (Node D4 heal), never fake-sent.
+    pub enqueue_send: Option<EnqueueFn>,
+    /// Provider messaging seam present (reactions/typing/handover).
+    pub provider_available: bool,
+}
+
+impl InboxState {
+    pub(super) fn publish(&self, event: Value) {
+        if let Some(p) = &self.publish {
+            p(event);
+        }
+    }
+}
+
+/// Tx error wrapper for `with_tenant`.
+pub(super) struct ApiErr(pub(super) HttpError);
+
+impl From<DbError> for ApiErr {
+    fn from(_: DbError) -> Self {
+        Self(HttpError::internal())
+    }
+}
+impl From<HttpError> for ApiErr {
+    fn from(e: HttpError) -> Self {
+        Self(e)
+    }
+}
+impl From<InboxRuleError> for ApiErr {
+    fn from(e: InboxRuleError) -> Self {
+        Self(HttpError::new(e.status, e.message))
+    }
+}
+
+pub(super) fn err_response(e: &HttpError, path: &str) -> Response {
+    let ts = time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap_or_default();
+    let status = StatusCode::from_u16(e.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    (status, Json(e.body(path, &ts))).into_response()
+}
+
+pub(super) fn tenant_uuid(ctx: &TenantContext) -> Result<Uuid, HttpError> {
+    Uuid::parse_str(&ctx.tenant_id).map_err(|_| HttpError::internal())
+}
+
+fn now_ms() -> i64 {
+    time::OffsetDateTime::now_utc().unix_timestamp() * 1000
+}
+
+fn iso_to_ms(iso: &str) -> Option<i64> {
+    time::OffsetDateTime::parse(iso, &time::format_description::well_known::Rfc3339)
+        .ok()
+        .map(|t| t.unix_timestamp() * 1000)
+}
+
+/// Node `conversationView`: tags flattened, account fields, waiting.
+pub(super) fn conversation_view(mut row: Value) -> Value {
+    let status = row["status"].as_str().unwrap_or("");
+    let unread = row["unreadCount"].as_i64().unwrap_or(0);
+    let last_ms = row["lastMessageAt"].as_str().and_then(iso_to_ms);
+    let assigned = row["assignedToUserId"].as_str().is_some();
+    let status_enum = match status {
+        "PENDING" => ConversationStatus::Pending,
+        "RESOLVED" => ConversationStatus::Resolved,
+        _ => ConversationStatus::Open,
+    };
+    let (waiting, priority) = waiting_priority(status_enum, unread, last_ms, assigned, now_ms());
+    let conn = row["connection"].clone();
+    row["accountName"] = conn["displayName"].clone();
+    row["connectionStatus"] = conn["status"].clone();
+    row["connectionExternalAccountId"] = conn["externalAccountId"].clone();
+    row["salesChannelEntityId"] = if conn["salesChannelEntityId"].is_null() {
+        conn["salesChannelEntity"]["id"].clone()
+    } else {
+        conn["salesChannelEntityId"].clone()
+    };
+    row["salesChannelEntityName"] = conn["salesChannelEntity"]["name"].clone();
+    row["salesChannelEntityUsername"] = conn["salesChannelEntity"]["username"].clone();
+    row["salesChannelEntityPhone"] = conn["salesChannelEntity"]["phone"].clone();
+    row["waitingMinutes"] = json!(waiting);
+    row["priority"] = json!(priority);
+    row
+}
+
+/// Node `realtimeMessage` wire shape from a message row JSON.
+pub(super) fn realtime_message(row: &Value) -> Value {
+    let metadata = if row["metadata"].is_object() {
+        row["metadata"].clone()
+    } else {
+        json!({})
+    };
+    let deleted = !row["deletedAt"].is_null();
+    let mut out = json!({
+        "id": row["id"], "conversationId": row["conversationId"],
+        "direction": row["direction"],
+        "body": if deleted { json!("") } else { row["body"].clone() },
+        "editedAt": row["editedAt"], "deletedAt": row["deletedAt"],
+        "reactions": row.get("reactions").cloned().unwrap_or(json!([])),
+        "quickReplies": metadata.get("quickReplies").cloned().unwrap_or(Value::Null),
+        "template": metadata.get("template").cloned().unwrap_or(Value::Null),
+        "status": row["status"], "lastError": row["lastError"],
+        "mediaStatus": if row["mediaStatus"].is_null() { json!("ACTIVE") } else { row["mediaStatus"].clone() },
+        "mediaExpiredAt": row["mediaExpiredAt"],
+        "senderUserId": row["senderUserId"],
+        "senderName": row.get("senderName").cloned().unwrap_or(Value::Null),
+        "senderRole": row.get("senderRole").cloned().unwrap_or(Value::Null),
+        "clientMessageId": metadata.get("clientMessageId").cloned().unwrap_or(Value::Null),
+        "replyToMessageId": row["replyToMessageId"],
+        "quoted": if !deleted && !row["replyToMessageId"].is_null()
+            && row["quotedBody"].as_str().is_some_and(|s| !s.is_empty()) {
+            json!({"messageId": row["replyToMessageId"], "body": row["quotedBody"],
+                   "direction": row["quotedDirection"], "senderLabel": row["quotedSenderLabel"]})
+        } else { Value::Null },
+        "attachment": if deleted { Value::Null }
+            else { metadata.get("attachment").cloned().unwrap_or(Value::Null) },
+        "catalog": if deleted { Value::Null }
+            else { metadata.get("catalog").cloned().unwrap_or(Value::Null) },
+        "catalogOrder": metadata.get("catalogOrder").cloned().unwrap_or(Value::Null),
+        "createdAt": row["createdAt"],
+    });
+    if !row["updatedAt"].is_null() {
+        out["updatedAt"] = row["updatedAt"].clone();
+    }
+    out
+}
+
+/// Attach sender names + reactions to message rows (batched, Node).
+pub(super) async fn enrich_messages(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    rows: Vec<Value>,
+    customer_name: Option<&str>,
+) -> Result<Vec<Value>, ApiErr> {
+    if rows.is_empty() {
+        return Ok(rows);
+    }
+    let staff_ids: Vec<String> = rows
+        .iter()
+        .filter_map(|r| r["senderUserId"].as_str().map(str::to_string))
+        .collect();
+    let names = repo::staff_names(conn, tenant_id, &staff_ids).await?;
+    let name_map: HashMap<String, String> = names
+        .into_iter()
+        .map(|(id, f, l)| {
+            let n = format!("{f} {l}").trim().to_string();
+            (id, if n.is_empty() { "Staff".into() } else { n })
+        })
+        .collect();
+    let ids: Vec<String> = rows
+        .iter()
+        .filter_map(|r| r["id"].as_str().map(str::to_string))
+        .collect();
+    let reactions = repo::reactions_for(conn, tenant_id, &ids).await?;
+    let mut by_message: HashMap<String, Vec<Value>> = HashMap::new();
+    for r in reactions {
+        if let Some(mid) = r["messageId"].as_str() {
+            let mut item = r.clone();
+            if let Some(obj) = item.as_object_mut() {
+                obj.remove("messageId");
+            }
+            by_message.entry(mid.to_string()).or_default().push(item);
+        }
+    }
+    Ok(rows
+        .into_iter()
+        .map(|mut row| {
+            if row["direction"] == "INBOUND" {
+                row["senderName"] = json!(customer_name.unwrap_or("Customer"));
+                row["senderRole"] = json!("customer");
+            } else {
+                let name = row["senderUserId"]
+                    .as_str()
+                    .and_then(|id| name_map.get(id))
+                    .cloned()
+                    .unwrap_or_else(|| "Staff".to_string());
+                row["senderName"] = json!(name);
+                row["senderRole"] = Value::Null;
+            }
+            let mid = row["id"].as_str().unwrap_or_default().to_string();
+            row["reactions"] = json!(by_message.remove(&mid).unwrap_or_default());
+            row
+        })
+        .collect())
+}
+
+/// GET /api/inbox/overview
+pub async fn overview(
+    State(state): State<Arc<InboxState>>,
+    Extension(ctx): Extension<Arc<TenantContext>>,
+    actor: Option<Extension<InboxActor>>,
+) -> Response {
+    let user = actor.and_then(|Extension(a)| a.user_id);
+    let tid = match tenant_uuid(&ctx) {
+        Ok(t) => t,
+        Err(e) => return err_response(&e, "/api/inbox/overview"),
+    };
+    let tenant_id = tid.to_string();
+    let opts = TxOptions {
+        access_mode: AccessMode::ReadOnly,
+        ..TxOptions::default()
+    };
+    let result = with_tenant(&state.db, tid, opts, |conn| {
+        Box::pin(async move {
+            repo::overview(conn, &tenant_id, user.as_deref())
+                .await
+                .map_err(ApiErr::from)
+        })
+    })
+    .await;
+    let value = match result {
+        Ok(v) => v,
+        Err(ApiErr(e)) => return err_response(&e, "/api/inbox/overview"),
+    };
+    Json(value).into_response()
+}
+
+/// GET /api/inbox/channels — one row per account, placeholder when none.
+pub async fn list_channels(
+    State(state): State<Arc<InboxState>>,
+    Extension(ctx): Extension<Arc<TenantContext>>,
+) -> Response {
+    let tid = match tenant_uuid(&ctx) {
+        Ok(t) => t,
+        Err(e) => return err_response(&e, "/api/inbox/channels"),
+    };
+    let tenant_id = tid.to_string();
+    let opts = TxOptions {
+        access_mode: AccessMode::ReadOnly,
+        ..TxOptions::default()
+    };
+    let result = with_tenant(&state.db, tid, opts, |conn| {
+        Box::pin(async move {
+            repo::list_connections(conn, &tenant_id)
+                .await
+                .map_err(ApiErr::from)
+        })
+    })
+    .await;
+    let rows = match result {
+        Ok(v) => v,
+        Err(ApiErr(e)) => return err_response(&e, "/api/inbox/channels"),
+    };
+    let mut out: Vec<Value> = Vec::new();
+    for channel in Channel::ALL {
+        let mine: Vec<&Value> = rows
+            .iter()
+            .filter(|r| r["channel"] == channel.as_str())
+            .collect();
+        if mine.is_empty() {
+            out.push(channel_state(channel, None));
+        } else {
+            for row in mine {
+                out.push(channel_state(channel, Some(row)));
+            }
+        }
+    }
+    Json(out).into_response()
+}
+
+/// Node `channelState` (credentialRef never exposed).
+pub(super) fn channel_state(channel: Channel, conn: Option<&Value>) -> Value {
+    let get = |k: &str| conn.map(|c| c[k].clone()).unwrap_or(Value::Null);
+    json!({
+        "channel": channel.as_str(),
+        "status": conn.map(|c| c["status"].clone()).unwrap_or(json!("NOT_CONFIGURED")),
+        "isConnected": conn.is_some_and(|c| c["status"] == "CONNECTED"),
+        "connectionId": get("id"),
+        "externalAccountId": get("externalAccountId"),
+        "displayName": get("displayName"),
+        "lastError": get("lastError"),
+        "connectedAt": get("connectedAt"),
+        "salesChannelEntityId": get("salesChannelEntityId"),
+        "salesChannelEntity": get("salesChannelEntity"),
+    })
+}
+
+/// POST /api/inbox/channels/website/enable|disable
+pub async fn set_website(
+    State(state): State<Arc<InboxState>>,
+    Extension(ctx): Extension<Arc<TenantContext>>,
+    enable: bool,
+) -> Response {
+    let status = if enable { "CONNECTED" } else { "DISCONNECTED" };
+    let tid = match tenant_uuid(&ctx) {
+        Ok(t) => t,
+        Err(e) => return err_response(&e, "/api/inbox/channels/website"),
+    };
+    let tenant_id = tid.to_string();
+    let result = with_tenant(&state.db, tid, TxOptions::default(), |conn| {
+        Box::pin(async move {
+            repo::upsert_website_connection(conn, &tenant_id, status)
+                .await
+                .map_err(ApiErr::from)
+        })
+    })
+    .await;
+    let row = match result {
+        Ok(v) => v,
+        Err(ApiErr(e)) => return err_response(&e, "/api/inbox/channels/website"),
+    };
+    Json(channel_state(Channel::Website, Some(&row))).into_response()
+}
+
+/// POST /api/inbox/realtime-ticket — 60s HMAC socket ticket.
+/// Secret chain OAUTH_STATE_SECRET -> APP_ENCRYPTION_KEY ->
+/// LICENSE_ENCRYPTION_KEY; absent = fail closed (Node throws 500).
+pub async fn realtime_ticket(
+    Extension(ctx): Extension<Arc<TenantContext>>,
+    actor: Option<Extension<InboxActor>>,
+) -> Response {
+    let actor = actor.map(|Extension(a)| a).unwrap_or_default();
+    let Some(user_id) = actor.user_id else {
+        return err_response(&HttpError::internal(), "/api/inbox/realtime-ticket");
+    };
+    let payload = json!({
+        "kind": "inbox-socket", "tenantId": ctx.tenant_id,
+        "actor": "admin", "userId": user_id,
+        "permissions": actor.permissions,
+        "nonce": Uuid::new_v4().to_string(),
+        "exp": now_ms() + 60_000,
+    });
+    match sign_token(&payload) {
+        Some(ticket) => Json(json!({"ticket": ticket, "expiresInSeconds": 60})).into_response(),
+        None => err_response(&HttpError::internal(), "/api/inbox/realtime-ticket"),
+    }
+}
+
+/// Node `sign` in inbox-state.ts: base64url(JSON).base64url(HMAC).
+pub(super) fn sign_token(payload: &Value) -> Option<String> {
+    use hmac::{Hmac, KeyInit, Mac};
+    let secret = [
+        "OAUTH_STATE_SECRET",
+        "APP_ENCRYPTION_KEY",
+        "LICENSE_ENCRYPTION_KEY",
+    ]
+    .into_iter()
+    .filter_map(|k| std::env::var(k).ok())
+    .find(|v| !v.trim().is_empty())?;
+    let body = base64url_encode(payload.to_string().as_bytes());
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()).ok()?;
+    mac.update(body.as_bytes());
+    let sig = base64url_encode(&mac.finalize().into_bytes());
+    Some(format!("{body}.{sig}"))
+}

@@ -1,0 +1,518 @@
+//! POST /api/orders orchestration (Batch 2.5 lane A, native path).
+//! Pre-tx legs mirror OrdersService.create() (autocommit customer
+//! writes survive main-tx rollback — preserved by separate txs);
+//! main tx mirrors orders-create-drizzle.repository.ts legs.
+//! Remaining legs (auto-discount evaluate, customization resolve,
+//! attribution snapshot, physical allocation, tracking capture,
+//! post-tx events/journal/referral/security) are listed in
+//! rust/ORDERS-COVERAGE.md — NOT silently claimed done.
+
+use std::str::FromStr;
+use std::sync::Arc;
+
+use ecomate_core::error::HttpError;
+use ecomate_db::{DbPool, TxOptions, with_tenant};
+use ecomate_domain::orders::{
+    CheckoutFieldSettings, GatewayRow, GuestCheckoutFields, PaymentOptionRow,
+    guest_checkout_field_error, guest_payment_error, normalize_phone, validate_manual_item,
+};
+use rust_decimal::Decimal;
+use serde_json::Value;
+use sqlx::PgConnection;
+use uuid::Uuid;
+
+use super::create_customer as customer;
+use super::create_repo as repo;
+use super::create_tx;
+use super::dto::CreateOrderDto;
+use super::handlers::ApiErr;
+
+/// Authenticated actor (auth middleware extension; absent = guest).
+#[derive(Debug, Clone, Default)]
+pub struct OrderActor {
+    /// User id.
+    pub user_id: Option<String>,
+    /// Email.
+    pub email: Option<String>,
+    /// Role ('customer' = storefront customer, else staff).
+    pub role: Option<String>,
+    /// First name (customer snapshot fallback).
+    pub first_name: Option<String>,
+    /// Last name.
+    pub last_name: Option<String>,
+    /// Phone.
+    pub phone: Option<String>,
+}
+
+pub(super) fn dec(n: &serde_json::Number) -> Result<Decimal, HttpError> {
+    Decimal::from_str(&n.to_string())
+        .map_err(|_| HttpError::bad_request(format!("Non-finite amount: {n}")))
+}
+fn dec_opt(n: &Option<serde_json::Number>) -> Result<Option<Decimal>, HttpError> {
+    n.as_ref().map(dec).transpose()
+}
+pub(super) fn bad(m: impl Into<String>) -> HttpError {
+    HttpError::bad_request(m)
+}
+
+/// Run one pre-tx leg in its own tenant tx (Node autocommit parity).
+async fn pre<T: Send + 'static, F>(db: &DbPool, tid: Uuid, f: F) -> Result<T, HttpError>
+where
+    F: Send
+        + 'static
+        + for<'c> FnOnce(
+            &'c mut PgConnection,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<T, ApiErr>> + Send + 'c>,
+        >,
+{
+    with_tenant(db, tid, TxOptions::default(), |conn| {
+        Box::pin(async move { f(conn).await })
+    })
+    .await
+    .map_err(|e: ApiErr| e.0)
+}
+
+pub(super) struct Prepared {
+    pub(super) dto: CreateOrderDto,
+    pub(super) status_id: String,
+    pub(super) status_name: String,
+    pub(super) is_staff: bool,
+    pub(super) is_customer: bool,
+    pub(super) warnings: Vec<String>,
+    pub(super) office_notes: Option<String>,
+    pub(super) linked: Option<customer::LinkedUser>,
+}
+
+/// Create order entry: pre-tx legs then ONE main tx.
+pub async fn create_order(
+    db: Arc<DbPool>,
+    tid: Uuid,
+    mut dto: CreateOrderDto,
+    actor: OrderActor,
+    client_ip: String,
+    user_agent: String,
+) -> Result<Value, HttpError> {
+    let tid_s = tid.to_string();
+    if dto.items.is_empty() || dto.items.len() > 100 {
+        return Err(HttpError::validation(vec![
+            "items must contain at least 1 elements".into(),
+        ]));
+    }
+    for item in &dto.items {
+        if !(1..=9999).contains(&item.quantity) {
+            return Err(HttpError::validation(vec![
+                "quantity must not be less than 1".into(),
+            ]));
+        }
+        let _ = dec(&item.price)?;
+    }
+    let is_customer = actor.role.as_deref() == Some("customer") && actor.user_id.is_some();
+    let is_staff = actor.user_id.is_some() && !is_customer;
+    if is_customer {
+        dto.customer_id = actor.user_id.clone();
+        dto.guest_phone = None;
+        dto.guest_name = None;
+    } else if actor.user_id.is_none() {
+        dto.customer_id = None;
+    }
+    if let Some(p) = dto.guest_phone.clone() {
+        dto.guest_phone = Some(normalize_phone(&p).ok_or_else(|| {
+            bad("Invalid Bangladeshi phone number format. Use 01XXXXXXXXX or +8801XXXXXXXXX.")
+        })?);
+    }
+    // Initial status + checkout parity + blocked checks (read legs).
+    let (status_id, status_name) = {
+        let t = tid_s.clone();
+        pre(&db, tid, move |conn| {
+            Box::pin(async move {
+                repo::initial_status(&mut *conn, &t)
+                    .await
+                    .map_err(ApiErr)?
+                    .ok_or_else(|| ApiErr(bad("No initial order status configured")))
+            })
+        })
+        .await?
+    };
+    let mut warnings: Vec<String> = vec![];
+    if !is_staff {
+        let t = tid_s.clone();
+        let dto_c = dto.clone();
+        pre(&db, tid, move |conn| {
+            Box::pin(async move {
+                let s = repo::settings(
+                    conn,
+                    &t,
+                    &[
+                        "checkout_district_required",
+                        "checkout_thana_required",
+                        "checkout_email_required",
+                    ],
+                )
+                .await
+                .map_err(ApiErr)?;
+                let addr = dto_c.shipping_address.clone().unwrap_or(Value::Null);
+                let get = |k: &str| addr.get(k).and_then(Value::as_str);
+                let fields = GuestCheckoutFields {
+                    guest_name: dto_c.guest_name.as_deref(),
+                    guest_phone: dto_c.guest_phone.as_deref(),
+                    guest_email: dto_c.guest_email.as_deref(),
+                    district: dto_c.district.as_deref(),
+                    thana: dto_c.thana.as_deref(),
+                    address_line: get("fullAddress").or_else(|| get("address")),
+                    address_district: get("district").or_else(|| get("city")),
+                    address_thana: get("thana"),
+                    is_customer,
+                };
+                let settings = CheckoutFieldSettings {
+                    district_required: s
+                        .get("checkout_district_required")
+                        .map(|v| v == "true")
+                        .unwrap_or(false),
+                    thana_required: s
+                        .get("checkout_thana_required")
+                        .map(|v| v == "true")
+                        .unwrap_or(false),
+                    email_required: s
+                        .get("checkout_email_required")
+                        .map(|v| v == "true")
+                        .unwrap_or(false),
+                };
+                if let Some(e) = guest_checkout_field_error(&fields, settings) {
+                    return Err(ApiErr(bad(e)));
+                }
+                let (opts, gws) = repo::guest_payment_catalog(&mut *conn, &t)
+                    .await
+                    .map_err(ApiErr)?;
+                let options: Vec<PaymentOptionRow> = opts
+                    .into_iter()
+                    .map(|(kind, enabled)| PaymentOptionRow { kind, enabled })
+                    .collect();
+                let gateways: Vec<GatewayRow> = gws
+                    .into_iter()
+                    .map(|(code, enabled, payment_option_type)| GatewayRow {
+                        code,
+                        enabled,
+                        payment_option_type,
+                    })
+                    .collect();
+                if let Some(e) = guest_payment_error(
+                    dto_c.payment_option_type.as_deref(),
+                    dto_c.gateway_code.as_deref(),
+                    &options,
+                    &gateways,
+                ) {
+                    return Err(ApiErr(bad(e)));
+                }
+                Ok(())
+            })
+        })
+        .await?;
+        if dto.payment_option_type.is_none() {
+            dto.payment_option_type = Some("CASH_ON_DELIVERY".into());
+        }
+    }
+    // Manual items staff-only + shape.
+    if dto.items.iter().any(|i| i.is_manual == Some(true)) {
+        if !is_staff {
+            return Err(bad("Manual items can only be added by staff."));
+        }
+        for item in &dto.items {
+            if item.is_manual == Some(true) {
+                validate_manual_item(
+                    item.manual_name.as_deref(),
+                    item.product_id.is_some()
+                        || item.variant_id.is_some()
+                        || item.combo_id.is_some(),
+                    item.customization.is_some(),
+                    item.quantity,
+                    dec(&item.price)?,
+                    dec_opt(&item.cost)?,
+                )
+                .map_err(bad)?;
+            }
+        }
+    }
+    if let Some(p) = dto.secondary_phone.clone() {
+        match normalize_phone(&p) {
+            Some(n) => dto.secondary_phone = Some(n),
+            None if is_staff => {
+                return Err(bad(
+                    "Invalid secondary phone number format. Use 01XXXXXXXXX or +8801XXXXXXXXX.",
+                ));
+            }
+            None => dto.secondary_phone = None,
+        }
+    }
+    // Blocked IP / phone / suspended (throw guest, warn staff).
+    {
+        let t = tid_s.clone();
+        let ip = client_ip.clone();
+        let phone = dto.guest_phone.clone();
+        let (b_ip, b_phone, susp) = pre(&db, tid, move |conn| {
+            Box::pin(async move {
+                let b_ip = if ip.is_empty() {
+                    false
+                } else {
+                    repo::blocked_ip(&mut *conn, &t, &ip)
+                        .await
+                        .map_err(ApiErr)?
+                };
+                let (b_phone, susp) = match &phone {
+                    Some(p) => (
+                        repo::blocked_phone(&mut *conn, &t, p)
+                            .await
+                            .map_err(ApiErr)?,
+                        repo::suspended_phone(&mut *conn, &t, p)
+                            .await
+                            .map_err(ApiErr)?,
+                    ),
+                    None => (false, false),
+                };
+                Ok((b_ip, b_phone, susp))
+            })
+        })
+        .await?;
+        if b_ip {
+            if !is_staff {
+                return Err(bad(
+                    "Orders from your IP address are temporarily restricted. Please contact support.",
+                ));
+            }
+            warnings.push("This IP address is blocked for storefront ordering.".into());
+        }
+        if b_phone {
+            if !is_staff {
+                return Err(bad(
+                    "This phone number has been blocked. Please contact support.",
+                ));
+            }
+            warnings.push("This phone number is blocked for storefront ordering.".into());
+        }
+        if susp && dto.customer_id.is_none() {
+            if !is_staff {
+                return Err(bad(
+                    "This phone number has been blocked. Please contact support.",
+                ));
+            }
+            warnings
+                .push("This customer account is suspended; the order was created by staff.".into());
+        }
+    }
+    // findOrCreateCustomer (own tx: survives main rollback).
+    if let (Some(phone), Some(name)) = (dto.guest_phone.clone(), dto.guest_name.clone())
+        && dto.customer_id.is_none()
+    {
+        let t = tid_s.clone();
+        let email = dto.guest_email.clone();
+        let id = pre(&db, tid, move |conn| {
+            Box::pin(async move {
+                customer::find_or_create_customer(&mut *conn, &t, &phone, &name, email.as_deref())
+                    .await
+                    .map_err(ApiErr)
+            })
+        })
+        .await?;
+        dto.customer_id = Some(id);
+    }
+    // Linked user + ensure profile + secondary link + sweep.
+    let mut linked: Option<customer::LinkedUser> = None;
+    if let Some(cid) = dto.customer_id.clone() {
+        let t = tid_s.clone();
+        let cid2 = cid.clone();
+        linked = pre(&db, tid, move |conn| {
+            Box::pin(async move {
+                customer::linked_user(&mut *conn, &t, &cid2)
+                    .await
+                    .map_err(ApiErr)
+            })
+        })
+        .await?;
+        if linked.as_ref().and_then(|l| l.status.as_deref()) == Some("suspended") {
+            return Err(bad(
+                "This account has been blocked. Please contact support.",
+            ));
+        }
+        let desired = dto
+            .guest_phone
+            .clone()
+            .or_else(|| linked.as_ref().and_then(|l| l.phone.clone()));
+        if let Some(desired_phone) = desired {
+            let name = dto.guest_name.clone().unwrap_or_else(|| {
+                linked
+                    .as_ref()
+                    .map(|l| {
+                        format!(
+                            "{} {}",
+                            l.first_name.clone().unwrap_or_default(),
+                            l.last_name.clone().unwrap_or_default()
+                        )
+                        .trim()
+                        .to_string()
+                    })
+                    .unwrap_or_else(|| "Customer".into())
+            });
+            let t = tid_s.clone();
+            let gp = dto.guest_phone.clone();
+            let email = dto
+                .guest_email
+                .clone()
+                .or_else(|| linked.as_ref().and_then(|l| l.email.clone()));
+            pre(&db, tid, move |conn| {
+                Box::pin(async move {
+                    customer::ensure_customer_profile(
+                        conn,
+                        &t,
+                        &cid,
+                        gp.as_deref(),
+                        &desired_phone,
+                        &name,
+                        email.as_deref(),
+                    )
+                    .await
+                    .map_err(ApiErr)
+                })
+            })
+            .await?;
+        }
+    }
+    if let Some(secondary) = dto.secondary_phone.clone() {
+        let primary = dto
+            .guest_phone
+            .clone()
+            .or_else(|| linked.as_ref().and_then(|l| l.phone.clone()));
+        if Some(&secondary) == primary.as_ref() {
+            dto.secondary_phone = None;
+        } else if let Some(cid) = dto.customer_id.clone() {
+            let t = tid_s.clone();
+            let sec = secondary.clone();
+            let r = pre(&db, tid, move |conn| {
+                Box::pin(async move {
+                    customer::link_phone(&mut *conn, &t, &cid, &sec, "secondary")
+                        .await
+                        .map_err(ApiErr)
+                })
+            })
+            .await;
+            if let Err(e) = r {
+                if e.status == 409 && !is_staff {
+                    dto.secondary_phone = None;
+                } else {
+                    return Err(e);
+                }
+            }
+        } else if dto.guest_phone.is_none() {
+            let t = tid_s.clone();
+            let sec = secondary.clone();
+            let resolved = pre(&db, tid, move |conn| {
+                Box::pin(async move {
+                    customer::customer_by_linked_phone(&mut *conn, &t, &sec)
+                        .await
+                        .map_err(ApiErr)
+                })
+            })
+            .await?;
+            match resolved {
+                Some(id) => dto.customer_id = Some(id),
+                None => dto.secondary_phone = None,
+            }
+        }
+    }
+    // Blocked sweep over secondary/linked numbers.
+    {
+        let mut sweep: Vec<String> = vec![];
+        if let Some(s) = &dto.secondary_phone {
+            sweep.push(s.clone());
+        }
+        if let Some(p) = linked.as_ref().and_then(|l| l.phone.clone()) {
+            sweep.push(p);
+        }
+        if let Some(cid) = &dto.customer_id {
+            let t = tid_s.clone();
+            let cid = cid.clone();
+            let phones = pre(&db, tid, move |conn| {
+                Box::pin(async move {
+                    customer::linked_phones(&mut *conn, &t, &cid)
+                        .await
+                        .map_err(ApiErr)
+                })
+            })
+            .await
+            .unwrap_or_default();
+            sweep.extend(phones);
+        }
+        sweep.retain(|p| Some(p) != dto.guest_phone.as_ref());
+        sweep.sort();
+        sweep.dedup();
+        for phone in sweep {
+            let t = tid_s.clone();
+            let p = phone.clone();
+            let (b, s) = pre(&db, tid, move |conn| {
+                Box::pin(async move {
+                    Ok((
+                        repo::blocked_phone(&mut *conn, &t, &p)
+                            .await
+                            .map_err(ApiErr)?,
+                        repo::suspended_phone(&mut *conn, &t, &p)
+                            .await
+                            .map_err(ApiErr)?,
+                    ))
+                })
+            })
+            .await?;
+            if b || s {
+                if !is_staff {
+                    return Err(bad(
+                        "This phone number has been blocked. Please contact support.",
+                    ));
+                }
+                warnings.push(if b {
+                    "This phone number is blocked for storefront ordering.".into()
+                } else {
+                    "This customer account is suspended; the order was created by staff.".into()
+                });
+            }
+        }
+    }
+    // Office note merge with tenant default.
+    let office_notes = {
+        let t = tid_s.clone();
+        let default_note = pre(&db, tid, move |conn| {
+            Box::pin(async move {
+                let s = repo::settings(&mut *conn, &t, &["default_office_note"])
+                    .await
+                    .map_err(ApiErr)?;
+                Ok(s.get("default_office_note").cloned())
+            })
+        })
+        .await
+        .ok()
+        .flatten();
+        let user_note = dto
+            .office_notes
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let def = default_note
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        match (user_note, def) {
+            (Some(u), Some(d)) if !u.contains(d) => Some(format!("{u} {d}")),
+            (Some(u), _) => Some(u.to_string()),
+            (None, Some(d)) => Some(d.to_string()),
+            (None, None) => None,
+        }
+    };
+    let prepared = Prepared {
+        dto,
+        status_id,
+        status_name,
+        is_staff,
+        is_customer,
+        warnings,
+        office_notes,
+        linked,
+    };
+    create_tx::create_in_tx(db, tid, tid_s, prepared, actor, client_ip, user_agent).await
+}

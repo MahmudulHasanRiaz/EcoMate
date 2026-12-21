@@ -1,0 +1,359 @@
+//! Order-create SQL legs (Batch 2.5). Every query tenant-predicated,
+//! parameterized; lock order per Node header: discount rules ->
+//! coupon -> orderCounter -> order/items -> payment/usage ->
+//! stock -> customer/address -> tracking. Evidence:
+//! orders-create-drizzle.repository.ts + orders-pinned repo +
+//! stock-write-drizzle.repository.ts (main 69d487c).
+
+use std::collections::HashMap;
+
+use ecomate_core::error::HttpError;
+use sqlx::{PgConnection, Row};
+
+pub(super) type R<T> = Result<T, HttpError>;
+
+pub(super) fn internal<E>(_e: E) -> HttpError {
+    HttpError::internal()
+}
+
+/// Map PG unique/FK violations to Node coded shapes (P2002/P2003).
+pub(super) fn map_pg(e: sqlx::Error) -> HttpError {
+    if let sqlx::Error::Database(db) = &e {
+        match db.code().as_deref() {
+            Some("23505") => return HttpError::coded_db("P2002", "Orders.create"),
+            Some("23503") => return HttpError::coded_db("P2003", "Orders.create"),
+            _ => {}
+        }
+    }
+    HttpError::internal()
+}
+
+/// Initial status (isInitial, sortOrder/id first).
+pub(super) async fn initial_status(
+    conn: &mut PgConnection,
+    tid: &str,
+) -> R<Option<(String, String)>> {
+    let row = sqlx::query(
+        "SELECT s.id, s.name FROM \"OrderStatus\" s WHERE s.tenant_id = $1 \
+         AND s.\"isInitial\" = true ORDER BY s.\"sortOrder\" ASC, s.id ASC LIMIT 1",
+    )
+    .bind(tid)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(internal)?;
+    Ok(row.map(|r| (r.get("id"), r.get("name"))))
+}
+
+/// SystemSetting key -> value for the given keys.
+pub(super) async fn settings(
+    conn: &mut PgConnection,
+    tid: &str,
+    keys: &[&str],
+) -> R<HashMap<String, String>> {
+    let keys: Vec<String> = keys.iter().map(|k| k.to_string()).collect();
+    let rows = sqlx::query(
+        "SELECT s.key, s.value FROM \"SystemSetting\" s \
+         WHERE s.tenant_id = $1 AND s.key = ANY($2::text[])",
+    )
+    .bind(tid)
+    .bind(&keys)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(internal)?;
+    Ok(rows
+        .iter()
+        .map(|r| (r.get::<String, _>("key"), r.get::<String, _>("value")))
+        .collect())
+}
+
+/// Guest payment catalog: (options, gateways) raw rows.
+pub(super) async fn guest_payment_catalog(
+    conn: &mut PgConnection,
+    tid: &str,
+) -> R<(Vec<(String, bool)>, Vec<(String, bool, String)>)> {
+    let opts = sqlx::query(
+        "SELECT o.type::text AS type, o.enabled FROM \"PaymentOption\" o \
+         WHERE o.tenant_id = $1 ORDER BY o.id ASC",
+    )
+    .bind(tid)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(internal)?;
+    let gws = sqlx::query(
+        "SELECT g.code, g.enabled, g.\"paymentOptionType\"::text AS pot \
+         FROM \"PaymentGateway\" g WHERE g.tenant_id = $1 ORDER BY g.id ASC",
+    )
+    .bind(tid)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(internal)?;
+    Ok((
+        opts.iter()
+            .map(|r| (r.get("type"), r.get("enabled")))
+            .collect(),
+        gws.iter()
+            .map(|r| (r.get("code"), r.get("enabled"), r.get("pot")))
+            .collect(),
+    ))
+}
+
+/// Live order-blocked IP (blockType 'order', not whitelisted/expired).
+pub(super) async fn blocked_ip(conn: &mut PgConnection, tid: &str, ip: &str) -> R<bool> {
+    let n: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM \"BlockedIp\" b WHERE b.tenant_id = $1 AND b.ip = $2 \
+         AND b.\"isActive\" = true AND b.whitelisted = false AND b.\"blockType\" = 'order' \
+         AND (b.\"expiresAt\" IS NULL OR b.\"expiresAt\" > now())",
+    )
+    .bind(tid)
+    .bind(ip)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(internal)?;
+    Ok(n > 0)
+}
+
+/// Live blocked phone (normalized input).
+pub(super) async fn blocked_phone(conn: &mut PgConnection, tid: &str, phone: &str) -> R<bool> {
+    let n: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM \"BlockedPhone\" b WHERE b.tenant_id = $1 AND b.phone = $2 \
+         AND b.\"isActive\" = true AND b.whitelisted = false \
+         AND (b.\"expiresAt\" IS NULL OR b.\"expiresAt\" > now())",
+    )
+    .bind(tid)
+    .bind(phone)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(internal)?;
+    Ok(n > 0)
+}
+
+/// Suspended user by phone. NOTE: Node also exempts org members
+/// (staff) — membership check remaining, documented.
+pub(super) async fn suspended_phone(conn: &mut PgConnection, tid: &str, phone: &str) -> R<bool> {
+    let n: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM \"User\" u WHERE u.tenant_id = $1 \
+         AND u.\"phoneNumber\" = $2 AND u.status::text = 'suspended'",
+    )
+    .bind(tid)
+    .bind(phone)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(internal)?;
+    Ok(n > 0)
+}
+
+/// Resolve customer id via CustomerPhone link table.
+/// Catalog product row (leg 2).
+pub(super) struct ProductRow {
+    pub id: String,
+    pub base_price: String,
+    pub sale_price: Option<String>,
+    pub is_active: bool,
+    pub availability_mode: String,
+    pub name: String,
+    pub stock: i64,
+    pub reserved: i64,
+    pub manage_stock: bool,
+}
+
+/// Products by ids.
+pub(super) async fn products(
+    conn: &mut PgConnection,
+    tid: &str,
+    ids: &[String],
+) -> R<Vec<ProductRow>> {
+    if ids.is_empty() {
+        return Ok(vec![]);
+    }
+    let rows = sqlx::query(
+        "SELECT p.id, p.\"basePrice\"::text AS bp, p.\"salePrice\"::text AS sp, \
+         p.\"isActive\", p.\"availabilityMode\"::text AS am, p.name, p.type, \
+         p.stock, p.\"reservedStock\", p.\"manageStock\" \
+         FROM \"Product\" p WHERE p.tenant_id = $1 AND p.id = ANY($2::text[])",
+    )
+    .bind(tid)
+    .bind(ids)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(internal)?;
+    Ok(rows
+        .iter()
+        .map(|r| ProductRow {
+            id: r.get("id"),
+            base_price: r.get("bp"),
+            sale_price: r.try_get("sp").ok().flatten(),
+            is_active: r.get("isActive"),
+            availability_mode: r.get("am"),
+            name: r.get("name"),
+            stock: r.get("stock"),
+            reserved: r.get("reservedStock"),
+            manage_stock: r.try_get("manageStock").unwrap_or(false),
+        })
+        .collect())
+}
+
+/// Catalog variant row (leg 2).
+pub(super) struct VariantRow {
+    pub id: String,
+    pub price: Option<String>,
+    pub sale_price: Option<String>,
+    pub is_active: bool,
+    pub product_id: String,
+    pub stock: i64,
+    pub reserved: i64,
+}
+
+/// Variants by ids.
+pub(super) async fn variants(
+    conn: &mut PgConnection,
+    tid: &str,
+    ids: &[String],
+) -> R<Vec<VariantRow>> {
+    if ids.is_empty() {
+        return Ok(vec![]);
+    }
+    let rows = sqlx::query(
+        "SELECT v.id, v.price::text AS price, v.\"salePrice\"::text AS sp, \
+         v.\"isActive\", v.\"productId\", v.stock, v.\"reservedStock\" \
+         FROM \"ProductVariant\" v WHERE v.tenant_id = $1 AND v.id = ANY($2::text[])",
+    )
+    .bind(tid)
+    .bind(ids)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(internal)?;
+    Ok(rows
+        .iter()
+        .map(|r| VariantRow {
+            id: r.get("id"),
+            price: r.try_get("price").ok().flatten(),
+            sale_price: r.try_get("sp").ok().flatten(),
+            is_active: r.get("isActive"),
+            product_id: r.get("productId"),
+            stock: r.get("stock"),
+            reserved: r.get("reservedStock"),
+        })
+        .collect())
+}
+
+/// Combo + components (legs 3/23 share shape).
+pub(super) struct ComboRow {
+    pub id: String,
+    pub base_price: String,
+    pub sale_price: Option<String>,
+    pub is_active: bool,
+    pub name: String,
+    pub components: Vec<ComboComponent>,
+}
+
+/// One combo component with product snapshot.
+pub(super) struct ComboComponent {
+    pub combo_item_id: String,
+    pub product_id: String,
+    pub variant_id: Option<String>,
+    pub quantity: i64,
+    pub product_type: Option<String>,
+    pub availability_mode: Option<String>,
+    pub product_name: Option<String>,
+    pub stock: i64,
+    pub reserved: i64,
+    pub manage_stock: bool,
+}
+
+/// Combos by ids with components ordered createdAt/id.
+pub(super) async fn combos(conn: &mut PgConnection, tid: &str, ids: &[String]) -> R<Vec<ComboRow>> {
+    if ids.is_empty() {
+        return Ok(vec![]);
+    }
+    let rows = sqlx::query(
+        "SELECT c.id, c.\"basePrice\"::text AS bp, c.\"salePrice\"::text AS sp, \
+         c.\"isActive\", c.name FROM \"Combo\" c \
+         WHERE c.tenant_id = $1 AND c.id = ANY($2::text[])",
+    )
+    .bind(tid)
+    .bind(ids)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(internal)?;
+    let comps = sqlx::query(
+        "SELECT ci.id, ci.\"comboId\", ci.\"productId\", ci.\"variantId\", ci.quantity, \
+         p.type AS pt, p.\"availabilityMode\"::text AS am, p.name AS pn, \
+         p.stock, p.\"reservedStock\", p.\"manageStock\" \
+         FROM \"ComboItem\" ci LEFT JOIN \"Product\" p \
+           ON p.id = ci.\"productId\" AND p.tenant_id = $1 \
+         WHERE ci.tenant_id = $1 AND ci.\"comboId\" = ANY($2::text[]) \
+         ORDER BY ci.\"createdAt\" ASC, ci.id ASC",
+    )
+    .bind(tid)
+    .bind(ids)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(internal)?;
+    let mut out: Vec<ComboRow> = rows
+        .iter()
+        .map(|r| ComboRow {
+            id: r.get("id"),
+            base_price: r.get("bp"),
+            sale_price: r.try_get("sp").ok().flatten(),
+            is_active: r.get("isActive"),
+            name: r.get("name"),
+            components: vec![],
+        })
+        .collect();
+    for r in &comps {
+        let combo_id: String = r.get("comboId");
+        if let Some(c) = out.iter_mut().find(|c| c.id == combo_id) {
+            c.components.push(ComboComponent {
+                combo_item_id: r.get("id"),
+                product_id: r.get("productId"),
+                variant_id: r.try_get("variantId").ok().flatten(),
+                quantity: r.get("quantity"),
+                product_type: r.try_get("pt").ok().flatten(),
+                availability_mode: r.try_get("am").ok().flatten(),
+                product_name: r.try_get("pn").ok().flatten(),
+                stock: r.try_get("stock").unwrap_or(0),
+                reserved: r.try_get("reservedStock").unwrap_or(0),
+                manage_stock: r.try_get("manageStock").unwrap_or(false),
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Coupon row locked FOR UPDATE (leg 10, tenant predicate).
+pub(super) async fn coupon_for_update(
+    conn: &mut PgConnection,
+    tid: &str,
+    code: &str,
+) -> R<Option<sqlx::postgres::PgRow>> {
+    sqlx::query(
+        "SELECT c.id, c.\"isActive\", c.type, c.value::text AS value, \
+         c.\"minOrderValue\"::text AS \"minOrderValue\", \
+         c.\"percentageCap\"::text AS \"percentageCap\", c.\"maxUses\", \
+         c.\"usedCount\", c.\"maxUsesPerCustomer\", \
+         (c.\"expiresAt\" IS NOT NULL AND now() > c.\"expiresAt\") AS expired, \
+         (c.\"startsAt\" IS NOT NULL AND now() < c.\"startsAt\") AS not_started \
+         FROM \"Coupon\" c WHERE c.tenant_id = $1 AND c.code = $2 FOR UPDATE",
+    )
+    .bind(tid)
+    .bind(code)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(internal)
+}
+
+/// Mint counter seq (leg 16, rollback un-burns).
+pub(super) async fn mint_counter(conn: &mut PgConnection, tid: &str, date: &str) -> R<i64> {
+    let seq: i64 = sqlx::query_scalar(
+        "INSERT INTO \"OrderCounter\" (tenant_id, date, family, seq) \
+         VALUES ($1, $2, 'ORD', 1) \
+         ON CONFLICT (tenant_id, date, family) \
+         DO UPDATE SET seq = \"OrderCounter\".seq + 1 RETURNING seq",
+    )
+    .bind(tid)
+    .bind(date)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(map_pg)?;
+    Ok(seq)
+}

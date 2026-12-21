@@ -1,0 +1,321 @@
+//! Order-create customer identity legs: phone-link dedupe,
+//! find-or-create (never rewrites existing identity), linked user,
+//! ensure customer profile. Split from create_repo (size rule).
+
+use ecomate_core::error::HttpError;
+use sqlx::{PgConnection, Row};
+
+use super::create_repo::{internal, map_pg};
+
+type R<T> = Result<T, HttpError>;
+
+pub(super) async fn customer_by_linked_phone(
+    conn: &mut PgConnection,
+    tid: &str,
+    phone: &str,
+) -> R<Option<String>> {
+    let row = sqlx::query(
+        "SELECT cp.\"customerProfileId\" AS id FROM \"CustomerPhone\" cp \
+         WHERE cp.tenant_id = $1 AND cp.phone = $2 LIMIT 1",
+    )
+    .bind(tid)
+    .bind(phone)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(internal)?;
+    Ok(row.map(|r| r.get("id")))
+}
+
+/// Link phone; conflict with another owner -> Node Conflict message.
+pub(super) async fn link_phone(
+    conn: &mut PgConnection,
+    tid: &str,
+    customer_id: &str,
+    phone: &str,
+    source: &str,
+) -> R<()> {
+    if let Some(owner) = customer_by_linked_phone(&mut *conn, tid, phone).await? {
+        if owner != customer_id {
+            return Err(HttpError::conflict(
+                "This phone number is already linked to another customer.",
+            ));
+        }
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT INTO \"CustomerPhone\" (tenant_id, id, \"customerProfileId\", phone, source, \"createdAt\") \
+         VALUES ($1, $2, $3, $4, $5, now() AT TIME ZONE 'UTC')",
+    )
+    .bind(tid)
+    .bind(uuid::Uuid::new_v4().to_string())
+    .bind(customer_id)
+    .bind(phone)
+    .bind(source)
+    .execute(&mut *conn)
+    .await
+    .map_err(map_pg)?;
+    Ok(())
+}
+
+/// Linked phones of a customer (for blocked sweep).
+pub(super) async fn linked_phones(
+    conn: &mut PgConnection,
+    tid: &str,
+    customer_id: &str,
+) -> R<Vec<String>> {
+    let rows = sqlx::query(
+        "SELECT cp.phone FROM \"CustomerPhone\" cp WHERE cp.tenant_id = $1 \
+         AND cp.\"customerProfileId\" = $2 ORDER BY cp.source ASC, cp.\"createdAt\" ASC",
+    )
+    .bind(tid)
+    .bind(customer_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(internal)?;
+    Ok(rows.iter().map(|r| r.get("phone")).collect())
+}
+
+fn is_synthetic_email(email: Option<&str>, phone: Option<&str>) -> bool {
+    // Node: cust_<digits>@<domain> placeholder.
+    match (email, phone) {
+        (Some(e), Some(p)) => {
+            let digits: String = p.chars().filter(|c| c.is_ascii_digit()).collect();
+            e.starts_with(&format!("cust_{digits}@"))
+        }
+        _ => false,
+    }
+}
+
+/// findOrCreateCustomer port (pre-tx autocommit quirk preserved by
+/// caller running this in its own tx). Ownership: existing identity
+/// never rewritten; synthetic email may be enriched.
+pub(super) async fn find_or_create_customer(
+    conn: &mut PgConnection,
+    tid: &str,
+    phone: &str,
+    name: &str,
+    email: Option<&str>,
+) -> R<String> {
+    if let Some(id) = customer_by_linked_phone(&mut *conn, tid, phone).await? {
+        let row = sqlx::query(
+            "SELECT cp.id, cp.email, cp.phone FROM \"CustomerProfile\" cp \
+             WHERE cp.tenant_id = $1 AND cp.id = $2 LIMIT 1",
+        )
+        .bind(tid)
+        .bind(&id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(internal)?;
+        if let Some(r) = row {
+            let cur_email: Option<String> = r.try_get("email").ok().flatten();
+            let cur_phone: Option<String> = r.try_get("phone").ok().flatten();
+            if let Some(e) = email
+                && is_synthetic_email(cur_email.as_deref(), cur_phone.as_deref())
+            {
+                sqlx::query(
+                    "UPDATE \"CustomerProfile\" SET email = $3 WHERE tenant_id = $1 AND id = $2",
+                )
+                .bind(tid)
+                .bind(&id)
+                .bind(e)
+                .execute(&mut *conn)
+                .await
+                .map_err(internal)?;
+            }
+            if let Some(p) = cur_phone {
+                let _ = link_phone(&mut *conn, tid, &id, &p, "primary").await;
+            }
+            return Ok(id);
+        }
+    }
+    let existing = sqlx::query(
+        "SELECT cp.id, cp.email, cp.phone FROM \"CustomerProfile\" cp \
+         WHERE cp.tenant_id = $1 AND cp.phone = $2 LIMIT 1",
+    )
+    .bind(tid)
+    .bind(phone)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(internal)?;
+    if let Some(r) = existing {
+        let id: String = r.get("id");
+        let cur_email: Option<String> = r.try_get("email").ok().flatten();
+        let cur_phone: Option<String> = r.try_get("phone").ok().flatten();
+        if let Some(e) = email
+            && is_synthetic_email(cur_email.as_deref(), cur_phone.as_deref())
+        {
+            sqlx::query(
+                "UPDATE \"CustomerProfile\" SET email = $3 WHERE tenant_id = $1 AND id = $2",
+            )
+            .bind(tid)
+            .bind(&id)
+            .bind(e)
+            .execute(&mut *conn)
+            .await
+            .map_err(internal)?;
+        }
+        let _ = link_phone(&mut *conn, tid, &id, phone, "primary").await;
+        return Ok(id);
+    }
+    // Legacy user profile by phone (staff exemption remaining).
+    let legacy = sqlx::query(
+        "SELECT u.id FROM \"User\" u WHERE u.tenant_id = $1 AND u.\"phoneNumber\" = $2 LIMIT 1",
+    )
+    .bind(tid)
+    .bind(phone)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(internal)?;
+    if let Some(r) = legacy {
+        let id: String = r.get("id");
+        sqlx::query(
+            "INSERT INTO \"CustomerProfile\" (tenant_id, id, phone, name, email, \"createdAt\", \"updatedAt\") \
+             VALUES ($1,$2,$3,$4,$5, now() AT TIME ZONE 'UTC', now() AT TIME ZONE 'UTC') \
+             ON CONFLICT (id) DO UPDATE SET phone = EXCLUDED.phone",
+        )
+        .bind(tid)
+        .bind(&id)
+        .bind(phone)
+        .bind(name)
+        .bind(email)
+        .execute(&mut *conn)
+        .await
+        .map_err(map_pg)?;
+        let _ = link_phone(&mut *conn, tid, &id, phone, "primary").await;
+        return Ok(id);
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    let (first, last) = ecomate_domain::orders::split_name(name.trim());
+    let first = if first.is_empty() {
+        "Unknown".to_string()
+    } else {
+        first
+    };
+    let phone_key: String = phone.chars().filter(|c| c.is_ascii_digit()).collect();
+    // Synthetic email domain: Node getEmailDomain() not yet extracted;
+    // placeholder domain documented as unknown in coverage.
+    let synthetic = format!("cust_{phone_key}@customer.ecomate.local");
+    sqlx::query(
+        "INSERT INTO \"User\" (tenant_id, id, \"firstName\", \"lastName\", username, email, \"phoneNumber\", \"createdAt\", \"updatedAt\") \
+         VALUES ($1,$2,$3,$4,$5,$6,$7, now() AT TIME ZONE 'UTC', now() AT TIME ZONE 'UTC')",
+    )
+    .bind(tid)
+    .bind(&id)
+    .bind(&first)
+    .bind(&last)
+    .bind(format!("cust_{phone_key}"))
+    .bind(email.unwrap_or(&synthetic))
+    .bind(phone)
+    .execute(&mut *conn)
+    .await
+    .map_err(map_pg)?;
+    sqlx::query(
+        "INSERT INTO \"UserSettings\" (tenant_id, id, \"userId\", \"createdAt\", \"updatedAt\") \
+         VALUES ($1,$2,$3, now() AT TIME ZONE 'UTC', now() AT TIME ZONE 'UTC')",
+    )
+    .bind(tid)
+    .bind(uuid::Uuid::new_v4().to_string())
+    .bind(&id)
+    .execute(&mut *conn)
+    .await
+    .map_err(map_pg)?;
+    sqlx::query(
+        "INSERT INTO \"CustomerProfile\" (tenant_id, id, phone, name, email, \"createdAt\", \"updatedAt\") \
+         VALUES ($1,$2,$3,$4,$5, now() AT TIME ZONE 'UTC', now() AT TIME ZONE 'UTC')",
+    )
+    .bind(tid)
+    .bind(&id)
+    .bind(phone)
+    .bind(name)
+    .bind(email)
+    .execute(&mut *conn)
+    .await
+    .map_err(map_pg)?;
+    let _ = link_phone(&mut *conn, tid, &id, phone, "primary").await;
+    Ok(id)
+}
+
+/// Linked user profile snapshot fields.
+pub(super) struct LinkedUser {
+    pub status: Option<String>,
+    pub phone: Option<String>,
+    pub first_name: Option<String>,
+    pub last_name: Option<String>,
+    pub email: Option<String>,
+}
+
+/// linkedUserProfile select.
+pub(super) async fn linked_user(
+    conn: &mut PgConnection,
+    tid: &str,
+    id: &str,
+) -> R<Option<LinkedUser>> {
+    let row = sqlx::query(
+        "SELECT u.status::text AS status, u.\"phoneNumber\", u.\"firstName\", \
+         u.\"lastName\", u.email FROM \"User\" u WHERE u.tenant_id = $1 AND u.id = $2 LIMIT 1",
+    )
+    .bind(tid)
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(internal)?;
+    Ok(row.map(|r| LinkedUser {
+        status: r.try_get("status").ok().flatten(),
+        phone: r.try_get("phoneNumber").ok().flatten(),
+        first_name: r.try_get("firstName").ok().flatten(),
+        last_name: r.try_get("lastName").ok().flatten(),
+        email: r.try_get("email").ok().flatten(),
+    }))
+}
+
+/// ensureCustomerProfile: insert only when absent, never overwrite.
+pub(super) async fn ensure_customer_profile(
+    conn: &mut PgConnection,
+    tid: &str,
+    id: &str,
+    guest_phone: Option<&str>,
+    desired_phone: &str,
+    name: &str,
+    email: Option<&str>,
+) -> R<()> {
+    let mut phone = desired_phone.to_string();
+    if let Some(gp) = guest_phone {
+        let owner = sqlx::query(
+            "SELECT c.id FROM \"CustomerProfile\" c WHERE c.tenant_id = $1 \
+             AND c.phone = $2 AND c.id <> $3 LIMIT 1",
+        )
+        .bind(tid)
+        .bind(gp)
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(internal)?;
+        if owner.is_some() {
+            phone = desired_phone.to_string();
+        }
+    }
+    let existing = sqlx::query(
+        "SELECT c.id FROM \"CustomerProfile\" c WHERE c.tenant_id = $1 AND c.id = $2 LIMIT 1",
+    )
+    .bind(tid)
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(internal)?;
+    if existing.is_some() {
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT INTO \"CustomerProfile\" (tenant_id, id, phone, name, email, \"createdAt\", \"updatedAt\") \
+         VALUES ($1,$2,$3,$4,$5, now() AT TIME ZONE 'UTC', now() AT TIME ZONE 'UTC')",
+    )
+    .bind(tid)
+    .bind(id)
+    .bind(&phone)
+    .bind(name)
+    .bind(email)
+    .execute(&mut *conn)
+    .await
+    .map_err(map_pg)?;
+    Ok(())
+}

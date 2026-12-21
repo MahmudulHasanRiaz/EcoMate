@@ -1,0 +1,381 @@
+//! Inbox SQL only (PLAN §2): parameterized, explicit `tenant_id`
+//! predicates on top of RLS, column shapes from Node
+//! `inbox-drizzle.repository.ts` (main `69d487c`). Credential
+//! columns are never selected. Timestamps render as Node Date JSON
+//! (ISO-8601 UTC millis, `Z`).
+
+use ecomate_core::error::HttpError;
+use serde_json::{Value, json};
+use sqlx::PgConnection;
+
+/// Repo error = Node-shaped HTTP error.
+pub type RepoResult<T> = Result<T, HttpError>;
+
+pub(super) fn db_err(e: sqlx::Error) -> HttpError {
+    tracing::error!(error = %e, "inbox query failed");
+    HttpError::internal()
+}
+
+pub(super) const TS: &str = "'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'";
+
+/// Conversation row JSON incl. connection/entity + tags (Node
+/// `mapConversationRow` + `attachTags` shape; service view adds
+/// waiting/priority on top).
+pub(super) fn conversation_json() -> String {
+    format!(
+        r#"jsonb_build_object(
+          'tenantId', c.tenant_id, 'id', c.id,
+          'connectionId', c."connectionId", 'channel', c.channel,
+          'externalThreadId', c."externalThreadId",
+          'customerId', c."customerId", 'customerName', c."customerName",
+          'customerPhone', c."customerPhone", 'status', c.status,
+          'assignedToUserId', c."assignedToUserId",
+          'unreadCount', c."unreadCount",
+          'lastMessageAt', to_char(c."lastMessageAt" AT TIME ZONE 'UTC', {TS}),
+          'lastMessagePreview', c."lastMessagePreview",
+          'firstResponseAt', to_char(c."firstResponseAt" AT TIME ZONE 'UTC', {TS}),
+          'resolvedAt', to_char(c."resolvedAt" AT TIME ZONE 'UTC', {TS}),
+          'customerReadThroughAt', to_char(c."customerReadThroughAt" AT TIME ZONE 'UTC', {TS}),
+          'staffReadThroughAt', to_char(c."staffReadThroughAt" AT TIME ZONE 'UTC', {TS}),
+          'createdAt', to_char(c."createdAt" AT TIME ZONE 'UTC', {TS}),
+          'updatedAt', to_char(c."updatedAt" AT TIME ZONE 'UTC', {TS}),
+          'connection', CASE WHEN conn.id IS NULL THEN NULL ELSE
+            jsonb_build_object(
+              'id', conn.id, 'channel', conn.channel,
+              'displayName', conn."displayName",
+              'externalAccountId', conn."externalAccountId",
+              'status', conn.status,
+              'salesChannelEntityId', conn."salesChannelEntityId",
+              'salesChannelEntity', CASE WHEN ent.id IS NULL THEN NULL ELSE
+                jsonb_build_object('id', ent.id, 'name', ent.name,
+                  'platform', ent.platform, 'username', ent.username,
+                  'phone', ent.phone) END)
+            END,
+          'tags', COALESCE((SELECT jsonb_agg(jsonb_build_object(
+              'tenantId', t.tenant_id, 'id', t.id, 'name', t.name,
+              'color', t.color,
+              'createdAt', to_char(t."createdAt" AT TIME ZONE 'UTC', {TS}),
+              'updatedAt', to_char(t."updatedAt" AT TIME ZONE 'UTC', {TS}))
+              ORDER BY ct."tagId")
+            FROM "InboxConversationTag" ct
+            JOIN "InboxTag" t ON t.tenant_id = c.tenant_id AND t.id = ct."tagId"
+            WHERE ct.tenant_id = c.tenant_id AND ct."conversationId" = c.id),
+            '[]'::jsonb)
+        )"#
+    )
+}
+
+pub(super) const CONV_FROM: &str = r#"FROM "InboxConversation" c
+  LEFT JOIN "InboxChannelConnection" conn
+    ON conn.tenant_id = c.tenant_id AND conn.id = c."connectionId"
+  LEFT JOIN "SalesChannelEntity" ent
+    ON ent.tenant_id = c.tenant_id AND ent.id = conn."salesChannelEntityId""#;
+
+/// Message row JSON (Node `mapMessageRow` shape).
+pub(super) fn message_json() -> String {
+    format!(
+        r#"jsonb_build_object(
+          'tenantId', m.tenant_id, 'id', m.id,
+          'conversationId', m."conversationId", 'direction', m.direction,
+          'body', m.body, 'senderUserId', m."senderUserId",
+          'replyToMessageId', m."replyToMessageId",
+          'quotedBody', m."quotedBody", 'quotedDirection', m."quotedDirection",
+          'quotedSenderLabel', m."quotedSenderLabel",
+          'externalMessageId', m."externalMessageId", 'status', m.status,
+          'attempts', m.attempts, 'lastError', m."lastError",
+          'metadata', m.metadata, 'mediaStatus', m."mediaStatus",
+          'mediaExpiredAt', to_char(m."mediaExpiredAt" AT TIME ZONE 'UTC', {TS}),
+          'editedAt', to_char(m."editedAt" AT TIME ZONE 'UTC', {TS}),
+          'deletedAt', to_char(m."deletedAt" AT TIME ZONE 'UTC', {TS}),
+          'createdAt', to_char(m."createdAt" AT TIME ZONE 'UTC', {TS}),
+          'updatedAt', to_char(m."updatedAt" AT TIME ZONE 'UTC', {TS})
+        )"#
+    )
+}
+
+/// Overview aggregates (Node repository.overview queries verbatim).
+pub async fn overview(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    current_user_id: Option<&str>,
+) -> RepoResult<Value> {
+    let by_status: Vec<(String, i64)> = sqlx::query_as(
+        r#"SELECT status, count(*)::bigint FROM "InboxConversation"
+           WHERE tenant_id = $1 GROUP BY status ORDER BY status"#,
+    )
+    .bind(tenant_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    let by_channel: Vec<(String, i64)> = sqlx::query_as(
+        r#"SELECT channel, count(*)::bigint FROM "InboxConversation"
+           WHERE tenant_id = $1 GROUP BY channel ORDER BY channel"#,
+    )
+    .bind(tenant_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    let by_connection: Vec<(Option<String>, i64, Option<i64>)> = sqlx::query_as(
+        r#"SELECT "connectionId", count(*)::bigint, sum("unreadCount")::bigint
+           FROM "InboxConversation" WHERE tenant_id = $1
+           GROUP BY "connectionId" ORDER BY "connectionId" ASC NULLS LAST"#,
+    )
+    .bind(tenant_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    let counts: (Option<i64>, i64, i64, i64, i64) = sqlx::query_as(
+        r#"SELECT sum("unreadCount")::bigint,
+             count(*) FILTER (WHERE status IN ('OPEN','PENDING') AND "unreadCount" > 0)::bigint,
+             count(*) FILTER (WHERE status IN ('OPEN','PENDING') AND "assignedToUserId" IS NULL)::bigint,
+             count(*) FILTER (WHERE "unreadCount" > 0)::bigint,
+             count(*) FILTER (WHERE $2::text IS NOT NULL AND "assignedToUserId" = $2
+                                AND status IN ('OPEN','PENDING'))::bigint
+           FROM "InboxConversation" WHERE tenant_id = $1"#,
+    )
+    .bind(tenant_id)
+    .bind(current_user_id)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(db_err)?;
+
+    let mut status_map = json!({"OPEN": 0, "PENDING": 0, "RESOLVED": 0});
+    for (s, n) in &by_status {
+        status_map[s] = json!(n);
+    }
+    let mut channel_map = json!({
+        "MESSENGER": 0, "INSTAGRAM": 0, "WHATSAPP": 0, "TIKTOK": 0, "WEBSITE": 0
+    });
+    for (c, n) in &by_channel {
+        if channel_map.get(c).is_some() {
+            channel_map[c] = json!(n);
+        }
+    }
+    let total: i64 = by_status.iter().map(|(_, n)| n).sum();
+    let (unread_total, awaiting, unassigned, unread_convs, mine) = counts;
+    Ok(json!({
+        "total": total,
+        "byStatus": status_map,
+        "byChannel": channel_map,
+        "byConnection": by_connection.iter().map(|(id, n, u)| json!({
+            "connectionId": id, "total": n, "unreadTotal": u.unwrap_or(0)
+        })).collect::<Vec<_>>(),
+        "unreadTotal": unread_total.unwrap_or(0),
+        "awaitingReply": awaiting,
+        "unassigned": unassigned,
+        "queues": {
+            "all": total, "unread": unread_convs, "unassigned": unassigned,
+            "mine": mine, "waiting": awaiting,
+            "open": status_map["OPEN"], "pending": status_map["PENDING"],
+            "resolved": status_map["RESOLVED"]
+        }
+    }))
+}
+
+/// Safe connection rows (never credential columns) + entity summary.
+pub async fn list_connections(conn: &mut PgConnection, tenant_id: &str) -> RepoResult<Vec<Value>> {
+    let sql = format!(
+        r#"SELECT jsonb_build_object(
+             'id', conn.id, 'channel', conn.channel, 'status', conn.status,
+             'externalAccountId', conn."externalAccountId",
+             'displayName', conn."displayName", 'lastError', conn."lastError",
+             'connectedAt', to_char(conn."connectedAt" AT TIME ZONE 'UTC', {TS}),
+             'salesChannelEntityId', conn."salesChannelEntityId",
+             'salesChannelEntity', CASE WHEN ent.id IS NULL THEN NULL ELSE
+               jsonb_build_object('id', ent.id, 'name', ent.name,
+                 'username', ent.username, 'phone', ent.phone) END)
+           FROM "InboxChannelConnection" conn
+           LEFT JOIN "SalesChannelEntity" ent
+             ON ent.tenant_id = conn.tenant_id AND ent.id = conn."salesChannelEntityId"
+           WHERE conn.tenant_id = $1 ORDER BY conn."createdAt" ASC, conn.id ASC"#
+    );
+    let rows: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant_id)
+        .fetch_all(conn)
+        .await
+        .map_err(db_err)?;
+    Ok(rows)
+}
+
+/// Upsert the WEBSITE connection toggle (Node exact conflict key
+/// `(tenant_id, channel, "externalAccountId")`, external id 'website').
+pub async fn upsert_website_connection(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    status: &str,
+) -> RepoResult<Value> {
+    let id = uuid::Uuid::new_v4().to_string();
+    let row: Value = sqlx::query_scalar(
+        r#"INSERT INTO "InboxChannelConnection" AS conn
+             (tenant_id, id, channel, status, "externalAccountId",
+              "displayName", "connectedAt", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'WEBSITE', $3, 'website', 'Website chat',
+             CASE WHEN $3 = 'CONNECTED' THEN (now() AT TIME ZONE 'UTC') END,
+             (now() AT TIME ZONE 'UTC'), (now() AT TIME ZONE 'UTC'))
+           ON CONFLICT (tenant_id, channel, "externalAccountId")
+           DO UPDATE SET status = $3, "displayName" = 'Website chat',
+             "lastError" = NULL,
+             "connectedAt" = CASE WHEN $3 = 'CONNECTED'
+               THEN (now() AT TIME ZONE 'UTC') ELSE NULL END,
+             "updatedAt" = (now() AT TIME ZONE 'UTC')
+           RETURNING jsonb_build_object('id', conn.id, 'channel', conn.channel,
+             'status', conn.status,
+             'externalAccountId', conn."externalAccountId",
+             'displayName', conn."displayName", 'lastError', conn."lastError",
+             'connectedAt', to_char(conn."connectedAt" AT TIME ZONE 'UTC',
+               'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+             'salesChannelEntityId', conn."salesChannelEntityId",
+             'salesChannelEntity', NULL)"#,
+    )
+    .bind(tenant_id)
+    .bind(&id)
+    .bind(status)
+    .fetch_one(conn)
+    .await
+    .map_err(db_err)?;
+    Ok(row)
+}
+
+/// Conversation guard row: (id, channel, connectionId, preview).
+pub async fn conversation_guard(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    id: &str,
+) -> RepoResult<Option<(String, String, Option<String>, Option<String>)>> {
+    sqlx::query_as(
+        r#"SELECT id, channel, "connectionId", "lastMessagePreview"
+           FROM "InboxConversation" WHERE tenant_id = $1 AND id = $2"#,
+    )
+    .bind(tenant_id)
+    .bind(id)
+    .fetch_optional(conn)
+    .await
+    .map_err(db_err)
+}
+
+/// One conversation JSON by id.
+pub async fn conversation_by_id(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    id: &str,
+) -> RepoResult<Option<Value>> {
+    let sql = format!(
+        "SELECT {} {} WHERE c.tenant_id = $1 AND c.id = $2",
+        conversation_json(),
+        CONV_FROM
+    );
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant_id)
+        .bind(id)
+        .fetch_optional(conn)
+        .await
+        .map_err(db_err)
+}
+
+/// Thread messages newest-first page (cursor = message id boundary
+/// by (createdAt,id), matching resume semantics; Node listMessages
+/// cursor is channels-service owned — see coverage doc).
+pub async fn thread_messages(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    conversation_id: &str,
+    limit: i64,
+    before_id: Option<&str>,
+) -> RepoResult<Vec<Value>> {
+    let sql = format!(
+        r#"SELECT {} FROM "InboxMessage" m
+           WHERE m.tenant_id = $1 AND m."conversationId" = $2
+             AND ($3::text IS NULL OR (m."createdAt", m.id) <
+               (SELECT "createdAt", id FROM "InboxMessage"
+                WHERE tenant_id = $1 AND id = $3))
+           ORDER BY m."createdAt" DESC, m.id DESC LIMIT $4"#,
+        message_json()
+    );
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant_id)
+        .bind(conversation_id)
+        .bind(before_id)
+        .bind(limit)
+        .fetch_all(conn)
+        .await
+        .map_err(db_err)
+}
+
+/// Message count for a conversation.
+pub async fn message_count(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    conversation_id: &str,
+) -> RepoResult<i64> {
+    sqlx::query_scalar(
+        r#"SELECT count(*)::bigint FROM "InboxMessage"
+           WHERE tenant_id = $1 AND "conversationId" = $2"#,
+    )
+    .bind(tenant_id)
+    .bind(conversation_id)
+    .fetch_one(conn)
+    .await
+    .map_err(db_err)
+}
+
+/// Reactions for a message id set, grouped by caller.
+pub async fn reactions_for(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    message_ids: &[String],
+) -> RepoResult<Vec<Value>> {
+    if message_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_scalar(
+        r#"SELECT jsonb_build_object('messageId', r."messageId",
+             'emoji', r.emoji, 'actorType', r."actorType",
+             'actorKey', r."actorKey", 'actorUserId', r."actorUserId")
+           FROM "InboxMessageReaction" r
+           WHERE r.tenant_id = $1 AND r."messageId" = ANY($2::text[])
+           ORDER BY r."createdAt" ASC"#,
+    )
+    .bind(tenant_id)
+    .bind(message_ids)
+    .fetch_all(conn)
+    .await
+    .map_err(db_err)
+}
+
+/// Staff display names by user id (attachSenderNames leg).
+pub async fn staff_names(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    user_ids: &[String],
+) -> RepoResult<Vec<(String, String, String)>> {
+    if user_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_as(
+        r#"SELECT u.id, u."firstName", u."lastName" FROM "User" u
+           WHERE u.tenant_id = $1 AND u.id = ANY($2::text[])"#,
+    )
+    .bind(tenant_id)
+    .bind(user_ids)
+    .fetch_all(conn)
+    .await
+    .map_err(db_err)
+}
+
+/// Active staff user existence (assignee validation).
+pub async fn active_user_exists(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    user_id: &str,
+) -> RepoResult<bool> {
+    // Node activeUserId exact predicate unverified (coverage doc);
+    // tenant-scoped user row is the conservative read.
+    let row: Option<i32> =
+        sqlx::query_scalar(r#"SELECT 1 FROM "User" WHERE tenant_id = $1 AND id = $2 LIMIT 1"#)
+            .bind(tenant_id)
+            .bind(user_id)
+            .fetch_optional(conn)
+            .await
+            .map_err(db_err)?;
+    Ok(row.is_some())
+}
