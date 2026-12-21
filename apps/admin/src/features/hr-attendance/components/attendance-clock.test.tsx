@@ -177,6 +177,9 @@ describe('AttendanceClock', () => {
     expect(trigger.textContent).not.toContain('Not In')
     expect(trigger.getAttribute('aria-label')).toBe('Attendance: Not In')
     expect(trigger.hasAttribute('data-attendance-clock')).toBe(true)
+    // Soft 12px radius, not a full-round pill (Boss 2026-12-21).
+    expect(trigger.className).toContain('rounded-[12px]')
+    expect(trigger.className).not.toContain('rounded-full')
   })
 
   it('renders a ticking Dhaka clock', async () => {

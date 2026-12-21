@@ -13,9 +13,21 @@ import { useEffect, useState } from 'react'
  * implementation of the re-attach rule.
  */
 export function useHeaderSlot(selector: string): HTMLElement | null {
-  const [slot, setSlot] = useState<HTMLElement | null>(null)
+  // Synchronous first lookup: the slot is usually already in the DOM
+  // (header rendered before the shell control), so the control paints
+  // in place on first paint instead of popping in up to 250ms later.
+  const [slot, setSlot] = useState<HTMLElement | null>(() =>
+    typeof document === 'undefined'
+      ? null
+      : document.querySelector<HTMLElement>(selector)
+  )
 
   useEffect(() => {
+    setSlot((prev) =>
+      prev?.isConnected
+        ? prev
+        : document.querySelector<HTMLElement>(selector)
+    )
     const id = setInterval(() => {
       setSlot((prev) => {
         if (prev?.isConnected) return prev

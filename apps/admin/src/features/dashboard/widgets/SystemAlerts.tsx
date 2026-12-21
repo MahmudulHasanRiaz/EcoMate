@@ -124,7 +124,7 @@ export function SystemAlerts(_props: WidgetProps) {
         hasError ? (
           // Some sources failed and none of the others surfaced an alert:
           // never claim "System Healthy" while a source is unavailable.
-          <div className="flex flex-col items-center py-6 text-center">
+          <div className="flex flex-col items-center py-4 text-center md:py-6">
             <div className="h-9 w-9 rounded-full bg-warning-soft border border-warning/25 flex items-center justify-center mb-2">
               <AlertTriangle className="h-5 w-5 text-warning" />
             </div>
@@ -134,7 +134,7 @@ export function SystemAlerts(_props: WidgetProps) {
             </p>
           </div>
         ) : (
-          <div className="flex flex-col items-center py-6 text-center">
+          <div className="flex flex-col items-center py-4 text-center md:py-6">
             <div className="h-9 w-9 rounded-full bg-success-soft border border-success/25 flex items-center justify-center mb-2">
               <ShieldCheck className="h-5 w-5 text-success" />
             </div>
@@ -147,13 +147,13 @@ export function SystemAlerts(_props: WidgetProps) {
           {alerts.slice(0, 10).map((alert) => (
             <div
               key={alert.id}
-              className={`flex items-start gap-2.5 p-2 rounded-lg border text-left transition-colors duration-200 ${
+              className={`flex items-start gap-2.5 p-2 rounded border text-left transition-colors duration-200 ${
                 alert.severity === 'critical'
                   ? 'bg-danger-soft border-danger/20'
                   : 'bg-warning-soft border-warning/20'
               }`}
             >
-              <div className={`p-1.5 rounded-md mt-0.5 border ${
+              <div className={`p-1.5 rounded mt-0.5 border ${
                 alert.severity === 'critical' ? 'bg-danger-soft border-danger/25' : 'bg-warning-soft border-warning/25'
               }`}>
                 {iconMap[alert.type]}

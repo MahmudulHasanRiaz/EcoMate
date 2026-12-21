@@ -455,19 +455,11 @@ export async function createInternalUserSql(
           createdAt: now,
           updatedAt: now,
         });
-        // Admin reset must also clear the sign-in lockout: otherwise the
-        // fresh temporary password is still rejected ACCOUNT_LOCKED
-        // until the 15-min lock expires (same class as EcoMate-Web
-        // avelto login bug, 2026-12-21). Keyed by lower-cased email;
-        // clear both old and new address when email changes too.
+        // A newly created account must not inherit a stale lockout row
+        // for its email (keyed by lower-cased email).
         await tx
           .delete(loginLockout)
-          .where(
-            or(
-              eq(loginLockout.email, existing.email.trim().toLowerCase()),
-              eq(loginLockout.email, updatedUser.email.trim().toLowerCase()),
-            ),
-          );
+          .where(eq(loginLockout.email, created.email.trim().toLowerCase()));
       }
       if (input.organizationId !== undefined) {
         await tx.insert(member).values({
@@ -597,6 +589,19 @@ export async function updateInternalUserSql(
             updatedAt: now,
           });
         }
+        // Admin reset must also clear the sign-in lockout: otherwise the
+        // fresh temporary password is still rejected ACCOUNT_LOCKED
+        // until the 15-min lock expires (same class as EcoMate-Web
+        // avelto login bug, 2026-12-21). Keyed by lower-cased email;
+        // clear both old and new address when email changes too.
+        await tx
+          .delete(loginLockout)
+          .where(
+            or(
+              eq(loginLockout.email, existing.email.trim().toLowerCase()),
+              eq(loginLockout.email, updatedUser.email.trim().toLowerCase()),
+            ),
+          );
       }
       if (input.organizationId !== undefined) {
         const orgId = input.organizationId;

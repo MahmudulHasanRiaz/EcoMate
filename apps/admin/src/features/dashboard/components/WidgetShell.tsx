@@ -32,7 +32,7 @@ export function WidgetShell({ title, description, isLoading, error, hasData, onR
           <CardTitle className="truncate text-sm font-medium leading-tight" title={title}>{title}</CardTitle>
         </CardHeader>
         <CardContent>
-          <div className="flex flex-1 flex-col items-center justify-center py-8 text-center">
+          <div className="flex flex-1 flex-col items-center justify-center py-6 text-center md:py-8">
             <AlertCircle className="h-8 w-8 text-destructive mb-2" />
             <p className="text-sm text-muted-foreground mb-3">{classifyApiError(error).message}</p>
             {onRetry && (
@@ -54,7 +54,7 @@ export function WidgetShell({ title, description, isLoading, error, hasData, onR
           {description && <Skeleton className="h-3 w-48 mt-1" />}
         </CardHeader>
         <CardContent>
-          <Skeleton className="min-h-[140px] w-full flex-1 rounded-[4px]" />
+          <Skeleton className="min-h-[96px] w-full flex-1 md:min-h-[140px] rounded-[4px]" />
         </CardContent>
       </Card>
     )

@@ -121,7 +121,7 @@ function ClockSkeleton() {
     <div
       data-attendance-clock-skeleton
       aria-hidden='true'
-      className='h-8 w-[5.25rem] shrink-0 animate-pulse rounded-full border border-border/50 bg-muted/80'
+      className='h-8 w-[5.25rem] shrink-0 animate-pulse rounded-[12px] border border-border/50 bg-muted/80'
     />
   )
 }
@@ -189,11 +189,12 @@ function ClockBody() {
           aria-label={`Attendance: ${STATE_LABEL[state]}`}
           title={`Attendance: ${STATE_LABEL[state]} · ${pillTime}`}
           className={cn(
-            // Half-size pill: clock icon + time only, no status text —
+            // Half-size pill (12px radius: soft, not full-round, so it sits
+            // with the rest of the header chrome): icon + time only —
             // status reads from colour alone (working green + pulse,
             // break amber + pulse, day done soft red still, not-in
             // neutral). Same pill in the mobile and desktop header.
-            'group inline-flex h-8 w-[5.25rem] shrink-0 items-center justify-center gap-1.5 rounded-full border px-2 text-[11px] font-semibold tabular-nums shadow-2xs transition-all duration-150',
+            'group inline-flex h-8 w-[5.25rem] shrink-0 items-center justify-center gap-1.5 rounded-[12px] border px-2 text-[11px] font-semibold tabular-nums shadow-2xs transition-all duration-150',
             STATE_TONE[state],
             'hover:brightness-105 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
           )}

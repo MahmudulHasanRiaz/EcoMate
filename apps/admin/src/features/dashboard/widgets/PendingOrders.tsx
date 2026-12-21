@@ -93,7 +93,7 @@ export function PendingOrders({ dateRange, preset }: WidgetProps) {
       iconTone="warning"
     >
       {orders.length === 0 ? (
-        <div className="flex flex-col items-center py-10 text-center">
+        <div className="flex flex-col items-center py-6 text-center md:py-10">
           <div className="h-10 w-10 rounded-full bg-success-soft border border-success/25 flex items-center justify-center mb-3">
             <CheckCircle2 className="h-6 w-6 text-success" />
           </div>
@@ -169,7 +169,7 @@ export function PendingOrders({ dateRange, preset }: WidgetProps) {
           {/* Mobile Card Layout (<768px) */}
           <div className="block md:hidden space-y-3">
             {orders.map(order => (
-              <div key={order.id} className="rounded-lg border border-border bg-card p-4 space-y-3 shadow-sm">
+              <div key={order.id} className="rounded border border-border bg-card p-4 space-y-3 shadow-sm">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-mono text-xs font-bold text-foreground truncate min-w-0">{order.displayId}</span>
                   <StatusBadge tone={orderStatusTone(order.status)} className="text-[10px] font-bold capitalize shrink-0">
