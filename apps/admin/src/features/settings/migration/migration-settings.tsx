@@ -1,7 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { ArrowRightLeft, Copy, Link2Off } from 'lucide-react'
+import { ArrowRightLeft, Copy, Download, Link2Off, Upload } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
@@ -13,8 +13,10 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import {
+  migrationDataApi,
   tenantMigrationApi,
   type IssuedMigrationLink,
+  type MigrationJob,
 } from './api'
 
 const VALIDITY = [1, 6, 12, 24, 72]
@@ -26,6 +28,27 @@ function errorMessage(err: unknown, fallback: string): string {
   if (typeof message === 'string' && message) return message
   if (Array.isArray(message) && message.length > 0) return message.join(', ')
   return fallback
+}
+
+const CHUNK_BYTES = 8 * 1024 * 1024
+
+function base64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64)
+  const out = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
+  return out
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let bin = ''
+  for (let i = 0; i < bytes.length; i += 0x8000)
+    bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  return btoa(bin)
+}
+
+async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', bytes as BufferSource)
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
 }
 
 /**
@@ -40,6 +63,30 @@ export function MigrationSettings() {
   const [transport, setTransport] = useState<'online' | 'file'>('online')
   const [validityHours, setValidityHours] = useState(12)
   const [issued, setIssued] = useState<IssuedMigrationLink | null>(null)
+  const [passphrase, setPassphrase] = useState('')
+  const [busyJob, setBusyJob] = useState<string | null>(null)
+  const [progress, setProgress] = useState('')
+  const fileRef = useRef<HTMLInputElement>(null)
+  const uploadJobRef = useRef<string | null>(null)
+
+  // Redeem: a migration link lands here as #code=<token>. Claim it once,
+  // then strip the code from the URL so it never sits in history/screenshots.
+  useEffect(() => {
+    const match = window.location.hash.match(/code=([^&]+)/)
+    if (!match) return
+    const token = decodeURIComponent(match[1])
+    window.history.replaceState(null, '', window.location.pathname)
+    migrationDataApi
+      .claim(token)
+      .then(() => {
+        toast.success('Migration link redeemed')
+        queryClient.invalidateQueries({ queryKey: ['tenant-migration'] })
+      })
+      .catch((err) =>
+        toast.error(errorMessage(err, 'Could not redeem migration link')),
+      )
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const jobs = useQuery({
     queryKey: ['tenant-migration'],
@@ -69,8 +116,73 @@ export function MigrationSettings() {
   })
 
   const migrationUrl = issued
-    ? `${window.location.origin}/mon/settings/migration#code=${encodeURIComponent(issued.token)}`
+    ? `${window.location.origin}/admin/mon/settings/migration#code=${encodeURIComponent(issued.token)}`
     : null
+
+  async function downloadFile(job: MigrationJob) {
+    if (!passphrase) return toast.error('Enter the package passphrase first')
+    setBusyJob(job.id)
+    try {
+      const meta = await migrationDataApi.exportPackage(job.id, passphrase)
+      const parts: Uint8Array[] = []
+      for (let i = 0; i < meta.chunks; i++) {
+        setProgress(`Downloading chunk ${i + 1}/${meta.chunks}`)
+        const chunk = await migrationDataApi.packageChunk(job.id, i)
+        const bytes = base64ToBytes(chunk.dataBase64)
+        if ((await sha256Hex(bytes)) !== chunk.sha256)
+          throw new Error(`Chunk ${i} checksum mismatch`)
+        parts.push(bytes)
+      }
+      const url = URL.createObjectURL(new Blob(parts as BlobPart[], { type: 'application/octet-stream' }))
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `store-migration-${job.id}.ecomate`
+      a.click()
+      URL.revokeObjectURL(url)
+      toast.success('.ecomate file downloaded')
+      queryClient.invalidateQueries({ queryKey: ['tenant-migration'] })
+    } catch (err) {
+      toast.error(errorMessage(err, 'Download failed'))
+    } finally {
+      setBusyJob(null)
+      setProgress('')
+    }
+  }
+
+  async function uploadFile(job: MigrationJob, file: File) {
+    if (!passphrase) return toast.error('Enter the package passphrase first')
+    setBusyJob(job.id)
+    try {
+      const buf = new Uint8Array(await file.arrayBuffer())
+      const chunks = Math.ceil(buf.length / CHUNK_BYTES)
+      // Resume: skip chunks the server already holds for this total size.
+      let received = new Set<number>()
+      try {
+        const status = await migrationDataApi.uploadStatus(job.id)
+        if (status.totalBytes === buf.length) received = new Set(status.received)
+      } catch { /* first upload */ }
+      for (let i = 0; i < chunks; i++) {
+        if (received.has(i)) continue
+        setProgress(`Uploading chunk ${i + 1}/${chunks}`)
+        const slice = buf.subarray(i * CHUNK_BYTES, (i + 1) * CHUNK_BYTES)
+        await migrationDataApi.uploadChunk(job.id, {
+          index: i,
+          totalBytes: buf.length,
+          sha256: await sha256Hex(slice),
+          dataBase64: bytesToBase64(slice),
+        })
+      }
+      setProgress('Importing…')
+      await migrationDataApi.importPackage(job.id, passphrase, mode)
+      toast.success('Migration imported')
+      queryClient.invalidateQueries({ queryKey: ['tenant-migration'] })
+    } catch (err) {
+      toast.error(errorMessage(err, 'Upload/import failed'))
+    } finally {
+      setBusyJob(null)
+      setProgress('')
+    }
+  }
 
   return (
     <div className="space-y-4 p-4">
@@ -154,6 +266,32 @@ export function MigrationSettings() {
         {create.isPending ? 'Creating…' : 'Create migration link'}
       </Button>
 
+      <div className="flex flex-wrap items-center gap-2">
+        <Label htmlFor="migration-passphrase">Package passphrase</Label>
+        <input
+          id="migration-passphrase"
+          type="password"
+          autoComplete="new-password"
+          className="h-9 rounded-[4px] border bg-transparent px-2 text-sm"
+          value={passphrase}
+          onChange={(e) => setPassphrase(e.target.value)}
+          placeholder="Encrypts the .ecomate file"
+        />
+        {progress ? <span className="text-sm text-muted-foreground">{progress}</span> : null}
+      </div>
+      <input
+        ref={fileRef}
+        type="file"
+        accept=".ecomate,application/octet-stream"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0]
+          const job = jobs.data?.find((j) => j.id === uploadJobRef.current)
+          e.target.value = ''
+          if (file && job) void uploadFile(job, file)
+        }}
+      />
+
       {issued && migrationUrl ? (
         <div className="space-y-2 rounded-[4px] border p-3">
           <p className="text-sm">
@@ -212,6 +350,25 @@ export function MigrationSettings() {
               {job.errorMessage ? (
                 <span className="text-destructive">{job.errorMessage}</span>
               ) : null}
+              <span className="ml-auto flex gap-2">
+                <Button size="sm" variant="outline" className="rounded-[4px]"
+                  disabled={busyJob === job.id}
+                  onClick={() => void downloadFile(job)}>
+                  <Download size={14} /> Download .ecomate
+                </Button>
+                <Button size="sm" variant="outline" className="rounded-[4px]"
+                  disabled={busyJob === job.id}
+                  onClick={() => { uploadJobRef.current = job.id; fileRef.current?.click() }}>
+                  <Upload size={14} /> Upload &amp; import
+                </Button>
+                <Button size="sm" variant="outline" className="rounded-[4px]"
+                  disabled={busyJob === job.id}
+                  onClick={() => migrationDataApi.rollback(job.id)
+                    .then(() => { toast.success('Rolled back'); queryClient.invalidateQueries({ queryKey: ['tenant-migration'] }) })
+                    .catch((err) => toast.error(errorMessage(err, 'Rollback failed')))}>
+                  Rollback
+                </Button>
+              </span>
             </div>
           ))
         )}
