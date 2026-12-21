@@ -2,6 +2,8 @@ import { Module } from '@nestjs/common';
 import { DatabaseModule } from '../database/database.module';
 import { TenantMigrationController } from './tenant-migration.controller';
 import { TenantMigrationService } from './tenant-migration.service';
+import { MigrationDataPlaneService } from './migration-data-plane.service';
+import { StorageService } from '../storage/storage.service';
 
 /**
  * Store migration (Single <-> Multi). Feature-gated, superadmin-only,
@@ -10,7 +12,7 @@ import { TenantMigrationService } from './tenant-migration.service';
 @Module({
   imports: [DatabaseModule],
   controllers: [TenantMigrationController],
-  providers: [TenantMigrationService],
-  exports: [TenantMigrationService],
+  providers: [TenantMigrationService, MigrationDataPlaneService, StorageService],
+  exports: [TenantMigrationService, MigrationDataPlaneService],
 })
 export class TenantMigrationModule {}

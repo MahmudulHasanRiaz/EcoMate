@@ -39,14 +39,34 @@ in the operator workspace; protocol code in
   claim (single-use).
 - Admin page beside Backup; nav/route fail closed without the feature.
 
+## Data plane (2026-12-21 packet)
+
+- Full-copy export/import reusing the tenant-backup catalog in
+  migration mode: secret columns carried (encrypted package only,
+  never redacted, never logged), tenant_id rewritten to the target,
+  staging-table apply in one transaction, count verification.
+- Replace (default) and Merge (PK-conflict keep-target) modes.
+- Chunked resumable transfer both ways: package chunk download,
+  upload chunks with per-chunk sha256 + missing-chunk bitmap,
+  idempotent re-upload, conflict on different bytes.
+- Delta: change-log triggers + tombstones, collapsed batches sealed
+  in an encrypted package, upsert/delete apply, cutover marker.
+- Target snapshot before import (secrets included, server-key sealed),
+  auto-rollback on apply failure, manual rollback endpoint.
+- Endpoints under `/tenant-migration/:id/…` (export, package/chunks,
+  upload, import, rollback, delta/*, cutover), same superadmin +
+  feature gate. Schema: `20261221020000_tenant_migration_data_plane`.
+
 ## Not yet (honest remainder)
 
-- Data plane: full-copy segment export/import reusing the tenant-backup
-  catalog in migration mode (no secret redaction, tenant_id rewrite,
-  auth/password-hash transfer), delta watermark + tombstones, cutover,
-  target snapshot/auto-rollback wiring, `.ecomate` download/upload
-  endpoints, chunk transfer endpoints.
-- Platform seed/console entry so the feature can be granted per
-  subscription (catalogue entry landed; grant surface pending).
-- Staging deploy + live proof (grant feature to a test tenant, issue
-  link, claim, revoke/extend, locked tenant refused, admin refused).
+- Auth identity/password-hash transfer: auth tables are
+  platform-global (no tenant_id), so the catalog cannot carry them;
+  needs a dedicated identity packet both sides.
+- Package assembly is in-memory (phase-1 package format); very large
+  stores need the frame-streaming format from SPEC §6.
+- Delta trigger install needs DDL rights on the tenant role; if the
+  role cannot create triggers it fails closed (operator grant).
+- Merge slug/customer dedupe beyond PK conflict, redirect generation
+  on slug change, admin UI wiring for data-plane actions.
+- Staging deploy + live end-to-end proof (export -> import -> counts,
+  delta during copy, rollback) — not yet run.
