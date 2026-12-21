@@ -4,13 +4,20 @@ import { Puzzle } from 'lucide-react';
 import { useAuth } from '../auth';
 import { errorMessage, readJson } from '../lib/api';
 import { formatDate, formatMoney } from '../lib/format';
-import type { AddOn, ConvertFeatureResult } from '../types';
+import type {
+  AddOn,
+  ConvertFeatureResult,
+  Page,
+  SubscriptionAddOn,
+  Tenant,
+} from '../types';
 import {
   ConfirmDialog,
   EmptyState,
   ErrorNote,
   Modal,
   PageHeader,
+  SearchableSelect,
   Skeleton,
   StatusBadge,
 } from '../components/ui';
@@ -196,6 +203,16 @@ export function AddOnsPage() {
     Array<{ tenantId: string; tenantName: string; tenantSlug: string }>
   >([]);
   const [attachedLoading, setAttachedLoading] = useState(false);
+  // Attach-to-tenant control (private add-ons are console-only unlocks:
+  // the operator attaches them here, tenants never see them offered).
+  const [attaching, setAttaching] = useState<AddOn | null>(null);
+  const [attachTenantId, setAttachTenantId] = useState('');
+  const [attachEffectiveAt, setAttachEffectiveAt] = useState<
+    'immediate' | 'next_period'
+  >('immediate');
+  const [attachTenants, setAttachTenants] = useState<Tenant[]>([]);
+  const [attachTenantsLoading, setAttachTenantsLoading] = useState(false);
+  const [attachSearch, setAttachSearch] = useState('');
 
   // Convert-feature state.
   const [converting, setConverting] = useState(false);
@@ -305,6 +322,10 @@ export function AddOnsPage() {
       setAttachedFor(null);
       return;
     }
+    await fetchAttached(addOn);
+  }
+
+  async function fetchAttached(addOn: AddOn) {
     setAttachedFor(addOn.id);
     setAttached([]);
     setAttachedLoading(true);
@@ -332,6 +353,80 @@ export function AddOnsPage() {
       setAttachedFor(null);
     } finally {
       setAttachedLoading(false);
+    }
+  }
+
+  async function loadAttachTenants(search: string) {
+    setAttachTenantsLoading(true);
+    try {
+      const params = new URLSearchParams({ page: '1', limit: '50' });
+      if (search.trim()) params.set('search', search.trim());
+      const result = await api(`/tenants?${params.toString()}`).then((r) =>
+        readJson<Page<Tenant>>(r),
+      );
+      setAttachTenants(Array.isArray(result?.data) ? result.data : []);
+    } catch (err) {
+      setError(errorMessage(err));
+      setAttachTenants([]);
+    } finally {
+      setAttachTenantsLoading(false);
+    }
+  }
+
+  function openAttach(addOn: AddOn) {
+    setAttaching(addOn);
+    setAttachTenantId('');
+    setAttachEffectiveAt('immediate');
+    setAttachSearch('');
+    setError(null);
+    void loadAttachTenants('');
+  }
+
+  async function submitAttach(event: React.FormEvent) {
+    event.preventDefault();
+    if (!attaching) return;
+    if (!attachTenantId) {
+      setError('Pick a tenant to attach this add-on to.');
+      return;
+    }
+    const tenant = attachTenants.find((row) => row.id === attachTenantId);
+    setBusy('attach');
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await api(
+        `/tenants/${attachTenantId}/add-ons/${attaching.id}/attach`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ effectiveAt: attachEffectiveAt }),
+        },
+      ).then((r) => readJson<SubscriptionAddOn>(r));
+      const effectiveAt = result.effectiveAt ?? attachEffectiveAt;
+      const who = tenant ? `${tenant.name} (${tenant.slug})` : 'the tenant';
+      if (effectiveAt === 'next_period') {
+        setNotice(
+          `${attaching.name} scheduled for ${who} — takes effect on ${formatDate(result.effectiveFrom ?? result.startedAt)}. No invoice now.`,
+        );
+      } else if (result.invoice) {
+        setNotice(
+          `${attaching.name} attached to ${who} and active now — prorated invoice ${result.invoice.number} (${formatMoney(result.invoice.total, attaching.currency)}) created.`,
+        );
+      } else {
+        setNotice(
+          `${attaching.name} attached to ${who} and active now — no invoice created${result.noInvoiceReason === 'zero_price' ? ' (price is 0, this is a console unlock)' : ''}.`,
+        );
+      }
+      const attachedId = attaching.id;
+      setAttaching(null);
+      setAttachTenantId('');
+      if (attachedFor === attachedId) {
+        const addOn = addOns.find((row) => row.id === attachedId);
+        if (addOn) void fetchAttached(addOn);
+      }
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(null);
     }
   }
 
@@ -735,6 +830,16 @@ export function AddOnsPage() {
               </button>
               {canWrite ? (
                 <>
+                  {addOn.isActive ? (
+                    <button
+                      type="button"
+                      className="button button--accent"
+                      onClick={() => openAttach(addOn)}
+                      disabled={!!busy}
+                    >
+                      Attach to tenant
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     className="button"
@@ -946,6 +1051,101 @@ export function AddOnsPage() {
             </button>
           </div>
         </form>
+      </Modal>
+
+      <Modal
+        open={attaching !== null}
+        title={attaching ? `Attach ${attaching.name} to a tenant` : 'Attach add-on'}
+        onClose={() => setAttaching(null)}
+      >
+        {attaching ? (
+          <form onSubmit={submitAttach}>
+            <p className="muted-note muted-note--gap-bottom">
+              {attaching.isPublic
+                ? 'Attaches this add-on to the tenant subscription.'
+                : 'Private add-on: tenants never see it offered — attaching here is the console unlock.'}{' '}
+              {formatMoney(attaching.price, attaching.currency)}
+              {attaching.interval === 'ONE_TIME'
+                ? ' one-time'
+                : attaching.interval === 'YEARLY'
+                  ? '/yr'
+                  : attaching.interval === 'CUSTOM'
+                    ? `/${attaching.intervalDays ?? 30}d`
+                    : '/mo'}
+              {attaching.price === 0 ? ' — no invoice will be created.' : ''}
+            </p>
+            <div className="inline-form">
+              <label>
+                Search tenants
+                <input
+                  value={attachSearch}
+                  onChange={(event) => {
+                    setAttachSearch(event.target.value);
+                    void loadAttachTenants(event.target.value);
+                  }}
+                  placeholder="Name or slug"
+                  aria-label="Search tenants"
+                />
+              </label>
+              <label>
+                Tenant
+                <SearchableSelect
+                  value={attachTenantId}
+                  onChange={setAttachTenantId}
+                  ariaLabel="Attach to tenant"
+                  placeholder={
+                    attachTenantsLoading ? 'Loading tenants…' : 'Pick a tenant…'
+                  }
+                  options={attachTenants
+                    .filter(
+                      (tenant) =>
+                        !(
+                          attachedFor === attaching.id &&
+                          attached.some((row) => row.tenantId === tenant.id)
+                        ),
+                    )
+                    .map((tenant) => ({
+                      value: tenant.id,
+                      label: `${tenant.name} (${tenant.slug})`,
+                    }))}
+                />
+              </label>
+              <label>
+                Effective
+                <select
+                  value={attachEffectiveAt}
+                  onChange={(event) =>
+                    setAttachEffectiveAt(
+                      event.target.value as 'immediate' | 'next_period',
+                    )
+                  }
+                >
+                  <option value="immediate">
+                    Immediately
+                    {attaching.price > 0 ? ' (prorated invoice)' : ''}
+                  </option>
+                  <option value="next_period">Next period (no invoice)</option>
+                </select>
+              </label>
+            </div>
+            <div className="form-actions">
+              <button
+                type="submit"
+                className="button button--accent"
+                disabled={busy === 'attach' || !attachTenantId}
+              >
+                {busy === 'attach' ? 'Attaching…' : 'Attach'}
+              </button>
+              <button
+                type="button"
+                className="button button--ghost"
+                onClick={() => setAttaching(null)}
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        ) : null}
       </Modal>
 
       {archiving ? (
