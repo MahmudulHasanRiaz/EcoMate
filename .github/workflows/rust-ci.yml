@@ -70,7 +70,7 @@ jobs:
       - name: Build image (no deploy)
         run: |
           docker build --build-arg BIN=${{ matrix.bin }} \
-            -t ghcr.io/${{ github.repository_owner }}/ecomate-${{ matrix.bin }}:rust-${{ github.sha }} \
+            -t ghcr.io/mahmudulhasanriaz/ecomate-${{ matrix.bin }}:rust-${{ github.sha }} \
             rust
       # Push step intentionally absent in Batch 0: enable only when the
       # coordinator confirms ghcr naming + build-once manifest integration.

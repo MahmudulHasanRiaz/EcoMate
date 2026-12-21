@@ -5,9 +5,12 @@
 /// Crate name, for boot log / metrics labels.
 pub const CRATE_NAME: &str = "ecomate-domain";
 
+pub mod accounting;
+pub mod analytics;
 pub mod catalog;
 pub mod inbox;
 pub mod orders;
 pub mod payments;
+pub mod settlement;
 pub mod stock;
 pub mod tenancy;
