@@ -54,7 +54,7 @@ COPY --from=builder /app/apps/platform-api/package.json ./
 # Runtime-presence gate: a green build must mean a runnable image. Import
 # every external package dist/ + the seed need from the runner layout
 # (/app/node_modules only).
-RUN node --input-type=module -e "for (const m of ['@ecomate/shared-types', '@fastify/helmet', '@fastify/multipart', '@nestjs/common', '@nestjs/config', '@nestjs/core', '@nestjs/jwt', '@nestjs/platform-fastify', '@sentry/node', 'bcryptjs', 'class-transformer', 'class-validator', 'dotenv/config', 'fastify', 'ioredis', 'nestjs-pino', 'nodemailer', 'pdfkit', 'pg', 'pino', 'prom-client', 'reflect-metadata', 'rxjs', 'tsx']) { await import(m); console.log('runtime dep ok:', m); }"
+RUN node --input-type=module -e "for (const m of ['@ecomate/shared-types', '@fastify/helmet', '@fastify/multipart', '@nestjs/common', '@nestjs/config', '@nestjs/core', '@nestjs/platform-fastify', '@sentry/node', 'bcryptjs', 'class-transformer', 'class-validator', 'dotenv/config', 'fastify', 'ioredis', 'nestjs-pino', 'nodemailer', 'pdfkit', 'pg', 'pino', 'prom-client', 'reflect-metadata', 'rxjs', 'tsx']) { await import(m); console.log('runtime dep ok:', m); }"
 # Image-content gate: the TLS ask exact-host allowlist must be in
 # the compiled dist (2026-12-18 ask 404 after allowlist deploy —
 # a stale/missing controller must fail the build, not production).
