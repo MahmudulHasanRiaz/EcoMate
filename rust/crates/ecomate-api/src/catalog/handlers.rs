@@ -1,0 +1,468 @@
+//! Thin catalog handlers: extract -> tenant tx -> repo -> Node shape.
+//! Guards (Roles/RequiresFeature/BillingArea) are enforced by the
+//! guard layer lane; route table in mod.rs records each requirement.
+
+use std::sync::Arc;
+
+use axum::Json;
+use axum::extract::{Extension, Path, Query, State};
+use ecomate_core::error::HttpError;
+use ecomate_db::{AccessMode, DbPool, TxOptions, with_tenant};
+use ecomate_domain::catalog::{
+    clamp_page, clamp_per_page, effective_price, normalise_sort, slugify, strip_public_product,
+    validate_create_product,
+};
+use rust_decimal::Decimal;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use super::dto::{ApiError, ProductListQuery, StaffContext, WriteBody};
+use super::repo::{self, SimpleTable};
+use crate::tenant_middleware::TenantContext;
+
+/// Catalog handler state.
+#[derive(Clone)]
+pub struct CatalogState {
+    /// Tenant DB pool.
+    pub db: Arc<DbPool>,
+}
+
+fn tenant_uuid(ctx: &Option<Extension<TenantContext>>) -> Result<Uuid, ApiError> {
+    ctx.as_ref()
+        .and_then(|Extension(c)| c.tenant_id.parse::<Uuid>().ok())
+        .ok_or_else(|| ApiError(HttpError::forbidden("Tenant context required")))
+}
+
+fn read_opts() -> TxOptions {
+    TxOptions {
+        access_mode: AccessMode::ReadOnly,
+        ..TxOptions::default()
+    }
+}
+
+fn is_staff(staff: &Option<Extension<StaffContext>>) -> bool {
+    staff.as_ref().map(|Extension(s)| s.0).unwrap_or(false)
+}
+
+type HandlerResult = Result<Json<Value>, ApiError>;
+
+/// GET /api/products — Node meta shape {data, meta{total,page,
+/// perPage,totalPages,nextCursor,hasMore}}; public rows stripped.
+pub async fn list_products(
+    State(state): State<CatalogState>,
+    ctx: Option<Extension<TenantContext>>,
+    staff: Option<Extension<StaffContext>>,
+    Query(q): Query<ProductListQuery>,
+) -> HandlerResult {
+    let tenant_id = tenant_uuid(&ctx)?;
+    let page = clamp_page(q.page);
+    let per_page = clamp_per_page(q.per_page);
+    let (sort, ascending) = normalise_sort(q.sort.as_deref(), q.order.as_deref());
+    let sort = sort.map(str::to_string);
+    let staff = is_staff(&staff);
+    let (mut data, total) = with_tenant(&state.db, tenant_id, read_opts(), |conn| {
+        Box::pin(async move {
+            repo::list_products(
+                conn,
+                tenant_id,
+                &q,
+                page,
+                per_page,
+                sort.as_deref(),
+                ascending,
+            )
+            .await
+        })
+    })
+    .await?;
+    if !staff {
+        data.iter_mut().for_each(strip_public_product);
+    }
+    let has_more = page * per_page < total;
+    Ok(Json(json!({
+        "data": data,
+        "meta": {
+            "total": total, "page": page, "perPage": per_page,
+            "totalPages": (total + per_page - 1) / per_page,
+            "nextCursor": if has_more { json!((page + 1).to_string()) } else { Value::Null },
+            "hasMore": has_more,
+        }
+    })))
+}
+
+/// GET /api/products/:id
+pub async fn get_product(
+    State(state): State<CatalogState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(id): Path<String>,
+) -> HandlerResult {
+    let tenant_id = tenant_uuid(&ctx)?;
+    let id = id
+        .parse::<Uuid>()
+        .map_err(|_| ApiError::not_found("Product"))?;
+    let product = with_tenant(&state.db, tenant_id, read_opts(), |conn| {
+        Box::pin(async move { repo::product_by_id(conn, tenant_id, id).await })
+    })
+    .await?
+    .ok_or_else(|| ApiError::not_found("Product"))?;
+    Ok(Json(product))
+}
+
+/// GET /api/products/slug/:slug — public sees ACTIVE only.
+pub async fn get_product_by_slug(
+    State(state): State<CatalogState>,
+    ctx: Option<Extension<TenantContext>>,
+    staff: Option<Extension<StaffContext>>,
+    Path(slug): Path<String>,
+) -> HandlerResult {
+    let tenant_id = tenant_uuid(&ctx)?;
+    let staff = is_staff(&staff);
+    let mut product = with_tenant(&state.db, tenant_id, read_opts(), |conn| {
+        Box::pin(async move { repo::product_by_slug(conn, tenant_id, &slug, staff).await })
+    })
+    .await?
+    .ok_or_else(|| ApiError::not_found("Product"))?;
+    if !staff {
+        strip_public_product(&mut product);
+    }
+    Ok(Json(product))
+}
+
+/// GET /api/products/check-slug/:slug -> {available}
+pub async fn check_slug(
+    State(state): State<CatalogState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(slug): Path<String>,
+) -> HandlerResult {
+    let tenant_id = tenant_uuid(&ctx)?;
+    let available = with_tenant(&state.db, tenant_id, read_opts(), |conn| {
+        Box::pin(async move { repo::slug_available(conn, tenant_id, &slug).await })
+    })
+    .await?;
+    Ok(Json(json!({ "available": available })))
+}
+
+/// GET /api/products/check-sku/:sku?excludeId= -> {available}
+#[derive(Debug, serde::Deserialize)]
+pub struct CheckSkuQuery {
+    /// Product id to exclude (edit flow).
+    #[serde(rename = "excludeId")]
+    pub exclude_id: Option<String>,
+}
+
+/// Handler for check-sku.
+pub async fn check_sku(
+    State(state): State<CatalogState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(sku): Path<String>,
+    Query(q): Query<CheckSkuQuery>,
+) -> HandlerResult {
+    let tenant_id = tenant_uuid(&ctx)?;
+    let exclude = q.exclude_id.as_deref().and_then(|s| s.parse::<Uuid>().ok());
+    let available = with_tenant(&state.db, tenant_id, read_opts(), |conn| {
+        Box::pin(async move { repo::sku_available(conn, tenant_id, &sku, exclude).await })
+    })
+    .await?;
+    Ok(Json(json!({ "available": available })))
+}
+
+/// POST /api/products — validated, slug conflict 409, effective
+/// price persisted via domain rule. Variant/category/tag link
+/// writes remain (mod.rs table).
+pub async fn create_product(
+    State(state): State<CatalogState>,
+    ctx: Option<Extension<TenantContext>>,
+    Json(body): Json<WriteBody>,
+) -> HandlerResult {
+    let tenant_id = tenant_uuid(&ctx)?;
+    let errs = validate_create_product(&body);
+    if !errs.is_empty() {
+        return Err(ApiError(HttpError::validation(errs)));
+    }
+    let dec = |k: &str| {
+        body.get(k)
+            .and_then(|v| v.as_f64())
+            .and_then(|v| Decimal::try_from(v).ok())
+    };
+    let effective = effective_price(
+        body.get("type").and_then(Value::as_str),
+        dec("basePrice"),
+        dec("salePrice"),
+        &[],
+    );
+    let created = with_tenant(&state.db, tenant_id, TxOptions::default(), |conn| {
+        Box::pin(async move { repo::insert_product(conn, tenant_id, &body, effective).await })
+    })
+    .await?;
+    Ok(Json(created))
+}
+
+/// DELETE /api/products/:id -> {message:'Product deleted'}
+pub async fn delete_product(
+    State(state): State<CatalogState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(id): Path<String>,
+) -> HandlerResult {
+    let tenant_id = tenant_uuid(&ctx)?;
+    let id = id
+        .parse::<Uuid>()
+        .map_err(|_| ApiError::not_found("Product"))?;
+    let deleted = with_tenant(&state.db, tenant_id, TxOptions::default(), |conn| {
+        Box::pin(async move { repo::delete_product(conn, tenant_id, id).await })
+    })
+    .await?;
+    if !deleted {
+        return Err(ApiError::not_found("Product"));
+    }
+    Ok(Json(json!({ "message": "Product deleted" })))
+}
+
+async fn list_simple(
+    state: &CatalogState,
+    ctx: &Option<Extension<TenantContext>>,
+    table: SimpleTable,
+    active_only: Option<bool>,
+) -> HandlerResult {
+    let tenant_id = tenant_uuid(ctx)?;
+    let rows = with_tenant(&state.db, tenant_id, read_opts(), |conn| {
+        Box::pin(async move { repo::list_simple(conn, tenant_id, table, active_only).await })
+    })
+    .await?;
+    Ok(Json(Value::Array(rows)))
+}
+
+async fn get_simple(
+    state: &CatalogState,
+    ctx: &Option<Extension<TenantContext>>,
+    table: SimpleTable,
+    id: &str,
+) -> HandlerResult {
+    let tenant_id = tenant_uuid(ctx)?;
+    let id = id
+        .parse::<Uuid>()
+        .map_err(|_| ApiError::not_found(table.entity()))?;
+    let row = with_tenant(&state.db, tenant_id, read_opts(), |conn| {
+        Box::pin(async move { repo::get_simple(conn, tenant_id, table, id).await })
+    })
+    .await?
+    .ok_or_else(|| ApiError::not_found(table.entity()))?;
+    Ok(Json(row))
+}
+
+async fn delete_simple(
+    state: &CatalogState,
+    ctx: &Option<Extension<TenantContext>>,
+    table: SimpleTable,
+    id: &str,
+) -> HandlerResult {
+    let tenant_id = tenant_uuid(ctx)?;
+    let id = id
+        .parse::<Uuid>()
+        .map_err(|_| ApiError::not_found(table.entity()))?;
+    let deleted = with_tenant(&state.db, tenant_id, TxOptions::default(), |conn| {
+        Box::pin(async move { repo::delete_simple(conn, tenant_id, table, id).await })
+    })
+    .await?;
+    if !deleted {
+        return Err(ApiError::not_found(table.entity()));
+    }
+    Ok(Json(
+        json!({ "message": format!("{} deleted", table.entity()) }),
+    ))
+}
+
+async fn create_named(
+    state: &CatalogState,
+    ctx: &Option<Extension<TenantContext>>,
+    table: SimpleTable,
+    body: &WriteBody,
+) -> HandlerResult {
+    let tenant_id = tenant_uuid(ctx)?;
+    let name = body.get("name").and_then(Value::as_str).unwrap_or_default();
+    if name.trim().is_empty() {
+        return Err(ApiError(HttpError::validation(vec![
+            "name should not be empty".to_string(),
+        ])));
+    }
+    let slug = body
+        .get("slug")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| slugify(name));
+    let name = name.to_string();
+    let created = with_tenant(&state.db, tenant_id, TxOptions::default(), |conn| {
+        Box::pin(async move { repo::insert_named(conn, tenant_id, table, &name, &slug).await })
+    })
+    .await?;
+    Ok(Json(created))
+}
+
+/// Active-only query shared by brands/categories lists.
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct ActiveQuery {
+    /// 'true' filters active (brands: activeOnly, categories: isActive).
+    #[serde(rename = "activeOnly")]
+    pub active_only: Option<String>,
+    /// Categories spelling.
+    #[serde(rename = "isActive")]
+    pub is_active: Option<String>,
+}
+
+/// GET /api/categories
+pub async fn list_categories(
+    State(state): State<CatalogState>,
+    ctx: Option<Extension<TenantContext>>,
+    Query(q): Query<ActiveQuery>,
+) -> HandlerResult {
+    let filter = match q.is_active.as_deref() {
+        Some("true") => Some(true),
+        Some("false") => Some(false),
+        _ => None,
+    };
+    list_simple(&state, &ctx, SimpleTable::Category, filter).await
+}
+
+/// GET /api/categories/:id
+pub async fn get_category(
+    State(state): State<CatalogState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(id): Path<String>,
+) -> HandlerResult {
+    get_simple(&state, &ctx, SimpleTable::Category, &id).await
+}
+
+/// POST /api/categories
+pub async fn create_category(
+    State(state): State<CatalogState>,
+    ctx: Option<Extension<TenantContext>>,
+    Json(body): Json<WriteBody>,
+) -> HandlerResult {
+    create_named(&state, &ctx, SimpleTable::Category, &body).await
+}
+
+/// DELETE /api/categories/:id
+pub async fn delete_category(
+    State(state): State<CatalogState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(id): Path<String>,
+) -> HandlerResult {
+    delete_simple(&state, &ctx, SimpleTable::Category, &id).await
+}
+
+/// GET /api/brands?activeOnly=true
+pub async fn list_brands(
+    State(state): State<CatalogState>,
+    ctx: Option<Extension<TenantContext>>,
+    Query(q): Query<ActiveQuery>,
+) -> HandlerResult {
+    let filter = (q.active_only.as_deref() == Some("true")).then_some(true);
+    list_simple(&state, &ctx, SimpleTable::Brand, filter).await
+}
+
+/// GET /api/brands/:id — Node message includes id; entity label kept
+/// generic here, exact message labelled unknown in report.
+pub async fn get_brand(
+    State(state): State<CatalogState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(id): Path<String>,
+) -> HandlerResult {
+    get_simple(&state, &ctx, SimpleTable::Brand, &id).await
+}
+
+/// POST /api/brands
+pub async fn create_brand(
+    State(state): State<CatalogState>,
+    ctx: Option<Extension<TenantContext>>,
+    Json(body): Json<WriteBody>,
+) -> HandlerResult {
+    create_named(&state, &ctx, SimpleTable::Brand, &body).await
+}
+
+/// DELETE /api/brands/:id
+pub async fn delete_brand(
+    State(state): State<CatalogState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(id): Path<String>,
+) -> HandlerResult {
+    delete_simple(&state, &ctx, SimpleTable::Brand, &id).await
+}
+
+/// GET /api/tags and /api/tags/public (public shape = same list;
+/// facet counts remain).
+pub async fn list_tags(
+    State(state): State<CatalogState>,
+    ctx: Option<Extension<TenantContext>>,
+) -> HandlerResult {
+    list_simple(&state, &ctx, SimpleTable::Tag, None).await
+}
+
+/// POST /api/tags
+pub async fn create_tag(
+    State(state): State<CatalogState>,
+    ctx: Option<Extension<TenantContext>>,
+    Json(body): Json<WriteBody>,
+) -> HandlerResult {
+    create_named(&state, &ctx, SimpleTable::Tag, &body).await
+}
+
+/// DELETE /api/tags/:id
+pub async fn delete_tag(
+    State(state): State<CatalogState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(id): Path<String>,
+) -> HandlerResult {
+    delete_simple(&state, &ctx, SimpleTable::Tag, &id).await
+}
+
+/// GET /api/attributes (with nested values)
+pub async fn list_attributes(
+    State(state): State<CatalogState>,
+    ctx: Option<Extension<TenantContext>>,
+) -> HandlerResult {
+    let tenant_id = tenant_uuid(&ctx)?;
+    let rows = with_tenant(&state.db, tenant_id, read_opts(), |conn| {
+        Box::pin(async move { repo::list_attributes(conn, tenant_id).await })
+    })
+    .await?;
+    Ok(Json(Value::Array(rows)))
+}
+
+/// GET /api/size-charts
+pub async fn list_size_charts(
+    State(state): State<CatalogState>,
+    ctx: Option<Extension<TenantContext>>,
+) -> HandlerResult {
+    list_simple(&state, &ctx, SimpleTable::SizeChart, None).await
+}
+
+/// GET /api/size-charts/by-product/:slug
+pub async fn size_chart_by_product(
+    State(state): State<CatalogState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(slug): Path<String>,
+) -> HandlerResult {
+    let tenant_id = tenant_uuid(&ctx)?;
+    let row = with_tenant(&state.db, tenant_id, read_opts(), |conn| {
+        Box::pin(async move { repo::size_chart_by_product_slug(conn, tenant_id, &slug).await })
+    })
+    .await?
+    .ok_or_else(|| ApiError::not_found("Size chart"))?;
+    Ok(Json(row))
+}
+
+/// GET /api/combos
+pub async fn list_combos(
+    State(state): State<CatalogState>,
+    ctx: Option<Extension<TenantContext>>,
+) -> HandlerResult {
+    list_simple(&state, &ctx, SimpleTable::Combo, None).await
+}
+
+/// GET /api/combos/:id
+pub async fn get_combo(
+    State(state): State<CatalogState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(id): Path<String>,
+) -> HandlerResult {
+    get_simple(&state, &ctx, SimpleTable::Combo, &id).await
+}

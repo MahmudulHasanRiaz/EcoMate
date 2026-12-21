@@ -1,9 +1,13 @@
 //! Axum routers: tenant-api surface, contract-identical to Node.
-//!
-//! Batch 0 scaffold stub. Implementation lands module by module
-//! with golden parity ticks (PLAN section 3/11); no behaviour yet.
+//! Architecture hard rule: PLAN section 2 (more organized than NestJS,
+//! idiomatic Rust, maintenance easy at scale).
 
 /// Crate name, for boot log / metrics labels.
 pub const CRATE_NAME: &str = "ecomate-api";
 
+pub mod catalog;
+pub mod orders;
+pub mod payments;
+pub mod stock;
 pub mod tenant_middleware;
+pub mod warehouses;

@@ -22,6 +22,15 @@ until parity cutover gates pass. No fixed deadline; max smart speed, gates intac
    money/poisha exact, tenant isolation/RLS), staging full tenant journey on
    Rust, load-test numbers better than Node baseline. Rollback = previous Node
    image digest (build-once) stays ready.
+7. Boss accepted all recommendations 2026-12-22: cutover service-by-service
+   (worker → tenant-api → saas-api → auth last, separate night); performance
+   gate p95 ≥30% better + RAM ≥40% lower than Node or no production cutover;
+   Postgres 16→18 upgrade separate, after Rust; EcoMate-Web out of scope;
+   small Node fixes/features continue with parity-log porting, big features
+   Rust-first where possible; staging parallel Rust stack first, then replace;
+   Node+Go code deleted after 2-week production soak; money exact, float
+   divergences reported not replicated; production cutover night low-traffic
+   window with Boss awake; load breakpoint on separate host, cost decision then.
 
 ## 1. Stack (latest verified Dec 2026)
 
@@ -78,6 +87,52 @@ Rules: domain logic pure + unit/golden tested without DB; IO at edges;
 no module reaches across another module's tables except via its service API
 (mirror Node module boundaries so parity mapping stays 1:1); shared SQL is
 truth — reuse Drizzle DDL `.sql`, no schema fork, expand-contract only.
+
+### HARD RULE — architecture better than NestJS (Boss, 2026-12-22)
+
+Code and folder architecture must be MORE organized than the NestJS
+codebase, never weaker in any dimension. NOT NestJS format mimicry
+(Boss clarified 2026-12-22): organize the way that is best for Rust —
+idiomatic Rust structure, maximally organized, maintenance easy at any
+scale. NestJS is the quality bar to beat, not the template to copy.
+Concretely, every module follows the same shape, enforced in review +
+lints where possible:
+
+```
+crates/ecomate-domain/src/<module>/   # pure logic, no IO, no framework
+  mod.rs        # public API only, re-exports; internals private
+  model.rs      # types/entities/value objects (money, ids, states)
+  rules.rs      # business rules / state machines
+  errors.rs     # typed module errors
+  tests.rs      # fixture/golden tests beside the logic
+crates/ecomate-api/src/<module>/      # HTTP interface layer only
+  mod.rs        # router() — route table in one readable place
+  handlers.rs   # thin: extract -> call service -> map response
+  dto.rs        # request/response shapes, validation
+  repo.rs       # SQL for this module only, parameterized, EXPLAIN-checked
+```
+
+- Dependency direction one-way: api -> domain -> core; domain never
+  imports api/db/cache; cycles are a build error by crate structure.
+- One responsibility per file; god files forbidden (split before ~600
+  lines); no `utils.rs` dumping ground — name the concept or don't add it.
+- Public surface minimal: `pub(crate)` default, `pub` only at mod.rs
+  re-export; every public item documented (`missing_docs` warn -> deny
+  per crate as it matures).
+- Feature/bounded-context modules in idiomatic Rust style (mod.rs as the
+  module's public face, private internals, types making invalid states
+  unrepresentable, exhaustive enums over stringly-typed states, traits
+  only where a real seam exists — no Java/Nest-style interface-per-class).
+  Parity traceability lives in route tables + PARITY-LOG mapping to Node
+  modules, not in copying Node's folder shape. Parity is behavior,
+  not mess replication.
+- Tests co-located per module + golden corpus per route; a module
+  without tests is not done, however small.
+- No dead code, no commented-out code, no TODO without owner+batch;
+  clippy `-D warnings`, fmt, deny unwrap/panic in prod paths.
+- Cross-module calls only via the other module's public service API;
+  shared concepts graduate to ecomate-core only when truly shared by 3+
+  modules, with a named owner.
 
 Binaries mirror today's services 1:1 (tenant-api, saas-api, auth, worker)
 so Portainer stack, Caddy routes, env, healthchecks change only by image.
