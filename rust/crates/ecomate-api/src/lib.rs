@@ -5,3 +5,5 @@
 
 /// Crate name, for boot log / metrics labels.
 pub const CRATE_NAME: &str = "ecomate-api";
+
+pub mod tenant_middleware;

@@ -1,7 +1,820 @@
-//! Pools per DB role, with_tenant/with_platform/with_system tx helpers, RLS context. PLAN section 4.
+//! Database foundation: one shared sqlx pool per DB role, tx-local RLS
+//! context helpers mirroring Node `DatabaseService` exactly (PLAN §4).
 //!
-//! Batch 0 scaffold stub. Implementation lands module by module
-//! with golden parity ticks (PLAN section 3/11); no behaviour yet.
+//! Node parity evidence (main `69d487c`):
+//! - `apps/backend/src/database/database.service.ts` — `withTenant` sets
+//!   `SELECT set_config('app.tenant_id', $1, true)` as first statement
+//!   after BEGIN; `withPlatform` sets `app.context_mode='platform'` +
+//!   `app.platform_purpose` with mandatory audit intent/completion;
+//!   `withSystemLookup` is read-only, purpose-allowlisted, sets
+//!   `app.context_mode='system-lookup'` + `app.lookup_purpose`.
+//!   Normative sequence: checkout -> BEGIN [isolation] [READ ONLY] ->
+//!   one set_config statement (identity GUCs + statement/lock/
+//!   idle-in-transaction timeouts, all tx-local) -> work -> COMMIT/ROLLBACK.
+//!   No session-level tenant state, ever (pool/PgBouncer-transaction safe).
+//! - `apps/backend/src/database/database.config.ts` — tenant env names and
+//!   defaults: `TENANT_DATABASE_URL` (fallback `DATABASE_URL`),
+//!   `TENANT_DB_POOL_MAX`=20, `TENANT_DB_POOL_PREWARM`=4 (cap 4),
+//!   `TENANT_DB_IDLE_TIMEOUT_MS`=600_000, `TENANT_DB_CONNECTION_TIMEOUT_MS`
+//!   =10_000, `TENANT_DB_STATEMENT_TIMEOUT_MS`=30_000,
+//!   `TENANT_DB_LOCK_TIMEOUT_MS`=5_000 (clamped below statement),
+//!   `TENANT_DB_IDLE_IN_TX_TIMEOUT_MS`=60_000, session TimeZone=UTC.
+//! - Platform: `PLATFORM_APP_DATABASE_URL` (empty = `PLATFORM_DATABASE_URL`),
+//!   `PLATFORM_DRIZZLE_POOL_MAX`=5 (docker-compose/.env.example on main).
+//! - Auth: `AUTH_DB_URL`, `AUTH_DRIZZLE_POOL_MAX`=4 clamped 1..=10
+//!   (`apps/auth-service/src/database/auth-db.ts`).
+//!
+//! Banned tenant ids mirror Node: nil UUID and the Prisma-era fallback
+//! `00000000-0000-4000-8000-000000000000` never reach a query.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::time::Duration;
+
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::{Executor, PgConnection, PgPool};
+use uuid::Uuid;
 
 /// Crate name, for boot log / metrics labels.
 pub const CRATE_NAME: &str = "ecomate-db";
+
+/// Postgres `max_connections` on the current host (DEC-11).
+pub const PG_MAX_CONNECTIONS: u32 = 300;
+/// Hard ceiling for the sum of all app pools (DEC-11), leaving headroom
+/// for admin/backup/monitoring connections.
+pub const POOL_BUDGET_CEILING: u32 = 240;
+
+const BANNED_TENANT_IDS: [Uuid; 2] = [
+    Uuid::nil(),
+    // 00000000-0000-4000-8000-000000000000 (Prisma-era fallback)
+    Uuid::from_u128(0x0000_0000_0000_4000_8000_0000_0000_0000),
+];
+
+#[derive(Debug, thiserror::Error)]
+pub enum DbError {
+    #[error("database config error: {0}")]
+    Config(String),
+    #[error("database not configured: no connection URL for {0:?}")]
+    NotConfigured(DbKind),
+    #[error("invalid tenant id")]
+    InvalidTenantId,
+    #[error("banned fallback tenant id must never reach a query")]
+    BannedTenantId,
+    #[error("invalid system lookup purpose: {0}")]
+    InvalidLookupPurpose(String),
+    #[error("with_platform requires operator_id and purpose")]
+    InvalidPlatformContext,
+    #[error("platform audit sink is not configured (fail-closed)")]
+    PlatformAuditNotConfigured,
+    #[error("platform audit {phase} write failed: {message}")]
+    PlatformAudit {
+        phase: &'static str,
+        message: String,
+    },
+    #[error("lock timeout must be below statement timeout")]
+    TimeoutHierarchy,
+    #[error(transparent)]
+    Sqlx(#[from] sqlx::Error),
+}
+
+pub type DbResult<T> = Result<T, DbError>;
+
+/// The three databases (PLAN §4). One shared pool per kind per process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DbKind {
+    /// `ecomate` — tenant data, FORCE RLS.
+    Tenant,
+    /// `ecomate_platform` — console/billing.
+    Platform,
+    /// `ecomate_auth` — Better Auth.
+    Auth,
+}
+
+impl DbKind {
+    /// URL env names in fallback order (names only, from inventory +
+    /// Node config on main). First non-empty wins.
+    pub fn url_env_names(self) -> &'static [&'static str] {
+        match self {
+            DbKind::Tenant => &["TENANT_DATABASE_URL", "DATABASE_URL"],
+            DbKind::Platform => &["PLATFORM_APP_DATABASE_URL", "PLATFORM_DATABASE_URL"],
+            DbKind::Auth => &["AUTH_DB_URL", "AUTH_DATABASE_URL"],
+        }
+    }
+
+    fn pool_max_env(self) -> &'static str {
+        match self {
+            DbKind::Tenant => "TENANT_DB_POOL_MAX",
+            DbKind::Platform => "PLATFORM_DRIZZLE_POOL_MAX",
+            DbKind::Auth => "AUTH_DRIZZLE_POOL_MAX",
+        }
+    }
+
+    fn default_pool_max(self) -> u32 {
+        match self {
+            DbKind::Tenant => 20,
+            DbKind::Platform => 5,
+            DbKind::Auth => 4,
+        }
+    }
+
+    fn application_name(self) -> &'static str {
+        match self {
+            DbKind::Tenant => "ecomate-rust-tenant",
+            DbKind::Platform => "ecomate-rust-platform",
+            DbKind::Auth => "ecomate-rust-auth",
+        }
+    }
+}
+
+/// Pool + timeout configuration for one DB kind. Defaults mirror Node
+/// exactly; env overrides use the same names Node reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PoolConfig {
+    pub kind: DbKind,
+    /// Connection URL. Secret: never log this value.
+    pub url: String,
+    pub max_connections: u32,
+    /// Connections opened at boot (tenant only in Node; cap 4).
+    pub prewarm: u32,
+    pub idle_timeout: Duration,
+    pub acquire_timeout: Duration,
+    pub statement_timeout: Duration,
+    pub lock_timeout: Duration,
+    pub idle_in_transaction_timeout: Duration,
+}
+
+/// Finite env number or fallback — NaN/garbage must never unbound the
+/// pool (mirrors Node `envNumber` in database.config.ts).
+fn env_number(env: &HashMap<String, String>, name: &str, fallback: u64, min: u64) -> u64 {
+    match env.get(name) {
+        Some(raw) if !raw.trim().is_empty() => match raw.trim().parse::<f64>() {
+            Ok(v) if v.is_finite() => (v.floor() as i64).max(min as i64) as u64,
+            _ => fallback,
+        },
+        _ => fallback,
+    }
+}
+
+impl PoolConfig {
+    /// Parse from an env map (testable; `from_env` wraps process env).
+    pub fn from_env_map(kind: DbKind, env: &HashMap<String, String>) -> DbResult<Self> {
+        let url = kind
+            .url_env_names()
+            .iter()
+            .find_map(|name| env.get(*name).filter(|v| !v.trim().is_empty()).cloned())
+            .ok_or(DbError::NotConfigured(kind))?;
+
+        let mut max_connections =
+            env_number(env, kind.pool_max_env(), kind.default_pool_max() as u64, 1) as u32;
+        if kind == DbKind::Auth {
+            // Node auth-db.ts clamps AUTH_DRIZZLE_POOL_MAX to 1..=10.
+            max_connections = max_connections.clamp(1, 10);
+        }
+
+        let statement_ms = env_number(env, "TENANT_DB_STATEMENT_TIMEOUT_MS", 30_000, 1_000);
+        let lock_ms = env_number(env, "TENANT_DB_LOCK_TIMEOUT_MS", 5_000, 100)
+            .min(statement_ms.saturating_sub(1));
+
+        Ok(Self {
+            kind,
+            url,
+            max_connections,
+            prewarm: if kind == DbKind::Tenant {
+                env_number(env, "TENANT_DB_POOL_PREWARM", 4, 0).min(4) as u32
+            } else {
+                0
+            },
+            idle_timeout: Duration::from_millis(env_number(
+                env,
+                "TENANT_DB_IDLE_TIMEOUT_MS",
+                600_000,
+                1_000,
+            )),
+            acquire_timeout: Duration::from_millis(env_number(
+                env,
+                "TENANT_DB_CONNECTION_TIMEOUT_MS",
+                10_000,
+                1_000,
+            )),
+            statement_timeout: Duration::from_millis(statement_ms),
+            lock_timeout: Duration::from_millis(lock_ms),
+            idle_in_transaction_timeout: Duration::from_millis(env_number(
+                env,
+                "TENANT_DB_IDLE_IN_TX_TIMEOUT_MS",
+                60_000,
+                1_000,
+            )),
+        })
+    }
+
+    pub fn from_env(kind: DbKind) -> DbResult<Self> {
+        Self::from_env_map(kind, &std::env::vars().collect())
+    }
+
+    /// Sum of pool ceilings must stay within the DEC-11 budget. Checked
+    /// at boot when a process holds several pools, and in tests for the
+    /// default single-replica topology (20+5+4=29, well under 240;
+    /// headroom is for replicas + Node coexistence during shadow).
+    pub fn check_budget(configs: &[PoolConfig]) -> DbResult<()> {
+        let total: u32 = configs.iter().map(|c| c.max_connections).sum();
+        if total > POOL_BUDGET_CEILING {
+            return Err(DbError::Config(format!(
+                "pool budget exceeded: sum of max_connections {total} > ceiling {POOL_BUDGET_CEILING} (max_connections {PG_MAX_CONNECTIONS})"
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// One shared pool per DB kind per process.
+#[derive(Debug, Clone)]
+pub struct DbPool {
+    pool: PgPool,
+    config: PoolConfig,
+}
+
+impl DbPool {
+    /// Lazy pool: no connection at construction (Node pool is lazy too;
+    /// prewarm is explicit via `prewarm()` so boot never blocks/fails
+    /// on DB, mirroring Node onModuleInit non-fatal pre-warm).
+    pub fn connect_lazy(config: PoolConfig) -> DbResult<Self> {
+        let connect_options: PgConnectOptions = config
+            .url
+            .parse()
+            .map_err(|e: sqlx::Error| DbError::Config(format!("invalid database URL: {e}")))?;
+        let connect_options = connect_options.application_name(config.kind.application_name());
+        let pool = PgPoolOptions::new()
+            .max_connections(config.max_connections)
+            .min_connections(0)
+            .idle_timeout(config.idle_timeout)
+            .acquire_timeout(config.acquire_timeout)
+            // sqlx prepared-statement cache per connection; with PgBouncer
+            // transaction mode this pairs with max_prepared_statements.
+            .after_connect(|conn, _meta| {
+                Box::pin(async move {
+                    // Session TimeZone pinned UTC (Node: options '-c TimeZone=UTC').
+                    // Timezone only — never tenant state at session level.
+                    conn.execute("SET TIME ZONE 'UTC'").await?;
+                    Ok(())
+                })
+            })
+            .connect_lazy_with(connect_options);
+        Ok(Self { pool, config })
+    }
+
+    pub fn from_env(kind: DbKind) -> DbResult<Self> {
+        Self::connect_lazy(PoolConfig::from_env(kind)?)
+    }
+
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
+    pub fn config(&self) -> &PoolConfig {
+        &self.config
+    }
+
+    /// Open `prewarm` connections (non-fatal: logs and continues, Node
+    /// parity). Moves cold-connect cost off first user requests.
+    pub async fn prewarm(&self) {
+        let mut held = Vec::new();
+        for _ in 0..self.config.prewarm.min(self.config.max_connections) {
+            match self.pool.acquire().await {
+                Ok(conn) => held.push(conn),
+                Err(e) => {
+                    tracing::warn!(kind = ?self.config.kind, error = %e, "db prewarm failed (non-fatal)");
+                    break;
+                }
+            }
+        }
+        tracing::info!(
+            kind = ?self.config.kind,
+            warmed = held.len(),
+            max = self.config.max_connections,
+            "db pool prewarmed"
+        );
+    }
+
+    /// Connectivity probe for readiness. Fails when unreachable —
+    /// readiness must fail, never fall back (Node `ping()` parity).
+    pub async fn ping(&self) -> DbResult<()> {
+        let mut conn = self.pool.acquire().await?;
+        sqlx::query_scalar::<_, i32>("SELECT 1")
+            .fetch_one(&mut *conn)
+            .await?;
+        Ok(())
+    }
+
+    /// Pool saturation snapshot for metrics (Node `poolStats` parity).
+    pub fn stats(&self) -> PoolStats {
+        PoolStats {
+            total: self.pool.size(),
+            idle: self.pool.num_idle() as u32,
+            max: self.config.max_connections,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PoolStats {
+    pub total: u32,
+    pub idle: u32,
+    pub max: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AccessMode {
+    #[default]
+    ReadWrite,
+    ReadOnly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum IsolationLevel {
+    #[default]
+    ReadCommitted,
+    RepeatableRead,
+    Serializable,
+}
+
+impl IsolationLevel {
+    fn sql(self) -> &'static str {
+        match self {
+            IsolationLevel::ReadCommitted => "READ COMMITTED",
+            IsolationLevel::RepeatableRead => "REPEATABLE READ",
+            IsolationLevel::Serializable => "SERIALIZABLE",
+        }
+    }
+}
+
+/// Boxed tx closure future. Callers write
+/// `|conn| Box::pin(async move { ... })` — the HRTB shape that lets
+/// the closure borrow the connection for exactly the tx duration.
+pub type TxFuture<'c, T, E> = Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'c>>;
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TxOptions {
+    pub access_mode: AccessMode,
+    pub isolation: IsolationLevel,
+    pub statement_timeout: Option<Duration>,
+    pub lock_timeout: Option<Duration>,
+}
+
+/// Reject nil/fallback tenant ids before any pool checkout (Node parity).
+pub fn validate_tenant_id(tenant_id: Uuid) -> DbResult<Uuid> {
+    if BANNED_TENANT_IDS.contains(&tenant_id) {
+        return Err(DbError::BannedTenantId);
+    }
+    Ok(tenant_id)
+}
+
+/// Parse + validate a tenant id string (Node UUID regex + banned set).
+pub fn parse_tenant_id(raw: &str) -> DbResult<Uuid> {
+    let id = Uuid::parse_str(raw.trim()).map_err(|_| DbError::InvalidTenantId)?;
+    validate_tenant_id(id)
+}
+
+/// Allowlisted pre-tenant resolution purposes (Node `SYSTEM_LOOKUP_PURPOSES`
+/// in database.types.ts, main 69d487c). No tenant GUC is set for these —
+/// tenant tables stay fail-closed under RLS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SystemLookupPurpose {
+    DomainResolution,
+    WebhookTenantResolution,
+    SessionTenantClaim,
+    TenantStatusCheck,
+    HealthCheck,
+    RestoreProbe,
+    RlsCoverage,
+}
+
+impl SystemLookupPurpose {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::DomainResolution => "domain-resolution",
+            Self::WebhookTenantResolution => "webhook-tenant-resolution",
+            Self::SessionTenantClaim => "session-tenant-claim",
+            Self::TenantStatusCheck => "tenant-status-check",
+            Self::HealthCheck => "health-check",
+            Self::RestoreProbe => "restore-probe",
+            Self::RlsCoverage => "rls-coverage",
+        }
+    }
+
+    pub fn parse(raw: &str) -> DbResult<Self> {
+        Ok(match raw {
+            "domain-resolution" => Self::DomainResolution,
+            "webhook-tenant-resolution" => Self::WebhookTenantResolution,
+            "session-tenant-claim" => Self::SessionTenantClaim,
+            "tenant-status-check" => Self::TenantStatusCheck,
+            "health-check" => Self::HealthCheck,
+            "restore-probe" => Self::RestoreProbe,
+            "rls-coverage" => Self::RlsCoverage,
+            other => return Err(DbError::InvalidLookupPurpose(other.to_string())),
+        })
+    }
+}
+
+/// One set_config statement: identity GUCs + timeouts, all tx-local
+/// (`is_local=true`), values parameter-bound, names internal constants.
+/// Mirrors Node `#gucStatement` shape exactly.
+fn guc_statement(
+    identity: &[(&str, String)],
+    cfg: &PoolConfig,
+    opts: &TxOptions,
+) -> DbResult<(String, Vec<String>)> {
+    let statement = opts.statement_timeout.unwrap_or(cfg.statement_timeout);
+    let lock = opts.lock_timeout.unwrap_or(cfg.lock_timeout);
+    if lock >= statement {
+        return Err(DbError::TimeoutHierarchy);
+    }
+    let mut gucs: Vec<(&str, String)> = identity.to_vec();
+    gucs.push(("statement_timeout", format!("{}ms", statement.as_millis())));
+    gucs.push(("lock_timeout", format!("{}ms", lock.as_millis())));
+    gucs.push((
+        "idle_in_transaction_session_timeout",
+        format!("{}ms", cfg.idle_in_transaction_timeout.as_millis()),
+    ));
+    let text = format!(
+        "SELECT {}",
+        gucs.iter()
+            .enumerate()
+            .map(|(i, (name, _))| format!("set_config('{name}', ${}, true)", i + 1))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    Ok((text, gucs.into_iter().map(|(_, v)| v).collect()))
+}
+
+async fn run_tx<T, E, F>(
+    db: &DbPool,
+    identity: &[(&str, String)],
+    opts: TxOptions,
+    f: F,
+) -> Result<T, E>
+where
+    E: From<DbError>,
+    F: for<'c> FnOnce(&'c mut PgConnection) -> TxFuture<'c, T, E>,
+{
+    let (guc_text, guc_values) = guc_statement(identity, &db.config, &opts)?;
+    let mut conn = db.pool.acquire().await.map_err(DbError::from)?;
+    let begin = format!(
+        "BEGIN ISOLATION LEVEL {}{}",
+        opts.isolation.sql(),
+        if opts.access_mode == AccessMode::ReadOnly {
+            " READ ONLY"
+        } else {
+            ""
+        }
+    );
+    conn.execute(sqlx::AssertSqlSafe(begin.as_str()))
+        .await
+        .map_err(DbError::from)?;
+    // First statement after BEGIN: tx-local GUCs (RLS identity + timeouts).
+    let mut q = sqlx::query(sqlx::AssertSqlSafe(guc_text.as_str()));
+    for v in &guc_values {
+        q = q.bind(v);
+    }
+    if let Err(e) = q.execute(&mut *conn).await {
+        let _ = conn.execute("ROLLBACK").await;
+        return Err(E::from(DbError::from(e)));
+    }
+    match f(&mut conn).await {
+        Ok(value) => {
+            conn.execute("COMMIT").await.map_err(DbError::from)?;
+            Ok(value)
+        }
+        Err(e) => {
+            if let Err(rb) = conn.execute("ROLLBACK").await {
+                tracing::error!(error = %rb, "rollback failed after tx error");
+            }
+            Err(e)
+        }
+    }
+}
+
+/// Tenant-scoped transaction. `tenant_id` must come from a validated
+/// context (session claim / domain resolution / job re-validation);
+/// banned ids throw before checkout. Nested-context reuse is a caller
+/// concern in Rust (pass the `&mut PgConnection` down explicitly —
+/// no AsyncLocalStorage equivalent, by design).
+pub async fn with_tenant<T, E, F>(
+    db: &DbPool,
+    tenant_id: Uuid,
+    opts: TxOptions,
+    f: F,
+) -> Result<T, E>
+where
+    E: From<DbError>,
+    F: for<'c> FnOnce(&'c mut PgConnection) -> TxFuture<'c, T, E>,
+{
+    validate_tenant_id(tenant_id)?;
+    run_tx(db, &[("app.tenant_id", tenant_id.to_string())], opts, f).await
+}
+
+/// Platform audit phases (Node: intent before, completion after
+/// COMMIT/ROLLBACK; completion failure surfaces, never swallowed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuditPhase {
+    Intent,
+    Completion { success: bool },
+}
+
+#[derive(Debug, Clone)]
+pub struct PlatformMeta {
+    pub operator_id: String,
+    pub purpose: String,
+    /// `read` (default, READ ONLY tx) or write operation class.
+    pub read_only: bool,
+    pub opts: TxOptions,
+}
+
+/// Operator/platform cross-tenant work. Mandatory audit sink —
+/// `None` is fail-closed (`PlatformAuditNotConfigured`), Node parity.
+/// No `app.tenant_id` is set: tenant tables stay fail-closed under RLS.
+pub async fn with_platform<T, E, F, A, AFut>(
+    db: &DbPool,
+    meta: PlatformMeta,
+    audit: Option<A>,
+    f: F,
+) -> Result<T, E>
+where
+    E: From<DbError>,
+    F: for<'c> FnOnce(&'c mut PgConnection) -> TxFuture<'c, T, E>,
+    A: Fn(AuditPhase) -> AFut,
+    AFut: Future<Output = Result<(), String>>,
+{
+    if meta.operator_id.trim().is_empty() || meta.purpose.trim().is_empty() {
+        return Err(E::from(DbError::InvalidPlatformContext));
+    }
+    let audit = match audit {
+        Some(a) => a,
+        None => return Err(E::from(DbError::PlatformAuditNotConfigured)),
+    };
+    audit(AuditPhase::Intent).await.map_err(|message| {
+        E::from(DbError::PlatformAudit {
+            phase: "intent",
+            message,
+        })
+    })?;
+    let mut opts = meta.opts;
+    opts.access_mode = if meta.read_only {
+        AccessMode::ReadOnly
+    } else {
+        AccessMode::ReadWrite
+    };
+    let result = run_tx(
+        db,
+        &[
+            ("app.context_mode", "platform".to_string()),
+            ("app.platform_purpose", meta.purpose.clone()),
+        ],
+        opts,
+        f,
+    )
+    .await;
+    // Data may already be committed; surface completion failure loudly.
+    audit(AuditPhase::Completion {
+        success: result.is_ok(),
+    })
+    .await
+    .map_err(|message| {
+        E::from(DbError::PlatformAudit {
+            phase: "completion",
+            message,
+        })
+    })?;
+    result
+}
+
+/// Pre-tenant resolution only. Always READ ONLY; purpose allowlisted.
+/// Unresolved tenant means the caller rejects — never a default tenant.
+pub async fn with_system<T, E, F>(db: &DbPool, purpose: SystemLookupPurpose, f: F) -> Result<T, E>
+where
+    E: From<DbError>,
+    F: for<'c> FnOnce(&'c mut PgConnection) -> TxFuture<'c, T, E>,
+{
+    run_tx(
+        db,
+        &[
+            ("app.context_mode", "system-lookup".to_string()),
+            ("app.lookup_purpose", purpose.as_str().to_string()),
+        ],
+        TxOptions {
+            access_mode: AccessMode::ReadOnly,
+            ..TxOptions::default()
+        },
+        f,
+    )
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn tenant_defaults_mirror_node() -> DbResult<()> {
+        let cfg = PoolConfig::from_env_map(
+            DbKind::Tenant,
+            &env(&[("TENANT_DATABASE_URL", "postgres://u:p@h/ecomate")]),
+        )?;
+        assert_eq!(cfg.max_connections, 20);
+        assert_eq!(cfg.prewarm, 4);
+        assert_eq!(cfg.idle_timeout, Duration::from_millis(600_000));
+        assert_eq!(cfg.acquire_timeout, Duration::from_millis(10_000));
+        assert_eq!(cfg.statement_timeout, Duration::from_millis(30_000));
+        assert_eq!(cfg.lock_timeout, Duration::from_millis(5_000));
+        assert_eq!(
+            cfg.idle_in_transaction_timeout,
+            Duration::from_millis(60_000)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn url_fallback_chains() -> DbResult<()> {
+        let t = PoolConfig::from_env_map(
+            DbKind::Tenant,
+            &env(&[("DATABASE_URL", "postgres://u:p@h/ecomate")]),
+        )?;
+        assert!(t.url.ends_with("/ecomate"));
+        // Empty PLATFORM_APP_DATABASE_URL falls through (Node D6 rule).
+        let p = PoolConfig::from_env_map(
+            DbKind::Platform,
+            &env(&[
+                ("PLATFORM_APP_DATABASE_URL", ""),
+                ("PLATFORM_DATABASE_URL", "postgres://u:p@h/ecomate_platform"),
+            ]),
+        )?;
+        assert!(p.url.ends_with("/ecomate_platform"));
+        assert_eq!(p.max_connections, 5);
+        let a = PoolConfig::from_env_map(
+            DbKind::Auth,
+            &env(&[("AUTH_DB_URL", "postgres://u:p@h/ecomate_auth")]),
+        )?;
+        assert_eq!(a.max_connections, 4);
+        Ok(())
+    }
+
+    #[test]
+    fn missing_url_is_not_configured() {
+        let r = PoolConfig::from_env_map(DbKind::Tenant, &env(&[]));
+        assert!(matches!(r, Err(DbError::NotConfigured(DbKind::Tenant))));
+    }
+
+    #[test]
+    fn garbage_numbers_fall_back_never_unbound() -> DbResult<()> {
+        let cfg = PoolConfig::from_env_map(
+            DbKind::Tenant,
+            &env(&[
+                ("TENANT_DATABASE_URL", "postgres://u:p@h/ecomate"),
+                ("TENANT_DB_POOL_MAX", "banana"),
+                ("TENANT_DB_STATEMENT_TIMEOUT_MS", "NaN"),
+            ]),
+        )?;
+        assert_eq!(cfg.max_connections, 20);
+        assert_eq!(cfg.statement_timeout, Duration::from_millis(30_000));
+        Ok(())
+    }
+
+    #[test]
+    fn lock_timeout_clamped_below_statement() -> DbResult<()> {
+        let cfg = PoolConfig::from_env_map(
+            DbKind::Tenant,
+            &env(&[
+                ("TENANT_DATABASE_URL", "postgres://u:p@h/ecomate"),
+                ("TENANT_DB_STATEMENT_TIMEOUT_MS", "2000"),
+                ("TENANT_DB_LOCK_TIMEOUT_MS", "9000"),
+            ]),
+        )?;
+        assert_eq!(cfg.lock_timeout, Duration::from_millis(1_999));
+        Ok(())
+    }
+
+    #[test]
+    fn auth_pool_clamped_1_to_10() -> DbResult<()> {
+        let cfg = PoolConfig::from_env_map(
+            DbKind::Auth,
+            &env(&[
+                ("AUTH_DB_URL", "postgres://u:p@h/ecomate_auth"),
+                ("AUTH_DRIZZLE_POOL_MAX", "99"),
+            ]),
+        )?;
+        assert_eq!(cfg.max_connections, 10);
+        Ok(())
+    }
+
+    #[test]
+    fn default_topology_within_budget() -> DbResult<()> {
+        let cfgs = vec![
+            PoolConfig::from_env_map(
+                DbKind::Tenant,
+                &env(&[("TENANT_DATABASE_URL", "postgres://u:p@h/ecomate")]),
+            )?,
+            PoolConfig::from_env_map(
+                DbKind::Platform,
+                &env(&[("PLATFORM_DATABASE_URL", "postgres://u:p@h/ecomate_platform")]),
+            )?,
+            PoolConfig::from_env_map(
+                DbKind::Auth,
+                &env(&[("AUTH_DB_URL", "postgres://u:p@h/ecomate_auth")]),
+            )?,
+        ];
+        assert_eq!(
+            cfgs.iter().map(|c| c.max_connections).sum::<u32>(),
+            29,
+            "20 tenant + 5 platform + 4 auth"
+        );
+        PoolConfig::check_budget(&cfgs)
+    }
+
+    #[test]
+    fn banned_tenant_ids_rejected() {
+        assert!(matches!(
+            parse_tenant_id("00000000-0000-0000-0000-000000000000"),
+            Err(DbError::BannedTenantId)
+        ));
+        assert!(matches!(
+            parse_tenant_id("00000000-0000-4000-8000-000000000000"),
+            Err(DbError::BannedTenantId)
+        ));
+        assert!(matches!(
+            parse_tenant_id("not-a-uuid"),
+            Err(DbError::InvalidTenantId)
+        ));
+        assert!(parse_tenant_id("11111111-1111-4111-8111-111111111111").is_ok());
+    }
+
+    #[test]
+    fn lookup_purposes_allowlisted() {
+        for raw in [
+            "domain-resolution",
+            "webhook-tenant-resolution",
+            "session-tenant-claim",
+            "tenant-status-check",
+            "health-check",
+            "restore-probe",
+            "rls-coverage",
+        ] {
+            assert!(SystemLookupPurpose::parse(raw).is_ok(), "{raw}");
+        }
+        assert!(matches!(
+            SystemLookupPurpose::parse("anything-else"),
+            Err(DbError::InvalidLookupPurpose(_))
+        ));
+    }
+
+    #[test]
+    fn guc_statement_shape_mirrors_node() -> DbResult<()> {
+        let cfg = PoolConfig::from_env_map(
+            DbKind::Tenant,
+            &env(&[("TENANT_DATABASE_URL", "postgres://u:p@h/ecomate")]),
+        )?;
+        let (text, values) = guc_statement(
+            &[(
+                "app.tenant_id",
+                "11111111-1111-4111-8111-111111111111".into(),
+            )],
+            &cfg,
+            &TxOptions::default(),
+        )?;
+        assert_eq!(
+            text,
+            "SELECT set_config('app.tenant_id', $1, true), \
+             set_config('statement_timeout', $2, true), \
+             set_config('lock_timeout', $3, true), \
+             set_config('idle_in_transaction_session_timeout', $4, true)"
+        );
+        assert_eq!(values[1], "30000ms");
+        assert_eq!(values[2], "5000ms");
+        assert_eq!(values[3], "60000ms");
+        Ok(())
+    }
+
+    #[test]
+    fn timeout_hierarchy_enforced_in_tx_options() -> DbResult<()> {
+        let cfg = PoolConfig::from_env_map(
+            DbKind::Tenant,
+            &env(&[("TENANT_DATABASE_URL", "postgres://u:p@h/ecomate")]),
+        )?;
+        let opts = TxOptions {
+            statement_timeout: Some(Duration::from_millis(1_000)),
+            lock_timeout: Some(Duration::from_millis(1_000)),
+            ..TxOptions::default()
+        };
+        assert!(matches!(
+            guc_statement(&[], &cfg, &opts),
+            Err(DbError::TimeoutHierarchy)
+        ));
+        Ok(())
+    }
+}

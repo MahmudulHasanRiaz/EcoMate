@@ -189,11 +189,16 @@ validate sessions against the same auth DB exactly as Node does.
   (2 gateways: `/tenant`, `/inbox` at `/api/socket.io`, websocket-only,
   Redis adapter; 8 subscribe events, 5 inbox emits). "Frontend unchanged"
   therefore requires a Socket.IO/Engine.IO compatibility layer in Rust
-  (evaluate `socketioxide` crate maturity at Batch 3 spike vs hand-rolled
-  Engine.IO packet codec — protocol is documented and bounded since
-  transport is websocket-only, no long-polling). Decision recorded before
-  Batch 3 coding; fallback is a tiny client-library swap, which would break
-  the unchanged-frontend rule and needs Boss approval — not assumed.
+  DECISION (2026-12-22, Boss asked, Muse recommendation): **socketioxide**
+  (v0.19.1, 2026-12-05; actively maintained, Tower/Axum-native, protocol v5
+  default, Redis adapter crate exists) on Axum+Tokio. Not Node socket.io
+  (would leave a Node remainder — violates full-Rust), not raw
+  fastwebsockets alone (fastest frame layer, v0.10.0, but no Socket.IO
+  semantics — rooms/acks/namespaces/reconnect would be hand-built and
+  clients would need changing). fastwebsockets remains the fallback frame
+  layer under a hand-rolled Engine.IO codec only if socketioxide fails the
+  Batch 3 parity spike (real admin/Flutter clients, ack/room/presence/
+  resume cases) or load numbers. Pin exact version; 0.x upgrade budget.
 - Native WS (axum/tokio-tungstenite) underneath, WebSocket-first, no SSE except niche.
   Same paths, same auth handshake, same event names/payloads as Node gateway
   (admin, packing, inbox, dashboard topics) — Flutter/admin unchanged.
@@ -248,6 +253,17 @@ validate sessions against the same auth DB exactly as Node does.
   push ghcr.io SHA-tagged. CI discipline: one build verdict → full error
   list → fix all → ONE push → wait. Never push into a running build.
   Branch builds must not trigger production deploy workflows.
+- BUILD ECONOMICS (Boss, 2026-12-22): rustc is slow — measured locally
+  cold `cargo check` 2m40s for the scaffold alone; cold CI + release +
+  Docker will be far longer than Node builds. Therefore: (1) pushes are
+  BIG-SCOPE batch completions only, never small frequent pushes;
+  (2) full local gate (fmt/clippy/test) before every push so CI is a
+  verdict, not a debugger; (3) CI caching mandatory — Swatinem/rust-cache
+  + sccache, cargo-chef Docker layers, mold/lld linker, thin LTO in dev,
+  fat LTO only release images; (4) while a CI build runs, parallel lanes
+  keep preparing the NEXT batch locally — waiting is never idle;
+  (5) work NEVER stops until the journey ends, Boss offline or not
+  (only DEC-25-class danger pauses that part).
 - Admin gates unchanged when frontend touched (typecheck+build, never bare
   tsc --noEmit) — ideally frontend untouched.
 

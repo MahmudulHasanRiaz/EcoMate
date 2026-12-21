@@ -18,3 +18,5 @@ uuid.workspace = true
 time.workspace = true
 metrics.workspace = true
 metrics-exporter-prometheus.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

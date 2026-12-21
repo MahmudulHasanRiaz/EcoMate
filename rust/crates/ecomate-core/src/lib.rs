@@ -1,9 +1,10 @@
 //! Money (exact decimal / poisha), ids, time rules, typed errors,
-//! pagination, validation, config. Batch 1 fills these in with golden tests.
+//! pagination, validation, config, observability (PLAN section 9).
 
 pub mod config;
 pub mod error;
 pub mod money;
+pub mod observability;
 
 /// Crate name, for boot log / metrics labels.
 pub const CRATE_NAME: &str = "ecomate-core";
