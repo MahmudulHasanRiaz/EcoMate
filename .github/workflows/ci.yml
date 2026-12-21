@@ -163,8 +163,13 @@ jobs:
         # fs-only grep (no DB, no node_modules needed): migration.sql files
         # must stay additive. rollback.sql files are EXCLUDED — they undo
         # by design, so DROP/TRUNCATE there is correct, not a violation.
+        # ONE reviewed exception: 20261221140000_drop_legacy_platform_auth
+        # drops the legacy local-auth table/columns (Boss-ordered Better
+        # Auth-only removal, 2026-12-21); identity lives in auth-service.
+        # The allowlist names that single file — every other platform
+        # migration.sql stays additive-gated.
         run: |
-          if grep -rniE 'DROP[[:space:]]+(TABLE|COLUMN)|TRUNCATE[[:space:]]+(TABLE[[:space:]]+)?|DELETE[[:space:]]+FROM' apps/platform-api/prisma/migrations/*/migration.sql; then
+          if grep -rniHE 'DROP[[:space:]]+(TABLE|COLUMN)|TRUNCATE[[:space:]]+(TABLE[[:space:]]+)?|DELETE[[:space:]]+FROM' apps/platform-api/prisma/migrations/*/migration.sql | grep -vE '^apps/platform-api/prisma/migrations/20261221140000_drop_legacy_platform_auth/migration\.sql:'; then
             echo "::error::Destructive statement in a platform migration.sql — migrations must stay additive (put the undo in rollback.sql)."
             exit 1
           fi
