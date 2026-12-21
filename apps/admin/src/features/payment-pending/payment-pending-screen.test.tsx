@@ -3,6 +3,14 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { PaymentPendingScreen } from './payment-pending-screen'
 
 const language = vi.hoisted(() => ({ current: 'en' as 'en' | 'bn' }))
+const auth = vi.hoisted(() => ({
+  permissions: ['manage_billing'] as string[],
+}))
+
+vi.mock('@/stores/auth-store', () => ({
+  useAuthStore: (selector: (s: unknown) => unknown) =>
+    selector({ auth: { user: { permissions: auth.permissions } } }),
+}))
 
 vi.mock('@/lib/language', () => ({
   useAdminLanguage: () => ({ language: language.current, setLanguage: () => {} }),
@@ -32,6 +40,7 @@ describe('PaymentPendingScreen', () => {
   afterEach(() => {
     cleanup()
     language.current = 'en'
+    auth.permissions = ['manage_billing']
   })
 
   it('shows the pending status with payment and basic-setup doors (EN)', () => {
@@ -52,6 +61,13 @@ describe('PaymentPendingScreen', () => {
     expect(screen.queryByText('Payment approval pending')).toBeNull()
     expect(screen.getByRole('link', { name: 'পেমেন্টে যান' })).toBeTruthy()
     expect(screen.getByRole('link', { name: 'বেসিক সেটআপ' })).toBeTruthy()
+  })
+
+  it('hides the payment door without a billing permission', () => {
+    auth.permissions = []
+    render(<PaymentPendingScreen />)
+    expect(screen.queryByRole('link', { name: 'Go to payment' })).toBeNull()
+    expect(screen.getByRole('link', { name: 'Basic setup' })).toBeTruthy()
   })
 
   it('offers a recheck only when a handler is wired', () => {

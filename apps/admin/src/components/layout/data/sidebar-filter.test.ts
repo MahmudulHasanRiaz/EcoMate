@@ -339,6 +339,17 @@ describe('filterNavItems', () => {
     const analytics = monitoringGroup.items.find(i => i.title === 'Analytics')!
     expect(filterNavItems([analytics], [], ownPermissions)).toHaveLength(0)
   })
+
+  it('monitoring Billing & Plan shows only with a billing permission', () => {
+    const billing = monitoringGroup.items.find(i => i.title === 'Billing & Plan')!
+    expect(billing).toBeDefined()
+    expect('url' in billing && billing.url).toBe('/mon/subscription')
+    expect(billing.permissions).toEqual(['view_billing', 'manage_billing'])
+    expect(filterNavItems([billing], [], ['view_billing'])).toHaveLength(1)
+    expect(filterNavItems([billing], [], ['manage_billing'])).toHaveLength(1)
+    expect(filterNavItems([billing], [], ['view_orders'])).toHaveLength(0)
+    expect(filterNavItems([billing], [EVERYTHING_FEATURE], [])).toHaveLength(0)
+  })
 })
 
 describe('permission gating (journal, preset supremacy 2026-10-24)', () => {

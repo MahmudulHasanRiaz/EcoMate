@@ -16,9 +16,39 @@ export const ACCESS_STATE_META: Record<
   suspended: { label: 'Suspended', variant: 'destructive' },
 }
 
-/** Roles allowed to take subscription actions (proof submit, plan-change request). */
-export function canManageSubscription(role: string | undefined | null): boolean {
-  return role === 'superadmin' || role === 'admin'
+/**
+ * Billing & Plan access keys. Admin/superadmin hold both by role default;
+ * an access preset is supreme, so a preset without them removes the menu,
+ * the route and the APIs, and granting them delegates exactly that much.
+ */
+export const BILLING_VIEW_PERMISSION = 'view_billing'
+export const BILLING_MANAGE_PERMISSION = 'manage_billing'
+
+/** May open the Billing & Plan hub (menu + route gate). */
+export function canViewSubscription(
+  permissions: string[] | undefined | null,
+): boolean {
+  return (
+    Array.isArray(permissions) &&
+    (permissions.includes(BILLING_VIEW_PERMISSION) ||
+      permissions.includes(BILLING_MANAGE_PERMISSION))
+  )
+}
+
+/**
+ * May take subscription actions (proof submit, plan-change request).
+ * Permission-only on purpose: the effective permission list already
+ * encodes role defaults (admin/superadmin = all keys) and preset
+ * supremacy (a preset without manage_billing strips an admin too), so
+ * re-checking the role here would reopen what the preset closed.
+ */
+export function canManageSubscription(
+  permissions: string[] | undefined | null,
+): boolean {
+  return (
+    Array.isArray(permissions) &&
+    permissions.includes(BILLING_MANAGE_PERMISSION)
+  )
 }
 
 export function prettyFeature(feature: string): string {

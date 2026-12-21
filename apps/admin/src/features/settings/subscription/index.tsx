@@ -30,9 +30,10 @@ interface SubscriptionSettingsProps {
 
 /**
  * The single Subscription hub: Overview | Renew | Plans | Invoices.
- * Merges the old Plan & Usage and Billing pages. Everyone can view; only
- * superadmin/admin see the action forms (proof submit, upgrade request) —
- * staff get a plain note instead of a form that would 403 on submit.
+ * Merges the old Plan & Usage and Billing pages. Opening it needs
+ * view_billing or manage_billing (menu + route gate); only manage_billing
+ * holders see the action forms (proof submit, upgrade request) — view-only
+ * holders get a plain note instead of a form that would 403 on submit.
  */
 export function SubscriptionSettings({
   initialTab = 'overview',
@@ -40,8 +41,8 @@ export function SubscriptionSettings({
   const queryClient = useQueryClient()
   const navigate = useNavigate({ from: '/mon/subscription' })
   const [tab, setTab] = useState<SubscriptionTab>(initialTab)
-  const role = useAuthStore((s) => s.auth.user?.role)
-  const canManage = canManageSubscription(role)
+  const permissions = useAuthStore((s) => s.auth.user?.permissions)
+  const canManage = canManageSubscription(permissions)
 
   const changeTab = (value: string) => {
     if (!isSubscriptionTab(value)) return

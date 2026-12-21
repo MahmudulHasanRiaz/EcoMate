@@ -234,6 +234,15 @@ export const CATALOGUE_MODULES: CatalogueModule[] = [
     extras: [{ verb: 'run_import', label: 'Run Imports' }] },
   { key: 'security', label: 'Security', group: 'SETTINGS', crud: false,
     extras: [{ verb: 'view_security_dashboard', label: 'View Security Dashboard' }] },
+  // Billing & Plan (subscription hub): admin/superadmin hold both keys by
+  // role default; a preset is supreme, so a preset without them hides the
+  // menu, blocks the route and 403s the billing/subscription APIs, while
+  // granting view_billing / manage_billing delegates exactly that much.
+  { key: 'billing', label: 'Billing & Plan', group: 'SETTINGS', crud: false,
+    extras: [
+      { verb: 'view', label: 'View Billing & Plan' },
+      { verb: 'manage', label: 'Manage Billing & Plan' },
+    ] },
 ];
 
 export interface CatalogueEntry {

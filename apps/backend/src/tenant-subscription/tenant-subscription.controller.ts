@@ -8,6 +8,10 @@ import {
 } from '@nestjs/common';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { Roles } from '../common/decorators/roles.decorator';
+import {
+  Permissions,
+  PermissionsAny,
+} from '../common/decorators/permissions.decorator';
 import { SkipSubscription } from '../tenancy/skip-subscription.decorator';
 import { requireTenantId } from '../tenancy/tenant-context';
 import { CreatePlanChangeRequestDto } from './dto/create-plan-change-request.dto';
@@ -21,9 +25,11 @@ import { TenantSubscriptionService } from './tenant-subscription.service';
  * request is a path back to full access. The tenant id always comes
  * from the tenant context, never from the request.
  *
- * Reads are open to staff (superadmin/admin/employee); filing a
- * request is superadmin+admin only — an employee can view the plan
- * options but cannot ask to change the store's plan.
+ * Reads need view_billing or manage_billing; filing a request needs
+ * manage_billing. Admin/superadmin hold both by role default; an access
+ * preset is supreme, so a preset without them closes the plan hub even
+ * for an admin, and granting them to an employee delegates exactly that
+ * much. Roles stay as the outer bound.
  */
 @SkipSubscription()
 @Controller('subscription')
@@ -32,6 +38,7 @@ export class TenantSubscriptionController {
 
   @Get('plans')
   @Roles('superadmin', 'admin', 'employee')
+  @PermissionsAny('view_billing', 'manage_billing')
   listPlans() {
     return this.subscription.listPublicPlans();
   }
@@ -39,22 +46,25 @@ export class TenantSubscriptionController {
   /**
    * Trial conversion review (trial-end design 2026-11-22): the trial
    * state + attached trial add-ons with prices, for the Plans tab's
-   * review step. Read-only, open to staff like the plan catalogue.
+   * review step. Read-only, gated like the plan catalogue.
    */
   @Get('trial-review')
   @Roles('superadmin', 'admin', 'employee')
+  @PermissionsAny('view_billing', 'manage_billing')
   getTrialReview() {
     return this.subscription.getTrialReview(requireTenantId());
   }
 
   @Get('plan-change-requests')
   @Roles('superadmin', 'admin', 'employee')
+  @PermissionsAny('view_billing', 'manage_billing')
   listRequests() {
     return this.subscription.listRequests(requireTenantId());
   }
 
   @Post('plan-change-requests')
-  @Roles('superadmin', 'admin')
+  @Roles('superadmin', 'admin', 'employee')
+  @Permissions('manage_billing')
   createRequest(
     @Body() dto: CreatePlanChangeRequestDto,
     @CurrentUser() user?: { userId: string },
@@ -68,6 +78,7 @@ export class TenantSubscriptionController {
 
   @Get('plan-change-requests/:id')
   @Roles('superadmin', 'admin', 'employee')
+  @PermissionsAny('view_billing', 'manage_billing')
   getRequest(@Param('id', ParseUUIDPipe) id: string) {
     return this.subscription.getRequest(requireTenantId(), id);
   }

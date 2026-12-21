@@ -2,6 +2,8 @@ import { Link } from '@tanstack/react-router'
 import { Clock3 } from 'lucide-react'
 import { useAdminLanguage } from '@/lib/language'
 import { PAYMENT_PENDING_COPY } from './payment-pending'
+import { useAuthStore } from '@/stores/auth-store'
+import { canViewSubscription } from '@/features/settings/subscription/lib'
 
 /**
  * Whole-tenant payment-pending screen (Boss, 2026-12-14). Rendered by
@@ -9,7 +11,7 @@ import { PAYMENT_PENDING_COPY } from './payment-pending'
  * a direct URL to orders/POS/inbox/… never mounts that module (and
  * never fires its API calls into the backend's PAYMENT_PENDING 403).
  * Compact, radius 4px, no explanatory subtitle clutter: status, one
- * line, and the two open doors (payment, basic setup).
+ * line, and the open doors (payment for billing holders, basic setup).
  */
 export function PaymentPendingScreen({
   onRecheck,
@@ -19,6 +21,8 @@ export function PaymentPendingScreen({
 }) {
   const { language } = useAdminLanguage()
   const copy = PAYMENT_PENDING_COPY[language === 'bn' ? 'bn' : 'en']
+  const permissions = useAuthStore((s) => s.auth.user?.permissions)
+  const canOpenBilling = canViewSubscription(permissions)
 
   return (
     <div className='flex min-h-[50dvh] items-center justify-center p-4'>
@@ -27,13 +31,15 @@ export function PaymentPendingScreen({
         <h1 className='mt-3 text-base font-semibold'>{copy.title}</h1>
         <p className='mt-2 text-sm text-muted-foreground'>{copy.body}</p>
         <div className='mt-4 flex flex-col gap-2'>
-          <Link
-            to='/mon/subscription'
-            search={{ tab: 'renew' }}
-            className='flex h-9 items-center justify-center rounded-[4px] bg-primary px-3 text-sm font-medium text-primary-foreground'
-          >
-            {copy.paymentAction}
-          </Link>
+          {canOpenBilling ? (
+            <Link
+              to='/mon/subscription'
+              search={{ tab: 'renew' }}
+              className='flex h-9 items-center justify-center rounded-[4px] bg-primary px-3 text-sm font-medium text-primary-foreground'
+            >
+              {copy.paymentAction}
+            </Link>
+          ) : null}
           <Link
             to='/mon/settings/general'
             className='flex h-9 items-center justify-center rounded-[4px] border px-3 text-sm font-medium'

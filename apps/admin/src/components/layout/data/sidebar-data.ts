@@ -43,7 +43,7 @@ function inSection(item: NavItem, label: string): NavItem {
  *   Insights: Analytics
  *   Access & Security: Security Dashboard, Blocking Settings, User Management
  *   Content: Pages, Store Locations, Product Catalogs
- *   System: Notifications
+ *   System: Notifications, Billing & Plan
  * Footer: Settings (monitoring), Help Center (operational + monitoring)
  */
 export const sidebarData: SidebarData = {
@@ -276,6 +276,11 @@ export const sidebarData: SidebarData = {
         inSection({ title: 'Product Catalogs', url: '/mon/marketing/catalog', icon: Upload, feature: 'admin_product_feeds' }, 'Content'),
         // ── System ──
         inSection({ title: 'Notifications', url: '/mon/notifications', icon: Bell, feature: 'admin_notifications' }, 'System'),
+        // Billing & Plan: permission-gated, not feature-gated — every
+        // tenant has a plan, but only admin/superadmin (role default) or a
+        // preset granting view/manage_billing may open it. The route
+        // beforeLoad and the billing APIs enforce the same keys.
+        inSection({ title: 'Billing & Plan', url: '/mon/subscription', icon: CreditCard, permissions: ['view_billing', 'manage_billing'] }, 'System'),
       ],
     },
 

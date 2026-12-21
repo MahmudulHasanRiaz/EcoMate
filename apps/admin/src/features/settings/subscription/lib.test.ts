@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   canManageSubscription,
+  canViewSubscription,
   daysLeftLabel,
   daysUntil,
   needsSubscriptionWarning,
@@ -79,14 +80,22 @@ describe('needsSubscriptionWarning', () => {
   })
 })
 
+describe('canViewSubscription', () => {
+  it('opens for view_billing or manage_billing only', () => {
+    expect(canViewSubscription(['view_billing'])).toBe(true)
+    expect(canViewSubscription(['manage_billing'])).toBe(true)
+    expect(canViewSubscription(['view_orders'])).toBe(false)
+    expect(canViewSubscription([])).toBe(false)
+    expect(canViewSubscription(undefined)).toBe(false)
+    expect(canViewSubscription(null)).toBe(false)
+  })
+})
+
 describe('canManageSubscription', () => {
-  it('allows only superadmin and admin', () => {
-    expect(canManageSubscription('superadmin')).toBe(true)
-    expect(canManageSubscription('admin')).toBe(true)
-    expect(canManageSubscription('employee')).toBe(false)
-    expect(canManageSubscription('cashier')).toBe(false)
-    expect(canManageSubscription('packing_assistant')).toBe(false)
-    expect(canManageSubscription('customer')).toBe(false)
+  it('allows only manage_billing holders (admin default / preset grant)', () => {
+    expect(canManageSubscription(['manage_billing'])).toBe(true)
+    expect(canManageSubscription(['view_billing'])).toBe(false)
+    expect(canManageSubscription([])).toBe(false)
     expect(canManageSubscription(undefined)).toBe(false)
     expect(canManageSubscription(null)).toBe(false)
   })

@@ -179,4 +179,20 @@ describe('permission decorators resolve to real keys', () => {
       expect(getAllPermissions()).toContain('maintain_media');
     });
   });
+
+  describe('billing (Billing & Plan menu/route gate)', () => {
+    it('exposes view_billing and manage_billing as grantable preset keys', () => {
+      expect(isCatalogueKey('view_billing')).toBe(true);
+      expect(isCatalogueKey('manage_billing')).toBe(true);
+      expect(getAllPermissions()).toContain('view_billing');
+      expect(getAllPermissions()).toContain('manage_billing');
+      const entries = PERMISSION_CATALOGUE.filter(
+        (e) => e.module === 'billing',
+      );
+      expect(entries.map((e) => e.key).sort()).toEqual([
+        'manage_billing',
+        'view_billing',
+      ]);
+    });
+  });
 });

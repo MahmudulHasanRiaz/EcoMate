@@ -137,16 +137,26 @@ export function AppSidebar() {
   // tree — only payment, basic setup and profile stay, in every
   // panel. The layout route guard enforces the same allowlist for
   // direct URLs; this is the visible half, never the enforcement.
+  const canOpenBilling =
+    permissions.includes('view_billing') ||
+    permissions.includes('manage_billing')
   const pendingGroups = [
     {
       title: '',
       panel: undefined as string | undefined,
       items: [
-        {
-          title: pendingCopy.navPayment,
-          url: '/mon/subscription',
-          icon: CreditCard,
-        },
+        // Payment stays admin/preset-gated even while payment-pending:
+        // staff without a billing grant get setup/profile only, never a
+        // menu item whose route immediately bounces them out.
+        ...(canOpenBilling
+          ? [
+              {
+                title: pendingCopy.navPayment,
+                url: '/mon/subscription',
+                icon: CreditCard,
+              },
+            ]
+          : []),
         {
           title: pendingCopy.navSetup,
           url: '/mon/settings/general',
