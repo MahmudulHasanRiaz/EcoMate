@@ -17,28 +17,36 @@ vi.mock("@tanstack/react-router", () => ({
 }));
 // Pin desktop: header placement active at desktop width;
 // pin desktop so the header widget renders in the test viewport.
-vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }));
+const viewport = vi.hoisted(() => ({ isMobile: false }));
+vi.mock("@/hooks/use-mobile", () => ({
+  useIsMobile: () => viewport.isMobile,
+}));
 vi.mock("@/components/sign-out-dialog", () => ({
   SignOutDialog: () => null,
 }));
 
 const mockProfile = vi.hoisted(() => vi.fn());
+const mockApplicability = vi.hoisted(() => vi.fn());
 vi.mock("@/features/hr-attendance/hooks", () => ({
-  useMyHrProfileQuery: () => ({ data: mockProfile() }),
+  useAttendanceClockApplicability: () => ({
+    applicable: mockApplicability(),
+    employee: mockProfile(),
+    hasHr: true,
+  }),
 }));
 
 import { HeaderUserMenu } from "./header-user-menu";
 import { ThemeProvider } from "@/context/theme-provider";
 import { useAuthStore } from "@/stores/auth-store";
 
-function wrap() {
+function wrap(placement: "header" | "sidebar" = "header") {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   return render(
     <QueryClientProvider client={client}>
       <ThemeProvider>
-        <HeaderUserMenu />
+        <HeaderUserMenu placement={placement} />
       </ThemeProvider>
     </QueryClientProvider>,
   );
@@ -47,6 +55,8 @@ function wrap() {
 describe("HeaderUserMenu", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    viewport.isMobile = false;
+    mockApplicability.mockReturnValue(true);
     useAuthStore.getState().auth.setUser({
       id: "u-1",
       email: "rahim@ecomate.com",
@@ -139,6 +149,49 @@ describe("HeaderUserMenu", () => {
     await vi.waitFor(() => {
       expect(document.documentElement.classList.contains("dark")).toBe(true);
     });
+  });
+
+  it("mobile + clock applicable: account only in the sidebar bottom", async () => {
+    viewport.isMobile = true;
+    mockApplicability.mockReturnValue(true);
+    const header = await wrap("header");
+    expect(
+      header.container.querySelector('[aria-label="Account menu"]'),
+    ).toBeNull();
+    const sidebar = await wrap("sidebar");
+    expect(
+      sidebar.container.querySelector('[aria-label="Account menu"]'),
+    ).not.toBeNull();
+  });
+
+  it("mobile + HR but no Employee profile (not applicable): account stays in the header", async () => {
+    viewport.isMobile = true;
+    mockApplicability.mockReturnValue(false);
+    mockProfile.mockReturnValue(null);
+    const header = await wrap("header");
+    expect(
+      header.container.querySelector('[aria-label="Account menu"]'),
+    ).not.toBeNull();
+    const sidebar = await wrap("sidebar");
+    expect(
+      sidebar.container.querySelector('[aria-label="Account menu"]'),
+    ).toBeNull();
+  });
+
+  it("mobile + applicability unknown: no account paints in either spot", async () => {
+    viewport.isMobile = true;
+    mockApplicability.mockReturnValue(null);
+    const header = await wrap("header");
+    expect(
+      header.container.querySelector('[aria-label="Account menu"]'),
+    ).toBeNull();
+    const sidebar = await wrap("sidebar");
+    expect(
+      sidebar.container.querySelector('[aria-label="Account menu"]'),
+    ).toBeNull();
+    expect(
+      sidebar.container.querySelector("[data-account-placement-skeleton]"),
+    ).not.toBeNull();
   });
 
   it("expands theme inline so every option is reachable and selectable", async () => {

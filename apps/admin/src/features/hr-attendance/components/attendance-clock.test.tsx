@@ -29,6 +29,15 @@ vi.mock('@/stores/auth-store', () => ({
     }),
 }))
 
+const entitlements = vi.hoisted(() => ({
+  features: ['admin_hr'] as string[],
+  loaded: true,
+}))
+vi.mock('@/stores/entitlements-store', () => ({
+  useEntitlementsStore: (selector: (s: any) => unknown) =>
+    selector({ features: entitlements.features, loaded: entitlements.loaded }),
+}))
+
 const mockGet = vi.hoisted(() => vi.fn())
 const mockPost = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/api-client', () => ({
@@ -80,6 +89,9 @@ describe('AttendanceClock', () => {
     vi.clearAllMocks()
     auth.isSignedIn = true
     auth.permissions = ['view_hr']
+    entitlements.features = ['admin_hr']
+    entitlements.loaded = true
+    localStorage.clear()
   })
 
   it('renders nothing when signed out', async () => {
@@ -94,6 +106,38 @@ describe('AttendanceClock', () => {
     wrap(<AttendanceClock />)
     // Give the 404 probe a chance to resolve.
     await new Promise((r) => setTimeout(r, 50))
+    expect(document.querySelector('[aria-label^="Attendance:"]')).toBeNull()
+  })
+
+  it('renders nothing when HR entitlement is absent, even with an Employee profile', async () => {
+    entitlements.features = []
+    mockRoutes({ state: 'before_work', ...BASE })
+    wrap(<AttendanceClock />)
+    await new Promise((r) => setTimeout(r, 50))
+    expect(document.querySelector('[aria-label^="Attendance:"]')).toBeNull()
+    expect(document.querySelector('[data-attendance-clock-skeleton]')).toBeNull()
+    expect(mockGet).not.toHaveBeenCalledWith('/hr/my/profile')
+  })
+
+  it('shows a same-size skeleton while applicability is unknown on first visit', async () => {
+    entitlements.features = []
+    entitlements.loaded = false
+    mockRoutes({ state: 'before_work', ...BASE })
+    wrap(<AttendanceClock />)
+    expect(document.querySelector('[data-attendance-clock-skeleton]')).not.toBeNull()
+    expect(document.querySelector('[aria-label^="Attendance:"]')).toBeNull()
+  })
+
+  it('paints from cached non-applicability without a skeleton on reload', async () => {
+    entitlements.features = []
+    entitlements.loaded = false
+    localStorage.setItem(
+      `ecomate_attendance_clock_applicable:${window.location.hostname}:u1`,
+      '0'
+    )
+    mockRoutes({ state: 'before_work', ...BASE })
+    wrap(<AttendanceClock />)
+    expect(document.querySelector('[data-attendance-clock-skeleton]')).toBeNull()
     expect(document.querySelector('[aria-label^="Attendance:"]')).toBeNull()
   })
 
@@ -212,6 +256,9 @@ describe('AttendanceClock actions', () => {
     vi.clearAllMocks()
     auth.isSignedIn = true
     auth.permissions = ['view_hr']
+    entitlements.features = ['admin_hr']
+    entitlements.loaded = true
+    localStorage.clear()
   })
 
   it('offers only Check In before work', async () => {

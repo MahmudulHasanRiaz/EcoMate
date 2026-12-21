@@ -26,7 +26,7 @@ import {
 import {
   useMyAttendanceActionMutation,
   useMyAttendanceTodayQuery,
-  useMyHrProfileQuery,
+  useAttendanceClockApplicability,
   type MyAttendanceAction,
 } from '../hooks'
 
@@ -116,14 +116,25 @@ function formatElapsed(totalSeconds: number) {
   return `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`
 }
 
+function ClockSkeleton() {
+  return (
+    <div
+      data-attendance-clock-skeleton
+      aria-hidden='true'
+      className='h-8 w-[5.25rem] shrink-0 animate-pulse rounded-full border border-border/50 bg-muted/80'
+    />
+  )
+}
+
 function ClockBody() {
-  // Gate on the employee link alone, NOT on `permissions`: a staff member with
-  // no access preset legitimately has an empty permission list, yet is exactly
-  // who this widget exists for. The /hr/my endpoints are role-guarded
-  // server-side, and a 404 from the profile probe means "not an employee".
+  // Applicability = HR entitlement + linked Employee profile + app
+  // attendance allowed (shared with the account placement, so the two
+  // can never disagree). NOT gated on `permissions`: a staff member with
+  // no access preset legitimately has an empty permission list, yet is
+  // exactly who this widget exists for.
   const signedIn = useAuthStore((s) => s.auth.isSignedIn)
-  const profile = useMyHrProfileQuery(signedIn)
-  const isEmployee = profile.data !== null && profile.isSuccess
+  const { applicable, employee } = useAttendanceClockApplicability()
+  const isEmployee = employee !== null
 
   const today = useMyAttendanceTodayQuery(isEmployee)
   const mutate = useMyAttendanceActionMutation()
@@ -133,10 +144,13 @@ function ClockBody() {
   const day: MyDayState | undefined = today.data
   const state: DayStateValue = day?.state ?? 'none'
 
-  if (!signedIn || !isEmployee) return null
+  if (!signedIn || applicable === false) return null
+  // First visit, answer not known yet (or cached applicable while the
+  // day state loads): same-size skeleton, never a wrong-state pill.
+  if (applicable === null || !day) return <ClockSkeleton />
   // System mode (MACHINE) or the employee's own method blocks app attendance —
   // hide the control entirely rather than offering a button that cannot work.
-  if (day && day.appAllowed === false) return null
+  if (day.appAllowed === false) return null
 
   const actions = actionsFor(state)
   const busy = mutate.isPending

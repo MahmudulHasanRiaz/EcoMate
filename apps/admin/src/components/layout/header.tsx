@@ -69,9 +69,10 @@ export function Header({ className, fixed, children, ...props }: HeaderProps) {
         {/* Right-hand cluster, outermost right: attendance (employees only,
             portalled into the slot) immediately left of the single account
             entry point. No standalone theme toggle — theme lives inside
-            the user menu. Mobile with HR: compact clock pill stays here,
-            account moves to the sidebar bottom; without HR the account
-            stays here — no empty bordered space either way. */}
+            the user menu. Mobile when the clock applies (HR + Employee
+            profile): compact clock pill stays here, account moves to the
+            sidebar bottom; otherwise the account stays here — no empty
+            bordered space either way. */}
         <div className='ms-auto flex shrink-0 items-center gap-1 sm:gap-1.5'>
           <div data-attendance-clock-slot className='flex shrink-0 items-center empty:hidden' />
           <HeaderUserMenu />

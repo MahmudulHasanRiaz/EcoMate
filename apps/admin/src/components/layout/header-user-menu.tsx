@@ -34,9 +34,8 @@ import { SignOutDialog } from "@/components/sign-out-dialog";
 import { PurgeCacheDialogs } from "@/features/cache-purge/components/purge-all-cache-button";
 import { usePwaInstall } from "@/lib/pwa";
 import { toast } from "sonner";
-import { useMyHrProfileQuery } from "@/features/hr-attendance/hooks";
+import { useAttendanceClockApplicability } from "@/features/hr-attendance/hooks";
 import { useIsMobile } from "@/hooks/use-mobile";
-import { useEntitlementsStore } from "@/stores/entitlements-store";
 
 const THEME_OPTIONS = [
   { value: "system", label: "System", icon: Monitor },
@@ -59,15 +58,17 @@ export function HeaderUserMenu({
   placement?: "header" | "sidebar";
 }) {
   const isMobile = useIsMobile();
-  // HR module present (cache-seeded entitlements, so the right widget
-  // paints first — no account/clock swap on reload): mobile account
-  // moves to the sidebar bottom and the clock pill takes the header.
-  // No HR/attendance module: account stays in the header on mobile too.
-  const hasHr = useEntitlementsStore(
-    (s) => s.features.includes("*") || s.features.includes("admin_hr"),
-  );
+  // Clock applicability (HR entitlement + linked Employee profile + app
+  // attendance allowed), cached per host+account so the right widget
+  // paints first — no account/clock swap on reload. Applicable: mobile
+  // account moves to the sidebar bottom, clock pill takes the header.
+  // Not applicable (no HR, or HR but no Employee record): account stays
+  // in the header on mobile too, no empty bordered space.
+  const { applicable, employee } = useAttendanceClockApplicability();
   const active =
-    placement === "sidebar" ? isMobile && hasHr : !isMobile || !hasHr;
+    placement === "sidebar"
+      ? isMobile && applicable === true
+      : !isMobile || applicable === false;
   const [open, setOpen] = useDialogState();
   const [themeOpen, setThemeOpen] = useState(false);
   const [languageOpen, setLanguageOpen] = useState(false);
@@ -80,8 +81,6 @@ export function HeaderUserMenu({
   const email = user?.email || "";
   const role = user?.role || "admin";
 
-  // Same query as the attendance clock, so both share one fetch.
-  const { data: employee } = useMyHrProfileQuery(!!user);
 
   const fullName = [
     employee?.betterAuthUser?.name,
@@ -111,6 +110,20 @@ export function HeaderUserMenu({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [setOpen, active]);
+
+  // First visit on mobile, applicability not known yet: the header
+  // clock slot already shows a same-size skeleton; the sidebar holds a
+  // same-height placeholder so the account never paints in a spot it
+  // will vacate.
+  if (isMobile && applicable === null) {
+    return placement === "sidebar" ? (
+      <div
+        data-account-placement-skeleton
+        aria-hidden="true"
+        className="h-10 w-full animate-pulse rounded-md bg-muted/80"
+      />
+    ) : null;
+  }
 
   if (!active) return null;
 

@@ -1,6 +1,8 @@
+import { useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { useAuthStore } from '@/stores/auth-store'
+import { useEntitlementsStore } from '@/stores/entitlements-store'
 import {
   hrAttendanceApi,
   hrMyAttendanceApi,
@@ -265,6 +267,82 @@ export function useMyAttendanceTodayQuery(enabled: boolean) {
     retry: false,
   })
 }
+
+const CLOCK_APPLICABILITY_KEY = 'ecomate_attendance_clock_applicable'
+
+function clockApplicabilityCacheKey(scope: readonly [string, string]) {
+  return `${CLOCK_APPLICABILITY_KEY}:${scope[0]}:${scope[1]}`
+}
+
+function readCachedClockApplicability(
+  scope: readonly [string, string]
+): boolean | null {
+  try {
+    const raw = localStorage.getItem(clockApplicabilityCacheKey(scope))
+    if (raw === '1') return true
+    if (raw === '0') return false
+  } catch { /* ignore */ }
+  return null
+}
+
+/**
+ * Single source of truth for whether the header attendance clock applies
+ * to this account: HR entitlement AND a linked Employee profile AND app
+ * attendance currently allowed. HR alone is not enough — an owner/admin
+ * without an Employee record has no clock, so on mobile their account
+ * must stay in the header instead of moving to the sidebar bottom.
+ *
+ * `applicable` is `null` only while the answer is genuinely unknown on a
+ * first visit (callers render a same-size skeleton, never the account in
+ * a spot it will vacate). The definitive answer is cached per host +
+ * account and read synchronously, so reloads paint the right widget
+ * first with no account/clock swap.
+ */
+export function useAttendanceClockApplicability() {
+  const user = useAuthStore((s) => s.auth.user)
+  const scope = useMyHrQueryScope()
+  const hasHr = useEntitlementsStore(
+    (s) => s.features.includes('*') || s.features.includes('admin_hr')
+  )
+  const entitlementsLoaded = useEntitlementsStore((s) => s.loaded)
+
+  const profile = useMyHrProfileQuery(!!user && hasHr)
+  const employee = profile.isSuccess ? profile.data : null
+  const isEmployee = employee !== null
+  const today = useMyAttendanceTodayQuery(isEmployee)
+
+  // `definitive` is cacheable truth. A transient probe error only hides
+  // the clock for this paint (account stays in the header) — it must
+  // never poison the cache and cause a swap on the next reload.
+  let definitive: boolean | null = null
+  let probeFailed = false
+  if (user) {
+    if (entitlementsLoaded && !hasHr) definitive = false
+    else if (hasHr && profile.isSuccess && !isEmployee) definitive = false
+    else if (isEmployee && today.isSuccess)
+      definitive = today.data.appAllowed !== false
+    else if ((hasHr && profile.isError) || (isEmployee && today.isError))
+      probeFailed = true
+  }
+
+  const cached = user ? readCachedClockApplicability(scope) : null
+  const applicable = definitive ?? (probeFailed ? false : cached)
+
+  useEffect(() => {
+    if (!user || definitive === null) return
+    try {
+      localStorage.setItem(
+        clockApplicabilityCacheKey(scope),
+        definitive ? '1' : '0'
+      )
+    } catch { /* ignore */ }
+    // scope is a fresh tuple each render; its parts are the identity.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, definitive, scope[0], scope[1]])
+
+  return { applicable, employee, hasHr }
+}
+
 
 const MY_ACTION_LABELS: Record<MyAttendanceAction, { success: string; failure: string }> = {
   checkIn: { success: 'Checked in', failure: 'Could not check in' },

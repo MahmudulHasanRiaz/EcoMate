@@ -231,9 +231,10 @@ export function AppSidebar() {
           <NavGroup title='' items={filteredFooter} />
         )}
         {showInboxGear && <InboxSettingsGear />}
-        {/* Mobile + HR only: account pinned at the sidebar bottom while
-            the compact clock pill stays in the header. Without HR the
-            account stays in the header, so this renders nothing. */}
+        {/* Mobile + clock-applicable only (HR + Employee profile): account
+            pinned at the sidebar bottom while the compact clock pill stays
+            in the header. Otherwise the account stays in the header, so
+            this renders nothing. */}
         <div className='flex flex-col gap-1 border-t border-border/60 pt-2 empty:hidden md:hidden'>
           <HeaderUserMenu placement='sidebar' />
         </div>
