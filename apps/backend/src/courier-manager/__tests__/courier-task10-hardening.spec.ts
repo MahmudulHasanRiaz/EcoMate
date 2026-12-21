@@ -86,7 +86,7 @@ describe('Task 10 — payload truncation/strip', () => {
       officeNotes: evilNote,
       shippingAddress: { address: evilAddress, district: 'Dhaka', deliveryType: 'home', deliveryAreaId: 12 },
       customer: { name: longName, phone: '01712345678', email: null },
-      items: [{ product: { name: 'Item {evil}; $x' }, price: 500 }],
+      items: [{ product: { name: 'Item {evil}; $x '.repeat(30) }, price: 500 }], // >255 chars
     };
   }
 
@@ -169,7 +169,8 @@ describe('Task 10 — payload truncation/strip', () => {
     expect(String(body.recipient_phone).length).toBeLessThanOrEqual(40);
     expect(String(body.recipient_address).length).toBeLessThanOrEqual(490);
     expect(String(body.note).length).toBeLessThanOrEqual(480);
-    for (const v of [body.invoice, body.recipient_name, body.recipient_address, body.note]) {
+    expect(String(body.item_description).length).toBeLessThanOrEqual(255);
+    for (const v of [body.invoice, body.recipient_name, body.recipient_address, body.note, body.item_description]) {
       expect(String(v)).not.toMatch(/[{}$;<>]/);
     }
   });

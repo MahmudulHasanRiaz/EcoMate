@@ -11,7 +11,7 @@ import { truncateGraphemes } from '../orders/order-recipient';
  * (no settlement booking, no COD-alert, expectedCod 0).
  *
  * (2) Truncation/strip: Steadfast doc limits — invoice 100, name 100,
- * phone 40, address 490, note 480 — applied per-courier where docs state,
+ * phone 40, address 490, note 480, item_description 255 — applied per-courier where docs state,
  * else noted at the call site. `{ } ; < > $` → space before length check.
  *
  * (3) Sync comparisons tolerate server-cut text: normalize (trim + cut to
@@ -25,6 +25,7 @@ export const COURIER_FIELD_LIMITS = {
   phone: 40,
   address: 490,
   note: 480,
+  steadfastItemDescription: 255,
 } as const;
 
 /**

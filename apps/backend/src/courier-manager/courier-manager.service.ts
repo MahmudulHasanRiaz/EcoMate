@@ -741,7 +741,8 @@ export class CourierManagerService {
 
     const payload: Record<string, unknown> = {
       // Task 10: pre-check lengths + strip `{ } ; < > $` (Steadfast doc
-      // limits: invoice 100, name 100, phone 40, address 490, note 480).
+      // limits: invoice 100, name 100, phone 40, address 490, note 480,
+      // item_description 255).
       // safeName already carries the Mx./100-cut; sanitize re-applies the
       // strip + cap defensively (idempotent).
       invoice: sanitizeCourierText(order.displayId, COURIER_FIELD_LIMITS.invoice),
@@ -756,7 +757,10 @@ export class CourierManagerService {
         ? sanitizeCourierText(String(order.officeNotes), COURIER_FIELD_LIMITS.note)
         : undefined,
       item_description: itemDescription
-        ? sanitizeCourierText(itemDescription, COURIER_FIELD_LIMITS.note)
+        ? sanitizeCourierText(
+            itemDescription,
+            COURIER_FIELD_LIMITS.steadfastItemDescription,
+          )
         : undefined,
       delivery_type: address?.deliveryType === 'hub' ? 1 : 0,
     };
@@ -2864,7 +2868,7 @@ export class CourierManagerService {
         if (bulkDescription) {
           entry.item_description = sanitizeCourierText(
             bulkDescription,
-            COURIER_FIELD_LIMITS.note,
+            COURIER_FIELD_LIMITS.steadfastItemDescription,
           );
         }
         const bulkLot = Array.isArray(order.items)
