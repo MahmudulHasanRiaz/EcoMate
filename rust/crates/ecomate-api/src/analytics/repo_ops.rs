@@ -9,7 +9,7 @@ use sqlx::{AssertSqlSafe, PgConnection, Row};
 use uuid::Uuid;
 
 use super::dto::ApiError;
-use super::repo::{number, ts};
+use super::repo::ts;
 
 /// Column kinds for full-row pending lists (Node REFUND/PAYMENT specs).
 #[derive(Clone, Copy)]
@@ -17,7 +17,7 @@ enum Col {
     Text,
     Dec,
     Date,
-    UuidCol,
+    Uuid,
 }
 
 fn row_json(r: &sqlx::postgres::PgRow, spec: &[(&str, Col)], display_id: Option<String>) -> Value {
@@ -29,7 +29,7 @@ fn row_json(r: &sqlx::postgres::PgRow, spec: &[(&str, Col)], display_id: Option<
                 .ok()
                 .flatten()
                 .map_or(Value::Null, Value::String),
-            Col::UuidCol => r
+            Col::Uuid => r
                 .try_get::<Option<Uuid>, _>(*name)
                 .ok()
                 .flatten()
@@ -49,9 +49,9 @@ fn row_json(r: &sqlx::postgres::PgRow, spec: &[(&str, Col)], display_id: Option<
 }
 
 const REFUND_COLS: &[(&str, Col)] = &[
-    ("tenantId", Col::UuidCol),
-    ("id", Col::UuidCol),
-    ("orderId", Col::UuidCol),
+    ("tenantId", Col::Uuid),
+    ("id", Col::Uuid),
+    ("orderId", Col::Uuid),
     ("amount", Col::Dec),
     ("reason", Col::Text),
     ("status", Col::Text),
@@ -59,18 +59,18 @@ const REFUND_COLS: &[(&str, Col)] = &[
     ("processedAt", Col::Date),
     ("notes", Col::Text),
     ("method", Col::Text),
-    ("exchangeOrderId", Col::UuidCol),
-    ("sourcePaymentId", Col::UuidCol),
+    ("exchangeOrderId", Col::Uuid),
+    ("sourcePaymentId", Col::Uuid),
     ("createdAt", Col::Date),
     ("updatedAt", Col::Date),
 ];
 
 const PAYMENT_COLS: &[(&str, Col)] = &[
-    ("tenantId", Col::UuidCol),
-    ("id", Col::UuidCol),
-    ("orderId", Col::UuidCol),
+    ("tenantId", Col::Uuid),
+    ("id", Col::Uuid),
+    ("orderId", Col::Uuid),
     ("gatewayCode", Col::Text),
-    ("accountId", Col::UuidCol),
+    ("accountId", Col::Uuid),
     ("amount", Col::Dec),
     ("transactionId", Col::Text),
     ("providerPaymentId", Col::Text),
@@ -85,11 +85,11 @@ const PAYMENT_COLS: &[(&str, Col)] = &[
     ("verificationSource", Col::Text),
     ("notes", Col::Text),
     ("feeAmount", Col::Dec),
-    ("sourceOrderId", Col::UuidCol),
+    ("sourceOrderId", Col::Uuid),
     ("appliedCreditAmount", Col::Dec),
-    ("sourcePaymentId", Col::UuidCol),
-    ("journalEntryId", Col::UuidCol),
-    ("reversalJournalEntryId", Col::UuidCol),
+    ("sourcePaymentId", Col::Uuid),
+    ("journalEntryId", Col::Uuid),
+    ("reversalJournalEntryId", Col::Uuid),
     ("createdAt", Col::Date),
 ];
 

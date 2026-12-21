@@ -8,7 +8,7 @@ mod repo;
 
 use axum::{
     Router,
-    routing::{delete, get, patch, post},
+    routing::{get, patch, post},
 };
 use handlers::{not_yet, preview_rule, purposes};
 

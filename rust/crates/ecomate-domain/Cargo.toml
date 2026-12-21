@@ -17,3 +17,8 @@ serde_json.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
 time.workspace = true
+# Batch 5 migration: sha256/HMAC/constant-time/base64url (workspace pins).
+sha2.workspace = true
+hmac.workspace = true
+subtle.workspace = true
+base64.workspace = true

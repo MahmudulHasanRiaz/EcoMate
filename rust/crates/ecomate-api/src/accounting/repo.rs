@@ -76,6 +76,7 @@ pub async fn get_entry(
 }
 
 /// Period row (id, name, isClosed, start/end dates) or None.
+#[allow(dead_code)]
 pub struct PeriodRow {
     /// Period name.
     pub name: String,
@@ -143,6 +144,7 @@ pub async fn get_account_flags(
 /// Insert balanced journal + lines; mint JE-YYMMDD-NNNN via
 /// OrderCounter family 'JE' (Node createEntryTx, Dhaka date parts
 /// passed in). Returns entry JSON.
+#[allow(clippy::too_many_arguments)]
 pub async fn insert_entry(
     conn: &mut PgConnection,
     tenant_id: Uuid,

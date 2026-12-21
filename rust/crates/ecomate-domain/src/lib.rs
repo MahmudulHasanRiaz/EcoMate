@@ -7,8 +7,10 @@ pub const CRATE_NAME: &str = "ecomate-domain";
 
 pub mod accounting;
 pub mod analytics;
+pub mod billing;
 pub mod catalog;
 pub mod inbox;
+pub mod migration;
 pub mod orders;
 pub mod payments;
 pub mod settlement;

@@ -641,10 +641,14 @@ dependencies = [
 name = "ecomate-domain"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "ecomate-core",
+ "hmac",
  "rust_decimal",
  "serde",
  "serde_json",
+ "sha2",
+ "subtle",
  "thiserror",
  "time",
  "uuid",
@@ -690,10 +694,13 @@ dependencies = [
  "ecomate-domain",
  "serde",
  "serde_json",
+ "sqlx",
+ "time",
  "tokio",
  "tower",
  "tower-http 0.7.1",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
