@@ -2,7 +2,6 @@ import 'dotenv/config';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { Pool } from 'pg';
-import * as bcrypt from 'bcryptjs';
 import { EXAMPLE_PLAN_STORE_LIMITS, FEATURES } from '@ecomate/shared-types';
 import { createPgDelegateClient } from './pg-delegate-client.js';
 import { PG_DELEGATE_METADATA } from './pg-delegate-metadata.js';
@@ -100,33 +99,25 @@ async function seedPlatformAdmin(): Promise<void> {
     throw new Error('PLATFORM_ADMIN_PASSWORD must be at least 12 characters');
   }
 
-  // Central-ba mode (Phase 4, survey Q3): the seeded operator also needs
-  // a central user, created FIRST so the PlatformUser row can take the
-  // central id (the Phase 2 invariant PlatformUser.id == central user
-  // id). An existing central user is looked up by email instead of
-  // created. Role-sync is mandatory (POST /internal/users takes no
-  // platformRole). A failure here is fatal — a seed that only writes
-  // the local row would leave an operator who cannot sign in after
-  // cutover. Legacy mode is unchanged (local row only).
-  let centralId: string | undefined;
-  if (process.env.CONSOLE_AUTH_MODE === 'central-ba') {
-    centralId = await ensureCentralSuperadmin({ email, name, password });
-  }
+  // Better Auth only: the central user is created FIRST so the
+  // PlatformUser row takes the central id (PlatformUser.id == central
+  // user id). An existing central user is looked up by email instead.
+  // Role-sync is mandatory (POST /internal/users takes no platformRole).
+  // A failure here is fatal — a seed that only writes the local row
+  // would leave an operator who cannot sign in.
+  const centralId = await ensureCentralSuperadmin({ email, name, password });
 
-  const passwordHash = await bcrypt.hash(password, 12);
   const user = await prisma.platformUser.upsert({
     where: { email },
     update: {
       name,
-      passwordHash,
       role: 'SUPERADMIN',
       status: 'ACTIVE',
     },
     create: {
-      ...(centralId ? { id: centralId } : {}),
+      id: centralId,
       email,
       name,
-      passwordHash,
       role: 'SUPERADMIN',
       status: 'ACTIVE',
     },
@@ -162,7 +153,7 @@ async function ensureCentralSuperadmin(input: {
   const secret = process.env.INTERNAL_SERVICE_SECRET;
   if (!secret) {
     throw new Error(
-      '[seed] INTERNAL_SERVICE_SECRET is required when CONSOLE_AUTH_MODE=central-ba',
+      '[seed] INTERNAL_SERVICE_SECRET is required (Better Auth seed)',
     );
   }
   const headers = {

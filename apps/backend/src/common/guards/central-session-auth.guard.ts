@@ -3,7 +3,7 @@
 // Verifies the Better Auth session against the CENTRAL auth service over
 // HTTP (never the tenant BA instance, never the auth DB directly). This
 // is the ONLY auth guard since the identity collapse (2026-12-07): the
-// legacy DualModeAuthGuard and the TENANT_AUTH_MODE flag are deleted,
+// legacy DualModeAuthGuard and the legacy auth flag are deleted,
 // and the tenant DB stores no password or role.
 //
 // Contract (Phase 1 §6 + survey §16, as amended by the collapse):

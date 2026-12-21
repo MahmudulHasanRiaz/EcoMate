@@ -8,26 +8,21 @@ import {
   Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import * as bcrypt from 'bcryptjs';
 import { createHash, randomBytes } from 'crypto';
 import { AuditService } from '../common/audit.service';
 import { PlatformMailService } from '../common/platform-mail.service';
 import { CentralAuthClient, CentralAuthError } from '../auth/central-auth.client';
-import { isCentralAuthMode } from '../auth/console-auth-mode';
-import { MfaService } from '../auth/mfa.service';
 import { DomainConfigService } from '../config/domain-config.service';
 import { InjectPlatformDatabase, PlatformDatabaseService, mintOperatorContext, mintSystemContext, type PlatformClosureKey, type PlatformPurpose, type PlatformRole } from '../database';
 
 import {
   listPendingInvites,
   listPlatformUsers,
-  listRefreshTokenRows,
   platformUserById,
   platformUserExists,
 } from './users.drizzle';
 import {
   deletePlatformUser,
-  revokePlatformSessionFamily,
   revokePlatformUserInvite,
   updatePlatformUser,
 } from './users.writes.drizzle';
@@ -44,7 +39,6 @@ import {
   platformUserExistsByEmail,
   platformUserExistsById,
   readPlatformInviteForAccept,
-  resetPlatformUserPassword,
 } from './users.secrets.drizzle';
 import { AcceptInviteDto } from './dto/accept-invite.dto';
 import { CreateUserDto } from './dto/create-user.dto';
@@ -56,7 +50,7 @@ import { ROLE_MATRIX } from './role-matrix';
 /** Invite links live 72 hours. */
 export const INVITE_TTL_MS = 72 * 60 * 60 * 1000;
 
-/** Fields safe to return for a platform user — never passwordHash/mfaSecret. */
+/** Fields safe to return for a platform user. */
 const userSelect = {
   id: true,
   email: true,
@@ -107,7 +101,6 @@ export class UsersService {
     
     private readonly audit: AuditService,
     private readonly mail: PlatformMailService,
-    private readonly mfa: MfaService,
     private readonly domainConfig: DomainConfigService,
     private readonly centralAuth?: CentralAuthClient,
     // Platform P3-A dual-path (flag OFF = Prisma byte-identical).
@@ -191,7 +184,7 @@ export class UsersService {
   private requireCentral(): CentralAuthClient {
     if (!this.centralAuth) {
       throw new Error(
-        'Central auth client is not configured (CONSOLE_AUTH_MODE=central-ba needs it)',
+        'Central auth client is not configured',
       );
     }
     return this.centralAuth;
@@ -271,7 +264,6 @@ export class UsersService {
     const email = dto.email.trim().toLowerCase();
     // users.secrets dual-path (P12-B, purpose
     // users.create.write): existence decision read (id only)
-    // before the central create, passwordHash write-only bind
     // on insert, D1 audit in-tx. Invalid enum stays on Prisma.
     if (!USER_ROLES.includes(dto.role)) {
       throw new BadRequestException('Unknown user role');
@@ -285,31 +277,27 @@ export class UsersService {
       throw new ConflictException('A platform user with this email exists');
     }
 
-    // Central-ba mode: the central user is created FIRST (its id is
+    // Better Auth: the central user is created FIRST (its id is
     // server-generated), role-synced, and the PlatformUser row is then
     // created WITH id = the central id — preserving the Phase 2
     // invariant PlatformUser.id == central user id (AuditLog.actorId
     // relies on it). If the central create fails, no PlatformUser row
     // is created (no orphan). POST /internal/users takes no
     // platformRole, so the role-sync call is mandatory, not optional.
-    let centralId: string | undefined;
-    if (isCentralAuthMode()) {
-      const central = this.requireCentral();
-      try {
-        const created = await central.createCentralUser({
-          email,
-          name: dto.name.trim(),
-          password: dto.password,
-          emailVerified: true,
-        });
-        centralId = created.id;
-        await central.roleSync(created.id, dto.role);
-      } catch (err) {
-        throw this.centralError(err, 'create user');
-      }
+    let centralId: string;
+    const central = this.requireCentral();
+    try {
+      const created = await central.createCentralUser({
+        email,
+        name: dto.name.trim(),
+        password: dto.password,
+        emailVerified: true,
+      });
+      centralId = created.id;
+      await central.roleSync(created.id, dto.role);
+    } catch (err) {
+      throw this.centralError(err, 'create user');
     }
-
-    const passwordHash = await bcrypt.hash(dto.password, 12);
     return this.platformDb!.withPlatform(
       this.secretCtx(secretActor, USERS_CREATE_WRITE_PURPOSE, 'write'),
       (tx) =>
@@ -318,7 +306,6 @@ export class UsersService {
           email,
           name: dto.name.trim(),
           role: dto.role,
-          passwordHash,
         }),
       {
         audit: (user) => ({
@@ -387,46 +374,44 @@ export class UsersService {
     user = result.user;
     demotes = result.roleChanged;
     disables = result.statusChanged;
-    // Central-ba mode: a role change must reach the central user the
+    // Better Auth: a role change must reach the central user the
     // same call (the BA `role` — operator vs user — gates impersonation,
     // so a desynced operator can or cannot impersonate wrongly). A
     // failed sync surfaces as a 500 + audit — never silent success.
     // A disable also revokes the operator's central sessions (a
     // disabled operator must not keep a live BA session).
-    if (isCentralAuthMode()) {
-      const central = this.requireCentral();
-      if (demotes) {
-        try {
-          await central.roleSync(id, user.role);
-        } catch (err) {
-          await this.audit.record({
-            actorId,
-            action: 'users.role-sync.failed',
-            entity: 'PlatformUser',
-            entityId: id,
-            after: {
-              role: user.role,
-              error: err instanceof Error ? err.message : String(err),
-            },
-          });
-          throw this.centralError(err, 'sync role');
-        }
+    const central = this.requireCentral();
+    if (demotes) {
+      try {
+        await central.roleSync(id, user.role);
+      } catch (err) {
+        await this.audit.record({
+          actorId,
+          action: 'users.role-sync.failed',
+          entity: 'PlatformUser',
+          entityId: id,
+          after: {
+            role: user.role,
+            error: err instanceof Error ? err.message : String(err),
+          },
+        });
+        throw this.centralError(err, 'sync role');
       }
-      if (disables && dto.status === 'DISABLED') {
-        try {
-          await central.revokeAllSessions(id);
-        } catch (err) {
-          await this.audit.record({
-            actorId,
-            action: 'users.sessions.revoke.failed',
-            entity: 'PlatformUser',
-            entityId: id,
-            after: {
-              error: err instanceof Error ? err.message : String(err),
-            },
-          });
-          throw this.centralError(err, 'revoke sessions');
-        }
+    }
+    if (disables && dto.status === 'DISABLED') {
+      try {
+        await central.revokeAllSessions(id);
+      } catch (err) {
+        await this.audit.record({
+          actorId,
+          action: 'users.sessions.revoke.failed',
+          entity: 'PlatformUser',
+          entityId: id,
+          after: {
+            error: err instanceof Error ? err.message : String(err),
+          },
+        });
+        throw this.centralError(err, 'revoke sessions');
       }
     }
     return user;
@@ -452,17 +437,15 @@ export class UsersService {
       );
     }
 
-    // Central-ba mode: delete the central user FIRST, then the platform
+    // Better Auth: delete the central user FIRST, then the platform
     // row — so a failure leaves the operator visible, not half-deleted.
     // A central 404 is tolerated (already gone). Central delete cascades
     // the user's BA sessions at the DB level, so no separate revoke-all
     // is needed here.
-    if (isCentralAuthMode()) {
-      try {
-        await this.requireCentral().deleteCentralUser(id);
-      } catch (err) {
-        throw this.centralError(err, 'delete user');
-      }
+    try {
+      await this.requireCentral().deleteCentralUser(id);
+    } catch (err) {
+      throw this.centralError(err, 'delete user');
     }
 
     // users.writes harder subset (P6-D): conditional DELETE + audit
@@ -502,33 +485,20 @@ export class UsersService {
     }
 
     const temporaryPassword = randomBytes(12).toString('base64url');
-    // Central-ba mode: the temp password lands centrally FIRST (so a
-    // central failure leaves the local password untouched and the call
-    // fails cleanly), then the local bcrypt update + local token revoke.
-    // BA's revoke-on-password-reset only fires for BA-native resets,
-    // so the central sessions are revoked explicitly afterwards.
-    if (isCentralAuthMode()) {
-      const central = this.requireCentral();
-      try {
-        await central.updateCentralUser(id, { password: temporaryPassword });
-        await central.revokeAllSessions(id);
-      } catch (err) {
-        throw this.centralError(err, 'reset password');
-      }
+    const central = this.requireCentral();
+    try {
+      await central.updateCentralUser(id, { password: temporaryPassword });
+      await central.revokeAllSessions(id);
+    } catch (err) {
+      throw this.centralError(err, 'reset password');
     }
-    const passwordHash = await bcrypt.hash(temporaryPassword, 12);
-    await this.platformDb!.withPlatform(
-      this.secretCtx(secretActor, USERS_PASSWORD_WRITE_PURPOSE, 'write'),
-      (tx) => resetPlatformUserPassword(tx, { id, passwordHash }),
-      {
-        audit: {
-          action: 'users.password.reset',
-          entity: 'PlatformUser',
-          entityId: id,
-          after: { sessionsRevoked: true },
-        },
-      },
-    );
+    await this.audit.record({
+      actorId,
+      action: 'users.password.reset',
+      entity: 'PlatformUser',
+      entityId: id,
+      after: { sessionsRevoked: true },
+    });
     return { temporaryPassword };
   }
 
@@ -542,7 +512,7 @@ export class UsersService {
    * 400 — use the account page. The optional `reason` is audit metadata
    * only (kept from the old totp/reset body — the users page sends it).
    *
-   * Central-ba mode: the BA-side reset
+   * Better Auth: the BA-side reset
    * (`POST /internal/users/:id/mfa/reset` — clears the twoFactor row +
    * `twoFactorEnabled = false`) runs first, plus a central revoke-all;
    * the local `clearMfa` still runs so the legacy columns stay in sync
@@ -554,10 +524,7 @@ export class UsersService {
     dto: ResetMfaDto = {},
     actor?: UsersActor,
   ) {
-    // users.secrets dual-path (P12-B, purpose users.mfa.write):
-    // existence decision read (id only), central leg shared,
-    // then MfaService.clearMfa SQL leg + users.mfa.reset audit
-    // in one tx (D1).
+    // Existence decision read (id only) before the Better Auth reset.
     const secretActor = this.secretActor(actor);
     const exists = await this.platformDb!.withPlatform(
       this.secretCtx(secretActor, USERS_MFA_WRITE_PURPOSE, 'read'),
@@ -570,35 +537,24 @@ export class UsersService {
       );
     }
 
-    if (isCentralAuthMode()) {
-      const central = this.requireCentral();
-      try {
-        await central.resetMfaCentral(id);
-        await central.revokeAllSessions(id);
-      } catch (err) {
-        throw this.centralError(err, 'reset MFA');
-      }
+    const central = this.requireCentral();
+    try {
+      await central.resetMfaCentral(id);
+      await central.revokeAllSessions(id);
+    } catch (err) {
+      throw this.centralError(err, 'reset MFA');
     }
-
     const reason = dto.reason?.trim();
-    if (secretActor) {
-      await this.mfa.clearMfa(id, {
-        actor: secretActor,
-        purpose: USERS_MFA_WRITE_PURPOSE,
-        closure: USERS_SECRETS,
-        audit: {
-          action: 'users.mfa.reset',
-          entity: 'PlatformUser',
-          entityId: id,
-          after: {
-            sessionsRevoked: true,
-            ...(reason ? { reason } : {}),
-          },
-        },
-      });
-      return { success: true };
-    }
-    throw new BadRequestException('Operator identity is required for this write');
+    await this.audit.record({
+      actorId,
+      action: 'users.mfa.reset',
+      entity: 'PlatformUser',
+      entityId: id,
+      after: {
+        sessionsRevoked: true,
+        ...(reason ? { reason } : {}),
+      },
+    });
     return { success: true };
   }
 
@@ -611,99 +567,39 @@ export class UsersService {
    * carries them, lastUsedAt is the newest activity, expiry is the
    * newest live token's expiry (or the newest overall when revoked).
    *
-   * Central-ba mode: the BA session list (one login = one row, no
+   * Better Auth: the BA session list (one login = one row, no
    * rotation family). `id` is the BA session id (the revoke key) and
    * `tokenCount` has no BA equivalent, so it is dropped. SUPERADMIN
    * only (controller) — sessions reveal device/IP, so they stay with
    * the role that already manages users.
    */
   async listSessions(id: string, actor?: UsersActor) {
-    // SQL path: existence (id only — the Prisma full-row read only
-    // ever fed this 404; password/MFA columns are never selected)
-    // plus the legacy token rows in one read-only tx. Central-ba
-    // mode still lists sessions from the central service, outside
-    // any tx; only its existence gate moves to SQL.
-    let sqlTokenRows: Awaited<ReturnType<typeof listRefreshTokenRows>> | null =
-      null;
-    const central = isCentralAuthMode();
-    const result = await this.platformDb!.withPlatform(
+    const exists = await this.platformDb!.withPlatform(
       this.operatorCtx(actor),
-      async (tx) => {
-        const exists = await platformUserExists(tx, id);
-        if (!exists || central) return { exists, rows: null };
-        return { exists, rows: await listRefreshTokenRows(tx, id) };
-      },
+      (tx) => platformUserExists(tx, id),
     );
-    if (!result.exists) {
+    if (!exists) {
       throw new NotFoundException('Platform user not found');
     }
-    sqlTokenRows = result.rows;
-
-    if (isCentralAuthMode()) {
-      let rows: Awaited<
-        ReturnType<CentralAuthClient['listCentralSessions']>
-      >;
-      try {
-        rows = await this.requireCentral().listCentralSessions(id);
-      } catch (err) {
-        throw this.centralError(err, 'list sessions');
-      }
-      const sessions = (rows.data ?? []).map((s) => ({
-        id: s.id,
-        userAgent: s.userAgent ?? null,
-        ipAddress: s.ipAddress ?? null,
-        createdAt: s.createdAt,
-        lastUsedAt: s.lastUsedAt ?? null,
-        expiresAt: s.expiresAt,
-        revoked: s.revoked ?? false,
-      }));
-      sessions.sort(
-        (a, b) =>
-          (b.lastUsedAt ? new Date(b.lastUsedAt).getTime() : 0) -
-          (a.lastUsedAt ? new Date(a.lastUsedAt).getTime() : 0),
-      );
-      return { data: sessions };
+    let rows: Awaited<ReturnType<CentralAuthClient['listCentralSessions']>>;
+    try {
+      rows = await this.requireCentral().listCentralSessions(id);
+    } catch (err) {
+      throw this.centralError(err, 'list sessions');
     }
-
-    const rows = sqlTokenRows ?? [];
-
-    const byFamily = new Map<string, typeof rows>();
-    for (const row of rows) {
-      const list = byFamily.get(row.familyId);
-      if (list) list.push(row);
-      else byFamily.set(row.familyId, [row]);
-    }
-
-    const sessions = [...byFamily.entries()].map(([familyId, family]) => {
-      // Rows arrive newest-first; the newest row carrying metadata wins.
-      const withMeta = family.find((r) => r.userAgent || r.ipAddress);
-      const live = family.filter((r) => !r.revokedAt);
-      const lastUsed = family.reduce<Date | null>((max, r) => {
-        const at = r.lastUsedAt ?? r.createdAt;
-        return !max || at > max ? at : max;
-      }, null);
-      const created = family.reduce<Date>(
-        (min, r) => (r.createdAt < min ? r.createdAt : min),
-        family[0].createdAt,
-      );
-      const pool = live.length > 0 ? live : family;
-      const expires = pool.reduce<Date>(
-        (max, r) => (r.expiresAt > max ? r.expiresAt : max),
-        pool[0].expiresAt,
-      );
-      return {
-        id: familyId,
-        userAgent: withMeta?.userAgent ?? null,
-        ipAddress: withMeta?.ipAddress ?? null,
-        createdAt: created,
-        lastUsedAt: lastUsed,
-        expiresAt: expires,
-        revoked: live.length === 0,
-        tokenCount: family.length,
-      };
-    });
+    const sessions = (rows.data ?? []).map((s) => ({
+      id: s.id,
+      userAgent: s.userAgent ?? null,
+      ipAddress: s.ipAddress ?? null,
+      createdAt: s.createdAt,
+      lastUsedAt: s.lastUsedAt ?? null,
+      expiresAt: s.expiresAt,
+      revoked: s.revoked ?? false,
+    }));
     sessions.sort(
-      (a, b) => (b.lastUsedAt?.getTime() ?? 0) - (a.lastUsedAt?.getTime() ?? 0),
+      (a, b) =>
+        (b.lastUsedAt ? new Date(b.lastUsedAt).getTime() : 0) -
+        (a.lastUsedAt ? new Date(a.lastUsedAt).getTime() : 0),
     );
     return { data: sessions };
   }
@@ -716,7 +612,7 @@ export class UsersService {
    * minted by that login stops working. Audited. Idempotent: revoking
    * an already-revoked family succeeds with revokedCount 0.
    *
-   * Central-ba mode: revokes the single BA session by id. A 404 from
+   * Better Auth: revokes the single BA session by id. A 404 from
    * the central service (unknown session) surfaces as NotFound.
    */
   async revokeSession(
@@ -725,53 +621,27 @@ export class UsersService {
     actorId: string,
     actor?: UsersActor,
   ) {
-    // users.writes dual-path (P10-C), legacy mode only: family
-    // revoke whole-op in one tx + D1 audit. familyId is a session
-    // identifier, not a secret; tokenHash never read/bound.
-    // Central-ba mode keeps the Prisma pre-read + central call
-    // below, unchanged even with the flag on.
-    if ((!isCentralAuthMode())) {
-      const result = await this.platformDb!.withPlatform(
-        this.writeCtx(actor),
-        (tx) =>
-          revokePlatformSessionFamily(tx, { userId: id, familyId: sessionId }),
-        {
-          audit: (r) => ({
-            action: 'users.session.revoke',
-            entity: 'PlatformRefreshToken',
-            entityId: sessionId,
-            after: { userId: id, revokedCount: r.revokedCount },
-          }),
-        },
-      );
-      return { success: true, revokedCount: result.revokedCount };
-    }
     const exists = await this.platformDb!.withPlatform(
       this.operatorCtx(actor),
       (tx) => platformUserExists(tx, id),
     );
     if (!exists) throw new NotFoundException('Platform user not found');
-
-    if (isCentralAuthMode()) {
-      try {
-        await this.requireCentral().revokeCentralSession(id, sessionId);
-      } catch (err) {
-        if (err instanceof CentralAuthError && err.status === 404) {
-          throw new NotFoundException('Session not found');
-        }
-        throw this.centralError(err, 'revoke session');
+    try {
+      await this.requireCentral().revokeCentralSession(id, sessionId);
+    } catch (err) {
+      if (err instanceof CentralAuthError && err.status === 404) {
+        throw new NotFoundException('Session not found');
       }
-      await this.audit.record({
-        actorId,
-        action: 'users.session.revoke',
-        entity: 'Session',
-        entityId: sessionId,
-        after: { userId: id, revokedCount: 1 },
-      });
-      return { success: true, revokedCount: 1 };
+      throw this.centralError(err, 'revoke session');
     }
-
-    throw new Error('unreachable: central mode handled above');
+    await this.audit.record({
+      actorId,
+      action: 'users.session.revoke',
+      entity: 'Session',
+      entityId: sessionId,
+      after: { userId: id, revokedCount: 1 },
+    });
+    return { success: true, revokedCount: 1 };
   }
   async invite(dto: InviteUserDto, actorId: string, actor?: UsersActor) {
     const email = dto.email.trim().toLowerCase();
@@ -919,29 +789,25 @@ export class UsersService {
     }
     invite = { ...row, role: row.role as CreateUserDto['role'] };
 
-    // Central-ba mode: the central user is created FIRST (its id is
+    // Better Auth: the central user is created FIRST (its id is
     // server-generated), role-synced, and the PlatformUser row is then
     // created WITH id = the central id (same invariant as create()).
     // If the central create fails, no PlatformUser row is created and
     // the invite stays unused, so the invitee can retry.
-    let centralId: string | undefined;
-    if (isCentralAuthMode()) {
-      const central = this.requireCentral();
-      try {
-        const created = await central.createCentralUser({
-          email: invite.email,
-          name: (dto.name ?? invite.name).trim(),
-          password: dto.password,
-          emailVerified: true,
-        });
-        centralId = created.id;
-        await central.roleSync(created.id, invite.role);
-      } catch (err) {
-        throw this.centralError(err, 'create user');
-      }
+    let centralId: string;
+    const central = this.requireCentral();
+    try {
+      const created = await central.createCentralUser({
+        email: invite.email,
+        name: (dto.name ?? invite.name).trim(),
+        password: dto.password,
+        emailVerified: true,
+      });
+      centralId = created.id;
+      await central.roleSync(created.id, invite.role);
+    } catch (err) {
+      throw this.centralError(err, 'create user');
     }
-
-    const passwordHash = await bcrypt.hash(dto.password, 12);
     await this.platformDb!.withPlatform(
       mintSystemContext({
         job: 'invite-accept',
@@ -953,7 +819,6 @@ export class UsersService {
           tokenHash,
           centralId,
           name: (dto.name ?? invite.name).trim(),
-          passwordHash,
         }),
       {
         audit: (user) => ({

@@ -1553,11 +1553,9 @@ services:
       CLOUDFLARE_ZONE_ID: ${CLOUDFLARE_ZONE_ID:-}
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET}
       BETTER_AUTH_URL: https://${CLIENT_DOMAIN:-mac.riaz.com.bd}
-      # Central auth (Phase 3 tenant cutover): the backend guard calls the
-      # auth service at AUTH_INTERNAL_URL. The TENANT_AUTH_MODE flag and
-      # the legacy DualModeAuthGuard are deleted — central-ba is the only
-      # mode; there is no legacy-jwt rollback. AUTH_INTERNAL_URL must be
-      # present — without it the guard has no auth service to call.
+      # Central auth: Better Auth only. The backend guard calls the
+      # auth service; AUTH_INTERNAL_URL must be present — without it
+      # the guard has no auth service to call.
       AUTH_INTERNAL_URL: http://${DEPLOYMENT_ENV:-staging}-auth:4200
       # Social providers (login round 3): the backend reports which of
       # Google / GitHub / Facebook are actually configured, from the
@@ -2226,10 +2224,6 @@ services:
       PLATFORM_DRIZZLE_CLOSURE_PLANS_PUBLIC_READS: ${PLATFORM_DRIZZLE_CLOSURE_PLANS_PUBLIC_READS:-true}
       PLATFORM_DRIZZLE_CLOSURE_AUDIT_EXPORT: ${PLATFORM_DRIZZLE_CLOSURE_AUDIT_EXPORT:-true}
       PLATFORM_DRIZZLE_CLOSURE_AUTH_IDENTITY: ${PLATFORM_DRIZZLE_CLOSURE_AUTH_IDENTITY:-true}
-      PLATFORM_DRIZZLE_CLOSURE_AUTH_LOGIN: ${PLATFORM_DRIZZLE_CLOSURE_AUTH_LOGIN:-true}
-      PLATFORM_DRIZZLE_CLOSURE_AUTH_SESSION: ${PLATFORM_DRIZZLE_CLOSURE_AUTH_SESSION:-true}
-      PLATFORM_DRIZZLE_CLOSURE_AUTH_PASSWORD: ${PLATFORM_DRIZZLE_CLOSURE_AUTH_PASSWORD:-true}
-      PLATFORM_DRIZZLE_CLOSURE_AUTH_MFA_SECRETS: ${PLATFORM_DRIZZLE_CLOSURE_AUTH_MFA_SECRETS:-true}
       PLATFORM_DRIZZLE_CLOSURE_USERS_SECRETS: ${PLATFORM_DRIZZLE_CLOSURE_USERS_SECRETS:-true}
       PLATFORM_DRIZZLE_CLOSURE_SIGNUP_SECRET: ${PLATFORM_DRIZZLE_CLOSURE_SIGNUP_SECRET:-true}
       PLATFORM_DRIZZLE_CLOSURE_PROVISIONING_SECRET: ${PLATFORM_DRIZZLE_CLOSURE_PROVISIONING_SECRET:-true}
@@ -2277,21 +2271,8 @@ services:
       PLATFORM_DB_POOL_MAX: ${PLATFORM_DB_POOL_MAX:-10}
       # Reserved for role split after leads writes soak (D6); empty = existing URL.
       PLATFORM_APP_DATABASE_URL: ${PLATFORM_APP_DATABASE_URL:-}
-      PLATFORM_JWT_SECRET: ${PLATFORM_JWT_SECRET}
-      PLATFORM_JWT_REFRESH_SECRET: ${PLATFORM_JWT_REFRESH_SECRET}
-      # Real defaults (not empty): the auth service reads these with ??
-      # and Number("") is 0 — an empty value would make every token
-      # expire immediately.
-      PLATFORM_JWT_EXPIRES_IN_SECONDS: ${PLATFORM_JWT_EXPIRES_IN_SECONDS:-900}
-      PLATFORM_JWT_REFRESH_EXPIRES_IN_SECONDS: ${PLATFORM_JWT_REFRESH_EXPIRES_IN_SECONDS:-604800}
-      # Short-lived token for the MFA second step / mid-login enrollment.
-      PLATFORM_MFA_TOKEN_TTL_SECONDS: ${PLATFORM_MFA_TOKEN_TTL_SECONDS:-300}
-      # Grace window in which replaying a just-rotated refresh token is a
-      # plain 401 (console concurrent-refresh race) instead of a family
-      # revoke.
-      PLATFORM_REFRESH_REUSE_GRACE_MS: ${PLATFORM_REFRESH_REUSE_GRACE_MS:-30000}
-      # Redis backing for the platform rate limiter (login/refresh/MFA/
-      # verify/status/invite-accept + signup). Falls back to in-memory
+      # Redis backing for the platform rate limiter (verify/status/
+      # invite-accept + signup). Falls back to in-memory
       # counters when unreachable — the depends_on below is ordering, not
       # a boot requirement.
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
@@ -2406,14 +2387,8 @@ services:
       PLATFORM_ADMIN_EMAIL: ${PLATFORM_ADMIN_EMAIL:-}
       PLATFORM_ADMIN_PASSWORD: ${PLATFORM_ADMIN_PASSWORD:-}
       PLATFORM_ADMIN_NAME: ${PLATFORM_ADMIN_NAME:-Platform Admin}
-      # Console auth mode (Phase 4 central Better Auth cutover):
-      # central-ba (literal, stale stack-env custom-jwt cannot break login) = verify
-      # central auth service; custom-jwt = legacy platform JWT login
-      # (explicit rollback only — a fresh stack must not silently
-      # come up on the legacy mode).
-      # AUTH_INTERNAL_URL is the auth service internal URL (same value
-      # the backend uses). The flag flip takes effect without a restart.
-      CONSOLE_AUTH_MODE: central-ba
+      # Better Auth only. AUTH_INTERNAL_URL is the auth service
+      # internal URL (same value the backend uses).
       AUTH_INTERNAL_URL: http://${DEPLOYMENT_ENV:-staging}-auth:4200
       # First deploy only: seeds the superadmin + feature catalog + free
       # trial plan. The seed is idempotent (upserts), but leave it false

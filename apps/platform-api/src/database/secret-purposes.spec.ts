@@ -76,13 +76,7 @@ describe('PLATFORM_PURPOSE_SYSTEM_JOBS (P12-D)', () => {
 
   it('secret purposes: only design jobs mint; cross-secret job fails', () => {
     expect(() =>
-      mintSystemContext({ job: 'auth-login', purpose: 'auth.session.write' }),
-    ).toThrow(PlatformPurposeMismatchError);
-    expect(() =>
-      mintSystemContext({
-        job: 'auth-guard-legacy',
-        purpose: 'auth.credential.read',
-      }),
+      mintSystemContext({ job: 'invite-accept', purpose: 'users.create.write' }),
     ).toThrow(PlatformPurposeMismatchError);
     expect(() =>
       mintSystemContext({ job: 'invite-accept', purpose: 'users.invite.write' }),
@@ -91,8 +85,6 @@ describe('PLATFORM_PURPOSE_SYSTEM_JOBS (P12-D)', () => {
     expect(PLATFORM_PURPOSE_SYSTEM_JOBS['settings.secret.write']).toEqual(['settings-migrate']);
     // Other operator-secret purposes have no system jobs at all.
     for (const purpose of [
-      'auth.password.write',
-      'auth.mfa.secret.write',
       'users.password.write',
       'users.mfa.write',
       'users.create.write',
@@ -100,7 +92,7 @@ describe('PLATFORM_PURPOSE_SYSTEM_JOBS (P12-D)', () => {
     ] as PlatformPurpose[]) {
       expect(PLATFORM_PURPOSE_SYSTEM_JOBS[purpose]).toEqual([]);
       expect(() =>
-        mintSystemContext({ job: 'auth-login', purpose }),
+        mintSystemContext({ job: 'invite-accept', purpose }),
       ).toThrow(PlatformPurposeMismatchError);
     }
   });
@@ -108,9 +100,6 @@ describe('PLATFORM_PURPOSE_SYSTEM_JOBS (P12-D)', () => {
   it('secret purpose roles: system-only vs operator sets per design', () => {
     for (const purpose of [
       'auth.identity.read',
-      'auth.credential.read',
-      'auth.login.write',
-      'auth.session.write',
       'users.invite.accept',
       'signup.secret.write',
       'provisioning.secret.read',
@@ -126,16 +115,7 @@ describe('PLATFORM_PURPOSE_SYSTEM_JOBS (P12-D)', () => {
         }),
       ).toThrow(PlatformPurposeMismatchError);
     }
-    // Self-service: every role; admin secret writes: SUPERADMIN only.
-    for (const role of ['SUPERADMIN', 'BILLING', 'SUPPORT', 'READONLY'] as const) {
-      expect(
-        mintOperatorContext({
-          operatorId: OPERATOR,
-          role,
-          purpose: 'auth.password.write',
-        }).purpose,
-      ).toBe('auth.password.write');
-    }
+    // Admin secret writes: SUPERADMIN only.
     expect(() =>
       mintOperatorContext({
         operatorId: OPERATOR,
@@ -143,22 +123,15 @@ describe('PLATFORM_PURPOSE_SYSTEM_JOBS (P12-D)', () => {
         purpose: 'users.password.write',
       }),
     ).toThrow(PlatformPurposeMismatchError);
-    expect(PLATFORM_SECRET_PURPOSES.size).toBe(19); // +auth.mfa.challenge.read packet27
+    expect(PLATFORM_SECRET_PURPOSES.size).toBe(13); // legacy auth purposes removed (Better Auth only)
   });
 
   it('secret operation classes are strict single-class', () => {
     expect(() =>
       mintSystemContext({
-        job: 'auth-login',
-        purpose: 'auth.credential.read',
-        operationClass: 'write',
-      }),
-    ).toThrow(PlatformPurposeMismatchError);
-    expect(() =>
-      mintSystemContext({
-        job: 'auth-login',
-        purpose: 'auth.login.write',
-        operationClass: 'read',
+        job: 'invite-accept',
+        purpose: 'users.invite.accept',
+        operationClass: 'money',
       }),
     ).toThrow(PlatformPurposeMismatchError);
   });
@@ -213,15 +186,15 @@ describe('gated audit actorId override (P12-D)', () => {
   it('secret system purpose: actorId override -> PLATFORM attribution', async () => {
     const { service, queries } = makeService();
     await service.withPlatform(
-      mintSystemContext({ job: 'auth-login', purpose: 'auth.login.write' }),
+      mintSystemContext({ job: 'invite-accept', purpose: 'users.invite.accept' }),
       async () => 'ok',
       {
         audit: {
           actorId: OPERATOR,
-          action: 'auth.login.failed',
+          action: 'users.invite.accept',
           entity: 'PlatformUser',
           entityId: OPERATOR,
-          after: { failedLoginCount: 1 },
+          after: { accepted: true },
         },
       },
     );
@@ -285,12 +258,12 @@ describe('gated audit actorId override (P12-D)', () => {
     // Non-UUID override rejected even for secret purposes.
     await expect(
       service.withPlatform(
-        mintSystemContext({ job: 'auth-login', purpose: 'auth.login.write' }),
+        mintSystemContext({ job: 'invite-accept', purpose: 'users.invite.accept' }),
         async () => 'ok',
         {
           audit: {
             actorId: 'not-a-uuid',
-            action: 'auth.login.failed',
+            action: 'users.invite.accept',
             entity: 'PlatformUser',
             entityId: null,
           },

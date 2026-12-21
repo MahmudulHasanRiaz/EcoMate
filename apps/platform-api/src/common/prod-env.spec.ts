@@ -4,8 +4,6 @@ const base = {
   NODE_ENV: 'production',
   PLATFORM_DATABASE_URL:
     'postgresql://app:s3cret-value@postgres:5432/ecomate_platform',
-  PLATFORM_JWT_SECRET: 'a-real-platform-jwt-secret',
-  PLATFORM_JWT_REFRESH_SECRET: 'a-real-platform-refresh-secret',
   OPS_ALERT_EMAIL: 'ops@example.com',
   SENTRY_DSN: 'https://public@o1.ingest.sentry.io/1',
 } as NodeJS.ProcessEnv;
@@ -25,8 +23,8 @@ describe('platform-api prod-env validation', () => {
 
   it('fails closed on missing platform secrets', () => {
     expect(() =>
-      validateProdEnv({ ...base, DEPLOYMENT_ENV: 'staging', PLATFORM_JWT_SECRET: '' }),
-    ).toThrow(/PLATFORM_JWT_SECRET is required/);
+      validateProdEnv({ ...base, DEPLOYMENT_ENV: 'staging', PLATFORM_DATABASE_URL: '' }),
+    ).toThrow(/PLATFORM_DATABASE_URL is required/);
   });
 
   it('strict production requires internal secret + encryption key and rejects staging hosts', () => {

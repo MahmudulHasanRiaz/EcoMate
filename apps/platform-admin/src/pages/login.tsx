@@ -43,10 +43,7 @@ type Step =
  * enrolment (QR + secret) for a SUPERADMIN without MFA, and the
  * recovery-codes screen shown once. The server challenges
  * TOTP-enabled operators after either first factor, so email OTP never
- * signs an operator in without the second factor. Email OTP is a
- * central-ba feature only (legacy mode has no email-OTP endpoint, so
- * the toggle never renders there). The console has no forgot-password
- * flow; none is invented here.
+ * signs an operator in without the second factor.
  *
  * Social sign-in (same pattern as the tenant admin login): the
  * configured OAuth providers are fetched from the PUBLIC endpoint
@@ -62,7 +59,6 @@ export function LoginPage() {
   const {
     session,
     sessionStatus,
-    isCentralBa,
     login,
     sendEmailOtp,
     loginWithEmailOtp,
@@ -76,7 +72,7 @@ export function LoginPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
-  // First-factor method shown on the sign-in step (central-ba only).
+  // First-factor method shown on the sign-in step (Better Auth).
   const [method, setMethod] = useState<'password' | 'email-otp'>('password');
   // First factor actually used — decides where Back goes, and whether
   // the MFA setup step must ask for the password (the OTP path never
@@ -347,7 +343,6 @@ export function LoginPage() {
                 providers={socialProviders}
                 centralAuthHost={centralAuthHost}
               />
-              {isCentralBa ? (
                 <div className="button-row" role="tablist" aria-label="Sign-in method">
                   <button
                     type="button"
@@ -384,8 +379,7 @@ export function LoginPage() {
                     Email code
                   </button>
                 </div>
-              ) : null}
-              {method === 'email-otp' && isCentralBa ? (
+              {method === 'email-otp' ? (
                 <form onSubmit={submitEmailOtp}>
                   <label className="field auth-field">
                     <span>Email</span>
@@ -709,9 +703,9 @@ export function LoginPage() {
                 type="button"
                 className="button auth-btn auth-btn-primary auth-btn-block"
                 onClick={() => {
-                  // Central-ba mode holds the session until the codes have
+                  // The session is held until the codes have
                   // been seen; release it, then enter the console.
-                  if (isCentralBa) acknowledgeBackupCodes();
+                  acknowledgeBackupCodes();
                   void navigate({ to: '/' });
                 }}
               >

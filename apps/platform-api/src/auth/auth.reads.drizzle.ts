@@ -2,34 +2,10 @@ import { UnauthorizedException } from '@nestjs/common';
 import type { PlatformTx } from '../database';
 
 /**
- * Drizzle/SQL-first read path for platform auth self-reads
- * (auth.reads closure, P10-C; users.reads pattern). Pure functions
- * on a PlatformTx minted via withPlatform under purpose
- * 'auth.read', operationClass 'read'. Parameterized pure SQL only.
- *
- * Registered at P10 integration: closure 'auth.reads' + env
- * pass-throughs OFF, purpose 'auth.read' (SUPERADMIN/BILLING/
- * SUPPORT/READONLY — own-profile self-read for every role, same
- * set as auth.write; default/allowlist 'read'). Flag OFF = Prisma.
- *
- * SECRET RULE (hard, P10-C): passwordHash, mfaSecret,
- * mfaPendingSecret, mfaRecoveryCodes (values) and every tokenHash
- * are NEVER selected here — not even as a WHERE bind. MFA state is
- * read as presence (`IS NOT NULL`) and recovery-code state as
- * `cardinality(...)` count only. Converted legs are whole
- * non-secret operations: AuthService.me, MfaService.status,
- * MfaService.backupCodesPresentedStatus. Everything that reads or
- * writes a secret/session stays pinned on Prisma pending the
- * secret-purpose design (P10-C report): login/completeMfaLogin/
- * challenge, refresh/logout(+Central), changePassword(+Central),
- * MFA setup/verify/disable/regenerate/clearMfa, guard identity
- * reads (pre-context), users create/invite/acceptInvite/
- * resetPassword/resetMfa.
- *
- * Parity: same shapes/exceptions as the Prisma legs (me 401
- * 'Platform account not found'; status 401 'Platform account is
- * not active' incl. DISABLED, matching loadUser). Dates are
- * timestamp(3) wall-time = UTC: `(col AT TIME ZONE 'UTC')`.
+ * Better Auth only: identity/password/MFA/sessions live in the
+ * central auth service. This file is the SQL leg for the operator
+ * profile row only; no credential/MFA/session column is selected
+ * or written here.
  */
 
 export const AUTH_READS = 'auth.reads' as const;
@@ -59,7 +35,7 @@ export interface PlatformMeRow {
   status: string;
   avatarKey: string | null;
   lastLoginAt: Date | null;
-  /** Local MFA enrolment presence (service may override, central-ba). */
+  /** Better Auth MFA state, filled by the service from the BA session. */
   mfaEnabled: boolean;
   mfaRequired: boolean;
 }
@@ -72,8 +48,7 @@ export async function platformMeRow(
   const rows = await tx.query(
     'SELECT id, email, name, role::text AS role, ' +
       'status::text AS status, "avatarKey", ' +
-      '("lastLoginAt" AT TIME ZONE \'UTC\') AS "lastLoginAt", ' +
-      '("mfaEnabledAt" IS NOT NULL) AS "mfaEnabled" ' +
+      '("lastLoginAt" AT TIME ZONE \'UTC\') AS "lastLoginAt" ' +
       'FROM "PlatformUser" WHERE id = $1',
     [userId],
   );
@@ -90,78 +65,7 @@ export async function platformMeRow(
     status: row.status as string,
     avatarKey: row.avatarKey as string | null,
     lastLoginAt: toDateOrNull(row.lastLoginAt),
-    mfaEnabled: row.mfaEnabled === true,
+    mfaEnabled: false,
     mfaRequired: role === 'SUPERADMIN',
-  };
-}
-
-export interface MfaStatusRow {
-  enabled: boolean;
-  required: boolean;
-  recoveryCodesRemaining: number;
-}
-
-/**
- * GET /auth/mfa/status — enrolment presence + recovery-code COUNT
- * (cardinality only; the hashes themselves never leave the DB).
- * DISABLED/missing = 401, matching MfaService.loadUser.
- */
-export async function mfaStatusRow(
-  tx: PlatformTx,
-  userId: string,
-): Promise<MfaStatusRow> {
-  const rows = await tx.query(
-    'SELECT role::text AS role, status::text AS status, ' +
-      '("mfaEnabledAt" IS NOT NULL) AS "mfaEnabled", ' +
-      'coalesce(cardinality("mfaRecoveryCodes"), 0) AS "recoveryCount" ' +
-      'FROM "PlatformUser" WHERE id = $1',
-    [userId],
-  );
-  if (rows.length === 0 || rows[0].status !== 'ACTIVE') {
-    throw new UnauthorizedException('Platform account is not active');
-  }
-  return {
-    enabled: rows[0].mfaEnabled === true,
-    required: rows[0].role === 'SUPERADMIN',
-    recoveryCodesRemaining: Number(rows[0].recoveryCount ?? 0),
-  };
-}
-
-export interface BackupCodesPresentedRow {
-  presented: boolean;
-  presentedAt: string | null;
-}
-
-/**
- * Fresh-BA-backup-codes marker read: earliest AuditLog marker row
- * for this operator. No secret material involved.
- */
-export async function backupCodesPresentedRow(
-  tx: PlatformTx,
-  userId: string,
-  action: string,
-): Promise<BackupCodesPresentedRow> {
-  const rows = await tx.query(
-    'SELECT ("createdAt" AT TIME ZONE \'UTC\') AS "createdAt", ' +
-      '("after"->>\'presentedAt\') AS "presentedAt" ' +
-      'FROM "AuditLog" WHERE "actorId" = $1 AND action = $2 ' +
-      'ORDER BY "createdAt" ASC, id ASC LIMIT 1',
-    [userId, action],
-  );
-  if (rows.length === 0) return { presented: false, presentedAt: null };
-  // Stored after.presentedAt is the timestamp the marking call
-  // returned; createdAt (DB default) lands a few ms later.
-  // Fall back to createdAt for a marker without a parseable payload.
-  const stored =
-    typeof rows[0].presentedAt === 'string'
-      ? toDateOrNull(rows[0].presentedAt)
-      : null;
-  const at =
-    stored && !Number.isNaN(stored.getTime())
-      ? stored
-      : toDateOrNull(rows[0].createdAt);
-  return {
-    presented: true,
-    presentedAt: at && !Number.isNaN(at.getTime()) ? at.toISOString() : null,
   };
 }

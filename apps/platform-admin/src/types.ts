@@ -396,12 +396,9 @@ export interface PlatformUser {
   mfaRequired?: boolean;
 }
 
-/** One operator session = one refresh-token rotation family (CMS item 15).
- * In central-ba mode the id is the BA session id (one row per login, not
- * per rotation family) and there is no rotation family — `tokenCount`
- * has no BA equivalent and is omitted (survey §10 Q7). */
+/** One operator session = one Better Auth session (one row per login). */
 export interface PlatformSession {
-  /** The rotation family id (custom-jwt) or BA session id (central-ba) — the session id for revoke. */
+  /** The BA session id — the session id for revoke. */
   id: string;
   userAgent?: string | null;
   ipAddress?: string | null;
@@ -409,8 +406,6 @@ export interface PlatformSession {
   lastUsedAt?: string | null;
   expiresAt?: string | null;
   revoked: boolean;
-  /** Rotation-family size; custom-jwt mode only. */
-  tokenCount?: number;
 }
 
 export interface PlatformUserInvite {
@@ -810,10 +805,6 @@ export interface MetricsOverview {
 }
 
 export interface Session {
-  /** custom-jwt mode only — absent in central-ba mode (cookie session). */
-  accessToken?: string;
-  /** custom-jwt mode only — absent in central-ba mode (cookie session). */
-  refreshToken?: string;
   user: PlatformUser;
 }
 

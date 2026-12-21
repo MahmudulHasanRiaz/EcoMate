@@ -12,7 +12,7 @@ import {
 } from '@nestjs/common';
 import { CurrentPlatformUser } from '../auth/current-platform-user.decorator';
 import type { PlatformRequestUser } from '../auth/current-platform-user.decorator';
-import { ConsoleAuthModeGuard } from '../auth/console-auth-mode.guard';
+import { CentralSessionAuthGuard } from '../auth/central-session-auth.guard';
 import { Roles } from '../auth/roles.decorator';
 import { RolesGuard } from '../auth/roles.guard';
 import { AcceptInviteDto } from './dto/accept-invite.dto';
@@ -29,14 +29,14 @@ export class UsersController {
   constructor(private readonly users: UsersService) {}
 
   @Get('roles')
-  @UseGuards(ConsoleAuthModeGuard, RolesGuard)
+  @UseGuards(CentralSessionAuthGuard, RolesGuard)
   @Roles('SUPERADMIN')
   roles() {
     return this.users.getRoles();
   }
 
   @Get()
-  @UseGuards(ConsoleAuthModeGuard, RolesGuard)
+  @UseGuards(CentralSessionAuthGuard, RolesGuard)
   @Roles('SUPERADMIN')
   list(
     @Query()
@@ -53,14 +53,14 @@ export class UsersController {
   }
 
   @Get('invites')
-  @UseGuards(ConsoleAuthModeGuard, RolesGuard)
+  @UseGuards(CentralSessionAuthGuard, RolesGuard)
   @Roles('SUPERADMIN')
   invites(@CurrentPlatformUser() user: PlatformRequestUser) {
     return this.users.listInvites({ id: user.id, role: user.role });
   }
 
   @Get(':id')
-  @UseGuards(ConsoleAuthModeGuard, RolesGuard)
+  @UseGuards(CentralSessionAuthGuard, RolesGuard)
   @Roles('SUPERADMIN')
   detail(
     @Param('id') id: string,
@@ -70,7 +70,7 @@ export class UsersController {
   }
 
   @Post()
-  @UseGuards(ConsoleAuthModeGuard, RolesGuard)
+  @UseGuards(CentralSessionAuthGuard, RolesGuard)
   @Roles('SUPERADMIN')
   create(
     @Body() dto: CreateUserDto,
@@ -80,7 +80,7 @@ export class UsersController {
   }
 
   @Patch(':id')
-  @UseGuards(ConsoleAuthModeGuard, RolesGuard)
+  @UseGuards(CentralSessionAuthGuard, RolesGuard)
   @Roles('SUPERADMIN')
   update(
     @Param('id') id: string,
@@ -94,7 +94,7 @@ export class UsersController {
   }
 
   @Delete(':id')
-  @UseGuards(ConsoleAuthModeGuard, RolesGuard)
+  @UseGuards(CentralSessionAuthGuard, RolesGuard)
   @Roles('SUPERADMIN')
   remove(
     @Param('id') id: string,
@@ -105,7 +105,7 @@ export class UsersController {
 
   @Post(':id/reset-password')
   @HttpCode(200)
-  @UseGuards(ConsoleAuthModeGuard, RolesGuard)
+  @UseGuards(CentralSessionAuthGuard, RolesGuard)
   @Roles('SUPERADMIN')
   resetPassword(
     @Param('id') id: string,
@@ -116,7 +116,7 @@ export class UsersController {
 
   @Post(':id/mfa/reset')
   @HttpCode(200)
-  @UseGuards(ConsoleAuthModeGuard, RolesGuard)
+  @UseGuards(CentralSessionAuthGuard, RolesGuard)
   @Roles('SUPERADMIN')
   resetMfa(
     @Param('id') id: string,
@@ -127,7 +127,7 @@ export class UsersController {
   }
 
   @Get(':id/sessions')
-  @UseGuards(ConsoleAuthModeGuard, RolesGuard)
+  @UseGuards(CentralSessionAuthGuard, RolesGuard)
   @Roles('SUPERADMIN')
   listSessions(
     @Param('id') id: string,
@@ -137,7 +137,7 @@ export class UsersController {
   }
 
   @Delete(':id/sessions/:sessionId')
-  @UseGuards(ConsoleAuthModeGuard, RolesGuard)
+  @UseGuards(CentralSessionAuthGuard, RolesGuard)
   @Roles('SUPERADMIN')
   revokeSession(
     @Param('id') id: string,
@@ -151,7 +151,7 @@ export class UsersController {
   }
 
   @Post('invite')
-  @UseGuards(ConsoleAuthModeGuard, RolesGuard)
+  @UseGuards(CentralSessionAuthGuard, RolesGuard)
   @Roles('SUPERADMIN')
   invite(
     @Body() dto: InviteUserDto,
@@ -161,7 +161,7 @@ export class UsersController {
   }
 
   @Delete('invites/:id')
-  @UseGuards(ConsoleAuthModeGuard, RolesGuard)
+  @UseGuards(CentralSessionAuthGuard, RolesGuard)
   @Roles('SUPERADMIN')
   revokeInvite(
     @Param('id') id: string,

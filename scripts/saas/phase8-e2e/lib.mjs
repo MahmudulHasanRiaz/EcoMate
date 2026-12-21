@@ -27,7 +27,7 @@ export const config = {
     process.env.PLATFORM_API_URL || 'http://localhost:4100/api',
   ),
   // Central-auth (Phase 4): the console host the script signs in against
-  // in central-ba mode. PLATFORM_ADMIN_URL wins; AUTH_PUBLIC_URL is the
+  // Better Auth only. PLATFORM_ADMIN_URL wins; AUTH_PUBLIC_URL is the
   // auth service's own public URL.
   platformAdminUrl: process.env.PLATFORM_ADMIN_URL || '',
   authPublicUrl: process.env.AUTH_PUBLIC_URL || '',
@@ -376,57 +376,21 @@ export function extractVerifyToken(emailBody) {
 // ---------------------------------------------------------------------------
 
 /**
- * Mode-aware platform login (Phase 4). `GET /public/auth-mode` decides:
- * - `custom-jwt`: legacy POST /auth/login (+ /auth/mfa/challenge with the
- *   TOTP code when mfaRequired). Returns the JWT string.
- * - `central-ba`: BA sign-in at the console host (PLATFORM_ADMIN_URL else
- *   AUTH_PUBLIC_URL); `twoFactorRedirect` → POST /two-factor/verify-totp.
- *   Returns a `{ cookie }` credential — the BA session cookies.
- * The host used to reach platform-api must be in the auth service's
- * allowed-hosts, or session verification 500s.
+ * Platform login (Better Auth only): BA sign-in at the console host
+ * (PLATFORM_ADMIN_URL else AUTH_PUBLIC_URL); `twoFactorRedirect` →
+ * POST /two-factor/verify-totp. Returns a `{ cookie }` credential —
+ * the BA session cookies. The host used to reach platform-api must
+ * be in the auth service's allowed-hosts, or verification 500s.
  */
 export async function platformLogin(email, password, totp) {
-  let mode = 'custom-jwt';
-  try {
-    const modeRes = await req(config.platformApiUrl, 'GET', '/public/auth-mode');
-    if (modeRes.status === 200 && modeRes.data?.mode) mode = modeRes.data.mode;
-  } catch {
-    // Unreachable auth-mode endpoint (old build) — legacy flow.
-  }
-  if (mode === 'central-ba') return platformLoginCentral(email, password, totp);
-  return platformLoginLegacy(email, password, totp);
-}
-
-async function platformLoginLegacy(email, password, totp) {
-  const res = await req(config.platformApiUrl, 'POST', '/auth/login', {
-    body: { email, password },
-  });
-  if (res.status !== 200) {
-    throw new Error(`Platform login failed: HTTP ${res.status} ${res.text.slice(0, 200)}`);
-  }
-  if (res.data.accessToken) return res.data.accessToken;
-  if (res.data.mfaRequired) {
-    if (!totp) {
-      throw new Error(
-        'Platform account requires TOTP MFA; set PLATFORM_TOTP',
-      );
-    }
-    const challenge = await req(config.platformApiUrl, 'POST', '/auth/mfa/challenge', {
-      body: { mfaToken: res.data.mfaToken, code: totp },
-    });
-    if (challenge.status !== 200 || !challenge.data.accessToken) {
-      throw new Error(`MFA challenge failed: HTTP ${challenge.status}`);
-    }
-    return challenge.data.accessToken;
-  }
-  throw new Error('Login did not return an access token');
+  return platformLoginCentral(email, password, totp);
 }
 
 async function platformLoginCentral(email, password, totp) {
   const consoleHost = (config.platformAdminUrl || config.authPublicUrl || '').replace(/\/+$/, '');
   if (!consoleHost) {
     throw new Error(
-      'Central-ba mode requires PLATFORM_ADMIN_URL (or AUTH_PUBLIC_URL) for the BA sign-in.',
+      'Better Auth login requires PLATFORM_ADMIN_URL (or AUTH_PUBLIC_URL) for the BA sign-in.',
     );
   }
   const jar = new CookieJar();

@@ -38,7 +38,7 @@ import {
  * Identity collapse (2026-12-07, H3+M1+M3+M2): the tenant backend is no
  * longer an identity authority. Registration, login, token refresh,
  * logout and the OTP password reset lived on the central auth service
- * since Phase 3 (they answered 410 in central-ba mode) and are deleted
+ * since Phase 3 (they answered 410 in Better Auth mode) and are deleted
  * here together with the UserProfile password/role columns and the
  * tenant-local Better Auth tables that backed them. What remains is the
  * thin-profile surface: me / updateProfile / changePassword (central)

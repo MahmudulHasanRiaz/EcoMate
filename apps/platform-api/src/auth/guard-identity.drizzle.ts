@@ -1,34 +1,23 @@
 import { mintSystemContext, type PlatformDatabaseService, type PlatformTx } from '../database';
 
 /**
- * Guard identity read, dual-path (P12-D, P10-C secret design).
- * Closure `auth.identity`, purpose `auth.identity.read`: NO
- * operator roles, system identity only, one exact job per guard
- * (`auth-guard-legacy` / `auth-guard-central` /
- * `auth-guard-mfa-pending` in PLATFORM_PURPOSE_SYSTEM_JOBS).
+ * Guard identity read. Closure `auth.identity`, purpose
+ * `auth.identity.read`: NO operator roles, system identity only,
+ * exact job `auth-guard-central`.
  *
- * The context is minted ONLY after the guard has verified the
- * credential itself (JWT signature / central session) — this file
- * never sees a token and never mints from request data; it takes
- * the already-verified subject id. Role/status come from the DB
- * row, never from a token/session claim (central guard divergence
- * at flip: today its Prisma leg takes role from
- * `session.user.platformRole`; the SQL leg takes the DB role, per
- * design — a stale central claim cannot outrank the DB row).
+ * The context is minted ONLY after CentralSessionAuthGuard has
+ * verified the Better Auth session — this file never sees a token
+ * and never mints from request data; it takes the already-verified
+ * subject id. Role/status come from the DB row, never from a
+ * session claim, so a stale central claim cannot outrank the DB.
  *
- * SECRET RULE: id/email/name/role/status only — passwordHash,
- * MFA secrets and every tokenHash are never selected or bound.
- * Flag OFF (or facade/flags absent in direct-construction specs)
- * returns null and the guard runs its Prisma leg byte-identical.
+ * SECRET RULE: id/email/name/role/status only.
  */
 
 export const AUTH_IDENTITY_CLOSURE = 'auth.identity' as const;
 export const AUTH_IDENTITY_PURPOSE = 'auth.identity.read' as const;
 
-export type GuardIdentityJob =
-  | 'auth-guard-legacy'
-  | 'auth-guard-central'
-  | 'auth-guard-mfa-pending';
+export type GuardIdentityJob = 'auth-guard-central';
 
 export interface GuardIdentityRow {
   id: string;
@@ -71,9 +60,7 @@ export async function guardIdentityRow(
 }
 
 /**
- * SQL identity leg when the closure is ON; `undefined` when OFF so
- * the caller falls through to Prisma. A missing user is `null`
- * (same as Prisma findUnique), never conflated with flag-off.
+ * SQL identity leg. A missing user is `null`.
  */
 export async function loadGuardIdentity(
   deps: GuardIdentityDeps,

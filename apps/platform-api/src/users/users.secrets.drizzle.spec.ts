@@ -4,15 +4,12 @@ import {
   createPlatformUserInvite,
   insertPlatformUser,
   readPlatformInviteForAccept,
-  resetPlatformUserPassword,
 } from './users.secrets.drizzle';
 
 /**
- * Fake-tx spec for users.secrets (P12-B): pins write-only
- * passwordHash/tokenHash binds (never selected, never
- * RETURNING), the exactly-once invite claim shape, and
- * Conflict/404/400 parity. Real-DB proof:
- * platform-p12b-mfa-users-secrets.golden.spec.ts.
+ * Fake-tx spec for users.secrets: Better Auth owns passwords;
+ * pins no local credential column, write-only invite tokenHash,
+ * exactly-once invite claim, and Conflict/400 parity.
  */
 
 interface CapturedCall {
@@ -49,19 +46,17 @@ const RAW_USER = {
 };
 
 describe('users.secrets insertPlatformUser', () => {
-  it('binds passwordHash write-only, returns the safe row', async () => {
+  it('inserts with the Better Auth id and no credential column, returns the safe row', async () => {
     const { tx, calls } = fakeTx([[RAW_USER]]);
     const user = await insertPlatformUser(tx, {
+      id: 'u-1',
       email: 'op@example.com',
       name: 'Op',
       role: 'SUPPORT',
-      passwordHash: 'bcrypt-hash',
     });
     expect(user).toMatchObject({ id: 'u-1', role: 'SUPPORT' });
-    expect(calls[0].text).toContain('"passwordHash"');
-    expect(calls[0].text.split('RETURNING')[1]).not.toContain('passwordHash');
-    expect(calls[0].params).toContain('bcrypt-hash');
-    expect(JSON.stringify(user)).not.toContain('bcrypt-hash');
+    expect(calls[0].text).not.toContain('passwordHash');
+    expect(calls[0].params[0]).toBe('u-1');
   });
 
   it('maps 23505 to the email Conflict', async () => {
@@ -69,32 +64,12 @@ describe('users.secrets insertPlatformUser', () => {
     const { tx } = fakeTx([err]);
     await expect(
       insertPlatformUser(tx, {
+        id: 'u-1',
         email: 'op@example.com',
         name: 'Op',
         role: 'SUPPORT',
-        passwordHash: 'bcrypt-hash',
-      }),
+        }),
     ).rejects.toThrow('A platform user with this email exists');
-  });
-});
-
-describe('users.secrets resetPlatformUserPassword', () => {
-  it('replaces the hash and revokes sessions in one tx', async () => {
-    const { tx, calls } = fakeTx([[{ id: 'u-1' }], []]);
-    await resetPlatformUserPassword(tx, {
-      id: 'u-1',
-      passwordHash: 'new-hash',
-    });
-    expect(calls[0].text).toContain('"passwordHash" = $2');
-    expect(calls[1].text).toContain('"PlatformRefreshToken"');
-  });
-
-  it('404s a missing user before revoking anything', async () => {
-    const { tx, calls } = fakeTx([[]]);
-    await expect(
-      resetPlatformUserPassword(tx, { id: 'nope', passwordHash: 'x' }),
-    ).rejects.toThrow('Platform user not found');
-    expect(calls).toHaveLength(1);
   });
 });
 
@@ -172,7 +147,6 @@ describe('users.secrets invite accept', () => {
     const user = await acceptPlatformUserInvite(tx, {
       tokenHash: 'token-hash',
       name: 'Op',
-      passwordHash: 'bcrypt-hash',
     });
     expect(user.id).toBe('u-1');
     expect(calls[0].text).toContain('"usedAt" IS NULL');
@@ -186,8 +160,7 @@ describe('users.secrets invite accept', () => {
       acceptPlatformUserInvite(tx, {
         tokenHash: 'token-hash',
         name: 'Op',
-        passwordHash: 'bcrypt-hash',
-      }),
+        }),
     ).rejects.toThrow('Invalid or expired invite');
     expect(calls).toHaveLength(1);
   });

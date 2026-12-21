@@ -4,7 +4,7 @@ Status: design/prep. No live DDL in this batch. Apply only at the
 secret-purpose flip packet, staging first, after every secret leg
 converts and the Prisma fallback for those legs is deleted (L3) —
 revoking `platform_app` secret-column SELECT before then breaks
-Prisma, which still reads passwordHash/tokenHash on the pinned legs.
+Prisma, which still reads secret columns on the pinned legs.
 Purpose GUC (`app.platform_purpose`, tx-local) + role grants =
 defence in depth; neither alone is the boundary.
 
@@ -30,25 +30,14 @@ role cannot express per-purpose column grants):
 -- (Enumerate non-secret columns per table in the flip packet's
 -- generated grant script; shape shown for PlatformUser.)
 GRANT SELECT (id, email, name, role, status, "avatarKey",
-              "lastLoginAt", "mfaEnabledAt", "createdAt", "updatedAt")
+              "lastLoginAt", "createdAt", "updatedAt")
   ON "PlatformUser" TO platform_app;
--- NO grant on: "passwordHash", "mfaSecret", "mfaPendingSecret",
--- "mfaRecoveryCodes" (values; presence/count reads move to
--- auth.identity/auth.read SQL that never selects them — those
--- expressions still need column privilege, so presence/count
--- legs run on platform_secret or via a security-barrier view;
--- decide in flip packet with golden 42501 proof).
+-- PlatformUser carries no credential/MFA columns (Better Auth only).
 
 -- platform_secret: ONLY the secret-bearing tables/columns its
 -- purposes touch, nothing else.
-GRANT SELECT, UPDATE ("passwordHash", "mfaSecret", "mfaPendingSecret",
-  "mfaRecoveryCodes", "failedLoginCount", "lockedUntil", "lastLoginAt")
-  ON "PlatformUser" TO platform_secret;
 GRANT SELECT (id, email, name, role, status) ON "PlatformUser"
   TO platform_secret; -- identity/credential legs, safe columns
-GRANT SELECT, INSERT, UPDATE ON "PlatformRefreshToken" TO platform_secret;
-  -- tokenHash WHERE-bind only in code; grant is table-level here
-  -- because rotation inserts whole rows.
 GRANT SELECT, INSERT, UPDATE ON "PlatformUserInvite" TO platform_secret;
 GRANT SELECT, INSERT, UPDATE, DELETE ON "SignupRequest" TO platform_secret;
 GRANT SELECT, UPDATE ON "PlatformSetting" TO platform_secret;
@@ -74,7 +63,7 @@ Today: Prisma pool max 10 + Drizzle facade pool max 5
 (`PLATFORM_DRIZZLE_POOL_MAX`) in one saas-api process. Adding the
 secret pool must not grow the total silently:
 
-- `platform_secret` pool: max 2 (login/refresh/invite are short
+- `platform_secret` pool: max 2 (invite/signup are short
   txs; bcrypt/decrypt stay app-side outside the tx). Env:
   `PLATFORM_SECRET_DATABASE_URL`, `PLATFORM_SECRET_POOL_MAX=2`.
 - Offset by reducing facade pool 5 -> 3 at flip, keeping

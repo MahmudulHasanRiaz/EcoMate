@@ -5,7 +5,6 @@ import {
   InternalServerErrorException,
   NotFoundException,
 } from '@nestjs/common';
-import * as bcrypt from 'bcryptjs';
 import { createHash } from 'crypto';
 import { UsersService } from './users.service';
 import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
@@ -20,7 +19,6 @@ function makeAdmin(overrides: any = {}) {
     name: 'Platform Admin',
     role: 'SUPERADMIN',
     status: 'ACTIVE',
-    passwordHash: 'hash',
     lastLoginAt: null,
     createdAt: new Date('2026-01-01T00:00:00Z'),
     updatedAt: new Date('2026-01-01T00:00:00Z'),
@@ -37,7 +35,7 @@ function makeService() {
       // The real calls use select: userSelect, which never returns the
       // password hash — the mocks mirror that.
       create: jest.fn().mockImplementation(async ({ data }: any) => {
-        const { passwordHash: _passwordHash, ...safe } = data;
+        const safe = data;
         return {
           id: USER_ID,
           ...safe,
@@ -47,15 +45,11 @@ function makeService() {
         };
       }),
       update: jest.fn().mockImplementation(async ({ data }: any) => {
-        const { passwordHash: _passwordHash, ...safeAdmin } = admin;
+        const safeAdmin = admin;
         return { ...safeAdmin, ...data };
       }),
       delete: jest.fn().mockResolvedValue(admin),
       count: jest.fn().mockResolvedValue(1),
-    },
-    platformRefreshToken: {
-      findMany: jest.fn().mockResolvedValue([]),
-      updateMany: jest.fn().mockResolvedValue({ count: 2 }),
     },
     platformUserInvite: {
       findMany: jest.fn().mockResolvedValue([]),
@@ -78,13 +72,9 @@ function makeService() {
   const mail = {
     sendInvite: jest.fn().mockResolvedValue({ delivered: true }),
   };
-  const mfa = { clearMfa: jest.fn().mockResolvedValue(undefined) };
   const domainConfig = { adminUrl: () => 'https://saas.ecomate.test' };
-  // Central client mock (Phase 4): no-ops by default; individual
-  // central-mode tests override the methods they exercise. The
-  // service is constructed with it always, so central-mode tests only
-  // need to flip CONSOLE_AUTH_MODE via process.env (restored in
-  // afterEach below).
+  // Better Auth central client mock: no-ops by default; individual
+  // tests override the methods they exercise.
   const central = {
     createCentralUser: jest.fn().mockResolvedValue({ id: USER_ID }),
     getCentralUserByEmail: jest
@@ -114,23 +104,14 @@ function makeService() {
     prisma,
     audit,
     mail,
-    mfa,
     admin,
     domainConfig,
     central,
-    service: withActor(new UsersService(audit as any, mail as any, mfa as any, domainConfig as any, central as any, attachSqlFake(prisma, audit) as any)),
+    service: withActor(new UsersService(audit as any, mail as any, domainConfig as any, central as any, attachSqlFake(prisma, audit) as any)),
   };
 }
 
 describe('UsersService', () => {
-  const modeBefore = process.env.CONSOLE_AUTH_MODE;
-  afterEach(() => {
-    if (modeBefore === undefined) {
-      delete process.env.CONSOLE_AUTH_MODE;
-    } else {
-      process.env.CONSOLE_AUTH_MODE = modeBefore;
-    }
-  });
 
   it('lists users with filters and page meta', async () => {
     const { service, prisma } = makeService();
@@ -154,8 +135,8 @@ describe('UsersService', () => {
     });
   });
 
-  it('creates a user with a normalized email and a bcrypt hash', async () => {
-    const { service, prisma, audit } = makeService();
+  it('creates the Better Auth user first, normalized email, no local hash', async () => {
+    const { service, prisma, audit, central } = makeService();
 
     const result = await service.create(
       {
@@ -170,9 +151,8 @@ describe('UsersService', () => {
     const data = prisma.platformUser.create.mock.calls[0][0].data;
     expect(data.email).toBe('new@ecomate.test');
     expect(data.name).toBe('New User');
-    expect(
-      await bcrypt.compare('a-very-long-password', data.passwordHash),
-    ).toBe(true);
+    expect(central.createCentralUser).toHaveBeenCalledWith(expect.objectContaining({ email: 'new@ecomate.test', password: 'a-very-long-password' }));
+    expect(data).not.toHaveProperty('passwordHash');
     expect(result).not.toHaveProperty('passwordHash');
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -294,7 +274,7 @@ describe('UsersService', () => {
   });
 
   it('resets a password, revokes sessions and returns the temp password once', async () => {
-    const { service, prisma, audit, admin } = makeService();
+    const { service, prisma, audit, admin, central } = makeService();
     prisma.platformUser.findUnique.mockResolvedValue({
       ...admin,
       id: USER_ID,
@@ -304,14 +284,8 @@ describe('UsersService', () => {
 
     expect(typeof result.temporaryPassword).toBe('string');
     expect(result.temporaryPassword.length).toBe(16);
-    const data = prisma.platformUser.update.mock.calls[0][0].data;
-    expect(
-      await bcrypt.compare(result.temporaryPassword, data.passwordHash),
-    ).toBe(true);
-    expect(prisma.platformRefreshToken.updateMany).toHaveBeenCalledWith({
-      where: { userId: USER_ID, revokedAt: null },
-      data: { revokedAt: expect.any(Date) },
-    });
+    expect(central.updateCentralUser).toHaveBeenCalledWith(USER_ID, { password: result.temporaryPassword });
+    expect(central.revokeAllSessions).toHaveBeenCalledWith(USER_ID);
     const auditCall = audit.record.mock.calls[0][0];
     expect(auditCall.action).toBe('users.password.reset');
     expect(JSON.stringify(auditCall)).not.toContain(
@@ -324,7 +298,7 @@ describe('UsersService', () => {
   });
 
   it('resets MFA for another user and audits it; refuses self-reset', async () => {
-    const { service, prisma, audit, mfa, admin } = makeService();
+    const { service, prisma, audit, admin, central } = makeService();
     prisma.platformUser.findUnique.mockResolvedValue({
       ...admin,
       id: USER_ID,
@@ -333,10 +307,9 @@ describe('UsersService', () => {
     const result = await service.resetMfa(USER_ID, ADMIN_ID);
 
     expect(result).toEqual({ success: true });
-    expect(mfa.clearMfa).toHaveBeenCalledWith(USER_ID, expect.anything());
-    expect(mfa.clearMfa.mock.calls[0][1].audit).toEqual(
-      expect.objectContaining({ action: 'users.mfa.reset', entityId: USER_ID }),
-    );
+    expect(central.resetMfaCentral).toHaveBeenCalledWith(USER_ID);
+    expect(central.revokeAllSessions).toHaveBeenCalledWith(USER_ID);
+    expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ action: 'users.mfa.reset', entityId: USER_ID }));
     prisma.platformUser.findUnique.mockResolvedValue(admin);
     await expect(
       service.resetMfa(ADMIN_ID, ADMIN_ID),
@@ -351,64 +324,6 @@ describe('UsersService', () => {
     );
   });
 
-  it('lists sessions grouped by rotation family, newest activity first', async () => {
-    // Legacy refresh-token families exist only in custom-jwt mode;
-    // central-ba (the default) lists/revokes via the auth service.
-    process.env.CONSOLE_AUTH_MODE = 'custom-jwt';
-    const { service, prisma, admin } = makeService();
-    prisma.platformUser.findUnique.mockResolvedValue({
-      ...admin,
-      id: USER_ID,
-    });
-    // Family A: two rows (login + one refresh), family B: one row.
-    prisma.platformRefreshToken.findMany.mockResolvedValue([
-      {
-        familyId: 'family-a',
-        userAgent: 'Mozilla/5.0 (Macintosh)',
-        ipAddress: '203.0.113.7',
-        lastUsedAt: new Date('2026-11-19T10:00:00Z'),
-        expiresAt: new Date('2026-11-26T10:00:00Z'),
-        revokedAt: null,
-        createdAt: new Date('2026-11-19T10:00:00Z'),
-      },
-      {
-        familyId: 'family-a',
-        userAgent: 'Mozilla/5.0 (Macintosh)',
-        ipAddress: '203.0.113.7',
-        lastUsedAt: new Date('2026-11-19T09:00:00Z'),
-        expiresAt: new Date('2026-11-26T09:00:00Z'),
-        revokedAt: new Date('2026-11-19T10:00:00Z'),
-        createdAt: new Date('2026-11-19T09:00:00Z'),
-      },
-      {
-        familyId: 'family-b',
-        userAgent: null,
-        ipAddress: null,
-        lastUsedAt: null,
-        expiresAt: new Date('2026-11-25T08:00:00Z'),
-        revokedAt: new Date('2026-11-19T08:30:00Z'),
-        createdAt: new Date('2026-11-18T08:00:00Z'),
-      },
-    ]);
-
-    const result = await service.listSessions(USER_ID);
-
-    expect(result.data).toHaveLength(2);
-    const [a, b] = result.data;
-    expect(a.id).toBe('family-a');
-    expect(a.userAgent).toBe('Mozilla/5.0 (Macintosh)');
-    expect(a.ipAddress).toBe('203.0.113.7');
-    expect(a.lastUsedAt).toEqual(new Date('2026-11-19T10:00:00Z'));
-    expect(a.createdAt).toEqual(new Date('2026-11-19T09:00:00Z'));
-    expect(a.expiresAt).toEqual(new Date('2026-11-26T10:00:00Z'));
-    expect(a.revoked).toBe(false);
-    expect(a.tokenCount).toBe(2);
-    // Fully revoked family, no metadata: last-used falls back to createdAt.
-    expect(b.id).toBe('family-b');
-    expect(b.userAgent).toBeNull();
-    expect(b.revoked).toBe(true);
-    expect(b.lastUsedAt).toEqual(new Date('2026-11-18T08:00:00Z'));
-  });
 
   it('refuses a session list for a missing user', async () => {
     const { service, prisma } = makeService();
@@ -418,56 +333,10 @@ describe('UsersService', () => {
     );
   });
 
-  it('revokes a whole session family and audits it', async () => {
-    // Legacy refresh-token families exist only in custom-jwt mode;
-    // central-ba (the default) lists/revokes via the auth service.
-    process.env.CONSOLE_AUTH_MODE = 'custom-jwt';
-    const { service, prisma, audit, admin } = makeService();
-    prisma.platformUser.findUnique.mockResolvedValue({
-      ...admin,
-      id: USER_ID,
-    });
-    prisma.platformRefreshToken.findMany.mockResolvedValue([
-      { id: 'row-1' },
-      { id: 'row-2' },
-    ]);
-    prisma.platformRefreshToken.updateMany.mockResolvedValue({ count: 1 });
 
-    const result = await service.revokeSession(USER_ID, 'family-a', ADMIN_ID);
-
-    expect(result).toEqual({ success: true, revokedCount: 1 });
-    expect(prisma.platformRefreshToken.updateMany).toHaveBeenCalledWith({
-      where: { userId: USER_ID, familyId: 'family-a', revokedAt: null },
-      data: { revokedAt: expect.any(Date) },
-    });
-    expect(audit.record).toHaveBeenCalledWith(
-      expect.objectContaining({
-        actorId: ADMIN_ID,
-        action: 'users.session.revoke',
-        entity: 'PlatformRefreshToken',
-        entityId: 'family-a',
-        after: { userId: USER_ID, revokedCount: 1 },
-      }),
-    );
-  });
-
-  it('revoking an unknown session 404s', async () => {
-    // Legacy refresh-token families exist only in custom-jwt mode;
-    // central-ba (the default) lists/revokes via the auth service.
-    process.env.CONSOLE_AUTH_MODE = 'custom-jwt';
-    const { service, prisma, admin } = makeService();
-    prisma.platformUser.findUnique.mockResolvedValue({
-      ...admin,
-      id: USER_ID,
-    });
-    prisma.platformRefreshToken.findMany.mockResolvedValue([]);
-    await expect(
-      service.revokeSession(USER_ID, 'no-such-family', ADMIN_ID),
-    ).rejects.toBeInstanceOf(NotFoundException);
-  });
 
   it('resets MFA for another user with a reason, audits it, never returns a secret', async () => {
-    const { service, prisma, audit, mfa, admin } = makeService();
+    const { service, prisma, audit, admin, central } = makeService();
     prisma.platformUser.findUnique.mockResolvedValue({
       ...admin,
       id: USER_ID,
@@ -479,14 +348,8 @@ describe('UsersService', () => {
 
     expect(result).toEqual({ success: true });
     expect(JSON.stringify(result)).not.toContain('secret');
-    expect(mfa.clearMfa).toHaveBeenCalledWith(USER_ID, expect.anything());
-    expect(mfa.clearMfa.mock.calls[0][1].audit).toEqual(
-      expect.objectContaining({
-        action: 'users.mfa.reset',
-        entityId: USER_ID,
-        after: { sessionsRevoked: true, reason: 'Lost authenticator device' },
-      }),
-    );
+    expect(central.resetMfaCentral).toHaveBeenCalledWith(USER_ID);
+    expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ action: 'users.mfa.reset', entityId: USER_ID, after: { sessionsRevoked: true, reason: 'Lost authenticator device' } }));
   });
 
   it('refuses an MFA self-reset with 400 and a missing user with 404', async () => {
@@ -502,9 +365,8 @@ describe('UsersService', () => {
     ).rejects.toBeInstanceOf(NotFoundException);
   });
 
-  it('in central-ba mode the unified MFA reset clears the central TOTP first', async () => {
-    process.env.CONSOLE_AUTH_MODE = 'central-ba';
-    const { service, prisma, audit, mfa, admin, central } = makeService();
+  it('unified MFA reset clears the Better Auth TOTP and revokes sessions', async () => {
+    const { service, prisma, audit, admin, central } = makeService();
     prisma.platformUser.findUnique.mockResolvedValue({
       ...admin,
       id: USER_ID,
@@ -517,12 +379,10 @@ describe('UsersService', () => {
     expect(result).toEqual({ success: true });
     expect(central.resetMfaCentral).toHaveBeenCalledWith(USER_ID);
     expect(central.revokeAllSessions).toHaveBeenCalledWith(USER_ID);
-    expect(mfa.clearMfa).toHaveBeenCalledWith(USER_ID, expect.anything());
-    expect(mfa.clearMfa.mock.calls[0][1].audit.action).toBe('users.mfa.reset');
+    expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ action: 'users.mfa.reset' }));
   });
 
-  it('in central-ba mode create dual-writes the central user first and keeps the central id', async () => {
-    process.env.CONSOLE_AUTH_MODE = 'central-ba';
+  it('create writes the Better Auth user first and keeps the central id', async () => {
     const { service, prisma, audit, central } = makeService();
 
     const result = await service.create(
@@ -553,8 +413,7 @@ describe('UsersService', () => {
     );
   });
 
-  it('in central-ba mode a role change role-syncs, and a role-sync failure 500s + audits', async () => {
-    process.env.CONSOLE_AUTH_MODE = 'central-ba';
+  it('a role change role-syncs, and a role-sync failure 500s + audits', async () => {
     const { service, prisma, central, admin, audit } = makeService();
     prisma.platformUser.findUnique.mockResolvedValue({
       ...admin,
@@ -579,8 +438,7 @@ describe('UsersService', () => {
     );
   });
 
-  it('in central-ba mode remove deletes the central user first', async () => {
-    process.env.CONSOLE_AUTH_MODE = 'central-ba';
+  it('remove deletes the Better Auth user first', async () => {
     const { service, prisma, central, admin } = makeService();
     prisma.platformUser.findUnique.mockResolvedValue({
       ...admin,
@@ -596,8 +454,7 @@ describe('UsersService', () => {
     });
   });
 
-  it('in central-ba mode listSessions returns BA sessions with no tokenCount', async () => {
-    process.env.CONSOLE_AUTH_MODE = 'central-ba';
+  it('listSessions returns BA sessions with no tokenCount', async () => {
     const { service, prisma, central, admin } = makeService();
     prisma.platformUser.findUnique.mockResolvedValue({
       ...admin,
@@ -614,8 +471,7 @@ describe('UsersService', () => {
     expect(result.data[0]).not.toHaveProperty('tokenCount');
   });
 
-  it('in central-ba mode revokeSession calls the central route and audits the Session entity', async () => {
-    process.env.CONSOLE_AUTH_MODE = 'central-ba';
+  it('revokeSession calls the central route and audits the Session entity', async () => {
     const { service, prisma, central, audit, admin } = makeService();
     prisma.platformUser.findUnique.mockResolvedValue({
       ...admin,
@@ -713,7 +569,7 @@ describe('UsersService', () => {
   });
 
   it('accepts an invite, creates the user and marks the invite used', async () => {
-    const { service, prisma, audit } = makeService();
+    const { service, prisma, audit, central } = makeService();
     const inviteRow = {
       id: 'invite-1',
       email: 'invited@ecomate.test',
@@ -735,9 +591,8 @@ describe('UsersService', () => {
     const created = prisma.platformUser.create.mock.calls[0][0].data;
     expect(created.email).toBe('invited@ecomate.test');
     expect(created.role).toBe('BILLING');
-    expect(
-      await bcrypt.compare('a-very-long-password', created.passwordHash),
-    ).toBe(true);
+    expect(central.createCentralUser).toHaveBeenCalledWith(expect.objectContaining({ email: 'invited@ecomate.test', password: 'a-very-long-password' }));
+    expect(created).not.toHaveProperty('passwordHash');
     expect(prisma.platformUserInvite.update).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({ usedAt: expect.any(Date) }),

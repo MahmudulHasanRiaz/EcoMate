@@ -1,16 +1,26 @@
-import { BadRequestException, HttpException, Injectable, Optional, UnauthorizedException } from '@nestjs/common';
-import { JwtService } from '@nestjs/jwt';
-import { createHash, randomUUID } from 'crypto';
-import * as bcrypt from 'bcryptjs';
+import {
+  BadRequestException,
+  Injectable,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { AuditService } from '../common/audit.service';
-import { InjectPlatformDatabase, PlatformDatabaseService, mintOperatorContext, mintSystemContext, type PlatformPurpose, type PlatformRole } from '../database';
-
-import { AUTH_READ_PURPOSE, platformMeRow, type AuthActor } from './auth.reads.drizzle';
-import { AUTH_WRITE_PURPOSE, updatePlatformUserAvatar } from './auth.writes.drizzle';
-import { AUTH_CREDENTIAL_READ_PURPOSE, AUTH_LOGIN_JOB, AUTH_LOGIN_WRITE_PURPOSE, AUTH_PASSWORD_WRITE_PURPOSE, AUTH_LOGOUT_CENTRAL_JOB, AUTH_LOGOUT_JOB, AUTH_REFRESH_JOB, AUTH_SESSION_WRITE_PURPOSE, SessionNoopError, SessionRotateLostError, changePasswordRow, credentialByEmail, credentialById, logoutTokenRow, ownCredentialById, recordFailedLoginRow, recordLoginSuccessRow, revokeSessionFamilyRow, revokeUserSessionsRow, rotateSessionRow, sessionByTokenHash, type CredentialRow, type RefreshTokenInsert } from './auth.secret.drizzle';
+import {
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+  mintOperatorContext,
+  type PlatformRole,
+} from '../database';
+import {
+  AUTH_READ_PURPOSE,
+  platformMeRow,
+  type AuthActor,
+} from './auth.reads.drizzle';
+import {
+  AUTH_WRITE_PURPOSE,
+  updatePlatformUserAvatar,
+} from './auth.writes.drizzle';
 import { CentralAuthClient } from './central-auth.client';
 import { ChangePasswordDto } from './dto/change-password.dto';
-import { LoginDto } from './dto/login.dto';
 
 export interface PlatformSessionUser {
   id: string;
@@ -21,76 +31,24 @@ export interface PlatformSessionUser {
   avatarKey: string | null;
 }
 
-export interface LoginMeta {
-  ip?: string | null;
-  userAgent?: string | null;
-}
-
-/** Authenticated operator identity for dual-path context minting. */
+/** Authenticated operator identity for context minting. */
 export type { AuthActor };
 
-export interface SessionTokens {
-  accessToken: string;
-  refreshToken: string;
-  expiresIn: number;
-  user: PlatformSessionUser;
-}
-
-export interface MfaChallenge {
-  mfaRequired: true;
-  /** Short-lived token authorising the second step / MFA setup only. */
-  mfaToken: string;
-  /** True when the account must enroll before it can log in (SUPERADMIN). */
-  mfaSetupRequired: boolean;
-}
-
-export type LoginResult = SessionTokens | MfaChallenge;
-
-/** Consecutive failures before the account locks. */
-export const LOGIN_LOCKOUT_THRESHOLD = 5;
-/** Longest lockout, in minutes (progressive doubling caps here). */
-export const LOGIN_LOCKOUT_MAX_MINUTES = 240;
-/** Grace window in which replaying a just-rotated refresh token is a plain
- * 401 (covers the console's concurrent-refresh race) instead of a family
- * revoke. */
-export const REFRESH_REUSE_GRACE_MS = 30_000;
-/** User-Agent strings are capped at this length when stored on a token. */
-export const SESSION_USER_AGENT_MAX_LENGTH = 512;
-
-/** Precomputed bcrypt hash used for unknown emails, so a login attempt
- * against a nonexistent account costs the same time as a real password
- * check (no user-enumeration oracle). */
-const DUMMY_PASSWORD_HASH =
-  '$2b$12$y1hnfdAEzVI/TZ1Bvzp9LuKYDsScmJ.jSyYFzqr3qobbeStpvDwkW';
-
-/** Progressive lockout: 5 failures -> 5 min, doubling per failure, capped. */
-export function lockoutMinutesFor(failedCount: number): number {
-  if (failedCount < LOGIN_LOCKOUT_THRESHOLD) return 0;
-  return Math.min(
-    5 * 2 ** (failedCount - LOGIN_LOCKOUT_THRESHOLD),
-    LOGIN_LOCKOUT_MAX_MINUTES,
-  );
-}
-
+/**
+ * Better Auth only: identity, password, MFA and sessions live in the
+ * central auth service. This service is the console-facing shim for
+ * the operator profile row (`/auth/me`, avatar) plus change-password
+ * and logout forwarding to Better Auth. There is no local password,
+ * JWT, refresh token or TOTP state to keep in sync.
+ */
 @Injectable()
 export class AuthService {
   constructor(
-    
-    private readonly jwt: JwtService,
     private readonly audit: AuditService,
-    private readonly centralAuth?: CentralAuthClient,
-    // Platform P5-D dual-path (flag OFF = Prisma byte-identical).
-    // Optional for direct-construction specs; Nest injects via
-    // AuthModule's PlatformDatabaseModule + ClosureFlagsModule.
-    
+    private readonly centralAuth: CentralAuthClient,
     @InjectPlatformDatabase()
-    private readonly platformDb?: PlatformDatabaseService,
-    
+    private readonly platformDb: PlatformDatabaseService,
   ) {}
-
-  
-
-  
 
   private readCtx(actor: AuthActor | undefined) {
     if (!actor?.id || !actor?.role) {
@@ -118,613 +76,22 @@ export class AuthService {
     });
   }
 
-  // --- P12-A secret dual-path (auth.login / auth.session /
-  // auth.password closures, flag OFF = Prisma byte-identical).
-  // Strict per-class purposes; see auth.secret.drizzle.ts. The
-  // closures/purposes are unregistered until coordinator
-  // integration: isEnabled fails to Prisma in production (throws
-  // in dev/test) and minting throws fail-closed, so these legs
-  // cannot run before registration.
-  
-
-  private systemCtx(
-    job: string,
-    purpose: PlatformPurpose,
-    operationClass: 'read' | 'write',
-  ) {
-    return mintSystemContext({ job, purpose, operationClass });
-  }
-
-  private passwordCtx(
-    actor: AuthActor | null,
-    operationClass: 'read' | 'write',
-  ) {
-    if (!actor?.id || !actor?.role) {
-      throw new BadRequestException('Operator identity is required');
-    }
-    return mintOperatorContext({
-      operatorId: actor.id,
-      role: actor.role as PlatformRole,
-      purpose: AUTH_PASSWORD_WRITE_PURPOSE,
-      operationClass,
-    });
-  }
-
-  /** SQL-path eligibility for self password change: flag on and
-   *  the guard-authenticated actor is the account itself. */
-  private passwordActor(
-    userId: string,
-    actor?: AuthActor,
-  ): AuthActor | null {
-    
-    if (!actor?.id || !actor?.role || actor.id !== userId) return null;
-    return actor;
-  }
-
   /**
-   * The central client is optional in the constructor so unit specs can
-   * construct the service without it; every central-mode method throws
-   * a clear error when it is absent (the Nest module always provides
-   * it — see AuthModule).
+   * Change password via Better Auth (revokes other sessions there).
+   * A BA failure (wrong current password → 401) changes nothing.
    */
-  private requireCentral(): CentralAuthClient {
-    if (!this.centralAuth) {
-      throw new Error(
-        'Central auth client is not configured (CONSOLE_AUTH_MODE=central-ba needs it)',
-      );
-    }
-    return this.centralAuth;
-  }
-
-  private accessSecret(): string {
-    const secret = process.env.PLATFORM_JWT_SECRET;
-    if (!secret) throw new Error('PLATFORM_JWT_SECRET is not set');
-    return secret;
-  }
-
-  private refreshSecret(): string {
-    const secret = process.env.PLATFORM_JWT_REFRESH_SECRET;
-    if (!secret) throw new Error('PLATFORM_JWT_REFRESH_SECRET is not set');
-    return secret;
-  }
-
-  private accessTtlSeconds(): number {
-    return Number(process.env.PLATFORM_JWT_EXPIRES_IN_SECONDS ?? 900);
-  }
-
-  private refreshTtlSeconds(): number {
-    return Number(process.env.PLATFORM_JWT_REFRESH_EXPIRES_IN_SECONDS ?? 604800);
-  }
-
-  private mfaTokenTtlSeconds(): number {
-    return Number(process.env.PLATFORM_MFA_TOKEN_TTL_SECONDS ?? 300);
-  }
-
-  private reuseGraceMs(): number {
-    return Number(
-      process.env.PLATFORM_REFRESH_REUSE_GRACE_MS ?? REFRESH_REUSE_GRACE_MS,
-    );
-  }
-
-  private hashToken(token: string): string {
-    return createHash('sha256').update(token).digest('hex');
-  }
-
-  /**
-   * Sign a token pair and build the refresh-token row to persist.
-   * Signing is local crypto and always happens OUTSIDE any tx; the
-   * caller persists tokenRow (Prisma create or the SQL insert leg)
-   * and only then returns tokens to the client. tokenHash is
-   * bind-only material — never logged or returned.
-   */
-  private async signTokens(
-    user: PlatformSessionUser,
-    familyId?: string,
-    meta: LoginMeta = {},
-  ): Promise<{ tokens: SessionTokens; tokenRow: RefreshTokenInsert }> {
-    const accessToken = await this.jwt.signAsync(
-      { sub: user.id, email: user.email, role: user.role, type: 'platform' },
-      { secret: this.accessSecret(), expiresIn: this.accessTtlSeconds() },
-    );
-
-    const tokenJti = randomUUID();
-    const refreshToken = await this.jwt.signAsync(
-      { sub: user.id, jti: tokenJti, type: 'platform-refresh' },
-      { secret: this.refreshSecret(), expiresIn: this.refreshTtlSeconds() },
-    );
-    const expiresAt = new Date(Date.now() + this.refreshTtlSeconds() * 1000);
-
-    return {
-      tokens: {
-        accessToken,
-        refreshToken,
-        expiresIn: this.accessTtlSeconds(),
-        user: {
-          id: user.id,
-          email: user.email,
-          name: user.name,
-          role: user.role,
-          avatarKey: user.avatarKey,
-        },
-      },
-      tokenRow: {
-        id: randomUUID(),
-        userId: user.id,
-        tokenHash: this.hashToken(refreshToken),
-        // A fresh login starts a family; a refresh keeps the family's id.
-        familyId: familyId ?? randomUUID(),
-        expiresAt,
-        // Session metadata for the per-operator session list (CMS item
-        // 15): device/IP from this request, last-used is now.
-        userAgent:
-          meta.userAgent?.slice(0, SESSION_USER_AGENT_MAX_LENGTH) ?? null,
-        ipAddress: meta.ip ?? null,
-        lastUsedAt: new Date(),
-      },
-    };
-  }
-
-  
-
-  private async issueMfaToken(userId: string): Promise<string> {
-    return this.jwt.signAsync(
-      { sub: userId, jti: randomUUID(), type: 'platform-mfa' },
-      { secret: this.accessSecret(), expiresIn: this.mfaTokenTtlSeconds() },
-    );
-  }
-
-  /** Verify a short-lived MFA token; returns the user id it was minted for. */
-  async verifyMfaToken(mfaToken: string): Promise<string> {
-    let payload: any;
-    try {
-      payload = await this.jwt.verifyAsync(mfaToken, {
-        secret: this.accessSecret(),
-      });
-    } catch {
-      throw new UnauthorizedException('Invalid or expired MFA token');
-    }
-    if (payload?.type !== 'platform-mfa' || !payload.sub) {
-      throw new UnauthorizedException('Invalid MFA token');
-    }
-    return payload.sub as string;
-  }
-
-  /** Throw 423 when the account is inside a lockout window. */
-  assertNotLocked(user: { lockedUntil: Date | null }): void {
-    if (user.lockedUntil && user.lockedUntil > new Date()) {
-      throw new HttpException(
-        'Too many failed login attempts. This account is temporarily locked.',
-        423,
-      );
-    }
-  }
-
-  /**
-   * Record a failed login: bump the consecutive-failure counter and, at or
-   * past the threshold, lock the account for a progressively longer window.
-   * Returns the new counter and lockout (if any) for the audit record.
-   */
-  async recordFailedLogin(
-    user: { id: string; failedLoginCount: number | null },
-    meta: LoginMeta,
-    reason: string,
-  ): Promise<{ failedLoginCount: number; lockedUntil: Date | null }> {
-    // auth.login dual-path (P12-A; also covers the MFA-challenge
-    // caller in mfa.controller — same login class). Atomic
-    // increment + lockout + D1 audit in one tx; the passed-in
-    // counter is ignored on this path (DB is the truth). Audit
-    // actorId=user via the P12-D gated override; ip/userAgent
-    // stay null until mintSystemContext carries them.
-    return this.platformDb!.withPlatform(
-      this.systemCtx(
-        AUTH_LOGIN_JOB,
-        AUTH_LOGIN_WRITE_PURPOSE,
-        'write',
-      ),
-      (tx) =>
-        recordFailedLoginRow(tx, {
-          userId: user.id,
-          now: new Date(),
-          lockoutMinutesFor,
-        }),
-      {
-        audit: (r) => ({
-          actorId: user.id,
-          action: 'auth.login.failed',
-          entity: 'PlatformUser',
-          entityId: user.id,
-          after: {
-            reason,
-            failedLoginCount: r.failedLoginCount,
-            lockedUntil: r.lockedUntil?.toISOString() ?? null,
-          },
-        }),
-      },
-    );
-  }
-
-  
-
-  /**
-   * SQL successful-login whole-op (auth.login.write): sign
-   * outside the tx, then counters + refresh-token insert + D1
-   * audit commit or roll back together.
-   */
-  private async issueTokensSql(
-    user: PlatformSessionUser,
-    meta: LoginMeta,
-  ): Promise<SessionTokens> {
-    const { tokens, tokenRow } = await this.signTokens(
-      user,
-      undefined,
-      meta,
-    );
-    await this.platformDb!.withPlatform(
-      this.systemCtx(AUTH_LOGIN_JOB, AUTH_LOGIN_WRITE_PURPOSE, 'write'),
-      (tx) =>
-        recordLoginSuccessRow(tx, {
-          userId: user.id,
-          now: new Date(),
-          token: tokenRow,
-        }),
-      {
-        audit: {
-          actorId: user.id,
-          action: 'auth.login.success',
-          entity: 'PlatformUser',
-          entityId: user.id,
-        },
-      },
-    );
-    return tokens;
-  }
-
-  private sessionUserOf(user: CredentialRow): PlatformSessionUser {
-    return {
-      id: user.id,
-      email: user.email,
-      name: user.name,
-      role: user.role,
-      avatarKey: user.avatarKey,
-    };
-  }
-
-  /** SQL login (auth.credential.read + auth.login.write). Mirrors
-   *  the Prisma login below exactly: dummy-hash timing, lockout
-   *  423 before compare, MFA challenge without counter reset. */
-  private async loginSql(
-    dto: LoginDto,
-    meta: LoginMeta,
-  ): Promise<LoginResult> {
-    const email = dto.email.trim().toLowerCase();
-    const user = await this.platformDb!.withPlatform(
-      this.systemCtx(
-        AUTH_LOGIN_JOB,
-        AUTH_CREDENTIAL_READ_PURPOSE,
-        'read',
-      ),
-      (tx) => credentialByEmail(tx, email),
-    );
-    if (!user || user.status !== 'ACTIVE') {
-      await bcrypt.compare(dto.password, DUMMY_PASSWORD_HASH);
-      // Audit-only write tx (D1 fail-closed vs Prisma's
-      // fail-open post-hoc record; actorId override keeps
-      // PLATFORM/user parity when the account exists).
-      await this.platformDb!.withPlatform(
-        this.systemCtx(
-          AUTH_LOGIN_JOB,
-          AUTH_LOGIN_WRITE_PURPOSE,
-          'write',
-        ),
-        async () => ({ recorded: true }),
-        {
-          audit: {
-            ...(user ? { actorId: user.id } : {}),
-            action: 'auth.login.failed',
-            entity: 'PlatformUser',
-            entityId: user?.id ?? null,
-            after: { reason: user ? 'disabled' : 'unknown', email },
-          },
-        },
-      );
-      throw new UnauthorizedException('Invalid platform credentials');
-    }
-
-    this.assertNotLocked(user);
-
-    const valid = await bcrypt.compare(
-      dto.password,
-      user.passwordHash as string,
-    );
-    if (!valid) {
-      await this.recordFailedLogin(user, meta, 'bad_password');
-      throw new UnauthorizedException('Invalid platform credentials');
-    }
-
-    if (user.mfaEnabled) {
-      return {
-        mfaRequired: true,
-        mfaToken: await this.issueMfaToken(user.id),
-        mfaSetupRequired: false,
-      };
-    }
-    if (user.role === 'SUPERADMIN') {
-      return {
-        mfaRequired: true,
-        mfaToken: await this.issueMfaToken(user.id),
-        mfaSetupRequired: true,
-      };
-    }
-
-    return this.issueTokensSql(this.sessionUserOf(user), meta);
-  }
-
-  async login(dto: LoginDto, meta: LoginMeta = {}): Promise<LoginResult> {
-    return this.loginSql(dto, meta);
-  }
-
-  /**
-   * Finish a login after the MFA second step (code verified, or setup just
-   * completed): resets the failure counter, audits success, issues tokens.
-   */
-  async completeMfaLogin(
-    userId: string,
-    meta: LoginMeta = {},
-  ): Promise<SessionTokens> {
-    // auth.login dual-path: credential read WITHOUT passwordHash
-    // (MFA already proven), then the success whole-op.
-    const user = await this.platformDb!.withPlatform(
-      this.systemCtx(
-        AUTH_LOGIN_JOB,
-        AUTH_CREDENTIAL_READ_PURPOSE,
-        'read',
-      ),
-      (tx) => credentialById(tx, userId, false),
-    );
-    if (!user || user.status !== 'ACTIVE') {
-      throw new UnauthorizedException('Platform account is not active');
-    }
-    this.assertNotLocked(user);
-    return this.issueTokensSql(this.sessionUserOf(user), meta);
-  }
-
-  /**
-   * SQL refresh (auth.session.write). Read leg: tokenHash WHERE
-   * bind only, never selected. Reuse/grace semantics identical
-   * to Prisma; rotation is exactly-once (conditional revoke +
-   * insert + D1 audit in one tx) — a concurrent loser gets the
-   * same 401 as an invalid token, with no second session and no
-   * audit row. Signing happens outside the tx.
-   */
-  private async refreshSql(
-    subjectId: string,
-    refreshToken: string,
-    meta: LoginMeta,
-  ) {
-    const row = await this.platformDb!.withPlatform(
-      this.systemCtx(
-        AUTH_REFRESH_JOB,
-        AUTH_SESSION_WRITE_PURPOSE,
-        'read',
-      ),
-      (tx) => sessionByTokenHash(tx, this.hashToken(refreshToken)),
-    );
-    if (!row || row.expiresAt < new Date() || row.userId !== subjectId) {
-      throw new UnauthorizedException('Refresh token is no longer valid');
-    }
-    if (row.revokedAt) {
-      const ageMs = Date.now() - row.revokedAt.getTime();
-      if (ageMs > this.reuseGraceMs()) {
-        await this.platformDb!.withPlatform(
-          this.systemCtx(
-            AUTH_REFRESH_JOB,
-            AUTH_SESSION_WRITE_PURPOSE,
-            'write',
-          ),
-          (tx) =>
-            revokeSessionFamilyRow(tx, {
-              familyId: row.familyId,
-              now: new Date(),
-            }),
-          {
-            audit: (r) => ({
-              actorId: row.userId,
-              action: 'auth.refresh.reuse',
-              entity: 'PlatformRefreshToken',
-              entityId: row.tokenId,
-              after: {
-                familyId: row.familyId,
-                sessionsRevoked: true,
-                revokedCount: r.revokedCount,
-              },
-            }),
-          },
-        );
-      }
-      throw new UnauthorizedException('Refresh token is no longer valid');
-    }
-
-    if (row.user.status !== 'ACTIVE') {
-      throw new UnauthorizedException('Platform account is not active');
-    }
-
-    const { tokens, tokenRow } = await this.signTokens(
-      {
-        id: row.user.id,
-        email: row.user.email,
-        name: row.user.name,
-        role: row.user.role,
-        avatarKey: row.user.avatarKey,
-      },
-      row.familyId,
-      {
-        ip: meta.ip ?? row.ipAddress ?? undefined,
-        userAgent: meta.userAgent ?? row.userAgent ?? undefined,
-      },
-    );
-    try {
-      await this.platformDb!.withPlatform(
-        this.systemCtx(
-          AUTH_REFRESH_JOB,
-          AUTH_SESSION_WRITE_PURPOSE,
-          'write',
-        ),
-        (tx) =>
-          rotateSessionRow(tx, {
-            tokenId: row.tokenId,
-            userId: row.userId,
-            now: new Date(),
-            token: tokenRow,
-          }),
-        {
-          audit: (r) => ({
-            actorId: row.userId,
-            action: 'auth.refresh',
-            entity: 'PlatformRefreshToken',
-            entityId: row.tokenId,
-            after: { familyId: r.familyId, rotatedCount: r.rotatedCount },
-          }),
-        },
-      );
-    } catch (err) {
-      if (err instanceof SessionRotateLostError) {
-        throw new UnauthorizedException(
-          'Refresh token is no longer valid',
-        );
-      }
-      throw err;
-    }
-    return tokens;
-  }
-
-  async refresh(refreshToken: string, meta: LoginMeta = {}) {
-    let payload: any;
-    try {
-      payload = await this.jwt.verifyAsync(refreshToken, {
-        secret: this.refreshSecret(),
-      });
-    } catch {
-      throw new UnauthorizedException('Invalid or expired refresh token');
-    }
-
-    if (payload?.type !== 'platform-refresh' || !payload.sub) {
-      throw new UnauthorizedException('Invalid refresh token');
-    }
-
-    return this.refreshSql(payload.sub as string, refreshToken, meta);
-  }
-
-  async logout(refreshToken: string) {
-    // auth.session dual-path: tokenHash WHERE bind only; no-op
-    // sentinel = no audit row (Prisma parity), a real revoke
-    // audits in-tx (D1 audit gain).
-    try {
-      await this.platformDb!.withPlatform(
-        this.systemCtx(
-          AUTH_LOGOUT_JOB,
-          AUTH_SESSION_WRITE_PURPOSE,
-          'write',
-        ),
-        (tx) =>
-          logoutTokenRow(tx, {
-            tokenHash: this.hashToken(refreshToken),
-            now: new Date(),
-          }),
-        {
-          audit: (r) => ({
-            actorId: r.userId,
-            action: 'auth.logout',
-            entity: 'PlatformRefreshToken',
-            entityId: r.tokenId,
-            after: { familyId: r.familyId, sessionsRevoked: 1 },
-          }),
-        },
-      );
-    } catch (err) {
-      if (!(err instanceof SessionNoopError)) throw err;
-    }
-    return { success: true };
-  }
-
   async changePassword(
-    userId: string,
-    dto: ChangePasswordDto,
-    actor?: AuthActor,
-  ) {
-    // auth.password dual-path (operator=self; no actor or actor
-    // mismatch = Prisma below). Credential read under
-    // auth.password.write (read class), bcrypt app-side, then
-    // hash + session revoke + D1 audit in one tx.
-    const self = this.passwordActor(userId, actor);
-    const user = await this.platformDb!.withPlatform(
-      this.passwordCtx(self, 'read'),
-      (tx) => ownCredentialById(tx, userId, true),
-    );
-    if (!user || user.status !== 'ACTIVE') {
-      throw new UnauthorizedException('Platform account is not active');
-    }
-    const valid = await bcrypt.compare(
-      dto.currentPassword,
-      user.passwordHash as string,
-    );
-    if (!valid) {
-      throw new UnauthorizedException('Current password is incorrect');
-    }
-    if (dto.newPassword === dto.currentPassword) {
-      throw new BadRequestException(
-        'New password must be different from the current password',
-      );
-    }
-    const newPasswordHash = await bcrypt.hash(dto.newPassword, 12);
-    await this.platformDb!.withPlatform(
-      this.passwordCtx(self, 'write'),
-      (tx) =>
-        changePasswordRow(tx, {
-          userId,
-          newPasswordHash,
-          now: new Date(),
-        }),
-      {
-        audit: (r) => ({
-          action: 'auth.password.change',
-          entity: 'PlatformUser',
-          entityId: userId,
-          after: {
-            sessionsRevoked: true,
-            revokedCount: r.revokedCount,
-          },
-        }),
-      },
-    );
-    return { success: true };
-  }
-
-  /**
-   * Central-ba mode change-password: BA `changePassword` first (with
-   * revoke-other-sessions), then the local bcrypt update + local
-   * refresh-token revoke in the same step, so a rollback to custom-jwt
-   * still sees the new password. A BA failure (wrong current password
-   * → 401) leaves the local row untouched. Audits the same action as
-   * the legacy path.
-   */
-  async changePasswordCentral(
     userId: string,
     dto: ChangePasswordDto,
     cookie: string | undefined,
     host: string | undefined,
     actor?: AuthActor,
   ) {
-    // auth.password dual-path for the LOCAL legs only: status
-    // pre-read (no hash selected — BA verifies the current
-    // password) and, after BA succeeds, the local dual-write.
-    // Central-first ordering preserved; BA failure still leaves
-    // the local row untouched.
-    const self = this.passwordActor(userId, actor);
-    const user = (await this.platformDb!.withPlatform(
-          this.passwordCtx(self, 'read'),
-          (tx) => ownCredentialById(tx, userId, false),
-        ));
-    if (!user || user.status !== 'ACTIVE') {
+    const row = await this.platformDb.withPlatform(
+      this.readCtx(actor),
+      (tx) => platformMeRow(tx, userId),
+    );
+    if (row.status !== 'ACTIVE') {
       throw new UnauthorizedException('Platform account is not active');
     }
     if (dto.newPassword === dto.currentPassword) {
@@ -732,101 +99,49 @@ export class AuthService {
         'New password must be different from the current password',
       );
     }
-
-    await this.requireCentral().changeCentralPassword(
+    await this.centralAuth.changeCentralPassword(
       cookie,
       host,
       dto.currentPassword,
       dto.newPassword,
     );
-
-    const newPasswordHash = await bcrypt.hash(dto.newPassword, 12);
-    await this.platformDb!.withPlatform(
-      this.passwordCtx(self, 'write'),
-      (tx) =>
-        changePasswordRow(tx, {
-          userId,
-          newPasswordHash,
-          now: new Date(),
-        }),
-      {
-        audit: (r) => ({
-          action: 'auth.password.change',
-          entity: 'PlatformUser',
-          entityId: userId,
-          after: {
-            sessionsRevoked: true,
-            revokedCount: r.revokedCount,
-          },
-        }),
-      },
-    );
+    await this.audit.record({
+      actorId: userId,
+      action: 'auth.password.change',
+      entity: 'PlatformUser',
+      entityId: userId,
+      after: { sessionsRevoked: true },
+    });
     return { success: true };
   }
 
   /**
-   * Central-ba mode logout shim (scripts + the legacy branch): signs
-   * the BA session out via the forwarded cookies and revokes any local
-   * refresh tokens for the same user. Best-effort on the BA side — an
-   * auth-service outage still revokes the local tokens and reports
-   * success (the console's own logout path in central mode is BA
-   * `signOut` from the browser, not this shim). No cookie → nothing to
-   * revoke, still `{ success: true }` (idempotent, like the legacy
-   * path).
+   * Logout shim for scripts: signs the BA session out via the
+   * forwarded cookies. Best-effort — an auth-service outage still
+   * reports success (the console's own logout is BA `signOut` from
+   * the browser). No cookie → nothing to revoke, still success.
    */
-  async logoutCentral(cookie: string | undefined, host: string | undefined) {
-    const central = this.requireCentral();
+  async logout(cookie: string | undefined, host: string | undefined) {
     let userId: string | undefined;
     try {
-      const session = await central.getSession(cookie, host);
+      const session = await this.centralAuth.getSession(cookie, host);
       userId = session?.user?.id;
       if (userId) {
-        await central.signOutCentral(cookie, host);
+        await this.centralAuth.signOutCentral(cookie, host);
       }
     } catch (err) {
-      // Outage: the BA session cannot be revoked right now; the local
-      // tokens below are still revoked, and the caller reports success.
-      // Logged (not swallowed silently) so an operator can see it.
       // eslint-disable-next-line no-console
       console.warn(
-        `[auth] central logout: BA sign-out failed (${err instanceof Error ? err.message : String(err)}); local tokens still revoked`,
+        `[auth] logout: BA sign-out failed (${err instanceof Error ? err.message : String(err)})`,
       );
     }
     if (userId) {
-      // auth.session dual-path for the local revoke leg (BA
-      // sign-out above stays external, best-effort as before).
-      // Zero live sessions = sentinel rollback, no audit row.
-      const localUserId = userId;
-      try {
-        await this.platformDb!.withPlatform(
-          this.systemCtx(
-            AUTH_LOGOUT_CENTRAL_JOB,
-            AUTH_SESSION_WRITE_PURPOSE,
-            'write',
-          ),
-          async (tx) => {
-            const result = await revokeUserSessionsRow(tx, {
-              userId: localUserId,
-              now: new Date(),
-            });
-            if (result.revokedCount === 0) {
-              throw new SessionNoopError();
-            }
-            return result;
-          },
-          {
-            audit: (r) => ({
-              actorId: localUserId,
-              action: 'auth.logout',
-              entity: 'PlatformUser',
-              entityId: localUserId,
-              after: { sessionsRevoked: r.revokedCount },
-            }),
-          },
-        );
-      } catch (err) {
-        if (!(err instanceof SessionNoopError)) throw err;
-      }
+      await this.audit.record({
+        actorId: userId,
+        action: 'auth.logout',
+        entity: 'PlatformUser',
+        entityId: userId,
+      });
     }
     return { success: true };
   }
@@ -836,20 +151,16 @@ export class AuthService {
     twoFactorEnabled?: boolean,
     actor?: AuthActor,
   ) {
-    // auth.reads dual-path (P10-C; flag OFF or no actor = Prisma
-    // byte-identical below). Safe columns only; MFA presence, never
-    // secret material. Central-ba twoFactorEnabled override applies
-    // to both paths identically.
-    const row = await this.platformDb!.withPlatform(
+    const row = await this.platformDb.withPlatform(
       this.readCtx(actor),
       (tx) => platformMeRow(tx, userId),
     );
     return {
       ...row,
-      mfaEnabled:
-        twoFactorEnabled !== undefined
-          ? twoFactorEnabled
-          : row.mfaEnabled,
+      // MFA state is Better Auth's; the guard stashes it on the
+      // request and the controller passes it through. Without it
+      // (direct callers) report false rather than a stale local flag.
+      mfaEnabled: twoFactorEnabled === true,
     };
   }
 
@@ -866,11 +177,8 @@ export class AuthService {
     dto: { avatarAssetId?: string | null },
     actor?: AuthActor,
   ) {
-    // auth.writes dual-path (flag OFF = Prisma byte-identical
-    // below). The omitted-avatarAssetId no-op stays on the Prisma
-    // me() read: no write, so no D1 audit descriptor.
-    if ((dto.avatarAssetId !== undefined)) {
-      const result = await this.platformDb!.withPlatform(
+    if (dto.avatarAssetId !== undefined) {
+      const result = await this.platformDb.withPlatform(
         this.writeCtx(actor),
         (tx) =>
           updatePlatformUserAvatar(tx, {

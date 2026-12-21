@@ -166,11 +166,9 @@ token for an NXDOMAIN host.
   `TENANT_APP_DB_PASSWORD` (no default — stack fails closed without it;
   must be URL-safe).
 - **Auth/secrets:** `JWT_SECRET`, `JWT_REFRESH_SECRET`,
-  `BETTER_AUTH_SECRET`, `PLATFORM_JWT_SECRET`,
-  `PLATFORM_JWT_REFRESH_SECRET`, `INTERNAL_SERVICE_SECRET`,
+  `BETTER_AUTH_SECRET`, `INTERNAL_SERVICE_SECRET`,
   `INTERNAL_SHARED_SECRET`, `APP_ENCRYPTION_KEY` (64 hex; encrypts stored
   SMTP passwords + TOTP secrets), `REVALIDATION_SECRET`, `TLS_ASK_TOKEN`,
-  `TENANT_AUTH_MODE`, `CONSOLE_AUTH_MODE`.
 - **Bootstrap/admin:** `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `SEED_DUMMY_DATA`,
   `RUN_PLATFORM_SEED` (first deploy only, then `false`),
   `PLATFORM_ADMIN_EMAIL`, `PLATFORM_ADMIN_PASSWORD`, `PLATFORM_ADMIN_NAME`.
@@ -449,12 +447,9 @@ Build rules:
 
 ## 7. Rollback
 
-- **Feature/auth flags first** (fastest, no redeploy of code):
-  `TENANT_AUTH_MODE` flips tenant auth between `legacy-jwt` and
-  `central-ba` (global — flips all staging tenants at once; canary =
-  verification order, rollback = flip back; rehearsed and proven
-  2026-11-28). `CONSOLE_AUTH_MODE` likewise for the console. Flag flips
-  take effect via stack env + redeploy of the affected service.
+- **Auth:** Better Auth only — there is no legacy auth-mode flag
+  to flip back to. Auth rollback is a code/image rollback (below),
+  and the legacy platform-auth DB drop is forward-only.
 - **Code rollback:** fastest is the per-service tag vars — re-run
   `scripts/portainer-deploy.mjs --set <service>=<previous-sha>` for
   the affected services (the deploy log prints the previous values;

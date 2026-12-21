@@ -373,11 +373,6 @@ function assertOperationClass(
     // read never opens a read-write tx, a secret write never runs
     // as an unaudited read.
     'auth.identity.read': ['read'],
-    'auth.credential.read': ['read'],
-    'auth.login.write': ['write'],
-    'auth.session.write': ['read', 'write'],
-    'auth.password.write': ['read', 'write'],
-    'auth.mfa.secret.write': ['read', 'write'],
     'users.password.write': ['read', 'write'],
     'users.mfa.write': ['read', 'write'],
     'users.create.write': ['read', 'write'],
@@ -391,7 +386,6 @@ function assertOperationClass(
     'domains.secret.read': ['read'],
     'domains.secret.write': ['read', 'write'],
     'console-inbox.write': ['write'],
-    'auth.mfa.challenge.read': ['read'],
     'tenants.public-read': ['read'],
     'audit.write': ['write'],
   };

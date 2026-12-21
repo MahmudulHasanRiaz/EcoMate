@@ -535,7 +535,7 @@ export class CentralAuthClient {
 
   /**
    * Reset a central user's MFA (BA-side equivalent of
-   * `MfaService.clearMfa`): clears the twoFactor row + sets
+   * clears the twoFactor row + sets
    * `twoFactorEnabled = false`. 404 → the central user is already gone
    * (tolerated — the caller still clears the local MFA state).
    */

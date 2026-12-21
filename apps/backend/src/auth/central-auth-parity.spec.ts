@@ -2,7 +2,7 @@ import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
 import { DATABASE_SERVICE } from '../database/database.module';
 installTenantContext();
 // Identity collapse (2026-12-07) — parity: the legacy flows are DELETED
-// (they answered 410 Gone in central-ba mode since Phase 3), the central
+// (they answered 410 Gone in Better Auth mode since Phase 3), the central
 // branches work, and the assertNotImpersonated gates fire for
 // BA-mapped impersonated users.
 //

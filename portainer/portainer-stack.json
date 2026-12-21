@@ -105,36 +105,6 @@
     },
     {
       "default": "",
-      "label": "\u2b50 Platform JWT secret (strong random string; openssl rand -hex 64)",
-      "name": "PLATFORM_JWT_SECRET"
-    },
-    {
-      "default": "",
-      "label": "\u2b50 Platform JWT refresh secret (different from PLATFORM_JWT_SECRET)",
-      "name": "PLATFORM_JWT_REFRESH_SECRET"
-    },
-    {
-      "default": "900",
-      "label": "Platform access-token lifetime in seconds",
-      "name": "PLATFORM_JWT_EXPIRES_IN_SECONDS"
-    },
-    {
-      "default": "604800",
-      "label": "Platform refresh-token lifetime in seconds",
-      "name": "PLATFORM_JWT_REFRESH_EXPIRES_IN_SECONDS"
-    },
-    {
-      "default": "300",
-      "label": "MFA second-step token lifetime (seconds)",
-      "name": "PLATFORM_MFA_TOKEN_TTL_SECONDS"
-    },
-    {
-      "default": "30000",
-      "label": "Refresh-token reuse grace window (ms; replay inside it is a plain 401, not a family revoke)",
-      "name": "PLATFORM_REFRESH_REUSE_GRACE_MS"
-    },
-    {
-      "default": "",
       "label": "Redis for the platform rate limiter (empty = redis://redis:6379; falls back to in-memory counters when unreachable)",
       "name": "REDIS_URL"
     },

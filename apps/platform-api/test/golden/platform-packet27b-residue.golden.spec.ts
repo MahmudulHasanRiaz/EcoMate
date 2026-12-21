@@ -5,10 +5,8 @@
  * external-stores forceUnbind delete (external-stores.writes;
  * operator role registration pending — row proven under the
  * existing system identity, service guard keeps Prisma until
- * SUPERADMIN is added to the purpose roles), MFA challenge
- * user read (auth.mfa.secrets; purpose/job registration
- * pending — row proven under auth.mfa.secret.write operator
- * read), public tenant-host lookup + purge due scan
+ * SUPERADMIN is added to the purpose roles), public tenant-host
+ * lookup + purge due scan
  * (tenants.reads; public purpose/job registration pending —
  * rows proven under tenants.read operator). All flags OFF in
  * production config; no new closure.
@@ -24,7 +22,6 @@ import {
 import { bootGoldenDb } from './embedded-pg';
 import { upsertSecretSetting } from '../../src/settings/settings.drizzle';
 import { deleteBindingRow } from '../../src/external-stores/external-stores.drizzle';
-import { mfaChallengeUserRow } from '../../src/auth/mfa.secrets.drizzle';
 import {
   publicTenantHostRow,
   purgeDueTenantsRow,
@@ -48,10 +45,7 @@ CREATE TYPE "TenantDomainStatus" AS ENUM ('PENDING','VERIFIED','FAILED','ACTIVE'
 CREATE TABLE "PlatformUser" (
   id TEXT PRIMARY KEY, email TEXT NOT NULL,
   role "PlatformRole" NOT NULL DEFAULT 'SUPERADMIN',
-  status "PlatformUserStatus" NOT NULL DEFAULT 'ACTIVE',
-  "passwordHash" TEXT, "mfaSecret" TEXT, "mfaPendingSecret" TEXT,
-  "mfaEnabledAt" TIMESTAMP(3), "mfaRecoveryCodes" TEXT[] NOT NULL DEFAULT '{}',
-  "failedLoginCount" INTEGER, "lockedUntil" TIMESTAMP(3)
+  status "PlatformUserStatus" NOT NULL DEFAULT 'ACTIVE'
 );
 CREATE TABLE "Tenant" (
   id TEXT PRIMARY KEY, slug TEXT NOT NULL, name TEXT NOT NULL,
@@ -105,12 +99,8 @@ beforeAll(async () => {
   await owner.query("SET TIME ZONE 'UTC'");
   await owner.query(SCHEMA_SQL);
   await owner.query(
-    `INSERT INTO "PlatformUser"
-       (id,email,"passwordHash","mfaSecret","mfaPendingSecret","mfaEnabledAt",
-        "mfaRecoveryCodes","failedLoginCount","lockedUntil")
-     VALUES ($1,'ops@example.com','HASH-SENTINEL',$2,'PENDING-SENTINEL',$3,
-             ARRAY['rc-hash-1','rc-hash-2'],2,$4)`,
-    [OP, SECRET_SENTINEL, OLD, '2026-12-17T13:00:00.000'],
+    `INSERT INTO "PlatformUser" (id,email) VALUES ($1,'ops@example.com')`,
+    [OP],
   );
   await owner.query(
     `INSERT INTO "Tenant" (id,slug,name,status,"deletedAt") VALUES
@@ -281,33 +271,6 @@ describe('external-stores forceUnbind delete leg', () => {
   });
 });
 
-describe('MFA challenge user read', () => {
-  it('exact consumed columns; password/pending secrets absent', async () => {
-    const user = await db.withPlatform(
-      opCtx('auth.mfa.secret.write', 'read'),
-      (tx: any) => mfaChallengeUserRow(tx, OP),
-    );
-    expect(user.id).toBe(OP);
-    expect(user.role).toBe('SUPERADMIN');
-    expect(user.status).toBe('ACTIVE');
-    expect(user.mfaEnabledAt).toBeInstanceOf(Date);
-    expect(user.lockedUntil).toBeInstanceOf(Date);
-    expect(user.failedLoginCount).toBe(2);
-    expect(user.mfaSecret).toBe(SECRET_SENTINEL);
-    expect(user.mfaRecoveryCodes).toEqual(['rc-hash-1', 'rc-hash-2']);
-    expect(JSON.stringify(user)).not.toContain('HASH-SENTINEL');
-    expect(JSON.stringify(user)).not.toContain('PENDING-SENTINEL');
-  });
-
-  it('missing user is null', async () => {
-    const user = await db.withPlatform(
-      opCtx('auth.mfa.secret.write', 'read'),
-      (tx: any) =>
-        mfaChallengeUserRow(tx, '77777777-7777-4777-8777-777777777777'),
-    );
-    expect(user).toBeNull();
-  });
-});
 
 describe('public tenant host + purge due scan (tenants.reads)', () => {
   it('primary usable domain wins; token never returned', async () => {

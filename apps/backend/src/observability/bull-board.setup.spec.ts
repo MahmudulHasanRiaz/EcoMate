@@ -1,86 +1,5 @@
 import { Queue } from 'bullmq';
-import {
-  BULL_BOARD_BASE_PATH,
-  isSuperadminRequest,
-  registerBullBoard,
-} from './bull-board.setup';
-
-function requestWith(auth?: string) {
-  return { headers: auth ? { authorization: auth } : {} } as any;
-}
-
-describe('isSuperadminRequest (Bull Board guard)', () => {
-  const OLD_ENV = process.env;
-  beforeEach(() => {
-    process.env = { ...OLD_ENV, JWT_SECRET: 'test-secret' };
-  });
-  afterEach(() => {
-    process.env = OLD_ENV;
-  });
-
-  it('rejects requests without a bearer token', async () => {
-    const jwt = { verifyAsync: jest.fn() } as any;
-    await expect(isSuperadminRequest(requestWith(), jwt)).resolves.toBe(
-      false,
-    );
-    await expect(
-      isSuperadminRequest(requestWith('Basic abc'), jwt),
-    ).resolves.toBe(false);
-    expect(jwt.verifyAsync).not.toHaveBeenCalled();
-  });
-
-  it('accepts a valid superadmin token', async () => {
-    const jwt = {
-      verifyAsync: jest.fn().mockResolvedValue({ role: 'superadmin' }),
-    } as any;
-    await expect(
-      isSuperadminRequest(requestWith('Bearer good-token'), jwt),
-    ).resolves.toBe(true);
-    expect(jwt.verifyAsync).toHaveBeenCalledWith('good-token', {
-      secret: 'test-secret',
-    });
-  });
-
-  it('rejects non-superadmin roles', async () => {
-    const jwt = {
-      verifyAsync: jest.fn().mockResolvedValue({ role: 'admin' }),
-    } as any;
-    await expect(
-      isSuperadminRequest(requestWith('Bearer t'), jwt),
-    ).resolves.toBe(false);
-  });
-
-  it('rejects impersonated tokens even with a superadmin role', async () => {
-    const jwt = {
-      verifyAsync: jest
-        .fn()
-        .mockResolvedValue({ role: 'superadmin', imp: true }),
-    } as any;
-    await expect(
-      isSuperadminRequest(requestWith('Bearer t'), jwt),
-    ).resolves.toBe(false);
-  });
-
-  it('rejects invalid/expired tokens', async () => {
-    const jwt = {
-      verifyAsync: jest.fn().mockRejectedValue(new Error('jwt expired')),
-    } as any;
-    await expect(
-      isSuperadminRequest(requestWith('Bearer t'), jwt),
-    ).resolves.toBe(false);
-  });
-
-  it('fails closed when JWT_SECRET is unset', async () => {
-    delete process.env.JWT_SECRET;
-    const jwt = {
-      verifyAsync: jest.fn().mockResolvedValue({ role: 'superadmin' }),
-    } as any;
-    await expect(
-      isSuperadminRequest(requestWith('Bearer t'), jwt),
-    ).resolves.toBe(false);
-    expect(jwt.verifyAsync).not.toHaveBeenCalled();
-  });
-});
+import { BULL_BOARD_BASE_PATH, registerBullBoard } from './bull-board.setup';
 
 describe('registerBullBoard (mounting)', () => {
   const OLD_ENV = process.env;
@@ -114,8 +33,7 @@ describe('registerBullBoard (mounting)', () => {
         if (typeof token === 'string' && token.startsWith('BullQueue_')) {
           return fakeQueue;
         }
-        // JwtService (a class token)
-        return { verifyAsync: jest.fn() };
+        return { getSession: jest.fn(), getOrganizationMember: jest.fn(), resolveByHost: jest.fn() };
       }),
       getHttpAdapter: () => ({ getInstance: () => ({ register: outerRegister }) }),
     } as any;

@@ -11,7 +11,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { CurrentPlatformUser } from '../auth/current-platform-user.decorator';
-import { ConsoleAuthModeGuard } from '../auth/console-auth-mode.guard';
+import { CentralSessionAuthGuard } from '../auth/central-session-auth.guard';
 import { READ_ROLES, Roles } from '../auth/roles.decorator';
 import { RolesGuard } from '../auth/roles.guard';
 import { MoveTenantMediaDto } from './dto/move-tenant-media.dto';
@@ -33,7 +33,7 @@ import { TenantMediaService } from './tenant-media.service';
  * instead of <img>-ing a public URL.
  */
 @Controller('media/tenants')
-@UseGuards(ConsoleAuthModeGuard, RolesGuard)
+@UseGuards(CentralSessionAuthGuard, RolesGuard)
 export class TenantMediaController {
   constructor(private readonly tenantMedia: TenantMediaService) {}
 

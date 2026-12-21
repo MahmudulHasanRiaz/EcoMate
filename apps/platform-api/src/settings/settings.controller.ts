@@ -10,7 +10,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { CurrentPlatformUser } from '../auth/current-platform-user.decorator';
-import { ConsoleAuthModeGuard } from '../auth/console-auth-mode.guard';
+import { CentralSessionAuthGuard } from '../auth/central-session-auth.guard';
 import { READ_ROLES, Roles } from '../auth/roles.decorator';
 import { RolesGuard } from '../auth/roles.guard';
 import { AuditService } from '../common/audit.service';
@@ -49,7 +49,7 @@ function maskPhone(to: string): string {
 }
 
 @Controller('settings')
-@UseGuards(ConsoleAuthModeGuard, RolesGuard)
+@UseGuards(CentralSessionAuthGuard, RolesGuard)
 export class SettingsController {
   constructor(
     private readonly settings: SettingsService,

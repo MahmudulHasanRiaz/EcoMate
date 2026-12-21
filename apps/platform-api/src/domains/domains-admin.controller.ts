@@ -10,7 +10,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { CurrentPlatformUser } from '../auth/current-platform-user.decorator';
-import { ConsoleAuthModeGuard } from '../auth/console-auth-mode.guard';
+import { CentralSessionAuthGuard } from '../auth/central-session-auth.guard';
 import { READ_ROLES, Roles } from '../auth/roles.decorator';
 import { RolesGuard } from '../auth/roles.guard';
 import { AuditService } from '../common/audit.service';
@@ -19,7 +19,7 @@ import { DomainsService } from './domains.service';
 import { UpdateDomainConfigDto } from './dto/update-domain-config.dto';
 
 @Controller('domains')
-@UseGuards(ConsoleAuthModeGuard, RolesGuard)
+@UseGuards(CentralSessionAuthGuard, RolesGuard)
 export class DomainsAdminController {
   constructor(
     private readonly domainConfig: DomainConfigService,

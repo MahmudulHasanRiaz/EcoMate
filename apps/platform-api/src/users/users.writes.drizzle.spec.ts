@@ -1,6 +1,5 @@
 import type { PlatformTx } from '../database';
 import {
-  revokePlatformSessionFamily,
   revokePlatformUserInvite,
   updatePlatformUser,
 } from './users.writes.drizzle';
@@ -144,46 +143,3 @@ describe('users.writes revokePlatformUserInvite', () => {
   });
 });
 
-describe('users.writes revokePlatformSessionFamily (P10-C)', () => {
-  it('revokes live family rows, returns count, never tokenHash', async () => {
-    const { tx, calls } = fakeTx([
-      [{ id: 'u-1' }],
-      [{ id: 'tok-2' }],
-      [{ id: 'tok-2' }, { id: 'tok-3' }],
-    ]);
-    const result = await revokePlatformSessionFamily(tx, {
-      userId: 'u-1',
-      familyId: 'family-a',
-    });
-    expect(result).toEqual({ revokedCount: 2 });
-    expect(calls[2].text).toContain('"revokedAt" IS NULL');
-    expect(calls[2].params.slice(0, 2)).toEqual(['u-1', 'family-a']);
-    for (const call of calls) {
-      expect(call.text).not.toMatch(
-        /tokenHash|passwordHash|mfaSecret|mfaPendingSecret|mfaRecoveryCodes/,
-      );
-    }
-  });
-
-  it('already-revoked family = count 0 (idempotent)', async () => {
-    const { tx } = fakeTx([[{ id: 'u-1' }], [{ id: 'tok-1' }], []]);
-    await expect(
-      revokePlatformSessionFamily(tx, { userId: 'u-1', familyId: 'f' }),
-    ).resolves.toEqual({ revokedCount: 0 });
-  });
-
-  it('404s unknown user then unknown family, in order', async () => {
-    await expect(
-      revokePlatformSessionFamily(fakeTx([[]]).tx, {
-        userId: 'nope',
-        familyId: 'f',
-      }),
-    ).rejects.toThrow('Platform user not found');
-    await expect(
-      revokePlatformSessionFamily(fakeTx([[{ id: 'u-1' }], []]).tx, {
-        userId: 'u-1',
-        familyId: 'nope',
-      }),
-    ).rejects.toThrow('Session not found');
-  });
-});

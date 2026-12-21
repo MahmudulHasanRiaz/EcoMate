@@ -216,7 +216,7 @@ export class EmployeesService {
   constructor(
     private prisma: PrismaService,
     // Central auth client (global module). @Optional so unit tests that
-    // construct the service by hand keep working; in central-ba mode it
+    // construct the service by hand keep working; in Better Auth mode it
     // MUST be present (Nest injects it from CentralAuthModule).
     @Optional()
     private readonly centralAuth?: CentralAuthClient,

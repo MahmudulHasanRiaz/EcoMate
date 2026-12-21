@@ -275,7 +275,7 @@ import { TenantLimitGuard } from './entitlements/tenant-limit.guard';
     // Identity collapse (2026-12-07): ONE auth gate —
     // CentralSessionAuthGuard verifies the central session over HTTP.
     // The legacy DualModeAuthGuard / TenantAuthModeGuard and the
-    // TENANT_AUTH_MODE flag are deleted.
+    // legacy auth flag are deleted.
     { provide: APP_GUARD, useClass: CentralSessionAuthGuard },
     { provide: APP_GUARD, useClass: RolesGuard },
     { provide: APP_GUARD, useClass: FeatureGuard },

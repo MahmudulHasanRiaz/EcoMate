@@ -10,7 +10,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import type { FastifyReply } from 'fastify';
-import { ConsoleAuthModeGuard } from '../auth/console-auth-mode.guard';
+import { CentralSessionAuthGuard } from '../auth/central-session-auth.guard';
 import { READ_ROLES, Roles } from '../auth/roles.decorator';
 import { RolesGuard } from '../auth/roles.guard';
 import { FloorCheckDto, WhatIfDto } from './dto/margin.dto';
@@ -28,7 +28,7 @@ import { MarginService } from './margin.service';
  * + Boss approval (G5).
  */
 @Controller('pricing/margin')
-@UseGuards(ConsoleAuthModeGuard, RolesGuard)
+@UseGuards(CentralSessionAuthGuard, RolesGuard)
 export class MarginController {
   constructor(private readonly margins: MarginService) {}
 

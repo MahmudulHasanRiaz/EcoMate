@@ -26,7 +26,7 @@ import {
  * 'users.secrets' + PLATFORM_DRIZZLE_CLOSURE_USERS_SECRETS OFF,
  * and context.ts operationClass allowlist ['read','write']
  * for these purposes — 'read' is the existence/validity
- * decision read that must precede the central-ba call;
+ * decision read that must precede the Better Auth call;
  * registered ['write'] alone makes that mint throw
  * (fail-closed). Do NOT enable before those lines + DEC-27
  * shadow/soak.
@@ -49,15 +49,14 @@ export const USERS_INVITE_ACCEPT_PURPOSE =
  * for the operation class — never a generic users/secret
  * purpose. Parameterized pure SQL only.
  *
- * Secret discipline: passwordHash is a write-only bind (never
- * selected, never RETURNING — safe USER_COLUMNS only);
+ * Secret discipline: Better Auth owns passwords/MFA; no local credential columns exist.
  * invite tokenHash is a write-only bind on create and a
  * WHERE-bind only on accept (never selected/returned);
  * temporary passwords / invite tokens are generated app-side
  * and returned once exactly as Prisma. Audit descriptors
  * (caller's, D1 in-tx) carry email/name/role/counts only.
  *
- * Ordering parity: central-ba calls stay OUTSIDE/before these
+ * Ordering parity: Better Auth calls stay OUTSIDE/before these
  * txs in UsersService (central-first, id = central id), so the
  * existence/validity decision reads below run first under
  * operationClass 'read', then the write tx. Invite mail is
@@ -106,13 +105,11 @@ export async function platformUserExistsById(
 }
 
 export interface InsertPlatformUserInput {
-  /** Central-ba id when present (id = central id invariant). */
-  id?: string;
+  /** Better Auth user id (id = central id invariant). */
+  id: string;
   email: string;
   name: string;
   role: string;
-  /** bcrypt hash, write-only bind. */
-  passwordHash: string;
 }
 
 /**
@@ -128,11 +125,11 @@ export async function insertPlatformUser(
   const now = wallTime(new Date());
   try {
     const rows = await tx.query(
-      'INSERT INTO "PlatformUser" (id, email, "passwordHash", name, ' +
+      'INSERT INTO "PlatformUser" (id, email, name, ' +
         'role, "createdAt", "updatedAt") VALUES ' +
-        '(COALESCE($1, gen_random_uuid()::text), $2, $3, $4, ' +
-        `$5::"PlatformUserRole", $6, $6) RETURNING ${USER_COLUMNS}`,
-      [input.id ?? null, input.email, input.passwordHash, input.name, input.role, now],
+        '($1, $2, $3, ' +
+        `$4::"PlatformUserRole", $5, $5) RETURNING ${USER_COLUMNS}`,
+      [input.id, input.email, input.name, input.role, now],
     );
     return mapPlatformUserRow(rows[0]);
   } catch (err) {
@@ -141,32 +138,6 @@ export async function insertPlatformUser(
     }
     throw err;
   }
-}
-
-/**
- * SUPERADMIN password reset write leg: hash replace + session
- * revoke, one tx (central leg already ran in the caller).
- * Missing user keeps the 404 (concurrent delete; Prisma's
- * update would P2025).
- */
-export async function resetPlatformUserPassword(
-  tx: PlatformTx,
-  input: { id: string; passwordHash: string },
-): Promise<void> {
-  const now = wallTime(new Date());
-  const rows = await tx.query(
-    'UPDATE "PlatformUser" SET "passwordHash" = $2, "updatedAt" = $3 ' +
-      'WHERE id = $1 RETURNING id',
-    [input.id, input.passwordHash, now],
-  );
-  if (rows.length === 0) {
-    throw new NotFoundException('Platform user not found');
-  }
-  await tx.query(
-    'UPDATE "PlatformRefreshToken" SET "revokedAt" = $2 ' +
-      'WHERE "userId" = $1 AND "revokedAt" IS NULL',
-    [input.id, now],
-  );
 }
 
 export interface CreatedInviteRow {
@@ -244,7 +215,7 @@ export interface InviteForAcceptRow {
  * selected. Null = unknown token; the caller collapses
  * missing/used/expired into the one non-leaking 400, then the
  * existing-user Conflict, in Prisma's order. Runs before the
- * central-ba create so a bad invite never creates a central
+ * Better Auth create so a bad invite never creates a central
  * user.
  */
 export async function readPlatformInviteForAccept(
@@ -282,11 +253,9 @@ export async function acceptPlatformUserInvite(
   input: {
     /** SHA-256 of the presented token, WHERE-bind only. */
     tokenHash: string;
-    /** Central-ba id when present (id = central id invariant). */
-    centralId?: string;
+    /** Better Auth user id (id = central id invariant). */
+    centralId: string;
     name: string;
-    /** bcrypt hash, write-only bind. */
-    passwordHash: string;
   },
 ): Promise<PlatformUserRow> {
   const now = new Date();
@@ -304,6 +273,5 @@ export async function acceptPlatformUserInvite(
     email: claimed[0].email as string,
     name: input.name,
     role: claimed[0].role as string,
-    passwordHash: input.passwordHash,
   });
 }

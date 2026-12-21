@@ -59,7 +59,7 @@ export class ApiError extends Error {
 /**
  * Phase 4 central-auth cutover — the login credential is mode-dependent:
  * legacy mode returns the platform JWT (a string, sent as `Bearer`),
- * central-ba mode returns the BA session cookies (an object, sent as
+ * Better Auth returns the BA session cookies (an object, sent as
  * `Cookie`). Callers pass the credential opaquely through `apiCall` /
  * `resolveTenant` / `downloadToFile` — they never inspect it.
  */
@@ -145,18 +145,13 @@ export async function apiCall(
 /**
  * Logs in as a platform user (BILLING or SUPERADMIN for export/purge).
  *
- * Mode-aware (Phase 4): `GET {base}/public/auth-mode` decides the flow.
- * - `custom-jwt` (default): legacy POST /auth/login; when the account
- *   has TOTP MFA the login returns an mfaToken and this completes it
- *   with the --totp code (or PLATFORM_TOTP). Without a code the script
- *   fails with instructions instead of hanging. Returns the JWT string.
- * - `central-ba`: BA sign-in at the console host
- *   (`PLATFORM_ADMIN_URL` else `AUTH_PUBLIC_URL`, path
- *   `/api/better-auth/sign-in/email`); `twoFactorRedirect` → POST
- *   `/two-factor/verify-totp` with --totp/PLATFORM_TOTP. Returns a
- *   `{ cookie }` credential — the BA session cookies, sent as `Cookie`
- *   on every later call. The host used to reach platform-api must be in
- *   the auth service's allowed-hosts, or the session verification 500s.
+ * Better Auth only: BA sign-in at the console host
+ * (`PLATFORM_ADMIN_URL` else `AUTH_PUBLIC_URL`, path
+ * `/api/better-auth/sign-in/email`); `twoFactorRedirect` → POST
+ * `/two-factor/verify-totp` with --totp/PLATFORM_TOTP. Returns a
+ * `{ cookie }` credential — the BA session cookies, sent as `Cookie`
+ * on every later call. The host used to reach platform-api must be in
+ * the auth service's allowed-hosts, or session verification 500s.
  */
 export async function login(
   base: string,
@@ -172,57 +167,7 @@ export async function login(
         'show up in `ps`).',
     );
   }
-  let mode = 'custom-jwt';
-  try {
-    const modeRes = await fetch(`${base}/public/auth-mode`);
-    if (modeRes.ok) {
-      const modeJson = (await modeRes.json()) as { mode?: string };
-      if (modeJson?.mode) mode = modeJson.mode;
-    }
-  } catch {
-    // Unreachable auth-mode endpoint (old build) — fall through to the
-    // legacy flow, which is the pre-Phase-4 behaviour.
-  }
-  if (mode === 'central-ba') return loginCentral(email, password, args);
-  return loginLegacy(base, email, password, args);
-}
-
-async function loginLegacy(
-  base: string,
-  email: string,
-  password: string,
-  args: CliArgs,
-): Promise<string> {
-  const result = await apiCall(base, null, 'POST', '/auth/login', {
-    email,
-    password,
-  });
-  if (result.accessToken) return result.accessToken as string;
-  if (result.mfaRequired) {
-    if (result.mfaSetupRequired) {
-      throw new Error(
-        'This account has MFA enforced but not set up. Enroll TOTP in the ' +
-          'platform console first, then re-run with --totp.',
-      );
-    }
-    const code = argString(args, 'totp') || process.env.PLATFORM_TOTP;
-    if (!code) {
-      throw new Error(
-        'This account requires TOTP MFA. Re-run with --totp <6-digit code> ' +
-          '(or PLATFORM_TOTP). The login step already succeeded, so generate ' +
-          'a fresh code — the MFA token is short-lived.',
-      );
-    }
-    const session = await apiCall(base, null, 'POST', '/auth/mfa/challenge', {
-      mfaToken: result.mfaToken,
-      code,
-    });
-    if (!session.accessToken) {
-      throw new Error('MFA challenge did not return a session token');
-    }
-    return session.accessToken as string;
-  }
-  throw new Error('Login did not return an access token');
+  return loginCentral(email, password, args);
 }
 
 async function loginCentral(
@@ -236,7 +181,7 @@ async function loginCentral(
   ).replace(/\/+$/, '');
   if (!consoleHost) {
     throw new Error(
-      'Central-ba mode requires PLATFORM_ADMIN_URL (or AUTH_PUBLIC_URL) ' +
+      'Better Auth login requires PLATFORM_ADMIN_URL (or AUTH_PUBLIC_URL) ' +
         'so the script can sign in against the central auth service.',
     );
   }

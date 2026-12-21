@@ -3,7 +3,6 @@ import type { PlatformTx } from '../database';
 import {
   listPendingInvites,
   listPlatformUsers,
-  listRefreshTokenRows,
   platformUserById,
   platformUserExists,
 } from './users.drizzle';
@@ -134,7 +133,7 @@ describe('platformUserById / platformUserExists', () => {
   });
 });
 
-describe('listPendingInvites / listRefreshTokenRows', () => {
+describe('listPendingInvites', () => {
   it('invites bind a wall-time cutoff and never select tokenHash', async () => {
     const { tx, calls } = fakeTx([
       [
@@ -158,26 +157,6 @@ describe('listPendingInvites / listRefreshTokenRows', () => {
     expect(rows[0].expiresAt.toISOString()).toBe('2026-12-20T12:00:00.000Z');
   });
 
-  it('session token rows never select tokenHash, newest first', async () => {
-    const { tx, calls } = fakeTx([
-      [
-        {
-          familyId: 'fam-1',
-          userAgent: 'UA',
-          ipAddress: '1.2.3.4',
-          lastUsedAt: null,
-          expiresAt: '2027-01-17 12:00:00.000',
-          revokedAt: null,
-          createdAt: '2026-12-17 12:00:00.000',
-        },
-      ],
-    ]);
-    const rows = await listRefreshTokenRows(tx, 'user-1');
-    expect(calls[0].text).toContain('ORDER BY "createdAt" DESC, id DESC');
-    expect(calls[0].text).not.toMatch(SECRET_COLUMNS);
-    expect(rows[0].lastUsedAt).toBeNull();
-    expect(rows[0].expiresAt).toBeInstanceOf(Date);
-  });
 });
 
 describe('UsersService Drizzle wiring', () => {
@@ -189,7 +168,6 @@ describe('UsersService Drizzle wiring', () => {
       withPlatform: jest.fn(async (_ctx: unknown, fn: any) => fn(tx)),
     };
     const service = new UsersService(
-      {} as any,
       {} as any,
       {} as any,
       {} as any,

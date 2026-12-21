@@ -69,8 +69,6 @@ export function validateProdEnv(
   };
 
   requireSecret('PLATFORM_DATABASE_URL');
-  requireSecret('PLATFORM_JWT_SECRET');
-  requireSecret('PLATFORM_JWT_REFRESH_SECRET');
 
   if (strict) {
     requireSecret('INTERNAL_SERVICE_SECRET');

@@ -30,7 +30,7 @@ type UserConfirm =
   | null;
 
 export function UsersPage() {
-  const { api, session, isCentralBa } = useAuth();
+  const { api, session } = useAuth();
   const [users, setUsers] = useState<PlatformUser[]>([]);
   const [usersMeta, setUsersMeta] = useState<Page<PlatformUser>['meta'] | null>(null);
   const [userPage, setUserPage] = useState(1);
@@ -328,7 +328,7 @@ export function UsersPage() {
       // are unified into one `mfa/reset` — the platform-api half
       // DELETED `totp/reset` in both modes, so legacy mode must call
       // `mfa/reset` too (its service runs the local clearMfa branch
-      // when not in central-ba mode). The optional reason is kept on
+      // The optional reason is kept on
       // the unified endpoint (survey §1.5).
       const endpoint = `/users/${user.id}/mfa/reset`;
       await api(endpoint, {
@@ -336,9 +336,7 @@ export function UsersPage() {
         body: JSON.stringify({ reason: reason.trim() || undefined }),
       }).then((r) => readJson(r));
       setNotice(
-        isCentralBa
-          ? `MFA reset for ${user.email}. They must re-enroll their authenticator at next sign-in.`
-          : `TOTP reset for ${user.email}. They must re-enroll their authenticator at next sign-in.`,
+        `MFA reset for ${user.email}. They must re-enroll their authenticator at next sign-in.`,
       );
     } catch (err) {
       setError(errorMessage(err));
@@ -461,7 +459,7 @@ export function UsersPage() {
                         setConfirm({ kind: 'resetMfa', user });
                       }}
                     >
-                      {isCentralBa ? 'Reset MFA' : 'Reset TOTP'}
+                      {'Reset MFA'}
                     </button>
                     <button
                       type="button"
@@ -835,9 +833,7 @@ export function UsersPage() {
                   : confirm.kind === 'revokeSession'
                     ? `Revoke this session for ${confirm.user.email}?`
                     : confirm.kind === 'resetMfa'
-                      ? isCentralBa
-                        ? `Reset MFA for ${confirm.user.email}?`
-                        : `Reset TOTP for ${confirm.user.email}?`
+                      ? `Reset MFA for ${confirm.user.email}?`
                       : `Revoke the invite for ${confirm.invite.email}?`
           }
           body={
@@ -889,9 +885,7 @@ export function UsersPage() {
                   : confirm.kind === 'revokeSession'
                     ? 'Revoke session'
                     : confirm.kind === 'resetMfa'
-                      ? isCentralBa
-                        ? 'Reset MFA'
-                        : 'Reset TOTP'
+                      ? 'Reset MFA'
                       : 'Revoke invite'
           }
           danger={

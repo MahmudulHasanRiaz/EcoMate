@@ -22,7 +22,7 @@ import { assertNotImpersonated } from '../common/utils/impersonation';
 /**
  * Identity collapse (2026-12-07): registration, login, admin-login,
  * token refresh, logout and the OTP password reset are deleted — they
- * live on the central auth service (they answered 410 in central-ba
+ * live on the central auth service (they answered 410 in Better Auth
  * mode since Phase 3) and the tenant DB no longer holds the password /
  * role columns they needed. This controller keeps the thin-profile
  * surface: me / updateProfile / changePassword (central) and the

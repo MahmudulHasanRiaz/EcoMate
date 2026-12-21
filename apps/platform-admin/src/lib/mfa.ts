@@ -7,9 +7,8 @@ import {
 /**
  * What the login page sees from `AuthProvider.login()`.
  *
- * The outcome carries NO token: in `custom-jwt` mode the tokens live in
- * the session store (held by AuthProvider), and in `central-ba` mode
- * there are no tokens at all (cookie session). A sign-in NEVER
+ * The outcome carries NO token: Better Auth sessions are cookie-only.
+ * A sign-in NEVER
  * carries recovery codes: codes are shown only at first MFA setup
  * or on explicit regenerate from the account page.
  */
@@ -18,60 +17,7 @@ export type LoginOutcome =
   | { kind: 'mfa'; mfaSetupRequired: boolean };
 
 /**
- * Legacy platform-API login response (`custom-jwt` mode only).
- * `classifyLoginResponse` keeps this shape so the legacy transport in
- * AuthProvider can stash the tokens / MFA token; the page-facing
- * `LoginOutcome` above never sees them.
- */
-export type LegacyLoginOutcome =
-  | {
-      kind: 'session';
-      accessToken: string;
-      refreshToken: string;
-      user: PlatformUser;
-    }
-  | { kind: 'mfa'; mfaToken: string; mfaSetupRequired: boolean };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
-}
-
-/**
- * The legacy login endpoint returns either a session or an MFA challenge
- * (enrolled accounts must prove a code; SUPERADMIN accounts without MFA
- * must enroll first). Anything else is a server bug, not a session.
- */
-export function classifyLoginResponse(data: unknown): LegacyLoginOutcome {
-  if (
-    isRecord(data) &&
-    data.mfaRequired === true &&
-    typeof data.mfaToken === 'string' &&
-    data.mfaToken.length > 0
-  ) {
-    return {
-      kind: 'mfa',
-      mfaToken: data.mfaToken,
-      mfaSetupRequired: data.mfaSetupRequired === true,
-    };
-  }
-  if (
-    isRecord(data) &&
-    typeof data.accessToken === 'string' &&
-    typeof data.refreshToken === 'string' &&
-    isRecord(data.user)
-  ) {
-    return {
-      kind: 'session',
-      accessToken: data.accessToken,
-      refreshToken: data.refreshToken,
-      user: data.user as unknown as PlatformUser,
-    };
-  }
-  throw new Error('Unexpected login response from the platform API.');
-}
-
-/**
- * BA sign-in challenge detection (central-ba mode).
+ * BA sign-in challenge detection.
  *
  * BA 1.7.28's twoFactor plugin answers a credential sign-in for a
  * TOTP-enabled user with `{ twoFactorRedirect: true }` (200); the auth
@@ -80,6 +26,10 @@ export function classifyLoginResponse(data: unknown): LegacyLoginOutcome {
  * console-side derivations (`mfaRequired` / `mfaSetupRequired`), because
  * BA returns no `mfaToken` and there is no login shim on platform-api.
  */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
 export function isBaTwoFactorChallenge(
   data: unknown,
   error: BaClientError,
@@ -89,10 +39,10 @@ export function isBaTwoFactorChallenge(
 }
 
 /**
- * Forced MFA enrolment (central-ba mode, survey §7.1): a signed-in
+ * Forced MFA enrolment (survey §7.1): a signed-in
  * operator with TOTP off who is a SUPERADMIN must enroll before
  * entering the console. `mfaEnabled` / `role` come from `GET /auth/me`
- * (the platform-api central shim), never from the BA session user.
+ * (the platform-api shim), never from the BA session user.
  */
 export function deriveMfaSetupRequired(me: {
   mfaEnabled?: boolean;

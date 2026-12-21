@@ -52,7 +52,6 @@ export const platformUser = pgTable(
   {
     id: text('id').primaryKey(),
     email: text('email').notNull(),
-    passwordHash: text('passwordHash').notNull(),
     name: text('name').notNull(),
     role: platformUserRole('role')
       .notNull()
@@ -60,21 +59,11 @@ export const platformUser = pgTable(
     status: platformUserStatus('status')
       .notNull()
       .default(sql`'ACTIVE'::"PlatformUserStatus"`),
-    mfaSecret: text('mfaSecret'),
     lastLoginAt: timestamp('lastLoginAt', { precision: 3 }),
     createdAt: timestamp('createdAt', { precision: 3 })
       .notNull()
       .default(sql`CURRENT_TIMESTAMP`),
     updatedAt: timestamp('updatedAt', { precision: 3 }).notNull(),
-    failedLoginCount: integer('failedLoginCount')
-      .notNull()
-      .default(sql`0`),
-    lockedUntil: timestamp('lockedUntil', { precision: 3 }),
-    mfaEnabledAt: timestamp('mfaEnabledAt', { precision: 3 }),
-    mfaPendingSecret: text('mfaPendingSecret'),
-    mfaRecoveryCodes: text('mfaRecoveryCodes')
-      .array()
-      .default(sql`ARRAY[]::text[]`),
     avatarKey: text('avatarKey'),
   },
   (table) => [
@@ -117,43 +106,6 @@ export const platformUserInvite = pgTable(
   ],
 );
 
-export const platformRefreshToken = pgTable(
-  'PlatformRefreshToken',
-  {
-    id: text('id').primaryKey(),
-    userId: text('userId').notNull(),
-    tokenHash: text('tokenHash').notNull(),
-    expiresAt: timestamp('expiresAt', { precision: 3 }).notNull(),
-    revokedAt: timestamp('revokedAt', { precision: 3 }),
-    createdAt: timestamp('createdAt', { precision: 3 })
-      .notNull()
-      .default(sql`CURRENT_TIMESTAMP`),
-    familyId: text('familyId').notNull(),
-    userAgent: text('userAgent'),
-    ipAddress: text('ipAddress'),
-    lastUsedAt: timestamp('lastUsedAt', { precision: 3 }),
-  },
-  (table) => [
-    index('PlatformRefreshToken_familyId_idx').on(table.familyId),
-    uniqueIndex('PlatformRefreshToken_tokenHash_key').on(table.tokenHash),
-    index('PlatformRefreshToken_userId_expiresAt_idx').on(
-      table.userId,
-      table.expiresAt,
-    ),
-    index('PlatformRefreshToken_userId_lastUsedAt_idx').on(
-      table.userId,
-      table.lastUsedAt,
-    ),
-    foreignKey({
-      name: 'PlatformRefreshToken_userId_fkey',
-      columns: [table.userId],
-      foreignColumns: [platformUser.id],
-    })
-      .onDelete('cascade')
-      .onUpdate('cascade'),
-  ],
-);
-
 export const signupRequest = pgTable(
   'SignupRequest',
   {
@@ -162,7 +114,6 @@ export const signupRequest = pgTable(
     slug: text('slug').notNull(),
     ownerEmail: text('ownerEmail').notNull(),
     ownerPhone: text('ownerPhone'),
-    passwordHash: text('passwordHash').notNull(),
     status: signupStatus('status')
       .notNull()
       .default(sql`'PENDING_EMAIL'::"SignupStatus"`),

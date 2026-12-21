@@ -10,8 +10,7 @@ import type { PlatformTx } from '../database';
  * ($1 placeholders, Rust/SQLx-shareable); no raw-SQL escape hatch,
  * no bare pool.
  *
- * Secret rule (hard): passwordHash, mfaSecret, mfaPendingSecret,
- * mfaRecoveryCodes and invite/refresh tokenHash are NEVER selected
+ * Secret rule (hard): invite tokenHash are NEVER selected
  * here. The Prisma reads converted below already used safe selects
  * (userSelect / invite select / session-token select), so the wire
  * shape is unchanged; the one full-row Prisma read converted —
@@ -67,16 +66,6 @@ export interface PendingInviteRow {
   name: string;
   role: string;
   expiresAt: Date;
-  createdAt: Date;
-}
-
-export interface RefreshTokenRow {
-  familyId: string;
-  userAgent: string | null;
-  ipAddress: string | null;
-  lastUsedAt: Date | null;
-  expiresAt: Date;
-  revokedAt: Date | null;
   createdAt: Date;
 }
 
@@ -213,27 +202,3 @@ export async function listPendingInvites(
   }));
 }
 
-export async function listRefreshTokenRows(
-  tx: PlatformTx,
-  userId: string,
-): Promise<RefreshTokenRow[]> {
-  const rows = await tx.query(
-    'SELECT "familyId", "userAgent", "ipAddress", ' +
-      '("lastUsedAt" AT TIME ZONE \'UTC\') AS "lastUsedAt", ' +
-      '("expiresAt" AT TIME ZONE \'UTC\') AS "expiresAt", ' +
-      '("revokedAt" AT TIME ZONE \'UTC\') AS "revokedAt", ' +
-      '("createdAt" AT TIME ZONE \'UTC\') AS "createdAt" ' +
-      'FROM "PlatformRefreshToken" WHERE "userId" = $1 ' +
-      'ORDER BY "createdAt" DESC, id DESC',
-    [userId],
-  );
-  return rows.map((row) => ({
-    familyId: row.familyId as string,
-    userAgent: row.userAgent as string | null,
-    ipAddress: row.ipAddress as string | null,
-    lastUsedAt: toPlatformDateOrNull(row.lastUsedAt),
-    expiresAt: toPlatformDate(row.expiresAt),
-    revokedAt: toPlatformDateOrNull(row.revokedAt),
-    createdAt: toPlatformDate(row.createdAt),
-  }));
-}

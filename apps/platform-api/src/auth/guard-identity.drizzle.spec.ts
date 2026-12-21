@@ -5,9 +5,8 @@ import {
 import type { PlatformTx } from '../database';
 
 /**
- * P12-D guard identity proof (unit): flag OFF = undefined (Prisma
- * leg), flag ON = safe-columns row only, secret columns never in
- * SQL text, missing user = null (Prisma findUnique parity).
+ * Guard identity proof (unit): safe-columns row only, secret
+ * columns never in SQL text, missing user = null.
  */
 
 const USER = '11111111-1111-4111-8111-111111111111';
@@ -55,16 +54,16 @@ describe('guardIdentityRow', () => {
     expect(calls[0].params).toEqual([USER]);
   });
 
-  it('missing user -> null (findUnique parity)', async () => {
+  it('missing user -> null', async () => {
     const { tx } = fakeTx([]);
     await expect(guardIdentityRow(tx, USER)).resolves.toBeNull();
   });
 });
 
 describe('loadGuardIdentity', () => {
-  it('deps absent -> fails closed (no Prisma fallback)', async () => {
+  it('deps absent -> fails closed', async () => {
     await expect(
-      loadGuardIdentity({}, 'auth-guard-legacy', USER),
+      loadGuardIdentity({}, 'auth-guard-central', USER),
     ).rejects.toThrow();
   });
 
@@ -88,12 +87,12 @@ describe('loadGuardIdentity', () => {
         },
       } as never,
     };
-    const row = await loadGuardIdentity(deps, 'auth-guard-mfa-pending', USER);
+    const row = await loadGuardIdentity(deps, 'auth-guard-central', USER);
     expect(row?.status).toBe('DISABLED');
     expect(seen.purpose).toBe('auth.identity.read');
     expect(seen.identity).toEqual({
       kind: 'system',
-      job: 'auth-guard-mfa-pending',
+      job: 'auth-guard-central',
     });
   });
 });

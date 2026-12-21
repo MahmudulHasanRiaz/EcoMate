@@ -15,7 +15,7 @@ import { ROLE_MATRIX } from '../users/role-matrix';
 
 /**
  * Authorization coverage: fails when any non-public handler lacks @Roles(),
- * when any guarded controller forgets PlatformAuthGuard, or when the
+ * when any guarded controller forgets CentralSessionAuthGuard, or when the
  * published role matrix disagrees with the @Roles() annotations.
  *
  * This spec DISCOVERS controllers by scanning src/ for *.controller.ts, so
@@ -54,8 +54,6 @@ const PUBLIC_CONTROLLERS: Record<string, string> = {
   PrometheusMetricsController:
     'Prometheus scrape endpoint (Phase 8 Stage 2) — operational metrics only, no tenant data; restricted to the private network in production',
   InternalController: 'service-token guard (InternalServiceGuard)',
-  PublicAuthModeController:
-    'public runtime auth-mode endpoint (GET /public/auth-mode — no auth, no PII, cacheable)',
   PublicTenantLookupController:
     'public tenant-host lookup (GET /public/tenants/:id/host — no auth, no PII, tenant host is public DNS info)',
   InternalDomainsController:
@@ -74,71 +72,28 @@ const PUBLIC_CONTROLLERS: Record<string, string> = {
 };
 
 /**
- * Handlers that intentionally carry no @Roles(): public credential
- * endpoints, invite accept, and own-profile / own-MFA actions (the matrix
+ * Handlers that intentionally carry no @Roles(): invite accept and
+ * own-profile actions (the matrix
  * grants every role "login and own profile"). Each entry names the guard
  * the handler MUST carry instead — an allowlisted handler with no guard
  * at all still fails.
  */
 const HANDLERS_WITHOUT_ROLES: Record<string, { reason: string; guard: string | null }> = {
-  'AuthController.login': {
-    reason: 'public credential endpoint (global rate limit + lockout)',
-    guard: null,
-  },
-  'AuthController.refresh': {
-    reason: 'public token rotation (valid refresh token required)',
-    guard: null,
-  },
   'AuthController.logout': {
-    reason: 'public token revocation (valid refresh token required)',
+    reason: 'Better Auth sign-out shim (session cookie forwarded; no-op without one)',
     guard: null,
   },
   'AuthController.me': {
     reason: 'own profile',
-    guard: 'ConsoleAuthModeGuard',
+    guard: 'CentralSessionAuthGuard',
   },
   'AuthController.updateMe': {
     reason: 'own profile (avatar only)',
-    guard: 'ConsoleAuthModeGuard',
+    guard: 'CentralSessionAuthGuard',
   },
   'AuthController.changePassword': {
     reason: 'own profile',
-    guard: 'ConsoleAuthModeGuard',
-  },
-  'MfaController.challenge': {
-    reason: 'login second step (short-lived MFA token required)',
-    guard: null,
-  },
-  'MfaController.status': {
-    reason: 'own MFA status',
-    guard: 'ConsoleAuthModeGuard',
-  },
-  'MfaController.setup': {
-    reason: 'own MFA setup (session or MFA token)',
-    guard: 'MfaPendingGuard',
-  },
-  'MfaController.verify': {
-    reason: 'own MFA setup verify (session or MFA token)',
-    guard: 'MfaPendingGuard',
-  },
-  'MfaController.disable': {
-    reason: 'own MFA disable',
-    guard: 'ConsoleAuthModeGuard',
-  },
-  'MfaController.regenerate': {
-    reason: 'own MFA recovery codes',
-    guard: 'ConsoleAuthModeGuard',
-  },
-  // Phase 4: the backup-codes marker stays live in central-ba mode (the
-  // six routes above 410 there) — it is the "presented" marker for the
-  // fresh-BA-backup-codes screen at first central-ba login.
-  'MfaController.backupCodesStatus': {
-    reason: 'own MFA backup-codes marker (read)',
-    guard: 'ConsoleAuthModeGuard',
-  },
-  'MfaController.markBackupCodesPresented': {
-    reason: 'own MFA backup-codes marker (write)',
-    guard: 'ConsoleAuthModeGuard',
+    guard: 'CentralSessionAuthGuard',
   },
   'UsersController.accept': {
     reason: 'public invite accept (72h hashed token required)',
@@ -263,13 +218,11 @@ describe('authorization coverage', () => {
       'MarginController',
       'MediaController',
       'MetricsController',
-      'MfaController',
       'OwnTrackingSettingsController',
       'PlanChangeRequestsController',
       'PlansController',
       'PricingController',
       'PrometheusMetricsController',
-      'PublicAuthModeController',
       'PublicAvatarController',
       'PublicBlogController',
       'PublicBrandingController',
@@ -310,12 +263,9 @@ describe('authorization coverage', () => {
     expect(missing).toEqual([]);
   });
 
-  // Phase 4: every protected handler carries the delegating
-  // ConsoleAuthModeGuard (which picks the legacy PlatformAuthGuard or
-  // the central session guard per CONSOLE_AUTH_MODE) + RolesGuard.
-  // The legacy guard name must not appear here: no controller
-  // references PlatformAuthGuard directly anymore.
-  it('every non-public handler is behind ConsoleAuthModeGuard (or its named guard)', () => {
+  // Better Auth only: every protected handler carries
+  // CentralSessionAuthGuard + RolesGuard.
+  it('every non-public handler is behind CentralSessionAuthGuard (or its named guard)', () => {
     const unguarded: string[] = [];
     for (const h of handlers) {
       if (PUBLIC_CONTROLLERS[h.controller]) continue;
@@ -331,7 +281,7 @@ describe('authorization coverage', () => {
         }
         continue;
       }
-      if (!h.guards.includes('ConsoleAuthModeGuard')) {
+      if (!h.guards.includes('CentralSessionAuthGuard')) {
         unguarded.push(`${h.controller}.${h.method} (${h.path})`);
       }
       if (!h.guards.includes('RolesGuard')) {

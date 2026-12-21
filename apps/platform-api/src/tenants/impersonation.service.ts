@@ -43,11 +43,9 @@ function ttlSeconds(): number {
  * include keeps working against it. KNOWN BREAK (recorded, task-ordered):
  * the backend's `GET /api/auth/impersonate` still calls the deleted
  * consume route (backend auth.service.ts:920) — the old bridge stops
- * working in BOTH modes until the backend companion deletion lands in
- * the same push. In central-ba mode it was already non-functional (the
- * legacy tenant JWT it minted is ignored by the central guard); the
- * rollback to `custom-jwt` restores the legacy login but NOT legacy
- * impersonation.
+ * working until the backend companion deletion lands in the same
+ * push. Better Auth is the only auth mode; there is no legacy
+ * login or impersonation rollback.
  *
  * Identifier change (R-11): the old consume payload returned
  * `actorEmail` (operator email); the new session carries

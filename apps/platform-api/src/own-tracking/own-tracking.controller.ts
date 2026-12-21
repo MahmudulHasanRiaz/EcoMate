@@ -18,7 +18,7 @@ import {
   MaxLength,
 } from 'class-validator';
 import { CurrentPlatformUser } from '../auth/current-platform-user.decorator';
-import { ConsoleAuthModeGuard } from '../auth/console-auth-mode.guard';
+import { CentralSessionAuthGuard } from '../auth/central-session-auth.guard';
 import { READ_ROLES, Roles } from '../auth/roles.decorator';
 import { RolesGuard } from '../auth/roles.guard';
 import { AuditService } from '../common/audit.service';
@@ -64,7 +64,7 @@ export class OwnTrackingEventDto {
 
 /** Operator settings (console Settings → Tracking). */
 @Controller('settings/own-tracking')
-@UseGuards(ConsoleAuthModeGuard, RolesGuard)
+@UseGuards(CentralSessionAuthGuard, RolesGuard)
 export class OwnTrackingSettingsController {
   constructor(
     private readonly tracking: OwnTrackingService,

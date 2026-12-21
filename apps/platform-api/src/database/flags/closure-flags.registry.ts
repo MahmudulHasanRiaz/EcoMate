@@ -417,7 +417,7 @@ export const PLATFORM_CLOSURE_REGISTRY = {
   'auth.reads': {
     owner: 'drizzle-migration',
     description:
-      'auth self-read closures (me/MFA-status/backup-marker, secrets never selected) served by Drizzle instead of Prisma (platform P10-C; flag OFF, secret/session legs pinned).',
+      'auth self-read closure (me, secrets never selected) served by Drizzle instead of Prisma (platform P10-C; flag OFF, secret/session legs pinned).',
     expiry: 'Remove with the auth Prisma read path at L3.',
   },
   'tenants.lifecycle': {
@@ -441,37 +441,13 @@ export const PLATFORM_CLOSURE_REGISTRY = {
   'auth.identity': {
     owner: 'drizzle-migration',
     description:
-      'auth guard identity reads (platform/central/mfa-pending guards; system identity minted after JWT/central verification, role/status from DB, secrets never selected) served by Drizzle instead of Prisma (platform P12-D; flag OFF, secret/session legs pinned).',
+      'auth guard identity read (central guard; system identity minted after Better Auth session verification, role/status from DB, secrets never selected) served by Drizzle instead of Prisma (platform P12-D; flag OFF, secret/session legs pinned).',
     expiry: 'Remove with the auth guard Prisma identity path at L3.',
-  },
-  'auth.login': {
-    owner: 'drizzle-migration',
-    description:
-      'auth login secret legs (credential read, failed/success counters, lockout, refresh insert; strict auth.credential.read/auth.login.write purposes, audit in-tx, secrets never logged) dual-path (platform P12-A; flag OFF).',
-    expiry: 'Remove with the auth.login Prisma path at L3.',
-  },
-  'auth.session': {
-    owner: 'drizzle-migration',
-    description:
-      'auth session secret legs (refresh rotate exactly-once, logout, central local revoke; tokenHash WHERE-bind only, audit in-tx) dual-path (platform P12-A; flag OFF).',
-    expiry: 'Remove with the auth.session Prisma path at L3.',
-  },
-  'auth.password': {
-    owner: 'drizzle-migration',
-    description:
-      'auth password secret legs (self changePassword + central dual-write; operator=self in SQL, audit in-tx) dual-path (platform P12-A; flag OFF).',
-    expiry: 'Remove with the auth.password Prisma path at L3.',
-  },
-  'auth.mfa.secrets': {
-    owner: 'drizzle-migration',
-    description:
-      'auth MFA secret legs (setup/verify/recovery-consume/regenerate/disable; exactly-once consume, audit in-tx) dual-path (platform P12-B; flag OFF).',
-    expiry: 'Remove with the auth.mfa.secrets Prisma path at L3.',
   },
   'users.secrets': {
     owner: 'drizzle-migration',
     description:
-      'users secret legs (create/resetPassword/resetMfa/invite/acceptInvite; exactly-once accept, audit in-tx) dual-path (platform P12-B; flag OFF).',
+      'users invite/create legs (create/invite/acceptInvite; exactly-once accept, audit in-tx) dual-path (platform P12-B; flag OFF).',
     expiry: 'Remove with the users.secrets Prisma path at L3.',
   },
   'signup.secret': {

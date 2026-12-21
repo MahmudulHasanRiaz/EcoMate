@@ -1,9 +1,8 @@
 import { Global, Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
+import { CentralAuthClient } from '../../auth/central-auth.client';
 import { CentralSessionAuthGuard } from '../../auth/central-session-auth.guard';
-import { ConsoleAuthModeService } from '../../auth/console-auth-mode.service';
-import { PlatformAuthGuard } from '../../auth/platform-auth.guard';
 import { AuditService } from '../../common/audit.service';
 import { PLATFORM_DATABASE_SERVICE } from '../../database';
 import { DnsLookupService } from '../dns-lookup.service';
@@ -21,15 +20,13 @@ import { DomainsModule } from '../domains.module';
   providers: [
     { provide: PLATFORM_DATABASE_SERVICE, useValue: { withPlatform: jest.fn() } },
     { provide: AuditService, useValue: {} },
-    { provide: ConsoleAuthModeService, useValue: {} },
-    { provide: PlatformAuthGuard, useValue: {} },
+    { provide: CentralAuthClient, useValue: {} },
     { provide: CentralSessionAuthGuard, useValue: {} },
   ],
   exports: [
     PLATFORM_DATABASE_SERVICE,
     AuditService,
-    ConsoleAuthModeService,
-    PlatformAuthGuard,
+    CentralAuthClient,
     CentralSessionAuthGuard,
   ],
 })

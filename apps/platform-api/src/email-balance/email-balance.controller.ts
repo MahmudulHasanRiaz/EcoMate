@@ -9,7 +9,7 @@ import {
   UseGuards,
 } from "@nestjs/common";
 import { CurrentPlatformUser } from "../auth/current-platform-user.decorator";
-import { ConsoleAuthModeGuard } from "../auth/console-auth-mode.guard";
+import { CentralSessionAuthGuard } from "../auth/central-session-auth.guard";
 import { READ_ROLES, Roles } from "../auth/roles.decorator";
 import { RolesGuard } from "../auth/roles.guard";
 import { AdjustBalanceDto } from "./dto/adjust-balance.dto";
@@ -23,7 +23,7 @@ import { EmailBalanceService } from "./email-balance.service";
  * and carries the payment amounts.
  */
 @Controller("tenants/:tenantId")
-@UseGuards(ConsoleAuthModeGuard, RolesGuard)
+@UseGuards(CentralSessionAuthGuard, RolesGuard)
 export class EmailBalanceController {
   constructor(private readonly emailBalance: EmailBalanceService) {}
 
@@ -76,7 +76,7 @@ export class EmailBalanceController {
 
 /** Console overview widget data (GET /email-balance/overview). */
 @Controller("email-balance")
-@UseGuards(ConsoleAuthModeGuard, RolesGuard)
+@UseGuards(CentralSessionAuthGuard, RolesGuard)
 export class EmailBalanceOverviewController {
   constructor(private readonly emailBalance: EmailBalanceService) {}
 

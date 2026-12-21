@@ -597,7 +597,7 @@ export async function handleDeleteInternalUser(
 // because BA's `list-sessions` is self-only and the operator BA role
 // cannot list/revoke ANOTHER operator's sessions — without service-owned
 // routes the console's Users → Sessions page could not work in
-// central-ba mode (see platform-api BUILD-SUMMARY).
+// Better Auth mode (see platform-api BUILD-SUMMARY).
 // ---------------------------------------------------------------------------
 
 /**

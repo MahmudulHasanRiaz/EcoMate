@@ -17,7 +17,6 @@ import type { PlatformUser } from '../types';
 interface MfaStatus {
   enabled: boolean;
   required: boolean;
-  recoveryCodesRemaining: number;
 }
 
 /**
@@ -63,14 +62,15 @@ export function ProfileDialog({
     setError(null);
     setProfile(null);
     setMfaStatus(null);
-    Promise.all([
-      api('/auth/me').then((r) => readJson<PlatformUser>(r)),
-      api('/auth/mfa/status').then((r) => readJson<MfaStatus>(r)),
-    ])
-      .then(([nextProfile, nextStatus]) => {
+    api('/auth/me')
+      .then((r) => readJson<PlatformUser>(r))
+      .then((nextProfile) => {
         if (cancelled) return;
         setProfile(nextProfile);
-        setMfaStatus(nextStatus);
+        setMfaStatus({
+          enabled: nextProfile.mfaEnabled ?? false,
+          required: nextProfile.mfaRequired ?? false,
+        });
       })
       .catch((err) => {
         if (!cancelled) setError(errorMessage(err));
@@ -173,7 +173,7 @@ export function ProfileDialog({
                   {mfaStatus.enabled ? 'Enabled' : 'Disabled'}
                 </span>{' '}
                 {mfaStatus.enabled
-                  ? `${mfaStatus.recoveryCodesRemaining} recovery code${mfaStatus.recoveryCodesRemaining === 1 ? '' : 's'} left.`
+                  ? ''
                   : mfaStatus.required
                     ? 'Required for superadmin accounts.'
                     : 'Optional for your role.'}

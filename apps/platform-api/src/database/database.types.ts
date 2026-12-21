@@ -100,11 +100,6 @@ export const PLATFORM_PURPOSES = [
   // PLATFORM_PURPOSE_SYSTEM_JOBS exact job); operator secret writes
   // carry exactly the operator set the Prisma leg already gates.
   'auth.identity.read',
-  'auth.credential.read',
-  'auth.login.write',
-  'auth.session.write',
-  'auth.password.write',
-  'auth.mfa.secret.write',
   'users.password.write',
   'users.mfa.write',
   'users.create.write',
@@ -119,7 +114,6 @@ export const PLATFORM_PURPOSES = [
   'domains.secret.write',
   'console-inbox.write',
   // Packet27 residue purposes: system-only exact jobs.
-  'auth.mfa.challenge.read',
   'tenants.public-read',
   // Packet33-C standalone audit writer: system-only exact job
   // 'audit-record', gated actor override (see below).
@@ -140,7 +134,7 @@ export type PlatformRole = (typeof PLATFORM_ROLES)[number];
 
 /**
  * Purpose -> operator roles allowed to mint it (design §2). The guard
- * (ConsoleAuthModeGuard/RolesGuard) stays the primary gate; this table
+ * (CentralSessionAuthGuard/RolesGuard) stays the primary gate; this table
  * is defence-in-depth that catches a service called from the wrong
  * controller. `leads.public-capture` has NO operator roles: it is
  * minted only by mintPublicCaptureContext (design §3).
@@ -233,11 +227,6 @@ export const PLATFORM_PURPOSE_ROLES: Readonly<
   // below); self-service secret writes allow every operator role
   // with operator=self enforced in SQL vs the operator GUC at flip.
   'auth.identity.read': [],
-  'auth.credential.read': [],
-  'auth.login.write': [],
-  'auth.session.write': [],
-  'auth.password.write': ['SUPERADMIN', 'BILLING', 'SUPPORT', 'READONLY'],
-  'auth.mfa.secret.write': ['SUPERADMIN', 'BILLING', 'SUPPORT', 'READONLY'],
   'users.password.write': ['SUPERADMIN'],
   'users.mfa.write': ['SUPERADMIN'],
   'users.create.write': ['SUPERADMIN'],
@@ -251,7 +240,6 @@ export const PLATFORM_PURPOSE_ROLES: Readonly<
   'domains.secret.read': [],
   'domains.secret.write': ['SUPERADMIN', 'BILLING', 'SUPPORT'],
   'console-inbox.write': [],
-  'auth.mfa.challenge.read': [],
   'tenants.public-read': [],
   'audit.write': [],
 };
@@ -269,11 +257,6 @@ export const PLATFORM_PURPOSE_ROLES: Readonly<
 export const PLATFORM_SECRET_PURPOSES: ReadonlySet<PlatformPurpose> =
   new Set<PlatformPurpose>([
     'auth.identity.read',
-    'auth.credential.read',
-    'auth.login.write',
-    'auth.session.write',
-    'auth.password.write',
-    'auth.mfa.secret.write',
     'users.password.write',
     'users.mfa.write',
     'users.create.write',
@@ -286,7 +269,6 @@ export const PLATFORM_SECRET_PURPOSES: ReadonlySet<PlatformPurpose> =
     'settings.secret.write',
     'domains.secret.read',
     'domains.secret.write',
-    'auth.mfa.challenge.read',
   ]);
 
 /**
@@ -531,14 +513,7 @@ export const PLATFORM_PURPOSE_SYSTEM_JOBS: Readonly<
   // central-session verification (guard files).
   'auth.identity.read': [
     'auth-guard-central',
-    'auth-guard-legacy',
-    'auth-guard-mfa-pending',
   ],
-  'auth.credential.read': ['auth-login'],
-  'auth.login.write': ['auth-login'],
-  'auth.session.write': ['auth-logout', 'auth-logout-central', 'auth-refresh'],
-  'auth.password.write': [],
-  'auth.mfa.secret.write': [],
   'users.password.write': [],
   'users.mfa.write': [],
   'users.create.write': [],
@@ -555,7 +530,6 @@ export const PLATFORM_PURPOSE_SYSTEM_JOBS: Readonly<
   'domains.secret.read': ['domain-verification', 'internal-domains'],
   'domains.secret.write': ['domain-verification', 'internal-domains'],
   'console-inbox.write': ['console-inbox-ensure'],
-  'auth.mfa.challenge.read': ['auth-mfa-challenge'],
   'tenants.public-read': ['public-tenant-host'],
   'audit.write': ['audit-record'],
 };
@@ -638,11 +612,6 @@ export const PLATFORM_PURPOSE_DEFAULT_OPERATION_CLASS: Readonly<
   'plans.public-read': 'read',
   'audit.export': 'read',
   'auth.identity.read': 'read',
-  'auth.credential.read': 'read',
-  'auth.login.write': 'write',
-  'auth.session.write': 'write',
-  'auth.password.write': 'write',
-  'auth.mfa.secret.write': 'write',
   'users.password.write': 'write',
   'users.mfa.write': 'write',
   'users.create.write': 'write',
@@ -656,7 +625,6 @@ export const PLATFORM_PURPOSE_DEFAULT_OPERATION_CLASS: Readonly<
   'domains.secret.read': 'read',
   'domains.secret.write': 'write',
   'console-inbox.write': 'write',
-  'auth.mfa.challenge.read': 'read',
   'tenants.public-read': 'read',
   'audit.write': 'write',
 };

@@ -10,7 +10,6 @@ import {
 } from 'react';
 import type { PlatformUser, Session } from './types';
 import { ApiError, readJson } from './lib/api';
-import { getAuthMode, type AuthMode } from './lib/auth-mode';
 import {
   authClient,
   type BaSessionUser,
@@ -19,18 +18,12 @@ import {
   baErrorMessage,
 } from './lib/ba-auth-errors';
 import {
-  classifyLoginResponse,
   deriveMfaSetupRequired,
   extractTotpSecret,
   isBaTwoFactorChallenge,
   isTotpCode,
   type LoginOutcome,
 } from './lib/mfa';
-import {
-  readSession,
-  writeSession,
-  SESSION_STORAGE_KEY,
-} from './lib/session-store';
 
 const API_BASE = (import.meta.env.VITE_PLATFORM_API_URL || '/api').replace(
   /\/+$/,
@@ -41,14 +34,10 @@ const API_BASE = (import.meta.env.VITE_PLATFORM_API_URL || '/api').replace(
  * Endpoints where a 401 means "the credential you just typed is wrong"
  * (current password / MFA code), NOT "your session is dead" — the
  * backend returns 401 for that validation. These must never drop the
- * session (central-ba) or trigger a refresh-and-replay of the POST
- * (legacy): the error has to surface to the form instead.
+ * session: the error has to surface to the form instead.
  */
 const CREDENTIAL_VALIDATION_PATHS = new Set([
   '/auth/change-password',
-  '/auth/mfa/verify',
-  '/auth/mfa/disable',
-  '/auth/mfa/recovery-codes',
 ]);
 
 function isCredentialValidationPath(path: string): boolean {
@@ -61,33 +50,28 @@ export interface MfaSetup {
 }
 
 export type SessionStatus = 'loading' | 'authenticated' | 'unauthenticated';
-
 interface AuthValue {
   session: Session | null;
   /**
-   * Boot session resolution. `loading` until the auth mode AND (in
-   * central-ba mode) the BA session + /auth/me bridge have settled —
+   * Boot session resolution. `loading` until the BA session +
+   * /auth/me bridge have settled —
    * the shell and login page render a branded splash meanwhile, never
    * the login form (reload flash, Boss 2026-12-10: dashboard → login
-   * page → dashboard on every reload, because central-ba sessions are
+   * page → dashboard on every reload, because BA sessions are
    * cookie-only and `session` starts null on every boot).
    */
   sessionStatus: SessionStatus;
-  /** Resolved runtime auth mode; null while the mode fetch is in flight. */
-  authMode: AuthMode | null;
-  /** True once the mode resolved to `central-ba`. Pages branch on this. */
-  isCentralBa: boolean;
   login: (email: string, password: string) => Promise<LoginOutcome>;
   /**
-   * Email-OTP first factor (central-ba mode only, 2026-11-30): send a
+   * Email-OTP first factor: send a
    * 6-digit sign-in code to the operator's mailbox. Unknown addresses
    * get the server's `USER_NOT_FOUND` message (no mail is sent).
    * Throws ApiError on failure; the login page surfaces it on the
-   * email step. No-op guard: legacy mode has no email-OTP endpoint.
+   * email step.
    */
   sendEmailOtp: (email: string) => Promise<void>;
   /**
-   * Email-OTP first factor (central-ba mode only): verify the code.
+   * Email-OTP first factor: verify the code.
    * On success the outcome mirrors `login` — either a session, or
    * the mandatory TOTP step (`kind: 'mfa'`). The server challenges
    * TOTP-enabled operators after EITHER first factor, so this never
@@ -102,18 +86,17 @@ interface AuthValue {
    */
   completeMfa: (code: string) => Promise<void>;
   /**
-   * Start MFA enrollment. Central-ba mode: BA's `twoFactor.enable`
-   * needs the password (the login page passes the one just typed).
-   * Legacy mode: the password is ignored; the stashed MFA token is used.
+   * Start MFA enrollment: BA's `twoFactor.enable` needs the
+   * password (the login page passes the one just typed).
    */
   startMfaSetup: (password: string) => Promise<MfaSetup>;
   /** Verify the new secret; on success the login completes and the
    * recovery codes are returned (shown once). */
   verifyMfaSetup: (code: string) => Promise<{ recoveryCodes: string[] }>;
   /**
-   * Central-ba mode only: release the sign-in hold after the operator
-   * has seen the first-setup recovery codes, publishing the session
-   * so the console can be entered. No-op in custom-jwt mode.
+   * Release the sign-in hold after the operator has seen the
+   * first-setup recovery codes, publishing the session so the
+   * console can be entered.
    */
   acknowledgeBackupCodes: () => void;
   logout: () => void;
@@ -122,10 +105,9 @@ interface AuthValue {
    * (e.g. after an avatar change, so the account menu updates at once). */
   refreshProfile: () => Promise<void>;
 }
-
 const AuthContext = createContext<AuthValue | null>(null);
 
-/** Canonical operator via the platform-api `/auth/me` shim (cookie auth in central-ba mode). */
+/** Canonical operator via the platform-api `/auth/me` shim (BA cookie auth). */
 async function fetchMe(): Promise<PlatformUser> {
   let response: Response;
   try {
@@ -140,7 +122,7 @@ async function fetchMe(): Promise<PlatformUser> {
 
 /**
  * A SUPERADMIN without MFA must never hold a published console session
- * in central-ba mode: enrolment is forced at login, and a stale BA
+ * enrolment is forced at login, and a stale BA
  * session (e.g. after a page reload mid-enrolment, or after another
  * superadmin reset their MFA) must not slip past the gate. The login
  * flow enforces this with `deriveMfaSetupRequired`; the bridge enforces
@@ -151,7 +133,7 @@ function isSessionPublishable(me: PlatformUser): boolean {
 }
 
 /**
- * Central-ba session bridge (rendered only in central-ba mode).
+ * Better Auth session bridge.
  *
  * `useSession` is a hook, so it lives in this child component — the
  * provider itself cannot call it conditionally. The bridge reports BA
@@ -185,10 +167,9 @@ function CentralSessionBridge({
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [session, setSession] = useState<Session | null>(() => readSession());
+  const [session, setSession] = useState<Session | null>(null);
   const sessionRef = useRef<Session | null>(session);
   sessionRef.current = session;
-  const [mode, setMode] = useState<AuthMode | null>(null);
   const [sessionStatus, setSessionStatus] =
     useState<SessionStatus>('loading');
   const sessionStatusRef = useRef<SessionStatus>('loading');
@@ -196,16 +177,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     sessionStatusRef.current = next;
     setSessionStatus(next);
   }, []);
-  const modeRef = useRef<AuthMode | null>(null);
-  // Single-flight refresh (custom-jwt mode only): concurrent 401s share
-  // ONE refresh call instead of each racing the refresh-token rotation
-  // (the API's reuse detection tolerates the race with a grace window,
-  // but not starting it is better).
-  const refreshPromiseRef = useRef<Promise<Session | null> | null>(null);
-  /** Legacy mid-login MFA token (custom-jwt mode only — BA has none). */
-  const pendingMfaTokenRef = useRef<string | null>(null);
   /**
-   * Central-ba sign-in hold: while true, the bridge must not publish a
+   * Sign-in hold: while true, the bridge must not publish a
    * BA session — the operator is mid-login (MFA challenge or forced
    * enrolment incl. its first-setup recovery codes) and the login
    * page owns the next step. `pendingSessionRef` holds the session
@@ -220,76 +193,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   /** True once the bridge has ever seen a BA user this boot. */
   const seenBaUserRef = useRef(false);
 
-  // Resolve the runtime mode once, syncing ref + state. The stale
-  // custom-jwt session is cleared ONLY on the transition into
-  // central-ba (first resolution) — every api()/login() call re-runs
-  // this, and clearing here unconditionally would wipe the published
-  // central session on every request.
-  const resolveMode = useCallback(async (): Promise<AuthMode> => {
-    const next = await getAuthMode();
-    const prev = modeRef.current;
-    modeRef.current = next;
-    setMode(next);
-    if (next === 'central-ba' && prev !== 'central-ba') {
-      writeSession(null);
-      sessionRef.current = null;
-      setSession(null);
-      // Status stays `loading`: the BA bridge settles it once
-      // useSession + /auth/me resolve (or report signed-out).
-    } else if (
-      next === 'custom-jwt' &&
-      sessionStatusRef.current === 'loading'
-    ) {
-      // Legacy mode is synchronous: the stored session (if any) is
-      // the boot truth, no fetch stands between paint and shell.
-      settleSessionStatus(
-        sessionRef.current ? 'authenticated' : 'unauthenticated',
-      );
-    }
-    return next;
-  }, [settleSessionStatus]);
-
+  // Better Auth only: purge any pre-cutover legacy JWT session left in
+  // browser storage so stale tokens do not linger after the removal.
   useEffect(() => {
-    let cancelled = false;
-    void resolveMode().catch(() => {
-      if (!cancelled) {
-        // getAuthMode() already defaults to custom-jwt on failure; this
-        // only guards a rejection in the state sync itself.
-        modeRef.current = 'custom-jwt';
-        setMode('custom-jwt');
-        if (sessionStatusRef.current === 'loading') {
-          settleSessionStatus(
-            sessionRef.current ? 'authenticated' : 'unauthenticated',
-          );
-        }
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [resolveMode, settleSessionStatus]);
-
+    try {
+      window.localStorage.removeItem('ecomate.platform.session');
+      window.sessionStorage.removeItem('ecomate.platform.session');
+    } catch {
+      // Storage unavailable (private mode) — nothing to purge.
+    }
+  }, []);
   // Keep the ref in sync synchronously with every session write. The ref
   // is only re-assigned during render (`sessionRef.current = session`
   // above); a synchronous api() retry after a refresh would otherwise
   // read the STALE session — the exact cause of the flaky "Invalid
   // platform session" error on Settings saves (F9).
   //
-  // Central-ba mode stores nothing: there are no tokens (cookie
-  // session), and a token-less `{ user }` object would fail
-  // `parseSession` on the next boot anyway.
+  // Nothing is stored: there are no tokens (BA cookie session).
   const storeSession = useCallback(
     (next: Session | null) => {
       sessionRef.current = next;
-      if (modeRef.current !== 'central-ba') writeSession(next);
       setSession(next);
       if (next) {
         settleSessionStatus('authenticated');
       } else if (sessionStatusRef.current === 'authenticated') {
         // Sign-out / dead-session 401 after a settled boot. A null
-        // write DURING boot (stale-session clear on the central-ba
-        // transition) must not settle as unauthenticated — that is
-        // exactly the login flash.
+        // write DURING boot must not settle as unauthenticated —
+        // that is exactly the login flash.
         settleSessionStatus('unauthenticated');
       }
     },
@@ -297,7 +227,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   /**
-   * Publish a central-ba session, honouring the sign-in hold and the
+   * Publish a BA session, honouring the sign-in hold and the
    * SUPERADMIN enrolment gate. `null` always publishes (sign-out).
    */
   const publishCentralSession = useCallback(
@@ -365,119 +295,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const acknowledgeBackupCodes = useCallback(() => {
-    if (modeRef.current !== 'central-ba') return;
     holdRef.current = false;
     const pending = pendingSessionRef.current;
     pendingSessionRef.current = null;
     if (pending) storeSession(pending);
   }, [storeSession]);
 
-  // Cross-tab sync (R-SESSION, custom-jwt mode only): the session is
-  // shared in localStorage, so a login, refresh, or logout in one tab
-  // must reach every other tab. Without this, tabs diverge on
-  // refresh-token rotation and the stale tab replays a rotated token —
-  // outside the API's reuse grace window that revokes the whole family
-  // and logs the operator out everywhere. `storage` fires only in the
-  // tabs that did NOT make the write, so this cannot loop. Central-ba
-  // mode has no stored session; cross-tab sync is BA `useSession`.
-  useEffect(() => {
-    if (modeRef.current === 'central-ba') return;
-    const onStorage = (event: StorageEvent) => {
-      if (event.key !== SESSION_STORAGE_KEY) return;
-      const next = readSession();
-      const current = sessionRef.current;
-      if (
-        next?.accessToken === current?.accessToken &&
-        next?.refreshToken === current?.refreshToken
-      ) {
-        return;
-      }
-      storeSession(next);
-    };
-    window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
-  }, [storeSession, mode]);
-
-  const legacyApi = useCallback(
-    async function request(
-      path: string,
-      init: RequestInit = {},
-      retry = true,
-      adopted = false,
-    ): Promise<Response> {
-      const current = sessionRef.current ?? readSession();
-      const headers = new Headers(init.headers);
-      if (current?.accessToken) {
-        headers.set('authorization', `Bearer ${current.accessToken}`);
-      }
-      // FormData bodies set their own multipart content-type (with the
-      // boundary) — forcing application/json here would break uploads
-      // (StackMate Decision 7: same fix in their shared client).
-      const isFormData =
-        typeof FormData !== 'undefined' && init.body instanceof FormData;
-      if (init.body && !isFormData && !headers.has('content-type')) {
-        headers.set('content-type', 'application/json');
-      }
-
-      const response = await fetch(`${API_BASE}${path}`, { ...init, headers });
-      if (
-        response.status !== 401 ||
-        !retry ||
-        !current?.refreshToken ||
-        isCredentialValidationPath(path)
-      ) {
-        return response;
-      }
-
-      if (!refreshPromiseRef.current) {
-        refreshPromiseRef.current = (async () => {
-          const refresh = await fetch(`${API_BASE}/auth/refresh`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ refreshToken: current.refreshToken }),
-          }).catch(() => null);
-
-          if (!refresh?.ok) return null;
-
-          const tokens = await readJson<{
-            accessToken: string;
-            refreshToken?: string;
-          }>(refresh);
-          return {
-            ...current,
-            accessToken: tokens.accessToken,
-            refreshToken: tokens.refreshToken ?? current.refreshToken,
-          };
-        })();
-      }
-
-      const next = await refreshPromiseRef.current;
-      refreshPromiseRef.current = null;
-
-      if (!next) {
-        // Refresh failed — but another tab may have rotated the tokens while
-        // our refresh was in flight (its storage event may not have landed
-        // yet). Adopt the fresher stored session and retry once instead of
-        // logging the operator out for a race they did not cause. The
-        // `adopted` flag bounds this to one adoption per call chain.
-        if (!adopted) {
-          const latest = readSession();
-          if (latest && latest.refreshToken !== current.refreshToken) {
-            storeSession(latest);
-            return request(path, init, true, true);
-          }
-        }
-        storeSession(null);
-        return response;
-      }
-
-      storeSession(next);
-      return request(path, init, false);
-    },
-    [storeSession],
-  );
-
-  const centralApi = useCallback(
+  const api = useCallback(
     async (path: string, init: RequestInit = {}): Promise<Response> => {
       const headers = new Headers(init.headers);
       const isFormData =
@@ -503,33 +327,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     },
     [storeSession],
   );
-
-  const api = useCallback(
-    async (path: string, init: RequestInit = {}): Promise<Response> => {
-      const nextMode = await resolveMode();
-      if (nextMode === 'central-ba') return centralApi(path, init);
-      return legacyApi(path, init);
-    },
-    [centralApi, legacyApi, resolveMode],
-  );
-
-  const refreshProfile = useCallback(async () => {
-    const nextMode = await resolveMode();
-    if (nextMode === 'central-ba') {
-      if (!sessionRef.current) return;
-      const me = await fetchMe();
-      storeSession({ user: me });
-      return;
-    }
-    const current = sessionRef.current ?? readSession();
-    if (!current) return;
-    const next = await api('/auth/me').then((r) => readJson<PlatformUser>(r));
-    storeSession({ ...current, user: next });
-  }, [api, resolveMode, storeSession]);
-
   /**
-   * Shared post-first-factor completion for central-ba sign-ins
-   * (password in `loginCentral`, email OTP in `loginWithEmailOtp`):
+   * Shared post-first-factor completion for BA sign-ins
+   * (password in `login`, email OTP in `loginWithEmailOtp`):
    * force SUPERADMIN MFA enrolment, otherwise publish the session.
    * Recovery codes are NEVER issued here: an already-configured
    * account keeps its existing codes, and BA's
@@ -552,39 +352,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     },
     [storeSession],
   );
-
-  const loginLegacy = useCallback(
-    async (email: string, password: string): Promise<LoginOutcome> => {
-      let response: Response;
-      try {
-        response = await fetch(`${API_BASE}/auth/login`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ email, password }),
-        });
-      } catch {
-        throw new ApiError('Cannot reach the platform API.', 0);
-      }
-      const outcome = classifyLoginResponse(await readJson(response));
-      if (outcome.kind === 'session') {
-        const next: Session = {
-          accessToken: outcome.accessToken,
-          refreshToken: outcome.refreshToken,
-          user: outcome.user,
-        };
-        storeSession(next);
-        return { kind: 'session', user: outcome.user };
-      }
-      pendingMfaTokenRef.current = outcome.mfaToken;
-      return {
-        kind: 'mfa',
-        mfaSetupRequired: outcome.mfaSetupRequired,
-      };
-    },
-    [storeSession],
-  );
-
-  const loginCentral = useCallback(
+  const login = useCallback(
     async (email: string, password: string): Promise<LoginOutcome> => {
       // Hold the bridge until this login resolves: the BA session must
       // not publish (and bounce the login page to `/`) while the MFA
@@ -617,7 +385,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   /**
-   * Email-OTP first factor (central-ba mode only, 2026-11-30).
+   * Email-OTP first factor.
    * The server's OTP gate accepts platform operators (they are central
    * users); a TOTP-enabled operator is challenged after the code, by
    * the auth-service hook — the outcome shape is identical to the
@@ -625,10 +393,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
    */
   const sendEmailOtp = useCallback(
     async (email: string): Promise<void> => {
-      const nextMode = await resolveMode();
-      if (nextMode !== 'central-ba') {
-        throw new ApiError('Email sign-in is not available in this mode.', 0);
-      }
       const { error } = await authClient.emailOtp.sendVerificationOtp({
         email,
         type: 'sign-in',
@@ -640,15 +404,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         );
       }
     },
-    [resolveMode],
+    [],
   );
 
   const loginWithEmailOtp = useCallback(
     async (email: string, otp: string): Promise<LoginOutcome> => {
-      const nextMode = await resolveMode();
-      if (nextMode !== 'central-ba') {
-        throw new ApiError('Email sign-in is not available in this mode.', 0);
-      }
       holdRef.current = true;
       try {
         const { data, error } = await authClient.signIn.emailOtp({
@@ -671,19 +431,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         throw err;
       }
     },
-    [finishCentralLogin, resolveMode],
+    [finishCentralLogin],
   );
-
-  const login = useCallback(
-    async (email: string, password: string): Promise<LoginOutcome> => {
-      const nextMode = await resolveMode();
-      if (nextMode === 'central-ba') return loginCentral(email, password);
-      return loginLegacy(email, password);
-    },
-    [loginCentral, loginLegacy, resolveMode],
-  );
-
-  const completeMfaCentral = useCallback(
+  const completeMfa = useCallback(
     async (code: string): Promise<void> => {
       holdRef.current = true;
       try {
@@ -722,202 +472,85 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     },
     [storeSession],
   );
+  const refreshProfile = useCallback(async () => {
+    if (!sessionRef.current) return;
+    const me = await fetchMe();
+    storeSession({ user: me });
+  }, [storeSession]);
 
-  const completeMfaLegacy = useCallback(
-    async (code: string): Promise<void> => {
-      const mfaToken = pendingMfaTokenRef.current;
-      if (!mfaToken) {
+  const startMfaSetup = useCallback(async (password: string) => {
+    // BA `twoFactor.enable` needs the password and returns the TOTP
+    // URI + the one-time backup codes in one call (no separate
+    // `getTotpUri` call — the URI is already in the response).
+    const { data, error } = await authClient.twoFactor.enable({
+      password,
+    });
+    if (error || !data || data.method !== 'totp') {
+      throw new ApiError(
+        baErrorMessage(error, 'Could not start two-factor setup.'),
+        error?.status ?? 0,
+      );
+    }
+    pendingBackupCodesRef.current = data.backupCodes ?? [];
+    return {
+      secret: extractTotpSecret(data.totpURI),
+      otpauthUrl: data.totpURI,
+    };
+  }, []);
+
+  const verifyMfaSetup = useCallback(
+    async (code: string) => {
+      const { error } = await authClient.twoFactor.verifyTotp({
+        code: code.trim(),
+      });
+      if (error) {
         throw new ApiError(
-          'Your sign-in expired. Please sign in again.',
-          0,
+          baErrorMessage(error, 'Invalid code. Please try again.'),
+          error.status ?? 0,
         );
       }
-      let response: Response;
+      let me: PlatformUser;
       try {
-        response = await fetch(`${API_BASE}/auth/mfa/challenge`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ mfaToken, code }),
-        });
-      } catch {
-        throw new ApiError('Cannot reach the platform API.', 0);
+        me = await fetchMe();
+      } catch (err) {
+        // Enrolment already succeeded and the BA session is live;
+        // release the hold so the bridge can publish it, and surface
+        // the profile-read failure instead of stranding the operator
+        // on the setup step with a held session.
+        holdRef.current = false;
+        throw err;
       }
-      const data = await readJson<{
-        accessToken: string;
-        refreshToken: string;
-        user: PlatformUser;
-      }>(response);
-      const next: Session = {
-        accessToken: data.accessToken,
-        refreshToken: data.refreshToken,
-        user: data.user,
-      };
-      storeSession(next);
+      const codes = pendingBackupCodesRef.current;
+      pendingBackupCodesRef.current = [];
+      // Enrolment just completed, so the published user is MFA-on
+      // even if the /me read raced the flag flip.
+      const sessionUser: PlatformUser = { ...me, mfaEnabled: true };
+      if (codes.length > 0) {
+        pendingSessionRef.current = { user: sessionUser };
+        return { recoveryCodes: codes };
+      }
+      holdRef.current = false;
+      storeSession({ user: sessionUser });
+      return { recoveryCodes: [] as string[] };
     },
     [storeSession],
   );
 
-  const completeMfa = useCallback(
-    async (code: string): Promise<void> => {
-      const nextMode = await resolveMode();
-      if (nextMode === 'central-ba') {
-        return completeMfaCentral(code);
-      }
-      return completeMfaLegacy(code);
-    },
-    [completeMfaCentral, completeMfaLegacy, resolveMode],
-  );
-
-  const startMfaSetup = useCallback(async (password: string) => {
-    const nextMode = await resolveMode();
-    if (nextMode === 'central-ba') {
-      // BA `twoFactor.enable` needs the password and returns the TOTP
-      // URI + the one-time backup codes in one call (no separate
-      // `getTotpUri` call — the URI is already in the response).
-      const { data, error } = await authClient.twoFactor.enable({
-        password,
-      });
-      if (error || !data || data.method !== 'totp') {
-        throw new ApiError(
-          baErrorMessage(error, 'Could not start two-factor setup.'),
-          error?.status ?? 0,
-        );
-      }
-      pendingBackupCodesRef.current = data.backupCodes ?? [];
-      return {
-        secret: extractTotpSecret(data.totpURI),
-        otpauthUrl: data.totpURI,
-      };
-    }
-    const mfaToken = pendingMfaTokenRef.current;
-    if (!mfaToken) {
-      throw new ApiError('Your sign-in expired. Please sign in again.', 0);
-    }
-    let response: Response;
-    try {
-      response = await fetch(`${API_BASE}/auth/mfa/setup`, {
-        method: 'POST',
-        headers: { authorization: `Bearer ${mfaToken}` },
-      });
-    } catch {
-      throw new ApiError('Cannot reach the platform API.', 0);
-    }
-    return readJson<MfaSetup>(response);
-  }, [resolveMode]);
-
-  const verifyMfaSetup = useCallback(
-    async (code: string) => {
-      const nextMode = await resolveMode();
-      if (nextMode === 'central-ba') {
-        const { error } = await authClient.twoFactor.verifyTotp({
-          code: code.trim(),
-        });
-        if (error) {
-          throw new ApiError(
-            baErrorMessage(error, 'Invalid code. Please try again.'),
-            error.status ?? 0,
-          );
-        }
-        let me: PlatformUser;
-        try {
-          me = await fetchMe();
-        } catch (err) {
-          // Enrolment already succeeded and the BA session is live;
-          // release the hold so the bridge can publish it, and surface
-          // the profile-read failure instead of stranding the operator
-          // on the setup step with a held session.
-          holdRef.current = false;
-          throw err;
-        }
-        const codes = pendingBackupCodesRef.current;
-        pendingBackupCodesRef.current = [];
-        // Enrolment just completed, so the published user is MFA-on
-        // even if the /me read raced the flag flip.
-        const sessionUser: PlatformUser = { ...me, mfaEnabled: true };
-        if (codes.length > 0) {
-          pendingSessionRef.current = { user: sessionUser };
-          return { recoveryCodes: codes };
-        }
-        holdRef.current = false;
-        storeSession({ user: sessionUser });
-        return { recoveryCodes: [] as string[] };
-      }
-      const mfaToken = pendingMfaTokenRef.current;
-      if (!mfaToken) {
-        throw new ApiError(
-          'Your sign-in expired. Please sign in again.',
-          0,
-        );
-      }
-      let response: Response;
-      try {
-        response = await fetch(`${API_BASE}/auth/mfa/verify`, {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            authorization: `Bearer ${mfaToken}`,
-          },
-          body: JSON.stringify({ code }),
-        });
-      } catch {
-        throw new ApiError('Cannot reach the platform API.', 0);
-      }
-      const data = await readJson<{
-        enabled: boolean;
-        recoveryCodes: string[];
-        accessToken?: string;
-        refreshToken?: string;
-        user?: PlatformUser;
-      }>(response);
-      // Mid-login enrollment completes the login with session tokens.
-      if (data.accessToken && data.refreshToken && data.user) {
-        const next: Session = {
-          accessToken: data.accessToken,
-          refreshToken: data.refreshToken,
-          user: data.user,
-        };
-        storeSession(next);
-      }
-      return { recoveryCodes: data.recoveryCodes };
-    },
-    [resolveMode, storeSession],
-  );
-
-  const logout = useCallback(async () => {
+  const logout = useCallback(() => {
     settleSessionStatus('unauthenticated');
-    const nextMode = await resolveMode().catch(
-      () => 'custom-jwt' as AuthMode,
-    );
     holdRef.current = false;
     pendingSessionRef.current = null;
     pendingBackupCodesRef.current = [];
-    pendingMfaTokenRef.current = null;
     lastBaUserIdRef.current = null;
     seenBaUserRef.current = false;
-    if (nextMode === 'central-ba') {
-      // BA `signOut` is the session revocation (survey §10 Q8); the
-      // platform-api logout shim stays for scripts / the legacy branch.
-      storeSession(null);
-      void authClient.signOut().catch(() => undefined);
-      return;
-    }
-    const current = sessionRef.current;
-    if (current?.refreshToken) {
-      void fetch(`${API_BASE}/auth/logout`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ refreshToken: current.refreshToken }),
-      }).catch(() => undefined);
-    }
     storeSession(null);
-  }, [resolveMode, storeSession, settleSessionStatus]);
+    void authClient.signOut().catch(() => undefined);
+  }, [storeSession, settleSessionStatus]);
 
   const value = useMemo(
     () => ({
       session,
       sessionStatus,
-      authMode: mode,
-      isCentralBa: mode === 'central-ba',
       login,
       sendEmailOtp,
       loginWithEmailOtp,
@@ -932,7 +565,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [
       session,
       sessionStatus,
-      mode,
       login,
       sendEmailOtp,
       loginWithEmailOtp,
@@ -948,9 +580,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   return (
     <AuthContext.Provider value={value}>
-      {mode === 'central-ba' ? (
-        <CentralSessionBridge onBaUser={handleBaUser} />
-      ) : null}
+      <CentralSessionBridge onBaUser={handleBaUser} />
       {children}
     </AuthContext.Provider>
   );

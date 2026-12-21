@@ -7,7 +7,7 @@ import {
   StreamableFile,
   UseGuards,
 } from '@nestjs/common';
-import { ConsoleAuthModeGuard } from '../auth/console-auth-mode.guard';
+import { CentralSessionAuthGuard } from '../auth/central-session-auth.guard';
 import { CurrentPlatformUser } from '../auth/current-platform-user.decorator';
 import type { PlatformRequestUser } from '../auth/current-platform-user.decorator';
 import { READ_ROLES, Roles } from '../auth/roles.decorator';
@@ -18,7 +18,7 @@ import type { AuditQuery } from './audit-query.service';
 const EXPORT_ROLES = ['SUPERADMIN', 'BILLING'] as const;
 
 @Controller('audit')
-@UseGuards(ConsoleAuthModeGuard, RolesGuard)
+@UseGuards(CentralSessionAuthGuard, RolesGuard)
 export class AuditController {
   constructor(private readonly audit: AuditQueryService) {}
 

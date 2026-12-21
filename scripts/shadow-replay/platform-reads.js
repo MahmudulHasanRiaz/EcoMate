@@ -187,9 +187,7 @@ const PROBES = [
    (s, app, x) => s.list({ page: '1', limit: '5' }, x.actor)],
  ['auth.reads', 'auth/auth.service', 'AuthService',
    async (s, app, x) => ({
-     me: await s.me(x.actor.id, undefined, x.actor),
-     mfa: await svc(app, 'auth/mfa.service', 'MfaService')
-       .status(x.actor.id, x.actor) })],
+     me: await s.me(x.actor.id, undefined, x.actor) })],
  ['billing.reads', 'billing/billing.service', 'BillingService',
    async (s, app, x) => ({
      summary: await s.summary(x.actor),

@@ -66,22 +66,6 @@ function makeGuard() {
 }
 
 describe('RateLimitGuard', () => {
-  const modeBefore = process.env.CONSOLE_AUTH_MODE;
-  beforeEach(() => {
-    // Legacy credential paths are only rate-limited in custom-jwt
-    // mode; central-ba (the default) 410s them and limits sign-in
-    // at the auth service instead.
-    process.env.CONSOLE_AUTH_MODE = 'custom-jwt';
-  });
-  afterEach(() => {
-    jest.restoreAllMocks();
-    if (modeBefore === undefined) {
-      delete process.env.CONSOLE_AUTH_MODE;
-    } else {
-      process.env.CONSOLE_AUTH_MODE = modeBefore;
-    }
-  });
-
   it('lets unlisted routes through without touching the limiter', async () => {
     const { limiter, guard } = makeGuard();
     const consume = jest.spyOn(limiter, 'consume');
@@ -91,16 +75,16 @@ describe('RateLimitGuard', () => {
     limiter.onModuleDestroy();
   });
 
-  it('limits POST /api/auth/login per IP and sets Retry-After on 429', async () => {
+  it('limits POST /api/users/invite/accept per IP and sets Retry-After on 429', async () => {
     const { limiter, guard } = makeGuard();
     const policy = RATE_LIMIT_POLICIES.find(
-      (p) => p.method === 'POST' && p.path === '/api/auth/login',
+      (p) => p.method === 'POST' && p.path === '/api/users/invite/accept',
     )!;
     for (let i = 0; i < policy.limit; i += 1) {
-      const { context } = makeContext('POST', '/api/auth/login');
+      const { context } = makeContext('POST', '/api/users/invite/accept');
       await expect(guard.canActivate(context)).resolves.toBe(true);
     }
-    const { context, response } = makeContext('POST', '/api/auth/login');
+    const { context, response } = makeContext('POST', '/api/users/invite/accept');
     await expect(guard.canActivate(context)).rejects.toMatchObject({
       status: 429,
     });
@@ -109,19 +93,17 @@ describe('RateLimitGuard', () => {
       String(Math.ceil(policy.windowMs / 1000)),
     );
     // A different IP still has budget.
-    const other = makeContext('POST', '/api/auth/login', '9.9.9.9');
+    const other = makeContext('POST', '/api/users/invite/accept', '9.9.9.9');
     await expect(guard.canActivate(other.context)).resolves.toBe(true);
     limiter.onModuleDestroy();
   });
 
-  it('covers verify, status, invite-accept, refresh and mfa-challenge', async () => {
+  it('covers verify, status and invite-accept; legacy auth paths have no policy', async () => {
     const { limiter, guard } = makeGuard();
     const routes: Array<[string, string, number]> = [
       ['GET', '/api/public/signup/verify?token=x', 30],
       ['GET', '/api/public/signup/status?token=x', 30],
       ['POST', '/api/users/invite/accept', 10],
-      ['POST', '/api/auth/refresh', 60],
-      ['POST', '/api/auth/mfa/challenge', 10],
     ];
     for (const [method, url, limit] of routes) {
       for (let i = 0; i < limit; i += 1) {
@@ -136,15 +118,10 @@ describe('RateLimitGuard', () => {
     limiter.onModuleDestroy();
   });
 
-  it('skips legacy credential paths in central-ba mode', async () => {
-    process.env.CONSOLE_AUTH_MODE = 'central-ba';
+  it('has no policy for removed legacy auth paths', async () => {
     const { limiter, guard } = makeGuard();
     const consume = jest.spyOn(limiter, 'consume');
-    for (const url of [
-      '/api/auth/login',
-      '/api/auth/refresh',
-      '/api/auth/mfa/challenge',
-    ]) {
+    for (const url of ['/api/auth/login', '/api/auth/refresh', '/api/auth/mfa/challenge']) {
       const { context } = makeContext('POST', url);
       await expect(guard.canActivate(context)).resolves.toBe(true);
     }

@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Post, UseGuards } from '@nestjs/common';
 import { CurrentPlatformUser } from '../auth/current-platform-user.decorator';
-import { ConsoleAuthModeGuard } from '../auth/console-auth-mode.guard';
+import { CentralSessionAuthGuard } from '../auth/central-session-auth.guard';
 import { READ_ROLES, Roles } from '../auth/roles.decorator';
 import { RolesGuard } from '../auth/roles.guard';
 import { BasketFetchDto, RecordBasketPriceDto } from './dto/basket.dto';
@@ -16,7 +16,7 @@ import { ProviderBasketService } from './provider-basket.service';
  * in-app on the rate-cards page.
  */
 @Controller('pricing/basket')
-@UseGuards(ConsoleAuthModeGuard, RolesGuard)
+@UseGuards(CentralSessionAuthGuard, RolesGuard)
 export class BasketController {
   constructor(private readonly basket: ProviderBasketService) {}
 

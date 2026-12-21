@@ -8,7 +8,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { CurrentPlatformUser } from '../auth/current-platform-user.decorator';
-import { ConsoleAuthModeGuard } from '../auth/console-auth-mode.guard';
+import { CentralSessionAuthGuard } from '../auth/central-session-auth.guard';
 import { READ_ROLES, Roles } from '../auth/roles.decorator';
 import { RolesGuard } from '../auth/roles.guard';
 import { CreateRateCardDto } from './dto/rate-card.dto';
@@ -32,7 +32,7 @@ import { RateCardService } from './rate-card.service';
  * customer; it only feeds the floor engine.
  */
 @Controller('pricing/rate-cards')
-@UseGuards(ConsoleAuthModeGuard, RolesGuard)
+@UseGuards(CentralSessionAuthGuard, RolesGuard)
 export class RateCardController {
   constructor(private readonly cards: RateCardService) {}
 

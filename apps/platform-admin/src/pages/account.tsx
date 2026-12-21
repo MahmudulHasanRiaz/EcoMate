@@ -15,8 +15,6 @@ import type { PlatformUser } from '../types';
 interface MfaStatus {
   enabled: boolean;
   required: boolean;
-  /** Legacy mode only — BA exposes no backup-code count. */
-  recoveryCodesRemaining?: number;
 }
 
 /** Throw a readable error when a BA client call came back with `error`. */
@@ -28,15 +26,15 @@ function throwBaError(
 }
 
 export function AccountPage() {
-  const { api, session, isCentralBa } = useAuth();
+  const { api, session } = useAuth();
   const [profile, setProfile] = useState<PlatformUser | null>(null);
   const [mfaStatus, setMfaStatus] = useState<MfaStatus | null>(null);
   const [mfaSetup, setMfaSetup] = useState<{
     secret: string;
     otpauthUrl: string;
   } | null>(null);
-  // Central-ba mode: BA's enable/disable/regenerate calls need password
-  // proof (not a TOTP code), so the forms ask for a password instead.
+  // BA's enable/disable/regenerate calls need password proof
+  // (not a TOTP code), so the forms ask for a password.
   const [setupPassword, setSetupPassword] = useState('');
   const [regenPassword, setRegenPassword] = useState('');
   const [disablePassword, setDisablePassword] = useState('');
@@ -44,7 +42,6 @@ export function AccountPage() {
   const [pendingBackupCodes, setPendingBackupCodes] = useState<string[]>([]);
   const [mfaCode, setMfaCode] = useState('');
   const [disableOpen, setDisableOpen] = useState(false);
-  const [disableCode, setDisableCode] = useState('');
   const [mfaRecoveryCodes, setMfaRecoveryCodes] = useState<string[]>([]);
   const [copied, setCopied] = useState(false);
 
@@ -64,26 +61,18 @@ export function AccountPage() {
         readJson<PlatformUser>(r),
       );
       setProfile(next);
-      if (isCentralBa) {
-        // Central-ba mode: GET /auth/mfa/status is 410 (the legacy MFA
-        // controller is gated off). /auth/me is the status source — the
-        // shim derives mfaEnabled from BA twoFactorEnabled.
-        setMfaStatus({
-          enabled: next.mfaEnabled ?? false,
-          required: next.mfaRequired ?? false,
-        });
-        return;
-      }
-      const status = await api('/auth/mfa/status').then((r) =>
-        readJson<MfaStatus>(r),
-      );
-      setMfaStatus(status);
+      // /auth/me is the status source — the shim derives
+      // mfaEnabled from BA twoFactorEnabled.
+      setMfaStatus({
+        enabled: next.mfaEnabled ?? false,
+        required: next.mfaRequired ?? false,
+      });
     } catch (err) {
       setError(errorMessage(err));
     } finally {
       setBusy(null);
     }
-  }, [api, isCentralBa]);
+  }, [api]);
 
   useEffect(() => {
     void load();
@@ -119,9 +108,7 @@ export function AccountPage() {
       setNewPassword('');
       setConfirmPassword('');
       setNotice(
-        isCentralBa
-          ? 'Password changed. All other sessions were signed out; this session keeps working.'
-          : 'Password changed. All other sessions were signed out; this session keeps working until its access token expires.',
+        'Password changed. All other sessions were signed out; this session keeps working.',
       );
     } catch (err) {
       setError(errorMessage(err));
@@ -138,33 +125,25 @@ export function AccountPage() {
     setNotice(null);
     setMfaRecoveryCodes([]);
     try {
-      if (isCentralBa) {
-        // BA `twoFactor.enable` needs password proof and returns the
-        // TOTP URI + the one-time backup codes in one call.
-        if (!setupPassword) {
-          setError('Enter your password to start two-factor setup.');
-          return;
-        }
-        const { data, error } = await authClient.twoFactor.enable({
-          password: setupPassword,
-        });
-        throwBaError(error, 'Could not start two-factor setup.');
-        if (!data || data.method !== 'totp') {
-          throw new Error('Could not start two-factor setup.');
-        }
-        setPendingBackupCodes(data.backupCodes ?? []);
-        setMfaSetup({
-          secret: extractTotpSecret(data.totpURI),
-          otpauthUrl: data.totpURI,
-        });
-        setSetupPassword('');
-        setMfaCode('');
+      // BA `twoFactor.enable` needs password proof and returns the
+      // TOTP URI + the one-time backup codes in one call.
+      if (!setupPassword) {
+        setError('Enter your password to start two-factor setup.');
         return;
       }
-      const next = await api('/auth/mfa/setup', { method: 'POST' }).then((r) =>
-        readJson<{ secret: string; otpauthUrl: string }>(r),
-      );
-      setMfaSetup(next);
+      const { data, error } = await authClient.twoFactor.enable({
+        password: setupPassword,
+      });
+      throwBaError(error, 'Could not start two-factor setup.');
+      if (!data || data.method !== 'totp') {
+        throw new Error('Could not start two-factor setup.');
+      }
+      setPendingBackupCodes(data.backupCodes ?? []);
+      setMfaSetup({
+        secret: extractTotpSecret(data.totpURI),
+        otpauthUrl: data.totpURI,
+      });
+      setSetupPassword('');
       setMfaCode('');
     } catch (err) {
       setError(errorMessage(err));
@@ -179,26 +158,14 @@ export function AccountPage() {
     setError(null);
     setNotice(null);
     try {
-      if (isCentralBa) {
-        // Verifying the code completes enrolment; the backup codes came
-        // from `enable` and are shown once here.
-        const { error } = await authClient.twoFactor.verifyTotp({
-          code: mfaCode.trim(),
-        });
-        throwBaError(error, 'Invalid code. Please try again.');
-        setMfaRecoveryCodes(pendingBackupCodes);
-        setPendingBackupCodes([]);
-        setMfaSetup(null);
-        setMfaCode('');
-        setNotice('Two-factor authentication is now enabled.');
-        await load();
-        return;
-      }
-      const result = await api('/auth/mfa/verify', {
-        method: 'POST',
-        body: JSON.stringify({ code: mfaCode.trim() }),
-      }).then((r) => readJson<{ recoveryCodes: string[] }>(r));
-      setMfaRecoveryCodes(result.recoveryCodes);
+      // Verifying the code completes enrolment; the backup codes came
+      // from `enable` and are shown once here.
+      const { error } = await authClient.twoFactor.verifyTotp({
+        code: mfaCode.trim(),
+      });
+      throwBaError(error, 'Invalid code. Please try again.');
+      setMfaRecoveryCodes(pendingBackupCodes);
+      setPendingBackupCodes([]);
       setMfaSetup(null);
       setMfaCode('');
       setNotice('Two-factor authentication is now enabled.');
@@ -220,28 +187,17 @@ export function AccountPage() {
     setError(null);
     setNotice(null);
     try {
-      if (isCentralBa) {
-        // BA `twoFactor.disable` needs password proof, not a code.
-        // The SUPERADMIN button is hidden by the UI below; the rule is
-        // also enforced server-side (auth-service
-        // databaseHooks.user.update.before → 403
-        // SUPERADMIN_MFA_DISABLE_FORBIDDEN), so a direct API call
-        // cannot bypass it either.
-        const { error } = await authClient.twoFactor.disable({
-          password: disablePassword,
-        });
-        throwBaError(error, 'Could not disable two-factor authentication.');
-        setDisablePassword('');
-        setDisableOpen(false);
-        setNotice('Two-factor authentication is now disabled.');
-        await load();
-        return;
-      }
-      await api('/auth/mfa/disable', {
-        method: 'POST',
-        body: JSON.stringify({ code: disableCode.trim() }),
-      }).then((r) => readJson(r));
-      setDisableCode('');
+      // BA `twoFactor.disable` needs password proof, not a code.
+      // The SUPERADMIN button is hidden by the UI below; the rule is
+      // also enforced server-side (auth-service
+      // databaseHooks.user.update.before → 403
+      // SUPERADMIN_MFA_DISABLE_FORBIDDEN), so a direct API call
+      // cannot bypass it either.
+      const { error } = await authClient.twoFactor.disable({
+        password: disablePassword,
+      });
+      throwBaError(error, 'Could not disable two-factor authentication.');
+      setDisablePassword('');
       setDisableOpen(false);
       setNotice('Two-factor authentication is now disabled.');
       await load();
@@ -258,29 +214,18 @@ export function AccountPage() {
     setError(null);
     setNotice(null);
     try {
-      if (isCentralBa) {
-        // BA `generateBackupCodes` needs password proof, not a code.
-        if (!regenPassword) {
-          setError('Enter your password to issue new recovery codes.');
-          return;
-        }
-        const { data, error } =
-          await authClient.twoFactor.generateBackupCodes({
-            password: regenPassword,
-          });
-        throwBaError(error, 'Could not issue new recovery codes.');
-        setMfaRecoveryCodes(data?.backupCodes ?? []);
-        setRegenPassword('');
-        setNotice('New recovery codes issued. The old ones no longer work.');
-        await load();
+      // BA `generateBackupCodes` needs password proof, not a code.
+      if (!regenPassword) {
+        setError('Enter your password to issue new recovery codes.');
         return;
       }
-      const result = await api('/auth/mfa/recovery-codes', {
-        method: 'POST',
-        body: JSON.stringify({ code: mfaCode.trim() }),
-      }).then((r) => readJson<{ recoveryCodes: string[] }>(r));
-      setMfaRecoveryCodes(result.recoveryCodes);
-      setMfaCode('');
+      const { data, error } =
+        await authClient.twoFactor.generateBackupCodes({
+          password: regenPassword,
+        });
+      throwBaError(error, 'Could not issue new recovery codes.');
+      setMfaRecoveryCodes(data?.backupCodes ?? []);
+      setRegenPassword('');
       setNotice('New recovery codes issued. The old ones no longer work.');
       await load();
     } catch (err) {
@@ -342,16 +287,13 @@ export function AccountPage() {
           <>
             <p className="muted-note">
               {mfaStatus.enabled
-                ? mfaStatus.recoveryCodesRemaining !== undefined
-                  ? `Enabled. ${mfaStatus.recoveryCodesRemaining} recovery code${mfaStatus.recoveryCodesRemaining === 1 ? '' : 's'} left.`
-                  : 'Enabled.'
+                ? 'Enabled.'
                 : mfaStatus.required
                   ? 'Not enabled yet — superadmin accounts must enroll before they can sign in.'
                   : 'Not enabled. Optional for your role, recommended for everyone with console access.'}
             </p>
             {!mfaStatus.enabled && !mfaSetup ? (
               <div className="form-actions">
-                {isCentralBa ? (
                   <label>
                     Your password (to confirm it is you)
                     <input
@@ -362,7 +304,6 @@ export function AccountPage() {
                       placeholder="••••••••••••"
                     />
                   </label>
-                ) : null}
                 <button type="button" className="button button--accent" onClick={() => void startSetup()} disabled={busy === 'mfa-setup'}>
                   {busy === 'mfa-setup' ? 'Starting…' : 'Set up two-factor authentication'}
                 </button>
@@ -419,8 +360,7 @@ export function AccountPage() {
             {mfaStatus.enabled ? (
               <>
                 <form className="inline-form" onSubmit={regenerateCodes}>
-                  {isCentralBa ? (
-                    <label>
+                      <label>
                       Your password (to issue new recovery codes)
                       <input
                         type="password"
@@ -431,20 +371,6 @@ export function AccountPage() {
                         placeholder="••••••••••••"
                       />
                     </label>
-                  ) : (
-                    <label>
-                      Current code (to issue new recovery codes)
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        autoComplete="one-time-code"
-                        value={mfaCode}
-                        onChange={(e) => setMfaCode(e.target.value)}
-                        required
-                        placeholder="123456"
-                      />
-                    </label>
-                  )}
                   <div className="form-actions">
                     <button type="submit" className="button button--accent" disabled={busy === 'mfa-codes'}>
                       {busy === 'mfa-codes'
@@ -497,13 +423,10 @@ export function AccountPage() {
       >
         <p className="muted-note">
           Your account will no longer require a code at sign-in.{' '}
-          {isCentralBa
-            ? 'Enter your password to confirm.'
-            : 'Enter a code from your authenticator app to confirm.'}
+          {'Enter your password to confirm.'}
         </p>
         <form className="inline-form" onSubmit={disableMfa}>
-          {isCentralBa ? (
-            <label>
+                      <label>
               Your password
               <input
                 type="password"
@@ -514,27 +437,13 @@ export function AccountPage() {
                 placeholder="••••••••••••"
               />
             </label>
-          ) : (
-            <label>
-              Current code
-              <input
-                type="text"
-                inputMode="numeric"
-                autoComplete="one-time-code"
-                value={disableCode}
-                onChange={(e) => setDisableCode(e.target.value)}
-                required
-                placeholder="123456"
-              />
-            </label>
-          )}
           <div className="form-actions">
             <button
               type="submit"
               className="button button--danger-solid"
               disabled={
                 busy === 'mfa-disable' ||
-                (isCentralBa ? !disablePassword.trim() : !disableCode.trim())
+                !disablePassword.trim()
               }
             >
               {busy === 'mfa-disable'

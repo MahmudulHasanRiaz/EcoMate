@@ -1,5 +1,5 @@
 // Platform (saas-api / apps/platform-api) proof script, batch2:
-// writes (25) + money (7) + secret (6) + other (10) = 48 closures.
+// writes + money + secret + other closures (Better Auth only).
 // Backend pattern: scripts/shadow-replay/writes-final5.js (EVIDENCE
 // lines, env-assert ON, fetch blocked+counted, cleanup finally,
 // exit 0 pass / 2 leg fail / 1 fatal), adapted to platform:
@@ -40,9 +40,9 @@
 //    script counts stale RUNNING ProvisioningJobs via a standalone
 //    Prisma client and STOPs the part if any exist (it must never
 //    fail a real job as a side effect).
-//  - CONSOLE_AUTH_MODE=custom-jwt forced in-process only: auth /
-//    users secret legs then exercise the local SQL legs; central
-//    Better-Auth HTTP legs are out of scope (fetch is blocked).
+//  - Better Auth only: CentralAuthClient is stubbed in-process
+//    (fetch is blocked); users legs exercise the local SQL legs
+//    against synthetic central ids.
 //    INTERNAL_SERVICE_SECRET is deleted in-process so any leg
 //    that would call the tenant backend fails closed at its
 //    secret gate instead of fetching (refresh is stubbed anyway).
@@ -51,7 +51,7 @@
 //    rate-card activation (snapshot/restore of ACTIVE cards),
 //    console-inbox ensure (no-write leg only), provisioning.secret
 //    (read legs only, never repairOwner's bootstrap fetch),
-//    auth.login/password (synthetic user only).
+//    auth identity (synthetic user only).
 'use strict';
 // --- in-process env gates: MUST precede Nest context creation ---
 for (const [k, v] of Object.entries({
@@ -63,7 +63,6 @@ for (const [k, v] of Object.entries({
   TLS_PRIMARY_PROBE_ENABLED: 'false',
   USAGE_REFRESH_ENABLED: 'false',
   TENANT_PURGE_ENABLED: 'false',
-  CONSOLE_AUTH_MODE: 'custom-jwt',
 })) process.env[k] = v;
 delete process.env.INTERNAL_SERVICE_SECRET;
 
@@ -81,11 +80,10 @@ const PARTS = {
       'plan-change-requests.money', 'pricing.money',
       'pricing-config.money', 'sms-balance.money', 'tenants.money'],
   6: ['domains.secret', 'provisioning.secret', 'settings.secret',
-      'signup.secret', 'users.secrets', 'auth.mfa.secrets'],
+      'signup.secret', 'users.secrets'],
   7: ['leads.public-capture', 'usage.balances',
       'tenants.provisioning', 'jobs.sweeps', 'tenants.lifecycle'],
-  8: ['audit.export', 'auth.identity', 'auth.login',
-      'auth.session', 'auth.password'],
+  8: ['audit.export', 'auth.identity'],
 };
 const ALL = Object.values(PARTS).flat();
 const REPLAY_PART_RAW = process.env.REPLAY_PART;
@@ -170,13 +168,11 @@ async function makeOperator(state, role = 'SUPERADMIN', tag = 'op') {
   const email = `${MARK}-${tag}@example.invalid`;
   const password = 'Proof!' + randomBytes(9).toString('base64url');
   const user = await call('seed operator', () => state.prisma.platformUser.create({
-    data: { email, name: 'Synthetic Proof ' + S, role,
-      passwordHash: bcrypt.hashSync(password, 4) },
+    data: { email, name: 'Synthetic Proof ' + S, role },
     select: { id: true, email: true, role: true },
   }));
   state.auditId(user.id);
   state.onCleanup(async () => {
-    await state.prisma.platformRefreshToken.deleteMany({ where: { userId: user.id } });
     await state.prisma.platformUser.deleteMany({ where: { id: user.id } });
   });
   return { ...user, password, actor: { id: user.id, role: user.role } };
@@ -583,28 +579,13 @@ const RUNNERS = {
 },
 'auth.writes': async (app, st) => {
   const { AuthService } = load('auth/auth.service');
-  const { MfaService } = load('auth/mfa.service');
   const auth = app.get(AuthService, { strict: false });
-  const mfa = app.get(MfaService, { strict: false });
-  // Self legs on the synthetic operator: avatar clear (already
-  // null) + backup-codes-presented marker exactly-once.
   await call('auth updateMe avatar null', () =>
     auth.updateMe(st.operator.id, { avatarAssetId: null }, st.operator.actor));
-  const first = await call('mfa markBackupCodesPresented', () =>
-    mfa.markBackupCodesPresented(st.operator.id, st.operator.actor));
-  const second = await call('mfa markBackupCodesPresented repeat', () =>
-    mfa.markBackupCodesPresented(st.operator.id, st.operator.actor));
-  assert(first.presented && second.presented &&
-    first.presentedAt === second.presentedAt,
-    'backup-codes marker not exactly-once');
-  const markers = await auditCount(st, {
-    entity: 'PlatformUser', entityId: st.operator.id,
-    action: { contains: 'backup' } });
-  assert(markers === 1, 'backup-codes audit markers=' + markers);
   await assertAudit(st, 'auth.writes',
     { entity: 'PlatformUser', entityId: st.operator.id,
       action: 'auth.avatar.update' });
-  return { avatarClear: true, backupMarker: 'exactly-once' };
+  return { avatarClear: true };
 },
 'billing.writes': async (app, st) => {
   const { BillingService } = load('billing/billing.service');
@@ -900,8 +881,8 @@ const RUNNERS = {
 'users.writes': async (app, st) => {
   const { UsersService } = load('users/users.service');
   const svc = app.get(UsersService, { strict: false });
-  // Name-only update (no demote/disable => no central leg even
-  // outside custom-jwt), invite revoke, session family revoke.
+  // Name-only update (no demote/disable => no central leg),
+  // invite revoke. BA sessions are central-only, not replayed here.
   const victim = await makeOperator(st, 'READONLY', 'victim');
   const upd = await call('users update name', () => svc.update(victim.id,
     { name: 'Synthetic updated ' + S }, st.operator.id, st.operator.actor));
@@ -914,20 +895,7 @@ const RUNNERS = {
   st.onCleanup(() => st.prisma.platformUserInvite.deleteMany({ where: { id: invite.id } }));
   await call('users revokeInvite', () =>
     svc.revokeInvite(invite.id, st.operator.id, st.operator.actor));
-  const familyId = randomUUID();
-  const token = await st.prisma.platformRefreshToken.create({
-    data: { userId: victim.id, tokenHash: sha256(S + 'tok'), familyId,
-      expiresAt: new Date(Date.now() + 3600e3) } });
-  st.auditId(familyId);
-  const revoked = await call('users revokeSession', () =>
-    svc.revokeSession(victim.id, familyId, st.operator.id, st.operator.actor));
-  const trow = await st.prisma.platformRefreshToken.findUnique({
-    where: { id: token.id } });
-  assert(trow.revokedAt, 'session family not revoked');
-  await assertAudit(st, 'users.writes',
-    { entity: 'PlatformUser', entityId: victim.id, actorId: st.operator.id });
-  return { update: 'name', revokeInvite: true,
-    revokeSession: revoked.revokedCount ?? true };
+  return { update: 'name', revokeInvite: true };
 },
 
 // ---------------- Part 5: money ----------------
@@ -1370,8 +1338,8 @@ const RUNNERS = {
 'users.secrets': async (app, st) => {
   const { UsersService } = load('users/users.service');
   const svc = app.get(UsersService, { strict: false });
-  // custom-jwt in-process: local SQL legs only, central legs out
-  // of scope. Invite (mail stubbed) -> acceptInvite exactly-once
+  // CentralAuthClient stubbed in-process: local SQL legs only.
+  // Invite (mail stubbed) -> acceptInvite exactly-once
   // -> resetPassword (temp password presence only) -> resetMfa.
   const email = MARK + '-invitee@example.invalid';
   const mailBefore = stubbed.mail;
@@ -1402,7 +1370,6 @@ const RUNNERS = {
   assert(newUserId, 'acceptInvite created no user');
   st.auditId(newUserId);
   st.onCleanup(async () => {
-    await st.prisma.platformRefreshToken.deleteMany({ where: { userId: newUserId } });
     await st.prisma.platformUser.deleteMany({ where: { id: newUserId } });
   });
   let dupError = null;
@@ -1424,44 +1391,6 @@ const RUNNERS = {
     resetMfa: true, mailStubbed: stubbed.mail - mailBefore,
     secretPrinted: false };
 },
-'auth.mfa.secrets': async (app, st) => {
-  const { MfaService } = load('auth/mfa.service');
-  const { totpCode } = load('auth/totp');
-  const svc = app.get(MfaService, { strict: false });
-  // Synthetic SUPPORT user (SUPERADMIN cannot disable): setup ->
-  // verifySetup -> regenerate -> disable. Secret/codes held in
-  // memory only, counts/presence asserted, never printed.
-  const user = await makeOperator(st, 'SUPPORT', 'mfa');
-  const setup = await call('mfa setup', () => svc.setup(user.id, user.actor));
-  assert(typeof setup.secret === 'string' && setup.secret.length >= 16,
-    'mfa setup secret missing (presence only)');
-  const verified = await call('mfa verifySetup', () =>
-    svc.verifySetup(user.id, totpCode(setup.secret), user.actor));
-  assert(Array.isArray(verified.recoveryCodes) &&
-    verified.recoveryCodes.length >= 1, 'recovery codes missing (count only)');
-  let row = await st.prisma.platformUser.findUnique({
-    where: { id: user.id },
-    select: { mfaEnabledAt: true, mfaSecret: true, mfaRecoveryCodes: true } });
-  assert(row.mfaEnabledAt && row.mfaSecret &&
-    row.mfaRecoveryCodes.length === verified.recoveryCodes.length,
-    'mfa activation mismatch (presence only)');
-  const regen = await call('mfa regenerate', () =>
-    svc.regenerateRecoveryCodes(user.id, totpCode(setup.secret), user.actor));
-  assert(Array.isArray(regen.recoveryCodes) && regen.recoveryCodes.length >= 1,
-    'regenerated codes missing (count only)');
-  await call('mfa disable', () =>
-    svc.disable(user.id, totpCode(setup.secret), user.actor));
-  row = await st.prisma.platformUser.findUnique({
-    where: { id: user.id },
-    select: { mfaEnabledAt: true, mfaSecret: true } });
-  assert(!row.mfaEnabledAt && !row.mfaSecret, 'mfa disable mismatch');
-  await assertAudit(st, 'auth.mfa.secrets',
-    { entity: 'PlatformUser', entityId: user.id, actorId: user.id }, 3);
-  return { setup: true, verifySetup: true,
-    recoveryCodes: verified.recoveryCodes.length,
-    regenerate: true, disable: true, secretPrinted: false };
-},
-
 // ---------------- Part 7: other A ----------------
 'leads.public-capture': async (app, st) => {
   const { LeadsService } = load('leads/leads.service');
@@ -1652,129 +1581,19 @@ const RUNNERS = {
   const { loadGuardIdentity } = load('auth/guard-identity.drizzle');
   const deps = { platformDb: app.get(PLATFORM_DATABASE_SERVICE, { strict: false }),
     closureFlags: app.get(CLOSURE_FLAGS, { strict: false }) };
-  // Repo-direct guard leg (no JWT/central session in a proof
+  // Repo-direct guard leg (no central session in a proof
   // script): identity row for the synthetic operator + null for
   // a random id; safe columns only.
   const row = await call('guard identity', () =>
-    loadGuardIdentity(deps, 'auth-guard-legacy', st.operator.id));
+    loadGuardIdentity(deps, 'auth-guard-central', st.operator.id));
   assert(row && row.id === st.operator.id && row.role === 'SUPERADMIN' &&
     row.status === 'ACTIVE', 'guard identity mismatch');
   assert(!('passwordHash' in row) && !('mfaSecret' in row),
     'guard identity selected secret columns — STOP');
   const missing = await call('guard identity missing', () =>
-    loadGuardIdentity(deps, 'auth-guard-legacy', randomUUID()));
+    loadGuardIdentity(deps, 'auth-guard-central', randomUUID()));
   assert(missing === null, 'guard identity missing must be null');
   return { identity: 'safe columns', missing: null };
-},
-'auth.login': async (app, st) => {
-  const { AuthService } = load('auth/auth.service');
-  const svc = app.get(AuthService, { strict: false });
-  // Synthetic user only: bad password (counter+lockout fields),
-  // then good login (refresh row minted; tokens presence only).
-  const user = await makeOperator(st, 'SUPPORT', 'login');
-  let badError = null;
-  try {
-    await call('auth login bad password', () => svc.login(
-      { email: user.email, password: 'wrong-' + S },
-      { ip: '203.0.113.10', userAgent: 'synthetic-proof' }));
-  } catch (e) { if (isTimeout(e)) throw e; badError = e; }
-  assert(badError && badError.status === 401,
-    'bad login must 401: ' + (badError?.message || 'no error'));
-  let row = await st.prisma.platformUser.findUnique({
-    where: { id: user.id },
-    select: { failedLoginCount: true, lastLoginAt: true } });
-  assert(row.failedLoginCount === 1, 'failed counter mismatch: ' + row.failedLoginCount);
-  const session = await call('auth login good', () => svc.login(
-    { email: user.email, password: user.password },
-    { ip: '203.0.113.10', userAgent: 'synthetic-proof' }));
-  const refreshPresent = typeof (session.refreshToken || session.tokens?.refreshToken) === 'string';
-  assert(refreshPresent, 'login refresh token missing (presence only)');
-  row = await st.prisma.platformUser.findUnique({
-    where: { id: user.id },
-    select: { failedLoginCount: true, lastLoginAt: true } });
-  assert(row.failedLoginCount === 0 && row.lastLoginAt,
-    'login success counters mismatch');
-  st.session = { user, refreshToken: session.refreshToken || session.tokens.refreshToken };
-  await assertAudit(st, 'auth.login',
-    { entity: 'PlatformUser', entityId: user.id }, 2);
-  return { badPassword: '401 + counter', goodLogin: 'session minted',
-    tokenPrinted: false };
-},
-'auth.session': async (app, st) => {
-  const { AuthService } = load('auth/auth.service');
-  const svc = app.get(AuthService, { strict: false });
-  // Own synthetic session: login -> refresh rotate exactly-once
-  // (old token replay rejected) -> logout -> logout no-op.
-  const user = await makeOperator(st, 'SUPPORT', 'session');
-  const login = await call('session login', () => svc.login(
-    { email: user.email, password: user.password },
-    { ip: '203.0.113.11', userAgent: 'synthetic-proof' }));
-  const token1 = login.refreshToken || login.tokens?.refreshToken;
-  assert(typeof token1 === 'string', 'login token missing (presence only)');
-  const rotated = await call('session refresh rotate', () =>
-    svc.refresh(token1, { ip: '203.0.113.11', userAgent: 'synthetic-proof' }));
-  const token2 = rotated.refreshToken || rotated.tokens?.refreshToken;
-  assert(typeof token2 === 'string' && token2 !== token1,
-    'refresh did not rotate (presence only)');
-  let replayError = null;
-  try {
-    await call('session refresh replay old', () =>
-      svc.refresh(token1, { ip: '203.0.113.11', userAgent: 'synthetic-proof' }));
-  } catch (e) { if (isTimeout(e)) throw e; replayError = e; }
-  assert(replayError, 'rotated-token replay must fail');
-  await call('session logout', () => svc.logout(token2));
-  await call('session logout no-op', () => svc.logout(token2));
-  const live = await st.prisma.platformRefreshToken.count({
-    where: { userId: user.id, revokedAt: null } });
-  assert(live === 0, 'live refresh rows remain: ' + live);
-  await assertAudit(st, 'auth.session',
-    { entity: 'PlatformRefreshToken' }, 1);
-  return { rotate: 'exactly-once', replay: 'rejected', logout: 'revoked+noop',
-    tokenPrinted: false };
-},
-'auth.password': async (app, st) => {
-  const { AuthService } = load('auth/auth.service');
-  const svc = app.get(AuthService, { strict: false });
-  // Self changePassword on a synthetic user: wrong current
-  // rejected, correct rotates hash + revokes sessions, new
-  // password logs in, old password does not. Passwords in
-  // memory only.
-  const user = await makeOperator(st, 'SUPPORT', 'password');
-  const login = await call('password pre-login', () => svc.login(
-    { email: user.email, password: user.password },
-    { ip: '203.0.113.12', userAgent: 'synthetic-proof' }));
-  assert(login.refreshToken || login.tokens?.refreshToken,
-    'pre-login token missing (presence only)');
-  let wrongError = null;
-  try {
-    await call('changePassword wrong current', () => svc.changePassword(
-      user.id, { currentPassword: 'wrong-' + S,
-        newPassword: 'Proof!new-' + S }, user.actor));
-  } catch (e) { if (isTimeout(e)) throw e; wrongError = e; }
-  assert(wrongError && wrongError.status === 401,
-    'wrong current password must 401');
-  const newPassword = 'Proof!new-' + randomBytes(9).toString('base64url');
-  await call('changePassword', () => svc.changePassword(user.id,
-    { currentPassword: user.password, newPassword }, user.actor));
-  const live = await st.prisma.platformRefreshToken.count({
-    where: { userId: user.id, revokedAt: null } });
-  assert(live === 0, 'sessions not revoked on password change: ' + live);
-  let oldError = null;
-  try {
-    await call('login old password', () => svc.login(
-      { email: user.email, password: user.password },
-      { ip: '203.0.113.12', userAgent: 'synthetic-proof' }));
-  } catch (e) { if (isTimeout(e)) throw e; oldError = e; }
-  assert(oldError && oldError.status === 401, 'old password must 401');
-  const relogin = await call('login new password', () => svc.login(
-    { email: user.email, password: newPassword },
-    { ip: '203.0.113.12', userAgent: 'synthetic-proof' }));
-  assert(relogin.refreshToken || relogin.tokens?.refreshToken,
-    'new-password login failed (presence only)');
-  await assertAudit(st, 'auth.password',
-    { entity: 'PlatformUser', entityId: user.id, actorId: user.id });
-  return { wrongCurrent: '401', changed: true, sessionsRevoked: true,
-    oldPassword: '401', newPassword: 'login ok', secretPrinted: false };
 },
 };
 
@@ -1838,6 +1657,18 @@ function stubOutbound(app) {
     captcha.verify = stub('captcha.verify', 'captcha', { ok: true });
     captcha.__replayStubbed = true;
   } catch (e) { out('captcha-stub-FAILED', String(e?.message || e).slice(0, 160)); }
+  try {
+    const { CentralAuthClient } = load('auth/central-auth.client');
+    const central = app.get(CentralAuthClient, { strict: false });
+    central.createCentralUser = async () => ({ id: randomUUID() });
+    central.roleSync = async () => ({});
+    central.updateCentralUser = async () => ({});
+    central.deleteCentralUser = async () => ({});
+    central.resetMfaCentral = async () => ({});
+    central.revokeAllSessions = async () => ({ revokedCount: 0 });
+    central.listCentralSessions = async () => ({ data: [] });
+    central.revokeCentralSession = async () => ({});
+  } catch (e) { out('central-stub-FAILED', String(e?.message || e).slice(0, 160)); }
   // Ungated timers: clear immediately after init.
   for (const [path, name, timer] of [
     ['external-stores/external-stores.service', 'ExternalStoresService', 'sweepTimer'],
@@ -1968,7 +1799,7 @@ async function runPart(part) {
 (async () => {
   out('batch2', { parts: SELECTED, closures: SELECTED.flatMap((p) => PARTS[p]).length,
     totalClosures: ALL.length, marker: MARK,
-    authMode: 'custom-jwt (in-process only)' });
+    authMode: 'better-auth-only (central client stubbed)' });
   let fail = false, fatal = false;
   const skipped = [];
   for (const part of SELECTED) {
