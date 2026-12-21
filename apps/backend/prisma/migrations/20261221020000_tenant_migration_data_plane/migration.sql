@@ -57,3 +57,6 @@ DROP POLICY IF EXISTS tenant_isolation ON "TenantMigrationChangeLog";
 CREATE POLICY tenant_isolation ON "TenantMigrationChangeLog"
   USING (tenant_id = (NULLIF(current_setting('app.tenant_id', true), ''))::uuid)
   WITH CHECK (tenant_id = (NULLIF(current_setting('app.tenant_id', true), ''))::uuid);
+DROP TRIGGER IF EXISTS tenant_id_guard ON "TenantMigrationChangeLog";
+CREATE TRIGGER tenant_id_guard BEFORE INSERT OR UPDATE ON "TenantMigrationChangeLog"
+  FOR EACH ROW EXECUTE FUNCTION enforce_tenant_id();

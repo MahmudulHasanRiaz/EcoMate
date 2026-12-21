@@ -556,7 +556,7 @@ export class MigrationDataPlaneService {
     const parts: Buffer[] = [];
     for (const row of rows) {
       const data = await collect(
-        await this.store().readBackupStream(row.storageKey),
+        await this.store().readBackupStream(String(row.storageKey)),
       );
       if (chunkSha256(data) !== row.sha256) {
         throw new BadRequestException(`Stored chunk ${row.index} corrupted`);
