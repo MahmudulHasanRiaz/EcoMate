@@ -124,7 +124,11 @@ describe('AttendanceClock', () => {
     entitlements.loaded = false
     mockRoutes({ state: 'before_work', ...BASE })
     wrap(<AttendanceClock />)
-    expect(document.querySelector('[data-attendance-clock-skeleton]')).not.toBeNull()
+    // Portal render flushes asynchronously in the browser runner; wait for
+    // the skeleton instead of asserting synchronously after render().
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-attendance-clock-skeleton]')).not.toBeNull()
+    })
     expect(document.querySelector('[aria-label^="Attendance:"]')).toBeNull()
   })
 
@@ -137,6 +141,8 @@ describe('AttendanceClock', () => {
     )
     mockRoutes({ state: 'before_work', ...BASE })
     wrap(<AttendanceClock />)
+    // Let the portal flush, then prove no skeleton ever painted.
+    await new Promise((r) => setTimeout(r, 50))
     expect(document.querySelector('[data-attendance-clock-skeleton]')).toBeNull()
     expect(document.querySelector('[aria-label^="Attendance:"]')).toBeNull()
   })
