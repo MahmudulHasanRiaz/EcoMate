@@ -1,25 +1,167 @@
-//! saas-api binary: thin main (PLAN section 2). Same image/env/healthcheck
-//! contract as the Node service it replaces; routes land per module batch.
-//! TODO parity: health/readiness paths + body shape + default port must be
-//! confirmed against Node inventory (Batch 0 lane A) before staging.
+//! saas-api binary assembly (wave 3 lane A): platform router +
+//! operator seam. Central Better Auth session is resolved through
+//! the guard lane's client; the operator role comes from the
+//! session's platformRole when present, else the `PlatformUser`
+//! row (id == central user id invariant). Absent/invalid session =
+//! no OperatorContext extension = platform handlers 401 fail-closed.
+//! Internal routes keep their own service-token guard.
+//!
+//! Gaps (named): audit sink logs intent/completion — durable audit
+//! table write is the platform lane's remaining slice; billing
+//! `routes()` overlaps subscriptions module paths and is not merged
+//! (pricing/add-ons routes missing until lanes reconcile).
 
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::{Request, State};
+use axum::http::{HeaderValue, StatusCode};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use serde_json::json;
+use ecomate_api::guard::{CentralAuthClient, CentralAuthConfig};
+use ecomate_core::config::{Service, env_string};
+use ecomate_core::observability::{CORRELATION_ID_HEADER, REQUEST_ID_HEADER, resolve_request_id};
+use ecomate_db::{DbKind, DbPool, PoolConfig};
+use ecomate_platform::{AuditSink, OperatorContext, PlatformState};
+use serde_json::{Value, json};
 
-async fn health() -> Json<serde_json::Value> {
+fn header_str(request: &Request, name: &str) -> Option<String> {
+    request
+        .headers()
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+}
+
+/// Operator-seam state.
+#[derive(Clone)]
+struct OperatorSeam {
+    client: CentralAuthClient,
+    db: Arc<DbPool>,
+}
+
+/// Resolve session -> OperatorContext extension (best-effort;
+/// failure leaves the extension absent and handlers fail closed).
+async fn operator_seam(
+    State(seam): State<OperatorSeam>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let cookie = header_str(&request, "cookie");
+    let host = header_str(&request, "host");
+    let correlation = header_str(&request, CORRELATION_ID_HEADER)
+        .or_else(|| header_str(&request, REQUEST_ID_HEADER));
+    if let Ok(Some(session)) = seam
+        .client
+        .get_session(cookie.as_deref(), host.as_deref(), correlation.as_deref())
+        .await
+    {
+        let role = match session.user.platform_role.clone() {
+            Some(role) if !role.trim().is_empty() => Some(role),
+            _ => lookup_platform_role(&seam.db, &session.user.id).await,
+        };
+        if let Some(role) = role {
+            request.extensions_mut().insert(OperatorContext {
+                id: session.user.id.clone(),
+                role,
+            });
+        }
+    }
+    next.run(request).await
+}
+
+async fn lookup_platform_role(db: &DbPool, user_id: &str) -> Option<String> {
+    let id = uuid::Uuid::parse_str(user_id).ok()?;
+    let row: Option<(String,)> =
+        sqlx::query_as(r#"SELECT role FROM "PlatformUser" WHERE id = $1 LIMIT 1"#)
+            .bind(id)
+            .fetch_optional(db.pool())
+            .await
+            .ok()?;
+    row.map(|(role,)| role)
+}
+
+/// Correlation-id middleware: platform echoes both headers
+/// (observability doc: request-id.middleware.ts).
+async fn correlation_id(mut request: Request, next: Next) -> Response {
+    let id = resolve_request_id(
+        header_str(&request, CORRELATION_ID_HEADER).as_deref(),
+        header_str(&request, REQUEST_ID_HEADER).as_deref(),
+    );
+    if let Ok(value) = HeaderValue::from_str(&id) {
+        request
+            .headers_mut()
+            .insert(CORRELATION_ID_HEADER, value.clone());
+        request.headers_mut().insert(REQUEST_ID_HEADER, value);
+    }
+    let mut response = next.run(request).await;
+    if let Ok(value) = HeaderValue::from_str(&id) {
+        response
+            .headers_mut()
+            .insert(CORRELATION_ID_HEADER, value.clone());
+        response.headers_mut().insert(REQUEST_ID_HEADER, value);
+    }
+    response
+}
+
+async fn health() -> Json<Value> {
     Json(json!({"status": "ok", "service": "saas-api", "runtime": "rust"}))
+}
+
+async fn ready(State(db): State<Arc<DbPool>>) -> Response {
+    let db_ok = tokio::time::timeout(Duration::from_secs(2), db.ping())
+        .await
+        .map(|r| r.is_ok())
+        .unwrap_or(false);
+    let status = if db_ok {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (
+        status,
+        Json(json!({
+            "status": if db_ok { "ok" } else { "error" },
+            "service": "saas-api",
+            "runtime": "rust",
+            "checks": {"database": if db_ok { "ok" } else { "down" }},
+        })),
+    )
+        .into_response()
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            sig.recv().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        () = ctrl_c => {},
+        () = terminate => {},
+    }
+    tracing::info!(service = "saas-api", "shutdown signal received, draining");
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    // Docker HEALTHCHECK entry (distroless has no shell/curl).
     if std::env::args().nth(1).as_deref() == Some("--healthcheck") {
         use std::io::{Read, Write};
         let port = std::env::var("PLATFORM_PORT").unwrap_or_else(|_| "4100".into());
         let mut stream =
             std::net::TcpStream::connect(("127.0.0.1", port.parse::<u16>().unwrap_or(4100)))?;
-        stream.write_all(b"GET /health HTTP/1.0\r\n\r\n")?;
+        stream.write_all(b"GET /api/health HTTP/1.0\r\n\r\n")?;
         let mut buf = String::new();
         stream.read_to_string(&mut buf)?;
         if buf.contains("200") {
@@ -27,24 +169,55 @@ async fn main() -> anyhow::Result<()> {
         }
         anyhow::bail!("healthcheck failed: {buf}");
     }
-    tracing_subscriber::fmt()
-        .json()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
 
-    let addr = ecomate_core::config::bind_addr("PLATFORM_PORT", 4100)?;
-    let app = Router::new()
+    ecomate_core::observability::init_tracing(Service::SaasApi.name());
+
+    let pool_config = PoolConfig::from_env(DbKind::Platform)?;
+    PoolConfig::check_budget(std::slice::from_ref(&pool_config))?;
+    let db = Arc::new(DbPool::connect_lazy(pool_config)?);
+
+    // Audit sink: structured log intent/completion. Durable audit
+    // rows are the platform lane's remaining slice — without a sink
+    // every platform tx would fail closed, so assembly provides one
+    // and names the gap.
+    let audit: AuditSink = Arc::new(|phase| {
+        Box::pin(async move {
+            tracing::info!(?phase, "platform audit");
+            Ok(())
+        })
+    });
+
+    let state = PlatformState {
+        db: Arc::clone(&db),
+        audit: Some(audit),
+        internal_token: env_string("INTERNAL_SERVICE_SECRET", "").into(),
+    };
+    let seam = OperatorSeam {
+        client: CentralAuthClient::new(CentralAuthConfig::from_env()),
+        db: Arc::clone(&db),
+    };
+
+    let platform = ecomate_platform::router(state)
+        .layer(axum::middleware::from_fn_with_state(seam, operator_seam))
+        .layer(axum::middleware::from_fn(correlation_id));
+    let app: Router = Router::new()
         .route("/api/health", get(health))
-        .route("/api/health/ready", get(health));
+        .route("/api/health/live", get(health))
+        .merge(
+            Router::new()
+                .route("/api/health/ready", get(ready))
+                .with_state(Arc::clone(&db)),
+        )
+        .merge(platform);
+
+    let addr = Service::SaasApi.bind_addr()?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(%addr, service = "saas-api", "listening");
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await?;
     Ok(())
 }

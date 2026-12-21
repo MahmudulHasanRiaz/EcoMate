@@ -13,7 +13,7 @@ use handlers::not_yet;
 /// Node-identical route table for warehouses.
 pub fn routes() -> Router {
     Router::new()
-        // Warehouses (23), suppliers (8), purchases (10), credit (2)
+        // Warehouses (23), suppliers (8), purchases (10)
         .route("/api/warehouses", get(not_yet).post(not_yet))
         .route("/api/warehouses/bin-locations", get(not_yet))
         .route(
@@ -66,6 +66,6 @@ pub fn routes() -> Router {
         .route("/api/purchases/{id}/short-close", post(not_yet))
         .route("/api/purchases/{id}/grn", post(not_yet))
         .route("/api/purchases/{id}/grns", get(not_yet))
-        .route("/api/customers/{id}/credit", get(not_yet))
-        .route("/api/orders/{id}/apply-credit", post(not_yet))
+    // Customer-credit routes are owned by settlement module
+    // (duplicate registration removed at assembly, wave 3).
 }

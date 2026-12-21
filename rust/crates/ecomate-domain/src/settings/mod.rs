@@ -1,0 +1,23 @@
+//! Settings pure logic: secret redaction/masking, config-truth
+//! family gating, branding/login normalization, slug rules.
+//! Node: system-settings/settings/smtp-settings/auth-settings/
+//! block-settings/landing-pages/cms-pages/feed.
+
+pub mod errors;
+pub mod model;
+pub mod rules;
+#[cfg(test)]
+mod tests;
+
+pub use errors::SettingsError;
+pub use model::{
+    AuthProviderView, BrandDisplay, LoginMethod, LoginMethods, MASKED_CLIENT_SECRET, PageStatus,
+    SMTP_PASS_MASK, SettingFamilyEntitlements, SettingMap, SmtpPublicView,
+};
+pub use rules::{
+    auth_provider_view, auth_secret_should_persist, brand_color, brand_display,
+    is_secret_setting_key, normalize_login_methods, parse_smtp_port, redact_secret_settings,
+    sanitize_smtp_error, should_persist_setting, smtp_byo_complete, social_providers,
+    strip_unentitled_families, validate_block_minimum, validate_landing_create,
+    validate_landing_slug, validate_wp_mode,
+};

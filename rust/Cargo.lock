@@ -2284,12 +2284,16 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "ecomate-api",
  "ecomate-core",
+ "ecomate-db",
  "ecomate-platform",
  "serde_json",
+ "sqlx",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
@@ -2855,9 +2859,16 @@ dependencies = [
  "anyhow",
  "axum",
  "ecomate-api",
+ "ecomate-cache",
  "ecomate-core",
+ "ecomate-db",
+ "ecomate-domain",
  "ecomate-realtime",
+ "reqwest",
+ "serde",
  "serde_json",
+ "socketioxide",
+ "time",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -3614,7 +3625,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "ecomate-cache",
  "ecomate-core",
+ "ecomate-db",
  "ecomate-worker",
  "serde_json",
  "tokio",

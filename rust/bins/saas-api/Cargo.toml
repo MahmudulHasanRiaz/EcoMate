@@ -11,6 +11,8 @@ workspace = true
 
 [dependencies]
 ecomate-core = { path = "../../crates/ecomate-core" }
+ecomate-db = { path = "../../crates/ecomate-db" }
+ecomate-api = { path = "../../crates/ecomate-api" }
 ecomate-platform = { path = "../../crates/ecomate-platform" }
 tokio.workspace = true
 axum.workspace = true
@@ -18,3 +20,5 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
+sqlx.workspace = true
+uuid.workspace = true

@@ -11,6 +11,8 @@ workspace = true
 
 [dependencies]
 ecomate-core = { path = "../../crates/ecomate-core" }
+ecomate-db = { path = "../../crates/ecomate-db" }
+ecomate-cache = { path = "../../crates/ecomate-cache" }
 ecomate-worker = { path = "../../crates/ecomate-worker" }
 tokio.workspace = true
 axum.workspace = true

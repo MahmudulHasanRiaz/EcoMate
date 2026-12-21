@@ -18,7 +18,7 @@ use handlers::{dispatch, not_yet, set_enabled};
 pub fn routes() -> Router {
     Router::new()
         .route("/api/couriers/accounts", get(not_yet))
-        .route("/api/couriers/accounts/{courier}", post(not_yet))
+        .route("/api/couriers/accounts/{id}", post(not_yet))
         .route("/api/couriers/accounts/{id}", delete(not_yet).put(not_yet))
         .route("/api/couriers/accounts/{id}/make-default", post(not_yet))
         .route(
