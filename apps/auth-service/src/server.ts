@@ -943,6 +943,20 @@ export function createServer(deps: ServerDeps): http.Server {
         }
       }
 
+      // Self-service password reset (email-OTP) clears the account
+      // lockout too: proving mailbox ownership + setting a new
+      // password must not leave the fresh password ACCOUNT_LOCKED.
+      // (/reset-password token flow carries no email in the body, so
+      // it cannot key the lockout row here.)
+      if (
+        method === 'POST' &&
+        endpoint === '/email-otp/reset-password' &&
+        email &&
+        status === 200
+      ) {
+        await clearLockout(serviceTables, email);
+      }
+
       // D7 flip — OTP sign-in IP accounting: a successful OTP sign-in
       // clears the IP's failure history (same as password sign-in); a
       // failed OTP verification (400 INVALID_OTP / 403 TOO_MANY_ATTEMPTS)

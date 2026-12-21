@@ -425,6 +425,16 @@ export class UsersService {
       throw new NotFoundException('User not found');
     }
 
+    // Password reset must never silently no-op: without a central link
+    // there is nowhere for the new credential to land, and returning
+    // success would leave the user locked out with a "reset" password
+    // that was never set (EcoMate-Web avelto class, 2026-12-21).
+    if (dto.password && !existingUser.betterAuthUserId) {
+      throw new ConflictException(
+        'This user is not linked to a central sign-in account; password cannot be reset',
+      );
+    }
+
     if (dto.email && dto.email !== existingUser.email) {
       const emailTaken = await pinned.repository.one(
         pinned.tenantId,
@@ -543,6 +553,11 @@ export class UsersService {
           );
         }
       } catch (err) {
+        // Password changes fail loudly — a swallowed central error
+        // (e.g. stale link 404) previously returned success while the
+        // password never changed. Name/email-only sync keeps H13
+        // warn-and-swallow (tenant row already saved).
+        if (dto.password) throw err;
         console.warn(`Failed to sync central user for ${id}`, err);
       }
     }

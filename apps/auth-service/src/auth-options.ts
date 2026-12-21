@@ -719,7 +719,10 @@ export function buildAuthOptions(deps: {
       window: 60,
       max: 100,
       customRules: {
-        '/sign-in/email': { window: 60, max: 10 },
+        // 100/60s: BA counts successes too — 10/min locked out whole
+        // offices behind one NAT IP. Guessing is bounded by the
+        // failure-only IP block + per-account lockout (server.ts).
+        '/sign-in/email': { window: 60, max: 100 },
         // Q11 finding (measured 2026-11-26): BA's DEFAULT special rule
         // (dist/api/rate-limiter/index.mjs:305-312) caps EVERY /sign-in/*
         // path without a custom rule at 3 requests per 10 s — and the
@@ -727,7 +730,7 @@ export function buildAuthOptions(deps: {
         // getIP falls back to one bucket per path). Social sign-in needs
         // the same 10/min budget as credential sign-in, or the second
         // social login inside 10 s 429s. Parity rule, not a relaxation.
-        '/sign-in/social': { window: 60, max: 10 },
+        '/sign-in/social': { window: 60, max: 100 },
         '/sign-up/email': { window: 60, max: 10 },
         '/request-password-reset': { window: 60, max: 3 },
         '/send-verification-email': { window: 60, max: 3 },
@@ -749,7 +752,7 @@ export function buildAuthOptions(deps: {
         // sign-in pacing in src/server.ts (10 failures/60 s → 15-min
         // block). Send paths keep the plugin's 3/60 (sending mail is
         // the expensive operation; resend rotates the OTP).
-        '/sign-in/email-otp': { window: 60, max: 10 },
+        '/sign-in/email-otp': { window: 60, max: 100 },
         '/email-otp/reset-password': { window: 60, max: 10 },
         // Phone OTP (plugin registers its own 10/60s rules for
         // /phone-number* — customRules win over plugin rules, same as
