@@ -680,6 +680,8 @@ describe('HrAttendanceService', () => {
         state: 'working',
         workedMinutes: 180,
         breakMinutes: 0,
+        workedSeconds: 10800,
+        breakSeconds: 0,
       });
       expect((res as any).checkInAt).toEqual(new Date('2026-08-28T09:00:00.000Z'));
       expect((res as any).checkOutAt).toBeUndefined();
@@ -701,6 +703,9 @@ describe('HrAttendanceService', () => {
         state: 'on_break',
         breakMinutes: 60,
         workedMinutes: 120,
+        workedSeconds: 7200,
+        breakSeconds: 3600,
+        breakStartedAt: new Date('2026-08-28T11:00:00.000Z'),
       });
     });
 
@@ -724,6 +729,8 @@ describe('HrAttendanceService', () => {
         state: 'checked_out',
         workedMinutes: 495,
         breakMinutes: 45,
+        workedSeconds: 29700,
+        breakSeconds: 2700,
         checkInAt: new Date('2026-08-28T09:00:00.000Z'),
         checkOutAt: new Date('2026-08-28T18:00:00.000Z'),
       });

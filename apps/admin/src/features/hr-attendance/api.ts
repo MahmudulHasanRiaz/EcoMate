@@ -62,6 +62,11 @@ export interface DayState {
   checkOutAt?: string
   workedMinutes: number
   breakMinutes: number
+  /** Second-precision totals for the header pill's counting elapsed time. */
+  workedSeconds?: number
+  breakSeconds?: number
+  /** Start of the currently running break (state === 'on_break' only). */
+  breakStartedAt?: string
   /** True when the employee has an open session that never checked out. */
   missingCheckout?: boolean
 }

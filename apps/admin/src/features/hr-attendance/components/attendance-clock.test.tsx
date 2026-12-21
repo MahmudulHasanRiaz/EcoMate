@@ -148,7 +148,12 @@ describe('AttendanceClock', () => {
   })
 
   it('shows green pulse pill once checked in, no status text', async () => {
-    mockRoutes({ state: 'working', checkInAt: '2026-08-24T03:02:00.000Z', ...BASE })
+    mockRoutes({
+      state: 'working',
+      checkInAt: '2026-08-24T03:02:00.000Z',
+      workedSeconds: 3725,
+      ...BASE,
+    })
     wrap(<AttendanceClock />)
     await vi.waitFor(() => {
       const el = document.querySelector('[aria-label^="Attendance:"]')
@@ -156,6 +161,28 @@ describe('AttendanceClock', () => {
       expect(el?.textContent).not.toContain('Working')
       expect(el?.className).toContain('emerald')
       expect(el?.querySelector('.animate-ping')).not.toBeNull()
+      // Working pill counts worked elapsed up (1:02:05 + tick), not wall time.
+      expect(el?.textContent).toMatch(/1:02:0\d/)
+    })
+  })
+
+  it('counts the current break up while on break', async () => {
+    mockRoutes({
+      state: 'on_break',
+      checkInAt: '2026-08-24T03:02:00.000Z',
+      breakStartedAt: new Date(Date.now() - 65_000).toISOString(),
+      workedSeconds: 7200,
+      breakSeconds: 3665,
+      ...BASE,
+    })
+    wrap(<AttendanceClock />)
+    await vi.waitFor(() => {
+      const el = document.querySelector('[aria-label^="Attendance:"]')
+      expect(el?.getAttribute('aria-label')).toBe('Attendance: On Break')
+      expect(el?.className).toContain('amber')
+      expect(el?.querySelector('.animate-ping')).not.toBeNull()
+      // This break (0:01:05+), not the day's accumulated break total.
+      expect(el?.textContent).toMatch(/0:01:0\d/)
     })
   })
 
@@ -164,12 +191,15 @@ describe('AttendanceClock', () => {
       state: 'checked_out',
       checkInAt: '2026-08-24T03:02:00.000Z',
       checkOutAt: '2026-08-24T12:44:00.000Z',
+      workedSeconds: 29700,
       ...BASE,
     })
     wrap(<AttendanceClock />)
     await vi.waitFor(() => {
       const el = document.querySelector('[aria-label^="Attendance:"]')
       expect(el?.getAttribute('aria-label')).toBe('Attendance: Checked Out')
+      // Static total worked until the next check-in.
+      expect(el?.textContent).toContain('8:15:00')
       expect(el?.textContent).not.toContain('Checked Out')
       expect(el?.className).toContain('rose')
       expect(el?.querySelector('.animate-ping')).toBeNull()

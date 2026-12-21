@@ -542,6 +542,10 @@ export class HrAttendanceService {
     return {
       workedMinutes: Math.max(0, Math.floor(workedMs / 60000)),
       breakMinutes: Math.max(0, Math.floor(breakMs / 60000)),
+      // Second precision for the header clock pill's counting elapsed time;
+      // minutes alone would make it tick from a value up to 59s stale.
+      workedSeconds: Math.max(0, Math.floor(workedMs / 1000)),
+      breakSeconds: Math.max(0, Math.floor(breakMs / 1000)),
     };
   }
 
@@ -863,6 +867,8 @@ export class HrAttendanceService {
         state: 'none',
         workedMinutes: 0,
         breakMinutes: 0,
+        workedSeconds: 0,
+        breakSeconds: 0,
         missingCheckout: false,
         ...live,
         ...gate,
@@ -873,6 +879,8 @@ export class HrAttendanceService {
         state: 'before_work',
         workedMinutes: 0,
         breakMinutes: 0,
+        workedSeconds: 0,
+        breakSeconds: 0,
         missingCheckout: false,
         ...live,
         ...gate,
@@ -880,15 +888,19 @@ export class HrAttendanceService {
     }
     const open = this.openSessionOf(day);
     if (open) {
-      const { workedMinutes, breakMinutes } = this.computeMinutes(
-        day.sessions,
-        nowDate,
-      );
+      const { workedMinutes, breakMinutes, workedSeconds, breakSeconds } =
+        this.computeMinutes(day.sessions, nowDate);
+      const openBreak = this.openBreakOf(open);
       return {
-        state: this.openBreakOf(open) ? 'on_break' : 'working',
+        state: openBreak ? 'on_break' : 'working',
         checkInAt: open.checkInAt,
         workedMinutes,
         breakMinutes,
+        workedSeconds,
+        breakSeconds,
+        // Current break's start, so the pill counts THIS break up from
+        // zero instead of showing the day's accumulated break total.
+        ...(openBreak ? { breakStartedAt: openBreak.startedAt } : {}),
         missingCheckout: true,
         ...live,
         ...gate,
@@ -896,16 +908,20 @@ export class HrAttendanceService {
     }
     const first = day.sessions[0];
     const last = day.sessions[day.sessions.length - 1];
-    const { workedMinutes, breakMinutes } = this.computeMinutes(
-      day.sessions,
-      nowDate,
-    );
+    const { workedMinutes, breakMinutes, workedSeconds, breakSeconds } =
+      this.computeMinutes(day.sessions, nowDate);
     return {
       state: 'checked_out',
       checkInAt: first.checkInAt,
       checkOutAt: last.checkOutAt ?? undefined,
       workedMinutes: day.workedMinutes ?? workedMinutes,
       breakMinutes: day.breakMinutes ?? breakMinutes,
+      // Static total for the pill; stored (possibly adjusted) minutes win
+      // over the session-derived seconds so pill and popover agree.
+      workedSeconds:
+        day.workedMinutes != null ? day.workedMinutes * 60 : workedSeconds,
+      breakSeconds:
+        day.breakMinutes != null ? day.breakMinutes * 60 : breakSeconds,
       missingCheckout: false,
       // Stored metrics were written at check-out. If a shift has since been
       // assigned for this weekday, recompute rather than reporting the stale

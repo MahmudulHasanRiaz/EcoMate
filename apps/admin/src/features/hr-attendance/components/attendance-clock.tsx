@@ -89,18 +89,31 @@ const ACTION_META: Record<
   checkOut: { label: 'Check Out', icon: LogOut, variant: 'outline' },
 }
 
-function useDhakaClock() {
+function useNow() {
   const [now, setNow] = useState(() => new Date())
   useEffect(() => {
     const id = setInterval(() => setNow(new Date()), 1000)
     return () => clearInterval(id)
   }, [])
+  return now
+}
+
+function formatWallClock(now: Date) {
   return new Intl.DateTimeFormat('en-GB', {
     timeZone: 'Asia/Dhaka',
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
   }).format(now)
+}
+
+/** Elapsed as H:MM:SS — always the same shape so the pill never jumps. */
+function formatElapsed(totalSeconds: number) {
+  const t = Math.max(0, Math.floor(totalSeconds))
+  const h = Math.floor(t / 3600)
+  const m = Math.floor((t % 3600) / 60)
+  const sec = t % 60
+  return `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`
 }
 
 function ClockBody() {
@@ -114,7 +127,8 @@ function ClockBody() {
 
   const today = useMyAttendanceTodayQuery(isEmployee)
   const mutate = useMyAttendanceActionMutation()
-  const clock = useDhakaClock()
+  const now = useNow()
+  const clock = formatWallClock(now)
 
   const day: MyDayState | undefined = today.data
   const state: DayStateValue = day?.state ?? 'none'
@@ -130,6 +144,28 @@ function ClockBody() {
   const workedMinutes = day?.workedMinutes ?? 0
   const progressPct = Math.min(100, Math.round((workedMinutes / shiftMinutes) * 100))
 
+  // Pill time semantics (Boss spec): not-in = wall clock; working = worked
+  // elapsed counting up (second precision, anchored at the query fetch so
+  // it ticks between the 60s refetches); on break = THIS break counting
+  // up from its start; checked out = total worked, static until the next
+  // check-in (next day the state resets to not-in and wall clock returns).
+  const sinceFetch = today.dataUpdatedAt
+    ? Math.max(0, (now.getTime() - today.dataUpdatedAt) / 1000)
+    : 0
+  const pillTime =
+    state === 'working'
+      ? formatElapsed((day?.workedSeconds ?? workedMinutes * 60) + sinceFetch)
+      : state === 'on_break'
+        ? formatElapsed(
+            day?.breakStartedAt
+              ? (now.getTime() - new Date(day.breakStartedAt).getTime()) / 1000
+              : (day?.breakSeconds ?? (day?.breakMinutes ?? 0) * 60) +
+                  sinceFetch
+          )
+        : state === 'checked_out'
+          ? formatElapsed(day?.workedSeconds ?? workedMinutes * 60)
+          : clock
+
   return (
     <Popover>
       <PopoverTrigger asChild>
@@ -137,35 +173,29 @@ function ClockBody() {
           type='button'
           data-attendance-clock
           aria-label={`Attendance: ${STATE_LABEL[state]}`}
-          title={`Attendance: ${STATE_LABEL[state]}`}
+          title={`Attendance: ${STATE_LABEL[state]} · ${pillTime}`}
           className={cn(
             // Half-size pill: clock icon + time only, no status text —
             // status reads from colour alone (working green + pulse,
             // break amber + pulse, day done soft red still, not-in
             // neutral). Same pill in the mobile and desktop header.
-            'group inline-flex h-8 w-[4.75rem] shrink-0 items-center justify-center gap-1.5 rounded-full border px-2 text-[11px] font-semibold tabular-nums shadow-2xs transition-all duration-150',
+            'group inline-flex h-8 w-[5.25rem] shrink-0 items-center justify-center gap-1.5 rounded-full border px-2 text-[11px] font-semibold tabular-nums shadow-2xs transition-all duration-150',
             STATE_TONE[state],
             'hover:brightness-105 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
           )}
         >
-          <span className='relative flex size-2 shrink-0 items-center justify-center'>
+          <span className='relative flex size-3.5 shrink-0 items-center justify-center'>
             {(state === 'working' || state === 'on_break') && (
               <span
                 className={cn(
-                  'absolute inline-flex h-full w-full animate-ping rounded-full opacity-75',
+                  'absolute inline-flex h-full w-full animate-ping rounded-full opacity-40',
                   state === 'working' ? 'bg-emerald-400' : 'bg-amber-400'
                 )}
               />
             )}
-            <span
-              className={cn(
-                'relative inline-flex size-1.5 rounded-full',
-                STATE_DOT[state]
-              )}
-            />
+            <Clock className='relative size-3.5 shrink-0' />
           </span>
-          <Clock className='size-3.5 shrink-0' />
-          <span>{clock}</span>
+          <span>{pillTime}</span>
         </button>
       </PopoverTrigger>
 
