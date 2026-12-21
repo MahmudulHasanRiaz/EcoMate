@@ -1,0 +1,139 @@
+//! Axum middleware wiring the guard chain onto a route.
+//!
+//! Order inside one route layer (Node global guard order after
+//! tenancy/subscription/limit): CentralSessionAuthGuard →
+//! RolesGuard → FeatureGuard → PermissionsGuard. On success the
+//! resolved user is inserted as extensions: `AuthUser` plus the
+//! per-module actor seams (`StaffContext`, `InboxActor`,
+//! `OrderActor`) existing handlers already read. Public routes
+//! pass through anonymous on outage/no-session, with the user
+//! attached when a session does resolve (Node behaviour).
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use axum::extract::{Request, State};
+use axum::middleware::Next;
+use axum::response::Response;
+use uuid::Uuid;
+
+use super::client::CentralAuthClient;
+use super::errors::GuardError;
+use super::metadata::RouteMeta;
+use super::profile_store::ProfileStore;
+use super::resolve::{AuthUser, ResolveInput, authorize, resolve_user};
+use crate::catalog::StaffContext;
+use crate::inbox::InboxActor;
+use crate::orders::OrderActor;
+use crate::tenant_middleware::TenantContext;
+
+/// Shared guard state (one per process).
+#[derive(Clone)]
+pub struct GuardState {
+    /// Central auth client.
+    pub client: CentralAuthClient,
+    /// Tenant profile store.
+    pub store: Arc<dyn ProfileStore>,
+}
+
+/// The guard middleware function. Attach per route:
+/// `axum::middleware::from_fn_with_state((state, meta), guard)`.
+pub async fn guard(
+    State((state, meta)): State<(GuardState, RouteMeta)>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let path = request.uri().path().to_string();
+    match run(&state, &meta, &mut request).await {
+        Ok(()) => next.run(request).await,
+        Err(e) => e.into_response_with_path(&path),
+    }
+}
+
+async fn run(
+    state: &GuardState,
+    meta: &RouteMeta,
+    request: &mut Request,
+) -> Result<(), GuardError> {
+    let tenant = request.extensions().get::<TenantContext>().cloned();
+    let cookie = header(request, "cookie");
+    let host = tenant
+        .as_ref()
+        .and_then(|t| t.canonical_host.clone())
+        .or_else(|| header(request, "host"));
+    let correlation_id =
+        header(request, "x-correlation-id").or_else(|| header(request, "x-request-id"));
+    let tenant_id = tenant
+        .as_ref()
+        .and_then(|t| Uuid::parse_str(&t.tenant_id).ok())
+        .unwrap_or(Uuid::nil());
+
+    let user = match resolve_user(
+        &state.client,
+        state.store.as_ref(),
+        &ResolveInput {
+            tenant_id,
+            cookie: cookie.as_deref(),
+            host: host.as_deref(),
+            correlation_id: correlation_id.as_deref(),
+        },
+    )
+    .await
+    {
+        Ok(user) => user,
+        Err(e) => {
+            // Outage: public routes pass without a user; protected
+            // routes fail closed with the upstream error.
+            if meta.public {
+                None
+            } else {
+                return Err(e);
+            }
+        }
+    };
+
+    if user.is_none() && !meta.public {
+        return Err(GuardError::authentication_required());
+    }
+
+    let held_features: HashSet<String> = tenant
+        .as_ref()
+        .and_then(|t| t.record.features.clone())
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    authorize(meta, user.as_ref(), &held_features)?;
+
+    if let Some(user) = user {
+        insert_actors(request, &user);
+        request.extensions_mut().insert(user);
+    }
+    Ok(())
+}
+
+fn header(request: &Request, name: &str) -> Option<String> {
+    request
+        .headers()
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+}
+
+/// Fill the per-module actor extension seams from the resolved user.
+fn insert_actors(request: &mut Request, user: &AuthUser) {
+    request
+        .extensions_mut()
+        .insert(StaffContext(user.is_staff()));
+    request.extensions_mut().insert(InboxActor {
+        user_id: Some(user.user_id.clone()),
+        permissions: user.permissions.clone(),
+    });
+    request.extensions_mut().insert(OrderActor {
+        user_id: Some(user.user_id.clone()),
+        email: Some(user.email.clone()),
+        role: Some(user.role.as_str().to_string()),
+        first_name: Some(user.first_name.clone()),
+        last_name: Some(user.last_name.clone()),
+        phone: user.phone.clone(),
+    });
+}

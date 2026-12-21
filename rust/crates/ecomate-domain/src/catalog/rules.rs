@@ -173,3 +173,102 @@ pub fn validate_create_product(body: &Value) -> Vec<String> {
     }
     errs
 }
+
+/// Build category tree (Node buildTree): roots are parentId null or
+/// parent absent from set; children nested under `children`, input
+/// order preserved. Orphan/cycle-safe: visited set prevents loops.
+pub fn build_category_tree(rows: Vec<Value>) -> Vec<Value> {
+    use std::collections::{HashMap, HashSet};
+    let ids: HashSet<String> = rows
+        .iter()
+        .filter_map(|r| r.get("id").and_then(Value::as_str).map(str::to_string))
+        .collect();
+    let mut children: HashMap<String, Vec<Value>> = HashMap::new();
+    let mut roots = Vec::new();
+    for row in rows {
+        match row.get("parentId").and_then(Value::as_str) {
+            Some(p) if ids.contains(p) => children.entry(p.to_string()).or_default().push(row),
+            _ => roots.push(row),
+        }
+    }
+    fn attach(
+        node: &mut Value,
+        children: &mut std::collections::HashMap<String, Vec<Value>>,
+        seen: &mut std::collections::HashSet<String>,
+    ) {
+        let Some(id) = node.get("id").and_then(Value::as_str).map(str::to_string) else {
+            return;
+        };
+        if !seen.insert(id.clone()) {
+            return;
+        }
+        if let Some(kids) = children.remove(&id) {
+            let mut kids = kids;
+            for k in &mut kids {
+                attach(k, children, seen);
+            }
+            if let Some(obj) = node.as_object_mut() {
+                obj.insert("children".into(), Value::Array(kids));
+            }
+        } else if let Some(obj) = node.as_object_mut() {
+            obj.insert("children".into(), Value::Array(vec![]));
+        }
+    }
+    let mut seen = HashSet::new();
+    for r in &mut roots {
+        attach(r, &mut children, &mut seen);
+    }
+    roots
+}
+
+/// Cartesian product of attribute value groups (Node cartesian).
+pub fn cartesian<T: Clone>(groups: &[Vec<T>]) -> Vec<Vec<T>> {
+    groups.iter().fold(vec![Vec::new()], |acc, group| {
+        acc.iter()
+            .flat_map(|prefix| {
+                group.iter().map(move |item| {
+                    let mut next = prefix.clone();
+                    next.push(item.clone());
+                    next
+                })
+            })
+            .collect()
+    })
+}
+
+/// Generated variant SKU (Node generateVariants exact):
+/// `{productSku|PRD}-{values joined ' / ', spaces->'-', '/'->'_', upper}`.
+pub fn generated_variant_sku(product_sku: Option<&str>, values: &[&str]) -> String {
+    let joined = values.join(" / ");
+    format!(
+        "{}-{}",
+        product_sku.filter(|s| !s.is_empty()).unwrap_or("PRD"),
+        joined.replace(' ', "-").replace('/', "_").to_uppercase()
+    )
+}
+
+/// Publish-draft validation (Node publishDraft messages, in order).
+/// Returns first error message, if any.
+pub fn publish_draft_error(
+    name: &str,
+    base_price: Decimal,
+    sale_price: Option<Decimal>,
+    product_type: Option<&str>,
+    variant_count: usize,
+) -> Option<&'static str> {
+    if name.trim().is_empty() || name.trim() == "Untitled Draft" {
+        return Some("Product name is required before publishing");
+    }
+    if base_price <= Decimal::ZERO {
+        return Some("A positive base price is required before publishing");
+    }
+    if let Some(sale) = sale_price
+        && sale > base_price
+    {
+        return Some("Sale price cannot exceed the base price before publishing");
+    }
+    if product_type == Some("variable") && variant_count == 0 {
+        return Some("A variable product needs at least one variant before publishing");
+    }
+    None
+}

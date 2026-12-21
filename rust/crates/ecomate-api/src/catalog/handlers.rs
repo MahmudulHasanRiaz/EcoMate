@@ -27,13 +27,13 @@ pub struct CatalogState {
     pub db: Arc<DbPool>,
 }
 
-fn tenant_uuid(ctx: &Option<Extension<TenantContext>>) -> Result<Uuid, ApiError> {
+pub(super) fn tenant_uuid_pub(ctx: &Option<Extension<TenantContext>>) -> Result<Uuid, ApiError> {
     ctx.as_ref()
         .and_then(|Extension(c)| c.tenant_id.parse::<Uuid>().ok())
         .ok_or_else(|| ApiError(HttpError::forbidden("Tenant context required")))
 }
 
-fn read_opts() -> TxOptions {
+pub(super) fn read_opts_pub() -> TxOptions {
     TxOptions {
         access_mode: AccessMode::ReadOnly,
         ..TxOptions::default()
@@ -44,7 +44,7 @@ fn is_staff(staff: &Option<Extension<StaffContext>>) -> bool {
     staff.as_ref().map(|Extension(s)| s.0).unwrap_or(false)
 }
 
-type HandlerResult = Result<Json<Value>, ApiError>;
+pub(super) type HandlerResult = Result<Json<Value>, ApiError>;
 
 /// GET /api/products — Node meta shape {data, meta{total,page,
 /// perPage,totalPages,nextCursor,hasMore}}; public rows stripped.
@@ -54,13 +54,13 @@ pub async fn list_products(
     staff: Option<Extension<StaffContext>>,
     Query(q): Query<ProductListQuery>,
 ) -> HandlerResult {
-    let tenant_id = tenant_uuid(&ctx)?;
+    let tenant_id = tenant_uuid_pub(&ctx)?;
     let page = clamp_page(q.page);
     let per_page = clamp_per_page(q.per_page);
     let (sort, ascending) = normalise_sort(q.sort.as_deref(), q.order.as_deref());
     let sort = sort.map(str::to_string);
     let staff = is_staff(&staff);
-    let (mut data, total) = with_tenant(&state.db, tenant_id, read_opts(), |conn| {
+    let (mut data, total) = with_tenant(&state.db, tenant_id, read_opts_pub(), |conn| {
         Box::pin(async move {
             repo::list_products(
                 conn,
@@ -96,11 +96,11 @@ pub async fn get_product(
     ctx: Option<Extension<TenantContext>>,
     Path(id): Path<String>,
 ) -> HandlerResult {
-    let tenant_id = tenant_uuid(&ctx)?;
+    let tenant_id = tenant_uuid_pub(&ctx)?;
     let id = id
         .parse::<Uuid>()
         .map_err(|_| ApiError::not_found("Product"))?;
-    let product = with_tenant(&state.db, tenant_id, read_opts(), |conn| {
+    let product = with_tenant(&state.db, tenant_id, read_opts_pub(), |conn| {
         Box::pin(async move { repo::product_by_id(conn, tenant_id, id).await })
     })
     .await?
@@ -115,9 +115,9 @@ pub async fn get_product_by_slug(
     staff: Option<Extension<StaffContext>>,
     Path(slug): Path<String>,
 ) -> HandlerResult {
-    let tenant_id = tenant_uuid(&ctx)?;
+    let tenant_id = tenant_uuid_pub(&ctx)?;
     let staff = is_staff(&staff);
-    let mut product = with_tenant(&state.db, tenant_id, read_opts(), |conn| {
+    let mut product = with_tenant(&state.db, tenant_id, read_opts_pub(), |conn| {
         Box::pin(async move { repo::product_by_slug(conn, tenant_id, &slug, staff).await })
     })
     .await?
@@ -134,8 +134,8 @@ pub async fn check_slug(
     ctx: Option<Extension<TenantContext>>,
     Path(slug): Path<String>,
 ) -> HandlerResult {
-    let tenant_id = tenant_uuid(&ctx)?;
-    let available = with_tenant(&state.db, tenant_id, read_opts(), |conn| {
+    let tenant_id = tenant_uuid_pub(&ctx)?;
+    let available = with_tenant(&state.db, tenant_id, read_opts_pub(), |conn| {
         Box::pin(async move { repo::slug_available(conn, tenant_id, &slug).await })
     })
     .await?;
@@ -157,9 +157,9 @@ pub async fn check_sku(
     Path(sku): Path<String>,
     Query(q): Query<CheckSkuQuery>,
 ) -> HandlerResult {
-    let tenant_id = tenant_uuid(&ctx)?;
+    let tenant_id = tenant_uuid_pub(&ctx)?;
     let exclude = q.exclude_id.as_deref().and_then(|s| s.parse::<Uuid>().ok());
-    let available = with_tenant(&state.db, tenant_id, read_opts(), |conn| {
+    let available = with_tenant(&state.db, tenant_id, read_opts_pub(), |conn| {
         Box::pin(async move { repo::sku_available(conn, tenant_id, &sku, exclude).await })
     })
     .await?;
@@ -174,7 +174,7 @@ pub async fn create_product(
     ctx: Option<Extension<TenantContext>>,
     Json(body): Json<WriteBody>,
 ) -> HandlerResult {
-    let tenant_id = tenant_uuid(&ctx)?;
+    let tenant_id = tenant_uuid_pub(&ctx)?;
     let errs = validate_create_product(&body);
     if !errs.is_empty() {
         return Err(ApiError(HttpError::validation(errs)));
@@ -203,7 +203,7 @@ pub async fn delete_product(
     ctx: Option<Extension<TenantContext>>,
     Path(id): Path<String>,
 ) -> HandlerResult {
-    let tenant_id = tenant_uuid(&ctx)?;
+    let tenant_id = tenant_uuid_pub(&ctx)?;
     let id = id
         .parse::<Uuid>()
         .map_err(|_| ApiError::not_found("Product"))?;
@@ -223,8 +223,8 @@ async fn list_simple(
     table: SimpleTable,
     active_only: Option<bool>,
 ) -> HandlerResult {
-    let tenant_id = tenant_uuid(ctx)?;
-    let rows = with_tenant(&state.db, tenant_id, read_opts(), |conn| {
+    let tenant_id = tenant_uuid_pub(ctx)?;
+    let rows = with_tenant(&state.db, tenant_id, read_opts_pub(), |conn| {
         Box::pin(async move { repo::list_simple(conn, tenant_id, table, active_only).await })
     })
     .await?;
@@ -237,11 +237,11 @@ async fn get_simple(
     table: SimpleTable,
     id: &str,
 ) -> HandlerResult {
-    let tenant_id = tenant_uuid(ctx)?;
+    let tenant_id = tenant_uuid_pub(ctx)?;
     let id = id
         .parse::<Uuid>()
         .map_err(|_| ApiError::not_found(table.entity()))?;
-    let row = with_tenant(&state.db, tenant_id, read_opts(), |conn| {
+    let row = with_tenant(&state.db, tenant_id, read_opts_pub(), |conn| {
         Box::pin(async move { repo::get_simple(conn, tenant_id, table, id).await })
     })
     .await?
@@ -255,7 +255,7 @@ async fn delete_simple(
     table: SimpleTable,
     id: &str,
 ) -> HandlerResult {
-    let tenant_id = tenant_uuid(ctx)?;
+    let tenant_id = tenant_uuid_pub(ctx)?;
     let id = id
         .parse::<Uuid>()
         .map_err(|_| ApiError::not_found(table.entity()))?;
@@ -277,7 +277,7 @@ async fn create_named(
     table: SimpleTable,
     body: &WriteBody,
 ) -> HandlerResult {
-    let tenant_id = tenant_uuid(ctx)?;
+    let tenant_id = tenant_uuid_pub(ctx)?;
     let name = body.get("name").and_then(Value::as_str).unwrap_or_default();
     if name.trim().is_empty() {
         return Err(ApiError(HttpError::validation(vec![
@@ -419,8 +419,8 @@ pub async fn list_attributes(
     State(state): State<CatalogState>,
     ctx: Option<Extension<TenantContext>>,
 ) -> HandlerResult {
-    let tenant_id = tenant_uuid(&ctx)?;
-    let rows = with_tenant(&state.db, tenant_id, read_opts(), |conn| {
+    let tenant_id = tenant_uuid_pub(&ctx)?;
+    let rows = with_tenant(&state.db, tenant_id, read_opts_pub(), |conn| {
         Box::pin(async move { repo::list_attributes(conn, tenant_id).await })
     })
     .await?;
@@ -441,8 +441,8 @@ pub async fn size_chart_by_product(
     ctx: Option<Extension<TenantContext>>,
     Path(slug): Path<String>,
 ) -> HandlerResult {
-    let tenant_id = tenant_uuid(&ctx)?;
-    let row = with_tenant(&state.db, tenant_id, read_opts(), |conn| {
+    let tenant_id = tenant_uuid_pub(&ctx)?;
+    let row = with_tenant(&state.db, tenant_id, read_opts_pub(), |conn| {
         Box::pin(async move { repo::size_chart_by_product_slug(conn, tenant_id, &slug).await })
     })
     .await?

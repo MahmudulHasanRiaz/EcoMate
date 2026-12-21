@@ -83,3 +83,38 @@ cap-clamped; base 0 + cap → percent raw, monetary 0.
 - Audit/queue/WS side-effect list per transition (orders-event.service,
   updateStatus legs) — extract before status slice.
 - Customer dedupe exact find-or-create order (service pre-tx legs).
+
+## Wave 2 lane C: remaining SQL legs
+Implemented (handler + repo SQL, Node messages where extracted):
+- PUT /api/orders/:id/status — transition gate (domain table),
+  history row, cancel/return/damaged releases managed reservations,
+  Delivered deducts managed stock. Remaining legs: COD verify,
+  refund-first cancel gate, WS/queue/audit events, physical
+  (INVENTORY_CONTROLLED) allocation reversal.
+- Customers: GET :id, GET :id/addresses {shipping,billing},
+  GET order-summary?phone= (variants match, counts, successRate,
+  recent 5; null shape exact), POST :id/block|unblock {success:true}
+  (status suspended/active; org-member exemption leg remaining).
+- Coupons: GET list, POST (type gate 'Coupon type must be flat or
+  percentage'), PUT, DELETE, GET :id/usage (page/perPage validation
+  messages exact).
+- Discounts: GET list, GET active (public summaries), GET :id,
+  GET :id/applications, POST (scope-target gate), PUT, DELETE
+  {message:'Deleted'}, POST evaluate (ALL-scope rules exact poisha,
+  cap + subtotal clamp; scoped/cart-line evaluation remaining).
+- Addresses (own-scoped via OrderActor.user_id): GET list/:id,
+  POST, PUT, DELETE, PATCH :id/default.
+- Checkout-leads: GET list/summary (byStatus counts)/:id, POST
+  insert (upsert-by-phone + lead events remaining), PATCH
+  :id/status, PATCH :id/assign, POST bulk/assign, POST bulk/status;
+  POST :id/convert honest 501 (convert legs not ported).
+Catalog wave 2 (see catalog/mod.rs table): product PUT, draft
+create/update/publish, bulk delete/update, variants
+generate/update/reorder/delete(-all), categories PUT/menu/tree,
+brands PUT, tags get/PUT/bulk-delete/merge/facets, attributes
+get/create/PUT/delete + values CRUD, size-charts get/create/PUT/
+delete, combos create/PUT/delete + items replace. Domain: category
+tree, cartesian, generated SKU, publish gates + 2 golden tests.
+Unknowns: ProductTag/ComboItem/OrderStatusHistory/CustomerProfile
+status/Address userId column shapes assumed from Node repos — verify
+vs DDL at golden pass; no live-DB proof yet.

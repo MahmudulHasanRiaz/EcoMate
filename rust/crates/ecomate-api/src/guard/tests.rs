@@ -1,0 +1,275 @@
+//! Golden tests for the pure guard decisions (Node main `69d487c`
+//! guard/loader/feature semantics). HTTP + DB legs are integration
+//! proof owed at staging; decision tables are pinned here.
+
+#![allow(clippy::panic, clippy::expect_used, clippy::unwrap_used)]
+
+use std::collections::HashSet;
+
+use serde_json::json;
+
+use super::errors::GuardError;
+use super::features::{can_use, validate_dependencies};
+use super::metadata::RouteMeta;
+use super::permissions::{
+    EffectivePermissionsInput, all_permissions, compute_effective_permissions,
+    role_default_permissions, sanitize_permissions,
+};
+use super::resolve::{AuthUser, authorize};
+use super::session::{UserRole, map_org_role, session_token_from_cookie};
+
+fn held(features: &[&str]) -> HashSet<String> {
+    features.iter().map(|f| f.to_string()).collect()
+}
+
+#[test]
+fn feature_dependency_chain() {
+    // Child without parent denied (flat check bug Node fixed).
+    assert!(!can_use(
+        &held(&["admin_inventory_valuation"]),
+        "admin_inventory_valuation"
+    ));
+    assert!(can_use(
+        &held(&[
+            "admin_inventory_valuation",
+            "admin_inventory",
+            "admin_products"
+        ]),
+        "admin_inventory_valuation"
+    ));
+    // Transitive: admin_discount_campaigns -> admin_coupons -> products+orders.
+    assert!(!can_use(
+        &held(&[
+            "admin_discount_campaigns",
+            "admin_coupons",
+            "admin_products"
+        ]),
+        "admin_discount_campaigns"
+    ));
+    // Unknown key: flat, held = usable.
+    assert!(can_use(&held(&["made_up_key"]), "made_up_key"));
+    assert!(!can_use(&held(&[]), "made_up_key"));
+}
+
+#[test]
+fn feature_wildcard_except_store_migration() {
+    assert!(can_use(&held(&["*"]), "admin_orders"));
+    assert!(!can_use(&held(&["*"]), "store_migration"));
+    assert!(can_use(&held(&["*", "store_migration"]), "store_migration"));
+}
+
+#[test]
+fn validate_dependencies_drops_orphans() {
+    let out = validate_dependencies(&["admin_brands".to_string(), "admin_orders".to_string()]);
+    assert_eq!(out, vec!["admin_orders".to_string()]);
+    let star = validate_dependencies(&["*".to_string(), "admin_brands".to_string()]);
+    assert_eq!(star.len(), 2);
+}
+
+#[test]
+fn org_role_mapping() {
+    assert_eq!(map_org_role("owner"), Some(UserRole::Superadmin));
+    assert_eq!(
+        map_org_role("packing_assistant"),
+        Some(UserRole::PackingAssistant)
+    );
+    assert_eq!(map_org_role("member"), None);
+}
+
+#[test]
+fn session_token_cookie_extraction() {
+    assert_eq!(
+        session_token_from_cookie(Some("a=1; better-auth.session_token=abc.def; b=2")),
+        Some("abc.def".to_string())
+    );
+    assert_eq!(
+        session_token_from_cookie(Some("__Secure-better-auth.session_token=xyz%3D")),
+        Some("xyz=".to_string())
+    );
+    // session_data alone never authenticates.
+    assert_eq!(
+        session_token_from_cookie(Some("better-auth.session_data=zzz")),
+        None
+    );
+    assert_eq!(session_token_from_cookie(None), None);
+}
+
+#[test]
+fn permission_catalogue_shape() {
+    let all = all_permissions();
+    assert_eq!(all.len(), 302);
+    assert!(all.iter().any(|k| k == "view_orders"));
+    assert!(all.iter().any(|k| k == "manage_packing"));
+    // sanitize drops unknown + dedupes.
+    let clean = sanitize_permissions(&[
+        "view_orders".to_string(),
+        "nope".to_string(),
+        "view_orders".to_string(),
+    ]);
+    assert_eq!(clean, vec!["view_orders".to_string()]);
+}
+
+fn input(role: &str) -> EffectivePermissionsInput {
+    EffectivePermissionsInput {
+        role: role.to_string(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn effective_permissions_rules() {
+    // Superadmin all-open even with a preset.
+    let mut i = input("superadmin");
+    i.access_preset_id = Some("p1".into());
+    i.preset_permissions = Some(json!(["view_orders"]));
+    assert_eq!(compute_effective_permissions(&i).len(), 302);
+    // Customer: nothing.
+    assert!(compute_effective_permissions(&input("customer")).is_empty());
+    // Preset supremacy: linked empty preset = no access, no fallback.
+    let mut i = input("employee");
+    i.employee_listed = true;
+    i.access_preset_id = Some("p1".into());
+    i.preset_permissions = Some(json!([]));
+    assert!(compute_effective_permissions(&i).is_empty());
+    // Listed, no preset: nothing (role grants no default).
+    let mut i = input("employee");
+    i.employee_listed = true;
+    assert!(compute_effective_permissions(&i).is_empty());
+    // Custom adds count as preset for non-admin; denies subtract.
+    let mut i = input("employee");
+    i.override_permissions = Some(json!(["view_orders", "edit_orders"]));
+    i.denied_permissions = Some(json!(["edit_orders"]));
+    assert_eq!(
+        compute_effective_permissions(&i),
+        vec!["view_orders".to_string()]
+    );
+    // Admin judgement call: stray override alone does NOT restrict.
+    let mut i = input("admin");
+    i.override_permissions = Some(json!(["view_orders"]));
+    assert_eq!(compute_effective_permissions(&i).len(), 302);
+    // Module marks restrict non-listed employee.
+    let mut i = input("employee");
+    i.module_access = Some(json!(["pos"]));
+    assert_eq!(
+        compute_effective_permissions(&i),
+        vec![
+            "manage_pos_sessions".to_string(),
+            "view_pos_analytics".to_string()
+        ]
+    );
+    // Malformed stored JSON degrades, never crashes.
+    let mut i = input("employee");
+    i.override_permissions = Some(json!({"x": 1}));
+    assert_eq!(
+        compute_effective_permissions(&i),
+        role_default_permissions("employee")
+    );
+    // Role defaults.
+    assert_eq!(role_default_permissions("cashier").len(), 2);
+    assert_eq!(role_default_permissions("employee").len(), 4);
+}
+
+fn user(role: UserRole, permissions: &[&str]) -> AuthUser {
+    AuthUser {
+        user_id: "u1".into(),
+        central_user_id: "c1".into(),
+        role,
+        customer_profile_id: None,
+        permissions: permissions.iter().map(|p| p.to_string()).collect(),
+        first_name: "A".into(),
+        last_name: "B".into(),
+        email: "a@b.c".into(),
+        phone: None,
+        impersonated: false,
+        impersonation_actor: None,
+        session: std::sync::Arc::new(
+            serde_json::from_value(json!({
+                "session": {"id": "s1", "userId": "c1", "expiresAt": "2027-01-01T00:00:00Z"},
+                "user": {"id": "c1", "email": "a@b.c", "emailVerified": true, "name": "A B"}
+            }))
+            .unwrap(),
+        ),
+    }
+}
+
+#[test]
+fn authorize_default_deny_and_codes() {
+    let meta = RouteMeta::default();
+    let err = authorize(&meta, Some(&user(UserRole::Admin, &[])), &held(&[])).unwrap_err();
+    assert_eq!(err.code, Some("AUTHORIZATION_MISSING"));
+    assert_eq!(err.status, 403);
+
+    let meta = RouteMeta::roles(&["admin"]);
+    assert!(authorize(&meta, Some(&user(UserRole::Superadmin, &[])), &held(&[])).is_ok());
+    let err = authorize(&meta, Some(&user(UserRole::Employee, &[])), &held(&[])).unwrap_err();
+    assert_eq!(err.code, Some("ROLE_DENIED"));
+
+    let meta = RouteMeta::permissions(&["view_orders", "edit_orders"]);
+    let err = authorize(
+        &meta,
+        Some(&user(UserRole::Employee, &["view_orders"])),
+        &held(&[]),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, Some("PERMISSION_DENIED"));
+
+    let meta = RouteMeta::permissions_any(&["view_orders", "edit_orders"]);
+    assert!(
+        authorize(
+            &meta,
+            Some(&user(UserRole::Employee, &["edit_orders"])),
+            &held(&[])
+        )
+        .is_ok()
+    );
+
+    let meta = RouteMeta::own_scoped();
+    let err = authorize(&meta, None, &held(&[])).unwrap_err();
+    assert_eq!(err.message, "This route requires an authenticated user");
+
+    assert!(authorize(&RouteMeta::public(), None, &held(&[])).is_ok());
+}
+
+#[test]
+fn authorize_feature_gate() {
+    let meta = RouteMeta::roles(&["admin"]).requires_feature("admin_coupons", &[]);
+    // Feature held but prerequisites missing -> denied on the feature.
+    let err = authorize(
+        &meta,
+        Some(&user(UserRole::Admin, &[])),
+        &held(&["admin_coupons"]),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, Some("FEATURE_NOT_INCLUDED"));
+    assert_eq!(err.feature.as_deref(), Some("admin_coupons"));
+    assert_eq!(
+        err.message,
+        "Feature \"admin_coupons\" is not included in your plan"
+    );
+    assert!(
+        authorize(
+            &meta,
+            Some(&user(UserRole::Admin, &[])),
+            &held(&["admin_coupons", "admin_products", "admin_orders"])
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn error_body_shapes() {
+    let coded = GuardError::org_not_member().body("/api/orders?x=1", "2026-12-22T00:00:00.000Z");
+    assert_eq!(coded["statusCode"], 403);
+    assert_eq!(coded["code"], "ORG_NOT_MEMBER");
+    assert_eq!(coded["path"], "/api/orders");
+    assert!(coded.get("error").is_none());
+
+    let plain = GuardError::authentication_required().body("/api/me", "2026-12-22T00:00:00.000Z");
+    assert_eq!(plain["statusCode"], 401);
+    assert_eq!(plain["error"], "Unauthorized");
+    assert_eq!(plain["message"], "Authentication required");
+
+    let upstream = GuardError::auth_upstream_unavailable().body("/api/me", "t");
+    assert_eq!(upstream["statusCode"], 503);
+    assert_eq!(upstream["code"], "AUTH_UPSTREAM_UNAVAILABLE");
+}

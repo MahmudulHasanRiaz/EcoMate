@@ -24,7 +24,7 @@ pub struct OrdersState {
     pub db: Arc<DbPool>,
 }
 
-fn err_response(e: &HttpError, path: &str) -> Response {
+pub(super) fn err_response_pub(e: &HttpError, path: &str) -> Response {
     let ts = time::OffsetDateTime::now_utc()
         .format(&time::format_description::well_known::Rfc3339)
         .unwrap_or_default();
@@ -46,7 +46,7 @@ impl From<HttpError> for ApiErr {
     }
 }
 
-fn tenant_uuid(ctx: &TenantContext) -> Result<Uuid, HttpError> {
+pub(super) fn tenant_uuid_pub(ctx: &TenantContext) -> Result<Uuid, HttpError> {
     Uuid::parse_str(&ctx.tenant_id).map_err(|_| HttpError::internal())
 }
 
@@ -56,9 +56,9 @@ pub async fn list_orders(
     Extension(ctx): Extension<Arc<TenantContext>>,
     Query(q): Query<PageQuery>,
 ) -> Response {
-    let tid = match tenant_uuid(&ctx) {
+    let tid = match tenant_uuid_pub(&ctx) {
         Ok(t) => t,
-        Err(e) => return err_response(&e, "/api/orders"),
+        Err(e) => return err_response_pub(&e, "/api/orders"),
     };
     let (limit, offset) = q.bounds();
     let result = with_tenant(&state.db, tid, TxOptions::default(), |conn| {
@@ -71,7 +71,7 @@ pub async fn list_orders(
     .await;
     match result {
         Ok(items) => Json(json!({ "data": items })).into_response(),
-        Err(ApiErr(e)) => err_response(&e, "/api/orders"),
+        Err(ApiErr(e)) => err_response_pub(&e, "/api/orders"),
     }
 }
 
@@ -81,9 +81,9 @@ pub async fn get_order(
     Extension(ctx): Extension<Arc<TenantContext>>,
     Path(id): Path<String>,
 ) -> Response {
-    let tid = match tenant_uuid(&ctx) {
+    let tid = match tenant_uuid_pub(&ctx) {
         Ok(t) => t,
-        Err(e) => return err_response(&e, "/api/orders"),
+        Err(e) => return err_response_pub(&e, "/api/orders"),
     };
     let result = with_tenant(&state.db, tid, TxOptions::default(), |conn| {
         Box::pin(async move {
@@ -95,7 +95,7 @@ pub async fn get_order(
     .await;
     match result {
         Ok(v) => Json(v).into_response(),
-        Err(ApiErr(e)) => err_response(&e, "/api/orders"),
+        Err(ApiErr(e)) => err_response_pub(&e, "/api/orders"),
     }
 }
 
@@ -106,9 +106,9 @@ pub async fn validate_coupon_handler(
     Extension(ctx): Extension<Arc<TenantContext>>,
     Query(q): Query<CouponValidateQuery>,
 ) -> Response {
-    let tid = match tenant_uuid(&ctx) {
+    let tid = match tenant_uuid_pub(&ctx) {
         Ok(t) => t,
-        Err(e) => return err_response(&e, "/api/coupons/validate"),
+        Err(e) => return err_response_pub(&e, "/api/coupons/validate"),
     };
     let customer_key = coupon_customer_key(None, q.phone.as_deref());
     let result = with_tenant(&state.db, tid, TxOptions::default(), |conn| {
@@ -155,7 +155,7 @@ pub async fn validate_coupon_handler(
     .await;
     match result {
         Ok(v) => Json(v).into_response(),
-        Err(ApiErr(e)) => err_response(&e, "/api/coupons/validate"),
+        Err(ApiErr(e)) => err_response_pub(&e, "/api/coupons/validate"),
     }
 }
 
@@ -165,9 +165,9 @@ pub async fn list_customers(
     Extension(ctx): Extension<Arc<TenantContext>>,
     Query(q): Query<PageQuery>,
 ) -> Response {
-    let tid = match tenant_uuid(&ctx) {
+    let tid = match tenant_uuid_pub(&ctx) {
         Ok(t) => t,
-        Err(e) => return err_response(&e, "/api/customers"),
+        Err(e) => return err_response_pub(&e, "/api/customers"),
     };
     let (limit, offset) = q.bounds();
     let result = with_tenant(&state.db, tid, TxOptions::default(), |conn| {
@@ -180,7 +180,7 @@ pub async fn list_customers(
     .await;
     match result {
         Ok(items) => Json(json!({ "data": items })).into_response(),
-        Err(ApiErr(e)) => err_response(&e, "/api/customers"),
+        Err(ApiErr(e)) => err_response_pub(&e, "/api/customers"),
     }
 }
 
@@ -194,9 +194,9 @@ pub async fn create_order_handler(
     headers: axum::http::HeaderMap,
     Json(dto): Json<super::dto::CreateOrderDto>,
 ) -> Response {
-    let tid = match tenant_uuid(&ctx) {
+    let tid = match tenant_uuid_pub(&ctx) {
         Ok(t) => t,
-        Err(e) => return err_response(&e, "/api/orders"),
+        Err(e) => return err_response_pub(&e, "/api/orders"),
     };
     let ip = headers
         .get("x-forwarded-for")
@@ -213,6 +213,6 @@ pub async fn create_order_handler(
     let actor = actor.map(|Extension(a)| a).unwrap_or_default();
     match super::create::create_order(state.db.clone(), tid, dto, actor, ip, ua).await {
         Ok(v) => (StatusCode::CREATED, Json(v)).into_response(),
-        Err(e) => err_response(&e, "/api/orders"),
+        Err(e) => err_response_pub(&e, "/api/orders"),
     }
 }

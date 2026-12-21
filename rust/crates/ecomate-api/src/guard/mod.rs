@@ -1,0 +1,38 @@
+//! Session guard + authorization chain (wave 2 lane A).
+//!
+//! Node parity (main `69d487c`): CentralSessionAuthGuard over the
+//! central-auth HTTP client (45 s session cache, membership
+//! re-checked per staff request, fail-closed outage), profile
+//! auto-create, org-role mapping, preset-supremacy permissions,
+//! then Roles → Feature → Permissions guards, default-deny.
+//! Route declarations are `RouteMeta` (decorator equivalents).
+
+mod client;
+mod errors;
+mod feature_catalogue;
+mod features;
+mod metadata;
+mod middleware;
+mod permission_catalogue;
+mod permissions;
+mod profile_store;
+mod resolve;
+mod session;
+#[cfg(test)]
+mod tests;
+
+pub use client::{CentralAuthClient, CentralAuthConfig};
+pub use errors::GuardError;
+pub use features::{can_use, dependencies_of, is_catalogue_feature, validate_dependencies};
+pub use metadata::RouteMeta;
+pub use middleware::{GuardState, guard};
+pub use permissions::{
+    EffectivePermissionsInput, all_permissions, compute_effective_permissions, is_known_permission,
+    role_default_permissions, sanitize_permissions,
+};
+pub use profile_store::{PgProfileStore, ProfileStore, UserProfileRow};
+pub use resolve::{AuthUser, ResolveInput, authorize, resolve_user};
+pub use session::{
+    CentralOrganization, CentralSession, UserRole, map_org_role, map_user_role,
+    session_token_from_cookie,
+};

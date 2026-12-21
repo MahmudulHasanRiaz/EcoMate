@@ -13,7 +13,7 @@ use uuid::Uuid;
 use super::dto::{ApiError, ProductListQuery};
 use ecomate_core::error::HttpError;
 
-fn db_err(e: sqlx::Error) -> ApiError {
+pub(super) fn db_err_pub(e: sqlx::Error) -> ApiError {
     if let sqlx::Error::Database(db) = &e
         && db.code().as_deref() == Some("23505")
     {
@@ -95,7 +95,7 @@ pub async fn list_products(
         .bind((page - 1) * per_page)
         .fetch_all(conn)
         .await
-        .map_err(db_err)?;
+        .map_err(db_err_pub)?;
     let total = rows.first().map(|r| r.1).unwrap_or(0);
     Ok((rows.into_iter().map(|r| r.0).collect(), total))
 }
@@ -113,7 +113,7 @@ pub async fn product_by_id(
         .bind(id)
         .fetch_optional(conn)
         .await
-        .map_err(db_err)
+        .map_err(db_err_pub)
 }
 
 /// One product by slug; public callers see ACTIVE only (Node F16).
@@ -134,7 +134,7 @@ pub async fn product_by_slug(
         .bind(staff)
         .fetch_optional(conn)
         .await
-        .map_err(db_err)
+        .map_err(db_err_pub)
 }
 
 /// Slug availability across tenant products.
@@ -150,7 +150,7 @@ pub async fn slug_available(
     .bind(slug)
     .fetch_one(conn)
     .await
-    .map_err(db_err)?;
+    .map_err(db_err_pub)?;
     Ok(!exists)
 }
 
@@ -172,7 +172,7 @@ pub async fn sku_available(
     .bind(exclude_id)
     .fetch_one(conn)
     .await
-    .map_err(db_err)?;
+    .map_err(db_err_pub)?;
     Ok(!exists)
 }
 
@@ -229,7 +229,7 @@ pub async fn insert_product(
     .bind(body.get("isActive").and_then(Value::as_bool))
     .fetch_one(conn)
     .await
-    .map_err(db_err)?;
+    .map_err(db_err_pub)?;
     Ok(row)
 }
 
@@ -244,7 +244,7 @@ pub async fn delete_product(
         .bind(id)
         .execute(conn)
         .await
-        .map_err(db_err)?;
+        .map_err(db_err_pub)?;
     Ok(r.rows_affected() > 0)
 }
 
@@ -312,7 +312,7 @@ pub async fn list_simple(
         .bind(active_only)
         .fetch_all(conn)
         .await
-        .map_err(db_err)
+        .map_err(db_err_pub)
 }
 
 /// One simple-table row by id.
@@ -331,7 +331,7 @@ pub async fn get_simple(
         .bind(id)
         .fetch_optional(conn)
         .await
-        .map_err(db_err)
+        .map_err(db_err_pub)
 }
 
 /// Delete simple-table row; false when absent.
@@ -350,7 +350,7 @@ pub async fn delete_simple(
         .bind(id)
         .execute(conn)
         .await
-        .map_err(db_err)?;
+        .map_err(db_err_pub)?;
     Ok(r.rows_affected() > 0)
 }
 
@@ -376,7 +376,7 @@ pub async fn insert_named(
         .bind(slug)
         .fetch_one(conn)
         .await
-        .map_err(db_err)
+        .map_err(db_err_pub)
 }
 
 /// Size chart for a product slug (Node by-product/:slug).
@@ -394,7 +394,7 @@ pub async fn size_chart_by_product_slug(
     .bind(slug)
     .fetch_optional(conn)
     .await
-    .map_err(db_err)
+    .map_err(db_err_pub)
 }
 
 /// Attributes with nested values (Node findAll shape).
@@ -413,5 +413,5 @@ pub async fn list_attributes(
     .bind(tenant_id)
     .fetch_all(conn)
     .await
-    .map_err(db_err)
+    .map_err(db_err_pub)
 }

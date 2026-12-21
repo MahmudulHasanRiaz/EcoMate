@@ -27,5 +27,6 @@ uuid.workspace = true
 time.workspace = true
 rust_decimal.workspace = true
 sqlx.workspace = true
+reqwest.workspace = true
 hmac.workspace = true
 sha2.workspace = true

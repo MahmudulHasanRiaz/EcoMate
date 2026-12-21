@@ -603,6 +603,7 @@ dependencies = [
  "ecomate-domain",
  "ecomate-realtime",
  "hmac",
+ "reqwest",
  "rust_decimal",
  "serde",
  "serde_json",

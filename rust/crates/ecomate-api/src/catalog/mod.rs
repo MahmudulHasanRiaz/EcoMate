@@ -1,87 +1,137 @@
-//! Catalog HTTP module (Batch 2 lane A). Router = route table.
+//! Catalog HTTP module (Batch 2 lane A + wave 2 write legs).
+//! Router = route table.
 //!
-//! PORTED (handler + repo SQL + domain rules):
-//!   GET    /api/products                 (Public; staff strip rules)
-//!   GET    /api/products/slug/:slug      (Public; active-only public)
-//!   GET    /api/products/check-slug/:slug
-//!   GET    /api/products/check-sku/:sku
-//!   GET    /api/products/:id
-//!   POST   /api/products                 (Roles+admin_products+limit+billing)
-//!   DELETE /api/products/:id             (Roles+admin_products)
-//!   GET/POST/DELETE /api/categories[/:id], GET /api/categories/:id
-//!   GET/POST/DELETE /api/brands[/:id],     GET /api/brands/:id
-//!   GET/POST/DELETE /api/tags[/:id],       GET /api/tags/public
-//!   GET    /api/attributes               (nested values)
-//!   GET    /api/size-charts, GET /api/size-charts/by-product/:slug
-//!   GET    /api/combos, GET /api/combos/:id
+//! PORTED: products list/slug/check/get/create/delete + PUT, draft
+//! create/update/publish, bulk delete/update, variants
+//! generate/update/reorder/delete(-all); categories list/get/create/
+//! delete + PUT/menu/tree; brands list/get/create/delete + PUT;
+//! tags list/public/create/delete + get/PUT/bulk-delete/merge/facets;
+//! attributes list + get/create/PUT/delete + values CRUD;
+//! size-charts list/by-product + get/create/PUT/delete;
+//! combos list/get + create/PUT/delete (+items replace).
 //!
-//! REMAINING (next catalog round, owner Batch 2 lane A):
-//!   products: PUT /:id, draft create/update/publish, bulk delete/update,
-//!     variants generate/update/reorder/delete(-all), cursor/keyset list,
-//!     fields=card projection, derivative/stock enrichment, category/tag
-//!     link writes on create/update, store-availability (stores module)
-//!   categories: PUT, /menu, /tree; brands: PUT; tags: GET/:id, PUT,
-//!     bulk-delete, merge, facets; attributes: POST/PUT/DELETE + values
-//!     CRUD; size-charts: POST/PUT/DELETE/GET/:id; combos: POST/PUT/DELETE
-//!     (+ ComboItem pricing); images: GET /api/images/resize;
-//!     media: all /api/media/* + /api/files (media lane, storage-bound)
+//! REMAINING: cursor/keyset list, fields=card, derivative/stock
+//! enrichment, category/tag link writes on product create/update,
+//! variant writes inside product PUT, media sync legs,
+//! GET /api/images/resize, /api/media/* + /api/files (media lane).
 
 mod dto;
 mod handlers;
+mod handlers_taxonomy;
+mod handlers_write;
 mod repo;
+mod repo_write;
 
 use axum::Router;
-use axum::routing::{delete, get};
+use axum::routing::{delete, get, post, put};
 
 pub use dto::StaffContext;
 pub use handlers::CatalogState;
+
+use handlers as h;
+use handlers_taxonomy as t;
+use handlers_write as w;
 
 /// Catalog router; mount under tenant middleware + guard layer.
 pub fn router(state: CatalogState) -> Router {
     Router::new()
         .route(
             "/api/products",
-            get(handlers::list_products).post(handlers::create_product),
+            get(h::list_products).post(h::create_product),
         )
-        .route(
-            "/api/products/slug/{slug}",
-            get(handlers::get_product_by_slug),
-        )
-        .route("/api/products/check-slug/{slug}", get(handlers::check_slug))
-        .route("/api/products/check-sku/{sku}", get(handlers::check_sku))
+        .route("/api/products/slug/{slug}", get(h::get_product_by_slug))
+        .route("/api/products/check-slug/{slug}", get(h::check_slug))
+        .route("/api/products/check-sku/{sku}", get(h::check_sku))
+        .route("/api/products/bulk/delete", post(w::bulk_delete_products))
+        .route("/api/products/bulk/update", post(w::bulk_update_products))
+        .route("/api/products/draft", post(w::create_draft))
+        .route("/api/products/draft/{id}", put(w::update_draft))
+        .route("/api/products/draft/{id}/publish", post(w::publish_draft))
         .route(
             "/api/products/{id}",
-            get(handlers::get_product).delete(handlers::delete_product),
+            get(h::get_product)
+                .put(w::update_product)
+                .delete(h::delete_product),
+        )
+        .route(
+            "/api/products/{id}/variants/generate",
+            post(w::generate_variants),
+        )
+        .route(
+            "/api/products/{id}/variants/reorder",
+            put(w::reorder_variants),
+        )
+        .route(
+            "/api/products/{id}/variants",
+            delete(w::delete_all_variants),
+        )
+        .route(
+            "/api/products/{id}/variants/{variantId}",
+            put(w::update_variant).delete(w::delete_variant),
         )
         .route(
             "/api/categories",
-            get(handlers::list_categories).post(handlers::create_category),
+            get(h::list_categories).post(h::create_category),
         )
+        .route("/api/categories/menu", get(t::category_menu))
+        .route("/api/categories/tree", get(t::category_tree))
         .route(
             "/api/categories/{id}",
-            get(handlers::get_category).delete(handlers::delete_category),
+            get(h::get_category)
+                .put(t::update_category)
+                .delete(h::delete_category),
         )
-        .route(
-            "/api/brands",
-            get(handlers::list_brands).post(handlers::create_brand),
-        )
+        .route("/api/brands", get(h::list_brands).post(h::create_brand))
         .route(
             "/api/brands/{id}",
-            get(handlers::get_brand).delete(handlers::delete_brand),
+            get(h::get_brand)
+                .put(t::update_brand)
+                .delete(h::delete_brand),
+        )
+        .route("/api/tags", get(h::list_tags).post(h::create_tag))
+        .route("/api/tags/public", get(h::list_tags))
+        .route("/api/tags/facets", get(t::tag_facets))
+        .route("/api/tags/bulk-delete", post(t::bulk_delete_tags))
+        .route("/api/tags/merge", post(t::merge_tags))
+        .route(
+            "/api/tags/{id}",
+            get(t::get_tag).put(t::update_tag).delete(h::delete_tag),
         )
         .route(
-            "/api/tags",
-            get(handlers::list_tags).post(handlers::create_tag),
+            "/api/attributes",
+            get(h::list_attributes).post(t::create_attribute),
         )
-        .route("/api/tags/public", get(handlers::list_tags))
-        .route("/api/tags/{id}", delete(handlers::delete_tag))
-        .route("/api/attributes", get(handlers::list_attributes))
-        .route("/api/size-charts", get(handlers::list_size_charts))
+        .route(
+            "/api/attributes/{id}",
+            get(t::get_attribute)
+                .put(t::update_attribute)
+                .delete(t::delete_attribute),
+        )
+        .route("/api/attributes/{id}/values", post(t::add_attribute_value))
+        .route(
+            "/api/attributes/{id}/values/{valueId}",
+            put(t::update_attribute_value).delete(t::delete_attribute_value),
+        )
+        .route(
+            "/api/size-charts",
+            get(h::list_size_charts).post(t::create_size_chart),
+        )
         .route(
             "/api/size-charts/by-product/{slug}",
-            get(handlers::size_chart_by_product),
+            get(h::size_chart_by_product),
         )
-        .route("/api/combos", get(handlers::list_combos))
-        .route("/api/combos/{id}", get(handlers::get_combo))
+        .route(
+            "/api/size-charts/{id}",
+            get(t::get_size_chart)
+                .put(t::update_size_chart)
+                .delete(t::delete_size_chart),
+        )
+        .route("/api/combos", get(h::list_combos).post(t::create_combo))
+        .route(
+            "/api/combos/{id}",
+            get(h::get_combo)
+                .put(t::update_combo)
+                .delete(t::delete_combo),
+        )
         .with_state(state)
 }

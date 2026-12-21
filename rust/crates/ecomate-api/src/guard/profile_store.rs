@@ -1,0 +1,434 @@
+//! Tenant-DB profile/permission reads for the guard — Node
+//! `CentralSessionAuthGuard` + `loadEffectivePermissions` DB legs
+//! (main `69d487c`), via `with_tenant` (RLS GUC + tenant predicate).
+//!
+//! Table/column names follow the Prisma-model naming the other
+//! Rust modules already use (`"CustomerProfile"`, camelCase
+//! columns); verify against live DDL at the golden pass — the
+//! guard logic does not depend on the spelling.
+
+use std::future::Future;
+use std::pin::Pin;
+
+use ecomate_db::{AccessMode, DbPool, TxOptions, with_tenant};
+use serde_json::Value;
+use sqlx::Row;
+use uuid::Uuid;
+
+use super::errors::GuardError;
+use super::permissions::{
+    EffectivePermissionsInput, compute_effective_permissions, role_default_permissions,
+};
+
+/// Tenant `UserProfile` row fields the guard consumes.
+#[derive(Debug, Clone)]
+pub struct UserProfileRow {
+    /// Profile id (= request userId; customer profile shares it).
+    pub id: String,
+    /// Account status; only `active` passes.
+    pub status: String,
+    /// First name.
+    pub first_name: String,
+    /// Last name.
+    pub last_name: String,
+    /// Email.
+    pub email: String,
+    /// Phone.
+    pub phone: Option<String>,
+    /// Module-access marks (raw JSON).
+    pub module_access: Option<Value>,
+}
+
+/// Everything the guard needs from the tenant DB, behind a trait so
+/// the decision logic is golden-testable without Postgres.
+pub trait ProfileStore: Send + Sync {
+    /// Profile by central user id.
+    fn find_profile<'a>(
+        &'a self,
+        tenant_id: Uuid,
+        central_user_id: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<UserProfileRow>, GuardError>> + Send + 'a>>;
+    /// Staff marker: Employee row exists for this central user.
+    fn has_employee_row<'a>(
+        &'a self,
+        tenant_id: Uuid,
+        central_user_id: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, GuardError>> + Send + 'a>>;
+    /// Effective permissions (Node loader; error = fail closed 401).
+    fn load_permissions<'a>(
+        &'a self,
+        tenant_id: Uuid,
+        role: &'a str,
+        central_user_id: &'a str,
+        module_access: Option<&'a Value>,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<String>, GuardError>> + Send + 'a>>;
+    /// Create profile (+settings, +customer profile when customer).
+    /// Returns Err on unique race; caller re-reads (Node behaviour).
+    #[allow(clippy::too_many_arguments)]
+    fn create_profile<'a>(
+        &'a self,
+        tenant_id: Uuid,
+        central_user_id: &'a str,
+        first_name: &'a str,
+        last_name: &'a str,
+        username: &'a str,
+        email: &'a str,
+        email_verified: bool,
+        is_staff: bool,
+    ) -> Pin<Box<dyn Future<Output = Result<UserProfileRow, GuardError>> + Send + 'a>>;
+    /// Upsert CustomerProfile link, return its id (Node upsert with
+    /// empty update: never overwrites an existing row).
+    fn ensure_customer_profile<'a>(
+        &'a self,
+        tenant_id: Uuid,
+        profile: &'a UserProfileRow,
+        central_user_id: &'a str,
+        email: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<String, GuardError>> + Send + 'a>>;
+    /// Username taken in this tenant?
+    fn username_exists<'a>(
+        &'a self,
+        tenant_id: Uuid,
+        username: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, GuardError>> + Send + 'a>>;
+}
+
+/// Postgres implementation over the tenant pool.
+#[derive(Clone)]
+pub struct PgProfileStore {
+    db: DbPool,
+}
+
+impl PgProfileStore {
+    /// Wrap the tenant pool.
+    pub fn new(db: DbPool) -> Self {
+        Self { db }
+    }
+}
+
+impl From<ecomate_db::DbError> for GuardError {
+    fn from(_: ecomate_db::DbError) -> Self {
+        GuardError::internal()
+    }
+}
+
+fn db_err<T>(_: T) -> GuardError {
+    // Node: profile/loader DB errors deny fail-closed; the guard
+    // surfaces 401 for permission loads. Profile read errors are
+    // unhandled 500s in Node — keep that distinction at call sites
+    // by mapping there; this helper is the loader mapping.
+    GuardError::permissions_load_failed()
+}
+
+impl ProfileStore for PgProfileStore {
+    fn find_profile<'a>(
+        &'a self,
+        tenant_id: Uuid,
+        central_user_id: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<UserProfileRow>, GuardError>> + Send + 'a>> {
+        Box::pin(async move {
+            let uid = central_user_id.to_string();
+            with_tenant(
+                &self.db,
+                tenant_id,
+                TxOptions {
+                    access_mode: AccessMode::ReadOnly,
+                    ..TxOptions::default()
+                },
+                |conn| {
+                    Box::pin(async move {
+                        let row = sqlx::query(
+                            "SELECT id, status, \"firstName\", \"lastName\", email, phone, \
+                         \"moduleAccess\" FROM \"UserProfile\" \
+                         WHERE tenant_id = $1 AND \"betterAuthUserId\" = $2 LIMIT 1",
+                        )
+                        .bind(tenant_id)
+                        .bind(&uid)
+                        .fetch_optional(&mut *conn)
+                        .await
+                        .map_err(db_err)?;
+                        Ok::<_, GuardError>(row.map(|r| UserProfileRow {
+                            id: r.get("id"),
+                            status: r.get("status"),
+                            first_name: r.get("firstName"),
+                            last_name: r.get("lastName"),
+                            email: r.get("email"),
+                            phone: r.get("phone"),
+                            module_access: r.get("moduleAccess"),
+                        }))
+                    })
+                },
+            )
+            .await
+        })
+    }
+
+    fn has_employee_row<'a>(
+        &'a self,
+        tenant_id: Uuid,
+        central_user_id: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, GuardError>> + Send + 'a>> {
+        Box::pin(async move {
+            let uid = central_user_id.to_string();
+            with_tenant(
+                &self.db,
+                tenant_id,
+                TxOptions {
+                    access_mode: AccessMode::ReadOnly,
+                    ..TxOptions::default()
+                },
+                |conn| {
+                    Box::pin(async move {
+                        let row = sqlx::query(
+                            "SELECT id FROM \"Employee\" \
+                         WHERE tenant_id = $1 AND \"betterAuthUserId\" = $2 LIMIT 1",
+                        )
+                        .bind(tenant_id)
+                        .bind(&uid)
+                        .fetch_optional(&mut *conn)
+                        .await
+                        .map_err(db_err)?;
+                        Ok::<_, GuardError>(row.is_some())
+                    })
+                },
+            )
+            .await
+        })
+    }
+
+    fn load_permissions<'a>(
+        &'a self,
+        tenant_id: Uuid,
+        role: &'a str,
+        central_user_id: &'a str,
+        module_access: Option<&'a Value>,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<String>, GuardError>> + Send + 'a>> {
+        Box::pin(async move {
+            // Node loader shortcuts before any DB read.
+            if role == "superadmin" {
+                return Ok(super::permissions::all_permissions());
+            }
+            if role == "customer" {
+                return Ok(Vec::new());
+            }
+            if central_user_id.is_empty() {
+                return Ok(role_default_permissions(role));
+            }
+            let uid = central_user_id.to_string();
+            let role = role.to_string();
+            let module_access = module_access.cloned();
+            with_tenant(
+                &self.db,
+                tenant_id,
+                TxOptions {
+                    access_mode: AccessMode::ReadOnly,
+                    ..TxOptions::default()
+                },
+                |conn| {
+                    Box::pin(async move {
+                        let overrides = sqlx::query(
+                            "SELECT \"overridePermissions\", \"deniedPermissions\" \
+                         FROM \"user_permission_overrides\" \
+                         WHERE tenant_id = $1 AND \"betterAuthUserId\" = $2 LIMIT 1",
+                        )
+                        .bind(tenant_id)
+                        .bind(&uid)
+                        .fetch_optional(&mut *conn)
+                        .await
+                        .map_err(db_err)?;
+                        let employee = sqlx::query(
+                            "SELECT e.\"accessPresetId\" AS preset_id, \
+                         p.permissions AS preset_permissions \
+                         FROM \"Employee\" e \
+                         LEFT JOIN \"access_presets\" p \
+                           ON p.id = e.\"accessPresetId\" AND p.tenant_id = $1 \
+                         WHERE e.tenant_id = $1 AND e.\"betterAuthUserId\" = $2 LIMIT 1",
+                        )
+                        .bind(tenant_id)
+                        .bind(&uid)
+                        .fetch_optional(&mut *conn)
+                        .await
+                        .map_err(db_err)?;
+                        let input = EffectivePermissionsInput {
+                            role,
+                            employee_listed: employee.is_some(),
+                            access_preset_id: employee
+                                .as_ref()
+                                .and_then(|r| r.get::<Option<String>, _>("preset_id")),
+                            preset_permissions: employee
+                                .as_ref()
+                                .and_then(|r| r.get::<Option<Value>, _>("preset_permissions")),
+                            override_permissions: overrides
+                                .as_ref()
+                                .and_then(|r| r.get::<Option<Value>, _>("overridePermissions")),
+                            denied_permissions: overrides
+                                .as_ref()
+                                .and_then(|r| r.get::<Option<Value>, _>("deniedPermissions")),
+                            module_access,
+                        };
+                        Ok::<_, GuardError>(compute_effective_permissions(&input))
+                    })
+                },
+            )
+            .await
+        })
+    }
+
+    fn create_profile<'a>(
+        &'a self,
+        tenant_id: Uuid,
+        central_user_id: &'a str,
+        first_name: &'a str,
+        last_name: &'a str,
+        username: &'a str,
+        email: &'a str,
+        email_verified: bool,
+        is_staff: bool,
+    ) -> Pin<Box<dyn Future<Output = Result<UserProfileRow, GuardError>> + Send + 'a>> {
+        Box::pin(async move {
+            let (uid, first, last, user, mail) = (
+                central_user_id.to_string(),
+                first_name.to_string(),
+                last_name.to_string(),
+                username.to_string(),
+                email.to_string(),
+            );
+            with_tenant(&self.db, tenant_id, TxOptions::default(), |conn| {
+                Box::pin(async move {
+                    let id = Uuid::new_v4().to_string();
+                    sqlx::query(
+                        "INSERT INTO \"UserProfile\" \
+                         (tenant_id, id, \"firstName\", \"lastName\", username, email, phone, \
+                          \"emailVerified\", \"betterAuthUserId\", status, \"createdAt\", \"updatedAt\") \
+                         VALUES ($1,$2,$3,$4,$5,$6,'',$7,$8,'active',now(),now())",
+                    )
+                    .bind(tenant_id)
+                    .bind(&id)
+                    .bind(&first)
+                    .bind(&last)
+                    .bind(&user)
+                    .bind(&mail)
+                    .bind(email_verified)
+                    .bind(&uid)
+                    .execute(&mut *conn)
+                    .await
+                    .map_err(db_err)?;
+                    sqlx::query(
+                        "INSERT INTO \"UserSettings\" (tenant_id, id, \"userId\", \"createdAt\", \"updatedAt\") \
+                         VALUES ($1,$2,$3,now(),now())",
+                    )
+                    .bind(tenant_id)
+                    .bind(Uuid::new_v4().to_string())
+                    .bind(&id)
+                    .execute(&mut *conn)
+                    .await
+                    .map_err(db_err)?;
+                    if !is_staff {
+                        let name = format!("{first} {last}");
+                        let name = if name.trim().is_empty() { "Customer" } else { name.trim() };
+                        sqlx::query(
+                            "INSERT INTO \"CustomerProfile\" \
+                             (tenant_id, id, \"betterAuthUserId\", phone, email, name, \"createdAt\", \"updatedAt\") \
+                             VALUES ($1,$2,$3,'',$4,$5,now(),now()) \
+                             ON CONFLICT DO NOTHING",
+                        )
+                        .bind(tenant_id)
+                        .bind(&id)
+                        .bind(&uid)
+                        .bind(&mail)
+                        .bind(name)
+                        .execute(&mut *conn)
+                        .await
+                        .map_err(db_err)?;
+                    }
+                    Ok::<_, GuardError>(UserProfileRow {
+                        id,
+                        status: "active".to_string(),
+                        first_name: first,
+                        last_name: last,
+                        email: mail,
+                        phone: None,
+                        module_access: None,
+                    })
+                })
+            })
+            .await
+        })
+    }
+
+    fn ensure_customer_profile<'a>(
+        &'a self,
+        tenant_id: Uuid,
+        profile: &'a UserProfileRow,
+        central_user_id: &'a str,
+        email: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<String, GuardError>> + Send + 'a>> {
+        Box::pin(async move {
+            let (pid, uid, mail) = (
+                profile.id.clone(),
+                central_user_id.to_string(),
+                email.to_string(),
+            );
+            let name = format!("{} {}", profile.first_name, profile.last_name);
+            let name = if name.trim().is_empty() {
+                "Customer".to_string()
+            } else {
+                name.trim().to_string()
+            };
+            with_tenant(&self.db, tenant_id, TxOptions::default(), |conn| {
+                Box::pin(async move {
+                    let row = sqlx::query(
+                        "INSERT INTO \"CustomerProfile\" \
+                         (tenant_id, id, \"betterAuthUserId\", phone, email, name, \"createdAt\", \"updatedAt\") \
+                         VALUES ($1,$2,$3,'',$4,$5,now(),now()) \
+                         ON CONFLICT (tenant_id, \"betterAuthUserId\") DO UPDATE SET id = \"CustomerProfile\".id \
+                         RETURNING id",
+                    )
+                    .bind(tenant_id)
+                    .bind(&pid)
+                    .bind(&uid)
+                    .bind(&mail)
+                    .bind(&name)
+                    .fetch_one(&mut *conn)
+                    .await
+                    .map_err(db_err)?;
+                    Ok::<_, GuardError>(row.get::<String, _>("id"))
+                })
+            })
+            .await
+        })
+    }
+
+    fn username_exists<'a>(
+        &'a self,
+        tenant_id: Uuid,
+        username: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, GuardError>> + Send + 'a>> {
+        Box::pin(async move {
+            let user = username.to_string();
+            with_tenant(
+                &self.db,
+                tenant_id,
+                TxOptions {
+                    access_mode: AccessMode::ReadOnly,
+                    ..TxOptions::default()
+                },
+                |conn| {
+                    Box::pin(async move {
+                        let row = sqlx::query(
+                            "SELECT id FROM \"UserProfile\" \
+                         WHERE tenant_id = $1 AND username = $2 LIMIT 1",
+                        )
+                        .bind(tenant_id)
+                        .bind(&user)
+                        .fetch_optional(&mut *conn)
+                        .await
+                        .map_err(db_err)?;
+                        Ok::<_, GuardError>(row.is_some())
+                    })
+                },
+            )
+            .await
+        })
+    }
+}

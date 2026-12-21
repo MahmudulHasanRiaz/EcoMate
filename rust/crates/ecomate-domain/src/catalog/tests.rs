@@ -9,8 +9,9 @@ use serde_json::json;
 
 use super::model::VariantPrice;
 use super::rules::{
-    clamp_page, clamp_per_page, duplicate_variant_sku, effective_price, is_in_stock, is_valid_slug,
-    normalise_sort, slugify, strip_public_product, validate_create_product,
+    build_category_tree, cartesian, clamp_page, clamp_per_page, duplicate_variant_sku,
+    effective_price, generated_variant_sku, is_in_stock, is_valid_slug, normalise_sort,
+    publish_draft_error, slugify, strip_public_product, validate_create_product,
 };
 
 fn d(s: &str) -> Option<Decimal> {
@@ -92,4 +93,61 @@ fn sort_pagination_validation() {
     let errs = validate_create_product(&json!({"name":"","slug":"","availabilityMode":"X"}));
     assert_eq!(errs.len(), 4);
     assert!(validate_create_product(&json!({"name":"A","slug":"a","basePrice":10})).is_empty());
+}
+
+#[test]
+fn category_tree_nests_and_orphans_become_roots() {
+    let rows = vec![
+        serde_json::json!({"id":"a","parentId":null}),
+        serde_json::json!({"id":"b","parentId":"a"}),
+        serde_json::json!({"id":"c","parentId":"missing"}),
+        serde_json::json!({"id":"d","parentId":"b"}),
+    ];
+    let tree = build_category_tree(rows);
+    assert_eq!(tree.len(), 2);
+    assert_eq!(tree[0]["children"][0]["id"], "b");
+    assert_eq!(tree[0]["children"][0]["children"][0]["id"], "d");
+    assert_eq!(tree[1]["id"], "c");
+}
+
+#[test]
+fn variant_generation_rules() {
+    let combos = cartesian(&[vec!["Red", "Blue"], vec!["S", "M"]]);
+    assert_eq!(combos.len(), 4);
+    assert_eq!(
+        generated_variant_sku(Some("TEE"), &["Red", "XL"]),
+        "TEE-RED-_-XL"
+    );
+    assert_eq!(
+        generated_variant_sku(None, &["Dark Green"]),
+        "PRD-DARK-GREEN"
+    );
+    assert_eq!(
+        publish_draft_error(
+            "Untitled Draft",
+            Decimal::from(100),
+            None,
+            Some("simple"),
+            0
+        ),
+        Some("Product name is required before publishing")
+    );
+    assert_eq!(
+        publish_draft_error(
+            "Tee",
+            Decimal::from(100),
+            Some(Decimal::from(120)),
+            Some("simple"),
+            0
+        ),
+        Some("Sale price cannot exceed the base price before publishing")
+    );
+    assert_eq!(
+        publish_draft_error("Tee", Decimal::from(100), None, Some("variable"), 0),
+        Some("A variable product needs at least one variant before publishing")
+    );
+    assert_eq!(
+        publish_draft_error("Tee", Decimal::from(100), None, Some("simple"), 0),
+        None
+    );
 }
