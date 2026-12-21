@@ -17,6 +17,7 @@ import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { cn } from '@/lib/utils'
 import { useHeaderSlot } from '@/components/layout/use-header-slot'
+import { useIsMobile } from '@/hooks/use-mobile'
 import {
   formatDuration,
   formatTime,
@@ -103,7 +104,7 @@ function useDhakaClock() {
   }).format(now)
 }
 
-function ClockBody() {
+function ClockBody({ inline = false }: { inline?: boolean }) {
   // Gate on the employee link alone, NOT on `permissions`: a staff member with
   // no access preset legitimately has an empty permission list, yet is exactly
   // who this widget exists for. The /hr/my endpoints are role-guarded
@@ -138,17 +139,24 @@ function ClockBody() {
           aria-label={`Attendance: ${STATE_LABEL[state]}`}
           title={`Attendance: ${STATE_LABEL[state]}`}
           className={cn(
-            'group inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md px-1 text-xs sm:gap-2 sm:px-1.5',
+            inline
+              ? 'group inline-flex h-10 w-full shrink-0 items-center justify-between gap-2 rounded-md px-2 text-xs'
+              : 'group inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md px-1 text-xs sm:gap-2 sm:px-1.5',
             'border border-transparent transition-all duration-150',
             'hover:bg-accent/80 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
           )}
         >
-          <div className='hidden items-center gap-1 text-[11px] font-medium tabular-nums text-muted-foreground transition-colors group-hover:text-foreground sm:flex'>
+          <div
+            className={cn(
+              'items-center gap-1 text-[11px] font-medium tabular-nums text-muted-foreground transition-colors group-hover:text-foreground',
+              inline ? 'flex' : 'hidden sm:flex'
+            )}
+          >
             <Clock className='size-3 shrink-0 text-muted-foreground/70' />
             <span>{clock}</span>
           </div>
 
-          <span className='hidden h-3 w-px bg-border/60 sm:block' />
+          {!inline && <span className='hidden h-3 w-px bg-border/60 sm:block' />}
 
           <span
             className={cn(
@@ -169,7 +177,9 @@ function ClockBody() {
             ) : (
               <span className={cn('size-1.5 rounded-full', STATE_DOT[state])} />
             )}
-            <span className='hidden min-[480px]:inline'>{STATE_LABEL[state]}</span>
+            <span className={inline ? 'inline' : 'hidden min-[480px]:inline'}>
+              {STATE_LABEL[state]}
+            </span>
           </span>
         </button>
       </PopoverTrigger>
@@ -374,8 +384,18 @@ function ClockBody() {
  * Renders nothing unless the account is an employee whose app attendance is
  * currently permitted — no dead buttons, and no wasted header space.
  */
-export function AttendanceClock() {
+export function AttendanceClock({
+  placement = 'header',
+}: {
+  placement?: 'header' | 'inline'
+}) {
+  const isMobile = useIsMobile()
   const slot = useHeaderSlot('[data-attendance-clock-slot]')
-  if (!slot) return null
+  // One live instance only: header slot on desktop, sidebar bottom
+  // (inline) on mobile.
+  if (placement === 'inline') {
+    return isMobile ? <ClockBody inline /> : null
+  }
+  if (isMobile || !slot) return null
   return createPortal(<ClockBody />, slot)
 }

@@ -35,6 +35,7 @@ import { PurgeCacheDialogs } from "@/features/cache-purge/components/purge-all-c
 import { usePwaInstall } from "@/lib/pwa";
 import { toast } from "sonner";
 import { useMyHrProfileQuery } from "@/features/hr-attendance/hooks";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { gravatarUrl } from "@/lib/gravatar";
 
 const THEME_OPTIONS = [
@@ -52,7 +53,14 @@ const THEME_OPTIONS = [
  * superadmin "Purge cache" entry lives here, because the desktop
  * edge tab is hidden on small screens.
  */
-export function HeaderUserMenu() {
+export function HeaderUserMenu({
+  placement = "header",
+}: {
+  placement?: "header" | "sidebar";
+}) {
+  const isMobile = useIsMobile();
+  // One live instance only: header on desktop, sidebar bottom on mobile.
+  const active = placement === "sidebar" ? isMobile : !isMobile;
   const [open, setOpen] = useDialogState();
   const [themeOpen, setThemeOpen] = useState(false);
   const [languageOpen, setLanguageOpen] = useState(false);
@@ -87,6 +95,7 @@ export function HeaderUserMenu() {
 
   // Make the advertised ⇧⌘Q shortcut real instead of decorative.
   useEffect(() => {
+    if (!active) return;
     function onKey(e: KeyboardEvent) {
       if (e.shiftKey && e.metaKey && e.key.toLowerCase() === "q") {
         e.preventDefault();
@@ -95,7 +104,9 @@ export function HeaderUserMenu() {
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [setOpen]);
+  }, [setOpen, active]);
+
+  if (!active) return null;
 
   return (
     <>
@@ -106,7 +117,11 @@ export function HeaderUserMenu() {
             variant="ghost"
             aria-label="Account menu"
             title={displayName}
-            className="h-8 shrink-0 gap-1.5 rounded-md px-1 hover:bg-accent data-[state=open]:bg-accent sm:px-1.5"
+            className={
+              placement === "sidebar"
+                ? "h-10 w-full justify-start gap-2 rounded-md px-2 hover:bg-accent data-[state=open]:bg-accent"
+                : "h-8 shrink-0 gap-1.5 rounded-md px-1 hover:bg-accent data-[state=open]:bg-accent sm:px-1.5"
+            }
           >
             <Avatar className="size-6 shrink-0 rounded-md border border-border/70">
               {avatarImage && (
@@ -120,11 +135,21 @@ export function HeaderUserMenu() {
                 "Features Test Store" mid-word at 1412px); the flexible
                 header middle/search shrinks instead. Mobile stays
                 avatar-only, title/aria carry the full name. */}
-            <span className="hidden max-w-32 truncate text-[13px] font-medium text-ink md:block lg:max-w-44">
+            <span
+              className={
+                placement === "sidebar"
+                  ? "min-w-0 flex-1 truncate text-start text-[13px] font-medium text-ink"
+                  : "hidden max-w-32 truncate text-[13px] font-medium text-ink md:block lg:max-w-44"
+              }
+            >
               {displayName}
             </span>
             <ChevronDown
-              className="hidden size-3.5 shrink-0 text-ink-muted md:block"
+              className={
+                placement === "sidebar"
+                  ? "size-3.5 shrink-0 text-ink-muted"
+                  : "hidden size-3.5 shrink-0 text-ink-muted md:block"
+              }
               aria-hidden
             />
           </Button>

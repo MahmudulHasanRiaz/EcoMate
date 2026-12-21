@@ -40,6 +40,8 @@ import {
   isPaymentPending,
 } from '@/features/payment-pending/payment-pending'
 import { useAdminLanguage } from '@/lib/language'
+import { HeaderUserMenu } from './header-user-menu'
+import { AttendanceClock } from '@/features/hr-attendance/components/attendance-clock'
 
 const EMPTY_PERMISSIONS: string[] = []
 
@@ -215,14 +217,19 @@ export function AppSidebar() {
             (All default, brand logo + colour) lives here. */}
         {showInboxGear && <InboxPlatformFilter />}
       </SidebarContent>
-      {(filteredFooter.length > 0 || showInboxGear) && (
-        <SidebarFooter>
-          {filteredFooter.length > 0 && (
-            <NavGroup title='' items={filteredFooter} />
-          )}
-          {showInboxGear && <InboxSettingsGear />}
-        </SidebarFooter>
-      )}
+      <SidebarFooter>
+        {filteredFooter.length > 0 && (
+          <NavGroup title='' items={filteredFooter} />
+        )}
+        {showInboxGear && <InboxSettingsGear />}
+        {/* Mobile only: attendance clock + account move here from the
+            header, pinned at the sidebar bottom. Both components
+            render nothing on desktop, so no duplicate instances. */}
+        <div className='flex flex-col gap-1 border-t border-border/60 pt-2 md:hidden'>
+          {!paymentPending && <AttendanceClock placement='inline' />}
+          <HeaderUserMenu placement='sidebar' />
+        </div>
+      </SidebarFooter>
       {/* No SidebarRail: it rendered a second "Toggle Sidebar" button
           alongside the header trigger (live audit duplicate-toggle). */}
     </Sidebar>

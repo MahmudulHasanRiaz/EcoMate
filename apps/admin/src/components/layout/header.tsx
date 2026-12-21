@@ -63,7 +63,9 @@ export function Header({ className, fixed, children, ...props }: HeaderProps) {
             portalled into the slot) immediately left of the single account
             entry point. No standalone theme toggle — theme lives inside
             the user menu. */}
-        <div className='ms-auto flex shrink-0 items-center gap-1 sm:gap-1.5'>
+        {/* Mobile: clock + account live at the sidebar bottom instead,
+            so the bar keeps its width for search/actions. */}
+        <div className='ms-auto hidden shrink-0 items-center gap-1 md:flex sm:gap-1.5'>
           <div data-attendance-clock-slot className='flex shrink-0 items-center empty:hidden' />
           <HeaderUserMenu />
         </div>
