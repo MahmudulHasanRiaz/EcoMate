@@ -1,5 +1,9 @@
 import 'reflect-metadata';
 import { validate } from 'class-validator';
+import {
+  PERMISSIONS_ANY_KEY,
+  PERMISSIONS_KEY,
+} from '../common/decorators/permissions.decorator';
 import { ROLES_KEY } from '../common/decorators/roles.decorator';
 import { runWithTenant } from '../tenancy/tenant-context';
 import { CreatePlanChangeRequestDto } from './dto/create-plan-change-request.dto';
@@ -88,7 +92,7 @@ describe('TenantSubscriptionController', () => {
     expect(service.listRequests).not.toHaveBeenCalled();
   });
 
-  it('pins the role matrix: reads for staff, create for superadmin+admin', () => {
+  it('pins the role+permission matrix: staff roles, billing permissions gate', () => {
     // The authorization-coverage spec enforces that every handler carries
     // @Roles(); this pins the exact split for this controller.
     const rolesOf = (method: string) =>
@@ -116,9 +120,31 @@ describe('TenantSubscriptionController', () => {
       'employee',
       'superadmin',
     ]);
+    // Employee is in the outer role bound so a preset granting
+    // manage_billing can delegate filing; the permission is the gate.
     expect([...rolesOf('createRequest')].sort()).toEqual([
       'admin',
+      'employee',
       'superadmin',
+    ]);
+    const metaOf = (key: string, method: string) =>
+      Reflect.getMetadata(
+        key,
+        (TenantSubscriptionController.prototype as any)[method],
+      ) as string[] | undefined;
+    for (const read of [
+      'listPlans',
+      'getTrialReview',
+      'listRequests',
+      'getRequest',
+    ]) {
+      expect(metaOf(PERMISSIONS_ANY_KEY, read)).toEqual([
+        'view_billing',
+        'manage_billing',
+      ]);
+    }
+    expect(metaOf(PERMISSIONS_KEY, 'createRequest')).toEqual([
+      'manage_billing',
     ]);
   });
 
