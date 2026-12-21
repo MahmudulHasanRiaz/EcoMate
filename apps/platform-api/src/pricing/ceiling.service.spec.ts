@@ -89,6 +89,11 @@ function makeService(overrides: Record<string, unknown> = {}) {
     platformUser: {
       findMany: jest.fn(async () => [{ email: 'ops@ecomate.test' }]),
     },
+    auditLog: {
+      findFirst: jest.fn(async () =>
+        overrides.priorHardBreach ? { id: 'audit-1' } : null,
+      ),
+    },
     $executeRaw: jest.fn(async () => 0),
   };
   // Interactive transaction: the callback receives the same fake, so
@@ -246,13 +251,34 @@ describe('CeilingService', () => {
     expect(mail.sendOpsAlert).toHaveBeenCalledWith(
       expect.objectContaining({
         to: 'ops@ecomate.test',
-        subject: expect.stringContaining('Hard financial ceiling breached'),
+        subject: 'Hard financial ceiling breached: Acme',
+        // Name only — no tenant id / metric key in operator mail.
+        text: expect.not.stringContaining('tenant-1'),
       }),
+    );
+    expect(mail.sendOpsAlert.mock.calls[0][0].text).not.toContain(
+      'orders_per_month',
     );
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({ action: 'billing.ceiling.hard-breach' }),
     );
     expect(invoices.createInvoice).not.toHaveBeenCalled();
+  });
+
+  it('hard breach already recorded this period: no repeat alert, no fresh audit', async () => {
+    // Regression: the ceiling job ticks repeatedly and a tenant
+    // parked over the hard ceiling re-mailed every operator (and
+    // wrote a fresh audit row) on every tick.
+    const { service, mail, audit } = makeService({
+      usage: { orders_per_month: 1200 },
+      lastInvoice: { total: 1000 },
+      postpaid: true,
+      priorHardBreach: true,
+    });
+    const result = await service.checkTenant('tenant-1');
+    expect(result.state).toBe('hard');
+    expect(mail.sendOpsAlert).not.toHaveBeenCalled();
+    expect(audit.record).not.toHaveBeenCalled();
   });
 
   it('run rate falls back to the base fee with no invoice history', async () => {

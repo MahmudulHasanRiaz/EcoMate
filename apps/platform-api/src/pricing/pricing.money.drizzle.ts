@@ -2020,6 +2020,29 @@ export async function superadminEmailsRow(
   return rows.map((row) => row.email as string);
 }
 
+/**
+ * A ceiling-breach audit row already recorded for this tenant in
+ * the current period, or null. The ceiling job ticks repeatedly;
+ * without this, a tenant sitting over the hard ceiling re-alerts
+ * every operator (and writes a fresh audit row) on every tick.
+ * One breach record + one operator alert per period is enough —
+ * the next period re-arms it.
+ */
+export async function ceilingBreachRecordedRow(
+  tx: PlatformTx,
+  tenantId: string,
+  action: string,
+  periodStart: Date,
+): Promise<string | null> {
+  const rows = await query(
+    tx,
+    'SELECT id FROM "AuditLog" WHERE "tenantId" = $1 ' +
+      'AND action = $2 AND "createdAt" >= $3::timestamp LIMIT 1',
+    [tenantId, action, wallTime(periodStart)],
+  );
+  return rows.length > 0 ? (rows[0].id as string) : null;
+}
+
 /** Advisory xact lock (ceiling mid-cycle once-per-period serialiser). */
 export async function advisoryXactLockRow(
   tx: PlatformTx,

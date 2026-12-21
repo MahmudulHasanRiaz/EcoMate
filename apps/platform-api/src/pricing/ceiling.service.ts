@@ -6,7 +6,7 @@ import {
 } from '@nestjs/common';
 import { InjectPlatformDatabase, PlatformDatabaseService } from '../database';
 import { hasActivePostpaidGrant } from '../billing/billing.drizzle';
-import { advisoryXactLockRow, ceilingSubscriptionRow, existingMidCycleInvoiceRow, lastNonMidCycleInvoiceTotalRow, maxHeldForBillingRow, mintInvoiceRow, pricingMoneyTextFromNumber, resolveSubscriptionPricingRow, runPricingMoneySystem, superadminEmailsRow } from './pricing.money.drizzle';
+import { advisoryXactLockRow, ceilingBreachRecordedRow, ceilingSubscriptionRow, existingMidCycleInvoiceRow, lastNonMidCycleInvoiceTotalRow, maxHeldForBillingRow, mintInvoiceRow, pricingMoneyTextFromNumber, resolveSubscriptionPricingRow, runPricingMoneySystem, superadminEmailsRow } from './pricing.money.drizzle';
 import { AuditService } from '../common/audit.service';
 import { PlatformMailService } from '../common/platform-mail.service';
 
@@ -143,6 +143,15 @@ export class CeilingService {
           ? await hasActivePostpaidGrant(tx, tenantId, metric)
           : false;
         const adminEmails = await superadminEmailsRow(tx);
+        // One hard-breach record + operator alert per period: a
+        // tenant parked over the ceiling must not re-mail every
+        // operator on every job tick.
+        const hardBreachRecorded = await ceilingBreachRecordedRow(
+          tx,
+          tenantId,
+          'billing.ceiling.hard-breach',
+          subscription.currentPeriodStart,
+        );
         return {
           subscription,
           resolved,
@@ -151,6 +160,7 @@ export class CeilingService {
           lastTotal,
           postpaid,
           adminEmails,
+          hardBreachRecorded: hardBreachRecorded !== null,
         };
       },
     );
@@ -210,7 +220,11 @@ export class CeilingService {
     const postpaid = leg.postpaid;
     let midCycleInvoiceId: string | null = null;
     let midCycleInvoiceSkipped = false;
-    if (state !== 'ok') {
+    // Hard breach already recorded this period: no fresh audit
+    // row, no repeat operator mail. Soft still runs (its mid-cycle
+    // mint is separately once-per-period).
+    const hardAlreadyRecorded = state === 'hard' && leg.hardBreachRecorded;
+    if (state !== 'ok' && !hardAlreadyRecorded) {
       const graceDays = subscription.planVersion.graceDays ?? 7;
       const writeLeg = await runPricingMoneySystem(
         this.moneyDeps(),
@@ -301,11 +315,9 @@ export class CeilingService {
         }
       }
     }
-    if (state === 'hard') {
+    if (state === 'hard' && !hardAlreadyRecorded) {
       await this.alertOperators({
-        tenantId,
         tenantName: subscription.tenant.name,
-        metric,
         accrued,
         ceilings,
         emails: leg.adminEmails,
@@ -330,9 +342,7 @@ export class CeilingService {
    * mail failure never turns a hard breach into a service pause.
    */
   private async alertOperators(input: {
-    tenantId: string;
     tenantName: string;
-    metric: string | null;
     accrued: number;
     ceilings: FinancialCeilings;
     /** Pre-read in the SQL leg; absent = Prisma read (flag OFF). */
@@ -343,12 +353,14 @@ export class CeilingService {
       try {
         await this.mail.sendOpsAlert({
           to: admin.email,
-          subject: `Hard financial ceiling breached: ${input.tenantName} (${input.metric ?? 'fixed'})`,
+          // Tenant by name only — no raw ids / metric keys in mail.
+          subject: `Hard financial ceiling breached: ${input.tenantName}`,
           text:
-            `Tenant ${input.tenantName} (${input.tenantId}) has accrued ৳${input.accrued.toLocaleString('en-US')} ` +
+            `${input.tenantName} has accrued ৳${input.accrued.toLocaleString('en-US')} ` +
             `against a hard financial ceiling of ৳${input.ceilings.hardBdt.toLocaleString('en-US')} ` +
             `(run rate ৳${input.ceilings.runRateBdt.toLocaleString('en-US')}). ` +
-            `Operator review required — this breach never pauses service by itself (Never Pause, G13).`,
+            `Operator review required — this breach never pauses service by itself. ` +
+            `This alert is sent once per billing period.`,
         });
       } catch (error) {
         this.logger.warn(
