@@ -27,7 +27,7 @@ interface WidgetShellProps {
 export function WidgetShell({ title, description, isLoading, error, hasData, onRetry, children, className = '', action, icon, iconTone = 'info' }: WidgetShellProps) {
   if (error && !hasData) {
     return (
-      <Card className={cn('flex h-full flex-col', className)}>
+      <Card className={cn('flex h-auto flex-col md:h-full', className)}>
         <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
           <CardTitle className="truncate text-sm font-medium leading-tight" title={title}>{title}</CardTitle>
         </CardHeader>
@@ -48,7 +48,7 @@ export function WidgetShell({ title, description, isLoading, error, hasData, onR
 
   if (isLoading) {
     return (
-      <Card className={cn('flex h-full flex-col', className)}>
+      <Card className={cn('flex h-auto flex-col md:h-full', className)}>
         <CardHeader className="pb-3">
           <Skeleton className="h-4 w-32" />
           {description && <Skeleton className="h-3 w-48 mt-1" />}
@@ -61,7 +61,7 @@ export function WidgetShell({ title, description, isLoading, error, hasData, onR
   }
 
   return (
-    <Card className={cn('chart-card flex h-full min-w-0 flex-col', className)}>
+    <Card className={cn('chart-card flex h-auto min-w-0 flex-col md:h-full', className)}>
       <CardHeader className="flex min-h-[44px] flex-row items-center justify-between gap-2 space-y-0 px-4 pb-2">
         <div className="flex min-w-0 flex-1 items-center gap-2.5">
           {icon ? <span className={cn('chart-card-header-icon shrink-0 border', TONE_SOFT_BADGE[iconTone])}>{icon}</span> : null}

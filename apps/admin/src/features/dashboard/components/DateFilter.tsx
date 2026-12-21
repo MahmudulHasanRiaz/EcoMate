@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Calendar, ChevronDown } from 'lucide-react'
 import type { DateRange } from 'react-day-picker'
 import { Button } from '@/components/ui/button'
@@ -51,6 +51,12 @@ export function DateFilter() {
   // the whole selected range reads at a glance.
   const [range, setRange] = useState<DateRange | undefined>(undefined)
   const isMobile = useIsMobile()
+  const activePillRef = useRef<HTMLButtonElement | null>(null)
+  // Mobile: the preset row scrolls horizontally — keep the active pill
+  // (with its date chip) in view instead of hidden past the edge.
+  useEffect(() => {
+    activePillRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [preset])
 
   // The resolved range for the active preset, in Dhaka calendar dates.
   // Custom already shows its range inside its own button, so the text is
@@ -110,7 +116,7 @@ export function DateFilter() {
 
   return (
     <div data-testid="dashboard-preset-row" className="flex w-full min-w-0 max-w-full flex-1 items-center overflow-x-auto py-1 no-scrollbar sm:w-auto">
-      <div className="inline-flex min-h-9 shrink-0 flex-nowrap items-center gap-1 rounded-lg bg-muted p-1 text-muted-foreground border border-border/50">
+      <div className="inline-flex min-h-9 shrink-0 flex-nowrap items-center gap-1 rounded bg-muted p-1 text-muted-foreground border border-border/50">
         {DISPLAY_PRESETS.map(p => {
           const isActive = preset === p.key
           const range = DATE_PRESETS.find(d => d.key === p.key)?.getRange()
@@ -120,10 +126,11 @@ export function DateFilter() {
           return (
             <button
               key={p.key}
+              ref={isActive ? activePillRef : undefined}
               title={title}
               aria-pressed={isActive}
               onClick={() => setPreset(p.key)}
-              className={`inline-flex min-w-0 items-baseline gap-1 whitespace-nowrap rounded-lg px-2 py-1.5 min-h-8 text-[11px] font-bold transition-all duration-200 sm:px-3 sm:text-xs ${
+              className={`inline-flex min-w-0 items-baseline gap-1 whitespace-nowrap rounded px-2 py-1.5 min-h-8 text-[11px] font-bold transition-all duration-200 sm:px-3 sm:text-xs ${
                 isActive
                   ? 'bg-background text-foreground shadow-sm'
                   : 'hover:bg-background/40 hover:text-foreground/90'
@@ -143,7 +150,7 @@ export function DateFilter() {
           <PopoverTrigger asChild>
             <button
               title={preset === 'custom' ? `Custom · ${resolvedTitle}` : 'Custom range'}
-              className={`inline-flex min-w-0 items-center justify-center gap-1 rounded-lg px-2 py-1.5 min-h-8 text-[11px] font-bold transition-all duration-200 sm:gap-1.5 sm:px-3 sm:text-xs ${
+              className={`inline-flex min-w-0 items-center justify-center gap-1 rounded px-2 py-1.5 min-h-8 text-[11px] font-bold transition-all duration-200 sm:gap-1.5 sm:px-3 sm:text-xs ${
                 preset === 'custom'
                   ? 'bg-background text-foreground shadow-sm'
                   : 'hover:bg-background/40 hover:text-foreground/90'

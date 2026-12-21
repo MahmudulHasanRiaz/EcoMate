@@ -51,6 +51,17 @@ describe('DateFilter', () => {
     expect(view.container.textContent).not.toContain('2026-12-06')
   })
 
+  it('is one horizontally scrollable row: pills + Custom + date, no second row', async () => {
+    const view = await render(<DateFilter />)
+    const row = view.container.querySelector('[data-testid="dashboard-preset-row"]')
+    expect(row?.className).toContain('overflow-x-auto')
+    expect(row?.className).not.toContain('flex-wrap')
+    const inner = row?.firstElementChild
+    expect(inner?.className).toContain('flex-nowrap')
+    // 4px radius rule: no rounded-lg (8px) anywhere in the filter.
+    expect(view.container.innerHTML).not.toContain('rounded-lg')
+  })
+
   it('custom range marks the whole range: distinct solid endpoints plus shaded middle days', async () => {
     const view = await render(<DateFilter />)
 

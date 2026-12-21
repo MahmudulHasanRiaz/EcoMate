@@ -114,7 +114,7 @@ export function DashboardWrapper({ route }: DashboardWrapperProps) {
           />
 
           {/* Level 2: Main Workspace */}
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,7fr)_minmax(320px,3fr)]">
+          <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,7fr)_minmax(320px,3fr)] lg:items-stretch">
             {/* Main column: flexible, but never squeezes the rail below 320px. */}
             <div className="min-w-0 space-y-4 animate-rise" style={riseStyle(1)}>
               <PendingOrders
