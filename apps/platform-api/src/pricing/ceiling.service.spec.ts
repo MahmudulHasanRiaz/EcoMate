@@ -145,22 +145,23 @@ function makeService(overrides: Record<string, unknown> = {}) {
 describe('CeilingService', () => {
   it('ok below the soft ceiling: no invoice, no alert', async () => {
     // accrued = base fee 1000 + metered 50 x 10 = 1500; run rate 1000 (last
-    // invoice) -> soft 2000, hard 10000.
+    // invoice); fixed total 1000 -> soft 3000, hard 11000 (floors are
+    // headroom above the fixed total).
     const { service, invoices, mail, audit } = makeService({
       usage: { orders_per_month: 50 },
     });
     const result = await service.checkTenant('tenant-1');
     expect(result.state).toBe('ok');
     expect(result.accruedBdt).toBe(1500);
-    expect(result.ceilings).toEqual({ runRateBdt: 1000, softBdt: 2000, hardBdt: 10000 });
+    expect(result.ceilings).toEqual({ runRateBdt: 1000, fixedTotalBdt: 1000, softBdt: 3000, hardBdt: 11000 });
     expect(invoices.createInvoice).not.toHaveBeenCalled();
     expect(mail.sendOpsAlert).not.toHaveBeenCalled();
     expect(audit.record).not.toHaveBeenCalled();
   });
 
   it('soft breach + postpaid: one mid-cycle invoice, no operator alert', async () => {
-    // accrued = base fee 1000 + metered 300 x 10 = 4000; run rate 1000 (last invoice)
-    // -> soft 2000, hard 10000.
+    // accrued = base fee 1000 + metered 300 x 10 = 4000; run rate 1000 (last
+    // invoice); fixed total 1000 -> soft 3000, hard 11000.
     const { service, invoices, mail, prisma, createdInvoices } = makeService({
       usage: { orders_per_month: 300 },
       postpaid: true,
@@ -234,7 +235,7 @@ describe('CeilingService', () => {
 
   it('hard breach: operator alert + audit row — and never a service pause', async () => {
     // accrued 12000 (1200 orders x 10) against an established run rate of 1000
-    // (last invoice) -> soft 2000, hard 10000 -> hard breach. The alert goes to
+    // (last invoice); fixed total 1000 -> soft 3000, hard 11000 -> hard breach. The alert goes to
     // the operators; no invoice is created on the hard path (the soft-breach
     // mid-cycle invoice is the billing lever; hard means operator review),
     // and nothing here pauses service — the guard is the Never Pause Policy.
@@ -246,7 +247,7 @@ describe('CeilingService', () => {
     const result = await service.checkTenant('tenant-1');
     expect(result.state).toBe('hard');
     expect(result.runRateBdt).toBe(1000);
-    expect(result.ceilings).toEqual({ runRateBdt: 1000, softBdt: 2000, hardBdt: 10000 });
+    expect(result.ceilings).toEqual({ runRateBdt: 1000, fixedTotalBdt: 1000, softBdt: 3000, hardBdt: 11000 });
     expect(mail.sendOpsAlert).toHaveBeenCalledTimes(1);
     expect(mail.sendOpsAlert).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -277,6 +278,46 @@ describe('CeilingService', () => {
     });
     const result = await service.checkTenant('tenant-1');
     expect(result.state).toBe('hard');
+    expect(mail.sendOpsAlert).not.toHaveBeenCalled();
+    expect(audit.record).not.toHaveBeenCalled();
+  });
+
+  it('fixed total above the hard floor + ৳0 run rate + zero usage: ok, no alert', async () => {
+    // Regression: Advanced + all add-ons fix more than the ৳10,000
+    // hard floor while a ৳0-coupon last invoice anchors the run rate
+    // at 0 — the tenant sat in permanent hard breach (operator mail
+    // every period) with no usage at all. Floors are now headroom
+    // above the fixed total.
+    const { service, mail, audit } = makeService({
+      usage: { orders_per_month: 0 },
+      lastInvoice: { total: 0 },
+      subscription: {
+        planVersion: {
+          interval: 'MONTHLY',
+          graceDays: 7,
+          price: 11743,
+          pricing: {
+            baseFee: { amount: 11743, currency: 'BDT' },
+            metering: {
+              metric: 'orders_per_month',
+              included: 0,
+              ratePerUnit: 10,
+              minimumMonthly: null,
+            },
+          },
+          plan: { name: 'Advanced' },
+        },
+      },
+    });
+    const result = await service.checkTenant('tenant-1');
+    expect(result.state).toBe('ok');
+    expect(result.accruedBdt).toBe(11743);
+    expect(result.ceilings).toEqual({
+      runRateBdt: 0,
+      fixedTotalBdt: 11743,
+      softBdt: 13743,
+      hardBdt: 21743,
+    });
     expect(mail.sendOpsAlert).not.toHaveBeenCalled();
     expect(audit.record).not.toHaveBeenCalled();
   });

@@ -172,7 +172,7 @@ export class CeilingService {
     const periodEnd = subscription.currentPeriodEnd;
     if (!metric || !resolved.pricing.metering) {
       const baseFee = resolved.pricing.baseFee?.amount ?? 0;
-      const ceilings = computeFinancialCeilings(baseFee);
+      const ceilings = computeFinancialCeilings(baseFee, baseFee);
       return {
         tenantId,
         metric,
@@ -215,7 +215,35 @@ export class CeilingService {
       leg.lastTotal !== null
         ? Number(leg.lastTotal)
         : (resolved.pricing.baseFee?.amount ?? 0);
-    const ceilings = computeFinancialCeilings(runRate);
+    // Contracted fixed total = the same pricing at zero usage (plan
+    // base fee + add-on fees + metered minimums; priced-limit excess
+    // zeroed). Accrued includes it, so ceiling floors are headroom
+    // above it — fixed charges alone can never breach, only
+    // usage-driven accrual can. (A ৳0-coupon last invoice anchors the
+    // run rate at ~0 while Advanced + all add-ons fix > ৳10,000.)
+    const zeroUsage: Record<string, number> = {};
+    for (const key of Object.keys(usage)) zeroUsage[key] = 0;
+    const zeroHeld: Record<string, number> = {};
+    for (const key of Object.keys(leg.heldLimits)) zeroHeld[key] = 0;
+    const fixedTotal = PricingEngine.compute({
+      pricing: resolved.pricing,
+      sources: resolved.sources,
+      addOns: resolved.addOns,
+      usage: zeroUsage,
+      heldLimits: zeroHeld,
+      period: { start: periodStart, end: periodEnd },
+      planName: subscription.planVersion.planName,
+      intervalLabel:
+        subscription.planVersion.interval === 'ONE_TIME'
+          ? 'one-time'
+          : subscription.planVersion.interval === 'YEARLY'
+            ? 'yearly'
+            : subscription.planVersion.interval === 'CUSTOM'
+              ? `${subscription.planVersion.intervalDays ?? 30}-day`
+              : 'monthly',
+      periodLabel: `${formatDhakaDate(periodStart)} to ${formatDhakaDate(periodEnd)}`,
+    }).total;
+    const ceilings = computeFinancialCeilings(runRate, fixedTotal);
     const state = checkFinancialCeiling(accrued, ceilings);
     const postpaid = leg.postpaid;
     let midCycleInvoiceId: string | null = null;
@@ -242,6 +270,7 @@ export class CeilingService {
             state,
             accruedBdt: accrued,
             runRateBdt: runRate,
+            fixedTotalBdt: ceilings.fixedTotalBdt,
             softBdt: ceilings.softBdt,
             hardBdt: ceilings.hardBdt,
             postpaid,
@@ -358,7 +387,8 @@ export class CeilingService {
           text:
             `${input.tenantName} has accrued ৳${input.accrued.toLocaleString('en-US')} ` +
             `against a hard financial ceiling of ৳${input.ceilings.hardBdt.toLocaleString('en-US')} ` +
-            `(run rate ৳${input.ceilings.runRateBdt.toLocaleString('en-US')}). ` +
+            `(fixed ৳${input.ceilings.fixedTotalBdt.toLocaleString('en-US')}, ` +
+            `run rate ৳${input.ceilings.runRateBdt.toLocaleString('en-US')}). ` +
             `Operator review required — this breach never pauses service by itself. ` +
             `This alert is sent once per billing period.`,
         });

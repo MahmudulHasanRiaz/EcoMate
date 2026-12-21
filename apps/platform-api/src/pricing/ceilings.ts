@@ -3,10 +3,17 @@
  *
  * These are FINANCIAL limits on a tenant's accrued money exposure in a
  * period — NOT usage ceilings and NOT service pauses:
- *   Soft = max(৳2,000, 1.0 × RunRate)
- *   Hard = max(৳10,000, 3.0 × RunRate)
+ *   Soft = max(৳2,000, 1.0 × RunRate, FixedTotal + ৳2,000)
+ *   Hard = max(৳10,000, 3.0 × RunRate, FixedTotal + ৳10,000)
  * per meter. RunRate is the tenant's expected run rate for the period
  * (BDT); accrued is what they have actually accrued so far.
+ * FixedTotal is the contracted fixed charge for the period (plan base
+ * fee + add-on fees + metered minimums, i.e. the zero-usage total).
+ * Accrued includes that fixed total, so the floors act as headroom
+ * ABOVE it: a tenant whose fixed total alone exceeds ৳10,000 (e.g.
+ * Advanced + every add-on, last invoice ৳0 on a coupon so the run-rate
+ * anchor is ~0) must not sit in permanent hard breach with zero usage.
+ * Only usage-driven accrual beyond the fixed total can breach.
  *
  * - Soft breach (postpaid-exception tenants only): a mid-cycle invoice
  *   is issued (E4). Prepaid tenants cannot accrue unpaid usage, so a
@@ -24,9 +31,9 @@
  * soft ceiling several times over).
  */
 
-/** Floor for the soft financial ceiling (BDT). */
+/** Soft-ceiling floor / headroom above the fixed total (BDT). */
 export const CEILING_SOFT_FLOOR_BDT = 2000;
-/** Floor for the hard financial ceiling (BDT). */
+/** Hard-ceiling floor / headroom above the fixed total (BDT). */
 export const CEILING_HARD_FLOOR_BDT = 10000;
 /** Soft ceiling = max(floor, this multiple × RunRate). */
 export const CEILING_SOFT_MULTIPLE = 1;
@@ -36,6 +43,8 @@ export const CEILING_HARD_MULTIPLE = 3;
 export interface FinancialCeilings {
   /** Expected run rate for the period (BDT) the ceilings derive from. */
   runRateBdt: number;
+  /** Contracted fixed total for the period (zero-usage total, BDT). */
+  fixedTotalBdt: number;
   /** Soft ceiling (BDT): mid-cycle invoice trigger (postpaid only). */
   softBdt: number;
   /** Hard ceiling (BDT): operator-review trigger. Never a pause. */
@@ -58,17 +67,22 @@ function nonNegativeFinite(value: number, name: string): number {
  */
 export function computeFinancialCeilings(
   runRateBdt: number,
+  fixedTotalBdt = 0,
 ): FinancialCeilings {
   const runRate = nonNegativeFinite(runRateBdt, 'runRateBdt');
+  const fixedTotal = nonNegativeFinite(fixedTotalBdt, 'fixedTotalBdt');
   return {
     runRateBdt: runRate,
+    fixedTotalBdt: fixedTotal,
     softBdt: Math.max(
       CEILING_SOFT_FLOOR_BDT,
       CEILING_SOFT_MULTIPLE * runRate,
+      fixedTotal + CEILING_SOFT_FLOOR_BDT,
     ),
     hardBdt: Math.max(
       CEILING_HARD_FLOOR_BDT,
       CEILING_HARD_MULTIPLE * runRate,
+      fixedTotal + CEILING_HARD_FLOOR_BDT,
     ),
   };
 }
