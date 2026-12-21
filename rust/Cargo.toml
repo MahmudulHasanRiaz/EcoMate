@@ -1,0 +1,68 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/ecomate-core",
+    "crates/ecomate-db",
+    "crates/ecomate-cache",
+    "crates/ecomate-auth",
+    "crates/ecomate-domain",
+    "crates/ecomate-api",
+    "crates/ecomate-platform",
+    "crates/ecomate-realtime",
+    "crates/ecomate-worker",
+    "crates/ecomate-integrations",
+    "bins/tenant-api",
+    "bins/saas-api",
+    "bins/auth",
+    "bins/worker",
+    "parity",
+]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.100"
+license = "UNLICENSED"
+publish = false
+
+# Exact pins for 0.x / fast-moving crates (PLAN section 1, 15).
+# Bump = its own batch, never drive-by.
+[workspace.dependencies]
+tokio = { version = "=1.54.2", features = ["full"] }
+axum = { version = "=0.8.9", features = ["ws"] }
+tower = "=0.5.3"
+tower-http = { version = "=0.7.1", features = ["trace", "cors", "compression-gzip", "timeout", "request-id"] }
+sqlx = { version = "=0.9.1", default-features = false, features = [
+    "runtime-tokio", "tls-rustls", "postgres", "macros", "uuid", "time", "rust_decimal", "json",
+] }
+rust_decimal = { version = "=1.43.0", features = ["serde"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter", "json"] }
+thiserror = "2.0.21"
+anyhow = "1.0.105"
+uuid = { version = "1.29.3", features = ["v4", "serde"] }
+time = { version = "0.3.55", features = ["serde", "parsing", "formatting", "macros"] }
+# Redis client decision (PLAN section 1/5): redis-rs, async + pub/sub.
+# Verify Valkey compatibility + cluster needs in Batch 1 before first use.
+redis = { version = "1.8.5", default-features = false, features = ["tokio-comp", "connection-manager"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json"] }
+metrics = "0.25.1"
+metrics-exporter-prometheus = "0.19.0"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+# PLAN section 9: no unwrap/expect/panic in production paths.
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 16
+panic = "unwind"
+strip = "symbols"
+# Fat LTO + codegen-units=1 only if measured gain justifies ~3x build (PLAN section 1).

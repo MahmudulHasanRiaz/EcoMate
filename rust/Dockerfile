@@ -1,0 +1,39 @@
+# EcoMate Rust backend image (PLAN section 10).
+# One image per binary, build-once: same digest staging -> production,
+# env-only differences, no baked env/secrets.
+#
+# TODO before first push: digest-pin the builder + runtime base images
+# (docker buildx imagetools inspect) — tags below are placeholders for
+# the pin, never ship unpinned.
+#
+# Build one binary:  docker build --build-arg BIN=tenant-api -t ecomate-tenant-api:rust .
+# Binaries: tenant-api | saas-api | auth | worker
+
+ARG RUST_IMAGE=rust:1.100.1-bookworm
+ARG RUNTIME_IMAGE=gcr.io/distroless/cc-debian12:nonroot
+
+FROM ${RUST_IMAGE} AS chef
+RUN cargo install cargo-chef --locked
+WORKDIR /build
+
+FROM chef AS planner
+COPY . .
+RUN cargo chef prepare --recipe-path recipe.json
+
+FROM chef AS builder
+COPY --from=planner /build/recipe.json recipe.json
+# Dependency layer: cached until Cargo.toml/Cargo.lock change.
+RUN cargo chef cook --release --recipe-path recipe.json
+COPY . .
+ARG BIN=tenant-api
+ENV SQLX_OFFLINE=true
+RUN cargo build --release --locked --bin ${BIN} \
+ && cp target/release/${BIN} /build/app
+
+FROM ${RUNTIME_IMAGE} AS runtime
+COPY --from=builder /build/app /app
+USER nonroot
+# TODO parity: confirm health path/port per service from Node inventory.
+HEALTHCHECK --interval=15s --timeout=3s --retries=3 \
+  CMD ["/app", "--healthcheck"]
+ENTRYPOINT ["/app"]

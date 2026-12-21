@@ -1,0 +1,76 @@
+# EcoMate Rust backend CI (PLAN section 10).
+# Branch-only: feat/rust-backend. NEVER triggers production deploy.
+# CI discipline: one build verdict -> full error list -> fix all -> ONE push.
+name: rust-ci
+
+on:
+  push:
+    branches: [feat/rust-backend]
+    paths:
+      - "rust/**"
+      - ".github/workflows/rust-ci.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "rust/**"
+      - ".github/workflows/rust-ci.yml"
+
+concurrency:
+  group: rust-ci-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust
+    env:
+      SQLX_OFFLINE: "true"
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy (deny warnings)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Unit + golden tests
+        run: cargo test --workspace --locked
+      - name: sqlx offline cache present
+        run: test -d .sqlx
+      - name: cargo audit
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit
+      - name: cargo deny
+        run: |
+          cargo install cargo-deny --locked
+          cargo deny check
+
+  images:
+    needs: check
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        bin: [tenant-api, saas-api, auth, worker]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image (no deploy)
+        run: |
+          docker build --build-arg BIN=${{ matrix.bin }} \
+            -t ghcr.io/${{ github.repository_owner }}/ecomate-${{ matrix.bin }}:rust-${{ github.sha }} \
+            rust
+      # Push step intentionally absent in Batch 0: enable only when the
+      # coordinator confirms ghcr naming + build-once manifest integration.

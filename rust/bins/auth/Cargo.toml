@@ -1,0 +1,20 @@
+[package]
+name = "auth"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ecomate-core = { path = "../../crates/ecomate-core" }
+ecomate-auth = { path = "../../crates/ecomate-auth" }
+tokio.workspace = true
+axum.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true

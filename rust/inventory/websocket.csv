@@ -1,0 +1,23 @@
+service,kind,event,handler,file,line
+tenant-api,gateway,TENANT_GATEWAY_OPTIONS,,apps/backend/src/realtime/tenant-realtime.gateway.ts,61
+tenant-api,emit,tenant.reauth,,apps/backend/src/realtime/tenant-realtime.gateway.ts,102
+tenant-api,emit,tenant.ready,,apps/backend/src/realtime/tenant-realtime.gateway.ts,106
+tenant-api,emit,tenant.invalidate,,apps/backend/src/realtime/tenant-events.service.ts,134
+tenant-api,emit,tenant.invalidate,,apps/backend/src/realtime/tenant-events.service.ts,145
+tenant-api,gateway,"{ namespace: INBOX_NAMESPACE, path: '/api/socket.io', // WebSocket ONLY (WS-first decision): no Engine.IO polling fallback. // Clients must connect with transports: ['websocket']. transports: ['websocket'], cors: { origin: true, credentials: true }, maxHttpBufferSize: 64 * 1024, pingInterval: 25_000",,apps/backend/src/inbox/inbox-realtime.gateway.ts,84
+tenant-api,subscribe,conversation:join,joinConversation,apps/backend/src/inbox/inbox-realtime.gateway.ts,172
+tenant-api,subscribe,conversation:leave,leaveConversation,apps/backend/src/inbox/inbox-realtime.gateway.ts,241
+tenant-api,subscribe,presence:heartbeat,heartbeat,apps/backend/src/inbox/inbox-realtime.gateway.ts,255
+tenant-api,subscribe,presence:request,requestViewer,apps/backend/src/inbox/inbox-realtime.gateway.ts,270
+tenant-api,subscribe,message:send,sendMessage,apps/backend/src/inbox/inbox-realtime.gateway.ts,308
+tenant-api,subscribe,typing,typing,apps/backend/src/inbox/inbox-realtime.gateway.ts,381
+tenant-api,subscribe,read,read,apps/backend/src/inbox/inbox-realtime.gateway.ts,406
+tenant-api,subscribe,resume,resume,apps/backend/src/inbox/inbox-realtime.gateway.ts,433
+tenant-api,emit,inbox.reauth,,apps/backend/src/inbox/inbox-realtime.gateway.ts,151
+tenant-api,emit,inbox.ready,,apps/backend/src/inbox/inbox-realtime.gateway.ts,155
+tenant-api,emit,inbox.viewer-evicted,,apps/backend/src/inbox/inbox-realtime.gateway.ts,216
+tenant-api,emit,inbox.viewer-request,,apps/backend/src/inbox/inbox-realtime.gateway.ts,285
+tenant-api,emit,inbox.typing,,apps/backend/src/inbox/inbox-realtime.gateway.ts,394
+tenant-api,emit,event,,apps/backend/src/realtime/tenant-events.service.ts,133
+tenant-api,emit,type,,apps/backend/src/inbox/inbox-events.service.ts,609
+tenant-api,room-pattern,${tenantId}:${conversationId},,apps/backend/src/inbox/inbox-events.service.ts,455
