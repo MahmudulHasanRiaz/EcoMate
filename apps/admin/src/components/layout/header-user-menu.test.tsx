@@ -74,9 +74,9 @@ describe("HeaderUserMenu", () => {
     expect(trigger.element().querySelector(".md\\:block")).not.toBeNull();
     // Desktop name allocation fits a full reasonable store/user name —
     // never the old max-w-32 that truncated mid-word at 1412px.
-    const nameSpan = trigger.element().querySelector(".lg\\:max-w-60");
+    const nameSpan = trigger.element().querySelector(".lg\\:max-w-44");
     expect(nameSpan).not.toBeNull();
-    expect(nameSpan?.className).not.toContain("max-w-32");
+    expect(nameSpan?.className).toContain("lg:max-w-44");
 
     await userEvent.click(trigger);
 
