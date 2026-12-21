@@ -15,7 +15,7 @@ vi.mock("@tanstack/react-router", () => ({
     </a>
   ),
 }));
-// Header placement is desktop-only (mobile instance lives in the sidebar);
+// Pin desktop: header placement active at desktop width;
 // pin desktop so the header widget renders in the test viewport.
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }));
 vi.mock("@/components/sign-out-dialog", () => ({

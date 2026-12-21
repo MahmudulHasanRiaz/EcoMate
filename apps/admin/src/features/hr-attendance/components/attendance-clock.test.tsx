@@ -4,9 +4,6 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { AttendanceClock } from './attendance-clock'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
-// Header placement is desktop-only (mobile instance lives in the sidebar);
-// pin desktop so the header widget renders in the test viewport.
-vi.mock('@/hooks/use-mobile', () => ({ useIsMobile: () => false }))
 
 
 vi.mock('@tanstack/react-router', () => ({
@@ -124,7 +121,7 @@ describe('AttendanceClock', () => {
     })
   })
 
-  it('shows the clock and an idle state chip for an employee before work', async () => {
+  it('shows the compact clock pill with colour-only status before work', async () => {
     mockRoutes({ state: 'before_work', ...BASE })
     wrap(<AttendanceClock />)
     const trigger = await vi.waitFor(() => {
@@ -132,7 +129,10 @@ describe('AttendanceClock', () => {
       expect(el).not.toBeNull()
       return el as HTMLElement
     })
-    expect(trigger.textContent).toContain('Not In')
+    // No status text in the pill; state is colour + aria-label only.
+    expect(trigger.textContent).not.toContain('Not In')
+    expect(trigger.getAttribute('aria-label')).toBe('Attendance: Not In')
+    expect(trigger.hasAttribute('data-attendance-clock')).toBe(true)
   })
 
   it('renders a ticking Dhaka clock', async () => {
@@ -147,17 +147,19 @@ describe('AttendanceClock', () => {
     expect(trigger.textContent).toMatch(/\d{2}:\d{2}/)
   })
 
-  it('shows Working chip once checked in', async () => {
+  it('shows green pulse pill once checked in, no status text', async () => {
     mockRoutes({ state: 'working', checkInAt: '2026-08-24T03:02:00.000Z', ...BASE })
     wrap(<AttendanceClock />)
     await vi.waitFor(() => {
-      expect(document.querySelector('[aria-label^="Attendance:"]')?.textContent).toContain(
-        'Working'
-      )
+      const el = document.querySelector('[aria-label^="Attendance:"]')
+      expect(el?.getAttribute('aria-label')).toBe('Attendance: Working')
+      expect(el?.textContent).not.toContain('Working')
+      expect(el?.className).toContain('emerald')
+      expect(el?.querySelector('.animate-ping')).not.toBeNull()
     })
   })
 
-  it('shows Checked Out chip after checkout', async () => {
+  it('shows soft-red still pill after checkout, no status text', async () => {
     mockRoutes({
       state: 'checked_out',
       checkInAt: '2026-08-24T03:02:00.000Z',
@@ -166,9 +168,11 @@ describe('AttendanceClock', () => {
     })
     wrap(<AttendanceClock />)
     await vi.waitFor(() => {
-      expect(document.querySelector('[aria-label^="Attendance:"]')?.textContent).toContain(
-        'Checked Out'
-      )
+      const el = document.querySelector('[aria-label^="Attendance:"]')
+      expect(el?.getAttribute('aria-label')).toBe('Attendance: Checked Out')
+      expect(el?.textContent).not.toContain('Checked Out')
+      expect(el?.className).toContain('rose')
+      expect(el?.querySelector('.animate-ping')).toBeNull()
     })
   })
 })

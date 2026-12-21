@@ -5,6 +5,7 @@ import { SidebarTrigger } from '@/components/ui/sidebar'
 import { OrgSwitcher } from '@/components/layout/org-switcher'
 import { HeaderUserMenu } from '@/components/layout/header-user-menu'
 import { HeaderChromeContext } from '@/context/header-chrome-provider'
+import { EcoMateLogo } from '@/assets/ecomate-logo'
 
 type HeaderProps = React.HTMLAttributes<HTMLElement> & {
   fixed?: boolean
@@ -59,13 +60,19 @@ export function Header({ className, fixed, children, ...props }: HeaderProps) {
           {/* Org (store) switcher — only renders for multi-org users. */}
           <OrgSwitcher />
         </div>
+        {/* Mobile centre: EcoMate logo + wordmark (search collapses to
+            an icon on the left). Desktop keeps the page content. */}
+        <div className='pointer-events-none absolute left-1/2 flex -translate-x-1/2 items-center gap-1.5 md:hidden' aria-hidden='true'>
+          <EcoMateLogo className='size-5 text-primary' />
+          <span className='text-sm font-bold tracking-tight'>EcoMate</span>
+        </div>
         {/* Right-hand cluster, outermost right: attendance (employees only,
             portalled into the slot) immediately left of the single account
             entry point. No standalone theme toggle — theme lives inside
-            the user menu. */}
-        {/* Mobile: clock + account live at the sidebar bottom instead,
-            so the bar keeps its width for search/actions. */}
-        <div className='ms-auto hidden shrink-0 items-center gap-1 md:flex sm:gap-1.5'>
+            the user menu. Mobile with HR: compact clock pill stays here,
+            account moves to the sidebar bottom; without HR the account
+            stays here — no empty bordered space either way. */}
+        <div className='ms-auto flex shrink-0 items-center gap-1 sm:gap-1.5'>
           <div data-attendance-clock-slot className='flex shrink-0 items-center empty:hidden' />
           <HeaderUserMenu />
         </div>

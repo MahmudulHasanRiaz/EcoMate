@@ -37,6 +37,7 @@ import { toast } from "sonner";
 import { useMyHrProfileQuery } from "@/features/hr-attendance/hooks";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { gravatarUrl } from "@/lib/gravatar";
+import { useEntitlementsStore } from "@/stores/entitlements-store";
 
 const THEME_OPTIONS = [
   { value: "system", label: "System", icon: Monitor },
@@ -59,8 +60,15 @@ export function HeaderUserMenu({
   placement?: "header" | "sidebar";
 }) {
   const isMobile = useIsMobile();
-  // One live instance only: header on desktop, sidebar bottom on mobile.
-  const active = placement === "sidebar" ? isMobile : !isMobile;
+  // HR module present (cache-seeded entitlements, so the right widget
+  // paints first — no account/clock swap on reload): mobile account
+  // moves to the sidebar bottom and the clock pill takes the header.
+  // No HR/attendance module: account stays in the header on mobile too.
+  const hasHr = useEntitlementsStore(
+    (s) => s.features.includes("*") || s.features.includes("admin_hr"),
+  );
+  const active =
+    placement === "sidebar" ? isMobile && hasHr : !isMobile || !hasHr;
   const [open, setOpen] = useDialogState();
   const [themeOpen, setThemeOpen] = useState(false);
   const [languageOpen, setLanguageOpen] = useState(false);

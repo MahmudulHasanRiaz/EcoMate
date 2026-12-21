@@ -17,7 +17,6 @@ import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { cn } from '@/lib/utils'
 import { useHeaderSlot } from '@/components/layout/use-header-slot'
-import { useIsMobile } from '@/hooks/use-mobile'
 import {
   formatDuration,
   formatTime,
@@ -42,7 +41,7 @@ const STATE_TONE: Record<DayStateValue, string> = {
   on_break:
     'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30',
   checked_out:
-    'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30',
+    'bg-rose-500/10 text-rose-600/80 dark:text-rose-300/80 border-rose-500/20',
 }
 
 const STATE_DOT: Record<DayStateValue, string> = {
@@ -50,7 +49,7 @@ const STATE_DOT: Record<DayStateValue, string> = {
   before_work: 'bg-muted-foreground/50',
   working: 'bg-emerald-500',
   on_break: 'bg-amber-500',
-  checked_out: 'bg-sky-500',
+  checked_out: 'bg-rose-400/70',
 }
 
 const STATE_LABEL: Record<DayStateValue, string> = {
@@ -104,7 +103,7 @@ function useDhakaClock() {
   }).format(now)
 }
 
-function ClockBody({ inline = false }: { inline?: boolean }) {
+function ClockBody() {
   // Gate on the employee link alone, NOT on `permissions`: a staff member with
   // no access preset legitimately has an empty permission list, yet is exactly
   // who this widget exists for. The /hr/my endpoints are role-guarded
@@ -136,51 +135,37 @@ function ClockBody({ inline = false }: { inline?: boolean }) {
       <PopoverTrigger asChild>
         <button
           type='button'
+          data-attendance-clock
           aria-label={`Attendance: ${STATE_LABEL[state]}`}
           title={`Attendance: ${STATE_LABEL[state]}`}
           className={cn(
-            inline
-              ? 'group inline-flex h-10 w-full shrink-0 items-center justify-between gap-2 rounded-md px-2 text-xs'
-              : 'group inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md px-1 text-xs sm:gap-2 sm:px-1.5',
-            'border border-transparent transition-all duration-150',
-            'hover:bg-accent/80 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+            // Half-size pill: clock icon + time only, no status text —
+            // status reads from colour alone (working green + pulse,
+            // break amber + pulse, day done soft red still, not-in
+            // neutral). Same pill in the mobile and desktop header.
+            'group inline-flex h-8 w-[4.75rem] shrink-0 items-center justify-center gap-1.5 rounded-full border px-2 text-[11px] font-semibold tabular-nums shadow-2xs transition-all duration-150',
+            STATE_TONE[state],
+            'hover:brightness-105 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
           )}
         >
-          <div
-            className={cn(
-              'items-center gap-1 text-[11px] font-medium tabular-nums text-muted-foreground transition-colors group-hover:text-foreground',
-              inline ? 'flex' : 'hidden sm:flex'
+          <span className='relative flex size-2 shrink-0 items-center justify-center'>
+            {(state === 'working' || state === 'on_break') && (
+              <span
+                className={cn(
+                  'absolute inline-flex h-full w-full animate-ping rounded-full opacity-75',
+                  state === 'working' ? 'bg-emerald-400' : 'bg-amber-400'
+                )}
+              />
             )}
-          >
-            <Clock className='size-3 shrink-0 text-muted-foreground/70' />
-            <span>{clock}</span>
-          </div>
-
-          {!inline && <span className='hidden h-3 w-px bg-border/60 sm:block' />}
-
-          <span
-            className={cn(
-              'inline-flex items-center gap-1.5 rounded-full px-1.5 py-0.5 text-[11px] font-semibold border transition-colors shadow-2xs',
-              STATE_TONE[state]
-            )}
-          >
-            {state === 'working' ? (
-              <span className='relative flex size-2 items-center justify-center'>
-                <span className='absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75' />
-                <span className='relative inline-flex size-1.5 rounded-full bg-emerald-500' />
-              </span>
-            ) : state === 'on_break' ? (
-              <span className='relative flex size-2 items-center justify-center'>
-                <span className='absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-400 opacity-75' />
-                <span className='relative inline-flex size-1.5 rounded-full bg-amber-500' />
-              </span>
-            ) : (
-              <span className={cn('size-1.5 rounded-full', STATE_DOT[state])} />
-            )}
-            <span className={inline ? 'inline' : 'hidden min-[480px]:inline'}>
-              {STATE_LABEL[state]}
-            </span>
+            <span
+              className={cn(
+                'relative inline-flex size-1.5 rounded-full',
+                STATE_DOT[state]
+              )}
+            />
           </span>
+          <Clock className='size-3.5 shrink-0' />
+          <span>{clock}</span>
         </button>
       </PopoverTrigger>
 
@@ -384,18 +369,10 @@ function ClockBody({ inline = false }: { inline?: boolean }) {
  * Renders nothing unless the account is an employee whose app attendance is
  * currently permitted — no dead buttons, and no wasted header space.
  */
-export function AttendanceClock({
-  placement = 'header',
-}: {
-  placement?: 'header' | 'inline'
-}) {
-  const isMobile = useIsMobile()
+export function AttendanceClock() {
   const slot = useHeaderSlot('[data-attendance-clock-slot]')
-  // One live instance only: header slot on desktop, sidebar bottom
-  // (inline) on mobile.
-  if (placement === 'inline') {
-    return isMobile ? <ClockBody inline /> : null
-  }
-  if (isMobile || !slot) return null
+  // One live instance, portalled into the header slot at every width:
+  // desktop beside the account, mobile as the compact header pill.
+  if (!slot) return null
   return createPortal(<ClockBody />, slot)
 }

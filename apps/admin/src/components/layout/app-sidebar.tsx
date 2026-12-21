@@ -41,7 +41,6 @@ import {
 } from '@/features/payment-pending/payment-pending'
 import { useAdminLanguage } from '@/lib/language'
 import { HeaderUserMenu } from './header-user-menu'
-import { AttendanceClock } from '@/features/hr-attendance/components/attendance-clock'
 
 const EMPTY_PERMISSIONS: string[] = []
 
@@ -232,11 +231,10 @@ export function AppSidebar() {
           <NavGroup title='' items={filteredFooter} />
         )}
         {showInboxGear && <InboxSettingsGear />}
-        {/* Mobile only: attendance clock + account move here from the
-            header, pinned at the sidebar bottom. Both components
-            render nothing on desktop, so no duplicate instances. */}
-        <div className='flex flex-col gap-1 border-t border-border/60 pt-2 md:hidden'>
-          {!paymentPending && <AttendanceClock placement='inline' />}
+        {/* Mobile + HR only: account pinned at the sidebar bottom while
+            the compact clock pill stays in the header. Without HR the
+            account stays in the header, so this renders nothing. */}
+        <div className='flex flex-col gap-1 border-t border-border/60 pt-2 empty:hidden md:hidden'>
           <HeaderUserMenu placement='sidebar' />
         </div>
       </SidebarFooter>
