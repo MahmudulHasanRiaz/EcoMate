@@ -267,8 +267,28 @@ describe('AuthenticatedLayout session bridge (Phase 3)', () => {
     sessionState.session = null
     render(<AuthenticatedLayout />)
     await waitFor(() => expect(reset).toHaveBeenCalled())
+    // Deep link preserved across sign-in; prior signed-in state in this
+    // page load earns the session-expired banner.
     expect(navigate).toHaveBeenCalledWith(
-      expect.objectContaining({ to: '/sign-in', replace: true }),
+      expect.objectContaining({
+        to: '/sign-in',
+        search: { redirect: '/op/overview', expired: '1' },
+        replace: true,
+      }),
+    )
+  })
+
+  it('never-signed-in visitor bounces silently — redirect kept, no expired banner', async () => {
+    authState.isSignedIn = false
+    sessionState.session = null
+    render(<AuthenticatedLayout />)
+    await waitFor(() => expect(reset).toHaveBeenCalled())
+    expect(navigate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: '/sign-in',
+        search: { redirect: '/op/overview' },
+        replace: true,
+      }),
     )
   })
 

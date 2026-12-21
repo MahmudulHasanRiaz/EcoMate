@@ -143,8 +143,8 @@ interface UserAuthFormProps extends React.HTMLAttributes<HTMLDivElement> {
  * admin is unchanged behaviour; the layout enforces it again as a second
  * layer).
  *
- * A TOTP-enabled user gets FORBIDDEN { code: "TWO_FACTOR_REQUIRED" } with
- * no session (Phase 1 Q11) — the form switches to the challenge screen
+ * A TOTP-enabled user gets HTTP 200 { twoFactorRedirect: true } with
+ * no session yet (BA twoFactor plugin; console isBaTwoFactorChallenge) — the form switches to the challenge screen
  * instead of erroring out.
  *
  * OTP login (D7 flip, 2026-11-26): "Email me a sign-in code instead"
@@ -578,10 +578,17 @@ export function UserAuthForm({
       // Retry on network errors (ECONNREFUSED during backend startup race)
       for (let attempt = 0; attempt <= 3; attempt++) {
         try {
-          const { error } = await authClient.signIn.email({
+          const { data: signInData, error } = await authClient.signIn.email({
             email,
             password: data.password,
           })
+          if (
+            (signInData as { twoFactorRedirect?: boolean } | null)
+              ?.twoFactorRedirect
+          ) {
+            setStage('challenge')
+            return
+          }
           if (error) {
             if (isTwoFactorRequiredError(error)) {
               setStage('challenge')

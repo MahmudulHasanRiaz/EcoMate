@@ -9,7 +9,15 @@
 // golden proof against real PG.
 import { randomUUID } from 'node:crypto';
 import { and, asc, count, desc, eq, ilike, or } from 'drizzle-orm';
-import { account, member, organization, session, twoFactor, user } from './schema.js';
+import {
+  account,
+  loginLockout,
+  member,
+  organization,
+  session,
+  twoFactor,
+  user,
+} from './schema.js';
 import type { AuthDrizzleDb } from './auth-db.js';
 import { escapeIlikeEquals } from './direct-reads.js';
 import type { ServiceTableDeps } from './service-tables.js';
@@ -447,6 +455,19 @@ export async function createInternalUserSql(
           createdAt: now,
           updatedAt: now,
         });
+        // Admin reset must also clear the sign-in lockout: otherwise the
+        // fresh temporary password is still rejected ACCOUNT_LOCKED
+        // until the 15-min lock expires (same class as EcoMate-Web
+        // avelto login bug, 2026-12-21). Keyed by lower-cased email;
+        // clear both old and new address when email changes too.
+        await tx
+          .delete(loginLockout)
+          .where(
+            or(
+              eq(loginLockout.email, existing.email.trim().toLowerCase()),
+              eq(loginLockout.email, updatedUser.email.trim().toLowerCase()),
+            ),
+          );
       }
       if (input.organizationId !== undefined) {
         await tx.insert(member).values({

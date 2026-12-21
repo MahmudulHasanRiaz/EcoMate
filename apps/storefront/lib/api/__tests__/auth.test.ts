@@ -86,10 +86,10 @@ describe("storefront lib/api/auth (Phase 3)", () => {
     expect(res).not.toHaveProperty("accessToken");
   });
 
-  it("throws TwoFactorRequiredError on TWO_FACTOR_REQUIRED", async () => {
+  it("throws TwoFactorRequiredError on the 200 twoFactorRedirect response", async () => {
     signInEmail.mockResolvedValue({
-      data: null,
-      error: { status: 403, code: "TWO_FACTOR_REQUIRED" },
+      data: { twoFactorRedirect: true, twoFactorMethods: ["totp"] },
+      error: null,
     });
     await expect(login("aya@shop.test", "Secret123!")).rejects.toBeInstanceOf(
       TwoFactorRequiredError,

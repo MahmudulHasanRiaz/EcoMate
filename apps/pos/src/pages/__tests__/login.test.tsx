@@ -176,10 +176,10 @@ describe('POS LoginPage (Phase 3)', () => {
     expect(onSuccess).not.toHaveBeenCalled()
   })
 
-  it('switches to the TOTP challenge on TWO_FACTOR_REQUIRED and verifies the code', async () => {
+  it('switches to the TOTP challenge on the 200 twoFactorRedirect response and verifies the code', async () => {
     signInEmail.mockResolvedValue({
-      data: null,
-      error: { status: 403, code: 'TWO_FACTOR_REQUIRED' },
+      data: { twoFactorRedirect: true, twoFactorMethods: ['totp'] },
+      error: null,
     })
     const onSuccess = vi.fn()
     render(<LoginPage onSuccess={onSuccess} />)
@@ -204,8 +204,8 @@ describe('POS LoginPage (Phase 3)', () => {
 
   it('accepts a recovery code on the challenge screen', async () => {
     signInEmail.mockResolvedValue({
-      data: null,
-      error: { status: 403, body: { code: 'TWO_FACTOR_REQUIRED' } },
+      data: { twoFactorRedirect: true, twoFactorMethods: ['totp'] },
+      error: null,
     })
     const onSuccess = vi.fn()
     render(<LoginPage onSuccess={onSuccess} />)

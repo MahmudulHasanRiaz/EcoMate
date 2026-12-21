@@ -125,16 +125,28 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
       refetchSession({ query: { disableCookieCache: true } }).catch(() => {})
       return
     }
-    const { reset } = useAuthStore.getState().auth
+    const { reset, isSignedIn: wasSignedIn } = useAuthStore.getState().auth
     reset()
     const bounce = sessionStorage.getItem('admin_customer_bounce')
     sessionStorage.removeItem('admin_customer_bounce')
+    // Preserve the deep link across sign-in (the api-client 401 bounce
+    // already does; this layout bounce used to drop it, stranding the
+    // operator on the dashboard after re-login). ?expired=1 only when
+    // this page load actually had a session — a never-signed-in visitor
+    // must not be told a session expired. Customer bounce outranks it.
     navigate({
       to: '/sign-in',
-      ...(bounce ? { search: { customer: '1' } as const } : {}),
+      search: {
+        redirect: location.href ?? location.pathname,
+        ...(bounce
+          ? { customer: '1' as const }
+          : wasSignedIn
+            ? { expired: '1' as const }
+            : {}),
+      },
       replace: true,
     })
-  }, [session, sessionPending, sessionCheckDone, navigate, refetchSession])
+  }, [session, sessionPending, sessionCheckDone, navigate, refetchSession, location.href, location.pathname])
 
   // Default active org = the org matching the current host on sign-in.
   // Deferred until access is allowed and fetched imperatively: the

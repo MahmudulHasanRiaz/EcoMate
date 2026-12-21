@@ -249,9 +249,10 @@ describe('UserAuthForm (Phase 3)', () => {
     expect(navigate).not.toHaveBeenCalled()
   })
 
-  it('shows the TOTP challenge screen on TWO_FACTOR_REQUIRED', async () => {
+  it('shows the TOTP challenge screen on the 200 twoFactorRedirect response', async () => {
     signInEmail.mockResolvedValue({
-      error: { message: 'Two-factor required', code: 'TWO_FACTOR_REQUIRED', status: 403 },
+      data: { twoFactorRedirect: true, twoFactorMethods: ['totp'] },
+      error: null,
     })
     const screen = await fillAndSubmit('admin@example.com', 'correct horse battery')
 
@@ -264,7 +265,8 @@ describe('UserAuthForm (Phase 3)', () => {
 
   it('verifies the TOTP code and completes sign-in', async () => {
     signInEmail.mockResolvedValue({
-      error: { message: 'Two-factor required', code: 'TWO_FACTOR_REQUIRED', status: 403 },
+      data: { twoFactorRedirect: true, twoFactorMethods: ['totp'] },
+      error: null,
     })
     const screen = await fillAndSubmit('admin@example.com', 'correct horse battery')
     await expect
@@ -283,7 +285,8 @@ describe('UserAuthForm (Phase 3)', () => {
 
   it('verifies a recovery code from the challenge screen', async () => {
     signInEmail.mockResolvedValue({
-      error: { message: 'Two-factor required', code: 'TWO_FACTOR_REQUIRED', status: 403 },
+      data: { twoFactorRedirect: true, twoFactorMethods: ['totp'] },
+      error: null,
     })
     const screen = await fillAndSubmit('admin@example.com', 'correct horse battery')
     await userEvent.click(screen.getByText('Use a recovery code instead'))

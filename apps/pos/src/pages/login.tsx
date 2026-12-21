@@ -64,8 +64,8 @@ const PROVIDER_MARKS: Record<SocialProviderId, () => React.ReactNode> = {
  * gate re-runs the same check for social/restored sessions, which
  * never pass through this page.
  *
- * A TOTP-enabled user gets FORBIDDEN { code: "TWO_FACTOR_REQUIRED" } with
- * no session (Phase 1 Q11) — the form switches to the challenge screen
+ * A TOTP-enabled user gets HTTP 200 { twoFactorRedirect: true } with
+ * no session yet (BA twoFactor plugin) — the form switches to the challenge screen
  * instead of erroring out. Social sign-in goes through the CENTRAL
  * redirect (same as the admin login): the button navigates to the
  * central start page, the provider returns to the central callback,
@@ -155,10 +155,18 @@ export function LoginPage({ onSuccess, initialError = '' }: Props) {
     setLoading(true)
     setError('')
     try {
-      const { error: signInError } = await authClient.signIn.email({
-        email,
-        password,
-      })
+      const { data: signInData, error: signInError } =
+        await authClient.signIn.email({
+          email,
+          password,
+        })
+      if (
+        (signInData as { twoFactorRedirect?: boolean } | null)
+          ?.twoFactorRedirect
+      ) {
+        setStage('challenge')
+        return
+      }
       if (signInError) {
         if (isTwoFactorRequiredError(signInError)) {
           setStage('challenge')

@@ -45,7 +45,12 @@ export async function login(
   email: string,
   password: string,
 ): Promise<AuthResponse> {
-  const { error } = await authClient.signIn.email({ email, password });
+  const { data, error } = await authClient.signIn.email({ email, password });
+  // BA twoFactor plugin: TOTP challenge is HTTP 200
+  // { twoFactorRedirect: true } with no session yet, not a 403 error.
+  if ((data as { twoFactorRedirect?: boolean } | null)?.twoFactorRedirect) {
+    throw new TwoFactorRequiredError();
+  }
   if (error) {
     if (isTwoFactorRequiredError(error)) throw new TwoFactorRequiredError();
     throw new Error(baErrorMessage(error, "Invalid email or password"));
