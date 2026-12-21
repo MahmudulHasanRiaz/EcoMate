@@ -306,19 +306,27 @@ export function AddOnsPage() {
       return;
     }
     setAttachedFor(addOn.id);
+    setAttached([]);
     setAttachedLoading(true);
     try {
+      // Backend contract: { addOnId, count, tenants: [{ id, name, slug }] }.
+      // The page previously typed this as a bare array, so `attached.map`
+      // crashed the whole console on click. Normalize defensively so a
+      // shape drift can never white-screen the page again.
       const result = await api(`/add-ons/${addOn.id}/attached-tenants`).then(
         (r) =>
-          readJson<
-            Array<{
-              tenantId: string;
-              tenantName: string;
-              tenantSlug: string;
-            }>
-          >(r),
+          readJson<{
+            tenants?: Array<{ id: string; name: string; slug: string }>;
+          }>(r),
       );
-      setAttached(result);
+      const tenants = Array.isArray(result?.tenants) ? result.tenants : [];
+      setAttached(
+        tenants.map((tenant) => ({
+          tenantId: tenant.id,
+          tenantName: tenant.name,
+          tenantSlug: tenant.slug,
+        })),
+      );
     } catch (err) {
       setError(errorMessage(err));
       setAttachedFor(null);
