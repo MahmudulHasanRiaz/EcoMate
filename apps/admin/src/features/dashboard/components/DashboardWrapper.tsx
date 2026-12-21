@@ -51,7 +51,7 @@ export function DashboardWrapper({ route }: DashboardWrapperProps) {
       </Header>
       
       {route === 'mon' ? (
-        <Main className="mx-auto w-full max-w-[1600px]">
+        <Main className="mx-auto min-h-0 w-full max-w-[1600px] flex-1 pb-[max(1.5rem,env(safe-area-inset-bottom))] md:pb-8">
           {/* min-w-0 chain + no flex-wrap: on mobile the title stacks above
               ONE scrollable preset row (DateFilter scrolls internally);
               wrapping here is what let the filter bar cut/overflow. */}
@@ -77,7 +77,7 @@ export function DashboardWrapper({ route }: DashboardWrapperProps) {
           />
         </Main>
       ) : (
-        <Main className="space-y-3 sm:space-y-4">
+        <Main className="min-h-0 flex-1 space-y-3 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:space-y-4 md:pb-8">
           {/* Header section (Sticky) */}
           <div
             className="sticky top-0 z-20 border-b border-border bg-background"
