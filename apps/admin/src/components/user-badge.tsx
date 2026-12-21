@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Avatar, AvatarFallback } from '@/components/ui/avatar'
+import { PersonAvatar } from '@/components/person-avatar'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Badge } from '@/components/ui/badge'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -88,9 +88,13 @@ export function UserBadge({ email, userId, user: propUser, fallbackLabel, showEm
         onClick={() => setOpen(true)}
         className={`inline-flex items-center gap-1.5 rounded-md transition-colors hover:bg-muted/50 px-1 -mx-1 ${className}`}
       >
-        <Avatar className={sizeClass}>
-          <AvatarFallback className="text-[10px] font-medium">{initials}</AvatarFallback>
-        </Avatar>
+        <PersonAvatar
+          name={displayName}
+          email={u?.email ?? (email && !looksLikeId(email) ? email : undefined)}
+          className={sizeClass}
+          fallbackClassName="text-[10px] font-medium"
+          fallback={initials}
+        />
         <span className={`font-medium truncate ${size === 'sm' ? 'text-xs' : 'text-sm'}`}>{displayName}</span>
         {showEmail && u?.email && size !== 'sm' && (
           <span className="text-xs text-muted-foreground hidden sm:inline">{u.email}</span>
@@ -101,9 +105,13 @@ export function UserBadge({ email, userId, user: propUser, fallbackLabel, showEm
         <DialogContent className="sm:max-w-sm">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <Avatar className="h-8 w-8">
-                <AvatarFallback className="text-xs font-medium">{initials}</AvatarFallback>
-              </Avatar>
+              <PersonAvatar
+                name={displayName}
+                email={u?.email ?? (email && !looksLikeId(email) ? email : undefined)}
+                className="h-8 w-8"
+                fallbackClassName="text-xs font-medium"
+                fallback={initials}
+              />
               <span>{displayName}</span>
             </DialogTitle>
           </DialogHeader>

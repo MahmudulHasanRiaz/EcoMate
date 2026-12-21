@@ -19,7 +19,7 @@ import useDialogState from "@/hooks/use-dialog-state";
 import { useAuthStore } from "@/stores/auth-store";
 import { useTheme } from "@/context/theme-provider";
 import { useAdminLanguage } from "@/lib/language";
-import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import { PersonAvatar } from "@/components/person-avatar";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -36,7 +36,6 @@ import { usePwaInstall } from "@/lib/pwa";
 import { toast } from "sonner";
 import { useMyHrProfileQuery } from "@/features/hr-attendance/hooks";
 import { useIsMobile } from "@/hooks/use-mobile";
-import { gravatarUrl } from "@/lib/gravatar";
 import { useEntitlementsStore } from "@/stores/entitlements-store";
 
 const THEME_OPTIONS = [
@@ -94,8 +93,7 @@ export function HeaderUserMenu({
   const initials = displayName.slice(0, 2).toUpperCase();
   // Custom photo first, Gravatar second (d=404 -> Radix shows initials),
   // initials last — same chain as the console avatar.
-  const avatarImage =
-    employee?.betterAuthUser?.image || gravatarUrl(email) || undefined;
+  const avatarImage = employee?.betterAuthUser?.image || undefined;
   const roleLabel = String(role).replace(/_/g, " ");
   const subtitle = employee
     ? employee.designation?.name || roleLabel
@@ -131,14 +129,14 @@ export function HeaderUserMenu({
                 : "h-8 shrink-0 gap-1.5 rounded-md px-1 hover:bg-accent data-[state=open]:bg-accent sm:px-1.5"
             }
           >
-            <Avatar className="size-6 shrink-0 rounded-md border border-border/70">
-              {avatarImage && (
-                <AvatarImage src={avatarImage} alt={displayName} />
-              )}
-              <AvatarFallback className="rounded-md bg-primary-soft text-[10px] font-bold text-primary-ink">
-                {initials}
-              </AvatarFallback>
-            </Avatar>
+            <PersonAvatar
+              name={displayName}
+              email={email}
+              imageUrl={avatarImage}
+              className="size-6 shrink-0 rounded-md border border-border/70"
+              fallbackClassName="rounded-md bg-primary-soft text-[10px] font-bold text-primary-ink"
+              fallback={initials}
+            />
             {/* Desktop shows a full reasonable name (the old max-w-32 cut
                 "Features Test Store" mid-word at 1412px); the flexible
                 header middle/search shrinks instead. Mobile stays
@@ -170,14 +168,14 @@ export function HeaderUserMenu({
         >
           <DropdownMenuLabel className="p-0 font-normal">
             <div className="flex items-center gap-2.5 px-2.5 py-2 text-start">
-              <Avatar className="size-10 shrink-0 rounded-md border border-border/70">
-                {avatarImage && (
-                  <AvatarImage src={avatarImage} alt={displayName} />
-                )}
-                <AvatarFallback className="rounded-md bg-primary-soft text-xs font-bold text-primary-ink">
-                  {initials}
-                </AvatarFallback>
-              </Avatar>
+              <PersonAvatar
+                name={displayName}
+                email={email}
+                imageUrl={avatarImage}
+                className="size-10 shrink-0 rounded-md border border-border/70"
+                fallbackClassName="rounded-md bg-primary-soft text-xs font-bold text-primary-ink"
+                fallback={initials}
+              />
               <div className="grid min-w-0 flex-1 text-start leading-tight">
                 <span
                   title={displayName}

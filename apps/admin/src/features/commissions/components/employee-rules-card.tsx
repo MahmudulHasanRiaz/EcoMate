@@ -3,7 +3,7 @@ import { ChevronDown, ChevronRight, Pencil, User } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
+import { PersonAvatar } from '@/components/person-avatar'
 import { dhakaTodayString } from '@/lib/dhaka-time'
 import type { EmployeeResponse } from '@/features/employees/api'
 import { useCommissionRulesV2, useSetRuleActiveV2Mutation } from '../hooks'
@@ -140,12 +140,13 @@ export function EmployeeRulesCard({
             <ChevronRight className='h-4 w-4 shrink-0 text-muted-foreground' />
           )}
 
-          <Avatar className='h-8 w-8 shrink-0'>
-            {group.avatar && <AvatarImage src={group.avatar} alt='' />}
-            <AvatarFallback>
-              <User className='h-3.5 w-3.5' />
-            </AvatarFallback>
-          </Avatar>
+          <PersonAvatar
+            name={displayName}
+            email={employee?.betterAuthUser?.email}
+            imageUrl={group.avatar}
+            className='h-8 w-8 shrink-0'
+            fallback={<User className='h-3.5 w-3.5' />}
+          />
 
           <div className='min-w-0'>
             <p className='truncate text-sm font-medium'>{displayName}</p>

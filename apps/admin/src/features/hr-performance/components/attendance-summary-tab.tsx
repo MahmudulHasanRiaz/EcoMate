@@ -11,7 +11,7 @@ import { Card } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
+import { PersonAvatar } from '@/components/person-avatar'
 import { ChevronLeft, ChevronRight, AlertTriangle } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { apiClient } from '@/lib/api-client'
@@ -122,14 +122,13 @@ export function AttendanceSummaryTab({
                   <TableRow key={r.id} className='hover:bg-muted/30'>
                     <TableCell>
                       <div className='flex items-center gap-3'>
-                        <Avatar className='h-8 w-8 rounded-lg'>
-                          {emp?.profilePictureUrl && (
-                            <AvatarImage src={emp.profilePictureUrl} alt={name} />
-                          )}
-                          <AvatarFallback className='rounded-lg text-xs font-bold'>
-                            {name.slice(0, 2).toUpperCase()}
-                          </AvatarFallback>
-                        </Avatar>
+                        <PersonAvatar
+                          name={name}
+                          email={emp?.betterAuthUser?.email}
+                          imageUrl={emp?.profilePictureUrl}
+                          className='h-8 w-8 rounded-lg'
+                          fallbackClassName='rounded-lg text-xs font-bold'
+                        />
                         <div className='min-w-0'>
                           <p className='text-xs font-semibold truncate'>{name}</p>
                           <p className='text-[10px] text-muted-foreground truncate'>

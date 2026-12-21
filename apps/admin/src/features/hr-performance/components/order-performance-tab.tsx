@@ -12,7 +12,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
+import { PersonAvatar } from '@/components/person-avatar'
 import {
   ShoppingBag,
   CheckCircle2,
@@ -316,12 +316,13 @@ export function OrderPerformanceTab({
                   <TableRow key={row.employeeId} className='hover:bg-muted/30'>
                     <TableCell>
                       <div className='flex items-center gap-3'>
-                        <Avatar className='h-8 w-8 rounded-lg'>
-                          {row.avatar && <AvatarImage src={row.avatar} alt={row.name} />}
-                          <AvatarFallback className='rounded-lg text-xs font-bold'>
-                            {row.name.slice(0, 2).toUpperCase()}
-                          </AvatarFallback>
-                        </Avatar>
+                        <PersonAvatar
+                          name={row.name}
+                          email={row.email}
+                          imageUrl={row.avatar}
+                          className='h-8 w-8 rounded-lg'
+                          fallbackClassName='rounded-lg text-xs font-bold'
+                        />
                         <div className='min-w-0'>
                           <p className='text-xs font-semibold truncate'>{row.name}</p>
                           <p className='text-[10px] text-muted-foreground truncate'>

@@ -18,6 +18,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Header } from '@/components/layout/header'
 import { CopyButton } from '@/components/copy-button'
+import { PersonAvatar } from '@/components/person-avatar'
 import { Main } from '@/components/layout/main'
 import { ThemeSwitch } from '@/components/theme-switch'
 import { ProfileDropdown } from '@/components/profile-dropdown'
@@ -136,9 +137,13 @@ export function CustomerDetailPage({ customerId }: { customerId: string }) {
           <Button variant='ghost' size='icon' className='shrink-0' onClick={() => navigate({ to: '/op/customers' })}>
             <ArrowLeft className='h-5 w-5' />
           </Button>
-          <div className='size-8 rounded-full bg-primary/10 text-primary flex items-center justify-center text-xs font-bold shrink-0'>
-            {initials(customer.firstName, customer.lastName)}
-          </div>
+          <PersonAvatar
+            name={fullName}
+            email={customer.email}
+            className='size-8 shrink-0'
+            fallbackClassName='bg-primary/10 text-primary text-xs font-bold'
+            fallback={initials(customer.firstName, customer.lastName)}
+          />
           <h1 className='text-base sm:text-lg font-semibold truncate'>{fullName}</h1>
           <Badge variant={isBlocked ? 'destructive' : 'secondary'} className='shrink-0'>
             {isBlocked ? 'Blocked' : 'Active'}
@@ -153,9 +158,14 @@ export function CustomerDetailPage({ customerId }: { customerId: string }) {
         <Card className='shadow-2xs overflow-hidden'>
           <CardContent className='p-4 sm:p-5'>
             <div className='flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-4'>
-              <div className='size-14 rounded-lg bg-primary/10 text-primary hidden sm:flex items-center justify-center text-xl font-bold shrink-0'>
-                {initials(customer.firstName, customer.lastName)}
-              </div>
+              <PersonAvatar
+                name={fullName}
+                email={customer.email}
+                gravatarSize={112}
+                className='size-14 rounded-lg hidden sm:flex shrink-0'
+                fallbackClassName='rounded-lg bg-primary/10 text-primary text-xl font-bold'
+                fallback={initials(customer.firstName, customer.lastName)}
+              />
               <div className='min-w-0 flex-1 space-y-1.5'>
                 <div className='flex flex-wrap items-center gap-x-4 gap-y-1 text-sm'>
                   <span className='inline-flex items-center gap-1.5 font-mono font-semibold'>

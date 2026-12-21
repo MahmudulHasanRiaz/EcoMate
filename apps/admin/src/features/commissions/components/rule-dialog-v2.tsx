@@ -13,7 +13,7 @@ import {
   DialogDescription,
 } from '@/components/ui/dialog'
 import { SearchableSelect, type SearchableOption } from '@/components/ui/searchable-select'
-import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
+import { PersonAvatar } from '@/components/person-avatar'
 import { employeesApi, type EmployeeResponse } from '@/features/employees/api'
 import {
   COMMISSION_PURPOSES,
@@ -287,14 +287,13 @@ export function RuleDialogV2({ employee, trigger, open: controlledOpen, onOpenCh
         {/* ── Employee ── */}
         {employee && employee.id === employeeId ? (
           <div className='flex items-center gap-3 rounded-lg border p-3'>
-            <Avatar className='h-9 w-9'>
-              {selectedEmployee?.profilePictureUrl && (
-                <AvatarImage src={selectedEmployee.profilePictureUrl} alt='' />
-              )}
-              <AvatarFallback>
-                <User className='h-4 w-4' />
-              </AvatarFallback>
-            </Avatar>
+            <PersonAvatar
+              name={employeeName}
+              email={selectedEmployee?.betterAuthUser?.email}
+              imageUrl={selectedEmployee?.profilePictureUrl}
+              className='h-9 w-9'
+              fallback={<User className='h-4 w-4' />}
+            />
             <div className='min-w-0'>
               <p className='truncate text-sm font-medium'>{employeeName}</p>
               <p className='text-xs text-muted-foreground'>{employee.employeeId}</p>

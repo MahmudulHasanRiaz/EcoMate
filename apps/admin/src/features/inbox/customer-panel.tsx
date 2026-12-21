@@ -1,6 +1,7 @@
 import { Link } from '@tanstack/react-router'
 import { ExternalLink, MapPin } from 'lucide-react'
 import { CustomerContactActions } from '@/components/customer-contact-actions'
+import { PersonAvatar } from '@/components/person-avatar'
 import type { CustomerPanelData } from './api'
 import { ChannelIdentityBadge, type ChannelIdentity } from './shared'
 
@@ -59,12 +60,13 @@ export function CustomerPanel({
     <div className='flex h-full min-h-0 flex-col gap-3 overflow-y-auto p-3'>
       {/* Identity */}
       <div className='flex min-w-0 items-center gap-2.5'>
-        <span
-          aria-hidden
-          className='flex size-10 shrink-0 items-center justify-center rounded-full bg-primary text-sm font-semibold text-primary-foreground'
-        >
-          {initials(customer.name)}
-        </span>
+        <PersonAvatar
+          name={customer.name}
+          email={customer.email}
+          className='size-10 shrink-0'
+          fallbackClassName='bg-primary text-sm font-semibold text-primary-foreground'
+          fallback={initials(customer.name)}
+        />
         <div className='min-w-0 flex-1'>
           <p className='truncate text-sm font-semibold'>{customer.name}</p>
           {customer.phone && (

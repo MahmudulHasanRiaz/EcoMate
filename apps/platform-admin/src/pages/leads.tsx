@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { UserPlus } from 'lucide-react';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useAuth } from '../auth';
+import { Avatar } from '../components/avatar';
 import {
   adDispatchStatusLabel,
   adDispatchTone,
@@ -12,7 +13,6 @@ import { formatDate, formatDateTime } from '../lib/format';
 import {
   isLeadClaimActive,
   isLeadOverdue,
-  leadHolderInitials,
   leadContactLabel,
   LEAD_STATUSES,
   LEAD_TRIAGE_STATUSES,
@@ -63,9 +63,10 @@ function LeadClaimChip({ lead, myId }: { lead: Lead; myId: string }) {
         marginTop: 2,
       }}
     >
-      <span className="account-avatar" aria-hidden="true">
-        {leadHolderInitials(lead.claimedBy.name)}
-      </span>
+      {/* Shared Avatar: custom photo -> Gravatar -> initials. The claim
+          holder payload carries id + name only (D5, no email), so this
+          renders initials until/unless an email is ever included. */}
+      <Avatar name={lead.claimedBy.name} />
       <span>{mine ? 'You' : lead.claimedBy.name}</span>
       <span className="badge badge--warning">Working on it</span>
     </span>
