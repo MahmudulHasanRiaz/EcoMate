@@ -36,18 +36,25 @@ export const apiClient = axios.create({
 })
 
 /**
- * Sign-in redirect used when a session has expired.
+ * Sign-in redirect used after a 401 with no live session.
  * `expired=1` lets the sign-in page surface a friendly "session expired"
- * banner instead of a silent bounce. The current admin route is preserved
- * (stripped of the /admin base) so the user can return after logging in.
+ * banner, so it is attached ONLY when this page load had a prior
+ * authenticated session (`hadPriorAuth`). A never-signed-in visitor who
+ * lands on a protected route still bounces to sign-in (preserving the
+ * return route, stripped of the /admin base), but must not be told a
+ * session they never had has expired.
  */
-export function buildSessionExpiredRedirect(pathname: string, search: string): string {
+export function buildSessionExpiredRedirect(
+  pathname: string,
+  search: string,
+  hadPriorAuth: boolean,
+): string {
   let returnPath = pathname + search
   if (returnPath.startsWith('/admin/')) {
     returnPath = '/' + returnPath.slice(7)
   }
   const returnUrl = encodeURIComponent(returnPath)
-  return `/admin/sign-in?redirect=${returnUrl}&expired=1`
+  return `/admin/sign-in?redirect=${returnUrl}${hadPriorAuth ? '&expired=1' : ''}`
 }
 
 /**
@@ -75,10 +82,13 @@ export function isPublicAuthPath(pathname: string): boolean {
 }
 
 /**
- * Only redirect on an expired session when there WAS an authenticated session.
- * A bare 401 with no session while already on the sign-in page is just a failed
- * anonymous call — bouncing there again would loop forever. And a 401 on any
- * public auth page is never a session expiring (see isPublicAuthPath).
+ * Redirect a 401 with no live session off protected pages to sign-in,
+ * whether or not this page load was ever authenticated — an anonymous
+ * visitor on a protected route still belongs on sign-in. Whether the
+ * "session expired" banner shows is decided separately by prior auth
+ * (see buildSessionExpiredRedirect). A 401 on any public auth page is
+ * never a session expiring (see isPublicAuthPath) and must not bounce —
+ * that would loop on the sign-in page itself.
  */
 export function shouldRedirectOnSessionExpiry(isSignedIn: boolean, pathname: string): boolean {
   if (isPublicAuthPath(pathname)) return false
@@ -151,10 +161,16 @@ apiClient.interceptors.response.use(
       const wasSignedIn = useAuthStore.getState().auth.isSignedIn
       useAuthStore.getState().auth.reset()
 
-      // Attach ?expired=1 so the sign-in page can show a "session expired" banner.
+      // ?expired=1 (the "session expired" banner) only when this page
+      // load actually had an authenticated session; anonymous 401s
+      // bounce to sign-in silently.
       if (shouldRedirectOnSessionExpiry(wasSignedIn, window.location.pathname)) {
         sessionRedirect.assign(
-          buildSessionExpiredRedirect(window.location.pathname, window.location.search),
+          buildSessionExpiredRedirect(
+            window.location.pathname,
+            window.location.search,
+            wasSignedIn,
+          ),
         )
       }
     })()

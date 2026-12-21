@@ -206,7 +206,8 @@ describe('apiClient 401 handling (Phase 3)', () => {
     }
   })
 
-  it('redirects with expired=1 from an authenticated page', async () => {
+  it('redirects with expired=1 from an authenticated page after prior auth', async () => {
+    useAuthStore.getState().auth.setSignedIn(true)
     const originalUrl = window.location.pathname + window.location.search
     window.history.pushState({}, '', '/admin/op/orders')
 
@@ -218,6 +219,25 @@ describe('apiClient 401 handling (Phase 3)', () => {
       expect(assignSpy).toHaveBeenCalledWith(
         expect.stringContaining('expired=1'),
       )
+    } finally {
+      window.history.pushState({}, '', originalUrl)
+    }
+  })
+
+  it('redirects WITHOUT expired=1 when there was no prior auth', async () => {
+    // A never-signed-in visitor on a protected route still belongs on
+    // sign-in, but must not see "Your session has expired" — there was
+    // no session to expire.
+    const originalUrl = window.location.pathname + window.location.search
+    window.history.pushState({}, '', '/admin/op/orders')
+
+    try {
+      await expect(apiClient.get('/hr/anything')).rejects.toBeTruthy()
+      expect(assignSpy).toHaveBeenCalledTimes(1)
+      const target = assignSpy.mock.calls[0][0] as string
+      expect(target).toMatch(/^\/admin\/sign-in\?/)
+      expect(target).toContain('redirect=%2Fop%2Forders')
+      expect(target).not.toContain('expired=1')
     } finally {
       window.history.pushState({}, '', originalUrl)
     }
@@ -242,16 +262,20 @@ describe('apiClient 401 handling (Phase 3)', () => {
     expect(assignSpy).not.toHaveBeenCalled()
   })
 
-  it('builds a sign-in redirect URL that preserves the request path and marks expired', () => {
-    expect(buildSessionExpiredRedirect('/admin/op/orders?page=2', '')).toBe(
+  it('builds a sign-in redirect URL that preserves the path, marking expired only after prior auth', () => {
+    expect(buildSessionExpiredRedirect('/admin/op/orders?page=2', '', true)).toBe(
       '/admin/sign-in?redirect=%2Fop%2Forders%3Fpage%3D2&expired=1',
     )
-    expect(buildSessionExpiredRedirect('/admin/sign-in', '?expired=1')).toContain('expired=1')
+    expect(buildSessionExpiredRedirect('/admin/op/orders?page=2', '', false)).toBe(
+      '/admin/sign-in?redirect=%2Fop%2Forders%3Fpage%3D2',
+    )
+    expect(buildSessionExpiredRedirect('/admin/sign-in', '?expired=1', true)).toContain('expired=1')
+    expect(buildSessionExpiredRedirect('/admin/sign-in', '', false)).not.toContain('expired=1')
   })
 })
 
 describe('apiClient session expiry helpers (Phase 3)', () => {
-  it('redirects only when a session was authenticated or the user is not on the sign-in page', () => {
+  it('redirects off protected pages with or without prior auth, never off sign-in', () => {
     expect(shouldRedirectOnSessionExpiry(true, '/admin/op/orders')).toBe(true)
     expect(shouldRedirectOnSessionExpiry(false, '/admin/op/orders')).toBe(true)
     // No session + already on the sign-in page → a failed anonymous call, no bounce.
@@ -275,7 +299,7 @@ describe('apiClient session expiry helpers (Phase 3)', () => {
     expect(shouldRedirectOnSessionExpiry(false, '/admin/otp')).toBe(true)
   })
 
-  it('still redirects from authenticated pages, with or without a session', () => {
+  it('still redirects from protected pages, with or without prior auth (banner gated separately)', () => {
     expect(shouldRedirectOnSessionExpiry(true, '/admin/op/orders')).toBe(true)
     expect(shouldRedirectOnSessionExpiry(false, '/admin/op/orders')).toBe(true)
     expect(shouldRedirectOnSessionExpiry(true, '/admin/')).toBe(true)
