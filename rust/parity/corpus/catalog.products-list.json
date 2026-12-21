@@ -1,0 +1,1 @@
+{"id":"catalog.products-list.public","module":"catalog","description":"Public product list, stripped fields","request":{"method":"GET","path":"/api/products?perPage=2","headers":{"host":"{seed.tenantHost}"}},"compareHeaders":["content-type"],"normalize":["/data/*/id","/data/*/createdAt","/data/*/updatedAt"]}

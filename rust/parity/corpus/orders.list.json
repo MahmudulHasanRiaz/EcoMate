@@ -1,0 +1,1 @@
+{"id":"orders.list.staff","module":"orders","request":{"method":"GET","path":"/api/orders?perPage=2","headers":{"host":"{seed.tenantHost}","cookie":"{seed.staffCookie}"}},"normalize":["/data/*/id","/data/*/orderNo","/data/*/createdAt","/data/*/updatedAt"]}

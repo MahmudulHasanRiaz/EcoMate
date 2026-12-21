@@ -1,0 +1,1 @@
+{"id":"catalog.check-slug.taken","module":"catalog","request":{"method":"GET","path":"/api/products/check-slug?slug={seed.productSlug}","headers":{"host":"{seed.tenantHost}"}}}

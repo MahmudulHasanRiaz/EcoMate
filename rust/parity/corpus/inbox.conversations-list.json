@@ -1,0 +1,1 @@
+{"id":"inbox.conversations-list","module":"inbox","request":{"method":"GET","path":"/api/inbox/conversations?perPage=2","headers":{"host":"{seed.tenantHost}","cookie":"{seed.staffCookie}"}},"normalize":["/data/*/id","/data/*/createdAt","/data/*/updatedAt","/data/*/lastMessageAt"]}

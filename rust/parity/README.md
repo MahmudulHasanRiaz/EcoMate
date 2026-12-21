@@ -1,12 +1,16 @@
-# Parity harness (PLAN section 11)
+# Golden parity harness (PLAN section 11)
 
-- `corpus/` — one JSON case per file: id, module, method, path, headers,
-  body, normalize[] (ids/timestamps/tokens only). Grows per module batch;
-  every Node bugfix on main during the port adds a case here.
-- Runner sends each case to Node (reference) and Rust, diffs
-  status/body/headers + side-effects (DB rows, queue jobs, WS events, audit).
-- Shadow mode (staging): mirrored reads diffed, writes only on synthetic tenant.
-- Isolation suite: cross-tenant probes per module (read/write/WS/queue).
-- Money suite: poisha-exact golden incl. rounding boundaries.
-- A module tick requires diff 0 + isolation + money exact + p95 not worse.
-  Stub runner exits 2 on purpose: never a fake pass.
+Same corpus -> Node (reference) + Rust; diff status/body/headers/
+side-effects, normalizing only ids/timestamps/tokens. Money never
+normalized.
+
+    cargo run -p ecomate-parity -- \
+      --node https://staging-node.example --rust https://staging-rust.example \
+      --corpus parity/corpus [--module orders] \
+      [--node-db <url> --rust-db <url>] [--seed seed.json] \
+      [--json] [--include-writes]
+
+Exit: 0 all pass, 1 diffs, 2 usage/infra (empty corpus = 2, never
+a fake pass). Write cases skipped unless --include-writes
+(synthetic tenant only). Corpus: one JSON per case, see corpus/
+samples + SEED.md for the seed fixture spec.

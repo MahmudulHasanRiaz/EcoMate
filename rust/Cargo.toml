@@ -35,6 +35,12 @@ hmac = "=0.13.0"
 sha2 = "=0.11.3"
 subtle = "=2.6.1"
 base64 = "=0.22.1"
+# Auth format compatibility (Batch 6 spike, AUTH-FORMATS.md): Better Auth
+# 1.7.30 scrypt / XChaCha20-Poly1305 / TOTP-HMAC-SHA1 / NFKC.
+scrypt = "=0.12.0"
+chacha20poly1305 = "=0.11.0"
+unicode-normalization = "=0.1.26"
+sha1 = "=0.11.0"
 tokio = { version = "=1.54.2", features = ["full"] }
 axum = { version = "=0.8.9", features = ["ws"] }
 tower = "=0.5.3"

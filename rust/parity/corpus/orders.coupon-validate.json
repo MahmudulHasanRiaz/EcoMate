@@ -1,0 +1,1 @@
+{"id":"orders.coupon-validate.percent-cap","module":"orders","description":"Coupon percent cap, poisha-exact","request":{"method":"GET","path":"/api/coupons/validate?code={seed.couponCode}&subtotal=4.27","headers":{"host":"{seed.tenantHost}"}}}
