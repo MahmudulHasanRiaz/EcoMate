@@ -17,12 +17,14 @@ use axum::{Json, Router};
 use ecomate_cache::Cache;
 use ecomate_core::config::{Service, env_string};
 use ecomate_db::{DbKind, DbPool, PoolConfig};
+use ecomate_worker::producer::JobProducer;
 use ecomate_worker::queues::OrderSmsJob;
 use ecomate_worker::queues::{DrainPolicy, EmailJob, REGISTRY};
 use ecomate_worker::runtime::{
     BoxFuture, CircuitAcquire, EmailSender, OrderSmsSender, ProcessError, Processors,
     RelayDecision, SMS_OUTBOX_MAX_AGE_MS, SMS_OUTBOX_MAX_TRANSIENT_ATTEMPTS, SmsCircuit,
-    WorkerRuntime, redis_url_from_env, relay_decision, relay_reference, sms_wake_jitter_ms,
+    StoreCipher, StoreSyncEngine, WorkerRuntime, redis_url_from_env, relay_decision,
+    relay_reference, sms_wake_jitter_ms,
 };
 use serde_json::{Value, json};
 use std::sync::Mutex;
@@ -119,6 +121,18 @@ struct RelayOrderSms {
     secret: String,
     client: reqwest::Client,
     circuit: Mutex<SmsCircuit>,
+}
+
+/// Store credential cipher for the sync engine (Node
+/// AES-256-GCM via ecomate-integrations; absent key = seam
+/// unwired, engine fails retryable, never plaintext).
+struct EngineCipher(ecomate_integrations::seams::AppCipher);
+
+impl StoreCipher for EngineCipher {
+    fn decrypt(&self, blob: &str) -> Result<Value, String> {
+        let plain = self.0.decrypt(blob)?;
+        serde_json::from_str(&plain).map_err(|_| "decryption failed".to_string())
+    }
 }
 
 fn now_ms() -> i64 {
@@ -534,6 +548,53 @@ async fn main() -> anyhow::Result<()> {
                 "WORKER_RUST_ORDER_SMS=relay but PLATFORM_API_URL/INTERNAL_SERVICE_SECRET missing; order-sms not claimed"
             );
         }
+    }
+    // Store-sync claim (wave 25): opt-in WORKER_RUST_STORE_SYNC=engine
+    // claims the 8 store queues (WORKER-QUEUES.md registry:
+    // store-product-sync/stock-sync/order-ingest/order-push/
+    // product-import/product-import-images/reconcile/maintenance)
+    // and dispatches to StoreSyncEngine. Claiming steals those
+    // queues from the Node worker — deliberate cutover only.
+    // Provider write leg (push/stock) has no integrations trait
+    // yet: engine fails those jobs retryable, never fake-success;
+    // sync-all fan-out (child enqueue below), empty sweeps and
+    // run finish are real. Cipher wired when APP_ENCRYPTION_KEY set.
+    if env_string("WORKER_RUST_STORE_SYNC", "") == "engine" {
+        let producer = JobProducer::from_env();
+        let enqueue: ecomate_worker::runtime::EnqueueFn = Arc::new(
+            move |tenant_id: String, run_id: String, store_id: String, scope: String| {
+                let producer = producer.clone();
+                Box::pin(async move {
+                    let kind = if scope == "STOCK" {
+                        "stock-sync"
+                    } else {
+                        "sync"
+                    };
+                    producer
+                        .enqueue_store_sync(&tenant_id, &store_id, kind, &run_id)
+                        .await
+                        .map(|_| ())
+                })
+            },
+        );
+        let cipher: Option<Arc<dyn StoreCipher>> =
+            match ecomate_integrations::seams::AppCipher::from_env() {
+                Ok(c) => Some(Arc::new(EngineCipher(c))),
+                Err(reason) => {
+                    tracing::warn!(%reason, "store-sync cipher not wired; credential decrypt will fail retryable");
+                    None
+                }
+            };
+        processors.store_sync = Some(Arc::new(StoreSyncEngine {
+            db: Arc::clone(&db),
+            provider: None,
+            cipher,
+            enqueue: Some(enqueue),
+        }));
+        tracing::info!(
+            claimed = ?processors.claimed_queues(),
+            "store-sync engine claimed (WORKER_RUST_STORE_SYNC=engine)"
+        );
     }
     let consuming = Arc::new(AtomicBool::new(false));
     let mut claimed: Vec<&'static str> = Vec::new();

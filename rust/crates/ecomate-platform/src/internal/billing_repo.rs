@@ -328,7 +328,7 @@ pub async fn submit_proof(
 ) -> Result<Value, ApiError> {
     let invoice = fetch_row(
         conn,
-        "SELECT id, \"tenantId\", status::text AS status, number FROM \"Invoice\" \
+        "SELECT id, \"tenantId\"::text AS \"tenantId\", status::text AS status, number FROM \"Invoice\" \
          WHERE id = $1 LIMIT 1 FOR UPDATE",
         &vec![s(invoice_id)],
     )

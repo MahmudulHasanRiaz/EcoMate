@@ -490,7 +490,7 @@ pub(crate) async fn create_payment(
     let rows = rows_json(
         conn,
         format!(
-            "INSERT INTO \"Payment\" p (tenant_id, id, \"orderId\", \
+            "INSERT INTO \"Payment\" AS p (tenant_id, id, \"orderId\", \
              \"gatewayCode\", \"accountId\", amount, \"transactionId\", \
              \"providerPaymentId\", screenshot, account, \"recordedBy\", \
              \"submittedBy\", \"recordedAt\", status, \"verifiedBy\", \
@@ -499,7 +499,7 @@ pub(crate) async fn create_payment(
              \"journalEntryId\", \"reversalJournalEntryId\", \"createdAt\") \
              VALUES ($1::uuid, $2, $3, $4, $5, $6::numeric, $7, NULL, $8, \
              $9, $10, $11, {NOW}, $12::\"PaymentStatus\", $13, \
-             {}, $14, $15, NULL, NULL, NULL, NULL, NULL, NULL, {NOW}) \
+             {}, $14, $15, 0, NULL, 0, NULL, NULL, NULL, {NOW}) \
              RETURNING {} AS j",
             if verified_by.is_some() { NOW } else { "NULL" },
             payment_json("p")

@@ -133,7 +133,7 @@ pub async fn insert(
         vals.push("(now() AT TIME ZONE 'UTC')".into());
     }
     let sql = format!(
-        "INSERT INTO \"{table}\" x ({}) VALUES ({}) RETURNING {} AS j",
+        "INSERT INTO \"{table}\" AS x ({}) VALUES ({}) RETURNING {} AS j",
         names.join(","),
         vals.join(","),
         j("x")

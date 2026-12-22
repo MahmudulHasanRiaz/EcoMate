@@ -193,7 +193,7 @@ pub async fn reject_proof(
 ) -> Result<Value, ApiError> {
     let row = fetch_row(
         conn,
-        "SELECT \"tenantId\",\"invoiceId\",status::text AS status \
+        "SELECT \"tenantId\"::text AS \"tenantId\",\"invoiceId\",status::text AS status \
          FROM \"PaymentProof\" WHERE id = $1 LIMIT 1 FOR UPDATE",
         &vec![s(id)],
     )
@@ -254,7 +254,7 @@ pub(super) async fn invoice_effect(
     for_update: bool,
 ) -> Result<Option<InvoiceEffect>, ApiError> {
     let sql = format!(
-        "SELECT id,\"tenantId\",number,status::text AS status,kind::text AS kind,\
+        "SELECT id,\"tenantId\"::text AS \"tenantId\",number,status::text AS status,kind::text AS kind,\
          \"subscriptionId\",currency,\
          to_char(\"periodStart\" AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS') AS ps,\
          to_char(\"periodEnd\" AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS') AS pe \
@@ -341,7 +341,7 @@ async fn purchase_effect(
 ) -> Result<Option<Value>, ApiError> {
     let Some(p) = fetch_row(
         conn,
-        "SELECT id,\"tenantId\",\"subscriptionId\",type::text AS type,\"feeKey\",effect,\
+        "SELECT id,\"tenantId\"::text AS \"tenantId\",\"subscriptionId\",type::text AS type,\"feeKey\",effect,\
          status::text AS status FROM \"TenantPurchase\" WHERE \"invoiceId\" = $1 LIMIT 1",
         &vec![s(invoice_id)],
     )
@@ -410,7 +410,7 @@ async fn purchase_effect(
                     conn,
                     "INSERT INTO \"TenantLimitOverride\" (\"id\",\"tenantId\",\"key\",\"value\",\
                      \"note\",\"createdAt\",\"updatedAt\") VALUES \
-                     ($1,$2,$3,$4::bigint,$5,$6::timestamp,$6::timestamp) \
+                     ($1,$2::uuid,$3,$4::bigint,$5,$6::timestamp,$6::timestamp) \
                      ON CONFLICT (\"tenantId\",\"key\") DO UPDATE SET \
                      value = EXCLUDED.value, note = EXCLUDED.note, \
                      \"updatedAt\" = EXCLUDED.\"updatedAt\" RETURNING id",
@@ -438,7 +438,7 @@ async fn purchase_effect(
             conn,
             "INSERT INTO \"TenantPricingOverride\" (\"id\",\"tenantId\",\"key\",\"value\",\
              \"note\",\"createdAt\",\"updatedAt\") VALUES \
-             ($1,$2,'per_order_rate',$3::numeric,$4,$5::timestamp,$5::timestamp) \
+             ($1,$2::uuid,'per_order_rate',$3::numeric,$4,$5::timestamp,$5::timestamp) \
              ON CONFLICT (\"tenantId\",\"key\") DO UPDATE SET \
              value = EXCLUDED.value, note = EXCLUDED.note, \
              \"updatedAt\" = EXCLUDED.\"updatedAt\" RETURNING id",
@@ -515,7 +515,7 @@ pub(super) async fn apply_paid_deposit(
 ) -> Result<(), ApiError> {
     let Some(row) = fetch_row(
         conn,
-        "SELECT \"tenantId\",status::text AS status,metadata FROM \"Invoice\" \
+        "SELECT \"tenantId\"::text AS \"tenantId\",status::text AS status,metadata FROM \"Invoice\" \
          WHERE id = $1 LIMIT 1 FOR UPDATE",
         &vec![s(invoice_id)],
     )
@@ -680,7 +680,7 @@ pub async fn approve_proof(
 ) -> Result<Value, ApiError> {
     let proof = fetch_row(
         conn,
-        "SELECT p.\"invoiceId\",p.\"tenantId\",p.\"methodId\",p.amount::text AS amount,\
+        "SELECT p.\"invoiceId\",p.\"tenantId\"::text AS \"tenantId\",p.\"methodId\",p.amount::text AS amount,\
          p.\"transactionId\",p.status::text AS status \
          FROM \"PaymentProof\" p WHERE p.id = $1 LIMIT 1",
         &vec![s(id)],
@@ -740,7 +740,7 @@ pub async fn approve_proof(
         conn,
         "INSERT INTO \"Payment\" (\"id\",\"invoiceId\",\"tenantId\",\"methodId\",\"proofId\",\
          \"amount\",\"currency\",\"reference\",\"receivedAt\",\"recordedBy\",\"createdAt\") \
-         VALUES ($1,$2,$3,$4,$5,$6::numeric,$7,$8,$9::timestamp,$10,$9::timestamp) \
+         VALUES ($1,$2,$3::uuid,$4,$5,$6::numeric,$7,$8,$9::timestamp,$10,$9::timestamp) \
          RETURNING id",
         &vec![
             s(&payment_id),
@@ -922,7 +922,7 @@ pub async fn grant_postpaid(
         "INSERT INTO \"PostpaidGrant\" (\"id\",\"tenantId\",\"metric\",\"grantedById\",\
          \"reason\",\"revokedAt\",\"revokedById\",\"depositHeldAmount\",\
          \"peakMonthlyAmount\",\"createdAt\",\"updatedAt\") VALUES \
-         ($1,$2,$3,$4,$5,NULL,NULL,0,0,$6::timestamp,$6::timestamp) \
+         ($1,$2::uuid,$3,$4,$5,NULL,NULL,0,0,$6::timestamp,$6::timestamp) \
          ON CONFLICT (\"tenantId\",metric) DO NOTHING RETURNING {} AS j",
         obj_json("", GRANT)
     );
@@ -994,7 +994,7 @@ async fn review_claim(
     decided_msg: &str,
 ) -> Result<(Value, String, i128, String), ApiError> {
     let sql = format!(
-        "SELECT \"tenantId\",amount::text AS amount,currency,status::text AS status \
+        "SELECT \"tenantId\"::text AS \"tenantId\",amount::text AS amount,currency,status::text AS status \
          FROM \"{table}\" WHERE id = $1 LIMIT 1 FOR UPDATE"
     );
     let row = fetch_row(conn, &sql, &vec![s(id)])

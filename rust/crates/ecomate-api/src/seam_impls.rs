@@ -41,6 +41,9 @@ impl CredentialCipher for AppCipherAdapter {
     fn decrypt_text(&self, blob: &str) -> Result<String, String> {
         self.0.decrypt(blob)
     }
+    fn encrypt_text(&self, plain: &str) -> Result<String, String> {
+        self.0.encrypt(plain)
+    }
 }
 
 impl SecretCipher for AppCipherAdapter {

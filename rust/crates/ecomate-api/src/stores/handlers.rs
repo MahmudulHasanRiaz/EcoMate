@@ -39,6 +39,12 @@ pub trait CredentialCipher: Send + Sync {
     fn decrypt_text(&self, _blob: &str) -> Result<String, String> {
         Err("credential decrypt seam not wired".into())
     }
+    /// Encrypt a single field (Node EncryptionService.encrypt(text)
+    /// per-field *Enc columns, e.g. Steadfast apiKeyEnc).
+    /// Default: not wired — callers honest-501, never plaintext.
+    fn encrypt_text(&self, _plain: &str) -> Result<String, String> {
+        Err("credential encrypt seam not wired".into())
+    }
 }
 
 /// Sync enqueue seam (BullMQ producer in bin/worker lane).

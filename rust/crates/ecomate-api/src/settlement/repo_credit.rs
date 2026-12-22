@@ -109,7 +109,7 @@ pub async fn apply_credit(
     let payment = rows_json(
         conn,
         format!(
-            "INSERT INTO \"Payment\" p (tenant_id, id, \"orderId\", \"gatewayCode\", \
+            "INSERT INTO \"Payment\" AS p (tenant_id, id, \"orderId\", \"gatewayCode\", \
          \"accountId\", amount, \"transactionId\", \"providerPaymentId\", \
          screenshot, account, \"recordedBy\", \"submittedBy\", \"recordedAt\", \
          status, \"verifiedBy\", \"verifiedAt\", \"verificationSource\", notes, \
@@ -144,7 +144,7 @@ pub async fn apply_credit(
     let entry = rows_json(
         conn,
         format!(
-            "INSERT INTO \"CustomerCreditEntry\" e (tenant_id, id, \"customerId\", \
+            "INSERT INTO \"CustomerCreditEntry\" AS e (tenant_id, id, \"customerId\", \
          \"orderId\", \"paymentId\", amount, reason, \"createdBy\", \"createdAt\") \
          VALUES ($1::uuid, gen_random_uuid(), $2, $3, $4, $5::numeric, $6, \
          $7, (now() AT TIME ZONE 'UTC')) RETURNING {} AS j",

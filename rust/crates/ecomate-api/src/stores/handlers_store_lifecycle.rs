@@ -2,9 +2,8 @@
 //! ensureStoreWebhooks / webhook-health service / product-sync
 //! overrides): reconnect + webhook-secret ensure persist ONLY via
 //! cipher seam (None = honest conditional 501, never plaintext);
-//! provider webhook-registration + override reset push legs are
-//! not in the integrations StoreProvider trait = conditional 501
-//! named after real validation/SQL legs. Secrets never returned.
+//! provider webhook registration via integrations
+//! StoreProvider::ensure_webhooks (wave 25). Secrets never returned.
 
 use axum::Json;
 use axum::extract::{Path, State};
@@ -15,6 +14,7 @@ use uuid::Uuid;
 use super::dto::{ApiError, HandlerResult, RotateCredentialsDto};
 use super::handlers::{StoresState, assert_enabled, ro, rw, tenant, uuid};
 use super::handlers_ops::Ctx;
+use super::handlers_provider::load_store_secrets;
 use super::repo;
 
 /// 64-hex secret (Node randomBytes(32).hex shape; uuid v4 entropy).
@@ -167,11 +167,27 @@ pub(crate) async fn reconnect(
     Ok(Json(row))
 }
 
+fn callback_base() -> Result<String, ApiError> {
+    let base = std::env::var("PUBLIC_API_BASE_URL")
+        .unwrap_or_default()
+        .trim()
+        .trim_end_matches('/')
+        .to_string();
+    if !base.to_lowercase().starts_with("https://") {
+        return Err(ApiError::bad(
+            "Webhook callback base URL is not configured (PUBLIC_API_BASE_URL must be an https:// URL)",
+        ));
+    }
+    Ok(base)
+}
+
 /// POST /api/stores/{id}/webhooks/ensure — Woo webhook-secret
-/// ensure (generate+persist via cipher when absent; Shopify/CUSTOM
-/// never generate, Node matrix), then provider registration leg:
-/// integrations StoreProvider has no ensureWebhooks = conditional
-/// 501 named (secret leg above is real and Node-ordered first).
+/// ensure (generate+persist via cipher when absent; Shopify never
+/// generates, Node matrix), then provider registration via
+/// StoreProvider::ensure_webhooks against our intake callback.
+/// CUSTOM bridge has no provider adapter = conditional 501 named.
+/// Provider failure = bad-request with redacted provider message
+/// (probe_store pattern); secret never returned/logged.
 pub(crate) async fn webhooks_ensure(
     State(s): State<StoresState>,
     ctx: Ctx,
@@ -208,9 +224,44 @@ pub(crate) async fn webhooks_ensure(
             insert_credential(&s, t, id, &merged).await?;
         }
     }
-    Err(ApiError::not_implemented(
-        "provider webhook registration (ensureWebhooks) not in integrations StoreProvider trait",
-    ))
+    let slug = match kind {
+        "SHOPIFY" => "shopify",
+        "WOOCOMMERCE" => "woocommerce",
+        "CUSTOM" => {
+            return Err(ApiError::not_implemented(
+                "custom bridge store adapter not yet ported",
+            ));
+        }
+        other => return Err(ApiError::bad(format!("Unknown store kind: {other}"))),
+    };
+    // Reload after secret-ensure so a just-generated Woo secret is
+    // the one registered; stored blob without cipher = 501 there.
+    let (store, secrets) = load_store_secrets(&s, t, id, None).await?;
+    let settings = store.get("settings").cloned().unwrap_or_else(|| json!({}));
+    let req = ecomate_integrations::outbound::store_write::WebhookEnsure {
+        callback_url: format!("{}/api/webhooks/stores/{slug}/{id}", callback_base()?),
+        secret: secrets.get("webhookSecret").map(str::to_string),
+    };
+    use ecomate_integrations::outbound::store::{ShopifyStore, StoreProvider, WooStore};
+    let result = match kind {
+        "SHOPIFY" => {
+            ShopifyStore::new()
+                .ensure_webhooks(&secrets, &settings, &req)
+                .await
+        }
+        _ => {
+            WooStore::new()
+                .ensure_webhooks(&secrets, &settings, &req)
+                .await
+        }
+    }
+    .map_err(|e| ApiError::bad(e.0))?;
+    let mut out = result;
+    if let Some(o) = out.as_object_mut() {
+        o.insert("storeId".into(), json!(id.to_string()));
+        o.insert("kind".into(), json!(kind));
+    }
+    Ok(Json(out))
 }
 
 /// GET /api/stores/{id}/webhooks/health — stored-data summary

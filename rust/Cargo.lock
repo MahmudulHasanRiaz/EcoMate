@@ -4185,6 +4185,7 @@ dependencies = [
  "ecomate-cache",
  "ecomate-core",
  "ecomate-db",
+ "ecomate-integrations",
  "ecomate-worker",
  "reqwest",
  "serde",

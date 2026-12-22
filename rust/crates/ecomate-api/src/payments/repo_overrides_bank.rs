@@ -125,7 +125,7 @@ pub(crate) async fn upsert_override(
     let rows = rows_json(
         conn,
         format!(
-            "INSERT INTO \"ProductPaymentOption\" p (tenant_id, id, \
+            "INSERT INTO \"ProductPaymentOption\" AS p (tenant_id, id, \
              \"productId\", \"comboId\", \"paymentOptionType\", enabled, \
              \"partialFixedAmount\", \"partialPercentage\", \
              \"createdAt\", \"updatedAt\") \
@@ -241,7 +241,7 @@ pub(crate) async fn create_bank_account(
     let rows = rows_json(
         conn,
         format!(
-            "INSERT INTO \"BankAccount\" b (tenant_id, id, \"gatewayId\", \
+            "INSERT INTO \"BankAccount\" AS b (tenant_id, id, \"gatewayId\", \
              \"bankName\", \"accountHolderName\", \"accountNumber\", \
              \"branchName\", \"routingNumber\", \"accountType\", \"isActive\", \
              \"sortOrder\", \"createdAt\", \"updatedAt\") \

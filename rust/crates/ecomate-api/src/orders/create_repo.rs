@@ -92,7 +92,13 @@ pub(super) async fn guest_payment_catalog(
             .map(|r| (r.get("type"), r.get("enabled")))
             .collect(),
         gws.iter()
-            .map(|r| (r.get("code"), r.get("enabled"), r.get("pot")))
+            .map(|r| {
+                (
+                    r.get("code"),
+                    r.get("enabled"),
+                    r.get::<Option<String>, _>("pot").unwrap_or_default(),
+                )
+            })
             .collect(),
     ))
 }

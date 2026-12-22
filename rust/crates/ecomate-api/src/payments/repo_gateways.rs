@@ -261,7 +261,7 @@ pub(crate) async fn upsert_option(
     let rows = rows_json(
         conn,
         format!(
-            "INSERT INTO \"PaymentOption\" o (tenant_id, id, type, name, \
+            "INSERT INTO \"PaymentOption\" AS o (tenant_id, id, type, name, \
              description, enabled, \"sortOrder\", \"createdAt\", \"updatedAt\") \
              VALUES ($1::uuid, $2, $3::\"PaymentOptionType\", $4, $5, $6, $7, \
                      {NOW}, {NOW}) \

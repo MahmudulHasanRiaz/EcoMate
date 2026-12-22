@@ -107,6 +107,52 @@ impl ecomate_api::stores::SyncEnqueuer for StoreSyncEnqueuer {
             .enqueue_store_sync(&tenant.to_string(), store_id, kind, &run_id.to_string())
             .await
     }
+
+    fn supports_import_enqueue(&self) -> bool {
+        true
+    }
+
+    async fn enqueue_import_pages(
+        &self,
+        tenant: uuid::Uuid,
+        store_id: &str,
+        batch_run_id: &str,
+        pages: &[Value],
+    ) -> Result<(), String> {
+        self.producer
+            .enqueue_import_pages(&tenant.to_string(), store_id, batch_run_id, pages)
+            .await
+    }
+
+    fn supports_job_enqueue(&self) -> bool {
+        true
+    }
+
+    /// Generic Node job enqueue (wave 25): payload gets tenantId
+    /// injected when absent (Node tenantJobPayload); queue/job/
+    /// jobId verbatim from caller, producer applies Node options
+    /// (marketing attempts/backoff override in JobProducer).
+    async fn enqueue_job(
+        &self,
+        tenant: uuid::Uuid,
+        queue: &str,
+        job: &str,
+        mut payload: Value,
+        job_id: &str,
+    ) -> Result<String, String> {
+        match payload.as_object_mut() {
+            Some(obj) => {
+                obj.entry("tenantId".to_string())
+                    .or_insert_with(|| Value::String(tenant.to_string()));
+            }
+            None => {
+                return Err(format!(
+                    "enqueue_job payload for {queue}/{job} is not an object"
+                ));
+            }
+        }
+        self.producer.enqueue_job(queue, job, payload, job_id).await
+    }
 }
 
 /// Readiness dependencies.
@@ -539,6 +585,7 @@ async fn main() -> anyhow::Result<()> {
             provider: Some(Arc::new(
                 ecomate_integrations::outbound::provider::ProviderHttp::new(),
             )),
+            sync_enqueue: Some(Arc::clone(&sync_enqueue)),
         }))
         .merge(notifications::routes(notifications::NotificationsState {
             db: Arc::clone(&db),

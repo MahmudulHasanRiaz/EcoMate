@@ -1,0 +1,19 @@
+[package]
+name = "wave25-pg-proof"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+ecomate-db = { path = "../../../crates/ecomate-db" }
+ecomate-api = { path = "../../../crates/ecomate-api" }
+ecomate-platform = { path = "../../../crates/ecomate-platform" }
+ecomate-domain = { path = "../../../crates/ecomate-domain" }
+tokio = { version = "=1.54.2", features = ["full"] }
+axum = { version = "=0.8.9", features = ["ws"] }
+tower = { version = "=0.5.3", features = ["util"] }
+sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "macros", "uuid", "time", "rust_decimal", "json"] }
+serde_json = "1.0.157"
+uuid = { version = "1.29.3", features = ["v4", "serde"] }
+time = { version = "0.3.55", features = ["serde", "parsing", "formatting", "macros"] }
+
+[workspace]

@@ -100,7 +100,7 @@ pub(super) async fn insert_adjustment(
     let rows = rows_json(
         conn,
         format!(
-            "INSERT INTO \"CourierSettlementAdjustment\" a (tenant_id, id, \
+            "INSERT INTO \"CourierSettlementAdjustment\" AS a (tenant_id, id, \
          \"invoiceId\", \"rowId\", \"adjustmentClass\", field, \"originalValue\", \
          \"adjustedValue\", difference, reason, counterpart, \"userId\", \
          \"journalEntryId\", \"createdAt\", \"reversalOfId\") VALUES \

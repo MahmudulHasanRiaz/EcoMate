@@ -25,6 +25,11 @@ pub struct MarketingState {
     pub cipher: Option<Arc<dyn crate::stores::CredentialCipher>>,
     /// Provider HTTP client seam (wave 14).
     pub provider: Option<Arc<ecomate_integrations::outbound::provider::ProviderHttp>>,
+    /// BullMQ enqueue seam (wave 25, same producer seam as
+    /// stores): webhook intake enqueues a marketing sync job.
+    /// None = intake stores/dedupes only (scheduled sync sweep
+    /// remains the backstop), never faked as enqueued.
+    pub sync_enqueue: Option<Arc<dyn crate::stores::SyncEnqueuer>>,
 }
 
 pub(super) fn tenant(ctx: &Option<Extension<TenantContext>>) -> Result<Uuid, ApiError> {

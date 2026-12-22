@@ -76,6 +76,23 @@ pub async fn create_credential_set(
         .encrypt(&json!({"apiKey": dto.api_key, "secretKey": dto.secret_key,
                          "webhookSecret": dto.webhook_secret}))
         .map_err(|_| ApiError(HttpError::internal()))?;
+    // Node per-field *Enc columns alongside the blob (reveal/booking
+    // read column-first; blob-only left hasWebhook false). Empty =
+    // absent. encrypt_text unwired = honest 501, never blob-only fake.
+    let field_enc = |v: &Option<String>| -> Result<Option<String>, ApiError> {
+        match v.as_deref().filter(|x| !x.is_empty()) {
+            Some(plain) => cipher
+                .encrypt_text(plain)
+                .map(Some)
+                .map_err(|_| ApiError::not_implemented("credential encrypt seam not wired")),
+            None => Ok(None),
+        }
+    };
+    let (api_enc, secret_enc, webhook_enc) = (
+        field_enc(&dto.api_key)?,
+        field_enc(&dto.secret_key)?,
+        field_enc(&dto.webhook_secret)?,
+    );
     let t = tenant(&ctx)?;
     let row = with_tenant(&s.db, t, rw(), |conn| {
         Box::pin(async move {
@@ -102,15 +119,19 @@ pub async fn create_credential_set(
             let row: (Value,) = sqlx::query_as(
                 r#"INSERT INTO "CourierCredentialSet" (id, tenant_id, courier,
                      label, enabled, mode, "isDefault", "credentialsEnc",
+                     "apiKeyEnc", "secretKeyEnc", "webhookSecretEnc",
                      "createdAt", "updatedAt")
                    VALUES (gen_random_uuid(),$1::uuid,'steadfast',$2,true,
-                     'production',$3,$4,now(),now())
+                     'production',$3,$4,$5,$6,$7,now(),now())
                    RETURNING row_to_json("CourierCredentialSet")"#,
             )
             .bind(t)
             .bind(&label)
             .bind(is_default)
             .bind(&enc)
+            .bind(&api_enc)
+            .bind(&secret_enc)
+            .bind(&webhook_enc)
             .fetch_one(&mut *conn)
             .await
             .map_err(repo::db_err)?;
@@ -162,13 +183,13 @@ async fn set_row(
         .ok_or_else(|| ApiError::not_found(not_found.to_string()))
 }
 
-/// PUT credential-sets/{id} — label leg real. Secret fields
-/// (apiKey/secretKey/webhookSecret present and !== "") are a
-/// CONDITIONAL 501: Node writes per-field *Enc columns via
-/// EncryptionService.encrypt(text); the CredentialCipher seam in
-/// scope only encrypts JSON blobs (no encrypt_text), and writing
-/// the blob alone would leave stale per-field keys winning in
-/// Node booking/reveal. Named seam leg, never plaintext/stale.
+/// PUT credential-sets/{id} — label + secret fields. Present
+/// non-"" apiKey/secretKey/webhookSecret write per-field *Enc
+/// columns via cipher encrypt_text (Node EncryptionService.
+/// encrypt(text)); ""/absent = keep. Cipher absent or encrypt_text
+/// unwired/failing = conditional 501 after 404/400 checks, never
+/// plaintext and never a blob-only write leaving stale per-field
+/// keys winning in booking/reveal. Secrets never logged/returned.
 pub async fn update_credential_set(
     State(s): State<CourierState>,
     ctx: Option<Extension<TenantContext>>,
@@ -176,37 +197,62 @@ pub async fn update_credential_set(
     Json(dto): Json<Value>,
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
-    let secret_leg = ["apiKey", "secretKey", "webhookSecret"]
-        .iter()
-        .any(|k| matches!(dto.get(k), Some(v) if v.as_str() != Some("")));
     // Empty label validated in-tx after row read (404-before-400,
     // Node prepare() order).
     let label = dto
         .get("label")
         .map(|v| v.as_str().unwrap_or_default().trim().to_string());
+    let secrets: [Option<String>; 3] = ["apiKey", "secretKey", "webhookSecret"]
+        .map(|k| dto.get(k).and_then(Value::as_str).map(str::to_string));
+    let secret_leg = ["apiKey", "secretKey", "webhookSecret"]
+        .iter()
+        .any(|k| matches!(dto.get(k), Some(v) if v.as_str() != Some("")));
+    let cipher = s.cipher.clone();
     let row = with_tenant(&s.db, t, rw(), |conn| {
         Box::pin(async move {
             set_row(conn, t, &id, "Credential set not found").await?;
             if label.as_ref().is_some_and(|l| l.is_empty()) {
                 return Err(ApiError::bad("Set label is required"));
             }
+            let mut enc: [Option<String>; 3] = [None, None, None];
             if secret_leg {
-                return Err(ApiError::not_implemented(
-                    "credential-set secret update: per-field encrypt_text cipher seam not wired",
-                ));
+                let cipher = cipher.as_ref().ok_or_else(|| {
+                    ApiError::not_implemented("credential encrypt seam not wired")
+                })?;
+                for (slot, plain) in enc.iter_mut().zip(&secrets) {
+                    if let Some(plain) = plain.as_deref().filter(|v| !v.is_empty()) {
+                        *slot = Some(cipher.encrypt_text(plain).map_err(|_| {
+                            ApiError::not_implemented("credential encrypt seam not wired")
+                        })?);
+                    }
+                }
+                // Non-string secret value: DTO-invalid, never guess.
+                if secrets
+                    .iter()
+                    .all(|v| v.as_deref().is_none_or(str::is_empty))
+                {
+                    return Err(ApiError::bad("Validation failed"));
+                }
             }
             let Ok(uid) = id.parse::<uuid::Uuid>() else {
                 return Err(ApiError::not_found("Credential set not found"));
             };
             let row: (Value,) = sqlx::query_as(
                 r#"UPDATE "CourierCredentialSet" SET
-                     label=COALESCE($3,label), "updatedAt"=now()
+                     label=COALESCE($3,label),
+                     "apiKeyEnc"=COALESCE($4,"apiKeyEnc"),
+                     "secretKeyEnc"=COALESCE($5,"secretKeyEnc"),
+                     "webhookSecretEnc"=COALESCE($6,"webhookSecretEnc"),
+                     "updatedAt"=now()
                    WHERE tenant_id=$1::uuid AND id=$2
                    RETURNING row_to_json("CourierCredentialSet")"#,
             )
             .bind(t)
             .bind(uid)
             .bind(label.as_deref())
+            .bind(&enc[0])
+            .bind(&enc[1])
+            .bind(&enc[2])
             .fetch_one(&mut *conn)
             .await
             .map_err(repo::db_err)?;

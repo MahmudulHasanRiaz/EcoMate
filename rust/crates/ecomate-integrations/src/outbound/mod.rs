@@ -9,6 +9,7 @@ pub mod marketing;
 pub mod provider;
 mod rules;
 pub mod store;
+pub mod store_write;
 #[cfg(test)]
 mod tests;
 

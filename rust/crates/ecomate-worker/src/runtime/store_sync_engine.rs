@@ -52,9 +52,12 @@ pub trait StoreCipher: Send + Sync {
     fn decrypt(&self, blob: &str) -> Result<Value, String>;
 }
 
-/// Child-job enqueue callback (run_id, store_id).
-pub type EnqueueFn =
-    Arc<dyn Fn(String, String) -> BoxFuture<'static, Result<(), String>> + Send + Sync>;
+/// Child-job enqueue callback (tenant_id, run_id, store_id,
+/// scope) — wave 25: tenant/scope included so the bin producer
+/// can build the Node payload/jobId (sync vs stock-sync).
+pub type EnqueueFn = Arc<
+    dyn Fn(String, String, String, String) -> BoxFuture<'static, Result<(), String>> + Send + Sync,
+>;
 
 pub struct StoreSyncEngine {
     pub db: Arc<DbPool>,
@@ -441,9 +444,14 @@ impl StoreSyncEngine {
             })
             .await
             .map_err(|e: DbErr| ProcessError::Retryable(e.0))?;
-            enqueue(child_id.clone(), store_id.clone())
-                .await
-                .map_err(ProcessError::Retryable)?;
+            enqueue(
+                t.to_string(),
+                child_id.clone(),
+                store_id.clone(),
+                scope.clone(),
+            )
+            .await
+            .map_err(ProcessError::Retryable)?;
             child_ids.push(child_id);
         }
         if !batch_run_id.is_empty() {

@@ -41,10 +41,10 @@ pub const SHOPIFY_OAUTH_SCOPES: [&str; 11] = [
     "read_locations",
 ];
 
-fn bad(msg: impl Into<String>) -> ProviderError {
+pub(crate) fn bad(msg: impl Into<String>) -> ProviderError {
     ProviderError(msg.into())
 }
-type SResult = Result<Value, ProviderError>;
+pub(crate) type SResult = Result<Value, ProviderError>;
 
 /// Decrypted store secrets (Node StoreWithSecrets.secrets).
 #[derive(Clone, Default)]
@@ -167,6 +167,34 @@ pub trait StoreProvider: Send + Sync {
         settings: &Value,
         sku: &str,
     ) -> Result<Option<String>, ProviderError>;
+    /// Idempotent webhook registration (Node ensureWebhooks):
+    /// list, create missing topics for callback, reactivate ours.
+    /// Default unwired = loud error, never fake registered.
+    async fn ensure_webhooks(
+        &self,
+        _secrets: &StoreSecrets,
+        _settings: &Value,
+        _req: &super::store_write::WebhookEnsure,
+    ) -> SResult {
+        Err(bad(format!(
+            "[{}] ensureWebhooks not implemented",
+            self.slug()
+        )))
+    }
+    /// Create/update remote product (Node upsertProduct) from
+    /// canonical EcoMate fields; returns {externalId, provider}.
+    /// Default unwired = loud error, never fake pushed.
+    async fn upsert_product(
+        &self,
+        _secrets: &StoreSecrets,
+        _settings: &Value,
+        _req: &super::store_write::UpsertProduct,
+    ) -> SResult {
+        Err(bad(format!(
+            "[{}] upsertProduct not implemented",
+            self.slug()
+        )))
+    }
 }
 
 /// fetchOrders options (Node contract).
@@ -326,6 +354,16 @@ impl WooStore {
         method: reqwest::Method,
         path: &str,
     ) -> Result<(Value, HashMap<String, String>), ProviderError> {
+        self.woo_body(secrets, settings, method, path, None).await
+    }
+    pub(crate) async fn woo_body(
+        &self,
+        secrets: &StoreSecrets,
+        settings: &Value,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<(Value, HashMap<String, String>), ProviderError> {
         let (base, auth) = self.ctx(secrets, settings)?;
         let (status, headers, text) = self
             .http
@@ -336,7 +374,7 @@ impl WooStore {
                     ("Authorization", auth),
                     ("Content-Type", "application/json".into()),
                 ],
-                None,
+                body,
                 None,
             )
             .await?;
@@ -524,6 +562,22 @@ impl StoreProvider for WooStore {
                 other => other.to_string(),
             }))
     }
+    async fn ensure_webhooks(
+        &self,
+        secrets: &StoreSecrets,
+        settings: &Value,
+        req: &super::store_write::WebhookEnsure,
+    ) -> SResult {
+        super::store_write::woo_ensure_webhooks(self, secrets, settings, req).await
+    }
+    async fn upsert_product(
+        &self,
+        secrets: &StoreSecrets,
+        settings: &Value,
+        req: &super::store_write::UpsertProduct,
+    ) -> SResult {
+        super::store_write::woo_upsert_product(self, secrets, settings, req).await
+    }
 }
 
 // ── Shopify ───────────────────────────────────────────────────────
@@ -631,6 +685,16 @@ impl ShopifyStore {
         method: reqwest::Method,
         path: &str,
     ) -> Result<(Value, HashMap<String, String>), ProviderError> {
+        self.rest_body(secrets, settings, method, path, None).await
+    }
+    pub(crate) async fn rest_body(
+        &self,
+        secrets: &StoreSecrets,
+        settings: &Value,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<(Value, HashMap<String, String>), ProviderError> {
         let shop = self.shop(secrets, settings)?;
         let token = self.token(secrets, settings).await?;
         let (status, headers, text) = self
@@ -642,7 +706,7 @@ impl ShopifyStore {
                     ("X-Shopify-Access-Token", token),
                     ("Content-Type", "application/json".into()),
                 ],
-                None,
+                body,
                 None,
             )
             .await?;
@@ -1005,6 +1069,22 @@ impl StoreProvider for ShopifyStore {
             }
         }
         Ok(None)
+    }
+    async fn ensure_webhooks(
+        &self,
+        secrets: &StoreSecrets,
+        settings: &Value,
+        req: &super::store_write::WebhookEnsure,
+    ) -> SResult {
+        super::store_write::shopify_ensure_webhooks(self, secrets, settings, req).await
+    }
+    async fn upsert_product(
+        &self,
+        secrets: &StoreSecrets,
+        settings: &Value,
+        req: &super::store_write::UpsertProduct,
+    ) -> SResult {
+        super::store_write::shopify_upsert_product(self, secrets, settings, req).await
     }
 }
 /// Node extractShopifyBuyerIp (validated, ::ffff: stripped).

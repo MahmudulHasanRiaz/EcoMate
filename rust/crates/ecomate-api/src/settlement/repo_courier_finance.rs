@@ -148,7 +148,7 @@ pub async fn approve_finance_rule(
     let rows = rows_json(
         conn,
         format!(
-            "INSERT INTO \"CourierSettlementFinanceRule\" f (tenant_id, id, courier, \
+            "INSERT INTO \"CourierSettlementFinanceRule\" AS f (tenant_id, id, courier, \
          format, \"netRule\", \"chargeComponents\", \"residualThreshold\", \
          tolerance, \"identifierOrder\", \"isPrecedence\", version, note, \
          approved, \"approvedById\", \"approvedAt\", \"createdAt\", \"updatedAt\") \

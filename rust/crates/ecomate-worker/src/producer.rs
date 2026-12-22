@@ -28,12 +28,26 @@ pub const DEFAULT_BACKOFF_MS: u64 = 2000;
 pub const DEFAULT_REMOVE_ON_COMPLETE: usize = 100;
 /// Node removeOnFail keep count.
 pub const DEFAULT_REMOVE_ON_FAIL: usize = 1000;
+/// Marketing producer override (queues/envelope.rs MarketingJob:
+/// attempts 2, exponential backoff 60s).
+pub const MARKETING_ATTEMPTS: u32 = 2;
+/// Marketing producer override backoff base (ms).
+pub const MARKETING_BACKOFF_MS: u64 = 60_000;
+
+/// (attempts, backoff_ms) Node producer options per queue.
+pub fn job_options_for(queue_name: &str) -> (u32, u64) {
+    if queue_name == "marketing" {
+        (MARKETING_ATTEMPTS, MARKETING_BACKOFF_MS)
+    } else {
+        (DEFAULT_ATTEMPTS, DEFAULT_BACKOFF_MS)
+    }
+}
 
 /// Lazy BullMQ producer over one Redis URL.
 #[derive(Clone)]
 pub struct JobProducer {
     redis_url: String,
-    queues: Arc<Mutex<HashMap<&'static str, Queue>>>,
+    queues: Arc<Mutex<HashMap<String, Queue>>>,
 }
 
 impl JobProducer {
@@ -51,7 +65,7 @@ impl JobProducer {
         Self::new(redis_url_from_env())
     }
 
-    async fn queue(&self, name: &'static str) -> Result<Queue, String> {
+    async fn queue(&self, name: &str) -> Result<Queue, String> {
         let mut queues = self.queues.lock().await;
         if let Some(queue) = queues.get(name) {
             return Ok(queue.clone());
@@ -66,14 +80,14 @@ impl JobProducer {
         let queue = Queue::with_options(name, opts)
             .await
             .map_err(|e| format!("bullmq queue {name} connect failed: {e}"))?;
-        queues.insert(name, queue.clone());
+        queues.insert(name.to_owned(), queue.clone());
         Ok(queue)
     }
 
     /// Enqueue one job with Node default options; returns job id.
     pub async fn enqueue(
         &self,
-        queue_name: &'static str,
+        queue_name: &str,
         job_name: &str,
         data: Value,
     ) -> Result<String, String> {
@@ -84,10 +98,40 @@ impl JobProducer {
     /// `-`, BullMQ key separator rule — sync-queues.service.ts).
     pub async fn enqueue_with_id(
         &self,
-        queue_name: &'static str,
+        queue_name: &str,
         job_name: &str,
         data: Value,
         job_id: Option<&str>,
+    ) -> Result<String, String> {
+        let (attempts, backoff_ms) = job_options_for(queue_name);
+        self.enqueue_with_options(queue_name, job_name, data, job_id, attempts, backoff_ms)
+            .await
+    }
+
+    /// Generic BullMQ enqueue (wave 25): any Node queue/job name
+    /// with Node payload + jobId (`:` sanitized to `-`); producer
+    /// options per queue (marketing override, else Node defaults).
+    pub async fn enqueue_job(
+        &self,
+        queue_name: &str,
+        job_name: &str,
+        data: Value,
+        job_id: &str,
+    ) -> Result<String, String> {
+        self.enqueue_with_id(queue_name, job_name, data, Some(job_id))
+            .await
+    }
+
+    /// Enqueue with explicit attempts/backoff (Node per-job
+    /// overrides); removeOnComplete/Fail stay Node defaults.
+    pub async fn enqueue_with_options(
+        &self,
+        queue_name: &str,
+        job_name: &str,
+        data: Value,
+        job_id: Option<&str>,
+        attempts: u32,
+        backoff_ms: u64,
     ) -> Result<String, String> {
         let queue = self.queue(queue_name).await?;
         let mut builder = queue.add(job_name, data);
@@ -95,8 +139,8 @@ impl JobProducer {
             builder = builder.job_id(id.replace(':', "-"));
         }
         let job = builder
-            .attempts(DEFAULT_ATTEMPTS)
-            .backoff(BackoffStrategy::Exponential(DEFAULT_BACKOFF_MS))
+            .attempts(attempts)
+            .backoff(BackoffStrategy::Exponential(backoff_ms))
             .remove_on_complete(RemoveOnFinish::Count(DEFAULT_REMOVE_ON_COMPLETE))
             .remove_on_fail(RemoveOnFinish::Count(DEFAULT_REMOVE_ON_FAIL))
             .await
@@ -141,6 +185,25 @@ impl JobProducer {
         let (queue, job_name, data, job_id) = store_sync_job(tenant_id, store_id, kind, run_id)?;
         self.enqueue_with_id(queue, job_name, data, Some(&job_id))
             .await
+    }
+
+    /// Product-import pages (wave 25): one `import-page` job per
+    /// page on `store-product-import`, Node payload + jobId
+    /// `import-page-{batchRunId}-{pageIndex}`. Sequential; first
+    /// failure aborts (caller surfaces queue-unavailable).
+    pub async fn enqueue_import_pages(
+        &self,
+        tenant_id: &str,
+        store_id: &str,
+        batch_run_id: &str,
+        pages: &[Value],
+    ) -> Result<(), String> {
+        for (idx, page) in pages.iter().enumerate() {
+            let (queue, job_name, data, job_id) =
+                import_page_job(tenant_id, store_id, batch_run_id, idx, page);
+            self.enqueue_job(queue, job_name, data, &job_id).await?;
+        }
+        Ok(())
     }
 
     /// Fire-and-forget inbox-send enqueue for HTTP/socket seams:
@@ -194,6 +257,25 @@ pub fn store_sync_job(
     }
 }
 
+/// Pure Node mapping for one import page: (queue, job name,
+/// payload, job id).
+pub fn import_page_job(
+    tenant_id: &str,
+    store_id: &str,
+    batch_run_id: &str,
+    page_index: usize,
+    decisions: &Value,
+) -> (&'static str, &'static str, Value, String) {
+    (
+        "store-product-import",
+        "import-page",
+        json!({"tenantId": tenant_id, "batchRunId": batch_run_id,
+               "storeId": store_id, "pageIndex": page_index,
+               "decisions": decisions}),
+        format!("import-page-{batch_run_id}-{page_index}"),
+    )
+}
+
 /// Inbox-send payload shape check (pure; golden for the wire).
 pub fn inbox_send_payload(tenant_id: &str, message_id: &str) -> Value {
     json!({ "tenantId": tenant_id, "messageId": message_id })
@@ -222,6 +304,20 @@ mod tests {
         assert_eq!((q, j), ("store-stock-sync", "stock-store-sweep"));
         assert_eq!(id, "stock-sweep:s1:r1");
         assert!(store_sync_job("t1", "s1", "nope", "r1").is_err());
+    }
+
+    #[test]
+    fn import_page_mapping_and_marketing_options() {
+        let (q, j, d, id) = import_page_job("t1", "s1", "b1", 2, &json!([{"a":1}]));
+        assert_eq!((q, j), ("store-product-import", "import-page"));
+        assert_eq!(
+            d,
+            json!({"tenantId":"t1","batchRunId":"b1","storeId":"s1",
+                   "pageIndex":2,"decisions":[{"a":1}]})
+        );
+        assert_eq!(id, "import-page-b1-2");
+        assert_eq!(job_options_for("marketing"), (2, 60_000));
+        assert_eq!(job_options_for("store-product-sync"), (3, 2000));
     }
 
     #[test]

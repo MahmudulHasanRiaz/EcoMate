@@ -90,7 +90,7 @@ pub(crate) async fn ensure_settlement_account(
     let mut created = false;
     if row.is_none() {
         row = sqlx::query(AssertSqlSafe(format!(
-            "INSERT INTO \"Account\" a (tenant_id, id, code, name, type, \
+            "INSERT INTO \"Account\" AS a (tenant_id, id, code, name, type, \
              \"isGroup\", \"isActive\", \"isSystem\", description, \
              \"createdAt\", \"updatedAt\") \
              VALUES ($1::uuid, $2, $3, $4, 'asset'::\"AccountType\", false, \
@@ -249,7 +249,7 @@ pub(crate) async fn write_gateway(
         let rows = rows_json(
             conn,
             format!(
-                "INSERT INTO \"PaymentGateway\" g (tenant_id, id, code, name, \
+                "INSERT INTO \"PaymentGateway\" AS g (tenant_id, id, code, name, \
                  type, \"paymentOptionType\", enabled, \"showOnStorefront\", \
                  \"showOnAdmin\", \"showOnPos\", \"logoUrl\", mode, \
                  \"phoneNumber\", \"accountId\", credentials, \"sortOrder\", \

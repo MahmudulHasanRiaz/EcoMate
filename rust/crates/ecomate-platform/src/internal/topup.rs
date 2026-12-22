@@ -162,7 +162,7 @@ async fn credit_topup(
     settings: &BalanceSettings,
 ) -> Result<(), ApiError> {
     let sql = format!(
-        "SELECT id, \"tenantId\", \"{}\"::bigint AS granted, status::text AS status \
+        "SELECT id, \"tenantId\"::text AS \"tenantId\", \"{}\"::bigint AS granted, status::text AS status \
          FROM \"{}\" WHERE \"invoiceId\" = $1 LIMIT 1",
         kind.granted_col(),
         kind.topup_table()

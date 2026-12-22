@@ -166,7 +166,7 @@ pub(super) async fn invoice_effect(
     for_update: bool,
 ) -> Result<Option<InvoiceEffect>, ApiError> {
     let sql = format!(
-        "SELECT id,\"tenantId\",number,status::text AS status,kind::text AS kind,\
+        "SELECT id,\"tenantId\"::text AS \"tenantId\",number,status::text AS status,kind::text AS kind,\
          \"subscriptionId\",currency,\
          to_char(\"periodStart\" AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS') AS ps,\
          to_char(\"periodEnd\" AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS') AS pe \
@@ -253,7 +253,7 @@ async fn purchase_effect(
 ) -> Result<Option<Value>, ApiError> {
     let Some(p) = fetch_row(
         conn,
-        "SELECT id,\"tenantId\",\"subscriptionId\",type::text AS type,\"feeKey\",effect,\
+        "SELECT id,\"tenantId\"::text AS \"tenantId\",\"subscriptionId\",type::text AS type,\"feeKey\",effect,\
          status::text AS status FROM \"TenantPurchase\" WHERE \"invoiceId\" = $1 LIMIT 1",
         &vec![s(invoice_id)],
     )
@@ -322,7 +322,7 @@ async fn purchase_effect(
                     conn,
                     "INSERT INTO \"TenantLimitOverride\" (\"id\",\"tenantId\",\"key\",\"value\",\
                      \"note\",\"createdAt\",\"updatedAt\") VALUES \
-                     ($1,$2,$3,$4::bigint,$5,$6::timestamp,$6::timestamp) \
+                     ($1,$2::uuid,$3,$4::bigint,$5,$6::timestamp,$6::timestamp) \
                      ON CONFLICT (\"tenantId\",\"key\") DO UPDATE SET \
                      value = EXCLUDED.value, note = EXCLUDED.note, \
                      \"updatedAt\" = EXCLUDED.\"updatedAt\" RETURNING id",
@@ -350,7 +350,7 @@ async fn purchase_effect(
             conn,
             "INSERT INTO \"TenantPricingOverride\" (\"id\",\"tenantId\",\"key\",\"value\",\
              \"note\",\"createdAt\",\"updatedAt\") VALUES \
-             ($1,$2,'per_order_rate',$3::numeric,$4,$5::timestamp,$5::timestamp) \
+             ($1,$2::uuid,'per_order_rate',$3::numeric,$4,$5::timestamp,$5::timestamp) \
              ON CONFLICT (\"tenantId\",\"key\") DO UPDATE SET \
              value = EXCLUDED.value, note = EXCLUDED.note, \
              \"updatedAt\" = EXCLUDED.\"updatedAt\" RETURNING id",
@@ -427,7 +427,7 @@ pub(super) async fn apply_paid_deposit(
 ) -> Result<(), ApiError> {
     let Some(row) = fetch_row(
         conn,
-        "SELECT \"tenantId\",status::text AS status,metadata FROM \"Invoice\" \
+        "SELECT \"tenantId\"::text AS \"tenantId\",status::text AS status,metadata FROM \"Invoice\" \
          WHERE id = $1 LIMIT 1 FOR UPDATE",
         &vec![s(invoice_id)],
     )

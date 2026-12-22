@@ -153,7 +153,7 @@ pub async fn claim_binding(
         }
         let existing = fetch_row(
             conn,
-            "SELECT id, \"tenantId\" FROM \"InboxAccountBinding\" \
+            "SELECT id, \"tenantId\"::text AS \"tenantId\" FROM \"InboxAccountBinding\" \
              WHERE channel = $1 AND \"externalAccountId\" = $2 FOR UPDATE",
             &vec![s(channel), s(external_id)],
         )

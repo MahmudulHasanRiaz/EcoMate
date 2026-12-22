@@ -1,6 +1,9 @@
-//! Wave 23 override keep/reset (Node product-sync applyOverride):
-//! keep = SQL rebase + audit; reset push leg not in integrations
-//! StoreProvider trait = conditional 501 after validation.
+//! Override keep/reset (Node product-sync applyOverride): keep =
+//! SQL rebase + audit; reset pushes EcoMate field values via
+//! integrations StoreProvider::upsert_product (wave 25), then
+//! rebases field state to the EcoMate hash + audit. CUSTOM bridge
+//! adapter absent = conditional 501 named. Secrets via cipher seam
+//! only (load_store_secrets), never logged/returned.
 
 use axum::Json;
 use axum::extract::{Path, State};
@@ -12,6 +15,7 @@ use uuid::Uuid;
 use super::dto::{ApiError, HandlerResult};
 use super::handlers::{StoresState, ro, rw, tenant, uuid};
 use super::handlers_ops::{Ctx, gate};
+use super::handlers_provider::load_store_secrets;
 use super::repo;
 
 // ── Overrides keep/reset (Node applyOverride) ───────────────────
@@ -41,17 +45,18 @@ fn hash_field(v: &Value) -> String {
     sha256_hex(&[canonical(v).as_bytes()])
 }
 
+/// (store, product, mapping externalId) after Node validation.
 async fn override_context(
     s: &StoresState,
     t: Uuid,
     store_id: &str,
     product_id: &str,
-) -> Result<(Value, Value), ApiError> {
+) -> Result<(Value, Value, Option<String>), ApiError> {
     let store_uuid = uuid(store_id)?;
     let (sid, pid) = (store_id.to_string(), product_id.to_string());
     with_tenant(&s.db, t, ro(), |conn| {
         Box::pin(async move {
-            repo::require_store(conn, t, store_uuid).await?;
+            let store = repo::require_store(conn, t, store_uuid).await?;
             let product: Option<(Value,)> = sqlx::query_as(
                 r#"SELECT row_to_json(p) FROM "Product" p
                    WHERE p.tenant_id=$1::uuid AND p.id::text=$2 LIMIT 1"#,
@@ -64,8 +69,8 @@ async fn override_context(
             let Some(product) = product else {
                 return Err(ApiError::not_found("Product not found"));
             };
-            let mapping: Option<(String,)> = sqlx::query_as(
-                r#"SELECT id::text FROM "StoreProductMapping"
+            let mapping: Option<(Option<String>,)> = sqlx::query_as(
+                r#"SELECT "externalId" FROM "StoreProductMapping"
                    WHERE tenant_id=$1::uuid AND "storeId"=$2
                      AND "productId"=$3 LIMIT 1"#,
             )
@@ -75,10 +80,14 @@ async fn override_context(
             .fetch_optional(&mut *conn)
             .await
             .map_err(repo::db_err)?;
-            if mapping.is_none() {
+            let Some(mapping) = mapping else {
                 return Err(ApiError::not_found("Product is not mapped to this store"));
-            }
-            Ok::<_, ApiError>((repo::sanitize(product.0), json!({})))
+            };
+            Ok::<_, ApiError>((
+                store,
+                repo::sanitize(product.0),
+                mapping.0.filter(|v| !v.trim().is_empty()),
+            ))
         })
     })
     .await
@@ -172,7 +181,7 @@ pub(crate) async fn overrides_keep(
     gate()?;
     let t = tenant(&ctx)?;
     let fields = fields_of(&body)?;
-    let (product, _) = override_context(&s, t, &id, &product_id).await?;
+    let (_store, product, _ext) = override_context(&s, t, &id, &product_id).await?;
     let mut results = Vec::new();
     for field in &fields {
         let (sid, pid, fld) = (id.clone(), product_id.clone(), field.clone());
@@ -266,10 +275,189 @@ pub(crate) async fn overrides_keep(
         "mode": "keep", "actor": Value::Null, "results": results})))
 }
 
-/// POST overrides/reset {fields} + reset-all — provider push leg
-/// (upsertProduct) not in integrations trait = conditional 501
-/// after store/product/mapping validation. reset-all with no
-/// EXTERNAL/CONFLICT states succeeds with empty results (Node).
+/// Canonical fields upsert_product can push (store_write builders).
+const PUSHABLE: [&str; 15] = [
+    "name",
+    "title",
+    "description",
+    "shortDescription",
+    "sku",
+    "slug",
+    "price",
+    "regularPrice",
+    "salePrice",
+    "effectivePrice",
+    "basePrice",
+    "stock",
+    "stockQuantity",
+    "status",
+    "isActive",
+];
+
+/// Shared reset leg: push EcoMate values for `fields` in ONE
+/// upsert_product call, then per-field rebase (baseline=external=
+/// EcoMate hash, ownership ECOMATE — vocabulary divergence named
+/// in coverage) + audit. Unpushable/absent fields report
+/// ok:false and are never faked; provider error aborts before any
+/// state change. Mapping externalId refreshed when create returns
+/// a new one.
+async fn reset_fields(
+    s: &StoresState,
+    t: Uuid,
+    id: &str,
+    product_id: &str,
+    fields: &[String],
+) -> Result<Value, ApiError> {
+    let (store, product, external_id) = override_context(s, t, id, product_id).await?;
+    let kind = store.get("kind").and_then(Value::as_str).unwrap_or("");
+    if kind == "CUSTOM" {
+        return Err(ApiError::not_implemented(
+            "custom bridge store adapter not yet ported",
+        ));
+    }
+    if kind != "SHOPIFY" && kind != "WOOCOMMERCE" {
+        return Err(ApiError::bad(format!("Unknown store kind: {kind}")));
+    }
+    let mut push = serde_json::Map::new();
+    let mut results: Vec<Value> = Vec::new();
+    for field in fields {
+        match product.get(field) {
+            Some(v) if PUSHABLE.contains(&field.as_str()) && !v.is_null() => {
+                push.insert(field.clone(), v.clone());
+            }
+            _ => results.push(json!({"field": field, "ok": false,
+                "error": "field not pushable to provider"})),
+        }
+    }
+    if !push.is_empty() {
+        let store_uuid = uuid(id)?;
+        let (_store, secrets) = load_store_secrets(s, t, store_uuid, None).await?;
+        let settings = store.get("settings").cloned().unwrap_or_else(|| json!({}));
+        let req = ecomate_integrations::outbound::store_write::UpsertProduct {
+            external_id: external_id.clone(),
+            fields: Value::Object(push),
+        };
+        use ecomate_integrations::outbound::store::{ShopifyStore, StoreProvider, WooStore};
+        let pushed = match kind {
+            "SHOPIFY" => {
+                ShopifyStore::new()
+                    .upsert_product(&secrets, &settings, &req)
+                    .await
+            }
+            _ => {
+                WooStore::new()
+                    .upsert_product(&secrets, &settings, &req)
+                    .await
+            }
+        }
+        .map_err(|e| ApiError::bad(e.0))?;
+        if let Some(new_ext) = pushed
+            .get("externalId")
+            .and_then(Value::as_str)
+            .filter(|v| Some(*v) != external_id.as_deref())
+        {
+            let (sid, pid, ext) = (id.to_string(), product_id.to_string(), new_ext.to_string());
+            with_tenant(&s.db, t, rw(), |conn| {
+                Box::pin(async move {
+                    sqlx::query(
+                        r#"UPDATE "StoreProductMapping" SET "externalId"=$3,
+                             "updatedAt"=now()
+                           WHERE tenant_id=$1::uuid AND "storeId"=$2
+                             AND "productId"=$4"#,
+                    )
+                    .bind(t)
+                    .bind(&sid)
+                    .bind(&ext)
+                    .bind(&pid)
+                    .execute(&mut *conn)
+                    .await
+                    .map_err(repo::db_err)?;
+                    Ok::<_, ApiError>(())
+                })
+            })
+            .await?;
+        }
+    }
+    for field in fields {
+        if !PUSHABLE.contains(&field.as_str()) || product.get(field).is_none_or(Value::is_null) {
+            continue;
+        }
+        let eco_hash = hash_field(product.get(field).unwrap_or(&Value::Null));
+        let (sid, pid, fld, eco) = (
+            id.to_string(),
+            product_id.to_string(),
+            field.clone(),
+            eco_hash,
+        );
+        let prev: Option<(Option<String>, Option<String>)> = with_tenant(&s.db, t, rw(), |conn| {
+            Box::pin(async move {
+                let prev: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+                    r#"SELECT "externalHash", "baselineHash"
+                       FROM "ProductStoreFieldState"
+                       WHERE tenant_id=$1::uuid AND "storeId"=$2
+                         AND "productId"=$3 AND field=$4 LIMIT 1"#,
+                )
+                .bind(t)
+                .bind(&sid)
+                .bind(&pid)
+                .bind(&fld)
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(repo::db_err)?;
+                sqlx::query(
+                    r#"INSERT INTO "ProductStoreFieldState" (tenant_id, id,
+                         "storeId", "productId", field, ownership,
+                         "baselineHash", "externalHash", "externalValue",
+                         "ecoMateHashAtRebase", evidence,
+                         "createdAt", "updatedAt")
+                       VALUES ($1::uuid,$2,$3,$4,$5,'ECOMATE',$6,$6,NULL,$6,
+                         'INFERRED',now(),now())
+                       ON CONFLICT (tenant_id, "storeId", "productId", field)
+                       DO UPDATE SET ownership='ECOMATE',
+                         "baselineHash"=EXCLUDED."baselineHash",
+                         "externalHash"=EXCLUDED."externalHash",
+                         "ecoMateHashAtRebase"=EXCLUDED."ecoMateHashAtRebase",
+                         "updatedAt"=now()"#,
+                )
+                .bind(t)
+                .bind(Uuid::new_v4().to_string())
+                .bind(&sid)
+                .bind(&pid)
+                .bind(&fld)
+                .bind(&eco)
+                .execute(&mut *conn)
+                .await
+                .map_err(repo::db_err)?;
+                Ok::<_, ApiError>(prev)
+            })
+        })
+        .await?;
+        let (prev_ext, prev_base) = prev.unwrap_or((None, None));
+        audit_override(
+            s,
+            t,
+            id,
+            product_id,
+            field,
+            "reset",
+            prev_ext.as_deref(),
+            prev_base.as_deref(),
+        )
+        .await?;
+        results.push(json!({"field": field, "ok": true}));
+    }
+    // Node result order = requested field order.
+    results.sort_by_key(|r| {
+        fields
+            .iter()
+            .position(|f| Some(f.as_str()) == r.get("field").and_then(Value::as_str))
+            .unwrap_or(usize::MAX)
+    });
+    Ok(json!({"storeId": id, "productId": product_id,
+        "mode": "reset", "actor": Value::Null, "results": results}))
+}
+
+/// POST overrides/reset {fields} — push EcoMate values (above).
 pub(crate) async fn overrides_reset(
     State(s): State<StoresState>,
     ctx: Ctx,
@@ -278,12 +466,11 @@ pub(crate) async fn overrides_reset(
 ) -> HandlerResult {
     gate()?;
     let t = tenant(&ctx)?;
-    let _fields = fields_of(&body)?;
-    override_context(&s, t, &id, &product_id).await?;
-    Err(ApiError::not_implemented(
-        "provider override push (upsertProduct) not in integrations StoreProvider trait",
-    ))
+    let fields = fields_of(&body)?;
+    Ok(Json(reset_fields(&s, t, &id, &product_id, &fields).await?))
 }
+/// POST overrides/reset-all — every EXTERNAL/CONFLICT field; no
+/// drift = empty results success (Node), else same reset leg.
 pub(crate) async fn overrides_reset_all(
     State(s): State<StoresState>,
     ctx: Ctx,
@@ -292,32 +479,30 @@ pub(crate) async fn overrides_reset_all(
     gate()?;
     let t = tenant(&ctx)?;
     let (sid, pid) = (id.clone(), product_id.clone());
-    let drifted: i64 = with_tenant(&s.db, t, ro(), |conn| {
+    let fields: Vec<String> = with_tenant(&s.db, t, ro(), |conn| {
         Box::pin(async move {
-            let n: i64 = sqlx::query_scalar(
-                r#"SELECT count(*) FROM "ProductStoreFieldState"
+            let rows: Vec<(String,)> = sqlx::query_as(
+                r#"SELECT DISTINCT field FROM "ProductStoreFieldState"
                    WHERE tenant_id=$1::uuid AND "storeId"=$2
                      AND "productId"=$3
-                     AND ownership IN ('EXTERNAL','CONFLICT')"#,
+                     AND ownership IN ('EXTERNAL','CONFLICT')
+                   ORDER BY field"#,
             )
             .bind(t)
             .bind(&sid)
             .bind(&pid)
-            .fetch_one(&mut *conn)
+            .fetch_all(&mut *conn)
             .await
             .map_err(repo::db_err)?;
-            Ok::<_, ApiError>(n)
+            Ok::<_, ApiError>(rows.into_iter().map(|r| r.0).collect())
         })
     })
     .await?;
-    if drifted == 0 {
+    if fields.is_empty() {
         return Ok(Json(json!({"storeId": id, "productId": product_id,
             "mode": "reset", "actor": Value::Null, "results": []})));
     }
-    override_context(&s, t, &id, &product_id).await?;
-    Err(ApiError::not_implemented(
-        "provider override push (upsertProduct) not in integrations StoreProvider trait",
-    ))
+    Ok(Json(reset_fields(&s, t, &id, &product_id, &fields).await?))
 }
 
 #[cfg(test)]

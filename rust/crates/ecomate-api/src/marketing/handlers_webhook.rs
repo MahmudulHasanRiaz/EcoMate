@@ -3,8 +3,9 @@
 //! raw store. Node: marketing-webhooks.controller.ts. Exact
 //! WEBHOOK_*_SETTING key values were behind a GitHub 429 hard
 //! stop — candidate keys below; absent = fail-closed exactly as
-//! Node. Secrets never logged/returned. Sync enqueue after
-//! intake has no queue seam in MarketingState (coverage gap).
+//! Node. Secrets never logged/returned. Wave 25: after intake,
+//! a marketing sync job is enqueued via the shared producer
+//! seam (MarketingState.sync_enqueue) when wired.
 
 use axum::Json;
 use axum::body::Bytes;
@@ -124,8 +125,13 @@ pub async fn webhook_verify(
 }
 
 /// POST /api/marketing/webhooks/meta — HMAC over raw body,
-/// fail-closed 401; 10-min identical-payload dedupe; raw store.
-/// (Sync enqueue: no queue seam — coverage gap, not faked.)
+/// fail-closed 401; 10-min identical-payload dedupe; raw store;
+/// then marketing sync enqueue via seam when wired. Enqueue
+/// failure is logged, intake still 200 (raw payload stored;
+/// scheduled sync-all sweep is the backstop — returning 5xx
+/// would make Meta retry into the dedupe branch). Duplicate
+/// deliveries also enqueue: jobId coalesces per tenant/object
+/// while pending, so a retry after a failed enqueue heals.
 pub async fn webhook_event(
     State(s): State<MarketingState>,
     ctx: Ctx,
@@ -164,6 +170,7 @@ pub async fn webhook_event(
         .unwrap_or("unknown")
         .to_string();
     let fingerprint = payload.clone();
+    let (enqueue_type, enqueue_id) = (object_type.clone(), object_id.clone());
     let result = with_tenant(&s.db, t, rw(), |conn| {
         Box::pin(async move {
             let recent: Vec<(Value,)> = sqlx::query_as(
@@ -199,7 +206,34 @@ pub async fn webhook_event(
     })
     .await;
     match result {
-        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(v) => {
+            if let Some(seam) = s.sync_enqueue.as_ref().filter(|e| e.supports_job_enqueue()) {
+                // Tenant-wide sync-all (processor dispatch is on
+                // payload type; account-level ad_account/page
+                // mapping stays a named gap — no guessed ids).
+                let job_id = format!(
+                    "marketing-webhook:{}:{}:{}",
+                    t,
+                    enqueue_type,
+                    enqueue_id.as_deref().unwrap_or("unknown")
+                );
+                if let Err(error) = seam
+                    .enqueue_job(
+                        t,
+                        "marketing",
+                        "sync-all",
+                        json!({"type": "sync-all", "objectType": enqueue_type,
+                               "objectId": enqueue_id}),
+                        &job_id,
+                    )
+                    .await
+                {
+                    tracing::warn!(tenant = %t, %error,
+                        "marketing webhook sync enqueue failed; raw payload stored, sweep backstop");
+                }
+            }
+            (StatusCode::OK, Json(v)).into_response()
+        }
         Err(e) => e.into_response(),
     }
 }
