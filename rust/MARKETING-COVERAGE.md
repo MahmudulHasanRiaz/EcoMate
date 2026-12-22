@@ -202,3 +202,18 @@ Counts: 96 routes; generic not_yet mounts 16 -> 0; named 501
 2 (above); implemented-or-conditional 94. Parity-ticked: 0.
 
 Gate (wave 23 lane): cargo clippy -j1 -p ecomate-api -- -D warnings exit 0; cargo test -j1 -p ecomate-api marketing exit 0 (12 passed). No push.
+
+## Wave 26 last 2 named 501 (analysis sync + allocations rebuild)
+Implemented in wave26-marketing/rust, not pushed, parity 0.
+- allocations/rebuild: full allocation engine (handlers_allocation.rs)
+  per alloc-repo.ts SQL truth; mode setting, weighted dayRate,
+  HALF_UP 4/2/6dp, upsert + ProductMarketingCost replace.
+- analysis/sync?force: Meta leg full (handlers_sync*.rs +
+  integrations outbound/marketing_sync.rs): campaigns/adsets/ads/
+  insights, consumption FIFO, allocation run wired to engine,
+  sync status marks, console-disabled pause. Google/TikTok =
+  per-account skipped (adapter absent), cipher absent = 501,
+  per-provider micro entitlement seam absent, analytics-cache
+  invalidation seam absent. No live DB/Meta proof.
+- Gates integrated copy: fmt 0, clippy -j1 api+integrations 0,
+  tests api marketing 18 + integrations marketing 7 pass.

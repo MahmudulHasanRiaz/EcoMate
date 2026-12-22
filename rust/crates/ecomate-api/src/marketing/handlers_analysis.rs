@@ -5,8 +5,8 @@
 //! profitability, fundingJournalEntries, intelligence, recalc).
 //! Money sums are exact Decimal (SQL sum as text); only the
 //! Node-pinned ratio and round2 presentation uses f64, exactly
-//! where Node Math.round does. Allocations rebuild and sync
-//! stay honest 501 (allocation engine, sync service legs).
+//! where Node Math.round does. Analysis sync stays honest 501
+//! (sync service leg); allocations rebuild is handlers_allocation.
 use std::collections::{BTreeMap, HashMap};
 
 use axum::Json;

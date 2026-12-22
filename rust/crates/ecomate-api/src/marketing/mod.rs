@@ -5,6 +5,7 @@
 mod dto;
 mod handlers;
 mod handlers_accounts;
+mod handlers_allocation;
 mod handlers_analysis;
 mod handlers_attribution;
 mod handlers_attribution_logic;
@@ -15,6 +16,10 @@ mod handlers_oauth;
 mod handlers_payments;
 mod handlers_provider;
 mod handlers_suggest;
+mod handlers_sync;
+mod handlers_sync_consume;
+mod handlers_sync_entities;
+mod handlers_sync_status;
 mod handlers_webhook;
 mod repo;
 
@@ -24,6 +29,13 @@ use axum::{Json, Router};
 use handlers as h;
 
 pub use handlers::MarketingState;
+/// Allocation engine for the sync lane (wave 26; consumer
+/// lands with analysis/sync, hence the unused-import allow).
+#[allow(unused_imports)]
+pub(crate) use handlers_allocation::{
+    AllocationOutcome, allocate_campaign_date, rebuild_from_insights,
+    run_campaign_spend_allocations,
+};
 
 macro_rules! level_get {
     ($level:literal) => {
@@ -116,7 +128,7 @@ macro_rules! level_auto {
 
 /// Node-identical route table for `marketing` (96 routes).
 /// Implemented legs wired; remaining named 501: analysis sync
-/// + allocations rebuild (see MARKETING-COVERAGE.md wave 23).
+/// (see MARKETING-COVERAGE.md wave 23).
 pub fn routes(state: MarketingState) -> Router {
     Router::new()
         // GET MarketingOAuthController::authorize
@@ -253,7 +265,7 @@ pub fn routes(state: MarketingState) -> Router {
         // POST MarketingAnalysisController::rebuildAllocations
         .route(
             "/api/marketing/analysis/allocations/rebuild",
-            post(handlers_attribution::allocations_rebuild_not_yet),
+            post(handlers_allocation::allocations_rebuild),
         )
         // GET MarketingAnalysisController::campaignPerformance
         .route(
@@ -290,7 +302,7 @@ pub fn routes(state: MarketingState) -> Router {
         // POST MarketingAnalysisController::syncAll
         .route(
             "/api/marketing/analysis/sync",
-            post(handlers_suggest::analysis_sync_not_yet),
+            post(handlers_sync::analysis_sync),
         )
         // POST MarketingController::rebuildAttribution
         .route(

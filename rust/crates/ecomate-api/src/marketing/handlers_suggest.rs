@@ -427,16 +427,6 @@ pub async fn snapshot_rebuild(
     })))
 }
 
-/// POST /api/marketing/analysis/sync — named honest 501: Node
-/// MarketingSyncService (provider campaigns/insights sync +
-/// consumption) evidence blocked by GitHub 429; no queue seam.
-pub async fn analysis_sync_not_yet() -> HandlerResult {
-    Err(ApiError::not_implemented(
-        "not yet ported (wave 23: marketing sync service leg — \
-         provider sync evidence blocked, GitHub 429)",
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

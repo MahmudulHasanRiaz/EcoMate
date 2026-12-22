@@ -7,8 +7,8 @@
 //! marketing-pinned-drizzle.repository.ts (column shapes,
 //! ordersMissingAttribution: kind SALE, oldest first, cap 500,
 //! ad/adSet provider-id lookups). No money in these routes
-//! (confidence is int); allocations/snapshot rebuild are
-//! separate money engines and stay named honest 501 below.
+//! (confidence is int); allocations rebuild is the separate
+//! money engine in handlers_allocation.rs.
 //! Capture and rebuild each run in ONE tenant tx (advisory
 //! xact lock serialises same-token captures / concurrent
 //! rebuilds; Node used separate read/write txs per order).
@@ -540,12 +540,4 @@ pub async fn rebuild(
     })
     .await?;
     Ok(Json(out))
-}
-
-/// Honest named 501: allocation engine (Decimal cost
-/// allocation) is a separate leg, not this engine.
-pub async fn allocations_rebuild_not_yet() -> HandlerResult {
-    Err(ApiError::not_implemented(
-        "not yet ported (wave 23: marketing allocation engine leg — allocation repository evidence blocked, GitHub 429)",
-    ))
 }

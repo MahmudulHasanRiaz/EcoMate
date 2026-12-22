@@ -337,10 +337,8 @@ pub async fn set_default_note(
     with_tenant(&s.db, t, rw(), |conn| {
         Box::pin(async move {
             sqlx::query(
-                r#"INSERT INTO "SystemSetting" (id, tenant_id, key, value,
-                     "createdAt", "updatedAt")
-                   VALUES (gen_random_uuid(),$1::uuid,'default_office_note',
-                     to_jsonb($2::text),now(),now())
+                r#"INSERT INTO "SystemSetting" (tenant_id, key, value, "updatedAt")
+                   VALUES ($1::uuid,'default_office_note', $2, now())
                    ON CONFLICT (tenant_id, key) DO UPDATE SET
                      value=EXCLUDED.value, "updatedAt"=now()"#,
             )

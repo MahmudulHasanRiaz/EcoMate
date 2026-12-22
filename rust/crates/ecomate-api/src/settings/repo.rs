@@ -21,8 +21,8 @@ pub(super) async fn upsert_setting(
     value: &str,
 ) -> Result<(), ApiError> {
     sqlx::query(
-        r#"INSERT INTO "SystemSetting" (id, tenant_id, key, value, "createdAt", "updatedAt")
-           VALUES (gen_random_uuid(), $1::uuid, $2, $3, now(), now())
+        r#"INSERT INTO "SystemSetting" (tenant_id, key, value, "updatedAt")
+           VALUES ($1::uuid, $2, $3, now())
            ON CONFLICT (tenant_id, key) DO UPDATE SET value = $3, "updatedAt" = now()"#,
     )
     .bind(t)

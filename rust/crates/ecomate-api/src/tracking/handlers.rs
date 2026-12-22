@@ -72,8 +72,8 @@ pub async fn source_policy_post(
         .enabled
         .ok_or_else(|| ApiError::bad("enabled must be a boolean value"))?;
     with_tenant(&s.db,t,TxOptions::default(),|conn|Box::pin(async move{
-  sqlx::query(r#"INSERT INTO "SystemSetting" (id,tenant_id,key,value,"createdAt","updatedAt") VALUES ($1,$2::uuid,$3,$4,(now() AT TIME ZONE 'UTC'),(now() AT TIME ZONE 'UTC')) ON CONFLICT (tenant_id,key) DO UPDATE SET value=EXCLUDED.value,"updatedAt"=(now() AT TIME ZONE 'UTC')"#)
-   .bind(Uuid::new_v4().to_string()).bind(t).bind(entry.1).bind(enabled.to_string()).execute(&mut *conn).await.map_err(repo::db_err)?;
+  sqlx::query(r#"INSERT INTO "SystemSetting" (tenant_id,key,value,"updatedAt") VALUES ($1::uuid,$2,$3,(now() AT TIME ZONE 'UTC')) ON CONFLICT (tenant_id,key) DO UPDATE SET value=EXCLUDED.value,"updatedAt"=(now() AT TIME ZONE 'UTC')"#)
+   .bind(t).bind(entry.1).bind(enabled.to_string()).execute(&mut *conn).await.map_err(repo::db_err)?;
   Ok::<_,ApiError>(())})).await?;
     Ok(Json(json!({"success":true})))
 }

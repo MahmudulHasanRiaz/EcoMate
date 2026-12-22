@@ -6,6 +6,7 @@
 pub mod courier_booking;
 mod errors;
 pub mod marketing;
+pub mod marketing_sync;
 pub mod provider;
 mod rules;
 pub mod store;

@@ -422,8 +422,8 @@ pub async fn set_aliases(
     with_tenant(&s.db, t, rw(), |conn| {
         Box::pin(async move {
             sqlx::query(
-                r#"INSERT INTO "SystemSetting" (id, tenant_id, key, value, "createdAt", "updatedAt")
-            VALUES (gen_random_uuid(), $1::uuid, 'marketing_campaign_aliases', $2, now(), now())
+                r#"INSERT INTO "SystemSetting" (tenant_id, key, value, "updatedAt")
+            VALUES ($1::uuid, 'marketing_campaign_aliases', $2, now())
             ON CONFLICT (tenant_id, key) DO UPDATE SET value=$2, "updatedAt"=now()"#,
             )
             .bind(t)
