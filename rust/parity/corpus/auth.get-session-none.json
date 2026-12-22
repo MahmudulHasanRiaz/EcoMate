@@ -1,0 +1,20 @@
+{
+  "compareHeaders": [
+    "content-type"
+  ],
+  "description": "No cookie session response shape",
+  "id": "auth.get-session.none",
+  "module": "auth",
+  "normalize": [
+    "/data/*/id",
+    "/data/*/createdAt",
+    "/data/*/updatedAt"
+  ],
+  "request": {
+    "headers": {
+      "host": "{seed.tenantHost}"
+    },
+    "method": "GET",
+    "path": "/api/better-auth/get-session"
+  }
+}

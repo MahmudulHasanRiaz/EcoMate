@@ -100,3 +100,63 @@ decrypt seam, None = honest 501).
   intake/customer-history refresh/credential-sets write legs;
   stores OAuth/bridge/import/webhook legs.
 - No live provider calls; builders/parsers golden-tested.
+
+## Wave 19a provider legs (Shopify/Woo adapters + courier booking)
+Node evidence fetched main (courier-manager.service/controller,
+courier-settle-guard, address-format, order-recipient; stores
+providers contract/base/shopify/woocommerce/webhook-crypto,
+oauth state/service/controller, stores.service testConnection).
+- Integrations: outbound/store.rs StoreProvider trait +
+  ShopifyStore/WooStore (15s; Woo Basic header system_status/
+  products/orders/findBySku; Shopify client-credentials exchange
+  or oauthAccessToken header, shop.json probe + webhooksOk +
+  apiVersion fallForward, orders.json cursor + buyerIp, GraphQL
+  findBySku + REST fallback, listProducts loud stub per Node);
+  OAuth pure legs (state sign/verify 15m, authorize URLs, install
+  HMAC, 24h timestamp, success/declined HTML, code exchange
+  expiring=1). outbound/courier_booking.rs payload builders
+  (steadfast/pathao/redx/carrybee, caps/sanitize/name/phone/
+  collectable/weight Node rules, RedX area + Carrybee store_id/
+  collectable/quantity guards Node-exact messages), booking calls
+  with Fix-5 retry (5xx/network x3, never 4xx), permanent-error
+  shaping + auth hints, steadfast bulk extended + entry-code
+  sentences, pathao bulk 202-accepted shape, steadfast payments/
+  payment/police-stations/returns/return/create-return.
+  provider.rs: raw_fetch + redact_secrets (Node port).
+- Courier wired +8: dispatch/{courier} ALL couriers (already-
+  dispatched + PENDING-payment gates, Node result array, Order
+  stamp + Dispatch row best-effort), steadfast/bulk, pathao/bulk,
+  steadfast/payments, steadfast/payment/{id},
+  steadfast/police-stations, steadfast/returns,
+  steadfast/return/{id}, steadfast/return (POST).
+- Stores wired +6: test-connection authenticated (adapter probe,
+  override credentials, health row, PENDING->CONNECTED,
+  providerStoreId fill; CUSTOM honest 501), remote-product
+  {exists,externalId?}, oauth shopify authorize/callback,
+  woocommerce authorize/callback/return (persist only via cipher
+  seam; cipher None = 501 before Shopify exchange; Woo non-200
+  revokes keys — consequence named in code).
+- Still 501: courier credential-sets update/delete/make-default/
+  reveal, customer-history refresh, webhook intake (legacy + 4
+  signed), steadfast/reconcile-return (return mapping/stock leg);
+  stores CUSTOM bridge adapter + bridge v1 (5), internal
+  release-identity, availability bulk+job, store-install,
+  import/import-catalog/retry/image-status, overrides
+  keep/reset/reset-all/history/retry, reconcile-orders, reconnect,
+  sku-mappings, webhook replay/ensure/health, sync attempts
+  retry/retry-all, product-history, publish, retention purge,
+  webhook intake (3). Sync enqueue seam unchanged (bin None 501).
+- Gaps/divergences named: single credential row (no channel-
+  assignment/account/set resolution, setId ignored); already-
+  dispatched = any Dispatch row (live-row definition unverified);
+  dispatch log/timeline/name-note persistence absent; pathao bulk
+  accepted Dispatch row status DISPATCHED (Node bulk_accepted
+  courierStatus + notes absent); grapheme caps are char caps;
+  store timeout 15s (Node Woo 30s); no Shopify token cache
+  (fresh exchange = forceRefresh semantics) and no expiring-token
+  refresh/rotated-pair persistence; capabilities object omitted
+  from test-connection; Shopify identity via REST shop.json
+  (Node GraphQL); Shopify app env-only (console config absent);
+  OAuth entitlement/limit + platform binding + webhook ensure
+  absent; Dispatch/Order/Store column shapes verify at golden.
+- No live provider calls; builders/parsers/state golden-tested.

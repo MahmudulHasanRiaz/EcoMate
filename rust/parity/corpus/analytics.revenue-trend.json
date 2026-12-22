@@ -1,0 +1,19 @@
+{
+  "compareHeaders": [
+    "content-type"
+  ],
+  "description": "Revenue trend series exact",
+  "id": "analytics.revenue-trend",
+  "module": "analytics",
+  "normalize": [
+    "/data/*/date"
+  ],
+  "request": {
+    "headers": {
+      "cookie": "{seed.staffCookie}",
+      "host": "{seed.tenantHost}"
+    },
+    "method": "GET",
+    "path": "/api/analytics/revenue-trend"
+  }
+}

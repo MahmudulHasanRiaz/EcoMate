@@ -1,0 +1,21 @@
+{
+  "compareHeaders": [
+    "content-type"
+  ],
+  "description": "Invoice list amounts exact",
+  "id": "billing.invoices.list",
+  "module": "billing",
+  "normalize": [
+    "/data/*/id",
+    "/data/*/createdAt",
+    "/data/*/updatedAt"
+  ],
+  "request": {
+    "headers": {
+      "cookie": "{seed.platformCookie}",
+      "host": "{seed.platformHost}"
+    },
+    "method": "GET",
+    "path": "/api/billing/invoices?perPage=2"
+  }
+}

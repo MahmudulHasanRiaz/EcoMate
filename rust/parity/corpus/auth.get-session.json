@@ -1,0 +1,26 @@
+{
+  "compareHeaders": [
+    "content-type"
+  ],
+  "description": "Session shape; token/timestamps normalized, user/org exact",
+  "id": "auth.get-session.staff",
+  "module": "auth",
+  "normalize": [
+    "/session/id",
+    "/session/token",
+    "/session/createdAt",
+    "/session/updatedAt",
+    "/session/expiresAt",
+    "/user/id",
+    "/user/createdAt",
+    "/user/updatedAt"
+  ],
+  "request": {
+    "headers": {
+      "cookie": "{seed.staffCookie}",
+      "host": "{seed.tenantHost}"
+    },
+    "method": "GET",
+    "path": "/api/better-auth/get-session"
+  }
+}

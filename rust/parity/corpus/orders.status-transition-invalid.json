@@ -1,0 +1,25 @@
+{
+  "compareHeaders": [
+    "content-type"
+  ],
+  "description": "Invalid transition rejected, order unchanged",
+  "id": "orders.status.invalid-transition",
+  "module": "orders",
+  "normalize": [
+    "/data/*/id",
+    "/data/*/createdAt",
+    "/data/*/updatedAt"
+  ],
+  "request": {
+    "body": {
+      "status": "DELIVERED"
+    },
+    "headers": {
+      "cookie": "{seed.staffCookie}",
+      "host": "{seed.tenantHost}"
+    },
+    "method": "PUT",
+    "path": "/api/orders/{seed.orderId}/status"
+  },
+  "write": true
+}

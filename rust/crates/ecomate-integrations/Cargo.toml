@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 ecomate-core = { path = "../ecomate-core" }
+async-trait.workspace = true
 reqwest.workspace = true
 tokio.workspace = true
 tracing.workspace = true

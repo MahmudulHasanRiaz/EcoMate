@@ -1,0 +1,21 @@
+{
+  "compareHeaders": [
+    "content-type"
+  ],
+  "description": "Courier mappings list",
+  "id": "settlement.courier.mappings",
+  "module": "settlement",
+  "normalize": [
+    "/data/*/id",
+    "/data/*/createdAt",
+    "/data/*/updatedAt"
+  ],
+  "request": {
+    "headers": {
+      "cookie": "{seed.staffCookie}",
+      "host": "{seed.tenantHost}"
+    },
+    "method": "GET",
+    "path": "/api/courier-settlement/mappings"
+  }
+}

@@ -89,6 +89,78 @@ pub fn non_json_error(status: u16, body: &str) -> ProviderError {
     ))
 }
 
+/// Node redactSecrets: mask credential-shaped values in free-form
+/// courier/store body text before it reaches an error message/log.
+/// Simplified port (no regex crate): `key: token` / `key=token` /
+/// `"key": "token"` assignments. Field names + validation prose
+/// stay intact (separator must contain `:` or `=`).
+pub fn redact_secrets(text: &str) -> String {
+    let mut out = text.to_string();
+    for _ in 0..32 {
+        let next = redact_once(&out);
+        if next == out {
+            break;
+        }
+        out = next;
+    }
+    out
+}
+fn redact_once(text: &str) -> String {
+    const KEYS: [&str; 12] = [
+        "api_key",
+        "api-key",
+        "secret_key",
+        "secret-key",
+        "client_secret",
+        "client-secret",
+        "access_token",
+        "refresh_token",
+        "password",
+        "passwd",
+        "authorization",
+        "webhook_secret",
+    ];
+    let lower = text.to_lowercase();
+    for key in KEYS {
+        let mut from = 0;
+        while let Some(rel) = lower[from..].find(key) {
+            let after = from + rel + key.len();
+            let rest = &text[after..];
+            let sep_len = rest
+                .char_indices()
+                .take_while(|(_, c)| matches!(c, ' ' | '"' | '\'' | ':' | '=' | '-'))
+                .map(|(i, c)| i + c.len_utf8())
+                .last()
+                .unwrap_or(0);
+            let sep = &rest[..sep_len];
+            if !(sep.contains(':') || sep.contains('=')) {
+                from = after;
+                continue;
+            }
+            let val_start = after + sep_len;
+            let val = &text[val_start..];
+            let bearer = usize::from(val.to_lowercase().starts_with("bearer ")) * 7;
+            let tok_len = val[bearer..]
+                .char_indices()
+                .take_while(|(_, c)| !matches!(c, ' ' | ',' | ';' | '&' | '}' | '"' | '\''))
+                .map(|(i, c)| i + c.len_utf8())
+                .last()
+                .unwrap_or(0);
+            if tok_len == 0 || &val[bearer..bearer + tok_len] == "[REDACTED]" {
+                from = after;
+                continue;
+            }
+            let mut out = text.to_string();
+            out.replace_range(
+                val_start + bearer..val_start + bearer + tok_len,
+                "[REDACTED]",
+            );
+            return out;
+        }
+    }
+    text.to_string()
+}
+
 /// Geo list shaping: Node inner.data || data, id/name fallbacks.
 pub fn shape_geo(parsed: &Value, kind: &str) -> Vec<Value> {
     let inner = parsed.get("data");
@@ -159,13 +231,15 @@ impl ProviderHttp {
             .unwrap_or_default();
         Self { client }
     }
-    async fn json_fetch(
+    /// Raw fetch: (status, body text); transport error only. Booking
+    /// legs shape Node-exact errors + retry discipline from this.
+    pub(crate) async fn raw_fetch(
         &self,
         method: reqwest::Method,
         url: String,
         headers: &[(&str, String)],
         body: Option<Value>,
-    ) -> PResult {
+    ) -> Result<(u16, String), ProviderError> {
         let mut req = self.client.request(method, &url);
         for (k, v) in headers {
             req = req.header(*k, v);
@@ -179,12 +253,22 @@ impl ProviderHttp {
             .map_err(|e| bad(format!("courier API request failed: {}", e.without_url())))?;
         let status = res.status().as_u16();
         let text = res.text().await.unwrap_or_default();
+        Ok((status, text))
+    }
+    async fn json_fetch(
+        &self,
+        method: reqwest::Method,
+        url: String,
+        headers: &[(&str, String)],
+        body: Option<Value>,
+    ) -> PResult {
+        let (status, text) = self.raw_fetch(method, url, headers, body).await?;
         if !(200..300).contains(&status) {
             return Err(http_error(status, &text));
         }
         serde_json::from_str(&text).map_err(|_| non_json_error(status, &text))
     }
-    fn carrybee_headers(
+    pub(crate) fn carrybee_headers(
         &self,
         c: &Credentials,
     ) -> Result<Vec<(&'static str, String)>, ProviderError> {
@@ -203,7 +287,7 @@ impl ProviderHttp {
             ),
         ])
     }
-    async fn pathao_token(&self, c: &Credentials) -> Result<String, ProviderError> {
+    pub(crate) async fn pathao_token(&self, c: &Credentials) -> Result<String, ProviderError> {
         let (Some(id), Some(secret), Some(user), Some(pass)) = (
             c.get("clientId"),
             c.get("clientSecret"),
@@ -581,5 +665,13 @@ mod tests {
         c.fields.insert("apiKey".into(), "sekret".into());
         assert!(!format!("{c:?}").contains("sekret"));
         assert_eq!(urlenc("a/b c"), "a%2Fb%20c");
+        assert_eq!(
+            redact_secrets(r#"{"api_key": "sekret", "message": "password must be 8 chars"}"#),
+            r#"{"api_key": "[REDACTED]", "message": "password must be 8 chars"}"#
+        );
+        assert_eq!(
+            redact_secrets("Authorization: Bearer abc123 end"),
+            "Authorization: Bearer [REDACTED] end"
+        );
     }
 }

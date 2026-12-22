@@ -1,0 +1,20 @@
+{
+  "compareHeaders": [
+    "content-type"
+  ],
+  "description": "Public tracking unknown reference error shape",
+  "id": "orders.public-track.unknown",
+  "module": "orders",
+  "normalize": [
+    "/data/*/id",
+    "/data/*/createdAt",
+    "/data/*/updatedAt"
+  ],
+  "request": {
+    "headers": {
+      "host": "{seed.tenantHost}"
+    },
+    "method": "GET",
+    "path": "/api/orders/public/PARITY-UNKNOWN-REF"
+  }
+}

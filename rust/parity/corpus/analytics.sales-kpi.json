@@ -1,0 +1,19 @@
+{
+  "compareHeaders": [
+    "content-type"
+  ],
+  "description": "Sales KPI money exact",
+  "id": "analytics.sales-kpi",
+  "module": "analytics",
+  "normalize": [
+    "/updatedAt"
+  ],
+  "request": {
+    "headers": {
+      "cookie": "{seed.staffCookie}",
+      "host": "{seed.tenantHost}"
+    },
+    "method": "GET",
+    "path": "/api/analytics/sales-kpi"
+  }
+}

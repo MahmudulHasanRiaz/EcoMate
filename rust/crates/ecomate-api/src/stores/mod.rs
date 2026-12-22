@@ -5,6 +5,7 @@
 
 mod dto;
 mod handlers;
+mod handlers_oauth;
 mod handlers_provider;
 mod handlers_sync;
 mod repo;
@@ -15,6 +16,7 @@ use axum::{
 };
 use handlers as h;
 use handlers::not_yet;
+use handlers_oauth as ho;
 use handlers_provider as hp;
 use handlers_sync as hs;
 
@@ -88,7 +90,7 @@ pub fn routes(state: StoresState) -> Router {
         )
         .route("/api/stores/{id}/reconcile-orders", post(not_yet))
         .route("/api/stores/{id}/reconnect", post(not_yet))
-        .route("/api/stores/{id}/remote-product", get(not_yet))
+        .route("/api/stores/{id}/remote-product", get(hp::remote_product))
         .route("/api/stores/{id}/sku-mappings", post(not_yet))
         .route("/api/stores/{id}/sync", post(hp::sync_store))
         .route("/api/stores/{id}/sync-product", post(hp::sync_product))
@@ -111,11 +113,23 @@ pub fn routes(state: StoresState) -> Router {
         )
         .route("/api/stores/{id}/webhooks/ensure", post(not_yet))
         .route("/api/stores/{id}/webhooks/health", get(not_yet))
-        .route("/api/stores/oauth/shopify/authorize", get(not_yet))
-        .route("/api/stores/oauth/shopify/callback", get(not_yet))
-        .route("/api/stores/oauth/woocommerce/authorize", get(not_yet))
-        .route("/api/stores/oauth/woocommerce/callback", post(not_yet))
-        .route("/api/stores/oauth/woocommerce/return", get(not_yet))
+        .route(
+            "/api/stores/oauth/shopify/authorize",
+            get(ho::shopify_authorize),
+        )
+        .route(
+            "/api/stores/oauth/shopify/callback",
+            get(ho::shopify_callback),
+        )
+        .route(
+            "/api/stores/oauth/woocommerce/authorize",
+            get(ho::woo_authorize),
+        )
+        .route(
+            "/api/stores/oauth/woocommerce/callback",
+            post(ho::woo_callback),
+        )
+        .route("/api/stores/oauth/woocommerce/return", get(ho::woo_return))
         .route("/api/stores/sync-all", post(hp::sync_all))
         .route("/api/sync/attempts", get(hs::sync_attempts))
         .route("/api/sync/attempts/{id}/ignore", post(hs::ignore_attempt))

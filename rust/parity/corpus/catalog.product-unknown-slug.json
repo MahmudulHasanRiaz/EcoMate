@@ -1,0 +1,23 @@
+{
+  "compareHeaders": [
+    "content-type"
+  ],
+  "description": "Unknown product error shape",
+  "expect": {
+    "status": 404
+  },
+  "id": "catalog.product.unknown-slug",
+  "module": "catalog",
+  "normalize": [
+    "/data/*/id",
+    "/data/*/createdAt",
+    "/data/*/updatedAt"
+  ],
+  "request": {
+    "headers": {
+      "host": "{seed.tenantHost}"
+    },
+    "method": "GET",
+    "path": "/api/products/parity-unknown-slug-xyz"
+  }
+}

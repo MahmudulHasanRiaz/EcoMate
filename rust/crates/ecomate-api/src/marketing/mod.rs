@@ -5,7 +5,9 @@
 mod dto;
 mod handlers;
 mod handlers_accounts;
+mod handlers_analysis;
 mod handlers_entities;
+mod handlers_oauth;
 mod handlers_provider;
 mod repo;
 
@@ -56,11 +58,24 @@ macro_rules! level_single {
     };
 }
 macro_rules! status_action {
-    ($status:literal) => {
+    ($level:literal, $status:literal) => {
         |State(s): State<MarketingState>,
          ctx: Option<Extension<crate::tenant_middleware::TenantContext>>,
+         actor: Option<Extension<crate::inbox::InboxActor>>,
          Path(id): Path<String>| async move {
-            handlers_provider::entity_status(State(s), ctx, Path(id), $status).await
+            handlers_provider::entity_status(State(s), ctx, actor, Path(id), $level, $status).await
+        }
+    };
+}
+macro_rules! status_body {
+    ($level:literal) => {
+        |State(s): State<MarketingState>,
+         ctx: Option<Extension<crate::tenant_middleware::TenantContext>>,
+         actor: Option<Extension<crate::inbox::InboxActor>>,
+         Path(id): Path<String>,
+         Json(dto): Json<handlers_oauth::StatusBody>| async move {
+            handlers_oauth::entity_status_body(State(s), ctx, actor, Path(id), $level, Json(dto))
+                .await
         }
     };
 }
@@ -81,25 +96,28 @@ pub fn routes(state: MarketingState) -> Router {
         // GET MarketingOAuthController::authorize
         .route(
             "/api/marketing-attribution/oauth/{p1}/authorize",
-            get(not_yet),
+            get(handlers_oauth::authorize),
         )
         // GET MarketingOAuthController::callback
         .route(
             "/api/marketing-attribution/oauth/{p1}/callback",
-            get(not_yet),
+            get(handlers_oauth::callback),
         )
         // POST MarketingOAuthController::selectAdAccounts
         .route(
             "/api/marketing-attribution/oauth/connections/{p1}/ad-accounts/select",
-            post(not_yet),
+            post(handlers_oauth::select),
         )
         // GET MarketingOAuthController::availableAdAccounts
         .route(
             "/api/marketing-attribution/oauth/connections/{p1}/available-ad-accounts",
-            get(not_yet),
+            get(handlers_oauth::available),
         )
         // GET MarketingOAuthController::providers
-        .route("/api/marketing-attribution/oauth/providers", get(not_yet))
+        .route(
+            "/api/marketing-attribution/oauth/providers",
+            get(handlers_oauth::providers),
+        )
         // GET MarketingController::listAdAccounts; POST MarketingController::addAdAccount
         .route(
             "/api/marketing/ad-accounts",
@@ -128,11 +146,14 @@ pub fn routes(state: MarketingState) -> Router {
             post(handlers_provider::refresh_ad_account),
         )
         // POST MarketingController::discoverAdAccounts
-        .route("/api/marketing/ad-accounts/discover", post(not_yet))
+        .route(
+            "/api/marketing/ad-accounts/discover",
+            post(handlers_oauth::discover),
+        )
         // POST MarketingEntitiesController::adSetPause
         .route(
             "/api/marketing/ad-sets/{p1}/pause",
-            post(status_action!("PAUSED")),
+            post(status_action!("adset", "PAUSED")),
         )
         // PUT MarketingEntitiesController::setAdSetProduct
         .route(
@@ -162,14 +183,17 @@ pub fn routes(state: MarketingState) -> Router {
         // POST MarketingEntitiesController::adSetResume
         .route(
             "/api/marketing/ad-sets/{p1}/resume",
-            post(status_action!("ACTIVE")),
+            post(status_action!("adset", "ACTIVE")),
         )
         // POST MarketingEntitiesController::adSetStatus
-        .route("/api/marketing/ad-sets/{p1}/status", post(not_yet))
+        .route(
+            "/api/marketing/ad-sets/{p1}/status",
+            post(status_body!("adset")),
+        )
         // POST MarketingEntitiesController::adPause
         .route(
             "/api/marketing/ads/{p1}/pause",
-            post(status_action!("PAUSED")),
+            post(status_action!("ad", "PAUSED")),
         )
         // PUT MarketingEntitiesController::setAdProduct
         .route("/api/marketing/ads/{p1}/product", put(level_single!("ad")))
@@ -193,31 +217,43 @@ pub fn routes(state: MarketingState) -> Router {
         // POST MarketingEntitiesController::adResume
         .route(
             "/api/marketing/ads/{p1}/resume",
-            post(status_action!("ACTIVE")),
+            post(status_action!("ad", "ACTIVE")),
         )
         // POST MarketingEntitiesController::adStatus
-        .route("/api/marketing/ads/{p1}/status", post(not_yet))
+        .route("/api/marketing/ads/{p1}/status", post(status_body!("ad")))
         // POST MarketingAnalysisController::rebuildAllocations
         .route("/api/marketing/analysis/allocations/rebuild", post(not_yet))
         // GET MarketingAnalysisController::campaignPerformance
         .route(
             "/api/marketing/analysis/campaigns/{p1}/performance",
-            get(not_yet),
+            get(handlers_analysis::campaign_performance),
         )
         // GET MarketingAnalysisController::fundingPnL
-        .route("/api/marketing/analysis/funding-pnl", get(not_yet))
+        .route(
+            "/api/marketing/analysis/funding-pnl",
+            get(handlers_analysis::funding_pnl),
+        )
         // GET MarketingAnalysisController::intelligence
-        .route("/api/marketing/analysis/intelligence", get(not_yet))
+        .route(
+            "/api/marketing/analysis/intelligence",
+            get(handlers_analysis::intelligence),
+        )
         // GET MarketingAnalysisController::kpis
-        .route("/api/marketing/analysis/kpis", get(not_yet))
+        .route("/api/marketing/analysis/kpis", get(handlers_analysis::kpis))
         // GET MarketingAnalysisController::overview
-        .route("/api/marketing/analysis/overview", get(not_yet))
+        .route(
+            "/api/marketing/analysis/overview",
+            get(handlers_analysis::overview),
+        )
         // GET MarketingAnalysisController::profitability
-        .route("/api/marketing/analysis/profitability", get(not_yet))
+        .route(
+            "/api/marketing/analysis/profitability",
+            get(handlers_analysis::profitability),
+        )
         // POST MarketingAnalysisController::recalculate
         .route(
             "/api/marketing/analysis/summaries/recalculate",
-            post(not_yet),
+            post(handlers_analysis::recalculate),
         )
         // POST MarketingAnalysisController::syncAll
         .route("/api/marketing/analysis/sync", post(not_yet))
@@ -245,7 +281,7 @@ pub fn routes(state: MarketingState) -> Router {
         // POST MarketingController::pauseCampaign
         .route(
             "/api/marketing/campaigns/{p1}/pause",
-            post(status_action!("PAUSED")),
+            post(status_action!("campaign", "PAUSED")),
         )
         // PUT MarketingEntitiesController::setCampaignProduct
         .route(
@@ -275,16 +311,19 @@ pub fn routes(state: MarketingState) -> Router {
         // POST MarketingController::resumeCampaign
         .route(
             "/api/marketing/campaigns/{p1}/resume",
-            post(status_action!("ACTIVE")),
+            post(status_action!("campaign", "ACTIVE")),
         )
         // POST MarketingEntitiesController::campaignStatus
-        .route("/api/marketing/campaigns/{p1}/status", post(not_yet))
+        .route(
+            "/api/marketing/campaigns/{p1}/status",
+            post(status_body!("campaign")),
+        )
         // POST MarketingCaptureController::capture
         .route("/api/marketing/capture", post(not_yet))
         // GET MarketingController::listConnections; POST MarketingController::createConnection
         .route(
             "/api/marketing/connections",
-            get(h::list_connections).post(not_yet),
+            get(h::list_connections).post(handlers_oauth::create_connection),
         )
         // DELETE MarketingController::removeConnection; GET MarketingController::getConnection; PUT MarketingController::updateConnection
         .route(
@@ -299,15 +338,24 @@ pub fn routes(state: MarketingState) -> Router {
             post(h::disconnect_connection),
         )
         // POST MarketingController::refreshConnection
-        .route("/api/marketing/connections/{p1}/refresh", post(not_yet))
+        .route(
+            "/api/marketing/connections/{p1}/refresh",
+            post(handlers_oauth::refresh_connection),
+        )
         // POST MarketingOAuthAdminController::start
-        .route("/api/marketing/connections/oauth/{p1}/start", post(not_yet))
+        .route(
+            "/api/marketing/connections/oauth/{p1}/start",
+            post(handlers_oauth::start),
+        )
         // POST MarketingOAuthAdminController::complete
-        .route("/api/marketing/connections/oauth/complete", post(not_yet))
+        .route(
+            "/api/marketing/connections/oauth/complete",
+            post(handlers_oauth::complete),
+        )
         // GET MarketingOAuthAdminController::pending
         .route(
             "/api/marketing/connections/oauth/pending/{p1}",
-            get(not_yet),
+            get(handlers_oauth::pending),
         )
         // GET MarketingFundingController::listFunding; POST MarketingFundingController::addFunding
         .route("/api/marketing/funding", get(h::list_funding).post(not_yet))
@@ -335,21 +383,30 @@ pub fn routes(state: MarketingState) -> Router {
         // GET MarketingController::listInsights
         .route("/api/marketing/insights", get(h::list_insights))
         // GET MarketingOAuthController::authorize
-        .route("/api/marketing/oauth/{p1}/authorize", get(not_yet))
+        .route(
+            "/api/marketing/oauth/{p1}/authorize",
+            get(handlers_oauth::authorize),
+        )
         // GET MarketingOAuthController::callback
-        .route("/api/marketing/oauth/{p1}/callback", get(not_yet))
+        .route(
+            "/api/marketing/oauth/{p1}/callback",
+            get(handlers_oauth::callback),
+        )
         // POST MarketingOAuthController::selectAdAccounts
         .route(
             "/api/marketing/oauth/connections/{p1}/ad-accounts/select",
-            post(not_yet),
+            post(handlers_oauth::select),
         )
         // GET MarketingOAuthController::availableAdAccounts
         .route(
             "/api/marketing/oauth/connections/{p1}/available-ad-accounts",
-            get(not_yet),
+            get(handlers_oauth::available),
         )
         // GET MarketingOAuthController::providers
-        .route("/api/marketing/oauth/providers", get(not_yet))
+        .route(
+            "/api/marketing/oauth/providers",
+            get(handlers_oauth::providers),
+        )
         // GET MarketingPaymentController::list; POST MarketingPaymentController::create
         .route(
             "/api/marketing/payments",

@@ -1,0 +1,21 @@
+{
+  "compareHeaders": [
+    "content-type"
+  ],
+  "description": "Settlement exceptions list",
+  "id": "settlement.courier.exceptions",
+  "module": "settlement",
+  "normalize": [
+    "/data/*/id",
+    "/data/*/createdAt",
+    "/data/*/updatedAt"
+  ],
+  "request": {
+    "headers": {
+      "cookie": "{seed.staffCookie}",
+      "host": "{seed.tenantHost}"
+    },
+    "method": "GET",
+    "path": "/api/courier-settlement/exceptions"
+  }
+}

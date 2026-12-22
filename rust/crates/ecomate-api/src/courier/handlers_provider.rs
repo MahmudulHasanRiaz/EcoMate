@@ -1,4 +1,4 @@
-//! Provider legs (wave 14): geo/balance/track/cancel/booking via
+//! Provider legs (wave 14+19a): geo/balance/track/cancel/booking/bulk via
 //! ecomate-integrations ProviderHttp. Credentials: column > legacy
 //! JSON (Node getCreds); encrypted blob only via cipher seam.
 //! Provider None = honest 501. Secrets never logged/returned.
@@ -13,7 +13,7 @@ use ecomate_integrations::outbound::provider::{Credentials, ProviderError};
 use serde_json::{Value, json};
 
 use super::dto::{ApiError, HandlerResult};
-use super::handlers::{CourierState, ro, tenant};
+use super::handlers::{CourierState, ro, rw, tenant};
 use super::repo;
 use crate::tenant_middleware::TenantContext;
 
@@ -56,7 +56,7 @@ async fn creds(s: &CourierState, t: uuid::Uuid, courier: &str) -> Result<Credent
     let mut fields = HashMap::new();
     for f in repo::SECRET_FIELDS
         .iter()
-        .chain(["mode", "clientContext"].iter())
+        .chain(["mode", "clientContext", "pickupStoreId", "pickup_store_id"].iter())
     {
         let col = row.get(f).and_then(Value::as_str).unwrap_or("");
         let leg = legacy.get(f).and_then(Value::as_str).unwrap_or("");
@@ -252,48 +252,154 @@ pub async fn pathao_info(
     ))
 }
 
-/// Steadfast booking payload from order row (Node fields; sanitize
-/// caps invoice/name/phone/address). Pure — golden-tested.
-pub fn steadfast_payload(order: &Value) -> Value {
-    let addr = order
-        .get("shippingAddress")
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-    let s = |v: Option<&Value>, cap: usize| -> String {
-        v.and_then(Value::as_str)
-            .unwrap_or("")
-            .chars()
-            .filter(|c| !"{};<$>".contains(*c))
-            .take(cap)
-            .collect()
-    };
-    let name = addr
-        .get("name")
-        .or_else(|| order.get("customerName"))
-        .cloned()
-        .unwrap_or(Value::Null);
-    let phone = addr
-        .get("phone")
-        .or_else(|| order.get("customerPhone"))
-        .cloned()
-        .unwrap_or(Value::Null);
-    let address = addr
-        .get("address")
-        .or_else(|| addr.get("fullAddress"))
-        .cloned()
-        .unwrap_or(json!("Dhaka"));
-    json!({
-        "invoice": s(order.get("displayId"), 100),
-        "recipient_name": s(Some(&name), 100),
-        "recipient_phone": s(Some(&phone), 40),
-        "recipient_address": s(Some(&address), 490),
-        "cod_amount": order.get("total").cloned().unwrap_or(json!(0)),
-        "delivery_type": if addr.get("deliveryType").and_then(Value::as_str) == Some("hub") { 1 } else { 0 },
+/// Load orders enriched for booking (items+product name/weight,
+/// payments) in request order; missing ids dropped (Node findMany).
+async fn load_orders(
+    s: &CourierState,
+    t: uuid::Uuid,
+    ids: &[String],
+) -> Result<Vec<Value>, ApiError> {
+    let ids = ids.to_vec();
+    let ids_q = ids.clone();
+    let rows = with_tenant(&s.db, t, ro(), |conn| {
+        Box::pin(async move {
+            let rows: Vec<(Value,)> = sqlx::query_as(
+                r#"SELECT row_to_json(o) || jsonb_build_object(
+                     'items', COALESCE((SELECT jsonb_agg(jsonb_build_object(
+                        'manualName', oi."manualName", 'quantity', oi.quantity,
+                        'price', oi.price::text,
+                        'product', CASE WHEN pr.id IS NULL THEN NULL ELSE
+                          jsonb_build_object('name', pr.name,
+                            'weightGram', pr."weightGram") END)
+                        ORDER BY oi."createdAt")
+                       FROM "OrderItem" oi
+                       LEFT JOIN "Product" pr
+                         ON pr.tenant_id=$1::uuid AND pr.id=oi."productId"
+                       WHERE oi.tenant_id=$1::uuid AND oi."orderId"=o.id),
+                       '[]'::jsonb),
+                     'payments', COALESCE((SELECT jsonb_agg(jsonb_build_object(
+                        'status', pay.status::text, 'amount', pay.amount::text))
+                       FROM "Payment" pay
+                       WHERE pay.tenant_id=$1::uuid AND pay."orderId"=o.id),
+                       '[]'::jsonb))
+                   FROM "Order" o
+                   WHERE o.tenant_id=$1::uuid AND o.id::text = ANY($2::text[])
+                     AND o."trashedAt" IS NULL"#,
+            )
+            .bind(t)
+            .bind(&ids_q)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            Ok::<_, ApiError>(rows.into_iter().map(|r| r.0).collect::<Vec<_>>())
+        })
     })
+    .await?;
+    let mut ordered = Vec::new();
+    for id in ids {
+        if let Some(o) = rows
+            .iter()
+            .find(|o| o.get("id").and_then(Value::as_str) == Some(id.as_str()))
+        {
+            ordered.push(o.clone());
+        }
+    }
+    Ok(ordered)
 }
 
-/// POST dispatch/{courier} booking leg: steadfast real; other
-/// couriers honest 501 (payload builders not yet ported).
+/// Best-effort booking persistence (Node: DB failure after a real
+/// booking logs, never un-books). Order stamp + Dispatch row +
+/// dispatch log; column shapes verify at golden.
+async fn persist_booking(
+    s: &CourierState,
+    t: uuid::Uuid,
+    courier: &str,
+    order: &Value,
+    booked: &Value,
+) {
+    let order_id = order
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let Ok(order_uuid) = order_id.parse::<uuid::Uuid>() else {
+        return;
+    };
+    let consignment = booked
+        .get("consignmentId")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let tracking = booked
+        .get("trackingCode")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let tracking_url = booked
+        .get("trackingUrl")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let amount = ecomate_integrations::outbound::courier_booking::collectable(order);
+    let courier = courier.to_string();
+    let result = with_tenant(&s.db, t, rw(), |conn| {
+        Box::pin(async move {
+            sqlx::query(
+                r#"UPDATE "Order" SET "courierService"=$3,
+                     "courierConsignmentId"=COALESCE(NULLIF($4,''),"courierConsignmentId"),
+                     "courierTrackingCode"=COALESCE(NULLIF($5,''),"courierTrackingCode")
+                   WHERE tenant_id=$1::uuid AND id=$2"#,
+            )
+            .bind(t)
+            .bind(order_uuid)
+            .bind(&courier)
+            .bind(&consignment)
+            .bind(&tracking)
+            .execute(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            sqlx::query(
+                r#"INSERT INTO "Dispatch" (id, tenant_id, "orderId", courier,
+                     "consignmentId", "trackingCode", "trackingUrl", status,
+                     "courierAmount", "createdAt", "updatedAt")
+                   VALUES (gen_random_uuid(),$1::uuid,$2,$3,NULLIF($4,''),
+                     NULLIF($5,''),NULLIF($6,''),'DISPATCHED',$7::numeric,now(),now())"#,
+            )
+            .bind(t)
+            .bind(order_uuid)
+            .bind(&courier)
+            .bind(&consignment)
+            .bind(&tracking)
+            .bind(&tracking_url)
+            .bind(amount.to_string())
+            .execute(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            Ok::<_, ApiError>(())
+        })
+    })
+    .await;
+    if let Err(e) = result {
+        tracing::error!(error = ?e.0, "booking persisted failed after provider success");
+    }
+}
+
+fn booking_err_value(
+    id: &str,
+    e: &ecomate_integrations::outbound::courier_booking::BookingError,
+) -> Value {
+    let mut out = json!({"id": id, "ok": false, "message": e.message,
+        "courier": e.courier, "status": e.status});
+    if let Some(errors) = &e.errors {
+        out["errors"] = errors.clone();
+    }
+    out
+}
+
+/// POST dispatch/{courier} — Node dispatch(): already-dispatched +
+/// pending-payment gates per order, then provider booking. Result
+/// array Node-shaped. Account/set resolution = credential row
+/// (channel assignment gap named in coverage doc).
 pub async fn dispatch_book(
     State(s): State<CourierState>,
     ctx: Ctx,
@@ -305,53 +411,229 @@ pub async fn dispatch_book(
     if ids.is_empty() {
         return Err(ApiError::bad("orderIds is required"));
     }
-    if courier != "steadfast" {
-        return Err(ApiError::not_implemented(
-            "courier booking payload leg not yet ported for this courier",
-        ));
-    }
     let p = need_provider(&s)?;
     let t = tenant(&ctx)?;
-    let c = creds(&s, t, "steadfast").await?;
-    let mut results = Vec::new();
-    for id in &ids {
-        let id2 = id.clone();
-        let order = with_tenant(&s.db, t, ro(), |conn| {
-            Box::pin(async move {
-                let row: Option<(Value,)> = sqlx::query_as(
-                    r#"SELECT row_to_json(o) FROM "Order" o
-                       WHERE o.tenant_id=$1::uuid AND o.id::text=$2 LIMIT 1"#,
-                )
-                .bind(t)
-                .bind(&id2)
-                .fetch_optional(&mut *conn)
-                .await
-                .map_err(repo::db_err)?;
-                Ok::<_, ApiError>(row.map(|r| r.0))
-            })
-        })
-        .await?
-        .ok_or_else(|| ApiError::not_found(format!("Order {id} not found")))?;
-        let booked = p
-            .steadfast_book(&c, steadfast_payload(&order))
+    let orders = load_orders(&s, t, &ids).await?;
+    // Already-dispatched set (any Dispatch row for courier+order).
+    let order_ids: Vec<String> = orders
+        .iter()
+        .filter_map(|o| o.get("id").and_then(Value::as_str).map(str::to_string))
+        .collect();
+    let courier2 = courier.clone();
+    let dispatched: Vec<String> = with_tenant(&s.db, t, ro(), |conn| {
+        Box::pin(async move {
+            let rows: Vec<(String,)> = sqlx::query_as(
+                r#"SELECT DISTINCT "orderId"::text FROM "Dispatch"
+                   WHERE tenant_id=$1::uuid AND courier=$2
+                     AND "orderId"::text = ANY($3::text[])"#,
+            )
+            .bind(t)
+            .bind(&courier2)
+            .bind(&order_ids)
+            .fetch_all(&mut *conn)
             .await
-            .map_err(perr)?;
-        results.push(json!({"orderId": id, "ok": true, "consignment": booked}));
+            .map_err(repo::db_err)?;
+            Ok::<_, ApiError>(rows.into_iter().map(|r| r.0).collect::<Vec<_>>())
+        })
+    })
+    .await?;
+    let c = creds(&s, t, &courier).await?;
+    let mut results = Vec::new();
+    for order in &orders {
+        let id = order.get("id").and_then(Value::as_str).unwrap_or_default();
+        if dispatched.iter().any(|d| d == id) {
+            results.push(json!({"id": id, "ok": false, "message": "Already dispatched"}));
+            continue;
+        }
+        let pending = order
+            .get("payments")
+            .and_then(Value::as_array)
+            .is_some_and(|ps| {
+                ps.iter()
+                    .any(|p| p.get("status").and_then(Value::as_str) == Some("PENDING"))
+            });
+        if pending {
+            results.push(json!({"id": id, "ok": false,
+                "message": "Cannot dispatch: order has payment(s) awaiting verification — verify or reject them first"}));
+            continue;
+        }
+        match p.book(&courier, &c, order).await {
+            Ok(booked) => {
+                persist_booking(&s, t, &courier, order, &booked).await;
+                let mut out = json!({"id": id, "ok": true});
+                if let (Some(o), Some(b)) = (out.as_object_mut(), booked.as_object()) {
+                    for (k, v) in b {
+                        o.insert(k.clone(), v.clone());
+                    }
+                }
+                results.push(out);
+            }
+            Err(e) => results.push(booking_err_value(id, &e)),
+        }
     }
-    Ok(Json(json!({"results": results})))
+    Ok(Json(Value::Array(results)))
 }
 
-#[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests {
-    use super::*;
-    #[test]
-    fn payload_caps_and_strips() {
-        let o = json!({"displayId": "INV{1}", "total": 810.45,
-            "shippingAddress": {"name": "A;B", "phone": "017", "address": "Dhaka"}});
-        let p = steadfast_payload(&o);
-        assert_eq!(p["invoice"], "INV1");
-        assert_eq!(p["recipient_name"], "AB");
-        assert_eq!(p["cod_amount"], 810.45);
+/// POST steadfast/bulk {orderIds} → Node {success, failed}.
+pub async fn steadfast_bulk(
+    State(s): State<CourierState>,
+    ctx: Ctx,
+    body: Option<Json<Value>>,
+) -> HandlerResult {
+    let ids = order_ids(&body);
+    let p = need_provider(&s)?;
+    let t = tenant(&ctx)?;
+    let orders = load_orders(&s, t, &ids).await?;
+    let c = creds(&s, t, "steadfast").await?;
+    let out = p
+        .steadfast_bulk(&c, &orders)
+        .await
+        .map_err(|e| ApiError::bad(e.message))?;
+    if let Some(success) = out.get("success").and_then(Value::as_array) {
+        for entry in success {
+            let invoice = entry
+                .get("orderId")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if let Some(order) = orders
+                .iter()
+                .find(|o| o.get("displayId").and_then(Value::as_str) == Some(invoice))
+            {
+                persist_booking(&s, t, "steadfast", order, entry).await;
+            }
+        }
     }
+    Ok(Json(out))
+}
+
+/// POST pathao/bulk {orderIds} → Node accepted/async shape.
+pub async fn pathao_bulk(
+    State(s): State<CourierState>,
+    ctx: Ctx,
+    body: Option<Json<Value>>,
+) -> HandlerResult {
+    let ids = order_ids(&body);
+    let p = need_provider(&s)?;
+    let t = tenant(&ctx)?;
+    let orders = load_orders(&s, t, &ids).await?;
+    let c = creds(&s, t, "pathao").await?;
+    let out = p
+        .pathao_bulk(&c, &orders)
+        .await
+        .map_err(|e| ApiError::bad(e.message))?;
+    // Accepted rows: stamp courierService only (consignment lands via
+    // webhook; Dispatch accepted-row persistence gap named).
+    for order in &orders {
+        persist_booking(&s, t, "pathao", order, &json!({})).await;
+    }
+    Ok(Json(out))
+}
+
+fn order_ids(body: &Option<Json<Value>>) -> Vec<String> {
+    body.as_ref()
+        .and_then(|Json(v)| v.get("orderIds").and_then(Value::as_array).cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect()
+}
+fn page_all(q: &HashMap<String, String>) -> (Option<i64>, Option<bool>) {
+    (
+        q.get("page").and_then(|v| v.parse().ok()),
+        if q.get("all").map(String::as_str) == Some("false") {
+            Some(false)
+        } else {
+            None
+        },
+    )
+}
+
+/// GET steadfast/payments?page=&all=
+pub async fn steadfast_payments(
+    State(s): State<CourierState>,
+    ctx: Ctx,
+    Query(q): Query<HashMap<String, String>>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let c = creds(&s, t, "steadfast").await?;
+    let (page, all) = page_all(&q);
+    Ok(Json(
+        need_provider(&s)?
+            .steadfast_payments(&c, page, all)
+            .await
+            .map_err(|e| ApiError::bad(e.message))?,
+    ))
+}
+/// GET steadfast/payment/{id}
+pub async fn steadfast_payment(
+    State(s): State<CourierState>,
+    ctx: Ctx,
+    Path(id): Path<String>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let c = creds(&s, t, "steadfast").await?;
+    Ok(Json(
+        need_provider(&s)?
+            .steadfast_payment(&c, &id)
+            .await
+            .map_err(|e| ApiError::bad(e.message))?,
+    ))
+}
+/// GET steadfast/police-stations
+pub async fn steadfast_police_stations(State(s): State<CourierState>, ctx: Ctx) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let c = creds(&s, t, "steadfast").await?;
+    Ok(Json(
+        need_provider(&s)?
+            .steadfast_police_stations(&c)
+            .await
+            .map_err(|e| ApiError::bad(e.message))?,
+    ))
+}
+/// GET steadfast/returns?page=&all=
+pub async fn steadfast_returns(
+    State(s): State<CourierState>,
+    ctx: Ctx,
+    Query(q): Query<HashMap<String, String>>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let c = creds(&s, t, "steadfast").await?;
+    let (page, all) = page_all(&q);
+    Ok(Json(
+        need_provider(&s)?
+            .steadfast_returns(&c, page, all)
+            .await
+            .map_err(|e| ApiError::bad(e.message))?,
+    ))
+}
+/// GET steadfast/return/{id}
+pub async fn steadfast_return(
+    State(s): State<CourierState>,
+    ctx: Ctx,
+    Path(id): Path<String>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let c = creds(&s, t, "steadfast").await?;
+    Ok(Json(
+        need_provider(&s)?
+            .steadfast_return(&c, &id)
+            .await
+            .map_err(|e| ApiError::bad(e.message))?,
+    ))
+}
+/// POST steadfast/return {consignment_id|invoice|tracking_code,reason}
+pub async fn steadfast_create_return(
+    State(s): State<CourierState>,
+    ctx: Ctx,
+    body: Option<Json<Value>>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let c = creds(&s, t, "steadfast").await?;
+    let body = body.map(|Json(v)| v).unwrap_or_else(|| json!({}));
+    Ok(Json(
+        need_provider(&s)?
+            .steadfast_create_return(&c, &body)
+            .await
+            .map_err(|e| ApiError::bad(e.message))?,
+    ))
 }

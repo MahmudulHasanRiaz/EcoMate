@@ -1,0 +1,20 @@
+{
+  "compareHeaders": [
+    "content-type"
+  ],
+  "description": "Invalid coupon error shape, no discount invented",
+  "id": "orders.coupon-validate.invalid",
+  "module": "orders",
+  "normalize": [
+    "/data/*/id",
+    "/data/*/createdAt",
+    "/data/*/updatedAt"
+  ],
+  "request": {
+    "headers": {
+      "host": "{seed.tenantHost}"
+    },
+    "method": "GET",
+    "path": "/api/coupons/validate?code=PARITY-NOPE&subtotal=100.00"
+  }
+}

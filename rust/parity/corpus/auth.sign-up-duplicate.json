@@ -1,0 +1,29 @@
+{
+  "compareHeaders": [
+    "content-type"
+  ],
+  "description": "Duplicate email 422 shape",
+  "expect": {
+    "status": 422
+  },
+  "id": "auth.sign-up.duplicate-email",
+  "module": "auth",
+  "normalize": [
+    "/data/*/id",
+    "/data/*/createdAt",
+    "/data/*/updatedAt"
+  ],
+  "request": {
+    "body": {
+      "email": "{seed.staffEmail}",
+      "name": "Parity Seed",
+      "password": "parity-password-123"
+    },
+    "headers": {
+      "host": "{seed.tenantHost}"
+    },
+    "method": "POST",
+    "path": "/api/better-auth/sign-up/email"
+  },
+  "write": true
+}

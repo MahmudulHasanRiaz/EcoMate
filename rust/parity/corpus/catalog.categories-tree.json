@@ -1,0 +1,24 @@
+{
+  "compareHeaders": [
+    "content-type"
+  ],
+  "description": "Category tree shape",
+  "expect": {
+    "status": 200
+  },
+  "id": "catalog.categories.tree",
+  "module": "catalog",
+  "normalize": [
+    "/*/id",
+    "/*/createdAt",
+    "/*/updatedAt",
+    "/*/children/*/id"
+  ],
+  "request": {
+    "headers": {
+      "host": "{seed.tenantHost}"
+    },
+    "method": "GET",
+    "path": "/api/categories/tree"
+  }
+}

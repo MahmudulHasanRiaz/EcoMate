@@ -95,7 +95,7 @@ pub fn routes(state: CourierState) -> Router {
             "/api/couriers/order-tracking/{orderId}",
             get(h::order_tracking),
         )
-        .route("/api/couriers/pathao/bulk", post(not_yet))
+        .route("/api/couriers/pathao/bulk", post(hp::pathao_bulk))
         .route(
             "/api/couriers/pathao/info/{consignmentId}",
             get(hp::pathao_info),
@@ -114,14 +114,32 @@ pub fn routes(state: CourierState) -> Router {
             "/api/couriers/steadfast/balance",
             get(hp::steadfast_balance),
         )
-        .route("/api/couriers/steadfast/bulk", post(not_yet))
-        .route("/api/couriers/steadfast/payment/{id}", get(not_yet))
-        .route("/api/couriers/steadfast/payments", get(not_yet))
-        .route("/api/couriers/steadfast/police-stations", get(not_yet))
+        .route("/api/couriers/steadfast/bulk", post(hp::steadfast_bulk))
+        .route(
+            "/api/couriers/steadfast/payment/{id}",
+            get(hp::steadfast_payment),
+        )
+        .route(
+            "/api/couriers/steadfast/payments",
+            get(hp::steadfast_payments),
+        )
+        .route(
+            "/api/couriers/steadfast/police-stations",
+            get(hp::steadfast_police_stations),
+        )
         .route("/api/couriers/steadfast/reconcile-return", post(not_yet))
-        .route("/api/couriers/steadfast/return", post(not_yet))
-        .route("/api/couriers/steadfast/return/{id}", get(not_yet))
-        .route("/api/couriers/steadfast/returns", get(not_yet))
+        .route(
+            "/api/couriers/steadfast/return",
+            post(hp::steadfast_create_return),
+        )
+        .route(
+            "/api/couriers/steadfast/return/{id}",
+            get(hp::steadfast_return),
+        )
+        .route(
+            "/api/couriers/steadfast/returns",
+            get(hp::steadfast_returns),
+        )
         .route("/api/couriers/webhook-attempts", get(h::webhook_attempts))
         .route(
             "/api/couriers/webhook-attempts/{id}",

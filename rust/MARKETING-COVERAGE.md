@@ -71,3 +71,39 @@ PAUSED/ACTIVE. Token only via cipher decrypt seam (bin None =
 honest 501); Google/TikTok honest 501 (Node factory parity).
 Status route ({id}/status body shape) + analysis sync remain 501.
 No live calls; parity-ticked 0.
+
+## Wave 19 provider sub-lane B (OAuth + analysis)
+Implemented (compile/unit only, no live calls, parity-ticked 0):
+- OAuth 10/10 routes (both mounts): providers (console apps fetch,
+  fail-closed booleans), authorize + admin start (alias resolve,
+  returnTo safety, HMAC state 15m, Meta/Google/TikTok authorize
+  URLs), callback (exact pre-checks, cipher-None honest 501 before
+  exchange, exchange all 3, connection upsert/reconnect + audit,
+  success HTML / pendingId redirect / oauth_error redirect),
+  available + pending (live list annotated existingState), select
+  + complete (live revalidation, advisory-lock apply tx,
+  re-enable, skipped reasons).
+- outbound/marketing.rs: apps parse/configured/availability,
+  authorize builders, state sign/verify, token/account parsers,
+  exchange/list/refresh/revoke HTTP legs (secrets in body/header
+  where provider allows; TikTok advertiser/get keeps Node query).
+  COORDINATOR: add `pub mod marketing;` to outbound/mod.rs
+  (temporarily wired locally for gates, reverted before finish).
+- Discover ad accounts, connection create (Meta manual-token
+  validation; Google/TikTok/LinkedIn Node 400), connection
+  refresh (console apps, Meta SystemSetting fallback, else null).
+- Entity status body x3 via meta_set_status with claim flip /
+  revert / audit; pause/resume now resolve provider entity id per
+  level (campaign/adset/ad) + AdAccount/platform-slug joins fixed.
+- Analysis 7/9: kpis, overview (bucket series), intelligence,
+  profitability, funding-pnl, campaign performance, recalculate
+  (delete+rebuild daily summaries one tx). Exact Decimal sums;
+  f64 only Node-pinned round2/ratios.
+Still honest 501: analysis sync, allocations rebuild (allocation
+engine), suggestions/auto-assign (6), attribution rebuild/capture,
+funding/payments money, credit-due, snapshot rebuild, webhooks.
+Gaps: per-provider micro entitlement gate has no seam (guard
+lane); cipher seam encrypts JSON-string token (Rust round-trip,
+Node raw-string decrypt would see quotes — pin at golden);
+apps fetch uncached (Node 60s cache); discover apply shape
+approximates send-claim repo; no live DB/provider proof.

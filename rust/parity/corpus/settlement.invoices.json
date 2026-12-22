@@ -1,0 +1,21 @@
+{
+  "compareHeaders": [
+    "content-type"
+  ],
+  "description": "Settlement invoices COD/charge exact",
+  "id": "settlement.courier.invoices",
+  "module": "settlement",
+  "normalize": [
+    "/data/*/id",
+    "/data/*/createdAt",
+    "/data/*/updatedAt"
+  ],
+  "request": {
+    "headers": {
+      "cookie": "{seed.staffCookie}",
+      "host": "{seed.tenantHost}"
+    },
+    "method": "GET",
+    "path": "/api/courier-settlement/invoices?perPage=2"
+  }
+}

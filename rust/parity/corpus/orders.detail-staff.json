@@ -1,0 +1,24 @@
+{
+  "compareHeaders": [
+    "content-type"
+  ],
+  "description": "Staff order detail; money fields exact",
+  "id": "orders.detail.staff",
+  "module": "orders",
+  "normalize": [
+    "/id",
+    "/orderNo",
+    "/createdAt",
+    "/updatedAt",
+    "/customerId",
+    "/items/*/id"
+  ],
+  "request": {
+    "headers": {
+      "cookie": "{seed.staffCookie}",
+      "host": "{seed.tenantHost}"
+    },
+    "method": "GET",
+    "path": "/api/orders/{seed.orderId}"
+  }
+}

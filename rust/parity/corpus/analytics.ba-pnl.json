@@ -1,0 +1,20 @@
+{
+  "compareHeaders": [
+    "content-type"
+  ],
+  "description": "P&L aggregates exact poisha",
+  "id": "analytics.business.pnl",
+  "module": "analytics",
+  "normalize": [
+    "/updatedAt",
+    "/generatedAt"
+  ],
+  "request": {
+    "headers": {
+      "cookie": "{seed.staffCookie}",
+      "host": "{seed.tenantHost}"
+    },
+    "method": "GET",
+    "path": "/api/business-analytics/pnl"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "compareHeaders": [
+    "content-type"
+  ],
+  "description": "Product search public list",
+  "id": "catalog.products.search",
+  "module": "catalog",
+  "normalize": [
+    "/data/*/id",
+    "/data/*/createdAt",
+    "/data/*/updatedAt"
+  ],
+  "request": {
+    "headers": {
+      "host": "{seed.tenantHost}"
+    },
+    "method": "GET",
+    "path": "/api/products?search={seed.productSlug}&perPage=2"
+  }
+}

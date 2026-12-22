@@ -1,0 +1,19 @@
+{
+  "compareHeaders": [
+    "content-type"
+  ],
+  "description": "Inventory value exact (Node unscoped quirk pinned by diff)",
+  "id": "analytics.business.inventory-value",
+  "module": "analytics",
+  "normalize": [
+    "/updatedAt"
+  ],
+  "request": {
+    "headers": {
+      "cookie": "{seed.staffCookie}",
+      "host": "{seed.tenantHost}"
+    },
+    "method": "GET",
+    "path": "/api/business-analytics/inventory/value"
+  }
+}

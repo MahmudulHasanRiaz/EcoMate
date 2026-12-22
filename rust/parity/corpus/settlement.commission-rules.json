@@ -1,0 +1,21 @@
+{
+  "compareHeaders": [
+    "content-type"
+  ],
+  "description": "Commission v2 rules list; rate exact",
+  "id": "settlement.commission.v2-rules",
+  "module": "settlement",
+  "normalize": [
+    "/data/*/id",
+    "/data/*/createdAt",
+    "/data/*/updatedAt"
+  ],
+  "request": {
+    "headers": {
+      "cookie": "{seed.staffCookie}",
+      "host": "{seed.tenantHost}"
+    },
+    "method": "GET",
+    "path": "/api/hr/commissions/v2/rules"
+  }
+}

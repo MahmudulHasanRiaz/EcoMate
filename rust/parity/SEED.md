@@ -18,7 +18,8 @@ Seed contents (edge cases mandatory):
   reconciliation residual.
 
 seed.json keys: tenantHost, tenantId, staffCookie, productId,
-productSlug, couponCode. Values are staging-only, never production.
+productSlug, couponCode, orderId, customerPhone, staffEmail,
+platformHost, platformCookie, invoiceId, proofId (wave 19). Values are staging-only, never production.
 
 Shadow run: Rust stack parallel on staging (Node staging intact);
 read corpus mirrored, diffs logged; write cases only with

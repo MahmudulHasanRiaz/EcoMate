@@ -1,0 +1,19 @@
+{
+  "compareHeaders": [
+    "content-type"
+  ],
+  "description": "Platform billing summary money exact",
+  "id": "billing.summary.platform",
+  "module": "billing",
+  "normalize": [
+    "/updatedAt"
+  ],
+  "request": {
+    "headers": {
+      "cookie": "{seed.platformCookie}",
+      "host": "{seed.platformHost}"
+    },
+    "method": "GET",
+    "path": "/api/billing/summary"
+  }
+}

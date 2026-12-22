@@ -1,0 +1,23 @@
+{
+  "compareHeaders": [
+    "content-type"
+  ],
+  "description": "No session -> guard rejects",
+  "expect": {
+    "status": 401
+  },
+  "id": "orders.list.unauth",
+  "module": "orders",
+  "normalize": [
+    "/data/*/id",
+    "/data/*/createdAt",
+    "/data/*/updatedAt"
+  ],
+  "request": {
+    "headers": {
+      "host": "{seed.tenantHost}"
+    },
+    "method": "GET",
+    "path": "/api/orders?perPage=2"
+  }
+}

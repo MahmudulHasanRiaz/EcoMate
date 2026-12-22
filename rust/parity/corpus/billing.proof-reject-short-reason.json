@@ -1,0 +1,25 @@
+{
+  "compareHeaders": [
+    "content-type"
+  ],
+  "description": "Reject reason <3 trimmed rejected, proof unchanged",
+  "id": "billing.proofs.reject-short-reason",
+  "module": "billing",
+  "normalize": [
+    "/data/*/id",
+    "/data/*/createdAt",
+    "/data/*/updatedAt"
+  ],
+  "request": {
+    "body": {
+      "reason": " x "
+    },
+    "headers": {
+      "cookie": "{seed.platformCookie}",
+      "host": "{seed.platformHost}"
+    },
+    "method": "POST",
+    "path": "/api/billing/proofs/{seed.proofId}/reject"
+  },
+  "write": true
+}

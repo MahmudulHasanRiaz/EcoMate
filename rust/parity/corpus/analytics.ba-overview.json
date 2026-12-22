@@ -1,0 +1,20 @@
+{
+  "compareHeaders": [
+    "content-type"
+  ],
+  "description": "Business analytics overview P&L exact",
+  "id": "analytics.business.overview",
+  "module": "analytics",
+  "normalize": [
+    "/updatedAt",
+    "/generatedAt"
+  ],
+  "request": {
+    "headers": {
+      "cookie": "{seed.staffCookie}",
+      "host": "{seed.tenantHost}"
+    },
+    "method": "GET",
+    "path": "/api/business-analytics/overview"
+  }
+}

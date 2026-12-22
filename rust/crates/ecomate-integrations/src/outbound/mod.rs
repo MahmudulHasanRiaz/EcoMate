@@ -3,9 +3,12 @@
 //! backoff 5s base; non-retryable provider failures fail clear
 //! immediately instead of burning the retry budget).
 
+pub mod courier_booking;
 mod errors;
+pub mod marketing;
 pub mod provider;
 mod rules;
+pub mod store;
 #[cfg(test)]
 mod tests;
 

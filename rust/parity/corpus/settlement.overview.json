@@ -1,0 +1,19 @@
+{
+  "compareHeaders": [
+    "content-type"
+  ],
+  "description": "Courier settlement overview Decimal aggregates exact",
+  "id": "settlement.courier.overview",
+  "module": "settlement",
+  "normalize": [
+    "/updatedAt"
+  ],
+  "request": {
+    "headers": {
+      "cookie": "{seed.staffCookie}",
+      "host": "{seed.tenantHost}"
+    },
+    "method": "GET",
+    "path": "/api/courier-settlement/overview"
+  }
+}

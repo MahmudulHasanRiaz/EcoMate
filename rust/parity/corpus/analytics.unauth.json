@@ -1,0 +1,23 @@
+{
+  "compareHeaders": [
+    "content-type"
+  ],
+  "description": "Analytics without session",
+  "expect": {
+    "status": 401
+  },
+  "id": "analytics.sales-kpi.unauth",
+  "module": "analytics",
+  "normalize": [
+    "/data/*/id",
+    "/data/*/createdAt",
+    "/data/*/updatedAt"
+  ],
+  "request": {
+    "headers": {
+      "host": "{seed.tenantHost}"
+    },
+    "method": "GET",
+    "path": "/api/analytics/sales-kpi"
+  }
+}

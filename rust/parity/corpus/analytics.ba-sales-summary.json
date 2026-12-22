@@ -1,0 +1,19 @@
+{
+  "compareHeaders": [
+    "content-type"
+  ],
+  "description": "Sales summary exact",
+  "id": "analytics.business.sales-summary",
+  "module": "analytics",
+  "normalize": [
+    "/updatedAt"
+  ],
+  "request": {
+    "headers": {
+      "cookie": "{seed.staffCookie}",
+      "host": "{seed.tenantHost}"
+    },
+    "method": "GET",
+    "path": "/api/business-analytics/sales/summary"
+  }
+}

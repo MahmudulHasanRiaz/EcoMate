@@ -1,0 +1,23 @@
+{
+  "compareHeaders": [
+    "content-type"
+  ],
+  "description": "Platform billing without session",
+  "expect": {
+    "status": 401
+  },
+  "id": "billing.summary.unauth",
+  "module": "billing",
+  "normalize": [
+    "/data/*/id",
+    "/data/*/createdAt",
+    "/data/*/updatedAt"
+  ],
+  "request": {
+    "headers": {
+      "host": "{seed.platformHost}"
+    },
+    "method": "GET",
+    "path": "/api/billing/summary"
+  }
+}

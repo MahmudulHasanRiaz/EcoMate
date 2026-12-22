@@ -1,0 +1,21 @@
+{
+  "compareHeaders": [
+    "content-type"
+  ],
+  "description": "Credit notes open/applied amounts exact",
+  "id": "billing.credit-notes.list",
+  "module": "billing",
+  "normalize": [
+    "/data/*/id",
+    "/data/*/createdAt",
+    "/data/*/updatedAt"
+  ],
+  "request": {
+    "headers": {
+      "cookie": "{seed.platformCookie}",
+      "host": "{seed.platformHost}"
+    },
+    "method": "GET",
+    "path": "/api/billing/credit-notes"
+  }
+}

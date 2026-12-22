@@ -1,0 +1,23 @@
+{
+  "compareHeaders": [
+    "content-type"
+  ],
+  "description": "Session list shape",
+  "id": "auth.list-sessions.staff",
+  "module": "auth",
+  "normalize": [
+    "/*/id",
+    "/*/token",
+    "/*/createdAt",
+    "/*/updatedAt",
+    "/*/expiresAt"
+  ],
+  "request": {
+    "headers": {
+      "cookie": "{seed.staffCookie}",
+      "host": "{seed.tenantHost}"
+    },
+    "method": "GET",
+    "path": "/api/better-auth/list-sessions"
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "compareHeaders": [
+    "content-type"
+  ],
+  "description": "Organization list for staff",
+  "id": "auth.organization.list",
+  "module": "auth",
+  "normalize": [
+    "/*/id",
+    "/*/createdAt",
+    "/*/updatedAt"
+  ],
+  "request": {
+    "headers": {
+      "cookie": "{seed.staffCookie}",
+      "host": "{seed.tenantHost}"
+    },
+    "method": "GET",
+    "path": "/api/better-auth/organization/list"
+  }
+}

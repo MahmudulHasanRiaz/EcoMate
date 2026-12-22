@@ -1,0 +1,21 @@
+{
+  "compareHeaders": [
+    "content-type"
+  ],
+  "description": "Customer order summary counts/successRate exact",
+  "id": "orders.customer.order-summary",
+  "module": "orders",
+  "normalize": [
+    "/recent/*/id",
+    "/recent/*/orderNo",
+    "/recent/*/createdAt"
+  ],
+  "request": {
+    "headers": {
+      "cookie": "{seed.staffCookie}",
+      "host": "{seed.tenantHost}"
+    },
+    "method": "GET",
+    "path": "/api/customers/order-summary?phone={seed.customerPhone}"
+  }
+}

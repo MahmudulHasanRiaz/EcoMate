@@ -1,0 +1,23 @@
+{
+  "compareHeaders": [
+    "content-type"
+  ],
+  "description": "Menu categories public strip",
+  "expect": {
+    "status": 200
+  },
+  "id": "catalog.categories.menu",
+  "module": "catalog",
+  "normalize": [
+    "/data/*/id",
+    "/data/*/createdAt",
+    "/data/*/updatedAt"
+  ],
+  "request": {
+    "headers": {
+      "host": "{seed.tenantHost}"
+    },
+    "method": "GET",
+    "path": "/api/categories/menu"
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "compareHeaders": [
+    "content-type"
+  ],
+  "description": "Invoice detail breakdown totals exact",
+  "id": "billing.invoices.detail",
+  "module": "billing",
+  "normalize": [
+    "/id",
+    "/createdAt",
+    "/updatedAt",
+    "/tenantId"
+  ],
+  "request": {
+    "headers": {
+      "cookie": "{seed.platformCookie}",
+      "host": "{seed.platformHost}"
+    },
+    "method": "GET",
+    "path": "/api/billing/invoices/{seed.invoiceId}"
+  }
+}
