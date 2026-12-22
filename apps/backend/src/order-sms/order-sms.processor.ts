@@ -202,7 +202,7 @@ export class OrderSmsProcessor extends TenantWorkerHost<OrderSmsJob> {
     // per-row stagger) with its attempt count untouched.
     const gate = this.circuit.acquire(Date.now());
     if (!gate.allowed) {
-      await this.defer(
+      return await this.defer(
         job,
         gate.retryAt + smsWakeJitterMs(log.id),
         'gateway_circuit_open',
@@ -224,7 +224,7 @@ export class OrderSmsProcessor extends TenantWorkerHost<OrderSmsJob> {
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      await this.deferTransient(
+      return await this.deferTransient(
         job, tenantId, exactlyOnce, log.id, attempts, gate.probe,
         `platform_unavailable: ${message}; queued for automatic retry when the gateway recovers (ref=${reference})`,
       );
@@ -264,7 +264,7 @@ export class OrderSmsProcessor extends TenantWorkerHost<OrderSmsJob> {
       // from the send_failed marker + ref recorded here), but only
       // when the circuit lets a probe through — never in a tight
       // loop against a down gateway.
-      await this.deferTransient(
+      return await this.deferTransient(
         job, tenantId, exactlyOnce, log.id, attempts, gate.probe,
         `send_failed: platform gateway failed; segments refunded, queued for automatic retry when the gateway recovers (ref=${reference})`,
         result,
@@ -315,7 +315,7 @@ export class OrderSmsProcessor extends TenantWorkerHost<OrderSmsJob> {
     this.logger.warn(
       `Order SMS queued for automatic retry (gateway ${open ? 'circuit open' : 'transient failure'}, next try ${new Date(retryAt).toISOString()})`,
     );
-    await this.defer(job, retryAt + smsWakeJitterMs(logId), 'gateway_unavailable');
+    return await this.defer(job, retryAt + smsWakeJitterMs(logId), 'gateway_unavailable');
   }
 
   /**
