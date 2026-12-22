@@ -26,6 +26,16 @@ import { UserAuthForm } from './components/user-auth-form'
  * through the central redirect, so it works on custom domains too —
  * there is no custom-domain hint anymore.
  */
+/**
+ * Hard cap on the boot session check. The BA client fetch has no
+ * timeout of its own, so a hung/slow auth endpoint (staging
+ * 2026-12-22: sign-in stuck on the loading splash) would otherwise
+ * strand the operator on the splash forever — the form must win
+ * after this long. A session that settles after the cap belongs to
+ * the form's own flow, exactly like a late-appearing session today.
+ */
+export const SIGN_IN_BOOT_TIMEOUT_MS = 8_000
+
 export function SignIn() {
   const { redirect, expired, customer, registered, error } = useSearch({
     from: '/(auth)/sign-in',
@@ -49,6 +59,16 @@ export function SignIn() {
   const [bootPhase, setBootPhase] = useState<'checking' | 'form'>('checking')
   const bootRefetchedRef = useRef(false)
   const [bootRefetchDone, setBootRefetchDone] = useState(false)
+  // Never strand on the splash: if the session check (or its
+  // confirm refetch) has not settled within the cap, show the form.
+  useEffect(() => {
+    if (bootPhase !== 'checking') return
+    const timer = setTimeout(
+      () => setBootPhase('form'),
+      SIGN_IN_BOOT_TIMEOUT_MS,
+    )
+    return () => clearTimeout(timer)
+  }, [bootPhase])
   useEffect(() => {
     if (bootPhase !== 'checking' || bootPending) return
     if (bootSession?.session) {

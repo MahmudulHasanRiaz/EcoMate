@@ -107,12 +107,23 @@ interface AuthValue {
 }
 const AuthContext = createContext<AuthValue | null>(null);
 
+/**
+ * Hard cap on the boot session resolution. Neither the BA client
+ * fetch nor `/auth/me` had a timeout, so a hung/slow auth endpoint
+ * (staging 2026-12-22: sign-in stuck on the loading splash) left
+ * `sessionStatus` at `loading` forever. After the cap the login
+ * form wins; a session that settles later still publishes through
+ * the bridge as usual.
+ */
+export const SESSION_BOOT_TIMEOUT_MS = 8_000;
+
 /** Canonical operator via the platform-api `/auth/me` shim (BA cookie auth). */
 async function fetchMe(): Promise<PlatformUser> {
   let response: Response;
   try {
     response = await fetch(`${API_BASE}/auth/me`, {
       credentials: 'include',
+      signal: AbortSignal.timeout(15_000),
     });
   } catch {
     throw new ApiError('Cannot reach the platform API.', 0);
@@ -177,6 +188,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     sessionStatusRef.current = next;
     setSessionStatus(next);
   }, []);
+  // Never strand on the splash: if the BA session + /auth/me bridge
+  // has not settled within the cap, settle as unauthenticated so
+  // the login form renders. A late-settling session still publishes
+  // through handleBaUser and flips this to authenticated.
+  useEffect(() => {
+    if (sessionStatus !== 'loading') return;
+    const timer = setTimeout(() => {
+      if (sessionStatusRef.current === 'loading') {
+        settleSessionStatus('unauthenticated');
+      }
+    }, SESSION_BOOT_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [sessionStatus, settleSessionStatus]);
   /**
    * Sign-in hold: while true, the bridge must not publish a
    * BA session — the operator is mid-login (MFA challenge or forced

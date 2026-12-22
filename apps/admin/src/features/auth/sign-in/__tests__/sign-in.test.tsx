@@ -1,6 +1,9 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { render } from 'vitest-browser-react'
-import { SignIn } from '../index'
+import { SignIn, SIGN_IN_BOOT_TIMEOUT_MS } from '../index'
+// Browser-mode suite: node:fs is unavailable, Vite ?raw is the
+// source-pin equivalent (same pattern as convert-lead tests).
+import signInSource from '../index.tsx?raw'
 
 const search = vi.hoisted(() => ({ value: {}, blocked: false }))
 const boot = vi.hoisted(() => ({
@@ -103,6 +106,16 @@ describe('SignIn session-expired banner (G-21)', () => {
     await vi.waitFor(() =>
       expect(boot.navigate).toHaveBeenCalledWith({ to: '/', replace: true }),
     )
+  })
+
+  it('caps the boot check so a hung session fetch cannot strand sign-in on loading', () => {
+    // Staging 2026-12-22: sign-in stuck on the splash. The BA fetch
+    // has no timeout, so the boot phase itself must expire to the
+    // form after the cap.
+    expect(SIGN_IN_BOOT_TIMEOUT_MS).toBe(8_000)
+    expect(signInSource).toContain('SIGN_IN_BOOT_TIMEOUT_MS')
+    expect(signInSource).toContain("setBootPhase('form')")
+    expect(signInSource).toContain('clearTimeout(timer)')
   })
 
   it('does not render the expired banner on a normal sign-in visit', async () => {
