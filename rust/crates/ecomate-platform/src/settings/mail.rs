@@ -1,0 +1,315 @@
+//! SMTP test send (Node PlatformMailService.sendTest + nodemailer
+//! transport): implicit TLS when `secure`, opportunistic STARTTLS
+//! otherwise, AUTH LOGIN/PLAIN when a user is configured. Errors
+//! map to 502 with a sanitized message (Node
+//! sanitizeMailErrorMessage); unconfigured is 503. The password is
+//! used only for AUTH and never logged or returned.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use base64::Engine;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::net::TcpStream;
+use tokio_rustls::TlsConnector;
+use tokio_rustls::rustls::{ClientConfig, RootCertStore};
+
+use super::value::{SmtpEffective, split_from};
+use crate::error::ApiError;
+use ecomate_core::error::HttpError;
+
+const OP_TIMEOUT: Duration = Duration::from_secs(15);
+
+trait Stream: AsyncRead + AsyncWrite + Unpin + Send + std::any::Any {
+    fn as_any(self: Box<Self>) -> Box<dyn std::any::Any + Send>;
+}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Stream for T {
+    fn as_any(self: Box<Self>) -> Box<dyn std::any::Any + Send> {
+        self
+    }
+}
+
+struct Smtp {
+    io: BufReader<Box<dyn Stream>>,
+}
+
+fn gateway(message: String) -> ApiError {
+    ApiError(HttpError::new(502, sanitize(&message)))
+}
+
+/// Node sanitizeMailErrorMessage (redact credential-shaped text,
+/// cap 300 chars, never empty).
+pub fn sanitize(raw: &str) -> String {
+    let mut out = raw.trim().to_string();
+    for key in ["password", "passwd", "pwd", "pass", "secret", "token"] {
+        // Replace `<key>[:=]<value>` occurrences case-insensitively.
+        let lower = out.to_lowercase();
+        let mut rebuilt = String::new();
+        let mut rest = out.as_str();
+        let mut rest_lower = lower.as_str();
+        while let Some(pos) = rest_lower.find(key) {
+            let after = &rest[pos + key.len()..];
+            let trimmed = after.trim_start();
+            if let Some(v) = trimmed.strip_prefix([':', '=']) {
+                let v = v.trim_start();
+                let vlen = v.find(char::is_whitespace).unwrap_or(v.len());
+                rebuilt.push_str(&rest[..pos + key.len()]);
+                rebuilt.push_str(": [redacted]");
+                let consumed = rest.len() - v.len() + vlen;
+                rest = &rest[consumed..];
+                rest_lower = &rest_lower[consumed..];
+            } else {
+                break;
+            }
+        }
+        rebuilt.push_str(rest);
+        out = rebuilt;
+    }
+    let capped: String = out.chars().take(300).collect();
+    let capped = capped.trim().to_string();
+    if capped.is_empty() {
+        "Sending the test email failed.".to_string()
+    } else {
+        capped
+    }
+}
+
+impl Smtp {
+    async fn read_reply(&mut self) -> Result<(u16, String), ApiError> {
+        let mut text = String::new();
+        loop {
+            let mut line = String::new();
+            let n = tokio::time::timeout(OP_TIMEOUT, self.io.read_line(&mut line))
+                .await
+                .map_err(|_| gateway("SMTP server timed out".into()))?
+                .map_err(|e| gateway(format!("SMTP read failed: {e}")))?;
+            if n == 0 {
+                return Err(gateway("SMTP connection closed unexpectedly".into()));
+            }
+            text.push_str(&line);
+            let bytes = line.as_bytes();
+            if bytes.len() >= 4 && bytes[3] == b' ' {
+                break;
+            }
+            if bytes.len() < 4 {
+                break;
+            }
+        }
+        let code = text
+            .get(..3)
+            .and_then(|c| c.parse::<u16>().ok())
+            .unwrap_or(0);
+        Ok((code, text))
+    }
+
+    async fn command(&mut self, cmd: &str, expect: &[u16]) -> Result<String, ApiError> {
+        tokio::time::timeout(OP_TIMEOUT, async {
+            self.io.write_all(cmd.as_bytes()).await?;
+            self.io.write_all(b"\r\n").await?;
+            self.io.flush().await
+        })
+        .await
+        .map_err(|_| gateway("SMTP server timed out".into()))?
+        .map_err(|e| gateway(format!("SMTP write failed: {e}")))?;
+        let (code, text) = self.read_reply().await?;
+        if expect.contains(&code) {
+            Ok(text)
+        } else {
+            Err(gateway(format!(
+                "SMTP command failed ({code}): {}",
+                text.trim()
+            )))
+        }
+    }
+}
+
+fn tls_connector() -> Result<TlsConnector, ApiError> {
+    let mut roots = RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let config = ClientConfig::builder_with_provider(Arc::new(
+        tokio_rustls::rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|_| gateway("SMTP TLS configuration failed".into()))?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    Ok(TlsConnector::from(Arc::new(config)))
+}
+
+async fn wrap_tls(stream: TcpStream, host: &str) -> Result<Box<dyn Stream>, ApiError> {
+    let connector = tls_connector()?;
+    let server_name = tokio_rustls::rustls::pki_types::ServerName::try_from(host.to_string())
+        .map_err(|_| gateway(format!("Invalid SMTP host: {host}")))?;
+    let tls = tokio::time::timeout(OP_TIMEOUT, connector.connect(server_name, stream))
+        .await
+        .map_err(|_| gateway("SMTP TLS handshake timed out".into()))?
+        .map_err(|e| gateway(format!("TLS handshake failed: {e}")))?;
+    Ok(Box::new(tls))
+}
+
+fn escape_html(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// Send the console test email. `platform_name`/`support_email`
+/// come from branding (Node fromAddress/replyTo).
+pub async fn send_test(
+    smtp: &SmtpEffective,
+    platform_name: &str,
+    support_email: &str,
+    to: &str,
+) -> Result<(), ApiError> {
+    if !smtp.configured {
+        return Err(ApiError(HttpError::new(
+            503,
+            "Email delivery is not configured. Set SMTP settings first.",
+        )));
+    }
+    let tcp = tokio::time::timeout(
+        OP_TIMEOUT,
+        TcpStream::connect((smtp.host.as_str(), smtp.port as u16)),
+    )
+    .await
+    .map_err(|_| gateway(format!("SMTP connection to {} timed out", smtp.host)))?
+    .map_err(|e| gateway(format!("SMTP connection failed: {e}")))?;
+
+    // Phase 1: implicit TLS when secure, else plain so STARTTLS
+    // can upgrade it (nodemailer opportunistic STARTTLS).
+    let initial: Box<dyn Stream> = if smtp.secure {
+        wrap_tls(tcp, &smtp.host).await?
+    } else {
+        Box::new(tcp)
+    };
+    let mut plain = Smtp {
+        io: BufReader::new(initial),
+    };
+    let (code, greeting) = plain.read_reply().await?;
+    if code != 220 {
+        return Err(gateway(format!(
+            "SMTP greeting failed ({code}): {}",
+            greeting.trim()
+        )));
+    }
+    let ehlo_name = "ecomate.local";
+    let caps = plain.command(&format!("EHLO {ehlo_name}"), &[250]).await?;
+    let (mut conn, caps) = if !smtp.secure && caps.to_uppercase().contains("STARTTLS") {
+        plain.command("STARTTLS", &[220]).await?;
+        // Replies are consumed line-exactly and the server sends
+        // nothing more before the handshake, so the read buffer is
+        // empty; recover the TcpStream for the TLS upgrade.
+        let inner = plain.io.into_inner();
+        let tcp = inner
+            .as_any()
+            .downcast::<TcpStream>()
+            .map_err(|_| gateway("SMTP STARTTLS upgrade failed".into()))?;
+        let tls = wrap_tls(*tcp, &smtp.host).await?;
+        let mut upgraded = Smtp {
+            io: BufReader::new(tls),
+        };
+        let caps = upgraded
+            .command(&format!("EHLO {ehlo_name}"), &[250])
+            .await?;
+        (upgraded, caps)
+    } else {
+        (plain, caps)
+    };
+    if !smtp.user.is_empty() {
+        let pass = smtp.pass.clone().unwrap_or_default();
+        let b64 = base64::engine::general_purpose::STANDARD;
+        if caps.to_uppercase().contains("LOGIN") {
+            conn.command("AUTH LOGIN", &[334]).await?;
+            conn.command(&b64.encode(&smtp.user), &[334]).await?;
+            conn.command(&b64.encode(&pass), &[235]).await?;
+        } else if caps.to_uppercase().contains("PLAIN") {
+            let token = b64.encode(format!("\0{}\0{}", smtp.user, pass));
+            conn.command(&format!("AUTH PLAIN {token}"), &[235]).await?;
+        } else {
+            return Err(gateway(
+                "SMTP server does not advertise AUTH LOGIN or PLAIN".into(),
+            ));
+        }
+    }
+    let _ = &caps;
+    let from_addr = if smtp.from.is_empty() {
+        let (_, email) = split_from(&std::env::var("PLATFORM_MAIL_FROM").unwrap_or_default());
+        if email.is_empty() {
+            "no-reply@ecomate.bd".to_string()
+        } else {
+            email
+        }
+    } else {
+        smtp.from.clone()
+    };
+    let from_name = if smtp.from_name.trim().is_empty() {
+        platform_name.to_string()
+    } else {
+        smtp.from_name.clone()
+    };
+    conn.command(&format!("MAIL FROM:<{from_addr}>"), &[250])
+        .await?;
+    conn.command(&format!("RCPT TO:<{to}>"), &[250, 251])
+        .await?;
+    conn.command("DATA", &[354]).await?;
+    let boundary = "ecomate-test-boundary";
+    let mut message = String::new();
+    message.push_str(&format!("From: \"{from_name}\" <{from_addr}>\r\n"));
+    if !support_email.is_empty() {
+        message.push_str(&format!("Reply-To: {support_email}\r\n"));
+    }
+    message.push_str(&format!("To: {to}\r\n"));
+    message.push_str(&format!("Subject: {platform_name} test email\r\n"));
+    message.push_str("MIME-Version: 1.0\r\n");
+    message.push_str(&format!(
+        "Content-Type: multipart/alternative; boundary=\"{boundary}\"\r\n\r\n"
+    ));
+    message.push_str(&format!(
+        "--{boundary}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n"
+    ));
+    message.push_str(&format!(
+        "Hi,\r\n\r\nThis is a test email from your {platform_name} platform. If you received it, SMTP delivery is working.\r\n"
+    ));
+    message.push_str(&format!(
+        "\r\n--{boundary}\r\nContent-Type: text/html; charset=utf-8\r\n\r\n"
+    ));
+    message.push_str(&format!(
+        "<p>Hi,</p><p>This is a test email from your <strong>{}</strong> platform. If you received it, SMTP delivery is working.</p>\r\n",
+        escape_html(platform_name)
+    ));
+    message.push_str(&format!("\r\n--{boundary}--\r\n"));
+    // Dot-stuffing.
+    let stuffed = message.replace("\r\n.", "\r\n..");
+    tokio::time::timeout(OP_TIMEOUT, async {
+        conn.io.write_all(stuffed.as_bytes()).await?;
+        conn.io.write_all(b".\r\n").await?;
+        conn.io.flush().await
+    })
+    .await
+    .map_err(|_| gateway("SMTP server timed out".into()))?
+    .map_err(|e| gateway(format!("SMTP write failed: {e}")))?;
+    let (code, text) = conn.read_reply().await?;
+    if code != 250 {
+        return Err(gateway(format!(
+            "SMTP send failed ({code}): {}",
+            text.trim()
+        )));
+    }
+    let _ = conn.command("QUIT", &[221]).await;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_redacts_and_caps() {
+        let out = sanitize("auth failed pass=hunter2 token: abc");
+        assert!(!out.contains("hunter2"));
+        assert!(!out.contains("abc"));
+        assert_eq!(sanitize(""), "Sending the test email failed.");
+        assert!(sanitize(&"x".repeat(400)).len() <= 300);
+    }
+}

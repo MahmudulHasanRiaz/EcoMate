@@ -941,21 +941,26 @@ name = "ecomate-platform"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "ecomate-auth",
  "ecomate-cache",
  "ecomate-core",
  "ecomate-db",
  "ecomate-domain",
+ "ecomate-integrations",
  "reqwest",
+ "rust_decimal",
  "serde",
  "serde_json",
  "sqlx",
  "time",
  "tokio",
+ "tokio-rustls",
  "tower",
  "tower-http 0.7.1",
  "tracing",
  "uuid",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -2646,6 +2651,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4f50569e424c72a5b49c9f321ca3ecde65f8eb362d4e4c97d651575eb6bec11f"
 dependencies = [
  "aws-lc-rs",
+ "log",
  "once_cell",
  "ring",
  "rustls-pki-types",

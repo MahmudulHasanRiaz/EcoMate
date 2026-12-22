@@ -45,6 +45,7 @@ x-rust-common: &rust-common
 services:
   rust-tenant-api:
     <<: *rust-common
+    hostname: "{{.Service.Name}}-{{.Task.Slot}}"  # readable in logs/Portainer (Boss 2026-12-22)
     image: ghcr.io/mahmudulhasanriaz/ecomate-tenant-api:rust-REPLACE_WITH_CI_SHA
     container_name: ecomate-rust-tenant-api
     env_file:
@@ -77,6 +78,7 @@ services:
 
   rust-saas-api:
     <<: *rust-common
+    hostname: "{{.Service.Name}}-{{.Task.Slot}}"  # readable in logs/Portainer (Boss 2026-12-22)
     image: ghcr.io/mahmudulhasanriaz/ecomate-saas-api:rust-REPLACE_WITH_CI_SHA
     container_name: ecomate-rust-saas-api
     env_file:
@@ -101,6 +103,7 @@ services:
 
   rust-worker:
     <<: *rust-common
+    hostname: "{{.Service.Name}}-{{.Task.Slot}}"  # readable in logs/Portainer (Boss 2026-12-22)
     image: ghcr.io/mahmudulhasanriaz/ecomate-worker:rust-REPLACE_WITH_CI_SHA
     container_name: ecomate-rust-worker
     env_file:
@@ -132,6 +135,7 @@ services:
   # traffic, no cookie issuance to real clients, ever, in shadow.
   rust-auth-shadow:
     <<: *rust-common
+    hostname: "{{.Service.Name}}-{{.Task.Slot}}"  # readable in logs/Portainer (Boss 2026-12-22)
     profiles: ["auth-shadow"]
     image: ghcr.io/mahmudulhasanriaz/ecomate-auth:rust-REPLACE_WITH_CI_SHA
     container_name: ecomate-rust-auth-shadow

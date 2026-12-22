@@ -5,6 +5,11 @@
 
 mod dto;
 mod handlers;
+mod handlers_bridge;
+mod handlers_bridge_companion;
+mod handlers_bridge_config;
+mod handlers_import;
+mod handlers_import_catalog;
 mod handlers_oauth;
 mod handlers_provider;
 mod handlers_sync;
@@ -16,6 +21,11 @@ use axum::{
 };
 use handlers as h;
 use handlers::not_yet;
+use handlers_bridge as hb;
+use handlers_bridge_companion as hbc;
+use handlers_bridge_config as hcfg;
+use handlers_import as hi;
+use handlers_import_catalog as hic;
 use handlers_oauth as ho;
 use handlers_provider as hp;
 use handlers_sync as hs;
@@ -44,11 +54,20 @@ pub fn routes(state: StoresState) -> Router {
             "/api/store-availability-rules/{categoryId}",
             put(hs::put_availability_rule),
         )
-        .route("/api/store-bridge/v1/config", get(not_yet))
-        .route("/api/store-bridge/v1/contact-check", get(not_yet))
-        .route("/api/store-bridge/v1/incomplete-orders", post(not_yet))
-        .route("/api/store-bridge/v1/restriction-check", get(not_yet))
-        .route("/api/store-bridge/v1/tracking/events", post(not_yet))
+        .route("/api/store-bridge/v1/config", get(hcfg::config))
+        .route("/api/store-bridge/v1/contact-check", get(hb::contact_check))
+        .route(
+            "/api/store-bridge/v1/incomplete-orders",
+            post(hbc::incomplete_orders),
+        )
+        .route(
+            "/api/store-bridge/v1/restriction-check",
+            get(hbc::restriction_check),
+        )
+        .route(
+            "/api/store-bridge/v1/tracking/events",
+            post(hb::tracking_events),
+        )
         .route("/api/store-install", get(not_yet))
         .route("/api/stores", get(h::list).post(h::create))
         .route(
@@ -57,8 +76,8 @@ pub fn routes(state: StoresState) -> Router {
         )
         .route("/api/stores/{id}/credentials", post(h::rotate_credentials))
         .route("/api/stores/{id}/health", get(h::health))
-        .route("/api/stores/{id}/import", post(not_yet))
-        .route("/api/stores/{id}/import-catalog", get(not_yet))
+        .route("/api/stores/{id}/import", post(hi::start_import))
+        .route("/api/stores/{id}/import-catalog", get(hic::import_catalog))
         .route(
             "/api/stores/{id}/import-skips",
             delete(h::clear_import_skips)
@@ -73,7 +92,10 @@ pub fn routes(state: StoresState) -> Router {
             "/api/stores/{id}/import/runs/{runId}/image-status",
             get(not_yet),
         )
-        .route("/api/stores/{id}/import/runs/{runId}/retry", post(not_yet))
+        .route(
+            "/api/stores/{id}/import/runs/{runId}/retry",
+            post(hi::retry_import),
+        )
         .route("/api/stores/{id}/order-sync-rows", get(hs::order_sync_rows))
         .route("/api/stores/{id}/products", get(hs::store_products))
         .route(

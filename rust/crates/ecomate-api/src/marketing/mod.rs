@@ -6,6 +6,8 @@ mod dto;
 mod handlers;
 mod handlers_accounts;
 mod handlers_analysis;
+mod handlers_attribution;
+mod handlers_attribution_logic;
 mod handlers_entities;
 mod handlers_oauth;
 mod handlers_provider;
@@ -222,7 +224,10 @@ pub fn routes(state: MarketingState) -> Router {
         // POST MarketingEntitiesController::adStatus
         .route("/api/marketing/ads/{p1}/status", post(status_body!("ad")))
         // POST MarketingAnalysisController::rebuildAllocations
-        .route("/api/marketing/analysis/allocations/rebuild", post(not_yet))
+        .route(
+            "/api/marketing/analysis/allocations/rebuild",
+            post(handlers_attribution::allocations_rebuild_not_yet),
+        )
         // GET MarketingAnalysisController::campaignPerformance
         .route(
             "/api/marketing/analysis/campaigns/{p1}/performance",
@@ -258,7 +263,10 @@ pub fn routes(state: MarketingState) -> Router {
         // POST MarketingAnalysisController::syncAll
         .route("/api/marketing/analysis/sync", post(not_yet))
         // POST MarketingController::rebuildAttribution
-        .route("/api/marketing/attribution/rebuild", post(not_yet))
+        .route(
+            "/api/marketing/attribution/rebuild",
+            post(handlers_attribution::rebuild),
+        )
         // GET MarketingController::listAttributions
         .route("/api/marketing/attributions", get(h::list_attributions))
         // GET MarketingController::listAudit
@@ -319,7 +327,10 @@ pub fn routes(state: MarketingState) -> Router {
             post(status_body!("campaign")),
         )
         // POST MarketingCaptureController::capture
-        .route("/api/marketing/capture", post(not_yet))
+        .route(
+            "/api/marketing/capture",
+            post(handlers_attribution::capture),
+        )
         // GET MarketingController::listConnections; POST MarketingController::createConnection
         .route(
             "/api/marketing/connections",
@@ -430,7 +441,10 @@ pub fn routes(state: MarketingState) -> Router {
             get(handlers_entities::snapshot_products),
         )
         // POST MarketingSnapshotController::rebuild
-        .route("/api/marketing/snapshots/products/rebuild", post(not_yet))
+        .route(
+            "/api/marketing/snapshots/products/rebuild",
+            post(handlers_attribution::snapshot_rebuild_not_yet),
+        )
         // GET MarketingEntitiesController::spend
         .route("/api/marketing/spend", get(handlers_entities::spend))
         // GET MarketingWebhooksController::verify; POST MarketingWebhooksController::event

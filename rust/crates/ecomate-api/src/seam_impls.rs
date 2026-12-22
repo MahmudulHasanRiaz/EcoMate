@@ -38,6 +38,9 @@ impl CredentialCipher for AppCipherAdapter {
         let plain = self.0.decrypt(blob)?;
         serde_json::from_str(&plain).map_err(|_| "decryption failed".to_string())
     }
+    fn decrypt_text(&self, blob: &str) -> Result<String, String> {
+        self.0.decrypt(blob)
+    }
 }
 
 impl SecretCipher for AppCipherAdapter {

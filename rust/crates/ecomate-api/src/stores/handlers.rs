@@ -33,6 +33,12 @@ pub trait CredentialCipher: Send + Sync {
     fn decrypt(&self, _blob: &str) -> Result<Value, String> {
         Err("credential decrypt seam not wired".into())
     }
+    /// Decrypt a single-field blob (Node per-field *Enc columns,
+    /// e.g. Steadfast webhookSecretEnc) -> plaintext.
+    /// Default: not wired — callers honest-501, never plaintext.
+    fn decrypt_text(&self, _blob: &str) -> Result<String, String> {
+        Err("credential decrypt seam not wired".into())
+    }
 }
 
 /// Sync enqueue seam (BullMQ producer in bin/worker lane).
@@ -40,6 +46,24 @@ pub trait CredentialCipher: Send + Sync {
 pub trait SyncEnqueuer: Send + Sync {
     /// Enqueue sync job; returns job id.
     async fn enqueue(&self, tenant: Uuid, store_id: &str, kind: &str) -> Result<String, String>;
+    /// Product-import page enqueue capability (Node queues.enqueue
+    /// 'store-product-import'/'import-page', jobId
+    /// `import-page-{batchRunId}-{pageIndex}`). Default unwired:
+    /// import routes honest-501 before creating a batch run.
+    fn supports_import_enqueue(&self) -> bool {
+        false
+    }
+    /// Enqueue one job per 100-decision page (payload
+    /// {batchRunId, storeId, pageIndex, decisions} + tenantId).
+    async fn enqueue_import_pages(
+        &self,
+        _tenant: Uuid,
+        _store_id: &str,
+        _batch_run_id: &str,
+        _pages: &[Value],
+    ) -> Result<(), String> {
+        Err("store product import enqueue seam not wired".into())
+    }
 }
 
 /// Stores handler state.

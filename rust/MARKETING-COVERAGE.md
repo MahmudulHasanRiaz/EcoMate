@@ -107,3 +107,36 @@ lane); cipher seam encrypts JSON-string token (Rust round-trip,
 Node raw-string decrypt would see quotes — pin at golden);
 apps fetch uncached (Node 60s cache); discover apply shape
 approximates send-claim repo; no live DB/provider proof.
+
+## Wave 20 attribution + capture sub-lane
+Implemented (compile/unit only, no live DB proof, parity 0):
+- POST /api/marketing/capture: sessionToken upsert with Node
+  merge semantics (incoming || existing || null; visitorId
+  NOT merged, dto ?? 'anonymous'; endedAt cleared), click-id
+  precedence clickId>fbclid>gclid>wbraid>gbraid>msclkid>
+  ttclid>twclid>igshid into generic clickId, campaign matched
+  at capture (exact provider id/name -> case-insensitive ->
+  operator alias, deletedFromProvider=false), trusted-proxy
+  XFF walk for ip (never leftmost; TRUSTED_PROXIES extras and
+  direct-peer IP not wired), one tenant tx + advisory lock.
+  Public/storefront rate limit stays guard layer's leg.
+- POST /api/marketing/attribution/rebuild: gap-fill only
+  (kind SALE, NOT EXISTS OrderAttribution, oldest first, cap
+  500, fromDate T00:00:00Z / toDate T23:59:59Z, no default
+  window — Node comment says 30d but code has none), snapshot
+  mapping (utm.* + clickIds spread last), resolution order
+  session 95/40 -> click_id 90/30 (most recent session) ->
+  utm 80 (sourceType ad) / 65 -> ad-target campaign 70 ->
+  ad-only 50; ad/adSet from session else utm_content/
+  utm_term provider ids; exactly-once (existing = no-op);
+  whole rebuild one atomic tenant tx + advisory lock
+  (Node: per-order txs). Response {scanned, attributed}.
+- Still honest named 501: analysis/allocations/rebuild
+  (allocation engine) and snapshots/products/rebuild
+  (product snapshot engine) — separate Decimal-money legs,
+  not this engine; no float money introduced.
+Gaps: no live DB/golden proof (enum cast, SystemSetting
+value shape — parser accepts Node JSON-string, object, and
+this crate's array form); invalid rebuild date = 400 (Node
+Invalid Date 500); capture validation shape for missing/
+mistyped fields is axum 422, not class-validator body.

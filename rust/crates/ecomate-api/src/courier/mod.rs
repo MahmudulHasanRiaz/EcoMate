@@ -1,12 +1,22 @@
 //! Courier-manager routes (56). Coverage:
 //! rust/STORES-COURIER-COVERAGE.md. Guards enforced by guard lane;
-//! webhook routes verify signatures in integrations lane first.
+//! webhook intake (legacy + 4) in handlers_webhook* (wave 20).
 
 mod dto;
 mod handlers;
 mod handlers_accounts;
 mod handlers_provider;
 mod handlers_sets;
+mod handlers_webhook;
+mod handlers_webhook_advance;
+mod handlers_webhook_attempt;
+mod handlers_webhook_auth;
+mod handlers_webhook_repo;
+mod handlers_webhook_returns;
+mod handlers_webhook_service;
+mod handlers_webhook_service2;
+mod handlers_webhook_service3;
+mod handlers_webhook_timeline;
 mod repo;
 
 use axum::{
@@ -18,6 +28,7 @@ use handlers::not_yet;
 use handlers_accounts as ha;
 use handlers_provider as hp;
 use handlers_sets as hs;
+use handlers_webhook as hw;
 
 pub use handlers::CourierState;
 
@@ -150,11 +161,11 @@ pub fn routes(state: CourierState) -> Router {
             get(h::webhook_attempt_summary),
         )
         .route("/api/couriers/webhook-status", get(h::webhook_status))
-        .route("/api/couriers/webhook/{courier}", post(not_yet))
+        .route("/api/couriers/webhook/{courier}", post(hw::legacy))
         .route("/api/couriers/zones", get(hp::zones))
-        .route("/api/webhooks/courier/carrybee", post(not_yet))
-        .route("/api/webhooks/courier/pathao", post(not_yet))
-        .route("/api/webhooks/courier/redx", post(not_yet))
-        .route("/api/webhooks/courier/steadfast", post(not_yet))
+        .route("/api/webhooks/courier/carrybee", post(hw::carrybee))
+        .route("/api/webhooks/courier/pathao", post(hw::pathao))
+        .route("/api/webhooks/courier/redx", post(hw::redx))
+        .route("/api/webhooks/courier/steadfast", post(hw::steadfast))
         .with_state(state)
 }

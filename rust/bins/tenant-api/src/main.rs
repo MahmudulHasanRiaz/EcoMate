@@ -405,9 +405,18 @@ async fn main() -> anyhow::Result<()> {
         .merge(analytics::router(AnalyticsState {
             db: Arc::clone(&db),
         }))
-        .merge(stock::routes())
-        .merge(payments::routes())
-        .merge(warehouses::routes())
+        .merge(stock::routes(stock::StockState {
+            db: Arc::clone(&db),
+        }))
+        .merge(payments::routes(payments::PaymentsState {
+            db: Arc::clone(&db),
+            cipher: cipher
+                .clone()
+                .map(|c| c as Arc<dyn ecomate_api::settings::SecretCipher>),
+        }))
+        .merge(warehouses::routes(warehouses::WarehousesState {
+            db: Arc::clone(&db),
+        }))
         .merge(settlement::routes(settlement::SettlementState {
             db: Arc::clone(&db),
         }))

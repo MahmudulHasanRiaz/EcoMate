@@ -160,3 +160,22 @@ oauth state/service/controller, stores.service testConnection).
   OAuth entitlement/limit + platform binding + webhook ensure
   absent; Dispatch/Order/Store column shapes verify at golden.
 - No live provider calls; builders/parsers/state golden-tested.
+
+## Wave 20 bridge/import + courier webhook intake
+- Stores +8 routes: bridge v1 config/contact-check/
+  restriction-check/incomplete-orders/tracking-events (HMAC
+  exact Node strings, 5-min replay, generic 401, secret via
+  cipher seam; tracking capture leg conditional 501 — no
+  tracking seam in StoresState; config server tokens NOT
+  returned, divergence named), import/import-catalog/retry
+  (validation/dedup/batch-run real; enqueue conditional 501
+  before batch creation until worker overrides
+  supports_import_enqueue/enqueue_import_pages).
+- Courier +5: webhook intake legacy + 4 signed (raw-body HMAC/
+  verbatim secret, attempt persistence, Idempotency-Key dedup,
+  status map, dispatch/order advance, return signals;
+  conditional 501: encrypted secret without cipher, Steadfast
+  COD-change recompute seam; OrdersService.updateStatus side
+  effects no seam, named).
+- CredentialCipher::decrypt_text seam added (AppCipherAdapter
+  impl). No live DB/provider proof; parity-ticked 0.

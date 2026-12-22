@@ -26,3 +26,8 @@ sqlx.workspace = true
 uuid.workspace = true
 time.workspace = true
 reqwest.workspace = true
+ecomate-integrations = { path = "../ecomate-integrations" }
+rust_decimal.workspace = true
+base64.workspace = true
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["logging", "tls12", "aws-lc-rs"] }
+webpki-roots = "=1.0.12"
