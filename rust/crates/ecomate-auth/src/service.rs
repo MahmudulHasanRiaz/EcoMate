@@ -86,6 +86,8 @@ pub struct AuthState {
     pub hash_sem: Arc<Semaphore>,
     /// Tenant registry for trustedOrigins / allowedHosts sync.
     pub registry: Arc<crate::origin::TenantRegistry>,
+    /// Social provider HTTP seam (real client by default).
+    pub oauth_client: Arc<dyn crate::oauth_provider::OAuthProviderClient>,
 }
 
 impl AuthState {
@@ -102,6 +104,7 @@ impl AuthState {
             ip_mfa: Arc::new(IpBucket::new()),
             rate: Arc::new(RateLimiter::new()),
             hash_sem: Arc::new(Semaphore::new(8)),
+            oauth_client: Arc::new(crate::oauth_provider::HttpOAuthProviderClient::new()),
         }
     }
 }
@@ -144,6 +147,18 @@ pub async fn hash_password_bounded(state: &AuthState, password: String) -> AuthR
         .map_err(AuthError::from)
 }
 
+/// Session creation overrides (social consume active org,
+/// impersonation impersonatedBy + short TTL).
+#[derive(Default, Clone)]
+pub struct SessionOverrides {
+    /// activeOrganizationId to stamp, when a member.
+    pub active_organization_id: Option<String>,
+    /// impersonatedBy admin user id.
+    pub impersonated_by: Option<String>,
+    /// Explicit expiry seconds (impersonation TTL); None = default.
+    pub expires_secs: Option<i64>,
+}
+
 /// Create a session row + cookies for a user.
 pub async fn create_session(
     state: &AuthState,
@@ -152,14 +167,34 @@ pub async fn create_session(
     user_agent: Option<&str>,
     remember: bool,
 ) -> AuthResult<SignInOutcome> {
+    create_session_with_overrides(
+        state,
+        user,
+        ip,
+        user_agent,
+        remember,
+        &SessionOverrides::default(),
+    )
+    .await
+}
+
+/// Create a session with overrides (handoff consume paths).
+pub async fn create_session_with_overrides(
+    state: &AuthState,
+    user: &UserRow,
+    ip: Option<&str>,
+    user_agent: Option<&str>,
+    remember: bool,
+    overrides: &SessionOverrides,
+) -> AuthResult<SignInOutcome> {
     let now = OffsetDateTime::now_utc();
     let token = generate_id(32);
     // BA createSession: dontRememberMe sessions expire in 1 day.
-    let expires_secs = if remember {
+    let expires_secs = overrides.expires_secs.unwrap_or(if remember {
         SESSION_EXPIRES_SECS
     } else {
         86_400
-    };
+    });
     let session = SessionRow {
         id: generate_id(32),
         expires_at: now + Duration::seconds(expires_secs),
@@ -169,8 +204,8 @@ pub async fn create_session(
         ip_address: ip.map(str::to_string),
         user_agent: user_agent.map(str::to_string),
         user_id: user.id.clone(),
-        active_organization_id: None,
-        impersonated_by: None,
+        active_organization_id: overrides.active_organization_id.clone(),
+        impersonated_by: overrides.impersonated_by.clone(),
     };
     repo::insert_session(&state.pool, &session).await?;
     let now_ms = now.unix_timestamp() * 1000;
@@ -179,7 +214,7 @@ pub async fn create_session(
         cookies.push(cookies::session_cookie(
             &token,
             &state.config.secret,
-            SESSION_EXPIRES_SECS,
+            expires_secs,
         )?);
         cookies.push(cookies::session_data_cookie(
             &session,

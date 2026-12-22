@@ -74,6 +74,7 @@ bullmq-official = "=1.5.4"
 bcrypt = "=0.19.3"
 rand = "=0.9.5"
 aes-gcm = { version = "=0.11.1", features = ["alloc"] }
+rsa = { version = "=0.10.0", features = ["pkcs1v15"] }
 async-trait = "=0.1.92"
 
 [workspace.lints.rust]

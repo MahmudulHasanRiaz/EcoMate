@@ -22,6 +22,16 @@ pub const TWO_FACTOR_COOKIE: &str = "__Secure-better-auth.two_factor";
 pub const TRUST_DEVICE_COOKIE: &str = "trust_device";
 /// Dont-remember cookie (signed inner value "true").
 pub const DONT_REMEMBER_COOKIE: &str = "__Secure-better-auth.dont_remember";
+/// OAuth state cookie (BA createAuthCookie("state"), signed, 300 s).
+pub const STATE_COOKIE: &str = "__Secure-better-auth.state";
+/// Admin-session cookie (impersonation consume, signed).
+pub const ADMIN_SESSION_COOKIE: &str = "__Secure-better-auth.admin_session";
+
+/// Signed cookie value as it appears on the wire (`value.signature`,
+/// percent-encoded) — app-exchange returns this, never the raw token.
+pub fn signed_cookie_wire_value(value: &str, secret: &str) -> Result<String, FormatError> {
+    Ok(percent_encode(&sign_cookie_value(value, secret)?))
+}
 
 fn percent_encode(s: &str) -> String {
     // encodeURIComponent: unreserved A-Za-z0-9 - _ . ! ~ * ' ( )

@@ -21,6 +21,12 @@ pub enum ProcessError {
     Retryable(String),
 }
 
+impl From<ecomate_db::DbError> for ProcessError {
+    fn from(e: ecomate_db::DbError) -> Self {
+        Self::Retryable(format!("db_unavailable: {e}"))
+    }
+}
+
 impl ProcessError {
     pub fn message(&self) -> &str {
         match self {
@@ -113,6 +119,8 @@ pub struct Processors {
     pub security_events: Option<Arc<dyn super::processors_more::SecurityEventRecorder>>,
     pub security_aggregate: Option<Arc<dyn super::processors_more::SecurityAggregator>>,
     pub metering: Option<Arc<dyn super::processors_more::StorageGauge>>,
+    /// Wave 17 store-sync seam (8 queues incl. stock fan-out).
+    pub store_sync: Option<Arc<dyn super::processors_store::StoreSyncer>>,
     /// Claim `import` to fail jobs loudly exactly as Node does.
     /// Opt-in: stealing the queue is a cutover decision.
     pub import_fail_loud: bool,
@@ -128,8 +136,15 @@ impl Processors {
         if self.email.is_some() {
             v.push("email");
         }
-        if self.stock_sync.is_some() {
+        if self.stock_sync.is_some() || self.store_sync.is_some() {
             v.push("store-stock-sync");
+        }
+        if self.store_sync.is_some() {
+            for q in super::processors_store::STORE_QUEUES {
+                if q != "store-stock-sync" {
+                    v.push(q);
+                }
+            }
         }
         if self.tenant_backup.is_some() {
             v.push("tenant-backup");
@@ -178,7 +193,32 @@ impl Processors {
         match queue {
             "email" => self.process_email(&ctx.id, data).await,
             "tracking" => self.process_tracking(&ctx.id, data).await,
+            "store-stock-sync" if self.store_sync.is_some() => {
+                self.process_store_sync("store-stock-sync", ctx, data).await
+            }
             "store-stock-sync" => self.process_stock_sync(data).await,
+            "store-product-sync" => {
+                self.process_store_sync("store-product-sync", ctx, data)
+                    .await
+            }
+            "store-order-ingest" => {
+                self.process_store_sync("store-order-ingest", ctx, data)
+                    .await
+            }
+            "store-order-push" => self.process_store_sync("store-order-push", ctx, data).await,
+            "store-product-import" => {
+                self.process_store_sync("store-product-import", ctx, data)
+                    .await
+            }
+            "store-product-import-images" => {
+                self.process_store_sync("store-product-import-images", ctx, data)
+                    .await
+            }
+            "store-reconcile" => self.process_store_sync("store-reconcile", ctx, data).await,
+            "store-maintenance" => {
+                self.process_store_sync("store-maintenance", ctx, data)
+                    .await
+            }
             "inbox-send" => self.process_inbox_send(ctx, data).await,
             "order-sms" => self.process_order_sms(ctx, data).await,
             "courier-settlement-import" => self.process_courier_settlement(data).await,

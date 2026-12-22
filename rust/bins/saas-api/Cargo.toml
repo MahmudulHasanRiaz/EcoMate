@@ -14,6 +14,7 @@ ecomate-core = { path = "../../crates/ecomate-core" }
 ecomate-db = { path = "../../crates/ecomate-db" }
 ecomate-api = { path = "../../crates/ecomate-api" }
 ecomate-platform = { path = "../../crates/ecomate-platform" }
+async-trait.workspace = true
 tokio.workspace = true
 axum.workspace = true
 tracing.workspace = true

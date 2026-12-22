@@ -427,3 +427,163 @@ fn signup_email_shape_and_two_factor_rate() {
     assert!(!rl.allow("1.1.1.1", "/two-factor/verify-totp", 100));
     assert!(rl.allow("1.1.1.1", "/two-factor/verify-totp", 110));
 }
+
+#[test]
+fn oauth_authorization_urls_match_ba_shape() {
+    use crate::config::ProviderCreds;
+    use crate::oauth_provider::{authorization_url, provider_def};
+    let creds = ProviderCreds {
+        client_id: "client-123".into(),
+        client_secret: "never-in-url".into(),
+    };
+    let google = provider_def("google").unwrap();
+    let url = authorization_url(
+        &google,
+        &creds,
+        "stateabc",
+        "verifier-xyz",
+        "https://auth.em.commercians.com/api/better-auth/callback/google",
+        None,
+        Some("user@example.com"),
+        &[
+            ("state".into(), "evil".into()),
+            ("prompt".into(), "consent".into()),
+        ],
+    );
+    assert!(url.starts_with(
+        "https://accounts.google.com/o/oauth2/v2/auth?response_type=code&client_id=client-123&state=stateabc&scope=email+profile+openid&redirect_uri="
+    ));
+    assert!(url.contains("code_challenge_method=S256&code_challenge="));
+    assert!(url.contains("include_granted_scopes=true"));
+    assert!(url.contains("login_hint=user%40example.com"));
+    assert!(url.contains("prompt=consent"));
+    assert!(!url.contains("evil"));
+    assert!(!url.contains("never-in-url"));
+
+    let facebook = provider_def("facebook").unwrap();
+    let url = authorization_url(
+        &facebook,
+        &creds,
+        "stateabc",
+        "verifier-xyz",
+        "https://auth.em.commercians.com/api/better-auth/callback/facebook",
+        None,
+        None,
+        &[],
+    );
+    assert!(url.starts_with("https://www.facebook.com/v24.0/dialog/oauth?"));
+    assert!(url.contains("scope=email+public_profile"));
+    // BA facebook does not forward the PKCE verifier.
+    assert!(!url.contains("code_challenge"));
+}
+
+#[test]
+fn oauth_state_data_json_shape() {
+    let data = crate::oauth::StateData {
+        callback_url: "https://auth.em.commercians.com/api/better-auth/social/landing?rt=x".into(),
+        code_verifier: "v".repeat(128),
+        error_url: Some("https://example.com/error".into()),
+        new_user_url: None,
+        expires_at: 1_800_000_600_000,
+        request_sign_up: None,
+        oauth_state: Some("stateabc".into()),
+    };
+    let json = serde_json::to_string(&data).unwrap();
+    assert!(json.contains("\"callbackURL\":"));
+    assert!(json.contains("\"codeVerifier\":"));
+    assert!(json.contains("\"errorURL\":"));
+    assert!(json.contains("\"expiresAt\":1800000600000"));
+    assert!(json.contains("\"oauthState\":\"stateabc\""));
+    let back: crate::oauth::StateData = serde_json::from_str(&json).unwrap();
+    assert_eq!(back.callback_url, data.callback_url);
+}
+
+fn test_state() -> crate::service::AuthState {
+    let mut env = HashMap::new();
+    env.insert("BETTER_AUTH_SECRET".to_string(), SECRET.to_string());
+    env.insert(
+        "INTERNAL_SERVICE_SECRET".to_string(),
+        "internal-test".to_string(),
+    );
+    let config = AuthConfig::from_env_map(&env).unwrap();
+    let pool = sqlx::PgPool::connect_lazy("postgres://u:p@127.0.0.1:1/db").unwrap();
+    crate::service::AuthState::new(pool, config)
+}
+
+#[tokio::test]
+async fn return_to_validation_fail_closed() {
+    let state = test_state();
+    // Console allowlist + app marker need no registry.
+    let console = crate::handoff::validate_return_to(
+        &state,
+        Some("https://console.em.commercians.com/login"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(console.organization_id, "platform");
+    let app = crate::handoff::validate_return_to(
+        &state,
+        Some("https://auth.em.commercians.com/auth/social/app-return"),
+    )
+    .await
+    .unwrap();
+    assert!(app.app_return);
+    // Central host non-marker, http, code param, unknown tenant,
+    // non-login path: all rejected.
+    for bad in [
+        "https://auth.em.commercians.com/login",
+        "http://console.em.commercians.com/login",
+        "https://console.em.commercians.com/login?code=abc",
+        "https://unknown-shop.faah.net/admin",
+        "https://console.em.commercians.com/settings",
+        "https://user:pass@console.em.commercians.com/login",
+    ] {
+        assert!(
+            crate::handoff::validate_return_to(&state, Some(bad))
+                .await
+                .is_none(),
+            "{bad}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn change_email_disabled_matches_node() {
+    let state = test_state();
+    assert!(!state.config.change_email_enabled);
+    let now = OffsetDateTime::now_utc();
+    let user = UserRow {
+        id: "u1".into(),
+        name: "Test".into(),
+        email: "old@example.com".into(),
+        email_verified: true,
+        image: None,
+        created_at: now,
+        updated_at: now,
+        two_factor_enabled: Some(false),
+        phone_number: None,
+        phone_number_verified: None,
+        platform_role: None,
+        role: None,
+        banned: None,
+        ban_reason: None,
+        ban_expires: None,
+    };
+    let err = crate::oauth::change_email(&state, &user, "new@example.com", None)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "CHANGE_EMAIL_DISABLED");
+    assert_eq!(err.status, axum::http::StatusCode::BAD_REQUEST);
+}
+
+#[test]
+fn rs256_verify_round_trip_and_rejects_tamper() {
+    // Fixed vector: openssl genrsa 2048 + dgst -sha256 -sign over
+    // header.payload (synthetic key, generated for this test).
+    let n = "xB8UNEfIRpZooCpMX-3jBhVB7ojENuNdmT_Xtab3R0Vn-rqyMiN_GQ57wJ3O7_mtVYim-_8o5_WT6MUY54TNgw_TuE-qP2By4Ktv5bSh0tB2fnAr0ZtFsFICt9FUt-f5yLNYyuEyYj9kj9RNpKOdjPJCBXPWAF6E_SWsW1PiOxSyxQL-oaYRgbLdSg2gJK6R1J5OOfRP4HdrKplt5VnAcCTjfUNstJVEY3GDTf34zoAqQujLspLD1RjST4mxAFTI0V6OeLQsXPSlc5RHPdK_T0ld90zP-OF-pCfCtCh2W_fykb_WAwHAMNYEoEy5F0kwtyoQHfOc8gTt4C9dYk4naw";
+    let token = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIn0.eyJzdWIiOiIxMjMifQ.uRIVQWamfFWyXMwmdUuAMy1P5mB6SWUJO3yn8hSMGIhMhEz3dTDySHwwcS5UWhJne5SA3YqlFGqxIjJD8zyR0imrQ-14AJUNdRkZyfQLFGaTiIP8Dws5mvVtEeyXWfEbgtK799Rbu3rpe8N-7T3pDHC_Tkag5h41nF94ivSamPgpC-_6ZA-ikzkown8-4jt6CUGctzTfBqDPHKpVvV6hIA8ivkM0U_soxNf1-ydsMWPlHljTEnEDhEMq-4Fl2K9KblLeW3uc3_WJENvBnXXi-Dnjym_OjnMn02fUT97sR4TKxv2LST_Wap9Gyj57igbCFcu2sNXwW1WM4cs0VsqhLg";
+    assert!(crate::oauth_rsa::verify_rs256(token, n, "AQAB"));
+    let tampered = token.replacen("eyJzdWIiOiIxMjMifQ", "eyJzdWIiOiI5OTkifQ", 1);
+    assert!(!crate::oauth_rsa::verify_rs256(&tampered, n, "AQAB"));
+    assert!(!crate::oauth_rsa::verify_rs256("not-a-jwt", n, "AQAB"));
+}

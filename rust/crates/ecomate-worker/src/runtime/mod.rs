@@ -5,13 +5,19 @@
 //! registry; graceful drain = stop claiming, wait in-flight up
 //! to DrainPolicy (25s), stalled requeue covers the rest.
 
+mod order_sms_body;
 mod processors;
 mod processors_more;
+mod processors_store;
 mod scheduler;
 #[cfg(test)]
 #[allow(clippy::panic, clippy::expect_used, clippy::unwrap_used)]
 mod tests;
 
+pub use order_sms_body::{
+    CircuitAcquire, RelayDecision, SMS_OUTBOX_MAX_AGE_MS, SMS_OUTBOX_MAX_TRANSIENT_ATTEMPTS,
+    SmsCircuit, relay_decision, relay_reference, sms_wake_jitter_ms,
+};
 pub use processors::{
     BoxFuture, EmailSender, JobContext, ProcessError, Processors, StockSyncer, TrackingDispatchJob,
     TrackingDispatcher, ok_value,
@@ -21,6 +27,7 @@ pub use processors_more::{
     MediaProcessor, OrderSmsSender, SecurityAggregator, SecurityEventRecorder, StorageGauge,
     TenantBackupRunner,
 };
+pub use processors_store::{STORE_QUEUES, StoreSyncJob, StoreSyncer, flag_enabled};
 pub use scheduler::{
     IntervalScheduler, LeaderClient, RepeatableSpec, SchedulerRuntime, node_repeatables,
     register_repeatables,

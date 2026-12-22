@@ -171,3 +171,107 @@ Evidence: BA 1.7.30 dist read directly (`api/routes/sign-up`,
    (verify legs are).
 8. New dep: reqwest (workspace pin) for registry fetch;
    deny/audit owed at integration. Cargo.lock will change.
+
+## Wave 17 lane A (OAuth / handoffs / change-email)
+
+Evidence: BA 1.7.30 + @better-auth/core 1.7.30 dist read directly
+(`api/routes/sign-in|callback|update-user`, `oauth2/state`,
+`state`, `oauth2/link-account`, `social-providers/{google,
+facebook,github}`, `oauth2/create-authorization-url`,
+`validate-authorization-code`, `token-endpoint-auth`) + Node main
+`social-handoff.ts`, `impersonation-handoff.ts`, `server.ts`,
+`config.ts`, `auth-options.ts`, `database/service-tables.ts`
+(fetched via GitHub connector, lane evidence in `wave17-auth/node/`,
+exclude from integration).
+
+### Implemented
+
+- POST /sign-in/social — google/github/facebook (EcoMate configures
+  all three; empty id/secret = 404 PROVIDER_NOT_FOUND, named
+  divergence from BA's CLIENT_ID_AND_SECRET_REQUIRED 500).
+  Database state strategy: signed `better-auth.state` cookie
+  300 s, `auth-state:{state}` verification row, stateData JSON
+  {callbackURL, codeVerifier(128), errorURL?, newUserURL?,
+  expiresAt ms +600k, requestSignUp?, oauthState}, PKCE S256
+  (facebook: BA does not forward verifier → no challenge, parity).
+  Authorization URL param order/scopes/reserved-param drop per BA
+  dist; google include_granted_scopes=true. `{url, redirect}` +
+  Location unless disableRedirect. Callback-URL trust checks +
+  rate 100/60s + AUTH_SOCIAL_TOTP_STRICT loginHint gate (403
+  TWO_FACTOR_REQUIRED, server.ts verbatim). Google idToken branch:
+  RS256 vs Google JWKS (rsa =0.10.0 pkcs1v15, ≥2048-bit modulus),
+  iss/aud/exp/iat max-age 1h/nonce; other providers 404
+  ID_TOKEN_NOT_SUPPORTED.
+- GET /callback/{provider} — state parse (row consumed atomically
+  DELETE..RETURNING, cookie match, expiry; errors redirect
+  state_mismatch/state_not_found/state_invalid), provider error
+  passthrough + error_description, no_code,
+  oauth_provider_not_found, token exchange (client_secret_post,
+  no-redirect client, secrets never logged), userinfo (google
+  id_token claims + iss/aud/exp pin; facebook debug_token
+  app-binding + /me id match, emailVerified false parity; github
+  /user + /user/emails primary/verified), email_not_found,
+  account linking (existing account → token refresh + verified
+  flip; email match → link only on provider-verified email,
+  requireLocalEmailVerified false, else account_not_linked;
+  new user+account tx, platformRole never written), Q11 social
+  TOTP gate (challenge + attempts rows, trust-device honoured,
+  stale session cookies cleared, redirect error=TWO_FACTOR_REQUIRED
+  → /social/error → /auth/two-factor), session + redirect to
+  callbackURL/newUserURL. Banned user → unable_to_create_session
+  (BA shape unpinned, corpus owed).
+- Social handoff: GET /social/landing (validateReturnTo allowlist:
+  https only, no userinfo/code/token params, central-host reject
+  except app marker, login paths only, console allowlist sentinel
+  `platform`, registry tenant lookup; no session →
+  error=social_failed; mint hashed code TTL clamp 60–900;
+  app → ecomate://auth/social?code=), GET /social/error
+  (TWO_FACTOR_REQUIRED → 2FA page, sanitized error, app scheme),
+  GET /social/consume (atomic claim, host-of-org proof A slug /
+  B registry fail-closed, banned check, activeOrganizationId only
+  for members, fresh 7d session, failures → validated rt or
+  /admin/sign-in?error=social_failed, code burned on claim),
+  POST /social/app-exchange (app codes only, signed token +
+  cookieName + user, Set-Cookie too). Rate 20/60s on
+  landing/consume/app-exchange.
+- GET /impersonation/consume — atomic claim, target exists +
+  not banned + owner member, admin session decrypt
+  (symmetric versioned) + live + owner match, host proof
+  (strict slug / registry; unconfigured registry warning-accept
+  dev parity), dontRememberMe session TTL clamp 60–3600 with
+  impersonatedBy + activeOrganizationId, admin_session signed
+  cookie, best-effort platform callback, redirect /admin/;
+  every failure → /admin/sign-in?error=impersonation_failed.
+- Central pages: GET /auth/social/start (provider + rt validated,
+  same-origin fetch page), GET /auth/social/app-return (302
+  ecomate://auth/social?error=cancelled), GET /auth/two-factor
+  (verify-totp then landing). Functional ports; bilingual
+  styling parity with social-pages.ts is a named gap.
+- POST /change-email — EcoMate does NOT enable changeEmail
+  (auth-options), so parity answer is 400 CHANGE_EMAIL_DISABLED
+  after sensitive-session + callbackURL checks. Enabled flow
+  implemented behind `change_email_enabled` (default false, no
+  env invented): same-email 400, existing-email anti-enumeration
+  {status:true} no mail, verification-token mail to new address
+  (sendChangeEmailConfirmation unset parity), verify legs already
+  in signup.rs.
+- Registry client now retains per-tenant host sets + domain
+  bases (tenant_id_for_host / hosts_for_tenant /
+  primary_base_domain); config gains social creds (Debug
+  redacted), console hosts, tenant primary domain, handoff TTLs,
+  social TOTP strict, trusted proxies.
+
+### Remaining gaps
+
+1. No live DB/provider proof (SQL compile/unit only; no live
+   provider calls made). Account/handoff column shapes from
+   AUTH-DESIGN §2 + service-tables.ts; verify vs DDL at staging.
+2. OAuth settings loader/refresher (platform settings override
+   env, boot retry) not ported — env creds only.
+3. Audit IP uses last-XFF client_ip, not Node forwardedClientIp
+   trusted-proxy walk (config parsed, walk corpus-owed).
+4. Start/2FA pages: functional, not pixel/i18n parity.
+5. link-social-account endpoint, get-access-token/refresh-token,
+   account-info/list-accounts: still fallback 501.
+6. New dep rsa =0.10.0 (pkcs1v15) — deny/audit owed at
+   integration. Cargo.lock changes.

@@ -13,6 +13,9 @@ workspace = true
 ecomate-core = { path = "../../crates/ecomate-core" }
 ecomate-db = { path = "../../crates/ecomate-db" }
 ecomate-auth = { path = "../../crates/ecomate-auth" }
+sqlx.workspace = true
+uuid.workspace = true
+async-trait.workspace = true
 tokio.workspace = true
 axum.workspace = true
 tracing.workspace = true

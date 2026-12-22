@@ -17,11 +17,15 @@ use axum::{Json, Router};
 use ecomate_cache::Cache;
 use ecomate_core::config::{Service, env_string};
 use ecomate_db::{DbKind, DbPool, PoolConfig};
+use ecomate_worker::queues::OrderSmsJob;
 use ecomate_worker::queues::{DrainPolicy, EmailJob, REGISTRY};
 use ecomate_worker::runtime::{
-    BoxFuture, EmailSender, ProcessError, Processors, WorkerRuntime, redis_url_from_env,
+    BoxFuture, CircuitAcquire, EmailSender, OrderSmsSender, ProcessError, Processors,
+    RelayDecision, SMS_OUTBOX_MAX_AGE_MS, SMS_OUTBOX_MAX_TRANSIENT_ATTEMPTS, SmsCircuit,
+    WorkerRuntime, redis_url_from_env, relay_decision, relay_reference, sms_wake_jitter_ms,
 };
 use serde_json::{Value, json};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Clone)]
@@ -100,6 +104,251 @@ impl EmailSender for RelayEmail {
             };
             Err(ProcessError::Unrecoverable(msg.into()))
         })
+    }
+}
+
+/// Order-SMS body (wave 17): log load/settle SQL + platform relay,
+/// Node order-sms.processor semantics. Claimed ONLY with
+/// WORKER_RUST_ORDER_SMS=relay (operator opt-in; entitlement
+/// feature gate leg is a named gap — relay refusal still settles
+/// honestly). Transient = Retryable (BullMQ backoff; Node
+/// DelayedError equivalent not in vendored client yet).
+struct RelayOrderSms {
+    db: Arc<DbPool>,
+    base: String,
+    secret: String,
+    client: reqwest::Client,
+    circuit: Mutex<SmsCircuit>,
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+impl RelayOrderSms {
+    async fn settle(
+        &self,
+        tenant: uuid::Uuid,
+        log_id: &str,
+        sql: &'static str,
+        attempts: i64,
+        error: Option<String>,
+        resp: Option<Value>,
+    ) -> Result<(), ProcessError> {
+        let log_id = log_id.to_string();
+        ecomate_db::with_tenant(&self.db, tenant, ecomate_db::TxOptions::default(), |conn| {
+            Box::pin(async move {
+                sqlx::query(sql)
+                    .bind(tenant)
+                    .bind(&log_id)
+                    .bind(attempts)
+                    .bind(&error)
+                    .bind(&resp)
+                    .execute(&mut *conn)
+                    .await
+                    .map_err(|e| {
+                        ProcessError::Retryable(format!("order_sms_settle_failed: {e}"))
+                    })?;
+                Ok::<_, ProcessError>(())
+            })
+        })
+        .await
+    }
+}
+
+impl OrderSmsSender for RelayOrderSms {
+    fn send<'a>(
+        &'a self,
+        job: &'a OrderSmsJob,
+        attempt: u32,
+        _max_attempts: u32,
+    ) -> BoxFuture<'a, Result<Value, ProcessError>> {
+        Box::pin(async move {
+            let tenant = job
+                .tenant_id
+                .parse::<uuid::Uuid>()
+                .map_err(|_| ProcessError::Unrecoverable("job payload missing tenantId".into()))?;
+            let log_id = job.log_id.clone();
+            let row = ecomate_db::with_tenant(
+                &self.db,
+                tenant,
+                ecomate_db::TxOptions::default(),
+                |conn| {
+                    let log_id = log_id.clone();
+                    Box::pin(async move {
+                        sqlx::query_as::<_, (String, String, String, Option<String>, i64, Option<String>, Option<i64>)>(
+                            "SELECT status, recipient, message, error, attempts, \"transitionId\", \
+                             (EXTRACT(EPOCH FROM (now() - \"createdAt\" AT TIME ZONE 'UTC'))*1000)::bigint \
+                             FROM \"OrderSmsLog\" WHERE tenant_id=$1::uuid AND id=$2 LIMIT 1",
+                        )
+                        .bind(tenant)
+                        .bind(&log_id)
+                        .fetch_optional(&mut *conn)
+                        .await
+                        .map_err(|e| ProcessError::Retryable(format!("order_sms_load_failed: {e}")))
+                    })
+                },
+            )
+            .await?;
+            let Some((status, recipient, message, error, row_attempts, transition_id, age_ms)) =
+                row
+            else {
+                return Err(ProcessError::Unrecoverable(format!(
+                    "order_sms_log_missing: {}",
+                    job.log_id
+                )));
+            };
+            if status == "sent" || status == "failed" {
+                return Ok(json!({"ok": true, "settled": status}));
+            }
+            let attempts = row_attempts + 1;
+            let _ = attempt;
+            if let Some(tid) = transition_id {
+                let exists: Option<String> = ecomate_db::with_tenant(
+                    &self.db, tenant, ecomate_db::TxOptions::default(), |conn| {
+                        Box::pin(async move {
+                            sqlx::query_scalar(
+                                "SELECT id FROM \"OrderStatusTransition\" WHERE tenant_id=$1::uuid AND id=$2 LIMIT 1",
+                            ).bind(tenant).bind(&tid).fetch_optional(&mut *conn).await
+                                .map_err(|e| ProcessError::Retryable(format!("order_sms_load_failed: {e}")))
+                        })
+                    }).await?;
+                if exists.is_none() {
+                    self.settle(tenant, &job.log_id,
+                        "UPDATE \"OrderSmsLog\" SET status='failed', attempts=$3, error=$4, \"failedAt\"=(now() AT TIME ZONE 'UTC') WHERE tenant_id=$1::uuid AND id=$2",
+                        attempts, Some("transition_not_committed: order status change did not commit".into()), None).await?;
+                    return Err(ProcessError::Unrecoverable(
+                        "transition_not_committed".into(),
+                    ));
+                }
+            }
+            if age_ms.is_some_and(|a| a > SMS_OUTBOX_MAX_AGE_MS) {
+                self.settle(tenant, &job.log_id,
+                    "UPDATE \"OrderSmsLog\" SET status='failed', attempts=$3, error=$4, \"failedAt\"=(now() AT TIME ZONE 'UTC') WHERE tenant_id=$1::uuid AND id=$2",
+                    attempts - 1, Some("gateway_unavailable_expired: SMS stayed queued over 24h (gateway unavailable); not sent".into()), None).await?;
+                return Err(ProcessError::Unrecoverable(
+                    "gateway_unavailable_expired".into(),
+                ));
+            }
+            let probe = {
+                let mut c = self.circuit.lock().unwrap_or_else(|p| p.into_inner());
+                match c.acquire(now_ms()) {
+                    CircuitAcquire::Allowed { probe } => probe,
+                    CircuitAcquire::Denied { retry_at_ms } => {
+                        return Err(ProcessError::Retryable(format!(
+                            "gateway_circuit_open: queued until {}",
+                            retry_at_ms + sms_wake_jitter_ms(&job.log_id)
+                        )));
+                    }
+                }
+            };
+            let reference = relay_reference(&job.log_id, error.as_deref(), attempts as u32);
+            let relay = self
+                .client
+                .post(format!("{}/internal/tenant-sms/send", self.base))
+                .header("x-platform-service-token", &self.secret)
+                .json(&json!({"tenantId": job.tenant_id, "to": recipient,
+                              "message": message, "reference": reference}))
+                .timeout(Duration::from_secs(15))
+                .send()
+                .await;
+            let result: Value = match relay {
+                Ok(resp) if resp.status().is_success() => resp.json().await.unwrap_or(Value::Null),
+                Ok(resp) => {
+                    let msg = format!("relay HTTP {}", resp.status());
+                    return self.defer(tenant, job, attempts, probe,
+                        &format!("platform_unavailable: {msg}; queued for automatic retry when the gateway recovers (ref={reference})"), None).await;
+                }
+                Err(e) => {
+                    return self.defer(tenant, job, attempts, probe,
+                        &format!("platform_unavailable: {e}; queued for automatic retry when the gateway recovers (ref={reference})"), None).await;
+                }
+            };
+            if result.get("sent").and_then(Value::as_bool).is_none() {
+                return self.defer(tenant, job, attempts, probe,
+                    &format!("platform_unavailable: relay returned a malformed response; queued for automatic retry when the gateway recovers (ref={reference})"), None).await;
+            }
+            let sent = result["sent"].as_bool().unwrap_or(false);
+            let reason = result.get("reason").and_then(Value::as_str);
+            match relay_decision(sent, reason, result.get("refunded").and_then(Value::as_bool)) {
+                RelayDecision::SettleSent => {
+                    self.circuit.lock().unwrap_or_else(|p| p.into_inner()).on_reachable();
+                    let segments = result.get("segments").and_then(Value::as_i64).unwrap_or(0);
+                    let remaining = result.get("remaining").cloned().unwrap_or(Value::Null);
+                    let msg_id = result.get("messageId").and_then(Value::as_str).map(str::to_owned);
+                    let log_id = job.log_id.clone();
+                    ecomate_db::with_tenant(&self.db, tenant, ecomate_db::TxOptions::default(), |conn| {
+                        Box::pin(async move {
+                            sqlx::query(
+                                "UPDATE \"OrderSmsLog\" SET status='sent', attempts=$3, segments=$4, \
+                                 \"costUnits\"=$4, \"providerMessageId\"=$5, \"providerResponse\"=$6::jsonb, \
+                                 \"remainingBalanceAfter\"=$7, \"sentAt\"=(now() AT TIME ZONE 'UTC'), error=NULL \
+                                 WHERE tenant_id=$1::uuid AND id=$2",
+                            ).bind(tenant).bind(&log_id).bind(attempts).bind(segments)
+                             .bind(&msg_id).bind(&result).bind(&remaining)
+                             .execute(&mut *conn).await
+                             .map_err(|e| ProcessError::Retryable(format!("order_sms_settle_failed: {e}")))?;
+                            Ok::<_, ProcessError>(())
+                        })
+                    }).await?;
+                    Ok(json!({"ok": true, "sent": true, "segments": segments}))
+                }
+                RelayDecision::DeferRefunded => {
+                    self.defer(tenant, job, attempts, probe,
+                        &format!("send_failed: platform gateway failed; segments refunded, queued for automatic retry when the gateway recovers (ref={reference})"),
+                        Some(result)).await
+                }
+                RelayDecision::SettleFailedNoRetry => {
+                    self.settle(tenant, &job.log_id,
+                        "UPDATE \"OrderSmsLog\" SET status='failed', attempts=$3, error=$4, \"providerResponse\"=$5::jsonb, \"failedAt\"=(now() AT TIME ZONE 'UTC') WHERE tenant_id=$1::uuid AND id=$2",
+                        attempts, Some(format!("send_failed: platform gateway failed and refund did not complete (ref={reference})")), Some(result)).await?;
+                    Err(ProcessError::Unrecoverable("send_failed_refund_incomplete".into()))
+                }
+                RelayDecision::SettleFailed(reason) => {
+                    self.circuit.lock().unwrap_or_else(|p| p.into_inner()).on_reachable();
+                    self.settle(tenant, &job.log_id,
+                        "UPDATE \"OrderSmsLog\" SET status='failed', attempts=$3, error=$4, \"providerResponse\"=$5::jsonb, \"failedAt\"=(now() AT TIME ZONE 'UTC') WHERE tenant_id=$1::uuid AND id=$2",
+                        attempts, Some(reason.clone()), Some(result)).await?;
+                    Err(ProcessError::Unrecoverable(reason))
+                }
+            }
+        })
+    }
+}
+
+impl RelayOrderSms {
+    async fn defer(
+        &self,
+        tenant: uuid::Uuid,
+        job: &OrderSmsJob,
+        attempts: i64,
+        probe: bool,
+        error: &str,
+        resp: Option<Value>,
+    ) -> Result<Value, ProcessError> {
+        let (_open, retry_at) = self
+            .circuit
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .on_transient_failure(now_ms(), probe);
+        if attempts >= i64::from(SMS_OUTBOX_MAX_TRANSIENT_ATTEMPTS) {
+            self.settle(tenant, &job.log_id,
+                "UPDATE \"OrderSmsLog\" SET status='failed', attempts=$3, error=$4, \"providerResponse\"=$5::jsonb, \"failedAt\"=(now() AT TIME ZONE 'UTC') WHERE tenant_id=$1::uuid AND id=$2",
+                attempts, Some(format!("{error}; transient attempt cap reached, not retried again")), resp).await?;
+            return Err(ProcessError::Unrecoverable(
+                "gateway_unavailable_attempt_cap".into(),
+            ));
+        }
+        self.settle(tenant, &job.log_id,
+            "UPDATE \"OrderSmsLog\" SET attempts=$3, error=$4, \"providerResponse\"=COALESCE($5::jsonb, \"providerResponse\") WHERE tenant_id=$1::uuid AND id=$2",
+            attempts, Some(error.to_string()), resp).await?;
+        Err(ProcessError::Retryable(format!(
+            "gateway_unavailable: queued until {}",
+            retry_at + sms_wake_jitter_ms(&job.log_id)
+        )))
     }
 }
 
@@ -266,6 +515,23 @@ async fn main() -> anyhow::Result<()> {
         } else {
             tracing::warn!(
                 "WORKER_RUST_EMAIL=relay but PLATFORM_API_URL/INTERNAL_SERVICE_SECRET missing; email not claimed"
+            );
+        }
+    }
+    if env_string("WORKER_RUST_ORDER_SMS", "") == "relay" {
+        let base = env_string("PLATFORM_API_URL", "");
+        let secret = env_string("INTERNAL_SERVICE_SECRET", "");
+        if !base.is_empty() && !secret.is_empty() {
+            processors.order_sms = Some(Arc::new(RelayOrderSms {
+                db: Arc::clone(&db),
+                base: base.trim_end_matches('/').to_string(),
+                secret,
+                client: reqwest::Client::new(),
+                circuit: Mutex::new(SmsCircuit::default()),
+            }));
+        } else {
+            tracing::warn!(
+                "WORKER_RUST_ORDER_SMS=relay but PLATFORM_API_URL/INTERNAL_SERVICE_SECRET missing; order-sms not claimed"
             );
         }
     }

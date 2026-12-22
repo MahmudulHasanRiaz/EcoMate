@@ -33,3 +33,4 @@ bcrypt.workspace = true
 rand.workspace = true
 async-trait.workspace = true
 reqwest.workspace = true
+rsa.workspace = true

@@ -540,10 +540,22 @@ pub fn router(state: AuthState) -> Router {
             "/two-factor/verify-backup-code",
             post(two_factor_verify_backup_code),
         )
-        // Honest 501 surface (later slices): OAuth social + callback,
-        // two-factor OTP method, admin, handoffs, org writes.
-        .route("/sign-in/social", post(not_implemented))
-        .route("/callback/{provider}", get(not_implemented))
+        .route("/sign-in/social", post(crate::http_oauth::sign_in_social))
+        .route("/callback/{provider}", get(crate::http_oauth::callback))
+        .route("/social/landing", get(crate::http_oauth::social_landing))
+        .route("/social/error", get(crate::http_oauth::social_error))
+        .route("/social/consume", get(crate::http_oauth::social_consume))
+        .route(
+            "/social/app-exchange",
+            post(crate::http_oauth::social_app_exchange),
+        )
+        .route(
+            "/impersonation/consume",
+            get(crate::http_oauth::impersonation_consume),
+        )
+        .route("/change-email", post(crate::http_oauth::change_email))
+        // Honest 501 surface (later slices): two-factor OTP method,
+        // admin, org writes.
         .route("/two-factor/send-otp", post(not_implemented))
         .route("/two-factor/verify-otp", post(not_implemented))
         .fallback(not_implemented)
@@ -552,6 +564,15 @@ pub fn router(state: AuthState) -> Router {
             origin_middleware,
         ));
     Router::new()
+        .route(
+            "/auth/social/start",
+            get(crate::http_oauth::social_start_page),
+        )
+        .route(
+            "/auth/social/app-return",
+            get(crate::http_oauth::social_app_return),
+        )
+        .route("/auth/two-factor", get(crate::http_oauth::two_factor_page))
         .nest("/api/better-auth", ba)
         .route("/internal/membership", get(internal_membership))
         .route("/internal/memberships", get(internal_memberships))

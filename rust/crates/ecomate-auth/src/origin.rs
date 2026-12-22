@@ -147,6 +147,8 @@ pub fn parse_registry_payload(body: &Value) -> HashMap<String, HashSet<String>> 
 
 struct Snapshot {
     hosts: HashSet<String>,
+    tenants: HashMap<String, HashSet<String>>,
+    bases: Vec<String>,
     fetched_at: i64,
 }
 
@@ -186,6 +188,46 @@ impl TenantRegistry {
         self.snapshot.lock().ok()?.as_ref().map(|s| s.hosts.clone())
     }
 
+    async fn ensure_fresh(&self) {
+        let _ = self.hosts().await;
+    }
+
+    /// Tenant/org id owning a host (social-handoff validateReturnTo).
+    /// None when unconfigured, unknown, or registry unavailable.
+    pub async fn tenant_id_for_host(&self, host: &str) -> Option<String> {
+        if !self.is_configured() {
+            return None;
+        }
+        self.ensure_fresh().await;
+        let bare = normalize_host(host);
+        let guard = self.snapshot.lock().ok()?;
+        guard
+            .as_ref()?
+            .tenants
+            .iter()
+            .find_map(|(id, hosts)| hosts.contains(&bare).then(|| id.clone()))
+    }
+
+    /// Registered hosts of one tenant/org (consume host proof B).
+    pub async fn hosts_for_tenant(&self, tenant_id: &str) -> Option<HashSet<String>> {
+        if !self.is_configured() {
+            return None;
+        }
+        self.ensure_fresh().await;
+        let guard = self.snapshot.lock().ok()?;
+        guard.as_ref()?.tenants.get(tenant_id).cloned()
+    }
+
+    /// Live primary base domain (`domains.primaryDomain`), if any.
+    pub async fn primary_base_domain(&self) -> Option<String> {
+        if !self.is_configured() {
+            return None;
+        }
+        self.ensure_fresh().await;
+        let guard = self.snapshot.lock().ok()?;
+        guard.as_ref()?.bases.first().cloned()
+    }
+
     /// Registered host set, refreshing when stale. Never throws.
     pub async fn hosts(&self) -> HashSet<String> {
         if !self.is_configured() {
@@ -196,10 +238,12 @@ impl TenantRegistry {
             return hosts;
         }
         match self.fetch().await {
-            Some(hosts) => {
+            Some((hosts, tenants, bases)) => {
                 if let Ok(mut guard) = self.snapshot.lock() {
                     *guard = Some(Snapshot {
                         hosts: hosts.clone(),
+                        tenants,
+                        bases,
                         fetched_at: now,
                     });
                 }
@@ -209,7 +253,13 @@ impl TenantRegistry {
         }
     }
 
-    async fn fetch(&self) -> Option<HashSet<String>> {
+    async fn fetch(
+        &self,
+    ) -> Option<(
+        HashSet<String>,
+        HashMap<String, HashSet<String>>,
+        Vec<String>,
+    )> {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_millis(REGISTRY_FETCH_TIMEOUT_MS))
             .build()
@@ -226,7 +276,9 @@ impl TenantRegistry {
         }
         let body: Value = res.json().await.ok()?;
         let tenants = parse_registry_payload(&body);
-        Some(tenants.into_values().flatten().collect())
+        let bases = parse_registry_domain_bases(&body);
+        let hosts = tenants.values().flatten().cloned().collect();
+        Some((hosts, tenants, bases))
     }
 
     /// True iff host is a registered tenant host.

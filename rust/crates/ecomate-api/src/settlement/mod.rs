@@ -9,6 +9,7 @@ mod repo;
 mod repo_courier;
 mod repo_courier_detail;
 mod repo_money;
+mod repo_reports;
 
 use axum::{
     Router,
@@ -21,16 +22,15 @@ use handlers::{
     update_legacy_rule,
 };
 use handlers_money::{
-    courier_activity, courier_adjustments, courier_balances, courier_effective, courier_exceptions,
-    courier_finance_rules, courier_historical, courier_invoice_detail, courier_invoices,
-    courier_mappings, courier_overview, create_rule_v2, end_rule_v2, np_ack_exception,
-    np_activate_mapping, np_adjustment_preview, np_apply_credit, np_approve_finance_rule,
-    np_cost_projection, np_create_adjustment, np_create_mapping, np_deactivate_mapping, np_discard,
-    np_earning_detail, np_finalize, np_import, np_post_accounting, np_preview_draft, np_reclaim,
-    np_reconciliation, np_repair, np_report, np_report_by_rule, np_report_drilldown,
-    np_report_trend, np_reverse_adjustment, np_reverse_earning, np_row_detail, np_row_match,
-    np_row_revalidate, np_source, np_test_finance_rule, np_upload, set_rule_v2_active,
-    update_rule_v2,
+    activate_mapping, courier_activity, courier_adjustments, courier_balances, courier_effective,
+    courier_exceptions, courier_finance_rules, courier_historical, courier_invoice_detail,
+    courier_invoices, courier_mappings, courier_overview, create_mapping, create_rule_v2,
+    deactivate_mapping, earning_detail, end_rule_v2, np_ack_exception, np_adjustment_preview,
+    np_apply_credit, np_approve_finance_rule, np_cost_projection, np_create_adjustment, np_discard,
+    np_finalize, np_import, np_post_accounting, np_preview_draft, np_reclaim, np_reconciliation,
+    np_repair, np_reverse_adjustment, np_row_detail, np_row_match, np_row_revalidate, np_source,
+    np_test_finance_rule, np_upload, report, report_by_rule, report_drilldown, report_trend,
+    reverse_earning, set_rule_v2_active, update_rule_v2,
 };
 
 /// Node-identical route table (34 courier-settlement +
@@ -53,20 +53,14 @@ pub fn routes(state: SettlementState) -> Router {
             post(set_rule_v2_active),
         )
         .route("/api/hr/commissions/v2/rules/{id}/end", post(end_rule_v2))
-        .route("/api/hr/commissions/v2/report", get(np_report))
-        .route(
-            "/api/hr/commissions/v2/report/by-rule",
-            get(np_report_by_rule),
-        )
-        .route("/api/hr/commissions/v2/report/trend", get(np_report_trend))
+        .route("/api/hr/commissions/v2/report", get(report))
+        .route("/api/hr/commissions/v2/report/by-rule", get(report_by_rule))
+        .route("/api/hr/commissions/v2/report/trend", get(report_trend))
         .route(
             "/api/hr/commissions/v2/report/drilldown",
-            get(np_report_drilldown),
+            get(report_drilldown),
         )
-        .route(
-            "/api/hr/commissions/v2/earnings/{id}",
-            get(np_earning_detail),
-        )
+        .route("/api/hr/commissions/v2/earnings/{id}", get(earning_detail))
         .route(
             "/api/hr/commissions/rules",
             post(create_legacy_rule).get(list_legacy_rules),
@@ -82,7 +76,7 @@ pub fn routes(state: SettlementState) -> Router {
         .route("/api/hr/commissions/earnings", get(list_earnings))
         .route(
             "/api/hr/commissions/earnings/{id}/reverse",
-            post(np_reverse_earning),
+            post(reverse_earning),
         )
         // Courier settlement (34)
         .route("/api/courier-settlement/overview", get(courier_overview))
@@ -159,15 +153,15 @@ pub fn routes(state: SettlementState) -> Router {
         )
         .route(
             "/api/courier-settlement/mappings",
-            get(courier_mappings).post(np_create_mapping),
+            get(courier_mappings).post(create_mapping),
         )
         .route(
             "/api/courier-settlement/mappings/{id}/activate",
-            post(np_activate_mapping),
+            post(activate_mapping),
         )
         .route(
             "/api/courier-settlement/mappings/{id}/deactivate",
-            post(np_deactivate_mapping),
+            post(deactivate_mapping),
         )
         .route(
             "/api/courier-settlement/reconciliation",

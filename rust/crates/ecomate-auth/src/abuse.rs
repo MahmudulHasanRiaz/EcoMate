@@ -62,6 +62,8 @@ pub fn rate_limit_for(path: &str) -> u32 {
         "/phone-number/verify" => 10,
         "/sign-in/email-otp" => 100,
         "/email-otp/reset-password" => 10,
+        "/sign-in/social" => 100,
+        "/social/landing" | "/social/consume" | "/social/app-exchange" => 20,
         "/get-session" => 600,
         "/organization/list" | "/organization/get-full-organization" => 600,
         _ => 100,

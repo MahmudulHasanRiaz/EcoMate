@@ -131,3 +131,23 @@ alerting still open.
   Order-SMS queue NOT claimed: log load/settling/feature gate
   body still unported — relay body ready behind it.
 - No live provider/Redis/DB calls in this lane; parity tick 0.
+
+## Wave 17 lane B — store-sync processors + order-SMS body
+
+- `runtime/processors_store.rs`: dispatch for all 8 store queues
+  (product/stock/order-ingest/order-push/product-import/-images/
+  reconcile/maintenance), Node store-flags kill switches exact
+  (only 'false' disables; product-import fail-closed 'true'),
+  fan-out tick intercept (stock-audit/order-reconcile-tick/
+  retention-purge/webhook-health-tick), unknown/missing-id
+  ignored shapes. Provider IO behind `StoreSyncer` seam — bin
+  does NOT claim store queues yet (sync engine bodies unported:
+  product push, stock sweep, ingest, reconcile, import pages).
+- `runtime/order_sms_body.rs`: SmsGatewayCircuitBreaker exact
+  port, wake jitter, relay reference derivation, relay decision
+  table. Worker bin `RelayOrderSms` body: log load, settled
+  no-op, transition proof, 24h expiry, circuit gate, relay send,
+  honest settling (sent/duplicate/refunded-defer/no-refund-fail/
+  permanent refusal), attempt cap 200. Opt-in
+  WORKER_RUST_ORDER_SMS=relay. Gaps: entitlement feature gate,
+  Node DelayedError (Retryable+backoff instead), no live proof.

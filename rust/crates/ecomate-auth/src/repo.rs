@@ -6,7 +6,7 @@ use time::OffsetDateTime;
 
 use crate::model::{MemberRow, OrgRow, SessionRow, UserRow};
 
-const USER_COLS: &str = "id, name, email, \"emailVerified\", image, \"createdAt\", \"updatedAt\", \
+pub(crate) const USER_COLS: &str = "id, name, email, \"emailVerified\", image, \"createdAt\", \"updatedAt\", \
     \"twoFactorEnabled\", \"phoneNumber\", \"phoneNumberVerified\", \"platformRole\", role, \
     banned, \"banReason\", \"banExpires\"";
 const SESSION_COLS: &str = "id, \"expiresAt\", token, \"createdAt\", \"updatedAt\", \"ipAddress\", \
@@ -500,4 +500,5 @@ pub async fn set_two_factor_enabled(
     Ok(())
 }
 
+pub use crate::repo_oauth::*;
 pub use crate::repo_two_factor::*;

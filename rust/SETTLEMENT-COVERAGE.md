@@ -108,3 +108,19 @@ adjustments/:id/reverse, mappings POST/activate/deactivate,
 reconciliation, rows/:rowId, rows/:rowId/match,
 rows/:rowId/revalidate, finance-rules POST, finance-rules/test,
 orders/:orderId/cost-projection; orders/:id/apply-credit.
+
+## Wave 17 (2026-12-22, worker lane B; local, not pushed)
+
+Implemented (+9 routes, honest 501 now 21):
+- GET v2/report, report/by-rule, report/trend, report/drilldown,
+  v2/earnings/:id (CommissionLedgerV2 aggregates, Dhaka bounds,
+  exact Decimal HALF_UP; employeeId-required 400 drilldown).
+- POST earnings/:id/reverse (advisory lock, idempotent per
+  earning+orderId, manual repeat 409, draft 400, refundedAmount
+  pro-rata exact, expense-reversal leg ON CONFLICT DO NOTHING).
+- POST mappings, mappings/:id/activate, mappings/:id/deactivate
+  (candidate unless alwaysUse, courier allowlist, normalized
+  header upsert, idempotent active toggle).
+Gaps: descriptor-slot validation simplified to courier+mappable
+allowlist; mapping activity-audit leg not ported; trend `to`
+param ignored (window ends now, Node default); no live-DB proof.

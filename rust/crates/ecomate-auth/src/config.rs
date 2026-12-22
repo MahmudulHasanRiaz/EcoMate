@@ -45,6 +45,89 @@ pub struct AuthConfig {
     /// `AUTH_PLATFORM_API_URL` — tenant-registry source; empty =
     /// registry unconfigured (allowlist-only origins, Node parity).
     pub platform_api_url: String,
+    /// Social OAuth providers (`AUTH_GOOGLE_ID/SECRET` etc.).
+    /// Empty id or secret = disabled (Node config.ts parity).
+    pub social: SocialProviders,
+    /// `AUTH_CONSOLE_HOSTS` — console social-handoff allowlist.
+    pub console_hosts: Vec<String>,
+    /// `AUTH_TENANT_PRIMARY_DOMAIN` — may be empty (registry-derived).
+    pub tenant_primary_domain: String,
+    /// `SOCIAL_HANDOFF_TTL_SECONDS` (300, clamp 60–900).
+    pub social_handoff_ttl_secs: i64,
+    /// `IMPERSONATION_TTL_SECONDS` (900, clamp 60–3600).
+    pub impersonation_ttl_secs: i64,
+    /// `AUTH_SOCIAL_TOTP_STRICT` — pre-redirect TOTP rejection.
+    pub social_totp_strict: bool,
+    /// `AUTH_TRUSTED_PROXIES` — audit-IP rightmost-trusted walk.
+    pub trusted_proxies: Vec<String>,
+    /// BA `user.changeEmail.enabled`. EcoMate does NOT enable it
+    /// (auth-options: "changeEmail NOT enabled"), so the endpoint
+    /// answers 400 CHANGE_EMAIL_DISABLED exactly like Node; the
+    /// request flow behind the flag is implemented for parity if
+    /// Boss ever enables it. No env in Node — none invented here.
+    pub change_email_enabled: bool,
+}
+
+/// One social provider's credentials (never logged; Debug redacted).
+#[derive(Clone, Default)]
+pub struct ProviderCreds {
+    /// Client id (empty = disabled).
+    pub client_id: String,
+    /// Client secret (empty = disabled).
+    pub client_secret: String,
+}
+
+impl ProviderCreds {
+    /// Provider usable only with both halves present.
+    pub fn enabled(&self) -> bool {
+        !self.client_id.is_empty() && !self.client_secret.is_empty()
+    }
+}
+
+impl std::fmt::Debug for ProviderCreds {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderCreds")
+            .field("client_id", &"[redacted]")
+            .field("client_secret", &"[redacted]")
+            .finish()
+    }
+}
+
+/// Google/GitHub/Facebook credentials (auth-options socialProviders).
+#[derive(Clone, Default, Debug)]
+pub struct SocialProviders {
+    /// Google.
+    pub google: ProviderCreds,
+    /// GitHub.
+    pub github: ProviderCreds,
+    /// Facebook.
+    pub facebook: ProviderCreds,
+}
+
+impl SocialProviders {
+    /// Credentials by provider id.
+    pub fn get(&self, provider: &str) -> Option<&ProviderCreds> {
+        match provider {
+            "google" => Some(&self.google),
+            "github" => Some(&self.github),
+            "facebook" => Some(&self.facebook),
+            _ => None,
+        }
+    }
+}
+
+/// Node `AUTH_CONSOLE_HOSTS` default (config.ts).
+pub const DEFAULT_CONSOLE_HOSTS: &[&str] = &[
+    "console.em.commercians.com",
+    "saas.em.commercians.com",
+    "saas.staging.em.commercians.com",
+];
+
+fn clamped(env: &HashMap<String, String>, name: &str, default: i64, lo: i64, hi: i64) -> i64 {
+    get(env, name)
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .map(|v| v.clamp(lo, hi))
+        .unwrap_or(default)
 }
 
 /// Node `DEFAULT_ALLOWED_HOSTS` (config.ts).
@@ -155,6 +238,36 @@ impl AuthConfig {
                 .unwrap_or_default()
                 .trim_end_matches('/')
                 .to_string(),
+            social: SocialProviders {
+                google: ProviderCreds {
+                    client_id: get(env, "AUTH_GOOGLE_ID").unwrap_or_default().to_string(),
+                    client_secret: get(env, "AUTH_GOOGLE_SECRET")
+                        .unwrap_or_default()
+                        .to_string(),
+                },
+                github: ProviderCreds {
+                    client_id: get(env, "AUTH_GITHUB_ID").unwrap_or_default().to_string(),
+                    client_secret: get(env, "AUTH_GITHUB_SECRET")
+                        .unwrap_or_default()
+                        .to_string(),
+                },
+                facebook: ProviderCreds {
+                    client_id: get(env, "AUTH_FACEBOOK_ID").unwrap_or_default().to_string(),
+                    client_secret: get(env, "AUTH_FACEBOOK_SECRET")
+                        .unwrap_or_default()
+                        .to_string(),
+                },
+            },
+            console_hosts: split_list(env, "AUTH_CONSOLE_HOSTS", DEFAULT_CONSOLE_HOSTS),
+            tenant_primary_domain: get(env, "AUTH_TENANT_PRIMARY_DOMAIN")
+                .unwrap_or_default()
+                .trim()
+                .to_lowercase(),
+            social_handoff_ttl_secs: clamped(env, "SOCIAL_HANDOFF_TTL_SECONDS", 300, 60, 900),
+            impersonation_ttl_secs: clamped(env, "IMPERSONATION_TTL_SECONDS", 900, 60, 3600),
+            social_totp_strict: get(env, "AUTH_SOCIAL_TOTP_STRICT") == Some("true"),
+            trusted_proxies: split_list(env, "AUTH_TRUSTED_PROXIES", &[]),
+            change_email_enabled: false,
         })
     }
 
