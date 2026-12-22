@@ -1,3 +1,4 @@
+import { sanitizeRedirectTarget } from '@/lib/session-redirect'
 import { useEffect, useRef, useState } from 'react'
 import { Outlet, useNavigate, useLocation } from '@tanstack/react-router'
 import { getCookie } from '@/lib/cookies'
@@ -137,7 +138,7 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
     navigate({
       to: '/sign-in',
       search: {
-        redirect: location.href ?? location.pathname,
+        redirect: sanitizeRedirectTarget(location.href ?? location.pathname),
         ...(bounce
           ? { customer: '1' as const }
           : wasSignedIn

@@ -1,3 +1,4 @@
+import { sanitizeRedirectTarget } from '@/lib/session-redirect'
 import { useEffect, useState } from 'react'
 import { z } from 'zod'
 import { useForm } from 'react-hook-form'
@@ -565,7 +566,7 @@ export function UserAuthForm({
     // waits on this call.
     refetchSession({ query: { disableCookieCache: true } }).catch(() => {})
 
-    const targetPath = redirectTo || '/'
+    const targetPath = sanitizeRedirectTarget(redirectTo)
     navigate({ to: targetPath, replace: true })
     toast.success(`Welcome back!`)
   }

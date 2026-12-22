@@ -1,7 +1,7 @@
 import axios from 'axios'
 import { useAuthStore } from '@/stores/auth-store'
 import { authClient } from './better-auth-client'
-import { sessionRedirect } from './session-redirect'
+import { sanitizeRedirectTarget, sessionRedirect } from './session-redirect'
 
 export { sessionRedirect } from './session-redirect'
 
@@ -49,11 +49,10 @@ export function buildSessionExpiredRedirect(
   search: string,
   hadPriorAuth: boolean,
 ): string {
-  let returnPath = pathname + search
-  if (returnPath.startsWith('/admin/')) {
-    returnPath = '/' + returnPath.slice(7)
-  }
-  const returnUrl = encodeURIComponent(returnPath)
+  // Never nest: a bounce that starts on an auth page (or carries an
+  // already-nested redirect) collapses to the innermost real target
+  // or '/' — see sanitizeRedirectTarget (live loop 2026-12-22).
+  const returnUrl = encodeURIComponent(sanitizeRedirectTarget(pathname + search))
   return `/admin/sign-in?redirect=${returnUrl}${hadPriorAuth ? '&expired=1' : ''}`
 }
 

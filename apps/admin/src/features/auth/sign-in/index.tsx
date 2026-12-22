@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { useNavigate, useSearch } from '@tanstack/react-router'
 import { authClient } from '@/lib/better-auth-client'
+import { sanitizeRedirectTarget } from '@/lib/session-redirect'
 import { Card, CardContent } from '@/components/ui/card'
 import { CircleAlert } from 'lucide-react'
 import { AuthLayout } from '../auth-layout'
@@ -71,25 +72,31 @@ export function SignIn() {
   }, [bootPhase])
   useEffect(() => {
     if (bootPhase !== 'checking' || bootPending) return
-    if (bootSession?.session) {
-      if (customer === '1' || expired === '1') {
-        setBootPhase('form')
-        return
-      }
-      navigate({ to: redirect || '/', replace: true })
+    if (bootSession?.session && (customer === '1' || expired === '1')) {
+      setBootPhase('form')
       return
     }
     if (!bootRefetchedRef.current) {
+      // Confirm ONCE against the server before deciding either way.
       // A settled null can be a stale cached reading (see the
-      // authenticated layout's bridge) — confirm once against the
-      // server before showing the form to a signed-in operator.
+      // authenticated layout's bridge) — and a settled session can
+      // be a stale cookie-cache reading of a session the server has
+      // already dropped. Trusting the cached session here while the
+      // layout trusts its fresh null ping-pongs sign-in <-> admin,
+      // nesting the redirect URL until the browser hangs (live
+      // 2026-12-22, ~550KB URL). Both arms wait for the fresh check.
       bootRefetchedRef.current = true
       refetchBoot({ query: { disableCookieCache: true } })
         .catch(() => {})
         .finally(() => setBootRefetchDone(true))
       return
     }
-    if (bootRefetchDone) setBootPhase('form')
+    if (!bootRefetchDone) return
+    if (bootSession?.session) {
+      navigate({ to: sanitizeRedirectTarget(redirect), replace: true })
+      return
+    }
+    setBootPhase('form')
   }, [
     bootPhase,
     bootPending,

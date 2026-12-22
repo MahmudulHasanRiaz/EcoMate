@@ -270,6 +270,14 @@ describe('apiClient 401 handling (Phase 3)', () => {
       '/admin/sign-in?redirect=%2Fop%2Forders%3Fpage%3D2',
     )
     expect(buildSessionExpiredRedirect('/admin/sign-in', '?expired=1', true)).toContain('expired=1')
+    // Live loop 2026-12-22: a bounce starting on sign-in must never
+    // nest redirect=/sign-in?redirect=... — collapse to '/'.
+    expect(
+      buildSessionExpiredRedirect('/admin/sign-in', '?redirect=%2Fsign-in%3Fredirect%3D%252Fop', false),
+    ).toBe('/admin/sign-in?redirect=%2Fop')
+    expect(buildSessionExpiredRedirect('/admin/sign-in', '', false)).toBe(
+      '/admin/sign-in?redirect=%2F',
+    )
     expect(buildSessionExpiredRedirect('/admin/sign-in', '', false)).not.toContain('expired=1')
   })
 })
