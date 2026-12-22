@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use ecomate_core::error::HttpError;
 use ecomate_db::{DbPool, TxOptions, with_tenant};
-use ecomate_domain::orders::managed_availability_error;
+use ecomate_domain::orders::{managed_availability_error, resolve_customization};
 use rust_decimal::Decimal;
 use serde_json::Value;
 use sqlx::PgConnection;
@@ -23,6 +23,9 @@ pub(super) struct Line {
     pub(super) product_id: Option<String>,
     pub(super) variant_id: Option<String>,
     pub(super) combo_id: Option<String>,
+    pub(super) customization: Option<Value>,
+    pub(super) addon_amount: Decimal,
+    pub(super) addon_cost_amount: Decimal,
 }
 
 pub(super) async fn create_in_tx(
@@ -168,6 +171,9 @@ async fn create_tx_body(
                 product_id: None,
                 variant_id: None,
                 combo_id: None,
+                customization: None,
+                addon_amount: Decimal::ZERO,
+                addon_cost_amount: Decimal::ZERO,
             });
             continue;
         }
@@ -230,6 +236,9 @@ async fn create_tx_body(
                 product_id: item.product_id.clone(),
                 variant_id: item.variant_id.clone(),
                 combo_id: Some(combo_id.clone()),
+                customization: None,
+                addon_amount: Decimal::ZERO,
+                addon_cost_amount: Decimal::ZERO,
             });
         } else if let Some(variant_id) = &item.variant_id {
             let variant = variant_map
@@ -278,6 +287,9 @@ async fn create_tx_body(
                 product_id: Some(variant.product_id.clone()),
                 variant_id: Some(variant_id.clone()),
                 combo_id: None,
+                customization: None,
+                addon_amount: Decimal::ZERO,
+                addon_cost_amount: Decimal::ZERO,
             });
         } else if let Some(product_id) = &item.product_id {
             let product = product_map
@@ -310,6 +322,9 @@ async fn create_tx_body(
                 product_id: Some(product_id.clone()),
                 variant_id: None,
                 combo_id: None,
+                customization: None,
+                addon_amount: Decimal::ZERO,
+                addon_cost_amount: Decimal::ZERO,
             });
         } else {
             return Err(bad(
@@ -317,24 +332,47 @@ async fn create_tx_body(
             ));
         }
     }
-    // Leg 6: customization resolution remaining — fail loud, never
-    // silently drop addon amounts.
-    if dto.items.iter().any(|i| i.customization.is_some()) {
-        if dto
-            .items
-            .iter()
-            .any(|i| i.combo_id.is_some() && i.customization.is_some())
-        {
+    // Leg 6: customization resolution against the product's current
+    // definition; snapshot + addon amounts freeze on the line.
+    // Feature-entitlement assert (product-customization) is not
+    // reachable here: Prepared carries no tenant feature snapshot
+    // (named gap in ORDERS-COVERAGE.md).
+    for (item, line) in dto.items.iter().zip(lines.iter_mut()) {
+        let Some(selection) = &item.customization else {
+            continue;
+        };
+        if item.is_manual == Some(true) {
+            return Err(bad("Manual items do not support customization."));
+        }
+        if item.combo_id.is_some() {
             return Err(bad("Combos do not support customization"));
         }
-        tracing::error!("order create: customization resolution not yet ported");
-        return Err(HttpError::internal());
+        let product = line
+            .product_id
+            .as_ref()
+            .and_then(|pid| product_map.get(pid))
+            .ok_or_else(HttpError::internal)?;
+        let definition = match &product.customizations {
+            Some(raw) => Some(serde_json::from_str::<Value>(raw).map_err(|_| {
+                bad(format!(
+                    "Customizations for {} must be an array of groups",
+                    product.name
+                ))
+            })?),
+            None => None,
+        };
+        let resolved =
+            resolve_customization(definition.as_ref(), selection, item.quantity, &product.name)
+                .map_err(bad)?;
+        line.customization = resolved.snapshot;
+        line.addon_amount = resolved.addon_amount;
+        line.addon_cost_amount = resolved.addon_cost_amount;
     }
     let subtotal: Decimal = dto
         .items
         .iter()
         .zip(&lines)
-        .map(|(i, l)| l.price * Decimal::from(i.quantity))
+        .map(|(i, l)| l.price * Decimal::from(i.quantity) + l.addon_amount)
         .sum();
     super::create_write::write_order(
         conn,

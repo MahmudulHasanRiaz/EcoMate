@@ -308,19 +308,21 @@ async fn main() -> anyhow::Result<()> {
     let (socket_layer, io) = ecomate_realtime::socket_layer_with(RealtimeConfig::from_env(), seams);
     inbox_service.set_publish(inbox_publish(io.clone()));
 
+    let orders_state = Arc::new(OrdersState {
+        db: Arc::clone(&db),
+    });
+    let inbox_state = Arc::new(InboxState {
+        db: Arc::clone(&db),
+        publish: Some(inbox_publish(io.clone())),
+        enqueue_send: Some(enqueue_send),
+        provider_available: false,
+    });
     let modules = Router::new()
         .merge(catalog::router(CatalogState {
             db: Arc::clone(&db),
         }))
-        .merge(orders::router(Arc::new(OrdersState {
-            db: Arc::clone(&db),
-        })))
-        .merge(inbox::router(Arc::new(InboxState {
-            db: Arc::clone(&db),
-            publish: Some(inbox_publish(io.clone())),
-            enqueue_send: Some(enqueue_send),
-            provider_available: false,
-        })))
+        .merge(orders::router(Arc::clone(&orders_state)))
+        .merge(inbox::router(Arc::clone(&inbox_state)))
         .merge(accounting::router(AccountingState {
             db: Arc::clone(&db),
         }))
@@ -331,8 +333,14 @@ async fn main() -> anyhow::Result<()> {
         .merge(payments::routes())
         .merge(warehouses::routes())
         .merge(settlement::routes())
-        .merge(courier::routes())
-        .merge(stores::routes())
+        .merge(courier::routes(courier::CourierState {
+            db: Arc::clone(&db),
+            cipher: None,
+        }))
+        .merge(stores::routes(stores::StoresState {
+            db: Arc::clone(&db),
+            cipher: None,
+        }))
         .merge(hr::routes())
         .merge(pos::routes())
         .merge(access_presets::routes())
@@ -358,7 +366,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(hr_ledgers::routes())
         .merge(hr_schedule::routes())
         .merge(import::routes())
-        .merge(inbox_extra::routes())
+        .merge(inbox_extra::routes(Arc::clone(&inbox_state)))
         .merge(job_applications::routes())
         .merge(job_postings::routes())
         .merge(marketing::routes(marketing::MarketingState {
@@ -367,7 +375,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(notifications::routes())
         .merge(observability::routes())
         .merge(order_sms::routes())
-        .merge(orders_extra::routes())
+        .merge(orders_extra::routes(Arc::clone(&orders_state)))
         .merge(packing::routes())
         .merge(permissions::routes())
         .merge(pos_analytics::routes())

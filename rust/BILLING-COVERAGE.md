@@ -52,3 +52,74 @@ Node evidence: main 69d487c, inventory routes.csv.
   timing proof, signup saga, registry publish: pending.
 - No live DB proof; SQL unexecuted. Guard/actor/audit wiring is
   guard-lane seam. Node float round2 divergences: exact wins.
+
+---
+
+# Wave 8 lane C — billing/pricing/plan-change SQL legs (supersedes counts above)
+
+Node evidence: main `69d487c` billing/pricing/plan-change controllers,
+services and Drizzle reads/writes (fetched per-file). Scope:
+subscriptions/billing 34 + pricing 46 + plan-changes/quotes 15 = 95
+routes. Implemented **48**, honest 501 **47**, parity-ticked **0**
+(no live DB/golden proof yet).
+
+Money: Decimal columns render as Node BigNumber JSON strings
+(`123.40` → `"123.4"`, `123.00` → `"123"`) via `rowjson::money_expr`;
+dates ISO-UTC with millis. Node `balanceOf` float/`round2` display
+behaviour preserved exactly (paid/credit/remaining). Coupon value is
+exact 2dp HALF_UP text bound as numeric; rounded-zero rejected.
+Shared helper: `crates/ecomate-platform/src/rowjson.rs`.
+
+## Implemented (48)
+
+Billing 21/34: summary, payment methods list/create/update/delete
+(referenced → 409 exact Node message), proofs list/detail, invoices
+list/detail/breakdown, payments list, subscriptions list, credit
+notes list, coupons list/create (advisory xact lock on code, 23505 →
+409)/update (cap guard), enforcement reads: postpaid grants, trusted
+status (round2 exact), offers, refunds, deposits.
+
+Pricing 17/46: add-ons list, attached-tenants, tenant add-ons
+(`shapeAttached` ported), pricing-overrides list, blocking-override
+get (reuses registry blocking logic), purchases list, rate-cards
+latest/effective/history/publish (two-person rule, supersede on
+activate)/activate-due, commercial-config effective/by-version/
+history/frozen-plan-versions/cancel/reject.
+
+Plan changes 10/15: quotes list/get/send/decline/tenant-list, console
+request list/reject, internal list/get/trial-review. Vocabulary
+verified from Node: request PENDING/APPLIED/REJECTED; quote
+DRAFT/SENT/ACCEPTED/DECLINED/EXPIRED.
+
+Role gates per Node controllers (margin what-if/floor-check corrected
+to READ_ROLES, then 501).
+
+## Honest 501 (47) — money/plan cascades not yet ported
+
+Proof approve/reject, invoice create + PDF, credit-note create,
+postpaid grant/revoke, trusted enable/disable, offer create/apply,
+refund/deposit review; add-on create/update/archive/from-feature/
+attach/confirm/detach/pricing-patch, pricing-preview, basket (4),
+commercial-config propose/approve/activate/preview, margin (5),
+rate-card create, blocking/pricing override writes, purchase
+create/cancel; quote create/accept, plan-change create/apply/
+approve-payment.
+
+## Named divergences / assumptions (verify at golden pass)
+
+- Invoice search follows Node's SQL leg (invoice number only, escaped
+  LIKE); Node's Prisma leg also matches tenant name/slug.
+- Several searches keep Node SQL leg's unescaped `%search%`.
+- DTO validation messages approximate (class-validator not exact);
+  service-thrown messages exact where implemented.
+- Audit purposes approximate; sink still mandatory via state read/write.
+- Blocking plan/effective shape `{mode, blockedAreas, posGraceOrders?}`
+  may omit extra pricing-document fields.
+- Rate-card activate-due: order assumed version ASC (Node
+  `dueRateCardsSql` not fetched); one transaction for the scan vs Node
+  per-card transactions — a later SQL error rolls back earlier
+  activations, unlike Node. No-longer-due error text approximated.
+- Requested add-on response order follows requestedAddOnIds order.
+- IDs bound as text (assumes platform ID columns accept it, as in
+  other platform repos). No SQL has run against live Postgres.
+- Tenant add-on active/state boundary uses second precision for "now".

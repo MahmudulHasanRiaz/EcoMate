@@ -10,7 +10,7 @@
 mod domains;
 mod dto;
 mod handlers;
-mod registry;
+pub(crate) mod registry;
 mod repo;
 
 use axum::Router;

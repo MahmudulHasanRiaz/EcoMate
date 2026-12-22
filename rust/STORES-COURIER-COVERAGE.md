@@ -1,54 +1,84 @@
-# Stores + Courier-Manager Coverage (Batch 6 lane C)
+# Stores + Courier-Manager Coverage (Batch 6 lane C, Wave 8 lane B)
 
-Node evidence: main `69d487c` — stores/{store-flags,store-identity,
-store-sync-scope}.ts, dto/stores.dto.ts, stores.controller/service;
-courier-manager/{courier-status-mapper,courier-settle-guard,
-address-format}.ts, courier-manager.controller/service
-(getCollectableAmount). Inventory: stores 77, courier-manager 56.
+Node evidence: main `69d487c` — stores/{stores.controller,
+stores.service,stores-pinned-drizzle.repository,dto/*},
+courier-manager/{courier-manager.controller,
+courier-accounts.service,steadfast-credential-sets.service,
+courier-customer-history.controller}. Inventory: stores 77,
+courier-manager 56. Parity-ticked: 0 (no live-DB/golden proof).
 
-## Implemented (pure domain, golden-tested)
-- Stores: STORE_KINDS, connection status + transitions
-  (PENDING/CONNECTED/DISCONNECTED, disconnect retains binding),
-  runtime kill-switch flags (only explicit 'false' disables;
-  product-import + external tracking fail-closed), webhook body
-  cap, domain normalisation + identity fingerprint sha256,
-  syncScope/syncDirection parsing, order/product/import skip
-  reasons (fail-open on missing store).
-- Courier: SUPPORTED_COURIERS, DispatchStatus, exact status map
-  (111 entries generated from Node table; explicit null =
-  record-only vs miss), keyword fallback + guards (fail/error
-  skip, approval_pending never settles, pickup+hold record-only,
-  Rule 25 returned caps at RETURN_PENDING), Steadfast return map,
-  return auto-create signals (Rule 27), settle guard, field/
-  address limits, sanitize/normalize keys, address formatter,
-  COD collectable poisha exact (PAID/full=0, paid-sum, partial,
-  clamp; Node float taka, exact wins).
-- API validation only: POST /api/stores kind, PATCH store
-  initialSyncPolicy, dispatch/enabled courier name.
+## Implemented pure domain (Batch 6, golden-tested)
+- Stores: STORE_KINDS, connection status + transitions, runtime
+  kill-switch flags, webhook body cap, domain normalisation +
+  identity fingerprint sha256, syncScope/syncDirection parsing,
+  skip reasons.
+- Courier: SUPPORTED_COURIERS, exact 111-entry status map +
+  keyword fallback/guards, Steadfast return map, settle guard,
+  address formatter, COD collectable poisha exact.
 
-## Routes: 133 registered, 0 parity-ticked
-- Stores 77 registered; 2 validate-then-501, 75 honest 501.
-- Courier 56 registered; 2 validate-then-501, 54 honest 501.
-- No SQL/provider legs yet; no live-DB proof.
+## Wave 8 SQL legs (compile/unit only, DDL verify at golden)
+Stores implemented (33/77): list+_count, create (kind/name
+validation, fingerprint duplicate 409, insert; credentials via
+CredentialCipher seam), detail+_count, PATCH update (settings
+merge syncScope/syncDirection-filtered/initialSyncPolicy BR-05,
+NATIVE autoSync guard), DELETE disconnect (+health row, NATIVE
+guard), POST credentials rotate (cipher seam), GET health,
+import-skips list/create-upsert/delete/clear, webhook-failures
+list/ignore, sync-states counts, store products (assigned/mapped
+join, search, paged), order-sync-rows failed/pending, sync
+attempts/issues/overrides/runs lists, run detail/items/
+reason-counts, attempt/issue ignore, issue resolve, run cancel,
+sync health aggregate, retention status, availability rules
+list/upsert, product store-availability get/put-replace.
+Runtime flag gate assertEnabled on store routes (BR-25).
 
-## Remaining / unknowns
-- Stores: CRUD + credential encryption/rotation, OAuth
-  (Shopify/Woo), import/sync engines + queues, distribution
-  availability, bridge config/contact/restriction/tracking,
-  webhook intake/health/failures/replay, sync ops
-  (attempts/issues/overrides/runs/retention), overrides,
-  reconcile-orders, SKU mapping, internal release-identity.
-- Courier: accounts/credential-sets/channel assignments CRUD +
-  reveal (secret handling), dispatch booking per provider
-  (Steadfast/Pathao/RedX/Carrybee payloads, name Mx. rule,
-  bulk), tracking sync, customer history, default note,
-  webhook intake/attempts/status, returns.
-- sanitize truncates by char, Node by grapheme cluster — may
-  split combining/ZWJ sequences; needs grapheme crate decision.
-- Store status/healthState full vocabulary + health stale-sync
-  rules not extracted; CreateStore name message approximated from
-  class-validator defaults.
-- Carrybee collectable cap + rounding (Math.round taka) pinned
-  as constant/error only; booking leg must apply.
-- Guard metadata (Roles/RequiresFeature admin_stores/import
-  permission) is guard-lane seam, not enforced here.
+Courier implemented (27/56): credentials masked list, reveal
+(one courier, column>legacy merge), PUT upsert (blank=keep),
+PATCH enabled (only enabled), generate-webhook-secret (32B hex),
+default-note get/put (SystemSetting), dispatch validation,
+dispatch-logs (50), webhook-status (presence + REDX env),
+webhook-attempts list/summary/detail, order-tracking Dispatch
+rows, customer-history cached read (phone required), accounts
+list/create/update/delete/make-default (label required, first=
+default, default disable/delete guards, dispatch/assignment
+delete guards — Node messages exact), channel-assignments
+CRUD (kind validation, replace), channel-options, credential-
+sets list (hasApiKey/hasSecret/hasWebhook flags) + create
+(cipher seam).
+
+Seams: `CredentialCipher` trait (Node EncryptionService
+AES-256-GCM) — bin wires None, so credential-bearing writes
+honest 501, never plaintext. Provider clients not yet seamed
+as traits; dispatch/test-connection/etc validate then 501.
+
+## Honest 501 remaining
+- Stores 44: internal release-identity, availability bulk+job,
+  bridge v1 (5), store-install, import/import-catalog/retry/
+  image-status, overrides keep/reset/reset-all, reconcile-orders,
+  reconnect, remote-product, sku-mappings, sync/sync-product/
+  sync-all/stock-sync (enqueue), test-connection, webhook
+  replay/ensure/health, OAuth Shopify/Woo (5), sync attempts
+  retry/retry-all, overrides history/retry, product-history,
+  publish, retention purge, webhook intake (3).
+- Courier 29: credential-sets update/delete/make-default/reveal
+  (decrypt seam), customer-history refresh, webhook intake
+  (legacy + 4 signed), cities/zones, dispatch booking, Pathao
+  bulk/info, RedX cancel/charge/parcel/track, Carrybee
+  details/cancel, Steadfast balance/bulk/payment(s)/
+  police-stations/reconcile-return/return(s).
+
+## Gaps / divergences (named)
+- No live-DB proof; column shapes from Node specs/repos, verify
+  DDL at golden (Store kind/status enum casts, StoreHealthCheck
+  columns, SyncAttempt/StoreSyncIssue/ProductStoreFieldState
+  status vocabulary, CourierCustomerHistory table name,
+  SystemSetting value jsonb shape, assignment/availability
+  conflict targets).
+- Stores list: lazy NATIVE ensure + pending/stale provider
+  probes not ported (read never fakes status). Create: platform
+  binding claim, per-provider limit, provisioning, webhook
+  ensure not ported. Disconnect: platform binding flip absent.
+- Accounts create: multiple-accounts feature/limit gate absent;
+  fieldsPresent from enc columns only (hasStoreShopId false).
+- sanitize truncates by char, Node by grapheme cluster.
+- Guard metadata enforced by guard lane, not here.

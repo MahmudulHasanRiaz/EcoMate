@@ -15,6 +15,7 @@ ecomate-db = { path = "../ecomate-db" }
 ecomate-cache = { path = "../ecomate-cache" }
 ecomate-auth = { path = "../ecomate-auth" }
 ecomate-domain = { path = "../ecomate-domain" }
+ecomate-integrations = { path = "../ecomate-integrations" }
 ecomate-realtime = { path = "../ecomate-realtime" }
 axum.workspace = true
 tower.workspace = true

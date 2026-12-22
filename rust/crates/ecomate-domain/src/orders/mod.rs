@@ -5,13 +5,22 @@
 //! status machine (`order-transitions.ts`), phone normalize +
 //! guest coupon key (`phone-utils.ts`, coupons F27).
 
+mod attribution;
 mod create;
+mod customization;
 mod errors;
 mod model;
 mod rules;
 #[cfg(test)]
 mod tests;
 
+pub use attribution::{
+    ATTRIBUTION_SNAPSHOT_VERSION, AttributionInput, DEFAULT_ATTRIBUTION_WINDOW_DAYS,
+    build_attribution_snapshot,
+};
+pub use customization::{
+    PRODUCT_CUSTOMIZATION_FEATURE, ResolvedCustomization, resolve_customization,
+};
 pub use errors::OrderRuleError;
 pub use model::{CouponState, CouponType, OrderLine, Totals, TotalsInput};
 pub use rules::{

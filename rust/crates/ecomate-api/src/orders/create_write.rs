@@ -1,17 +1,18 @@
 //! Order-create write legs 7-27 (shipping, coupon/manual discount,
 //! counter mint, order/items insert, lead supersede/convert,
 //! partial payment, coupon usage, managed-stock reserve, telemetry,
-//! SKU freeze). Auto-discount evaluate (leg 8/9 leaf), attribution
-//! snapshot (leg 14), physical allocation + tracking (legs 23/28/29)
-//! remaining — see ORDERS-COVERAGE.md.
+//! SKU freeze). Auto-discount ALL-scope evaluate (legs 8/9),
+//! attribution snapshot (leg 14), DiscountApplication rows (leg 22).
+//! Scoped/cart-line discounts, session-fallback attribution,
+//! physical allocation + tracking remain — see ORDERS-COVERAGE.md.
 
 use std::collections::HashMap;
 use std::str::FromStr;
 
 use ecomate_core::error::HttpError;
 use ecomate_domain::orders::{
-    CouponType, dhaka_date_str, display_id, effective_discount, normalize_phone, payment_status,
-    round_money, split_name,
+    AttributionInput, CouponType, build_attribution_snapshot, dhaka_date_str, display_id,
+    effective_discount, normalize_phone, payment_status, round_money, split_name,
 };
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
@@ -53,8 +54,62 @@ pub(super) async fn write_order(
     let dto = &prep.dto;
     let (shipping, shipping_overridden) =
         create_pricing::resolve_shipping(&mut *conn, tid, prep, subtotal).await?;
-    // Legs 8/9: auto-discount evaluate leaf remaining (auto = 0).
-    let auto_discount = Decimal::ZERO;
+    // Legs 8/9: auto-discount evaluate, ALL-scope rules (same maths
+    // as POST /api/discounts/evaluate). Scoped/cart-line rules,
+    // excludeSaleItems, firstOrderOnly and combineWithCoupon legs
+    // remain (named in ORDERS-COVERAGE.md).
+    let quantity: i64 = dto.items.iter().map(|i| i.quantity).sum();
+    let discount_rules: Vec<Value> = sqlx::query_scalar(
+        "SELECT row_to_json(d) FROM \"Discount\" d \
+         WHERE d.tenant_id = $1 AND d.\"isActive\" = true \
+           AND (d.\"startsAt\" IS NULL OR d.\"startsAt\" <= now()) \
+           AND (d.\"endsAt\" IS NULL OR d.\"endsAt\" >= now()) \
+         ORDER BY d.\"createdAt\" ASC",
+    )
+    .bind(tid)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(|_| HttpError::internal())?;
+    fn rule_dec(rule: &Value, key: &str) -> Decimal {
+        match &rule[key] {
+            Value::String(s) => Decimal::from_str(s).unwrap_or(Decimal::ZERO),
+            Value::Number(n) => Decimal::from_str(&n.to_string()).unwrap_or(Decimal::ZERO),
+            _ => Decimal::ZERO,
+        }
+    }
+    let mut auto_discount = Decimal::ZERO;
+    let mut applied_discounts: Vec<(String, Decimal)> = Vec::new();
+    for rule in &discount_rules {
+        if rule["scope"].as_str() != Some("ALL") {
+            continue;
+        }
+        if subtotal < rule_dec(rule, "minOrderAmount") {
+            continue;
+        }
+        if quantity < rule["minQuantity"].as_i64().unwrap_or(0) {
+            continue;
+        }
+        let value = rule_dec(rule, "value");
+        let mut amount = if rule["type"].as_str() == Some("PERCENTAGE") {
+            round_money(subtotal * value / Decimal::from(100))
+        } else {
+            value
+        };
+        let cap = rule_dec(rule, "maxDiscountAmount");
+        if cap > Decimal::ZERO && amount > cap {
+            amount = cap;
+        }
+        let remaining = (subtotal - auto_discount).max(Decimal::ZERO);
+        if amount > remaining {
+            amount = remaining;
+        }
+        if amount > Decimal::ZERO
+            && let Some(id) = rule["id"].as_str()
+        {
+            auto_discount += amount;
+            applied_discounts.push((id.to_string(), amount));
+        }
+    }
     let discount_base = (subtotal - auto_discount).max(Decimal::ZERO);
     // Legs 10-12: coupon FOR UPDATE or staff manual discount.
     let mut eff_discount = Decimal::ZERO;
@@ -168,7 +223,34 @@ pub(super) async fn write_order(
             "Partial payment amount must be greater than 0 and not exceed the order total",
         ));
     }
-    // Leg 14 snapshot fields (attribution snapshot JSON remaining).
+    // Leg 14 snapshot fields + attribution snapshot (payload signals;
+    // journey-session fallback/resolved legs remain).
+    let attribution_snapshot = build_attribution_snapshot(&AttributionInput {
+        attribution: dto.attribution.as_ref(),
+        device: dto.attribution.as_ref().and_then(|a| a.get("device")),
+        session_token: dto.tracking_session_id.as_deref(),
+        ip: if client_ip.is_empty() {
+            None
+        } else {
+            Some(client_ip)
+        },
+        user_agent: if user_agent.is_empty() {
+            None
+        } else {
+            Some(user_agent)
+        },
+        session: None,
+        resolved: None,
+        session_started_at_ms: None,
+        attribution_window_days: None,
+        now_ms: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0),
+        now_iso: time::OffsetDateTime::now_utc()
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap_or_default(),
+    });
     let addr = dto.shipping_address.clone().unwrap_or_else(|| json!({}));
     let addr_str = |k: &str| addr.get(k).and_then(Value::as_str).map(String::from);
     let email = dto
@@ -373,6 +455,34 @@ pub(super) async fn write_order(
     .execute(&mut *conn)
     .await
     .map_err(repo::map_pg)?;
+    if let Some(snapshot) = &attribution_snapshot {
+        sqlx::query(
+            "UPDATE \"Order\" SET attribution = $3::jsonb \
+             WHERE tenant_id = $1 AND id = $2",
+        )
+        .bind(tid)
+        .bind(&order_id)
+        .bind(snapshot.to_string())
+        .execute(&mut *conn)
+        .await
+        .map_err(repo::map_pg)?;
+    }
+    // Leg 22: DiscountApplication rows for applied auto-discounts.
+    for (discount_id, amount) in &applied_discounts {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO \"DiscountApplication\" \
+             (tenant_id, id, \"discountId\", \"orderId\", amount, \"createdAt\") \
+             VALUES ($1,$2,$3,$4,$5::numeric,{NOW})"
+        )))
+        .bind(tid)
+        .bind(Uuid::new_v4().to_string())
+        .bind(discount_id)
+        .bind(&order_id)
+        .bind(persist(*amount))
+        .execute(&mut *conn)
+        .await
+        .map_err(repo::map_pg)?;
+    }
     let mut item_ids: Vec<String> = vec![];
     for (item, line) in dto.items.iter().zip(lines) {
         let item_id = Uuid::new_v4().to_string();
@@ -391,8 +501,10 @@ pub(super) async fn write_order(
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "INSERT INTO \"OrderItem\" (tenant_id, id, \"orderId\", \"productId\", \"variantId\", \
              \"comboId\", \"comboSelection\", quantity, price, \"costSnapshot\", \"costType\", \
-             \"isManual\", \"manualName\", \"createdAt\") \
-             VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9::numeric,$10::numeric,$11,$12,$13,{NOW})"
+             \"isManual\", \"manualName\", customization, \"addonAmount\", \
+             \"addonCostAmount\", \"createdAt\") \
+             VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9::numeric,$10::numeric,$11,$12,$13, \
+             $14::jsonb,$15::numeric,$16::numeric,{NOW})"
         )))
         .bind(tid)
         .bind(&item_id)
@@ -421,6 +533,13 @@ pub(super) async fn write_order(
         } else {
             None
         })
+        .bind(
+            line.customization
+                .as_ref()
+                .map(|s| serde_json::to_string(s).unwrap_or_default()),
+        )
+        .bind(persist(line.addon_amount))
+        .bind(persist(line.addon_cost_amount))
         .execute(&mut *conn)
         .await
         .map_err(repo::map_pg)?;

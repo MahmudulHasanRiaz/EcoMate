@@ -154,6 +154,7 @@ pub(super) struct ProductRow {
     pub stock: i64,
     pub reserved: i64,
     pub manage_stock: bool,
+    pub customizations: Option<String>,
 }
 
 /// Products by ids.
@@ -168,7 +169,8 @@ pub(super) async fn products(
     let rows = sqlx::query(
         "SELECT p.id, p.\"basePrice\"::text AS bp, p.\"salePrice\"::text AS sp, \
          p.\"isActive\", p.\"availabilityMode\"::text AS am, p.name, p.type, \
-         p.stock, p.\"reservedStock\", p.\"manageStock\" \
+         p.stock, p.\"reservedStock\", p.\"manageStock\", \
+         p.customizations::text AS customizations \
          FROM \"Product\" p WHERE p.tenant_id = $1 AND p.id = ANY($2::text[])",
     )
     .bind(tid)
@@ -188,6 +190,7 @@ pub(super) async fn products(
             stock: r.get("stock"),
             reserved: r.get("reservedStock"),
             manage_stock: r.try_get("manageStock").unwrap_or(false),
+            customizations: r.try_get("customizations").ok().flatten(),
         })
         .collect())
 }

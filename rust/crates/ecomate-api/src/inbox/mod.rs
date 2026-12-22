@@ -22,6 +22,25 @@ use axum::Router;
 use axum::routing::{delete, get, patch, post};
 
 pub use dto::InboxActor;
+
+/// Bridge for inbox_extra (internal console + public website +
+/// webhooks, wave 8): same handlers/repo the admin surface uses,
+/// called with a fabricated tenant context (system tenant /
+/// visitor tenant) exactly as Node reuses InboxService there.
+pub mod bridge {
+    pub use super::dto::{
+        ListConversationsQuery, PostMessageDto, SavedReplyDto, StartConversationDto,
+        UpdateConversationDto,
+    };
+    pub use super::handlers::{list_channels, overview, set_website};
+    pub use super::handlers_channels::{connect_intent, start_conversation};
+    pub use super::handlers_config::{
+        create_saved_reply, delete_saved_reply, list_saved_replies, list_tags, update_saved_reply,
+    };
+    pub use super::handlers_ops::{get_conversation, list_conversations, list_messages};
+    pub use super::handlers_send::post_message;
+    pub use super::handlers_write::update_conversation;
+}
 pub use handlers::{EnqueueFn, InboxState, PublishFn};
 pub use service::{InboxService, ResumePage, SocketSend};
 

@@ -118,3 +118,57 @@ tree, cartesian, generated SKU, publish gates + 2 golden tests.
 Unknowns: ProductTag/ComboItem/OrderStatusHistory/CustomerProfile
 status/Address userId column shapes assumed from Node repos — verify
 vs DDL at golden pass; no live-DB proof yet.
+
+## Wave 8 lane A: orders_extra + create remainder legs
+
+Implemented 26/32 orders_extra routes (dto/repo/handlers),
+sharing the same `Arc<OrdersState>` as the orders router:
+order-statuses GET/PUT (nextStatuses existence validation),
+edit lock acquire/override/heartbeat/release/get (60s TTL),
+add note, trash/restore (goods-left statuses skip reservation
+release), rotate-view-token, backfill-view-tokens (batches of
+500), bulk fetch/assign/status (transition validation via
+domain can_transition, Returned-by-automated guard), my orders
++ my/:id (customer_profile_id scoped), public tracking by
+phone/display/reference/view-token (allow-list DTOs, private
+timeline entries dropped), remaining-fulfillment (dispatch
+productMapping sums), others-info, cancel-by-customer (token,
+transition, outstanding-balance guards, reservation release),
+verify-payment, submit-payment-proof (view-token OR owning
+customer_profile_id only).
+
+Honest 501 (6): PUT update order, add item, remove item,
+staff-partial-return, bulk dispatch, staff/list (central-auth
+seam).
+
+Order-create remainder legs now wired:
+- Customization (leg 6): domain resolve_customization port of
+  customization.service.ts (definition parse, single/multi/text,
+  per_unit/per_line, optional groups never block, snapshot
+  freeze); Product.customizations read in create_repo; addon
+  amount folds into subtotal; OrderItem customization/
+  addonAmount/addonCostAmount persisted. Combo/manual exact
+  rejections. Gap: product-customization feature-entitlement
+  assert unreachable (Prepared carries no tenant feature
+  snapshot).
+- Auto-discount (legs 8/9 + 22): ALL-scope active rules with
+  min amount/quantity, percentage HALF_UP, cap, subtotal clamp;
+  DiscountApplication rows inserted per applied rule. Gaps:
+  scoped/cart-line rules, excludeSaleItems, firstOrderOnly,
+  combineWithCoupon.
+- Attribution (leg 14): domain build_attribution_snapshot port
+  (version 1, click-id keys, utm payload-first, compact
+  device/clickIds, 30d touch window, null when no signal);
+  snapshot written to Order.attribution. Gaps: journey-session
+  fallback, resolved platform/type, session start/window from
+  tracking session.
+
+Known gaps: no live-DB proof (assumed columns incl.
+Order.attribution, OrderItem customization/addon*, Discount/
+DiscountApplication shapes, Dispatch productMapping, edit-lock
+unique key); release_reservations reservedStock decrement
+guessed vs Node restoreForOrder; restore re-reserve
+(verifyStockForOrder) not done; bulk-assign staff-event ledger
+missing; verify-payment response shape provisional;
+tracking_url returns stored value only (provider URL templates
+unverified, never fabricated).

@@ -1,12 +1,16 @@
 //! Plan-change pure rules: request/quote action gates.
-//! Status vocabulary provisional until service extraction at leg
-//! landing (named gap in SAAS-SWEEP-COVERAGE.md).
+//! Vocabulary verified wave 8 lane C (main 69d487c): request
+//! PENDING/APPLIED/REJECTED; quote DRAFT/SENT/ACCEPTED/
+//! DECLINED/EXPIRED. Send = DRAFT only; decline = DRAFT|SENT;
+//! accept = SENT only.
 
 /// Actions allowed from a pending request.
 pub fn action_allowed(status: &str, action: &str) -> bool {
     match action {
         "approve-payment" | "reject" | "apply" => status == "PENDING",
-        "accept" | "decline" | "send" => matches!(status, "DRAFT" | "SENT"),
+        "send" => status == "DRAFT",
+        "accept" => status == "SENT",
+        "decline" => matches!(status, "DRAFT" | "SENT"),
         _ => false,
     }
 }
@@ -21,5 +25,8 @@ mod tests {
         assert!(action_allowed("PENDING", "apply"));
         assert!(!action_allowed("APPLIED", "apply"));
         assert!(action_allowed("SENT", "accept"));
+        assert!(!action_allowed("DRAFT", "accept"));
+        assert!(action_allowed("DRAFT", "send"));
+        assert!(!action_allowed("SENT", "send"));
     }
 }

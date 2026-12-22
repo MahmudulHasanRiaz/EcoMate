@@ -4,23 +4,35 @@
 
 mod dto;
 mod handlers;
+mod handlers_accounts;
+mod handlers_sets;
 mod repo;
 
 use axum::{
     Router,
     routing::{delete, get, patch, post, put},
 };
-use handlers::{dispatch, not_yet, set_enabled};
+use handlers as h;
+use handlers::not_yet;
+use handlers_accounts as ha;
+use handlers_sets as hs;
+
+pub use handlers::CourierState;
 
 /// Node-identical route table (courier-manager module, 56 routes).
-/// Dispatch/enabled validate the courier name; every other leg is
-/// honest 501 until parity lands.
-pub fn routes() -> Router {
+/// SQL legs wired; provider booking/tracking = not_yet.
+pub fn routes(state: CourierState) -> Router {
     Router::new()
-        .route("/api/couriers/accounts", get(not_yet))
-        .route("/api/couriers/accounts/{id}", post(not_yet))
-        .route("/api/couriers/accounts/{id}", delete(not_yet).put(not_yet))
-        .route("/api/couriers/accounts/{id}/make-default", post(not_yet))
+        .route("/api/couriers/accounts", get(ha::list_accounts))
+        .route("/api/couriers/accounts/{id}", post(ha::create_account))
+        .route(
+            "/api/couriers/accounts/{id}",
+            delete(ha::delete_account).put(ha::update_account),
+        )
+        .route(
+            "/api/couriers/accounts/{id}/make-default",
+            post(ha::make_default),
+        )
         .route(
             "/api/couriers/carrybee/cancel/{consignmentId}",
             post(not_yet),
@@ -31,15 +43,18 @@ pub fn routes() -> Router {
         )
         .route(
             "/api/couriers/channel-assignments",
-            get(not_yet).post(not_yet),
+            get(ha::list_assignments).post(ha::create_assignment),
         )
         .route(
             "/api/couriers/channel-assignments/{id}",
-            delete(not_yet).put(not_yet),
+            delete(ha::delete_assignment).put(ha::update_assignment),
         )
-        .route("/api/couriers/channel-options", get(not_yet))
+        .route("/api/couriers/channel-options", get(ha::channel_options))
         .route("/api/couriers/cities", get(not_yet))
-        .route("/api/couriers/credential-sets", get(not_yet).post(not_yet))
+        .route(
+            "/api/couriers/credential-sets",
+            get(hs::list_credential_sets).post(hs::create_credential_set),
+        )
         .route(
             "/api/couriers/credential-sets/{id}",
             delete(not_yet).put(not_yet),
@@ -49,23 +64,35 @@ pub fn routes() -> Router {
             post(not_yet),
         )
         .route("/api/couriers/credential-sets/{id}/reveal", get(not_yet))
-        .route("/api/couriers/credentials", get(not_yet))
-        .route("/api/couriers/credentials/{courier}", put(not_yet))
+        .route("/api/couriers/credentials", get(h::list_credentials))
+        .route(
+            "/api/couriers/credentials/{courier}",
+            put(h::upsert_credentials),
+        )
         .route(
             "/api/couriers/credentials/{courier}/enabled",
-            patch(set_enabled),
+            patch(h::set_enabled),
         )
         .route(
             "/api/couriers/credentials/{courier}/generate-webhook-secret",
-            post(not_yet),
+            post(h::generate_webhook_secret),
         )
-        .route("/api/couriers/credentials/{courier}/reveal", get(not_yet))
-        .route("/api/couriers/customer-history", get(not_yet))
+        .route(
+            "/api/couriers/credentials/{courier}/reveal",
+            get(h::reveal_credentials),
+        )
+        .route("/api/couriers/customer-history", get(h::customer_history))
         .route("/api/couriers/customer-history/refresh", post(not_yet))
-        .route("/api/couriers/default-note", get(not_yet).put(not_yet))
-        .route("/api/couriers/dispatch-logs", get(not_yet))
-        .route("/api/couriers/dispatch/{courier}", post(dispatch))
-        .route("/api/couriers/order-tracking/{orderId}", get(not_yet))
+        .route(
+            "/api/couriers/default-note",
+            get(h::get_default_note).put(h::set_default_note),
+        )
+        .route("/api/couriers/dispatch-logs", get(h::dispatch_logs))
+        .route("/api/couriers/dispatch/{courier}", post(h::dispatch))
+        .route(
+            "/api/couriers/order-tracking/{orderId}",
+            get(h::order_tracking),
+        )
         .route("/api/couriers/pathao/bulk", post(not_yet))
         .route("/api/couriers/pathao/info/{consignmentId}", get(not_yet))
         .route("/api/couriers/redx/cancel/{trackingId}", patch(not_yet))
@@ -81,17 +108,21 @@ pub fn routes() -> Router {
         .route("/api/couriers/steadfast/return", post(not_yet))
         .route("/api/couriers/steadfast/return/{id}", get(not_yet))
         .route("/api/couriers/steadfast/returns", get(not_yet))
-        .route("/api/couriers/webhook-attempts", get(not_yet))
-        .route("/api/couriers/webhook-attempts/{id}", get(not_yet))
+        .route("/api/couriers/webhook-attempts", get(h::webhook_attempts))
+        .route(
+            "/api/couriers/webhook-attempts/{id}",
+            get(h::webhook_attempt_detail),
+        )
         .route(
             "/api/couriers/webhook-attempts/summary/{courier}",
-            get(not_yet),
+            get(h::webhook_attempt_summary),
         )
-        .route("/api/couriers/webhook-status", get(not_yet))
+        .route("/api/couriers/webhook-status", get(h::webhook_status))
         .route("/api/couriers/webhook/{courier}", post(not_yet))
         .route("/api/couriers/zones", get(not_yet))
         .route("/api/webhooks/courier/carrybee", post(not_yet))
         .route("/api/webhooks/courier/pathao", post(not_yet))
         .route("/api/webhooks/courier/redx", post(not_yet))
         .route("/api/webhooks/courier/steadfast", post(not_yet))
+        .with_state(state)
 }

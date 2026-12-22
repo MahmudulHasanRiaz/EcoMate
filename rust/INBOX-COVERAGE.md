@@ -86,3 +86,53 @@ visitors not yet implemented).
    keeps lone surrogate); astral chars exactly at cap only.
 10. Guard chain (feature/roles/permissions) is middleware-owned,
     not in these handlers — same seam as catalog/orders lanes.
+
+## Wave 8 lane A: inbox_extra internal/public/webhook
+
+Implemented 37/43 routes in `inbox_extra/` (dto/repo/handlers/
+handlers_webhook), sharing the same `Arc<InboxState>` as the admin
+inbox router in tenant-api:
+
+- Internal (service-token guard: `INTERNAL_SERVICE_SECRET`
+  timing-safe + forwarded-header rejection; operator profile
+  get/heal/create with sha256-derived username and placeholder
+  email; fabricated system-tenant context delegating to admin
+  inbox handlers): overview, channels, website enable/disable,
+  connect-intent, disconnect, conversations list/get/update,
+  messages list/post (catalogProductIds stripped), start
+  conversation (WhatsApp-only, BD+E164 phone, 409 without a
+  CONNECTED WhatsApp connection), tags, saved-replies CRUD,
+  staff-candidates (mapped operator profiles only).
+- Public website chat + internal visitor proxy: status, start
+  (signed visitor token, known-name first name only), profile,
+  send (clientMessageId idempotent, quote resolve, publish
+  inbox.message + inbox.updated), messages page (base64url
+  `<iso>|<id>` cursor, limit clamp 1-100), react, edit/delete
+  (own INBOUND only, idempotent tombstone), realtime-ticket
+  (60s signed visitor ticket). Signed tokens are Node
+  inbox-state parity: base64url(JSON).base64url(HMAC-SHA256),
+  secret chain OAUTH_STATE_SECRET -> APP_ENCRYPTION_KEY ->
+  LICENSE_ENCRYPTION_KEY, fail-closed.
+- Webhooks (raw-body intake, signature verify via
+  ecomate-integrations): Meta hub verify + events (messaging/
+  standby, handover/optin/referral audit, message_edit/
+  is_deleted, echo thread=recipient, attachment mapping incl.
+  audio->voice, postback synthetic mid, reactions, read/delivery
+  watermarks), WhatsApp events (binding by phone_number_id,
+  text/media/location/contacts/interactive/button/order,
+  reaction/edit/revoke, statuses), TikTok events (mark_read/
+  reaction/im_receive_msg). Channel-apps + binding resolution
+  port ChannelAppsClient (platform fetch, 5s timeout, 60s cache,
+  60s positive / 2s negative binding cache).
+
+Honest 501 (6): visitor upload, catalog-order, WhatsApp connect
+page, connect redirect, embedded-signup token exchange, OAuth
+callback provider leg (last four return Node-shaped HTML/401
+guards before the 501 where Node validates first).
+
+Known gaps: service-token direct-peer IP leg not wired (needs
+ConnectInfo in bin); no live-DB proof (assumed columns incl.
+InboxConnection accessToken/refreshToken wipe, CustomerPhone.
+customerId, AuditLog shape); websiteChatEnabled feature legs
+guard-owned; auto-reply on visitor send missing; named
+senderName in visitor wire = null.

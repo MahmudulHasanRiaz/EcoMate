@@ -1,5 +1,1069 @@
-//! SQL port spec for Node `inbox`: parameterised SQL,
-//! tenant_id predicate + RLS GUC via with_tenant, money
-//! ::text exact Decimal. Node sources:
-//! - apps/backend/src/inbox/inbox-internal.controller.ts
-//! - apps/backend/src/inbox/inbox-webhooks.controller.ts
+//! SQL legs for inbox_extra (wave 8): operator profile mapping,
+//! visitor website chat, webhook ingest. Parameterized, explicit
+//! tenant_id predicates on top of RLS. Column shapes from Node
+//! inbox pinned/thread/webhook drizzle repositories (main 69d487c);
+//! verify against DDL at golden pass — no live-DB proof yet.
+
+use ecomate_core::error::HttpError;
+use serde_json::Value;
+use sqlx::PgConnection;
+
+pub type RepoResult<T> = Result<T, HttpError>;
+
+pub fn db_err(e: sqlx::Error) -> HttpError {
+    tracing::error!(error = %e, "inbox_extra query failed");
+    HttpError::internal()
+}
+
+const NOW: &str = "(now() AT TIME ZONE 'UTC')";
+const TS: &str = "'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'";
+
+fn message_json() -> String {
+    format!(
+        r#"jsonb_build_object(
+          'tenantId', m.tenant_id, 'id', m.id,
+          'conversationId', m."conversationId", 'direction', m.direction,
+          'body', m.body, 'senderUserId', m."senderUserId",
+          'replyToMessageId', m."replyToMessageId",
+          'quotedBody', m."quotedBody", 'quotedDirection', m."quotedDirection",
+          'quotedSenderLabel', m."quotedSenderLabel",
+          'externalMessageId', m."externalMessageId", 'status', m.status,
+          'attempts', m.attempts, 'lastError', m."lastError",
+          'metadata', m.metadata, 'mediaStatus', m."mediaStatus",
+          'mediaExpiredAt', to_char(m."mediaExpiredAt" AT TIME ZONE 'UTC', {TS}),
+          'editedAt', to_char(m."editedAt" AT TIME ZONE 'UTC', {TS}),
+          'deletedAt', to_char(m."deletedAt" AT TIME ZONE 'UTC', {TS}),
+          'createdAt', to_char(m."createdAt" AT TIME ZONE 'UTC', {TS}),
+          'updatedAt', to_char(m."updatedAt" AT TIME ZONE 'UTC', {TS})
+        )"#
+    )
+}
+
+// ── Operator profile mapping (internal console) ─────────────────────
+
+/// (id, firstName, lastName, status) by central operator id.
+pub async fn operator_profile(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    operator_id: &str,
+) -> RepoResult<Option<(String, String, String, String)>> {
+    sqlx::query_as(
+        r#"SELECT id, "firstName", "lastName", status FROM "UserProfile"
+           WHERE tenant_id = $1 AND "betterAuthUserId" = $2 LIMIT 1"#,
+    )
+    .bind(tenant_id)
+    .bind(operator_id)
+    .fetch_optional(conn)
+    .await
+    .map_err(db_err)
+}
+
+pub async fn heal_operator_profile(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    id: &str,
+    first: &str,
+    last: &str,
+) -> RepoResult<()> {
+    sqlx::query(
+        r#"UPDATE "UserProfile" SET "firstName" = $3, "lastName" = $4,
+             status = 'active', "updatedAt" = now()
+           WHERE tenant_id = $1 AND id = $2"#,
+    )
+    .bind(tenant_id)
+    .bind(id)
+    .bind(first)
+    .bind(last)
+    .execute(conn)
+    .await
+    .map_err(db_err)?;
+    Ok(())
+}
+
+/// Create mapped operator profile; Err on unique race/email clash
+/// (caller re-reads / falls back to placeholder, Node exact).
+pub async fn create_operator_profile(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    first: &str,
+    last: &str,
+    username: &str,
+    email: &str,
+    operator_id: &str,
+) -> RepoResult<String> {
+    let id = uuid::Uuid::new_v4().to_string();
+    sqlx::query(
+        r#"INSERT INTO "UserProfile"
+             (tenant_id, id, "firstName", "lastName", username, email, phone,
+              "emailVerified", "betterAuthUserId", status, "createdAt", "updatedAt")
+           VALUES ($1,$2,$3,$4,$5,$6,'',false,$7,'active',now(),now())"#,
+    )
+    .bind(tenant_id)
+    .bind(&id)
+    .bind(first)
+    .bind(last)
+    .bind(username)
+    .bind(email)
+    .bind(operator_id)
+    .execute(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    sqlx::query(
+        r#"INSERT INTO "UserSettings" (tenant_id, id, "userId", "createdAt", "updatedAt")
+           VALUES ($1,$2,$3,now(),now()) ON CONFLICT DO NOTHING"#,
+    )
+    .bind(tenant_id)
+    .bind(uuid::Uuid::new_v4().to_string())
+    .bind(&id)
+    .execute(conn)
+    .await
+    .map_err(db_err)?;
+    Ok(id)
+}
+
+/// Mapped operator profiles for staff-candidates.
+pub async fn operator_profiles(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    username_prefix: &str,
+) -> RepoResult<Vec<Value>> {
+    sqlx::query_scalar(
+        r#"SELECT jsonb_build_object('id', id, 'firstName', "firstName",
+             'lastName', "lastName", 'betterAuthUserId', "betterAuthUserId",
+             'email', email)
+           FROM "UserProfile"
+           WHERE tenant_id = $1 AND username LIKE $2 || '%'
+           ORDER BY "createdAt" ASC"#,
+    )
+    .bind(tenant_id)
+    .bind(username_prefix)
+    .fetch_all(conn)
+    .await
+    .map_err(db_err)
+}
+
+// ── Disconnect connection ───────────────────────────────────────────
+
+/// Node disconnectConnection SQL leg: wipe tokens, deactivate.
+/// Returns false when the connection does not exist.
+pub async fn disconnect_connection(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    id: &str,
+) -> RepoResult<bool> {
+    let sql = r#"UPDATE "InboxChannelConnection" SET status = 'DISCONNECTED',
+             "accessToken" = NULL, "refreshToken" = NULL,
+             "connectedAt" = NULL, "updatedAt" = {NOW}
+           WHERE tenant_id = $1 AND id = $2"#
+        .replace("{NOW}", NOW);
+    let done = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant_id)
+        .bind(id)
+        .execute(conn)
+        .await
+        .map_err(db_err)?;
+    Ok(done.rows_affected() > 0)
+}
+
+// ── Website visitor chat ────────────────────────────────────────────
+
+/// Node websiteChatEnabled DB leg: no row = default ON,
+/// explicit DISCONNECTED = off. (Feature legs are guard-owned;
+/// registry features checked by caller when present.)
+pub async fn website_connection_status(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+) -> RepoResult<Option<String>> {
+    sqlx::query_scalar(
+        r#"SELECT status FROM "InboxChannelConnection"
+           WHERE tenant_id = $1 AND channel = 'WEBSITE'
+             AND "externalAccountId" = 'website' LIMIT 1"#,
+    )
+    .bind(tenant_id)
+    .fetch_optional(conn)
+    .await
+    .map_err(db_err)
+}
+
+/// Ensure WEBSITE connection row exists (Node ensureWebsiteConnection).
+pub async fn ensure_website_connection(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+) -> RepoResult<String> {
+    let id = uuid::Uuid::new_v4().to_string();
+    let sql = format!(
+        r#"INSERT INTO "InboxChannelConnection" AS conn
+             (tenant_id, id, channel, status, "externalAccountId",
+              "displayName", "connectedAt", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'WEBSITE', 'CONNECTED', 'website', 'Website chat',
+             {NOW}, {NOW}, {NOW})
+           ON CONFLICT (tenant_id, channel, "externalAccountId")
+           DO UPDATE SET "updatedAt" = {NOW}
+           RETURNING conn.id"#
+    );
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant_id)
+        .bind(&id)
+        .fetch_one(conn)
+        .await
+        .map_err(db_err)
+}
+
+/// Known-visitor lookup (name/id only): linked phone -> profile ->
+/// prior conversation -> order snapshot, Node order.
+pub async fn known_visitor(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    variants: &[String],
+) -> RepoResult<Option<(Option<String>, String)>> {
+    // Linked customer phone.
+    let row: Option<(Option<String>, String)> = sqlx::query_as(
+        r#"SELECT cp.id, cp.name FROM "CustomerPhone" ph
+           JOIN "CustomerProfile" cp
+             ON cp.tenant_id = ph.tenant_id AND cp.id = ph."customerId"
+           WHERE ph.tenant_id = $1 AND ph.phone = ANY($2::text[])
+           LIMIT 1"#,
+    )
+    .bind(tenant_id)
+    .bind(variants)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    if let Some((id, name)) = row
+        && !name.trim().is_empty()
+    {
+        return Ok(Some((id, name)));
+    }
+    let row: Option<(Option<String>, String)> = sqlx::query_as(
+        r#"SELECT id, name FROM "CustomerProfile"
+           WHERE tenant_id = $1 AND phone = ANY($2::text[]) LIMIT 1"#,
+    )
+    .bind(tenant_id)
+    .bind(variants)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    if let Some((id, name)) = row
+        && !name.trim().is_empty()
+    {
+        return Ok(Some((id, name)));
+    }
+    let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+        r#"SELECT "customerId", "customerName" FROM "InboxConversation"
+           WHERE tenant_id = $1 AND "customerPhone" = ANY($2::text[])
+             AND "customerName" IS NOT NULL
+           ORDER BY "createdAt" DESC LIMIT 1"#,
+    )
+    .bind(tenant_id)
+    .bind(variants)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    if let Some((id, Some(name))) = row
+        && !name.trim().is_empty()
+    {
+        return Ok(Some((id, name)));
+    }
+    let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+        r#"SELECT "customerId",
+             COALESCE(NULLIF(trim(concat_ws(' ', "customerFirstName",
+               "customerLastName")), ''), "guestName")
+           FROM "Order"
+           WHERE tenant_id = $1
+             AND ("customerPhone" = ANY($2::text[])
+               OR "guestPhone" = ANY($2::text[]))
+           ORDER BY "createdAt" DESC LIMIT 1"#,
+    )
+    .bind(tenant_id)
+    .bind(variants)
+    .fetch_optional(conn)
+    .await
+    .map_err(db_err)?;
+    Ok(row.and_then(|(id, name)| name.filter(|n| !n.trim().is_empty()).map(|n| (id, n))))
+}
+
+pub async fn create_visitor_conversation(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    connection_id: &str,
+    visitor_id: &str,
+    customer_id: Option<&str>,
+    customer_name: Option<&str>,
+    customer_phone: &str,
+) -> RepoResult<String> {
+    let id = uuid::Uuid::new_v4().to_string();
+    let sql = format!(
+        r#"INSERT INTO "InboxConversation"
+             (tenant_id, id, "connectionId", channel, "externalThreadId",
+              "customerId", "customerName", "customerPhone", status,
+              "unreadCount", "createdAt", "updatedAt")
+           VALUES ($1,$2,$3,'WEBSITE',$4,$5,$6,$7,'OPEN',0,{NOW},{NOW})"#
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant_id)
+        .bind(&id)
+        .bind(connection_id)
+        .bind(visitor_id)
+        .bind(customer_id)
+        .bind(customer_name)
+        .bind(customer_phone)
+        .execute(conn)
+        .await
+        .map_err(db_err)?;
+    Ok(id)
+}
+
+/// (id, customerName) for a WEBSITE conversation.
+pub async fn visitor_conversation(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    id: &str,
+) -> RepoResult<Option<(String, Option<String>)>> {
+    sqlx::query_as(
+        r#"SELECT id, "customerName" FROM "InboxConversation"
+           WHERE tenant_id = $1 AND id = $2 AND channel = 'WEBSITE' LIMIT 1"#,
+    )
+    .bind(tenant_id)
+    .bind(id)
+    .fetch_optional(conn)
+    .await
+    .map_err(db_err)
+}
+
+pub async fn update_customer_name(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    id: &str,
+    name: &str,
+) -> RepoResult<Option<String>> {
+    let sql = r#"UPDATE "InboxConversation" SET "customerName" = $3,
+             "updatedAt" = {NOW}
+           WHERE tenant_id = $1 AND id = $2
+           RETURNING "customerName""#
+        .replace("{NOW}", NOW);
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant_id)
+        .bind(id)
+        .bind(name)
+        .fetch_optional(conn)
+        .await
+        .map_err(db_err)
+}
+
+/// Message by clientMessageId (idempotent resend).
+pub async fn message_by_client_id(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    conversation_id: &str,
+    client_message_id: &str,
+) -> RepoResult<Option<Value>> {
+    let sql = format!(
+        r#"SELECT {} FROM "InboxMessage" m
+           WHERE m.tenant_id = $1 AND m."conversationId" = $2
+             AND m.metadata->>'clientMessageId' = $3
+           ORDER BY m."createdAt" ASC LIMIT 1"#,
+        message_json()
+    );
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant_id)
+        .bind(conversation_id)
+        .bind(client_message_id)
+        .fetch_optional(conn)
+        .await
+        .map_err(db_err)
+}
+
+/// Insert inbound visitor message + conversation touch
+/// (unread+1, preview, lastMessageAt, reopen resolved).
+#[allow(clippy::too_many_arguments)]
+pub async fn insert_inbound_message(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    conversation_id: &str,
+    body: &str,
+    reply_to: Option<&str>,
+    quote: Option<&(String, String, String)>,
+    metadata: Option<&Value>,
+    preview: &str,
+) -> RepoResult<Value> {
+    let id = uuid::Uuid::new_v4().to_string();
+    let sql = format!(
+        r#"INSERT INTO "InboxMessage"
+             (tenant_id, id, "conversationId", direction, body,
+              "replyToMessageId", "quotedBody", "quotedDirection",
+              "quotedSenderLabel", status, attempts, metadata,
+              "mediaStatus", "createdAt", "updatedAt")
+           VALUES ($1,$2,$3,'INBOUND',$4,$5,$6,$7,$8,'SENT',0,$9::jsonb,
+                   'ACTIVE',{NOW},{NOW})"#
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant_id)
+        .bind(&id)
+        .bind(conversation_id)
+        .bind(body)
+        .bind(reply_to)
+        .bind(quote.map(|q| q.0.as_str()))
+        .bind(quote.map(|q| q.1.as_str()))
+        .bind(quote.map(|q| q.2.as_str()))
+        .bind(metadata.map(|m| m.to_string()))
+        .execute(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    let sql = format!(
+        r#"UPDATE "InboxConversation" SET
+             "lastMessagePreview" = $3, "lastMessageAt" = {NOW},
+             "unreadCount" = "unreadCount" + 1,
+             status = CASE WHEN status = 'RESOLVED' THEN 'OPEN' ELSE status END,
+             "resolvedAt" = CASE WHEN status = 'RESOLVED' THEN NULL
+               ELSE "resolvedAt" END,
+             "updatedAt" = {NOW}
+           WHERE tenant_id = $1 AND id = $2"#
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant_id)
+        .bind(conversation_id)
+        .bind(preview)
+        .execute(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    message_by_id(conn, tenant_id, conversation_id, &id)
+        .await?
+        .ok_or_else(HttpError::internal)
+}
+
+pub async fn message_by_id(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    conversation_id: &str,
+    id: &str,
+) -> RepoResult<Option<Value>> {
+    let sql = format!(
+        r#"SELECT {} FROM "InboxMessage" m
+           WHERE m.tenant_id = $1 AND m."conversationId" = $2 AND m.id = $3"#,
+        message_json()
+    );
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant_id)
+        .bind(conversation_id)
+        .bind(id)
+        .fetch_optional(conn)
+        .await
+        .map_err(db_err)
+}
+
+/// Resolve quote snapshot (body, direction, senderLabel).
+pub async fn resolve_quote(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    conversation_id: &str,
+    reply_to: &str,
+) -> RepoResult<Option<(String, String, String)>> {
+    sqlx::query_as(
+        r#"SELECT body, direction,
+             CASE WHEN direction = 'INBOUND' THEN 'Customer' ELSE 'Staff' END
+           FROM "InboxMessage"
+           WHERE tenant_id = $1 AND "conversationId" = $2 AND id = $3
+             AND direction IN ('INBOUND','OUTBOUND')
+             AND "deletedAt" IS NULL LIMIT 1"#,
+    )
+    .bind(tenant_id)
+    .bind(conversation_id)
+    .bind(reply_to)
+    .fetch_optional(conn)
+    .await
+    .map_err(db_err)
+}
+
+/// Visitor own-message guard row: (direction, deletedAt ISO).
+pub async fn visitor_message_guard(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    conversation_id: &str,
+    message_id: &str,
+) -> RepoResult<Option<(String, Option<String>)>> {
+    let sql = format!(
+        r#"SELECT direction,
+             to_char("deletedAt" AT TIME ZONE 'UTC', {TS})
+           FROM "InboxMessage"
+           WHERE tenant_id = $1 AND "conversationId" = $2 AND id = $3 LIMIT 1"#
+    );
+    sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant_id)
+        .bind(conversation_id)
+        .bind(message_id)
+        .fetch_optional(conn)
+        .await
+        .map_err(db_err)
+}
+
+pub async fn mutate_visitor_message(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    conversation_id: &str,
+    message_id: &str,
+    kind: &str,
+    body: &str,
+    preview: &str,
+) -> RepoResult<Value> {
+    let sql = format!(
+        r#"UPDATE "InboxMessage" SET body = $4,
+             "editedAt" = CASE WHEN $5 = 'edit' THEN {NOW} ELSE "editedAt" END,
+             "deletedAt" = CASE WHEN $5 = 'delete' THEN {NOW} ELSE "deletedAt" END,
+             "updatedAt" = {NOW}
+           WHERE tenant_id = $1 AND "conversationId" = $2 AND id = $3"#
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant_id)
+        .bind(conversation_id)
+        .bind(message_id)
+        .bind(body)
+        .bind(kind)
+        .execute(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    let sql = format!(
+        r#"UPDATE "InboxConversation" c SET "lastMessagePreview" = $3,
+             "updatedAt" = {NOW}
+           WHERE c.tenant_id = $1 AND c.id = $2
+             AND NOT EXISTS (SELECT 1 FROM "InboxMessage" m
+               WHERE m.tenant_id = $1 AND m."conversationId" = $2
+                 AND (m."createdAt", m.id) > (SELECT "createdAt", id
+                   FROM "InboxMessage" WHERE tenant_id = $1 AND id = $4))"#
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant_id)
+        .bind(conversation_id)
+        .bind(preview)
+        .bind(message_id)
+        .execute(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    message_by_id(conn, tenant_id, conversation_id, message_id)
+        .await?
+        .ok_or_else(HttpError::internal)
+}
+
+/// Record/remove visitor reaction (actorKey customer:visitor).
+pub async fn record_visitor_reaction(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    message_id: &str,
+    emoji: &str,
+) -> RepoResult<()> {
+    if emoji.is_empty() {
+        sqlx::query(
+            r#"DELETE FROM "InboxMessageReaction"
+               WHERE tenant_id = $1 AND "messageId" = $2
+                 AND "actorKey" = 'customer:visitor'"#,
+        )
+        .bind(tenant_id)
+        .bind(message_id)
+        .execute(conn)
+        .await
+        .map_err(db_err)?;
+        return Ok(());
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    let sql = format!(
+        r#"INSERT INTO "InboxMessageReaction"
+             (tenant_id, id, "messageId", emoji, "actorType", "actorKey",
+              "actorUserId", "createdAt", "updatedAt")
+           VALUES ($1,$2,$3,$4,'CUSTOMER','customer:visitor',NULL,{NOW},{NOW})
+           ON CONFLICT (tenant_id, "messageId", "actorKey")
+           DO UPDATE SET emoji = $4, "actorType" = 'CUSTOMER',
+             "updatedAt" = {NOW}"#
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant_id)
+        .bind(&id)
+        .bind(message_id)
+        .bind(emoji)
+        .execute(conn)
+        .await
+        .map_err(db_err)?;
+    Ok(())
+}
+
+pub async fn reactions_for_message(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    message_id: &str,
+) -> RepoResult<Vec<Value>> {
+    sqlx::query_scalar(
+        r#"SELECT jsonb_build_object('emoji', emoji, 'actorType', "actorType",
+             'actorKey', "actorKey", 'actorUserId', "actorUserId")
+           FROM "InboxMessageReaction"
+           WHERE tenant_id = $1 AND "messageId" = $2
+           ORDER BY "createdAt" ASC"#,
+    )
+    .bind(tenant_id)
+    .bind(message_id)
+    .fetch_all(conn)
+    .await
+    .map_err(db_err)
+}
+
+/// Public message page (newest first, INBOUND/OUTBOUND only) +
+/// read watermarks. Cursor = (createdAt ISO, id) boundary.
+pub async fn visitor_message_page(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    conversation_id: &str,
+    cursor: Option<(&str, &str)>,
+    limit: i64,
+) -> RepoResult<(Vec<Value>, Option<String>, Option<String>)> {
+    let sql = format!(
+        r#"SELECT {} FROM "InboxMessage" m
+           WHERE m.tenant_id = $1 AND m."conversationId" = $2
+             AND m.direction IN ('INBOUND','OUTBOUND')
+             AND ($3::timestamptz IS NULL
+               OR (m."createdAt", m.id) < ($3::timestamptz, $4))
+           ORDER BY m."createdAt" DESC, m.id DESC LIMIT $5"#,
+        message_json()
+    );
+    let rows: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant_id)
+        .bind(conversation_id)
+        .bind(cursor.map(|c| c.0))
+        .bind(cursor.map(|c| c.1))
+        .bind(limit + 1)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    let wm_sql = format!(
+        r#"SELECT to_char("customerReadThroughAt" AT TIME ZONE 'UTC', {TS}),
+             to_char("staffReadThroughAt" AT TIME ZONE 'UTC', {TS})
+           FROM "InboxConversation" WHERE tenant_id = $1 AND id = $2"#
+    );
+    let wm: Option<(Option<String>, Option<String>)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(wm_sql.as_str()))
+            .bind(tenant_id)
+            .bind(conversation_id)
+            .fetch_optional(conn)
+            .await
+            .map_err(db_err)?;
+    let (customer, staff) = wm.unwrap_or((None, None));
+    Ok((rows, customer, staff))
+}
+
+// ── Webhook ingest ──────────────────────────────────────────────────
+
+/// Find-or-create conversation for a provider thread.
+pub async fn ingest_conversation(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    connection_id: &str,
+    channel: &str,
+    external_thread_id: &str,
+    customer_name: Option<&str>,
+    customer_phone: Option<&str>,
+) -> RepoResult<String> {
+    let existing: Option<String> = sqlx::query_scalar(
+        r#"SELECT id FROM "InboxConversation"
+           WHERE tenant_id = $1 AND "connectionId" = $2
+             AND "externalThreadId" = $3 LIMIT 1"#,
+    )
+    .bind(tenant_id)
+    .bind(connection_id)
+    .bind(external_thread_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    if let Some(id) = existing {
+        return Ok(id);
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    let sql = format!(
+        r#"INSERT INTO "InboxConversation"
+             (tenant_id, id, "connectionId", channel, "externalThreadId",
+              "customerName", "customerPhone", status, "unreadCount",
+              "createdAt", "updatedAt")
+           VALUES ($1,$2,$3,$4,$5,$6,$7,'OPEN',0,{NOW},{NOW})
+           ON CONFLICT DO NOTHING RETURNING id"#
+    );
+    let inserted: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant_id)
+        .bind(&id)
+        .bind(connection_id)
+        .bind(channel)
+        .bind(external_thread_id)
+        .bind(customer_name)
+        .bind(customer_phone)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    if let Some(id) = inserted {
+        return Ok(id);
+    }
+    // Race: re-read.
+    sqlx::query_scalar(
+        r#"SELECT id FROM "InboxConversation"
+           WHERE tenant_id = $1 AND "connectionId" = $2
+             AND "externalThreadId" = $3 LIMIT 1"#,
+    )
+    .bind(tenant_id)
+    .bind(connection_id)
+    .bind(external_thread_id)
+    .fetch_one(conn)
+    .await
+    .map_err(db_err)
+}
+
+/// Ingest one provider message, deduped by externalMessageId
+/// (primary+standby double delivery safe). Returns inserted?
+#[allow(clippy::too_many_arguments)]
+pub async fn ingest_message(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    conversation_id: &str,
+    direction: &str,
+    external_message_id: &str,
+    body: &str,
+    status: &str,
+    metadata: &Value,
+    preview: &str,
+) -> RepoResult<bool> {
+    let existing: Option<String> = sqlx::query_scalar(
+        r#"SELECT id FROM "InboxMessage"
+           WHERE tenant_id = $1 AND "externalMessageId" = $2 LIMIT 1"#,
+    )
+    .bind(tenant_id)
+    .bind(external_message_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    if existing.is_some() {
+        return Ok(false);
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    let sql = format!(
+        r#"INSERT INTO "InboxMessage"
+             (tenant_id, id, "conversationId", direction, body,
+              "externalMessageId", status, attempts, metadata,
+              "mediaStatus", "createdAt", "updatedAt")
+           VALUES ($1,$2,$3,$4,$5,$6,$7,0,$8::jsonb,'ACTIVE',{NOW},{NOW})
+           ON CONFLICT DO NOTHING"#
+    );
+    let done = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant_id)
+        .bind(&id)
+        .bind(conversation_id)
+        .bind(direction)
+        .bind(body)
+        .bind(external_message_id)
+        .bind(status)
+        .bind(metadata.to_string())
+        .execute(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    if done.rows_affected() == 0 {
+        return Ok(false);
+    }
+    let sql = format!(
+        r#"UPDATE "InboxConversation" SET
+             "lastMessagePreview" = $3, "lastMessageAt" = {NOW},
+             "unreadCount" = CASE WHEN $4 = 'INBOUND'
+               THEN "unreadCount" + 1 ELSE "unreadCount" END,
+             status = CASE WHEN $4 = 'INBOUND' AND status = 'RESOLVED'
+               THEN 'OPEN' ELSE status END,
+             "updatedAt" = {NOW}
+           WHERE tenant_id = $1 AND id = $2"#
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant_id)
+        .bind(conversation_id)
+        .bind(preview)
+        .bind(direction)
+        .execute(conn)
+        .await
+        .map_err(db_err)?;
+    Ok(true)
+}
+
+/// Provider status update by externalMessageId (DELIVERED/READ/...).
+pub async fn ingest_status(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    external_message_id: &str,
+    status: &str,
+    error: Option<&str>,
+) -> RepoResult<()> {
+    let sql = r#"UPDATE "InboxMessage" SET status = $3,
+             "lastError" = COALESCE($4, "lastError"), "updatedAt" = {NOW}
+           WHERE tenant_id = $1 AND "externalMessageId" = $2
+             AND status NOT IN ('READ','FAILED','RECORDED')"#
+        .replace("{NOW}", NOW);
+    sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant_id)
+        .bind(external_message_id)
+        .bind(status)
+        .bind(error)
+        .execute(conn)
+        .await
+        .map_err(db_err)?;
+    Ok(())
+}
+
+/// Read watermark: outbound messages up to watermark -> READ,
+/// conversation customerReadThroughAt stamped.
+pub async fn ingest_read_watermark(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    conversation_id: &str,
+    watermark_iso: Option<&str>,
+    seen_external_id: Option<&str>,
+) -> RepoResult<()> {
+    let sql = format!(
+        r#"UPDATE "InboxMessage" SET status = 'READ', "updatedAt" = {NOW}
+           WHERE tenant_id = $1 AND "conversationId" = $2
+             AND direction = 'OUTBOUND' AND status IN ('SENT','DELIVERED')
+             AND ($3::timestamptz IS NULL OR "createdAt" <= $3::timestamptz)
+             AND ($4::text IS NULL OR "externalMessageId" = $4
+               OR "createdAt" <= (SELECT "createdAt" FROM "InboxMessage"
+                 WHERE tenant_id = $1 AND "externalMessageId" = $4))"#
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant_id)
+        .bind(conversation_id)
+        .bind(watermark_iso)
+        .bind(seen_external_id)
+        .execute(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    let sql = format!(
+        r#"UPDATE "InboxConversation" SET
+             "customerReadThroughAt" = COALESCE($3::timestamptz, {NOW}),
+             "updatedAt" = {NOW}
+           WHERE tenant_id = $1 AND id = $2"#
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant_id)
+        .bind(conversation_id)
+        .bind(watermark_iso)
+        .execute(conn)
+        .await
+        .map_err(db_err)?;
+    Ok(())
+}
+
+/// Delivery watermark: SENT outbound up to watermark -> DELIVERED.
+pub async fn ingest_delivery_watermark(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    conversation_id: &str,
+    watermark_iso: &str,
+) -> RepoResult<()> {
+    let sql = format!(
+        r#"UPDATE "InboxMessage" SET status = 'DELIVERED',
+             "updatedAt" = {NOW}
+           WHERE tenant_id = $1 AND "conversationId" = $2
+             AND direction = 'OUTBOUND' AND status = 'SENT'
+             AND "createdAt" <= $3::timestamptz"#
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant_id)
+        .bind(conversation_id)
+        .bind(watermark_iso)
+        .execute(conn)
+        .await
+        .map_err(db_err)?;
+    Ok(())
+}
+
+/// Provider reaction on a message by external id.
+pub async fn ingest_reaction(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    target_external_id: &str,
+    emoji: &str,
+    actor_key: &str,
+) -> RepoResult<()> {
+    let message_id: Option<String> = sqlx::query_scalar(
+        r#"SELECT id FROM "InboxMessage"
+           WHERE tenant_id = $1 AND "externalMessageId" = $2 LIMIT 1"#,
+    )
+    .bind(tenant_id)
+    .bind(target_external_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    let Some(message_id) = message_id else {
+        return Ok(());
+    };
+    if emoji.is_empty() {
+        sqlx::query(
+            r#"DELETE FROM "InboxMessageReaction"
+               WHERE tenant_id = $1 AND "messageId" = $2 AND "actorKey" = $3"#,
+        )
+        .bind(tenant_id)
+        .bind(&message_id)
+        .bind(actor_key)
+        .execute(conn)
+        .await
+        .map_err(db_err)?;
+        return Ok(());
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    let sql = format!(
+        r#"INSERT INTO "InboxMessageReaction"
+             (tenant_id, id, "messageId", emoji, "actorType", "actorKey",
+              "actorUserId", "createdAt", "updatedAt")
+           VALUES ($1,$2,$3,$4,'CUSTOMER',$5,NULL,{NOW},{NOW})
+           ON CONFLICT (tenant_id, "messageId", "actorKey")
+           DO UPDATE SET emoji = $4, "updatedAt" = {NOW}"#
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant_id)
+        .bind(&id)
+        .bind(&message_id)
+        .bind(emoji)
+        .bind(actor_key)
+        .execute(conn)
+        .await
+        .map_err(db_err)?;
+    Ok(())
+}
+
+/// Provider message edit/delete by external id.
+pub async fn ingest_message_edit(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    external_message_id: &str,
+    body: Option<&str>,
+    deleted: bool,
+) -> RepoResult<()> {
+    let sql = format!(
+        r#"UPDATE "InboxMessage" SET
+             body = CASE WHEN $4 THEN '' ELSE COALESCE($3, body) END,
+             "editedAt" = CASE WHEN $4 THEN "editedAt" ELSE {NOW} END,
+             "deletedAt" = CASE WHEN $4 THEN {NOW} ELSE "deletedAt" END,
+             "updatedAt" = {NOW}
+           WHERE tenant_id = $1 AND "externalMessageId" = $2"#
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant_id)
+        .bind(external_message_id)
+        .bind(body)
+        .bind(deleted)
+        .execute(conn)
+        .await
+        .map_err(db_err)?;
+    Ok(())
+}
+
+/// Provider event audit row (handover/optin/referral/standby).
+pub async fn record_provider_event(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    channel: &str,
+    kind: &str,
+    detail: &Value,
+) -> RepoResult<()> {
+    let id = uuid::Uuid::new_v4().to_string();
+    let sql = format!(
+        r#"INSERT INTO "AuditLog"
+             (tenant_id, id, action, "entityType", "entityId", metadata,
+              "createdAt")
+           VALUES ($1,$2,$3,'inbox-channel',$4,$5::jsonb,{NOW})"#
+    );
+    // Audit failure must not fail ingest (Node audit() warn-only).
+    let _ = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant_id)
+        .bind(&id)
+        .bind(format!("inbox.{kind}"))
+        .bind(channel)
+        .bind(detail.to_string())
+        .execute(conn)
+        .await;
+    Ok(())
+}
+
+/// Connected WhatsApp connection probe (operator start).
+pub async fn connected_whatsapp(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    connection_id: Option<&str>,
+) -> RepoResult<Option<String>> {
+    sqlx::query_scalar(
+        r#"SELECT id FROM "InboxChannelConnection"
+           WHERE tenant_id = $1 AND channel = 'WHATSAPP'
+             AND status = 'CONNECTED'
+             AND ($2::text IS NULL OR id = $2)
+           ORDER BY "createdAt" ASC, id ASC LIMIT 1"#,
+    )
+    .bind(tenant_id)
+    .bind(connection_id)
+    .fetch_optional(conn)
+    .await
+    .map_err(db_err)
+}
+
+/// Operator start: find-or-create/reopen WhatsApp thread by digits.
+pub async fn start_operator_conversation(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    connection_id: &str,
+    digits: &str,
+    e164: &str,
+    customer_name: Option<&str>,
+    operator_profile_id: &str,
+) -> RepoResult<(Value, bool)> {
+    let existing: Option<Value> = sqlx::query_scalar(
+        r#"SELECT jsonb_build_object('id', id, 'status', status,
+             'assignedToUserId', "assignedToUserId")
+           FROM "InboxConversation"
+           WHERE tenant_id = $1 AND "connectionId" = $2
+             AND "externalThreadId" = $3 LIMIT 1"#,
+    )
+    .bind(tenant_id)
+    .bind(connection_id)
+    .bind(digits)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    if let Some(mut row) = existing {
+        let id = row["id"].as_str().unwrap_or_default().to_string();
+        let sql = format!(
+            r#"UPDATE "InboxConversation" SET
+                 status = CASE WHEN status = 'RESOLVED' THEN 'OPEN'
+                   ELSE status END,
+                 "resolvedAt" = CASE WHEN status = 'RESOLVED' THEN NULL
+                   ELSE "resolvedAt" END,
+                 "assignedToUserId" = COALESCE("assignedToUserId", $3),
+                 "updatedAt" = {NOW}
+               WHERE tenant_id = $1 AND id = $2
+               RETURNING jsonb_build_object('id', id, 'status', status,
+                 'assignedToUserId', "assignedToUserId")"#
+        );
+        row = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(tenant_id)
+            .bind(&id)
+            .bind(operator_profile_id)
+            .fetch_one(conn)
+            .await
+            .map_err(db_err)?;
+        return Ok((row, false));
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    let sql = format!(
+        r#"INSERT INTO "InboxConversation"
+             (tenant_id, id, "connectionId", channel, "externalThreadId",
+              "customerName", "customerPhone", status, "assignedToUserId",
+              "unreadCount", "createdAt", "updatedAt")
+           VALUES ($1,$2,$3,'WHATSAPP',$4,$5,$6,'OPEN',$7,0,{NOW},{NOW})
+           RETURNING jsonb_build_object('id', id, 'status', status,
+             'assignedToUserId', "assignedToUserId")"#
+    );
+    let row: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant_id)
+        .bind(&id)
+        .bind(connection_id)
+        .bind(digits)
+        .bind(customer_name)
+        .bind(e164)
+        .bind(operator_profile_id)
+        .fetch_one(conn)
+        .await
+        .map_err(db_err)?;
+    Ok((row, true))
+}

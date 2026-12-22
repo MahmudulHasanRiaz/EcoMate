@@ -699,6 +699,7 @@ dependencies = [
  "ecomate-core",
  "ecomate-db",
  "ecomate-domain",
+ "ecomate-integrations",
  "ecomate-realtime",
  "hmac",
  "reqwest",
