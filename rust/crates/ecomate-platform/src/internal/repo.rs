@@ -92,10 +92,10 @@ pub async fn registry_payload(
                  'currentPeriodEnd', {sub_end})
                END) AS j
            FROM "Tenant" t
-           LEFT JOIN "Subscription" s ON s."tenantId" = t.id
+           LEFT JOIN "Subscription" s ON s."tenantId" = t.id::uuid
            LEFT JOIN "PlanVersion" pv ON pv.id = t."planVersionId"
            LEFT JOIN "Plan" pl ON pl.id = pv."planId"
-           LEFT JOIN "TenantBlockingOverride" bo ON bo."tenantId" = t.id
+           LEFT JOIN "TenantBlockingOverride" bo ON bo."tenantId" = t.id::uuid
            WHERE t.status <> 'DELETED'
            ORDER BY t."createdAt" ASC, t.id ASC"#,
         trial = iso_ms(r#"t."trialEndsAt""#),
