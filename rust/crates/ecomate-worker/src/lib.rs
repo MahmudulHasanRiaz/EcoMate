@@ -9,3 +9,4 @@
 pub const CRATE_NAME: &str = "ecomate-worker";
 
 pub mod queues;
+pub mod runtime;

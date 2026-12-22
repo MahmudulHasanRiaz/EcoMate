@@ -18,22 +18,100 @@ use axum::{Json, Router};
 use ecomate_cache::Cache;
 use ecomate_core::config::{Service, env_string};
 use ecomate_db::{DbKind, DbPool, PoolConfig};
-use ecomate_worker::queues::{DrainPolicy, REGISTRY};
+use ecomate_worker::queues::{DrainPolicy, EmailJob, REGISTRY};
+use ecomate_worker::runtime::{
+    BoxFuture, EmailSender, ProcessError, Processors, WorkerRuntime, redis_url_from_env,
+};
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Clone)]
 struct HealthState {
     db: Arc<DbPool>,
     cache: Option<Cache>,
+    consuming: Arc<AtomicBool>,
+    claimed: Arc<Vec<&'static str>>,
 }
 
-async fn health() -> Json<Value> {
+/// SaaS relay email seam (Node sendViaRelay contract). Claimed
+/// ONLY when WORKER_RUST_EMAIL=relay: Node config resolve
+/// (BYO/disabled/balance) is not ported yet, so relay-only claim
+/// is an explicit operator opt-in for SAAS-mode tenants.
+struct RelayEmail {
+    base: String,
+    secret: String,
+    client: reqwest::Client,
+}
+
+impl EmailSender for RelayEmail {
+    fn send<'a>(
+        &'a self,
+        job: &'a EmailJob,
+        reference: &'a str,
+    ) -> BoxFuture<'a, Result<Value, ProcessError>> {
+        Box::pin(async move {
+            let html = job.html();
+            let body = json!({
+                "tenantId": job.tenant_id,
+                "to": job.to,
+                "subject": job.subject.as_deref().unwrap_or("No subject"),
+                "html": if html.is_empty() { None } else { Some(html) },
+                "text": job.context.as_ref().and_then(|c| c.text.clone()),
+                "reference": reference,
+            });
+            let resp = self
+                .client
+                .post(format!("{}/internal/saas-smtp/send", self.base))
+                .header("x-platform-service-token", &self.secret)
+                .json(&body)
+                .timeout(Duration::from_secs(15))
+                .send()
+                .await
+                .map_err(|e| ProcessError::Retryable(format!("platform_unavailable: {e}")))?;
+            if !resp.status().is_success() {
+                return Err(ProcessError::Retryable(format!(
+                    "platform_unavailable: relay status {}",
+                    resp.status()
+                )));
+            }
+            let v: Value = resp
+                .json()
+                .await
+                .map_err(|e| ProcessError::Retryable(format!("platform_unavailable: {e}")))?;
+            if v.get("sent").and_then(Value::as_bool) == Some(true) {
+                return Ok(v);
+            }
+            // Node reason -> Unrecoverable mapping (processor switch).
+            let reason = v.get("reason").and_then(Value::as_str).unwrap_or("unknown");
+            let msg = match reason {
+                "email_balance_exhausted" => {
+                    "email_balance_exhausted: the email balance is empty — top up from the SMTP page to keep sending"
+                }
+                "saas_smtp_disabled" => {
+                    "saas_smtp_disabled: SaaS SMTP is disabled on the platform — switch to Own SMTP or contact support"
+                }
+                "tenant_suspended" => {
+                    "tenant_suspended: this workspace is suspended, cancelled or deleted"
+                }
+                other => {
+                    return Err(ProcessError::Unrecoverable(format!(
+                        "{other}: relay refused send"
+                    )));
+                }
+            };
+            Err(ProcessError::Unrecoverable(msg.into()))
+        })
+    }
+}
+
+async fn health(State(state): State<HealthState>) -> Json<Value> {
     Json(json!({
         "status": "ok",
         "service": "worker",
         "runtime": "rust",
         "queuesRegistered": REGISTRY.len(),
-        "consuming": false,
+        "consuming": state.consuming.load(Ordering::SeqCst),
+        "claimedQueues": &*state.claimed,
     }))
 }
 
@@ -156,15 +234,56 @@ async fn main() -> anyhow::Result<()> {
         );
     }
 
-    let state = HealthState { db, cache };
+    // Runtime: claim only queues with wired seams. Email relay
+    // opt-in via WORKER_RUST_EMAIL=relay + platform env; tracking
+    // and stock-sync seams land with their service ports.
+    let mut processors = Processors::default();
+    if env_string("WORKER_RUST_EMAIL", "") == "relay" {
+        let base = env_string("PLATFORM_API_URL", "");
+        let secret = env_string("INTERNAL_SERVICE_SECRET", "");
+        if !base.is_empty() && !secret.is_empty() {
+            processors.email = Some(Arc::new(RelayEmail {
+                base: base.trim_end_matches('/').to_string(),
+                secret,
+                client: reqwest::Client::new(),
+            }));
+        } else {
+            tracing::warn!(
+                "WORKER_RUST_EMAIL=relay but PLATFORM_API_URL/INTERNAL_SERVICE_SECRET missing; email not claimed"
+            );
+        }
+    }
+    let consuming = Arc::new(AtomicBool::new(false));
+    let mut claimed: Vec<&'static str> = Vec::new();
+    let runtime = if processors.claimed_queues().is_empty() {
+        tracing::info!("no processor seams wired; health-only, consuming=false");
+        None
+    } else {
+        match WorkerRuntime::start(&redis_url_from_env(), processors).await {
+            Ok(rt) => {
+                claimed = rt.claimed_queues().to_vec();
+                consuming.store(rt.consuming(), Ordering::SeqCst);
+                tracing::info!(claimed = ?claimed, "worker runtime consuming");
+                Some(rt)
+            }
+            Err(e) => {
+                tracing::error!(error = %e, "worker runtime failed to start; health-only");
+                None
+            }
+        }
+    };
+
+    let state = HealthState {
+        db,
+        cache,
+        consuming: Arc::clone(&consuming),
+        claimed: Arc::new(claimed),
+    };
     let app = Router::new()
         .route("/api/health", get(health))
         .route("/api/health/live", get(health))
-        .merge(
-            Router::new()
-                .route("/api/health/ready", get(ready))
-                .with_state(state),
-        );
+        .route("/api/health/ready", get(ready))
+        .with_state(state);
 
     let addr = Service::Worker.bind_addr()?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
@@ -175,5 +294,9 @@ async fn main() -> anyhow::Result<()> {
     )
     .with_graceful_shutdown(shutdown_signal())
     .await?;
+    consuming.store(false, Ordering::SeqCst);
+    if let Some(rt) = runtime {
+        rt.shutdown(DrainPolicy::default()).await;
+    }
     Ok(())
 }

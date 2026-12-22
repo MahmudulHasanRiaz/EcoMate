@@ -17,14 +17,16 @@ mod permission_catalogue;
 mod permissions;
 mod profile_store;
 mod resolve;
+mod route_meta_table;
 mod session;
+mod subscription;
 #[cfg(test)]
 mod tests;
 
 pub use client::{CentralAuthClient, CentralAuthConfig};
 pub use errors::GuardError;
 pub use features::{can_use, dependencies_of, is_catalogue_feature, validate_dependencies};
-pub use metadata::RouteMeta;
+pub use metadata::{RouteMeta, RouteMetaEntry, lookup_route_meta};
 pub use middleware::{GuardState, guard};
 pub use permissions::{
     EffectivePermissionsInput, all_permissions, compute_effective_permissions, is_known_permission,
@@ -32,7 +34,9 @@ pub use permissions::{
 };
 pub use profile_store::{PgProfileStore, ProfileStore, UserProfileRow};
 pub use resolve::{AuthUser, ResolveInput, authorize, resolve_user};
+pub use route_meta_table::ROUTE_META_TABLE;
 pub use session::{
     CentralOrganization, CentralSession, UserRole, map_org_role, map_user_role,
     session_token_from_cookie,
 };
+pub use subscription::{SubscriptionState, subscription_guard};

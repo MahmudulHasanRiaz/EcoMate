@@ -232,7 +232,10 @@ fn authorize_default_deny_and_codes() {
 
 #[test]
 fn authorize_feature_gate() {
-    let meta = RouteMeta::roles(&["admin"]).requires_feature("admin_coupons", &[]);
+    let meta = RouteMeta {
+        features: &[("admin_coupons", &[])],
+        ..RouteMeta::roles(&["admin"])
+    };
     // Feature held but prerequisites missing -> denied on the feature.
     let err = authorize(
         &meta,
@@ -272,4 +275,48 @@ fn error_body_shapes() {
     let upstream = GuardError::auth_upstream_unavailable().body("/api/me", "t");
     assert_eq!(upstream["statusCode"], 503);
     assert_eq!(upstream["code"], "AUTH_UPSTREAM_UNAVAILABLE");
+}
+
+#[test]
+fn route_meta_table_lookup() {
+    use super::metadata::lookup_route_meta;
+    // Generated table: every tenant-api route, decorator-merged.
+    assert_eq!(super::route_meta_table::ROUTE_META_TABLE.len(), 1185);
+    // Guest checkout: public + revenue write, deliberately NO
+    // billing area / limit (never-pause; the CSV captured the
+    // comment mentioning them, the decorators are absent).
+    let orders = lookup_route_meta("POST", "/api/orders").expect("orders create");
+    assert!(orders.meta.public && orders.meta.revenue_write);
+    assert!(orders.meta.billing_areas.is_empty());
+    assert_eq!(orders.meta.requires_limit, None);
+    // Product create: roles + feature + billing area + limit.
+    let products = lookup_route_meta("POST", "/api/products").expect("products create");
+    assert_eq!(products.meta.roles, &["superadmin", "admin", "employee"]);
+    assert_eq!(products.meta.billing_areas, &["products"]);
+    assert_eq!(products.meta.requires_limit, Some(("products", 1)));
+    assert_eq!(products.meta.required_features(), vec!["admin_products"]);
+    // Class-level feature + handler permission (accounting).
+    let entries = lookup_route_meta("GET", "/api/accounting/entries").expect("entries");
+    assert_eq!(entries.meta.permissions, &["view_accounting"]);
+    assert_eq!(entries.meta.required_features(), vec!["admin_accounting"]);
+    // Static segment beats :param.
+    let slug = lookup_route_meta("GET", "/api/products/slug/shoe").expect("slug");
+    assert_eq!(slug.path, "/api/products/slug/:slug");
+    let by_id = lookup_route_meta("GET", "/api/products/abc-123").expect("by id");
+    assert_eq!(by_id.path, "/api/products/:id");
+    // SkipTenant + SkipSubscription install landing.
+    let install = lookup_route_meta("GET", "/api/store-install").expect("install");
+    assert!(install.meta.public && install.meta.skip_tenant && install.meta.skip_subscription);
+    // Unknown route: no meta (caller fails closed / 404).
+    assert!(lookup_route_meta("GET", "/api/not-a-route").is_none());
+    // Every non-public route carries a declaration (Node default-deny
+    // would make it unreachable otherwise).
+    for entry in super::route_meta_table::ROUTE_META_TABLE {
+        assert!(
+            entry.meta.public || entry.meta.has_declaration(),
+            "{} {} has no declaration",
+            entry.method,
+            entry.path
+        );
+    }
 }

@@ -25,7 +25,7 @@ pub struct GuardError {
 }
 
 impl GuardError {
-    fn coded(code: &'static str, message: impl Into<String>) -> Self {
+    pub(crate) fn coded(code: &'static str, message: impl Into<String>) -> Self {
         Self {
             status: 403,
             code: Some(code),
@@ -33,7 +33,7 @@ impl GuardError {
             feature: None,
         }
     }
-    fn plain(status: u16, message: impl Into<String>) -> Self {
+    pub(crate) fn plain(status: u16, message: impl Into<String>) -> Self {
         Self {
             status,
             code: None,

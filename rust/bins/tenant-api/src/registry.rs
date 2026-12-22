@@ -13,7 +13,7 @@ use std::time::Duration;
 use ecomate_api::tenant_middleware::{RegistrySnapshot, TenantRegistry};
 use ecomate_cache::Cache;
 use ecomate_core::config::{env_string, env_u64};
-use ecomate_domain::tenancy::TenantRecord;
+use ecomate_domain::tenancy::{QuotaPlatform, TenantRecord};
 use serde_json::Value;
 
 /// Redis channel for registry-change fanout (TENANT-RESOLUTION.md §3).
@@ -146,6 +146,44 @@ fn parse_record(v: &Value) -> Option<TenantRecord> {
         // (TENANT-RESOLUTION.md §7); left None, never guessed.
         valid_until_ms: None,
         blocked_areas: strings("blockedAreas"),
+        limits: parse_limits(v),
+        quota: parse_quota(v),
+    })
+}
+
+/// Plan limits (`plan.limits` object) with Node coerceLimit
+/// semantics: only finite non-negative numbers are limits (floored);
+/// anything else is unlimited and dropped, never a lockout typo.
+fn parse_limits(v: &Value) -> Vec<(String, i64)> {
+    let Some(obj) = v.pointer("/plan/limits").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    obj.iter()
+        .filter_map(|(key, value)| {
+            let n = value.as_f64()?;
+            if !n.is_finite() || n < 0.0 {
+                return None;
+            }
+            Some((key.clone(), n.floor() as i64))
+        })
+        .collect()
+}
+
+/// Platform quota (`quotaState` object); absent/null = no metering.
+fn parse_quota(v: &Value) -> Option<QuotaPlatform> {
+    let q = v.get("quotaState")?.as_object()?;
+    Some(QuotaPlatform {
+        included: q.get("included").and_then(Value::as_i64),
+        pos_grace_orders: q.get("posGraceOrders").and_then(Value::as_i64).unwrap_or(0),
+        postpaid: q.get("postpaid").and_then(Value::as_bool).unwrap_or(false),
+        period_start_ms: q
+            .get("periodStart")
+            .and_then(Value::as_str)
+            .and_then(iso_to_ms),
+        period_end_ms: q
+            .get("periodEnd")
+            .and_then(Value::as_str)
+            .and_then(iso_to_ms),
     })
 }
 
@@ -175,8 +213,12 @@ mod tests {
             "mainHost": "zammam.example.com",
             "redirectHosts": [],
             "subscription": {"status": "ACTIVE"},
-            "plan": {"name": "Advanced", "features": ["storefront", "admin_orders"]},
-            "blockedAreas": []
+            "plan": {"name": "Advanced", "features": ["storefront", "admin_orders"],
+                     "limits": {"products": 500.9, "warehouses": -1, "staff_users": "x"}},
+            "blockedAreas": [],
+            "quotaState": {"included": 1500, "posGraceOrders": 20, "postpaid": false,
+                           "periodStart": "2026-12-01T00:00:00Z",
+                           "periodEnd": "2027-01-01T00:00:00Z"}
         });
         let r = parse_record(&v).expect("record");
         assert_eq!(r.slug, "zammam");
@@ -186,6 +228,15 @@ mod tests {
             Some(&["storefront".to_string(), "admin_orders".to_string()][..])
         );
         assert_eq!(r.grace_ends_at_ms, Some(1_798_761_600_000));
+        // coerceLimit: floored finite non-negative only; -1 and
+        // non-number drop to unlimited.
+        assert_eq!(r.limit("products"), Some(500));
+        assert_eq!(r.limit("warehouses"), None);
+        assert_eq!(r.limit("staff_users"), None);
+        let quota = r.quota.expect("quota");
+        assert_eq!(quota.included, Some(1500));
+        assert_eq!(quota.pos_grace_orders, 20);
+        assert!(!quota.postpaid);
         assert!(parse_record(&json!({"slug": "x"})).is_none());
     }
 }

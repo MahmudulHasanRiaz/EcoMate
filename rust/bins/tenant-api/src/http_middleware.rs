@@ -1,9 +1,9 @@
 //! HTTP middleware assembly for tenant-api, Node guard order
 //! (TENANT-RESOLUTION.md §4): TenantMiddleware -> CorrelationId ->
-//! TenantGuard -> CentralSessionAuthGuard -> Roles -> Feature ->
-//! Permissions. Subscription/limit guards consume RouteMeta billing
-//! fields and land with the route-metadata table (next lane); the
-//! interim meta selector below is fail-closed for admin surfaces.
+//! TenantGuard -> TenantSubscriptionGuard -> TenantLimitGuard ->
+//! CentralSessionAuthGuard -> Roles -> Feature -> Permissions.
+//! Per-route metadata comes from the generated decorator table
+//! (`ecomate_api::guard::lookup_route_meta`, wave 4 lane A).
 
 use std::sync::Arc;
 
@@ -11,7 +11,7 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use ecomate_api::guard::{GuardState, RouteMeta, guard};
+use ecomate_api::guard::{GuardState, RouteMeta, guard, lookup_route_meta};
 use ecomate_api::tenant_middleware::{TenantContext, forbidden_response};
 use ecomate_core::observability::{CORRELATION_ID_HEADER, REQUEST_ID_HEADER, resolve_request_id};
 
@@ -50,54 +50,31 @@ pub async fn tenant_context_arc(mut request: Request, next: Next) -> Response {
     next.run(request).await
 }
 
-/// TenantGuard equivalent: every assembled module route is
-/// tenant-scoped in Node (health is mounted outside this layer).
-/// No resolved tenant -> 403 TENANT_CONTEXT_REQUIRED, never a
-/// handler-level 500 from a missing extension.
+/// TenantGuard equivalent: no resolved tenant -> 403
+/// TENANT_CONTEXT_REQUIRED, never a handler-level 500 from a
+/// missing extension. `@SkipTenant()` routes (webhooks, install
+/// landing, internal calls) run tenant-less, Node parity; health
+/// is mounted outside this layer.
 pub async fn require_tenant(request: Request, next: Next) -> Response {
-    if request.extensions().get::<TenantContext>().is_none() {
+    let skip = lookup_route_meta(request.method().as_str(), request.uri().path())
+        .is_some_and(|entry| entry.meta.skip_tenant);
+    if !skip && request.extensions().get::<TenantContext>().is_none() {
         return forbidden_response("TENANT_CONTEXT_REQUIRED", "Tenant context is required");
     }
     next.run(request).await
 }
 
-/// Interim route-meta selection until the per-route metadata table
-/// lands (guard lane seam). Public = storefront/guest/webhook
-/// surfaces Node marks @Public; everything else requires an
-/// authenticated session (own-scoped floor). Roles/features/
-/// permissions per route are NOT yet enforced by this selector —
-/// that is the named next-lane gap, not silent parity.
+/// Per-route decorator metadata from the generated table
+/// (tools/gen_route_meta.py). Unknown route = own-scoped floor
+/// (authenticated, never public) so an unassembled path fails
+/// closed before the 404 fallback.
 fn meta_for(method: &Method, path: &str) -> RouteMeta {
-    let public = match (method, path) {
-        (m, p) if *m == Method::GET && is_public_read(p) => true,
-        (m, "/api/orders") if *m == Method::POST => true, // guest checkout
-        (_, p) if p.starts_with("/api/webhooks") => true, // own signature auth
-        (_, p) if p.starts_with("/api/store-bridge") => true,
-        _ => false,
-    };
-    if public {
-        RouteMeta::public()
-    } else {
-        RouteMeta::own_scoped()
-    }
+    lookup_route_meta(method.as_str(), path)
+        .map(|entry| entry.meta)
+        .unwrap_or_else(RouteMeta::own_scoped)
 }
 
-fn is_public_read(path: &str) -> bool {
-    const PREFIXES: &[&str] = &[
-        "/api/products",
-        "/api/categories",
-        "/api/brands",
-        "/api/tags",
-        "/api/attributes",
-        "/api/size-charts",
-        "/api/combos",
-        "/api/coupons/validate",
-        "/api/health",
-    ];
-    PREFIXES.iter().any(|p| path.starts_with(p))
-}
-
-/// Guard middleware with interim meta selection; session resolution
+/// Guard middleware with table-driven meta; session resolution
 /// and actor-extension insertion live in `ecomate_api::guard`.
 pub async fn guard_layer(
     State(state): State<GuardState>,
@@ -133,13 +110,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn meta_selector_public_vs_authenticated() {
+    fn meta_selector_from_generated_table() {
         assert!(meta_for(&Method::GET, "/api/products").public);
         assert!(meta_for(&Method::POST, "/api/orders").public);
-        assert!(meta_for(&Method::POST, "/api/webhooks/meta").public);
         assert!(!meta_for(&Method::GET, "/api/orders").public);
         assert!(!meta_for(&Method::GET, "/api/inbox/overview").public);
         assert!(!meta_for(&Method::POST, "/api/products").public);
-        assert!(meta_for(&Method::GET, "/api/inbox/overview").own_scoped);
+        // Roles/features now enforced from the table, not a floor.
+        let create = meta_for(&Method::POST, "/api/products");
+        assert_eq!(create.roles, &["superadmin", "admin", "employee"]);
+        assert_eq!(create.requires_limit, Some(("products", 1)));
+        // Unknown route fails closed (authenticated floor).
+        let unknown = meta_for(&Method::GET, "/api/not-a-route");
+        assert!(!unknown.public && unknown.own_scoped);
     }
 }

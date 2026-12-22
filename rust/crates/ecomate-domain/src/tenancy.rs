@@ -177,6 +177,35 @@ pub struct TenantRecord {
     pub grace_ends_at_ms: Option<i64>,
     pub valid_until_ms: Option<i64>,
     pub blocked_areas: Vec<String>,
+    /// Plan limits from the registry payload (`plan.limits`), coerced
+    /// by the caller: absent key = unlimited (Node coerceLimit).
+    pub limits: Vec<(String, i64)>,
+    /// Platform quota state from the registry payload (`quotaState`);
+    /// `None` = no metering data (Node getQuotaState returns null).
+    pub quota: Option<QuotaPlatform>,
+}
+
+/// Platform-carried quota (registry `quotaState`): included order
+/// credits for the period, POS grace orders, postpaid exception.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuotaPlatform {
+    /// Included orders; `None` = no metering, never exhausted.
+    pub included: Option<i64>,
+    /// POS grace orders allowed past quota end.
+    pub pos_grace_orders: i64,
+    /// Postpaid exception — never paused.
+    pub postpaid: bool,
+    /// Billing period start (epoch ms); `None` = unbounded below.
+    pub period_start_ms: Option<i64>,
+    /// Billing period end (epoch ms); `None` = unbounded above.
+    pub period_end_ms: Option<i64>,
+}
+
+impl TenantRecord {
+    /// Coerced plan limit for `key`; `None` = unlimited.
+    pub fn limit(&self, key: &str) -> Option<i64> {
+        self.limits.iter().find(|(k, _)| k == key).map(|(_, v)| *v)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -361,7 +390,7 @@ pub struct GateInput<'a> {
     pub path: &'a str,
     pub is_public: bool,
     pub skip_subscription: bool,
-    pub billing_areas: &'a [String],
+    pub billing_areas: &'a [&'a str],
     pub is_revenue_write: bool,
     pub quota: Option<QuotaSnapshot>,
 }
@@ -415,7 +444,7 @@ pub fn subscription_gate(
                 message: "This workspace is suspended. Writes are disabled until the subscription is restored.".to_string(),
             };
         }
-        if input.billing_areas.iter().any(|a| a == "pos")
+        if input.billing_areas.contains(&"pos")
             && let Some(quota) = input.quota
             && quota.exhausted
             && quota.grace_remaining <= 0
@@ -429,11 +458,12 @@ pub fn subscription_gate(
     }
 
     if !input.billing_areas.is_empty() {
-        let blocked: Vec<&String> = record
+        let blocked: Vec<&str> = record
             .map(|r| {
                 r.blocked_areas
                     .iter()
-                    .filter(|a| a.as_str() != "orders" && a.as_str() != "storefront_checkout")
+                    .map(String::as_str)
+                    .filter(|a| *a != "orders" && *a != "storefront_checkout")
                     .collect()
             })
             .unwrap_or_default();
@@ -662,7 +692,7 @@ mod tests {
         let mut rec = record("PAST_DUE", Some("PAST_DUE"));
         rec.grace_ends_at_ms = Some(1000);
         rec.blocked_areas = vec!["products".into(), "orders".into()];
-        let areas = vec!["products".to_string()];
+        let areas = ["products"];
         let input = GateInput {
             method: "POST",
             path: "/api/products",
@@ -698,7 +728,7 @@ mod tests {
             GateDecision::Allow
         );
         // revenue write never blocked for unpaid (orders area filtered)
-        let order_areas = vec!["orders".to_string()];
+        let order_areas = ["orders"];
         let revenue = GateInput {
             method: "POST",
             path: "/api/orders",
@@ -716,7 +746,7 @@ mod tests {
             GateDecision::Allow
         );
         // POS carve-out
-        let pos_areas = vec!["pos".to_string()];
+        let pos_areas = ["pos"];
         let pos = GateInput {
             billing_areas: &pos_areas,
             ..GateInput {

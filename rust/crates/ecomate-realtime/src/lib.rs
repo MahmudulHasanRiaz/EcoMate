@@ -1,22 +1,48 @@
-//! Socket.IO realtime gateway (PLAN section 7, Batch 3 spike).
+//! Socket.IO realtime gateway (PLAN section 7, wave 4 production
+//! wiring; socketioxide spike GO in REALTIME-SPIKE.md).
 //!
-//! Mirrors the Node gateways' wire contract so admin/Flutter clients stay
-//! unchanged: one Engine.IO endpoint at `/api/socket.io`, websocket-only,
-//! namespaces `/tenant` and `/inbox`, ticket auth in the handshake `auth`
-//! payload, same event names (inventory/websocket.csv).
+//! Mirrors the Node gateways' wire contract so admin/Flutter/
+//! storefront clients stay unchanged: one Engine.IO endpoint at
+//! `/api/socket.io`, websocket-only, namespaces `/tenant` and
+//! `/inbox`, 60s signed ticket in handshake `auth`, same-host
+//! origin check, Node room names, 15-minute force-disconnect with
+//! `{ns}.reauth`, viewer presence locks, typing throttle, send
+//! rate limit and durable resume via DB seam.
 //!
-//! Spike scope: handshake auth placeholder, rooms, acks, presence/typing/
-//! read/resume event handlers. Real ticket verification, tenant registry,
-//! DB persistence and Redis adapter land in Batch 3 proper.
+//! Known parity gaps (named, not hidden): no
+//! connectionStateRecovery in socketioxide (`recovered` always
+//! false; resume+DB replay and refetch-on-reconnect cover it, as
+//! Node designed); one 64KiB payload cap for both namespaces
+//! (Node tenant ns is 16KiB — tenant ns has no client handlers, so
+//! nothing legitimate approaches it); Redis adapter protocol is
+//! incompatible with JS `@socketio/redis-adapter`, so gateway
+//! cutover is atomic across replicas (spike report).
+
+mod gateway;
+mod inbox_handlers;
+mod inbox_ops;
+mod presence;
+mod rooms;
+mod seams;
+mod ticket;
+mod timefmt;
 
 use std::time::Duration;
 
-use serde_json::{Value, json};
 use socketioxide::SocketIo;
 use socketioxide::TransportType;
-use socketioxide::extract::{AckSender, SocketRef, TryData};
-use socketioxide::handler::ConnectHandler;
 use socketioxide::layer::SocketIoLayer;
+
+pub use gateway::{TenantEventInput, publish_inbox_event, publish_tenant_event};
+pub use presence::{ConversationViewer, VIEWER_LOCK_TTL_MS, ViewerLocks};
+pub use rooms::{
+    inbox_admin_room, inbox_conversation_room, inbox_event_rooms, tenant_room, tenant_topic_room,
+};
+pub use seams::{InboxSeams, MarkReadInput, ResumeInput, ResumeOutput, SendInput};
+pub use ticket::{
+    InboxActor, InboxTicket, TENANT_TOPICS, TICKET_TTL_MS, TenantTicket, secret_from_env,
+    sign_payload, topics_for_staff, verify_inbox_ticket, verify_payload, verify_tenant_ticket,
+};
 
 /// Crate name, for boot log / metrics labels.
 pub const CRATE_NAME: &str = "ecomate-realtime";
@@ -27,27 +53,31 @@ pub const SOCKET_PATH: &str = "/api/socket.io";
 pub const TENANT_NS: &str = "/tenant";
 /// Inbox namespace (Unified Inbox).
 pub const INBOX_NS: &str = "/inbox";
+/// Node force-disconnect age for both namespaces.
+pub const MAX_SOCKET_SESSION: Duration = Duration::from_secs(15 * 60);
 
-/// Spike ticket value. Real 60s signed ticket verification replaces this.
-const SPIKE_TICKET: &str = "spike-ticket";
-
-/// Handshake auth middleware placeholder: Node verifies a signed ticket
-/// from `handshake.auth.ticket` and rejects with `invalid_ticket`.
-async fn ticket_middleware(TryData(auth): TryData<Value>) -> Result<(), &'static str> {
-    let ok = auth
-        .as_ref()
-        .ok()
-        .and_then(|v| v.get("ticket"))
-        .and_then(Value::as_str)
-        == Some(SPIKE_TICKET);
-    if ok { Ok(()) } else { Err("invalid_ticket") }
+/// Gateway configuration.
+#[derive(Debug, Clone)]
+pub struct RealtimeConfig {
+    /// Ticket signing secret; None rejects every handshake.
+    pub secret: Option<String>,
+    /// Force-disconnect age (Node 15min; proof servers shorten it).
+    pub max_session: Duration,
 }
 
-/// Build the Socket.IO layer + handle, configured like the Node gateways:
-/// websocket-only, 25s ping / 20s timeout, 64KiB max payload (inbox cap;
-/// tenant's 16KiB cap is per-namespace in Node — one server here, noted
-/// as a Batch 3 parity item).
-pub fn socket_layer() -> (SocketIoLayer, SocketIo) {
+impl RealtimeConfig {
+    /// Node env parity: secret chain from [`secret_from_env`].
+    pub fn from_env() -> Self {
+        Self {
+            secret: secret_from_env(),
+            max_session: MAX_SOCKET_SESSION,
+        }
+    }
+}
+
+/// Build the Socket.IO layer + handle with explicit config/seams:
+/// websocket-only, 25s ping / 20s timeout, 64KiB max payload.
+pub fn socket_layer_with(config: RealtimeConfig, seams: InboxSeams) -> (SocketIoLayer, SocketIo) {
     let (layer, io) = SocketIo::builder()
         .req_path(SOCKET_PATH)
         .transports([TransportType::Websocket])
@@ -55,114 +85,15 @@ pub fn socket_layer() -> (SocketIoLayer, SocketIo) {
         .ping_timeout(Duration::from_secs(20))
         .max_payload(64 * 1024)
         .build_layer();
-
-    io.ns(
-        TENANT_NS,
-        (async |s: SocketRef| {
-            // Node joins tenant + topic rooms derived from the ticket.
-            s.join("tenant:spike");
-            let _ = s.emit("tenant.ready", &json!({ "topics": [], "recovered": false }));
-            // Spike-only broadcast probe (Node tenant ns has no client
-            // handlers); proves room fanout + ack.
-            s.on(
-                "spike:broadcast",
-                async |s: SocketRef, TryData(data): TryData<Value>, ack: AckSender| {
-                    let payload = data.unwrap_or(Value::Null);
-                    let _ = s
-                        .to("tenant:spike")
-                        .emit("tenant.invalidate", &payload)
-                        .await;
-                    let _ = ack.send(&json!({ "ok": true }));
-                },
-            );
-        })
-        .with(ticket_middleware),
-    );
-
-    io.ns(
-        INBOX_NS,
-        (async |s: SocketRef| {
-            let _ = s.emit("inbox.ready", &json!({ "recovered": false }));
-
-            s.on(
-                "conversation:join",
-                async |s: SocketRef, TryData(data): TryData<Value>, ack: AckSender| {
-                    let conv = data
-                        .as_ref()
-                        .ok()
-                        .and_then(|v| v.get("conversationId"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("unknown")
-                        .to_owned();
-                    // Node room pattern: `${tenantId}:${conversationId}`.
-                    s.join(format!("spike:{conv}"));
-                    let _ = ack.send(&json!({ "ok": true, "conversationId": conv }));
-                },
-            );
-            s.on(
-                "conversation:leave",
-                async |s: SocketRef, TryData(data): TryData<Value>, ack: AckSender| {
-                    let conv = data
-                        .as_ref()
-                        .ok()
-                        .and_then(|v| v.get("conversationId"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("unknown")
-                        .to_owned();
-                    s.leave(format!("spike:{conv}"));
-                    let _ = ack.send(&json!({ "ok": true }));
-                },
-            );
-            s.on("presence:heartbeat", async |ack: AckSender| {
-                let _ = ack.send(&json!({ "ok": true }));
-            });
-            s.on("presence:request", async |s: SocketRef, ack: AckSender| {
-                let _ = s.emit("inbox.viewer-request", &json!({}));
-                let _ = ack.send(&json!({ "ok": true }));
-            });
-            s.on(
-                "message:send",
-                async |s: SocketRef, TryData(data): TryData<Value>, ack: AckSender| {
-                    let payload = data.unwrap_or(Value::Null);
-                    let conv = payload
-                        .get("conversationId")
-                        .and_then(Value::as_str)
-                        .unwrap_or("unknown")
-                        .to_owned();
-                    let _ = s
-                        .to(format!("spike:{conv}"))
-                        .emit("message", &payload)
-                        .await;
-                    let _ = ack.send(&json!({ "ok": true }));
-                },
-            );
-            s.on(
-                "typing",
-                async |s: SocketRef, TryData(data): TryData<Value>| {
-                    let payload = data.unwrap_or(Value::Null);
-                    let conv = payload
-                        .get("conversationId")
-                        .and_then(Value::as_str)
-                        .unwrap_or("unknown")
-                        .to_owned();
-                    let _ = s
-                        .to(format!("spike:{conv}"))
-                        .emit("inbox.typing", &payload)
-                        .await;
-                },
-            );
-            s.on("read", async |ack: AckSender| {
-                let _ = ack.send(&json!({ "ok": true }));
-            });
-            s.on("resume", async |ack: AckSender| {
-                // Node replays missed events from DB; spike acks only.
-                let _ = ack.send(&json!({ "ok": true, "replayed": 0 }));
-            });
-        })
-        .with(ticket_middleware),
-    );
-
+    gateway::register_namespaces(&io, &config, seams);
     (layer, io)
+}
+
+/// Production default: env secret chain, no DB seams wired yet
+/// (inbox DB handlers ack honest errors until the binary passes
+/// seams via [`socket_layer_with`]).
+pub fn socket_layer() -> (SocketIoLayer, SocketIo) {
+    socket_layer_with(RealtimeConfig::from_env(), InboxSeams::default())
 }
 
 #[cfg(test)]
@@ -175,11 +106,16 @@ mod tests {
         assert_eq!(SOCKET_PATH, "/api/socket.io");
         assert_eq!(TENANT_NS, "/tenant");
         assert_eq!(INBOX_NS, "/inbox");
+        assert_eq!(MAX_SOCKET_SESSION, Duration::from_secs(900));
     }
 
-    #[test]
-    fn layer_builds_with_both_namespaces() {
-        let (_layer, io) = socket_layer();
+    #[tokio::test]
+    async fn layer_builds_with_both_namespaces() {
+        let config = RealtimeConfig {
+            secret: Some("test".to_owned()),
+            max_session: MAX_SOCKET_SESSION,
+        };
+        let (_layer, io) = socket_layer_with(config, InboxSeams::default());
         let mut paths: Vec<String> = io.nsps().iter().map(|n| n.ns_path().to_owned()).collect();
         paths.sort();
         assert_eq!(paths, vec!["/inbox".to_owned(), "/tenant".to_owned()]);

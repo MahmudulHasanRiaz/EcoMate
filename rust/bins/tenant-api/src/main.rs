@@ -5,10 +5,10 @@
 //! socketioxide gateway at `/api/socket.io`, health/live/ready,
 //! correlation id, graceful shutdown (PLAN §2/§7/§9).
 //!
-//! Known assembly gaps (named, not silent): per-route RouteMeta
-//! table (interim selector in http_middleware), subscription/limit
-//! guards, inbox enqueue seam (worker lane), realtime ticket
-//! verification (spike placeholder in ecomate-realtime).
+//! Known assembly gaps (named, not silent): inbox enqueue seam
+//! (worker lane), realtime ticket verification (spike placeholder
+//! in ecomate-realtime). Per-route RouteMeta table +
+//! subscription/limit guards landed wave 4 lane A.
 
 mod http_middleware;
 mod registry;
@@ -25,7 +25,10 @@ use axum::{Json, Router};
 use ecomate_api::accounting::{self, AccountingState};
 use ecomate_api::analytics::{self, AnalyticsState};
 use ecomate_api::catalog::{self, CatalogState};
-use ecomate_api::guard::{CentralAuthClient, CentralAuthConfig, GuardState, PgProfileStore};
+use ecomate_api::guard::{
+    CentralAuthClient, CentralAuthConfig, GuardState, PgProfileStore, SubscriptionState,
+    subscription_guard,
+};
 use ecomate_api::inbox::{self, InboxState, PublishFn};
 use ecomate_api::orders::{self, OrdersState};
 use ecomate_api::tenant_middleware::{TenantMiddlewareState, TenantRegistry, tenant_middleware};
@@ -86,31 +89,14 @@ async fn ready(State(state): State<HealthState>) -> Response {
     (status, Json(body)).into_response()
 }
 
-/// Inbox publish seam -> socketioxide `/inbox` namespace, Node room
-/// `${tenantId}:${conversationId}`, event name = payload `type`.
+/// Inbox publish seam -> socketioxide `/inbox` namespace with Node
+/// room routing (`tenant:{id}:admin` /
+/// `tenant:{id}:conversation:{id}`, internal notes admin-only).
 fn inbox_publish(io: socketioxide::SocketIo) -> PublishFn {
     Arc::new(move |event: Value| {
         let io = io.clone();
         tokio::spawn(async move {
-            let Some(ns) = io.of(ecomate_realtime::INBOX_NS) else {
-                return;
-            };
-            let event_name = event
-                .get("type")
-                .and_then(Value::as_str)
-                .unwrap_or("inbox.updated")
-                .to_string();
-            let tenant = event
-                .get("tenantId")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let room = match event.get("conversationId").and_then(Value::as_str) {
-                Some(conv) => format!("{tenant}:{conv}"),
-                None => tenant.to_string(),
-            };
-            if let Err(e) = ns.to(room).emit(event_name, &event).await {
-                tracing::warn!(error = %e, "inbox realtime emit failed");
-            }
+            ecomate_realtime::publish_inbox_event(&io, event).await;
         });
     })
 }
@@ -263,13 +249,23 @@ async fn main() -> anyhow::Result<()> {
         .merge(hr::routes())
         .merge(pos::routes());
 
+    let subscription_state = SubscriptionState::new(
+        Arc::clone(&db),
+        env_string("NODE_ENV", "development") != "production",
+    );
+
     // Node order: tenant middleware -> correlation -> tenant guard
-    // -> session/roles/feature/permissions guard -> handlers.
-    // Axum layers run outermost-last-added first, so add in reverse.
+    // -> subscription guard -> limit guard -> session/roles/
+    // feature/permissions guard -> handlers. Axum layers run
+    // outermost-last-added first, so add in reverse.
     let modules = modules
         .layer(axum::middleware::from_fn_with_state(
             guard_state,
             http_middleware::guard_layer,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            subscription_state,
+            subscription_guard,
         ))
         .layer(axum::middleware::from_fn(http_middleware::require_tenant))
         .layer(axum::middleware::from_fn(
