@@ -65,7 +65,7 @@ pub async fn record_impersonation(
         .map_err(db_err)?;
     let tenant = fetch_row(
         conn,
-        "SELECT id FROM \"Tenant\" WHERE id = $1::uuid LIMIT 1",
+        "SELECT id::text FROM \"Tenant\" WHERE id::text = $1 LIMIT 1",
         &vec![s(organization_id)],
     )
     .await?;
@@ -266,18 +266,18 @@ pub async fn entitlements(conn: &mut PgConnection, tenant_id: &str) -> Result<Va
         pv.limits AS pv_limits, pv.\"trialDays\"::bigint AS pv_trial, pv.\"graceDays\"::bigint AS pv_grace, \
         pl.name AS pv_name \
         FROM \"Tenant\" t \
-        LEFT JOIN \"Subscription\" s ON s.\"tenantId\" = t.id \
-        LEFT JOIN \"PlanVersion\" spv ON spv.id = s.\"planVersionId\" \
-        LEFT JOIN \"Plan\" spl ON spl.id = spv.\"planId\" \
-        LEFT JOIN \"PlanVersion\" pv ON pv.id = t.\"planVersionId\" \
-        LEFT JOIN \"Plan\" pl ON pl.id = pv.\"planId\" \
-        WHERE t.id = $1::uuid LIMIT 1";
+        LEFT JOIN \"Subscription\" s ON s.\"tenantId\"::text = t.id::text \
+        LEFT JOIN \"PlanVersion\" spv ON spv.id::text = s.\"planVersionId\"::text \
+        LEFT JOIN \"Plan\" spl ON spl.id::text = spv.\"planId\"::text \
+        LEFT JOIN \"PlanVersion\" pv ON pv.id::text = t.\"planVersionId\"::text \
+        LEFT JOIN \"Plan\" pl ON pl.id::text = pv.\"planId\"::text \
+        WHERE t.id::text = $1 LIMIT 1";
     let row = fetch_row(conn, sql, &vec![s(tenant_id)])
         .await?
         .ok_or_else(|| not_found("Tenant not found"))?;
     let overrides: Vec<(String, i64, Option<String>)> = sqlx::query_as(
         "SELECT key, value::bigint, note FROM \"TenantLimitOverride\" \
-         WHERE \"tenantId\" = $1::uuid ORDER BY key ASC, id ASC",
+         WHERE \"tenantId\"::text = $1 ORDER BY key ASC, id ASC",
     )
     .bind(tenant_id)
     .fetch_all(&mut *conn)
@@ -359,10 +359,10 @@ pub async fn media_retention(conn: &mut PgConnection, tenant_id: &str) -> Result
          spv.id AS spv_id, spv.limits AS spv_limits, \
          pv.id AS pv_id, pv.limits AS pv_limits \
          FROM \"Tenant\" t \
-         LEFT JOIN \"Subscription\" s ON s.\"tenantId\" = t.id \
-         LEFT JOIN \"PlanVersion\" spv ON spv.id = s.\"planVersionId\" \
-         LEFT JOIN \"PlanVersion\" pv ON pv.id = t.\"planVersionId\" \
-         WHERE t.id = $1::uuid LIMIT 1",
+         LEFT JOIN \"Subscription\" s ON s.\"tenantId\"::text = t.id::text \
+         LEFT JOIN \"PlanVersion\" spv ON spv.id::text = s.\"planVersionId\"::text \
+         LEFT JOIN \"PlanVersion\" pv ON pv.id::text = t.\"planVersionId\"::text \
+         WHERE t.id::text = $1 LIMIT 1",
         &vec![s(tenant_id)],
     )
     .await?
@@ -432,7 +432,7 @@ pub async fn tenant_invoices(
 ) -> Result<Vec<Value>, ApiError> {
     let tenant = fetch_row(
         conn,
-        "SELECT id FROM \"Tenant\" WHERE id = $1::uuid LIMIT 1",
+        "SELECT id::text FROM \"Tenant\" WHERE id::text = $1 LIMIT 1",
         &vec![s(tenant_id)],
     )
     .await?;
@@ -440,7 +440,7 @@ pub async fn tenant_invoices(
         return Err(not_found("Tenant not found"));
     }
     let mut binds: Vec<Option<String>> = vec![s(tenant_id)];
-    let mut wheres = vec!["\"tenantId\" = $1::uuid".to_string()];
+    let mut wheres = vec!["\"tenantId\"::text = $1".to_string()];
     if let Some(id) = invoice_id {
         binds.push(s(id));
         wheres.push(format!("id = ${}", binds.len()));

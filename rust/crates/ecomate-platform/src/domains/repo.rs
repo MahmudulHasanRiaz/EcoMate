@@ -168,7 +168,7 @@ pub async fn feature_gate(
         r#"SELECT t.slug, pv.features, s.id::text, spv.features
            FROM "Tenant" t
            LEFT JOIN "PlanVersion" pv ON pv.id = t."planVersionId"
-           LEFT JOIN "Subscription" s ON s."tenantId" = t.id::uuid
+           LEFT JOIN "Subscription" s ON s."tenantId"::text = t.id::text
            LEFT JOIN "PlanVersion" spv ON spv.id = s."planVersionId"
            WHERE t.id = $1::uuid LIMIT 1"#,
     )
@@ -306,7 +306,7 @@ pub async fn list_all(
     let pattern = search.map(|s| format!("%{}%", escape_like(s)));
     let (total,): (i64,) = sqlx::query_as(
         r#"SELECT count(*) FROM "TenantDomain" d
-           JOIN "Tenant" t ON t.id = d."tenantId"
+           JOIN "Tenant" t ON t.id::text = d."tenantId"::text
            WHERE ($1::text IS NULL OR d.status = $1::"TenantDomainStatus")
              AND ($2::text IS NULL OR d.host ILIKE $2 ESCAPE '\'
                   OR t.name ILIKE $2 ESCAPE '\' OR t.slug ILIKE $2 ESCAPE '\')"#,
@@ -321,7 +321,7 @@ pub async fn list_all(
              'domain', {DOMAIN_JSON},
              'tenant', jsonb_build_object(
                'id', t.id::text, 'name', t.name, 'slug', t.slug)) AS j
-           FROM "TenantDomain" d JOIN "Tenant" t ON t.id = d."tenantId"
+           FROM "TenantDomain" d JOIN "Tenant" t ON t.id::text = d."tenantId"::text
            WHERE ($1::text IS NULL OR d.status = $1::"TenantDomainStatus")
              AND ($2::text IS NULL OR d.host ILIKE $2 ESCAPE '\'
                   OR t.name ILIKE $2 ESCAPE '\' OR t.slug ILIKE $2 ESCAPE '\')
@@ -358,7 +358,7 @@ pub async fn list_all(
     if !tenant_ids.is_empty() {
         let primaries: Vec<(String, String)> = sqlx::query_as(
             r#"SELECT "tenantId"::text, host FROM "TenantDomain"
-               WHERE "tenantId" = ANY($1::uuid[]) AND "isPrimary" = true
+               WHERE "tenantId"::text = ANY($1::text[]) AND "isPrimary" = true
                ORDER BY "createdAt" ASC, id ASC"#,
         )
         .bind(&tenant_ids)
@@ -732,7 +732,7 @@ pub async fn redirect_domain(
              'tenantId', d."tenantId"::text, 'type', d.type::text,
              'role', d.role::text, 'isPrimary', d."isPrimary",
              'status', d.status::text, 'tenantStatus', t.status::text) AS j
-           FROM "TenantDomain" d JOIN "Tenant" t ON t.id = d."tenantId"
+           FROM "TenantDomain" d JOIN "Tenant" t ON t.id::text = d."tenantId"::text
            WHERE d.host = $1 LIMIT 1"#,
     )
     .bind(host)
@@ -749,7 +749,7 @@ pub async fn tls_domain(
 ) -> Result<Option<(String, String, String)>, ApiError> {
     sqlx::query_as(
         r#"SELECT d.type::text, d.status::text, t.status::text
-           FROM "TenantDomain" d JOIN "Tenant" t ON t.id = d."tenantId"
+           FROM "TenantDomain" d JOIN "Tenant" t ON t.id::text = d."tenantId"::text
            WHERE d.host = $1 LIMIT 1"#,
     )
     .bind(host)

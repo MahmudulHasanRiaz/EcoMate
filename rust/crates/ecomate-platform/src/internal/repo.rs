@@ -6,7 +6,6 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 use sqlx::PgConnection;
-use uuid::Uuid;
 
 use super::domains::domain_config_from_process_env;
 use super::dto::effective_features;
@@ -92,10 +91,10 @@ pub async fn registry_payload(
                  'currentPeriodEnd', {sub_end})
                END) AS j
            FROM "Tenant" t
-           LEFT JOIN "Subscription" s ON s."tenantId" = t.id::uuid
-           LEFT JOIN "PlanVersion" pv ON pv.id = t."planVersionId"
-           LEFT JOIN "Plan" pl ON pl.id = pv."planId"
-           LEFT JOIN "TenantBlockingOverride" bo ON bo."tenantId" = t.id::uuid
+           LEFT JOIN "Subscription" s ON s."tenantId"::text = t.id::text
+           LEFT JOIN "PlanVersion" pv ON pv.id::text = t."planVersionId"::text
+           LEFT JOIN "Plan" pl ON pl.id::text = pv."planId"::text
+           LEFT JOIN "TenantBlockingOverride" bo ON bo."tenantId"::text = t.id::text
            WHERE t.status <> 'DELETED'
            ORDER BY t."createdAt" ASC, t.id ASC"#,
         trial = iso_ms(r#"t."trialEndsAt""#),
@@ -113,14 +112,14 @@ pub async fn registry_payload(
     if bases.is_empty() {
         return Ok((domains, Vec::new()));
     }
-    let ids: Vec<Uuid> = bases
+    let ids: Vec<String> = bases
         .iter()
-        .filter_map(|b| b["id"].as_str().and_then(|s| s.parse().ok()))
+        .filter_map(|b| b["id"].as_str().map(str::to_string))
         .collect();
 
-    let domain_rows: Vec<(Uuid, String, String, bool, String)> = sqlx::query_as(
-        r#"SELECT "tenantId", host, status, "isPrimary", role
-           FROM "TenantDomain" WHERE "tenantId" = ANY($1::uuid[]) ORDER BY id ASC"#,
+    let domain_rows: Vec<(String, String, String, bool, String)> = sqlx::query_as(
+        r#"SELECT "tenantId"::text, host, status, "isPrimary", role
+           FROM "TenantDomain" WHERE "tenantId"::text = ANY($1::text[]) ORDER BY id ASC"#,
     )
     .bind(&ids)
     .fetch_all(&mut *conn)
@@ -129,12 +128,12 @@ pub async fn registry_payload(
 
     // Active add-ons only: startedAt <= now AND (endedAt IS NULL OR
     // endedAt > now), Node activeAddOnWhere parity.
-    let addons: Vec<(Uuid, i64, Value, Value)> = sqlx::query_as(
-        r#"SELECT s."tenantId", sa.quantity, a.features, a.limits
+    let addons: Vec<(String, i64, Value, Value)> = sqlx::query_as(
+        r#"SELECT s."tenantId"::text, sa.quantity, a.features, a.limits
            FROM "SubscriptionAddOn" sa
            JOIN "Subscription" s ON s.id = sa."subscriptionId"
            JOIN "AddOn" a ON a.id = sa."addOnId"
-           WHERE s."tenantId" = ANY($1::uuid[])
+           WHERE s."tenantId"::text = ANY($1::text[])
              AND sa."startedAt" <= $2::timestamp
              AND (sa."endedAt" IS NULL OR sa."endedAt" > $2::timestamp)
            ORDER BY sa.id ASC"#,
@@ -145,27 +144,27 @@ pub async fn registry_payload(
     .await
     .map_err(db_err)?;
 
-    let limit_overrides: Vec<(Uuid, String, Value)> = sqlx::query_as(
-        r#"SELECT "tenantId", key, to_jsonb(value) FROM "TenantLimitOverride"
-           WHERE "tenantId" = ANY($1::uuid[]) ORDER BY key ASC, id ASC"#,
+    let limit_overrides: Vec<(String, String, Value)> = sqlx::query_as(
+        r#"SELECT "tenantId"::text, key, to_jsonb(value) FROM "TenantLimitOverride"
+           WHERE "tenantId"::text = ANY($1::text[]) ORDER BY key ASC, id ASC"#,
     )
     .bind(&ids)
     .fetch_all(&mut *conn)
     .await
     .map_err(db_err)?;
 
-    let pricing_overrides: Vec<(Uuid, String, String)> = sqlx::query_as(
-        r#"SELECT "tenantId", key, value::text FROM "TenantPricingOverride"
-           WHERE "tenantId" = ANY($1::uuid[]) ORDER BY key ASC, id ASC"#,
+    let pricing_overrides: Vec<(String, String, String)> = sqlx::query_as(
+        r#"SELECT "tenantId"::text, key, value::text FROM "TenantPricingOverride"
+           WHERE "tenantId"::text = ANY($1::text[]) ORDER BY key ASC, id ASC"#,
     )
     .bind(&ids)
     .fetch_all(&mut *conn)
     .await
     .map_err(db_err)?;
 
-    let purchases: Vec<(Uuid, String, String, Value)> = sqlx::query_as(
-        r#"SELECT "tenantId", type, "feeKey", effect FROM "TenantPurchase"
-           WHERE "tenantId" = ANY($1::uuid[]) AND status = 'APPLIED'
+    let purchases: Vec<(String, String, String, Value)> = sqlx::query_as(
+        r#"SELECT "tenantId"::text, type, "feeKey", effect FROM "TenantPurchase"
+           WHERE "tenantId"::text = ANY($1::text[]) AND status = 'APPLIED'
              AND type IN ('RATE_TIER', 'FEATURE_UNLOCK')
            ORDER BY "appliedAt" ASC NULLS LAST, id ASC"#,
     )
@@ -177,15 +176,15 @@ pub async fn registry_payload(
     // registryBillingState: grants for meter + '*', then OPEN
     // trusted-deposit invoices for '*' holders only.
     let grant_sql = format!(
-        r#"SELECT "tenantId", metric, "revokedAt" IS NOT NULL,
+        r#"SELECT "tenantId"::text, metric, "revokedAt" IS NOT NULL,
                   "depositHeldAmount"::text, "peakMonthlyAmount"::text,
                   reason, {created}
            FROM "PostpaidGrant"
-           WHERE "tenantId" = ANY($1::uuid[]) AND metric IN ('orders_per_month', '*')"#,
+           WHERE "tenantId"::text = ANY($1::text[]) AND metric IN ('orders_per_month', '*')"#,
         created = iso_ms(r#""createdAt""#),
     );
     type GrantTuple = (
-        Uuid,
+        String,
         String,
         bool,
         String,
@@ -198,21 +197,21 @@ pub async fn registry_payload(
         .fetch_all(&mut *conn)
         .await
         .map_err(db_err)?;
-    let star_ids: Vec<Uuid> = {
-        let mut seen: Vec<Uuid> = Vec::new();
+    let star_ids: Vec<String> = {
+        let mut seen: Vec<String> = Vec::new();
         for (tid, metric, ..) in &grant_rows {
             if metric == "*" && !seen.contains(tid) {
-                seen.push(*tid);
+                seen.push(tid.clone());
             }
         }
         seen
     };
-    let open_invoices: Vec<(Uuid, Value)> = if star_ids.is_empty() {
+    let open_invoices: Vec<(String, Value)> = if star_ids.is_empty() {
         Vec::new()
     } else {
         sqlx::query_as(
-            r#"SELECT "tenantId", metadata FROM "Invoice"
-               WHERE "tenantId" = ANY($1::uuid[]) AND status = 'OPEN'
+            r#"SELECT "tenantId"::text, metadata FROM "Invoice"
+               WHERE "tenantId"::text = ANY($1::text[]) AND status = 'OPEN'
                  AND metadata->>'trustedDepositKind' IN ('initial', 'topup')"#,
         )
         .bind(&star_ids)
@@ -221,25 +220,25 @@ pub async fn registry_payload(
         .map_err(db_err)?
     };
 
-    let mut hosts: HashMap<Uuid, Vec<String>> = HashMap::new();
-    let mut main_host: HashMap<Uuid, String> = HashMap::new();
-    let mut redirects: HashMap<Uuid, Vec<String>> = HashMap::new();
+    let mut hosts: HashMap<String, Vec<String>> = HashMap::new();
+    let mut main_host: HashMap<String, String> = HashMap::new();
+    let mut redirects: HashMap<String, Vec<String>> = HashMap::new();
     for (tid, host, status, primary, role) in domain_rows {
         if primary {
-            main_host.insert(tid, host.clone());
+            main_host.insert(tid.clone(), host.clone());
         }
         if status == "VERIFIED" || status == "ACTIVE" {
-            hosts.entry(tid).or_default().push(host.clone());
+            hosts.entry(tid.clone()).or_default().push(host.clone());
             if role == "REDIRECT" {
                 redirects.entry(tid).or_default().push(host);
             }
         }
     }
-    let mut addon_features: HashMap<Uuid, Vec<String>> = HashMap::new();
-    let mut addon_limits: HashMap<Uuid, Vec<(Value, Option<f64>)>> = HashMap::new();
+    let mut addon_features: HashMap<String, Vec<String>> = HashMap::new();
+    let mut addon_limits: HashMap<String, Vec<(Value, Option<f64>)>> = HashMap::new();
     for (tid, quantity, features, limits) in addons {
         addon_features
-            .entry(tid)
+            .entry(tid.clone())
             .or_default()
             .extend(strings(&features));
         addon_limits
@@ -247,16 +246,16 @@ pub async fn registry_payload(
             .or_default()
             .push((limits, Some(quantity as f64)));
     }
-    let mut limit_map: HashMap<Uuid, Vec<(String, Value)>> = HashMap::new();
+    let mut limit_map: HashMap<String, Vec<(String, Value)>> = HashMap::new();
     for (tid, key, value) in limit_overrides {
         limit_map.entry(tid).or_default().push((key, value));
     }
-    let mut pricing_map: HashMap<Uuid, Vec<(String, String)>> = HashMap::new();
+    let mut pricing_map: HashMap<String, Vec<(String, String)>> = HashMap::new();
     for (tid, key, value) in pricing_overrides {
         pricing_map.entry(tid).or_default().push((key, value));
     }
-    let mut unlocks: HashMap<Uuid, Vec<String>> = HashMap::new();
-    let mut rate_tiers: HashMap<Uuid, Vec<f64>> = HashMap::new();
+    let mut unlocks: HashMap<String, Vec<String>> = HashMap::new();
+    let mut rate_tiers: HashMap<String, Vec<f64>> = HashMap::new();
     for (tid, kind, _fee_key, effect) in purchases {
         match kind.as_str() {
             "FEATURE_UNLOCK" => unlocks
@@ -271,7 +270,7 @@ pub async fn registry_payload(
             _ => {}
         }
     }
-    let mut grants: HashMap<Uuid, Vec<GrantRow>> = HashMap::new();
+    let mut grants: HashMap<String, Vec<GrantRow>> = HashMap::new();
     for (tid, metric, revoked, held, peak, reason, granted_at) in grant_rows {
         grants.entry(tid).or_default().push(GrantRow {
             metric,
@@ -282,7 +281,7 @@ pub async fn registry_payload(
             granted_at,
         });
     }
-    let mut invoice_meta: HashMap<Uuid, Vec<Value>> = HashMap::new();
+    let mut invoice_meta: HashMap<String, Vec<Value>> = HashMap::new();
     for (tid, metadata) in open_invoices {
         invoice_meta.entry(tid).or_default().push(metadata);
     }
@@ -290,18 +289,15 @@ pub async fn registry_payload(
     let tenants = bases
         .iter()
         .map(|base| {
-            let tid = base["id"]
-                .as_str()
-                .and_then(|s| s.parse::<Uuid>().ok())
-                .unwrap_or(Uuid::nil());
+            let tid = base["id"].as_str().unwrap_or_default();
             let is_system = base["isSystem"].as_bool().unwrap_or(false);
             let has_plan = base["hasPlanVersion"].as_bool().unwrap_or(false);
             let payment_pending = base["status"] == "PAYMENT_PENDING"
                 || base["subscription"]["status"] == "PAYMENT_PENDING";
             let features = effective_features(
                 &strings(&base["planFeatures"]),
-                addon_features.get(&tid).map(Vec::as_slice).unwrap_or(&[]),
-                unlocks.get(&tid).map(Vec::as_slice).unwrap_or(&[]),
+                addon_features.get(tid).map(Vec::as_slice).unwrap_or(&[]),
+                unlocks.get(tid).map(Vec::as_slice).unwrap_or(&[]),
                 payment_pending,
                 is_system,
             );
@@ -327,13 +323,13 @@ pub async fn registry_payload(
             let limits = merge_addon_limits(
                 merge_plan_limits(
                     &base["planLimits"],
-                    limit_map.get(&tid).map(Vec::as_slice).unwrap_or(&[]),
+                    limit_map.get(tid).map(Vec::as_slice).unwrap_or(&[]),
                 ),
-                addon_limits.get(&tid).map(Vec::as_slice).unwrap_or(&[]),
+                addon_limits.get(tid).map(Vec::as_slice).unwrap_or(&[]),
             );
             let (postpaid, trusted) = billing_state(
-                grants.get(&tid).map(Vec::as_slice).unwrap_or(&[]),
-                invoice_meta.get(&tid).map(Vec::as_slice).unwrap_or(&[]),
+                grants.get(tid).map(Vec::as_slice).unwrap_or(&[]),
+                invoice_meta.get(tid).map(Vec::as_slice).unwrap_or(&[]),
             );
             let plan = if has_plan {
                 json!({ "name": base["planName"], "features": features, "limits": limits })
@@ -357,9 +353,9 @@ pub async fn registry_payload(
                 "status": base["status"], "isSystem": is_system,
                 "trialEndsAt": base["trialEndsAt"],
                 "graceEndsAt": base["graceEndsAt"],
-                "hosts": hosts.get(&tid).cloned().unwrap_or_default(),
-                "mainHost": main_host.get(&tid),
-                "redirectHosts": redirects.get(&tid).cloned().unwrap_or_default(),
+                "hosts": hosts.get(tid).cloned().unwrap_or_default(),
+                "mainHost": main_host.get(tid),
+                "redirectHosts": redirects.get(tid).cloned().unwrap_or_default(),
                 "subscription": subscription,
                 "plan": plan,
                 "blockedAreas": blocked_areas,
@@ -379,8 +375,8 @@ pub async fn registry_payload(
                         base["planCurrency"].as_str(),
                         &base["planPricing"],
                     )),
-                    pricing_map.get(&tid).map(Vec::as_slice).unwrap_or(&[]),
-                    rate_tiers.get(&tid).map(Vec::as_slice).unwrap_or(&[]),
+                    pricing_map.get(tid).map(Vec::as_slice).unwrap_or(&[]),
+                    rate_tiers.get(tid).map(Vec::as_slice).unwrap_or(&[]),
                 ),
             })
         })
@@ -393,12 +389,13 @@ pub async fn tenant_by_slug(
     conn: &mut PgConnection,
     slug: &str,
 ) -> Result<Option<Value>, ApiError> {
-    let row: Option<(Uuid, String, String)> =
-        sqlx::query_as(r#"SELECT id, slug, status::text FROM "Tenant" WHERE slug = $1 LIMIT 1"#)
-            .bind(slug)
-            .fetch_optional(conn)
-            .await
-            .map_err(db_err)?;
+    let row: Option<(String, String, String)> = sqlx::query_as(
+        r#"SELECT id::text, slug, status::text FROM "Tenant" WHERE slug = $1 LIMIT 1"#,
+    )
+    .bind(slug)
+    .fetch_optional(conn)
+    .await
+    .map_err(db_err)?;
     Ok(row.map(|(id, slug, status)| json!({"tenantId": id, "slug": slug, "status": status})))
 }
 
@@ -407,9 +404,9 @@ pub async fn tenant_by_domain(
     conn: &mut PgConnection,
     host: &str,
 ) -> Result<Option<Value>, ApiError> {
-    let row: Option<(Uuid, String, String)> = sqlx::query_as(
-        r#"SELECT t.id, t.slug, t.status::text
-           FROM "TenantDomain" d JOIN "Tenant" t ON t.id = d."tenantId"
+    let row: Option<(String, String, String)> = sqlx::query_as(
+        r#"SELECT t.id::text, t.slug, t.status::text
+           FROM "TenantDomain" d JOIN "Tenant" t ON t.id::text = d."tenantId"::text
            WHERE d.host = $1
              AND (d.type = 'SUBDOMAIN' OR d.status IN ('VERIFIED', 'ACTIVE'))
            LIMIT 1"#,
