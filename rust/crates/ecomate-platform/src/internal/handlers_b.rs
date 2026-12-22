@@ -1,14 +1,19 @@
 //! Wave-22 internal handlers B: auth-mail, SaaS SMTP/SMS relays,
 //! tenant SMS, balances, availability, top-ups.
 //!
-//! Relay seam: PlatformState carries no SMTP/SMS provider
-//! transport. Guards, validation, rate limits, duplicate and
-//! balance reads are real (Node order); when Node would send,
-//! the provider leg is a named conditional 501 BEFORE any
-//! balance consume — never a fake `sent`, never eaten balance.
-//! When Node itself would refuse (unconfigured/disabled/
-//! suspended/invalid/exhausted pre-checks), its exact result
-//! shape is returned.
+//! Wave 28: provider legs are real. SMTP via
+//! settings::mail::send_message (existing hand-rolled transport,
+//! no lettre dep in workspace), SMS via settings::sms::send
+//! (MiMSMS/BulkSMSBD/Automas legs from the console test-send;
+//! UmmahHostBD stays unconfigured — no provider docs, never
+//! guessed). Platform settings secrets decrypt in memory only
+//! (settings::repo::load_rows -> secret::decrypt_row, enc:v1).
+//! Guard order and every `{sent:false,reason,...}` refusal shape
+//! are unchanged. Metered relays charge BEFORE the provider leg
+//! (balances_repo::consume, SEND ledger anchor per reference)
+//! and refund the exact lots on provider failure
+//! (`send_failed` + `refunded`); never a fake `sent`, never
+//! silently eaten balance.
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -18,7 +23,7 @@ use ecomate_core::error::HttpError;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::balances_repo::{self, Kind};
+use super::balances_repo::{self, ConsumeResult, Kind};
 use super::domains::domain_config_from_process_env;
 use super::handlers::guard;
 use super::validate::{
@@ -27,6 +32,8 @@ use super::validate::{
 };
 use super::writes;
 use crate::error::{ApiError, HandlerResult};
+use crate::settings::value::{Rows, env_of};
+use crate::settings::{mail, repo as settings_repo, sms as sms_gateway, value};
 use crate::state::PlatformState;
 
 fn not_found(m: &str) -> ApiError {
@@ -36,9 +43,139 @@ fn suspended(status: &str) -> bool {
     matches!(status, "SUSPENDED" | "CANCELLED" | "DELETED")
 }
 
+/// All platform settings rows, secret fields decrypted in memory
+/// only (enc:v1 via settings::secret; undecryptable = section
+/// disabled, never plaintext fallback).
+async fn load_rows(state: &PlatformState) -> Result<Rows, ApiError> {
+    state
+        .system_read("internal.read", |conn| {
+            Box::pin(async move { settings_repo::load_rows(conn).await })
+        })
+        .await
+}
+
+fn branding(rows: &Rows) -> (String, String) {
+    let b = value::branding_view(rows);
+    (
+        b["platformName"].as_str().unwrap_or("EcoMate").to_string(),
+        b["supportEmail"].as_str().unwrap_or_default().to_string(),
+    )
+}
+
+fn error_text(e: &ApiError) -> String {
+    e.0.message
+        .as_str()
+        .unwrap_or("provider send failed")
+        .to_string()
+}
+
+/// Refund a charged relay send; (refunded, remaining-after).
+/// Refund failure is loud in logs and reported refunded=false —
+/// callers must not retry under a fresh reference then.
+async fn refund(
+    state: &PlatformState,
+    kind: Kind,
+    tenant_id: &str,
+    reference: &str,
+    allocations: Vec<(String, i64)>,
+    remaining_before: i64,
+) -> (bool, i64) {
+    let tenant = tenant_id.to_string();
+    let reference = reference.to_string();
+    match state
+        .system_write("internal.write", |conn| {
+            Box::pin(async move {
+                balances_repo::refund(conn, kind, &tenant, &reference, &allocations).await
+            })
+        })
+        .await
+    {
+        Ok(remaining) => (true, remaining),
+        Err(e) => {
+            tracing::error!(
+                error = %error_text(&e),
+                "relay refund failed; balance stays charged for this reference"
+            );
+            (false, remaining_before)
+        }
+    }
+}
+
+fn escape_html(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// Auth-mail subject/body per kind (Node PlatformMailService
+/// auth templates; exact wording unpinned in this repo — OTP/URL
+/// placement and kind split are the contract). OTP/URL are never
+/// logged by callers.
+fn auth_mail_content(
+    kind: &str,
+    otp: Option<&str>,
+    url: Option<&str>,
+    platform_name: &str,
+) -> (String, String, String) {
+    match kind {
+        "otp-sign-in" | "otp-forget-password" | "otp-email-verification" => {
+            let code = otp.unwrap_or_default();
+            let purpose = match kind {
+                "otp-sign-in" => "sign in",
+                "otp-forget-password" => "reset your password",
+                _ => "verify your email",
+            };
+            (
+                format!("Your {platform_name} verification code"),
+                format!(
+                    "Your {platform_name} verification code to {purpose} is {code}. It expires in 15 minutes. If you did not request this, ignore this email."
+                ),
+                format!(
+                    "<p>Your {} verification code to {} is <strong>{}</strong>.</p><p>It expires in 15 minutes. If you did not request this, ignore this email.</p>",
+                    escape_html(platform_name),
+                    purpose,
+                    escape_html(code)
+                ),
+            )
+        }
+        "reset" => {
+            let link = url.unwrap_or_default();
+            (
+                format!("Reset your {platform_name} password"),
+                format!(
+                    "Reset your {platform_name} password using this link: {link}\n\nIf you did not request this, ignore this email."
+                ),
+                format!(
+                    "<p>Reset your {} password using this link:</p><p><a href=\"{}\">{}</a></p><p>If you did not request this, ignore this email.</p>",
+                    escape_html(platform_name),
+                    escape_html(link),
+                    escape_html(link)
+                ),
+            )
+        }
+        _ => {
+            // verification
+            let link = url.unwrap_or_default();
+            (
+                format!("Verify your {platform_name} email"),
+                format!(
+                    "Verify your {platform_name} email using this link: {link}\n\nIf you did not request this, ignore this email."
+                ),
+                format!(
+                    "<p>Verify your {} email using this link:</p><p><a href=\"{}\">{}</a></p><p>If you did not request this, ignore this email.</p>",
+                    escape_html(platform_name),
+                    escape_html(link),
+                    escape_html(link)
+                ),
+            )
+        }
+    }
+}
+
 /// POST auth-mail/send (200). Validation + rate limits real;
-/// SMTP unconfigured -> Node 503; configured -> conditional 501
-/// (platform mail transport seam). OTP/URL never logged.
+/// SMTP unconfigured -> Node 503; configured -> real SMTP send.
+/// OTP/URL never logged.
 pub async fn auth_mail_send(
     State(state): State<PlatformState>,
     headers: HeaderMap,
@@ -112,9 +249,33 @@ pub async fn auth_mail_send(
             "Email delivery is not configured. Set SMTP settings first.".to_string(),
         )));
     }
-    Err(ApiError::not_ported(
-        "auth-mail platform SMTP transport (PlatformMailService seam in ecomate-platform)",
-    ))
+    let rows = load_rows(&state).await?;
+    let smtp = value::smtp_effective(&rows, &env_of);
+    if !smtp.configured {
+        // Stored secret undecryptable (enc:v1, key missing/rotated)
+        // disables the section in decrypt_row — same Node 503.
+        return Err(ApiError(HttpError::new(
+            503,
+            "Email delivery is not configured. Set SMTP settings first.".to_string(),
+        )));
+    }
+    let (platform_name, support_email) = branding(&rows);
+    let (subject, text, html) =
+        auth_mail_content(&kind, otp.as_deref(), url.as_deref(), &platform_name);
+    mail::send_message(
+        &smtp,
+        &platform_name,
+        &support_email,
+        &mail::OutgoingMail {
+            to,
+            subject,
+            text: Some(text),
+            html: Some(html),
+            reply_to: None,
+        },
+    )
+    .await?;
+    Ok(Json(json!({ "sent": true })))
 }
 
 /// POST saas-smtp/send (200).
@@ -125,16 +286,17 @@ pub async fn saas_smtp_send(
 ) -> HandlerResult {
     guard(&state, &headers)?;
     let tenant_id = req_uuid(&body, "tenantId")?;
-    let _to = req_email(&body, "to")?;
-    let _subject = req_str(&body, "subject", 1, 500)?;
-    let _html = opt_str(&body, "html", usize::MAX)?;
-    let _text = opt_str(&body, "text", usize::MAX)?;
-    let _reference = req_str(&body, "reference", 1, 200)?;
-    let _reply_to = opt_email(&body, "replyTo")?;
+    let to = req_email(&body, "to")?;
+    let subject = req_str(&body, "subject", 1, 500)?;
+    let html = opt_str(&body, "html", usize::MAX)?;
+    let text = opt_str(&body, "text", usize::MAX)?;
+    let reference = req_str(&body, "reference", 1, 200)?;
+    let reply_to = opt_email(&body, "replyTo")?;
+    let guard_tenant = tenant_id.clone();
     let (guard_row, smtp) = state
         .system_read("internal.read", |conn| {
             Box::pin(async move {
-                let g = balances_repo::relay_guard(conn, Kind::Email, &tenant_id).await?;
+                let g = balances_repo::relay_guard(conn, Kind::Email, &guard_tenant).await?;
                 let smtp = balances_repo::smtp_configured(conn).await?;
                 Ok::<_, ApiError>((g, smtp))
             })
@@ -167,9 +329,74 @@ pub async fn saas_smtp_send(
             "remaining": guard_row.balance,
         })));
     }
-    Err(ApiError::not_ported(
-        "SaaS SMTP relay transport (PlatformMailService seam in ecomate-platform; balance not consumed)",
-    ))
+    let rows = load_rows(&state).await?;
+    let smtp = value::smtp_effective(&rows, &env_of);
+    if !smtp.configured {
+        return Ok(Json(json!({
+            "sent": false, "reason": "platform_smtp_unconfigured",
+            "remaining": guard_row.balance,
+        })));
+    }
+    let consume_tenant = tenant_id.clone();
+    let consume_reference = reference.clone();
+    let consumed = state
+        .system_write("internal.write", |conn| {
+            Box::pin(async move {
+                balances_repo::consume(conn, Kind::Email, &consume_tenant, 1, &consume_reference)
+                    .await
+            })
+        })
+        .await?;
+    let (remaining, allocations) = match consumed {
+        ConsumeResult::Consumed {
+            remaining,
+            allocations,
+        } => (remaining, allocations),
+        ConsumeResult::Duplicate { remaining } => {
+            return Ok(Json(json!({
+                "sent": false, "reason": "duplicate_reference", "duplicate": true,
+                "remaining": remaining,
+            })));
+        }
+        ConsumeResult::Exhausted { remaining } => {
+            return Ok(Json(json!({
+                "sent": false, "reason": "email_balance_exhausted",
+                "remaining": remaining,
+            })));
+        }
+    };
+    let (platform_name, support_email) = branding(&rows);
+    let sent = mail::send_message(
+        &smtp,
+        &platform_name,
+        &support_email,
+        &mail::OutgoingMail {
+            to,
+            subject,
+            text,
+            html,
+            reply_to,
+        },
+    )
+    .await;
+    match sent {
+        Ok(()) => Ok(Json(json!({ "sent": true, "remaining": remaining }))),
+        Err(e) => {
+            let (refunded, remaining) = refund(
+                &state,
+                Kind::Email,
+                &tenant_id,
+                &reference,
+                allocations,
+                remaining,
+            )
+            .await;
+            Ok(Json(json!({
+                "sent": false, "reason": "send_failed", "refunded": refunded,
+                "remaining": remaining, "error": error_text(&e),
+            })))
+        }
+    }
 }
 
 struct SmsInput {
@@ -258,9 +485,78 @@ async fn sms_send(
             "remaining": remaining, "segments": segments,
         })));
     }
-    Err(ApiError::not_ported(
-        "SMS gateway provider transport (SmsGatewayService seam in ecomate-platform; balance not consumed)",
-    ))
+    let rows = load_rows(state).await?;
+    let cfg = sms_gateway::effective(&rows, &env_of);
+    if !value::sms_configured(cfg.provider.as_deref(), &cfg) {
+        // Stored apiKey undecryptable (enc:v1) disables the
+        // gateway in decrypt_row — same refusal as unconfigured.
+        return Ok(Json(json!({
+            "sent": false, "reason": "platform_sms_unconfigured",
+            "remaining": remaining, "segments": 0,
+        })));
+    }
+    let consume_tenant = input.tenant_id.clone();
+    let consume_reference = ledger_reference.clone();
+    let consumed = state
+        .system_write("internal.write", |conn| {
+            Box::pin(async move {
+                balances_repo::consume(
+                    conn,
+                    Kind::Sms,
+                    &consume_tenant,
+                    segments,
+                    &consume_reference,
+                )
+                .await
+            })
+        })
+        .await?;
+    let (remaining, allocations) = match consumed {
+        ConsumeResult::Consumed {
+            remaining,
+            allocations,
+        } => (remaining, allocations),
+        ConsumeResult::Duplicate { remaining } => {
+            return Ok(Json(json!({
+                "sent": false, "reason": "duplicate_reference", "duplicate": true,
+                "remaining": remaining, "segments": segments,
+            })));
+        }
+        ConsumeResult::Exhausted { remaining } => {
+            return Ok(Json(json!({
+                "sent": false, "reason": "sms_balance_exhausted",
+                "remaining": remaining, "segments": segments,
+            })));
+        }
+    };
+    match sms_gateway::send(&rows, &env_of, &input.to, &input.message).await {
+        Ok(out) => {
+            let mut body = json!({
+                "sent": true, "remaining": remaining, "segments": segments,
+                "provider": out["provider"],
+            });
+            if let Some(id) = out.get("messageId") {
+                body["messageId"] = id.clone();
+            }
+            Ok(Json(body))
+        }
+        Err(e) => {
+            let (refunded, remaining) = refund(
+                state,
+                Kind::Sms,
+                &input.tenant_id,
+                &ledger_reference,
+                allocations,
+                remaining,
+            )
+            .await;
+            Ok(Json(json!({
+                "sent": false, "reason": "send_failed", "refunded": refunded,
+                "remaining": remaining, "segments": segments,
+                "error": error_text(&e),
+            })))
+        }
+    }
 }
 
 /// POST saas-sms/send (200, auth OTP relay).
@@ -441,4 +737,32 @@ pub async fn email_topup(
     Json(body): Json<Value>,
 ) -> Result<Response, ApiError> {
     topup(&state, &headers, &id, &body, Kind::Email).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auth_mail_content_kinds() {
+        let (subject, text, html) =
+            auth_mail_content("otp-sign-in", Some("123456"), None, "EcoMate");
+        assert_eq!(subject, "Your EcoMate verification code");
+        assert!(text.contains("123456") && html.contains("123456"));
+        let (subject, text, _) = auth_mail_content(
+            "reset",
+            None,
+            Some("https://auth.ecomate.bd/r?t=1"),
+            "EcoMate",
+        );
+        assert_eq!(subject, "Reset your EcoMate password");
+        assert!(text.contains("https://auth.ecomate.bd/r?t=1"));
+        let (_, _, html) = auth_mail_content(
+            "verification",
+            None,
+            Some("https://auth.ecomate.bd/v?x=\"1\""),
+            "EcoMate",
+        );
+        assert!(!html.contains("x=\"1\""));
+    }
 }

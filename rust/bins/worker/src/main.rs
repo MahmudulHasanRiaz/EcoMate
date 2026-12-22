@@ -20,10 +20,12 @@ use ecomate_worker::producer::JobProducer;
 use ecomate_worker::queues::OrderSmsJob;
 use ecomate_worker::queues::{DrainPolicy, EmailJob, REGISTRY};
 use ecomate_worker::runtime::{
-    BoxFuture, CircuitAcquire, EmailSender, OrderSmsSender, ProcessError, Processors,
-    RelayDecision, SMS_OUTBOX_MAX_AGE_MS, SMS_OUTBOX_MAX_TRANSIENT_ATTEMPTS, SmsCircuit,
-    StoreCipher, StoreSyncEngine, WorkerRuntime, redis_url_from_env, relay_decision,
-    relay_reference, sms_wake_jitter_ms,
+    AppCipherAdapter, BoxFuture, CircuitAcquire, DbBackup, DbInboxSender, DbMarketingSyncer,
+    DbMediaProcessor, DbSecurityAggregate, DbSecurityEvents, DbSettlementImporter, DbStorageGauge,
+    DbTenantBackup, DbTrackingDispatcher, EmailSender, IntegrationsStoreProvider, MarketingState,
+    OrderSmsSender, ProcessError, Processors, RelayDecision, SMS_OUTBOX_MAX_AGE_MS,
+    SMS_OUTBOX_MAX_TRANSIENT_ATTEMPTS, SmsCircuit, StoreCipher, StoreSyncEngine, TenantSweep,
+    WorkerRuntime, redis_url_from_env, relay_decision, relay_reference, sms_wake_jitter_ms,
 };
 use serde_json::{Value, json};
 use std::sync::Mutex;
@@ -473,6 +475,28 @@ async fn main() -> anyhow::Result<()> {
         tokio::spawn(async move { db.prewarm().await });
     }
 
+    // Platform pool for sweep tenant enumeration (marketing
+    // sync-all, security-aggregate, metering, media recover,
+    // backup reconcile). Absent env = sweeps unclaimed/named.
+    let platform_db: Option<Arc<DbPool>> = match PoolConfig::from_env(DbKind::Platform) {
+        Ok(cfg) => match DbPool::connect_lazy(cfg) {
+            Ok(pool) => Some(Arc::new(pool)),
+            Err(e) => {
+                tracing::warn!(error = %e, "platform pool init failed; sweeps unclaimed");
+                None
+            }
+        },
+        Err(_) => {
+            tracing::warn!(
+                "PLATFORM_DATABASE_URL absent; sweep queues need it for tenant enumeration"
+            );
+            None
+        }
+    };
+    let sweep = TenantSweep {
+        platform: platform_db.clone(),
+    };
+
     let cache = match tokio::time::timeout(Duration::from_secs(3), Cache::from_env()).await {
         Ok(Ok(cache)) => {
             tracing::info!("redis connected");
@@ -519,23 +543,12 @@ async fn main() -> anyhow::Result<()> {
     if claim_enabled("WORKER_RUST_IMPORT", "fail-loud", worker_mode) {
         processors.import_fail_loud = true;
     }
-    if claim_enabled("WORKER_RUST_SCHEDULERS", "register", worker_mode) {
-        match ecomate_worker::runtime::register_repeatables(
-            &redis_url_from_env(),
-            &ecomate_worker::runtime::node_repeatables(),
-        )
-        .await
-        {
-            Ok(ids) => tracing::info!(schedulers = ?ids, "repeatables registered"),
-            Err(e) => tracing::error!(error = %e, "repeatable registration failed"),
-        }
-    }
     if claim_enabled("WORKER_RUST_EMAIL", "relay", worker_mode) {
         let base = env_string("PLATFORM_API_URL", "");
         let secret = env_string("INTERNAL_SERVICE_SECRET", "");
         if !base.is_empty() && !secret.is_empty() {
             processors.email = Some(Arc::new(RelayEmail {
-                base: base.trim_end_matches('/').to_string(),
+                base: ecomate_integrations::seams::normalize_platform_base(&base),
                 secret,
                 client: reqwest::Client::new(),
             }));
@@ -551,7 +564,7 @@ async fn main() -> anyhow::Result<()> {
         if !base.is_empty() && !secret.is_empty() {
             processors.order_sms = Some(Arc::new(RelayOrderSms {
                 db: Arc::clone(&db),
-                base: base.trim_end_matches('/').to_string(),
+                base: ecomate_integrations::seams::normalize_platform_base(&base),
                 secret,
                 client: reqwest::Client::new(),
                 circuit: Mutex::new(SmsCircuit::default()),
@@ -600,7 +613,7 @@ async fn main() -> anyhow::Result<()> {
             };
         processors.store_sync = Some(Arc::new(StoreSyncEngine {
             db: Arc::clone(&db),
-            provider: None,
+            provider: Some(Arc::new(IntegrationsStoreProvider::new())),
             cipher,
             enqueue: Some(enqueue),
         }));
@@ -609,6 +622,99 @@ async fn main() -> anyhow::Result<()> {
             "store-sync engine claimed"
         );
     }
+    // Wave28 bodies: default-on in WORKER_MODE=worker, each
+    // WORKER_RUST_*=off opts out. Sweep queues additionally
+    // need the platform pool (tenant enumeration).
+    let http = reqwest::Client::new();
+    if claim_enabled("WORKER_RUST_INBOX", "send", worker_mode) {
+        processors.inbox_send = Some(Arc::new(DbInboxSender {
+            db: Arc::clone(&db),
+            cipher: ecomate_integrations::seams::AppCipher::from_env().ok(),
+            client: http.clone(),
+            public_base: env_string("PUBLIC_BASE_URL", ""),
+        }));
+    }
+    if claim_enabled("WORKER_RUST_TRACKING", "dispatch", worker_mode) {
+        processors.tracking = Some(Arc::new(DbTrackingDispatcher {
+            db: Arc::clone(&db),
+            client: http.clone(),
+        }));
+    }
+    if claim_enabled("WORKER_RUST_MEDIA", "process", worker_mode) {
+        processors.media = Some(Arc::new(DbMediaProcessor {
+            db: Arc::clone(&db),
+            sweep: sweep.clone(),
+        }));
+    }
+    if claim_enabled("WORKER_RUST_MARKETING", "sync", worker_mode) {
+        match ecomate_integrations::seams::AppCipher::from_env() {
+            Ok(cipher) => {
+                processors.marketing = Some(Arc::new(DbMarketingSyncer {
+                    state: MarketingState {
+                        db: Arc::clone(&db),
+                        cipher: Some(Arc::new(AppCipherAdapter(cipher))),
+                    },
+                    sweep: sweep.clone(),
+                }));
+            }
+            Err(reason) => {
+                tracing::warn!(%reason, "marketing cipher absent; marketing not claimed");
+            }
+        }
+    }
+    if claim_enabled("WORKER_RUST_SETTLEMENT", "import", worker_mode) {
+        processors.courier_settlement = Some(Arc::new(DbSettlementImporter {
+            db: Arc::clone(&db),
+            client: http.clone(),
+        }));
+    }
+    if claim_enabled("WORKER_RUST_SECURITY_EVENTS", "record", worker_mode) {
+        processors.security_events = Some(Arc::new(DbSecurityEvents {
+            db: Arc::clone(&db),
+        }));
+    }
+    if claim_enabled("WORKER_RUST_SECURITY_AGGREGATE", "recalculate", worker_mode)
+        && platform_db.is_some()
+    {
+        processors.security_aggregate = Some(Arc::new(DbSecurityAggregate {
+            db: Arc::clone(&db),
+            sweep: sweep.clone(),
+        }));
+    }
+    if claim_enabled("WORKER_RUST_METERING", "gauge", worker_mode) && platform_db.is_some() {
+        processors.metering = Some(Arc::new(DbStorageGauge {
+            db: Arc::clone(&db),
+            sweep: sweep.clone(),
+        }));
+    }
+    if claim_enabled("WORKER_RUST_BACKUP", "runner", worker_mode) {
+        processors.backup = Some(Arc::new(DbBackup {
+            db: Arc::clone(&db),
+            sweep: sweep.clone(),
+        }));
+        processors.tenant_backup = Some(Arc::new(DbTenantBackup {
+            db: Arc::clone(&db),
+        }));
+    }
+
+    // Schedulers: register repeatables ONLY for claimed queues.
+    if claim_enabled("WORKER_RUST_SCHEDULERS", "register", worker_mode) {
+        let claimed_now = processors.claimed_queues();
+        let specs: Vec<_> = ecomate_worker::runtime::node_repeatables()
+            .into_iter()
+            .filter(|s| claimed_now.contains(&s.queue))
+            .collect();
+        if !specs.is_empty() {
+            match ecomate_worker::runtime::register_repeatables(&redis_url_from_env(), &specs).await
+            {
+                Ok(ids) => {
+                    tracing::info!(schedulers = ?ids, "repeatables registered (claimed queues only)")
+                }
+                Err(e) => tracing::error!(error = %e, "repeatable registration failed"),
+            }
+        }
+    }
+
     let consuming = Arc::new(AtomicBool::new(false));
     let mut claimed: Vec<&'static str> = Vec::new();
     let runtime = if processors.claimed_queues().is_empty() {

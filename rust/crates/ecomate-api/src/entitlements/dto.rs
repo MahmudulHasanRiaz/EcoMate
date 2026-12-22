@@ -24,6 +24,12 @@ impl ApiError {
     pub fn unauthorized(m: impl Into<String>) -> Self {
         Self(HttpError::unauthorized(m))
     }
+    pub fn not_found(m: impl Into<String>) -> Self {
+        Self(HttpError::not_found(m))
+    }
+    pub fn conflict(m: impl Into<String>) -> Self {
+        Self(HttpError::conflict(m))
+    }
     pub fn not_implemented(m: impl Into<String>) -> Self {
         Self(HttpError::new(501, m))
     }

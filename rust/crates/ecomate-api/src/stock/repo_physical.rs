@@ -4,7 +4,7 @@ use super::repo;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-pub(super) struct PhysicalOp<'a> {
+pub(crate) struct PhysicalOp<'a> {
     pub product_id: &'a str,
     pub variant_id: Option<&'a str>,
     pub warehouse_id: &'a str,
@@ -185,7 +185,7 @@ async fn apply_physical(
 }
 
 /// operatePhysicalInTx: add (signed), deduct, release. One target.
-pub(super) async fn operate_physical(
+pub(crate) async fn operate_physical(
     conn: &mut PgConnection,
     t: Uuid,
     op: &str,

@@ -1,6 +1,6 @@
 //! Thin tenant-auth handlers (Node auth.service.ts). Central-auth
-//! proxy legs: change-password is honest 501 after exact local
-//! validation; profile/email-verification central mirrors are
+//! proxy legs: change-password proxies to Better Auth (wave 28);
+//! profile/email-verification central mirrors are
 //! warn-and-swallow in Node and have no client in this state, so
 //! the tenant row (authoritative response) is written and the
 //! mirror is a named gap (SWEEP5-A.md), never faked.
@@ -207,6 +207,7 @@ pub async fn change_password(
     State(s): State<TenantAuthState>,
     ctx: Option<Extension<TenantContext>>,
     user: Option<Extension<AuthUser>>,
+    headers: axum::http::HeaderMap,
     Json(body): Json<Value>,
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
@@ -248,9 +249,88 @@ pub async fn change_password(
     if !exists {
         return Err(ApiError::unauthorized("User not found"));
     }
-    Err(ApiError::not_implemented(
-        "not yet ported (tenant_auth change-password: central auth proxy leg changeCentralPassword with session cookie/host)",
-    ))
+    // Central proxy (wave 28): Better Auth change-password on
+    // the auth service, session cookie + tenant Host forwarded
+    // exactly as the guard client does. Passwords go only to
+    // the auth service, never logged/returned. Upstream 501
+    // (Rust auth fallback) stays a named conditional 501.
+    let cookie = headers
+        .get(axum::http::header::COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    if cookie.is_empty() {
+        return Err(ApiError::unauthorized("User not found"));
+    }
+    let host = headers
+        .get(axum::http::header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let base = std::env::var("AUTH_INTERNAL_URL")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .or_else(|| {
+            std::env::var("AUTH_SERVICE_URL")
+                .ok()
+                .filter(|v| !v.is_empty())
+        })
+        .unwrap_or_else(|| "http://auth:4200".to_string());
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|_| ApiError::internal())?;
+    let mut req = client
+        .post(format!(
+            "{}/api/better-auth/change-password",
+            base.trim_end_matches('/')
+        ))
+        .header(axum::http::header::COOKIE, &cookie)
+        .header(reqwest::header::ACCEPT, "application/json")
+        .json(&json!({
+            "currentPassword": current,
+            "newPassword": new,
+        }));
+    if let Some(host) = &host {
+        req = req.header(axum::http::header::HOST, host);
+        let host_no_port = host.split(':').next().unwrap_or(host);
+        let scheme = if host_no_port == "localhost" || host_no_port == "127.0.0.1" {
+            "http"
+        } else {
+            "https"
+        };
+        req = req.header(reqwest::header::ORIGIN, format!("{scheme}://{host}"));
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|_| ApiError(HttpError::new(503, "Central auth service unavailable")))?;
+    let status = resp.status().as_u16();
+    let upstream: Value = resp.json().await.unwrap_or(Value::Null);
+    if status == 501 {
+        return Err(ApiError::not_implemented(
+            "not yet ported (tenant_auth change-password: central auth change-password endpoint not implemented in Rust auth yet)",
+        ));
+    }
+    if !(200..300).contains(&status) {
+        let message = upstream["message"]
+            .as_str()
+            .or_else(|| upstream["error"].as_str())
+            .unwrap_or("Password change failed")
+            .to_string();
+        let mapped = if status == 429 || status >= 500 {
+            503
+        } else {
+            status
+        };
+        return Err(ApiError(HttpError::new(mapped, message)));
+    }
+    let mut out = if upstream.is_object() {
+        upstream
+    } else {
+        json!({})
+    };
+    out["message"] = json!("Password changed successfully");
+    Ok(Json(out))
 }
 
 pub async fn verify_email(

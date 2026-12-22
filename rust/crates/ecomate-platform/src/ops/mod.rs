@@ -1,10 +1,6 @@
-//! ops module (wave 5 lane C sweep). Router = route table.
-//! Node routes: 4 (inventory routes.csv, main 69d487c).
-//! Role gates from Node controllers; DB legs honest 501 unless
-//! noted in SAAS-SWEEP-COVERAGE.md. Never fake a response.
+//! ops module. Router = route table (4 Node routes):
+//! health / metrics / metrics-overview / search.
 
-// Pure rules golden-tested; SQL legs consume them next slice.
-#[allow(dead_code)]
 pub(crate) mod dto;
 mod handlers;
 mod repo;
@@ -18,8 +14,8 @@ use crate::state::PlatformState;
 pub fn router(state: PlatformState) -> Router {
     Router::new()
         .route("/api/health", get(handlers::health))
-        .route("/api/metrics", get(handlers::read_np))
-        .route("/api/metrics/overview", get(handlers::read_np))
+        .route("/api/metrics", get(handlers::metrics))
+        .route("/api/metrics/overview", get(handlers::metrics_overview))
         .route("/api/search", get(handlers::search))
         .with_state(state)
 }

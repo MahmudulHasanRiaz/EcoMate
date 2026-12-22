@@ -57,7 +57,7 @@ pub fn routes(state: SettingsState) -> Router {
             "/api/system-settings/smtp",
             get(h::get_smtp_legacy).put(h::put_smtp_legacy),
         )
-        .route("/api/system-settings/smtp/test", post(h::smtp_test))
+        .route("/api/system-settings/smtp/test", post(h::smtp_test_legacy))
         .route("/api/system-settings/storage", get(pubh::storage))
         .route("/api/system-settings/storefront", get(sf::storefront))
         .route(

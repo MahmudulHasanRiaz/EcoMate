@@ -1,6 +1,6 @@
-//! Stock write handlers. Reconciliation routes keep controller-edge
-//! validation, then 501: finder/apply/fix-all/q8 services were not in
-//! this lane's Node evidence (separate reconciliation module).
+//! Stock write handlers. Reconciliation routes (wave 28) keep
+//! controller-edge validation, then run repo_reconcile legs in one
+//! tenant tx (finder preview / apply / fix-all / q8-settle).
 use super::dto::*;
 use super::handlers::{StockState, email, tenant};
 use super::repo;
@@ -309,12 +309,66 @@ pub async fn release_reservation_handler(
     Ok(Json(out))
 }
 
-const RECON_501: &str = "not yet ported: reconciliation services outside wave21 stock evidence";
-
-pub async fn reconcile() -> HandlerResult {
-    Err(ApiError::not_implemented(RECON_501))
+/// POST /api/inventory/reconcile — finder preview, no writes.
+pub async fn reconcile(
+    State(s): State<StockState>,
+    ctx: Option<Extension<TenantContext>>,
+    body: Option<Json<ReconcileBody>>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let dry_run = body.and_then(|Json(b)| b.dry_run).unwrap_or(true);
+    let out = with_tenant(&s.db, t, super::handlers::ro(), |conn| {
+        Box::pin(async move {
+            let rows = super::repo_reconcile::find_rows(conn, t).await?;
+            Ok::<_, ApiError>(super::repo_reconcile::report(&rows, dry_run))
+        })
+    })
+    .await?;
+    Ok(Json(out))
 }
-pub async fn reconcile_apply(Json(body): Json<ReconcileBody>) -> HandlerResult {
+
+async fn recon_apply(
+    s: &StockState,
+    t: Uuid,
+    body: &ReconcileBody,
+    selected_only: bool,
+    performed_by: String,
+) -> HandlerResult {
+    let selected: Option<std::collections::HashSet<String>> = if selected_only {
+        body.row_ids
+            .as_ref()
+            .map(|ids| ids.iter().cloned().collect())
+    } else {
+        None
+    };
+    let dry_run = body.dry_run.unwrap_or(false);
+    let reference = format!(
+        "reconciliation-{}",
+        body.backup_id.as_deref().unwrap_or("fix-all")
+    );
+    let out = with_tenant(&s.db, t, TxOptions::default(), |conn| {
+        Box::pin(async move {
+            super::repo_reconcile::apply_rows(
+                conn,
+                t,
+                selected.as_ref(),
+                dry_run,
+                &reference,
+                &performed_by,
+            )
+            .await
+        })
+    })
+    .await?;
+    Ok(Json(out))
+}
+
+pub async fn reconcile_apply(
+    State(s): State<StockState>,
+    ctx: Option<Extension<TenantContext>>,
+    user: Option<Extension<AuthUser>>,
+    Json(body): Json<ReconcileBody>,
+) -> HandlerResult {
     if body.confirmed != Some(true) {
         return Err(ApiError::bad(
             "Apply requires confirmed=true — preview the report and confirm first.",
@@ -329,16 +383,48 @@ pub async fn reconcile_apply(Json(body): Json<ReconcileBody>) -> HandlerResult {
             "Apply requires the id of a restore-tested backup taken immediately before the run.",
         ));
     }
-    Err(ApiError::not_implemented(RECON_501))
+    let t = tenant(&ctx)?;
+    recon_apply(&s, t, &body, true, email(&user)).await
 }
-pub async fn reconcile_fix_all(Json(body): Json<ReconcileBody>) -> HandlerResult {
+
+pub async fn reconcile_fix_all(
+    State(s): State<StockState>,
+    ctx: Option<Extension<TenantContext>>,
+    user: Option<Extension<AuthUser>>,
+    Json(body): Json<ReconcileBody>,
+) -> HandlerResult {
     if body.confirmed != Some(true) {
         return Err(ApiError::bad(
             "Fix-all requires confirmed=true — preview the report and confirm first.",
         ));
     }
-    Err(ApiError::not_implemented(RECON_501))
+    let t = tenant(&ctx)?;
+    recon_apply(&s, t, &body, false, email(&user)).await
 }
-pub async fn q8_settle() -> HandlerResult {
-    Err(ApiError::not_implemented(RECON_501))
+
+/// POST /api/inventory/reconciliation/q8-settle (superadmin route
+/// meta): lot alignment + reserved-excess clamp, one tx.
+pub async fn q8_settle(
+    State(s): State<StockState>,
+    ctx: Option<Extension<TenantContext>>,
+    user: Option<Extension<AuthUser>>,
+    body: Option<Json<ReconcileBody>>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let performed_by = email(&user);
+    if body.and_then(|Json(b)| b.dry_run).unwrap_or(false) {
+        let out = with_tenant(&s.db, t, super::handlers::ro(), |conn| {
+            Box::pin(async move {
+                let rows = super::repo_reconcile::find_rows(conn, t).await?;
+                Ok::<_, ApiError>(super::repo_reconcile::report(&rows, true))
+            })
+        })
+        .await?;
+        return Ok(Json(out));
+    }
+    let out = with_tenant(&s.db, t, TxOptions::default(), |conn| {
+        Box::pin(async move { super::repo_reconcile::q8_settle(conn, t, &performed_by).await })
+    })
+    .await?;
+    Ok(Json(out))
 }

@@ -5,6 +5,14 @@
 //! registry; graceful drain = stop claiming, wait in-flight up
 //! to DrainPolicy (25s), stalled requeue covers the rest.
 
+mod bodies_common;
+mod bodies_inbox;
+mod bodies_marketing;
+mod bodies_media;
+mod bodies_settlement;
+mod bodies_simple;
+mod bodies_store_adapter;
+mod bodies_tracking;
 mod order_sms_body;
 mod processors;
 mod processors_more;
@@ -15,6 +23,16 @@ mod store_sync_engine;
 #[allow(clippy::panic, clippy::expect_used, clippy::unwrap_used)]
 mod tests;
 
+pub use bodies_common::TenantSweep;
+pub use bodies_inbox::DbInboxSender;
+pub use bodies_marketing::{AppCipherAdapter, DbMarketingSyncer, MarketingState};
+pub use bodies_media::DbMediaProcessor;
+pub use bodies_settlement::DbSettlementImporter;
+pub use bodies_simple::{
+    DbBackup, DbSecurityAggregate, DbSecurityEvents, DbStorageGauge, DbTenantBackup,
+};
+pub use bodies_store_adapter::IntegrationsStoreProvider;
+pub use bodies_tracking::DbTrackingDispatcher;
 pub use order_sms_body::{
     CircuitAcquire, RelayDecision, SMS_OUTBOX_MAX_AGE_MS, SMS_OUTBOX_MAX_TRANSIENT_ATTEMPTS,
     SmsCircuit, relay_decision, relay_reference, sms_wake_jitter_ms,

@@ -1,10 +1,7 @@
-//! features module (wave 5 lane C sweep). Router = route table.
-//! Node routes: 5 (inventory routes.csv, main 69d487c).
-//! Role gates from Node controllers; DB legs honest 501 unless
-//! noted in SAAS-SWEEP-COVERAGE.md. Never fake a response.
+//! features module. Router = route table (5 Node routes).
+//! Reads READ_ROLES, mutations WRITE_ROLES; real SQL legs in
+//! repo.rs through the PlatformState audit tx.
 
-// Pure rules golden-tested; SQL legs consume them next slice.
-#[allow(dead_code)]
 pub(crate) mod dto;
 mod handlers;
 mod repo;
@@ -14,18 +11,19 @@ use axum::routing::{get, post};
 
 use crate::state::PlatformState;
 
-/// features router (5 routes).
+/// features router (5 routes). `bulk-kind` is registered before
+/// `{key}`-shaped POSTs so it can never be read as a feature key.
 pub fn router(state: PlatformState) -> Router {
     Router::new()
         .route("/api/features", get(handlers::list_features))
+        .route("/api/features/bulk-kind", post(handlers::bulk_kind))
         .route(
             "/api/features/{key}",
-            get(handlers::read_np).patch(handlers::write_np),
+            get(handlers::detail_feature).patch(handlers::update_feature),
         )
         .route(
             "/api/features/{key}/convert-to-addon",
-            post(handlers::write_np),
+            post(handlers::convert_to_addon),
         )
-        .route("/api/features/bulk-kind", post(handlers::write_np))
         .with_state(state)
 }

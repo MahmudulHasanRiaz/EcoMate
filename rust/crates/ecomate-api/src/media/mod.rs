@@ -5,6 +5,7 @@ mod handlers_maint;
 mod handlers_migrate;
 mod handlers_upload;
 mod repo;
+mod resize;
 use axum::{
     Router,
     routing::{delete, get, patch, post},

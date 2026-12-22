@@ -4,6 +4,7 @@ use super::repo;
 use crate::tenant_middleware::TenantContext;
 use axum::Json;
 use axum::extract::{Extension, Path, Query, State};
+use ecomate_core::error::HttpError;
 use ecomate_db::{AccessMode, DbPool, TxOptions, with_tenant};
 use ecomate_domain::media::{
     MediaCategory, category_of_media, normalize_folder, validate_resize_params,
@@ -18,7 +19,7 @@ use uuid::Uuid;
 
 pub type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// Object-storage seam (Node StorageService). None = delete/rename/
-/// upload/resize honest 501, never fake success.
+/// upload/resize never fake success (codec/seam gaps are named 501).
 pub trait MediaStorage: Send + Sync {
     fn delete<'a>(&'a self, tenant: Uuid, key: &'a str) -> BoxFut<'a, Result<(), String>>;
     fn rename<'a>(
@@ -63,11 +64,6 @@ fn ro() -> TxOptions {
 }
 fn rw() -> TxOptions {
     TxOptions::default()
-}
-pub async fn not_yet() -> HandlerResult {
-    Err(ApiError::not_impl(
-        "not yet ported (wave 13: storage/processing seam)",
-    ))
 }
 fn category_name(c: MediaCategory) -> &'static str {
     match c {
@@ -783,7 +779,7 @@ pub async fn folder_delete(
     Ok(Json(json!({"message": "Folder deleted"})))
 }
 
-// ---- validate-then-501 legs ----
+// ---- resize + upload-from-url (wave 28) ----
 #[derive(Debug, Default, Deserialize)]
 pub struct ResizeQuery {
     pub path: Option<String>,
@@ -793,8 +789,77 @@ pub struct ResizeQuery {
     pub fit: Option<String>,
     pub v: Option<String>,
 }
-pub async fn resize(Query(q): Query<ResizeQuery>) -> HandlerResult {
-    validate_resize_params(
+
+/// Resolve a resize `path` (storage key, /uploads/... or
+/// /api/files?key=...) to (owner tenant, key). Sensitive
+/// categories are never served here (files-delivery parity).
+fn resize_key(raw: &str, ctx_tenant: Option<Uuid>) -> Result<(Uuid, String), ApiError> {
+    let mut key = raw.trim().trim_start_matches('/').to_string();
+    if let Some(rest) = key.strip_prefix("api/files?") {
+        let encoded = rest
+            .split('&')
+            .find_map(|p| p.strip_prefix("key="))
+            .unwrap_or_default();
+        key = percent_decode(encoded).ok_or_else(|| ApiError::not_found("File not found"))?;
+    } else if let Some(rest) = key.strip_prefix("uploads/") {
+        key = rest.to_string();
+    }
+    if key.is_empty()
+        || key.contains('\\')
+        || key
+            .split('/')
+            .any(|p| p.is_empty() || p == "." || p == "..")
+    {
+        return Err(ApiError::not_found("File not found"));
+    }
+    let parts: Vec<&str> = key.split('/').collect();
+    if parts.len() >= 3 && parts[0] == "tenants" {
+        let owner: Uuid = parts[1]
+            .parse()
+            .map_err(|_| ApiError::not_found("File not found"))?;
+        if ["courier-settlement", "cvs", "backups"].contains(&parts[2]) {
+            return Err(ApiError::not_found("File not found"));
+        }
+        return Ok((owner, key));
+    }
+    let owner = ctx_tenant.ok_or_else(|| ApiError::not_found("File not found"))?;
+    Ok((owner, key))
+}
+
+fn percent_decode(s: &str) -> Option<String> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = s.get(i + 1..i + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// GET /api/images/resize?path=&w=&h=&q=&fit=&v= (public).
+/// PNG/BMP sources resize for real (media::resize codec);
+/// jpeg/webp/gif/avif/heic have no decoder in the workspace =
+/// named conditional 501, never the original passed off as
+/// resized. Quality is a no-op for PNG output.
+pub async fn resize(
+    State(s): State<MediaState>,
+    ctx: Option<Extension<TenantContext>>,
+    headers: axum::http::HeaderMap,
+    Query(q): Query<ResizeQuery>,
+) -> Result<axum::response::Response, ApiError> {
+    use axum::http::{StatusCode, header};
+    use axum::response::IntoResponse;
+    let params = validate_resize_params(
         q.path.as_deref(),
         q.w.as_deref(),
         q.h.as_deref(),
@@ -803,13 +868,250 @@ pub async fn resize(Query(q): Query<ResizeQuery>) -> HandlerResult {
         q.v.as_deref(),
     )
     .map_err(|e| ApiError::bad(e.to_string()))?;
-    not_yet().await
-}
-pub async fn upload_from_url(Json(d): Json<UploadFromUrlDto>) -> HandlerResult {
-    if d.url.as_deref().is_none_or(|u| u.is_empty()) {
-        return Err(ApiError::bad("url is required"));
+    if params.width.is_some_and(|w| w > 8192) || params.height.is_some_and(|h| h > 8192) {
+        return Err(ApiError::bad("width/height must be at most 8192"));
     }
-    normalize_folder(d.folder.as_deref()).map_err(|e| ApiError::bad(e.to_string()))?;
-    let _ = (&d.filename, &d.alt);
-    not_yet().await
+    let ctx_tenant = ctx
+        .as_ref()
+        .and_then(|Extension(c)| c.tenant_id.parse().ok());
+    let (owner, key) = resize_key(&params.path, ctx_tenant)?;
+    let storage = s.storage.as_ref().ok_or_else(|| {
+        ApiError::not_impl("image resize needs the object-storage seam (MediaStorage get)")
+    })?;
+    let bytes = storage
+        .get(owner, &key)
+        .await
+        .map_err(|_| ApiError::not_found("File not found"))?;
+    let img = super::resize::decode_image(&bytes).map_err(|codec| {
+        ApiError::not_impl(format!(
+            "not yet ported (images/resize: {codec} — no image decoder crate in workspace)"
+        ))
+    })?;
+    let resized = super::resize::resize_image(&img, params.width, params.height, params.fit)
+        .map_err(ApiError::bad)?;
+    let png = super::resize::encode_png(&resized).map_err(|_| ApiError(HttpError::internal()))?;
+    let etag = {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(&png);
+        format!(
+            "\"{}\"",
+            digest
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        )
+    };
+    let if_none = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok());
+    if ecomate_domain::media::is_not_modified(if_none, &etag) {
+        return Ok((StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response());
+    }
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "image/png".to_string()),
+            (header::ETAG, etag),
+            (
+                header::CACHE_CONTROL,
+                if params.version.is_some() {
+                    "public, max-age=31536000, immutable".to_string()
+                } else {
+                    "public, max-age=86400".to_string()
+                },
+            ),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+        ],
+        png,
+    )
+        .into_response())
+}
+
+fn sniff_mime(data: &[u8]) -> Option<&'static str> {
+    if data.starts_with(b"\x89PNG") {
+        Some("image/png")
+    } else if data.starts_with(&[0xFF, 0xD8]) {
+        Some("image/jpeg")
+    } else if data.starts_with(b"GIF8") {
+        Some("image/gif")
+    } else if data.len() > 12 && &data[..4] == b"RIFF" && &data[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else if data.starts_with(b"BM") {
+        Some("image/bmp")
+    } else if data.len() > 12 && &data[4..8] == b"ftyp" {
+        Some("image/avif")
+    } else {
+        None
+    }
+}
+
+/// SSRF gate: http(s) only, host resolves only to public IPs.
+/// (DNS is re-resolved by reqwest — rebinding TOCTOU remains a
+/// named gap; IP-literal and resolved-private are refused.)
+async fn assert_public_url(url: &reqwest::Url) -> Result<(), ApiError> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(ApiError::bad("url must be http or https"));
+    }
+    let host = url
+        .host_str()
+        .ok_or_else(|| ApiError::bad("url is invalid"))?
+        .to_string();
+    if host.eq_ignore_ascii_case("localhost") {
+        return Err(ApiError::bad("url host is not allowed"));
+    }
+    let port = url.port_or_known_default().unwrap_or(443);
+    let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), port))
+        .await
+        .map_err(|_| ApiError::bad("url host could not be resolved"))?
+        .collect();
+    if addrs.is_empty()
+        || addrs
+            .iter()
+            .any(|a| ecomate_domain::tenancy::is_private_ip(&a.ip().to_string()))
+    {
+        return Err(ApiError::bad("url host is not allowed"));
+    }
+    Ok(())
+}
+
+/// POST /api/upload/from-url (wave 28): SSRF-guarded fetch
+/// (redirects re-validated per hop, 15MB cap), then the same
+/// ingest as multipart upload (magic-byte gate, dedup, storage
+/// put, Media row, derivatives seam).
+pub async fn upload_from_url(
+    State(s): State<MediaState>,
+    ctx: Option<Extension<TenantContext>>,
+    user: Option<Extension<crate::guard::AuthUser>>,
+    Json(d): Json<UploadFromUrlDto>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let raw_url = d
+        .url
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .ok_or_else(|| ApiError::bad("url is required"))?
+        .to_string();
+    let folder = normalize_folder(d.folder.as_deref()).map_err(|e| ApiError::bad(e.to_string()))?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| ApiError(HttpError::internal()))?;
+    let mut url: reqwest::Url = raw_url
+        .parse()
+        .map_err(|_| ApiError::bad("url is invalid"))?;
+    let (bytes, content_type) = {
+        let mut hops = 0;
+        loop {
+            assert_public_url(&url).await?;
+            let resp = client
+                .get(url.clone())
+                .header(reqwest::header::ACCEPT, "image/*,video/*")
+                .send()
+                .await
+                .map_err(|_| ApiError::bad("Could not fetch the file from the URL"))?;
+            if resp.status().is_redirection() {
+                hops += 1;
+                if hops > 3 {
+                    return Err(ApiError::bad("Too many redirects fetching the URL"));
+                }
+                let location = resp
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                    .ok_or_else(|| ApiError::bad("Could not fetch the file from the URL"))?
+                    .to_string();
+                url = url
+                    .join(&location)
+                    .map_err(|_| ApiError::bad("url is invalid"))?;
+                continue;
+            }
+            if !resp.status().is_success() {
+                return Err(ApiError::bad(format!(
+                    "Could not fetch the file from the URL (HTTP {})",
+                    resp.status().as_u16()
+                )));
+            }
+            let content_type = resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
+            let mut resp = resp;
+            let mut bytes: Vec<u8> = Vec::new();
+            while let Some(chunk) = resp
+                .chunk()
+                .await
+                .map_err(|_| ApiError::bad("Could not fetch the file from the URL"))?
+            {
+                if bytes.len() + chunk.len() > 15 * 1024 * 1024 {
+                    return Err(ApiError::bad("File too large (max 15MB)"));
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            break (bytes, content_type);
+        }
+    };
+    let mime = if content_type.starts_with("image/") || content_type.starts_with("video/") {
+        content_type
+    } else {
+        sniff_mime(&bytes)
+            .ok_or_else(|| ApiError::bad("Only images and videos are allowed"))?
+            .to_string()
+    };
+    let filename = d
+        .filename
+        .clone()
+        .filter(|f| !f.trim().is_empty())
+        .or_else(|| {
+            url.path_segments()
+                .and_then(|mut seg| seg.next_back())
+                .filter(|f| !f.is_empty())
+                .map(str::to_string)
+        });
+    let part = super::handlers_upload::Part {
+        name: "file".into(),
+        filename: filename.clone(),
+        mimetype: mime,
+        content: bytes,
+    };
+    let out = super::handlers_upload::ingest(
+        &s,
+        t,
+        &part,
+        &super::handlers_upload::IngestOpts {
+            filename,
+            alt: d.alt.clone(),
+            uploaded_by: user.map(|Extension(u)| u.user_id),
+            folder,
+        },
+    )
+    .await?;
+    // Record provenance (Node sourceUrl).
+    if let Some(id) = out["id"].as_str().map(str::to_string) {
+        let source = raw_url.clone();
+        let _ = with_tenant(&s.db, t, rw(), |conn| {
+            Box::pin(async move {
+                sqlx::query(
+                    r#"UPDATE "Media" SET "sourceUrl"=$3
+                       WHERE tenant_id=$1::uuid AND id=$2"#,
+                )
+                .bind(t)
+                .bind(&id)
+                .bind(&source)
+                .execute(&mut *conn)
+                .await
+                .map_err(repo::db_err)?;
+                Ok::<_, ApiError>(())
+            })
+        })
+        .await;
+    }
+    Ok(Json(out))
 }

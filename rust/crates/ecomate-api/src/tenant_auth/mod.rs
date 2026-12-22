@@ -1,5 +1,5 @@
 //! Node `auth` routes (wave13 sweep A: me/updateProfile/
-//! verifyEmail SQL legs; change-password central proxy 501).
+//! verifyEmail SQL legs; change-password central proxy).
 mod dto;
 mod handlers;
 mod repo;

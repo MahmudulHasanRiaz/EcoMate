@@ -175,6 +175,21 @@ impl ObjectStorage {
         }
     }
 
+    /// Get bytes (wave28 worker media/settlement bodies). Local
+    /// missing key = Err naming the key; S3 via SigV4 GET.
+    pub async fn get(&self, key: &str) -> Result<Vec<u8>, String> {
+        assert_safe_key(key)?;
+        match self {
+            Self::Local { .. } => {
+                let path = self.local_path(key)?;
+                tokio::fs::read(&path)
+                    .await
+                    .map_err(|e| format!("storage get failed for {key}: {e}"))
+            }
+            Self::S3 { .. } => self.s3_request("GET", key, Vec::new(), None, None).await,
+        }
+    }
+
     /// Delete; missing local key = success (Node ENOENT rule).
     pub async fn delete(&self, key: &str) -> Result<(), String> {
         assert_safe_key(key)?;

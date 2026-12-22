@@ -1,8 +1,9 @@
 //! Landing-content handlers (wave 9 lane C). Publish/restore/
 //! health shapes follow controller comments + constants;
 //! service file was rate-limited (429), provisional where noted.
-//! Cache purge stays honest 501 (external revalidate leg +
-//! SUPERADMIN gate preserved).
+//! Cache purge: SUPERADMIN gate, then the landing revalidate
+//! HTTP leg when LANDING_INTERNAL_URL is configured; otherwise a
+//! named conditional 501 (never a fake purge).
 
 use axum::Json;
 use axum::extract::{Extension, Path, Query, State};
@@ -320,8 +321,74 @@ pub async fn public_legal(
     Ok(Json(out))
 }
 
-/// SUPERADMIN gate, then honest 501 (landing revalidate leg).
-pub async fn cache_purge(ctx: Option<Extension<OperatorContext>>) -> HandlerResult {
+/// POST /api/landing-cache/purge (SUPERADMIN only).
+///
+/// Real revalidate leg when `LANDING_INTERNAL_URL` is configured
+/// (Node landing-cache.service.ts env contract): POST
+/// `{base}/api/revalidate` with the internal service token (and
+/// `x-revalidation-secret` when REVALIDATION_SECRET is set —
+/// secrets travel only in those headers to the landing service,
+/// never logged or returned). Optional body `{paths, tags}` is
+/// forwarded verbatim; absent body purges everything (`{}`).
+/// Unconfigured = named conditional 501 after the gate; upstream
+/// failure = 502 with the HTTP status, never a fake purge.
+pub async fn cache_purge(
+    ctx: Option<Extension<OperatorContext>>,
+    body: Option<Json<Value>>,
+) -> HandlerResult {
     require_roles(&ctx, &SUPERADMIN_ONLY)?;
-    Err(ApiError::not_ported("Landing cache purge"))
+    let base = std::env::var("LANDING_INTERNAL_URL")
+        .ok()
+        .map(|v| v.trim().trim_end_matches('/').to_string())
+        .filter(|v| v.starts_with("http://") || v.starts_with("https://"));
+    let Some(base) = base else {
+        return Err(ApiError(HttpError::new(
+            501,
+            "landing revalidate (LANDING_INTERNAL_URL) seam is not wired              in Rust (conditional 501; no partial write)",
+        )));
+    };
+    let payload = body
+        .map(|Json(v)| v)
+        .filter(|v| v.is_object())
+        .unwrap_or_else(|| json!({}));
+    let mut headers: Vec<(&str, String)> = Vec::new();
+    if let Some(secret) = crate::proxy::internal_secret() {
+        headers.push(("x-platform-service-token", secret));
+    }
+    if let Some(secret) = std::env::var("REVALIDATION_SECRET")
+        .ok()
+        .filter(|v| !v.is_empty())
+    {
+        headers.push(("x-revalidation-secret", secret));
+    }
+    let url = format!("{base}/api/revalidate");
+    let response = crate::proxy::forward(
+        "POST",
+        &url,
+        &headers,
+        Some(payload.to_string().into_bytes()),
+        std::time::Duration::from_millis(10_000),
+    )
+    .await
+    .map_err(|e| {
+        ApiError(HttpError::new(
+            502,
+            format!("Landing cache purge failed: {e}"),
+        ))
+    })?;
+    if !(200..300).contains(&response.status) {
+        return Err(ApiError(HttpError::new(
+            502,
+            format!(
+                "Landing cache purge failed: landing revalidate HTTP {}",
+                response.status
+            ),
+        )));
+    }
+    let upstream: Value = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
+    Ok(Json(json!({
+        "purged": true,
+        "status": response.status,
+        "upstream": upstream,
+    })))
 }

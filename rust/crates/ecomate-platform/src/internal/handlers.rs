@@ -13,9 +13,19 @@ use crate::error::{ApiError, HandlerResult};
 use crate::state::{PlatformState, token_matches};
 
 pub(super) fn guard(state: &PlatformState, headers: &HeaderMap) -> Result<(), ApiError> {
+    // Node clients send the internal secret as
+    // x-platform-service-token (registry, worker relays) or
+    // Authorization: Bearer (auth-service SMS relay contract);
+    // same secret, same timing-safe check either way.
     let provided = headers
         .get("x-platform-service-token")
-        .and_then(|v| v.to_str().ok());
+        .and_then(|v| v.to_str().ok())
+        .or_else(|| {
+            headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.strip_prefix("Bearer "))
+        });
     if token_matches(provided, &state.internal_token) {
         Ok(())
     } else {

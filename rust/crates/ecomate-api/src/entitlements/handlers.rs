@@ -20,6 +20,9 @@ use uuid::Uuid;
 #[derive(Clone)]
 pub struct EntitlementsState {
     pub db: Arc<DbPool>,
+    /// Media storage seam for internal-media content/rename/remove
+    /// (wave 28); None = named conditional 501 on those legs only.
+    pub storage: Option<Arc<dyn crate::media::MediaStorage>>,
 }
 fn ro() -> TxOptions {
     TxOptions {
@@ -269,93 +272,433 @@ fn require_media_tenant(q: &InternalMediaQuery) -> Result<Uuid, ApiError> {
         .parse()
         .map_err(|_| ApiError::bad("tenantId must be a UUID"))
 }
-fn media_not_yet(leg: &str) -> ApiError {
-    // MediaService operator legs + storage binary are not in lane
-    // evidence (media module itself is still 501); guard + tenant
-    // validation above are real, the leg is honest 501.
-    ApiError::not_implemented(format!(
-        "not yet ported (wave 10: internal media {leg} — MediaService operator/storage leg)"
-    ))
+fn rw() -> TxOptions {
+    TxOptions::default()
+}
+
+/// One media row + attachment count (media module shape).
+async fn internal_media_row(
+    s: &EntitlementsState,
+    t: Uuid,
+    id: &str,
+) -> Result<Option<Value>, ApiError> {
+    let id = id.to_string();
+    with_tenant(&s.db, t, ro(), |conn| {
+        Box::pin(async move {
+            let sql = format!(
+                r#"SELECT {} AS j,
+                     (SELECT COUNT(*)::int FROM "MediaAttachment" a
+                      WHERE a.tenant_id=$1::uuid AND a."mediaId"=m.id) AS n
+                   FROM "Media" m
+                   WHERE m.tenant_id=$1::uuid AND m.id=$2"#,
+                repo::MEDIA_JSON
+            );
+            let r: Option<(Value, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(t)
+                .bind(&id)
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(repo::db_err)?;
+            Ok::<_, ApiError>(r.map(|(mut j, n)| {
+                j["_count"] = json!({"attachments": n});
+                j
+            }))
+        })
+    })
+    .await
 }
 
 pub async fn internal_media_list(
+    State(s): State<EntitlementsState>,
     headers: HeaderMap,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Query(q): Query<InternalMediaQuery>,
 ) -> HandlerResult {
     assert_platform_token(&headers, Some(peer))?;
-    require_media_tenant(&q)?;
-    Err(media_not_yet("list"))
+    let t = require_media_tenant(&q)?;
+    let page = q
+        .page
+        .as_deref()
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(1)
+        .max(1);
+    let per = q
+        .per_page
+        .as_deref()
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(24)
+        .clamp(1, 100);
+    let search = q.q.as_deref().filter(|x| !x.is_empty()).map(|x| {
+        format!(
+            "%{}%",
+            x.replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_")
+        )
+    });
+    let type_prefix = match q.media_type.as_deref() {
+        Some(x @ ("image" | "video" | "audio")) => Some(format!("{x}/")),
+        _ => None,
+    };
+    let folder = q.folder.clone().filter(|f| !f.is_empty());
+    let category = q
+        .category
+        .clone()
+        .filter(|c| matches!(c.as_str(), "products" | "branding" | "inbox"));
+    let general = q.category.as_deref() == Some("general");
+    let out = with_tenant(&s.db, t, ro(), |conn| {
+        Box::pin(async move {
+            let sql = format!(
+                r#"SELECT {} AS j, count(*) OVER() AS total
+                   FROM "Media" m WHERE m.tenant_id=$1::uuid
+                     AND ($2::text IS NULL OR m.filename ILIKE $2 ESCAPE '\')
+                     AND ($3::text IS NULL OR starts_with(m."mimeType",$3))
+                     AND ($4::text IS NULL OR m.folder=$4
+                          OR starts_with(m.folder,$4 || '/'))
+                     AND ($5::text IS NULL OR m.folder=$5
+                          OR starts_with(m.folder,$5 || '/'))
+                     AND (NOT $6 OR NOT (m.folder IN ('products','branding','inbox')
+                          OR starts_with(m.folder,'products/')
+                          OR starts_with(m.folder,'branding/')
+                          OR starts_with(m.folder,'inbox/')))
+                   ORDER BY m."createdAt" DESC, m.id DESC
+                   LIMIT $7 OFFSET $8"#,
+                repo::MEDIA_JSON
+            );
+            let rows: Vec<(Value, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(t)
+                .bind(&search)
+                .bind(&type_prefix)
+                .bind(&folder)
+                .bind(&category)
+                .bind(general)
+                .bind(per)
+                .bind((page - 1) * per)
+                .fetch_all(&mut *conn)
+                .await
+                .map_err(repo::db_err)?;
+            let total = rows.first().map(|r| r.1).unwrap_or(0);
+            Ok::<_, ApiError>(json!({
+                "data": rows.into_iter().map(|r| r.0).collect::<Vec<_>>(),
+                "meta": {"total": total, "page": page, "perPage": per,
+                         "totalPages": (total + per - 1) / per},
+            }))
+        })
+    })
+    .await?;
+    Ok(Json(out))
 }
+
 pub async fn internal_media_folders(
+    State(s): State<EntitlementsState>,
     headers: HeaderMap,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Query(q): Query<InternalMediaQuery>,
 ) -> HandlerResult {
     assert_platform_token(&headers, Some(peer))?;
-    require_media_tenant(&q)?;
-    Err(media_not_yet("folders"))
+    let t = require_media_tenant(&q)?;
+    let (paths, counts): (Vec<String>, Vec<(String, i64)>) = with_tenant(&s.db, t, ro(), |conn| {
+        Box::pin(async move {
+            let p: Vec<(String,)> =
+                sqlx::query_as(r#"SELECT path FROM "MediaFolder" WHERE tenant_id=$1::uuid"#)
+                    .bind(t)
+                    .fetch_all(&mut *conn)
+                    .await
+                    .map_err(repo::db_err)?;
+            let c: Vec<(String, i64)> = sqlx::query_as(
+                r#"SELECT folder, COUNT(*)::bigint FROM "Media"
+                       WHERE tenant_id=$1::uuid GROUP BY folder"#,
+            )
+            .bind(t)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            Ok::<_, ApiError>((p.into_iter().map(|x| x.0).collect(), c))
+        })
+    })
+    .await?;
+    let builtin = ["products", "branding", "inbox"];
+    let mut all: std::collections::BTreeSet<String> =
+        builtin.iter().map(|x| x.to_string()).collect();
+    all.extend(paths);
+    all.extend(counts.iter().map(|c| c.0.clone()));
+    let ancestors: Vec<String> = all
+        .iter()
+        .flat_map(|p| {
+            let parts: Vec<&str> = p.split('/').collect();
+            (1..parts.len())
+                .map(|i| parts[..i].join("/"))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    all.extend(ancestors);
+    all.remove("");
+    let folders: Vec<Value> = all
+        .iter()
+        .map(|path| {
+            let parts: Vec<&str> = path.split('/').collect();
+            let (mut direct, mut total) = (0i64, 0i64);
+            for (folder, count) in &counts {
+                if folder == path {
+                    direct += count;
+                    total += count;
+                } else if folder.starts_with(&format!("{path}/")) {
+                    total += count;
+                }
+            }
+            json!({"path": path, "name": parts[parts.len() - 1],
+                "parent": if parts.len() > 1 { parts[..parts.len() - 1].join("/") } else { String::new() },
+                "depth": parts.len(),
+                "builtin": parts.len() == 1 && builtin.contains(&path.as_str()),
+                "fileCount": direct, "totalCount": total})
+        })
+        .collect();
+    let root = counts
+        .iter()
+        .find(|c| c.0.is_empty())
+        .map(|c| c.1)
+        .unwrap_or(0);
+    Ok(Json(json!({"folders": folders, "rootFileCount": root})))
 }
+
 pub async fn internal_media_detail(
+    State(s): State<EntitlementsState>,
     headers: HeaderMap,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    Path(_id): Path<String>,
+    Path(id): Path<String>,
     Query(q): Query<InternalMediaQuery>,
 ) -> HandlerResult {
     assert_platform_token(&headers, Some(peer))?;
-    require_media_tenant(&q)?;
-    Err(media_not_yet("detail"))
+    let t = require_media_tenant(&q)?;
+    let row = internal_media_row(&s, t, &id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Media not found"))?;
+    Ok(Json(row))
 }
+
 pub async fn internal_media_content(
+    State(s): State<EntitlementsState>,
     headers: HeaderMap,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    Path(_id): Path<String>,
+    Path(id): Path<String>,
     Query(q): Query<InternalMediaQuery>,
-) -> HandlerResult {
+) -> Result<axum::response::Response, ApiError> {
+    use axum::http::header;
+    use axum::response::IntoResponse;
     assert_platform_token(&headers, Some(peer))?;
-    require_media_tenant(&q)?;
-    Err(media_not_yet("content"))
+    let t = require_media_tenant(&q)?;
+    let media = internal_media_row(&s, t, &id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Media not found"))?;
+    let key = media["filename"].as_str().unwrap_or_default().to_string();
+    let storage = s.storage.as_ref().ok_or_else(|| {
+        ApiError::not_implemented(
+            "not yet ported (internal media content: media storage seam not wired)",
+        )
+    })?;
+    let bytes = storage
+        .get(t, &key)
+        .await
+        .map_err(|_| ApiError::not_found("Media not found"))?;
+    let mime = media["mimeType"]
+        .as_str()
+        .unwrap_or("application/octet-stream")
+        .to_string();
+    let leaf = key.rsplit('/').next().unwrap_or("file").replace('"', "");
+    Ok((
+        axum::http::StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, mime),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("inline; filename=\"{leaf}\""),
+            ),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+            (header::CACHE_CONTROL, "private, max-age=900".to_string()),
+        ],
+        bytes,
+    )
+        .into_response())
 }
+
 pub async fn internal_media_move(
+    State(s): State<EntitlementsState>,
     headers: HeaderMap,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    Path(_id): Path<String>,
+    Path(id): Path<String>,
     Query(q): Query<InternalMediaQuery>,
     Json(d): Json<MediaMove>,
 ) -> HandlerResult {
     assert_platform_token(&headers, Some(peer))?;
-    require_media_tenant(&q)?;
+    let t = require_media_tenant(&q)?;
     if d.folder.as_deref().is_none_or(|f| f.chars().count() > 200) {
         return Err(ApiError::bad("folder must be a string"));
     }
-    Err(media_not_yet("move"))
+    let folder = ecomate_domain::media::normalize_folder(d.folder.as_deref())
+        .map_err(|e| ApiError::bad(e.to_string()))?;
+    let row: Option<(Value,)> = with_tenant(&s.db, t, rw(), |conn| {
+        Box::pin(async move {
+            let sql = format!(
+                r#"UPDATE "Media" m SET folder=$3,"updatedAt"=now()
+                   WHERE m.tenant_id=$1::uuid AND m.id=$2
+                   RETURNING {} AS j"#,
+                repo::MEDIA_JSON
+            );
+            let r: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(t)
+                .bind(&id)
+                .bind(&folder)
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(repo::db_err)?;
+            Ok::<_, ApiError>(r)
+        })
+    })
+    .await?;
+    Ok(Json(
+        row.map(|r| r.0)
+            .ok_or_else(|| ApiError::not_found("Media not found"))?,
+    ))
 }
+
 pub async fn internal_media_rename(
+    State(s): State<EntitlementsState>,
     headers: HeaderMap,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    Path(_id): Path<String>,
+    Path(id): Path<String>,
     Query(q): Query<InternalMediaQuery>,
     Json(d): Json<MediaRename>,
 ) -> HandlerResult {
     assert_platform_token(&headers, Some(peer))?;
-    require_media_tenant(&q)?;
+    let t = require_media_tenant(&q)?;
     if d.filename
         .as_deref()
         .is_none_or(|f| f.is_empty() || f.chars().count() > 255)
     {
         return Err(ApiError::bad("filename must be a string"));
     }
-    Err(media_not_yet("rename"))
+    let media = internal_media_row(&s, t, &id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Media not found"))?;
+    if media["_count"]["attachments"].as_u64().unwrap_or(0) > 0 {
+        return Err(ApiError::conflict(
+            "Media is attached — detach it before renaming, or change its display label instead",
+        ));
+    }
+    let old_key = media["filename"].as_str().unwrap_or_default().to_string();
+    let old_base = old_key.rsplit('/').next().unwrap_or("").to_string();
+    let ext = old_base
+        .rfind('.')
+        .map(|i| old_base[i..].to_string())
+        .unwrap_or_default();
+    let name = d.filename.unwrap_or_default().trim().to_string();
+    if name.contains('/') || name.contains('\\') {
+        return Err(ApiError::bad("A file name cannot contain a path"));
+    }
+    if !ext.is_empty() && !name.to_lowercase().ends_with(&ext.to_lowercase()) {
+        return Err(ApiError::bad(format!(
+            "File name must keep its \"{ext}\" extension"
+        )));
+    }
+    let clean: String = name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || "_. -".contains(*c))
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(100)
+        .collect();
+    if clean.is_empty() || clean == old_base {
+        return Err(ApiError::bad("Enter a different file name"));
+    }
+    let prefix = old_key
+        .rfind('/')
+        .map(|i| old_key[..=i].to_string())
+        .unwrap_or_default();
+    let storage = s.storage.as_ref().ok_or_else(|| {
+        ApiError::not_implemented(
+            "not yet ported (internal media rename: media storage seam not wired)",
+        )
+    })?;
+    let new_key = storage
+        .rename(t, &old_key, &format!("{prefix}{clean}"))
+        .await
+        .map_err(ApiError::bad)?;
+    let old_url = media["url"].as_str().unwrap_or_default().to_string();
+    let new_url = if old_url.contains("/api/files?") {
+        format!("/api/files?key={}", new_key.replace('/', "%2F"))
+    } else if old_url.contains(&old_key) {
+        old_url.replace(&old_key, &new_key)
+    } else {
+        return Err(ApiError::bad("Could not rename this file"));
+    };
+    let row: Option<(Value,)> = with_tenant(&s.db, t, rw(), |conn| {
+        Box::pin(async move {
+            let sql = format!(
+                r#"UPDATE "Media" m SET filename=$3,url=$4,"updatedAt"=now()
+                   WHERE m.tenant_id=$1::uuid AND m.id=$2
+                   RETURNING {} AS j"#,
+                repo::MEDIA_JSON
+            );
+            let r: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(t)
+                .bind(&id)
+                .bind(&new_key)
+                .bind(&new_url)
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(repo::db_err)?;
+            Ok::<_, ApiError>(r)
+        })
+    })
+    .await?;
+    Ok(Json(
+        row.map(|r| r.0)
+            .ok_or_else(|| ApiError::not_found("Media not found"))?,
+    ))
 }
+
 pub async fn internal_media_remove(
+    State(s): State<EntitlementsState>,
     headers: HeaderMap,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    Path(_id): Path<String>,
+    Path(id): Path<String>,
     Query(q): Query<InternalMediaQuery>,
 ) -> HandlerResult {
     assert_platform_token(&headers, Some(peer))?;
-    require_media_tenant(&q)?;
-    Err(media_not_yet("remove"))
+    let t = require_media_tenant(&q)?;
+    let media = internal_media_row(&s, t, &id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Media not found"))?;
+    let n = media["_count"]["attachments"].as_u64().unwrap_or(0);
+    let force = matches!(q.force.as_deref(), Some("true" | "1"));
+    if !force && n > 0 {
+        return Err(ApiError::conflict(format!(
+            "Media is attached to {n} item(s). Detach first or pass ?force=true."
+        )));
+    }
+    let key = media["filename"].as_str().unwrap_or_default().to_string();
+    let storage = s.storage.as_ref().ok_or_else(|| {
+        ApiError::not_implemented(
+            "not yet ported (internal media remove: media storage seam not wired)",
+        )
+    })?;
+    if let Err(e) = storage.delete(t, &key).await {
+        tracing::warn!(error = %e, "storage delete failed (Node logs and continues)");
+    }
+    with_tenant(&s.db, t, rw(), |conn| {
+        Box::pin(async move {
+            sqlx::query(r#"DELETE FROM "Media" WHERE tenant_id=$1::uuid AND id=$2"#)
+                .bind(t)
+                .bind(&id)
+                .execute(&mut *conn)
+                .await
+                .map_err(repo::db_err)?;
+            Ok::<_, ApiError>(())
+        })
+    })
+    .await?;
+    Ok(Json(json!({"message": "Media deleted"})))
 }
 
 pub async fn swu_ingest(

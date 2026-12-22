@@ -1,6 +1,5 @@
-//! User DTOs (Node users/dto/*.ts) + error. Write DTOs are not
-//! extracted yet: those routes are honest 501 auth-provisioning
-//! legs (see handlers), so no fake validation either.
+//! User DTOs (Node users/dto/*.ts) + error. Write bodies are
+//! validated in handlers (wave 28 central-auth saga legs).
 use axum::{
     Json,
     http::StatusCode,
@@ -24,11 +23,14 @@ impl ApiError {
     pub fn not_found(m: impl Into<String>) -> Self {
         Self(HttpError::not_found(m.into()))
     }
+    pub fn conflict(m: impl Into<String>) -> Self {
+        Self(HttpError::conflict(m))
+    }
     /// Honest 501 naming the external leg not yet ported.
-    pub fn not_implemented(leg: &str) -> Self {
+    pub fn not_implemented(leg: impl Into<String>) -> Self {
         Self(HttpError::new(
             501,
-            format!("Not implemented yet in Rust port: {leg}"),
+            format!("Not implemented yet in Rust port: {}", leg.into()),
         ))
     }
 }

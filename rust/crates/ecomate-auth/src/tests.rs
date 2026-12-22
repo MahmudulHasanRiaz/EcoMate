@@ -182,6 +182,22 @@ fn phone_validator_and_config_fail_closed() {
     let cfg = AuthConfig::from_env_map(&env).unwrap();
     assert_eq!(cfg.lockout_max_attempts, 4);
     assert_eq!(cfg.secret_versions.len(), 2);
+    // Mail/SMS default to the real platform relay, never log-only.
+    assert!(!cfg.mail_log_only && !cfg.sms_log_only);
+    // PLATFORM_API_URL is the relay-base fallback name.
+    env.insert("PLATFORM_API_URL".into(), "http://saas:4100/api/".into());
+    let cfg = AuthConfig::from_env_map(&env).unwrap();
+    assert_eq!(cfg.platform_api_url, "http://saas:4100/api");
+    // Log-only only on explicit opt-in (existing MODE names or
+    // the LOG_ONLY=1 spelling).
+    env.insert("AUTH_MAIL_MODE".into(), "log".into());
+    env.insert("AUTH_SMS_LOG_ONLY".into(), "1".into());
+    let cfg = AuthConfig::from_env_map(&env).unwrap();
+    assert!(cfg.mail_log_only && cfg.sms_log_only);
+    env.insert("AUTH_MAIL_MODE".into(), "relay".into());
+    env.insert("AUTH_SMS_LOG_ONLY".into(), "0".into());
+    let cfg = AuthConfig::from_env_map(&env).unwrap();
+    assert!(!cfg.mail_log_only && !cfg.sms_log_only);
 }
 
 #[test]

@@ -77,6 +77,8 @@ aes-gcm = { version = "=0.11.1", features = ["alloc"] }
 rsa = { version = "=0.10.0", features = ["pkcs1v15"] }
 flate2 = "=1.1.11"
 async-trait = "=0.1.92"
+# Wave28 media derivatives (worker): resize/encode only.
+image = { version = "=0.25.8", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -1,16 +1,20 @@
-//! pricing module (46 routes). Wave 8 lane C ported 17:
-//! add-ons list/attached/listAttached, overrides list, blocking
-//! get, purchases list, rate-cards latest/effective/history/
-//! publish/activate-due, commercial-config effective/by-version/
-//! history/frozen/cancel/reject. Rest honest 501 (cascade,
-//! basket, margin, attach family, override writes). Margin
+//! pricing module (46 routes). Wave 28 lane 2 implemented the
+//! remaining 29 mounts (add-on writes/attach family, preview,
+//! basket, commercial propose/approve/activate/preview, margin,
+//! rate-card create, override/blocking writes, purchases);
+//! basket fetch/remind are named conditional 501s after
+//! validation/SQL (external fetch / mail seams). Margin
 //! what-if/floor-check gates are READ_ROLES in Node (fixed).
 
 // Pure rules golden-tested; SQL legs consume them next slice.
 #[allow(dead_code)]
 pub(crate) mod dto;
 mod handlers;
+mod handlers_write;
 mod repo;
+mod repo_commercial;
+mod repo_margin;
+mod repo_write;
 
 use axum::Router;
 use axum::routing::{delete, get, patch, post};
@@ -22,34 +26,49 @@ pub fn router(state: PlatformState) -> Router {
     Router::new()
         .route(
             "/api/add-ons",
-            get(handlers::list_add_ons).post(handlers::write_np),
+            get(handlers::list_add_ons).post(handlers_write::create_add_on),
         )
-        .route("/api/add-ons/{id}", patch(handlers::write_np))
-        .route("/api/add-ons/{id}/archive", post(handlers::write_np))
+        .route("/api/add-ons/{id}", patch(handlers_write::update_add_on))
+        .route(
+            "/api/add-ons/{id}/archive",
+            post(handlers_write::archive_add_on),
+        )
         .route(
             "/api/add-ons/{id}/attached-tenants",
             get(handlers::attached_tenants),
         )
-        .route("/api/add-ons/from-feature", post(handlers::write_np))
+        .route(
+            "/api/add-ons/from-feature",
+            post(handlers_write::add_on_from_feature),
+        )
         .route(
             "/api/plans/{id}/versions/{versionId}/pricing-preview",
-            get(handlers::read_np),
+            get(handlers_write::pricing_preview),
         )
-        .route("/api/pricing/basket", get(handlers::read_np))
-        .route("/api/pricing/basket/fetch", post(handlers::super_np))
-        .route("/api/pricing/basket/record", post(handlers::super_np))
-        .route("/api/pricing/basket/remind", post(handlers::super_np))
+        .route("/api/pricing/basket", get(handlers_write::get_basket))
+        .route(
+            "/api/pricing/basket/fetch",
+            post(handlers_write::fetch_basket),
+        )
+        .route(
+            "/api/pricing/basket/record",
+            post(handlers_write::record_basket),
+        )
+        .route(
+            "/api/pricing/basket/remind",
+            post(handlers_write::remind_basket),
+        )
         .route(
             "/api/pricing/commercial-config",
-            get(handlers::commercial_history).post(handlers::super_np),
+            get(handlers::commercial_history).post(handlers_write::propose_config),
         )
         .route(
             "/api/pricing/commercial-config/{id}/activate",
-            post(handlers::super_np),
+            post(handlers_write::activate_config),
         )
         .route(
             "/api/pricing/commercial-config/{id}/approve",
-            post(handlers::super_np),
+            post(handlers_write::approve_config),
         )
         .route(
             "/api/pricing/commercial-config/{id}/cancel",
@@ -57,7 +76,7 @@ pub fn router(state: PlatformState) -> Router {
         )
         .route(
             "/api/pricing/commercial-config/{id}/preview",
-            post(handlers::super_np),
+            post(handlers_write::preview_config),
         )
         .route(
             "/api/pricing/commercial-config/{id}/reject",
@@ -75,14 +94,29 @@ pub fn router(state: PlatformState) -> Router {
             "/api/pricing/commercial-config/frozen/plan-versions",
             get(handlers::commercial_frozen),
         )
-        .route("/api/pricing/margin/dashboard", get(handlers::read_np))
-        .route("/api/pricing/margin/export", get(handlers::read_np))
-        .route("/api/pricing/margin/floor-check", post(handlers::read_np))
-        .route("/api/pricing/margin/tenants/{id}", get(handlers::read_np))
-        .route("/api/pricing/margin/what-if", post(handlers::read_np))
+        .route(
+            "/api/pricing/margin/dashboard",
+            get(handlers_write::margin_dashboard),
+        )
+        .route(
+            "/api/pricing/margin/export",
+            get(handlers_write::margin_export),
+        )
+        .route(
+            "/api/pricing/margin/floor-check",
+            post(handlers_write::margin_floor_check),
+        )
+        .route(
+            "/api/pricing/margin/tenants/{id}",
+            get(handlers_write::margin_tenant),
+        )
+        .route(
+            "/api/pricing/margin/what-if",
+            post(handlers_write::margin_what_if),
+        )
         .route(
             "/api/pricing/rate-cards",
-            get(handlers::rate_card_history).post(handlers::super_np),
+            get(handlers::rate_card_history).post(handlers_write::create_rate_card),
         )
         .route(
             "/api/pricing/rate-cards/{id}/publish",
@@ -103,41 +137,41 @@ pub fn router(state: PlatformState) -> Router {
         .route("/api/tenants/{id}/add-ons", get(handlers::list_attached))
         .route(
             "/api/tenants/{id}/add-ons/{addOnId}",
-            delete(handlers::write_np),
+            delete(handlers_write::detach_add_on),
         )
         .route(
             "/api/tenants/{id}/add-ons/{addOnId}/attach",
-            post(handlers::write_np),
+            post(handlers_write::attach_add_on),
         )
         .route(
             "/api/tenants/{id}/add-ons/{addOnId}/confirm",
-            post(handlers::write_np),
+            post(handlers_write::confirm_add_on),
         )
         .route(
             "/api/tenants/{id}/add-ons/{addOnId}/pricing",
-            patch(handlers::write_np),
+            patch(handlers_write::patch_attached_pricing),
         )
         .route(
             "/api/tenants/{id}/blocking-override",
-            delete(handlers::write_np)
+            delete(handlers_write::delete_blocking_override)
                 .get(handlers::get_blocking_override)
-                .put(handlers::write_np),
+                .put(handlers_write::put_blocking_override),
         )
         .route(
             "/api/tenants/{id}/pricing-overrides",
-            get(handlers::list_overrides).post(handlers::write_np),
+            get(handlers::list_overrides).post(handlers_write::put_pricing_override),
         )
         .route(
             "/api/tenants/{id}/pricing-overrides/{key}",
-            delete(handlers::write_np),
+            delete(handlers_write::delete_pricing_override),
         )
         .route(
             "/api/tenants/{id}/purchases",
-            get(handlers::list_purchases).post(handlers::write_np),
+            get(handlers::list_purchases).post(handlers_write::create_purchase),
         )
         .route(
             "/api/tenants/{id}/purchases/{purchaseId}/cancel",
-            post(handlers::write_np),
+            post(handlers_write::cancel_purchase),
         )
         .with_state(state)
 }

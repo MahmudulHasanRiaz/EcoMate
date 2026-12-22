@@ -173,3 +173,28 @@ alerting still open.
   per-store serialization + circuit breaker + attempt/issue
   retry ladder not ported; SyncRunItem/SyncRun column shapes
   from Node service, verify DDL at golden. Parity tick 0.
+
+## Wave 28 lane A — processor bodies (2026-12-23)
+
+Bodies wired default-on in WORKER_MODE=worker (WORKER_RUST_*=off
+opts out): inbox-send (Meta/WA/IG Graph send, TikTok named
+Unrecoverable), tracking (outbox claim, Meta CAPI/GA4/TikTok,
+SENT/PENDING-reschedule/DEAD settle, audit rows; google_ads
+skipped named), media (image crate small/large WebP + blur,
+recover sweep; AVIF named gap), marketing (api wave-26 sync
+engine ported; sweep via platform pool), courier-settlement-
+import (api commit pipeline ported; URL or ObjectStorage key
+bytes; already-imported = success; IMPORTING claim release),
+security-events (insert, dedup ON CONFLICT DO NOTHING),
+security-aggregate (48h hourly + 30d daily rebuild per tenant),
+metering (storage gauge per ACTIVE tenant, yesterday Dhaka),
+backup (reconcile orphan recovery real; archive pipeline legs
+Unrecoverable named — layout not in evidence, never fake),
+tenant-backup (row verify + named Unrecoverable).
+Store: provider adapter (Woo/Shopify push, Woo stock, Shopify
+stock + delete named Err), creds from latest StoreCredential,
+externalId mapping join+persist; claim split product+stock
+only — other 6 store queues unclaimed (no retry-burn).
+Schedulers register repeatables only for claimed queues.
+Relay base normalized to /api prefix (platform routes).
+Sweep queues need PLATFORM_DATABASE_URL for tenant enumeration.

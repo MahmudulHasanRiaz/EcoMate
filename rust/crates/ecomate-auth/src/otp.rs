@@ -90,13 +90,15 @@ pub async fn send_email_otp(state: &AuthState, email: &str, kind: &str) -> AuthR
         return Err(AuthError::bad_request("USER_NOT_FOUND", "User not found"));
     }
     let code = store_email_otp(state, kind, &key).await?;
+    // BA emailOTP type -> platform auth-mail kind contract.
+    let mail_kind = match kind {
+        "sign-in" => "otp-sign-in",
+        "forget-password" => "otp-forget-password",
+        _ => "otp-email-verification",
+    };
     state
         .mailer
-        .send(
-            &key,
-            "Your EcoMate verification code",
-            &format!("Your code is {code}"),
-        )
+        .send_auth_mail(&key, mail_kind, Some(&code), None)
         .await
         .map_err(|_| AuthError::internal())?;
     Ok(())
@@ -152,19 +154,47 @@ pub async fn sign_in_email_otp(
 }
 
 /// POST /phone-number/send-otp. Silent not-sent on any gate failure
-/// (anti-enumeration / SMS-burn); always success shape.
-pub async fn send_phone_otp(state: &AuthState, phone: &str) -> AuthResult<()> {
+/// (anti-enumeration / SMS-burn); always success shape. Gates in
+/// Node sms-sender order: tenant resolve (request host via the
+/// tenant registry) -> user exists by exact +880 number -> member
+/// of that tenant org; only then is the tenant's SaaS SMS balance
+/// spent via the platform relay.
+pub async fn send_phone_otp(state: &AuthState, phone: &str, host: Option<&str>) -> AuthResult<()> {
     if !valid_bd_phone(phone) {
         return Err(AuthError::bad_request(
             "INVALID_PHONE_NUMBER",
             "Invalid phone number",
         ));
     }
+    let tenant_id = match host {
+        Some(host) => state.registry.tenant_id_for_host(host).await,
+        None => None,
+    };
+    let Some(tenant_id) = tenant_id else {
+        tracing::info!(
+            phone = %mask_phone(phone),
+            reason = "tenant_unresolved",
+            "auth.sms.not_sent"
+        );
+        return Ok(());
+    };
     let user = repo::user_by_phone(&state.pool, phone).await?;
-    let Some(_user) = user else {
+    let Some(user) = user else {
         tracing::info!(phone = %mask_phone(phone), "auth.sms.not_sent");
         return Ok(());
     };
+    let member = repo::membership_role(&state.pool, &tenant_id, &user.id)
+        .await
+        .ok()
+        .flatten();
+    if member.is_none() {
+        tracing::info!(
+            phone = %mask_phone(phone),
+            reason = "not_tenant_member",
+            "auth.sms.not_sent"
+        );
+        return Ok(());
+    }
     let code = generate_otp(6);
     let now = OffsetDateTime::now_utc();
     repo::replace_verification(
@@ -175,7 +205,7 @@ pub async fn send_phone_otp(state: &AuthState, phone: &str) -> AuthResult<()> {
         now,
     )
     .await?;
-    let _ = state.sms.send_otp(phone, &code).await;
+    let _ = state.sms.send_otp(&tenant_id, phone, &code).await;
     Ok(())
 }
 
@@ -263,7 +293,7 @@ pub async fn request_password_reset(state: &AuthState, email: &str) -> AuthResul
         );
         let _ = state
             .mailer
-            .send(&key, "Reset your EcoMate password", &url)
+            .send_auth_mail(&key, "reset", None, Some(&url))
             .await;
     }
     Ok(())

@@ -2,7 +2,7 @@
 //! for purchases.rs/purchases_grn.rs here; coordinator wires the
 //! three mods + WarehousesState{db}. Money DECIMAL exact as Prisma
 //! JSON string (normalised), TIMESTAMP(3) wall-UTC, tenant_id=$1::uuid.
-//! Payment journal leg absent from evidence -> 501 when account resolves.
+//! Payment journal leg posts in-tx when an account resolves (wave 28).
 use super::WarehousesState;
 use crate::tenant_middleware::TenantContext;
 use axum::Json;
@@ -34,12 +34,6 @@ impl ApiError {
     }
     pub fn conflict(m: impl Into<String>) -> Self {
         Self(HttpError::conflict(m))
-    }
-    pub fn not_ported(what: &str) -> Self {
-        Self(HttpError::new(
-            501,
-            format!("{what} not yet ported to Rust (wave21 warehouses)"),
-        ))
     }
 }
 impl IntoResponse for ApiError {
@@ -425,7 +419,7 @@ pub fn exact_decimal(v: Option<&Value>) -> Option<Decimal> {
 }
 
 /// POST supplier payment: amount/balance, gateway/account, PINV seq,
-/// totalPaid/balance, one tx; journal 501 if account resolves; row FOR UPDATE.
+/// totalPaid/balance + journal leg, one tx; row FOR UPDATE.
 pub async fn create_supplier_payment(
     State(s): State<WarehousesState>,
     ctx: Option<Extension<TenantContext>>,
@@ -441,10 +435,10 @@ pub async fn create_supplier_payment(
         payment_json(&invoices_agg())
     );
     let out = with_tenant(&s.db, t, TxOptions::default(), |conn| Box::pin(async move {
-        let bal: Option<(String,)> = sqlx::query_as(
-            r#"SELECT balance::text FROM "Supplier" WHERE tenant_id=$1::uuid AND id=$2 LIMIT 1 FOR UPDATE"#)
+        let bal: Option<(String, String)> = sqlx::query_as(
+            r#"SELECT balance::text,name FROM "Supplier" WHERE tenant_id=$1::uuid AND id=$2 LIMIT 1 FOR UPDATE"#)
             .bind(t).bind(&id).fetch_optional(&mut *conn).await.map_err(db_err)?;
-        let Some((balance,)) = bal else {
+        let Some((balance, supplier_name)) = bal else {
             return Err(ApiError::not_found(format!("Supplier with ID {id} not found")));
         };
         let Some(amount) = amount else {
@@ -458,10 +452,6 @@ pub async fn create_supplier_payment(
                 amount.normalize(), balance_dec.normalize())));
         }
         let account_id = resolve_account(conn, t, &d).await?;
-        if account_id.is_some() {
-            return Err(ApiError::not_ported(
-                "supplier payment journal leg (PaymentJournalService.tryPostSupplierPayment)"));
-        }
         let now = time::OffsetDateTime::now_utc() + time::Duration::hours(6); // Dhaka date
         let prefix = format!("PINV-{:02}{:02}{:02}-", now.year() % 100, now.month() as u8, now.day());
         let last: Option<(String,)> = sqlx::query_as(
@@ -486,6 +476,13 @@ pub async fn create_supplier_payment(
            balance=balance-$3::numeric WHERE tenant_id=$1::uuid AND id=$2"#)
             .bind(t).bind(&id).bind(amount.normalize().to_string())
             .execute(&mut *conn).await.map_err(db_err)?;
+        if let Some(account_id) = &account_id {
+            post_supplier_journal(
+                conn, t, &payment_id, account_id, amount, &supplier_name,
+                fstr(&d, "paymentMethod").flatten().as_deref(),
+                fstr(&d, "paidAt").flatten().as_deref(),
+            ).await?;
+        }
         let r: (Value,) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(t).bind(&payment_id).fetch_one(&mut *conn).await.map_err(db_err)?;
         Ok::<_, ApiError>(r.0)
@@ -592,4 +589,292 @@ pub async fn get_supplier_payment(
     })
     .await?;
     Ok(Json(out))
+}
+
+// ---- Supplier payment journal (Node PaymentJournalService.
+// tryPostSupplierPayment; accounting repo_wave24 pattern) ----
+
+async fn journal_enabled(conn: &mut PgConnection, t: Uuid) -> Result<bool, ApiError> {
+    let v: Option<String> = sqlx::query_scalar(
+        r#"SELECT value FROM "SystemSetting"
+           WHERE tenant_id=$1::uuid AND key='accounting_enabled' LIMIT 1"#,
+    )
+    .bind(t)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    Ok(v.as_deref() == Some("true"))
+}
+
+async fn ensure_payable_account(conn: &mut PgConnection, t: Uuid) -> Result<String, ApiError> {
+    sqlx::query(
+        r#"INSERT INTO "Account" (tenant_id,id,code,name,type,"isGroup","isSystem",
+             "createdAt","updatedAt")
+           VALUES ($1::uuid,gen_random_uuid(),'supplier-payable','Supplier Payable',
+             'liability'::"AccountType",false,true,
+             (now() AT TIME ZONE 'UTC'),(now() AT TIME ZONE 'UTC'))
+           ON CONFLICT (tenant_id,code) DO NOTHING"#,
+    )
+    .bind(t)
+    .execute(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    sqlx::query_scalar(
+        r#"SELECT id FROM "Account" WHERE tenant_id=$1::uuid AND code='supplier-payable' LIMIT 1"#,
+    )
+    .bind(t)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(db_err)
+}
+
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+async fn find_period(
+    conn: &mut PgConnection,
+    t: Uuid,
+    date: &str,
+) -> Result<Option<(String, String, bool)>, ApiError> {
+    sqlx::query_as::<_, (String, String, bool)>(
+        r#"SELECT id,name,"isClosed" FROM "FinancialPeriod"
+           WHERE tenant_id=$1::uuid AND "startDate"<=$2::timestamp
+             AND "endDate">=$2::timestamp
+           ORDER BY "startDate" DESC LIMIT 1"#,
+    )
+    .bind(t)
+    .bind(date)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_err)
+}
+
+/// ensurePeriodTx: covering period, else lazy month create.
+async fn ensure_period(
+    conn: &mut PgConnection,
+    t: Uuid,
+    date: &str,
+) -> Result<Option<(String, String, bool)>, ApiError> {
+    if let Some(p) = find_period(conn, t, date).await? {
+        return Ok(Some(p));
+    }
+    let (y, m) = (
+        date.get(0..4)
+            .and_then(|v| v.parse::<i32>().ok())
+            .unwrap_or(1970),
+        date.get(5..7)
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(1),
+    );
+    let start = format!("{y:04}-{m:02}-01");
+    let (ny, nm) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
+    // Last day of month m = day before next month's first.
+    let end = {
+        let first_next = time::Date::from_calendar_date(
+            ny,
+            time::Month::try_from(nm as u8).unwrap_or(time::Month::January),
+            1,
+        )
+        .unwrap_or(time::Date::MIN);
+        let last = first_next - time::Duration::days(1);
+        format!(
+            "{:04}-{:02}-{:02} 23:59:59.999",
+            last.year(),
+            last.month() as u8,
+            last.day()
+        )
+    };
+    let overlap: Option<String> = sqlx::query_scalar(
+        r#"SELECT id FROM "FinancialPeriod" WHERE tenant_id=$1::uuid
+             AND "startDate"<=$2::timestamp AND "endDate">=$3::timestamp LIMIT 1"#,
+    )
+    .bind(t)
+    .bind(&end)
+    .bind(&start)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    if overlap.is_some() {
+        return find_period(conn, t, date).await;
+    }
+    let inserted: Option<(String, String, bool)> = sqlx::query_as(
+        r#"INSERT INTO "FinancialPeriod"
+             (tenant_id,id,name,"startDate","endDate","isClosed","createdAt","updatedAt")
+           VALUES ($1::uuid,gen_random_uuid(),$2,$3::timestamp,$4::timestamp,false,
+             (now() AT TIME ZONE 'UTC'),(now() AT TIME ZONE 'UTC'))
+           ON CONFLICT (tenant_id,"startDate","endDate") DO NOTHING
+           RETURNING id,name,"isClosed""#,
+    )
+    .bind(t)
+    .bind(format!("{} {}", MONTHS[(m - 1) as usize], y))
+    .bind(&start)
+    .bind(&end)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    match inserted {
+        Some(p) => Ok(Some(p)),
+        None => find_period(conn, t, date).await,
+    }
+}
+
+/// Dhaka calendar date (YYYY-MM-DD) for the journal entry.
+fn entry_date(paid_at: Option<&str>) -> String {
+    let parsed = paid_at.and_then(|s| {
+        time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok()
+    });
+    let dt = match parsed {
+        Some(d) => d + time::Duration::hours(6),
+        None => match paid_at.and_then(|s| s.get(0..10)).filter(|d| {
+            d.len() == 10
+                && d.as_bytes().get(4) == Some(&b'-')
+                && d.as_bytes().get(7) == Some(&b'-')
+        }) {
+            Some(d) => return d.to_string(),
+            None => time::OffsetDateTime::now_utc() + time::Duration::hours(6),
+        },
+    };
+    format!("{:04}-{:02}-{:02}", dt.year(), dt.month() as u8, dt.day())
+}
+
+/// Dr supplier-payable / Cr asset, balanced, JE counter mint,
+/// conditional journalEntryId stamp (exactly-once). Skips only
+/// where Node tryPost skips: accounting disabled, |amount| <= 0.01.
+#[allow(clippy::too_many_arguments)]
+async fn post_supplier_journal(
+    conn: &mut PgConnection,
+    t: Uuid,
+    payment_id: &str,
+    asset_account_id: &str,
+    amount: Decimal,
+    supplier_name: &str,
+    payment_method: Option<&str>,
+    paid_at: Option<&str>,
+) -> Result<(), ApiError> {
+    if amount.abs() <= Decimal::new(1, 2) || !journal_enabled(conn, t).await? {
+        return Ok(());
+    }
+    let date = entry_date(paid_at);
+    let Some((period_id, period_name, is_closed)) = ensure_period(conn, t, &date).await? else {
+        return Err(ApiError::bad(format!("no financial period covers {date}")));
+    };
+    if is_closed {
+        return Err(ApiError::bad(format!(
+            "financial period \"{period_name}\" is closed"
+        )));
+    }
+    let payable_id = ensure_payable_account(conn, t).await?;
+    let asset_id = asset_account_id.to_string();
+    for account_id in [&payable_id, &asset_id] {
+        let row: Option<(String, String, bool)> = sqlx::query_as(
+            r#"SELECT name,code,"isGroup" FROM "Account"
+               WHERE tenant_id=$1::uuid AND id=$2 LIMIT 1"#,
+        )
+        .bind(t)
+        .bind(account_id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(db_err)?;
+        let Some((name, code, is_group)) = row else {
+            return Err(ApiError::not_found(format!(
+                "Account with ID {account_id} not found"
+            )));
+        };
+        if is_group {
+            return Err(ApiError::bad(format!(
+                "Account \"{name}\" ({code}) is a group account and cannot be posted to directly"
+            )));
+        }
+    }
+    let date_str = format!("{}{}{}", &date[2..4], &date[5..7], &date[8..10]);
+    let (counter_date, seq): (String, i64) = sqlx::query_as(
+        r#"INSERT INTO "OrderCounter" (tenant_id,date,family,seq)
+           VALUES ($1::uuid,$2,'JE',1)
+           ON CONFLICT (tenant_id,date,family)
+           DO UPDATE SET seq="OrderCounter".seq+1 RETURNING date,seq"#,
+    )
+    .bind(t)
+    .bind(&date_str)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    let reference_no = format!("SUP-{payment_id}");
+    let description = format!(
+        "Supplier payment — {supplier_name}{}",
+        payment_method
+            .filter(|m| !m.is_empty())
+            .map(|m| format!(" via {m}"))
+            .unwrap_or_default()
+    );
+    let amount_text = amount.normalize().to_string();
+    let entry_id: String = sqlx::query_scalar(
+        r#"INSERT INTO "JournalEntry"
+             (tenant_id,id,"entryNo","periodId","entryDate",description,
+              "totalDebit","totalCredit","isOpening","referenceNo","createdBy",
+              "createdAt","updatedAt")
+           VALUES ($1::uuid,gen_random_uuid(),$2,$3,$4::timestamp,$5,
+             $6::numeric,$6::numeric,false,$7,NULL,
+             (now() AT TIME ZONE 'UTC'),(now() AT TIME ZONE 'UTC'))
+           RETURNING id"#,
+    )
+    .bind(t)
+    .bind(format!("JE-{counter_date}-{seq:04}"))
+    .bind(&period_id)
+    .bind(&date)
+    .bind(&description)
+    .bind(&amount_text)
+    .bind(&reference_no)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    for (account_id, debit, credit) in [
+        (&payable_id, amount_text.as_str(), "0"),
+        (&asset_id, "0", amount_text.as_str()),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "JournalEntryLine"
+                 (tenant_id,id,"entryId","accountId",debit,credit,description,
+                  "createdAt","updatedAt")
+               VALUES ($1::uuid,gen_random_uuid(),$2,$3,$4::numeric,$5::numeric,$6,
+                 (now() AT TIME ZONE 'UTC'),(now() AT TIME ZONE 'UTC'))"#,
+        )
+        .bind(t)
+        .bind(&entry_id)
+        .bind(account_id)
+        .bind(debit)
+        .bind(credit)
+        .bind(format!("{reference_no} leg"))
+        .execute(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    }
+    let stamped: Option<String> = sqlx::query_scalar(
+        r#"UPDATE "SupplierPayment" SET "journalEntryId"=$3
+           WHERE tenant_id=$1::uuid AND id=$2 AND "journalEntryId" IS NULL
+           RETURNING id"#,
+    )
+    .bind(t)
+    .bind(payment_id)
+    .bind(&entry_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    if stamped.is_none() {
+        return Err(ApiError::bad(format!(
+            "journal anchor SupplierPayment {payment_id} was already stamped; rolling back duplicate entry"
+        )));
+    }
+    Ok(())
 }

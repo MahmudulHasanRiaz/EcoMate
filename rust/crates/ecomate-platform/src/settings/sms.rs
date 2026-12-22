@@ -428,15 +428,24 @@ async fn send_automas(
     }))
 }
 
-/// Console test-send (Node testSend): fixed message, 1 segment.
-pub async fn test_send(rows: &Rows, env: Env<'_>, to_raw: &str) -> Result<Value, ApiError> {
+/// Real provider send (auth OTP relay / tenant order SMS /
+/// console test). Returns the Node test-send shape
+/// `{sent, provider, segments, messageId?}`; provider failure is
+/// the provider's own 502/503 ApiError (message sanitized by the
+/// provider legs — api key never in it).
+pub async fn send(
+    rows: &Rows,
+    env: Env<'_>,
+    to_raw: &str,
+    message: &str,
+) -> Result<Value, ApiError> {
     let to = normalize_bd_mobile(to_raw)?;
     let cfg = effective(rows, env);
     let (provider, _, _) = resolve(&cfg)?;
     let message_id = match provider {
-        "mimsms" => send_mimsms(&cfg, &to, SMS_TEST_MESSAGE).await?,
-        "bulksmsbd" => send_bulksmsbd(&cfg, &to, SMS_TEST_MESSAGE).await?,
-        "automas" => send_automas(&cfg, &to, SMS_TEST_MESSAGE).await?,
+        "mimsms" => send_mimsms(&cfg, &to, message).await?,
+        "bulksmsbd" => send_bulksmsbd(&cfg, &to, message).await?,
+        "automas" => send_automas(&cfg, &to, message).await?,
         // ummahhostbd is never "configured" (docs pending), so
         // resolve() already returned not_configured; keep the
         // provider's own message for completeness.
@@ -450,12 +459,17 @@ pub async fn test_send(rows: &Rows, env: Env<'_>, to_raw: &str) -> Result<Value,
     let mut out = json!({
         "sent": true,
         "provider": provider,
-        "segments": sms_segments(SMS_TEST_MESSAGE),
+        "segments": sms_segments(message),
     });
     if let Some(id) = message_id {
         out["messageId"] = json!(id);
     }
     Ok(out)
+}
+
+/// Console test-send (Node testSend): fixed message, 1 segment.
+pub async fn test_send(rows: &Rows, env: Env<'_>, to_raw: &str) -> Result<Value, ApiError> {
+    send(rows, env, to_raw, SMS_TEST_MESSAGE).await
 }
 
 /// Best-effort balance (Node getBalance): never throws.

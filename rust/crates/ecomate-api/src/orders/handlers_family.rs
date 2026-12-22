@@ -5,8 +5,7 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Extension, Path, State};
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use ecomate_core::error::HttpError;
 use ecomate_db::{TxOptions, with_tenant};
 use serde_json::{Value, json};
@@ -370,12 +369,207 @@ pub async fn bulk_status_leads(
     bulk_assign_leads(State(state), Extension(ctx), Json(body)).await
 }
 
-/// POST /api/checkout-leads/:id/convert — honest 501 until convert
-/// legs (order create + attribution) port; never fake-convert.
-pub async fn convert_lead() -> Response {
-    (
-        StatusCode::NOT_IMPLEMENTED,
-        Json(json!({ "statusCode": 501, "message": "Not implemented" })),
+/// Lead item (storefront shape productId/variantId/comboId or
+/// bridge shape id/sku/name) -> CreateOrderDto item. Catalog ids
+/// re-price server-side in create; name-only lines become staff
+/// manual items at the captured price.
+fn lead_item(it: &Value) -> Option<Value> {
+    let s = |k: &str| {
+        it.get(k)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    };
+    let quantity = it
+        .get("quantity")
+        .and_then(Value::as_i64)
+        .or_else(|| it.get("qty").and_then(Value::as_i64))
+        .unwrap_or(1)
+        .clamp(1, 9999);
+    let price = it
+        .get("price")
+        .and_then(Value::as_f64)
+        .filter(|p| p.is_finite() && *p >= 0.0)
+        .unwrap_or(0.0);
+    let product_id = s("productId");
+    let variant_id = s("variantId");
+    let combo_id = s("comboId");
+    if product_id.is_some() || variant_id.is_some() || combo_id.is_some() {
+        return Some(json!({
+            "productId": product_id, "variantId": variant_id,
+            "comboId": combo_id,
+            "comboSelection": it.get("comboSelection").cloned(),
+            "customization": it.get("customization").cloned(),
+            "quantity": quantity, "price": price,
+        }));
+    }
+    // Bridge/manual line: needs a name to sell.
+    let name = s("name").or_else(|| s("manualName"))?;
+    Some(json!({
+        "quantity": quantity, "price": price,
+        "isManual": true, "manualName": name,
+        "cost": it.get("cost").cloned(),
+    }))
+}
+
+fn lead_payment_option(raw: Option<&str>) -> Option<&'static str> {
+    match raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("cod" | "cash_on_delivery" | "cash on delivery") => Some("CASH_ON_DELIVERY"),
+        Some("full_payment" | "full" | "prepaid") => Some("FULL_PAYMENT"),
+        Some("partial_payment" | "partial") => Some("PARTIAL_PAYMENT"),
+        _ => None,
+    }
+}
+
+/// POST /api/checkout-leads/:id/convert (wave 28): build the
+/// order from the lead through the native order-create legs
+/// (customer find-or-create, stock reserve, lead CONVERTED by
+/// phone), then pin this lead to the created order. Already
+/// converted = idempotent return, never a second order. Body
+/// may override items/shipping/discount/coupon/payment fields.
+pub async fn convert_lead(
+    State(state): State<Arc<OrdersState>>,
+    Extension(ctx): Extension<Arc<TenantContext>>,
+    actor: Option<Extension<OrderActor>>,
+    Path(id): Path<String>,
+    body: Option<Json<Value>>,
+) -> Response {
+    let body = body.map(|Json(v)| v).unwrap_or_else(|| json!({}));
+    run(
+        state.clone(),
+        &ctx,
+        "/api/checkout-leads/convert",
+        |tid| async move {
+            let lead_id = parse_id(&id, "Checkout lead")?;
+            let lead = with_tenant(&state.db, tid, TxOptions::default(), |conn| {
+                Box::pin(async move { rw::get_row(conn, "\"CheckoutLead\"", tid, lead_id).await })
+            })
+            .await
+            .map_err(|ApiErr(e)| e)?
+            .ok_or_else(|| HttpError::not_found("Checkout lead not found"))?;
+            if lead["status"].as_str() == Some("CONVERTED")
+                && let Some(order_id) = lead["convertedOrderId"].as_str()
+            {
+                return Ok(json!({
+                    "orderId": order_id, "lead": lead,
+                    "alreadyConverted": true,
+                }));
+            }
+            // Items: body override wins, else the lead snapshot.
+            let raw_items = body
+                .get("items")
+                .and_then(Value::as_array)
+                .cloned()
+                .or_else(|| lead["items"].as_array().cloned())
+                .unwrap_or_default();
+            let items: Vec<Value> = raw_items.iter().filter_map(lead_item).collect();
+            if items.is_empty() {
+                return Err(HttpError::bad_request(
+                    "Checkout lead has no convertible items",
+                ));
+            }
+            let phone = lead["phone"]
+                .as_str()
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .ok_or_else(|| HttpError::bad_request("Checkout lead has no phone number"))?
+                .to_string();
+            // Normalize address variants into create's shape.
+            let mut address = lead["address"].clone();
+            if !address.is_object() {
+                address = json!({});
+            }
+            if address.get("fullAddress").is_none() && address.get("address").is_none() {
+                let line = ["line1", "line2"]
+                    .iter()
+                    .filter_map(|k| address[*k].as_str())
+                    .filter(|v| !v.trim().is_empty())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if !line.is_empty() {
+                    address["fullAddress"] = json!(line);
+                }
+            }
+            if let Some(over) = body.get("shippingAddress").filter(|v| v.is_object()) {
+                address = over.clone();
+            }
+            let pick = |k: &str| body.get(k).cloned().filter(|v| !v.is_null());
+            let dto_json = json!({
+                "items": items,
+                "shippingCharge": pick("shippingCharge"),
+                "selectedShippingOptionId": pick("selectedShippingOptionId"),
+                "discount": pick("discount"),
+                "discountType": pick("discountType"),
+                "shippingAddress": address,
+                "billingAddress": pick("billingAddress"),
+                "customerNotes": pick("customerNotes"),
+                "officeNotes": pick("officeNotes")
+                    .or_else(|| Some(json!(format!("Converted from checkout lead {lead_id}")))),
+                "guestName": lead["name"].clone(),
+                "guestPhone": phone,
+                "guestEmail": lead["email"].clone(),
+                "couponCode": pick("couponCode"),
+                "paymentOptionType": pick("paymentOptionType").or_else(|| {
+                    lead_payment_option(lead["paymentMethod"].as_str())
+                        .map(|v| json!(v))
+                }),
+                "gatewayCode": pick("gatewayCode"),
+                "accountId": pick("accountId"),
+                "partialAmount": pick("partialAmount"),
+                "district": pick("district")
+                    .or_else(|| lead["address"]["district"].clone().into()),
+                "thana": pick("thana")
+                    .or_else(|| lead["address"]["thana"].clone().into()),
+                "trackingSessionId": lead["ctxId"].clone(),
+                "attribution": lead["payload"].clone(),
+            });
+            let dto: super::dto::CreateOrderDto = serde_json::from_value(dto_json)
+                .map_err(|_| HttpError::bad_request("Checkout lead items are invalid"))?;
+            let actor = actor
+                .as_ref()
+                .map(|Extension(a)| a.clone())
+                .unwrap_or_default();
+            let order = super::create::create_order(
+                state.db.clone(),
+                tid,
+                dto,
+                actor,
+                String::new(),
+                String::new(),
+            )
+            .await?;
+            let order_id = order["id"]
+                .as_str()
+                .ok_or_else(HttpError::internal)?
+                .to_string();
+            // Pin THIS lead (create's phone leg may have missed it
+            // after the supersede leg, or matched a sibling lead).
+            let updated = with_tenant(&state.db, tid, TxOptions::default(), |conn| {
+                let order_id = order_id.clone();
+                Box::pin(async move {
+                    sqlx::query(
+                        "UPDATE \"CheckoutLead\" SET status='CONVERTED', \
+                         \"convertedOrderId\"=$3, \
+                         \"convertedAt\"=(now() AT TIME ZONE 'UTC'), \
+                         \"updatedAt\"=(now() AT TIME ZONE 'UTC') \
+                         WHERE tenant_id=$1::uuid AND id=$2",
+                    )
+                    .bind(tid)
+                    .bind(lead_id.to_string())
+                    .bind(&order_id)
+                    .execute(&mut *conn)
+                    .await
+                    .map_err(|_| ApiErr(HttpError::internal()))?;
+                    rw::get_row(conn, "\"CheckoutLead\"", tid, lead_id).await
+                })
+            })
+            .await
+            .map_err(|ApiErr(e)| e)?;
+            Ok(json!({
+                "order": order, "orderId": order_id, "lead": updated,
+            }))
+        },
     )
-        .into_response()
+    .await
 }

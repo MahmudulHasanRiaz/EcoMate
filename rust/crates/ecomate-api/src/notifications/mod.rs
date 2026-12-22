@@ -1,5 +1,5 @@
 //! Node `notifications` routes (wave12 sweep, 6 routes: settings
-//! CRUD + logs SQL; send setting/log legs SQL, email dispatch 501).
+//! CRUD + logs SQL; send dispatch via tenant mail).
 mod dto;
 mod handlers;
 mod repo;

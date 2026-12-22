@@ -187,7 +187,7 @@ async fn send_verification_mail(
     let url = verification_url(state, user, callback_url)?;
     state
         .mailer
-        .send(&user.email, "Verify your EcoMate email", &url)
+        .send_auth_mail(&user.email, "verification", None, Some(&url))
         .await
         .map_err(|_| AuthError::internal())
 }
@@ -341,7 +341,7 @@ async fn change_email_leg(
             );
             let _ = state
                 .mailer
-                .send(update_to, "Verify your EcoMate email", &url)
+                .send_auth_mail(update_to, "verification", None, Some(&url))
                 .await;
             Ok(match callback_url {
                 Some(callback) => VerifyEmailOutcome::Redirect(callback.to_string()),

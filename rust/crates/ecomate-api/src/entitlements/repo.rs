@@ -14,6 +14,15 @@ pub(super) fn db_err(e: sqlx::Error) -> ApiError {
     ApiError(HttpError::internal())
 }
 
+/// Media row shape (media module MEDIA_JSON, operator legs).
+pub(super) const MEDIA_JSON: &str = r#"jsonb_build_object(
+ 'tenantId',m.tenant_id,'id',m.id,'filename',m.filename,'url',m.url,
+ 'mimeType',m."mimeType",'size',m.size,'hash',m.hash,'alt',m.alt,
+ 'width',m.width,'height',m.height,'sourceUrl',m."sourceUrl",
+ 'uploadedBy',m."uploadedBy",'processingStatus',m."processingStatus",
+ 'processingError',m."processingError",'derivativeManifest',m."derivativeManifest",
+ 'blurUrl',m."blurUrl",'folder',m.folder,'createdAt',m."createdAt",'updatedAt',m."updatedAt")"#;
+
 pub(super) const LIMIT_KEYS: [&str; 10] = [
     "products",
     "staff_users",

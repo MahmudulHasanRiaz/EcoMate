@@ -10,13 +10,13 @@
 mod apps;
 pub(crate) mod dto;
 mod handlers;
-mod mail;
+pub(crate) mod mail;
 pub(crate) mod repo;
 mod secret;
-mod sms;
+pub(crate) mod sms;
 mod update;
 mod update_apps;
-mod value;
+pub(crate) mod value;
 
 use axum::Router;
 use axum::routing::{get, patch, post};

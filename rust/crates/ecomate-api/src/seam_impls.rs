@@ -8,7 +8,7 @@
 //! local for unentitled tenants) is not checked here — the seam
 //! has no feature context; delete/rename therefore still reach
 //! the tenant's own bucket where the object actually lives.
-//! Upload/derivatives remain 501 in media handlers.
+//! Derivatives queue remains a seam in media handlers.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -152,6 +152,9 @@ impl MediaStorage for TenantMediaStorage {
         new: &'a str,
     ) -> BoxFut<'a, Result<String, String>> {
         Box::pin(async move { self.resolve(tenant).await?.rename(old, new).await })
+    }
+    fn get<'a>(&'a self, tenant: Uuid, key: &'a str) -> BoxFut<'a, Result<Vec<u8>, String>> {
+        Box::pin(async move { self.resolve(tenant).await?.get(key).await })
     }
     fn put<'a>(
         &'a self,

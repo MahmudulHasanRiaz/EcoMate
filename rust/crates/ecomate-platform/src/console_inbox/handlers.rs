@@ -4,13 +4,16 @@
 //! `/internal/console-inbox/*` scoped by `x-system-tenant-id`,
 //! status/body passthrough. Provider/Meta work happens in the
 //! tenant backend — this surface never fakes it. Public
-//! live-chat: honest 501 (Redis per-IP rate-limit seam absent;
-//! forwarding unrated would weaken Node's abuse bound).
+//! live-chat forwards to `/internal/console-inbox/public/*`
+//! with NO operator headers, per-IP rate-limited first (Node
+//! PUBLIC_LIMITS; in-process limiter — Redis seam absent in
+//! PlatformState, named gap, same fallback posture as Node).
 
 use std::time::Duration;
 
 use axum::body::Bytes;
-use axum::extract::{Extension, Path, RawQuery, State};
+use axum::extract::{ConnectInfo, Extension, Path, RawQuery, State};
+use axum::http::HeaderMap;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use ecomate_core::error::HttpError;
@@ -18,24 +21,23 @@ use serde_json::json;
 
 use super::dto::{CHANNEL_ADMIN_ROLES, INBOX_WRITE_ROLES, SYSTEM_TENANT_SLUG};
 use super::{dto, repo};
-use crate::error::{ApiError, HandlerResult};
+use crate::error::ApiError;
 use crate::operator::{OperatorContext, READ_ROLES, require_roles};
 use crate::proxy;
 use crate::state::PlatformState;
 
 const FORWARD_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Forward one operator request; upstream status/body verbatim.
-async fn forward_operator(
-    state: PlatformState,
-    ctx: Option<Extension<OperatorContext>>,
-    roles: &[&str],
+/// Shared forward core (Node ConsoleInboxService.forward):
+/// secret check, ensure system tenant, proxy verbatim.
+async fn forward(
+    state: &PlatformState,
     method: &str,
-    path: String,
+    path: &str,
     raw_query: Option<String>,
     body: Option<Bytes>,
+    extra_headers: Vec<(&str, String)>,
 ) -> Result<Response, ApiError> {
-    let op = require_roles(&ctx, roles)?;
     // Node order: secret check before ensure.
     let Some(secret) = proxy::internal_secret() else {
         return Err(ApiError(HttpError::new(
@@ -44,14 +46,9 @@ async fn forward_operator(
         )));
     };
     let owner_email = dto::system_tenant_owner_email();
-    let operator_id = op.id.clone();
-    let (tenant_id, identity) = state
+    let tenant_id = state
         .system_write("console-inbox.write", |conn| {
-            Box::pin(async move {
-                let ensured = repo::ensure_system_tenant(conn, &owner_email).await?;
-                let identity = repo::operator_identity(conn, &operator_id).await?;
-                Ok::<_, ApiError>((ensured, identity))
-            })
+            Box::pin(async move { repo::ensure_system_tenant(conn, &owner_email).await })
         })
         .await?;
     let tenant_id = match tenant_id {
@@ -77,18 +74,8 @@ async fn forward_operator(
     let mut headers: Vec<(&str, String)> = vec![
         ("x-platform-service-token", secret),
         ("x-system-tenant-id", tenant_id),
-        ("x-operator-id", op.id.clone()),
-        ("x-operator-role", op.role.clone()),
     ];
-    if let Some(identity) = &identity {
-        if let Some(name) = identity["name"].as_str().filter(|n| !n.is_empty()) {
-            // Backend decodeHeaderText expects encodeURIComponent.
-            headers.push(("x-operator-name", proxy::encode_component(name)));
-        }
-        if let Some(email) = identity["email"].as_str().filter(|e| !e.is_empty()) {
-            headers.push(("x-operator-email", email.to_string()));
-        }
-    }
+    headers.extend(extra_headers);
     // Node: body forwarded for non-GET/DELETE, default {}.
     let payload = match method {
         "GET" | "DELETE" => None,
@@ -122,6 +109,183 @@ async fn forward_operator(
         let text = String::from_utf8_lossy(&resp.body).to_string();
         Ok((status, axum::Json(json!({ "message": text }))).into_response())
     }
+}
+
+/// Forward one operator request; upstream status/body verbatim.
+async fn forward_operator(
+    state: PlatformState,
+    ctx: Option<Extension<OperatorContext>>,
+    roles: &[&str],
+    method: &str,
+    path: String,
+    raw_query: Option<String>,
+    body: Option<Bytes>,
+) -> Result<Response, ApiError> {
+    let op = require_roles(&ctx, roles)?;
+    // Operator identity row for x-operator-name/email (Node
+    // PlatformRequestUser carries them; Rust ctx has id+role).
+    // Secret-missing 503 keeps Node order via forward() below;
+    // identity read is best-effort only when a secret exists.
+    let identity = if proxy::internal_secret().is_some() {
+        let operator_id = op.id.clone();
+        state
+            .system_write("console-inbox.write", |conn| {
+                Box::pin(async move { repo::operator_identity(conn, &operator_id).await })
+            })
+            .await?
+    } else {
+        None
+    };
+    let mut headers: Vec<(&str, String)> = vec![
+        ("x-operator-id", op.id.clone()),
+        ("x-operator-role", op.role.clone()),
+    ];
+    if let Some(identity) = &identity {
+        if let Some(name) = identity["name"].as_str().filter(|n| !n.is_empty()) {
+            // Backend decodeHeaderText expects encodeURIComponent.
+            headers.push(("x-operator-name", proxy::encode_component(name)));
+        }
+        if let Some(email) = identity["email"].as_str().filter(|e| !e.is_empty()) {
+            headers.push(("x-operator-email", email.to_string()));
+        }
+    }
+    forward(&state, method, &path, raw_query, body, headers).await
+}
+
+/// Public live-chat forward (Node forwardPublic): per-IP rate
+/// limit FIRST, then forward with NO operator identity — the
+/// visitor session rides in body/query, never a platform
+/// credential.
+#[allow(clippy::too_many_arguments)]
+async fn forward_public(
+    state: PlatformState,
+    headers: &HeaderMap,
+    peer: Option<Extension<ConnectInfo<std::net::SocketAddr>>>,
+    action: &str,
+    method: &str,
+    path: String,
+    raw_query: Option<String>,
+    body: Option<Bytes>,
+) -> Result<Response, ApiError> {
+    let ip = dto::client_ip(
+        peer.map(|Extension(ConnectInfo(addr))| addr.ip()),
+        headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()),
+    );
+    let (limit, window_ms) = dto::public_limit(action);
+    dto::rate_assert(
+        &format!("live-chat:{action}:ip:{ip}"),
+        limit,
+        window_ms,
+        dto::PUBLIC_RATE_MESSAGE,
+    )?;
+    forward(&state, method, &path, raw_query, body, Vec::new()).await
+}
+
+pub async fn public_status(
+    State(state): State<PlatformState>,
+    headers: HeaderMap,
+    peer: Option<Extension<ConnectInfo<std::net::SocketAddr>>>,
+    RawQuery(query): RawQuery,
+) -> Result<Response, ApiError> {
+    forward_public(
+        state,
+        &headers,
+        peer,
+        "status",
+        "GET",
+        "public/status".into(),
+        query,
+        None,
+    )
+    .await
+}
+
+pub async fn public_start(
+    State(state): State<PlatformState>,
+    headers: HeaderMap,
+    peer: Option<Extension<ConnectInfo<std::net::SocketAddr>>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    forward_public(
+        state,
+        &headers,
+        peer,
+        "start",
+        "POST",
+        "public/conversations".into(),
+        None,
+        Some(body),
+    )
+    .await
+}
+
+pub async fn public_profile(
+    State(state): State<PlatformState>,
+    headers: HeaderMap,
+    peer: Option<Extension<ConnectInfo<std::net::SocketAddr>>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    forward_public(
+        state,
+        &headers,
+        peer,
+        "profile",
+        "POST",
+        format!(
+            "public/conversations/{}/profile",
+            proxy::encode_component(&id)
+        ),
+        None,
+        Some(body),
+    )
+    .await
+}
+
+pub async fn public_messages(
+    State(state): State<PlatformState>,
+    headers: HeaderMap,
+    peer: Option<Extension<ConnectInfo<std::net::SocketAddr>>>,
+    Path(id): Path<String>,
+    RawQuery(query): RawQuery,
+) -> Result<Response, ApiError> {
+    forward_public(
+        state,
+        &headers,
+        peer,
+        "readMessages",
+        "GET",
+        format!(
+            "public/conversations/{}/messages",
+            proxy::encode_component(&id)
+        ),
+        query,
+        None,
+    )
+    .await
+}
+
+pub async fn public_post_message(
+    State(state): State<PlatformState>,
+    headers: HeaderMap,
+    peer: Option<Extension<ConnectInfo<std::net::SocketAddr>>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    forward_public(
+        state,
+        &headers,
+        peer,
+        "postMessage",
+        "POST",
+        format!(
+            "public/conversations/{}/messages",
+            proxy::encode_component(&id)
+        ),
+        None,
+        Some(body),
+    )
+    .await
 }
 
 macro_rules! read_route {
@@ -359,13 +523,4 @@ pub async fn delete_saved_reply(
         None,
     )
     .await
-}
-
-/// Public live-chat: honest 501 — Redis per-IP rate-limit seam
-/// (Node PUBLIC_LIMITS) not ported; never forward
-/// public traffic unrated.
-pub async fn public_np() -> HandlerResult {
-    Err(ApiError::not_ported(
-        "Public live-chat (Redis per-IP rate-limit seam)",
-    ))
 }

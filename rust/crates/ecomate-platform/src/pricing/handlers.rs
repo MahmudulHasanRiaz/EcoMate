@@ -1,13 +1,5 @@
-//! Pricing handlers (wave 8 lane C). Ported: add-ons
-//! list/attached/listAttached, tenant pricing-overrides list,
-//! blocking-override get, purchases list, rate-cards
-//! latest/effective/history/publish/activate-due,
-//! commercial-config effective/by-version/history/frozen/
-//! cancel/reject. Honest 501: add-on writes + attach family,
-//! pricing-preview, basket, commercial propose/approve/
-//! activate/preview, margin (Node gates READ incl. what-if/
-//! floor-check — fixed here), override/blocking writes,
-//! purchase create/cancel.
+//! Pricing handlers (wave 8 lane C reads/transitions; wave 28
+//! lane 2 write legs in handlers_write.rs).
 
 use axum::Json;
 use axum::extract::{Extension, Path, Query, State};
@@ -21,9 +13,7 @@ use crate::error::{ApiError, HandlerResult};
 use crate::internal::registry::{
     parse_pricing_slice, resolve_blocked_areas, resolve_blocking_config,
 };
-use crate::operator::{
-    OperatorContext, READ_ROLES, SUPERADMIN_ONLY, WRITE_ROLES, require_read, require_roles,
-};
+use crate::operator::{OperatorContext, SUPERADMIN_ONLY, require_read, require_roles};
 use crate::rowjson::{money_f64, num};
 use crate::state::PlatformState;
 
@@ -479,22 +469,4 @@ pub async fn commercial_reject(
     Path(id): Path<String>,
 ) -> HandlerResult {
     commercial_transition(state, ctx, id, "reject").await
-}
-
-/// READ_ROLES gate, then 501.
-pub async fn read_np(ctx: Option<Extension<OperatorContext>>) -> HandlerResult {
-    require_roles(&ctx, &READ_ROLES)?;
-    Err(ApiError::not_ported("This pricing operation"))
-}
-
-/// WRITE_ROLES gate, then 501.
-pub async fn write_np(ctx: Option<Extension<OperatorContext>>) -> HandlerResult {
-    require_roles(&ctx, &WRITE_ROLES)?;
-    Err(ApiError::not_ported("This pricing operation"))
-}
-
-/// SUPERADMIN-only gate, then 501.
-pub async fn super_np(ctx: Option<Extension<OperatorContext>>) -> HandlerResult {
-    require_roles(&ctx, &SUPERADMIN_ONLY)?;
-    Err(ApiError::not_ported("This pricing operation"))
 }

@@ -225,14 +225,14 @@ fn file_url(key: &str) -> String {
     format!("/api/files?key={enc}")
 }
 
-struct IngestOpts {
-    filename: Option<String>,
-    alt: Option<String>,
-    uploaded_by: Option<String>,
-    folder: String,
+pub(super) struct IngestOpts {
+    pub(super) filename: Option<String>,
+    pub(super) alt: Option<String>,
+    pub(super) uploaded_by: Option<String>,
+    pub(super) folder: String,
 }
 
-async fn ingest(
+pub(super) async fn ingest(
     s: &MediaState,
     t: Uuid,
     part: &Part,

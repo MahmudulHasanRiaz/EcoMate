@@ -38,6 +38,7 @@ pub mod inbox;
 pub mod inbox_extra;
 pub mod job_applications;
 pub mod job_postings;
+pub mod mail;
 pub mod marketing;
 pub mod media;
 pub mod notifications;

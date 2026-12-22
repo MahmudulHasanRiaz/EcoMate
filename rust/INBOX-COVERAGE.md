@@ -185,3 +185,15 @@ inbox_extra):
 Remaining in these modules: the conditional seams above plus
 pre-existing OAuth callback/connect provider legs in
 inbox_extra. No live-DB proof in this lane.
+
+## Wave 28 lane C delta
+Implemented: WhatsApp embedded-signup provider exchange (Meta
+code -> token + long-lived, debug_token app/WABA resolution,
+phone-number resolution, subscribed_apps, platform binding
+claim, AES-256-GCM encrypted connection save, audit, publish;
+cipher absent = named conditional 501 before code burn) and
+voice transcode via external ffmpeg process (FFMPEG_PATH or
+PATH) to AAC-LC M4A. Truly blocked in current image: distroless
+runtime ships no ffmpeg, so non-universal voice stays named
+conditional 501 with exact reason until ffmpeg is added to the
+image or FFMPEG_PATH points at one. No live Meta/DB proof.

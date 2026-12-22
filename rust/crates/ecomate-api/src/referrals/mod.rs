@@ -1,4 +1,4 @@
-//! Node `referrals` routes (wave 11 sweep SQL legs, 9/10).
+//! Node `referrals` routes (wave 11 sweep SQL legs + wave 28 convert, 10/10).
 mod dto;
 mod handlers;
 mod repo;

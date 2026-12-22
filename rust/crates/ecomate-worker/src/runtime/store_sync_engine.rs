@@ -190,7 +190,10 @@ impl StoreSyncEngine {
             with_tenant(&self.db, t, TxOptions::default(), |conn| {
                 Box::pin(async move {
                     let r = sqlx::query_as(
-                        r#"SELECT row_to_json(s) - 'credentialsEnc', s."credentialsEnc"
+                        r#"SELECT row_to_json(s),
+                                  (SELECT c."credentialsEnc" FROM "StoreCredential" c
+                                   WHERE c.tenant_id = $1::uuid AND c."storeId" = s.id
+                                   ORDER BY c."createdAt" DESC, c.id DESC LIMIT 1)
                            FROM "Store" s WHERE s.tenant_id = $1::uuid AND s.id = $2"#,
                     )
                     .bind(t)
@@ -229,10 +232,15 @@ impl StoreSyncEngine {
         with_tenant(&self.db, t, TxOptions::default(), |conn| {
             Box::pin(async move {
                 let rows: Vec<(Value,)> = sqlx::query_as(
-                    r#"SELECT row_to_json(p) FROM "Product" p
+                    r#"SELECT row_to_json(p) || jsonb_build_object(
+                              'externalId', m."externalId")
+                       FROM "Product" p
                        JOIN "ProductStoreAssignment" a
                          ON a.tenant_id = $1::uuid AND a."storeId" = $2
                         AND a."productId" = p.id
+                       LEFT JOIN "StoreProductMapping" m
+                         ON m.tenant_id = $1::uuid AND m."storeId" = $2
+                        AND m."productId" = p.id
                        WHERE p.tenant_id = $1::uuid
                          AND ($3::text IS NULL OR p.id = $3)
                        ORDER BY a."createdAt" ASC, p.id ASC LIMIT $4"#,
@@ -271,7 +279,7 @@ impl StoreSyncEngine {
                 .provider()?
                 .delete_product(&store, &creds, &pid)
                 .await
-                .map_err(ProcessError::Retryable);
+                .map_err(ProcessError::Unrecoverable);
         }
         let products = self
             .assigned_products(t, &store_id, job.product_id.as_deref())
@@ -301,8 +309,45 @@ impl StoreSyncEngine {
         let (store, creds) = self.store_and_creds(t, &store_id).await?;
         for product in &products {
             let pid = product["id"].as_str().map(str::to_string);
+            let had_external = product["externalId"]
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty());
             match provider.push_product(&store, &creds, product).await {
-                Ok(PushOutcome::Pushed { .. }) => counts.updated += 1,
+                Ok(PushOutcome::Pushed { external_id }) => {
+                    if had_external {
+                        counts.updated += 1;
+                    } else {
+                        counts.created += 1;
+                    }
+                    if let (Some(ext), Some(pid2)) = (external_id, pid.clone())
+                        && !ext.is_empty()
+                    {
+                        let (sid2, ext2) = (store_id.clone(), ext.clone());
+                        let _ = with_tenant(&self.db, t, TxOptions::default(), |conn| {
+                            Box::pin(async move {
+                                sqlx::query(
+                                    r#"INSERT INTO "StoreProductMapping"
+                                         (tenant_id, id, "storeId", "productId",
+                                          "externalId", "createdAt", "updatedAt")
+                                       VALUES ($1::uuid, $2, $3, $4, $5, now(), now())
+                                       ON CONFLICT (tenant_id, "storeId", "productId")
+                                       DO UPDATE SET "externalId" = EXCLUDED."externalId",
+                                                     "updatedAt" = now()"#,
+                                )
+                                .bind(t)
+                                .bind(Uuid::new_v4().to_string())
+                                .bind(&sid2)
+                                .bind(&pid2)
+                                .bind(&ext2)
+                                .execute(&mut *conn)
+                                .await
+                                .map_err(db_err)?;
+                                Ok::<_, DbErr>(())
+                            })
+                        })
+                        .await;
+                    }
+                }
                 Ok(PushOutcome::Skipped { reason }) => {
                     counts.skipped += 1;
                     if !run_id.is_empty() {

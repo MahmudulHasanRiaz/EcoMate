@@ -1,7 +1,7 @@
-//! media module (wave 15 lane B). Node routes: 22 (inventory
-//! routes.csv, main 69d487c). Platform library DB legs + tenant-
-//! media proxy + public bytes implemented; upload/from-url honest
-//! 501 (seams named in handlers). See PLATFORM-COVERAGE.md.
+//! media module. Node routes: 22 (inventory routes.csv, main
+//! 69d487c). Platform library DB legs + tenant-media proxy +
+//! public bytes + upload/from-url implemented. See
+//! PLATFORM-COVERAGE.md.
 
 pub(crate) mod dto;
 mod handlers;
@@ -16,7 +16,18 @@ use crate::state::PlatformState;
 /// media router (22 routes).
 pub fn router(state: PlatformState) -> Router {
     Router::new()
-        .route("/api/media", get(handlers::list).post(handlers::upload_np))
+        .route(
+            "/api/media",
+            get(handlers::list)
+                .post(handlers::upload)
+                // Multipart cap: media max (100MB default) + slack.
+                // NOTE: the perf layer's 1MiB classify for
+                // POST /api/media still fast-path 413s larger
+                // bodies before routing (shared-file gap).
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    (dto::MAX_MEDIA_BYTES + 2 * 1024 * 1024) as usize,
+                )),
+        )
         .route(
             "/api/media/{id}",
             delete(handlers::remove).get(handlers::detail),
@@ -26,7 +37,7 @@ pub fn router(state: PlatformState) -> Router {
         .route("/api/media/{id}/tags", patch(handlers::tags))
         .route("/api/media/{id}/usage", get(handlers::usage))
         .route("/api/media/folders", get(handlers::folders))
-        .route("/api/media/from-url", post(handlers::from_url_np))
+        .route("/api/media/from-url", post(handlers::from_url))
         .route("/api/media/stats", get(handlers::stats))
         .route(
             "/api/media/storage",

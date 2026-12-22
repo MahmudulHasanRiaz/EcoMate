@@ -53,6 +53,7 @@ impl ApiError {
             db_code: None,
         }
     }
+    #[allow(dead_code)]
     pub fn not_implemented(m: impl Into<String>) -> Self {
         Self::wrap(HttpError::new(501, m))
     }
@@ -201,7 +202,6 @@ pub struct PhysicalBulkBody {
 }
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code)] // rowIds/dryRun read by the 501 reconciliation leg when it lands
 pub struct ReconcileBody {
     pub confirmed: Option<bool>,
     pub backup_id: Option<String>,

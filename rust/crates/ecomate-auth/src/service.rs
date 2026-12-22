@@ -1,6 +1,10 @@
 //! Auth service core: sign-in, session lifecycle, org reads.
-//! OTP/reset flows live in `otp.rs`. Mail/SMS are seams — default
-//! log-only, never fake-sent (staging wiring owed).
+//! OTP/reset flows live in `otp.rs`. Mail/SMS seams default to
+//! the real platform internal relays (auth-mail / saas-sms,
+//! PLATFORM_API_URL + INTERNAL_SERVICE_SECRET); log-only only
+//! on explicit AUTH_MAIL_MODE/AUTH_SMS_MODE=log opt-in (config).
+//! Never fake-sent: unconfigured relay = loud mail error /
+//! silent SMS not-sent (sms-sender never-throw parity).
 
 use std::sync::Arc;
 
@@ -19,40 +23,230 @@ use crate::formats::{generate_id, generate_random_string, trust_device_token, ve
 use crate::model::{SessionRow, UserRow};
 use crate::repo;
 
-/// Mail seam (reset/verification/OTP). Default logs only.
+/// Mail seam: structured auth mail (platform auth-mail kinds).
+/// `kind` is one of otp-sign-in / otp-forget-password /
+/// otp-email-verification (with `otp`) or verification / reset
+/// (with `url`) — the platform internal DTO contract.
 #[async_trait::async_trait]
 pub trait Mailer: Send + Sync {
-    /// Send an email; Err = delivery failed.
-    async fn send(&self, to: &str, subject: &str, body: &str) -> Result<(), String>;
+    /// Send auth mail; Err = delivery failed.
+    async fn send_auth_mail(
+        &self,
+        to: &str,
+        kind: &str,
+        otp: Option<&str>,
+        url: Option<&str>,
+    ) -> Result<(), String>;
 }
 
-/// Log-only mailer (dev/staging until SMTP wiring lands).
+/// Log-only mailer (explicit AUTH_MAIL_MODE=log opt-in only).
+/// OTP/URL are never logged.
 pub struct LogMailer;
 
 #[async_trait::async_trait]
 impl Mailer for LogMailer {
-    async fn send(&self, to: &str, subject: &str, _body: &str) -> Result<(), String> {
-        tracing::info!(to, subject, "auth.mail.log_only");
+    async fn send_auth_mail(
+        &self,
+        to: &str,
+        kind: &str,
+        _otp: Option<&str>,
+        _url: Option<&str>,
+    ) -> Result<(), String> {
+        tracing::info!(to, kind, "auth.mail.log_only");
         Ok(())
     }
 }
 
 /// SMS seam. Sender never throws to caller (sms-sender.ts parity):
 /// implementations log `auth.sms.not_sent` and return Ok(false).
+/// `tenant_id` is the resolved tenant/org whose SaaS SMS balance
+/// pays (gate legs live in otp::send_phone_otp).
 #[async_trait::async_trait]
 pub trait SmsSender: Send + Sync {
     /// Attempt send; Ok(true)=sent, Ok(false)=silently not sent.
-    async fn send_otp(&self, phone: &str, code: &str) -> Result<bool, String>;
+    async fn send_otp(&self, tenant_id: &str, phone: &str, code: &str) -> Result<bool, String>;
 }
 
-/// Log-only SMS sender: never sends, reports not-sent.
+/// Log-only SMS sender (explicit AUTH_SMS_MODE=log opt-in only):
+/// never sends, reports not-sent. Code is never logged.
 pub struct LogSmsSender;
 
 #[async_trait::async_trait]
 impl SmsSender for LogSmsSender {
-    async fn send_otp(&self, phone: &str, _code: &str) -> Result<bool, String> {
+    async fn send_otp(&self, _tenant_id: &str, phone: &str, _code: &str) -> Result<bool, String> {
         tracing::info!(phone = %mask_phone(phone), "auth.sms.not_sent");
         Ok(false)
+    }
+}
+
+/// Platform internal relay client (auth-mail + saas-sms).
+/// Base includes the `/api` prefix (registry/worker convention:
+/// `{PLATFORM_API_URL}/internal/...`). Secret, OTP, URL, phone
+/// and code are never logged or put in error strings.
+#[derive(Clone)]
+pub struct PlatformRelay {
+    base: String,
+    secret: String,
+    client: reqwest::Client,
+}
+
+impl PlatformRelay {
+    /// New relay client; empty base = unconfigured (sends fail
+    /// loud / not-sent, never fake).
+    pub fn new(base: &str, secret: &str) -> Self {
+        Self {
+            base: base.trim().trim_end_matches('/').to_string(),
+            secret: secret.to_string(),
+            client: reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(15))
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new()),
+        }
+    }
+
+    fn configured(&self) -> bool {
+        !self.base.is_empty() && !self.secret.is_empty()
+    }
+
+    async fn post(&self, path: &str, body: Value) -> Result<Value, String> {
+        let resp = self
+            .client
+            .post(format!("{}{path}", self.base))
+            .header("x-platform-service-token", &self.secret)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| {
+                if e.is_timeout() {
+                    "platform relay request timed out".to_string()
+                } else {
+                    "platform relay request failed".to_string()
+                }
+            })?;
+        let status = resp.status();
+        let value: Value = resp.json().await.unwrap_or(Value::Null);
+        if status.is_success() {
+            Ok(value)
+        } else {
+            Err(format!("platform relay failed (HTTP {})", status.as_u16()))
+        }
+    }
+}
+
+/// Real mailer: POST {PLATFORM_API_URL}/internal/auth-mail/send
+/// (platform SMTP transport + templates live platform-side).
+pub struct PlatformMailer {
+    relay: PlatformRelay,
+}
+
+impl PlatformMailer {
+    /// New platform mailer from relay base + internal secret.
+    pub fn new(base: &str, secret: &str) -> Self {
+        Self {
+            relay: PlatformRelay::new(base, secret),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Mailer for PlatformMailer {
+    async fn send_auth_mail(
+        &self,
+        to: &str,
+        kind: &str,
+        otp: Option<&str>,
+        url: Option<&str>,
+    ) -> Result<(), String> {
+        if !self.relay.configured() {
+            tracing::error!(kind, "auth.mail.relay_unconfigured");
+            return Err(
+                "platform mail relay is not configured (PLATFORM_API_URL / INTERNAL_SERVICE_SECRET)"
+                    .to_string(),
+            );
+        }
+        let mut body = serde_json::Map::new();
+        body.insert("to".to_string(), json!(to));
+        body.insert("kind".to_string(), json!(kind));
+        if let Some(otp) = otp {
+            body.insert("otp".to_string(), json!(otp));
+        }
+        if let Some(url) = url {
+            body.insert("url".to_string(), json!(url));
+        }
+        match self
+            .relay
+            .post("/internal/auth-mail/send", Value::Object(body))
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(e) => {
+                tracing::error!(kind, error = %e, "auth.mail.relay_failed");
+                Err(e)
+            }
+        }
+    }
+}
+
+/// Real SMS sender: POST {PLATFORM_API_URL}/internal/saas-sms/send
+/// (metered against the tenant SMS balance platform-side).
+/// Never throws: every failure is logged `auth.sms.not_sent`
+/// with a machine reason and returns Ok(false).
+pub struct PlatformSmsSender {
+    relay: PlatformRelay,
+}
+
+impl PlatformSmsSender {
+    /// New platform SMS sender from relay base + internal secret.
+    pub fn new(base: &str, secret: &str) -> Self {
+        Self {
+            relay: PlatformRelay::new(base, secret),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl SmsSender for PlatformSmsSender {
+    async fn send_otp(&self, tenant_id: &str, phone: &str, code: &str) -> Result<bool, String> {
+        if !self.relay.configured() {
+            tracing::info!(
+                phone = %mask_phone(phone),
+                reason = "relay_unconfigured",
+                "auth.sms.not_sent"
+            );
+            return Ok(false);
+        }
+        let body = json!({
+            "tenantId": tenant_id,
+            "to": phone,
+            "message": format!(
+                "Your EcoMate verification code is {code}. It expires in 15 minutes."
+            ),
+            "reference": uuid::Uuid::new_v4().to_string(),
+        });
+        match self.relay.post("/internal/saas-sms/send", body).await {
+            Ok(value) if value.get("sent").and_then(Value::as_bool) == Some(true) => Ok(true),
+            Ok(value) => {
+                let reason = value
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("malformed_response");
+                tracing::info!(
+                    phone = %mask_phone(phone),
+                    reason,
+                    "auth.sms.not_sent"
+                );
+                Ok(false)
+            }
+            Err(e) => {
+                tracing::info!(
+                    phone = %mask_phone(phone),
+                    reason = "relay_failed",
+                    error = %e,
+                    "auth.sms.not_sent"
+                );
+                Ok(false)
+            }
+        }
     }
 }
 
@@ -91,15 +285,39 @@ pub struct AuthState {
 }
 
 impl AuthState {
-    /// New state with log-only mail/SMS seams.
+    /// New state. Mail/SMS default to the real platform relays;
+    /// log-only only on explicit config opt-in. Relay mode with
+    /// no platform URL warns at boot and fails loud/not-sent at
+    /// send time — never silently log-only.
     pub fn new(pool: PgPool, config: AuthConfig) -> Self {
         let registry = Arc::new(crate::origin::TenantRegistry::new(&config));
+        if (!config.mail_log_only || !config.sms_log_only) && config.platform_api_url.is_empty() {
+            tracing::warn!(
+                "auth mail/SMS relay mode but PLATFORM_API_URL/AUTH_PLATFORM_API_URL is empty; mail will fail and SMS will not send until configured (or set AUTH_MAIL_MODE=log / AUTH_SMS_MODE=log explicitly)"
+            );
+        }
+        let mailer: Arc<dyn Mailer> = if config.mail_log_only {
+            Arc::new(LogMailer)
+        } else {
+            Arc::new(PlatformMailer::new(
+                &config.platform_api_url,
+                &config.internal_secret,
+            ))
+        };
+        let sms: Arc<dyn SmsSender> = if config.sms_log_only {
+            Arc::new(LogSmsSender)
+        } else {
+            Arc::new(PlatformSmsSender::new(
+                &config.platform_api_url,
+                &config.internal_secret,
+            ))
+        };
         Self {
             registry,
             pool,
             config: Arc::new(config),
-            mailer: Arc::new(LogMailer),
-            sms: Arc::new(LogSmsSender),
+            mailer,
+            sms,
             ip_signin: Arc::new(IpBucket::new()),
             ip_mfa: Arc::new(IpBucket::new()),
             rate: Arc::new(RateLimiter::new()),
@@ -514,4 +732,43 @@ pub async fn require_session(
         .await?
         .ok_or_else(|| AuthError::unauthorized("UNAUTHORIZED", "Unauthorized"))?;
     Ok((session, user))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod relay_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn unconfigured_relay_never_fakes_sent() {
+        let mailer = PlatformMailer::new("", "secret");
+        let err = mailer
+            .send_auth_mail("a@b.c", "otp-sign-in", Some("123456"), None)
+            .await
+            .unwrap_err();
+        assert!(err.contains("not configured"));
+        assert!(!err.contains("123456"));
+        let sms = PlatformSmsSender::new("", "secret");
+        assert!(
+            !sms.send_otp("tenant", "+8801712345678", "123456")
+                .await
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn log_only_seams_report_honestly() {
+        assert!(
+            LogMailer
+                .send_auth_mail("a@b.c", "reset", None, Some("https://x/r"))
+                .await
+                .is_ok()
+        );
+        assert!(
+            !LogSmsSender
+                .send_otp("tenant", "+8801712345678", "123456")
+                .await
+                .unwrap()
+        );
+    }
 }

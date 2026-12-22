@@ -1,7 +1,8 @@
 //! content module (wave 9 lane C SQL legs). Router = route table.
 //! Node routes: 40 (inventory routes.csv, main 69d487c).
-//! Implemented 39; landing-cache purge honest 501 (external
-//! revalidate leg). Parity-ticked 0 (no live DB/golden yet).
+//! Implemented 40; landing-cache purge is the real revalidate
+//! HTTP leg when LANDING_INTERNAL_URL is set, else a named
+//! conditional 501. Parity-ticked 0 (no live DB/golden yet).
 
 pub(crate) mod dto;
 mod handlers;

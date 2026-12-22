@@ -109,6 +109,7 @@ pub(super) async fn setting_enabled(
 }
 
 pub(super) struct LogInput<'a> {
+    pub id: Option<&'a str>,
     pub channel: &'a str,
     pub event_type: &'a str,
     pub recipient: &'a str,
@@ -134,7 +135,12 @@ pub(super) async fn create_log(
     );
     let r: (Value,) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(t)
-        .bind(Uuid::new_v4().to_string())
+        .bind(
+            input
+                .id
+                .map(str::to_string)
+                .unwrap_or_else(|| Uuid::new_v4().to_string()),
+        )
         .bind(input.channel)
         .bind(input.event_type)
         .bind(input.recipient)
@@ -147,4 +153,29 @@ pub(super) async fn create_log(
         .await
         .map_err(db_err)?;
     Ok(r.0)
+}
+
+/// Settle a pending log after dispatch (sent clears error).
+pub(super) async fn update_log_status(
+    conn: &mut PgConnection,
+    t: Uuid,
+    id: &str,
+    status: &str,
+    error: Option<&str>,
+) -> Result<Value, ApiError> {
+    let sql = format!(
+        "UPDATE \"NotificationLog\" AS nl SET status=$3, error=$4, \
+         \"sentAt\"=(now() AT TIME ZONE 'UTC') \
+         WHERE nl.tenant_id=$1::uuid AND nl.id=$2 RETURNING {LOG_JSON} AS j"
+    );
+    let r: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(t)
+        .bind(id)
+        .bind(status)
+        .bind(error)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    r.map(|x| x.0)
+        .ok_or_else(|| ApiError::not_found("Notification log not found"))
 }

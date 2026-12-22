@@ -1,7 +1,6 @@
-//! leads module (wave 5 lane C sweep). Router = route table.
-//! Node routes: 19 (inventory routes.csv, main 69d487c).
-//! Role gates from Node controllers; DB legs honest 501 unless
-//! noted in SAAS-SWEEP-COVERAGE.md. Never fake a response.
+//! leads module. Router = route table. Node routes: 19
+//! (inventory routes.csv, main 69d487c): leads 16 + ad-dispatch
+//! 3, all implemented with real SQL/logic.
 
 #[allow(dead_code)]
 pub(crate) mod dto;
@@ -16,9 +15,12 @@ use crate::state::PlatformState;
 /// leads router (19 routes).
 pub fn router(state: PlatformState) -> Router {
     Router::new()
-        .route("/api/ad-dispatch/{id}/retry", post(handlers::write_np))
-        .route("/api/ad-dispatch/leads/{leadId}", get(handlers::read_np))
-        .route("/api/ad-dispatch/process", post(handlers::write_np))
+        .route("/api/ad-dispatch/{id}/retry", post(handlers::ad_retry))
+        .route(
+            "/api/ad-dispatch/leads/{leadId}",
+            get(handlers::ad_list_for_lead),
+        )
+        .route("/api/ad-dispatch/process", post(handlers::ad_process))
         .route("/api/leads", get(handlers::list))
         .route("/api/leads/{id}", get(handlers::detail))
         .route("/api/leads/{id}/assign", patch(handlers::assign))

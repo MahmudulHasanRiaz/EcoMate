@@ -1,12 +1,11 @@
-//! Tracking: source-policy + public config implemented; capture/
-//! monitoring/replay/deletion/identity stay 501 (provider dispatch,
-//! identity resolution, queue/Redis health legs — coverage doc).
+//! Tracking: source-policy + public config. Capture/identity/
+//! replay in handlers_capture/handlers_identity/handlers_admin;
+//! erasure + monitoring aggregates in handlers_monitoring (wave 28).
 use super::dto::*;
 use super::repo;
 use crate::tenant_middleware::TenantContext;
 use axum::Json;
-use axum::extract::{Extension, Query, State};
-use axum::http::StatusCode;
+use axum::extract::{Extension, State};
 use ecomate_db::{AccessMode, DbPool, TxOptions, with_tenant};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -26,14 +25,6 @@ fn ro() -> TxOptions {
         access_mode: AccessMode::ReadOnly,
         ..Default::default()
     }
-}
-pub(super) async fn not_yet() -> (StatusCode, Json<Value>) {
-    (
-        StatusCode::NOT_IMPLEMENTED,
-        Json(
-            json!({"message":"not yet ported (wave 9 tracking: capture/monitoring/replay/identity leg)"}),
-        ),
-    )
 }
 async fn settings(
     s: &TrackingState,
@@ -107,26 +98,4 @@ pub async fn config(
   "externalIdEnabled":flag("tracking_customer_external_id","TRACKING_CUSTOMER_EXTERNAL_ID"),
   "ga4":Value::Null,"clarity":Value::Null}),
     ))
-}
-pub async fn delete_validate(Json(d): Json<DeleteBody>) -> HandlerResult {
-    // Validation leg exact; erasure leg 501 via not_yet route is not
-    // reachable here — kept honest by returning 501 after validation.
-    if d.external_id.is_none() && d.customer_id.is_none() {
-        return Err(ApiError::bad(
-            "Provide either externalId or customerId to delete",
-        ));
-    }
-    let (_, body) = not_yet().await;
-    Ok(body)
-}
-pub async fn monitoring_range(Query(q): Query<RangeQuery>) -> HandlerResult {
-    if let Some(p) = &q.preset
-        && !["today", "yesterday", "last7days"].contains(&p.as_str())
-    {
-        return Err(ApiError::bad(format!(
-            "Invalid preset: \"{p}\". Valid presets: today, yesterday, last7days"
-        )));
-    }
-    let (_, body) = not_yet().await;
-    Ok(body)
 }

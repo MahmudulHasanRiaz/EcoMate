@@ -6,10 +6,12 @@
 //! per-conversation/per-tenant rate limits. Storage ingest
 //! mirrors media wave-18 (sha256 dedup, tenant storage config
 //! via seam_impls, Media row, folder 'inbox').
-//! Conditional 501 (named): voice needing ffmpeg transcode to
-//! AAC-LC M4A (non-universal container / declared or byte-probed
-//! non-AAC codec) — no ffmpeg seam in this binary; storing it
-//! as-is would fail at the provider, never fake success.
+//! Voice needing transcode (non-universal container / declared or
+//! byte-probed non-AAC codec) is converted to AAC-LC M4A via an
+//! external ffmpeg process (FFMPEG_PATH or `ffmpeg` on PATH,
+//! wave 28). The distroless runtime image ships no ffmpeg: when
+//! the executable is absent the leg stays a named conditional 501
+//! with the exact reason, never a stored-as-is fake success.
 //! Image re-encode: Node stores validated original when sharp
 //! is unavailable — same fallback here (named gap).
 
@@ -378,15 +380,102 @@ fn file_url(key: &str) -> String {
 
 /// Node storeChatMedia: validate -> rate -> voice gate -> ingest
 /// (dedup by sha256, storage put, Media row) -> attachment shape.
+/// Transcode voice bytes to AAC-LC M4A via external ffmpeg.
+/// Absent executable = named conditional 501 (module doc);
+/// conversion failure = 400, stderr never returned to the client.
+async fn transcode_voice(file: &UploadFile) -> Result<Vec<u8>, HttpError> {
+    let ffmpeg = std::env::var("FFMPEG_PATH")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| "ffmpeg".to_string());
+    let dir = std::env::temp_dir();
+    let stem = format!("ecomate-voice-{}", Uuid::new_v4().simple());
+    let in_path = dir.join(format!("{stem}.in"));
+    let out_path = dir.join(format!("{stem}.m4a"));
+    let cleanup = |a: &std::path::Path, b: &std::path::Path| {
+        let _ = std::fs::remove_file(a);
+        let _ = std::fs::remove_file(b);
+    };
+    if std::fs::write(&in_path, &file.buffer).is_err() {
+        return Err(HttpError::internal());
+    }
+    let run = tokio::process::Command::new(&ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+        .arg(&in_path)
+        .args([
+            "-vn",
+            "-c:a",
+            "aac",
+            "-profile:a",
+            "aac_low",
+            "-b:a",
+            "64k",
+            "-ac",
+            "1",
+            "-ar",
+            "44100",
+            "-f",
+            "mp4",
+        ])
+        .arg(&out_path)
+        .kill_on_drop(true)
+        .output();
+    let output = match tokio::time::timeout(std::time::Duration::from_secs(30), run).await {
+        Ok(Ok(o)) => o,
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+            cleanup(&in_path, &out_path);
+            return Err(HttpError::new(
+                501,
+                "voice transcode blocked: ffmpeg executable not found (FFMPEG_PATH unset and 'ffmpeg' not on PATH; the distroless runtime image ships no ffmpeg) — install ffmpeg in the image or set FFMPEG_PATH to enable AAC-LC M4A conversion",
+            ));
+        }
+        Ok(Err(_)) => {
+            cleanup(&in_path, &out_path);
+            return Err(HttpError::internal());
+        }
+        Err(_) => {
+            cleanup(&in_path, &out_path);
+            return Err(HttpError::bad_request(
+                "Voice message conversion timed out. Please record a shorter message.",
+            ));
+        }
+    };
+    if !output.status.success() {
+        tracing::warn!(code = ?output.status.code(), "ffmpeg voice transcode failed");
+        cleanup(&in_path, &out_path);
+        return Err(HttpError::bad_request(
+            "That voice message could not be converted. Please record it again.",
+        ));
+    }
+    let bytes = std::fs::read(&out_path).unwrap_or_default();
+    cleanup(&in_path, &out_path);
+    if bytes.is_empty() || !bytes.windows(4).any(|w| w == b"ftyp") {
+        return Err(HttpError::bad_request(
+            "That voice message could not be converted. Please record it again.",
+        ));
+    }
+    Ok(bytes)
+}
+
 pub async fn store_chat_media(
     state: &Arc<InboxState>,
     tenant_id: Uuid,
     conversation_id: &str,
-    file: UploadFile,
+    mut file: UploadFile,
     uploaded_by: &str,
 ) -> Result<Value, HttpError> {
     let kind = validate_chat_media(&file)?;
     check_rate(&tenant_id.to_string(), conversation_id)?;
+    if kind == "voice" && voice_needs_transcode(&file) {
+        file.buffer = transcode_voice(&file).await?;
+        file.mimetype = "audio/mp4".to_string();
+        let stem = file
+            .filename
+            .rsplit_once('.')
+            .map(|(s, _)| s.to_string())
+            .unwrap_or_else(|| file.filename.clone());
+        file.filename = format!("{stem}.m4a");
+    }
     let mime = file
         .mimetype
         .split(';')
@@ -394,12 +483,6 @@ pub async fn store_chat_media(
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
-    if kind == "voice" && voice_needs_transcode(&file) {
-        return Err(HttpError::new(
-            501,
-            "not yet ported: voice transcode seam (ffmpeg AAC-LC M4A conversion for non-universal voice containers)",
-        ));
-    }
     let duration = file
         .duration_seconds
         .filter(|d| d.is_finite())

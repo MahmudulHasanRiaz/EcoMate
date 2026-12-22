@@ -578,7 +578,7 @@ pub async fn change_email(
     );
     let _ = state
         .mailer
-        .send(&new_email, "Verify your EcoMate email", &url)
+        .send_auth_mail(&new_email, "verification", None, Some(&url))
         .await;
     Ok(vec![])
 }

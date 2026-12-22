@@ -270,3 +270,40 @@ fn repeatables_match_node_registration() {
     assert_eq!(specs[2].scheduler_id, "backup-lifecycle-recovery");
     assert_eq!(specs[2].every_ms, Some(60_000));
 }
+
+struct NoopStoreSyncer;
+impl super::processors_store::StoreSyncer for NoopStoreSyncer {
+    fn run<'a>(
+        &'a self,
+        _job: &'a super::processors_store::StoreSyncJob,
+    ) -> BoxFuture<'a, Result<serde_json::Value, ProcessError>> {
+        Box::pin(async { Ok(json!({"ok": true})) })
+    }
+}
+
+#[test]
+fn store_claim_split_product_stock_only_by_default() {
+    let p = Processors {
+        store_sync: Some(Arc::new(NoopStoreSyncer)),
+        ..Default::default()
+    };
+    let claimed = p.claimed_queues();
+    assert!(claimed.contains(&"store-product-sync"));
+    assert!(claimed.contains(&"store-stock-sync"));
+    for q in [
+        "store-order-ingest",
+        "store-order-push",
+        "store-product-import",
+        "store-product-import-images",
+        "store-reconcile",
+        "store-maintenance",
+    ] {
+        assert!(!claimed.contains(&q), "{q} must stay unclaimed");
+    }
+    let p_all = Processors {
+        store_sync: Some(Arc::new(NoopStoreSyncer)),
+        store_claim_all: true,
+        ..Default::default()
+    };
+    assert_eq!(p_all.claimed_queues().len(), 8);
+}

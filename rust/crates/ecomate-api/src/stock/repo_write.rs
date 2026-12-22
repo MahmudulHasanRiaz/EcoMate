@@ -93,7 +93,7 @@ pub(super) async fn assert_not_destructive_physical(
     ))
 }
 
-pub(super) struct ManagedOp<'a> {
+pub(crate) struct ManagedOp<'a> {
     pub product_id: &'a str,
     pub variant_id: Option<&'a str>,
     pub qty: i64,
@@ -103,7 +103,7 @@ pub(super) struct ManagedOp<'a> {
 }
 
 /// operateManagedInTx for add/scrap/release, one target.
-pub(super) async fn operate_managed(
+pub(crate) async fn operate_managed(
     conn: &mut PgConnection,
     t: Uuid,
     op: &str,

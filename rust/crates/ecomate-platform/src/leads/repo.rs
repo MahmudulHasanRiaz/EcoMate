@@ -567,3 +567,178 @@ pub async fn create_public(
     q.execute(conn).await.map_err(crate::rowjson::db_err)?;
     Ok(json!({"id": id}))
 }
+
+// ---- Ad dispatch (Node ad-dispatch.drizzle + writes.drizzle) ----
+
+fn dispatch_obj() -> String {
+    format!(
+        "jsonb_build_object('id', id, 'leadId', \"leadId\", \
+         'platform', platform, 'eventName', \"eventName\", \
+         'status', status, 'attempts', attempts, \
+         'lastError', \"lastError\", 'nextRetryAt', {}, \
+         'sentAt', {}, 'createdAt', {}, 'updatedAt', {})",
+        date_expr("\"nextRetryAt\""),
+        date_expr("\"sentAt\""),
+        date_expr("\"createdAt\""),
+        date_expr("\"updatedAt\"")
+    )
+}
+
+/// Dispatch rows for a lead, oldest first; None = lead missing
+/// (Node listDispatchesForLead).
+pub async fn dispatches_for_lead(
+    conn: &mut PgConnection,
+    lead_id: &str,
+) -> Result<Option<Vec<Value>>, ApiError> {
+    let lead = fetch_json_one(
+        conn,
+        "SELECT jsonb_build_object('id', id) FROM \"Lead\" WHERE id = $1::uuid LIMIT 1",
+        &[some(lead_id)],
+    )
+    .await?;
+    if lead.is_none() {
+        return Ok(None);
+    }
+    let sql = format!(
+        "SELECT {} FROM \"AdDispatch\" WHERE \"leadId\" = $1::uuid \
+         ORDER BY \"createdAt\" ASC, id ASC",
+        dispatch_obj()
+    );
+    Ok(Some(fetch_json(conn, &sql, &[some(lead_id)]).await?))
+}
+
+/// Operator retry: only terminal `failed` -> pending, fresh
+/// ladder, conditional UPDATE (Node retryDispatch; 404/409
+/// messages exact).
+pub async fn retry_dispatch(conn: &mut PgConnection, id: &str) -> Result<Value, ApiError> {
+    use ecomate_core::error::HttpError;
+    let found_sql = format!(
+        "SELECT {} FROM \"AdDispatch\" WHERE id = $1::uuid LIMIT 1",
+        dispatch_obj()
+    );
+    let Some(row) = fetch_json_one(conn, &found_sql, &[some(id)]).await? else {
+        return Err(ApiError(HttpError::not_found("Dispatch not found")));
+    };
+    if row["status"].as_str() != Some("failed") {
+        return Err(ApiError(HttpError::conflict(format!(
+            "Only a failed dispatch can be retried (current status: {})",
+            row["status"].as_str().unwrap_or_default()
+        ))));
+    }
+    let update_sql = format!(
+        "UPDATE \"AdDispatch\" SET status = 'pending', attempts = 0, \
+         \"lastError\" = NULL, \"nextRetryAt\" = NULL, \
+         \"updatedAt\" = $2::timestamp \
+         WHERE id = $1::uuid AND status = 'failed' RETURNING {}",
+        dispatch_obj()
+    );
+    if let Some(updated) = fetch_json_one(conn, &update_sql, &[some(id), some(&wall_now())]).await?
+    {
+        return Ok(updated);
+    }
+    // Lost a concurrent transition: report the fresh state.
+    let fresh = fetch_json_one(
+        conn,
+        "SELECT jsonb_build_object('status', status) FROM \"AdDispatch\" \
+         WHERE id = $1::uuid LIMIT 1",
+        &[some(id)],
+    )
+    .await?;
+    match fresh {
+        None => Err(ApiError(HttpError::not_found("Dispatch not found"))),
+        Some(f) => Err(ApiError(HttpError::conflict(format!(
+            "Only a failed dispatch can be retried (current status: {})",
+            f["status"].as_str().unwrap_or_default()
+        )))),
+    }
+}
+
+/// Due pending rows, oldest first (Node dueDispatchRows).
+pub async fn due_dispatches(
+    conn: &mut PgConnection,
+    now_wall: &str,
+    limit: i64,
+) -> Result<Vec<Value>, ApiError> {
+    let sql = format!(
+        "SELECT {} FROM \"AdDispatch\" WHERE status = 'pending' \
+         AND (\"nextRetryAt\" IS NULL OR \"nextRetryAt\" <= $1::timestamp) \
+         ORDER BY \"createdAt\" ASC, id ASC LIMIT $2::bigint",
+        dispatch_obj()
+    );
+    fetch_json(conn, &sql, &[some(now_wall), some(&limit.to_string())]).await
+}
+
+/// Lead payload for one attempt (consumed columns only).
+pub async fn dispatch_lead(
+    conn: &mut PgConnection,
+    lead_id: &str,
+) -> Result<Option<Value>, ApiError> {
+    fetch_json_one(
+        conn,
+        "SELECT jsonb_build_object('id', id, 'name', name, \
+         'contact', contact, 'contactType', \"contactType\", \
+         'fbp', fbp, 'fbc', fbc, 'eventId', \"eventId\", \
+         'ttclid', ttclid, 'tiktokEventId', \"tiktokEventId\", \
+         'ip', ip, 'userAgent', \"userAgent\", 'createdAt', \
+         to_char(\"createdAt\" AT TIME ZONE 'UTC', \
+           'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) \
+         FROM \"Lead\" WHERE id = $1::uuid LIMIT 1",
+        &[some(lead_id)],
+    )
+    .await
+}
+
+/// Outcome write after the external send: CAS on still-pending
+/// and expected attempts (Node dispatchOutcomeRow). False = a
+/// concurrent transition won; caller keeps its outcome bucket.
+#[allow(clippy::too_many_arguments)]
+pub async fn dispatch_outcome(
+    conn: &mut PgConnection,
+    id: &str,
+    expected_attempts: i64,
+    status: &str,
+    attempts: i64,
+    last_error: Option<&str>,
+    next_retry_at: Option<&str>,
+    sent_at: Option<&str>,
+    now_wall: &str,
+) -> Result<bool, ApiError> {
+    let row = fetch_json_one(
+        conn,
+        "UPDATE \"AdDispatch\" SET status = $3, attempts = $4::integer, \
+         \"lastError\" = $5, \"nextRetryAt\" = $6::timestamp, \
+         \"sentAt\" = COALESCE($7::timestamp, \"sentAt\"), \
+         \"updatedAt\" = $8::timestamp \
+         WHERE id = $1::uuid AND status = 'pending' \
+         AND attempts = $2::integer \
+         RETURNING jsonb_build_object('id', id)",
+        &[
+            some(id),
+            some(&expected_attempts.to_string()),
+            some(status),
+            some(&attempts.to_string()),
+            last_error.map(str::to_string),
+            next_retry_at.map(str::to_string),
+            sent_at.map(str::to_string),
+            some(now_wall),
+        ],
+    )
+    .await?;
+    Ok(row.is_some())
+}
+
+/// ad_tracking setting value (secret-bearing; decrypted by
+/// caller in memory only, never returned/logged).
+pub async fn ad_tracking_value(conn: &mut PgConnection) -> Result<Value, ApiError> {
+    let row = fetch_json_one(
+        conn,
+        "SELECT value FROM \"PlatformSetting\" WHERE key = 'ad_tracking' LIMIT 1",
+        &[],
+    )
+    .await?;
+    Ok(match row {
+        Some(Value::String(s)) => serde_json::from_str(&s).unwrap_or(Value::Null),
+        Some(v) => v,
+        None => Value::Null,
+    })
+}

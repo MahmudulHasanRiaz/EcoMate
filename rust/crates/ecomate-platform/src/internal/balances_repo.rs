@@ -331,3 +331,283 @@ pub async fn sms_availability(conn: &mut PgConnection, tenant_id: &str) -> Resul
         "available": gateway && balance > 0 && setting,
     }))
 }
+
+/// Metered-send consume outcome (Node meteredSend charge leg).
+pub enum ConsumeResult {
+    /// Charged: spendable remaining after, per-lot allocations
+    /// (kept by the caller so a provider failure refunds the
+    /// exact lots).
+    Consumed {
+        remaining: i64,
+        allocations: Vec<(String, i64)>,
+    },
+    /// A SEND ledger row already anchors this reference.
+    Duplicate { remaining: i64 },
+    /// Spendable balance below the charge at lock time.
+    Exhausted { remaining: i64 },
+}
+
+fn relay_lock_key(kind: Kind, tenant_id: &str, reference: &str) -> String {
+    format!("ecomate:relay:{}:{tenant_id}:{reference}", kind.unit_word())
+}
+
+async fn advisory_lock(conn: &mut PgConnection, key: &str) -> Result<(), ApiError> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        .bind(key)
+        .execute(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    Ok(())
+}
+
+/// Ensure + lock the account cache row; returns balanceCached.
+async fn locked_cache(
+    conn: &mut PgConnection,
+    kind: Kind,
+    tenant_id: &str,
+) -> Result<i64, ApiError> {
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO \"{}\" (\"tenantId\", \"balanceCached\", \"freeGrantClaimed\", \
+         \"lowBalanceNotifiedAt\", \"updatedAt\") VALUES ($1::uuid, 0, false, NULL, $2::timestamp) \
+         ON CONFLICT (\"tenantId\") DO NOTHING",
+        kind.account_table()
+    )))
+    .bind(tenant_id)
+    .bind(wall_now())
+    .execute(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    let row = fetch_row(
+        conn,
+        &format!(
+            "SELECT \"balanceCached\"::bigint AS balance FROM \"{}\" \
+             WHERE \"tenantId\" = $1::uuid FOR UPDATE",
+            kind.account_table()
+        ),
+        &vec![s(tenant_id)],
+    )
+    .await?
+    .ok_or_else(|| ApiError(HttpError::internal()))?;
+    Ok(row.get::<i64, _>("balance"))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn insert_ledger(
+    conn: &mut PgConnection,
+    kind: Kind,
+    tenant_id: &str,
+    ledger_kind: &str,
+    allocations: &[(String, i64)],
+    sign: i64,
+    cache_before: i64,
+    reference: &str,
+    note: Option<&str>,
+) -> Result<(), ApiError> {
+    let mut running = cache_before;
+    for (lot_id, units) in allocations {
+        running += sign * units;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO \"{}\" (\"id\", \"tenantId\", \"lotId\", \"kind\", \"delta\", \
+             \"balanceAfter\", \"reference\", \"note\", \"createdAt\") VALUES \
+             ($1, $2::uuid, $3, $4::\"{}\", $5::int, $6::int, $7, $8, $9::timestamp)",
+            kind.ledger_table(),
+            kind.ledger_kind()
+        )))
+        .bind(crate::rowjson::new_id())
+        .bind(tenant_id)
+        .bind(lot_id)
+        .bind(ledger_kind)
+        .bind((sign * units).to_string())
+        .bind(running.to_string())
+        .bind(reference)
+        .bind(note)
+        .bind(wall_now())
+        .execute(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    }
+    Ok(())
+}
+
+/// Charge `units` for one relay send, exactly once per
+/// reference: advisory lock on (kind, tenant, reference),
+/// duplicate SEND anchor re-checked under it, spendable lots
+/// locked FIFO (soonest expiry first) and decremented, account
+/// cache + per-lot SEND ledger rows in the same tx. The caller
+/// sends via the provider AFTER this commits and refunds on
+/// failure — a crash between charge and send leaves the SEND
+/// anchor, so a same-reference retry reads duplicate_reference
+/// instead of double-sending (Node reference rules).
+pub async fn consume(
+    conn: &mut PgConnection,
+    kind: Kind,
+    tenant_id: &str,
+    units: i64,
+    reference: &str,
+) -> Result<ConsumeResult, ApiError> {
+    advisory_lock(conn, &relay_lock_key(kind, tenant_id, reference)).await?;
+    if duplicate_send(conn, kind, tenant_id, reference).await? {
+        return Ok(ConsumeResult::Duplicate {
+            remaining: spendable(conn, kind, tenant_id).await?,
+        });
+    }
+    let cache = locked_cache(conn, kind, tenant_id).await?;
+    let lots_sql = format!(
+        "SELECT id, \"{}\"::bigint AS remaining FROM \"{}\" \
+         WHERE \"tenantId\" = $1::uuid AND \"{}\" > 0 \
+         AND (\"expiresAt\" IS NULL OR \"expiresAt\" > $2::timestamp) \
+         ORDER BY \"expiresAt\" ASC NULLS LAST, \"createdAt\" ASC, id ASC \
+         FOR UPDATE",
+        kind.remaining_col(),
+        kind.lot_table(),
+        kind.remaining_col()
+    );
+    let lots = sqlx::query(sqlx::AssertSqlSafe(lots_sql))
+        .bind(tenant_id)
+        .bind(wall_now())
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    let total: i64 = lots.iter().map(|r| r.get::<i64, _>("remaining")).sum();
+    if total < units {
+        return Ok(ConsumeResult::Exhausted { remaining: total });
+    }
+    let mut allocations: Vec<(String, i64)> = Vec::new();
+    let mut left = units;
+    for lot in &lots {
+        if left <= 0 {
+            break;
+        }
+        let lot_id: String = lot.get("id");
+        let take = lot.get::<i64, _>("remaining").min(left);
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE \"{}\" SET \"{}\" = \"{}\" - $1::int WHERE id = $2",
+            kind.lot_table(),
+            kind.remaining_col(),
+            kind.remaining_col()
+        )))
+        .bind(take.to_string())
+        .bind(&lot_id)
+        .execute(&mut *conn)
+        .await
+        .map_err(db_err)?;
+        allocations.push((lot_id, take));
+        left -= take;
+    }
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE \"{}\" SET \"balanceCached\" = \"balanceCached\" - $1::int, \
+         \"updatedAt\" = $2::timestamp WHERE \"tenantId\" = $3::uuid",
+        kind.account_table()
+    )))
+    .bind(units.to_string())
+    .bind(wall_now())
+    .bind(tenant_id)
+    .execute(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    insert_ledger(
+        conn,
+        kind,
+        tenant_id,
+        "SEND",
+        &allocations,
+        -1,
+        cache,
+        reference,
+        None,
+    )
+    .await?;
+    Ok(ConsumeResult::Consumed {
+        remaining: total - units,
+        allocations,
+    })
+}
+
+/// Refund a charged send whose provider leg failed: restore the
+/// exact lots, cache, and a positive ledger row; the SEND anchor
+/// stays (same-reference retry = duplicate_reference, Node
+/// rule — callers retry under a fresh reference). Ledger kind
+/// `REFUND` is not evidenced in this repo (only GRANT/SEND are),
+/// so the insert runs under a savepoint and falls back to GRANT
+/// with a `refund:<reference>` note if the enum lacks REFUND —
+/// the balance restore itself never depends on that guess.
+/// Returns spendable remaining after the refund.
+pub async fn refund(
+    conn: &mut PgConnection,
+    kind: Kind,
+    tenant_id: &str,
+    reference: &str,
+    allocations: &[(String, i64)],
+) -> Result<i64, ApiError> {
+    advisory_lock(conn, &relay_lock_key(kind, tenant_id, reference)).await?;
+    let cache = locked_cache(conn, kind, tenant_id).await?;
+    let units: i64 = allocations.iter().map(|(_, u)| u).sum();
+    for (lot_id, take) in allocations {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE \"{}\" SET \"{}\" = \"{}\" + $1::int WHERE id = $2",
+            kind.lot_table(),
+            kind.remaining_col(),
+            kind.remaining_col()
+        )))
+        .bind(take.to_string())
+        .bind(lot_id)
+        .execute(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    }
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE \"{}\" SET \"balanceCached\" = \"balanceCached\" + $1::int, \
+         \"updatedAt\" = $2::timestamp WHERE \"tenantId\" = $3::uuid",
+        kind.account_table()
+    )))
+    .bind(units.to_string())
+    .bind(wall_now())
+    .bind(tenant_id)
+    .execute(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    let note = format!("refund:{reference}");
+    sqlx::query("SAVEPOINT relay_refund_ledger")
+        .execute(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    let refund_rows = insert_ledger(
+        conn,
+        kind,
+        tenant_id,
+        "REFUND",
+        allocations,
+        1,
+        cache,
+        reference,
+        Some(&note),
+    )
+    .await;
+    match refund_rows {
+        Ok(()) => {
+            sqlx::query("RELEASE SAVEPOINT relay_refund_ledger")
+                .execute(&mut *conn)
+                .await
+                .map_err(db_err)?;
+        }
+        Err(_) => {
+            sqlx::query("ROLLBACK TO SAVEPOINT relay_refund_ledger")
+                .execute(&mut *conn)
+                .await
+                .map_err(db_err)?;
+            insert_ledger(
+                conn,
+                kind,
+                tenant_id,
+                "GRANT",
+                allocations,
+                1,
+                cache,
+                reference,
+                Some(&note),
+            )
+            .await?;
+        }
+    }
+    spendable(conn, kind, tenant_id).await
+}

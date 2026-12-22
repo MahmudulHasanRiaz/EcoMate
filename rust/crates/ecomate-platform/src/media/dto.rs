@@ -471,3 +471,825 @@ mod tests {
         );
     }
 }
+
+// ---- Upload verification (Node media-validation.ts) ----
+
+/// Verified upload: bytes to store (sanitized for SVG) +
+/// dimensions (best-effort, null when unparseable).
+pub struct VerifiedMedia {
+    pub bytes: Vec<u8>,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+}
+
+fn unsupported(mime: &str) -> ApiError {
+    ApiError(HttpError::new(
+        415,
+        format!(
+            "Unsupported content type '{mime}'. Allowed: PNG, JPEG, WEBP, GIF, SVG, MP4, WebM, MP3, WAV, OGG, PDF, ZIP, plain text, CSV."
+        ),
+    ))
+}
+
+fn type_label(mime: &str) -> &'static str {
+    match mime {
+        "image/png" => "PNG image",
+        "image/jpeg" => "JPEG image",
+        "image/webp" => "WEBP image",
+        "image/gif" => "GIF image",
+        "image/svg+xml" => "SVG image",
+        "video/mp4" => "MP4 video",
+        "video/webm" => "WebM video",
+        "audio/mpeg" => "MP3 audio",
+        "audio/wav" | "audio/x-wav" => "WAV audio",
+        "audio/ogg" => "OGG audio",
+        "application/pdf" => "PDF document",
+        "application/zip" | "application/x-zip-compressed" => "ZIP archive",
+        "text/plain" => "Text file",
+        "text/csv" => "CSV file",
+        _ => "file",
+    }
+}
+
+fn bad_signature(mime: &str, expected: &str) -> ApiError {
+    ApiError(HttpError::new(
+        415,
+        format!(
+            "File signature does not match {expected} ({}).",
+            type_label(mime)
+        ),
+    ))
+}
+
+fn u16le(b: &[u8], off: usize) -> i64 {
+    i64::from(b[off]) | (i64::from(b[off + 1]) << 8)
+}
+fn u16be(b: &[u8], off: usize) -> i64 {
+    (i64::from(b[off]) << 8) | i64::from(b[off + 1])
+}
+fn u32be(b: &[u8], off: usize) -> i64 {
+    (i64::from(b[off]) << 24)
+        | (i64::from(b[off + 1]) << 16)
+        | (i64::from(b[off + 2]) << 8)
+        | i64::from(b[off + 3])
+}
+
+fn png_dimensions(b: &[u8]) -> Option<(i64, i64)> {
+    (b.len() >= 24).then(|| (u32be(b, 16), u32be(b, 20)))
+}
+fn gif_dimensions(b: &[u8]) -> Option<(i64, i64)> {
+    (b.len() >= 10).then(|| (u16le(b, 6), u16le(b, 8)))
+}
+fn jpeg_dimensions(b: &[u8]) -> Option<(i64, i64)> {
+    let mut off = 2usize;
+    while off + 9 < b.len() {
+        if b[off] != 0xff {
+            return None;
+        }
+        let marker = b[off + 1];
+        if marker == 0xd8 || marker == 0x01 || (0xd0..=0xd7).contains(&marker) {
+            off += 2;
+            continue;
+        }
+        if marker == 0xda {
+            return None;
+        }
+        let seg_len = u16be(b, off + 2) as usize;
+        if seg_len < 2 || off + 2 + seg_len > b.len() {
+            return None;
+        }
+        if (0xc0..=0xcf).contains(&marker) && !matches!(marker, 0xc4 | 0xc8 | 0xcc) {
+            return Some((u16be(b, off + 7), u16be(b, off + 5)));
+        }
+        off += 2 + seg_len;
+    }
+    None
+}
+fn webp_dimensions(b: &[u8]) -> Option<(i64, i64)> {
+    if b.len() < 30 {
+        return None;
+    }
+    match &b[12..16] {
+        b"VP8X" => Some((
+            (i64::from(b[24]) | (i64::from(b[25]) << 8) | (i64::from(b[26]) << 16)) + 1,
+            (i64::from(b[27]) | (i64::from(b[28]) << 8) | (i64::from(b[29]) << 16)) + 1,
+        )),
+        b"VP8L" => Some((
+            (i64::from(b[21]) | ((i64::from(b[22]) & 0x3f) << 8)) + 1,
+            ((i64::from(b[22]) >> 6) | (i64::from(b[23]) << 2) | ((i64::from(b[24]) & 0x0f) << 10))
+                + 1,
+        )),
+        b"VP8 " => {
+            if b[23] != 0x9d || b[24] != 0x01 || b[25] != 0x2a {
+                return None;
+            }
+            Some((
+                i64::from(b[26]) | ((i64::from(b[27]) & 0x3f) << 8),
+                (i64::from(b[27]) >> 6)
+                    | (i64::from(b[28]) << 2)
+                    | ((i64::from(b[29]) & 0x0f) << 10),
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// SVG width/height attributes (px) or viewBox 3rd/4th values.
+fn svg_dimensions(text: &str) -> Option<(i64, i64)> {
+    let lower = text.to_ascii_lowercase();
+    let start = lower.find("<svg")?;
+    let end = text[start..].find('>')? + start;
+    let tag = &text[start..=end];
+    let attr = |name: &str| -> Option<i64> {
+        let tag_lower = tag.to_ascii_lowercase();
+        let at = tag_lower.find(name)?;
+        let rest = &tag[at + name.len()..];
+        let rest = rest.trim_start().strip_prefix('=')?.trim_start();
+        let quote = rest.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+        let value = rest[1..].split(quote).next()?;
+        let value = value.strip_suffix("px").unwrap_or(value);
+        let n: f64 = value.parse().ok()?;
+        (n.is_finite() && n > 0.0).then(|| n.round() as i64)
+    };
+    if let (Some(w), Some(h)) = (attr("width"), attr("height")) {
+        return Some((w, h));
+    }
+    let tag_lower = tag.to_ascii_lowercase();
+    let at = tag_lower.find("viewbox")?;
+    let rest = tag[at + "viewbox".len()..]
+        .trim_start()
+        .strip_prefix('=')?
+        .trim_start();
+    let quote = rest.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+    let value = rest[1..].split(quote).next()?;
+    let parts: Vec<f64> = value
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|p| !p.is_empty())
+        .map(|p| p.parse())
+        .collect::<Result<_, _>>()
+        .ok()?;
+    if parts.len() == 4 {
+        let (w, h) = (parts[2].round() as i64, parts[3].round() as i64);
+        if w > 0 && h > 0 {
+            return Some((w, h));
+        }
+    }
+    None
+}
+
+/// Strip active content from SVG markup (Node sanitizeSvgText):
+/// DOCTYPE (incl. internal subset), <script>, <foreignObject>,
+/// on* handlers, javascript:/data:text hrefs. Stored bytes are
+/// always the sanitized text.
+pub fn sanitize_svg(text: &str) -> String {
+    let mut out = strip_doctype(text);
+    out = strip_element(&out, "script");
+    out = strip_element(&out, "foreignobject");
+    out = strip_event_handlers(&out);
+    strip_bad_hrefs(&out)
+}
+
+fn find_ci(haystack: &str, needle: &str, from: usize) -> Option<usize> {
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    if n.is_empty() || h.len() < n.len() || from > h.len() - n.len() {
+        return None;
+    }
+    (from..=h.len() - n.len()).find(|&i| h[i..i + n.len()].eq_ignore_ascii_case(n))
+}
+
+fn strip_doctype(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = find_ci(rest, "<!doctype", 0) {
+        out.push_str(&rest[..at]);
+        let after = &rest[at..];
+        // Internal subset: consume to "]>"; else to first '>'.
+        // The pre-subset run excludes '[' and '>' (Node regex).
+        let mut end = None;
+        let bytes = after.as_bytes();
+        let mut i = "<!doctype".len();
+        while i < bytes.len() {
+            match bytes[i] {
+                b'>' => {
+                    end = Some(i + 1);
+                    break;
+                }
+                b'[' => {
+                    if let Some(close) = after[i..].find("]>") {
+                        end = Some(i + close + 2);
+                    }
+                    break;
+                }
+                _ => i += 1,
+            }
+        }
+        match end {
+            Some(e) => rest = &after[e..],
+            None => {
+                rest = "";
+                break;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn strip_element(text: &str, tag: &str) -> String {
+    let open = format!("<{tag}");
+    let close = format!("</{tag}");
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = find_ci(rest, &open, 0) {
+        // Word boundary after the tag name (Node \b).
+        let after_name = at + open.len();
+        let boundary = rest
+            .as_bytes()
+            .get(after_name)
+            .is_none_or(|b| !(b.is_ascii_alphanumeric() || *b == b'_'));
+        if !boundary {
+            out.push_str(&rest[..after_name]);
+            rest = &rest[after_name..];
+            continue;
+        }
+        out.push_str(&rest[..at]);
+        let after = &rest[at..];
+        // Self-closing <tag .../> first (Node order), else pair.
+        let gt = after.find('>');
+        match gt {
+            Some(g) if after[..g].trim_end().ends_with('/') => {
+                rest = &after[g + 1..];
+            }
+            _ => match find_ci(after, &close, 0) {
+                Some(c) => {
+                    let tail = &after[c..];
+                    let mut tail = tail[close.len()..].trim_start();
+                    if let Some(stripped) = tail.strip_prefix('>') {
+                        tail = stripped;
+                    } else if let Some(g) = tail.find('>') {
+                        tail = &tail[g + 1..];
+                    } else {
+                        tail = "";
+                    }
+                    rest = tail;
+                }
+                None => {
+                    // Unclosed element: Node regex leaves it; the
+                    // <svg> root check + sandbox CSP still apply.
+                    out.push_str(after);
+                    rest = "";
+                }
+            },
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn strip_event_handlers(text: &str) -> String {
+    // Node: \son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+) -> ''
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_whitespace()
+            && bytes
+                .get(i + 1)
+                .is_some_and(|b| b.eq_ignore_ascii_case(&b'o'))
+            && bytes
+                .get(i + 2)
+                .is_some_and(|b| b.eq_ignore_ascii_case(&b'n'))
+        {
+            let mut j = i + 3;
+            let name_start = j;
+            while j < bytes.len() && bytes[j].is_ascii_alphabetic() {
+                j += 1;
+            }
+            if j > name_start {
+                let mut k = j;
+                while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+                    k += 1;
+                }
+                if k < bytes.len() && bytes[k] == b'=' {
+                    k += 1;
+                    while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+                        k += 1;
+                    }
+                    if k < bytes.len() {
+                        let end = if bytes[k] == b'"' || bytes[k] == b'\'' {
+                            let quote = bytes[k];
+                            let mut e = k + 1;
+                            while e < bytes.len() && bytes[e] != quote {
+                                e += 1;
+                            }
+                            (e + 1).min(bytes.len())
+                        } else {
+                            let mut e = k;
+                            while e < bytes.len()
+                                && !bytes[e].is_ascii_whitespace()
+                                && bytes[e] != b'>'
+                            {
+                                e += 1;
+                            }
+                            e
+                        };
+                        if end > k {
+                            i = end;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        // Push one UTF-8 char.
+        let ch_len = utf8_len(bytes[i]);
+        out.push_str(&text[i..(i + ch_len).min(text.len())]);
+        i += ch_len;
+    }
+    out
+}
+
+fn utf8_len(first: u8) -> usize {
+    if first < 0x80 {
+        1
+    } else if first >> 5 == 0b110 {
+        2
+    } else if first >> 4 == 0b1110 {
+        3
+    } else {
+        4
+    }
+}
+
+fn strip_bad_hrefs(text: &str) -> String {
+    // Node: (\s(?:xlink:)?href\s*=\s*["'])\s*(?:javascript:|data:text)[^"']*(["'])
+    // -> $1#$2
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    loop {
+        let found = [" href", " xlink:href"]
+            .iter()
+            .filter_map(|needle| find_ci(rest, needle, 0).map(|at| (at, needle.len())))
+            .min_by_key(|(at, _)| *at);
+        let Some((at, needle_len)) = found else {
+            out.push_str(rest);
+            break;
+        };
+        let after = &rest[at + needle_len..];
+        let trimmed = after.trim_start();
+        let Some(eq) = trimmed.strip_prefix('=') else {
+            out.push_str(&rest[..at + needle_len]);
+            rest = after;
+            continue;
+        };
+        let eq = eq.trim_start();
+        let Some(quote) = eq.chars().next().filter(|c| *c == '"' || *c == '\'') else {
+            out.push_str(&rest[..at + needle_len]);
+            rest = after;
+            continue;
+        };
+        let value_start = rest.len() - eq.len() + 1;
+        let value = &eq[1..];
+        let value_trimmed = value.trim_start();
+        let bad = find_ci(value_trimmed, "javascript:", 0) == Some(0)
+            || find_ci(value_trimmed, "data:text", 0) == Some(0);
+        if !bad {
+            out.push_str(&rest[..value_start]);
+            rest = &rest[value_start..];
+            continue;
+        }
+        let Some(close) = value.find(quote) else {
+            out.push_str(rest);
+            break;
+        };
+        out.push_str(&rest[..value_start]);
+        out.push('#');
+        out.push(quote);
+        rest = &value[close + 1..];
+    }
+    out
+}
+
+fn verify_svg(bytes: &[u8]) -> Result<VerifiedMedia, ApiError> {
+    let raw = String::from_utf8_lossy(bytes);
+    let clean = sanitize_svg(&raw);
+    let mut root = clean.trim_start();
+    loop {
+        if let Some(stripped) = root.strip_prefix("<?xml") {
+            match stripped.find("?>") {
+                Some(end) => root = stripped[end + 2..].trim_start(),
+                None => break,
+            }
+        } else if let Some(stripped) = root.strip_prefix("<!--") {
+            match stripped.find("-->") {
+                Some(end) => root = stripped[end + 3..].trim_start(),
+                None => break,
+            }
+        } else {
+            break;
+        }
+    }
+    if !root.starts_with("<svg") {
+        return Err(ApiError(HttpError::new(
+            415,
+            "File does not look like SVG markup.",
+        )));
+    }
+    let dims = svg_dimensions(&clean);
+    Ok(VerifiedMedia {
+        bytes: clean.into_bytes(),
+        width: dims.map(|d| d.0),
+        height: dims.map(|d| d.1),
+    })
+}
+
+fn verify_text(bytes: &[u8], mime: &str) -> Result<(), ApiError> {
+    match std::str::from_utf8(bytes) {
+        Ok(text) if text.contains('\0') => Err(ApiError(HttpError::new(
+            415,
+            format!("File contains NUL bytes; not valid {}.", type_label(mime)),
+        ))),
+        Ok(_) => Ok(()),
+        Err(_) => Err(ApiError(HttpError::new(
+            415,
+            format!("File is not valid UTF-8 text ({}).", type_label(mime)),
+        ))),
+    }
+}
+
+/// Validate an upload: size cap, allowlisted MIME, magic bytes
+/// (Node verifyMediaBytes, messages/statuses exact).
+pub fn verify_media_bytes(
+    bytes: &[u8],
+    declared_mime: &str,
+    max_bytes: i64,
+) -> Result<VerifiedMedia, ApiError> {
+    let mime = declared_mime.trim().to_ascii_lowercase();
+    if kind_of_mime(&mime).is_none() {
+        return Err(unsupported(declared_mime));
+    }
+    if bytes.is_empty() {
+        return Err(ApiError(HttpError::new(415, "Uploaded file is empty.")));
+    }
+    if bytes.len() as i64 > max_bytes {
+        return Err(ApiError(HttpError::new(
+            413,
+            format!("Uploaded file exceeds the media library maximum of {max_bytes} bytes."),
+        )));
+    }
+    let plain = |dims: Option<(i64, i64)>| VerifiedMedia {
+        bytes: bytes.to_vec(),
+        width: dims.map(|d| d.0),
+        height: dims.map(|d| d.1),
+    };
+    let at = |i: usize| bytes.get(i).copied().unwrap_or(0);
+    Ok(match mime.as_str() {
+        "image/png" => {
+            if bytes.get(..8) != Some(&[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) {
+                return Err(bad_signature(&mime, "PNG"));
+            }
+            plain(png_dimensions(bytes))
+        }
+        "image/jpeg" => {
+            if !(at(0) == 0xff && at(1) == 0xd8 && at(2) == 0xff) {
+                return Err(bad_signature(&mime, "JPEG"));
+            }
+            plain(jpeg_dimensions(bytes))
+        }
+        "image/webp" => {
+            if !(bytes.get(..4) == Some(b"RIFF") && bytes.get(8..12) == Some(b"WEBP")) {
+                return Err(bad_signature(&mime, "WEBP"));
+            }
+            plain(webp_dimensions(bytes))
+        }
+        "image/gif" => {
+            if !(bytes.get(..6) == Some(b"GIF87a") || bytes.get(..6) == Some(b"GIF89a")) {
+                return Err(bad_signature(&mime, "GIF"));
+            }
+            plain(gif_dimensions(bytes))
+        }
+        "image/svg+xml" => verify_svg(bytes)?,
+        "video/mp4" => {
+            if bytes.get(4..8) != Some(b"ftyp") {
+                return Err(bad_signature(&mime, "MP4 (ftyp box)"));
+            }
+            plain(None)
+        }
+        "video/webm" => {
+            if bytes.get(..4) != Some(&[0x1a, 0x45, 0xdf, 0xa3]) {
+                return Err(bad_signature(&mime, "WebM (EBML header)"));
+            }
+            plain(None)
+        }
+        "audio/mpeg" => {
+            let id3 = bytes.get(..3) == Some(b"ID3");
+            let frame = at(0) == 0xff && (at(1) & 0xe0) == 0xe0;
+            if !id3 && !frame {
+                return Err(bad_signature(&mime, "MP3 (ID3 or frame sync)"));
+            }
+            plain(None)
+        }
+        "audio/wav" | "audio/x-wav" => {
+            if !(bytes.get(..4) == Some(b"RIFF") && bytes.get(8..12) == Some(b"WAVE")) {
+                return Err(bad_signature(&mime, "WAV (RIFF/WAVE)"));
+            }
+            plain(None)
+        }
+        "audio/ogg" => {
+            if bytes.get(..4) != Some(b"OggS") {
+                return Err(bad_signature(&mime, "OGG (OggS)"));
+            }
+            plain(None)
+        }
+        "application/pdf" => {
+            if bytes.get(..5) != Some(b"%PDF-") {
+                return Err(bad_signature(&mime, "PDF (%PDF-)"));
+            }
+            plain(None)
+        }
+        "application/zip" | "application/x-zip-compressed" => {
+            if !(at(0) == 0x50 && at(1) == 0x4b && matches!(at(2), 0x03 | 0x05 | 0x07)) {
+                return Err(bad_signature(&mime, "ZIP (PK header)"));
+            }
+            plain(None)
+        }
+        "text/plain" | "text/csv" => {
+            verify_text(bytes, &mime)?;
+            plain(None)
+        }
+        _ => return Err(unsupported(declared_mime)),
+    })
+}
+
+/// Storage-safe filename segment (Node sanitizeFilename).
+pub fn sanitize_filename(raw: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = false;
+    for c in raw.trim().chars() {
+        if matches!(c, '/' | '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*')
+            || (c as u32) < 0x20
+            || c as u32 == 0x7f
+            || c.is_whitespace()
+        {
+            if !last_dash {
+                out.push('-');
+                last_dash = true;
+            }
+        } else {
+            out.push(c);
+            last_dash = c == '-';
+        }
+    }
+    let out = out.trim_start_matches('.').to_string();
+    let out: String = out.chars().take(120).collect();
+    out.trim_matches('-').to_string()
+}
+
+/// Server-generated object key (Node mediaObjectKey):
+/// media/<yyyy>/<mm>/<uuid>-<safe-name>. Never user paths.
+pub fn media_object_key(filename: &str) -> String {
+    let now = crate::rowjson::wall_now();
+    let safe = sanitize_filename(filename);
+    let safe = if safe.is_empty() { "file" } else { &safe };
+    format!(
+        "media/{}/{}/{}-{}",
+        &now[0..4],
+        &now[5..7],
+        crate::rowjson::new_id(),
+        safe
+    )
+}
+
+// ---- SSRF guard (Node media-url-import.ts) ----
+
+/// Private/reserved IP check (Node isPrivateOrReservedIp,
+/// incl. CGNAT, TEST-NETs, benchmarking, v4-mapped v6).
+pub fn is_private_or_reserved_ip(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, _, _] = v4.octets();
+            a == 0
+                || a == 10
+                || a == 127
+                || a >= 224
+                || (a == 169 && b == 254)
+                || (a == 172 && (16..=31).contains(&b))
+                || (a == 192 && b == 168)
+                || (a == 192 && b == 0)
+                || (a == 198 && (b == 18 || b == 19))
+                || (a == 198 && b == 51)
+                || (a == 203 && b == 0)
+                || (a == 100 && (64..=127).contains(&b))
+        }
+        IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_private_or_reserved_ip(IpAddr::V4(mapped));
+            }
+            let seg = v6.segments();
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (seg[0] & 0xffc0) == 0xfe80 // fe80::/10 link-local
+                || (seg[0] & 0xfe00) == 0xfc00 // fc00::/7 unique-local
+                || (seg[0] == 0x2001 && seg[1] == 0x0db8) // documentation
+        }
+    }
+}
+
+/// Last path segment as filename; stable fallback by mime
+/// (Node filenameFromUrl).
+pub fn filename_from_url(path: &str, mime: &str) -> String {
+    let segment = path.split('/').rfind(|s| !s.is_empty()).unwrap_or("");
+    let decoded = percent_decode(segment);
+    if decoded.contains('.') && !decoded.is_empty() {
+        return decoded;
+    }
+    let ext = match mime {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        "image/svg+xml" => "svg",
+        "video/mp4" => "mp4",
+        "video/webm" => "webm",
+        _ => "bin",
+    };
+    let stem = if decoded.is_empty() {
+        "imported-file"
+    } else {
+        &decoded
+    };
+    format!("{stem}.{ext}")
+}
+
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(n) = u8::from_str_radix(&value[i + 1..i + 3], 16)
+        {
+            out.push(n);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+const SHA_K: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+/// SHA-256 (no crypto dep in this crate; same implementation
+/// as tenants::config). Returns lowercase hex.
+pub fn sha256_hex(data: &[u8]) -> String {
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64) * 8;
+    let mut msg = data.to_vec();
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in msg.as_chunks::<64>().0 {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh) =
+            (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(SHA_K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (slot, v) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *slot = slot.wrapping_add(v);
+        }
+    }
+    h.iter().map(|v| format!("{v:08x}")).collect()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod upload_tests {
+    use super::*;
+
+    #[test]
+    fn magic_bytes() {
+        let png = [
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0,
+            0, 0, 2, 0, 0, 0, 3,
+        ];
+        let v = verify_media_bytes(&png, "image/png", 1000).unwrap();
+        assert_eq!((v.width, v.height), (Some(2), Some(3)));
+        assert!(verify_media_bytes(b"not a png", "image/png", 1000).is_err());
+        assert!(verify_media_bytes(&png, "text/html", 1000).is_err());
+        assert!(verify_media_bytes(&[], "image/png", 1000).is_err());
+        assert!(verify_media_bytes(&png, "image/png", 4).is_err());
+        assert!(verify_media_bytes(b"a,b\n1,2", "text/csv", 1000).is_ok());
+        assert!(verify_media_bytes(b"a\0b", "text/plain", 1000).is_err());
+    }
+
+    #[test]
+    fn svg_sanitized() {
+        let svg = br#"<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY x "y">]><svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)" width="10" height="20"><script>alert(2)</script><a href="javascript:alert(3)"><rect/></a><foreignObject><div>x</div></foreignObject></svg>"#;
+        let v = verify_media_bytes(svg, "image/svg+xml", 100_000).unwrap();
+        let stored = String::from_utf8(v.bytes).unwrap();
+        assert!(!stored.contains("script"), "{stored}");
+        assert!(!stored.contains("onload"), "{stored}");
+        assert!(!stored.contains("javascript:"), "{stored}");
+        assert!(!stored.contains("DOCTYPE"), "{stored}");
+        assert!(!stored.contains("foreignObject"), "{stored}");
+        assert_eq!((v.width, v.height), (Some(10), Some(20)));
+        assert!(verify_media_bytes(b"<html></html>", "image/svg+xml", 1000).is_err());
+    }
+
+    #[test]
+    fn ssrf_ip_table() {
+        for ip in [
+            "127.0.0.1",
+            "10.0.0.5",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "224.0.0.1",
+            "198.51.100.1",
+            "::1",
+            "fe80::1",
+            "fd00::1",
+            "2001:db8::1",
+            "::ffff:127.0.0.1",
+        ] {
+            assert!(
+                is_private_or_reserved_ip(ip.parse().unwrap()),
+                "{ip} must be private"
+            );
+        }
+        for ip in ["8.8.8.8", "1.1.1.1", "2606:4700:4700::1111"] {
+            assert!(!is_private_or_reserved_ip(ip.parse().unwrap()), "{ip}");
+        }
+    }
+
+    #[test]
+    fn keys_and_names() {
+        assert_eq!(sanitize_filename(" ../a b.png "), "a-b.png");
+        assert!(media_object_key("x y.png").starts_with("media/"));
+        assert_eq!(
+            filename_from_url("/a/b/photo.jpg", "image/png"),
+            "photo.jpg"
+        );
+        assert_eq!(filename_from_url("/a/photo", "image/png"), "photo.png");
+        assert_eq!(filename_from_url("/", "image/webp"), "imported-file.webp");
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+}

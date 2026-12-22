@@ -3,11 +3,11 @@
 //! dedupe, inbox bindings, payment methods, secret settings
 //! proxies, auth-mail/SaaS relays, balances/top-ups, tenant
 //! invoices/coupon/proof/PDF, media retention, entitlements).
-//! Named conditional 501 legs only: secret decryption when a
-//! stored secret is ciphertext (no cipher seam in this crate),
-//! mail/SMS provider transport when configured (no relay seam
-//! in PlatformState; guards/balance/duplicate legs real, no
-//! consume before the 501), coupon on TOPUP invoice.
+//! Wave 28: auth-mail / SaaS SMTP / SaaS+tenant SMS provider
+//! legs are real (settings mail/SMS transports, enc:v1 secret
+//! decrypt, metered consume+refund). Remaining named conditional
+//! 501 legs: secret decryption on the settings-proxy reads when
+//! a stored secret is ciphertext, coupon on TOPUP invoice.
 
 mod balances_repo;
 mod billing_repo;

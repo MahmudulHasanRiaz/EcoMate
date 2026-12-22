@@ -169,3 +169,14 @@ All 31 unconditional `not_yet` mounts replaced; no unconditional
   stripped in SQL, GA4/storage secrets presence-only).
 - No live-DB proof; parity tick 0. Client IP from
   x-forwarded-for/x-real-ip headers (no ConnectInfo wiring).
+
+## Wave 28 lane C delta (tracking)
+Implemented: POST tracking/admin/delete erasure (snapshot/archive
+identity scrub, context delete, profile externalId clear, one tx,
+idempotent counts) and all 12 monitoring aggregates
+(coverage/dedup/emq/failures/freshness/health-score/
+mirror-capture/overview/purchase-reconciliation/quality/
+timeline/watchdog) over snapshot/outbox/dispatch/context/
+page-view/order facts in preset/hours/custom range. Previous
+handlers returned the 501 body with HTTP 200; that bug is gone.
+No live DB proof; monitoring shapes need golden verification.

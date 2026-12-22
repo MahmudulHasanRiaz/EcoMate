@@ -1,8 +1,6 @@
-//! Plan-change + quote handlers (wave 8 lane C). Ported:
-//! quotes list/console/tenant/get/send/decline, console request
-//! list + reject, internal list/get/trial-review. Honest 501
-//! (money legs): quote create/accept, request create/apply/
-//! approve-payment.
+//! Plan-change + quote handlers (wave 8 lane C reads +
+//! send/decline/reject; wave 28 lane 2 money legs in
+//! handlers_write.rs / repo_write.rs).
 
 use axum::Json;
 use axum::extract::{Extension, Path, Query, State};
@@ -27,7 +25,7 @@ fn bad(message: impl Into<String>) -> ApiError {
     ApiError(HttpError::bad_request(message))
 }
 
-fn check_internal(state: &PlatformState, headers: &HeaderMap) -> Result<(), ApiError> {
+pub(super) fn check_internal(state: &PlatformState, headers: &HeaderMap) -> Result<(), ApiError> {
     let provided = headers
         .get("x-platform-service-token")
         .and_then(|v| v.to_str().ok());
@@ -227,16 +225,4 @@ pub async fn internal_trial_review(
         Some(v) => Ok(Json(v)),
         None => Err(ApiError::not_found("Tenant")),
     }
-}
-
-/// WRITE_ROLES gate, then 501.
-pub async fn write_np(ctx: Option<Extension<OperatorContext>>) -> HandlerResult {
-    require_roles(&ctx, &WRITE_ROLES)?;
-    Err(ApiError::not_ported("This plan-change operation"))
-}
-
-/// Internal service-token gate (fail closed), then 501.
-pub async fn internal_np(State(state): State<PlatformState>, headers: HeaderMap) -> HandlerResult {
-    check_internal(&state, &headers)?;
-    Err(ApiError::not_ported("This plan-change operation"))
 }

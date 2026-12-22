@@ -1,5 +1,5 @@
 //! Thin referral handlers (Node referrals.service.ts).
-//! convertLead (coupon/reward minting money closure) honest 501.
+//! convertLead mints coupon rewards in one tx (wave 28).
 use super::dto::*;
 use super::repo;
 use crate::guard::AuthUser;
@@ -564,8 +564,273 @@ pub async fn find_leads(
     Ok(Json(out))
 }
 
-pub async fn convert_lead() -> HandlerResult {
-    Err(ApiError::not_implemented(
-        "not yet ported (wave 11 referrals: convertLead coupon/reward minting money closure)",
-    ))
+fn poisha_text(poisha: i64) -> String {
+    format!("{}.{:02}", poisha / 100, (poisha % 100).abs())
+}
+
+/// POST /api/referrals/leads/{leadId}/convert (wave 28).
+/// Body may carry {orderId}; otherwise the lead's order, else
+/// the friend's latest order by phone. Gates: program enabled,
+/// referral active, order total >= minOrderPoisha, delivered
+/// trigger needs a Delivered order. Mints single-use flat
+/// coupons + ReferralReward rows (referrer + friend), bumps
+/// referral totals, marks the lead converted — one tx, lead row
+/// locked, already-converted returns existing rewards without
+/// double-minting.
+pub async fn convert_lead(
+    State(s): State<ReferralsState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(lead_id): Path<String>,
+    body: Option<Json<Value>>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let settings = settings(&s, t).await?;
+    if settings["enabled"] != json!(true) {
+        return Err(ApiError::bad("Referral program is not available"));
+    }
+    let reward_poisha = settings["rewardAmountPoisha"].as_i64().unwrap_or(0);
+    let friend_poisha = settings["friendRewardAmountPoisha"].as_i64().unwrap_or(0);
+    let min_order_poisha = settings["minOrderPoisha"].as_i64().unwrap_or(0);
+    let trigger = settings["rewardTrigger"]
+        .as_str()
+        .unwrap_or("delivered")
+        .to_string();
+    let body_order = body
+        .as_ref()
+        .and_then(|Json(v)| v.get("orderId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string);
+    let out = with_tenant(&s.db, t, TxOptions::default(), |conn| {
+        Box::pin(async move {
+            // Lock the lead: concurrent converts serialize here.
+            let lead: Option<(String, String, String, Option<String>, bool)> = sqlx::query_as(
+                r#"SELECT l."referralId", l.phone, l.status, l."orderId",
+                         l."rewardGiven"
+                       FROM "ReferralLead" l
+                       WHERE l.tenant_id=$1::uuid AND l.id=$2
+                       FOR UPDATE"#,
+            )
+            .bind(t)
+            .bind(&lead_id)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            let (referral_id, phone, status, lead_order, reward_given) =
+                lead.ok_or_else(|| ApiError::not_found("Referral lead not found"))?;
+            let referral: Option<(String, bool)> = sqlx::query_as(
+                r#"SELECT r.code, r."isActive" FROM "Referral" r
+                   WHERE r.tenant_id=$1::uuid AND r.id=$2 LIMIT 1"#,
+            )
+            .bind(t)
+            .bind(&referral_id)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            let (code, is_active) =
+                referral.ok_or_else(|| ApiError::not_found("Referral not found"))?;
+
+            if status == "converted" && reward_given {
+                let rewards = repo::rewards_for(conn, t, &referral_id).await?;
+                let mut lead = lead_json(conn, t, &lead_id).await?;
+                lead["rewards"] = Value::Array(rewards);
+                lead["alreadyConverted"] = json!(true);
+                return Ok::<_, ApiError>(lead);
+            }
+            if !is_active {
+                return Err(ApiError::bad("Referral code is inactive"));
+            }
+
+            // Resolve the qualifying order.
+            let mut order_id = body_order.clone().or_else(|| lead_order.clone());
+            if order_id.is_none() {
+                let variants = phone_variants(&phone);
+                let found: Option<(String,)> = sqlx::query_as(
+                    r#"SELECT o.id FROM "Order" o
+                       LEFT JOIN "CustomerProfile" c
+                         ON c.id=o."customerId" AND c.tenant_id=$1::uuid
+                       WHERE o.tenant_id=$1::uuid
+                         AND (o."guestPhone" = ANY($2::text[])
+                              OR c.phone = ANY($2::text[]))
+                       ORDER BY o."createdAt" DESC, o.id DESC LIMIT 1"#,
+                )
+                .bind(t)
+                .bind(&variants)
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(repo::db_err)?;
+                order_id = found.map(|x| x.0);
+            }
+            match &order_id {
+                Some(oid) => {
+                    let order: Option<(String, Option<String>)> = sqlx::query_as(
+                        r#"SELECT trim_scale(o.total)::text, st.name
+                           FROM "Order" o
+                           LEFT JOIN "OrderStatus" st
+                             ON st.id=o."statusId" AND st.tenant_id=$1::uuid
+                           WHERE o.tenant_id=$1::uuid AND o.id=$2 LIMIT 1"#,
+                    )
+                    .bind(t)
+                    .bind(oid)
+                    .fetch_optional(&mut *conn)
+                    .await
+                    .map_err(repo::db_err)?;
+                    let (total_text, status_name) =
+                        order.ok_or_else(|| ApiError::not_found("Order not found"))?;
+                    let total_poisha = total_text
+                        .parse::<rust_decimal::Decimal>()
+                        .map(|d| (d * rust_decimal::Decimal::from(100)).round())
+                        .ok()
+                        .and_then(|d| {
+                            use rust_decimal::prelude::ToPrimitive;
+                            d.to_i64()
+                        })
+                        .unwrap_or(0);
+                    if total_poisha < min_order_poisha {
+                        return Err(ApiError::bad(
+                            "Order total is below the referral minimum order amount",
+                        ));
+                    }
+                    if trigger == "delivered" && status_name.as_deref() != Some("Delivered") {
+                        return Err(ApiError::bad(
+                            "Referral reward is given after the order is delivered",
+                        ));
+                    }
+                    let used: Option<(String,)> = sqlx::query_as(
+                        r#"SELECT l.id FROM "ReferralLead" l
+                           WHERE l.tenant_id=$1::uuid AND l."orderId"=$2
+                             AND l.id <> $3 AND l.status='converted' LIMIT 1"#,
+                    )
+                    .bind(t)
+                    .bind(oid)
+                    .bind(&lead_id)
+                    .fetch_optional(&mut *conn)
+                    .await
+                    .map_err(repo::db_err)?;
+                    if used.is_some() {
+                        return Err(ApiError::conflict(
+                            "This order has already converted a referral lead",
+                        ));
+                    }
+                }
+                None => {
+                    if min_order_poisha > 0 || trigger == "delivered" {
+                        return Err(ApiError::bad(
+                            "orderId is required to convert this referral lead",
+                        ));
+                    }
+                }
+            }
+
+            // Mint coupons + rewards (referrer, then friend).
+            let lead_short: String = lead_id
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .take(6)
+                .collect::<String>()
+                .to_uppercase();
+            let mut minted: Vec<Value> = Vec::new();
+            for (poisha, who, suffix) in [
+                (reward_poisha, "referrer", "R"),
+                (friend_poisha, "friend", "F"),
+            ] {
+                if poisha <= 0 {
+                    continue;
+                }
+                let coupon_code = format!("REF-{code}-{lead_short}-{suffix}");
+                let amount = poisha_text(poisha);
+                sqlx::query(
+                    r#"INSERT INTO "Coupon" (tenant_id,id,code,type,value,
+                         "minOrderValue","maxUses","maxUsesPerCustomer",
+                         "usedCount","isActive",description,
+                         "createdAt","updatedAt")
+                       VALUES ($1::uuid,$2,$3,'flat',$4::numeric,
+                         $5::numeric,1,1,0,true,$6,
+                         (now() AT TIME ZONE 'UTC'),(now() AT TIME ZONE 'UTC'))
+                       ON CONFLICT DO NOTHING"#,
+                )
+                .bind(t)
+                .bind(Uuid::new_v4().to_string())
+                .bind(&coupon_code)
+                .bind(&amount)
+                .bind(poisha_text(min_order_poisha))
+                .bind(format!("Referral reward ({who})"))
+                .execute(&mut *conn)
+                .await
+                .map_err(repo::db_err)?;
+                let reward_id = Uuid::new_v4().to_string();
+                sqlx::query(
+                    r#"INSERT INTO "ReferralReward" (tenant_id,id,"referralId",
+                         type,amount,description,"givenAt")
+                       VALUES ($1::uuid,$2,$3,'coupon',$4::numeric,$5,
+                         (now() AT TIME ZONE 'UTC'))"#,
+                )
+                .bind(t)
+                .bind(&reward_id)
+                .bind(&referral_id)
+                .bind(&amount)
+                .bind(format!("coupon:{coupon_code}:{who}"))
+                .execute(&mut *conn)
+                .await
+                .map_err(repo::db_err)?;
+                minted.push(json!({
+                    "id": reward_id, "type": "coupon", "amount": amount,
+                    "couponCode": coupon_code, "for": who,
+                }));
+            }
+            sqlx::query(
+                r#"UPDATE "Referral" r SET
+                     "totalReferrals"=r."totalReferrals"+1,
+                     "totalReward"=r."totalReward"+$3::numeric,
+                     "updatedAt"=(now() AT TIME ZONE 'UTC')
+                   WHERE r.tenant_id=$1::uuid AND r.id=$2"#,
+            )
+            .bind(t)
+            .bind(&referral_id)
+            .bind(poisha_text(reward_poisha))
+            .execute(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            sqlx::query(
+                r#"UPDATE "ReferralLead" l SET status='converted',
+                     "orderId"=COALESCE($3,l."orderId"),
+                     "rewardAmount"=$4::numeric,"rewardGiven"=true,
+                     "updatedAt"=(now() AT TIME ZONE 'UTC')
+                   WHERE l.tenant_id=$1::uuid AND l.id=$2"#,
+            )
+            .bind(t)
+            .bind(&lead_id)
+            .bind(&order_id)
+            .bind(poisha_text(reward_poisha))
+            .execute(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            let mut lead = lead_json(conn, t, &lead_id).await?;
+            lead["rewards"] = Value::Array(minted);
+            Ok::<_, ApiError>(lead)
+        })
+    })
+    .await?;
+    Ok(Json(out))
+}
+
+async fn lead_json(
+    conn: &mut sqlx::PgConnection,
+    t: uuid::Uuid,
+    lead_id: &str,
+) -> Result<Value, ApiError> {
+    let sql = format!(
+        r#"SELECT {} AS j FROM "ReferralLead" l
+           WHERE l.tenant_id=$1::uuid AND l.id=$2"#,
+        repo::LEAD_JSON
+    );
+    let r: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(t)
+        .bind(lead_id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(repo::db_err)?;
+    r.map(|x| x.0)
+        .ok_or_else(|| ApiError::not_found("Referral lead not found"))
 }

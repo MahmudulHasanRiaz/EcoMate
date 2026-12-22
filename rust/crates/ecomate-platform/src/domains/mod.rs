@@ -1,10 +1,12 @@
-//! domains module (wave 5 lane C sweep). Router = route table.
-//! Node routes: 13 (inventory routes.csv, main 69d487c).
-//! Role gates from Node controllers; DB legs honest 501 unless
-//! noted in SAAS-SWEEP-COVERAGE.md. Never fake a response.
+//! domains module. Router = route table (Node routes: 13).
+//! All mounts implemented (wave 28 lane 1): config GET/PATCH,
+//! console tenant list + recheck, internal tenant domains
+//! (list/add/recheck/main/redirect/remove), domain-probe,
+//! domain-redirect, tls/allow. Role gates preserved exactly;
+//! edge routes carry Node edge auth (see handlers.rs).
 
-// Pure rules golden-tested; SQL legs consume them next slice.
-#[allow(dead_code)]
+pub(crate) mod config;
+mod dns;
 pub(crate) mod dto;
 mod handlers;
 mod repo;
@@ -19,35 +21,38 @@ pub fn router(state: PlatformState) -> Router {
     Router::new()
         .route(
             "/api/domains/config",
-            get(handlers::read_np).patch(handlers::super_np),
+            get(handlers::get_config).patch(handlers::patch_config),
         )
-        .route("/api/domains/tenants", get(handlers::read_np))
+        .route("/api/domains/tenants", get(handlers::list_tenants))
         .route(
             "/api/domains/tenants/{id}/recheck",
-            post(handlers::recheck_np),
+            post(handlers::admin_recheck),
         )
-        .route("/api/internal/domain-probe", get(handlers::internal_np))
-        .route("/api/internal/domain-redirect", get(handlers::internal_np))
+        .route("/api/internal/domain-probe", get(handlers::domain_probe))
+        .route(
+            "/api/internal/domain-redirect",
+            get(handlers::domain_redirect),
+        )
         .route(
             "/api/internal/tenants/{tenantId}/domains",
-            get(handlers::internal_np).post(handlers::internal_np),
+            get(handlers::internal_list).post(handlers::internal_add),
         )
         .route(
             "/api/internal/tenants/{tenantId}/domains/{domainId}",
-            delete(handlers::internal_np),
+            delete(handlers::internal_remove),
         )
         .route(
             "/api/internal/tenants/{tenantId}/domains/{domainId}/main",
-            post(handlers::internal_np),
+            post(handlers::internal_set_main),
         )
         .route(
             "/api/internal/tenants/{tenantId}/domains/{domainId}/recheck",
-            post(handlers::internal_np),
+            post(handlers::internal_recheck),
         )
         .route(
             "/api/internal/tenants/{tenantId}/domains/{domainId}/redirect",
-            patch(handlers::internal_np),
+            patch(handlers::internal_set_redirect),
         )
-        .route("/api/internal/tls/allow", get(handlers::internal_np))
+        .route("/api/internal/tls/allow", get(handlers::tls_allow))
         .with_state(state)
 }

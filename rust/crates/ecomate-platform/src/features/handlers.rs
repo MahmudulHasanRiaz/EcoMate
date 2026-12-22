@@ -1,29 +1,31 @@
-//! Thin features handlers: Node role gate first, then honest 501
-//! until the SQL leg lands (never fake). Pure rules in dto.rs.
+//! Features handlers: Node role gates (READ for reads, WRITE =
+//! SUPERADMIN+BILLING for mutations), real SQL via PlatformState
+//! audit tx. Kind emitted in API vocabulary (initial/add-on).
 
-use axum::extract::Extension;
-
-use crate::error::{ApiError, HandlerResult};
-use crate::operator::{OperatorContext, READ_ROLES, WRITE_ROLES, require_roles};
-
-/// READ_ROLES gate, then 501.
-pub async fn read_np(ctx: Option<Extension<OperatorContext>>) -> HandlerResult {
-    require_roles(&ctx, &READ_ROLES)?;
-    Err(ApiError::not_ported("This features operation"))
-}
-
-/// WRITE_ROLES (SUPERADMIN+BILLING) gate, then 501.
-pub async fn write_np(ctx: Option<Extension<OperatorContext>>) -> HandlerResult {
-    require_roles(&ctx, &WRITE_ROLES)?;
-    Err(ApiError::not_ported("This features operation"))
-}
-
-use axum::extract::Query;
+use axum::Json;
+use axum::extract::{Extension, Path, Query, State};
 use ecomate_core::error::HttpError;
 use serde::Deserialize;
+use serde_json::{Value, json};
 
-use super::dto::validate_kind;
-use crate::operator::require_read;
+use super::dto::{
+    bad, kind_api, kind_db, parse_bulk_kind, parse_convert, parse_patch, validate_kind,
+};
+use super::repo;
+use crate::error::{ApiError, HandlerResult};
+use crate::operator::{OperatorContext, WRITE_ROLES, require_read, require_roles};
+use crate::state::PlatformState;
+
+fn shape(mut row: Value) -> Value {
+    if let Some(kind) = row["kind"].as_str().map(str::to_string) {
+        row["kind"] = json!(kind_api(&kind));
+    }
+    row
+}
+
+fn not_found() -> ApiError {
+    ApiError(HttpError::not_found("Feature not found"))
+}
 
 /// Kind query.
 #[derive(Deserialize)]
@@ -31,12 +33,106 @@ pub struct KindQuery {
     kind: Option<String>,
 }
 
-/// GET /api/features: kind validation Node-exact, list leg 501.
+/// GET /api/features?kind=initial|add-on
 pub async fn list_features(
+    State(state): State<PlatformState>,
     ctx: Option<Extension<OperatorContext>>,
     Query(q): Query<KindQuery>,
 ) -> HandlerResult {
-    require_read(&ctx)?;
+    let op = require_read(&ctx)?;
     validate_kind(q.kind.as_deref()).map_err(|m| ApiError(HttpError::bad_request(m)))?;
-    Err(ApiError::not_ported("Features list"))
+    let kind = q.kind.as_deref().and_then(kind_db);
+    let rows = state
+        .read(&op, "features.read", |conn| {
+            Box::pin(async move { repo::list_features(conn, kind).await })
+        })
+        .await?;
+    Ok(Json(Value::Array(rows.into_iter().map(shape).collect())))
+}
+
+/// GET /api/features/{key}
+pub async fn detail_feature(
+    State(state): State<PlatformState>,
+    ctx: Option<Extension<OperatorContext>>,
+    Path(key): Path<String>,
+) -> HandlerResult {
+    let op = require_read(&ctx)?;
+    let row = state
+        .read(&op, "features.read", |conn| {
+            Box::pin(async move { repo::feature_by_key(conn, &key).await })
+        })
+        .await?;
+    match row {
+        Some(row) => Ok(Json(shape(row))),
+        None => Err(not_found()),
+    }
+}
+
+/// PATCH /api/features/{key} (WRITE_ROLES).
+pub async fn update_feature(
+    State(state): State<PlatformState>,
+    ctx: Option<Extension<OperatorContext>>,
+    Path(key): Path<String>,
+    Json(body): Json<Value>,
+) -> HandlerResult {
+    let op = require_roles(&ctx, &WRITE_ROLES)?;
+    let patch = parse_patch(&body)?;
+    let row = state
+        .write(&op, "features.write", |conn| {
+            Box::pin(async move { repo::update_feature(conn, &key, &patch).await })
+        })
+        .await?;
+    match row {
+        Some(row) => Ok(Json(shape(row))),
+        None => Err(not_found()),
+    }
+}
+
+/// POST /api/features/bulk-kind (WRITE_ROLES), atomic.
+pub async fn bulk_kind(
+    State(state): State<PlatformState>,
+    ctx: Option<Extension<OperatorContext>>,
+    Json(body): Json<Value>,
+) -> HandlerResult {
+    let op = require_roles(&ctx, &WRITE_ROLES)?;
+    let items = parse_bulk_kind(&body)?;
+    let rows = state
+        .write(&op, "features.write", |conn| {
+            Box::pin(async move { repo::bulk_kind(conn, &items).await })
+        })
+        .await?;
+    let shaped: Vec<Value> = rows.into_iter().map(shape).collect();
+    Ok(Json(json!({
+        "updated": shaped.len(),
+        "features": shaped,
+    })))
+}
+
+/// POST /api/features/{key}/convert-to-addon (WRITE_ROLES).
+/// Idempotent when the feature is already linked to an add-on.
+pub async fn convert_to_addon(
+    State(state): State<PlatformState>,
+    ctx: Option<Extension<OperatorContext>>,
+    Path(key): Path<String>,
+    body: Option<Json<Value>>,
+) -> HandlerResult {
+    let op = require_roles(&ctx, &WRITE_ROLES)?;
+    let body = body.map(|Json(v)| v).unwrap_or_else(|| json!({}));
+    let dto = parse_convert(&body)?;
+    if key.trim().is_empty() {
+        return Err(bad("key should not be empty"));
+    }
+    let out = state
+        .write(&op, "features.convert-to-addon", |conn| {
+            Box::pin(async move { repo::convert_to_addon(conn, &key, &dto).await })
+        })
+        .await?;
+    match out {
+        Some((feature, addon, already)) => Ok(Json(json!({
+            "feature": shape(feature),
+            "addOn": addon,
+            "alreadyConverted": already,
+        }))),
+        None => Err(not_found()),
+    }
 }

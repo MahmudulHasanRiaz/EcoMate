@@ -42,9 +42,22 @@ pub struct AuthConfig {
     pub trusted_hosts: Vec<String>,
     /// `AUTH_BASE_PROTOCOL` (`https` unless exactly `http`).
     pub base_protocol: String,
-    /// `AUTH_PLATFORM_API_URL` — tenant-registry source; empty =
-    /// registry unconfigured (allowlist-only origins, Node parity).
+    /// `AUTH_PLATFORM_API_URL` (fallback `PLATFORM_API_URL`) —
+    /// tenant-registry source and platform mail/SMS relay base
+    /// (includes the `/api` prefix, same convention as the
+    /// registry/worker relay clients); empty = registry
+    /// unconfigured (allowlist-only origins, Node parity) and
+    /// relay mail/SMS fail loud / not-sent, never fake.
     pub platform_api_url: String,
+    /// Log-only mail seam: ONLY when explicitly opted in via
+    /// `AUTH_MAIL_MODE=log` (or log-only/log_only) or
+    /// `AUTH_MAIL_LOG_ONLY=1`. Default is the real platform
+    /// auth-mail relay.
+    pub mail_log_only: bool,
+    /// Log-only SMS seam: ONLY `AUTH_SMS_MODE=log` (or
+    /// log-only/log_only) or `AUTH_SMS_LOG_ONLY=1`. Default is
+    /// the real platform SaaS SMS relay.
+    pub sms_log_only: bool,
     /// Social OAuth providers (`AUTH_GOOGLE_ID/SECRET` etc.).
     /// Empty id or secret = disabled (Node config.ts parity).
     pub social: SocialProviders,
@@ -179,6 +192,23 @@ impl std::fmt::Debug for AuthConfig {
     }
 }
 
+/// Explicit log-only opt-in (existing AUTH_*_MODE names, plus
+/// the AUTH_*_LOG_ONLY=1 spelling). Anything else — unset,
+/// `relay`, unknown values — means the real relay: log-only is
+/// never the silent default.
+fn log_only(env: &HashMap<String, String>, mode: &str, flag: &str) -> bool {
+    if matches!(
+        get(env, flag).map(|v| v.trim().to_lowercase()).as_deref(),
+        Some("1" | "true")
+    ) {
+        return true;
+    }
+    matches!(
+        get(env, mode).map(|v| v.trim().to_lowercase()).as_deref(),
+        Some("log" | "log-only" | "log_only")
+    )
+}
+
 fn get<'a>(env: &'a HashMap<String, String>, name: &str) -> Option<&'a str> {
     env.get(name).map(String::as_str).filter(|v| !v.is_empty())
 }
@@ -235,9 +265,12 @@ impl AuthConfig {
                 "https".to_string()
             },
             platform_api_url: get(env, "AUTH_PLATFORM_API_URL")
+                .or_else(|| get(env, "PLATFORM_API_URL"))
                 .unwrap_or_default()
                 .trim_end_matches('/')
                 .to_string(),
+            mail_log_only: log_only(env, "AUTH_MAIL_MODE", "AUTH_MAIL_LOG_ONLY"),
+            sms_log_only: log_only(env, "AUTH_SMS_MODE", "AUTH_SMS_LOG_ONLY"),
             social: SocialProviders {
                 google: ProviderCreds {
                     client_id: get(env, "AUTH_GOOGLE_ID").unwrap_or_default().to_string(),

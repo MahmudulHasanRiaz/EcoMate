@@ -1,10 +1,9 @@
 //! Inventory/physical routes (27). Node: inventory.controller.ts +
-//! physical-inventory.controller.ts. 23 implemented; the 4
-//! reconciliation routes are 501 (finder/apply/fix-all/q8 services
-//! are a separate module, outside this lane's evidence) with
-//! controller-edge validation preserved.
+//! physical-inventory.controller.ts. All 27 implemented (wave 28:
+//! reconciliation finder/apply/fix-all/q8-settle in
+//! repo_reconcile.rs; controller-edge validation preserved).
 
-mod dto;
+pub(crate) mod dto;
 mod handlers;
 mod handlers_lookup;
 mod handlers_overview;
@@ -14,11 +13,12 @@ mod handlers_transfers;
 mod handlers_write;
 mod repo;
 mod repo_adjust;
-mod repo_fifo;
+pub(crate) mod repo_fifo;
 mod repo_ops;
-mod repo_physical;
+pub(crate) mod repo_physical;
+mod repo_reconcile;
 mod repo_transfer;
-mod repo_write;
+pub(crate) mod repo_write;
 
 use axum::{
     Router,

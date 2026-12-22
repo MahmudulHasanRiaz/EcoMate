@@ -373,7 +373,13 @@ async fn phone_otp_send(
     Json(body): Json<PhoneOtpSend>,
 ) -> AuthResult<Response> {
     rate_check(&state, &headers, "/phone-number/send-otp")?;
-    otp::send_phone_otp(&state, &body.phone_number).await?;
+    let host = headers
+        .get("x-forwarded-host")
+        .or_else(|| headers.get("host"))
+        .and_then(|v| v.to_str().ok())
+        .map(|h| h.split(',').next().unwrap_or_default().trim().to_string())
+        .filter(|h| !h.is_empty());
+    otp::send_phone_otp(&state, &body.phone_number, host.as_deref()).await?;
     Ok(Json(json!({ "message": "OTP sent" })).into_response())
 }
 

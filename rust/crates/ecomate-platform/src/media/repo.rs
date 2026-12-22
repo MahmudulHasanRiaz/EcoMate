@@ -420,3 +420,50 @@ pub async fn tenant_slug(
     .await?;
     Ok(row.and_then(|r| r["slug"].as_str().map(str::to_string)))
 }
+
+/// Insert one MediaAsset row (Node insertMediaAsset); returns
+/// the view (objectKey never in the returned shape).
+#[allow(clippy::too_many_arguments)]
+pub async fn insert_asset(
+    conn: &mut PgConnection,
+    id: &str,
+    object_key: &str,
+    driver: &str,
+    filename: &str,
+    mime: &str,
+    byte_size: i64,
+    checksum: &str,
+    width: Option<i64>,
+    height: Option<i64>,
+    folder: &str,
+    tags: &[String],
+    uploaded_by: &str,
+) -> Result<Value, ApiError> {
+    let sql = format!(
+        "INSERT INTO \"MediaAsset\" (id, \"objectKey\", driver, \
+         \"originalFilename\", \"mimeType\", \"byteSize\", \
+         \"checksumSha256\", width, height, folder, tags, \
+         \"uploadedByUserId\", \"createdAt\", \"updatedAt\") \
+         VALUES ($1::uuid, $2, $3, $4, $5, $6::bigint, $7, \
+         $8::integer, $9::integer, $10, $11::text[], $12::uuid, \
+         now(), now()) RETURNING {}",
+        view_obj()
+    );
+    let row: Value = sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(id)
+        .bind(object_key)
+        .bind(driver)
+        .bind(filename)
+        .bind(mime)
+        .bind(byte_size)
+        .bind(checksum)
+        .bind(width)
+        .bind(height)
+        .bind(folder)
+        .bind(tags)
+        .bind(uploaded_by)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    Ok(dto::view_of(&row, &dto::public_base_url()))
+}

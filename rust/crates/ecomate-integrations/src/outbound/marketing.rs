@@ -685,7 +685,8 @@ impl MarketingHttp {
     /// Console apps fetch (Node MarketingOAuthAppsClient.fetchUncached):
     /// unconfigured/unreachable -> (empty, fetched=false), fail closed.
     pub async fn fetch_apps(&self, base: &str, secret: &str) -> (OAuthApps, bool) {
-        let base = base.trim_end_matches('/');
+        let base = crate::seams::normalize_platform_base(base);
+        let base = base.as_str();
         if base.is_empty() || secret.is_empty() {
             return (OAuthApps::default(), false);
         }

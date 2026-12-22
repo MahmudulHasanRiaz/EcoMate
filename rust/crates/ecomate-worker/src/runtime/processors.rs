@@ -124,6 +124,11 @@ pub struct Processors {
     /// Claim `import` to fail jobs loudly exactly as Node does.
     /// Opt-in: stealing the queue is a cutover decision.
     pub import_fail_loud: bool,
+    /// Wave28: claim all 8 store queues only when every body is
+    /// ported. Default false = product+stock only; the other 6
+    /// (order-ingest/order-push/product-import/-images/
+    /// reconcile/maintenance) stay unclaimed, never retry-burned.
+    pub store_claim_all: bool,
 }
 
 impl Processors {
@@ -140,9 +145,12 @@ impl Processors {
             v.push("store-stock-sync");
         }
         if self.store_sync.is_some() {
-            for q in super::processors_store::STORE_QUEUES {
-                if q != "store-stock-sync" {
-                    v.push(q);
+            v.push("store-product-sync");
+            if self.store_claim_all {
+                for q in super::processors_store::STORE_QUEUES {
+                    if q != "store-stock-sync" && q != "store-product-sync" {
+                        v.push(q);
+                    }
                 }
             }
         }

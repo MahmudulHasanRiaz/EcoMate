@@ -1,5 +1,6 @@
-//! Node `users` routes (wave10 SQL legs; writes 501 central
-//! auth provisioning/membership legs).
+//! Node `users` routes (wave10 SQL legs; wave 28 write legs
+//! via central-auth saga + invite mail).
+mod central;
 mod dto;
 mod handlers;
 mod repo;

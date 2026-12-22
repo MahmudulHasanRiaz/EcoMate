@@ -1,6 +1,10 @@
 //! auth binary: thin main (PLAN section 2). Fail-closed boot on
 //! missing BETTER_AUTH_SECRET / INTERNAL_SERVICE_SECRET / AUTH_DB_URL.
 //! Port AUTH_PORT default 4200, health `/health` (Node inventory).
+//! Mail/SMS wire to the platform internal relays by default
+//! (PLATFORM_API_URL/AUTH_PLATFORM_API_URL + INTERNAL_SERVICE_SECRET,
+//! in AuthState::new); log-only only on explicit
+//! AUTH_MAIL_MODE/AUTH_SMS_MODE=log opt-in.
 
 use ecomate_auth::config::AuthConfig;
 use ecomate_auth::http;
@@ -32,6 +36,20 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let config = AuthConfig::from_env().map_err(anyhow::Error::msg)?;
+    tracing::info!(
+        mail_mode = if config.mail_log_only {
+            "log"
+        } else {
+            "platform-relay"
+        },
+        sms_mode = if config.sms_log_only {
+            "log"
+        } else {
+            "platform-relay"
+        },
+        platform_relay_configured = !config.platform_api_url.is_empty(),
+        "auth mail/SMS transport wired"
+    );
     let pool_config = PoolConfig::from_env(DbKind::Auth)?;
     let db = DbPool::connect_lazy(pool_config)?;
     let state = AuthState::new(db.pool().clone(), config);

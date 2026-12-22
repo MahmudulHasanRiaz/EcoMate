@@ -79,11 +79,25 @@ pub fn parse_relay_body(body: &Value) -> Result<RelayOutcome, RelayError> {
     })
 }
 
+/// Normalize `PLATFORM_API_URL` to the `/api` base the platform
+/// routes live under (`/api/internal/...` in ecomate-platform).
+/// Node env carries the `/api` suffix; staging compose sets a
+/// bare host:port — accept both, append `/api` only when the
+/// path does not already end with it.
+pub fn normalize_platform_base(base: &str) -> String {
+    let base = base.trim().trim_end_matches('/');
+    if base.is_empty() || base.ends_with("/api") {
+        base.to_string()
+    } else {
+        format!("{base}/api")
+    }
+}
+
 impl PlatformRelay {
     /// `None` when base/secret missing (Node throws at send time;
     /// seam wiring treats absent as unclaimed, never fake).
     pub fn new(base: &str, secret: &str) -> Option<Self> {
-        let base = base.trim().trim_end_matches('/').to_string();
+        let base = normalize_platform_base(base);
         if base.is_empty() || secret.trim().is_empty() {
             return None;
         }
@@ -213,6 +227,19 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[test]
+    fn platform_base_normalizes_api_prefix() {
+        assert_eq!(
+            normalize_platform_base("http://saas-api:4100"),
+            "http://saas-api:4100/api"
+        );
+        assert_eq!(
+            normalize_platform_base("http://saas-api:4100/api/"),
+            "http://saas-api:4100/api"
+        );
+        assert_eq!(normalize_platform_base(""), "");
+    }
+
+    #[test]
     fn parse_rules() {
         let ok = parse_relay_body(&json!({"sent": true, "remaining": 9})).unwrap();
         assert!(ok.sent && ok.reason.is_none());
@@ -261,7 +288,10 @@ mod tests {
             .unwrap();
         assert!(out.sent);
         let req = handle.await.unwrap();
-        assert!(req.starts_with("POST /internal/tenant-sms/send"), "{req}");
+        assert!(
+            req.starts_with("POST /api/internal/tenant-sms/send"),
+            "{req}"
+        );
         assert!(
             req.to_lowercase()
                 .contains("x-platform-service-token: svc-secret")

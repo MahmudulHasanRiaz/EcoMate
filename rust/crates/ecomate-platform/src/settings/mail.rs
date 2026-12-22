@@ -1,9 +1,12 @@
-//! SMTP test send (Node PlatformMailService.sendTest + nodemailer
-//! transport): implicit TLS when `secure`, opportunistic STARTTLS
-//! otherwise, AUTH LOGIN/PLAIN when a user is configured. Errors
-//! map to 502 with a sanitized message (Node
+//! SMTP transport (Node PlatformMailService + nodemailer):
+//! console test send, auth-mail, and the SaaS SMTP relay all share
+//! `send_message`. Implicit TLS when `secure`, opportunistic
+//! STARTTLS otherwise, AUTH LOGIN/PLAIN when a user is configured.
+//! Errors map to 502 with a sanitized message (Node
 //! sanitizeMailErrorMessage); unconfigured is 503. The password is
-//! used only for AUTH and never logged or returned.
+//! used only for AUTH and never logged or returned. No lettre dep
+//! in the workspace — this hand-rolled client is the existing
+//! transport (wave 21 test send), generalized in wave 28.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -154,19 +157,80 @@ fn escape_html(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// Send the console test email. `platform_name`/`support_email`
-/// come from branding (Node fromAddress/replyTo).
-pub async fn send_test(
+/// One outgoing message (auth-mail / SaaS relay / test send).
+pub struct OutgoingMail {
+    pub to: String,
+    pub subject: String,
+    pub text: Option<String>,
+    pub html: Option<String>,
+    /// Explicit Reply-To; None falls back to branding support email.
+    pub reply_to: Option<String>,
+}
+
+fn header_clean(s: &str) -> String {
+    s.replace(['\r', '\n'], " ").trim().to_string()
+}
+
+/// RFC 2047 encoded-word(s) for non-ASCII header text (nodemailer
+/// parity); ASCII passes through with CRLF stripped.
+fn header_encode(s: &str) -> String {
+    let clean = header_clean(s);
+    if clean.is_ascii() {
+        return clean;
+    }
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let mut words = Vec::new();
+    let mut chunk = String::new();
+    for c in clean.chars() {
+        if chunk.len() + c.len_utf8() > 36 && !chunk.is_empty() {
+            words.push(format!("=?UTF-8?B?{}?=", b64.encode(&chunk)));
+            chunk.clear();
+        }
+        chunk.push(c);
+    }
+    if !chunk.is_empty() {
+        words.push(format!("=?UTF-8?B?{}?=", b64.encode(&chunk)));
+    }
+    words.join("\r\n ")
+}
+
+fn from_header(name: &str, addr: &str) -> String {
+    let name = header_clean(name);
+    if name.is_empty() {
+        return addr.to_string();
+    }
+    if name.is_ascii() {
+        format!(
+            "\"{}\" <{addr}>",
+            name.replace('\\', "\\\\").replace('"', "\\\"")
+        )
+    } else {
+        format!("{} <{addr}>", header_encode(&name))
+    }
+}
+
+fn normalize_body(s: &str) -> String {
+    s.replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
+/// Send one message via the effective SMTP config.
+/// `platform_name`/`support_email` come from branding (Node
+/// fromAddress/replyTo fallbacks).
+pub async fn send_message(
     smtp: &SmtpEffective,
     platform_name: &str,
     support_email: &str,
-    to: &str,
+    mail: &OutgoingMail,
 ) -> Result<(), ApiError> {
     if !smtp.configured {
         return Err(ApiError(HttpError::new(
             503,
             "Email delivery is not configured. Set SMTP settings first.",
         )));
+    }
+    let to = header_clean(&mail.to);
+    if to.is_empty() || to.contains(char::is_whitespace) || to.contains(['<', '>']) {
+        return Err(gateway(format!("Invalid recipient address: {to}")));
     }
     let tcp = tokio::time::timeout(
         OP_TIMEOUT,
@@ -243,6 +307,10 @@ pub async fn send_test(
     } else {
         smtp.from.clone()
     };
+    let from_addr = header_clean(&from_addr);
+    if from_addr.contains(char::is_whitespace) || from_addr.contains(['<', '>']) {
+        return Err(gateway(format!("Invalid sender address: {from_addr}")));
+    }
     let from_name = if smtp.from_name.trim().is_empty() {
         platform_name.to_string()
     } else {
@@ -253,32 +321,53 @@ pub async fn send_test(
     conn.command(&format!("RCPT TO:<{to}>"), &[250, 251])
         .await?;
     conn.command("DATA", &[354]).await?;
-    let boundary = "ecomate-test-boundary";
     let mut message = String::new();
-    message.push_str(&format!("From: \"{from_name}\" <{from_addr}>\r\n"));
-    if !support_email.is_empty() {
-        message.push_str(&format!("Reply-To: {support_email}\r\n"));
+    message.push_str(&format!(
+        "From: {}\r\n",
+        from_header(&from_name, &from_addr)
+    ));
+    let reply_to = mail
+        .reply_to
+        .as_deref()
+        .map(header_clean)
+        .filter(|r| !r.is_empty())
+        .or_else(|| {
+            let s = header_clean(support_email);
+            (!s.is_empty()).then_some(s)
+        });
+    if let Some(reply_to) = reply_to {
+        message.push_str(&format!("Reply-To: {reply_to}\r\n"));
     }
     message.push_str(&format!("To: {to}\r\n"));
-    message.push_str(&format!("Subject: {platform_name} test email\r\n"));
+    message.push_str(&format!("Subject: {}\r\n", header_encode(&mail.subject)));
     message.push_str("MIME-Version: 1.0\r\n");
-    message.push_str(&format!(
-        "Content-Type: multipart/alternative; boundary=\"{boundary}\"\r\n\r\n"
-    ));
-    message.push_str(&format!(
-        "--{boundary}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n"
-    ));
-    message.push_str(&format!(
-        "Hi,\r\n\r\nThis is a test email from your {platform_name} platform. If you received it, SMTP delivery is working.\r\n"
-    ));
-    message.push_str(&format!(
-        "\r\n--{boundary}\r\nContent-Type: text/html; charset=utf-8\r\n\r\n"
-    ));
-    message.push_str(&format!(
-        "<p>Hi,</p><p>This is a test email from your <strong>{}</strong> platform. If you received it, SMTP delivery is working.</p>\r\n",
-        escape_html(platform_name)
-    ));
-    message.push_str(&format!("\r\n--{boundary}--\r\n"));
+    match (&mail.text, &mail.html) {
+        (Some(text), Some(html)) => {
+            let boundary = format!("ecomate-{}", uuid::Uuid::new_v4().simple());
+            message.push_str(&format!(
+                "Content-Type: multipart/alternative; boundary=\"{boundary}\"\r\n\r\n"
+            ));
+            message.push_str(&format!(
+                "--{boundary}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n"
+            ));
+            message.push_str(&normalize_body(text));
+            message.push_str(&format!(
+                "\r\n--{boundary}\r\nContent-Type: text/html; charset=utf-8\r\n\r\n"
+            ));
+            message.push_str(&normalize_body(html));
+            message.push_str(&format!("\r\n--{boundary}--\r\n"));
+        }
+        (None, Some(html)) => {
+            message.push_str("Content-Type: text/html; charset=utf-8\r\n\r\n");
+            message.push_str(&normalize_body(html));
+            message.push_str("\r\n");
+        }
+        (text, None) => {
+            message.push_str("Content-Type: text/plain; charset=utf-8\r\n\r\n");
+            message.push_str(&normalize_body(text.as_deref().unwrap_or_default()));
+            message.push_str("\r\n");
+        }
+    }
     // Dot-stuffing.
     let stuffed = message.replace("\r\n.", "\r\n..");
     tokio::time::timeout(OP_TIMEOUT, async {
@@ -300,6 +389,33 @@ pub async fn send_test(
     Ok(())
 }
 
+/// Send the console test email (Node sendTest wording verbatim).
+pub async fn send_test(
+    smtp: &SmtpEffective,
+    platform_name: &str,
+    support_email: &str,
+    to: &str,
+) -> Result<(), ApiError> {
+    send_message(
+        smtp,
+        platform_name,
+        support_email,
+        &OutgoingMail {
+            to: to.to_string(),
+            subject: format!("{platform_name} test email"),
+            text: Some(format!(
+                "Hi,\r\n\r\nThis is a test email from your {platform_name} platform. If you received it, SMTP delivery is working.\r\n"
+            )),
+            html: Some(format!(
+                "<p>Hi,</p><p>This is a test email from your <strong>{}</strong> platform. If you received it, SMTP delivery is working.</p>\r\n",
+                escape_html(platform_name)
+            )),
+            reply_to: None,
+        },
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -311,5 +427,16 @@ mod tests {
         assert!(!out.contains("abc"));
         assert_eq!(sanitize(""), "Sending the test email failed.");
         assert!(sanitize(&"x".repeat(400)).len() <= 300);
+    }
+
+    #[test]
+    fn header_safety() {
+        assert_eq!(header_encode("Hi\r\nBcc: x@y.z"), "Hi  Bcc: x@y.z");
+        assert!(header_encode("আপনার কোড").starts_with("=?UTF-8?B?"));
+        assert_eq!(
+            from_header("Eco \"Mate\"", "a@b.c"),
+            "\"Eco \\\"Mate\\\"\" <a@b.c>"
+        );
+        assert_eq!(normalize_body("a\nb\r\nc"), "a\r\nb\r\nc");
     }
 }

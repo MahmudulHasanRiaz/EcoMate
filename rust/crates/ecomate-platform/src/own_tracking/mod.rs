@@ -1,10 +1,9 @@
-//! own_tracking module (wave 5 lane C sweep). Router = route table.
-//! Node routes: 4 (inventory routes.csv, main 69d487c).
-//! Role gates from Node controllers; DB legs honest 501 unless
-//! noted in SAAS-SWEEP-COVERAGE.md. Never fake a response.
+//! own_tracking module. Node routes: 4 (inventory routes.csv,
+//! main 69d487c). Operator settings GET/PATCH + public browser
+//! config + public event relay implemented (Node
+//! own-tracking.controller/service shapes; GA4 secret
+//! enc:v1-encrypted at rest, never returned).
 
-// Pure rules golden-tested; SQL legs consume them next slice.
-#[allow(dead_code)]
 pub(crate) mod dto;
 mod handlers;
 mod repo;
@@ -17,11 +16,11 @@ use crate::state::PlatformState;
 /// own_tracking router (4 routes).
 pub fn router(state: PlatformState) -> Router {
     Router::new()
-        .route("/api/public/tracking-config", get(handlers::public_np))
-        .route("/api/public/tracking-event", post(handlers::public_np))
+        .route("/api/public/tracking-config", get(handlers::public_config))
+        .route("/api/public/tracking-event", post(handlers::public_event))
         .route(
             "/api/settings/own-tracking",
-            get(handlers::read_np).patch(handlers::write_np),
+            get(handlers::get_settings).patch(handlers::update_settings),
         )
         .with_state(state)
 }

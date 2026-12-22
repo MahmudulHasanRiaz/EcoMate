@@ -1,6 +1,7 @@
 //! Thin notification handlers (Node notifications.service.ts).
-//! Email dispatch (queue) is the external leg: honest 501 after
-//! the setting checks, no false 'pending' log row written.
+//! Email dispatch (wave 28): pending log row, tenant mail
+//! dispatch (SAAS relay reference = log id / BYO direct), then
+//! the log settles sent/failed — never a false success.
 use super::dto::*;
 use super::repo;
 use crate::guard::AuthUser;
@@ -180,9 +181,77 @@ pub async fn send(
     })
     .await?;
     match send_branch(&v.channel, setting) {
-        SendBranch::Dispatch => Err(ApiError::not_implemented(
-            "Email dispatch is not implemented in the Rust service yet",
-        )),
+        SendBranch::Dispatch => {
+            let metadata = match &user {
+                Some(Extension(u)) => json!({"performedBy": u.user_id}),
+                None => json!({}),
+            };
+            let log_id = Uuid::new_v4().to_string();
+            // Pending row first: relay reference = log id, so a
+            // retry of this request shape cannot double-charge.
+            let (ch, et, rc, sj, ct) = (
+                v.channel.clone(),
+                v.event_type.clone(),
+                v.recipient.clone(),
+                v.subject.clone(),
+                v.content.clone(),
+            );
+            with_tenant(&s.db, t, TxOptions::default(), |conn| {
+                let log_id = log_id.clone();
+                Box::pin(async move {
+                    repo::create_log(
+                        conn,
+                        t,
+                        repo::LogInput {
+                            id: Some(&log_id),
+                            channel: &ch,
+                            event_type: &et,
+                            recipient: &rc,
+                            subject: sj.as_deref(),
+                            content: ct.as_deref(),
+                            status: "pending",
+                            error: None,
+                            metadata,
+                        },
+                    )
+                    .await
+                })
+            })
+            .await?;
+            let content = v.content.clone().unwrap_or_default();
+            let is_html = content.contains('<');
+            let mail = crate::mail::TenantMail {
+                to: v.recipient.clone(),
+                subject: v
+                    .subject
+                    .clone()
+                    .filter(|x| !x.trim().is_empty())
+                    .unwrap_or_else(|| "Notification".into()),
+                html: is_html.then(|| content.clone()),
+                text: (!is_html).then_some(content),
+                reply_to: None,
+            };
+            let (status, error) =
+                match crate::mail::send_tenant_email(&s.db, t, &mail, &log_id).await {
+                    Ok(()) => ("sent", None),
+                    Err(e) => (
+                        "failed",
+                        Some(
+                            e.message
+                                .as_str()
+                                .unwrap_or("Email dispatch failed")
+                                .to_string(),
+                        ),
+                    ),
+                };
+            let row = with_tenant(&s.db, t, TxOptions::default(), |conn| {
+                Box::pin(async move {
+                    repo::update_log_status(conn, t, &log_id, status, error.as_deref()).await
+                })
+            })
+            .await?;
+            Ok(Json(row))
+        }
         SendBranch::LogFailed(error) => {
             let error = if error == "channel_not_implemented" {
                 format!("channel_not_implemented: {}", v.channel)
@@ -199,6 +268,7 @@ pub async fn send(
                         conn,
                         t,
                         repo::LogInput {
+                            id: None,
                             channel: &v.channel,
                             event_type: &v.event_type,
                             recipient: &v.recipient,

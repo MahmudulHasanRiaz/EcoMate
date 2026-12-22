@@ -1,10 +1,6 @@
-//! auth_me module (wave 5 lane C sweep). Router = route table.
-//! Node routes: 4 (inventory routes.csv, main 69d487c).
-//! Role gates from Node controllers; DB legs honest 501 unless
-//! noted in SAAS-SWEEP-COVERAGE.md. Never fake a response.
+//! auth_me module. Router = route table (4 Node routes).
+//! Any authenticated operator incl. READONLY (own profile only).
 
-// Pure rules golden-tested; SQL legs consume them next slice.
-#[allow(dead_code)]
 pub(crate) mod dto;
 mod handlers;
 mod repo;
@@ -17,8 +13,8 @@ use crate::state::PlatformState;
 /// auth_me router (4 routes).
 pub fn router(state: PlatformState) -> Router {
     Router::new()
-        .route("/api/auth/change-password", post(handlers::me_write))
-        .route("/api/auth/logout", post(handlers::me_write))
-        .route("/api/auth/me", get(handlers::me).patch(handlers::me_write))
+        .route("/api/auth/change-password", post(handlers::change_password))
+        .route("/api/auth/logout", post(handlers::logout))
+        .route("/api/auth/me", get(handlers::me).patch(handlers::update_me))
         .with_state(state)
 }

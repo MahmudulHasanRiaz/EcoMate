@@ -44,11 +44,6 @@ pub(super) fn ro() -> TxOptions {
 pub(super) fn rw() -> TxOptions {
     TxOptions::default()
 }
-pub(super) async fn not_yet() -> HandlerResult {
-    Err(ApiError::not_impl(
-        "not yet ported (wave 13: composition/storage seam)",
-    ))
-}
 pub(super) fn held(ctx: &Option<Extension<TenantContext>>) -> HashSet<String> {
     ctx.as_ref()
         .and_then(|Extension(c)| c.record.features.clone())
@@ -268,13 +263,76 @@ pub async fn put_smtp_legacy(
     .await?;
     Ok(Json(json!({"success": true})))
 }
-pub async fn smtp_test(Json(dto): Json<SmtpTestDto>) -> HandlerResult {
-    if dto.to.as_deref().is_none_or(|x| x.trim().is_empty()) {
-        return Err(ApiError::bad(
-            "No recipient for the test email — pass \"to\" or sign in with an email address",
-        ));
+fn smtp_test_recipient(
+    dto: &SmtpTestDto,
+    user: &Option<Extension<AuthUser>>,
+) -> Result<String, ApiError> {
+    // Node: explicit `to`, else the signed-in user's email.
+    dto.to
+        .as_deref()
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            user.as_ref()
+                .map(|Extension(u)| u.email.trim().to_string())
+                .filter(|x| !x.is_empty())
+        })
+        .ok_or_else(|| {
+            ApiError::bad(
+                "No recipient for the test email — pass \"to\" or sign in with an email address",
+            )
+        })
+}
+
+fn smtp_test_mail(to: &str) -> crate::mail::TenantMail {
+    crate::mail::TenantMail {
+        to: to.to_string(),
+        subject: "EcoMate SMTP test email".into(),
+        html: Some(
+            "<p>Hi,</p><p>This is a test email from your EcoMate workspace. \
+             If you received it, SMTP delivery is working.</p>"
+                .into(),
+        ),
+        text: Some(
+            "Hi,\n\nThis is a test email from your EcoMate workspace. \
+             If you received it, SMTP delivery is working."
+                .into(),
+        ),
+        reply_to: None,
     }
-    not_yet().await
+}
+
+/// POST /api/settings/smtp/test (SmtpConfig: SAAS relay or BYO
+/// direct, wave 28 mail dispatch).
+pub async fn smtp_test(
+    State(s): State<SettingsState>,
+    ctx: Option<Extension<TenantContext>>,
+    user: Option<Extension<AuthUser>>,
+    Json(dto): Json<SmtpTestDto>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let to = smtp_test_recipient(&dto, &user)?;
+    let reference = format!("smtp-test-{}", Uuid::new_v4());
+    crate::mail::send_tenant_email(&s.db, t, &smtp_test_mail(&to), &reference)
+        .await
+        .map_err(ApiError)?;
+    Ok(Json(json!({"success": true, "to": to})))
+}
+
+/// POST /api/system-settings/smtp/test (legacy smtp_* keys).
+pub async fn smtp_test_legacy(
+    State(s): State<SettingsState>,
+    ctx: Option<Extension<TenantContext>>,
+    user: Option<Extension<AuthUser>>,
+    Json(dto): Json<SmtpTestDto>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let to = smtp_test_recipient(&dto, &user)?;
+    crate::mail::send_legacy_smtp_email(&s.db, t, &smtp_test_mail(&to))
+        .await
+        .map_err(ApiError)?;
+    Ok(Json(json!({"success": true, "to": to})))
 }
 
 // ---- user settings (own-scoped) ----

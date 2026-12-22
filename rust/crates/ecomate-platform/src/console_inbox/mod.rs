@@ -1,7 +1,9 @@
 //! console_inbox module (wave 15 lane B). Node routes: 26
 //! (inventory routes.csv, main 69d487c). Operator 21 proxied to
 //! tenant backend after system-tenant ensure; public live-chat
-//! 5 honest 501 (rate-limit seam). See PLATFORM-COVERAGE.md.
+//! 5 proxied to `/internal/console-inbox/public/*` after the
+//! per-IP rate limit (Node PUBLIC_LIMITS). See
+//! PLATFORM-COVERAGE.md.
 
 pub(crate) mod dto;
 mod handlers;
@@ -71,16 +73,16 @@ pub fn router(state: PlatformState) -> Router {
         )
         .route(
             "/api/public/live-chat/conversations",
-            post(handlers::public_np),
+            post(handlers::public_start),
         )
         .route(
             "/api/public/live-chat/conversations/{id}/messages",
-            get(handlers::public_np).post(handlers::public_np),
+            get(handlers::public_messages).post(handlers::public_post_message),
         )
         .route(
             "/api/public/live-chat/conversations/{id}/profile",
-            post(handlers::public_np),
+            post(handlers::public_profile),
         )
-        .route("/api/public/live-chat/status", get(handlers::public_np))
+        .route("/api/public/live-chat/status", get(handlers::public_status))
         .with_state(state)
 }

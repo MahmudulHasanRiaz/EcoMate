@@ -47,7 +47,6 @@ pub struct DeleteBody {
     pub customer_id: Option<String>,
 }
 #[derive(Debug, Default, Deserialize)]
-#[allow(dead_code)] // range fields validated at monitoring leg
 pub struct RangeQuery {
     pub from: Option<String>,
     pub to: Option<String>,
