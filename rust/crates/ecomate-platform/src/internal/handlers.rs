@@ -12,7 +12,7 @@ use super::repo;
 use crate::error::{ApiError, HandlerResult};
 use crate::state::{PlatformState, token_matches};
 
-fn guard(state: &PlatformState, headers: &HeaderMap) -> Result<(), ApiError> {
+pub(super) fn guard(state: &PlatformState, headers: &HeaderMap) -> Result<(), ApiError> {
     let provided = headers
         .get("x-platform-service-token")
         .and_then(|v| v.to_str().ok());
@@ -99,9 +99,4 @@ pub async fn organization_limit(
         })
         .await?;
     Ok(Json(json!(value)))
-}
-
-/// Registered honest 501 (internal writes/mail/sms/entitlements).
-pub async fn not_ported() -> HandlerResult {
-    Err(ApiError::not_ported("This internal operation"))
 }

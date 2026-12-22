@@ -9,15 +9,19 @@ mod handlers_analysis;
 mod handlers_attribution;
 mod handlers_attribution_logic;
 mod handlers_entities;
+mod handlers_journal;
+mod handlers_money;
 mod handlers_oauth;
+mod handlers_payments;
 mod handlers_provider;
+mod handlers_suggest;
+mod handlers_webhook;
 mod repo;
 
 use axum::extract::{Extension, Path, State};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use handlers as h;
-use handlers::not_yet;
 
 pub use handlers::MarketingState;
 
@@ -91,8 +95,28 @@ macro_rules! funding_action {
     };
 }
 
+macro_rules! level_suggest {
+    ($level:literal) => {
+        |State(s): State<MarketingState>,
+         ctx: Option<Extension<crate::tenant_middleware::TenantContext>>,
+         Path(id): Path<String>| async move {
+            handlers_suggest::suggestions(State(s), ctx, Path(id), $level).await
+        }
+    };
+}
+macro_rules! level_auto {
+    ($level:literal) => {
+        |State(s): State<MarketingState>,
+         ctx: Option<Extension<crate::tenant_middleware::TenantContext>>,
+         Path(id): Path<String>| async move {
+            handlers_suggest::auto_assign(State(s), ctx, Path(id), $level).await
+        }
+    };
+}
+
 /// Node-identical route table for `marketing` (96 routes).
-/// Implemented legs wired; provider/OAuth/sync/money = not_yet.
+/// Implemented legs wired; remaining named 501: analysis sync
+/// + allocations rebuild (see MARKETING-COVERAGE.md wave 23).
 pub fn routes(state: MarketingState) -> Router {
     Router::new()
         // GET MarketingOAuthController::authorize
@@ -175,12 +199,12 @@ pub fn routes(state: MarketingState) -> Router {
         // POST MarketingEntitiesController::adSetAutoAssign
         .route(
             "/api/marketing/ad-sets/{p1}/products/auto-assign",
-            post(not_yet),
+            post(level_auto!("adset")),
         )
         // GET MarketingEntitiesController::adSetSuggestions
         .route(
             "/api/marketing/ad-sets/{p1}/products/suggestions",
-            get(not_yet),
+            get(level_suggest!("adset")),
         )
         // POST MarketingEntitiesController::adSetResume
         .route(
@@ -212,10 +236,13 @@ pub fn routes(state: MarketingState) -> Router {
         // POST MarketingEntitiesController::adAutoAssign
         .route(
             "/api/marketing/ads/{p1}/products/auto-assign",
-            post(not_yet),
+            post(level_auto!("ad")),
         )
         // GET MarketingEntitiesController::adSuggestions
-        .route("/api/marketing/ads/{p1}/products/suggestions", get(not_yet))
+        .route(
+            "/api/marketing/ads/{p1}/products/suggestions",
+            get(level_suggest!("ad")),
+        )
         // POST MarketingEntitiesController::adResume
         .route(
             "/api/marketing/ads/{p1}/resume",
@@ -261,7 +288,10 @@ pub fn routes(state: MarketingState) -> Router {
             post(handlers_analysis::recalculate),
         )
         // POST MarketingAnalysisController::syncAll
-        .route("/api/marketing/analysis/sync", post(not_yet))
+        .route(
+            "/api/marketing/analysis/sync",
+            post(handlers_suggest::analysis_sync_not_yet),
+        )
         // POST MarketingController::rebuildAttribution
         .route(
             "/api/marketing/attribution/rebuild",
@@ -309,12 +339,12 @@ pub fn routes(state: MarketingState) -> Router {
         // POST MarketingEntitiesController::campaignAutoAssign
         .route(
             "/api/marketing/campaigns/{p1}/products/auto-assign",
-            post(not_yet),
+            post(level_auto!("campaign")),
         )
         // GET MarketingEntitiesController::campaignSuggestions
         .route(
             "/api/marketing/campaigns/{p1}/products/suggestions",
-            get(not_yet),
+            get(level_suggest!("campaign")),
         )
         // POST MarketingController::resumeCampaign
         .route(
@@ -369,7 +399,10 @@ pub fn routes(state: MarketingState) -> Router {
             get(handlers_oauth::pending),
         )
         // GET MarketingFundingController::listFunding; POST MarketingFundingController::addFunding
-        .route("/api/marketing/funding", get(h::list_funding).post(not_yet))
+        .route(
+            "/api/marketing/funding",
+            get(h::list_funding).post(handlers_money::create_funding),
+        )
         // DELETE MarketingFundingController::remove
         .route(
             "/api/marketing/funding/{p1}",
@@ -386,9 +419,15 @@ pub fn routes(state: MarketingState) -> Router {
             post(funding_action!("confirm")),
         )
         // POST MarketingFundingController::post
-        .route("/api/marketing/funding/{p1}/post", post(not_yet))
+        .route(
+            "/api/marketing/funding/{p1}/post",
+            post(handlers_money::post_funding),
+        )
         // POST MarketingFundingController::consume
-        .route("/api/marketing/funding/consume", post(not_yet))
+        .route(
+            "/api/marketing/funding/consume",
+            post(handlers_money::consume_funding),
+        )
         // GET MarketingFundingController::fundingSummary
         .route("/api/marketing/funding/summary", get(h::funding_summary))
         // GET MarketingController::listInsights
@@ -421,16 +460,25 @@ pub fn routes(state: MarketingState) -> Router {
         // GET MarketingPaymentController::list; POST MarketingPaymentController::create
         .route(
             "/api/marketing/payments",
-            get(h::list_payments).post(not_yet),
+            get(h::list_payments).post(handlers_payments::create_payment),
         )
         // GET MarketingPaymentController::getById
         .route("/api/marketing/payments/{p1}", get(h::get_payment))
         // POST MarketingPaymentController::postToAccounting
-        .route("/api/marketing/payments/{p1}/post", post(not_yet))
+        .route(
+            "/api/marketing/payments/{p1}/post",
+            post(handlers_payments::post_payment),
+        )
         // POST MarketingPaymentController::reconcile
-        .route("/api/marketing/payments/{p1}/reconcile", post(not_yet))
+        .route(
+            "/api/marketing/payments/{p1}/reconcile",
+            post(handlers_payments::reconcile_payment),
+        )
         // GET MarketingPaymentController::creditDuePosition
-        .route("/api/marketing/payments/credit-due", get(not_yet))
+        .route(
+            "/api/marketing/payments/credit-due",
+            get(handlers_payments::credit_due),
+        )
         // GET MarketingController::listPlatforms
         .route("/api/marketing/platforms", get(h::list_platforms))
         // GET MarketingController::listSessions
@@ -443,11 +491,14 @@ pub fn routes(state: MarketingState) -> Router {
         // POST MarketingSnapshotController::rebuild
         .route(
             "/api/marketing/snapshots/products/rebuild",
-            post(handlers_attribution::snapshot_rebuild_not_yet),
+            post(handlers_suggest::snapshot_rebuild),
         )
         // GET MarketingEntitiesController::spend
         .route("/api/marketing/spend", get(handlers_entities::spend))
         // GET MarketingWebhooksController::verify; POST MarketingWebhooksController::event
-        .route("/api/marketing/webhooks/meta", get(not_yet).post(not_yet))
+        .route(
+            "/api/marketing/webhooks/meta",
+            get(handlers_webhook::webhook_verify).post(handlers_webhook::webhook_event),
+        )
         .with_state(state)
 }

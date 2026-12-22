@@ -12,7 +12,7 @@ use crate::error::{ApiError, HandlerResult};
 use crate::operator::{OperatorContext, require_read};
 use crate::state::PlatformState;
 
-fn parse_id(raw: &str) -> Result<Uuid, ApiError> {
+pub(super) fn parse_id(raw: &str) -> Result<Uuid, ApiError> {
     // Node ParseUUIDPipe: 400 on malformed uuid.
     raw.parse::<Uuid>().map_err(|_| {
         ApiError(HttpError::bad_request(
@@ -93,9 +93,4 @@ pub async fn detail_tenant(
         .await?
         .ok_or_else(|| ApiError::not_found("Tenant"))?;
     Ok(Json(tenant))
-}
-
-/// Registered honest 501 (lifecycle/provisioning/domains slices).
-pub async fn not_ported() -> HandlerResult {
-    Err(ApiError::not_ported("This tenants operation"))
 }

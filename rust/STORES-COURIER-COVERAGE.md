@@ -179,3 +179,95 @@ oauth state/service/controller, stores.service testConnection).
   effects no seam, named).
 - CredentialCipher::decrypt_text seam added (AppCipherAdapter
   impl). No live DB/provider proof; parity-ticked 0.
+
+## Wave 23 stores remainder (25 unconditional 501 mounts -> 0)
+Node evidence main (stores controllers/services + drizzle COLS):
+internal-stores, distribution, store-install, store-orders,
+sync-ops + sync-retry, store-overrides + product-sync overrides,
+stores.service reconnect/ensure/release/install, webhook intake/
+health/failures, import imageStatus.
+- Implemented SQL/pure (12): release-identity (identity clear +
+  DISCONNECTED, NATIVE untouched, slug/tenant validation),
+  availability bulk (all_on/all_off DISABLE confirm, NATIVE
+  excluded, >50 background job + job status, Node in-memory map
+  shape), store-install (Shopify HMAC + 24h freshness + escaped
+  HTML; host TenantContext, no platform-binding resolver = 404
+  named gap), import image-status (IMAGES_* reason parsing),
+  sku-mappings (upsert + UNMATCHED_SKU issue, BR-17), overrides
+  keep (SQL rebase + audit run/item), overrides reset-all empty
+  case, overrides history (humanize/dedupe/fallback; actor name
+  resolution omitted), overrides retry (PENDING attempts, BR-26),
+  product-history (hashes stripped), webhooks health (stored
+  summary + failure-rate alert issue upsert), reconnect
+  (preserved webhookSecret matrix, cipher-seam credential row,
+  PENDING; binding flip + hook force-recreate best-effort gaps).
+- Conditional 501 seam legs (real validation/SQL first, seam
+  checked before run/delivery claim): publish, retention purge,
+  reconcile-orders, sync attempts retry/retry-by-ids/retry-all,
+  webhook-failure replay, webhook intake order/product topics —
+  all via new SyncEnqueuer::enqueue_job/supports_job_enqueue
+  default-false seam (bin unwired = 501 named). Webhook intake
+  x3 otherwise real: Woo probe gate, generic 401, HMAC verify
+  (integrations verify_store_delivery), missing-delivery 400 +
+  anomaly row, sanitized failure rows (no PII/secrets/raw body),
+  deliveryKey dedupe claim, non-order ack, scope-skip ack;
+  custom checkout.lead/review.created ingest = conditional 501
+  after claim (no seam in StoresState). Tenant via host context
+  (platform-binding resolver absent, named).
+- Conditional 501 provider legs: webhooks ensure (Woo secret
+  ensure real first, Node order; provider ensureWebhooks not in
+  integrations StoreProvider trait), overrides reset/reset-all
+  with drift (upsertProduct push not in trait).
+- Fix: put_product_availability assignment column enabled ->
+  available + source MANUAL (Node upsertAssignment evidence).
+- Gaps: no live DB/provider proof, parity 0; StoreSkuMapping /
+  StoreWebhookDelivery / issue+failure conflict targets, audit
+  run scope/status, hashFieldValue eco-field source (Product row
+  column + canonical JSON) verify at golden; entitlement gates
+  (manual-reauth, webhook plan) absent as before.
+--- courier wave23 section appended from courier lane ---
+
+## Wave 23 courier remainder (last 6 mounts; 56/56 wired)
+Node evidence: main (steadfast-credential-sets.service,
+courier-secret-accounts-drizzle.repository,
+courier-customer-history.{controller,service},
+courier-webhook.service reconcileSteadfastReturn,
+courier-manager.service getSteadfastReturnStatus).
+- credential-sets PUT/DELETE/make-default/reveal: label update
+  (404-before-400, 'Set label is required'), delete guards Node
+  order/messages (dispatch refs, then default; no assignment
+  guard), make-default (no enabled guard), toMeta shape.
+  Reveal: per-field decrypt_text else credentialsEnc blob;
+  enc present + cipher absent/failing = conditional 501
+  'credential decrypt seam not wired'; AuditLog row
+  (courier.credential_set.reveal, no secret material, actor
+  unknown to lane) must land before values leave — Node has
+  no audit leg, added per wave-23 rule.
+- CONDITIONAL 501 named: credential-sets PUT secret fields
+  (apiKey/secretKey/webhookSecret present, !== '') — Node
+  writes per-field *Enc via encrypt(text); CredentialCipher
+  seam has no encrypt_text (trait lives outside courier/ lane
+  scope) and blob-only write would leave stale per-field keys
+  winning in Node booking/reveal. Label-only PUT is real.
+  Pre-existing divergence: Rust create writes blob only.
+- customer-history/refresh: force getCustomerHistory/getAll,
+  CourierReportCache (TTL 5d, fresh/stale/no_data), Steadfast
+  fraud_check/score (429 backoff x3, default-set auth),
+  Pathao merchant login+user/success (actual counts first,
+  show_count gate, calibration setting, smart scale), RedX
+  login+success-return-rate, Carrybee csrf/login/session/
+  customer. Provider seam absent = conditional 501 before any
+  cache write. GET customer-history corrected to same Node
+  shape {report,cached,fresh,fetchedAt} (was cached-rows read
+  of a non-Node table).
+- steadfast/reconcile-return: status only from
+  status_with_return_status_by_cid, non-return = reconciled
+  false shape, order consignment->dispatch resolution, order
+  courier stamp, fill-manual, dispatch upsert, advance
+  (Return Pending/Partial, never Returned), Return stage only
+  (partial no-auto-create = HELD), timeline, stockReconciled
+  false, codOwed false. Booking-set credential resolution =
+  existing single-row provider gap.
+- Remaining courier honest-501 mounts: 0. Conditional legs
+  above + earlier named gaps stand. No live DB/provider
+  proof; parity-ticked 0.

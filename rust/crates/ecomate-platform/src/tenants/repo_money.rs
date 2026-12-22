@@ -1,0 +1,556 @@
+//! Change-plan money SQL (Node tenants.money.drizzle.ts
+//! changePlanRow). Exact integer poisha end to end; DB decimals
+//! travel as ::text. Metered close-out preparation (pricing
+//! engine + backend usage fetch) is a named seam: when the locked
+//! state requires it, this fails BEFORE any write with a 501
+//! naming the leg, never silently skipping metered usage.
+
+use serde_json::{Value, json};
+use sqlx::PgConnection;
+use uuid::Uuid;
+
+use super::pure::{
+    ChangePlan, add_interval_ms, coupon_discount_poisha, iso_ms, now_ms, parse_poisha,
+    proration_poisha, wall_ms, whole_days_between,
+};
+use super::repo::{db_err, setting_value, tenant_json};
+use super::repo_invoice::{MintLine, insert_credit_note, mint_invoice, poisha_number};
+use super::repo_lifecycle::{bad, conflict, tenant_not_found};
+use crate::error::ApiError;
+use ecomate_core::error::HttpError;
+
+struct SubscriptionSnap {
+    id: Uuid,
+    plan_version_id: Uuid,
+    status: String,
+    period_start_ms: i64,
+    period_end_ms: i64,
+    old_price_text: String,
+    old_currency: String,
+    old_plan_name: String,
+    old_pricing: Value,
+}
+
+#[allow(clippy::type_complexity)]
+async fn read_subscription(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+) -> Result<Option<SubscriptionSnap>, ApiError> {
+    let row: Option<(Uuid, Uuid, String, i64, i64, String, String, Value, String)> =
+        sqlx::query_as(
+            r#"SELECT s.id, s."planVersionId", s.status::text,
+             (extract(epoch from (s."currentPeriodStart" AT TIME ZONE 'UTC')) * 1000)::bigint,
+             (extract(epoch from (s."currentPeriodEnd" AT TIME ZONE 'UTC')) * 1000)::bigint,
+             pv.price::text, pv.currency, pv.pricing, p.name
+           FROM "Subscription" s
+           JOIN "PlanVersion" pv ON pv.id = s."planVersionId"
+           JOIN "Plan" p ON p.id = pv."planId"
+           WHERE s."tenantId" = $1 LIMIT 1"#,
+        )
+        .bind(tenant_id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    Ok(row.map(
+        |(id, pv, status, start, end, price, currency, pricing, name)| SubscriptionSnap {
+            id,
+            plan_version_id: pv,
+            status,
+            period_start_ms: start,
+            period_end_ms: end,
+            old_price_text: price,
+            old_currency: currency,
+            old_plan_name: name,
+            old_pricing: pricing,
+        },
+    ))
+}
+
+struct KeptAddOn {
+    id: Uuid,
+    name: String,
+    price_poisha: i128,
+    currency: String,
+}
+
+/// Node applyTrialAddOnSelectionRow.
+async fn apply_trial_selection(
+    conn: &mut PgConnection,
+    subscription_id: Uuid,
+    keep_ids: &[Uuid],
+    now: i64,
+) -> Result<(Vec<KeptAddOn>, Vec<Uuid>), ApiError> {
+    let rows: Vec<(Uuid, Option<i64>, String, String, String)> = sqlx::query_as(
+        r#"SELECT sa."addOnId",
+             (extract(epoch from (sa."confirmedAt" AT TIME ZONE 'UTC')) * 1000)::bigint,
+             a.name, a.price::text, a.currency
+           FROM "SubscriptionAddOn" sa JOIN "AddOn" a ON a.id = sa."addOnId"
+           WHERE sa."subscriptionId" = $1 AND sa."trialGranted" = true
+             AND sa."endedAt" IS NULL
+           ORDER BY sa."startedAt" ASC, sa.id ASC"#,
+    )
+    .bind(subscription_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    let mut kept: Vec<KeptAddOn> = Vec::new();
+    let mut dropped: Vec<Uuid> = Vec::new();
+    let mut to_confirm: Vec<Uuid> = Vec::new();
+    for (add_on_id, confirmed_at, name, price, currency) in rows {
+        if keep_ids.contains(&add_on_id) {
+            if confirmed_at.is_none() {
+                to_confirm.push(add_on_id);
+            }
+            kept.push(KeptAddOn {
+                id: add_on_id,
+                name,
+                price_poisha: parse_poisha(&price).unwrap_or(0),
+                currency,
+            });
+        } else {
+            dropped.push(add_on_id);
+        }
+    }
+    if !to_confirm.is_empty() {
+        sqlx::query(
+            r#"UPDATE "SubscriptionAddOn" SET "confirmedAt" = $1::timestamp
+               WHERE "subscriptionId" = $2 AND "addOnId" = ANY($3)
+                 AND "confirmedAt" IS NULL"#,
+        )
+        .bind(wall_ms(now))
+        .bind(subscription_id)
+        .bind(&to_confirm)
+        .execute(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    }
+    if !dropped.is_empty() {
+        sqlx::query(
+            r#"UPDATE "SubscriptionAddOn" SET "endedAt" = $1::timestamp
+               WHERE "subscriptionId" = $2 AND "addOnId" = ANY($3)
+                 AND "endedAt" IS NULL"#,
+        )
+        .bind(wall_ms(now))
+        .bind(subscription_id)
+        .bind(&dropped)
+        .execute(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    }
+    Ok((kept, dropped))
+}
+
+fn kept_json(kept: &[KeptAddOn]) -> Value {
+    Value::Array(
+        kept.iter()
+            .map(|a| {
+                json!({
+                    "id": a.id, "name": a.name,
+                    "price": poisha_number(a.price_poisha),
+                    "currency": a.currency,
+                })
+            })
+            .collect(),
+    )
+}
+
+/// Coupon validate (Node validateCouponRow; allowExpired parity).
+#[allow(clippy::type_complexity)]
+async fn validate_coupon(
+    conn: &mut PgConnection,
+    code: &str,
+    tenant_id: Uuid,
+    plan_id: Uuid,
+) -> Result<(Uuid, String, String), ApiError> {
+    let normalized = code.trim().to_uppercase();
+    if normalized.is_empty() {
+        return Err(bad("Coupon code is required"));
+    }
+    let row: Option<(Uuid, String, String, Option<Value>, Option<i64>, i64, bool)> =
+        sqlx::query_as(
+            r#"SELECT id, type::text, value::text, "planIds",
+                 "maxRedemptions", "redeemedCount", "isActive"
+               FROM "Coupon" WHERE code = $1 LIMIT 1"#,
+        )
+        .bind(&normalized)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    let (id, coupon_type, value, plan_ids, max_redemptions, redeemed, is_active) =
+        row.ok_or_else(|| ApiError::not_found("Coupon code"))?;
+    if !is_active {
+        return Err(bad("This coupon is not active"));
+    }
+    if let Some(max) = max_redemptions
+        && redeemed >= max
+    {
+        return Err(bad("This coupon has reached its redemption limit"));
+    }
+    let plan_list: Vec<String> = plan_ids
+        .as_ref()
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    if !plan_list.is_empty() && !plan_list.iter().any(|p| p == &plan_id.to_string()) {
+        return Err(bad("This coupon does not apply to this plan"));
+    }
+    let already: Option<(Uuid,)> = sqlx::query_as(
+        r#"SELECT id FROM "CouponRedemption"
+           WHERE "couponId" = $1 AND "tenantId" = $2 LIMIT 1"#,
+    )
+    .bind(id)
+    .bind(tenant_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    if already.is_some() {
+        return Err(conflict("This tenant has already redeemed this coupon"));
+    }
+    Ok((id, coupon_type, value))
+}
+
+/// Whole change-plan op in the caller's write tx. Returns the
+/// Node service return shape + slug (refresh push post-commit).
+#[allow(clippy::type_complexity)]
+pub async fn change_plan(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    dto: &ChangePlan,
+) -> Result<(Value, String, bool), ApiError> {
+    let now = now_ms();
+    let tenant: Option<(Value, String, Option<Uuid>)> = {
+        let sql = format!(
+            r#"SELECT {} AS j, t.slug, t."planVersionId"
+               FROM "Tenant" t WHERE t.id = $1 LIMIT 1"#,
+            tenant_json()
+        );
+        sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(tenant_id)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(db_err)?
+    };
+    let (tenant, slug, _before_pv) = tenant.ok_or_else(tenant_not_found)?;
+    let version: Option<(
+        Uuid,
+        Uuid,
+        String,
+        String,
+        Option<i64>,
+        Value,
+        Value,
+        Option<i64>,
+        String,
+    )> = sqlx::query_as(
+        r#"SELECT pv.id, pv."planId", pv.price::text, pv.interval::text,
+             pv."intervalDays", pv.features, pv.limits,
+             (extract(epoch from (pv."archivedAt" AT TIME ZONE 'UTC')) * 1000)::bigint,
+             p.name
+           FROM "PlanVersion" pv JOIN "Plan" p ON p.id = pv."planId"
+           WHERE pv.id = $1 LIMIT 1"#,
+    )
+    .bind(dto.plan_version_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    let (
+        pv_id,
+        plan_id,
+        price_text,
+        interval,
+        interval_days,
+        features,
+        limits,
+        archived,
+        plan_name,
+    ) = version.ok_or_else(|| ApiError::not_found("Plan version"))?;
+    if archived.is_some() {
+        return Err(bad("This plan version is archived"));
+    }
+    let subscription = read_subscription(conn, tenant_id).await?;
+    if dto.effective_at == "next_period" && dto.coupon_code.is_some() {
+        return Err(bad(
+            "A coupon plan change must apply immediately, not next period",
+        ));
+    }
+    if dto.effective_at == "next_period" {
+        match &subscription {
+            None => {
+                return Err(bad(
+                    "This tenant has no subscription to schedule a plan change for",
+                ));
+            }
+            Some(s) if s.status == "CANCELLED" => {
+                return Err(bad("This subscription is cancelled"));
+            }
+            _ => {}
+        }
+    }
+    // Metered close-out seam: fail before ANY write (Node prepares
+    // it pre-tx via the pricing engine; that leg is not ported).
+    if dto.effective_at == "immediate"
+        && let Some(s) = &subscription
+        && s.old_pricing.get("metering").is_some_and(|m| !m.is_null())
+        && s.status != "TRIAL"
+        && s.period_end_ms > now
+    {
+        return Err(ApiError::not_ported(
+            "Metered close-out preparation for change-plan (pricing engine usage fetch)",
+        ));
+    }
+    // Lock + snapshot verify (Node lockForPlanChange parity).
+    if let Some(s) = &subscription {
+        sqlx::query(r#"SELECT id FROM "Subscription" WHERE id = $1 FOR UPDATE"#)
+            .bind(s.id)
+            .execute(&mut *conn)
+            .await
+            .map_err(db_err)?;
+        let fresh = read_subscription(conn, tenant_id).await?;
+        let drifted = match &fresh {
+            None => true,
+            Some(f) => {
+                f.id != s.id
+                    || f.plan_version_id != s.plan_version_id
+                    || f.status != s.status
+                    || f.period_start_ms != s.period_start_ms
+                    || f.period_end_ms != s.period_end_ms
+            }
+        };
+        if drifted {
+            return Err(conflict(
+                "Subscription changed while the plan change was being prepared — please retry",
+            ));
+        }
+    } else {
+        sqlx::query(r#"SELECT id FROM "Tenant" WHERE id = $1 FOR UPDATE"#)
+            .bind(tenant_id)
+            .execute(&mut *conn)
+            .await
+            .map_err(db_err)?;
+    }
+
+    if dto.effective_at == "next_period"
+        && let Some(s) = &subscription
+    {
+        sqlx::query(
+            r#"UPDATE "Subscription" SET "pendingPlanVersionId" = $1,
+                 "pendingPlanEffectiveAt" = $2::timestamp,
+                 "updatedAt" = $3::timestamp WHERE id = $4"#,
+        )
+        .bind(pv_id)
+        .bind(wall_ms(s.period_end_ms))
+        .bind(wall_ms(now))
+        .bind(s.id)
+        .execute(&mut *conn)
+        .await
+        .map_err(db_err)?;
+        let kept = match &dto.keep_add_on_ids {
+            Some(ids) => apply_trial_selection(conn, s.id, ids, now).await?.0,
+            None => Vec::new(),
+        };
+        let mut out = tenant;
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("pendingPlanVersionId".into(), json!(pv_id));
+            obj.insert(
+                "pendingPlanEffectiveAt".into(),
+                json!(iso_ms(s.period_end_ms)),
+            );
+            obj.insert("keptAddOns".into(), kept_json(&kept));
+        }
+        return Ok((out, slug, false));
+    }
+
+    // Immediate.
+    let trial_selection = match (&dto.keep_add_on_ids, &subscription) {
+        (Some(ids), Some(s)) => Some(apply_trial_selection(conn, s.id, ids, now).await?),
+        _ => None,
+    };
+    let mut proration: i128 = 0;
+    if let Some(s) = &subscription
+        && s.status != "TRIAL"
+        && parse_poisha(&s.old_price_text).unwrap_or(0) > 0
+        && s.period_end_ms > now
+    {
+        let total_days = whole_days_between(s.period_start_ms, s.period_end_ms).max(1);
+        let unused_days = whole_days_between(now, s.period_end_ms);
+        proration = proration_poisha(&s.old_price_text, unused_days, total_days);
+        if proration > 0 {
+            insert_credit_note(
+                conn,
+                tenant_id,
+                proration,
+                &s.old_currency,
+                &format!(
+                    "Proration credit — plan change from {} to {}",
+                    s.old_plan_name, plan_name
+                ),
+                None,
+                now,
+            )
+            .await?;
+        }
+    }
+    let sql = format!(
+        r#"UPDATE "Tenant" AS t SET "planVersionId" = $1,
+             "updatedAt" = $2::timestamp WHERE t.id = $3
+           RETURNING {} AS j"#,
+        tenant_json()
+    );
+    let updated: (Value,) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(pv_id)
+        .bind(wall_ms(now))
+        .bind(tenant_id)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    let mut invoice = Value::Null;
+    if let Some(s) = &subscription {
+        let snapshot = json!({
+            "features": features, "limits": limits,
+            "changedAt": iso_ms(now),
+        });
+        if s.status == "TRIAL" {
+            sqlx::query(
+                r#"UPDATE "Subscription" SET "planVersionId" = $1,
+                     "pendingPlanVersionId" = NULL,
+                     "pendingPlanEffectiveAt" = NULL,
+                     "entitlementsSnapshot" = $2::jsonb,
+                     "updatedAt" = $3::timestamp WHERE id = $4"#,
+            )
+            .bind(pv_id)
+            .bind(snapshot.to_string())
+            .bind(wall_ms(now))
+            .bind(s.id)
+            .execute(&mut *conn)
+            .await
+            .map_err(db_err)?;
+        } else {
+            let period_start = now;
+            let period_end = add_interval_ms(period_start, &interval, interval_days);
+            sqlx::query(
+                r#"UPDATE "Subscription" SET "planVersionId" = $1,
+                     "pendingPlanVersionId" = NULL,
+                     "pendingPlanEffectiveAt" = NULL,
+                     "currentPeriodStart" = $2::timestamp,
+                     "currentPeriodEnd" = $3::timestamp,
+                     "entitlementsSnapshot" = $4::jsonb,
+                     "updatedAt" = $5::timestamp WHERE id = $6"#,
+            )
+            .bind(pv_id)
+            .bind(wall_ms(period_start))
+            .bind(wall_ms(period_end))
+            .bind(snapshot.to_string())
+            .bind(wall_ms(now))
+            .bind(s.id)
+            .execute(&mut *conn)
+            .await
+            .map_err(db_err)?;
+            let mut lines: Vec<MintLine> = Vec::new();
+            let price_poisha = parse_poisha(&price_text).unwrap_or(0);
+            if price_poisha > 0 {
+                lines.push(MintLine {
+                    description: format!("{plan_name} subscription — plan change"),
+                    quantity: 1,
+                    unit_price_poisha: price_poisha,
+                });
+            }
+            if let Some((kept, _)) = &trial_selection {
+                for add_on in kept {
+                    if add_on.price_poisha > 0 {
+                        lines.push(MintLine {
+                            description: format!("{} add-on — monthly", add_on.name),
+                            quantity: 1,
+                            unit_price_poisha: add_on.price_poisha,
+                        });
+                    }
+                }
+            }
+            if !lines.is_empty() {
+                let mut discount: i128 = 0;
+                let mut coupon_id: Option<Uuid> = None;
+                if let Some(code) = &dto.coupon_code {
+                    let (id, coupon_type, value) =
+                        validate_coupon(conn, code, tenant_id, plan_id).await?;
+                    coupon_id = Some(id);
+                    let subtotal: i128 = lines
+                        .iter()
+                        .map(|l| l.unit_price_poisha * i128::from(l.quantity.max(1)))
+                        .sum();
+                    discount = coupon_discount_poisha(&coupon_type, &value, subtotal);
+                }
+                let tax_setting = setting_value(conn, "tax").await?;
+                let tax_rate = tax_setting
+                    .get("ratePercent")
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite())
+                    .map(|_| tax_setting["ratePercent"].to_string())
+                    .unwrap_or_else(|| "0".to_string());
+                let tax_inclusive =
+                    tax_setting.get("inclusive").and_then(Value::as_bool) == Some(true);
+                let metadata = match &dto.coupon_code {
+                    Some(code) => json!({"couponCode": code.trim().to_uppercase()}),
+                    None => json!({}),
+                };
+                invoice = mint_invoice(
+                    conn,
+                    tenant_id,
+                    Some(s.id),
+                    &lines,
+                    discount,
+                    &metadata,
+                    Some(period_start),
+                    Some(period_end),
+                    &tax_rate,
+                    tax_inclusive,
+                    now,
+                )
+                .await?;
+                if let Some(coupon_id) = coupon_id {
+                    let invoice_id = invoice
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .and_then(|v| v.parse::<Uuid>().ok())
+                        .ok_or_else(|| ApiError(HttpError::internal()))?;
+                    sqlx::query(
+                        r#"INSERT INTO "CouponRedemption"
+                             (id, "couponId", "tenantId", "invoiceId", "createdAt")
+                           VALUES ($1,$2,$3,$4,$5::timestamp)"#,
+                    )
+                    .bind(Uuid::new_v4())
+                    .bind(coupon_id)
+                    .bind(tenant_id)
+                    .bind(invoice_id)
+                    .bind(wall_ms(now))
+                    .execute(&mut *conn)
+                    .await
+                    .map_err(db_err)?;
+                    sqlx::query(
+                        r#"UPDATE "Coupon" SET "redeemedCount" = "redeemedCount" + 1,
+                             "updatedAt" = $1::timestamp WHERE id = $2"#,
+                    )
+                    .bind(wall_ms(now))
+                    .bind(coupon_id)
+                    .execute(&mut *conn)
+                    .await
+                    .map_err(db_err)?;
+                }
+            }
+        }
+    }
+    let kept = trial_selection
+        .as_ref()
+        .map(|(kept, _)| kept_json(kept))
+        .unwrap_or_else(|| json!([]));
+    let mut out = updated.0;
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert("prorationCredit".into(), poisha_number(proration));
+        obj.insert("invoice".into(), invoice);
+        obj.insert("usageInvoice".into(), Value::Null);
+        obj.insert("keptAddOns".into(), kept);
+    }
+    Ok((out, slug, true))
+}

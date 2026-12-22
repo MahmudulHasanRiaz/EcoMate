@@ -140,3 +140,65 @@ value shape — parser accepts Node JSON-string, object, and
 this crate's array form); invalid rebuild date = 400 (Node
 Invalid Date 500); capture validation shape for missing/
 mistyped fields is axum 422, not class-validator body.
+
+## Wave 23 marketing lane (funding/payments/suggest/webhook/snapshot)
+Node evidence fetched via GitHub connector (main): funding
+controller+service, payment controller+service, consumption
+service, webhooks controller, analysis controller, snapshot
+controller+service, allocation service, entities
+controller+service. Then GitHub 429 = hard stop for that
+source: dto/marketing.dto.ts, marketing.constants.ts (account
+codes + WEBHOOK_*_SETTING keys), marketing-sync.service.ts,
+marketing-allocation-drizzle.repository.ts and pinned/secret
+repo column shapes were NOT read. No values guessed from them.
+
+Implemented (compile/unit only, no live DB proof, parity 0):
+- Funding create (draft entry + ledger lot, one tx; Decimal
+  HALF_UP 2dp currencyAmount/computed base; platform slug
+  copied type-preserving from connection), post (confirmed-only,
+  period rules, promotional = no journal, Dr Marketing Prepaid /
+  Cr funding account, audit; exactly-once FOR UPDATE + journal
+  + status flip one tx), consume (FIFO paid-before-promotional
+  text order, MarketingConsumption rows, accrual Dr Expense /
+  Cr Prepaid + threshold Dr Expense / Cr Payable journals,
+  period missing/closed skips journal only per Node; whole
+  consume one tx vs Node per-row txs).
+- Payments create (provider-id conflict, source account
+  default), reconcile (rate 4dp HALF_UP), post (Dr Marketing
+  Payable / Cr source, exactly-once), credit-due (lot-valued
+  paid credit, threshold-journal campaign-description due
+  minus reconciled payments, Node shape, Decimal).
+- Suggestions x3 + auto-assign x3 (landing_url 0.95 /
+  entity_name 0.8 / attributed_orders mix >=3, assigned
+  excluded, auto applies >=0.9 source=auto).
+- Snapshot products rebuild (per-day Decimal aggregation from
+  allocations x ProductMarketingCost x OrderItem, upsert on
+  tenant/product/date; spend 4dp, money 2dp HALF_UP).
+- Webhooks/meta GET verify (subscribe echo, else 409
+  'Verification failed') + POST intake (HMAC-SHA256 over raw
+  body, fail-closed 401 'Invalid signature', 10-min identical
+  payload dedupe, MarketingRawPayload store). Secrets from
+  SystemSetting candidate keys, constant-time, never logged.
+Remaining honest named 501 (2 routes):
+- POST /api/marketing/analysis/sync (sync service evidence
+  blocked by 429; provider sync + queue seam absent).
+- POST /api/marketing/analysis/allocations/rebuild
+  (allocation repository evidence blocked by 429; mode/weights/
+  rounding unverified — not guessed with money).
+Conditional honest 501 inside implemented money routes:
+marketing prepaid/payable/expense account absent by Node name
+(ensure-create code constants unverified) — fails before any
+mutation, tx rolls back. Webhook sync enqueue (ad_account/page)
+has no queue seam in MarketingState: intake stores + dedupes,
+enqueue leg remains (not faked as done).
+Gaps: DTO validation shapes (axum 422 vs class-validator),
+fundingType/platform/status enum column types, assignment
+confidence column not written, allocatedSpend/allocationRatio
+column names from snapshot service only, webhook setting key
+names are candidates (fail-closed if wrong), actor/createdBy
+NULL (actor extension not wired), analytics cache invalidation
+on consume absent, no live DB/golden proof.
+Counts: 96 routes; generic not_yet mounts 16 -> 0; named 501
+2 (above); implemented-or-conditional 94. Parity-ticked: 0.
+
+Gate (wave 23 lane): cargo clippy -j1 -p ecomate-api -- -D warnings exit 0; cargo test -j1 -p ecomate-api marketing exit 0 (12 passed). No push.

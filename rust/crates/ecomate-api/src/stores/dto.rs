@@ -35,6 +35,12 @@ impl ApiError {
     pub fn forbidden(m: impl Into<String>) -> Self {
         Self(HttpError::forbidden(m.into()))
     }
+    pub fn unauthorized(m: impl Into<String>) -> Self {
+        Self(HttpError::unauthorized(m))
+    }
+    pub fn unavailable(m: impl Into<String>) -> Self {
+        Self(HttpError::new(503, m))
+    }
 }
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {

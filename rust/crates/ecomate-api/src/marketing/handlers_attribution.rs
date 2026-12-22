@@ -546,13 +546,6 @@ pub async fn rebuild(
 /// allocation) is a separate leg, not this engine.
 pub async fn allocations_rebuild_not_yet() -> HandlerResult {
     Err(ApiError::not_implemented(
-        "not yet ported (wave 20: marketing allocation engine leg)",
-    ))
-}
-/// Honest named 501: daily product snapshot rebuild is a
-/// separate leg, not this engine.
-pub async fn snapshot_rebuild_not_yet() -> HandlerResult {
-    Err(ApiError::not_implemented(
-        "not yet ported (wave 20: marketing product snapshot rebuild leg)",
+        "not yet ported (wave 23: marketing allocation engine leg — allocation repository evidence blocked, GitHub 429)",
     ))
 }

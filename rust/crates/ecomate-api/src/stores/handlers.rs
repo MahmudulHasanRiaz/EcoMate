@@ -64,6 +64,24 @@ pub trait SyncEnqueuer: Send + Sync {
     ) -> Result<(), String> {
         Err("store product import enqueue seam not wired".into())
     }
+    /// Generic BullMQ job enqueue capability (wave 23: publish /
+    /// reconcile / retention / attempt-retry / webhook ingest +
+    /// replay). Default unwired: callers honest-501 BEFORE creating
+    /// any run row (no orphan RUNNING run, no claimed delivery).
+    fn supports_job_enqueue(&self) -> bool {
+        false
+    }
+    /// Enqueue one named job with Node payload + jobId; returns job id.
+    async fn enqueue_job(
+        &self,
+        _tenant: Uuid,
+        _queue: &str,
+        _job: &str,
+        _payload: Value,
+        _job_id: &str,
+    ) -> Result<String, String> {
+        Err("store sync job enqueue seam not wired".into())
+    }
 }
 
 /// Stores handler state.

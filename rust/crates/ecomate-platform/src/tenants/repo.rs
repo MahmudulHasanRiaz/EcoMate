@@ -9,7 +9,7 @@ use uuid::Uuid;
 use crate::error::ApiError;
 use ecomate_core::error::HttpError;
 
-fn db_err(e: sqlx::Error) -> ApiError {
+pub(super) fn db_err(e: sqlx::Error) -> ApiError {
     tracing::error!(error = %e, "tenants query failed");
     ApiError(HttpError::internal())
 }
@@ -21,7 +21,7 @@ fn date(col: &str) -> String {
 }
 
 /// Tenant JSON object expression for alias `t`.
-fn tenant_json() -> String {
+pub(super) fn tenant_json() -> String {
     format!(
         r#"jsonb_build_object(
           'id', t.id, 'slug', t.slug, 'name', t.name, 'status', t.status,
@@ -168,8 +168,25 @@ pub async fn detail_tenant(conn: &mut PgConnection, id: Uuid) -> Result<Option<V
     );
     let row: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id)
-        .fetch_optional(conn)
+        .fetch_optional(&mut *conn)
         .await
         .map_err(db_err)?;
     Ok(row.map(|r| r.0))
+}
+
+/// Stored PlatformSetting value (JSON; string rows parsed, Node
+/// settings readStored). Null when absent. Caller names the key;
+/// secret-bearing keys are never read through here.
+pub async fn setting_value(conn: &mut PgConnection, key: &str) -> Result<Value, ApiError> {
+    let row: Option<(Value,)> =
+        sqlx::query_as(r#"SELECT value FROM "PlatformSetting" WHERE key = $1 LIMIT 1"#)
+            .bind(key)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(db_err)?;
+    Ok(match row {
+        Some((Value::String(text),)) => serde_json::from_str(&text).unwrap_or(Value::String(text)),
+        Some((v,)) => v,
+        None => Value::Null,
+    })
 }

@@ -1,0 +1,333 @@
+//! Email/SMS balance SQL (wave 22): internal balance read,
+//! top-up whole-op (invoice + open credit + settle + immediate
+//! credit), relay guards, gateway/SMTP configured determination.
+//! Node: email-balance/sms-balance .service + .money.drizzle +
+//! .drizzle (main). Money integer poisha; lot/ledger writes are
+//! conditional-claim exactly-once. Secret setting values are
+//! never selected — presence booleans only.
+
+use serde_json::{Value, json};
+use sqlx::{PgConnection, Row};
+use time::OffsetDateTime;
+
+use super::paid::{fetch_row, s};
+use super::validate::{BalanceSettings, balance_settings};
+use super::writes::{setting_exists, setting_row};
+use crate::error::ApiError;
+use crate::rowjson::{db_err, wall_now};
+use ecomate_core::error::HttpError;
+
+/// Which balance system (table/column names are constants).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Email,
+    Sms,
+}
+
+impl Kind {
+    pub(super) fn setting_key(self) -> &'static str {
+        match self {
+            Kind::Email => "saas_smtp",
+            Kind::Sms => "saas_sms",
+        }
+    }
+    pub(super) fn per_unit(self) -> &'static str {
+        match self {
+            Kind::Email => "PER_EMAIL",
+            Kind::Sms => "PER_SMS",
+        }
+    }
+    pub(super) fn lot_table(self) -> &'static str {
+        match self {
+            Kind::Email => "EmailBalanceLot",
+            Kind::Sms => "SmsBalanceLot",
+        }
+    }
+    pub(super) fn remaining_col(self) -> &'static str {
+        match self {
+            Kind::Email => "emailsRemaining",
+            Kind::Sms => "smsRemaining",
+        }
+    }
+    pub(super) fn total_col(self) -> &'static str {
+        match self {
+            Kind::Email => "emailsTotal",
+            Kind::Sms => "smsTotal",
+        }
+    }
+    pub(super) fn account_table(self) -> &'static str {
+        match self {
+            Kind::Email => "TenantEmailAccount",
+            Kind::Sms => "TenantSmsAccount",
+        }
+    }
+    pub(super) fn ledger_table(self) -> &'static str {
+        match self {
+            Kind::Email => "EmailBalanceLedger",
+            Kind::Sms => "SmsBalanceLedger",
+        }
+    }
+    pub(super) fn ledger_kind(self) -> &'static str {
+        match self {
+            Kind::Email => "EmailLedgerKind",
+            Kind::Sms => "SmsLedgerKind",
+        }
+    }
+    pub(super) fn lot_source(self) -> &'static str {
+        match self {
+            Kind::Email => "EmailLotSource",
+            Kind::Sms => "SmsLotSource",
+        }
+    }
+    pub(super) fn topup_table(self) -> &'static str {
+        match self {
+            Kind::Email => "EmailTopUp",
+            Kind::Sms => "SmsTopUp",
+        }
+    }
+    pub(super) fn granted_col(self) -> &'static str {
+        match self {
+            Kind::Email => "emailsGranted",
+            Kind::Sms => "smsGranted",
+        }
+    }
+    pub(super) fn topup_status(self) -> &'static str {
+        match self {
+            Kind::Email => "EmailTopUpStatus",
+            Kind::Sms => "SmsTopUpStatus",
+        }
+    }
+    pub(super) fn unit_word(self) -> &'static str {
+        match self {
+            Kind::Email => "email",
+            Kind::Sms => "sms",
+        }
+    }
+}
+
+pub(super) fn bad(m: impl Into<String>) -> ApiError {
+    ApiError(HttpError::bad_request(m))
+}
+pub(super) fn not_found(m: &str) -> ApiError {
+    ApiError(HttpError::not_found(m.to_string()))
+}
+
+pub async fn settings(conn: &mut PgConnection, kind: Kind) -> Result<BalanceSettings, ApiError> {
+    let stored = setting_row(conn, kind.setting_key())
+        .await?
+        .unwrap_or(Value::Null);
+    Ok(balance_settings(&stored, kind.per_unit()))
+}
+
+async fn tenant_exists(conn: &mut PgConnection, tenant_id: &str) -> Result<bool, ApiError> {
+    Ok(fetch_row(
+        conn,
+        "SELECT id FROM \"Tenant\" WHERE id = $1::uuid LIMIT 1",
+        &vec![s(tenant_id)],
+    )
+    .await?
+    .is_some())
+}
+
+/// Spendable: Σ remaining over unexpired lots.
+pub async fn spendable(
+    conn: &mut PgConnection,
+    kind: Kind,
+    tenant_id: &str,
+) -> Result<i64, ApiError> {
+    let sql = format!(
+        "SELECT COALESCE(SUM(\"{}\"), 0)::text AS total FROM \"{}\" \
+         WHERE \"tenantId\" = $1::uuid AND \"{}\" > 0 \
+         AND (\"expiresAt\" IS NULL OR \"expiresAt\" > $2::timestamp)",
+        kind.remaining_col(),
+        kind.lot_table(),
+        kind.remaining_col()
+    );
+    let row = fetch_row(conn, &sql, &vec![s(tenant_id), s(&wall_now())])
+        .await?
+        .ok_or_else(|| ApiError(HttpError::internal()))?;
+    Ok(row.get::<String, _>("total").parse().unwrap_or(0))
+}
+
+/// GET email/sms-balance wire (counts only + public rate info).
+pub async fn internal_balance(
+    conn: &mut PgConnection,
+    kind: Kind,
+    tenant_id: &str,
+) -> Result<Value, ApiError> {
+    if !tenant_exists(conn, tenant_id).await? {
+        return Err(not_found("Tenant not found"));
+    }
+    let settings = settings(conn, kind).await?;
+    let balance = spendable(conn, kind, tenant_id).await?;
+    let now = OffsetDateTime::now_utc();
+    let horizon = super::paid::wall_text(now + time::Duration::days(settings.expiry_warn_days));
+    let sql = format!(
+        "SELECT id, \"{}\"::bigint AS remaining, \
+         to_char(\"expiresAt\" AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS expires \
+         FROM \"{}\" WHERE \"tenantId\" = $1::uuid AND \"{}\" > 0 \
+         AND \"expiresAt\" > $2::timestamp AND \"expiresAt\" <= $3::timestamp \
+         ORDER BY \"expiresAt\" ASC, id ASC",
+        kind.remaining_col(),
+        kind.lot_table(),
+        kind.remaining_col()
+    );
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(tenant_id)
+        .bind(wall_now())
+        .bind(horizon)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    let remaining_key = kind.remaining_col();
+    let expiring: Vec<Value> = rows
+        .iter()
+        .map(|r| {
+            json!({
+                "lotId": r.get::<String, _>("id"),
+                remaining_key: r.get::<i64, _>("remaining"),
+                "expiresAt": r.get::<Option<String>, _>("expires"),
+            })
+        })
+        .collect();
+    let rate = settings.rate_configured();
+    Ok(json!({
+        "balance": balance,
+        "lowBalance": balance < settings.low_balance_threshold,
+        "threshold": settings.low_balance_threshold,
+        "expiringSoon": expiring,
+        "topUp": {
+            "rateConfigured": rate,
+            "unit": settings.unit,
+            "pricePerUnit": if rate { json!(settings.price_per_unit) } else { Value::Null },
+            "minimumBDT": if rate { settings.minimum_bdt() } else { Value::Null },
+            "expiryMode": settings.expiry_mode,
+            "expiryDays": if settings.expiry_mode == "FIXED_DAYS" {
+                json!(settings.expiry_days)
+            } else { Value::Null },
+        },
+    }))
+}
+
+/// Relay guard: tenant (id/name/status) + kill-switch existence.
+pub struct Guard {
+    pub tenant_status: Option<String>,
+    pub setting_exists: bool,
+    pub balance: i64,
+}
+
+pub async fn relay_guard(
+    conn: &mut PgConnection,
+    kind: Kind,
+    tenant_id: &str,
+) -> Result<Guard, ApiError> {
+    let tenant = fetch_row(
+        conn,
+        "SELECT status::text AS status FROM \"Tenant\" WHERE id = $1::uuid LIMIT 1",
+        &vec![s(tenant_id)],
+    )
+    .await?;
+    let exists = setting_exists(conn, kind.setting_key()).await?;
+    let balance = if tenant.is_some() {
+        spendable(conn, kind, tenant_id).await?
+    } else {
+        0
+    };
+    Ok(Guard {
+        tenant_status: tenant.map(|r| r.get::<String, _>("status")),
+        setting_exists: exists,
+        balance,
+    })
+}
+
+/// Duplicate SEND ledger anchor exists for reference.
+pub async fn duplicate_send(
+    conn: &mut PgConnection,
+    kind: Kind,
+    tenant_id: &str,
+    reference: &str,
+) -> Result<bool, ApiError> {
+    let sql = format!(
+        "SELECT id FROM \"{}\" WHERE \"tenantId\" = $1::uuid \
+         AND kind = 'SEND'::\"{}\" AND reference = $2 LIMIT 1",
+        kind.ledger_table(),
+        kind.ledger_kind()
+    );
+    Ok(fetch_row(conn, &sql, &vec![s(tenant_id), s(reference)])
+        .await?
+        .is_some())
+}
+
+/// Platform SMTP configured (Node loadSmtp: env host, else stored
+/// `smtp` row with host). Presence only — pass never selected.
+pub async fn smtp_configured(conn: &mut PgConnection) -> Result<bool, ApiError> {
+    if std::env::var("SMTP_HOST").is_ok_and(|v| !v.trim().is_empty()) {
+        return Ok(true);
+    }
+    let row: Option<(bool,)> = sqlx::query_as(
+        "SELECT COALESCE(NULLIF(btrim(value->>'host'), ''), '') <> '' \
+         FROM \"PlatformSetting\" WHERE key = 'smtp' LIMIT 1",
+    )
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    Ok(row.is_some_and(|r| r.0))
+}
+
+fn env_override(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// SMS gateway configured (Node getEffectiveConfig/isConfigured;
+/// env overrides win, stored presence booleans only).
+pub async fn sms_gateway_configured(conn: &mut PgConnection) -> Result<bool, ApiError> {
+    type GatewayRow = (Option<String>, bool, bool, Option<String>, Option<String>);
+    let row: Option<GatewayRow> = sqlx::query_as(
+        "SELECT value->>'provider', \
+             COALESCE(NULLIF(btrim(value->>'apiKey'), ''), '') <> '', \
+             COALESCE(NULLIF(btrim(value->>'username'), ''), '') <> '', \
+             NULLIF(btrim(value->>'senderId'), ''), \
+             NULLIF(btrim(value->>'endpoint'), '') \
+             FROM \"PlatformSetting\" WHERE key = 'sms_gateway' LIMIT 1",
+    )
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    let (provider, has_key, has_user, sender, endpoint) =
+        row.unwrap_or((None, false, false, None, None));
+    let provider = env_override("SMS_PROVIDER").or(provider);
+    let has_key = env_override("SMS_API_KEY").is_some() || has_key;
+    let has_user = env_override("SMS_USERNAME").is_some() || has_user;
+    let sender = env_override("SMS_SENDER_ID").or(sender);
+    let endpoint = env_override("SMS_ENDPOINT").or(endpoint);
+    Ok(match provider.as_deref() {
+        Some("mimsms") => has_key && has_user && sender.is_some(),
+        Some("bulksmsbd") => has_key && sender.is_some(),
+        Some("automas") => {
+            has_key
+                && sender.is_some()
+                && endpoint
+                    .as_deref()
+                    .is_some_and(|e| e.starts_with("https://") && e.len() > 8)
+        }
+        _ => false,
+    })
+}
+
+/// sms-availability wire.
+pub async fn sms_availability(conn: &mut PgConnection, tenant_id: &str) -> Result<Value, ApiError> {
+    if !tenant_exists(conn, tenant_id).await? {
+        return Err(not_found("Tenant not found"));
+    }
+    let balance = spendable(conn, Kind::Sms, tenant_id).await?;
+    let setting = setting_exists(conn, "saas_sms").await?;
+    let gateway = sms_gateway_configured(conn).await?;
+    Ok(json!({
+        "gatewayConfigured": gateway,
+        "balance": balance,
+        "available": gateway && balance > 0 && setting,
+    }))
+}

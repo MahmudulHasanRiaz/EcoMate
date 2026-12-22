@@ -1,7 +1,7 @@
 //! Steadfast credential sets (Node steadfast-credential-sets.service).
 
 use axum::Json;
-use axum::extract::{Extension, State};
+use axum::extract::{Extension, Path, State};
 use ecomate_core::error::HttpError;
 use ecomate_db::with_tenant;
 use serde_json::{Value, json};
@@ -119,4 +119,287 @@ pub async fn create_credential_set(
     })
     .await?;
     Ok(Json(row))
+}
+
+/// Node toMeta: flags only, never values (no updatedAt).
+fn set_meta(v: &Value) -> Value {
+    let has = |k: &str| {
+        v.get(k)
+            .and_then(Value::as_str)
+            .is_some_and(|x| !x.is_empty())
+    };
+    json!({
+        "id": v.get("id"), "label": v.get("label"),
+        "isDefault": v.get("isDefault").and_then(Value::as_bool).unwrap_or(false),
+        "hasApiKey": has("apiKeyEnc") || has("credentialsEnc"),
+        "hasSecret": has("secretKeyEnc") || has("credentialsEnc"),
+        "hasWebhook": has("webhookSecretEnc"),
+        "createdAt": v.get("createdAt"),
+    })
+}
+
+/// Node rowById: tenant-scoped, no courier filter. Non-uuid id is
+/// simply not found (Node findFirst by string id).
+async fn set_row(
+    conn: &mut sqlx::PgConnection,
+    t: uuid::Uuid,
+    id: &str,
+    not_found: &str,
+) -> Result<Value, ApiError> {
+    let Ok(id) = id.parse::<uuid::Uuid>() else {
+        return Err(ApiError::not_found(not_found.to_string()));
+    };
+    let row: Option<(Value,)> = sqlx::query_as(
+        r#"SELECT row_to_json(a) FROM "CourierCredentialSet" a
+           WHERE a.tenant_id=$1::uuid AND a.id=$2"#,
+    )
+    .bind(t)
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(repo::db_err)?;
+    row.map(|r| r.0)
+        .ok_or_else(|| ApiError::not_found(not_found.to_string()))
+}
+
+/// PUT credential-sets/{id} — label leg real. Secret fields
+/// (apiKey/secretKey/webhookSecret present and !== "") are a
+/// CONDITIONAL 501: Node writes per-field *Enc columns via
+/// EncryptionService.encrypt(text); the CredentialCipher seam in
+/// scope only encrypts JSON blobs (no encrypt_text), and writing
+/// the blob alone would leave stale per-field keys winning in
+/// Node booking/reveal. Named seam leg, never plaintext/stale.
+pub async fn update_credential_set(
+    State(s): State<CourierState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(id): Path<String>,
+    Json(dto): Json<Value>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let secret_leg = ["apiKey", "secretKey", "webhookSecret"]
+        .iter()
+        .any(|k| matches!(dto.get(k), Some(v) if v.as_str() != Some("")));
+    // Empty label validated in-tx after row read (404-before-400,
+    // Node prepare() order).
+    let label = dto
+        .get("label")
+        .map(|v| v.as_str().unwrap_or_default().trim().to_string());
+    let row = with_tenant(&s.db, t, rw(), |conn| {
+        Box::pin(async move {
+            set_row(conn, t, &id, "Credential set not found").await?;
+            if label.as_ref().is_some_and(|l| l.is_empty()) {
+                return Err(ApiError::bad("Set label is required"));
+            }
+            if secret_leg {
+                return Err(ApiError::not_implemented(
+                    "credential-set secret update: per-field encrypt_text cipher seam not wired",
+                ));
+            }
+            let Ok(uid) = id.parse::<uuid::Uuid>() else {
+                return Err(ApiError::not_found("Credential set not found"));
+            };
+            let row: (Value,) = sqlx::query_as(
+                r#"UPDATE "CourierCredentialSet" SET
+                     label=COALESCE($3,label), "updatedAt"=now()
+                   WHERE tenant_id=$1::uuid AND id=$2
+                   RETURNING row_to_json("CourierCredentialSet")"#,
+            )
+            .bind(t)
+            .bind(uid)
+            .bind(label.as_deref())
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            Ok::<_, ApiError>(set_meta(&row.0))
+        })
+    })
+    .await?;
+    Ok(Json(row))
+}
+
+/// DELETE credential-sets/{id} — Node guard order/messages exact:
+/// dispatch refs first, then default (no assignment guard here,
+/// unlike accounts delete).
+pub async fn delete_credential_set(
+    State(s): State<CourierState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(id): Path<String>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    with_tenant(&s.db, t, rw(), |conn| {
+        Box::pin(async move {
+            let existing = set_row(conn, t, &id, "Credential set not found").await?;
+            let courier = existing
+                .get("courier")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let uid = id
+                .parse::<uuid::Uuid>()
+                .map_err(|_| ApiError::not_found("Credential set not found"))?;
+            let counts: (i64, i64) = sqlx::query_as(
+                r#"SELECT
+                  (SELECT count(*) FROM "CourierCredentialSet"
+                    WHERE tenant_id=$1::uuid AND courier=$2),
+                  (SELECT count(*) FROM "Dispatch"
+                    WHERE tenant_id=$1::uuid AND "credentialSetId"=$3)"#,
+            )
+            .bind(t)
+            .bind(&courier)
+            .bind(uid)
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            if counts.1 > 0 {
+                return Err(ApiError::bad(format!(
+                    "Cannot delete this account: {} dispatch(es) were booked with it.",
+                    counts.1
+                )));
+            }
+            if existing.get("isDefault").and_then(Value::as_bool) == Some(true) && counts.0 > 1 {
+                return Err(ApiError::bad(format!(
+                    "Cannot delete the default Steadfast account '{}' — make another account default first.",
+                    existing.get("label").and_then(Value::as_str).unwrap_or_default()
+                )));
+            }
+            sqlx::query(
+                r#"DELETE FROM "CourierCredentialSet"
+                   WHERE tenant_id=$1::uuid AND id=$2"#,
+            )
+            .bind(t)
+            .bind(uid)
+            .execute(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            Ok::<_, ApiError>(())
+        })
+    })
+    .await?;
+    Ok(Json(json!({"deleted": true})))
+}
+
+/// POST credential-sets/{id}/make-default — Node setDefault: no
+/// enabled guard (accounts make-default has one; sets do not).
+pub async fn make_default_credential_set(
+    State(s): State<CourierState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(id): Path<String>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let row = with_tenant(&s.db, t, rw(), |conn| {
+        Box::pin(async move {
+            let existing = set_row(conn, t, &id, "Credential set not found").await?;
+            let courier = existing
+                .get("courier")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let uid = id
+                .parse::<uuid::Uuid>()
+                .map_err(|_| ApiError::not_found("Credential set not found"))?;
+            sqlx::query(
+                r#"UPDATE "CourierCredentialSet" SET "isDefault"=false,
+                     "updatedAt"=now()
+                   WHERE tenant_id=$1::uuid AND courier=$2 AND id<>$3"#,
+            )
+            .bind(t)
+            .bind(&courier)
+            .bind(uid)
+            .execute(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            let row: (Value,) = sqlx::query_as(
+                r#"UPDATE "CourierCredentialSet" SET "isDefault"=true,
+                     "updatedAt"=now()
+                   WHERE tenant_id=$1::uuid AND id=$2
+                   RETURNING row_to_json("CourierCredentialSet")"#,
+            )
+            .bind(t)
+            .bind(uid)
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            Ok::<_, ApiError>(set_meta(&row.0))
+        })
+    })
+    .await?;
+    Ok(Json(row))
+}
+
+/// GET credential-sets/{id}/reveal — decrypted keys for ONE set.
+/// Only via cipher seam (per-field decrypt_text, else blob
+/// decrypt for Rust-created rows); enc present + cipher absent/
+/// failing = conditional 501, never plaintext guess. Audit row
+/// (no secret material, actor unknown to this lane) must land
+/// BEFORE values leave; audit failure fails closed. Node has no
+/// audit leg — added per wave-23 rule, named in coverage doc.
+pub async fn reveal_credential_set(
+    State(s): State<CourierState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(id): Path<String>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let not_found = format!("Credential set {id} not found");
+    let row = with_tenant(&s.db, t, rw(), |conn| {
+        Box::pin(async move {
+            let row = set_row(conn, t, &id, &not_found).await?;
+            sqlx::query(
+                r#"INSERT INTO "AuditLog"
+                     (tenant_id, id, action, "entityType", "entityId",
+                      metadata, "createdAt")
+                   VALUES ($1::uuid, gen_random_uuid()::text,
+                     'courier.credential_set.reveal',
+                     'CourierCredentialSet', $2, $3::jsonb, now())"#,
+            )
+            .bind(t)
+            .bind(&id)
+            .bind(json!({"courier": row.get("courier"), "label": row.get("label")}).to_string())
+            .execute(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            Ok::<_, ApiError>(row)
+        })
+    })
+    .await?;
+    let enc = |k: &str| {
+        row.get(k)
+            .and_then(Value::as_str)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    };
+    let (api_enc, secret_enc, webhook_enc, blob) = (
+        enc("apiKeyEnc"),
+        enc("secretKeyEnc"),
+        enc("webhookSecretEnc"),
+        enc("credentialsEnc"),
+    );
+    if api_enc.is_none() && secret_enc.is_none() && webhook_enc.is_none() && blob.is_none() {
+        return Ok(Json(
+            json!({"apiKey": "", "secretKey": "", "webhookSecret": ""}),
+        ));
+    }
+    let cipher = s
+        .cipher
+        .as_ref()
+        .ok_or_else(|| ApiError::not_implemented("credential decrypt seam not wired"))?;
+    let seam_err = || ApiError::not_implemented("credential decrypt seam not wired");
+    let bag = match &blob {
+        Some(b) => cipher.decrypt(b).map_err(|_| seam_err())?,
+        None => json!({}),
+    };
+    let pick = |field_enc: &Option<String>, key: &str| -> Result<String, ApiError> {
+        match field_enc {
+            Some(e) => cipher.decrypt_text(e).map_err(|_| seam_err()),
+            None => Ok(bag
+                .get(key)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()),
+        }
+    };
+    Ok(Json(json!({
+        "apiKey": pick(&api_enc, "apiKey")?,
+        "secretKey": pick(&secret_enc, "secretKey")?,
+        "webhookSecret": pick(&webhook_enc, "webhookSecret")?,
+    })))
 }

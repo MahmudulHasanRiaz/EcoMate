@@ -76,3 +76,30 @@ Shadow rollback = `docker compose -f docker-compose.rust-staging.yml down`
 staging DB connection pressure, or any diff touching money/isolation
 (DEC-25 class: pause that part, report, do not push through).
 Breakpoint/heavy load: separate host, cost decision with Boss first.
+
+## 7. Exact Boss steps (wave 20 refresh, 2026-12-22)
+Verified vs current bins: `--healthcheck` exists all 4 bins; cipher
+wired iff `APP_ENCRYPTION_KEY` set (absent = credential writes 501);
+OAuth env names in env examples; perf overrides optional.
+⚠ CI run 21 images are BUILD-ONLY (rust-ci.yml does not push to
+ghcr yet) — no digest exists to pin until push is enabled
+(coordinator decision) OR build on staging host from the green SHA.
+Do NOT invent a digest.
+Boss/staging-host checklist, in order:
+1. Portainer → staging stack → copy exact network name →
+   `STAGING_NETWORK=<name>` (compose default is a guess).
+2. Pool headroom: `SELECT count(*) FROM pg_stat_activity;` +
+   `SHOW max_connections;` — need ≥49 free under 240 ceiling,
+   else shrink TENANT_DB_POOL_MAX in shadow env first.
+3. Create read-only shadow DB role (SELECT-only, 3 DBs); separate
+   write role only for parity-seed corpus. Never reuse Node app role.
+4. Enable CI ghcr push (or host build) → pin 4 image digests in
+   compose, replace every `rust-REPLACE_WITH_CI_SHA`.
+5. Seed: run seed SQL platform+tenant sections, complete operator
+   TODOs from §0 printout, staff user via console, fill seed.json.
+6. Node baseline k6 (reads 3× median) BEFORE Rust shadow serves.
+7. Shadow up, health + 403 unknown-host + 401 no-session checks,
+   then shadow diff, then Rust k6, gate table vs Node.
+Remaining pack gaps: seed Subscription/Coupon TODOs (need live
+columns), seed-reset.sql TODO, inbox/WS/import k6 scenarios
+NOT MEASURED, Dockerfile base-image digest pin TODO.

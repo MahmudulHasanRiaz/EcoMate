@@ -20,7 +20,7 @@ use crate::tenant_middleware::TenantContext;
 fn perr(e: ProviderError) -> ApiError {
     ApiError::bad(e.0)
 }
-fn need_provider(
+pub(super) fn need_provider(
     s: &CourierState,
 ) -> Result<Arc<ecomate_integrations::outbound::provider::ProviderHttp>, ApiError> {
     s.provider
@@ -29,7 +29,11 @@ fn need_provider(
 }
 
 /// Load enabled credentials for one courier (Node getCreds message).
-async fn creds(s: &CourierState, t: uuid::Uuid, courier: &str) -> Result<Credentials, ApiError> {
+pub(super) async fn creds(
+    s: &CourierState,
+    t: uuid::Uuid,
+    courier: &str,
+) -> Result<Credentials, ApiError> {
     let c2 = courier.to_string();
     let row = with_tenant(&s.db, t, ro(), |conn| {
         Box::pin(async move {

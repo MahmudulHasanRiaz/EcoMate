@@ -1,17 +1,28 @@
-//! Internal module (Batch 5 lane A). Node internal: 27 routes.
-//! PORTED: GET tenants/registry (computation complete: blockedAreas/
-//! quotaState/trustedPostpaid/effectivePricing/limits/domains),
-//! GET tenants/resolve-host, GET settings/organization-limit.
-//! REGISTERED 501: impersonations, inbox-bindings, payment-methods,
-//! settings secret proxies, auth-mail/saas-smtp/saas-sms/tenant-sms,
-//! sms/email balance+topups, tenant invoices/proofs/entitlements/
-//! media-retention.
+//! Internal module. Node internal: 27 routes, all mounted.
+//! Wave 22: the 24 former 501 mounts implemented (impersonation
+//! dedupe, inbox bindings, payment methods, secret settings
+//! proxies, auth-mail/SaaS relays, balances/top-ups, tenant
+//! invoices/coupon/proof/PDF, media retention, entitlements).
+//! Named conditional 501 legs only: secret decryption when a
+//! stored secret is ciphertext (no cipher seam in this crate),
+//! mail/SMS provider transport when configured (no relay seam
+//! in PlatformState; guards/balance/duplicate legs real, no
+//! consume before the 501), coupon on TOPUP invoice.
 
+mod balances_repo;
+mod billing_repo;
 mod domains;
 mod dto;
 mod handlers;
+mod handlers_a;
+mod handlers_b;
+mod paid;
+mod pdf;
 pub(crate) mod registry;
 mod repo;
+mod topup;
+mod validate;
+mod writes;
 
 use axum::Router;
 use axum::routing::{get, post};
@@ -32,72 +43,96 @@ pub fn router(state: PlatformState) -> Router {
         )
         .route(
             "/api/internal/impersonations/consumed",
-            post(handlers::not_ported),
+            post(handlers_a::impersonation_consumed),
         )
         .route(
             "/api/internal/inbox-bindings/claim",
-            post(handlers::not_ported),
+            post(handlers_a::claim_binding),
         )
         .route(
             "/api/internal/inbox-bindings/release",
-            post(handlers::not_ported),
+            post(handlers_a::release_binding),
         )
         .route(
             "/api/internal/inbox-bindings/resolve",
-            get(handlers::not_ported),
+            get(handlers_a::resolve_binding),
         )
-        .route("/api/internal/payment-methods", get(handlers::not_ported))
-        .route("/api/internal/settings/oauth", get(handlers::not_ported))
+        .route(
+            "/api/internal/payment-methods",
+            get(handlers_a::payment_methods),
+        )
+        .route(
+            "/api/internal/settings/oauth",
+            get(handlers_a::oauth_settings),
+        )
         .route(
             "/api/internal/settings/shopify-oauth",
-            get(handlers::not_ported),
+            get(handlers_a::shopify_oauth_settings),
         )
         .route(
             "/api/internal/settings/inbox-channel-apps",
-            get(handlers::not_ported),
+            get(handlers_a::inbox_channel_apps),
         )
         .route(
             "/api/internal/settings/marketing-attribution-apps",
-            get(handlers::not_ported),
+            get(handlers_a::marketing_attribution_apps),
         )
-        .route("/api/internal/auth-mail/send", post(handlers::not_ported))
-        .route("/api/internal/saas-smtp/send", post(handlers::not_ported))
-        .route("/api/internal/saas-sms/send", post(handlers::not_ported))
-        .route("/api/internal/tenant-sms/send", post(handlers::not_ported))
-        .route("/api/internal/email-balance", get(handlers::not_ported))
-        .route("/api/internal/sms-balance", get(handlers::not_ported))
-        .route("/api/internal/sms-availability", get(handlers::not_ported))
+        .route(
+            "/api/internal/auth-mail/send",
+            post(handlers_b::auth_mail_send),
+        )
+        .route(
+            "/api/internal/saas-smtp/send",
+            post(handlers_b::saas_smtp_send),
+        )
+        .route(
+            "/api/internal/saas-sms/send",
+            post(handlers_b::saas_sms_send),
+        )
+        .route(
+            "/api/internal/tenant-sms/send",
+            post(handlers_b::tenant_sms_send),
+        )
+        .route(
+            "/api/internal/email-balance",
+            get(handlers_b::email_balance),
+        )
+        .route("/api/internal/sms-balance", get(handlers_b::sms_balance))
+        .route(
+            "/api/internal/sms-availability",
+            get(handlers_b::sms_availability),
+        )
         .route(
             "/api/internal/tenants/{id}/sms-topups",
-            post(handlers::not_ported),
+            post(handlers_b::sms_topup),
         )
         .route(
             "/api/internal/tenants/{id}/email-topups",
-            post(handlers::not_ported),
+            post(handlers_b::email_topup),
         )
         .route(
             "/api/internal/tenants/{id}/invoices",
-            get(handlers::not_ported),
+            get(handlers_a::tenant_invoices),
         )
         .route(
             "/api/internal/tenants/{id}/invoices/{invoiceId}/coupon",
-            post(handlers::not_ported),
+            post(handlers_a::apply_coupon),
         )
         .route(
             "/api/internal/tenants/{id}/invoices/{invoiceId}/pdf",
-            get(handlers::not_ported),
+            get(handlers_a::invoice_pdf),
         )
         .route(
             "/api/internal/tenants/{id}/proofs",
-            post(handlers::not_ported),
+            post(handlers_a::submit_proof),
         )
         .route(
             "/api/internal/tenants/{id}/media-retention",
-            get(handlers::not_ported),
+            get(handlers_a::media_retention),
         )
         .route(
             "/api/internal/tenants/{id}/entitlements",
-            get(handlers::not_ported),
+            get(handlers_a::entitlements),
         )
         .with_state(state)
 }

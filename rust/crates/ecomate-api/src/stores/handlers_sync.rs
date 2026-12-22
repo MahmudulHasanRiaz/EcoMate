@@ -547,10 +547,11 @@ pub async fn put_product_availability(
             for store_id in &store_ids2 {
                 sqlx::query(
                     r#"INSERT INTO "ProductStoreAssignment" (id, tenant_id,
-                         "productId", "storeId", enabled,
+                         "productId", "storeId", source, available,
                          "createdAt", "updatedAt")
-                       VALUES (gen_random_uuid(),$1::uuid,$2,$3,true,now(),now())
-                       ON CONFLICT DO NOTHING"#,
+                       VALUES (gen_random_uuid(),$1::uuid,$2,$3,'MANUAL',true,now(),now())
+                       ON CONFLICT ("storeId", "productId") DO UPDATE SET
+                         source='MANUAL', available=true, "updatedAt"=now()"#,
                 )
                 .bind(t)
                 .bind(id)

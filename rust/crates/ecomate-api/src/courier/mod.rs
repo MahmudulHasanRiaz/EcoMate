@@ -5,7 +5,10 @@
 mod dto;
 mod handlers;
 mod handlers_accounts;
+mod handlers_history;
+mod handlers_history_fetch;
 mod handlers_provider;
+mod handlers_reconcile;
 mod handlers_sets;
 mod handlers_webhook;
 mod handlers_webhook_advance;
@@ -24,16 +27,18 @@ use axum::{
     routing::{delete, get, patch, post, put},
 };
 use handlers as h;
-use handlers::not_yet;
 use handlers_accounts as ha;
+use handlers_history as hh;
 use handlers_provider as hp;
+use handlers_reconcile as hr;
 use handlers_sets as hs;
 use handlers_webhook as hw;
 
 pub use handlers::CourierState;
 
 /// Node-identical route table (courier-manager module, 56 routes).
-/// SQL legs wired; provider booking/tracking = not_yet.
+/// All 56 mounts wired (wave 23: sets/history/reconcile);
+/// conditional 501 legs named in handlers/coverage doc.
 pub fn routes(state: CourierState) -> Router {
     Router::new()
         .route("/api/couriers/accounts", get(ha::list_accounts))
@@ -70,13 +75,16 @@ pub fn routes(state: CourierState) -> Router {
         )
         .route(
             "/api/couriers/credential-sets/{id}",
-            delete(not_yet).put(not_yet),
+            delete(hs::delete_credential_set).put(hs::update_credential_set),
         )
         .route(
             "/api/couriers/credential-sets/{id}/make-default",
-            post(not_yet),
+            post(hs::make_default_credential_set),
         )
-        .route("/api/couriers/credential-sets/{id}/reveal", get(not_yet))
+        .route(
+            "/api/couriers/credential-sets/{id}/reveal",
+            get(hs::reveal_credential_set),
+        )
         .route("/api/couriers/credentials", get(h::list_credentials))
         .route(
             "/api/couriers/credentials/{courier}",
@@ -94,8 +102,11 @@ pub fn routes(state: CourierState) -> Router {
             "/api/couriers/credentials/{courier}/reveal",
             get(h::reveal_credentials),
         )
-        .route("/api/couriers/customer-history", get(h::customer_history))
-        .route("/api/couriers/customer-history/refresh", post(not_yet))
+        .route("/api/couriers/customer-history", get(hh::customer_history))
+        .route(
+            "/api/couriers/customer-history/refresh",
+            post(hh::refresh_customer_history),
+        )
         .route(
             "/api/couriers/default-note",
             get(h::get_default_note).put(h::set_default_note),
@@ -138,7 +149,10 @@ pub fn routes(state: CourierState) -> Router {
             "/api/couriers/steadfast/police-stations",
             get(hp::steadfast_police_stations),
         )
-        .route("/api/couriers/steadfast/reconcile-return", post(not_yet))
+        .route(
+            "/api/couriers/steadfast/reconcile-return",
+            post(hr::steadfast_reconcile_return),
+        )
         .route(
             "/api/couriers/steadfast/return",
             post(hp::steadfast_create_return),
