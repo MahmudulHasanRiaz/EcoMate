@@ -146,7 +146,7 @@ async fn clock_action(
                     sqlx::query(
                         "INSERT INTO \"AttendanceDay\" (tenant_id,id,\"employeeId\",date,status,\
                          \"attendanceMethod\",note,\"createdAt\",\"updatedAt\") \
-                         VALUES ($1::uuid,$2,$3,$4::date,'PRESENT',$5,$6,now(),now())",
+                         VALUES ($1::uuid,$2,$3,$4::date,'PRESENT',$5::\"AttendanceMethod\",$6,now(),now())",
                     )
                     .bind(t)
                     .bind(&new_id)
@@ -950,7 +950,7 @@ pub async fn day_create(
             sqlx::query(
                 "INSERT INTO \"AttendanceDay\" (tenant_id,id,\"employeeId\",date,status,\
                  \"attendanceMethod\",note,\"createdAt\",\"updatedAt\") \
-                 VALUES ($1::uuid,$2,$3,$4::date,$5,$6,$7,now(),now())",
+                 VALUES ($1::uuid,$2,$3,$4::date,$5,$6::\"AttendanceMethod\",$7,now(),now())",
             )
             .bind(t)
             .bind(&new_id)

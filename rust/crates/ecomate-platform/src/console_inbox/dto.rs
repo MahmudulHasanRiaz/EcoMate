@@ -1,11 +1,26 @@
-//! Console-inbox pure rules: channel names (Node inbox channels).
+//! Console-inbox pure rules (Node console-inbox.controller.ts +
+//! console-inbox.service.ts, main 69d487c): role matrix differs
+//! from the platform default — conversation/tag/reply writes are
+//! SUPERADMIN+SUPPORT (BILLING reads, never replies), channel
+//! connect/disconnect + website toggle SUPERADMIN only.
 
-/// Known channel keys for connect-intent.
-pub const CHANNELS: [&str; 5] = ["messenger", "instagram", "whatsapp", "tiktok", "website"];
+/// Conversation/tag/saved-reply writes (Node WRITE_ROLES local).
+pub const INBOX_WRITE_ROLES: [&str; 2] = ["SUPERADMIN", "SUPPORT"];
 
-/// Channel key allowlist.
-pub fn channel_ok(channel: &str) -> bool {
-    CHANNELS.contains(&channel)
+/// Channel admin (Node CHANNEL_ADMIN_ROLES).
+pub const CHANNEL_ADMIN_ROLES: [&str; 1] = ["SUPERADMIN"];
+
+pub const SYSTEM_TENANT_SLUG: &str = "ecomate-support";
+pub const SYSTEM_TENANT_NAME: &str = "EcoMate Support";
+
+/// System tenant owner email (env PLATFORM_ADMIN_EMAIL, Node
+/// systemTenantOwnerEmail).
+pub fn system_tenant_owner_email() -> String {
+    std::env::var("PLATFORM_ADMIN_EMAIL")
+        .ok()
+        .map(|v| v.trim().to_ascii_lowercase())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "support@ecomate.bd".to_string())
 }
 
 #[cfg(test)]
@@ -14,8 +29,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn channels() {
-        assert!(channel_ok("messenger"));
-        assert!(!channel_ok("telegram"));
+    fn roles() {
+        // BILLING must never reply to a customer (Node matrix).
+        assert!(!INBOX_WRITE_ROLES.contains(&"BILLING"));
+        assert!(INBOX_WRITE_ROLES.contains(&"SUPPORT"));
+        assert_eq!(CHANNEL_ADMIN_ROLES, ["SUPERADMIN"]);
+        assert_eq!(SYSTEM_TENANT_SLUG, "ecomate-support");
     }
 }

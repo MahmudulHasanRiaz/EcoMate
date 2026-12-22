@@ -33,6 +33,7 @@ mod own_tracking;
 mod plan_changes;
 mod plans;
 mod pricing;
+mod proxy;
 mod rowjson;
 mod settings;
 mod signup;

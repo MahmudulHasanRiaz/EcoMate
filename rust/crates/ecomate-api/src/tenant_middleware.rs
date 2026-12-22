@@ -236,6 +236,13 @@ pub async fn tenant_middleware(
         });
     }
 
+    // Handlers split: most extract Extension<TenantContext>, orders/
+    // inbox/realtime extract Extension<Arc<TenantContext>>. Insert
+    // both or those modules never see a tenant (wave-15 PG proof).
+    if let Some(c) = request.extensions().get::<TenantContext>().cloned() {
+        request.extensions_mut().insert(Arc::new(c));
+    }
+
     let mut response = next.run(request).await;
     if noindex {
         response

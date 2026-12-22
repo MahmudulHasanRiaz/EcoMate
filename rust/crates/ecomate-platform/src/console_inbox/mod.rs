@@ -1,10 +1,8 @@
-//! console_inbox module (wave 5 lane C sweep). Router = route table.
-//! Node routes: 26 (inventory routes.csv, main 69d487c).
-//! Role gates from Node controllers; DB legs honest 501 unless
-//! noted in SAAS-SWEEP-COVERAGE.md. Never fake a response.
+//! console_inbox module (wave 15 lane B). Node routes: 26
+//! (inventory routes.csv, main 69d487c). Operator 21 proxied to
+//! tenant backend after system-tenant ensure; public live-chat
+//! 5 honest 501 (rate-limit seam). See PLATFORM-COVERAGE.md.
 
-// Pure rules golden-tested; SQL legs consume them next slice.
-#[allow(dead_code)]
 pub(crate) mod dto;
 mod handlers;
 mod repo;
@@ -17,56 +15,59 @@ use crate::state::PlatformState;
 /// console_inbox router (26 routes).
 pub fn router(state: PlatformState) -> Router {
     Router::new()
-        .route("/api/console-inbox/channels", get(handlers::read_np))
+        .route("/api/console-inbox/channels", get(handlers::channels))
         .route(
             "/api/console-inbox/channels/{channel}/connect-intent",
             post(handlers::connect_intent),
         )
         .route(
             "/api/console-inbox/channels/connections/{id}",
-            delete(handlers::write_np),
+            delete(handlers::disconnect),
         )
         .route(
             "/api/console-inbox/channels/website/disable",
-            post(handlers::write_np),
+            post(handlers::disable_website),
         )
         .route(
             "/api/console-inbox/channels/website/enable",
-            post(handlers::write_np),
+            post(handlers::enable_website),
         )
-        .route("/api/console-inbox/conversations", get(handlers::read_np))
+        .route(
+            "/api/console-inbox/conversations",
+            get(handlers::conversations),
+        )
         .route(
             "/api/console-inbox/conversations/{id}",
-            get(handlers::read_np).patch(handlers::write_np),
+            get(handlers::conversation).patch(handlers::update_conversation),
         )
         .route(
             "/api/console-inbox/conversations/{id}/messages",
-            get(handlers::read_np).post(handlers::write_np),
+            get(handlers::messages).post(handlers::send_message),
         )
         .route(
             "/api/console-inbox/conversations/start",
-            post(handlers::write_np),
+            post(handlers::start_conversation),
         )
-        .route("/api/console-inbox/overview", get(handlers::read_np))
+        .route("/api/console-inbox/overview", get(handlers::overview))
         .route(
             "/api/console-inbox/saved-replies",
-            get(handlers::read_np).post(handlers::write_np),
+            get(handlers::saved_replies).post(handlers::create_saved_reply),
         )
         .route(
             "/api/console-inbox/saved-replies/{id}",
-            delete(handlers::write_np).patch(handlers::write_np),
+            delete(handlers::delete_saved_reply).patch(handlers::update_saved_reply),
         )
         .route(
             "/api/console-inbox/staff-candidates",
-            get(handlers::read_np),
+            get(handlers::staff_candidates),
         )
         .route(
             "/api/console-inbox/tags",
-            get(handlers::read_np).post(handlers::write_np),
+            get(handlers::tags).post(handlers::create_tag),
         )
         .route(
             "/api/console-inbox/tags/{id}",
-            delete(handlers::write_np).patch(handlers::write_np),
+            delete(handlers::delete_tag).patch(handlers::update_tag),
         )
         .route(
             "/api/public/live-chat/conversations",

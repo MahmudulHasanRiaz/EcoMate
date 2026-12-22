@@ -76,3 +76,68 @@ secret sections + public (31), operators writes/invites/sessions
    usage 6, email/sms-balance 5+5, features 5, external-stores 5,
    jobs 5, auth 4, own-tracking 4, ad-dispatch 3, audit 3,
    health/observability/metrics/search 1 each.
+
+## Wave 15 lane B part 2 — media + console-inbox
+Node evidence fetched sequentially via GitHub connector (main
+69d487c), saved under `wave15-platform/node/` (controllers,
+services, media.drizzle, media-validation, DTOs, storage
+drivers, console-inbox.drizzle, backend inbox-internal header
+contract). No 429 encountered. Shared tenant-backend proxy seam
+`crates/ecomate-platform/src/proxy.rs` (reqwest; env
+TENANT_BACKEND_URL / INTERNAL_SERVICE_SECRET read per call,
+secret never logged/returned).
+
+### Media 20/22
+- Platform DB (MediaAsset, objectKey never returned): GET list
+  (clampListParams 422s, q filename/tag ILIKE escaped, kind/mime/
+  folder, limit 50/100 offset), detail, folders (root '' first),
+  stats (byKind/total/folderCount), usage (branding +
+  landing-content refs), rename/move/tags (404 before 422
+  normalize, Node messages), storage GET (effective settings,
+  env lock, fail-soft defaults, driver/localPath scalars only)
+  + PUT SUPERADMIN-only jsonb-merge upsert (unknown stored keys
+  preserved in DB, never selected), DELETE row+avatar-clear tx
+  then best-effort local object unlink (R2 row: Node stub throws
+  post-row, caught/logged — same outcome, `{deleted:true}`).
+- Tenant-media proxy 7/7: platform-DB tenant gate (404 "Tenant
+  not found."), listQuery clamps, list/folders/detail/content
+  bytes/move/rename/delete proxied to `/internal/media*` with
+  Node error mapping (404/400/422/409/502), post-mutation audit
+  write tx (fail-soft, Node audit.record parity).
+- Public bytes 2/2: `/public/media/{id}` + `/public/avatar/
+  {userId}?k=` (capability key checked in SQL, never selected
+  out; uniform 404), local-driver file serve with Node headers
+  (sandbox CSP, nosniff, CORP cross-origin, immutable/private
+  cache); R2 row = Node stub 503 message.
+- Honest 501 (2): POST /api/media upload (multipart +
+  verifyMediaBytes magic/SVG-sanitize/dimensions + storage put
+  seam absent), POST /api/media/from-url (SSRF-guarded fetch +
+  upload seam absent). No bytes accepted/stored on either.
+
+### Console-inbox 21/26
+- Operator 21/21 proxied verbatim to tenant backend
+  `/internal/console-inbox/*`: overview, channels,
+  conversations list/get/patch/start, messages list/send, tags
+  CRUD, saved-replies CRUD, staff-candidates, website
+  enable/disable, connect-intent, disconnect. Role matrix
+  corrected to Node: reads READ_ROLES, conversation/tag/reply
+  writes SUPERADMIN+SUPPORT (BILLING never replies), channel
+  admin SUPERADMIN only. DB leg: ensureSystemTenantRow port
+  (advisory lock, create/reactivate, non-system slug conflict
+  409 exact message) + PlatformUser name/email for
+  x-operator-* headers; secret-missing 503, backend-down 502,
+  upstream status/body passthrough (non-JSON wrapped
+  {message}). Provider/Meta legs execute in tenant backend.
+- Honest 501 (5): public live-chat status/start/profile/
+  messages GET+POST — Redis per-IP rate-limit seam absent
+  (Node PUBLIC_LIMITS); never forwarded
+  unrated.
+
+### Remaining / unknowns (honest)
+- No live-DB/golden or live tenant-backend proof; SQL compile +
+  unit tests only. Ensure runs per request (Node caches the
+  promise per process) — advisory-lock read each call.
+- Correlation headers (Node correlationHeaders) not forwarded;
+  operator name percent-encoded per backend contract.
+- DTO validation messages for media writes approximated to
+  class-validator shapes; golden pass to pin exact arrays.
