@@ -77,9 +77,24 @@ impl JobProducer {
         job_name: &str,
         data: Value,
     ) -> Result<String, String> {
+        self.enqueue_with_id(queue_name, job_name, data, None).await
+    }
+
+    /// Enqueue with a Node-style custom job id (`:` sanitized to
+    /// `-`, BullMQ key separator rule — sync-queues.service.ts).
+    pub async fn enqueue_with_id(
+        &self,
+        queue_name: &'static str,
+        job_name: &str,
+        data: Value,
+        job_id: Option<&str>,
+    ) -> Result<String, String> {
         let queue = self.queue(queue_name).await?;
-        let job = queue
-            .add(job_name, data)
+        let mut builder = queue.add(job_name, data);
+        if let Some(id) = job_id {
+            builder = builder.job_id(id.replace(':', "-"));
+        }
+        let job = builder
             .attempts(DEFAULT_ATTEMPTS)
             .backoff(BackoffStrategy::Exponential(DEFAULT_BACKOFF_MS))
             .remove_on_complete(RemoveOnFinish::Count(DEFAULT_REMOVE_ON_COMPLETE))
@@ -112,6 +127,22 @@ impl JobProducer {
         self.enqueue("email", "send-email", data).await
     }
 
+    /// Store sync enqueue (wave 16): Node triggerStoreSync /
+    /// stockSync / triggerSyncAll shapes. Caller creates the
+    /// SyncRun row first; payload carries tenantId (tenantJobPayload).
+    /// kind: sync | sync-product | stock-sync | sync-all.
+    pub async fn enqueue_store_sync(
+        &self,
+        tenant_id: &str,
+        store_id: &str,
+        kind: &str,
+        run_id: &str,
+    ) -> Result<String, String> {
+        let (queue, job_name, data, job_id) = store_sync_job(tenant_id, store_id, kind, run_id)?;
+        self.enqueue_with_id(queue, job_name, data, Some(&job_id))
+            .await
+    }
+
     /// Fire-and-forget inbox-send enqueue for HTTP/socket seams:
     /// spawns the add, logs failures with ids only (never body).
     /// A failed enqueue leaves the QUEUED row for the stuck-send
@@ -131,6 +162,38 @@ impl JobProducer {
     }
 }
 
+/// Pure Node mapping for store-sync kinds: (queue, job name,
+/// payload, job id). sync-all payload is the batch run; per-store
+/// child runs are the caller's fan-out (sync-ops syncAll).
+pub fn store_sync_job(
+    tenant_id: &str,
+    store_id: &str,
+    kind: &str,
+    run_id: &str,
+) -> Result<(&'static str, &'static str, Value, String), String> {
+    match kind {
+        "sync" | "sync-product" => Ok((
+            "store-product-sync",
+            "store-sync",
+            json!({"tenantId": tenant_id, "runId": run_id, "storeId": store_id}),
+            format!("store-sync:{run_id}"),
+        )),
+        "stock-sync" => Ok((
+            "store-stock-sync",
+            "stock-store-sweep",
+            json!({"tenantId": tenant_id, "runId": run_id, "storeId": store_id}),
+            format!("stock-sweep:{store_id}:{run_id}"),
+        )),
+        "sync-all" => Ok((
+            "store-product-sync",
+            "sync-all",
+            json!({"tenantId": tenant_id, "batchRunId": run_id, "scope": "PRODUCT"}),
+            format!("sync-all:{run_id}"),
+        )),
+        other => Err(format!("unknown store sync kind: {other}")),
+    }
+}
+
 /// Inbox-send payload shape check (pure; golden for the wire).
 pub fn inbox_send_payload(tenant_id: &str, message_id: &str) -> Value {
     json!({ "tenantId": tenant_id, "messageId": message_id })
@@ -147,6 +210,18 @@ mod tests {
         assert_eq!(DEFAULT_BACKOFF_MS, 2000);
         assert_eq!(DEFAULT_REMOVE_ON_COMPLETE, 100);
         assert_eq!(DEFAULT_REMOVE_ON_FAIL, 1000);
+    }
+
+    #[test]
+    fn store_sync_mapping_node_shapes() {
+        let (q, j, d, id) = store_sync_job("t1", "s1", "sync", "r1").unwrap();
+        assert_eq!((q, j), ("store-product-sync", "store-sync"));
+        assert_eq!(d, json!({"tenantId":"t1","runId":"r1","storeId":"s1"}));
+        assert_eq!(id, "store-sync:r1");
+        let (q, j, _, id) = store_sync_job("t1", "s1", "stock-sync", "r1").unwrap();
+        assert_eq!((q, j), ("store-stock-sync", "stock-store-sweep"));
+        assert_eq!(id, "stock-sweep:s1:r1");
+        assert!(store_sync_job("t1", "s1", "nope", "r1").is_err());
     }
 
     #[test]

@@ -5,6 +5,7 @@
 //! golden parity ticks; no live provider call happens here yet.
 
 pub mod outbound;
+pub mod seams;
 pub mod webhook;
 
 /// Crate name, for boot log / metrics labels.

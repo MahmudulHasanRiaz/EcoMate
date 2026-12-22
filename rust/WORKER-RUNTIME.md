@@ -96,3 +96,38 @@ scheduler work closures not wired in bin (no fake ticks); leader
 lock + repeatable upsert not yet proven against real Redis in
 this lane (unit/clippy only); tenant fairness, CPU pool, DLQ
 alerting still open.
+
+## Wave 16 lane B — seam IO bodies (2026-12-22)
+
+- Cipher (`ecomate-integrations::seams::cipher`): real body.
+  Node parity format AES-256-GCM `ivHex:tagHex:cipherHex`
+  (16-byte IV), key `APP_ENCRYPTION_KEY` -> `LICENSE_ENCRYPTION_KEY`
+  64-hex, fail-closed; golden vector from real Node crypto pinned
+  in tests. XChaCha20-Poly1305 decrypt + prefixed encrypt also
+  implemented but NEVER written to Node columns (Node could not
+  read it during coexistence). Wired in tenant-api bin for
+  stores/courier/marketing/settings; absent key = seams None,
+  honest 501 stays. Secret never logged/Debug.
+- BullMQ producer: inbox-send already wired (wave 5); store sync
+  added — Node queues/jobs/payloads/jobIds (`store-product-sync/
+  store-sync`, `store-stock-sync/stock-store-sweep`,
+  `sync-all`), SyncRun RUNNING/MANUAL row inserted first in bin
+  adapter. Gap: sync-all per-store child fan-out + initiatedById
+  (seam signature carries neither), entitlement enqueue gate.
+- Media storage (`seams::storage` + api `TenantMediaStorage`):
+  local atomic put/delete/rename (uploads/, MEDIA_LOCAL_PATH
+  override) + S3-compatible SigV4 path-style region-auto
+  put/delete/copy-rename; per-tenant config from SystemSetting
+  storage_* (Node getConfig, unknown provider -> local,
+  incomplete S3 -> Node error). Media delete/bulk/rename now
+  wired in bin. Gaps: s3_storage entitlement fallback, upload
+  handlers/derivatives still 501 (put body ready), no live
+  R2/MinIO proof.
+- Relay (`seams::relay::PlatformRelay`): email
+  /internal/saas-smtp/send + tenant SMS /internal/tenant-sms/send
+  (x-platform-service-token, 15s) + SaaS SMS /internal/saas-sms/send
+  (Bearer, 5s); non-2xx/malformed = transient same-reference.
+  Worker email seam now delegates to it (opt-in unchanged).
+  Order-SMS queue NOT claimed: log load/settling/feature gate
+  body still unported — relay body ready behind it.
+- No live provider/Redis/DB calls in this lane; parity tick 0.

@@ -20,8 +20,23 @@ pub type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// Object-storage seam (Node StorageService). None = delete/rename/
 /// upload/resize honest 501, never fake success.
 pub trait MediaStorage: Send + Sync {
-    fn delete<'a>(&'a self, key: &'a str) -> BoxFut<'a, Result<(), String>>;
-    fn rename<'a>(&'a self, old: &'a str, new: &'a str) -> BoxFut<'a, Result<String, String>>;
+    fn delete<'a>(&'a self, tenant: Uuid, key: &'a str) -> BoxFut<'a, Result<(), String>>;
+    fn rename<'a>(
+        &'a self,
+        tenant: Uuid,
+        old: &'a str,
+        new: &'a str,
+    ) -> BoxFut<'a, Result<String, String>>;
+    /// Upload body (wave 16); default honest error until wired.
+    fn put<'a>(
+        &'a self,
+        _tenant: Uuid,
+        _key: &'a str,
+        _body: Vec<u8>,
+        _content_type: &'a str,
+    ) -> BoxFut<'a, Result<(), String>> {
+        Box::pin(async { Err("media put seam not wired".to_string()) })
+    }
 }
 #[derive(Clone)]
 pub struct MediaState {
@@ -405,7 +420,7 @@ async fn delete_one(s: &MediaState, t: Uuid, id: &str, force: bool) -> Result<()
         .storage
         .as_ref()
         .ok_or_else(|| ApiError::not_impl("media delete needs storage seam (wave 13)"))?;
-    if let Err(e) = storage.delete(&key).await {
+    if let Err(e) = storage.delete(t, &key).await {
         tracing::warn!(error = %e, "storage delete failed (Node logs and continues)");
     }
     let id = id.to_string();
@@ -530,7 +545,7 @@ pub async fn rename(
         .as_ref()
         .ok_or_else(|| ApiError::not_impl("media rename needs storage seam (wave 13)"))?;
     let new_key = storage
-        .rename(&old_key, &format!("{prefix}{clean}"))
+        .rename(t, &old_key, &format!("{prefix}{clean}"))
         .await
         .map_err(ApiError::bad)?;
     let old_url = media["url"].as_str().unwrap_or_default().to_string();

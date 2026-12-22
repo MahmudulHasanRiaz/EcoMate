@@ -11,7 +11,6 @@
 //! `routes()` overlaps subscriptions module paths and is not merged
 //! (pricing/add-ons routes missing until lanes reconcile).
 
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -198,6 +197,10 @@ async fn main() -> anyhow::Result<()> {
     };
 
     let platform = ecomate_platform::router(state)
+        .layer(axum::middleware::from_fn_with_state(
+            ecomate_core::perf::PerfLimits::new(256).map_err(anyhow::Error::msg)?,
+            ecomate_core::perf::perf_layer,
+        ))
         .layer(axum::middleware::from_fn_with_state(seam, operator_seam))
         .layer(axum::middleware::from_fn(correlation_id));
     // /api/health is owned by ecomate-platform ops module (wave 5
@@ -214,11 +217,12 @@ async fn main() -> anyhow::Result<()> {
     let addr = Service::SaasApi.bind_addr()?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(%addr, service = "saas-api", "listening");
-    axum::serve(
+    ecomate_core::perf::serve_with_drain_ceiling(
         listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
+        app,
+        shutdown_signal(),
+        ecomate_core::perf::DRAIN_CEILING,
     )
-    .with_graceful_shutdown(shutdown_signal())
     .await?;
     Ok(())
 }

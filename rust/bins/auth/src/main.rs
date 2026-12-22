@@ -35,31 +35,41 @@ async fn main() -> anyhow::Result<()> {
     let pool_config = PoolConfig::from_env(DbKind::Auth)?;
     let db = DbPool::connect_lazy(pool_config)?;
     let state = AuthState::new(db.pool().clone(), config);
-    let app = http::router(state);
+    let app = http::router(state).layer(axum::middleware::from_fn_with_state(
+        ecomate_core::perf::PerfLimits::new(256).map_err(anyhow::Error::msg)?,
+        ecomate_core::perf::perf_layer,
+    ));
 
     let addr = ecomate_core::config::bind_addr("AUTH_PORT", 4200)?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(%addr, service = "auth", "listening");
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let ctrl_c = async {
-                let _ = tokio::signal::ctrl_c().await;
-            };
-            #[cfg(unix)]
-            let terminate = async {
-                if let Ok(mut sig) =
-                    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-                {
-                    sig.recv().await;
-                }
-            };
-            #[cfg(not(unix))]
-            let terminate = std::future::pending::<()>();
-            tokio::select! {
-                () = ctrl_c => {},
-                () = terminate => {},
-            }
-        })
-        .await?;
+    ecomate_core::perf::serve_with_drain_ceiling(
+        listener,
+        app,
+        shutdown_signal(),
+        ecomate_core::perf::DRAIN_CEILING,
+    )
+    .await?;
     Ok(())
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            sig.recv().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        () = ctrl_c => {},
+        () = terminate => {},
+    }
+    tracing::info!(service = "auth", "shutdown signal received, draining");
 }

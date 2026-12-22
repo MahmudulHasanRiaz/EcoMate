@@ -6,7 +6,6 @@
 //! it logs the exact queues it WILL claim and stays health-only
 //! until that lane lands.
 
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -305,11 +304,13 @@ async fn main() -> anyhow::Result<()> {
     let addr = Service::Worker.bind_addr()?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(%addr, service = "worker", "listening");
-    axum::serve(
+    // Health surface only; queue drain keeps DrainPolicy (25s).
+    ecomate_core::perf::serve_with_drain_ceiling(
         listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
+        app,
+        shutdown_signal(),
+        ecomate_core::perf::DRAIN_CEILING,
     )
-    .with_graceful_shutdown(shutdown_signal())
     .await?;
     consuming.store(false, Ordering::SeqCst);
     if let Some(rt) = runtime {

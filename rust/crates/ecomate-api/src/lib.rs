@@ -60,6 +60,7 @@ pub mod reviews;
 pub mod rtn;
 pub mod sales_channel;
 pub mod scanner;
+pub mod seam_impls;
 pub mod search;
 pub mod security;
 pub mod security_dashboard;

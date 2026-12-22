@@ -5,6 +5,7 @@ pub mod config;
 pub mod error;
 pub mod money;
 pub mod observability;
+pub mod perf;
 
 /// Crate name, for boot log / metrics labels.
 pub const CRATE_NAME: &str = "ecomate-core";

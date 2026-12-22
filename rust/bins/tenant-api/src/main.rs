@@ -13,7 +13,6 @@
 mod http_middleware;
 mod registry;
 
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -54,6 +53,61 @@ use ecomate_realtime::{
 };
 use ecomate_worker::producer::JobProducer;
 use serde_json::{Value, json};
+
+/// Store-sync enqueue adapter (wave 16): SyncRun row first
+/// (Node runs.begin, RUNNING/MANUAL), then BullMQ enqueue with
+/// Node queue/job/payload/jobId. sync-all creates the batch run;
+/// per-store child fan-out stays a named gap (processor sweep).
+struct StoreSyncEnqueuer {
+    db: Arc<DbPool>,
+    producer: JobProducer,
+}
+
+#[async_trait::async_trait]
+impl ecomate_api::stores::SyncEnqueuer for StoreSyncEnqueuer {
+    async fn enqueue(
+        &self,
+        tenant: uuid::Uuid,
+        store_id: &str,
+        kind: &str,
+    ) -> Result<String, String> {
+        let scope = match kind {
+            "stock-sync" => "STOCK",
+            "sync" | "sync-product" | "sync-all" => "PRODUCT",
+            other => return Err(format!("unknown store sync kind: {other}")),
+        };
+        let run_id = uuid::Uuid::new_v4();
+        let correlation_id = uuid::Uuid::new_v4();
+        let store_owned = (!store_id.is_empty()).then(|| store_id.to_string());
+        ecomate_db::with_tenant(&self.db, tenant, ecomate_db::TxOptions::default(), |conn| {
+            Box::pin(async move {
+                sqlx::query(
+                    "INSERT INTO \"SyncRun\" (tenant_id, id, scope, status, \
+                         \"triggerType\", \"storeId\", \"initiatedById\", \"windowDays\", \
+                         \"wideningReason\", \"correlationId\", \"parentRunId\", metadata, \
+                         \"startedAt\", \"createdAt\") VALUES ($1::uuid, $2, $3, 'RUNNING', \
+                         'MANUAL', $4, NULL, NULL, NULL, $5, NULL, NULL, now(), now())",
+                )
+                .bind(tenant)
+                .bind(run_id.to_string())
+                .bind(scope)
+                .bind(&store_owned)
+                .bind(correlation_id.to_string())
+                .execute(&mut *conn)
+                .await
+                .map_err(|e| {
+                    ecomate_api::seam_impls::SeamDbError(format!("sync run insert failed: {e}"))
+                })?;
+                Ok::<_, ecomate_api::seam_impls::SeamDbError>(())
+            })
+        })
+        .await
+        .map_err(|e| e.0)?;
+        self.producer
+            .enqueue_store_sync(&tenant.to_string(), store_id, kind, &run_id.to_string())
+            .await
+    }
+}
 
 /// Readiness dependencies.
 #[derive(Clone)]
@@ -244,6 +298,28 @@ async fn main() -> anyhow::Result<()> {
 
     // Inbox DB seams for the realtime gateway (assert/staff-name/
     // send/mark-read/resume) over the same repo as HTTP handlers.
+    // Wave 16 seam bodies: cipher (Node AES-256-GCM; absent key =
+    // seams stay None, honest 501), tenant media storage, store
+    // sync enqueue. No secret material logged.
+    let cipher: Option<Arc<ecomate_api::seam_impls::AppCipherAdapter>> =
+        match ecomate_api::seam_impls::cipher_from_env() {
+            Ok(c) => {
+                tracing::info!("credential cipher wired (APP_ENCRYPTION_KEY)");
+                Some(c)
+            }
+            Err(reason) => {
+                tracing::warn!(%reason, "credential cipher not wired; credential writes stay 501");
+                None
+            }
+        };
+    let media_storage: Arc<dyn ecomate_api::media::MediaStorage> = Arc::new(
+        ecomate_api::seam_impls::TenantMediaStorage::new(Arc::clone(&db)),
+    );
+    let sync_enqueue: Arc<dyn ecomate_api::stores::SyncEnqueuer> = Arc::new(StoreSyncEnqueuer {
+        db: Arc::clone(&db),
+        producer: producer.clone(),
+    });
+
     let inbox_service = InboxService::new(Arc::clone(&db), Some(Arc::clone(&enqueue_send)));
     let seams = {
         let svc = inbox_service.clone();
@@ -337,18 +413,22 @@ async fn main() -> anyhow::Result<()> {
         }))
         .merge(courier::routes(courier::CourierState {
             db: Arc::clone(&db),
-            cipher: None,
+            cipher: cipher
+                .clone()
+                .map(|c| c as Arc<dyn ecomate_api::stores::CredentialCipher>),
             provider: Some(Arc::new(
                 ecomate_integrations::outbound::provider::ProviderHttp::new(),
             )),
         }))
         .merge(stores::routes(stores::StoresState {
             db: Arc::clone(&db),
-            cipher: None,
+            cipher: cipher
+                .clone()
+                .map(|c| c as Arc<dyn ecomate_api::stores::CredentialCipher>),
             provider: Some(Arc::new(
                 ecomate_integrations::outbound::provider::ProviderHttp::new(),
             )),
-            sync_enqueue: None,
+            sync_enqueue: Some(Arc::clone(&sync_enqueue)),
         }))
         .merge(hr::routes(hr::HrState {
             db: Arc::clone(&db),
@@ -444,7 +524,9 @@ async fn main() -> anyhow::Result<()> {
         }))
         .merge(marketing::routes(marketing::MarketingState {
             db: Arc::clone(&db),
-            cipher: None,
+            cipher: cipher
+                .clone()
+                .map(|c| c as Arc<dyn ecomate_api::stores::CredentialCipher>),
             provider: Some(Arc::new(
                 ecomate_integrations::outbound::provider::ProviderHttp::new(),
             )),
@@ -547,11 +629,13 @@ async fn main() -> anyhow::Result<()> {
         }))
         .merge(media::routes(media::MediaState {
             db: Arc::clone(&db),
-            storage: None,
+            storage: Some(Arc::clone(&media_storage)),
         }))
         .merge(settings::routes(settings::SettingsState {
             db: Arc::clone(&db),
-            cipher: None,
+            cipher: cipher
+                .clone()
+                .map(|c| c as Arc<dyn ecomate_api::settings::SecretCipher>),
         }))
         .merge(realtime::router());
 
@@ -581,6 +665,10 @@ async fn main() -> anyhow::Result<()> {
         .layer(axum::middleware::from_fn_with_state(
             tenant_state,
             tenant_middleware,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            ecomate_core::perf::PerfLimits::new(512).map_err(anyhow::Error::msg)?,
+            ecomate_core::perf::perf_layer,
         ));
 
     let health_state = HealthState {
@@ -603,11 +691,12 @@ async fn main() -> anyhow::Result<()> {
     let addr = Service::TenantApi.bind_addr()?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(%addr, service = "tenant-api", "listening");
-    axum::serve(
+    ecomate_core::perf::serve_with_drain_ceiling(
         listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
+        app,
+        shutdown_signal(),
+        ecomate_core::perf::DRAIN_CEILING,
     )
-    .with_graceful_shutdown(shutdown_signal())
     .await?;
     Ok(())
 }

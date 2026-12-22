@@ -149,6 +149,8 @@ fn default_error_label(status: u16) -> &'static str {
         404 => "Not Found",
         409 => "Conflict",
         422 => "Unprocessable Entity",
+        408 => "Request Timeout",
+        413 => "Payload Too Large",
         429 => "Too Many Requests",
         503 => "Service Unavailable",
         _ => "Internal Server Error",

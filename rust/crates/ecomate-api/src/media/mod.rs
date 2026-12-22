@@ -7,7 +7,7 @@ use axum::{
     routing::{delete, get, patch, post},
 };
 use handlers as h;
-pub use handlers::{MediaState, MediaStorage};
+pub use handlers::{BoxFut, MediaState, MediaStorage};
 pub fn routes(state: MediaState) -> Router {
     Router::new()
         .route("/api/files", get(h::not_yet))
