@@ -33,7 +33,7 @@ pub async fn create_saved_reply(
         r#"INSERT INTO "InboxSavedReply"
              (tenant_id, id, title, body, channel, "isActive",
               "createdByUserId", "createdAt", "updatedAt")
-           VALUES ($1, $2, $3, $4, $5, $6, $7, {NOW}, {NOW})
+           VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, {NOW}, {NOW})
            RETURNING {}"#,
         saved_reply_json()
     );
@@ -65,7 +65,7 @@ pub async fn update_saved_reply(
              title = COALESCE($3, title), body = COALESCE($4, body),
              channel = CASE WHEN $5::bool THEN $6 ELSE channel END,
              "isActive" = COALESCE($7, "isActive"), "updatedAt" = {NOW}
-           WHERE tenant_id = $1 AND id = $2 RETURNING {}"#,
+           WHERE tenant_id = $1::uuid AND id = $2 RETURNING {}"#,
         saved_reply_json()
     );
     sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
@@ -87,12 +87,13 @@ pub async fn delete_saved_reply(
     tenant_id: &str,
     id: &str,
 ) -> RepoResult<u64> {
-    let res = sqlx::query(r#"DELETE FROM "InboxSavedReply" WHERE tenant_id = $1 AND id = $2"#)
-        .bind(tenant_id)
-        .bind(id)
-        .execute(conn)
-        .await
-        .map_err(db_err)?;
+    let res =
+        sqlx::query(r#"DELETE FROM "InboxSavedReply" WHERE tenant_id = $1::uuid AND id = $2"#)
+            .bind(tenant_id)
+            .bind(id)
+            .execute(conn)
+            .await
+            .map_err(db_err)?;
     Ok(res.rows_affected())
 }
 
@@ -121,7 +122,7 @@ pub async fn create_auto_reply(
         r#"INSERT INTO "InboxAutoReplyRule"
              (tenant_id, id, name, "triggerKeywords", "replyBody", channel,
               "isEnabled", "createdAt", "updatedAt")
-           VALUES ($1, $2, $3, $4::text[], $5, $6, $7, {NOW}, {NOW})
+           VALUES ($1::uuid, $2, $3, $4::text[], $5, $6, $7, {NOW}, {NOW})
            RETURNING {}"#,
         auto_reply_json()
     );
@@ -145,7 +146,7 @@ pub async fn auto_reply_by_id(
     id: &str,
 ) -> RepoResult<Option<Value>> {
     let sql = format!(
-        r#"SELECT {} FROM "InboxAutoReplyRule" WHERE tenant_id = $1 AND id = $2"#,
+        r#"SELECT {} FROM "InboxAutoReplyRule" WHERE tenant_id = $1::uuid AND id = $2"#,
         auto_reply_json()
     );
     sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
@@ -186,7 +187,7 @@ pub async fn update_auto_reply(
              "replyBody" = COALESCE($5, "replyBody"),
              channel = CASE WHEN $6::bool THEN $7 ELSE channel END,
              "isEnabled" = COALESCE($8, "isEnabled"), "updatedAt" = {NOW}
-           WHERE tenant_id = $1 AND id = $2 RETURNING {}"#,
+           WHERE tenant_id = $1::uuid AND id = $2 RETURNING {}"#,
         auto_reply_json()
     );
     sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
@@ -209,12 +210,13 @@ pub async fn delete_auto_reply(
     tenant_id: &str,
     id: &str,
 ) -> RepoResult<u64> {
-    let res = sqlx::query(r#"DELETE FROM "InboxAutoReplyRule" WHERE tenant_id = $1 AND id = $2"#)
-        .bind(tenant_id)
-        .bind(id)
-        .execute(conn)
-        .await
-        .map_err(db_err)?;
+    let res =
+        sqlx::query(r#"DELETE FROM "InboxAutoReplyRule" WHERE tenant_id = $1::uuid AND id = $2"#)
+            .bind(tenant_id)
+            .bind(id)
+            .execute(conn)
+            .await
+            .map_err(db_err)?;
     Ok(res.rows_affected())
 }
 
@@ -233,7 +235,7 @@ pub async fn create_entity(
         r#"INSERT INTO "SalesChannelEntity"
              (tenant_id, id, channel, platform, name, username, link, phone,
               "isActive", "sortOrder", "createdAt", "updatedAt")
-           VALUES ($1, $2, 'MESSAGING', $3, $4, $5, $6, $7, true, 0, {NOW}, {NOW})
+           VALUES ($1::uuid, $2, 'MESSAGING', $3, $4, $5, $6, $7, true, 0, {NOW}, {NOW})
            RETURNING jsonb_build_object('tenantId', tenant_id, 'id', id,
              'channel', channel, 'platform', platform, 'name', name,
              'username', username, 'link', link, 'phone', phone,
@@ -265,7 +267,7 @@ pub async fn link_connection_entity(
     let sql = format!(
         r#"UPDATE "InboxChannelConnection" conn
            SET "salesChannelEntityId" = $3, "updatedAt" = {NOW}
-           WHERE conn.tenant_id = $1 AND conn.id = $2
+           WHERE conn.tenant_id = $1::uuid AND conn.id = $2
            RETURNING jsonb_build_object(
              'tenantId', conn.tenant_id, 'id', conn.id,
              'channel', conn.channel, 'status', conn.status,
@@ -294,7 +296,7 @@ pub async fn link_connection_entity(
                      'phone', phone, 'link', link, 'isActive', "isActive",
                      'logoUrl', "logoUrl")
                    FROM "SalesChannelEntity"
-                   WHERE tenant_id = $1 AND id = $2 LIMIT 1"#,
+                   WHERE tenant_id = $1::uuid AND id = $2 LIMIT 1"#,
         )
         .bind(tenant_id)
         .bind(eid)

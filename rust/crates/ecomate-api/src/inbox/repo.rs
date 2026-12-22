@@ -101,7 +101,7 @@ pub async fn overview(
 ) -> RepoResult<Value> {
     let by_status: Vec<(String, i64)> = sqlx::query_as(
         r#"SELECT status, count(*)::bigint FROM "InboxConversation"
-           WHERE tenant_id = $1 GROUP BY status ORDER BY status"#,
+           WHERE tenant_id = $1::uuid GROUP BY status ORDER BY status"#,
     )
     .bind(tenant_id)
     .fetch_all(&mut *conn)
@@ -109,7 +109,7 @@ pub async fn overview(
     .map_err(db_err)?;
     let by_channel: Vec<(String, i64)> = sqlx::query_as(
         r#"SELECT channel, count(*)::bigint FROM "InboxConversation"
-           WHERE tenant_id = $1 GROUP BY channel ORDER BY channel"#,
+           WHERE tenant_id = $1::uuid GROUP BY channel ORDER BY channel"#,
     )
     .bind(tenant_id)
     .fetch_all(&mut *conn)
@@ -117,7 +117,7 @@ pub async fn overview(
     .map_err(db_err)?;
     let by_connection: Vec<(Option<String>, i64, Option<i64>)> = sqlx::query_as(
         r#"SELECT "connectionId", count(*)::bigint, sum("unreadCount")::bigint
-           FROM "InboxConversation" WHERE tenant_id = $1
+           FROM "InboxConversation" WHERE tenant_id = $1::uuid
            GROUP BY "connectionId" ORDER BY "connectionId" ASC NULLS LAST"#,
     )
     .bind(tenant_id)
@@ -131,7 +131,7 @@ pub async fn overview(
              count(*) FILTER (WHERE "unreadCount" > 0)::bigint,
              count(*) FILTER (WHERE $2::text IS NOT NULL AND "assignedToUserId" = $2
                                 AND status IN ('OPEN','PENDING'))::bigint
-           FROM "InboxConversation" WHERE tenant_id = $1"#,
+           FROM "InboxConversation" WHERE tenant_id = $1::uuid"#,
     )
     .bind(tenant_id)
     .bind(current_user_id)
@@ -187,7 +187,7 @@ pub async fn list_connections(conn: &mut PgConnection, tenant_id: &str) -> RepoR
            FROM "InboxChannelConnection" conn
            LEFT JOIN "SalesChannelEntity" ent
              ON ent.tenant_id = conn.tenant_id AND ent.id = conn."salesChannelEntityId"
-           WHERE conn.tenant_id = $1 ORDER BY conn."createdAt" ASC, conn.id ASC"#
+           WHERE conn.tenant_id = $1::uuid ORDER BY conn."createdAt" ASC, conn.id ASC"#
     );
     let rows: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
@@ -244,7 +244,7 @@ pub async fn conversation_guard(
 ) -> RepoResult<Option<(String, String, Option<String>, Option<String>)>> {
     sqlx::query_as(
         r#"SELECT id, channel, "connectionId", "lastMessagePreview"
-           FROM "InboxConversation" WHERE tenant_id = $1 AND id = $2"#,
+           FROM "InboxConversation" WHERE tenant_id = $1::uuid AND id = $2"#,
     )
     .bind(tenant_id)
     .bind(id)
@@ -260,7 +260,7 @@ pub async fn conversation_by_id(
     id: &str,
 ) -> RepoResult<Option<Value>> {
     let sql = format!(
-        "SELECT {} {} WHERE c.tenant_id = $1 AND c.id = $2",
+        "SELECT {} {} WHERE c.tenant_id = $1::uuid AND c.id = $2",
         conversation_json(),
         CONV_FROM
     );
@@ -284,10 +284,10 @@ pub async fn thread_messages(
 ) -> RepoResult<Vec<Value>> {
     let sql = format!(
         r#"SELECT {} FROM "InboxMessage" m
-           WHERE m.tenant_id = $1 AND m."conversationId" = $2
+           WHERE m.tenant_id = $1::uuid AND m."conversationId" = $2
              AND ($3::text IS NULL OR (m."createdAt", m.id) <
                (SELECT "createdAt", id FROM "InboxMessage"
-                WHERE tenant_id = $1 AND id = $3))
+                WHERE tenant_id = $1::uuid AND id = $3))
            ORDER BY m."createdAt" DESC, m.id DESC LIMIT $4"#,
         message_json()
     );
@@ -309,7 +309,7 @@ pub async fn message_count(
 ) -> RepoResult<i64> {
     sqlx::query_scalar(
         r#"SELECT count(*)::bigint FROM "InboxMessage"
-           WHERE tenant_id = $1 AND "conversationId" = $2"#,
+           WHERE tenant_id = $1::uuid AND "conversationId" = $2"#,
     )
     .bind(tenant_id)
     .bind(conversation_id)
@@ -332,7 +332,7 @@ pub async fn reactions_for(
              'emoji', r.emoji, 'actorType', r."actorType",
              'actorKey', r."actorKey", 'actorUserId', r."actorUserId")
            FROM "InboxMessageReaction" r
-           WHERE r.tenant_id = $1 AND r."messageId" = ANY($2::text[])
+           WHERE r.tenant_id = $1::uuid AND r."messageId" = ANY($2::text[])
            ORDER BY r."createdAt" ASC"#,
     )
     .bind(tenant_id)
@@ -353,7 +353,7 @@ pub async fn staff_names(
     }
     sqlx::query_as(
         r#"SELECT u.id, u."firstName", u."lastName" FROM "User" u
-           WHERE u.tenant_id = $1 AND u.id = ANY($2::text[])"#,
+           WHERE u.tenant_id = $1::uuid AND u.id = ANY($2::text[])"#,
     )
     .bind(tenant_id)
     .bind(user_ids)
@@ -370,12 +370,13 @@ pub async fn active_user_exists(
 ) -> RepoResult<bool> {
     // Node activeUserId exact predicate unverified (coverage doc);
     // tenant-scoped user row is the conservative read.
-    let row: Option<i32> =
-        sqlx::query_scalar(r#"SELECT 1 FROM "User" WHERE tenant_id = $1 AND id = $2 LIMIT 1"#)
-            .bind(tenant_id)
-            .bind(user_id)
-            .fetch_optional(conn)
-            .await
-            .map_err(db_err)?;
+    let row: Option<i32> = sqlx::query_scalar(
+        r#"SELECT 1 FROM "User" WHERE tenant_id = $1::uuid AND id = $2 LIMIT 1"#,
+    )
+    .bind(tenant_id)
+    .bind(user_id)
+    .fetch_optional(conn)
+    .await
+    .map_err(db_err)?;
     Ok(row.is_some())
 }

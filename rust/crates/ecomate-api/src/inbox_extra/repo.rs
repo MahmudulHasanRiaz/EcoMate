@@ -49,7 +49,7 @@ pub async fn operator_profile(
 ) -> RepoResult<Option<(String, String, String, String)>> {
     sqlx::query_as(
         r#"SELECT id, "firstName", "lastName", status FROM "UserProfile"
-           WHERE tenant_id = $1 AND "betterAuthUserId" = $2 LIMIT 1"#,
+           WHERE tenant_id = $1::uuid AND "betterAuthUserId" = $2 LIMIT 1"#,
     )
     .bind(tenant_id)
     .bind(operator_id)
@@ -68,7 +68,7 @@ pub async fn heal_operator_profile(
     sqlx::query(
         r#"UPDATE "UserProfile" SET "firstName" = $3, "lastName" = $4,
              status = 'active', "updatedAt" = now()
-           WHERE tenant_id = $1 AND id = $2"#,
+           WHERE tenant_id = $1::uuid AND id = $2"#,
     )
     .bind(tenant_id)
     .bind(id)
@@ -96,7 +96,7 @@ pub async fn create_operator_profile(
         r#"INSERT INTO "UserProfile"
              (tenant_id, id, "firstName", "lastName", username, email, phone,
               "emailVerified", "betterAuthUserId", status, "createdAt", "updatedAt")
-           VALUES ($1,$2,$3,$4,$5,$6,'',false,$7,'active',now(),now())"#,
+           VALUES ($1::uuid,$2,$3,$4,$5,$6,'',false,$7,'active',now(),now())"#,
     )
     .bind(tenant_id)
     .bind(&id)
@@ -110,7 +110,7 @@ pub async fn create_operator_profile(
     .map_err(db_err)?;
     sqlx::query(
         r#"INSERT INTO "UserSettings" (tenant_id, id, "userId", "createdAt", "updatedAt")
-           VALUES ($1,$2,$3,now(),now()) ON CONFLICT DO NOTHING"#,
+           VALUES ($1::uuid,$2,$3,now(),now()) ON CONFLICT DO NOTHING"#,
     )
     .bind(tenant_id)
     .bind(uuid::Uuid::new_v4().to_string())
@@ -132,7 +132,7 @@ pub async fn operator_profiles(
              'lastName', "lastName", 'betterAuthUserId', "betterAuthUserId",
              'email', email)
            FROM "UserProfile"
-           WHERE tenant_id = $1 AND username LIKE $2 || '%'
+           WHERE tenant_id = $1::uuid AND username LIKE $2 || '%'
            ORDER BY "createdAt" ASC"#,
     )
     .bind(tenant_id)
@@ -154,7 +154,7 @@ pub async fn disconnect_connection(
     let sql = r#"UPDATE "InboxChannelConnection" SET status = 'DISCONNECTED',
              "accessToken" = NULL, "refreshToken" = NULL,
              "connectedAt" = NULL, "updatedAt" = {NOW}
-           WHERE tenant_id = $1 AND id = $2"#
+           WHERE tenant_id = $1::uuid AND id = $2"#
         .replace("{NOW}", NOW);
     let done = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
@@ -176,7 +176,7 @@ pub async fn website_connection_status(
 ) -> RepoResult<Option<String>> {
     sqlx::query_scalar(
         r#"SELECT status FROM "InboxChannelConnection"
-           WHERE tenant_id = $1 AND channel = 'WEBSITE'
+           WHERE tenant_id = $1::uuid AND channel = 'WEBSITE'
              AND "externalAccountId" = 'website' LIMIT 1"#,
     )
     .bind(tenant_id)
@@ -221,7 +221,7 @@ pub async fn known_visitor(
         r#"SELECT cp.id, cp.name FROM "CustomerPhone" ph
            JOIN "CustomerProfile" cp
              ON cp.tenant_id = ph.tenant_id AND cp.id = ph."customerId"
-           WHERE ph.tenant_id = $1 AND ph.phone = ANY($2::text[])
+           WHERE ph.tenant_id = $1::uuid AND ph.phone = ANY($2::text[])
            LIMIT 1"#,
     )
     .bind(tenant_id)
@@ -236,7 +236,7 @@ pub async fn known_visitor(
     }
     let row: Option<(Option<String>, String)> = sqlx::query_as(
         r#"SELECT id, name FROM "CustomerProfile"
-           WHERE tenant_id = $1 AND phone = ANY($2::text[]) LIMIT 1"#,
+           WHERE tenant_id = $1::uuid AND phone = ANY($2::text[]) LIMIT 1"#,
     )
     .bind(tenant_id)
     .bind(variants)
@@ -250,7 +250,7 @@ pub async fn known_visitor(
     }
     let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
         r#"SELECT "customerId", "customerName" FROM "InboxConversation"
-           WHERE tenant_id = $1 AND "customerPhone" = ANY($2::text[])
+           WHERE tenant_id = $1::uuid AND "customerPhone" = ANY($2::text[])
              AND "customerName" IS NOT NULL
            ORDER BY "createdAt" DESC LIMIT 1"#,
     )
@@ -269,7 +269,7 @@ pub async fn known_visitor(
              COALESCE(NULLIF(trim(concat_ws(' ', "customerFirstName",
                "customerLastName")), ''), "guestName")
            FROM "Order"
-           WHERE tenant_id = $1
+           WHERE tenant_id = $1::uuid
              AND ("customerPhone" = ANY($2::text[])
                OR "guestPhone" = ANY($2::text[]))
            ORDER BY "createdAt" DESC LIMIT 1"#,
@@ -297,7 +297,7 @@ pub async fn create_visitor_conversation(
              (tenant_id, id, "connectionId", channel, "externalThreadId",
               "customerId", "customerName", "customerPhone", status,
               "unreadCount", "createdAt", "updatedAt")
-           VALUES ($1,$2,$3,'WEBSITE',$4,$5,$6,$7,'OPEN',0,{NOW},{NOW})"#
+           VALUES ($1::uuid,$2,$3,'WEBSITE',$4,$5,$6,$7,'OPEN',0,{NOW},{NOW})"#
     );
     sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
@@ -321,7 +321,7 @@ pub async fn visitor_conversation(
 ) -> RepoResult<Option<(String, Option<String>)>> {
     sqlx::query_as(
         r#"SELECT id, "customerName" FROM "InboxConversation"
-           WHERE tenant_id = $1 AND id = $2 AND channel = 'WEBSITE' LIMIT 1"#,
+           WHERE tenant_id = $1::uuid AND id = $2 AND channel = 'WEBSITE' LIMIT 1"#,
     )
     .bind(tenant_id)
     .bind(id)
@@ -338,7 +338,7 @@ pub async fn update_customer_name(
 ) -> RepoResult<Option<String>> {
     let sql = r#"UPDATE "InboxConversation" SET "customerName" = $3,
              "updatedAt" = {NOW}
-           WHERE tenant_id = $1 AND id = $2
+           WHERE tenant_id = $1::uuid AND id = $2
            RETURNING "customerName""#
         .replace("{NOW}", NOW);
     sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
@@ -359,7 +359,7 @@ pub async fn message_by_client_id(
 ) -> RepoResult<Option<Value>> {
     let sql = format!(
         r#"SELECT {} FROM "InboxMessage" m
-           WHERE m.tenant_id = $1 AND m."conversationId" = $2
+           WHERE m.tenant_id = $1::uuid AND m."conversationId" = $2
              AND m.metadata->>'clientMessageId' = $3
            ORDER BY m."createdAt" ASC LIMIT 1"#,
         message_json()
@@ -393,7 +393,7 @@ pub async fn insert_inbound_message(
               "replyToMessageId", "quotedBody", "quotedDirection",
               "quotedSenderLabel", status, attempts, metadata,
               "mediaStatus", "createdAt", "updatedAt")
-           VALUES ($1,$2,$3,'INBOUND',$4,$5,$6,$7,$8,'SENT',0,$9::jsonb,
+           VALUES ($1::uuid,$2,$3,'INBOUND',$4,$5,$6,$7,$8,'SENT',0,$9::jsonb,
                    'ACTIVE',{NOW},{NOW})"#
     );
     sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
@@ -417,7 +417,7 @@ pub async fn insert_inbound_message(
              "resolvedAt" = CASE WHEN status = 'RESOLVED' THEN NULL
                ELSE "resolvedAt" END,
              "updatedAt" = {NOW}
-           WHERE tenant_id = $1 AND id = $2"#
+           WHERE tenant_id = $1::uuid AND id = $2"#
     );
     sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
@@ -439,7 +439,7 @@ pub async fn message_by_id(
 ) -> RepoResult<Option<Value>> {
     let sql = format!(
         r#"SELECT {} FROM "InboxMessage" m
-           WHERE m.tenant_id = $1 AND m."conversationId" = $2 AND m.id = $3"#,
+           WHERE m.tenant_id = $1::uuid AND m."conversationId" = $2 AND m.id = $3"#,
         message_json()
     );
     sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
@@ -462,7 +462,7 @@ pub async fn resolve_quote(
         r#"SELECT body, direction,
              CASE WHEN direction = 'INBOUND' THEN 'Customer' ELSE 'Staff' END
            FROM "InboxMessage"
-           WHERE tenant_id = $1 AND "conversationId" = $2 AND id = $3
+           WHERE tenant_id = $1::uuid AND "conversationId" = $2 AND id = $3
              AND direction IN ('INBOUND','OUTBOUND')
              AND "deletedAt" IS NULL LIMIT 1"#,
     )
@@ -485,7 +485,7 @@ pub async fn visitor_message_guard(
         r#"SELECT direction,
              to_char("deletedAt" AT TIME ZONE 'UTC', {TS})
            FROM "InboxMessage"
-           WHERE tenant_id = $1 AND "conversationId" = $2 AND id = $3 LIMIT 1"#
+           WHERE tenant_id = $1::uuid AND "conversationId" = $2 AND id = $3 LIMIT 1"#
     );
     sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
@@ -510,7 +510,7 @@ pub async fn mutate_visitor_message(
              "editedAt" = CASE WHEN $5 = 'edit' THEN {NOW} ELSE "editedAt" END,
              "deletedAt" = CASE WHEN $5 = 'delete' THEN {NOW} ELSE "deletedAt" END,
              "updatedAt" = {NOW}
-           WHERE tenant_id = $1 AND "conversationId" = $2 AND id = $3"#
+           WHERE tenant_id = $1::uuid AND "conversationId" = $2 AND id = $3"#
     );
     sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
@@ -524,11 +524,11 @@ pub async fn mutate_visitor_message(
     let sql = format!(
         r#"UPDATE "InboxConversation" c SET "lastMessagePreview" = $3,
              "updatedAt" = {NOW}
-           WHERE c.tenant_id = $1 AND c.id = $2
+           WHERE c.tenant_id = $1::uuid AND c.id = $2
              AND NOT EXISTS (SELECT 1 FROM "InboxMessage" m
-               WHERE m.tenant_id = $1 AND m."conversationId" = $2
+               WHERE m.tenant_id = $1::uuid AND m."conversationId" = $2
                  AND (m."createdAt", m.id) > (SELECT "createdAt", id
-                   FROM "InboxMessage" WHERE tenant_id = $1 AND id = $4))"#
+                   FROM "InboxMessage" WHERE tenant_id = $1::uuid AND id = $4))"#
     );
     sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
@@ -553,7 +553,7 @@ pub async fn record_visitor_reaction(
     if emoji.is_empty() {
         sqlx::query(
             r#"DELETE FROM "InboxMessageReaction"
-               WHERE tenant_id = $1 AND "messageId" = $2
+               WHERE tenant_id = $1::uuid AND "messageId" = $2
                  AND "actorKey" = 'customer:visitor'"#,
         )
         .bind(tenant_id)
@@ -568,7 +568,7 @@ pub async fn record_visitor_reaction(
         r#"INSERT INTO "InboxMessageReaction"
              (tenant_id, id, "messageId", emoji, "actorType", "actorKey",
               "actorUserId", "createdAt", "updatedAt")
-           VALUES ($1,$2,$3,$4,'CUSTOMER','customer:visitor',NULL,{NOW},{NOW})
+           VALUES ($1::uuid,$2,$3,$4,'CUSTOMER','customer:visitor',NULL,{NOW},{NOW})
            ON CONFLICT (tenant_id, "messageId", "actorKey")
            DO UPDATE SET emoji = $4, "actorType" = 'CUSTOMER',
              "updatedAt" = {NOW}"#
@@ -593,7 +593,7 @@ pub async fn reactions_for_message(
         r#"SELECT jsonb_build_object('emoji', emoji, 'actorType', "actorType",
              'actorKey', "actorKey", 'actorUserId', "actorUserId")
            FROM "InboxMessageReaction"
-           WHERE tenant_id = $1 AND "messageId" = $2
+           WHERE tenant_id = $1::uuid AND "messageId" = $2
            ORDER BY "createdAt" ASC"#,
     )
     .bind(tenant_id)
@@ -614,7 +614,7 @@ pub async fn visitor_message_page(
 ) -> RepoResult<(Vec<Value>, Option<String>, Option<String>)> {
     let sql = format!(
         r#"SELECT {} FROM "InboxMessage" m
-           WHERE m.tenant_id = $1 AND m."conversationId" = $2
+           WHERE m.tenant_id = $1::uuid AND m."conversationId" = $2
              AND m.direction IN ('INBOUND','OUTBOUND')
              AND ($3::timestamptz IS NULL
                OR (m."createdAt", m.id) < ($3::timestamptz, $4))
@@ -633,7 +633,7 @@ pub async fn visitor_message_page(
     let wm_sql = format!(
         r#"SELECT to_char("customerReadThroughAt" AT TIME ZONE 'UTC', {TS}),
              to_char("staffReadThroughAt" AT TIME ZONE 'UTC', {TS})
-           FROM "InboxConversation" WHERE tenant_id = $1 AND id = $2"#
+           FROM "InboxConversation" WHERE tenant_id = $1::uuid AND id = $2"#
     );
     let wm: Option<(Option<String>, Option<String>)> =
         sqlx::query_as(sqlx::AssertSqlSafe(wm_sql.as_str()))
@@ -660,7 +660,7 @@ pub async fn ingest_conversation(
 ) -> RepoResult<String> {
     let existing: Option<String> = sqlx::query_scalar(
         r#"SELECT id FROM "InboxConversation"
-           WHERE tenant_id = $1 AND "connectionId" = $2
+           WHERE tenant_id = $1::uuid AND "connectionId" = $2
              AND "externalThreadId" = $3 LIMIT 1"#,
     )
     .bind(tenant_id)
@@ -678,7 +678,7 @@ pub async fn ingest_conversation(
              (tenant_id, id, "connectionId", channel, "externalThreadId",
               "customerName", "customerPhone", status, "unreadCount",
               "createdAt", "updatedAt")
-           VALUES ($1,$2,$3,$4,$5,$6,$7,'OPEN',0,{NOW},{NOW})
+           VALUES ($1::uuid,$2,$3,$4,$5,$6,$7,'OPEN',0,{NOW},{NOW})
            ON CONFLICT DO NOTHING RETURNING id"#
     );
     let inserted: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
@@ -698,7 +698,7 @@ pub async fn ingest_conversation(
     // Race: re-read.
     sqlx::query_scalar(
         r#"SELECT id FROM "InboxConversation"
-           WHERE tenant_id = $1 AND "connectionId" = $2
+           WHERE tenant_id = $1::uuid AND "connectionId" = $2
              AND "externalThreadId" = $3 LIMIT 1"#,
     )
     .bind(tenant_id)
@@ -725,7 +725,7 @@ pub async fn ingest_message(
 ) -> RepoResult<bool> {
     let existing: Option<String> = sqlx::query_scalar(
         r#"SELECT id FROM "InboxMessage"
-           WHERE tenant_id = $1 AND "externalMessageId" = $2 LIMIT 1"#,
+           WHERE tenant_id = $1::uuid AND "externalMessageId" = $2 LIMIT 1"#,
     )
     .bind(tenant_id)
     .bind(external_message_id)
@@ -741,7 +741,7 @@ pub async fn ingest_message(
              (tenant_id, id, "conversationId", direction, body,
               "externalMessageId", status, attempts, metadata,
               "mediaStatus", "createdAt", "updatedAt")
-           VALUES ($1,$2,$3,$4,$5,$6,$7,0,$8::jsonb,'ACTIVE',{NOW},{NOW})
+           VALUES ($1::uuid,$2,$3,$4,$5,$6,$7,0,$8::jsonb,'ACTIVE',{NOW},{NOW})
            ON CONFLICT DO NOTHING"#
     );
     let done = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
@@ -767,7 +767,7 @@ pub async fn ingest_message(
              status = CASE WHEN $4 = 'INBOUND' AND status = 'RESOLVED'
                THEN 'OPEN' ELSE status END,
              "updatedAt" = {NOW}
-           WHERE tenant_id = $1 AND id = $2"#
+           WHERE tenant_id = $1::uuid AND id = $2"#
     );
     sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
@@ -790,7 +790,7 @@ pub async fn ingest_status(
 ) -> RepoResult<()> {
     let sql = r#"UPDATE "InboxMessage" SET status = $3,
              "lastError" = COALESCE($4, "lastError"), "updatedAt" = {NOW}
-           WHERE tenant_id = $1 AND "externalMessageId" = $2
+           WHERE tenant_id = $1::uuid AND "externalMessageId" = $2
              AND status NOT IN ('READ','FAILED','RECORDED')"#
         .replace("{NOW}", NOW);
     sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
@@ -815,12 +815,12 @@ pub async fn ingest_read_watermark(
 ) -> RepoResult<()> {
     let sql = format!(
         r#"UPDATE "InboxMessage" SET status = 'READ', "updatedAt" = {NOW}
-           WHERE tenant_id = $1 AND "conversationId" = $2
+           WHERE tenant_id = $1::uuid AND "conversationId" = $2
              AND direction = 'OUTBOUND' AND status IN ('SENT','DELIVERED')
              AND ($3::timestamptz IS NULL OR "createdAt" <= $3::timestamptz)
              AND ($4::text IS NULL OR "externalMessageId" = $4
                OR "createdAt" <= (SELECT "createdAt" FROM "InboxMessage"
-                 WHERE tenant_id = $1 AND "externalMessageId" = $4))"#
+                 WHERE tenant_id = $1::uuid AND "externalMessageId" = $4))"#
     );
     sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
@@ -834,7 +834,7 @@ pub async fn ingest_read_watermark(
         r#"UPDATE "InboxConversation" SET
              "customerReadThroughAt" = COALESCE($3::timestamptz, {NOW}),
              "updatedAt" = {NOW}
-           WHERE tenant_id = $1 AND id = $2"#
+           WHERE tenant_id = $1::uuid AND id = $2"#
     );
     sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
@@ -856,7 +856,7 @@ pub async fn ingest_delivery_watermark(
     let sql = format!(
         r#"UPDATE "InboxMessage" SET status = 'DELIVERED',
              "updatedAt" = {NOW}
-           WHERE tenant_id = $1 AND "conversationId" = $2
+           WHERE tenant_id = $1::uuid AND "conversationId" = $2
              AND direction = 'OUTBOUND' AND status = 'SENT'
              AND "createdAt" <= $3::timestamptz"#
     );
@@ -880,7 +880,7 @@ pub async fn ingest_reaction(
 ) -> RepoResult<()> {
     let message_id: Option<String> = sqlx::query_scalar(
         r#"SELECT id FROM "InboxMessage"
-           WHERE tenant_id = $1 AND "externalMessageId" = $2 LIMIT 1"#,
+           WHERE tenant_id = $1::uuid AND "externalMessageId" = $2 LIMIT 1"#,
     )
     .bind(tenant_id)
     .bind(target_external_id)
@@ -893,7 +893,7 @@ pub async fn ingest_reaction(
     if emoji.is_empty() {
         sqlx::query(
             r#"DELETE FROM "InboxMessageReaction"
-               WHERE tenant_id = $1 AND "messageId" = $2 AND "actorKey" = $3"#,
+               WHERE tenant_id = $1::uuid AND "messageId" = $2 AND "actorKey" = $3"#,
         )
         .bind(tenant_id)
         .bind(&message_id)
@@ -908,7 +908,7 @@ pub async fn ingest_reaction(
         r#"INSERT INTO "InboxMessageReaction"
              (tenant_id, id, "messageId", emoji, "actorType", "actorKey",
               "actorUserId", "createdAt", "updatedAt")
-           VALUES ($1,$2,$3,$4,'CUSTOMER',$5,NULL,{NOW},{NOW})
+           VALUES ($1::uuid,$2,$3,$4,'CUSTOMER',$5,NULL,{NOW},{NOW})
            ON CONFLICT (tenant_id, "messageId", "actorKey")
            DO UPDATE SET emoji = $4, "updatedAt" = {NOW}"#
     );
@@ -938,7 +938,7 @@ pub async fn ingest_message_edit(
              "editedAt" = CASE WHEN $4 THEN "editedAt" ELSE {NOW} END,
              "deletedAt" = CASE WHEN $4 THEN {NOW} ELSE "deletedAt" END,
              "updatedAt" = {NOW}
-           WHERE tenant_id = $1 AND "externalMessageId" = $2"#
+           WHERE tenant_id = $1::uuid AND "externalMessageId" = $2"#
     );
     sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
@@ -964,7 +964,7 @@ pub async fn record_provider_event(
         r#"INSERT INTO "AuditLog"
              (tenant_id, id, action, "entityType", "entityId", metadata,
               "createdAt")
-           VALUES ($1,$2,$3,'inbox-channel',$4,$5::jsonb,{NOW})"#
+           VALUES ($1::uuid,$2,$3,'inbox-channel',$4,$5::jsonb,{NOW})"#
     );
     // Audit failure must not fail ingest (Node audit() warn-only).
     let _ = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
@@ -986,7 +986,7 @@ pub async fn connected_whatsapp(
 ) -> RepoResult<Option<String>> {
     sqlx::query_scalar(
         r#"SELECT id FROM "InboxChannelConnection"
-           WHERE tenant_id = $1 AND channel = 'WHATSAPP'
+           WHERE tenant_id = $1::uuid AND channel = 'WHATSAPP'
              AND status = 'CONNECTED'
              AND ($2::text IS NULL OR id = $2)
            ORDER BY "createdAt" ASC, id ASC LIMIT 1"#,
@@ -1012,7 +1012,7 @@ pub async fn start_operator_conversation(
         r#"SELECT jsonb_build_object('id', id, 'status', status,
              'assignedToUserId', "assignedToUserId")
            FROM "InboxConversation"
-           WHERE tenant_id = $1 AND "connectionId" = $2
+           WHERE tenant_id = $1::uuid AND "connectionId" = $2
              AND "externalThreadId" = $3 LIMIT 1"#,
     )
     .bind(tenant_id)
@@ -1031,7 +1031,7 @@ pub async fn start_operator_conversation(
                    ELSE "resolvedAt" END,
                  "assignedToUserId" = COALESCE("assignedToUserId", $3),
                  "updatedAt" = {NOW}
-               WHERE tenant_id = $1 AND id = $2
+               WHERE tenant_id = $1::uuid AND id = $2
                RETURNING jsonb_build_object('id', id, 'status', status,
                  'assignedToUserId', "assignedToUserId")"#
         );
@@ -1050,7 +1050,7 @@ pub async fn start_operator_conversation(
              (tenant_id, id, "connectionId", channel, "externalThreadId",
               "customerName", "customerPhone", status, "assignedToUserId",
               "unreadCount", "createdAt", "updatedAt")
-           VALUES ($1,$2,$3,'WHATSAPP',$4,$5,$6,'OPEN',$7,0,{NOW},{NOW})
+           VALUES ($1::uuid,$2,$3,'WHATSAPP',$4,$5,$6,'OPEN',$7,0,{NOW},{NOW})
            RETURNING jsonb_build_object('id', id, 'status', status,
              'assignedToUserId', "assignedToUserId")"#
     );

@@ -33,7 +33,7 @@ pub(super) async fn post_insert(
         }
         if let Some(cid) = &dto.customer_id {
             let row = sqlx::query(
-                "SELECT cp.phone FROM \"CustomerProfile\" cp WHERE cp.tenant_id = $1 AND cp.id = $2 LIMIT 1",
+                "SELECT cp.phone FROM \"CustomerProfile\" cp WHERE cp.tenant_id = $1::uuid AND cp.id = $2 LIMIT 1",
             )
             .bind(tid)
             .bind(cid)
@@ -61,7 +61,7 @@ pub(super) async fn post_insert(
             .max(0);
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE \"CheckoutLead\" cl SET status = 'SUPERSEDED', \"updatedAt\" = {NOW} \
-             WHERE cl.tenant_id = $1 AND cl.status = 'PENDING' AND \
+             WHERE cl.tenant_id = $1::uuid AND cl.status = 'PENDING' AND \
              (($2::text IS NOT NULL AND cl.\"ctxId\" = $2) OR \
               (cl.phone = ANY($3::text[]) AND cl.\"lastSeenAt\" >= now() - ($4::bigint * interval '1 day')))"
         )))
@@ -81,7 +81,7 @@ pub(super) async fn post_insert(
     {
         let gateway_code = dto.gateway_code.clone().unwrap_or_else(|| "cash".into());
         let gw = sqlx::query(
-            "SELECT g.\"accountId\" FROM \"PaymentGateway\" g WHERE g.tenant_id = $1 AND g.code = $2 LIMIT 1",
+            "SELECT g.\"accountId\" FROM \"PaymentGateway\" g WHERE g.tenant_id = $1::uuid AND g.code = $2 LIMIT 1",
         )
         .bind(tid)
         .bind(&gateway_code)
@@ -97,7 +97,7 @@ pub(super) async fn post_insert(
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "INSERT INTO \"Payment\" (tenant_id, id, \"orderId\", \"gatewayCode\", amount, \
              \"accountId\", status, \"verifiedAt\", \"verifiedBy\", notes, \"recordedAt\", \"createdAt\") \
-             VALUES ($1,$2,$3,$4,$5::numeric,$6,'PAID'::\"PaymentStatus\",{NOW},$7, \
+             VALUES ($1::uuid,$2,$3,$4,$5::numeric,$6,'PAID'::\"PaymentStatus\",{NOW},$7, \
              'Advance payment collected during order creation',{NOW},{NOW})"
         )))
         .bind(tid)
@@ -117,7 +117,7 @@ pub(super) async fn post_insert(
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE \"CheckoutLead\" cl SET status = 'CONVERTED', \"convertedOrderId\" = $3, \
              \"convertedAt\" = {NOW}, \"updatedAt\" = {NOW} \
-             WHERE cl.tenant_id = $1 AND cl.phone = $2 AND cl.status = 'PENDING'"
+             WHERE cl.tenant_id = $1::uuid AND cl.phone = $2 AND cl.status = 'PENDING'"
         )))
         .bind(tid)
         .bind(p)
@@ -130,7 +130,7 @@ pub(super) async fn post_insert(
     if let Some(cid) = &coupon_id {
         let updated = sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE \"Coupon\" c SET \"usedCount\" = c.\"usedCount\" + 1, \"updatedAt\" = {NOW} \
-             WHERE c.tenant_id = $1 AND c.id = $2 RETURNING c.id"
+             WHERE c.tenant_id = $1::uuid AND c.id = $2 RETURNING c.id"
         )))
         .bind(tid)
         .bind(cid)
@@ -148,7 +148,7 @@ pub(super) async fn post_insert(
         });
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "INSERT INTO \"CouponUsage\" (tenant_id, id, \"couponId\", \"orderId\", \"userId\", discount, \"usedAt\") \
-             VALUES ($1,$2,$3,$4,$5,$6::numeric,{NOW})"
+             VALUES ($1::uuid,$2,$3,$4,$5,$6::numeric,{NOW})"
         )))
         .bind(tid)
         .bind(Uuid::new_v4().to_string())

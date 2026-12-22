@@ -32,8 +32,8 @@ pub async fn list_assignments(
                 r#"SELECT (row_to_json(a) || jsonb_build_object(
             'productName', p.name)) AS j
             FROM "MarketingProductAssignment" a
-            LEFT JOIN "Product" p ON p.id=a."productId" AND p.tenant_id=$1
-            WHERE a.tenant_id=$1 AND a."{fk}"=$2 ORDER BY a."createdAt""#
+            LEFT JOIN "Product" p ON p.id=a."productId" AND p.tenant_id=$1::uuid
+            WHERE a.tenant_id=$1::uuid AND a."{fk}"=$2 ORDER BY a."createdAt""#
             );
             let rows: Vec<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(t)
@@ -79,9 +79,9 @@ pub async fn assign_products(
                 let sql = format!(
                     r#"INSERT INTO "MarketingProductAssignment"
                 (id, tenant_id, "{fk}", "productId", source, "createdAt", "updatedAt")
-                SELECT gen_random_uuid(), $1, $2, $3, 'manual', now(), now()
+                SELECT gen_random_uuid(), $1::uuid, $2, $3, 'manual', now(), now()
                 WHERE NOT EXISTS (SELECT 1 FROM "MarketingProductAssignment"
-                    WHERE tenant_id=$1 AND "{fk}"=$2 AND "productId"=$3)"#
+                    WHERE tenant_id=$1::uuid AND "{fk}"=$2 AND "productId"=$3)"#
                 );
                 sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(t)
@@ -113,7 +113,7 @@ pub async fn unassign_product(
         Box::pin(async move {
             let sql = format!(
                 r#"DELETE FROM "MarketingProductAssignment"
-            WHERE tenant_id=$1 AND "{fk}"=$2 AND "productId"=$3"#
+            WHERE tenant_id=$1::uuid AND "{fk}"=$2 AND "productId"=$3"#
             );
             sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(t)
@@ -149,7 +149,7 @@ pub async fn set_single_product(
             }
             let del = format!(
                 r#"DELETE FROM "MarketingProductAssignment"
-            WHERE tenant_id=$1 AND "{fk}"=$2"#
+            WHERE tenant_id=$1::uuid AND "{fk}"=$2"#
             );
             sqlx::query(sqlx::AssertSqlSafe(del.as_str()))
                 .bind(t)
@@ -161,7 +161,7 @@ pub async fn set_single_product(
                 let ins = format!(
                     r#"INSERT INTO "MarketingProductAssignment"
                 (id, tenant_id, "{fk}", "productId", source, "createdAt", "updatedAt")
-                VALUES (gen_random_uuid(), $1, $2, $3, 'manual', now(), now())"#
+                VALUES (gen_random_uuid(), $1::uuid, $2, $3, 'manual', now(), now())"#
                 );
                 sqlx::query(sqlx::AssertSqlSafe(ins.as_str()))
                     .bind(t)
@@ -211,8 +211,8 @@ pub async fn spend(
             'clicks', COALESCE(sum(i.clicks),0), 'purchases', COALESCE(sum(i.purchases),0),
             'purchaseValue', COALESCE(sum(i."purchaseValue"),0), 'products', '[]'::jsonb) AS j
             FROM "{insight}" i
-            LEFT JOIN "{table}" e ON e.id=i."{ifk}" AND e.tenant_id=$1
-            WHERE i.tenant_id=$1
+            LEFT JOIN "{table}" e ON e.id=i."{ifk}" AND e.tenant_id=$1::uuid
+            WHERE i.tenant_id=$1::uuid
               AND ($2::text IS NULL OR i.date >= $2::date)
               AND ($3::text IS NULL OR i.date <= $3::date)
             GROUP BY i."{ifk}", e.name ORDER BY sum(i.spend) DESC, i."{ifk}""#
@@ -252,7 +252,7 @@ pub async fn snapshot_products(
         Box::pin(async move {
             let rows: Vec<(Value,)> = sqlx::query_as(
                 r#"SELECT row_to_json(d) AS j
-            FROM "MarketingDailyProductCost" d WHERE d.tenant_id=$1
+            FROM "MarketingDailyProductCost" d WHERE d.tenant_id=$1::uuid
               AND ($2::text IS NULL OR d.date >= $2::date)
               AND ($3::text IS NULL OR d.date <= $3::date)
             ORDER BY d.date, d."productId""#,
@@ -295,7 +295,7 @@ pub async fn funding_status(
                     repo::exec(
                         conn,
                         r#"UPDATE "MarketingFundingEntry" SET status='confirmed',
-                    "updatedAt"=now() WHERE tenant_id=$1 AND id=$2"#,
+                    "updatedAt"=now() WHERE tenant_id=$1::uuid AND id=$2"#,
                         t,
                         id,
                     )
@@ -305,7 +305,7 @@ pub async fn funding_status(
                     repo::exec(
                         conn,
                         r#"UPDATE "MarketingFundingEntry" SET status='archived',
-                    "updatedAt"=now() WHERE tenant_id=$1 AND id=$2"#,
+                    "updatedAt"=now() WHERE tenant_id=$1::uuid AND id=$2"#,
                         t,
                         id,
                     )
@@ -315,7 +315,7 @@ pub async fn funding_status(
                     repo::exec(
                         conn,
                         r#"DELETE FROM "MarketingFundingEntry"
-                    WHERE tenant_id=$1 AND id=$2"#,
+                    WHERE tenant_id=$1::uuid AND id=$2"#,
                         t,
                         id,
                     )

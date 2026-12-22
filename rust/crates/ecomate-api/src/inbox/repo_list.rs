@@ -67,10 +67,10 @@ pub async fn list_conversations(
     let assigned_null = matches!(plan.assigned, Some(None));
     let sql = format!(
         r#"SELECT {conv} AS j, count(*) OVER () AS total {from}
-           WHERE c.tenant_id = $1
+           WHERE c.tenant_id = $1::uuid
              AND ($2::text IS NULL OR c.channel = $2)
              AND ($3::text IS NULL OR EXISTS (SELECT 1 FROM "InboxChannelConnection" x
-                    WHERE x.tenant_id = $1 AND x.id = c."connectionId"
+                    WHERE x.tenant_id = $1::uuid AND x.id = c."connectionId"
                       AND x."salesChannelEntityId" = $3))
              AND ($4::text IS NULL OR c."connectionId" = $4)
              AND ($5::text IS NULL OR c.status = $5)
@@ -80,11 +80,11 @@ pub async fn list_conversations(
              AND ($9::bool IS NULL OR ($9 AND c."unreadCount" > 0)
                   OR (NOT $9 AND c."unreadCount" = 0))
              AND ($10::text IS NULL OR EXISTS (SELECT 1 FROM "InboxConversationTag" ct
-                    WHERE ct.tenant_id = $1 AND ct."conversationId" = c.id
+                    WHERE ct.tenant_id = $1::uuid AND ct."conversationId" = c.id
                       AND ct."tagId" = $10))
              AND ($11::text IS NULL OR EXISTS (SELECT 1 FROM "InboxConversationTag" ct
-                    JOIN "InboxTag" t ON t.tenant_id = $1 AND t.id = ct."tagId"
-                    WHERE ct.tenant_id = $1 AND ct."conversationId" = c.id
+                    JOIN "InboxTag" t ON t.tenant_id = $1::uuid AND t.id = ct."tagId"
+                    WHERE ct.tenant_id = $1::uuid AND ct."conversationId" = c.id
                       AND t.name ILIKE $11 ESCAPE '\'))
              AND ($12::text IS NULL OR c."lastMessageAt" >=
                     ($12::timestamptz AT TIME ZONE 'UTC'))
@@ -94,9 +94,9 @@ pub async fn list_conversations(
                   OR ($14 = 'unmatched' AND c."customerId" IS NULL))
              AND ($15::text IS NULL
                   OR ($15 = 'has_orders' AND EXISTS (SELECT 1 FROM "Order" o
-                        WHERE o.tenant_id = $1 AND o."customerId" = c."customerId"))
+                        WHERE o.tenant_id = $1::uuid AND o."customerId" = c."customerId"))
                   OR ($15 = 'no_orders' AND (c."customerId" IS NULL OR NOT EXISTS
-                        (SELECT 1 FROM "Order" o WHERE o.tenant_id = $1
+                        (SELECT 1 FROM "Order" o WHERE o.tenant_id = $1::uuid
                            AND o."customerId" = c."customerId"))))
              AND ($16::text IS NULL
                   OR c."customerName" ILIKE $16 ESCAPE '\'
@@ -189,7 +189,7 @@ pub async fn entity_for_list(
 ) -> RepoResult<Option<(String, String, Option<String>)>> {
     sqlx::query_as(
         r#"SELECT id, channel, platform FROM "SalesChannelEntity"
-           WHERE tenant_id = $1 AND id = $2 LIMIT 1"#,
+           WHERE tenant_id = $1::uuid AND id = $2 LIMIT 1"#,
     )
     .bind(tenant_id)
     .bind(entity_id)
@@ -206,7 +206,7 @@ pub async fn connection_row(
 ) -> RepoResult<Option<(String, String, String)>> {
     sqlx::query_as(
         r#"SELECT id, channel, status FROM "InboxChannelConnection"
-           WHERE tenant_id = $1 AND id = $2 LIMIT 1"#,
+           WHERE tenant_id = $1::uuid AND id = $2 LIMIT 1"#,
     )
     .bind(tenant_id)
     .bind(connection_id)
@@ -221,7 +221,7 @@ pub async fn connection_row(
 pub async fn website_enabled(conn: &mut PgConnection, tenant_id: &str) -> RepoResult<bool> {
     let row: Option<String> = sqlx::query_scalar(
         r#"SELECT status FROM "InboxChannelConnection"
-           WHERE tenant_id = $1 AND channel = 'WEBSITE'
+           WHERE tenant_id = $1::uuid AND channel = 'WEBSITE'
              AND "externalAccountId" = 'website' LIMIT 1"#,
     )
     .bind(tenant_id)
@@ -240,7 +240,7 @@ pub async fn message_by_client_id(
 ) -> RepoResult<Option<Value>> {
     let sql = format!(
         r#"SELECT {} FROM "InboxMessage" m
-           WHERE m.tenant_id = $1 AND m."conversationId" = $2
+           WHERE m.tenant_id = $1::uuid AND m."conversationId" = $2
              AND m.metadata->>'clientMessageId' = $3
            ORDER BY m."createdAt" ASC LIMIT 1"#,
         message_json()
@@ -263,7 +263,7 @@ pub async fn message_by_id(
 ) -> RepoResult<Option<Value>> {
     let sql = format!(
         r#"SELECT {} FROM "InboxMessage" m
-           WHERE m.tenant_id = $1 AND m."conversationId" = $2 AND m.id = $3"#,
+           WHERE m.tenant_id = $1::uuid AND m."conversationId" = $2 AND m.id = $3"#,
         message_json()
     );
     sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
@@ -282,7 +282,7 @@ pub async fn list_tags(conn: &mut PgConnection, tenant_id: &str) -> RepoResult<V
              'name', name, 'color', color,
              'createdAt', to_char("createdAt" AT TIME ZONE 'UTC', {TS}),
              'updatedAt', to_char("updatedAt" AT TIME ZONE 'UTC', {TS}))
-           FROM "InboxTag" WHERE tenant_id = $1 ORDER BY name ASC"#
+           FROM "InboxTag" WHERE tenant_id = $1::uuid ORDER BY name ASC"#
     );
     sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
@@ -304,7 +304,7 @@ pub async fn list_saved_replies(
              'createdAt', to_char("createdAt" AT TIME ZONE 'UTC', {TS}),
              'updatedAt', to_char("updatedAt" AT TIME ZONE 'UTC', {TS}))
            FROM "InboxSavedReply"
-           WHERE tenant_id = $1
+           WHERE tenant_id = $1::uuid
              AND ($2::text IS NULL OR channel = $2 OR channel IS NULL)
            ORDER BY "createdAt" ASC, id ASC"#
     );
@@ -328,7 +328,7 @@ pub async fn list_auto_reply_rules(
              'isEnabled', "isEnabled",
              'createdAt', to_char("createdAt" AT TIME ZONE 'UTC', {TS}),
              'updatedAt', to_char("updatedAt" AT TIME ZONE 'UTC', {TS}))
-           FROM "InboxAutoReplyRule" WHERE tenant_id = $1
+           FROM "InboxAutoReplyRule" WHERE tenant_id = $1::uuid
            ORDER BY "createdAt" ASC, id ASC"#
     );
     sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
@@ -346,7 +346,7 @@ pub async fn staff_performance(
     let counts: Vec<(String, String, i64)> = sqlx::query_as(
         r#"SELECT "assignedToUserId", status, count(*)::bigint
            FROM "InboxConversation"
-           WHERE tenant_id = $1 AND "assignedToUserId" IS NOT NULL
+           WHERE tenant_id = $1::uuid AND "assignedToUserId" IS NOT NULL
            GROUP BY "assignedToUserId", status"#,
     )
     .bind(tenant_id)
@@ -357,7 +357,7 @@ pub async fn staff_performance(
         r#"SELECT "assignedToUserId", count(*)::bigint,
              (avg(extract(epoch FROM ("firstResponseAt" - "createdAt"))) * 1000)::float8
            FROM "InboxConversation"
-           WHERE tenant_id = $1 AND "assignedToUserId" IS NOT NULL
+           WHERE tenant_id = $1::uuid AND "assignedToUserId" IS NOT NULL
              AND "firstResponseAt" IS NOT NULL
            GROUP BY "assignedToUserId""#,
     )
@@ -383,7 +383,7 @@ pub async fn list_entities(
              'createdAt', to_char("createdAt" AT TIME ZONE 'UTC', {TS}),
              'updatedAt', to_char("updatedAt" AT TIME ZONE 'UTC', {TS}))
            FROM "SalesChannelEntity"
-           WHERE tenant_id = $1 AND channel = 'MESSAGING'
+           WHERE tenant_id = $1::uuid AND channel = 'MESSAGING'
              AND ($2::text IS NULL OR platform = $2)
            ORDER BY "sortOrder" ASC, "createdAt" ASC"#
     );
@@ -409,11 +409,11 @@ pub async fn messages_after(
 ) -> RepoResult<Vec<Value>> {
     let sql = format!(
         r#"SELECT {} FROM "InboxMessage" m
-           WHERE m.tenant_id = $1 AND m."conversationId" = $2
+           WHERE m.tenant_id = $1::uuid AND m."conversationId" = $2
              AND (NOT $5 OR m.direction <> 'INTERNAL_NOTE')
              AND ($3::text IS NULL OR (m."createdAt", m.id) >
                (SELECT "createdAt", id FROM "InboxMessage"
-                WHERE tenant_id = $1 AND id = $3))
+                WHERE tenant_id = $1::uuid AND id = $3))
            ORDER BY m."createdAt" ASC, m.id ASC LIMIT $4"#,
         message_json()
     );

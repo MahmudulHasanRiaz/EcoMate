@@ -62,7 +62,7 @@ pub async fn add_ad_account(
         let id = Uuid::new_v4();
         sqlx::query(r#"INSERT INTO "AdAccount"
             (id, tenant_id, "connectionId", "providerAccountId", name, currency, timezone, status, "isActive", "createdAt", "updatedAt")
-            VALUES ($1,$2,$3,$4,$5,COALESCE($6,'BDT'),$7,COALESCE($8,'ACTIVE'),true,now(),now())"#)
+            VALUES ($1,$2::uuid,$3,$4,$5,COALESCE($6,'BDT'),$7,COALESCE($8,'ACTIVE'),true,now(),now())"#)
             .bind(id).bind(t).bind(conn_id).bind(&dto.provider_account_id).bind(&dto.name)
             .bind(dto.currency.as_deref()).bind(dto.timezone.as_deref()).bind(dto.status.as_deref())
             .execute(&mut *conn).await.map_err(repo::db_err)?;
@@ -101,7 +101,7 @@ pub async fn update_ad_account(
             let n = sqlx::query(
                 r#"UPDATE "AdAccount" SET name=COALESCE($3,name),
             status=COALESCE($4,status), "isActive"=COALESCE($5,"isActive"), "updatedAt"=now()
-            WHERE tenant_id=$1 AND id=$2"#,
+            WHERE tenant_id=$1::uuid AND id=$2"#,
             )
             .bind(t)
             .bind(id)
@@ -135,7 +135,7 @@ pub async fn disconnect_ad_account(
             let n = repo::exec(
                 conn,
                 r#"UPDATE "AdAccount" SET "isActive"=false, "updatedAt"=now()
-            WHERE tenant_id=$1 AND id=$2"#,
+            WHERE tenant_id=$1::uuid AND id=$2"#,
                 t,
                 id,
             )
@@ -166,17 +166,17 @@ pub async fn remove_ad_account(
             return Err(ApiError::not_found_msg("Ad account not found"));
         }
         let (n,): (i64,) = sqlx::query_as(r#"SELECT
-            (SELECT count(*) FROM "MarketingCampaign" WHERE tenant_id=$1 AND "adAccountId"=$2)
-          + (SELECT count(*) FROM "MarketingFundingEntry" WHERE tenant_id=$1 AND "adAccountId"=$2)
-          + (SELECT count(*) FROM "MarketingPayment" WHERE tenant_id=$1 AND "adAccountId"=$2)"#)
+            (SELECT count(*) FROM "MarketingCampaign" WHERE tenant_id=$1::uuid AND "adAccountId"=$2)
+          + (SELECT count(*) FROM "MarketingFundingEntry" WHERE tenant_id=$1::uuid AND "adAccountId"=$2)
+          + (SELECT count(*) FROM "MarketingPayment" WHERE tenant_id=$1::uuid AND "adAccountId"=$2)"#)
             .bind(t).bind(id).fetch_one(&mut *conn).await.map_err(repo::db_err)?;
         if n > 0 {
             repo::exec(conn, r#"UPDATE "AdAccount" SET "isActive"=false, "updatedAt"=now()
-                WHERE tenant_id=$1 AND id=$2"#, t, id).await?;
+                WHERE tenant_id=$1::uuid AND id=$2"#, t, id).await?;
             let row = repo::one(conn, t, "AdAccount", id).await?;
             return Ok(json!({"success": true, "deleted": false, "disconnected": true, "adAccount": row}));
         }
-        repo::exec(conn, r#"DELETE FROM "AdAccount" WHERE tenant_id=$1 AND id=$2"#, t, id).await?;
+        repo::exec(conn, r#"DELETE FROM "AdAccount" WHERE tenant_id=$1::uuid AND id=$2"#, t, id).await?;
         Ok(json!({"success": true, "deleted": true, "disconnected": false}))
     })).await?;
     Ok(Json(out))
@@ -259,7 +259,7 @@ pub async fn update_campaign(
             let n = sqlx::query(
                 r#"UPDATE "MarketingCampaign" SET name=COALESCE($3,name),
             "isArchived"=COALESCE($4,"isArchived"), "updatedAt"=now()
-            WHERE tenant_id=$1 AND id=$2"#,
+            WHERE tenant_id=$1::uuid AND id=$2"#,
             )
             .bind(t)
             .bind(id)

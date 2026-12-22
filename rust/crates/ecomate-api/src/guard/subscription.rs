@@ -194,7 +194,7 @@ async fn quota_snapshot(
         state,
         tenant_id,
         "SELECT count(*)::bigint AS count FROM \"Order\" \
-         WHERE tenant_id = $1 AND \"trashedAt\" IS NULL \
+         WHERE tenant_id = $1::uuid AND \"trashedAt\" IS NULL \
          AND ($2::text IS NULL OR \"createdAt\" >= ($2::timestamptz AT TIME ZONE 'UTC')) \
          AND ($3::text IS NULL OR \"createdAt\" < ($3::timestamptz AT TIME ZONE 'UTC'))",
         vec![CountParam::Text(from), CountParam::Text(to)],
@@ -223,7 +223,7 @@ async fn limit_usage(
         // Drafts do not consume the published-product quota.
         "products" => (
             "SELECT count(*)::bigint AS count FROM \"Product\" \
-             WHERE tenant_id = $1 AND status <> 'draft'",
+             WHERE tenant_id = $1::uuid AND status <> 'draft'",
             vec![],
         ),
         // Node counts org members via central auth; the bulk-members
@@ -232,13 +232,13 @@ async fn limit_usage(
         // ROUTE-META-COVERAGE.md.
         "staff_users" => (
             "SELECT count(*)::bigint AS count FROM \"User\" \
-             WHERE tenant_id = $1 AND status::text = 'active' \
+             WHERE tenant_id = $1::uuid AND status::text = 'active' \
              AND \"betterAuthUserId\" IS NOT NULL",
             vec![],
         ),
         "orders_per_month" => (
             "SELECT count(*)::bigint AS count FROM \"Order\" \
-             WHERE tenant_id = $1 AND \"trashedAt\" IS NULL \
+             WHERE tenant_id = $1::uuid AND \"trashedAt\" IS NULL \
              AND \"createdAt\" >= ($2::timestamptz AT TIME ZONE 'UTC')",
             vec![CountParam::Text(Some(ms_to_rfc3339(
                 start_of_dhaka_month_ms(time::OffsetDateTime::now_utc().unix_timestamp() * 1000),
@@ -246,7 +246,7 @@ async fn limit_usage(
         ),
         "storage_mb" => (
             "SELECT COALESCE(SUM(size), 0)::bigint AS count \
-             FROM \"Media\" WHERE tenant_id = $1",
+             FROM \"Media\" WHERE tenant_id = $1::uuid",
             vec![],
         ),
         "woocommerce_stores" | "shopify_stores" | "custom_stores" => {
@@ -257,25 +257,25 @@ async fn limit_usage(
             };
             (
                 "SELECT count(*)::bigint AS count FROM \"Store\" \
-                 WHERE tenant_id = $1 AND kind::text = $2 \
+                 WHERE tenant_id = $1::uuid AND kind::text = $2 \
                  AND status::text <> 'DISCONNECTED'",
                 vec![CountParam::Text(Some(kind.to_string()))],
             )
         }
         "warehouses" => (
             "SELECT count(*)::bigint AS count FROM \"Warehouse\" \
-             WHERE tenant_id = $1",
+             WHERE tenant_id = $1::uuid",
             vec![],
         ),
         "courier_accounts_per_courier" => (
             "SELECT COALESCE(MAX(c), 0)::bigint AS count FROM (\
                SELECT count(*) AS c FROM \"CourierCredentialSet\" \
-               WHERE tenant_id = $1 GROUP BY courier) groups",
+               WHERE tenant_id = $1::uuid GROUP BY courier) groups",
             vec![],
         ),
         "landing_pages" => (
             "SELECT count(*)::bigint AS count FROM \"LandingPage\" \
-             WHERE tenant_id = $1",
+             WHERE tenant_id = $1::uuid",
             vec![],
         ),
         // Node getUsage default: unknown key counts 0.

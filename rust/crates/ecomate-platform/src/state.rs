@@ -78,6 +78,15 @@ impl PlatformState {
         self.run(op.id.clone(), purpose, false, f).await
     }
 
+    /// Internal-service write tx (public capture, system identity).
+    pub async fn system_write<T, F>(&self, purpose: &str, f: F) -> Result<T, ApiError>
+    where
+        F: for<'c> FnOnce(&'c mut PgConnection) -> TxFuture<'c, T, ApiError>,
+    {
+        self.run("internal-service".to_string(), purpose, false, f)
+            .await
+    }
+
     /// Internal-service read tx (system identity, no operator).
     pub async fn system_read<T, F>(&self, purpose: &str, f: F) -> Result<T, ApiError>
     where

@@ -3,7 +3,7 @@
 //! Ported 1:1 from Node drizzle repositories (main 69d487c):
 //! `analytics/analytics-drizzle.repository.ts`,
 //! `dashboard/dashboard-drizzle.repository.ts`.
-//! Every query: explicit `tenant_id = $1` predicate on every table/join
+//! Every query: explicit `tenant_id = $1::uuid` predicate on every table/join
 //! plus RLS GUC via `with_tenant` (defense in depth, as Node dual path).
 //! Naive TIMESTAMP columns store UTC wall time: bounds convert
 //! bound-side `col >= ($n::timestamptz AT TIME ZONE 'UTC')` so indexes
@@ -76,7 +76,7 @@ pub async fn sales_aggregates(
     let (s, e) = (ts_opt(start), ts_opt(end));
     let order = sqlx::query(AssertSqlSafe(format!(
         "SELECT COUNT(*)::text AS count FROM \"Order\" o \
-         WHERE o.tenant_id = $1 AND o.\"trashedAt\" IS NULL \
+         WHERE o.tenant_id = $1::uuid AND o.\"trashedAt\" IS NULL \
          AND o.kind::text = 'SALE' {}",
         range("o", "createdAt", 2)
     )))
@@ -87,8 +87,8 @@ pub async fn sales_aggregates(
     .await?;
     let payment = sqlx::query(AssertSqlSafe(format!(
         "SELECT SUM(p.amount)::text AS amount FROM \"Payment\" p \
-         JOIN \"Order\" o ON o.id = p.\"orderId\" AND o.tenant_id = $1 \
-         WHERE p.tenant_id = $1 AND p.status::text = 'PAID' \
+         JOIN \"Order\" o ON o.id = p.\"orderId\" AND o.tenant_id = $1::uuid \
+         WHERE p.tenant_id = $1::uuid AND p.status::text = 'PAID' \
          AND o.kind::text = 'SALE' {}",
         range("p", "createdAt", 2)
     )))
@@ -99,7 +99,7 @@ pub async fn sales_aggregates(
     .await?;
     let refund = sqlx::query(AssertSqlSafe(format!(
         "SELECT SUM(r.amount)::text AS amount FROM \"Refund\" r \
-         WHERE r.tenant_id = $1 AND r.status = 'completed' {}",
+         WHERE r.tenant_id = $1::uuid AND r.status = 'completed' {}",
         range("r", "createdAt", 2)
     )))
     .bind(tenant_id)
@@ -125,8 +125,8 @@ pub async fn revenue_trend(
         "SELECT ((p.\"createdAt\" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Dhaka')::date::text AS date, \
          SUM(p.amount)::text AS revenue \
          FROM \"Payment\" p JOIN \"Order\" o \
-         ON o.id = p.\"orderId\" AND o.tenant_id = $1 \
-         WHERE p.tenant_id = $1 AND p.status::text = 'PAID' \
+         ON o.id = p.\"orderId\" AND o.tenant_id = $1::uuid \
+         WHERE p.tenant_id = $1::uuid AND p.status::text = 'PAID' \
          AND o.kind::text = 'SALE' \
          AND ($2::timestamptz IS NULL OR (p.\"createdAt\" AT TIME ZONE 'UTC') >= $2) \
          AND ($3::timestamptz IS NULL OR (p.\"createdAt\" AT TIME ZONE 'UTC') <= $3) \
@@ -174,7 +174,7 @@ pub async fn marketing_kpi(
          COUNT(*) FILTER (WHERE \"sessionId\" IS NOT NULL)::text AS sessions, \
          COUNT(*) FILTER (WHERE \"sessionId\" IS NOT NULL AND cnt = 1)::text AS \"bounceSessions\" \
          FROM (SELECT \"sessionId\", COUNT(*) AS cnt FROM \"PageView\" \
-         WHERE tenant_id = $1 \
+         WHERE tenant_id = $1::uuid \
          AND ($2::timestamptz IS NULL OR \"timestamp\" >= ($2::timestamptz AT TIME ZONE 'UTC')) \
          AND ($3::timestamptz IS NULL OR \"timestamp\" <= ($3::timestamptz AT TIME ZONE 'UTC')) \
          GROUP BY \"sessionId\") per_session",
@@ -201,7 +201,7 @@ pub async fn traffic_sources(
 ) -> Result<Vec<(String, i64)>, ApiError> {
     let rows = sqlx::query(
         "SELECT COALESCE(\"source\", 'direct') AS source, COUNT(*)::text AS visits \
-         FROM \"PageView\" WHERE tenant_id = $1 \
+         FROM \"PageView\" WHERE tenant_id = $1::uuid \
          AND ($2::timestamptz IS NULL OR (\"timestamp\" AT TIME ZONE 'UTC') >= $2) \
          AND ($3::timestamptz IS NULL OR (\"timestamp\" AT TIME ZONE 'UTC') <= $3) \
          GROUP BY \"source\" ORDER BY COUNT(*) DESC, source ASC",
@@ -231,7 +231,7 @@ pub async fn status_ids_by_names(
 ) -> Result<Vec<Uuid>, ApiError> {
     let names: Vec<String> = names.iter().map(|s| s.to_string()).collect();
     let rows = sqlx::query(
-        "SELECT s.id FROM \"OrderStatus\" s WHERE s.tenant_id = $1 AND s.name = ANY($2)",
+        "SELECT s.id FROM \"OrderStatus\" s WHERE s.tenant_id = $1::uuid AND s.name = ANY($2)",
     )
     .bind(tenant_id)
     .bind(names)
@@ -267,7 +267,7 @@ pub async fn dashboard_stats(
     let (s, e) = (ts_opt(start), ts_opt(end));
     let orders = sqlx::query(AssertSqlSafe(format!(
         "SELECT COUNT(*)::text AS count FROM \"Order\" o \
-         WHERE o.tenant_id = $1 AND o.\"trashedAt\" IS NULL \
+         WHERE o.tenant_id = $1::uuid AND o.\"trashedAt\" IS NULL \
          AND o.kind::text = 'SALE' {}",
         range("o", "createdAt", 2)
     )))
@@ -278,8 +278,8 @@ pub async fn dashboard_stats(
     .await?;
     let revenue = sqlx::query(AssertSqlSafe(format!(
         "SELECT SUM(pay.amount)::text AS amount FROM \"Payment\" pay \
-         JOIN \"Order\" o ON o.id = pay.\"orderId\" AND o.tenant_id = $1 \
-         WHERE pay.tenant_id = $1 AND pay.status::text = 'PAID' \
+         JOIN \"Order\" o ON o.id = pay.\"orderId\" AND o.tenant_id = $1::uuid \
+         WHERE pay.tenant_id = $1::uuid AND pay.status::text = 'PAID' \
          AND o.\"trashedAt\" IS NULL AND o.kind::text = 'SALE' {}",
         range("pay", "createdAt", 2)
     )))
@@ -289,14 +289,14 @@ pub async fn dashboard_stats(
     .fetch_one(&mut *conn)
     .await?;
     let customers = sqlx::query(
-        "SELECT COUNT(*)::text AS count FROM \"CustomerProfile\" c WHERE c.tenant_id = $1",
+        "SELECT COUNT(*)::text AS count FROM \"CustomerProfile\" c WHERE c.tenant_id = $1::uuid",
     )
     .bind(tenant_id)
     .fetch_one(&mut *conn)
     .await?;
     let products = sqlx::query(
         "SELECT COUNT(*)::text AS count FROM \"Product\" pr \
-         WHERE pr.tenant_id = $1 AND pr.\"isActive\" = true",
+         WHERE pr.tenant_id = $1::uuid AND pr.\"isActive\" = true",
     )
     .bind(tenant_id)
     .fetch_one(&mut *conn)
@@ -305,10 +305,10 @@ pub async fn dashboard_stats(
         "SELECT o.id, o.\"displayId\", o.total::text AS total, \
          (o.\"createdAt\" AT TIME ZONE 'UTC') AS \"createdAt\", s.name AS \"statusName\", \
          (SELECT COUNT(*)::int FROM \"OrderItem\" oi \
-          WHERE oi.tenant_id = $1 AND oi.\"orderId\" = o.id) AS \"itemCount\" \
+          WHERE oi.tenant_id = $1::uuid AND oi.\"orderId\" = o.id) AS \"itemCount\" \
          FROM \"Order\" o JOIN \"OrderStatus\" s \
-         ON s.id = o.\"statusId\" AND s.tenant_id = $1 \
-         WHERE o.tenant_id = $1 AND o.\"trashedAt\" IS NULL \
+         ON s.id = o.\"statusId\" AND s.tenant_id = $1::uuid \
+         WHERE o.tenant_id = $1::uuid AND o.\"trashedAt\" IS NULL \
          AND o.kind::text = 'SALE' {} \
          ORDER BY o.\"createdAt\" DESC, o.id DESC LIMIT 20",
         range("o", "createdAt", 2)
@@ -377,7 +377,7 @@ pub async fn dashboard_analytics(
     let (s, e) = (ts_opt(start), ts_opt(end));
     let orders = sqlx::query(AssertSqlSafe(format!(
         "SELECT COUNT(*)::text AS count FROM \"Order\" o \
-         WHERE o.tenant_id = $1 AND o.\"trashedAt\" IS NULL \
+         WHERE o.tenant_id = $1::uuid AND o.\"trashedAt\" IS NULL \
          AND o.kind::text = 'SALE' {}",
         range("o", "createdAt", 2)
     )))
@@ -388,8 +388,8 @@ pub async fn dashboard_analytics(
     .await?;
     let revenue = sqlx::query(AssertSqlSafe(format!(
         "SELECT SUM(pay.amount)::text AS amount FROM \"Payment\" pay \
-         JOIN \"Order\" o ON o.id = pay.\"orderId\" AND o.tenant_id = $1 \
-         WHERE pay.tenant_id = $1 AND pay.status::text = 'PAID' \
+         JOIN \"Order\" o ON o.id = pay.\"orderId\" AND o.tenant_id = $1::uuid \
+         WHERE pay.tenant_id = $1::uuid AND pay.status::text = 'PAID' \
          AND o.\"trashedAt\" IS NULL AND o.kind::text = 'SALE' {}",
         range("pay", "createdAt", 2)
     )))
@@ -400,7 +400,7 @@ pub async fn dashboard_analytics(
     .await?;
     let views = sqlx::query(AssertSqlSafe(format!(
         "SELECT COUNT(*)::text AS count FROM \"PageView\" pv \
-         WHERE pv.tenant_id = $1 {}",
+         WHERE pv.tenant_id = $1::uuid {}",
         range("pv", "timestamp", 2)
     )))
     .bind(tenant_id)
@@ -429,10 +429,10 @@ pub async fn pending_orders(
          o.\"customerPhone\", o.\"guestPhone\", \
          (o.\"createdAt\" AT TIME ZONE 'UTC') AS \"createdAt\", s.name AS \"statusName\", \
          (SELECT COUNT(*)::int FROM \"OrderItem\" oi \
-          WHERE oi.tenant_id = $1 AND oi.\"orderId\" = o.id) AS \"itemCount\" \
+          WHERE oi.tenant_id = $1::uuid AND oi.\"orderId\" = o.id) AS \"itemCount\" \
          FROM \"Order\" o JOIN \"OrderStatus\" s \
-         ON s.id = o.\"statusId\" AND s.tenant_id = $1 \
-         WHERE o.tenant_id = $1 AND o.\"trashedAt\" IS NULL \
+         ON s.id = o.\"statusId\" AND s.tenant_id = $1::uuid \
+         WHERE o.tenant_id = $1::uuid AND o.\"trashedAt\" IS NULL \
          AND o.\"statusId\" = ANY($2) {} \
          ORDER BY o.\"createdAt\" DESC, o.id DESC LIMIT 20",
         range("o", "createdAt", 3)
@@ -469,7 +469,7 @@ pub async fn pending_orders(
 pub async fn low_stock(conn: &mut PgConnection, tenant_id: Uuid) -> Result<Value, ApiError> {
     let count_row = sqlx::query(
         "SELECT COUNT(*)::int AS count FROM \"Product\" pr \
-         WHERE pr.tenant_id = $1 AND pr.\"manageStock\" = true \
+         WHERE pr.tenant_id = $1::uuid AND pr.\"manageStock\" = true \
          AND pr.stock <= COALESCE(pr.\"lowStockQty\", 0)",
     )
     .bind(tenant_id)
@@ -478,7 +478,7 @@ pub async fn low_stock(conn: &mut PgConnection, tenant_id: Uuid) -> Result<Value
     let rows = sqlx::query(
         "SELECT pr.id, pr.name, pr.slug, pr.sku, pr.stock, \
          pr.\"lowStockQty\", pr.images::text AS images \
-         FROM \"Product\" pr WHERE pr.tenant_id = $1 \
+         FROM \"Product\" pr WHERE pr.tenant_id = $1::uuid \
          AND pr.\"manageStock\" = true \
          AND pr.stock <= COALESCE(pr.\"lowStockQty\", 0) \
          ORDER BY pr.stock ASC, pr.id ASC LIMIT 20",
@@ -518,11 +518,11 @@ pub async fn top_products(
          COALESCE(NULLIF(p.images::json->>0, ''), '') AS image, agg.quantity FROM (\
          SELECT oi.\"productId\", SUM(oi.quantity)::int AS quantity \
          FROM \"OrderItem\" oi INNER JOIN \"Order\" o \
-         ON o.id = oi.\"orderId\" AND o.tenant_id = $1 AND o.\"trashedAt\" IS NULL \
-         WHERE oi.tenant_id = $1 AND oi.\"productId\" IS NOT NULL {} \
+         ON o.id = oi.\"orderId\" AND o.tenant_id = $1::uuid AND o.\"trashedAt\" IS NULL \
+         WHERE oi.tenant_id = $1::uuid AND oi.\"productId\" IS NOT NULL {} \
          GROUP BY oi.\"productId\" ORDER BY quantity DESC, oi.\"productId\" ASC LIMIT $4::int\
          ) agg INNER JOIN \"Product\" p \
-         ON p.id = agg.\"productId\" AND p.tenant_id = $1 \
+         ON p.id = agg.\"productId\" AND p.tenant_id = $1::uuid \
          ORDER BY agg.quantity DESC, agg.\"productId\" ASC",
         range("o", "createdAt", 2)
     )))
@@ -555,7 +555,7 @@ pub async fn status_distribution(
     let groups = sqlx::query(AssertSqlSafe(format!(
         "SELECT o.\"statusId\", COUNT(*)::int AS \"_count\", \
          SUM(o.total)::text AS \"sumTotal\" FROM \"Order\" o \
-         WHERE o.tenant_id = $1 AND o.\"trashedAt\" IS NULL \
+         WHERE o.tenant_id = $1::uuid AND o.\"trashedAt\" IS NULL \
          AND o.kind::text = 'SALE' {} \
          GROUP BY o.\"statusId\" ORDER BY o.\"statusId\" ASC",
         range("o", "createdAt", 2)
@@ -565,10 +565,11 @@ pub async fn status_distribution(
     .bind(ts_opt(end))
     .fetch_all(&mut *conn)
     .await?;
-    let statuses = sqlx::query("SELECT s.id, s.name FROM \"OrderStatus\" s WHERE s.tenant_id = $1")
-        .bind(tenant_id)
-        .fetch_all(&mut *conn)
-        .await?;
+    let statuses =
+        sqlx::query("SELECT s.id, s.name FROM \"OrderStatus\" s WHERE s.tenant_id = $1::uuid")
+            .bind(tenant_id)
+            .fetch_all(&mut *conn)
+            .await?;
     let name_of = |id: Uuid| {
         statuses
             .iter()
@@ -598,8 +599,8 @@ pub async fn revenue_by_method(
     let rows = sqlx::query(AssertSqlSafe(format!(
         "SELECT COALESCE(pay.\"gatewayCode\", 'unknown') AS method, \
          SUM(pay.amount)::text AS revenue FROM \"Payment\" pay \
-         JOIN \"Order\" o ON o.id = pay.\"orderId\" AND o.tenant_id = $1 \
-         WHERE pay.tenant_id = $1 AND pay.status::text = 'PAID' \
+         JOIN \"Order\" o ON o.id = pay.\"orderId\" AND o.tenant_id = $1::uuid \
+         WHERE pay.tenant_id = $1::uuid AND pay.status::text = 'PAID' \
          AND o.kind::text = 'SALE' AND o.\"trashedAt\" IS NULL {} \
          GROUP BY pay.\"gatewayCode\" ORDER BY method ASC",
         range("pay", "createdAt", 2)
@@ -630,7 +631,7 @@ pub async fn new_customers(
     let rows = sqlx::query(AssertSqlSafe(format!(
         "SELECT c.id, c.name, c.email, \
          (c.\"createdAt\" AT TIME ZONE 'UTC') AS \"createdAt\" \
-         FROM \"CustomerProfile\" c WHERE c.tenant_id = $1 {} \
+         FROM \"CustomerProfile\" c WHERE c.tenant_id = $1::uuid {} \
          ORDER BY c.\"createdAt\" DESC, c.id DESC LIMIT 10",
         range("c", "createdAt", 2)
     )))

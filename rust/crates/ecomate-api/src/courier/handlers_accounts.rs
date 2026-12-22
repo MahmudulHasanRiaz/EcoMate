@@ -46,7 +46,7 @@ pub(super) fn account_meta(row: &Value) -> Value {
 async fn account_row(conn: &mut sqlx::PgConnection, t: Uuid, id: Uuid) -> Result<Value, ApiError> {
     let row: Option<(Value,)> = sqlx::query_as(
         r#"SELECT row_to_json(a) FROM "CourierCredentialSet" a
-           WHERE a.tenant_id=$1 AND a.id=$2"#,
+           WHERE a.tenant_id=$1::uuid AND a.id=$2"#,
     )
     .bind(t)
     .bind(id)
@@ -71,7 +71,7 @@ pub async fn list_accounts(
         Box::pin(async move {
             let rows: Vec<(Value,)> = sqlx::query_as(
                 r#"SELECT row_to_json(a) FROM "CourierCredentialSet" a
-                   WHERE a.tenant_id=$1
+                   WHERE a.tenant_id=$1::uuid
                      AND ($2::text IS NULL OR a.courier=$2)
                    ORDER BY a.courier, a."createdAt" ASC"#,
             )
@@ -121,7 +121,7 @@ pub async fn create_account(
         Box::pin(async move {
             let count: (i64,) = sqlx::query_as(
                 r#"SELECT count(*) FROM "CourierCredentialSet"
-                   WHERE tenant_id=$1 AND courier=$2"#,
+                   WHERE tenant_id=$1::uuid AND courier=$2"#,
             )
             .bind(t)
             .bind(&courier)
@@ -133,7 +133,7 @@ pub async fn create_account(
                 sqlx::query(
                     r#"UPDATE "CourierCredentialSet" SET "isDefault"=false,
                          "updatedAt"=now()
-                       WHERE tenant_id=$1 AND courier=$2"#,
+                       WHERE tenant_id=$1::uuid AND courier=$2"#,
                 )
                 .bind(t)
                 .bind(&courier)
@@ -145,7 +145,7 @@ pub async fn create_account(
                 r#"INSERT INTO "CourierCredentialSet" (id, tenant_id, courier,
                      label, enabled, mode, "isDefault", "credentialsEnc",
                      "createdAt", "updatedAt")
-                   VALUES (gen_random_uuid(),$1,$2,$3,$4,$5,$6,$7,now(),now())
+                   VALUES (gen_random_uuid(),$1::uuid,$2,$3,$4,$5,$6,$7,now(),now())
                    RETURNING row_to_json("CourierCredentialSet")"#,
             )
             .bind(t)
@@ -202,7 +202,7 @@ pub async fn update_account(
             {
                 let count: (i64,) = sqlx::query_as(
                     r#"SELECT count(*) FROM "CourierCredentialSet"
-                       WHERE tenant_id=$1 AND courier=$2"#,
+                       WHERE tenant_id=$1::uuid AND courier=$2"#,
                 )
                 .bind(t)
                 .bind(&courier)
@@ -222,7 +222,7 @@ pub async fn update_account(
                      enabled=COALESCE($5,enabled),
                      "credentialsEnc"=COALESCE($6,"credentialsEnc"),
                      "updatedAt"=now()
-                   WHERE tenant_id=$1 AND id=$2
+                   WHERE tenant_id=$1::uuid AND id=$2
                    RETURNING row_to_json("CourierCredentialSet")"#,
             )
             .bind(t)
@@ -260,11 +260,11 @@ pub async fn delete_account(
             let counts: (i64, i64, i64) = sqlx::query_as(
                 r#"SELECT
                   (SELECT count(*) FROM "CourierCredentialSet"
-                    WHERE tenant_id=$1 AND courier=$2),
+                    WHERE tenant_id=$1::uuid AND courier=$2),
                   (SELECT count(*) FROM "Dispatch"
-                    WHERE tenant_id=$1 AND "credentialSetId"=$3),
+                    WHERE tenant_id=$1::uuid AND "credentialSetId"=$3),
                   (SELECT count(*) FROM "CourierChannelAssignment"
-                    WHERE tenant_id=$1 AND "accountId"=$3)"#,
+                    WHERE tenant_id=$1::uuid AND "accountId"=$3)"#,
             )
             .bind(t)
             .bind(&courier)
@@ -294,7 +294,7 @@ pub async fn delete_account(
             }
             sqlx::query(
                 r#"DELETE FROM "CourierCredentialSet"
-                   WHERE tenant_id=$1 AND id=$2"#,
+                   WHERE tenant_id=$1::uuid AND id=$2"#,
             )
             .bind(t)
             .bind(id)
@@ -336,7 +336,7 @@ pub async fn make_default(
             sqlx::query(
                 r#"UPDATE "CourierCredentialSet" SET "isDefault"=false,
                      "updatedAt"=now()
-                   WHERE tenant_id=$1 AND courier=$2"#,
+                   WHERE tenant_id=$1::uuid AND courier=$2"#,
             )
             .bind(t)
             .bind(&courier)
@@ -346,7 +346,7 @@ pub async fn make_default(
             let row: (Value,) = sqlx::query_as(
                 r#"UPDATE "CourierCredentialSet" SET "isDefault"=true,
                      "updatedAt"=now()
-                   WHERE tenant_id=$1 AND id=$2
+                   WHERE tenant_id=$1::uuid AND id=$2
                    RETURNING row_to_json("CourierCredentialSet")"#,
             )
             .bind(t)
@@ -375,7 +375,7 @@ pub async fn list_assignments(
         Box::pin(async move {
             let rows: Vec<(Value,)> = sqlx::query_as(
                 r#"SELECT row_to_json(a) FROM "CourierChannelAssignment" a
-                   WHERE a.tenant_id=$1
+                   WHERE a.tenant_id=$1::uuid
                      AND ($2::text IS NULL OR a.courier=$2)
                    ORDER BY a.courier, a."createdAt" ASC"#,
             )
@@ -419,7 +419,7 @@ pub async fn create_assignment(
             if dto.replace == Some(true) {
                 sqlx::query(
                     r#"DELETE FROM "CourierChannelAssignment"
-                       WHERE tenant_id=$1 AND courier=$2
+                       WHERE tenant_id=$1::uuid AND courier=$2
                          AND "channelKind"=$3 AND "channelRefId"=$4"#,
                 )
                 .bind(t)
@@ -435,7 +435,7 @@ pub async fn create_assignment(
                      courier, "accountId", "channelKind", "channelRefId",
                      "channelName", "separateStoreShopId",
                      "createdAt", "updatedAt")
-                   VALUES (gen_random_uuid(),$1,$2,$3,$4,$5,$6,$7,now(),now())
+                   VALUES (gen_random_uuid(),$1::uuid,$2,$3,$4,$5,$6,$7,now(),now())
                    RETURNING row_to_json("CourierChannelAssignment")"#,
             )
             .bind(t)
@@ -473,7 +473,7 @@ pub async fn update_assignment(
                      "channelName"=COALESCE($4,"channelName"),
                      "separateStoreShopId"=COALESCE($5,"separateStoreShopId"),
                      "updatedAt"=now()
-                   WHERE tenant_id=$1 AND id=$2
+                   WHERE tenant_id=$1::uuid AND id=$2
                    RETURNING row_to_json("CourierChannelAssignment")"#,
             )
             .bind(t)
@@ -504,7 +504,7 @@ pub async fn delete_assignment(
         Box::pin(async move {
             let r = sqlx::query(
                 r#"DELETE FROM "CourierChannelAssignment"
-                   WHERE tenant_id=$1 AND id=$2"#,
+                   WHERE tenant_id=$1::uuid AND id=$2"#,
             )
             .bind(t)
             .bind(id)
@@ -532,7 +532,7 @@ pub async fn channel_options(
         Box::pin(async move {
             let rows: Vec<(Value,)> = sqlx::query_as(
                 r#"SELECT row_to_json(e) FROM "SalesChannelEntity" e
-                   WHERE e.tenant_id=$1 ORDER BY e."createdAt" ASC"#,
+                   WHERE e.tenant_id=$1::uuid ORDER BY e."createdAt" ASC"#,
             )
             .bind(t)
             .fetch_all(&mut *conn)

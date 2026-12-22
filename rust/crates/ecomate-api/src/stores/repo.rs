@@ -36,7 +36,7 @@ pub(super) async fn one(
 ) -> Result<Option<Value>, ApiError> {
     let sql = format!(
         r#"SELECT row_to_json(t) AS j FROM "{table}" t
-           WHERE t.tenant_id = $1 AND t.id = $2"#
+           WHERE t.tenant_id = $1::uuid AND t.id = $2"#
     );
     let row: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
@@ -62,7 +62,7 @@ pub(super) async fn page(
     let offset = (page - 1) * per_page;
     let sql = format!(
         r#"SELECT row_to_json(t) AS j, count(*) OVER () AS total
-           FROM "{table}" t WHERE t.tenant_id = $1 {extra_where}
+           FROM "{table}" t WHERE t.tenant_id = $1::uuid {extra_where}
            ORDER BY {order} LIMIT {per_page} OFFSET {offset}"#
     );
     let mut q =

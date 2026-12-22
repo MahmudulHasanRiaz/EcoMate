@@ -101,7 +101,8 @@ pub async fn patch_row(
         .copied()
         .collect();
     if present.is_empty() {
-        let sql = format!("SELECT row_to_json(t) FROM {table} t WHERE t.tenant_id=$1 AND t.id=$2");
+        let sql =
+            format!("SELECT row_to_json(t) FROM {table} t WHERE t.tenant_id=$1::uuid AND t.id=$2");
         return sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(tenant_id)
             .bind(id)
@@ -115,7 +116,7 @@ pub async fn patch_row(
         .map(|(i, (_, col, kind))| format!("\"{col}\" = ${}{}", i + 3, kind.cast()))
         .collect();
     let sql = format!(
-        "UPDATE {table} SET {}, \"updatedAt\" = now() WHERE tenant_id=$1 AND id=$2 \
+        "UPDATE {table} SET {}, \"updatedAt\" = now() WHERE tenant_id=$1::uuid AND id=$2 \
          RETURNING row_to_json({})",
         sets.join(", "),
         table.trim_matches('"')
@@ -172,7 +173,7 @@ pub async fn delete_row(
     tenant_id: Uuid,
     id: Uuid,
 ) -> Result<bool, ApiErr> {
-    let sql = format!("DELETE FROM {table} WHERE tenant_id=$1 AND id=$2");
+    let sql = format!("DELETE FROM {table} WHERE tenant_id=$1::uuid AND id=$2");
     let r = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
         .bind(id)
@@ -189,7 +190,7 @@ pub async fn list_rows(
     tenant_id: Uuid,
 ) -> Result<Vec<Value>, ApiErr> {
     let sql = format!(
-        "SELECT row_to_json(t) FROM {table} t WHERE t.tenant_id=$1 ORDER BY t.\"createdAt\" DESC"
+        "SELECT row_to_json(t) FROM {table} t WHERE t.tenant_id=$1::uuid ORDER BY t.\"createdAt\" DESC"
     );
     sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
@@ -205,7 +206,8 @@ pub async fn get_row(
     tenant_id: Uuid,
     id: Uuid,
 ) -> Result<Option<Value>, ApiErr> {
-    let sql = format!("SELECT row_to_json(t) FROM {table} t WHERE t.tenant_id=$1 AND t.id=$2");
+    let sql =
+        format!("SELECT row_to_json(t) FROM {table} t WHERE t.tenant_id=$1::uuid AND t.id=$2");
     sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
         .bind(id)
@@ -222,7 +224,7 @@ pub async fn order_status(
 ) -> Result<Option<(String, Option<String>)>, ApiErr> {
     sqlx::query_as(
         "SELECT status, \"paymentStatus\" FROM \"Order\" \
-         WHERE tenant_id=$1 AND id=$2 FOR UPDATE",
+         WHERE tenant_id=$1::uuid AND id=$2 FOR UPDATE",
     )
     .bind(tenant_id)
     .bind(id)
@@ -242,7 +244,7 @@ pub async fn apply_order_status(
 ) -> Result<Value, ApiErr> {
     let row: Value = sqlx::query_scalar(
         "UPDATE \"Order\" SET status=$3, \"updatedAt\"=now() \
-         WHERE tenant_id=$1 AND id=$2 RETURNING row_to_json(\"Order\")",
+         WHERE tenant_id=$1::uuid AND id=$2 RETURNING row_to_json(\"Order\")",
     )
     .bind(tenant_id)
     .bind(id)
@@ -253,7 +255,7 @@ pub async fn apply_order_status(
     sqlx::query(
         "INSERT INTO \"OrderStatusHistory\" \
            (id, tenant_id, \"orderId\", \"fromStatus\", \"toStatus\", \"createdAt\") \
-         VALUES (gen_random_uuid(), $1, $2, $3, $4, now())",
+         VALUES (gen_random_uuid(), $1::uuid, $2, $3, $4, now())",
     )
     .bind(tenant_id)
     .bind(id)
@@ -276,8 +278,8 @@ pub async fn release_reservations(
         "UPDATE \"ProductVariant\" v SET \"reservedStock\" = \
            GREATEST(COALESCE(v.\"reservedStock\",0) - oi.quantity, 0) \
          FROM \"OrderItem\" oi \
-         WHERE oi.tenant_id=$1 AND oi.\"orderId\"=$2 AND oi.\"variantId\" = v.id \
-           AND v.tenant_id=$1",
+         WHERE oi.tenant_id=$1::uuid AND oi.\"orderId\"=$2 AND oi.\"variantId\" = v.id \
+           AND v.tenant_id=$1::uuid",
     )
     .bind(tenant_id)
     .bind(order_id)
@@ -288,8 +290,8 @@ pub async fn release_reservations(
         "UPDATE \"Product\" p SET \"reservedStock\" = \
            GREATEST(COALESCE(p.\"reservedStock\",0) - oi.quantity, 0) \
          FROM \"OrderItem\" oi \
-         WHERE oi.tenant_id=$1 AND oi.\"orderId\"=$2 AND oi.\"variantId\" IS NULL \
-           AND oi.\"productId\" = p.id AND p.tenant_id=$1",
+         WHERE oi.tenant_id=$1::uuid AND oi.\"orderId\"=$2 AND oi.\"variantId\" IS NULL \
+           AND oi.\"productId\" = p.id AND p.tenant_id=$1::uuid",
     )
     .bind(tenant_id)
     .bind(order_id)
@@ -309,8 +311,8 @@ pub async fn deduct_stock(
         "UPDATE \"ProductVariant\" v SET stock = GREATEST(COALESCE(v.stock,0) - oi.quantity, 0), \
            \"reservedStock\" = GREATEST(COALESCE(v.\"reservedStock\",0) - oi.quantity, 0) \
          FROM \"OrderItem\" oi \
-         WHERE oi.tenant_id=$1 AND oi.\"orderId\"=$2 AND oi.\"variantId\" = v.id \
-           AND v.tenant_id=$1",
+         WHERE oi.tenant_id=$1::uuid AND oi.\"orderId\"=$2 AND oi.\"variantId\" = v.id \
+           AND v.tenant_id=$1::uuid",
     )
     .bind(tenant_id)
     .bind(order_id)
@@ -321,8 +323,8 @@ pub async fn deduct_stock(
         "UPDATE \"Product\" p SET stock = GREATEST(COALESCE(p.stock,0) - oi.quantity, 0), \
            \"reservedStock\" = GREATEST(COALESCE(p.\"reservedStock\",0) - oi.quantity, 0) \
          FROM \"OrderItem\" oi \
-         WHERE oi.tenant_id=$1 AND oi.\"orderId\"=$2 AND oi.\"variantId\" IS NULL \
-           AND oi.\"productId\" = p.id AND p.tenant_id=$1",
+         WHERE oi.tenant_id=$1::uuid AND oi.\"orderId\"=$2 AND oi.\"variantId\" IS NULL \
+           AND oi.\"productId\" = p.id AND p.tenant_id=$1::uuid",
     )
     .bind(tenant_id)
     .bind(order_id)
@@ -349,7 +351,7 @@ pub async fn customer_addresses(
 ) -> Result<Vec<Value>, ApiErr> {
     sqlx::query_scalar(
         "SELECT row_to_json(a) FROM \"Address\" a \
-         WHERE a.tenant_id=$1 AND a.\"customerId\"=$2 ORDER BY a.\"createdAt\" DESC",
+         WHERE a.tenant_id=$1::uuid AND a.\"customerId\"=$2 ORDER BY a.\"createdAt\" DESC",
     )
     .bind(tenant_id)
     .bind(customer_id)
@@ -368,7 +370,7 @@ pub async fn set_customer_status(
 ) -> Result<bool, ApiErr> {
     let r = sqlx::query(
         "UPDATE \"CustomerProfile\" SET status=$3, \"updatedAt\"=now() \
-         WHERE tenant_id=$1 AND id=$2",
+         WHERE tenant_id=$1::uuid AND id=$2",
     )
     .bind(tenant_id)
     .bind(id)
@@ -387,7 +389,7 @@ pub async fn order_summary(
 ) -> Result<Option<Value>, ApiErr> {
     let customer: Option<Value> = sqlx::query_scalar(
         "SELECT row_to_json(cp) FROM \"CustomerProfile\" cp \
-         WHERE cp.tenant_id=$1 AND cp.phone = ANY($2) LIMIT 1",
+         WHERE cp.tenant_id=$1::uuid AND cp.phone = ANY($2) LIMIT 1",
     )
     .bind(tenant_id)
     .bind(variants)
@@ -402,7 +404,7 @@ pub async fn order_summary(
         "SELECT count(*), count(*) FILTER (WHERE status='Delivered'), \
                 count(*) FILTER (WHERE status IN \
                   ('Cancelled','Returned','Return Pending','Damaged','Partial')) \
-         FROM \"Order\" WHERE tenant_id=$1 AND \"customerId\"::text=$2",
+         FROM \"Order\" WHERE tenant_id=$1::uuid AND \"customerId\"::text=$2",
     )
     .bind(tenant_id)
     .bind(&cid)
@@ -411,7 +413,7 @@ pub async fn order_summary(
     .map_err(db_err)?;
     let recent: Vec<Value> = sqlx::query_scalar(
         "SELECT row_to_json(o) FROM \"Order\" o \
-         WHERE o.tenant_id=$1 AND o.\"customerId\"::text=$2 \
+         WHERE o.tenant_id=$1::uuid AND o.\"customerId\"::text=$2 \
          ORDER BY o.\"createdAt\" DESC LIMIT 5",
     )
     .bind(tenant_id)
@@ -444,7 +446,7 @@ pub async fn coupon_usage(
 ) -> Result<(Vec<Value>, i64), ApiErr> {
     let rows: Vec<(Value, i64)> = sqlx::query_as(
         "SELECT row_to_json(u), count(*) OVER () FROM \"CouponUsage\" u \
-         WHERE u.tenant_id=$1 AND u.\"couponId\"=$2 \
+         WHERE u.tenant_id=$1::uuid AND u.\"couponId\"=$2 \
          ORDER BY u.\"createdAt\" DESC LIMIT $3 OFFSET $4",
     )
     .bind(tenant_id)
@@ -465,7 +467,7 @@ pub async fn active_discounts(
 ) -> Result<Vec<Value>, ApiErr> {
     sqlx::query_scalar(
         "SELECT row_to_json(d) FROM \"Discount\" d \
-         WHERE d.tenant_id=$1 AND d.\"isActive\" = true \
+         WHERE d.tenant_id=$1::uuid AND d.\"isActive\" = true \
            AND (d.\"startsAt\" IS NULL OR d.\"startsAt\" <= now()) \
            AND (d.\"endsAt\" IS NULL OR d.\"endsAt\" >= now()) \
          ORDER BY d.\"createdAt\" ASC",
@@ -484,7 +486,7 @@ pub async fn discount_applications(
 ) -> Result<Vec<Value>, ApiErr> {
     sqlx::query_scalar(
         "SELECT row_to_json(a) FROM \"DiscountApplication\" a \
-         WHERE a.tenant_id=$1 AND a.\"discountId\"=$2 ORDER BY a.\"createdAt\" DESC",
+         WHERE a.tenant_id=$1::uuid AND a.\"discountId\"=$2 ORDER BY a.\"createdAt\" DESC",
     )
     .bind(tenant_id)
     .bind(discount_id)
@@ -501,7 +503,7 @@ pub async fn user_addresses(
 ) -> Result<Vec<Value>, ApiErr> {
     sqlx::query_scalar(
         "SELECT row_to_json(a) FROM \"Address\" a \
-         WHERE a.tenant_id=$1 AND a.\"userId\"::text=$2 \
+         WHERE a.tenant_id=$1::uuid AND a.\"userId\"::text=$2 \
          ORDER BY a.\"isDefault\" DESC, a.\"createdAt\" DESC",
     )
     .bind(tenant_id)
@@ -520,7 +522,7 @@ pub async fn set_default_address(
 ) -> Result<Option<Value>, ApiErr> {
     let exists: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM \"Address\" \
-         WHERE tenant_id=$1 AND id=$2 AND \"userId\"::text=$3)",
+         WHERE tenant_id=$1::uuid AND id=$2 AND \"userId\"::text=$3)",
     )
     .bind(tenant_id)
     .bind(id)
@@ -533,7 +535,7 @@ pub async fn set_default_address(
     }
     sqlx::query(
         "UPDATE \"Address\" SET \"isDefault\"=false \
-         WHERE tenant_id=$1 AND \"userId\"::text=$2",
+         WHERE tenant_id=$1::uuid AND \"userId\"::text=$2",
     )
     .bind(tenant_id)
     .bind(user_id)
@@ -542,7 +544,7 @@ pub async fn set_default_address(
     .map_err(db_err)?;
     let row: Value = sqlx::query_scalar(
         "UPDATE \"Address\" SET \"isDefault\"=true, \"updatedAt\"=now() \
-         WHERE tenant_id=$1 AND id=$2 RETURNING row_to_json(\"Address\")",
+         WHERE tenant_id=$1::uuid AND id=$2 RETURNING row_to_json(\"Address\")",
     )
     .bind(tenant_id)
     .bind(id)
@@ -556,7 +558,7 @@ pub async fn set_default_address(
 pub async fn lead_summary(conn: &mut PgConnection, tenant_id: Uuid) -> Result<Value, ApiErr> {
     let rows: Vec<(String, i64)> = sqlx::query_as(
         "SELECT status, count(*) FROM \"CheckoutLead\" \
-         WHERE tenant_id=$1 GROUP BY status",
+         WHERE tenant_id=$1::uuid GROUP BY status",
     )
     .bind(tenant_id)
     .fetch_all(&mut *conn)

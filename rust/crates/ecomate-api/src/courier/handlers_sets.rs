@@ -23,7 +23,7 @@ pub async fn list_credential_sets(
         Box::pin(async move {
             let rows: Vec<(Value,)> = sqlx::query_as(
                 r#"SELECT row_to_json(a) FROM "CourierCredentialSet" a
-                   WHERE a.tenant_id=$1 AND a.courier='steadfast'
+                   WHERE a.tenant_id=$1::uuid AND a.courier='steadfast'
                    ORDER BY a."createdAt" ASC"#,
             )
             .bind(t)
@@ -81,7 +81,7 @@ pub async fn create_credential_set(
         Box::pin(async move {
             let count: (i64,) = sqlx::query_as(
                 r#"SELECT count(*) FROM "CourierCredentialSet"
-                   WHERE tenant_id=$1 AND courier='steadfast'"#,
+                   WHERE tenant_id=$1::uuid AND courier='steadfast'"#,
             )
             .bind(t)
             .fetch_one(&mut *conn)
@@ -92,7 +92,7 @@ pub async fn create_credential_set(
                 sqlx::query(
                     r#"UPDATE "CourierCredentialSet" SET "isDefault"=false,
                          "updatedAt"=now()
-                       WHERE tenant_id=$1 AND courier='steadfast'"#,
+                       WHERE tenant_id=$1::uuid AND courier='steadfast'"#,
                 )
                 .bind(t)
                 .execute(&mut *conn)
@@ -103,7 +103,7 @@ pub async fn create_credential_set(
                 r#"INSERT INTO "CourierCredentialSet" (id, tenant_id, courier,
                      label, enabled, mode, "isDefault", "credentialsEnc",
                      "createdAt", "updatedAt")
-                   VALUES (gen_random_uuid(),$1,'steadfast',$2,true,
+                   VALUES (gen_random_uuid(),$1::uuid,'steadfast',$2,true,
                      'production',$3,$4,now(),now())
                    RETURNING row_to_json("CourierCredentialSet")"#,
             )

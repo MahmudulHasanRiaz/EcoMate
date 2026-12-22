@@ -56,7 +56,7 @@ pub async fn list_products(
     let sql = format!(
         r#"SELECT {PRODUCT_JSON} AS j, count(*) OVER () AS total
            FROM "Product" p
-           WHERE p.tenant_id = $1
+           WHERE p.tenant_id = $1::uuid
              AND ($2::text IS NULL OR p.name ILIKE '%' || $2 || '%'
                   OR p.slug ILIKE '%' || $2 || '%' OR p.sku ILIKE '%' || $2 || '%')
              AND ($3::text IS NULL OR p.type = $3)
@@ -106,8 +106,9 @@ pub async fn product_by_id(
     tenant_id: Uuid,
     id: Uuid,
 ) -> Result<Option<Value>, ApiError> {
-    let sql =
-        format!(r#"SELECT {PRODUCT_JSON} FROM "Product" p WHERE p.tenant_id = $1 AND p.id = $2"#);
+    let sql = format!(
+        r#"SELECT {PRODUCT_JSON} FROM "Product" p WHERE p.tenant_id = $1::uuid AND p.id = $2"#
+    );
     sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
         .bind(id)
@@ -125,7 +126,7 @@ pub async fn product_by_slug(
 ) -> Result<Option<Value>, ApiError> {
     let sql = format!(
         r#"SELECT {PRODUCT_JSON} FROM "Product" p
-           WHERE p.tenant_id = $1 AND p.slug = $2
+           WHERE p.tenant_id = $1::uuid AND p.slug = $2
              AND ($3 OR (p."isActive" = true AND p.status = 'active'))"#
     );
     sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
@@ -144,7 +145,7 @@ pub async fn slug_available(
     slug: &str,
 ) -> Result<bool, ApiError> {
     let exists: bool = sqlx::query_scalar(
-        r#"SELECT EXISTS(SELECT 1 FROM "Product" WHERE tenant_id = $1 AND slug = $2)"#,
+        r#"SELECT EXISTS(SELECT 1 FROM "Product" WHERE tenant_id = $1::uuid AND slug = $2)"#,
     )
     .bind(tenant_id)
     .bind(slug)
@@ -163,9 +164,9 @@ pub async fn sku_available(
 ) -> Result<bool, ApiError> {
     let exists: bool = sqlx::query_scalar(
         r#"SELECT EXISTS(SELECT 1 FROM "Product"
-                WHERE tenant_id = $1 AND sku = $2 AND ($3::uuid IS NULL OR id <> $3))
+                WHERE tenant_id = $1::uuid AND sku = $2 AND ($3::uuid IS NULL OR id <> $3))
              OR EXISTS(SELECT 1 FROM "ProductVariant" v JOIN "Product" p ON p.id = v."productId"
-                WHERE v.tenant_id = $1 AND v.sku = $2 AND ($3::uuid IS NULL OR p.id <> $3))"#,
+                WHERE v.tenant_id = $1::uuid AND v.sku = $2 AND ($3::uuid IS NULL OR p.id <> $3))"#,
     )
     .bind(tenant_id)
     .bind(sku)
@@ -194,7 +195,7 @@ pub async fn insert_product(
                "shortDesc", "basePrice", "salePrice", "effectivePrice", sku,
                stock, "availabilityMode", "standardCost", "categoryId", "brandId",
                tags, images, "isFeatured", "isActive", status, "createdAt", "updatedAt")
-           VALUES (gen_random_uuid(), $1, $2, $3, COALESCE($4,'simple'), $5, $6,
+           VALUES (gen_random_uuid(), $1::uuid, $2, $3, COALESCE($4,'simple'), $5, $6,
                $7, $8, $9, $10, COALESCE($11,0), COALESCE($12,'MANAGED_STOCK')::"AvailabilityMode",
                $13, $14, $15, $16, $17, COALESCE($18,false), COALESCE($19,true),
                'active', now(), now())
@@ -239,7 +240,7 @@ pub async fn delete_product(
     tenant_id: Uuid,
     id: Uuid,
 ) -> Result<bool, ApiError> {
-    let r = sqlx::query(r#"DELETE FROM "Product" WHERE tenant_id = $1 AND id = $2"#)
+    let r = sqlx::query(r#"DELETE FROM "Product" WHERE tenant_id = $1::uuid AND id = $2"#)
         .bind(tenant_id)
         .bind(id)
         .execute(conn)
@@ -303,7 +304,7 @@ pub async fn list_simple(
     };
     let sql = format!(
         r#"SELECT row_to_json(t) FROM {} t
-           WHERE t.tenant_id = $1{filter}
+           WHERE t.tenant_id = $1::uuid{filter}
            ORDER BY t."createdAt" DESC"#,
         table.name()
     );
@@ -323,7 +324,7 @@ pub async fn get_simple(
     id: Uuid,
 ) -> Result<Option<Value>, ApiError> {
     let sql = format!(
-        r#"SELECT row_to_json(t) FROM {} t WHERE t.tenant_id = $1 AND t.id = $2"#,
+        r#"SELECT row_to_json(t) FROM {} t WHERE t.tenant_id = $1::uuid AND t.id = $2"#,
         table.name()
     );
     sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
@@ -342,7 +343,7 @@ pub async fn delete_simple(
     id: Uuid,
 ) -> Result<bool, ApiError> {
     let sql = format!(
-        r#"DELETE FROM {} WHERE tenant_id = $1 AND id = $2"#,
+        r#"DELETE FROM {} WHERE tenant_id = $1::uuid AND id = $2"#,
         table.name()
     );
     let r = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
@@ -365,7 +366,7 @@ pub async fn insert_named(
 ) -> Result<Value, ApiError> {
     let sql = format!(
         r#"INSERT INTO {} (id, tenant_id, name, slug, "createdAt", "updatedAt")
-           VALUES (gen_random_uuid(), $1, $2, $3, now(), now())
+           VALUES (gen_random_uuid(), $1::uuid, $2, $3, now(), now())
            RETURNING row_to_json({})"#,
         table.name(),
         table.name().trim_matches('"')
@@ -388,7 +389,7 @@ pub async fn size_chart_by_product_slug(
     sqlx::query_scalar(
         r#"SELECT row_to_json(sc) FROM "SizeChart" sc
            JOIN "Product" p ON p."sizeChartId" = sc.id AND p.tenant_id = sc.tenant_id
-           WHERE sc.tenant_id = $1 AND p.slug = $2 LIMIT 1"#,
+           WHERE sc.tenant_id = $1::uuid AND p.slug = $2 LIMIT 1"#,
     )
     .bind(tenant_id)
     .bind(slug)
@@ -408,7 +409,7 @@ pub async fn list_attributes(
                    FROM "AttributeValue" av
                    WHERE av."attributeId" = a.id AND av.tenant_id = a.tenant_id),
                    '[]'::jsonb))
-           FROM "Attribute" a WHERE a.tenant_id = $1 ORDER BY a."createdAt" DESC"#,
+           FROM "Attribute" a WHERE a.tenant_id = $1::uuid ORDER BY a."createdAt" DESC"#,
     )
     .bind(tenant_id)
     .fetch_all(conn)

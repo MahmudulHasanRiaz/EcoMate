@@ -61,7 +61,7 @@ pub(super) async fn write_order(
     let quantity: i64 = dto.items.iter().map(|i| i.quantity).sum();
     let discount_rules: Vec<Value> = sqlx::query_scalar(
         "SELECT row_to_json(d) FROM \"Discount\" d \
-         WHERE d.tenant_id = $1 AND d.\"isActive\" = true \
+         WHERE d.tenant_id = $1::uuid AND d.\"isActive\" = true \
            AND (d.\"startsAt\" IS NULL OR d.\"startsAt\" <= now()) \
            AND (d.\"endsAt\" IS NULL OR d.\"endsAt\" >= now()) \
          ORDER BY d.\"createdAt\" ASC",
@@ -154,7 +154,7 @@ pub(super) async fn write_order(
         let max_per: Option<i64> = row.try_get("maxUsesPerCustomer").ok().flatten();
         if let (Some(key), Some(m)) = (&customer_key, max_per) {
             let n: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM \"CouponUsage\" cu WHERE cu.tenant_id = $1 \
+                "SELECT count(*) FROM \"CouponUsage\" cu WHERE cu.tenant_id = $1::uuid \
                  AND cu.\"couponId\" = $2 AND cu.\"userId\" = $3",
             )
             .bind(tid)
@@ -312,7 +312,7 @@ pub(super) async fn write_order(
     let mut showroom_id: Option<String> = None;
     if let Some(sid) = &dto.showroom_id {
         let row = sqlx::query(
-            "SELECT w.id FROM \"Warehouse\" w WHERE w.tenant_id = $1 AND w.id = $2 \
+            "SELECT w.id FROM \"Warehouse\" w WHERE w.tenant_id = $1::uuid AND w.id = $2 \
              AND w.type = 'showroom' LIMIT 1",
         )
         .bind(tid)
@@ -369,7 +369,7 @@ pub(super) async fn write_order(
          \"customerCountry\", \"paymentOptionType\", \"paymentStatus\", \"shippingCost\", \
          \"shippingCostSource\", \"partialAmount\", timeline, \"paymentProof\", \
          \"ingestFlags\", \"createdAt\", \"updatedAt\") \
-         VALUES ($1,$2,$3,$4,$5,$6::numeric,$7::numeric,$8,$9,$10::numeric,$11,$12::numeric, \
+         VALUES ($1::uuid,$2,$3,$4,$5,$6::numeric,$7::numeric,$8,$9,$10::numeric,$11,$12::numeric, \
          $13::numeric,$14,$15::jsonb,$16,$17,$18::jsonb,$19::\"OrderSource\", \
          $20::\"SalesChannel\",$21,$22,$23,$24::\"SalesChannelV2\",$25,$26, \
          $27::\"AcquisitionType\",{NOW},$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40, \
@@ -458,7 +458,7 @@ pub(super) async fn write_order(
     if let Some(snapshot) = &attribution_snapshot {
         sqlx::query(
             "UPDATE \"Order\" SET attribution = $3::jsonb \
-             WHERE tenant_id = $1 AND id = $2",
+             WHERE tenant_id = $1::uuid AND id = $2",
         )
         .bind(tid)
         .bind(&order_id)
@@ -472,7 +472,7 @@ pub(super) async fn write_order(
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "INSERT INTO \"DiscountApplication\" \
              (tenant_id, id, \"discountId\", \"orderId\", amount, \"createdAt\") \
-             VALUES ($1,$2,$3,$4,$5::numeric,{NOW})"
+             VALUES ($1::uuid,$2,$3,$4,$5::numeric,{NOW})"
         )))
         .bind(tid)
         .bind(Uuid::new_v4().to_string())
@@ -503,7 +503,7 @@ pub(super) async fn write_order(
              \"comboId\", \"comboSelection\", quantity, price, \"costSnapshot\", \"costType\", \
              \"isManual\", \"manualName\", customization, \"addonAmount\", \
              \"addonCostAmount\", \"createdAt\") \
-             VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9::numeric,$10::numeric,$11,$12,$13, \
+             VALUES ($1::uuid,$2,$3,$4,$5,$6,$7::jsonb,$8,$9::numeric,$10::numeric,$11,$12,$13, \
              $14::jsonb,$15::numeric,$16::numeric,{NOW})"
         )))
         .bind(tid)
@@ -576,7 +576,7 @@ pub(super) async fn write_order(
                     "INSERT INTO \"OrderItemComboComponent\" (tenant_id, id, \"orderItemId\", \
                      \"comboItemId\", \"productId\", \"variantId\", \"unitQuantity\", \"totalQuantity\", \
                      \"managedStockReserved\", \"managedStockDeducted\", \"createdAt\", \"updatedAt\") \
-                     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,false,false,{NOW},{NOW})"
+                     VALUES ($1::uuid,$2,$3,$4,$5,$6,$7,$8,false,false,{NOW},{NOW})"
                 )))
                 .bind(tid)
                 .bind(&snapshot_id)
@@ -602,7 +602,7 @@ pub(super) async fn write_order(
                     .await?;
                     sqlx::query(sqlx::AssertSqlSafe(format!(
                         "UPDATE \"OrderItemComboComponent\" occ SET \"managedStockReserved\" = true, \
-                         \"updatedAt\" = {NOW} WHERE occ.tenant_id = $1 AND occ.id = $2"
+                         \"updatedAt\" = {NOW} WHERE occ.tenant_id = $1::uuid AND occ.id = $2"
                     )))
                     .bind(tid)
                     .bind(&snapshot_id)
@@ -634,7 +634,7 @@ pub(super) async fn write_order(
                     .await?;
                     sqlx::query(
                         "UPDATE \"OrderItem\" oi SET \"managedStockReserved\" = true \
-                         WHERE oi.tenant_id = $1 AND oi.id = $2",
+                         WHERE oi.tenant_id = $1::uuid AND oi.id = $2",
                     )
                     .bind(tid)
                     .bind(&item_ids[idx])
@@ -654,7 +654,7 @@ pub(super) async fn write_order(
     if let Some(cid) = &dto.customer_id {
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE \"CustomerProfile\" cp SET \"lastOrderAt\" = {NOW}, \"lastOrderIp\" = $3, \
-             \"updatedAt\" = {NOW} WHERE cp.tenant_id = $1 AND cp.id = $2 \
+             \"updatedAt\" = {NOW} WHERE cp.tenant_id = $1::uuid AND cp.id = $2 \
              AND (cp.\"lastOrderAt\" IS NULL OR cp.\"lastOrderAt\" < {NOW})"
         )))
         .bind(tid)
@@ -670,11 +670,14 @@ pub(super) async fn write_order(
     }
     // Leg 27: SKU freeze from variant/product.
     sqlx::query(
-        "UPDATE \"OrderItem\" oi SET \"skuSnapshot\" = COALESCE(v.sku, p.sku) \
-         FROM \"Product\" p LEFT JOIN \"ProductVariant\" v ON v.id = oi.\"variantId\" AND v.tenant_id = $1 \
-         WHERE oi.tenant_id = $1 AND oi.\"orderId\" = $2 AND oi.\"skuSnapshot\" IS NULL \
-         AND p.id = oi.\"productId\" AND p.tenant_id = $1 \
-         AND COALESCE(v.sku, p.sku) IS NOT NULL",
+        "UPDATE \"OrderItem\" oi SET \"skuSnapshot\" = COALESCE( \
+           (SELECT v.sku FROM \"ProductVariant\" v \
+            WHERE v.id = oi.\"variantId\" AND v.tenant_id = $1::uuid), p.sku) \
+         FROM \"Product\" p \
+         WHERE oi.tenant_id = $1::uuid AND oi.\"orderId\" = $2 AND oi.\"skuSnapshot\" IS NULL \
+         AND p.id = oi.\"productId\" AND p.tenant_id = $1::uuid \
+         AND COALESCE((SELECT v.sku FROM \"ProductVariant\" v \
+            WHERE v.id = oi.\"variantId\" AND v.tenant_id = $1::uuid), p.sku) IS NOT NULL",
     )
     .bind(tid)
     .bind(&order_id)

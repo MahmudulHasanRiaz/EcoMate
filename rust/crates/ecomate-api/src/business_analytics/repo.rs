@@ -1,5 +1,5 @@
-//! SQL port spec for Node `business-analytics`: parameterised SQL,
-//! tenant_id predicate + RLS GUC via with_tenant, money
-//! ::text exact Decimal. Node sources:
-//! - apps/backend/src/business-analytics/business-analytics.controller.ts
-//! - apps/backend/src/business-analytics/rollups/internal-rollup.controller.ts
+//! Business-analytics: composed money services (pnl/sales/customers/
+//! marketing/inventory/expenses/reconciliation) remain 501 — each is
+//! a multi-thousand-line Node service with cache/envelope/rollup
+//! legs; faking aggregates would break money parity. Filter DTO
+//! validation (dto.rs) is implemented so bad input 400s Node-exact.

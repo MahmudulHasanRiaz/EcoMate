@@ -20,7 +20,7 @@ pub fn router(state: PlatformState) -> Router {
         .route("/api/console-inbox/channels", get(handlers::read_np))
         .route(
             "/api/console-inbox/channels/{channel}/connect-intent",
-            post(handlers::write_np),
+            post(handlers::connect_intent),
         )
         .route(
             "/api/console-inbox/channels/connections/{id}",

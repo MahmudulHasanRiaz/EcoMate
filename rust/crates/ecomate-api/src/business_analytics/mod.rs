@@ -10,67 +10,78 @@ use axum::{
     Router,
     routing::{get, post},
 };
-use handlers::not_yet;
+pub use handlers::BusinessAnalyticsState;
+use handlers::{not_yet, validated};
 
 /// Node-identical route table for `business-analytics` (29 routes).
-pub fn routes() -> Router {
+pub fn routes(state: BusinessAnalyticsState) -> Router {
     Router::new()
         // GET BusinessAnalyticsController::customersList
-        .route("/api/business-analytics/customers", get(not_yet))
+        .route("/api/business-analytics/customers", get(validated))
         // GET BusinessAnalyticsController::customersCohorts
-        .route("/api/business-analytics/customers/cohorts", get(not_yet))
+        .route("/api/business-analytics/customers/cohorts", get(validated))
         // GET BusinessAnalyticsController::customersSummary
-        .route("/api/business-analytics/customers/summary", get(not_yet))
+        .route("/api/business-analytics/customers/summary", get(validated))
         // GET BusinessAnalyticsController::expenses
-        .route("/api/business-analytics/expenses", get(not_yet))
+        .route("/api/business-analytics/expenses", get(validated))
         // GET BusinessAnalyticsController::expensesCategories
-        .route("/api/business-analytics/expenses/categories", get(not_yet))
+        .route(
+            "/api/business-analytics/expenses/categories",
+            get(validated),
+        )
         // GET BusinessAnalyticsController::expensesList
-        .route("/api/business-analytics/expenses/list", get(not_yet))
+        .route("/api/business-analytics/expenses/list", get(validated))
         // GET BusinessAnalyticsController::expensesSummary
-        .route("/api/business-analytics/expenses/summary", get(not_yet))
+        .route("/api/business-analytics/expenses/summary", get(validated))
         // GET BusinessAnalyticsController::expensesTrend
-        .route("/api/business-analytics/expenses/trend", get(not_yet))
+        .route("/api/business-analytics/expenses/trend", get(validated))
         // GET BusinessAnalyticsController::fulfillment
-        .route("/api/business-analytics/fulfillment", get(not_yet))
+        .route("/api/business-analytics/fulfillment", get(validated))
         // GET BusinessAnalyticsController::inventoryLedger
-        .route("/api/business-analytics/inventory/ledger", get(not_yet))
+        .route("/api/business-analytics/inventory/ledger", get(validated))
         // GET BusinessAnalyticsController::inventoryMovement
-        .route("/api/business-analytics/inventory/movement", get(not_yet))
+        .route("/api/business-analytics/inventory/movement", get(validated))
         // GET BusinessAnalyticsController::inventoryStockouts
-        .route("/api/business-analytics/inventory/stockouts", get(not_yet))
+        .route(
+            "/api/business-analytics/inventory/stockouts",
+            get(validated),
+        )
         // GET BusinessAnalyticsController::inventoryValue
-        .route("/api/business-analytics/inventory/value", get(not_yet))
+        .route("/api/business-analytics/inventory/value", get(validated))
         // GET BusinessAnalyticsController::lenses
-        .route("/api/business-analytics/lenses", get(not_yet))
+        .route("/api/business-analytics/lenses", get(validated))
         // GET BusinessAnalyticsController::marketingCampaigns
-        .route("/api/business-analytics/marketing/campaigns", get(not_yet))
+        .route(
+            "/api/business-analytics/marketing/campaigns",
+            get(validated),
+        )
         // GET BusinessAnalyticsController::marketingSummary
-        .route("/api/business-analytics/marketing/summary", get(not_yet))
+        .route("/api/business-analytics/marketing/summary", get(validated))
         // GET BusinessAnalyticsController::marketingUndated
-        .route("/api/business-analytics/marketing/undated", get(not_yet))
+        .route("/api/business-analytics/marketing/undated", get(validated))
         // GET BusinessAnalyticsController::overview
-        .route("/api/business-analytics/overview", get(not_yet))
+        .route("/api/business-analytics/overview", get(validated))
         // GET BusinessAnalyticsController::pnl
-        .route("/api/business-analytics/pnl", get(not_yet))
+        .route("/api/business-analytics/pnl", get(validated))
         // GET BusinessAnalyticsController::products
-        .route("/api/business-analytics/products", get(not_yet))
+        .route("/api/business-analytics/products", get(validated))
         // GET BusinessAnalyticsController::productDetail
-        .route("/api/business-analytics/products/{p1}", get(not_yet))
+        .route("/api/business-analytics/products/{p1}", get(validated))
         // GET BusinessAnalyticsController::uncostedProducts
-        .route("/api/business-analytics/products/uncosted", get(not_yet))
+        .route("/api/business-analytics/products/uncosted", get(validated))
         // GET BusinessAnalyticsController::reconciliation
-        .route("/api/business-analytics/reconciliation", get(not_yet))
+        .route("/api/business-analytics/reconciliation", get(validated))
         // GET BusinessAnalyticsController::salesFunnel
-        .route("/api/business-analytics/sales/funnel", get(not_yet))
+        .route("/api/business-analytics/sales/funnel", get(validated))
         // GET BusinessAnalyticsController::salesPipeline
-        .route("/api/business-analytics/sales/pipeline", get(not_yet))
+        .route("/api/business-analytics/sales/pipeline", get(validated))
         // GET BusinessAnalyticsController::salesSettlement
-        .route("/api/business-analytics/sales/settlement", get(not_yet))
+        .route("/api/business-analytics/sales/settlement", get(validated))
         // GET BusinessAnalyticsController::salesSummary
-        .route("/api/business-analytics/sales/summary", get(not_yet))
+        .route("/api/business-analytics/sales/summary", get(validated))
         // POST InternalRollupController::backfill
         .route("/api/internal/analytics-rollups/backfill", post(not_yet))
         // GET InternalRollupController::coverage
         .route("/api/internal/analytics-rollups/coverage", get(not_yet))
+        .with_state(state)
 }

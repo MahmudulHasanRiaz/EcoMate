@@ -35,7 +35,7 @@ pub async fn list_orders(
     offset: i64,
 ) -> Result<Vec<Value>, HttpError> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {ORDER_COLUMNS} FROM \"Order\" o WHERE o.tenant_id = $1 \
+        "SELECT {ORDER_COLUMNS} FROM \"Order\" o WHERE o.tenant_id = $1::uuid \
          ORDER BY o.\"createdAt\" DESC LIMIT $2 OFFSET $3"
     )))
     .bind(tenant_id)
@@ -55,7 +55,7 @@ pub async fn get_order(
 ) -> Result<Value, HttpError> {
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {ORDER_COLUMNS} FROM \"Order\" o \
-         WHERE o.tenant_id = $1 AND o.id = $2 LIMIT 1"
+         WHERE o.tenant_id = $1::uuid AND o.id = $2 LIMIT 1"
     )))
     .bind(tenant_id)
     .bind(id)
@@ -80,7 +80,7 @@ pub async fn find_coupon(
                 c.\"maxUsesPerCustomer\", \
                 (c.\"expiresAt\" IS NOT NULL AND now() > c.\"expiresAt\") AS expired, \
                 (c.\"startsAt\" IS NOT NULL AND now() < c.\"startsAt\") AS not_started \
-         FROM \"Coupon\" c WHERE c.tenant_id = $1 AND c.code = $2 LIMIT 1",
+         FROM \"Coupon\" c WHERE c.tenant_id = $1::uuid AND c.code = $2 LIMIT 1",
     )
     .bind(tenant_id)
     .bind(code)
@@ -98,7 +98,7 @@ pub async fn coupon_usage_count(
 ) -> Result<i64, HttpError> {
     sqlx::query_scalar::<_, i64>(
         "SELECT count(*) FROM \"CouponUsage\" \
-         WHERE tenant_id = $1 AND \"couponId\" = $2 AND \"userId\" = $3",
+         WHERE tenant_id = $1::uuid AND \"couponId\" = $2 AND \"userId\" = $3",
     )
     .bind(tenant_id)
     .bind(coupon_id)
@@ -117,7 +117,7 @@ pub async fn list_customers(
 ) -> Result<Vec<Value>, HttpError> {
     let rows = sqlx::query(
         "SELECT cp.id, cp.name, cp.email, cp.phone \
-         FROM \"CustomerProfile\" cp WHERE cp.tenant_id = $1 \
+         FROM \"CustomerProfile\" cp WHERE cp.tenant_id = $1::uuid \
          ORDER BY cp.\"createdAt\" DESC LIMIT $2 OFFSET $3",
     )
     .bind(tenant_id)

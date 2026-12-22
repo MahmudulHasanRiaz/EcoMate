@@ -302,59 +302,35 @@ pub async fn account_ledger(
                     "totalDebit": td.to_string(), "totalCredit": tc.to_string() })))
 }
 
-/// GET /api/accounts (chart of accounts list)
-pub async fn list_accounts(
-    State(state): State<AccountingState>,
-    ctx: Option<Extension<TenantContext>>,
-) -> HandlerResult {
-    let tenant_id = tenant_uuid(&ctx)?;
-    let rows = with_tenant(&state.db, tenant_id, read_opts(), |conn| {
-        Box::pin(async move { repo::list_rows(conn, tenant_id, "Account", "t.code").await })
-    })
-    .await?;
-    Ok(Json(json!(rows)))
-}
-
-/// GET /api/financial-periods
-pub async fn list_periods(
-    State(state): State<AccountingState>,
-    ctx: Option<Extension<TenantContext>>,
-) -> HandlerResult {
-    let tenant_id = tenant_uuid(&ctx)?;
-    let rows = with_tenant(&state.db, tenant_id, read_opts(), |conn| {
-        Box::pin(async move {
-            repo::list_rows(conn, tenant_id, "FinancialPeriod", "t.\"startDate\"").await
-        })
-    })
-    .await?;
-    Ok(Json(json!(rows)))
-}
-
-/// GET /api/payroll/payslips (page slice; summary leg remaining)
+/// GET /api/payroll/payslips (filters + summary meta, Node exact).
 pub async fn list_payslips(
     State(state): State<AccountingState>,
     ctx: Option<Extension<TenantContext>>,
     Query(q): Query<PayslipsQuery>,
 ) -> HandlerResult {
     let tenant_id = tenant_uuid(&ctx)?;
-    let (page, per_page) = clamp_pagination(q.page, q.per_page, 20);
-    let _ = (q.period_key, q.employee_id); // filter legs: coverage doc
-    let rows = with_tenant(&state.db, tenant_id, read_opts(), |conn| {
+    // Node: page=max(1,page), perPage=max(1,min(100,perPage)).
+    let page = q.page.unwrap_or(1).max(1);
+    let per_page = q.per_page.unwrap_or(20).clamp(1, 100);
+    let (period_key, employee_id) = (q.period_key.clone(), q.employee_id.clone());
+    let (data, total, summary) = with_tenant(&state.db, tenant_id, read_opts(), |conn| {
         Box::pin(async move {
-            repo::list_rows(conn, tenant_id, "Payslip", "t.\"createdAt\" DESC").await
+            super::repo_payroll::list_payslips(
+                conn,
+                tenant_id,
+                page,
+                per_page,
+                period_key.as_deref(),
+                employee_id.as_deref(),
+            )
+            .await
         })
     })
     .await?;
-    let total = rows.len() as i64;
-    let start = ((page - 1) * per_page) as usize;
-    let data: Vec<Value> = rows
-        .into_iter()
-        .skip(start)
-        .take(per_page as usize)
-        .collect();
     Ok(Json(
         json!({ "data": data, "meta": { "total": total, "page": page,
-        "perPage": per_page, "totalPages": (total + per_page - 1) / per_page } }),
+        "perPage": per_page, "totalPages": (total + per_page - 1) / per_page,
+        "summary": summary } }),
     ))
 }
 
@@ -367,7 +343,7 @@ pub async fn get_payslip(
     let tenant_id = tenant_uuid(&ctx)?;
     let id2 = id.clone();
     let row = with_tenant(&state.db, tenant_id, read_opts(), |conn| {
-        Box::pin(async move { repo::get_row(conn, tenant_id, "Payslip", &id2).await })
+        Box::pin(async move { super::repo_payroll::get_payslip(conn, tenant_id, &id2).await })
     })
     .await?;
     row.map(Json)

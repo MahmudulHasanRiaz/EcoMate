@@ -140,7 +140,7 @@ impl ProfileStore for PgProfileStore {
                         let row = sqlx::query(
                             "SELECT id, status, \"firstName\", \"lastName\", email, phone, \
                          \"moduleAccess\" FROM \"UserProfile\" \
-                         WHERE tenant_id = $1 AND \"betterAuthUserId\" = $2 LIMIT 1",
+                         WHERE tenant_id = $1::uuid AND \"betterAuthUserId\" = $2 LIMIT 1",
                         )
                         .bind(tenant_id)
                         .bind(&uid)
@@ -181,7 +181,7 @@ impl ProfileStore for PgProfileStore {
                     Box::pin(async move {
                         let row = sqlx::query(
                             "SELECT id FROM \"Employee\" \
-                         WHERE tenant_id = $1 AND \"betterAuthUserId\" = $2 LIMIT 1",
+                         WHERE tenant_id = $1::uuid AND \"betterAuthUserId\" = $2 LIMIT 1",
                         )
                         .bind(tenant_id)
                         .bind(&uid)
@@ -229,7 +229,7 @@ impl ProfileStore for PgProfileStore {
                         let overrides = sqlx::query(
                             "SELECT \"overridePermissions\", \"deniedPermissions\" \
                          FROM \"user_permission_overrides\" \
-                         WHERE tenant_id = $1 AND \"betterAuthUserId\" = $2 LIMIT 1",
+                         WHERE tenant_id = $1::uuid AND \"betterAuthUserId\" = $2 LIMIT 1",
                         )
                         .bind(tenant_id)
                         .bind(&uid)
@@ -241,8 +241,8 @@ impl ProfileStore for PgProfileStore {
                          p.permissions AS preset_permissions \
                          FROM \"Employee\" e \
                          LEFT JOIN \"access_presets\" p \
-                           ON p.id = e.\"accessPresetId\" AND p.tenant_id = $1 \
-                         WHERE e.tenant_id = $1 AND e.\"betterAuthUserId\" = $2 LIMIT 1",
+                           ON p.id = e.\"accessPresetId\" AND p.tenant_id = $1::uuid \
+                         WHERE e.tenant_id = $1::uuid AND e.\"betterAuthUserId\" = $2 LIMIT 1",
                         )
                         .bind(tenant_id)
                         .bind(&uid)
@@ -300,7 +300,7 @@ impl ProfileStore for PgProfileStore {
                         "INSERT INTO \"UserProfile\" \
                          (tenant_id, id, \"firstName\", \"lastName\", username, email, phone, \
                           \"emailVerified\", \"betterAuthUserId\", status, \"createdAt\", \"updatedAt\") \
-                         VALUES ($1,$2,$3,$4,$5,$6,'',$7,$8,'active',now(),now())",
+                         VALUES ($1::uuid,$2,$3,$4,$5,$6,'',$7,$8,'active',now(),now())",
                     )
                     .bind(tenant_id)
                     .bind(&id)
@@ -315,7 +315,7 @@ impl ProfileStore for PgProfileStore {
                     .map_err(db_err)?;
                     sqlx::query(
                         "INSERT INTO \"UserSettings\" (tenant_id, id, \"userId\", \"createdAt\", \"updatedAt\") \
-                         VALUES ($1,$2,$3,now(),now())",
+                         VALUES ($1::uuid,$2,$3,now(),now())",
                     )
                     .bind(tenant_id)
                     .bind(Uuid::new_v4().to_string())
@@ -329,7 +329,7 @@ impl ProfileStore for PgProfileStore {
                         sqlx::query(
                             "INSERT INTO \"CustomerProfile\" \
                              (tenant_id, id, \"betterAuthUserId\", phone, email, name, \"createdAt\", \"updatedAt\") \
-                             VALUES ($1,$2,$3,'',$4,$5,now(),now()) \
+                             VALUES ($1::uuid,$2,$3,'',$4,$5,now(),now()) \
                              ON CONFLICT DO NOTHING",
                         )
                         .bind(tenant_id)
@@ -380,7 +380,7 @@ impl ProfileStore for PgProfileStore {
                     let row = sqlx::query(
                         "INSERT INTO \"CustomerProfile\" \
                          (tenant_id, id, \"betterAuthUserId\", phone, email, name, \"createdAt\", \"updatedAt\") \
-                         VALUES ($1,$2,$3,'',$4,$5,now(),now()) \
+                         VALUES ($1::uuid,$2,$3,'',$4,$5,now(),now()) \
                          ON CONFLICT (tenant_id, \"betterAuthUserId\") DO UPDATE SET id = \"CustomerProfile\".id \
                          RETURNING id",
                     )
@@ -417,7 +417,7 @@ impl ProfileStore for PgProfileStore {
                     Box::pin(async move {
                         let row = sqlx::query(
                             "SELECT id FROM \"UserProfile\" \
-                         WHERE tenant_id = $1 AND username = $2 LIMIT 1",
+                         WHERE tenant_id = $1::uuid AND username = $2 LIMIT 1",
                         )
                         .bind(tenant_id)
                         .bind(&user)

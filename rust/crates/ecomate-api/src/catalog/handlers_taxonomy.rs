@@ -356,7 +356,7 @@ pub async fn delete_attribute(
     let id = parse_id(&id, "Attribute")?;
     let deleted = with_tenant(&state.db, tenant_id, TxOptions::default(), |conn| {
         Box::pin(async move {
-            let r = sqlx::query("DELETE FROM \"Attribute\" WHERE tenant_id=$1 AND id=$2")
+            let r = sqlx::query("DELETE FROM \"Attribute\" WHERE tenant_id=$1::uuid AND id=$2")
                 .bind(tenant_id)
                 .bind(id)
                 .execute(&mut *conn)
@@ -437,12 +437,13 @@ pub async fn delete_attribute_value(
     let value_id = parse_id(&value_id, "Value")?;
     let deleted = with_tenant(&state.db, tenant_id, TxOptions::default(), |conn| {
         Box::pin(async move {
-            let r = sqlx::query("DELETE FROM \"AttributeValue\" WHERE tenant_id=$1 AND id=$2")
-                .bind(tenant_id)
-                .bind(value_id)
-                .execute(&mut *conn)
-                .await
-                .map_err(super::repo::db_err_pub)?;
+            let r =
+                sqlx::query("DELETE FROM \"AttributeValue\" WHERE tenant_id=$1::uuid AND id=$2")
+                    .bind(tenant_id)
+                    .bind(value_id)
+                    .execute(&mut *conn)
+                    .await
+                    .map_err(super::repo::db_err_pub)?;
             Ok::<bool, ApiError>(r.rows_affected() > 0)
         })
     })
@@ -543,7 +544,7 @@ pub async fn create_combo(
         Box::pin(async move {
             if let Some(slug) = body.get("slug").and_then(Value::as_str) {
                 let taken: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM \"Combo\" WHERE tenant_id=$1 AND slug=$2)",
+                    "SELECT EXISTS(SELECT 1 FROM \"Combo\" WHERE tenant_id=$1::uuid AND slug=$2)",
                 )
                 .bind(tenant_id)
                 .bind(slug)

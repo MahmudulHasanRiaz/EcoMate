@@ -27,13 +27,13 @@ pub async fn sync_states(
             let counts: (i64, i64, i64, i64) = sqlx::query_as(
                 r#"SELECT
                   (SELECT count(*) FROM "StoreProductMapping"
-                    WHERE tenant_id=$1 AND "storeId"=$2),
+                    WHERE tenant_id=$1::uuid AND "storeId"=$2),
                   (SELECT count(*) FROM "StoreOrderMapping"
-                    WHERE tenant_id=$1 AND "storeId"=$2),
+                    WHERE tenant_id=$1::uuid AND "storeId"=$2),
                   (SELECT count(*) FROM "StoreWebhookFailure"
-                    WHERE tenant_id=$1 AND "storeId"=$2 AND status='OPEN'),
+                    WHERE tenant_id=$1::uuid AND "storeId"=$2 AND status='OPEN'),
                   (SELECT count(*) FROM "SyncAttempt"
-                    WHERE tenant_id=$1 AND "storeId"=$2 AND status='PENDING')"#,
+                    WHERE tenant_id=$1::uuid AND "storeId"=$2 AND status='PENDING')"#,
             )
             .bind(t)
             .bind(id)
@@ -75,12 +75,12 @@ pub async fn store_products(
                     count(*) OVER () AS total
                    FROM "Product" p
                    LEFT JOIN "ProductStoreAssignment" a
-                     ON a.tenant_id=$1 AND a."storeId"=$2
+                     ON a.tenant_id=$1::uuid AND a."storeId"=$2
                     AND a."productId"=p.id
                    LEFT JOIN "StoreProductMapping" m
-                     ON m.tenant_id=$1 AND m."storeId"=$2
+                     ON m.tenant_id=$1::uuid AND m."storeId"=$2
                     AND m."productId"=p.id
-                   WHERE p.tenant_id=$1 AND (a.id IS NOT NULL OR m.id IS NOT NULL)
+                   WHERE p.tenant_id=$1::uuid AND (a.id IS NOT NULL OR m.id IS NOT NULL)
                      AND ($3 = '' OR p.name ILIKE '%' || $3 || '%'
                           OR p.sku ILIKE '%' || $3 || '%')
                    ORDER BY p.name LIMIT $4 OFFSET $5"#,
@@ -249,7 +249,7 @@ pub async fn sync_run_reason_counts(
         Box::pin(async move {
             let rows: Vec<(Option<String>, i64)> = sqlx::query_as(
                 r#"SELECT reason, count(*) FROM "SyncRunItem"
-                   WHERE tenant_id=$1 AND "runId"=$2
+                   WHERE tenant_id=$1::uuid AND "runId"=$2
                    GROUP BY reason ORDER BY count(*) DESC"#,
             )
             .bind(t)
@@ -279,7 +279,7 @@ async fn flip(
 ) -> Result<Json<Value>, ApiError> {
     let sql = format!(
         r#"UPDATE "{table}" SET status=$3, "updatedAt"=now()
-           WHERE tenant_id=$1 AND id=$2"#
+           WHERE tenant_id=$1::uuid AND id=$2"#
     );
     let n = with_tenant(&s.db, t, rw(), |conn| {
         Box::pin(async move {
@@ -378,12 +378,12 @@ pub async fn sync_health(
                      'storeId', s.id, 'name', s.name, 'status', s.status,
                      'healthState', s."healthState",
                      'openIssues', (SELECT count(*) FROM "StoreSyncIssue" i
-                       WHERE i.tenant_id=$1 AND i."storeId"=s.id
+                       WHERE i.tenant_id=$1::uuid AND i."storeId"=s.id
                          AND i.status='OPEN'),
                      'pendingAttempts', (SELECT count(*) FROM "SyncAttempt" a
-                       WHERE a.tenant_id=$1 AND a."storeId"=s.id
+                       WHERE a.tenant_id=$1::uuid AND a."storeId"=s.id
                          AND a.status='PENDING')) AS j
-                   FROM "Store" s WHERE s.tenant_id=$1
+                   FROM "Store" s WHERE s.tenant_id=$1::uuid
                    ORDER BY s."createdAt" DESC"#,
             )
             .bind(t)
@@ -407,10 +407,10 @@ pub async fn retention_status(
         Box::pin(async move {
             let counts: (i64, i64, i64) = sqlx::query_as(
                 r#"SELECT
-                  (SELECT count(*) FROM "SyncRun" WHERE tenant_id=$1),
-                  (SELECT count(*) FROM "SyncAttempt" WHERE tenant_id=$1),
+                  (SELECT count(*) FROM "SyncRun" WHERE tenant_id=$1::uuid),
+                  (SELECT count(*) FROM "SyncAttempt" WHERE tenant_id=$1::uuid),
                   (SELECT count(*) FROM "StoreWebhookDelivery"
-                    WHERE tenant_id=$1)"#,
+                    WHERE tenant_id=$1::uuid)"#,
             )
             .bind(t)
             .fetch_one(&mut *conn)
@@ -434,7 +434,7 @@ pub async fn availability_rules(
         Box::pin(async move {
             let rows: Vec<(Value,)> = sqlx::query_as(
                 r#"SELECT row_to_json(r) FROM "StoreAvailabilityRule" r
-                   WHERE r.tenant_id=$1 ORDER BY r."createdAt" DESC"#,
+                   WHERE r.tenant_id=$1::uuid ORDER BY r."createdAt" DESC"#,
             )
             .bind(t)
             .fetch_all(&mut *conn)
@@ -466,7 +466,7 @@ pub async fn put_availability_rule(
                 r#"INSERT INTO "StoreAvailabilityRule" (id, tenant_id,
                      "categoryId", enabled, "storeIds", mode,
                      "createdAt", "updatedAt")
-                   VALUES (gen_random_uuid(),$1,$2,$3,$4,$5,now(),now())
+                   VALUES (gen_random_uuid(),$1::uuid,$2,$3,$4,$5,now(),now())
                    ON CONFLICT (tenant_id, "categoryId") DO UPDATE SET
                      enabled=EXCLUDED.enabled, "storeIds"=EXCLUDED."storeIds",
                      mode=EXCLUDED.mode, "updatedAt"=now()
@@ -499,7 +499,7 @@ pub async fn product_availability(
         Box::pin(async move {
             let rows: Vec<(Value,)> = sqlx::query_as(
                 r#"SELECT row_to_json(a) FROM "ProductStoreAssignment" a
-                   WHERE a.tenant_id=$1 AND a."productId"=$2"#,
+                   WHERE a.tenant_id=$1::uuid AND a."productId"=$2"#,
             )
             .bind(t)
             .bind(id)
@@ -537,7 +537,7 @@ pub async fn put_product_availability(
         Box::pin(async move {
             sqlx::query(
                 r#"DELETE FROM "ProductStoreAssignment"
-                   WHERE tenant_id=$1 AND "productId"=$2"#,
+                   WHERE tenant_id=$1::uuid AND "productId"=$2"#,
             )
             .bind(t)
             .bind(id)
@@ -549,7 +549,7 @@ pub async fn put_product_availability(
                     r#"INSERT INTO "ProductStoreAssignment" (id, tenant_id,
                          "productId", "storeId", enabled,
                          "createdAt", "updatedAt")
-                       VALUES (gen_random_uuid(),$1,$2,$3,true,now(),now())
+                       VALUES (gen_random_uuid(),$1::uuid,$2,$3,true,now(),now())
                        ON CONFLICT DO NOTHING"#,
                 )
                 .bind(t)
@@ -611,7 +611,7 @@ pub async fn ignore_webhook_failure(
             let r = sqlx::query(
                 r#"UPDATE "StoreWebhookFailure" SET status='IGNORED',
                      "resolvedAt"=now()
-                   WHERE tenant_id=$1 AND id=$2 AND status='OPEN'"#,
+                   WHERE tenant_id=$1::uuid AND id=$2 AND status='OPEN'"#,
             )
             .bind(t)
             .bind(failure_id)

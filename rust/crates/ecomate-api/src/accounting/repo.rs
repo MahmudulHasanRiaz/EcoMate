@@ -28,7 +28,7 @@ pub async fn list_entries(
     period_id: Option<&str>,
 ) -> Result<(Vec<Value>, i64), ApiError> {
     let total: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM \"JournalEntry\" WHERE tenant_id = $1 \
+        "SELECT count(*) FROM \"JournalEntry\" WHERE tenant_id = $1::uuid \
          AND ($2::text IS NULL OR \"periodId\"::text = $2)",
     )
     .bind(tenant_id)
@@ -38,7 +38,7 @@ pub async fn list_entries(
     .map_err(db_err)?;
     let rows = sqlx::query(
         "SELECT row_to_json(e) AS j FROM \"JournalEntry\" e \
-         WHERE e.tenant_id = $1 AND ($2::text IS NULL OR e.\"periodId\"::text = $2) \
+         WHERE e.tenant_id = $1::uuid AND ($2::text IS NULL OR e.\"periodId\"::text = $2) \
          ORDER BY e.\"entryDate\" DESC, e.\"createdAt\" DESC LIMIT $3 OFFSET $4",
     )
     .bind(tenant_id)
@@ -65,7 +65,7 @@ pub async fn get_entry(
            FROM \"JournalEntryLine\" l LEFT JOIN \"Account\" a \
              ON a.id = l.\"accountId\" AND a.tenant_id = l.tenant_id \
            WHERE l.\"entryId\" = e.id AND l.tenant_id = e.tenant_id), '[]'::jsonb)) AS j \
-         FROM \"JournalEntry\" e WHERE e.tenant_id = $1 AND e.id::text = $2 LIMIT 1",
+         FROM \"JournalEntry\" e WHERE e.tenant_id = $1::uuid AND e.id::text = $2 LIMIT 1",
     )
     .bind(tenant_id)
     .bind(id)
@@ -100,7 +100,7 @@ pub async fn get_period(
          extract(day FROM \"startDate\")::int AS sd, \
          extract(year FROM \"endDate\")::int AS ey, extract(month FROM \"endDate\")::int AS em, \
          extract(day FROM \"endDate\")::int AS ed \
-         FROM \"FinancialPeriod\" WHERE tenant_id = $1 AND id::text = $2 LIMIT 1",
+         FROM \"FinancialPeriod\" WHERE tenant_id = $1::uuid AND id::text = $2 LIMIT 1",
     )
     .bind(tenant_id)
     .bind(period_id)
@@ -131,7 +131,7 @@ pub async fn get_account_flags(
 ) -> Result<Option<(String, String, bool)>, ApiError> {
     let row = sqlx::query(
         "SELECT name, code, \"isGroup\" FROM \"Account\" \
-         WHERE tenant_id = $1 AND id::text = $2 LIMIT 1",
+         WHERE tenant_id = $1::uuid AND id::text = $2 LIMIT 1",
     )
     .bind(tenant_id)
     .bind(account_id)
@@ -165,7 +165,7 @@ pub async fn insert_entry(
     );
     let seq: i64 = sqlx::query_scalar(
         "INSERT INTO \"OrderCounter\" (tenant_id, date, family, seq) \
-         VALUES ($1, $2, 'JE', 1) \
+         VALUES ($1::uuid, $2, 'JE', 1) \
          ON CONFLICT (tenant_id, date, family) \
          DO UPDATE SET seq = \"OrderCounter\".seq + 1 RETURNING seq",
     )
@@ -199,7 +199,7 @@ pub async fn insert_entry(
         sqlx::query(
             "INSERT INTO \"JournalEntryLine\" (tenant_id, id, \"entryId\", \
              \"accountId\", debit, credit, description, \"createdAt\", \"updatedAt\") \
-             VALUES ($1, gen_random_uuid(), $2, $3::uuid, $4::numeric, $5::numeric, \
+             VALUES ($1::uuid, gen_random_uuid(), $2, $3::uuid, $4::numeric, $5::numeric, \
              $6, now(), now())",
         )
         .bind(tenant_id)
@@ -224,12 +224,13 @@ pub async fn delete_entry(
     tenant_id: Uuid,
     id: &str,
 ) -> Result<bool, ApiError> {
-    let res = sqlx::query("DELETE FROM \"JournalEntry\" WHERE tenant_id = $1 AND id::text = $2")
-        .bind(tenant_id)
-        .bind(id)
-        .execute(&mut *conn)
-        .await
-        .map_err(db_err)?;
+    let res =
+        sqlx::query("DELETE FROM \"JournalEntry\" WHERE tenant_id = $1::uuid AND id::text = $2")
+            .bind(tenant_id)
+            .bind(id)
+            .execute(&mut *conn)
+            .await
+            .map_err(db_err)?;
     Ok(res.rows_affected() > 0)
 }
 
@@ -250,10 +251,10 @@ pub async fn report_rows(
         "SELECT row_to_json(a) AS acct, a.type::text AS atype, \
          COALESCE(SUM(l.debit),0)::text AS td, COALESCE(SUM(l.credit),0)::text AS tc \
          FROM \"Account\" a \
-         LEFT JOIN \"JournalEntryLine\" l ON l.\"accountId\" = a.id AND l.tenant_id = $1 \
-         LEFT JOIN \"JournalEntry\" e ON e.id = l.\"entryId\" AND e.tenant_id = $1 \
+         LEFT JOIN \"JournalEntryLine\" l ON l.\"accountId\" = a.id AND l.tenant_id = $1::uuid \
+         LEFT JOIN \"JournalEntry\" e ON e.id = l.\"entryId\" AND e.tenant_id = $1::uuid \
            AND ($2::text IS NULL OR e.\"periodId\"::text = $2) \
-         WHERE a.tenant_id = $1 {type_filter} \
+         WHERE a.tenant_id = $1::uuid {type_filter} \
          GROUP BY a.id ORDER BY a.code"
     );
     let rows = sqlx::query(AssertSqlSafe(sql.as_str()))
@@ -289,7 +290,7 @@ pub async fn account_ledger(
 ) -> Result<Option<(Value, Vec<Value>, Decimal, Decimal)>, ApiError> {
     let acct = sqlx::query(
         "SELECT row_to_json(a) AS j FROM \"Account\" a \
-         WHERE a.tenant_id = $1 AND a.id::text = $2 LIMIT 1",
+         WHERE a.tenant_id = $1::uuid AND a.id::text = $2 LIMIT 1",
     )
     .bind(tenant_id)
     .bind(account_id)
@@ -300,8 +301,8 @@ pub async fn account_ledger(
     let rows = sqlx::query(
         "SELECT row_to_json(l) AS j, l.debit::text AS d, l.credit::text AS c \
          FROM \"JournalEntryLine\" l JOIN \"JournalEntry\" e \
-           ON e.id = l.\"entryId\" AND e.tenant_id = $1 \
-         WHERE l.tenant_id = $1 AND l.\"accountId\"::text = $2 \
+           ON e.id = l.\"entryId\" AND e.tenant_id = $1::uuid \
+         WHERE l.tenant_id = $1::uuid AND l.\"accountId\"::text = $2 \
            AND ($3::text IS NULL OR e.\"periodId\"::text = $3) \
          ORDER BY e.\"entryDate\", l.\"createdAt\"",
     )
@@ -327,24 +328,6 @@ pub async fn account_ledger(
     Ok(Some((acct.get("j"), entries, td, tc)))
 }
 
-/// Generic tenant-scoped row_to_json list (accounts/periods/payslips).
-pub async fn list_rows(
-    conn: &mut PgConnection,
-    tenant_id: Uuid,
-    table: &'static str,
-    order_by: &'static str,
-) -> Result<Vec<Value>, ApiError> {
-    let sql = format!(
-        "SELECT row_to_json(t) AS j FROM \"{table}\" t WHERE t.tenant_id = $1 ORDER BY {order_by}"
-    );
-    let rows = sqlx::query(AssertSqlSafe(sql.as_str()))
-        .bind(tenant_id)
-        .fetch_all(&mut *conn)
-        .await
-        .map_err(db_err)?;
-    Ok(rows.iter().map(|r| r.get::<Value, _>("j")).collect())
-}
-
 /// Generic single row by id.
 pub async fn get_row(
     conn: &mut PgConnection,
@@ -354,7 +337,7 @@ pub async fn get_row(
 ) -> Result<Option<Value>, ApiError> {
     let sql = format!(
         "SELECT row_to_json(t) AS j FROM \"{table}\" t \
-         WHERE t.tenant_id = $1 AND t.id::text = $2 LIMIT 1"
+         WHERE t.tenant_id = $1::uuid AND t.id::text = $2 LIMIT 1"
     );
     let row = sqlx::query(AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)

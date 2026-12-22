@@ -29,7 +29,7 @@ pub async fn update_conversation(
              "staffReadThroughAt" = CASE WHEN $6 THEN {NOW}
                                          ELSE "staffReadThroughAt" END,
              "updatedAt" = {NOW}
-           WHERE tenant_id = $1 AND id = $2"#
+           WHERE tenant_id = $1::uuid AND id = $2"#
     );
     let res = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
@@ -66,7 +66,7 @@ pub async fn bulk_update(
              "staffReadThroughAt" = CASE WHEN $3 = 'markRead' THEN {NOW}
                                          ELSE "staffReadThroughAt" END,
              "updatedAt" = {NOW}
-           WHERE tenant_id = $1 AND id = ANY($2::text[])"#
+           WHERE tenant_id = $1::uuid AND id = ANY($2::text[])"#
     );
     let res = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
@@ -92,7 +92,7 @@ pub async fn resolve_quote(
 ) -> RepoResult<Option<(String, String, String)>> {
     let row: Option<(String, String, Option<String>)> = sqlx::query_as(
         r#"SELECT body, direction, "senderUserId" FROM "InboxMessage"
-           WHERE tenant_id = $1 AND "conversationId" = $2 AND id = $3"#,
+           WHERE tenant_id = $1::uuid AND "conversationId" = $2 AND id = $3"#,
     )
     .bind(tenant_id)
     .bind(conversation_id)
@@ -147,7 +147,7 @@ pub async fn insert_message(
               "senderUserId", "replyToMessageId", "quotedBody",
               "quotedDirection", "quotedSenderLabel", status, attempts,
               metadata, "mediaStatus", "createdAt", "updatedAt")
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 0,
+           VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 0,
                    $12::jsonb, 'ACTIVE', {NOW}, {NOW})
            RETURNING id"#
     );
@@ -178,7 +178,7 @@ pub async fn insert_message(
              "unreadCount" = CASE WHEN $4 = 'INBOUND'
                THEN "unreadCount" + 1 ELSE "unreadCount" END,
              "updatedAt" = {NOW}
-           WHERE tenant_id = $1 AND id = $2"#
+           WHERE tenant_id = $1::uuid AND id = $2"#
     );
     sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
@@ -204,7 +204,7 @@ pub async fn record_reaction(
     if emoji.is_empty() {
         sqlx::query(
             r#"DELETE FROM "InboxMessageReaction"
-               WHERE tenant_id = $1 AND "messageId" = $2 AND "actorKey" = $3"#,
+               WHERE tenant_id = $1::uuid AND "messageId" = $2 AND "actorKey" = $3"#,
         )
         .bind(tenant_id)
         .bind(message_id)
@@ -219,7 +219,7 @@ pub async fn record_reaction(
         r#"INSERT INTO "InboxMessageReaction"
              (tenant_id, id, "messageId", emoji, "actorType", "actorKey",
               "actorUserId", "createdAt", "updatedAt")
-           VALUES ($1, $2, $3, $4, 'STAFF', $5, $5, {NOW}, {NOW})
+           VALUES ($1::uuid, $2, $3, $4, 'STAFF', $5, $5, {NOW}, {NOW})
            ON CONFLICT (tenant_id, "messageId", "actorKey")
            DO UPDATE SET emoji = $4, "updatedAt" = {NOW}"#
     );
@@ -251,7 +251,7 @@ pub async fn mutate_message(
              "editedAt" = CASE WHEN $5 = 'edit' THEN {NOW} ELSE "editedAt" END,
              "deletedAt" = CASE WHEN $5 = 'delete' THEN {NOW} ELSE "deletedAt" END,
              "updatedAt" = {NOW}
-           WHERE tenant_id = $1 AND "conversationId" = $2 AND id = $3"#
+           WHERE tenant_id = $1::uuid AND "conversationId" = $2 AND id = $3"#
     );
     sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
@@ -266,11 +266,11 @@ pub async fn mutate_message(
     let sql = format!(
         r#"UPDATE "InboxConversation" c SET "lastMessagePreview" = $3,
              "updatedAt" = {NOW}
-           WHERE c.tenant_id = $1 AND c.id = $2
+           WHERE c.tenant_id = $1::uuid AND c.id = $2
              AND NOT EXISTS (SELECT 1 FROM "InboxMessage" m
-               WHERE m.tenant_id = $1 AND m."conversationId" = $2
+               WHERE m.tenant_id = $1::uuid AND m."conversationId" = $2
                  AND (m."createdAt", m.id) > (SELECT "createdAt", id
-                   FROM "InboxMessage" WHERE tenant_id = $1 AND id = $4))"#
+                   FROM "InboxMessage" WHERE tenant_id = $1::uuid AND id = $4))"#
     );
     sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
@@ -298,7 +298,7 @@ pub async fn set_media_status(
              metadata = jsonb_set(metadata, '{{attachment,status}}',
                                   to_jsonb($4::text)),
              "updatedAt" = {NOW}
-           WHERE tenant_id = $1 AND "conversationId" = $2 AND id = $3"#
+           WHERE tenant_id = $1::uuid AND "conversationId" = $2 AND id = $3"#
     );
     sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
@@ -345,7 +345,7 @@ pub async fn add_conversation_tag(
     let sql = format!(
         r#"INSERT INTO "InboxConversationTag"
              (tenant_id, "conversationId", "tagId", "createdAt")
-           VALUES ($1, $2, $3, {NOW})
+           VALUES ($1::uuid, $2, $3, {NOW})
            ON CONFLICT ("conversationId", "tagId") DO NOTHING"#
     );
     sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
@@ -367,7 +367,7 @@ pub async fn remove_conversation_tag(
 ) -> RepoResult<u64> {
     let res = sqlx::query(
         r#"DELETE FROM "InboxConversationTag"
-           WHERE tenant_id = $1 AND "conversationId" = $2 AND "tagId" = $3"#,
+           WHERE tenant_id = $1::uuid AND "conversationId" = $2 AND "tagId" = $3"#,
     )
     .bind(tenant_id)
     .bind(conversation_id)
@@ -392,7 +392,7 @@ pub async fn audit(
         r#"INSERT INTO "InboxAuditLog"
              (tenant_id, id, action, channel, "entityId", "actorUserId",
               metadata, "createdAt")
-           VALUES ($1, $2, $3, $4, $5, $6, NULL, {NOW})"#
+           VALUES ($1::uuid, $2, $3, $4, $5, $6, NULL, {NOW})"#
     );
     sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
@@ -417,7 +417,7 @@ pub async fn mark_customer_read(
     let sql = format!(
         r#"UPDATE "InboxConversation" SET
              "customerReadThroughAt" = {NOW}, "updatedAt" = {NOW}
-           WHERE tenant_id = $1 AND id = $2"#
+           WHERE tenant_id = $1::uuid AND id = $2"#
     );
     let res = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)

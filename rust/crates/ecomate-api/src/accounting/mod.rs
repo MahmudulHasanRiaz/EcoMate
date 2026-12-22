@@ -20,7 +20,10 @@
 
 mod dto;
 mod handlers;
+mod handlers_more;
 mod repo;
+mod repo_more;
+mod repo_payroll;
 
 use axum::Router;
 use axum::routing::{get, patch, post};
@@ -61,45 +64,51 @@ pub fn router(state: AccountingState) -> Router {
         )
         .route(
             "/api/accounts",
-            get(handlers::list_accounts).post(handlers::not_ported),
+            get(handlers_more::list_accounts).post(handlers_more::create_account),
         )
-        .route("/api/accounts/tree", get(handlers::not_ported))
+        .route("/api/accounts/tree", get(handlers_more::account_tree))
         .route(
             "/api/accounts/{id}",
-            get(handlers::not_ported)
-                .put(handlers::not_ported)
-                .delete(handlers::not_ported),
+            get(handlers_more::get_account)
+                .put(handlers_more::update_account)
+                .delete(handlers_more::delete_account),
         )
         .route(
             "/api/financial-periods",
-            get(handlers::list_periods).post(handlers::not_ported),
+            get(handlers_more::list_periods).post(handlers_more::create_period),
         )
-        .route("/api/financial-periods/{id}", get(handlers::not_ported))
+        .route(
+            "/api/financial-periods/{id}",
+            get(handlers_more::get_period),
+        )
         .route(
             "/api/financial-periods/{id}/close",
-            patch(handlers::not_ported),
+            patch(handlers_more::close_period),
         )
         .route(
             "/api/financial-periods/{id}/open",
-            patch(handlers::not_ported),
+            patch(handlers_more::open_period),
         )
-        .route("/api/opening-balances", post(handlers::not_ported))
+        .route(
+            "/api/opening-balances",
+            post(handlers_more::set_opening_balance),
+        )
         .route(
             "/api/opening-balances/{period_id}",
-            get(handlers::not_ported),
+            get(handlers_more::get_opening_balances),
         )
         .route("/api/payroll/salary-structure", post(handlers::not_ported))
         .route(
             "/api/payroll/salary-structure/history/{employee_id}",
-            get(handlers::not_ported),
+            get(handlers_more::salary_structure_history),
         )
         .route(
             "/api/payroll/salary-structure/{employee_id}",
-            get(handlers::not_ported),
+            get(handlers_more::get_salary_structure),
         )
         .route(
             "/api/payroll/summary/{employee_id}",
-            get(handlers::not_ported),
+            get(handlers_more::payroll_summary),
         )
         .route("/api/payroll/payslips/generate", post(handlers::not_ported))
         .route("/api/payroll/payslips", get(handlers::list_payslips))
@@ -114,7 +123,7 @@ pub fn router(state: AccountingState) -> Router {
         )
         .route(
             "/api/payroll/payslips/{id}/payments",
-            get(handlers::not_ported).post(handlers::not_ported),
+            get(handlers_more::payslip_payments).post(handlers::not_ported),
         )
         .route(
             "/api/payroll/payslips/{id}/payments/{payment_id}/void",

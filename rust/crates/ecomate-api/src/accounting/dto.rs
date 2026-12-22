@@ -133,3 +133,75 @@ pub struct PayslipStatusBody {
     /// Target status text.
     pub status: String,
 }
+
+/// Page query (accounts/periods list envelope).
+#[derive(Debug, Deserialize)]
+pub struct PageQuery {
+    /// Page.
+    pub page: Option<i64>,
+    /// Per page.
+    #[serde(rename = "perPage")]
+    pub per_page: Option<i64>,
+}
+
+/// GET /api/accounts query.
+#[derive(Debug, Deserialize)]
+pub struct AccountsQuery {
+    /// Account type filter.
+    #[serde(rename = "type")]
+    pub account_type: Option<String>,
+    /// Page.
+    pub page: Option<i64>,
+    /// Per page.
+    #[serde(rename = "perPage")]
+    pub per_page: Option<i64>,
+}
+
+/// POST/PUT /api/accounts body (Create/UpdateAccountDto).
+/// parentId/description keep raw Value so absent vs explicit
+/// null stays distinguishable (Node undefined-strip semantics).
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountBody {
+    /// Account code.
+    pub code: Option<String>,
+    /// Account name.
+    pub name: Option<String>,
+    /// Account type enum text.
+    #[serde(rename = "type")]
+    pub account_type: Option<String>,
+    /// Parent account id (absent/null/string).
+    pub parent_id: Option<Value>,
+    /// Description (absent/null/string).
+    pub description: Option<Value>,
+    /// Active flag.
+    pub is_active: Option<bool>,
+    /// Group flag.
+    pub is_group: Option<bool>,
+}
+
+/// POST /api/financial-periods body.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeriodBody {
+    /// Period name.
+    pub name: String,
+    /// Start date ISO.
+    pub start_date: String,
+    /// End date ISO.
+    pub end_date: String,
+}
+
+/// POST /api/opening-balances body (money number|string exact).
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpeningBalanceBody {
+    /// Account id.
+    pub account_id: String,
+    /// Period id.
+    pub period_id: String,
+    /// Debit.
+    pub debit: Value,
+    /// Credit.
+    pub credit: Value,
+}

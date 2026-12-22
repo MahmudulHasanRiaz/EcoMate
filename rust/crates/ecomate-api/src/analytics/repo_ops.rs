@@ -120,8 +120,8 @@ pub async fn pending_refunds(
     let rows = sqlx::query(AssertSqlSafe(format!(
         "SELECT {}, o.\"displayId\" AS \"ord__displayId\" \
          FROM \"Refund\" r JOIN \"Order\" o \
-         ON o.id = r.\"orderId\" AND o.tenant_id = $1 \
-         WHERE r.tenant_id = $1 AND r.status = 'pending' \
+         ON o.id = r.\"orderId\" AND o.tenant_id = $1::uuid \
+         WHERE r.tenant_id = $1::uuid AND r.status = 'pending' \
          ORDER BY r.\"createdAt\" DESC, r.id DESC LIMIT 10",
         select_cols("r", REFUND_COLS)
     )))
@@ -151,8 +151,8 @@ pub async fn pending_payments(
     let rows = sqlx::query(AssertSqlSafe(format!(
         "SELECT {}, o.\"displayId\" AS \"ord__displayId\" \
          FROM \"Payment\" pay JOIN \"Order\" o \
-         ON o.id = pay.\"orderId\" AND o.tenant_id = $1 \
-         WHERE pay.tenant_id = $1 AND pay.status::text = 'PENDING' \
+         ON o.id = pay.\"orderId\" AND o.tenant_id = $1::uuid \
+         WHERE pay.tenant_id = $1::uuid AND pay.status::text = 'PENDING' \
          ORDER BY pay.\"createdAt\" DESC, pay.id DESC LIMIT 10",
         select_cols("pay", PAYMENT_COLS)
     )))
@@ -194,7 +194,7 @@ async fn kpi_pieces(
     let (s, e) = (ts(start), ts(end));
     let new_orders = sqlx::query(AssertSqlSafe(format!(
         "SELECT COUNT(*)::text AS count FROM \"Order\" o \
-         WHERE o.tenant_id = $1 AND o.\"trashedAt\" IS NULL \
+         WHERE o.tenant_id = $1::uuid AND o.\"trashedAt\" IS NULL \
          AND o.kind::text = 'SALE' {}",
         super::repo::range("o", "createdAt", 2)
     )))
@@ -205,22 +205,22 @@ async fn kpi_pieces(
     .await?;
     let pp = sqlx::query(
         "SELECT COUNT(*)::text AS count FROM \"Payment\" pay \
-         WHERE pay.tenant_id = $1 AND pay.status::text = 'PENDING'",
+         WHERE pay.tenant_id = $1::uuid AND pay.status::text = 'PENDING'",
     )
     .bind(tenant_id)
     .fetch_one(&mut *conn)
     .await?;
     let pr = sqlx::query(
         "SELECT COUNT(*)::text AS count FROM \"Refund\" r \
-         WHERE r.tenant_id = $1 AND r.status = 'pending'",
+         WHERE r.tenant_id = $1::uuid AND r.status = 'pending'",
     )
     .bind(tenant_id)
     .fetch_one(&mut *conn)
     .await?;
     let revenue = sqlx::query(AssertSqlSafe(format!(
         "SELECT SUM(pay.amount)::text AS amount FROM \"Payment\" pay \
-         JOIN \"Order\" o ON o.id = pay.\"orderId\" AND o.tenant_id = $1 \
-         WHERE pay.tenant_id = $1 AND pay.status::text = 'PAID' \
+         JOIN \"Order\" o ON o.id = pay.\"orderId\" AND o.tenant_id = $1::uuid \
+         WHERE pay.tenant_id = $1::uuid AND pay.status::text = 'PAID' \
          AND o.\"trashedAt\" IS NULL AND o.kind::text = 'SALE' {}",
         super::repo::range("pay", "createdAt", 2)
     )))
@@ -269,21 +269,21 @@ pub async fn operational_kpis(
          FROM \"Order\" o \
          CROSS JOIN LATERAL jsonb_array_elements(COALESCE(o.timeline::jsonb, '[]'::jsonb)) e \
          CROSS JOIN period p \
-         WHERE o.tenant_id = $1 AND o.\"trashedAt\" IS NULL \
+         WHERE o.tenant_id = $1::uuid AND o.\"trashedAt\" IS NULL \
          AND o.kind::text = 'SALE' AND e ? 'timestamp' \
          AND e->>'timestamp' ~ '^\\d{4}-\\d{2}-\\d{2}' \
          AND (e->>'timestamp')::timestamptz BETWEEN p.range_start AND p.range_end \
          UNION ALL \
          SELECT d.\"orderId\", 'Shipping' FROM \"Dispatch\" d \
-         JOIN \"Order\" o ON o.id = d.\"orderId\" AND o.tenant_id = $1 \
+         JOIN \"Order\" o ON o.id = d.\"orderId\" AND o.tenant_id = $1::uuid \
          AND o.\"trashedAt\" IS NULL CROSS JOIN period p \
-         WHERE d.tenant_id = $1 AND o.kind::text = 'SALE' \
+         WHERE d.tenant_id = $1::uuid AND o.kind::text = 'SALE' \
          AND (d.\"pickedUpAt\" AT TIME ZONE 'UTC') BETWEEN p.range_start AND p.range_end \
          UNION ALL \
          SELECT d.\"orderId\", 'Delivered' FROM \"Dispatch\" d \
-         JOIN \"Order\" o ON o.id = d.\"orderId\" AND o.tenant_id = $1 \
+         JOIN \"Order\" o ON o.id = d.\"orderId\" AND o.tenant_id = $1::uuid \
          AND o.\"trashedAt\" IS NULL CROSS JOIN period p \
-         WHERE d.tenant_id = $1 AND o.kind::text = 'SALE' \
+         WHERE d.tenant_id = $1::uuid AND o.kind::text = 'SALE' \
          AND (d.\"deliveredAt\" AT TIME ZONE 'UTC') BETWEEN p.range_start AND p.range_end) \
          SELECT status, COUNT(DISTINCT order_id)::int AS orders \
          FROM events WHERE status IS NOT NULL GROUP BY status",
@@ -295,7 +295,7 @@ pub async fn operational_kpis(
     .await?;
     let statuses = sqlx::query(
         "SELECT s.name, s.color, s.\"sortOrder\" FROM \"OrderStatus\" s \
-         WHERE s.tenant_id = $1 ORDER BY s.\"sortOrder\" ASC, s.id ASC",
+         WHERE s.tenant_id = $1::uuid ORDER BY s.\"sortOrder\" ASC, s.id ASC",
     )
     .bind(tenant_id)
     .fetch_all(&mut *conn)
@@ -347,14 +347,14 @@ pub async fn pipeline_kpis(
     let pieces = kpi_pieces(conn, tenant_id, start, end).await?;
     let statuses = sqlx::query(
         "SELECT s.id, s.name, s.color, s.\"sortOrder\" FROM \"OrderStatus\" s \
-         WHERE s.tenant_id = $1 ORDER BY s.\"sortOrder\" ASC, s.id ASC",
+         WHERE s.tenant_id = $1::uuid ORDER BY s.\"sortOrder\" ASC, s.id ASC",
     )
     .bind(tenant_id)
     .fetch_all(&mut *conn)
     .await?;
     let groups = sqlx::query(AssertSqlSafe(format!(
         "SELECT o.\"statusId\", COUNT(*)::int AS \"_count\" FROM \"Order\" o \
-         WHERE o.tenant_id = $1 AND o.\"trashedAt\" IS NULL \
+         WHERE o.tenant_id = $1::uuid AND o.\"trashedAt\" IS NULL \
          AND o.kind::text = 'SALE' {} GROUP BY o.\"statusId\"",
         super::repo::range("o", "createdAt", 2)
     )))
@@ -405,10 +405,10 @@ pub async fn activity_log(
          (o.\"updatedAt\" AT TIME ZONE 'UTC') AS \"updatedAt\", \
          s.name AS \"statusName\", c.name AS \"customerName\" \
          FROM \"Order\" o JOIN \"OrderStatus\" s \
-         ON s.id = o.\"statusId\" AND s.tenant_id = $1 \
+         ON s.id = o.\"statusId\" AND s.tenant_id = $1::uuid \
          LEFT JOIN \"CustomerProfile\" c \
-         ON c.id = o.\"customerId\" AND c.tenant_id = $1 \
-         WHERE o.tenant_id = $1 AND o.\"trashedAt\" IS NULL \
+         ON c.id = o.\"customerId\" AND c.tenant_id = $1::uuid \
+         WHERE o.tenant_id = $1::uuid AND o.\"trashedAt\" IS NULL \
          ORDER BY o.\"updatedAt\" DESC, o.id DESC LIMIT 20",
     )
     .bind(tenant_id)

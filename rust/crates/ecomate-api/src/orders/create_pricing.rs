@@ -40,7 +40,7 @@ pub(super) async fn resolve_shipping(
     let mut derived = Decimal::ZERO;
     if mode == "options" {
         let has: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM \"ShippingOption\" so WHERE so.tenant_id = $1 AND so.\"isActive\" = true",
+            "SELECT count(*) FROM \"ShippingOption\" so WHERE so.tenant_id = $1::uuid AND so.\"isActive\" = true",
         )
         .bind(tid)
         .fetch_one(&mut *conn)
@@ -51,7 +51,7 @@ pub(super) async fn resolve_shipping(
                 Some(id) => Some(id.clone()),
                 None => {
                     let row = sqlx::query(
-                        "SELECT so.id FROM \"ShippingOption\" so WHERE so.tenant_id = $1 \
+                        "SELECT so.id FROM \"ShippingOption\" so WHERE so.tenant_id = $1::uuid \
                          AND so.\"isActive\" = true ORDER BY so.amount DESC LIMIT 1",
                     )
                     .bind(tid)
@@ -66,7 +66,7 @@ pub(super) async fn resolve_shipping(
             };
             let row = sqlx::query(
                 "SELECT so.amount::text AS amount, so.\"isActive\" FROM \"ShippingOption\" so \
-                 WHERE so.tenant_id = $1 AND so.id = $2 LIMIT 1",
+                 WHERE so.tenant_id = $1::uuid AND so.id = $2 LIMIT 1",
             )
             .bind(tid)
             .bind(&option_id)
@@ -88,7 +88,7 @@ pub(super) async fn resolve_shipping(
             .unwrap_or(Decimal::ZERO);
         let zone_rows = sqlx::query(
             "SELECT z.type, z.amount::text AS amount, z.districts \
-             FROM \"ShippingZoneGroup\" z WHERE z.tenant_id = $1 AND z.\"isActive\" = true",
+             FROM \"ShippingZoneGroup\" z WHERE z.tenant_id = $1::uuid AND z.\"isActive\" = true",
         )
         .bind(tid)
         .fetch_all(&mut *conn)

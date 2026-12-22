@@ -78,7 +78,7 @@ pub async fn list_order_statuses(
 ) -> RepoResult<Vec<Value>> {
     sqlx::query_scalar(
         r#"SELECT row_to_json(s) FROM "OrderStatus" s
-           WHERE s.tenant_id = $1
+           WHERE s.tenant_id = $1::uuid
            ORDER BY s."sortOrder" ASC NULLS LAST, s."createdAt" ASC"#,
     )
     .bind(tenant_id)
@@ -108,7 +108,7 @@ pub async fn update_order_status_config(
         if !ids.is_empty() {
             let found: i64 = sqlx::query_scalar(
                 r#"SELECT count(*) FROM "OrderStatus"
-                   WHERE tenant_id = $1 AND id = ANY($2::text[])"#,
+                   WHERE tenant_id = $1::uuid AND id = ANY($2::text[])"#,
             )
             .bind(tenant_id)
             .bind(&ids)
@@ -129,7 +129,7 @@ pub async fn update_order_status_config(
              "sortOrder" = COALESCE($5, "sortOrder"),
              "nextStatuses" = COALESCE($6::jsonb, "nextStatuses"),
              "updatedAt" = {NOW}
-           WHERE tenant_id = $1 AND id = $2
+           WHERE tenant_id = $1::uuid AND id = $2
            RETURNING row_to_json("OrderStatus")"#
     );
     sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
@@ -165,13 +165,14 @@ const LOCK_FROM: &str = r#"FROM "OrderEditLock" l
     ON u.tenant_id = l.tenant_id AND u.id = l."userId""#;
 
 pub async fn order_exists(conn: &mut PgConnection, tenant_id: &str, id: &str) -> RepoResult<bool> {
-    let row: Option<i32> =
-        sqlx::query_scalar(r#"SELECT 1 FROM "Order" WHERE tenant_id = $1 AND id = $2 LIMIT 1"#)
-            .bind(tenant_id)
-            .bind(id)
-            .fetch_optional(conn)
-            .await
-            .map_err(db_err)?;
+    let row: Option<i32> = sqlx::query_scalar(
+        r#"SELECT 1 FROM "Order" WHERE tenant_id = $1::uuid AND id = $2 LIMIT 1"#,
+    )
+    .bind(tenant_id)
+    .bind(id)
+    .fetch_optional(conn)
+    .await
+    .map_err(db_err)?;
     Ok(row.is_some())
 }
 
@@ -181,7 +182,7 @@ pub async fn find_lock(
     order_id: &str,
 ) -> RepoResult<Option<Value>> {
     let sql = format!(
-        "SELECT {} {} WHERE l.tenant_id = $1 AND l.\"orderId\" = $2 LIMIT 1",
+        "SELECT {} {} WHERE l.tenant_id = $1::uuid AND l.\"orderId\" = $2 LIMIT 1",
         lock_json(),
         LOCK_FROM
     );
@@ -239,7 +240,7 @@ pub async fn release_lock(
 ) -> RepoResult<bool> {
     let done = sqlx::query(
         r#"DELETE FROM "OrderEditLock"
-           WHERE tenant_id = $1 AND "orderId" = $2 AND "userId" = $3"#,
+           WHERE tenant_id = $1::uuid AND "orderId" = $2 AND "userId" = $3"#,
     )
     .bind(tenant_id)
     .bind(order_id)
@@ -262,7 +263,7 @@ pub async fn append_timeline(
         r#"UPDATE "Order" SET
              timeline = COALESCE(timeline, '[]'::jsonb) || $3::jsonb,
              "updatedAt" = {NOW}
-           WHERE tenant_id = $1 AND id = $2
+           WHERE tenant_id = $1::uuid AND id = $2
            RETURNING id"#
     );
     let updated: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
@@ -284,7 +285,7 @@ pub async fn order_by_id(
     id: &str,
 ) -> RepoResult<Option<Value>> {
     let sql = format!(
-        "SELECT {} {} WHERE o.tenant_id = $1 AND o.id = $2 LIMIT 1",
+        "SELECT {} {} WHERE o.tenant_id = $1::uuid AND o.id = $2 LIMIT 1",
         order_json(),
         ORDER_FROM
     );
@@ -307,7 +308,7 @@ pub async fn order_guard(
            FROM "Order" o
            LEFT JOIN "OrderStatus" s
              ON s.tenant_id = o.tenant_id AND s.id = o."statusId"
-           WHERE o.tenant_id = $1 AND o.id = $2 LIMIT 1"#,
+           WHERE o.tenant_id = $1::uuid AND o.id = $2 LIMIT 1"#,
     )
     .bind(tenant_id)
     .bind(id)
@@ -323,7 +324,7 @@ pub async fn order_customer_id(
 ) -> RepoResult<Option<Option<String>>> {
     sqlx::query_scalar(
         r#"SELECT o."customerId" FROM "Order" o
-           WHERE o.tenant_id = $1 AND o.id = $2 LIMIT 1"#,
+           WHERE o.tenant_id = $1::uuid AND o.id = $2 LIMIT 1"#,
     )
     .bind(tenant_id)
     .bind(id)
@@ -344,7 +345,7 @@ pub async fn set_trashed(
              "trashedAt" = CASE WHEN $3 THEN {NOW} ELSE NULL END,
              timeline = COALESCE(timeline, '[]'::jsonb) || $4::jsonb,
              "updatedAt" = {NOW}
-           WHERE tenant_id = $1 AND id = $2"#
+           WHERE tenant_id = $1::uuid AND id = $2"#
     );
     sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
@@ -372,10 +373,10 @@ pub async fn release_reservations(
              "updatedAt" = {NOW}
            FROM (SELECT "productId", sum(quantity)::int AS qty
                  FROM "OrderItem"
-                 WHERE tenant_id = $1 AND "orderId" = $2
+                 WHERE tenant_id = $1::uuid AND "orderId" = $2
                    AND "productId" IS NOT NULL
                  GROUP BY "productId") r
-           WHERE p.tenant_id = $1 AND p.id = r."productId""#
+           WHERE p.tenant_id = $1::uuid AND p.id = r."productId""#
     );
     let _ = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
@@ -393,7 +394,7 @@ pub async fn rotate_view_token(
 ) -> RepoResult<Option<Value>> {
     let sql = format!(
         r#"UPDATE "Order" SET "viewToken" = $3, "updatedAt" = {NOW}
-           WHERE tenant_id = $1 AND id = $2
+           WHERE tenant_id = $1::uuid AND id = $2
            RETURNING jsonb_build_object('id', id, 'viewToken', "viewToken")"#
     );
     sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
@@ -414,7 +415,7 @@ pub async fn backfill_batch(
 ) -> RepoResult<Vec<String>> {
     sqlx::query_scalar(
         r#"SELECT id FROM "Order"
-           WHERE tenant_id = $1 AND "viewToken" IS NULL
+           WHERE tenant_id = $1::uuid AND "viewToken" IS NULL
              AND ($2::text IS NULL OR id > $2)
            ORDER BY id ASC LIMIT $3"#,
     )
@@ -434,7 +435,7 @@ pub async fn set_view_token(
 ) -> RepoResult<bool> {
     let done = sqlx::query(
         r#"UPDATE "Order" SET "viewToken" = $3
-           WHERE tenant_id = $1 AND id = $2 AND "viewToken" IS NULL"#,
+           WHERE tenant_id = $1::uuid AND id = $2 AND "viewToken" IS NULL"#,
     )
     .bind(tenant_id)
     .bind(order_id)
@@ -453,7 +454,7 @@ pub async fn bulk_orders(
     ids: &[String],
 ) -> RepoResult<Vec<Value>> {
     let sql = format!(
-        "SELECT {} {} WHERE o.tenant_id = $1 AND o.id = ANY($2::text[])",
+        "SELECT {} {} WHERE o.tenant_id = $1::uuid AND o.id = ANY($2::text[])",
         order_json(),
         ORDER_FROM
     );
@@ -473,7 +474,7 @@ pub async fn bulk_assign(
 ) -> RepoResult<(Vec<String>, i64)> {
     let found: Vec<String> = sqlx::query_scalar(
         r#"SELECT id FROM "Order"
-           WHERE tenant_id = $1 AND id = ANY($2::text[])"#,
+           WHERE tenant_id = $1::uuid AND id = ANY($2::text[])"#,
     )
     .bind(tenant_id)
     .bind(ids)
@@ -484,7 +485,7 @@ pub async fn bulk_assign(
         r#"UPDATE "Order" SET "assignedToId" = $3,
              "assignedAt" = CASE WHEN $3::text IS NULL THEN NULL ELSE {NOW} END,
              "updatedAt" = {NOW}
-           WHERE tenant_id = $1 AND id = ANY($2::text[])"#
+           WHERE tenant_id = $1::uuid AND id = ANY($2::text[])"#
     );
     let done = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
@@ -503,7 +504,7 @@ pub async fn status_by_id(
 ) -> RepoResult<Option<(String, String)>> {
     sqlx::query_as(
         r#"SELECT id, name FROM "OrderStatus"
-           WHERE tenant_id = $1 AND id = $2 LIMIT 1"#,
+           WHERE tenant_id = $1::uuid AND id = $2 LIMIT 1"#,
     )
     .bind(tenant_id)
     .bind(status_id)
@@ -519,7 +520,7 @@ pub async fn status_by_name(
 ) -> RepoResult<Option<(String, String)>> {
     sqlx::query_as(
         r#"SELECT id, name FROM "OrderStatus"
-           WHERE tenant_id = $1 AND name = $2 LIMIT 1"#,
+           WHERE tenant_id = $1::uuid AND name = $2 LIMIT 1"#,
     )
     .bind(tenant_id)
     .bind(name)
@@ -538,7 +539,7 @@ pub async fn orders_status_names(
         r#"SELECT o.id, s.name FROM "Order" o
            LEFT JOIN "OrderStatus" s
              ON s.tenant_id = o.tenant_id AND s.id = o."statusId"
-           WHERE o.tenant_id = $1 AND o.id = ANY($2::text[])"#,
+           WHERE o.tenant_id = $1::uuid AND o.id = ANY($2::text[])"#,
     )
     .bind(tenant_id)
     .bind(ids)
@@ -558,7 +559,7 @@ pub async fn apply_status_bulk(
         r#"UPDATE "Order" SET "statusId" = $3,
              timeline = COALESCE(timeline, '[]'::jsonb) || $4::jsonb,
              "updatedAt" = {NOW}
-           WHERE tenant_id = $1 AND id = ANY($2::text[])"#
+           WHERE tenant_id = $1::uuid AND id = ANY($2::text[])"#
     );
     let done = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
@@ -583,7 +584,7 @@ pub async fn my_orders(
         r#"SELECT count(*) FROM "Order" o
            LEFT JOIN "OrderStatus" s
              ON s.tenant_id = o.tenant_id AND s.id = o."statusId"
-           WHERE o.tenant_id = $1 AND o."customerId" = $2
+           WHERE o.tenant_id = $1::uuid AND o."customerId" = $2
              AND o."trashedAt" IS NULL AND o.kind = 'SALE'
              AND ($3::text IS NULL OR lower(s.name) = lower($3))"#,
     )
@@ -594,7 +595,7 @@ pub async fn my_orders(
     .await
     .map_err(db_err)?;
     let sql = format!(
-        r#"SELECT {} {} WHERE o.tenant_id = $1 AND o."customerId" = $2
+        r#"SELECT {} {} WHERE o.tenant_id = $1::uuid AND o."customerId" = $2
              AND o."trashedAt" IS NULL AND o.kind = 'SALE'
              AND ($3::text IS NULL OR lower(s.name) = lower($3))
            ORDER BY o."createdAt" DESC LIMIT $4 OFFSET $5"#,
@@ -620,7 +621,7 @@ pub async fn my_order_by_id(
     id: &str,
 ) -> RepoResult<Option<Value>> {
     let sql = format!(
-        r#"SELECT {} {} WHERE o.tenant_id = $1 AND o."customerId" = $2
+        r#"SELECT {} {} WHERE o.tenant_id = $1::uuid AND o."customerId" = $2
              AND o.id = $3 AND o."trashedAt" IS NULL LIMIT 1"#,
         order_json(),
         ORDER_FROM
@@ -640,7 +641,7 @@ pub async fn public_by_phone(
     phone: &str,
 ) -> RepoResult<Vec<Value>> {
     let sql = format!(
-        r#"SELECT {} {} WHERE o.tenant_id = $1
+        r#"SELECT {} {} WHERE o.tenant_id = $1::uuid
              AND (o."customerPhone" = $2 OR o."guestPhone" = $2)
              AND o."trashedAt" IS NULL
            ORDER BY o."createdAt" DESC LIMIT 10"#,
@@ -661,7 +662,7 @@ pub async fn public_by_display_id(
     display_id: &str,
 ) -> RepoResult<Option<Value>> {
     let sql = format!(
-        r#"SELECT {} {} WHERE o.tenant_id = $1 AND o."displayId" = $2
+        r#"SELECT {} {} WHERE o.tenant_id = $1::uuid AND o."displayId" = $2
              AND o."trashedAt" IS NULL LIMIT 1"#,
         order_json(),
         ORDER_FROM
@@ -680,7 +681,7 @@ pub async fn public_by_view_token(
     token: &str,
 ) -> RepoResult<Option<Value>> {
     let sql = format!(
-        r#"SELECT {} {} WHERE o.tenant_id = $1 AND o."viewToken" = $2
+        r#"SELECT {} {} WHERE o.tenant_id = $1::uuid AND o."viewToken" = $2
              AND o."trashedAt" IS NULL LIMIT 1"#,
         order_json(),
         ORDER_FROM
@@ -716,7 +717,7 @@ pub async fn remaining_fulfillment(
                WHERE d.tenant_id = o.tenant_id AND d."orderId" = o.id),
                '[]'::jsonb)
            ) FROM "Order" o
-           WHERE o.tenant_id = $1 AND o.id = $2 LIMIT 1"#
+           WHERE o.tenant_id = $1::uuid AND o.id = $2 LIMIT 1"#
     );
     sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
@@ -748,7 +749,7 @@ pub async fn others_info(
            ) FROM "Order" o
            LEFT JOIN "CustomerProfile" cp
              ON cp.tenant_id = o.tenant_id AND cp.id = o."customerId"
-           WHERE o.tenant_id = $1 AND o.id = $2 LIMIT 1"#
+           WHERE o.tenant_id = $1::uuid AND o.id = $2 LIMIT 1"#
     );
     sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
@@ -768,7 +769,7 @@ pub async fn outstanding_balance(
 ) -> RepoResult<String> {
     let paid: String = sqlx::query_scalar(
         r#"SELECT COALESCE(SUM(amount), 0)::text FROM "Payment"
-           WHERE tenant_id = $1 AND "orderId" = $2 AND status = 'PAID'"#,
+           WHERE tenant_id = $1::uuid AND "orderId" = $2 AND status = 'PAID'"#,
     )
     .bind(tenant_id)
     .bind(order_id)
@@ -777,7 +778,7 @@ pub async fn outstanding_balance(
     .map_err(db_err)?;
     let legacy: String = sqlx::query_scalar(
         r#"SELECT COALESCE(SUM(amount), 0)::text FROM "Refund"
-           WHERE tenant_id = $1 AND "orderId" = $2
+           WHERE tenant_id = $1::uuid AND "orderId" = $2
              AND status IN ('approved', 'completed') AND method IS NULL"#,
     )
     .bind(tenant_id)
@@ -817,7 +818,7 @@ pub async fn verify_payment(
                || jsonb_build_object('verified', $3),
              timeline = COALESCE(timeline, '[]'::jsonb) || $4::jsonb,
              "updatedAt" = {NOW}
-           WHERE tenant_id = $1 AND id = $2
+           WHERE tenant_id = $1::uuid AND id = $2
            RETURNING id"#
     );
     let updated: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
@@ -844,7 +845,7 @@ pub async fn submit_payment_proof(
         r#"UPDATE "Order" SET
              "paymentProof" = COALESCE("paymentProof", '{{}}'::jsonb) || $3::jsonb,
              "updatedAt" = {NOW}
-           WHERE tenant_id = $1 AND id = $2
+           WHERE tenant_id = $1::uuid AND id = $2
            RETURNING id"#
     );
     let updated: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))

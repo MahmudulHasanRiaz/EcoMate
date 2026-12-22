@@ -67,3 +67,82 @@ at SQL-leg landing (named gap).
 4. Health domains block, auth-me profile shape, search/metrics
    aggregates not ported.
 5. Per-handler role verification for default-pattern modules.
+
+## Wave 9 lane C — content/console/media/leads SQL legs
+
+Node evidence: main 69d487c. Content sources read directly
+(blog/case-studies/client-reviews/landing-content controllers,
+services, drizzle reads/writes, DTOs, constants) EXCEPT
+landing-content.service.ts + public-landing-content.controller.ts.
+Console-inbox/media/leads/ad-dispatch sources: GitHub MCP
+returned HTTP 429 mid-fetch (hard stop honoured, no retry via
+another route) — those legs below use only pre-existing local
+evidence (route table, dto rules, repo port specs).
+
+Implemented (real handlers + SQL, parity-ticked 0):
+- Content 39/40: blog posts/categories/tags admin CRUD +
+  public list/categories/by-slug (visibility = live +
+  effectively published, scheduled on-read, auto slug -2/-3,
+  readTime auto, soft delete frees slug, category tree);
+  case-studies CRUD + public published list/by-slug;
+  client-reviews CRUD + public published list with
+  effectiveFormat; landing-content list/create/update
+  (expectedVersion conflict)/delete/publish (revision
+  snapshot, cachePurged=false honest)/revisions/restore
+  (forward-only version++)/health + public grouped
+  (locale->section shapes, draft serves latest revision) +
+  public legal blocks.
+- Leads claim family 5/19: claim status, claim (conditional
+  UPDATE, 90s TTL), heartbeat, release, force-open.
+  Table "Lead" + response shape provisional (429).
+- Console-inbox connect-intent: channel allowlist 400, then 501.
+
+Honest 501: landing-cache purge 1 (SUPERADMIN gate kept,
+external revalidate leg); console-inbox 26 (system-tenant
+wiring/proxy + live-chat legs, sources 429); media 22
+(PlatformMedia/storage/binary legs, sources 429); leads
+remaining 14 incl. ad-dispatch 3 + public create.
+
+Gaps: no live-DB proof (SQL compile/unit only; column shapes
+from Node drizzle specs, verify at golden); media-field
+resolve/legacy derive approximated (thumbnail fallback);
+landing grouped/health/publish shapes provisional (service
+429); DTO validation messages approximate except slug/key/
+scheduled messages copied; audit purposes approximate;
+console/media/leads per-handler role verification still owed
+(default READ/WRITE pattern kept).
+
+## Wave 11 lane B — media/console-inbox/leads SQL
+
+Node evidence: leads controller + dto/* + lead-contact +
+leads.drizzle.ts + specs read directly (main 69d487c); GitHub
+then returned HTTP 429 (hard stop honoured) — leads.service.ts,
+media/*, console-inbox/*, ad-dispatch/* sources NOT read this
+lane (wave-9 local copies were empty placeholders).
+
+Implemented (parity-ticked 0, no live-DB proof):
+- Leads 16/19 total (11 new): list (buildWhere parity: invalid
+  status ignored, escaped ILIKE, overdue terminal rule, page/
+  limit clamps, expired-claim masking), detail, assignees,
+  CSV export (SUPERADMIN/BILLING, cap 10000, filename shape),
+  status/assign/follow-up/notes/convert triage mutations
+  (TRIAGE roles incl SUPPORT, claim-holder 409 guard, assignee
+  ACTIVE+triage validation, notes trim/clear, convert sets
+  WON + tenant link), claim-request (LeadClaimRequest insert),
+  public create (DTO validation + contact classify + insert;
+  captcha/rate-limit/mail/ad-dispatch legs NOT ported).
+  Claim-status corrected to Node shape (holderName/isHolder/
+  pendingRequests, expired masked); force-open SUPERADMIN-only
+  (was WRITE_ROLES); claim mutations TRIAGE roles.
+- Media 0/22, console-inbox 0/26 implemented this lane:
+  sources 429-blocked; guessing PlatformMedia/storage/binary
+  or system-tenant proxy shapes would fake parity — honest
+  501 kept (connect-intent channel validation pre-existing).
+
+Honest 501: media 22, console-inbox 26, ad-dispatch 3.
+Gaps: leads.service messages/shapes provisional where specs
+don't pin them (list envelope {data,total,page,limit}, CSV
+column set, claim-request response, public-create source
+default + side-effect legs, export audit record shape);
+no SQL run against live Postgres; media/console per-handler
+roles still default pattern.

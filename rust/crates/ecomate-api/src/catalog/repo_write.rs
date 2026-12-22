@@ -88,7 +88,8 @@ pub async fn patch_row(
         .copied()
         .collect();
     if present.is_empty() {
-        let sql = format!("SELECT row_to_json(t) FROM {table} t WHERE t.tenant_id=$1 AND t.id=$2");
+        let sql =
+            format!("SELECT row_to_json(t) FROM {table} t WHERE t.tenant_id=$1::uuid AND t.id=$2");
         return sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(tenant_id)
             .bind(id)
@@ -103,7 +104,7 @@ pub async fn patch_row(
         .collect();
     let sql = format!(
         "UPDATE {table} SET {}, \"updatedAt\" = now() \
-         WHERE tenant_id = $1 AND id = $2 RETURNING row_to_json({})",
+         WHERE tenant_id = $1::uuid AND id = $2 RETURNING row_to_json({})",
         sets.join(", "),
         table.trim_matches('"')
     );
@@ -196,7 +197,7 @@ pub async fn sync_effective_price(
 ) -> Result<Option<Value>, ApiError> {
     let row: Option<(Option<String>, Option<Decimal>, Option<Decimal>)> = sqlx::query_as(
         "SELECT type, \"basePrice\", \"salePrice\" FROM \"Product\" \
-         WHERE tenant_id=$1 AND id=$2",
+         WHERE tenant_id=$1::uuid AND id=$2",
     )
     .bind(tenant_id)
     .bind(id)
@@ -208,7 +209,7 @@ pub async fn sync_effective_price(
     };
     let variants: Vec<(Option<Decimal>, Option<Decimal>)> = sqlx::query_as(
         "SELECT price, \"salePrice\" FROM \"ProductVariant\" \
-         WHERE tenant_id=$1 AND \"productId\"=$2",
+         WHERE tenant_id=$1::uuid AND \"productId\"=$2",
     )
     .bind(tenant_id)
     .bind(id)
@@ -222,7 +223,7 @@ pub async fn sync_effective_price(
     let effective = ecomate_domain::catalog::effective_price(ty.as_deref(), base, sale, &prices);
     sqlx::query(
         "UPDATE \"Product\" SET \"effectivePrice\"=$3, \"updatedAt\"=now() \
-         WHERE tenant_id=$1 AND id=$2",
+         WHERE tenant_id=$1::uuid AND id=$2",
     )
     .bind(tenant_id)
     .bind(id)
@@ -241,7 +242,7 @@ pub async fn slug_taken(
     exclude: Option<Uuid>,
 ) -> Result<bool, ApiError> {
     sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM \"Product\" WHERE tenant_id=$1 AND slug=$2 \
+        "SELECT EXISTS(SELECT 1 FROM \"Product\" WHERE tenant_id=$1::uuid AND slug=$2 \
          AND ($3::uuid IS NULL OR id<>$3))",
     )
     .bind(tenant_id)
@@ -259,7 +260,7 @@ pub async fn delete_products(
     tenant_id: Uuid,
     ids: &[Uuid],
 ) -> Result<i64, ApiError> {
-    let r = sqlx::query("DELETE FROM \"Product\" WHERE tenant_id=$1 AND id = ANY($2)")
+    let r = sqlx::query("DELETE FROM \"Product\" WHERE tenant_id=$1::uuid AND id = ANY($2)")
         .bind(tenant_id)
         .bind(ids)
         .execute(&mut *conn)
@@ -288,7 +289,7 @@ pub async fn variant_of(
 ) -> Result<Option<Value>, ApiError> {
     sqlx::query_scalar(
         "SELECT row_to_json(v) FROM \"ProductVariant\" v \
-         WHERE v.tenant_id=$1 AND v.id=$2 AND v.\"productId\"=$3",
+         WHERE v.tenant_id=$1::uuid AND v.id=$2 AND v.\"productId\"=$3",
     )
     .bind(tenant_id)
     .bind(variant_id)
@@ -308,7 +309,7 @@ pub async fn variant_has_orders(
     sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM \"OrderItem\" oi \
          JOIN \"ProductVariant\" v ON v.id = oi.\"variantId\" \
-         WHERE oi.tenant_id=$1 \
+         WHERE oi.tenant_id=$1::uuid \
            AND ($2::uuid IS NULL OR v.\"productId\"=$2) \
            AND ($3::uuid IS NULL OR oi.\"variantId\"=$3))",
     )
@@ -328,7 +329,7 @@ pub async fn delete_variants(
     variant_id: Option<Uuid>,
 ) -> Result<i64, ApiError> {
     let r = sqlx::query(
-        "DELETE FROM \"ProductVariant\" WHERE tenant_id=$1 AND \"productId\"=$2 \
+        "DELETE FROM \"ProductVariant\" WHERE tenant_id=$1::uuid AND \"productId\"=$2 \
          AND ($3::uuid IS NULL OR id=$3)",
     )
     .bind(tenant_id)
@@ -350,7 +351,7 @@ pub async fn reorder_variants(
     for (i, vid) in ordered.iter().enumerate() {
         sqlx::query(
             "UPDATE \"ProductVariant\" SET \"sortOrder\"=$4, \"updatedAt\"=now() \
-             WHERE tenant_id=$1 AND \"productId\"=$2 AND id=$3",
+             WHERE tenant_id=$1::uuid AND \"productId\"=$2 AND id=$3",
         )
         .bind(tenant_id)
         .bind(product_id)
@@ -372,7 +373,7 @@ pub async fn attribute_values(
 ) -> Result<Vec<(Uuid, Uuid, String)>, ApiError> {
     sqlx::query_as(
         "SELECT id, \"attributeId\", value FROM \"AttributeValue\" \
-         WHERE tenant_id=$1 AND \"attributeId\" = ANY($2) \
+         WHERE tenant_id=$1::uuid AND \"attributeId\" = ANY($2) \
            AND ($3::uuid[] IS NULL OR id = ANY($3)) \
          ORDER BY \"sortOrder\", \"createdAt\"",
     )
@@ -401,7 +402,7 @@ pub async fn insert_variant(
     let id: Uuid = sqlx::query_scalar(
         "INSERT INTO \"ProductVariant\" (id, tenant_id, \"productId\", sku, \"sortOrder\", \
            price, \"salePrice\", \"standardCost\", stock, \"createdAt\", \"updatedAt\") \
-         VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, $8, now(), now()) \
+         VALUES (gen_random_uuid(), $1::uuid, $2, $3, $4, $5, $6, $7, $8, now(), now()) \
          RETURNING id",
     )
     .bind(tenant_id)
@@ -419,7 +420,7 @@ pub async fn insert_variant(
         sqlx::query(
             "INSERT INTO \"ProductVariantAttributeValue\" \
                (id, tenant_id, \"variantId\", \"attributeValueId\") \
-             VALUES (gen_random_uuid(), $1, $2, $3) ON CONFLICT DO NOTHING",
+             VALUES (gen_random_uuid(), $1::uuid, $2, $3) ON CONFLICT DO NOTHING",
         )
         .bind(tenant_id)
         .bind(id)
@@ -439,7 +440,7 @@ pub async fn category_rows(
     menu_only: bool,
 ) -> Result<Vec<Value>, ApiError> {
     sqlx::query_scalar(
-        "SELECT row_to_json(c) FROM \"Category\" c WHERE c.tenant_id=$1 \
+        "SELECT row_to_json(c) FROM \"Category\" c WHERE c.tenant_id=$1::uuid \
            AND (NOT $2 OR (c.\"showInMenu\" = true AND c.\"isActive\" = true)) \
          ORDER BY c.\"menuSortOrder\", c.\"sortOrder\", c.\"createdAt\"",
     )
@@ -460,7 +461,7 @@ pub async fn tag_facets(conn: &mut PgConnection, tenant_id: Uuid) -> Result<Vec<
          JOIN \"ProductTag\" pt ON pt.\"tagId\" = t.id AND pt.tenant_id = t.tenant_id \
          JOIN \"Product\" p ON p.id = pt.\"productId\" AND p.tenant_id = t.tenant_id \
            AND p.\"isActive\" = true AND p.status = 'active' \
-         WHERE t.tenant_id = $1 GROUP BY t.id ORDER BY t.name",
+         WHERE t.tenant_id = $1::uuid GROUP BY t.id ORDER BY t.name",
     )
     .bind(tenant_id)
     .fetch_all(&mut *conn)
@@ -477,13 +478,14 @@ pub async fn merge_tags(
     remove: Uuid,
 ) -> Result<&'static str, ApiError> {
     for (id, label) in [(keep, "keep-not-found"), (remove, "remove-not-found")] {
-        let exists: bool =
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM \"Tag\" WHERE tenant_id=$1 AND id=$2)")
-                .bind(tenant_id)
-                .bind(id)
-                .fetch_one(&mut *conn)
-                .await
-                .map_err(db_err_pub)?;
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM \"Tag\" WHERE tenant_id=$1::uuid AND id=$2)",
+        )
+        .bind(tenant_id)
+        .bind(id)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(db_err_pub)?;
         if !exists {
             return Ok(label);
         }
@@ -491,7 +493,7 @@ pub async fn merge_tags(
     sqlx::query(
         "INSERT INTO \"ProductTag\" (id, tenant_id, \"productId\", \"tagId\") \
          SELECT gen_random_uuid(), tenant_id, \"productId\", $3 FROM \"ProductTag\" \
-         WHERE tenant_id=$1 AND \"tagId\"=$2 ON CONFLICT DO NOTHING",
+         WHERE tenant_id=$1::uuid AND \"tagId\"=$2 ON CONFLICT DO NOTHING",
     )
     .bind(tenant_id)
     .bind(remove)
@@ -499,13 +501,13 @@ pub async fn merge_tags(
     .execute(&mut *conn)
     .await
     .map_err(db_err_pub)?;
-    sqlx::query("DELETE FROM \"ProductTag\" WHERE tenant_id=$1 AND \"tagId\"=$2")
+    sqlx::query("DELETE FROM \"ProductTag\" WHERE tenant_id=$1::uuid AND \"tagId\"=$2")
         .bind(tenant_id)
         .bind(remove)
         .execute(&mut *conn)
         .await
         .map_err(db_err_pub)?;
-    sqlx::query("DELETE FROM \"Tag\" WHERE tenant_id=$1 AND id=$2")
+    sqlx::query("DELETE FROM \"Tag\" WHERE tenant_id=$1::uuid AND id=$2")
         .bind(tenant_id)
         .bind(remove)
         .execute(&mut *conn)
@@ -520,7 +522,7 @@ pub async fn bulk_delete_tags(
     tenant_id: Uuid,
     ids: &[Uuid],
 ) -> Result<i64, ApiError> {
-    let r = sqlx::query("DELETE FROM \"Tag\" WHERE tenant_id=$1 AND id = ANY($2)")
+    let r = sqlx::query("DELETE FROM \"Tag\" WHERE tenant_id=$1::uuid AND id = ANY($2)")
         .bind(tenant_id)
         .bind(ids)
         .execute(&mut *conn)
@@ -536,7 +538,7 @@ pub async fn replace_combo_items(
     combo_id: Uuid,
     items: &[Value],
 ) -> Result<(), ApiError> {
-    sqlx::query("DELETE FROM \"ComboItem\" WHERE tenant_id=$1 AND \"comboId\"=$2")
+    sqlx::query("DELETE FROM \"ComboItem\" WHERE tenant_id=$1::uuid AND \"comboId\"=$2")
         .bind(tenant_id)
         .bind(combo_id)
         .execute(&mut *conn)
@@ -553,7 +555,7 @@ pub async fn replace_combo_items(
         sqlx::query(
             "INSERT INTO \"ComboItem\" (id, tenant_id, \"comboId\", \"productId\", quantity, \
                \"createdAt\", \"updatedAt\") \
-             VALUES (gen_random_uuid(), $1, $2, $3, $4, now(), now())",
+             VALUES (gen_random_uuid(), $1::uuid, $2, $3, $4::uuid, now(), now())",
         )
         .bind(tenant_id)
         .bind(combo_id)
@@ -576,7 +578,7 @@ pub async fn combo_with_items(
         "SELECT row_to_json(c) || jsonb_build_object('items', COALESCE((\
            SELECT jsonb_agg(row_to_json(ci)) FROM \"ComboItem\" ci \
            WHERE ci.\"comboId\" = c.id AND ci.tenant_id = c.tenant_id), '[]'::jsonb)) \
-         FROM \"Combo\" c WHERE c.tenant_id=$1 AND c.id=$2",
+         FROM \"Combo\" c WHERE c.tenant_id=$1::uuid AND c.id=$2",
     )
     .bind(tenant_id)
     .bind(id)

@@ -34,7 +34,7 @@ pub(super) async fn initial_status(
     tid: &str,
 ) -> R<Option<(String, String)>> {
     let row = sqlx::query(
-        "SELECT s.id, s.name FROM \"OrderStatus\" s WHERE s.tenant_id = $1 \
+        "SELECT s.id, s.name FROM \"OrderStatus\" s WHERE s.tenant_id = $1::uuid \
          AND s.\"isInitial\" = true ORDER BY s.\"sortOrder\" ASC, s.id ASC LIMIT 1",
     )
     .bind(tid)
@@ -53,7 +53,7 @@ pub(super) async fn settings(
     let keys: Vec<String> = keys.iter().map(|k| k.to_string()).collect();
     let rows = sqlx::query(
         "SELECT s.key, s.value FROM \"SystemSetting\" s \
-         WHERE s.tenant_id = $1 AND s.key = ANY($2::text[])",
+         WHERE s.tenant_id = $1::uuid AND s.key = ANY($2::text[])",
     )
     .bind(tid)
     .bind(&keys)
@@ -73,7 +73,7 @@ pub(super) async fn guest_payment_catalog(
 ) -> R<(Vec<(String, bool)>, Vec<(String, bool, String)>)> {
     let opts = sqlx::query(
         "SELECT o.type::text AS type, o.enabled FROM \"PaymentOption\" o \
-         WHERE o.tenant_id = $1 ORDER BY o.id ASC",
+         WHERE o.tenant_id = $1::uuid ORDER BY o.id ASC",
     )
     .bind(tid)
     .fetch_all(&mut *conn)
@@ -81,7 +81,7 @@ pub(super) async fn guest_payment_catalog(
     .map_err(internal)?;
     let gws = sqlx::query(
         "SELECT g.code, g.enabled, g.\"paymentOptionType\"::text AS pot \
-         FROM \"PaymentGateway\" g WHERE g.tenant_id = $1 ORDER BY g.id ASC",
+         FROM \"PaymentGateway\" g WHERE g.tenant_id = $1::uuid ORDER BY g.id ASC",
     )
     .bind(tid)
     .fetch_all(&mut *conn)
@@ -100,7 +100,7 @@ pub(super) async fn guest_payment_catalog(
 /// Live order-blocked IP (blockType 'order', not whitelisted/expired).
 pub(super) async fn blocked_ip(conn: &mut PgConnection, tid: &str, ip: &str) -> R<bool> {
     let n: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM \"BlockedIp\" b WHERE b.tenant_id = $1 AND b.ip = $2 \
+        "SELECT count(*) FROM \"BlockedIp\" b WHERE b.tenant_id = $1::uuid AND b.ip = $2 \
          AND b.\"isActive\" = true AND b.whitelisted = false AND b.\"blockType\" = 'order' \
          AND (b.\"expiresAt\" IS NULL OR b.\"expiresAt\" > now())",
     )
@@ -115,7 +115,7 @@ pub(super) async fn blocked_ip(conn: &mut PgConnection, tid: &str, ip: &str) -> 
 /// Live blocked phone (normalized input).
 pub(super) async fn blocked_phone(conn: &mut PgConnection, tid: &str, phone: &str) -> R<bool> {
     let n: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM \"BlockedPhone\" b WHERE b.tenant_id = $1 AND b.phone = $2 \
+        "SELECT count(*) FROM \"BlockedPhone\" b WHERE b.tenant_id = $1::uuid AND b.phone = $2 \
          AND b.\"isActive\" = true AND b.whitelisted = false \
          AND (b.\"expiresAt\" IS NULL OR b.\"expiresAt\" > now())",
     )
@@ -131,7 +131,7 @@ pub(super) async fn blocked_phone(conn: &mut PgConnection, tid: &str, phone: &st
 /// (staff) — membership check remaining, documented.
 pub(super) async fn suspended_phone(conn: &mut PgConnection, tid: &str, phone: &str) -> R<bool> {
     let n: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM \"User\" u WHERE u.tenant_id = $1 \
+        "SELECT count(*) FROM \"User\" u WHERE u.tenant_id = $1::uuid \
          AND u.\"phoneNumber\" = $2 AND u.status::text = 'suspended'",
     )
     .bind(tid)
@@ -171,7 +171,7 @@ pub(super) async fn products(
          p.\"isActive\", p.\"availabilityMode\"::text AS am, p.name, p.type, \
          p.stock, p.\"reservedStock\", p.\"manageStock\", \
          p.customizations::text AS customizations \
-         FROM \"Product\" p WHERE p.tenant_id = $1 AND p.id = ANY($2::text[])",
+         FROM \"Product\" p WHERE p.tenant_id = $1::uuid AND p.id = ANY($2::text[])",
     )
     .bind(tid)
     .bind(ids)
@@ -218,7 +218,7 @@ pub(super) async fn variants(
     let rows = sqlx::query(
         "SELECT v.id, v.price::text AS price, v.\"salePrice\"::text AS sp, \
          v.\"isActive\", v.\"productId\", v.stock, v.\"reservedStock\" \
-         FROM \"ProductVariant\" v WHERE v.tenant_id = $1 AND v.id = ANY($2::text[])",
+         FROM \"ProductVariant\" v WHERE v.tenant_id = $1::uuid AND v.id = ANY($2::text[])",
     )
     .bind(tid)
     .bind(ids)
@@ -271,7 +271,7 @@ pub(super) async fn combos(conn: &mut PgConnection, tid: &str, ids: &[String]) -
     let rows = sqlx::query(
         "SELECT c.id, c.\"basePrice\"::text AS bp, c.\"salePrice\"::text AS sp, \
          c.\"isActive\", c.name FROM \"Combo\" c \
-         WHERE c.tenant_id = $1 AND c.id = ANY($2::text[])",
+         WHERE c.tenant_id = $1::uuid AND c.id = ANY($2::text[])",
     )
     .bind(tid)
     .bind(ids)
@@ -283,8 +283,8 @@ pub(super) async fn combos(conn: &mut PgConnection, tid: &str, ids: &[String]) -
          p.type AS pt, p.\"availabilityMode\"::text AS am, p.name AS pn, \
          p.stock, p.\"reservedStock\", p.\"manageStock\" \
          FROM \"ComboItem\" ci LEFT JOIN \"Product\" p \
-           ON p.id = ci.\"productId\" AND p.tenant_id = $1 \
-         WHERE ci.tenant_id = $1 AND ci.\"comboId\" = ANY($2::text[]) \
+           ON p.id = ci.\"productId\" AND p.tenant_id = $1::uuid \
+         WHERE ci.tenant_id = $1::uuid AND ci.\"comboId\" = ANY($2::text[]) \
          ORDER BY ci.\"createdAt\" ASC, ci.id ASC",
     )
     .bind(tid)
@@ -336,7 +336,7 @@ pub(super) async fn coupon_for_update(
          c.\"usedCount\", c.\"maxUsesPerCustomer\", \
          (c.\"expiresAt\" IS NOT NULL AND now() > c.\"expiresAt\") AS expired, \
          (c.\"startsAt\" IS NOT NULL AND now() < c.\"startsAt\") AS not_started \
-         FROM \"Coupon\" c WHERE c.tenant_id = $1 AND c.code = $2 FOR UPDATE",
+         FROM \"Coupon\" c WHERE c.tenant_id = $1::uuid AND c.code = $2 FOR UPDATE",
     )
     .bind(tid)
     .bind(code)
@@ -349,7 +349,7 @@ pub(super) async fn coupon_for_update(
 pub(super) async fn mint_counter(conn: &mut PgConnection, tid: &str, date: &str) -> R<i64> {
     let seq: i64 = sqlx::query_scalar(
         "INSERT INTO \"OrderCounter\" (tenant_id, date, family, seq) \
-         VALUES ($1, $2, 'ORD', 1) \
+         VALUES ($1::uuid, $2, 'ORD', 1) \
          ON CONFLICT (tenant_id, date, family) \
          DO UPDATE SET seq = \"OrderCounter\".seq + 1 RETURNING seq",
     )

@@ -19,7 +19,7 @@ pub(super) async fn reserve_managed(
 ) -> Result<(), HttpError> {
     let prow = sqlx::query(
         "SELECT p.stock, p.\"reservedStock\" FROM \"Product\" p \
-         WHERE p.tenant_id = $1 AND p.id = $2 FOR UPDATE",
+         WHERE p.tenant_id = $1::uuid AND p.id = $2 FOR UPDATE",
     )
     .bind(tid)
     .bind(product_id)
@@ -30,7 +30,7 @@ pub(super) async fn reserve_managed(
     let (stock, reserved) = if let Some(vid) = variant_id {
         let vrow = sqlx::query(
             "SELECT v.stock, v.\"reservedStock\" FROM \"ProductVariant\" v \
-             WHERE v.tenant_id = $1 AND v.id = $2 FOR UPDATE",
+             WHERE v.tenant_id = $1::uuid AND v.id = $2 FOR UPDATE",
         )
         .bind(tid)
         .bind(vid)
@@ -47,7 +47,7 @@ pub(super) async fn reserve_managed(
     if let Some(vid) = variant_id {
         sqlx::query(
             "UPDATE \"ProductVariant\" v SET \"reservedStock\" = v.\"reservedStock\" + $3, \
-             \"updatedAt\" = clock_timestamp() WHERE v.tenant_id = $1 AND v.id = $2",
+             \"updatedAt\" = clock_timestamp() WHERE v.tenant_id = $1::uuid AND v.id = $2",
         )
         .bind(tid)
         .bind(vid)
@@ -58,7 +58,7 @@ pub(super) async fn reserve_managed(
     } else {
         sqlx::query(
             "UPDATE \"Product\" p SET \"reservedStock\" = p.\"reservedStock\" + $3, \
-             \"updatedAt\" = clock_timestamp() WHERE p.tenant_id = $1 AND p.id = $2",
+             \"updatedAt\" = clock_timestamp() WHERE p.tenant_id = $1::uuid AND p.id = $2",
         )
         .bind(tid)
         .bind(product_id)
@@ -69,7 +69,7 @@ pub(super) async fn reserve_managed(
     }
     sqlx::query(
         "INSERT INTO \"InventoryLog\" (tenant_id, id, \"productId\", \"variantId\", quantity, type, reason, \"performedBy\") \
-         VALUES ($1,$2,$3,$4,$5,'reserve',$6,'system')",
+         VALUES ($1::uuid,$2,$3,$4,$5,'reserve',$6,'system')",
     )
     .bind(tid)
     .bind(Uuid::new_v4().to_string())
@@ -84,7 +84,7 @@ pub(super) async fn reserve_managed(
         "INSERT INTO \"ManagedStockLedger\" (tenant_id, id, \"productId\", \"variantId\", \"comboId\", \
          quantity, direction, type, \"stockBefore\", \"stockAfter\", \"reservedBefore\", \
          \"reservedAfter\", \"referenceType\", \"referenceId\", \"performedById\", note) \
-         VALUES ($1,$2,$3,$4,NULL,$5,'OUT'::\"MovementDirection\",'RESERVE'::\"ManagedStockMovementType\", \
+         VALUES ($1::uuid,$2,$3,$4,NULL,$5,'OUT'::\"MovementDirection\",'RESERVE'::\"ManagedStockMovementType\", \
          $6,$6,$7,$8,'ORDER'::\"ReferenceEntity\",$9,'system',$10)",
     )
     .bind(tid)
@@ -93,8 +93,8 @@ pub(super) async fn reserve_managed(
     .bind(variant_id)
     .bind(qty)
     .bind(stock)
-    .bind(reserved + qty)
     .bind(reserved)
+    .bind(reserved + qty)
     .bind(order_id)
     .bind(format!("Reserved for Order create: {display}"))
     .execute(&mut *conn)

@@ -84,9 +84,9 @@ pub async fn list_connections(
     let rows = with_tenant(&s.db, t, ro(), |conn| Box::pin(async move {
         let sql = r#"SELECT (row_to_json(c) || jsonb_build_object(
             '_count', jsonb_build_object('adAccounts',
-              (SELECT count(*) FROM "AdAccount" a WHERE a.tenant_id=$1 AND a."connectionId"=c.id)))) AS j
+              (SELECT count(*) FROM "AdAccount" a WHERE a.tenant_id=$1::uuid AND a."connectionId"=c.id)))) AS j
             FROM "MarketingConnection" c
-            WHERE c.tenant_id=$1 AND ($2 OR c.status <> 'disconnected')
+            WHERE c.tenant_id=$1::uuid AND ($2 OR c.status <> 'disconnected')
             ORDER BY c."createdAt" DESC"#;
         let rows: Vec<(Value,)> = sqlx::query_as(sql).bind(t).bind(include)
             .fetch_all(&mut *conn).await.map_err(repo::db_err)?;
@@ -138,7 +138,7 @@ pub async fn update_connection(
                 r#"UPDATE "MarketingConnection" SET
             "providerUserId" = COALESCE($3, "providerUserId"),
             "tokenExpiry" = COALESCE($4::timestamptz, "tokenExpiry"), "updatedAt"=now()
-            WHERE tenant_id=$1 AND id=$2"#,
+            WHERE tenant_id=$1::uuid AND id=$2"#,
             )
             .bind(t)
             .bind(id)
@@ -173,7 +173,7 @@ pub async fn disconnect_connection(
                 conn,
                 r#"UPDATE "MarketingConnection" SET status='disconnected',
             "accessTokenEnc"='', "refreshTokenEnc"=NULL, "tokenExpiry"=NULL, "updatedAt"=now()
-            WHERE tenant_id=$1 AND id=$2"#,
+            WHERE tenant_id=$1::uuid AND id=$2"#,
                 t,
                 id,
             )
@@ -184,7 +184,7 @@ pub async fn disconnect_connection(
             repo::exec(
                 conn,
                 r#"UPDATE "AdAccount" SET "isActive"=false, "updatedAt"=now()
-            WHERE tenant_id=$1 AND "connectionId"=$2"#,
+            WHERE tenant_id=$1::uuid AND "connectionId"=$2"#,
                 t,
                 id,
             )
@@ -221,7 +221,7 @@ pub async fn remove_connection(
                 return Err(ApiError::not_found_msg("Connection not found"));
             }
             let (n,): (i64,) = sqlx::query_as(
-                r#"SELECT count(*) FROM "AdAccount" WHERE tenant_id=$1 AND "connectionId"=$2"#,
+                r#"SELECT count(*) FROM "AdAccount" WHERE tenant_id=$1::uuid AND "connectionId"=$2"#,
             )
             .bind(t)
             .bind(id)
@@ -233,7 +233,7 @@ pub async fn remove_connection(
                     conn,
                     r#"UPDATE "MarketingConnection" SET status='disconnected',
                 "accessTokenEnc"='', "refreshTokenEnc"=NULL, "tokenExpiry"=NULL, "updatedAt"=now()
-                WHERE tenant_id=$1 AND id=$2"#,
+                WHERE tenant_id=$1::uuid AND id=$2"#,
                     t,
                     id,
                 )
@@ -241,7 +241,7 @@ pub async fn remove_connection(
                 repo::exec(
                     conn,
                     r#"UPDATE "AdAccount" SET "isActive"=false, "updatedAt"=now()
-                WHERE tenant_id=$1 AND "connectionId"=$2"#,
+                WHERE tenant_id=$1::uuid AND "connectionId"=$2"#,
                     t,
                     id,
                 )
@@ -254,7 +254,7 @@ pub async fn remove_connection(
             }
             repo::exec(
                 conn,
-                r#"DELETE FROM "MarketingConnection" WHERE tenant_id=$1 AND id=$2"#,
+                r#"DELETE FROM "MarketingConnection" WHERE tenant_id=$1::uuid AND id=$2"#,
                 t,
                 id,
             )
@@ -366,8 +366,8 @@ pub async fn funding_summary(
             'receivedAmount', COALESCE(sum(l."receivedAmount"),0),
             'consumedAmount', COALESCE(sum(l."consumedAmount"),0)) AS j
             FROM "MarketingFundingLedger" l
-            LEFT JOIN "AdAccount" a ON a.id=l."adAccountId" AND a.tenant_id=$1
-            WHERE l.tenant_id=$1 GROUP BY l."adAccountId", a.name
+            LEFT JOIN "AdAccount" a ON a.id=l."adAccountId" AND a.tenant_id=$1::uuid
+            WHERE l.tenant_id=$1::uuid GROUP BY l."adAccountId", a.name
             ORDER BY l."adAccountId""#,
             )
             .bind(t)
@@ -389,7 +389,7 @@ pub async fn list_aliases(
     let t = tenant(&ctx)?;
     let v = with_tenant(&s.db, t, ro(), |conn| Box::pin(async move {
         let row: Option<(Value,)> = sqlx::query_as(
-            r#"SELECT value FROM "SystemSetting" WHERE tenant_id=$1 AND key='marketing_campaign_aliases'"#)
+            r#"SELECT value FROM "SystemSetting" WHERE tenant_id=$1::uuid AND key='marketing_campaign_aliases'"#)
             .bind(t).fetch_optional(&mut *conn).await.map_err(repo::db_err)?;
         Ok::<_, ApiError>(row.map(|r| r.0).unwrap_or_else(|| json!([])))
     })).await?;
@@ -414,7 +414,7 @@ pub async fn set_aliases(
         Box::pin(async move {
             sqlx::query(
                 r#"INSERT INTO "SystemSetting" (id, tenant_id, key, value, "createdAt", "updatedAt")
-            VALUES (gen_random_uuid(), $1, 'marketing_campaign_aliases', $2, now(), now())
+            VALUES (gen_random_uuid(), $1::uuid, 'marketing_campaign_aliases', $2, now(), now())
             ON CONFLICT (tenant_id, key) DO UPDATE SET value=$2, "updatedAt"=now()"#,
             )
             .bind(t)

@@ -1,3 +1,569 @@
-//! SQL port spec (platform DB, with_platform + audit sink):
-//! Lead rows + claim lock columns (claimedById/claimedAt/claimExpiresAt, 90s TTL, conditional UPDATE never read-then-write); AdDispatch rows.
-//! No SQL executed yet; shapes mirror Node DTOs at leg landing.
+//! Lead claim-lock SQL legs (wave 9 lane C). Evidence: repo
+//! port spec (claimedById/claimedAt/claimExpiresAt, 90s TTL,
+//! conditional UPDATE) + dto claim rules. Node leads sources
+//! were GitHub-429 rate-limited this lane — table name "Lead"
+//! and response shape provisional, verify at golden pass.
+//! Remaining lead/ad-dispatch legs honest 501 in handlers.
+
+use serde_json::Value;
+use sqlx::PgConnection;
+
+use crate::error::ApiError;
+use crate::rowjson::{date_expr, fetch_json_one, wall_now};
+
+fn claim_obj() -> String {
+    format!(
+        "jsonb_build_object('claimedById', \"claimedById\", \
+         'claimedAt', {}, 'claimExpiresAt', {})",
+        date_expr("\"claimedAt\""),
+        date_expr("\"claimExpiresAt\"")
+    )
+}
+
+fn some(s: &str) -> Option<String> {
+    Some(s.to_string())
+}
+
+/// Node claimStatus shape: expired claim masked to nulls;
+/// pending Notify requests only for the holder.
+pub async fn claim_status(
+    conn: &mut PgConnection,
+    id: &str,
+    actor_id: &str,
+) -> Result<Option<Value>, ApiError> {
+    let sql = format!(
+        "SELECT jsonb_build_object('claimedById', l.\"claimedById\", \
+         'holderName', cb.name, 'claimedAt', {}, 'claimExpiresAt', {}) \
+         FROM \"Lead\" l LEFT JOIN \"PlatformUser\" cb ON cb.id = l.\"claimedById\" \
+         WHERE l.id = $1::uuid LIMIT 1",
+        date_expr("l.\"claimedAt\""),
+        date_expr("l.\"claimExpiresAt\"")
+    );
+    let Some(mut row) = fetch_json_one(conn, &sql, &[some(id)]).await? else {
+        return Ok(None);
+    };
+    let now = format!("{}Z", wall_now());
+    let active = row["claimedById"].is_string()
+        && row["claimExpiresAt"]
+            .as_str()
+            .is_some_and(|e| e > now.as_str());
+    let is_holder = active && row["claimedById"].as_str() == Some(actor_id);
+    let mut pending = Vec::new();
+    if is_holder {
+        let req_sql = format!(
+            "SELECT jsonb_build_object('id', r.id, 'requestedById', r.\"requestedById\", \
+             'requestedByName', COALESCE(u.name, 'Another operator'), 'createdAt', {}) \
+             FROM \"LeadClaimRequest\" r \
+             LEFT JOIN \"PlatformUser\" u ON u.id = r.\"requestedById\" \
+             WHERE r.\"leadId\" = $1::uuid AND r.\"holderId\" = $2::uuid \
+             AND r.\"acknowledgedAt\" IS NULL ORDER BY r.\"createdAt\" ASC, r.id ASC",
+            date_expr("r.\"createdAt\"")
+        );
+        pending = fetch_json(conn, &req_sql, &[some(id), some(actor_id)]).await?;
+    }
+    if !active {
+        row["claimedById"] = Value::Null;
+        row["holderName"] = Value::Null;
+        row["claimedAt"] = Value::Null;
+        row["claimExpiresAt"] = Value::Null;
+    }
+    row["isHolder"] = Value::Bool(is_holder);
+    row["pendingRequests"] = Value::Array(pending);
+    Ok(Some(row))
+}
+
+/// Conditional claim: unclaimed, expired, or already caller.
+pub async fn claim(
+    conn: &mut PgConnection,
+    id: &str,
+    caller: &str,
+) -> Result<Option<Value>, ApiError> {
+    let now = wall_now();
+    let sql = format!(
+        "UPDATE \"Lead\" SET \"claimedById\" = $3, \"claimedAt\" = $2::timestamp, \
+         \"claimExpiresAt\" = $2::timestamp + interval '90 seconds' \
+         WHERE id = $1::uuid AND (\"claimedById\" IS NULL \
+         OR \"claimExpiresAt\" <= $2::timestamp OR \"claimedById\" = $3) \
+         RETURNING {}",
+        claim_obj()
+    );
+    fetch_json_one(conn, &sql, &[some(id), some(&now), some(caller)]).await
+}
+
+/// Heartbeat: extend own live claim by 90s.
+pub async fn heartbeat(
+    conn: &mut PgConnection,
+    id: &str,
+    caller: &str,
+) -> Result<Option<Value>, ApiError> {
+    let now = wall_now();
+    let sql = format!(
+        "UPDATE \"Lead\" SET \"claimExpiresAt\" = $2::timestamp + interval '90 seconds' \
+         WHERE id = $1::uuid AND \"claimedById\" = $3 RETURNING {}",
+        claim_obj()
+    );
+    fetch_json_one(conn, &sql, &[some(id), some(&now), some(caller)]).await
+}
+
+/// Release own claim.
+pub async fn release(
+    conn: &mut PgConnection,
+    id: &str,
+    caller: &str,
+) -> Result<Option<Value>, ApiError> {
+    let sql = format!(
+        "UPDATE \"Lead\" SET \"claimedById\" = NULL, \"claimedAt\" = NULL, \
+         \"claimExpiresAt\" = NULL WHERE id = $1::uuid AND \"claimedById\" = $2 \
+         RETURNING {}",
+        claim_obj()
+    );
+    fetch_json_one(conn, &sql, &[some(id), some(caller)]).await
+}
+
+/// Force-open: clear any claim.
+pub async fn force_open(conn: &mut PgConnection, id: &str) -> Result<Option<Value>, ApiError> {
+    let sql = format!(
+        "UPDATE \"Lead\" SET \"claimedById\" = NULL, \"claimedAt\" = NULL, \
+         \"claimExpiresAt\" = NULL WHERE id = $1::uuid RETURNING {}",
+        claim_obj()
+    );
+    fetch_json_one(conn, &sql, &[some(id)]).await
+}
+
+// ---- Wave 11: reads + triage mutations + public create ----
+// Evidence: Node leads.controller.ts + dto/* + leads.drizzle.ts
+// (read path) + assignment/controller specs, main 69d487c.
+// leads.service.ts itself was GitHub-429 this lane; mutation
+// messages/shapes from specs where pinned, else provisional.
+
+use serde_json::json;
+
+use super::dto::{LEAD_STATUSES, like_pattern};
+use crate::rowjson::{Kind, cols_json, fetch_count, fetch_json, new_id, obj_json};
+
+const LEAD_COLS: &[(&str, Kind)] = &[
+    ("id", Kind::V),
+    ("name", Kind::V),
+    ("contact", Kind::V),
+    ("contactType", Kind::V),
+    ("message", Kind::V),
+    ("monthlyOrders", Kind::V),
+    ("source", Kind::V),
+    ("status", Kind::V),
+    ("consentGiven", Kind::V),
+    ("consentText", Kind::V),
+    ("utmSource", Kind::V),
+    ("utmCampaign", Kind::V),
+    ("assignedToId", Kind::V),
+    ("claimedById", Kind::V),
+    ("claimedAt", Kind::D),
+    ("claimExpiresAt", Kind::D),
+    ("followUpAt", Kind::D),
+    ("internalNotes", Kind::V),
+    ("convertedTenantId", Kind::V),
+    ("ip", Kind::V),
+    ("userAgent", Kind::V),
+    ("fbp", Kind::V),
+    ("fbc", Kind::V),
+    ("eventId", Kind::V),
+    ("ttclid", Kind::V),
+    ("tiktokEventId", Kind::V),
+    ("createdAt", Kind::D),
+    ("updatedAt", Kind::D),
+];
+
+fn detail_obj() -> String {
+    format!(
+        "jsonb_build_object({}, 'convertedTenant', {}, 'assignedTo', {}, 'claimedBy', {})",
+        cols_json("l.", LEAD_COLS),
+        crate::rowjson::joined_json(
+            "t.",
+            &[("id", Kind::V), ("name", Kind::V), ("slug", Kind::V)]
+        ),
+        crate::rowjson::joined_json(
+            "u.",
+            &[("id", Kind::V), ("name", Kind::V), ("email", Kind::V)]
+        ),
+        crate::rowjson::joined_json("cb.", &[("id", Kind::V), ("name", Kind::V)]),
+    )
+}
+
+const DETAIL_JOINS: &str = "LEFT JOIN \"Tenant\" t ON t.id = l.\"convertedTenantId\" \
+    LEFT JOIN \"PlatformUser\" u ON u.id = l.\"assignedToId\" \
+    LEFT JOIN \"PlatformUser\" cb ON cb.id = l.\"claimedById\"";
+
+/// presentLead masking: an expired claim reads as unclaimed.
+fn mask_expired_claim(row: &mut Value) {
+    let now = format!("{}Z", wall_now());
+    let expired = row["claimExpiresAt"]
+        .as_str()
+        .is_none_or(|exp| exp <= now.as_str());
+    if expired {
+        row["claimedById"] = Value::Null;
+        row["claimedAt"] = Value::Null;
+        row["claimExpiresAt"] = Value::Null;
+        if row.get("claimedBy").is_some() {
+            row["claimedBy"] = Value::Null;
+        }
+    }
+}
+
+/// buildWhere parity: invalid status ignored; search trimmed
+/// ILIKE name/contact/message escaped; overdue = followUpAt<now
+/// AND status NOT IN terminal unless a valid status was given.
+fn build_where(
+    status: Option<&str>,
+    search: Option<&str>,
+    overdue: Option<&str>,
+) -> (String, Vec<Option<String>>) {
+    let mut binds: Vec<Option<String>> = Vec::new();
+    let mut where_: Vec<String> = Vec::new();
+    let valid_status = status.filter(|s| LEAD_STATUSES.contains(s));
+    if let Some(s) = valid_status {
+        binds.push(some(s));
+        where_.push(format!("l.status = ${}::\"LeadStatus\"", binds.len()));
+    }
+    if let Some(term) = search.map(str::trim).filter(|t| !t.is_empty()) {
+        binds.push(some(&like_pattern(term)));
+        let n = binds.len();
+        where_.push(format!(
+            "(l.name ILIKE ${n} ESCAPE '\\' OR l.contact ILIKE ${n} ESCAPE '\\' \
+             OR l.message ILIKE ${n} ESCAPE '\\')"
+        ));
+    }
+    if overdue == Some("true") {
+        binds.push(some(&wall_now()));
+        where_.push(format!("l.\"followUpAt\" < ${}::timestamp", binds.len()));
+        if valid_status.is_none() {
+            let mut parts = Vec::new();
+            for s in ["WON", "CLOSED", "LOST"] {
+                binds.push(some(s));
+                parts.push(format!("${}::\"LeadStatus\"", binds.len()));
+            }
+            where_.push(format!("l.status NOT IN ({})", parts.join(", ")));
+        }
+    }
+    let sql = if where_.is_empty() {
+        String::new()
+    } else {
+        format!("WHERE {} ", where_.join(" AND "))
+    };
+    (sql, binds)
+}
+
+pub async fn list(
+    conn: &mut PgConnection,
+    page: i64,
+    limit: i64,
+    status: Option<&str>,
+    search: Option<&str>,
+    overdue: Option<&str>,
+) -> Result<Value, ApiError> {
+    let (where_sql, mut binds) = build_where(status, search, overdue);
+    let count_sql = format!("SELECT count(*)::text FROM \"Lead\" l {where_sql}");
+    let total = fetch_count(conn, count_sql.trim_end(), &binds).await?;
+    binds.push(some(&limit.to_string()));
+    binds.push(some(&((page - 1) * limit).to_string()));
+    let sql = format!(
+        "SELECT {} FROM \"Lead\" l {DETAIL_JOINS} {where_sql}\
+         ORDER BY l.\"createdAt\" DESC, l.id DESC LIMIT ${}::bigint OFFSET ${}::bigint",
+        detail_obj(),
+        binds.len() - 1,
+        binds.len()
+    );
+    let mut rows = fetch_json(conn, &sql, &binds).await?;
+    for row in &mut rows {
+        mask_expired_claim(row);
+    }
+    Ok(json!({"data": rows, "total": total, "page": page, "limit": limit}))
+}
+
+pub async fn detail(conn: &mut PgConnection, id: &str) -> Result<Option<Value>, ApiError> {
+    let sql = format!(
+        "SELECT {} FROM \"Lead\" l {DETAIL_JOINS} WHERE l.id = $1::uuid LIMIT 1",
+        detail_obj()
+    );
+    let mut row = fetch_json_one(conn, &sql, &[some(id)]).await?;
+    if let Some(r) = &mut row {
+        mask_expired_claim(r);
+    }
+    Ok(row)
+}
+
+pub async fn assignees(conn: &mut PgConnection) -> Result<Value, ApiError> {
+    let sql = format!(
+        "SELECT jsonb_agg(x ORDER BY x->>'name', x->>'id') FROM (\
+         SELECT {} AS x FROM \"PlatformUser\" \
+         WHERE status = 'ACTIVE' AND role IN \
+         ($1::\"PlatformUserRole\", $2::\"PlatformUserRole\", $3::\"PlatformUserRole\")) s",
+        obj_json(
+            "",
+            &[
+                ("id", Kind::V),
+                ("name", Kind::V),
+                ("email", Kind::V),
+                ("role", Kind::V)
+            ]
+        )
+    );
+    let rows = fetch_json(
+        conn,
+        &format!("SELECT {sql}"),
+        &[some("SUPERADMIN"), some("BILLING"), some("SUPPORT")],
+    )
+    .await?;
+    Ok(rows
+        .into_iter()
+        .next()
+        .filter(|v| !v.is_null())
+        .unwrap_or_else(|| json!([])))
+}
+
+/// Export rows (no joins), cap+1 truncated probe (Node cap 10000
+/// provisional — service 429; drizzle spec pins cap 10000 usage).
+pub async fn export_rows(
+    conn: &mut PgConnection,
+    status: Option<&str>,
+    search: Option<&str>,
+    overdue: Option<&str>,
+) -> Result<Vec<Value>, ApiError> {
+    let (where_sql, mut binds) = build_where(status, search, overdue);
+    binds.push(some("10001"));
+    let sql = format!(
+        "SELECT {} FROM \"Lead\" l {where_sql}\
+         ORDER BY l.\"createdAt\" DESC, l.id DESC LIMIT ${}::bigint",
+        obj_json("l.", LEAD_COLS),
+        binds.len()
+    );
+    fetch_json(conn, &sql, &binds).await
+}
+
+/// Claim guard for triage mutations: active claim by another
+/// operator = 409 (controller contract). Returns lead existence.
+pub async fn assert_mutable(
+    conn: &mut PgConnection,
+    id: &str,
+    caller: &str,
+) -> Result<bool, ApiError> {
+    let sql = "SELECT jsonb_build_object('claimedById', \"claimedById\", \
+        'claimExpiresAt', \"claimExpiresAt\"::text) FROM \"Lead\" WHERE id = $1::uuid";
+    let Some(row) = fetch_json_one(conn, sql, &[some(id)]).await? else {
+        return Ok(false);
+    };
+    let holder = row["claimedById"].as_str();
+    let expires = row["claimExpiresAt"].as_str().unwrap_or("");
+    let active = holder.is_some() && expires > wall_now().as_str();
+    if active && holder != Some(caller) {
+        return Err(ApiError(ecomate_core::error::HttpError::conflict(
+            "Lead is claimed by another operator",
+        )));
+    }
+    Ok(true)
+}
+
+async fn update_detail(
+    conn: &mut PgConnection,
+    id: &str,
+    set_sql: &str,
+    binds: &[Option<String>],
+) -> Result<Option<Value>, ApiError> {
+    let sql = format!(
+        "UPDATE \"Lead\" SET {set_sql}, \"updatedAt\" = ${}::timestamp WHERE id = $1::uuid",
+        binds.len() + 2
+    );
+    let mut all: Vec<Option<String>> = vec![some(id)];
+    all.extend(binds.iter().cloned());
+    all.push(some(&wall_now()));
+    let mut q = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
+    for b in &all {
+        q = q.bind(b.as_deref());
+    }
+    let done = q
+        .execute(&mut *conn)
+        .await
+        .map_err(crate::rowjson::db_err)?;
+    if done.rows_affected() == 0 {
+        return Ok(None);
+    }
+    detail(conn, id).await
+}
+
+pub async fn update_status(
+    conn: &mut PgConnection,
+    id: &str,
+    status: &str,
+) -> Result<Option<Value>, ApiError> {
+    update_detail(conn, id, "status = $2::\"LeadStatus\"", &[some(status)]).await
+}
+
+pub async fn assign(
+    conn: &mut PgConnection,
+    id: &str,
+    assigned_to: Option<&str>,
+) -> Result<Option<Value>, ApiError> {
+    update_detail(
+        conn,
+        id,
+        "\"assignedToId\" = $2::uuid",
+        &[assigned_to.map(str::to_string)],
+    )
+    .await
+}
+
+/// Assignee validity: ACTIVE + triage role (spec-pinned).
+pub async fn operator_state(
+    conn: &mut PgConnection,
+    id: &str,
+) -> Result<Option<(String, String)>, ApiError> {
+    let sql = "SELECT jsonb_build_object('status', status, 'role', role) \
+               FROM \"PlatformUser\" WHERE id = $1::uuid";
+    Ok(fetch_json_one(conn, sql, &[some(id)]).await?.map(|v| {
+        (
+            v["status"].as_str().unwrap_or_default().to_string(),
+            v["role"].as_str().unwrap_or_default().to_string(),
+        )
+    }))
+}
+
+pub async fn update_follow_up(
+    conn: &mut PgConnection,
+    id: &str,
+    follow_up_at: Option<&str>,
+) -> Result<Option<Value>, ApiError> {
+    update_detail(
+        conn,
+        id,
+        "\"followUpAt\" = $2::timestamp",
+        &[follow_up_at.map(str::to_string)],
+    )
+    .await
+}
+
+pub async fn update_notes(
+    conn: &mut PgConnection,
+    id: &str,
+    notes: Option<&str>,
+) -> Result<Option<Value>, ApiError> {
+    update_detail(
+        conn,
+        id,
+        "\"internalNotes\" = $2",
+        &[notes.map(str::to_string)],
+    )
+    .await
+}
+
+/// Convert: link tenant + status WON (tenant must exist).
+pub async fn convert(
+    conn: &mut PgConnection,
+    id: &str,
+    tenant_id: &str,
+) -> Result<Option<Value>, ApiError> {
+    let tenant = fetch_json_one(
+        conn,
+        "SELECT jsonb_build_object('id', id) FROM \"Tenant\" WHERE id = $1::uuid",
+        &[some(tenant_id)],
+    )
+    .await?;
+    if tenant.is_none() {
+        return Err(ApiError(ecomate_core::error::HttpError::not_found(
+            "Tenant not found",
+        )));
+    }
+    update_detail(
+        conn,
+        id,
+        "\"convertedTenantId\" = $2::uuid, status = 'WON'::\"LeadStatus\"",
+        &[some(tenant_id)],
+    )
+    .await
+}
+
+/// Notify holder (claim-request): insert LeadClaimRequest when a
+/// live claim is held by someone else. Shape provisional.
+pub async fn request_claim(
+    conn: &mut PgConnection,
+    id: &str,
+    caller: &str,
+) -> Result<Option<Value>, ApiError> {
+    let sql = "SELECT jsonb_build_object('claimedById', \"claimedById\", \
+        'claimExpiresAt', \"claimExpiresAt\"::text) FROM \"Lead\" WHERE id = $1::uuid";
+    let Some(row) = fetch_json_one(conn, sql, &[some(id)]).await? else {
+        return Ok(None);
+    };
+    let holder = row["claimedById"].as_str().map(str::to_string);
+    let expires = row["claimExpiresAt"].as_str().unwrap_or("");
+    if holder.as_deref() == Some(caller) || expires <= wall_now().as_str() {
+        return Err(ApiError(ecomate_core::error::HttpError::conflict(
+            "Lead is not claimed by another operator",
+        )));
+    }
+    let Some(holder) = holder else {
+        return Err(ApiError(ecomate_core::error::HttpError::conflict(
+            "Lead is not claimed by another operator",
+        )));
+    };
+    let req_id = new_id();
+    let insert = "INSERT INTO \"LeadClaimRequest\" \
+        (id, \"leadId\", \"holderId\", \"requestedById\", \"createdAt\") \
+        VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::timestamp)";
+    let mut q = sqlx::query(sqlx::AssertSqlSafe(insert));
+    for b in [req_id.as_str(), id, holder.as_str(), caller] {
+        q = q.bind(b);
+    }
+    q.bind(wall_now())
+        .execute(conn)
+        .await
+        .map_err(crate::rowjson::db_err)?;
+    Ok(Some(
+        json!({"id": req_id, "leadId": id, "holderId": holder}),
+    ))
+}
+
+/// Public create insert. Captcha/rate-limit/mail/ad-dispatch
+/// legs are NOT ported (service 429) — named gap in coverage.
+#[allow(clippy::too_many_arguments)]
+pub async fn create_public(
+    conn: &mut PgConnection,
+    fields: &[(String, Option<String>)],
+    contact_type: &str,
+    consent_given: bool,
+    ip: Option<&str>,
+    user_agent: Option<&str>,
+) -> Result<Value, ApiError> {
+    let id = new_id();
+    let now = wall_now();
+    let get = |name: &str| {
+        fields
+            .iter()
+            .find(|(k, _)| k == name)
+            .and_then(|(_, v)| v.clone())
+    };
+    let sql = "INSERT INTO \"Lead\" (id, name, contact, \"contactType\", message, \
+        \"monthlyOrders\", \"consentGiven\", \"consentText\", \"utmSource\", \"utmCampaign\", \
+        ip, \"userAgent\", fbp, fbc, \"eventId\", ttclid, \"tiktokEventId\", \
+        \"createdAt\", \"updatedAt\") VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, \
+        $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::timestamp, $18::timestamp)";
+    let mut q = sqlx::query(sqlx::AssertSqlSafe(sql));
+    q = q
+        .bind(&id)
+        .bind(get("name"))
+        .bind(get("contact"))
+        .bind(contact_type)
+        .bind(get("message"))
+        .bind(get("monthlyOrders"))
+        .bind(consent_given)
+        .bind(get("consentText"))
+        .bind(get("utmSource"))
+        .bind(get("utmCampaign"))
+        .bind(ip)
+        .bind(user_agent)
+        .bind(get("fbp"))
+        .bind(get("fbc"))
+        .bind(get("eventId"))
+        .bind(get("ttclid"))
+        .bind(get("tiktokEventId"))
+        .bind(&now);
+    q.execute(conn).await.map_err(crate::rowjson::db_err)?;
+    Ok(json!({"id": id}))
+}

@@ -294,7 +294,7 @@ pub async fn start_conversation(
             // Connected WhatsApp connection (specific or first).
             let connection: Option<(String, String)> = sqlx::query_as(
                 r#"SELECT id, status FROM "InboxChannelConnection"
-                   WHERE tenant_id = $1 AND channel = 'WHATSAPP'
+                   WHERE tenant_id = $1::uuid AND channel = 'WHATSAPP'
                      AND ($2::text IS NULL OR id = $2)
                    ORDER BY "createdAt" ASC LIMIT 1"#,
             )
@@ -312,7 +312,7 @@ pub async fn start_conversation(
             // Find-or-create/reopen by external thread = digits.
             let existing: Option<String> = sqlx::query_scalar(
                 r#"SELECT id FROM "InboxConversation"
-                   WHERE tenant_id = $1 AND "connectionId" = $2
+                   WHERE tenant_id = $1::uuid AND "connectionId" = $2
                      AND "externalThreadId" = $3 LIMIT 1"#,
             )
             .bind(&tenant_id)
@@ -328,7 +328,7 @@ pub async fn start_conversation(
                              "resolvedAt" = NULL,
                              "assignedToUserId" = COALESCE("assignedToUserId", $3),
                              "updatedAt" = (now() AT TIME ZONE 'UTC')
-                           WHERE tenant_id = $1 AND id = $2"#,
+                           WHERE tenant_id = $1::uuid AND id = $2"#,
                     )
                     .bind(&tenant_id)
                     .bind(&id)
@@ -346,7 +346,7 @@ pub async fn start_conversation(
                               "externalThreadId", "customerName",
                               "customerPhone", status, "assignedToUserId",
                               "unreadCount", "createdAt", "updatedAt")
-                           VALUES ($1, $2, $3, 'WHATSAPP', $4, $5, $6,
+                           VALUES ($1::uuid, $2, $3, 'WHATSAPP', $4, $5, $6,
                                    'OPEN', $7, 0,
                                    (now() AT TIME ZONE 'UTC'),
                                    (now() AT TIME ZONE 'UTC'))"#,

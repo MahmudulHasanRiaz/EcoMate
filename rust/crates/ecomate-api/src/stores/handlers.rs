@@ -107,10 +107,10 @@ pub async fn list(
         Box::pin(async move {
             let sql = r#"SELECT row_to_json(s) AS j,
               (SELECT count(*) FROM "StoreCredential" c
-                WHERE c.tenant_id=$1 AND c."storeId"=s.id) AS cred,
+                WHERE c.tenant_id=$1::uuid AND c."storeId"=s.id) AS cred,
               (SELECT count(*) FROM "StoreHealthCheck" h
-                WHERE h.tenant_id=$1 AND h."storeId"=s.id) AS health
-              FROM "Store" s WHERE s.tenant_id=$1
+                WHERE h.tenant_id=$1::uuid AND h."storeId"=s.id) AS health
+              FROM "Store" s WHERE s.tenant_id=$1::uuid
               ORDER BY s."createdAt" DESC, s.id DESC"#;
             let rows: Vec<(Value, i64, i64)> = sqlx::query_as(sql)
                 .bind(t)
@@ -164,7 +164,7 @@ pub async fn create(
     let row = with_tenant(&s.db, t, rw(), |conn| {
         Box::pin(async move {
             let dup: Option<(Uuid,)> = sqlx::query_as(
-                r#"SELECT id FROM "Store" WHERE tenant_id=$1
+                r#"SELECT id FROM "Store" WHERE tenant_id=$1::uuid
                    AND "identityFingerprint"=$2 LIMIT 1"#,
             )
             .bind(t)
@@ -183,7 +183,7 @@ pub async fn create(
                      "domainNormalised", "identityFingerprint",
                      "providerStoreId", status, "healthState",
                      "autoSyncEnabled", settings, "createdAt", "updatedAt")
-                   VALUES ($1,$2,$3::text,$4,$5,$6,$7,'PENDING','UNKNOWN',
+                   VALUES ($1,$2::uuid,$3::text,$4,$5,$6,$7,'PENDING','UNKNOWN',
                      true,'{}'::jsonb,now(),now())
                    RETURNING row_to_json("Store")"#,
             )
@@ -201,7 +201,7 @@ pub async fn create(
                 sqlx::query(
                     r#"INSERT INTO "StoreCredential" (id, tenant_id, "storeId",
                          "credentialsEnc", "createdAt", "updatedAt")
-                       VALUES (gen_random_uuid(),$1,$2,$3,now(),now())"#,
+                       VALUES (gen_random_uuid(),$1::uuid,$2,$3,now(),now())"#,
                 )
                 .bind(t)
                 .bind(id)
@@ -231,9 +231,9 @@ pub async fn detail(
             let store = repo::require_store(conn, t, id).await?;
             let counts: (i64, i64) = sqlx::query_as(
                 r#"SELECT (SELECT count(*) FROM "StoreCredential"
-                     WHERE tenant_id=$1 AND "storeId"=$2),
+                     WHERE tenant_id=$1::uuid AND "storeId"=$2),
                    (SELECT count(*) FROM "StoreHealthCheck"
-                     WHERE tenant_id=$1 AND "storeId"=$2)"#,
+                     WHERE tenant_id=$1::uuid AND "storeId"=$2)"#,
             )
             .bind(t)
             .bind(id)
@@ -329,7 +329,7 @@ pub async fn update(
                      "logoUrl" = CASE WHEN $5 IS NULL THEN "logoUrl"
                        WHEN $5 = '' THEN NULL ELSE $5 END,
                      settings = $6, "updatedAt" = now()
-                   WHERE tenant_id=$1 AND id=$2
+                   WHERE tenant_id=$1::uuid AND id=$2
                    RETURNING row_to_json("Store")"#,
             )
             .bind(t)
@@ -367,7 +367,7 @@ pub async fn disconnect(
             let updated: (Value,) = sqlx::query_as(
                 r#"UPDATE "Store" SET status='DISCONNECTED',
                      "healthState"='DISCONNECTED', "updatedAt"=now()
-                   WHERE tenant_id=$1 AND id=$2
+                   WHERE tenant_id=$1::uuid AND id=$2
                    RETURNING row_to_json("Store")"#,
             )
             .bind(t)
@@ -379,7 +379,7 @@ pub async fn disconnect(
                 r#"INSERT INTO "StoreHealthCheck" (id, tenant_id, "storeId",
                      state, reason, reachable, authenticated,
                      "permissionsOk", "createdAt", "updatedAt")
-                   VALUES (gen_random_uuid(),$1,$2,'DISCONNECTED',
+                   VALUES (gen_random_uuid(),$1::uuid,$2,'DISCONNECTED',
                      'disabled',false,false,false,now(),now())"#,
             )
             .bind(t)
@@ -417,7 +417,7 @@ pub async fn rotate_credentials(
             sqlx::query(
                 r#"INSERT INTO "StoreCredential" (id, tenant_id, "storeId",
                      "credentialsEnc", "rotatedAt", "createdAt", "updatedAt")
-                   VALUES (gen_random_uuid(),$1,$2,$3,now(),now(),now())"#,
+                   VALUES (gen_random_uuid(),$1::uuid,$2,$3,now(),now(),now())"#,
             )
             .bind(t)
             .bind(id)
@@ -446,7 +446,7 @@ pub async fn health(
             repo::require_store(conn, t, id).await?;
             let row: Option<(Value,)> = sqlx::query_as(
                 r#"SELECT row_to_json(h) FROM "StoreHealthCheck" h
-                   WHERE h.tenant_id=$1 AND h."storeId"=$2
+                   WHERE h.tenant_id=$1::uuid AND h."storeId"=$2
                    ORDER BY h."createdAt" DESC LIMIT 1"#,
             )
             .bind(t)
@@ -475,7 +475,7 @@ pub async fn list_import_skips(
             repo::require_store(conn, t, id).await?;
             let rows: Vec<(Value,)> = sqlx::query_as(
                 r#"SELECT row_to_json(k) FROM "StoreProductImportSkip" k
-                   WHERE k.tenant_id=$1 AND k."storeId"=$2
+                   WHERE k.tenant_id=$1::uuid AND k."storeId"=$2
                    ORDER BY k."createdAt" DESC"#,
             )
             .bind(t)
@@ -510,7 +510,7 @@ pub async fn create_import_skip(
             let row: (Value,) = sqlx::query_as(
                 r#"INSERT INTO "StoreProductImportSkip" (id, tenant_id,
                      "storeId", "remoteId", note, "createdAt", "updatedAt")
-                   VALUES (gen_random_uuid(),$1,$2,$3,$4,now(),now())
+                   VALUES (gen_random_uuid(),$1::uuid,$2,$3,$4,now(),now())
                    ON CONFLICT (tenant_id, "storeId", "remoteId")
                    DO UPDATE SET note=EXCLUDED.note, "updatedAt"=now()
                    RETURNING row_to_json("StoreProductImportSkip")"#,
@@ -542,7 +542,7 @@ pub async fn delete_import_skip(
         Box::pin(async move {
             let r = sqlx::query(
                 r#"DELETE FROM "StoreProductImportSkip"
-                   WHERE tenant_id=$1 AND "storeId"=$2 AND "remoteId"=$3"#,
+                   WHERE tenant_id=$1::uuid AND "storeId"=$2 AND "remoteId"=$3"#,
             )
             .bind(t)
             .bind(id)
@@ -570,7 +570,7 @@ pub async fn clear_import_skips(
         Box::pin(async move {
             let r = sqlx::query(
                 r#"DELETE FROM "StoreProductImportSkip"
-                   WHERE tenant_id=$1 AND "storeId"=$2"#,
+                   WHERE tenant_id=$1::uuid AND "storeId"=$2"#,
             )
             .bind(t)
             .bind(id)

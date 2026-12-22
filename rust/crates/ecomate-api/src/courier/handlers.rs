@@ -75,7 +75,7 @@ pub async fn list_credentials(
         Box::pin(async move {
             let rows: Vec<(Value,)> = sqlx::query_as(
                 r#"SELECT row_to_json(c) FROM "CourierCredentials" c
-                   WHERE c.tenant_id=$1 ORDER BY c.courier"#,
+                   WHERE c.tenant_id=$1::uuid ORDER BY c.courier"#,
             )
             .bind(t)
             .fetch_all(&mut *conn)
@@ -118,7 +118,7 @@ pub async fn reveal_credentials(
         Box::pin(async move {
             let row: Option<(Value,)> = sqlx::query_as(
                 r#"SELECT row_to_json(c) FROM "CourierCredentials" c
-                   WHERE c.tenant_id=$1 AND c.courier=$2 LIMIT 1"#,
+                   WHERE c.tenant_id=$1::uuid AND c.courier=$2 LIMIT 1"#,
             )
             .bind(t)
             .bind(&courier2)
@@ -165,7 +165,7 @@ pub async fn upsert_credentials(
             sqlx::query(
                 r#"INSERT INTO "CourierCredentials" (id, tenant_id, courier,
                      enabled, mode, "createdAt", "updatedAt")
-                   VALUES (gen_random_uuid(),$1,$2,COALESCE($3,true),
+                   VALUES (gen_random_uuid(),$1::uuid,$2,COALESCE($3,true),
                      COALESCE($4,'production'),now(),now())
                    ON CONFLICT (tenant_id, courier) DO UPDATE SET
                      enabled=COALESCE($3,"CourierCredentials".enabled),
@@ -183,7 +183,7 @@ pub async fn upsert_credentials(
                 let sql = format!(
                     r#"UPDATE "CourierCredentials" SET "{field}"=$3,
                          "updatedAt"=now()
-                       WHERE tenant_id=$1 AND courier=$2"#
+                       WHERE tenant_id=$1::uuid AND courier=$2"#
                 );
                 sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(t)
@@ -195,7 +195,7 @@ pub async fn upsert_credentials(
             }
             let row: (Value,) = sqlx::query_as(
                 r#"SELECT row_to_json(c) FROM "CourierCredentials" c
-                   WHERE c.tenant_id=$1 AND c.courier=$2"#,
+                   WHERE c.tenant_id=$1::uuid AND c.courier=$2"#,
             )
             .bind(t)
             .bind(&courier)
@@ -231,7 +231,7 @@ pub async fn set_enabled(
             sqlx::query(
                 r#"INSERT INTO "CourierCredentials" (id, tenant_id, courier,
                      enabled, mode, "createdAt", "updatedAt")
-                   VALUES (gen_random_uuid(),$1,$2,$3,'production',now(),now())
+                   VALUES (gen_random_uuid(),$1::uuid,$2,$3,'production',now(),now())
                    ON CONFLICT (tenant_id, courier) DO UPDATE SET
                      enabled=$3, "updatedAt"=now()"#,
             )
@@ -264,7 +264,7 @@ pub async fn generate_webhook_secret(
             let r = sqlx::query(
                 r#"UPDATE "CourierCredentials" SET "webhookSecret"=$3,
                      "updatedAt"=now()
-                   WHERE tenant_id=$1 AND courier=$2"#,
+                   WHERE tenant_id=$1::uuid AND courier=$2"#,
             )
             .bind(t)
             .bind(&courier2)
@@ -309,7 +309,7 @@ pub async fn get_default_note(
         Box::pin(async move {
             let row: Option<(Value,)> = sqlx::query_as(
                 r#"SELECT value FROM "SystemSetting"
-                   WHERE tenant_id=$1 AND key='default_office_note' LIMIT 1"#,
+                   WHERE tenant_id=$1::uuid AND key='default_office_note' LIMIT 1"#,
             )
             .bind(t)
             .fetch_optional(&mut *conn)
@@ -339,7 +339,7 @@ pub async fn set_default_note(
             sqlx::query(
                 r#"INSERT INTO "SystemSetting" (id, tenant_id, key, value,
                      "createdAt", "updatedAt")
-                   VALUES (gen_random_uuid(),$1,'default_office_note',
+                   VALUES (gen_random_uuid(),$1::uuid,'default_office_note',
                      to_jsonb($2::text),now(),now())
                    ON CONFLICT (tenant_id, key) DO UPDATE SET
                      value=EXCLUDED.value, "updatedAt"=now()"#,
@@ -377,7 +377,7 @@ pub async fn dispatch_logs(
         Box::pin(async move {
             let rows: Vec<(Value,)> = sqlx::query_as(
                 r#"SELECT row_to_json(l) FROM "CourierDispatchLog" l
-                   WHERE l.tenant_id=$1
+                   WHERE l.tenant_id=$1::uuid
                      AND ($2::text IS NULL OR l."orderId"::text=$2)
                      AND ($3::text IS NULL OR l.courier=$3)
                    ORDER BY l."createdAt" DESC LIMIT 50"#,
@@ -410,7 +410,7 @@ pub async fn webhook_status(
             let rows: Vec<(String, bool)> = sqlx::query_as(
                 r#"SELECT courier,
                      ("webhookSecret" IS NOT NULL AND "webhookSecret" <> '')
-                   FROM "CourierCredentials" WHERE tenant_id=$1"#,
+                   FROM "CourierCredentials" WHERE tenant_id=$1::uuid"#,
             )
             .bind(t)
             .fetch_all(&mut *conn)
@@ -450,7 +450,7 @@ pub async fn webhook_attempts(
         Box::pin(async move {
             let rows: Vec<(Value,)> = sqlx::query_as(
                 r#"SELECT row_to_json(a) FROM "WebhookAttempt" a
-                   WHERE a.tenant_id=$1
+                   WHERE a.tenant_id=$1::uuid
                      AND ($2::text IS NULL OR a.courier=$2)
                      AND ($3::text IS NULL OR a.outcome::text=$3)
                    ORDER BY a."receivedAt" DESC LIMIT $4"#,
@@ -486,7 +486,7 @@ pub async fn webhook_attempt_summary(
         Box::pin(async move {
             let rows: Vec<(String, i64)> = sqlx::query_as(
                 r#"SELECT outcome::text, count(*) FROM "WebhookAttempt"
-                   WHERE tenant_id=$1 AND courier=$2 GROUP BY outcome"#,
+                   WHERE tenant_id=$1::uuid AND courier=$2 GROUP BY outcome"#,
             )
             .bind(t)
             .bind(&courier2)
@@ -532,7 +532,7 @@ pub async fn order_tracking(
         Box::pin(async move {
             let rows: Vec<(Value,)> = sqlx::query_as(
                 r#"SELECT row_to_json(d) FROM "Dispatch" d
-                   WHERE d.tenant_id=$1 AND d."orderId"=$2
+                   WHERE d.tenant_id=$1::uuid AND d."orderId"=$2
                    ORDER BY d."createdAt" DESC"#,
             )
             .bind(t)
@@ -568,7 +568,7 @@ pub async fn customer_history(
         Box::pin(async move {
             let rows: Vec<(Value,)> = sqlx::query_as(
                 r#"SELECT row_to_json(h) FROM "CourierCustomerHistory" h
-                   WHERE h.tenant_id=$1 AND h.phone=$2
+                   WHERE h.tenant_id=$1::uuid AND h.phone=$2
                      AND ($3::text IS NULL OR h.courier=$3)
                    ORDER BY h."updatedAt" DESC"#,
             )

@@ -1,4 +1,4 @@
-//! SQL for payments only: parameterized, tenant_id=$1, with_tenant tx,
+//! SQL for payments only: parameterized, tenant_id=$1::uuid, with_tenant tx,
 //! row-lock before availability/money checks, EXPLAIN-checked.
 //! Port spec in STOCK-PAYMENTS-ROUTES.md + module doc in mod.rs.
 //! Create: order FOR UPDATE; dedupe (orderId,gatewayCode,transactionId)

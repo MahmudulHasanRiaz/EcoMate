@@ -25,7 +25,7 @@ pub(super) async fn build_response(
          o.\"shippingCharge\"::text AS shipping, o.discount::text AS discount, \
          o.\"discountType\", o.\"autoDiscount\"::text AS auto, o.total::text AS total, \
          o.\"paymentStatus\"::text AS ps, o.\"customerId\", o.\"guestName\", o.\"guestPhone\" \
-         FROM \"Order\" o WHERE o.tenant_id = $1 AND o.id = $2 LIMIT 1",
+         FROM \"Order\" o WHERE o.tenant_id = $1::uuid AND o.id = $2 LIMIT 1",
     )
     .bind(tid)
     .bind(order_id)
