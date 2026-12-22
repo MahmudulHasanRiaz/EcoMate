@@ -426,3 +426,78 @@ pub async fn mark_phone_verified(
     .await?;
     Ok(())
 }
+
+/// Insert user + credential account in one tx (sign-up/email).
+/// platformRole is never written here (input:false + hook strip).
+#[allow(clippy::too_many_arguments)]
+pub async fn insert_user_with_credential(
+    pool: &PgPool,
+    id: &str,
+    name: &str,
+    email: &str,
+    image: Option<&str>,
+    password_hash: &str,
+    now: OffsetDateTime,
+) -> sqlx::Result<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO \"user\" (id, name, email, \"emailVerified\", image, \"createdAt\", \"updatedAt\") \
+         VALUES ($1,$2,$3,false,$4,$5,$5)",
+    )
+    .bind(id)
+    .bind(name)
+    .bind(email)
+    .bind(image)
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO account (id, \"accountId\", \"providerId\", \"userId\", password, \
+         \"createdAt\", \"updatedAt\") VALUES ($1,$2,'credential',$2,$3,$4,$4)",
+    )
+    .bind(crate::formats::generate_id(32))
+    .bind(id)
+    .bind(password_hash)
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await
+}
+
+/// Update a user's email + verified flag (change-email flows).
+pub async fn update_user_email(
+    pool: &PgPool,
+    user_id: &str,
+    email: &str,
+    email_verified: bool,
+    now: OffsetDateTime,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE \"user\" SET email = $1, \"emailVerified\" = $2, \"updatedAt\" = $3 WHERE id = $4",
+    )
+    .bind(email)
+    .bind(email_verified)
+    .bind(now)
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Set `twoFactorEnabled` on the user row.
+pub async fn set_two_factor_enabled(
+    pool: &PgPool,
+    user_id: &str,
+    enabled: bool,
+    now: OffsetDateTime,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE \"user\" SET \"twoFactorEnabled\" = $1, \"updatedAt\" = $2 WHERE id = $3")
+        .bind(enabled)
+        .bind(now)
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+pub use crate::repo_two_factor::*;

@@ -9,4 +9,7 @@ mod tests;
 
 pub use errors::MarketingError;
 pub use model::Attribution;
-pub use rules::{in_attribution_window, roas_bps};
+pub use rules::{
+    CampaignStatusFilter, MARKETING_PLATFORMS, campaign_status_filter, clamp_per_page,
+    entity_level, in_attribution_window, parse_page, roas_bps, total_pages,
+};

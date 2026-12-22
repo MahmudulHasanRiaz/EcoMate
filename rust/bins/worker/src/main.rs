@@ -238,6 +238,23 @@ async fn main() -> anyhow::Result<()> {
     // opt-in via WORKER_RUST_EMAIL=relay + platform env; tracking
     // and stock-sync seams land with their service ports.
     let mut processors = Processors::default();
+    // Wave 7 opt-ins: import fail-loud claim (identical Node
+    // semantics) and repeatable registration (idempotent upsert,
+    // same scheduler ids Node uses — safe beside Node).
+    if env_string("WORKER_RUST_IMPORT", "") == "fail-loud" {
+        processors.import_fail_loud = true;
+    }
+    if env_string("WORKER_RUST_SCHEDULERS", "") == "register" {
+        match ecomate_worker::runtime::register_repeatables(
+            &redis_url_from_env(),
+            &ecomate_worker::runtime::node_repeatables(),
+        )
+        .await
+        {
+            Ok(ids) => tracing::info!(schedulers = ?ids, "repeatables registered"),
+            Err(e) => tracing::error!(error = %e, "repeatable registration failed"),
+        }
+    }
     if env_string("WORKER_RUST_EMAIL", "") == "relay" {
         let base = env_string("PLATFORM_API_URL", "");
         let secret = env_string("INTERNAL_SERVICE_SECRET", "");

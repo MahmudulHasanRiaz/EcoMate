@@ -84,12 +84,16 @@ pub struct AuthState {
     pub rate: Arc<RateLimiter>,
     /// Bounded blocking pool for scrypt/bcrypt (~32MB each).
     pub hash_sem: Arc<Semaphore>,
+    /// Tenant registry for trustedOrigins / allowedHosts sync.
+    pub registry: Arc<crate::origin::TenantRegistry>,
 }
 
 impl AuthState {
     /// New state with log-only mail/SMS seams.
     pub fn new(pool: PgPool, config: AuthConfig) -> Self {
+        let registry = Arc::new(crate::origin::TenantRegistry::new(&config));
         Self {
+            registry,
             pool,
             config: Arc::new(config),
             mailer: Arc::new(LogMailer),
@@ -150,9 +154,15 @@ pub async fn create_session(
 ) -> AuthResult<SignInOutcome> {
     let now = OffsetDateTime::now_utc();
     let token = generate_id(32);
+    // BA createSession: dontRememberMe sessions expire in 1 day.
+    let expires_secs = if remember {
+        SESSION_EXPIRES_SECS
+    } else {
+        86_400
+    };
     let session = SessionRow {
         id: generate_id(32),
-        expires_at: now + Duration::seconds(SESSION_EXPIRES_SECS),
+        expires_at: now + Duration::seconds(expires_secs),
         token: token.clone(),
         created_at: now,
         updated_at: now,
@@ -163,33 +173,56 @@ pub async fn create_session(
         impersonated_by: None,
     };
     repo::insert_session(&state.pool, &session).await?;
-    let max_age = if remember { SESSION_EXPIRES_SECS } else { 0 };
-    let mut cookies = vec![cookies::session_cookie(
-        &token,
-        &state.config.secret,
-        max_age,
-    )?];
-    cookies.push(cookies::session_data_cookie(
-        &session,
-        user,
-        &state.config.secret,
-        now.unix_timestamp() * 1000,
-    )?);
+    let now_ms = now.unix_timestamp() * 1000;
+    let mut cookies = Vec::new();
+    if remember {
+        cookies.push(cookies::session_cookie(
+            &token,
+            &state.config.secret,
+            SESSION_EXPIRES_SECS,
+        )?);
+        cookies.push(cookies::session_data_cookie(
+            &session,
+            user,
+            &state.config.secret,
+            now_ms,
+        )?);
+    } else {
+        cookies.push(cookies::session_cookie_no_max_age(
+            &token,
+            &state.config.secret,
+        )?);
+        cookies.push(cookies::signed_session_cookie(
+            cookies::DONT_REMEMBER_COOKIE,
+            "true",
+            &state.config.secret,
+        )?);
+        cookies.push(cookies::session_data_cookie_no_max_age(
+            &session,
+            user,
+            &state.config.secret,
+            now_ms,
+        )?);
+    }
     Ok(SignInOutcome {
         body: json!({ "redirect": false, "token": token, "user": user.to_json() }),
         cookies,
     })
 }
 
-/// Two-factor gate: challenge cookie + redirect body (BA shape).
+/// Two-factor gate: challenge cookie + attempts row + redirect body
+/// with `twoFactorMethods` (plugin after-hook shape, 1.7.30 dist).
 pub async fn two_factor_challenge(state: &AuthState, user: &UserRow) -> AuthResult<SignInOutcome> {
     let now = OffsetDateTime::now_utc();
     let identifier = format!("2fa-{}", generate_random_string(20));
+    let expires = now + Duration::seconds(crate::config::TWO_FACTOR_CHALLENGE_TTL_SECS);
+    repo::replace_verification(&state.pool, &identifier, &user.id, expires, now).await?;
+    let two_factor = repo::two_factor_by_user(&state.pool, &user.id).await?;
     repo::replace_verification(
         &state.pool,
-        &identifier,
-        &user.id,
-        now + Duration::seconds(600),
+        &crate::formats::two_factor_attempts_identifier(&identifier),
+        "0",
+        expires,
         now,
     )
     .await?;
@@ -197,12 +230,44 @@ pub async fn two_factor_challenge(state: &AuthState, user: &UserRow) -> AuthResu
         cookies::TWO_FACTOR_COOKIE,
         &identifier,
         &state.config.secret,
-        600,
+        crate::config::TWO_FACTOR_CHALLENGE_TTL_SECS,
     )?;
+    // totp only when a verified secret exists; otp sendOTP is not
+    // configured in EcoMate, so it never appears.
+    let methods: Vec<&str> = match &two_factor {
+        Some(row) if row.verified != Some(false) => vec!["totp"],
+        _ => vec![],
+    };
     Ok(SignInOutcome {
-        body: json!({ "twoFactorRedirect": true }),
+        body: json!({ "twoFactorRedirect": true, "twoFactorMethods": methods }),
         cookies: vec![cookie],
     })
+}
+
+/// Validate the session user's password (enable/disable/get-totp-uri/
+/// generate-backup-codes): missing credential or mismatch = BA
+/// 400 INVALID_PASSWORD. allowPasswordless is unset in EcoMate, so a
+/// password is always required.
+pub async fn validate_user_password(
+    state: &AuthState,
+    user_id: &str,
+    password: Option<&str>,
+) -> AuthResult<()> {
+    let invalid = || AuthError::bad_request("INVALID_PASSWORD", "Invalid password");
+    let password = password.filter(|p| !p.is_empty()).ok_or_else(invalid)?;
+    if password.encode_utf16().count() > 128 {
+        return Err(AuthError::bad_request(
+            "PASSWORD_TOO_LONG",
+            "Password too long",
+        ));
+    }
+    let hash = repo::credential_hash(&state.pool, user_id)
+        .await?
+        .ok_or_else(invalid)?;
+    if !verify_password_bounded(state, hash, password.to_string()).await? {
+        return Err(invalid());
+    }
+    Ok(())
 }
 
 /// Trust-device check: signed cookie + verification row + HMAC match.
@@ -224,13 +289,12 @@ pub async fn trust_device_valid(state: &AuthState, cookie_header: &str, user_id:
         if token != expected {
             return false;
         }
-        let row = repo::verification_by_identifier(
-            &state.pool,
-            &crate::formats::trust_device_identifier(identifier),
-        )
-        .await
-        .ok()
-        .flatten();
+        // Cookie carries the FULL identifier (`trust-device-…`);
+        // BA looks it up verbatim (readSignInTwoFactorState).
+        let row = repo::verification_by_identifier(&state.pool, identifier)
+            .await
+            .ok()
+            .flatten();
         return matches!(row, Some(r) if r.value == user_id && r.expires_at > OffsetDateTime::now_utc());
     }
     false

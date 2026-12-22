@@ -7,6 +7,8 @@ mod cookie;
 mod errors;
 mod identifiers;
 mod issuance;
+mod jwt;
+mod oauth;
 mod password;
 mod symmetric;
 mod totp;
@@ -21,13 +23,23 @@ pub use identifiers::{
     split_otp_value, trust_device_identifier, two_factor_attempts_identifier,
 };
 pub use issuance::{
-    generate_id, generate_otp, generate_random_string, hash_scrypt_password, hash_scrypt_with_salt,
-    password_length_ok, random_hex, symmetric_encrypt, symmetric_encrypt_with_nonce,
-    verify_password,
+    generate_backup_codes, generate_id, generate_otp, generate_random_string, hash_scrypt_password,
+    hash_scrypt_with_salt, password_length_ok, random_hex, symmetric_encrypt,
+    symmetric_encrypt_with_nonce, verify_password,
+};
+pub use jwt::{
+    EmailVerificationClaims, JwtError, create_email_verification_token,
+    verify_email_verification_token,
+};
+pub use oauth::{
+    generate_code_verifier, generate_handoff_code, generate_oauth_state, handoff_code_shape_ok,
+    hash_handoff_code, oauth_state_identifier, pkce_s256_challenge,
 };
 pub use password::verify_scrypt_password;
 pub use symmetric::{parse_envelope, symmetric_decrypt, symmetric_decrypt_versioned};
-pub use totp::{hotp, hotp_bytes, verify_totp};
+pub use totp::{
+    base32_decode, hotp, hotp_bytes, otpauth_url, totp_key_bytes, verify_totp, verify_totp_bytes,
+};
 
 #[cfg(test)]
 #[allow(clippy::panic, clippy::expect_used, clippy::unwrap_used)]

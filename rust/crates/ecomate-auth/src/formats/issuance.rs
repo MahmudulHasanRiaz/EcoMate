@@ -107,3 +107,19 @@ pub fn symmetric_encrypt_with_nonce(
     raw.extend_from_slice(&ct);
     Ok(hex_encode(&raw))
 }
+
+/// Backup codes: 10 codes × 10 chars over `a-z0-9A-Z`, displayed and
+/// stored as `xxxxx-xxxxx` (two-factor plugin `generateBackupCodesFn`,
+/// EcoMate amount/length config). Stored form is the JSON array
+/// symmetric-encrypted (`storeBackupCodes: "encrypted"`).
+pub fn generate_backup_codes() -> Vec<String> {
+    (0..10)
+        .map(|_| {
+            let code = random_from(
+                b"abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+                10,
+            );
+            format!("{}-{}", &code[..5], &code[5..])
+        })
+        .collect()
+}

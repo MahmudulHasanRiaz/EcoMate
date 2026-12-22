@@ -127,3 +127,111 @@ impl BackupJob {
         format!("backup-{backup_id}")
     }
 }
+
+/// `order-sms` queue: `OrderSmsJob` {tenantId, logId}
+/// (order-sms.service.ts). Log row is record of truth; relay
+/// idempotency reference = log id.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OrderSmsJob {
+    #[serde(rename = "tenantId")]
+    pub tenant_id: String,
+    #[serde(rename = "logId")]
+    pub log_id: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `media` queue: `MediaJob` {tenantId, mediaId}
+/// (media-queue.service.ts). Job name `recover` is the 5-minute
+/// stuck-media sweep with empty data, no tenant.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MediaJob {
+    #[serde(rename = "tenantId")]
+    pub tenant_id: String,
+    #[serde(rename = "mediaId")]
+    pub media_id: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `marketing` queue: `MarketingJob` {type, adAccountId?,
+/// forceInsights?} (marketing-sync.processor.ts). The scheduled
+/// `sync-all` system job carries NO tenantId (per-tenant sweep);
+/// producer overrides: attempts 2, exp backoff 60s.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MarketingJob {
+    #[serde(default, rename = "tenantId")]
+    pub tenant_id: Option<String>,
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default, rename = "adAccountId")]
+    pub ad_account_id: Option<String>,
+    #[serde(default, rename = "forceInsights")]
+    pub force_insights: Option<bool>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `courier-settlement-import` queue: {tenantId, invoiceId,
+/// actor, previousState}; jobId `cs-commit-<invoiceId>` dedupe,
+/// commit() replay-safe (courier-settlement-import.processor.ts).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CourierSettlementImportJob {
+    #[serde(rename = "tenantId")]
+    pub tenant_id: String,
+    #[serde(rename = "invoiceId")]
+    pub invoice_id: String,
+    #[serde(default)]
+    pub actor: Option<String>,
+    #[serde(default, rename = "previousState")]
+    pub previous_state: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `tenant-backup` queue (concurrency 2): {operation, backupId,
+/// tenantId} (tenant-backup.service.ts). Anything not `restore`
+/// runs backup in Node — preserved, not "fixed".
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TenantBackupJob {
+    #[serde(rename = "tenantId")]
+    pub tenant_id: String,
+    pub operation: String,
+    #[serde(rename = "backupId")]
+    pub backup_id: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `import` queue: `ImportJob` {type: products|orders, filePath,
+/// userId, tenantId}. Node has NO handler — processor fails
+/// Unrecoverable `import_not_implemented` loudly (real imports
+/// live on store-product-import / courier-settlement-import).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ImportJob {
+    #[serde(rename = "tenantId")]
+    pub tenant_id: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default, rename = "filePath")]
+    pub file_path: Option<String>,
+    #[serde(default, rename = "userId")]
+    pub user_id: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `security-events` queue: `EventJobData` (security-event
+/// .processor.ts) — id/dedupKey/eventType pinned, rest in extra.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SecurityEventJob {
+    #[serde(rename = "tenantId")]
+    pub tenant_id: String,
+    pub id: String,
+    #[serde(rename = "dedupKey")]
+    pub dedup_key: String,
+    #[serde(rename = "eventType")]
+    pub event_type: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}

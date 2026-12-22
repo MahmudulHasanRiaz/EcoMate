@@ -205,3 +205,26 @@ impl MemberRow {
         })
     }
 }
+
+/// `twoFactor` row (plugin schema; secret/backupCodes encrypted).
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct TwoFactorRow {
+    /// id
+    pub id: String,
+    /// secret (symmetric-encrypted)
+    pub secret: String,
+    /// backupCodes (symmetric-encrypted JSON array)
+    #[sqlx(rename = "backupCodes")]
+    pub backup_codes: String,
+    /// userId
+    #[sqlx(rename = "userId")]
+    pub user_id: String,
+    /// verified (false until first successful verify-totp)
+    pub verified: Option<bool>,
+    /// failedVerificationCount (account lockout)
+    #[sqlx(rename = "failedVerificationCount")]
+    pub failed_verification_count: Option<i32>,
+    /// lockedUntil
+    #[sqlx(rename = "lockedUntil")]
+    pub locked_until: Option<OffsetDateTime>,
+}

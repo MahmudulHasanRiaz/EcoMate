@@ -27,3 +27,29 @@ fn roas_exact_half_up() {
     assert_eq!(roas_bps(100, 300), Some(3_333));
     assert_eq!(roas_bps(100, 0), None);
 }
+
+#[test]
+fn page_parse_node_messages() {
+    use super::rules::{clamp_per_page, parse_page, total_pages};
+    assert_eq!(parse_page(None, None), Ok((1, 20)));
+    assert_eq!(parse_page(Some("0"), None), Err("Invalid page"));
+    assert_eq!(parse_page(None, Some("x")), Err("Invalid perPage"));
+    assert_eq!(clamp_per_page(500), 100);
+    assert_eq!(total_pages(0, 20), 0);
+    assert_eq!(total_pages(41, 20), 3);
+}
+
+#[test]
+fn status_filter_and_levels() {
+    use super::rules::{CampaignStatusFilter, campaign_status_filter, entity_level};
+    assert_eq!(
+        campaign_status_filter(Some("ARCHIVED")),
+        CampaignStatusFilter::Archived
+    );
+    assert_eq!(
+        campaign_status_filter(Some("ACTIVE")),
+        CampaignStatusFilter::Exact
+    );
+    assert_eq!(entity_level("adset").map(|t| t.1), Some("adSetId"));
+    assert_eq!(entity_level("nope"), None);
+}

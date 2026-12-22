@@ -4,16 +4,69 @@
 
 mod dto;
 mod handlers;
+mod handlers_accounts;
+mod handlers_entities;
 mod repo;
 
-use axum::{
-    Router,
-    routing::{delete, get, post, put},
-};
+use axum::extract::{Extension, Path, State};
+use axum::routing::{delete, get, post, put};
+use axum::{Json, Router};
+use handlers as h;
 use handlers::not_yet;
 
+pub use handlers::MarketingState;
+
+macro_rules! level_get {
+    ($level:literal) => {
+        |State(s): State<MarketingState>,
+         ctx: Option<Extension<crate::tenant_middleware::TenantContext>>,
+         Path(id): Path<String>| async move {
+            handlers_entities::list_assignments(State(s), ctx, Path(id), $level).await
+        }
+    };
+}
+macro_rules! level_assign {
+    ($level:literal) => {
+        |State(s): State<MarketingState>,
+         ctx: Option<Extension<crate::tenant_middleware::TenantContext>>,
+         Path(id): Path<String>,
+         Json(dto): Json<dto::AssignProducts>| async move {
+            handlers_entities::assign_products(State(s), ctx, Path(id), $level, Json(dto)).await
+        }
+    };
+}
+macro_rules! level_unassign {
+    ($level:literal) => {
+        |State(s): State<MarketingState>,
+         ctx: Option<Extension<crate::tenant_middleware::TenantContext>>,
+         Path(p): Path<(String, String)>| async move {
+            handlers_entities::unassign_product(State(s), ctx, Path(p), $level).await
+        }
+    };
+}
+macro_rules! level_single {
+    ($level:literal) => {
+        |State(s): State<MarketingState>,
+         ctx: Option<Extension<crate::tenant_middleware::TenantContext>>,
+         Path(id): Path<String>,
+         Json(dto): Json<dto::AssignSingle>| async move {
+            handlers_entities::set_single_product(State(s), ctx, Path(id), $level, Json(dto)).await
+        }
+    };
+}
+macro_rules! funding_action {
+    ($action:literal) => {
+        |State(s): State<MarketingState>,
+         ctx: Option<Extension<crate::tenant_middleware::TenantContext>>,
+         Path(id): Path<String>| async move {
+            handlers_entities::funding_status(State(s), ctx, Path(id), $action).await
+        }
+    };
+}
+
 /// Node-identical route table for `marketing` (96 routes).
-pub fn routes() -> Router {
+/// Implemented legs wired; provider/OAuth/sync/money = not_yet.
+pub fn routes(state: MarketingState) -> Router {
     Router::new()
         // GET MarketingOAuthController::authorize
         .route(
@@ -38,14 +91,22 @@ pub fn routes() -> Router {
         // GET MarketingOAuthController::providers
         .route("/api/marketing-attribution/oauth/providers", get(not_yet))
         // GET MarketingController::listAdAccounts; POST MarketingController::addAdAccount
-        .route("/api/marketing/ad-accounts", get(not_yet).post(not_yet))
+        .route(
+            "/api/marketing/ad-accounts",
+            get(handlers_accounts::list_ad_accounts).post(handlers_accounts::add_ad_account),
+        )
         // DELETE MarketingController::removeAdAccount; GET MarketingController::getAdAccount; PUT MarketingController::updateAdAccount
         .route(
             "/api/marketing/ad-accounts/{p1}",
-            delete(not_yet).get(not_yet).put(not_yet),
+            delete(handlers_accounts::remove_ad_account)
+                .get(handlers_accounts::get_ad_account)
+                .put(handlers_accounts::update_ad_account),
         )
         // POST MarketingController::disconnectAdAccount
-        .route("/api/marketing/ad-accounts/{p1}/disconnect", post(not_yet))
+        .route(
+            "/api/marketing/ad-accounts/{p1}/disconnect",
+            post(handlers_accounts::disconnect_ad_account),
+        )
         // POST MarketingController::refreshAdAccount
         .route("/api/marketing/ad-accounts/{p1}/refresh", post(not_yet))
         // POST MarketingController::syncAdAccount
@@ -55,14 +116,20 @@ pub fn routes() -> Router {
         // POST MarketingEntitiesController::adSetPause
         .route("/api/marketing/ad-sets/{p1}/pause", post(not_yet))
         // PUT MarketingEntitiesController::setAdSetProduct
-        .route("/api/marketing/ad-sets/{p1}/product", put(not_yet))
+        .route(
+            "/api/marketing/ad-sets/{p1}/product",
+            put(level_single!("adset")),
+        )
         // GET MarketingEntitiesController::adSetProducts; POST MarketingEntitiesController::assignAdSetProducts
         .route(
             "/api/marketing/ad-sets/{p1}/products",
-            get(not_yet).post(not_yet),
+            get(level_get!("adset")).post(level_assign!("adset")),
         )
         // DELETE MarketingEntitiesController::unassignAdSetProduct
-        .route("/api/marketing/ad-sets/{p1}/products/{p2}", delete(not_yet))
+        .route(
+            "/api/marketing/ad-sets/{p1}/products/{p2}",
+            delete(level_unassign!("adset")),
+        )
         // POST MarketingEntitiesController::adSetAutoAssign
         .route(
             "/api/marketing/ad-sets/{p1}/products/auto-assign",
@@ -80,14 +147,17 @@ pub fn routes() -> Router {
         // POST MarketingEntitiesController::adPause
         .route("/api/marketing/ads/{p1}/pause", post(not_yet))
         // PUT MarketingEntitiesController::setAdProduct
-        .route("/api/marketing/ads/{p1}/product", put(not_yet))
+        .route("/api/marketing/ads/{p1}/product", put(level_single!("ad")))
         // GET MarketingEntitiesController::adProducts; POST MarketingEntitiesController::assignAdProducts
         .route(
             "/api/marketing/ads/{p1}/products",
-            get(not_yet).post(not_yet),
+            get(level_get!("ad")).post(level_assign!("ad")),
         )
         // DELETE MarketingEntitiesController::unassignAdProduct
-        .route("/api/marketing/ads/{p1}/products/{p2}", delete(not_yet))
+        .route(
+            "/api/marketing/ads/{p1}/products/{p2}",
+            delete(level_unassign!("ad")),
+        )
         // POST MarketingEntitiesController::adAutoAssign
         .route(
             "/api/marketing/ads/{p1}/products/auto-assign",
@@ -126,28 +196,40 @@ pub fn routes() -> Router {
         // POST MarketingController::rebuildAttribution
         .route("/api/marketing/attribution/rebuild", post(not_yet))
         // GET MarketingController::listAttributions
-        .route("/api/marketing/attributions", get(not_yet))
+        .route("/api/marketing/attributions", get(h::list_attributions))
         // GET MarketingController::listAudit
-        .route("/api/marketing/audit", get(not_yet))
+        .route("/api/marketing/audit", get(h::list_audit))
         // GET MarketingController::listCampaignAliases; PUT MarketingController::setCampaignAliases
-        .route("/api/marketing/campaign-aliases", get(not_yet).put(not_yet))
+        .route(
+            "/api/marketing/campaign-aliases",
+            get(h::list_aliases).put(h::set_aliases),
+        )
         // GET MarketingController::listCampaigns
-        .route("/api/marketing/campaigns", get(not_yet))
+        .route(
+            "/api/marketing/campaigns",
+            get(handlers_accounts::list_campaigns),
+        )
         // GET MarketingController::getCampaign; PUT MarketingController::updateCampaign
-        .route("/api/marketing/campaigns/{p1}", get(not_yet).put(not_yet))
+        .route(
+            "/api/marketing/campaigns/{p1}",
+            get(handlers_accounts::get_campaign).put(handlers_accounts::update_campaign),
+        )
         // POST MarketingController::pauseCampaign
         .route("/api/marketing/campaigns/{p1}/pause", post(not_yet))
         // PUT MarketingEntitiesController::setCampaignProduct
-        .route("/api/marketing/campaigns/{p1}/product", put(not_yet))
+        .route(
+            "/api/marketing/campaigns/{p1}/product",
+            put(level_single!("campaign")),
+        )
         // GET MarketingEntitiesController::campaignProducts; POST MarketingEntitiesController::assignCampaignProducts
         .route(
             "/api/marketing/campaigns/{p1}/products",
-            get(not_yet).post(not_yet),
+            get(level_get!("campaign")).post(level_assign!("campaign")),
         )
         // DELETE MarketingEntitiesController::unassignCampaignProduct
         .route(
             "/api/marketing/campaigns/{p1}/products/{p2}",
-            delete(not_yet),
+            delete(level_unassign!("campaign")),
         )
         // POST MarketingEntitiesController::campaignAutoAssign
         .route(
@@ -166,14 +248,22 @@ pub fn routes() -> Router {
         // POST MarketingCaptureController::capture
         .route("/api/marketing/capture", post(not_yet))
         // GET MarketingController::listConnections; POST MarketingController::createConnection
-        .route("/api/marketing/connections", get(not_yet).post(not_yet))
+        .route(
+            "/api/marketing/connections",
+            get(h::list_connections).post(not_yet),
+        )
         // DELETE MarketingController::removeConnection; GET MarketingController::getConnection; PUT MarketingController::updateConnection
         .route(
             "/api/marketing/connections/{p1}",
-            delete(not_yet).get(not_yet).put(not_yet),
+            delete(h::remove_connection)
+                .get(h::get_connection)
+                .put(h::update_connection),
         )
         // POST MarketingController::disconnectConnection
-        .route("/api/marketing/connections/{p1}/disconnect", post(not_yet))
+        .route(
+            "/api/marketing/connections/{p1}/disconnect",
+            post(h::disconnect_connection),
+        )
         // POST MarketingController::refreshConnection
         .route("/api/marketing/connections/{p1}/refresh", post(not_yet))
         // POST MarketingOAuthAdminController::start
@@ -186,21 +276,30 @@ pub fn routes() -> Router {
             get(not_yet),
         )
         // GET MarketingFundingController::listFunding; POST MarketingFundingController::addFunding
-        .route("/api/marketing/funding", get(not_yet).post(not_yet))
+        .route("/api/marketing/funding", get(h::list_funding).post(not_yet))
         // DELETE MarketingFundingController::remove
-        .route("/api/marketing/funding/{p1}", delete(not_yet))
+        .route(
+            "/api/marketing/funding/{p1}",
+            delete(funding_action!("remove")),
+        )
         // POST MarketingFundingController::archive
-        .route("/api/marketing/funding/{p1}/archive", post(not_yet))
+        .route(
+            "/api/marketing/funding/{p1}/archive",
+            post(funding_action!("archive")),
+        )
         // POST MarketingFundingController::confirm
-        .route("/api/marketing/funding/{p1}/confirm", post(not_yet))
+        .route(
+            "/api/marketing/funding/{p1}/confirm",
+            post(funding_action!("confirm")),
+        )
         // POST MarketingFundingController::post
         .route("/api/marketing/funding/{p1}/post", post(not_yet))
         // POST MarketingFundingController::consume
         .route("/api/marketing/funding/consume", post(not_yet))
         // GET MarketingFundingController::fundingSummary
-        .route("/api/marketing/funding/summary", get(not_yet))
+        .route("/api/marketing/funding/summary", get(h::funding_summary))
         // GET MarketingController::listInsights
-        .route("/api/marketing/insights", get(not_yet))
+        .route("/api/marketing/insights", get(h::list_insights))
         // GET MarketingOAuthController::authorize
         .route("/api/marketing/oauth/{p1}/authorize", get(not_yet))
         // GET MarketingOAuthController::callback
@@ -218,9 +317,12 @@ pub fn routes() -> Router {
         // GET MarketingOAuthController::providers
         .route("/api/marketing/oauth/providers", get(not_yet))
         // GET MarketingPaymentController::list; POST MarketingPaymentController::create
-        .route("/api/marketing/payments", get(not_yet).post(not_yet))
+        .route(
+            "/api/marketing/payments",
+            get(h::list_payments).post(not_yet),
+        )
         // GET MarketingPaymentController::getById
-        .route("/api/marketing/payments/{p1}", get(not_yet))
+        .route("/api/marketing/payments/{p1}", get(h::get_payment))
         // POST MarketingPaymentController::postToAccounting
         .route("/api/marketing/payments/{p1}/post", post(not_yet))
         // POST MarketingPaymentController::reconcile
@@ -228,15 +330,19 @@ pub fn routes() -> Router {
         // GET MarketingPaymentController::creditDuePosition
         .route("/api/marketing/payments/credit-due", get(not_yet))
         // GET MarketingController::listPlatforms
-        .route("/api/marketing/platforms", get(not_yet))
+        .route("/api/marketing/platforms", get(h::list_platforms))
         // GET MarketingController::listSessions
-        .route("/api/marketing/sessions", get(not_yet))
+        .route("/api/marketing/sessions", get(h::list_sessions))
         // GET MarketingSnapshotController::products
-        .route("/api/marketing/snapshots/products", get(not_yet))
+        .route(
+            "/api/marketing/snapshots/products",
+            get(handlers_entities::snapshot_products),
+        )
         // POST MarketingSnapshotController::rebuild
         .route("/api/marketing/snapshots/products/rebuild", post(not_yet))
         // GET MarketingEntitiesController::spend
-        .route("/api/marketing/spend", get(not_yet))
+        .route("/api/marketing/spend", get(handlers_entities::spend))
         // GET MarketingWebhooksController::verify; POST MarketingWebhooksController::event
         .route("/api/marketing/webhooks/meta", get(not_yet).post(not_yet))
+        .with_state(state)
 }

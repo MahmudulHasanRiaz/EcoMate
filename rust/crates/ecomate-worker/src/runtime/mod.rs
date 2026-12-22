@@ -6,13 +6,24 @@
 //! to DrainPolicy (25s), stalled requeue covers the rest.
 
 mod processors;
+mod processors_more;
+mod scheduler;
 #[cfg(test)]
 #[allow(clippy::panic, clippy::expect_used, clippy::unwrap_used)]
 mod tests;
 
 pub use processors::{
-    BoxFuture, EmailSender, ProcessError, Processors, StockSyncer, TrackingDispatchJob,
+    BoxFuture, EmailSender, JobContext, ProcessError, Processors, StockSyncer, TrackingDispatchJob,
     TrackingDispatcher, ok_value,
+};
+pub use processors_more::{
+    BackupAction, BackupRunner, CourierSettlementImporter, InboxSender, MarketingSyncer,
+    MediaProcessor, OrderSmsSender, SecurityAggregator, SecurityEventRecorder, StorageGauge,
+    TenantBackupRunner,
+};
+pub use scheduler::{
+    IntervalScheduler, LeaderClient, RepeatableSpec, SchedulerRuntime, node_repeatables,
+    register_repeatables,
 };
 
 use std::sync::Arc;
@@ -92,6 +103,12 @@ impl WorkerRuntime {
                     let processors = Arc::clone(&processors);
                     Box::pin(async move {
                         let id = job.id().to_string();
+                        let ctx = JobContext {
+                            id: id.clone(),
+                            name: job.name().to_string(),
+                            attempts_made: job.attempts_made(),
+                            max_attempts: job.opts().attempts.unwrap_or(1),
+                        };
                         let data = job.data().clone();
                         tracing::debug!(
                             queue = queue_name,
@@ -100,7 +117,7 @@ impl WorkerRuntime {
                             "processing job"
                         );
                         processors
-                            .process(queue_name, &id, &data)
+                            .process(queue_name, &ctx, &data)
                             .await
                             .map_err(ProcessError::into_bullmq)
                     })

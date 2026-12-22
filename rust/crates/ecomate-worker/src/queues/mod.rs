@@ -11,7 +11,9 @@ mod registry;
 mod tests;
 
 pub use envelope::{
-    BackupJob, EmailJob, EnvelopeError, InboxSendJob, JobEnvelope, StockSyncJob, TrackingJob,
+    BackupJob, CourierSettlementImportJob, EmailJob, EnvelopeError, ImportJob, InboxSendJob,
+    JobEnvelope, MarketingJob, MediaJob, OrderSmsJob, SecurityEventJob, StockSyncJob,
+    TenantBackupJob, TrackingJob,
 };
 pub use leader::{LeaderLock, LockDecision, lock_key};
 pub use policy::{Backoff, DrainPolicy, JobOptions, RetryClass, classify_failure};

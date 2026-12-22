@@ -68,6 +68,16 @@ pub fn rate_limit_for(path: &str) -> u32 {
     }
 }
 
+/// (window_secs, max) for a path: two-factor plugin rule is
+/// 3 per 10 s on `/two-factor/*`; everything else 60 s customRules.
+pub fn rate_window_for(path: &str) -> (i64, u32) {
+    if path.starts_with("/two-factor/") {
+        (10, 3)
+    } else {
+        (60, rate_limit_for(path))
+    }
+}
+
 /// Fixed-window per IP+path counter (BA default storage semantics).
 #[derive(Default)]
 pub struct RateLimiter {
@@ -82,11 +92,11 @@ impl RateLimiter {
 
     /// Count one request; false when over the path limit this minute.
     pub fn allow(&self, ip: &str, path: &str, now: i64) -> bool {
-        let limit = rate_limit_for(path);
+        let (window_secs, limit) = rate_window_for(path);
         let Ok(mut inner) = self.inner.lock() else {
             return true;
         };
-        let window = now / 60;
+        let window = now / window_secs;
         let entry = inner
             .entry((ip.to_string(), path.to_string()))
             .or_insert((window, 0));

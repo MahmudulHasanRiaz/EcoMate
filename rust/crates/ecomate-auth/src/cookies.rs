@@ -20,6 +20,8 @@ pub const SESSION_DATA_COOKIE: &str = "__Secure-better-auth.session_data";
 pub const TWO_FACTOR_COOKIE: &str = "__Secure-better-auth.two_factor";
 /// Trust-device cookie (plugin constant, no prefix in EcoMate hook).
 pub const TRUST_DEVICE_COOKIE: &str = "trust_device";
+/// Dont-remember cookie (signed inner value "true").
+pub const DONT_REMEMBER_COOKIE: &str = "__Secure-better-auth.dont_remember";
 
 fn percent_encode(s: &str) -> String {
     // encodeURIComponent: unreserved A-Za-z0-9 - _ . ! ~ * ' ( )
@@ -67,6 +69,33 @@ fn set_cookie(name: &str, value: &str, max_age: i64) -> String {
     format!("{name}={value}; Max-Age={max_age}; Path=/; HttpOnly; Secure; SameSite=Lax")
 }
 
+/// Session cookie (no Max-Age) — BA dontRememberMe attributes.
+fn set_session_cookie(name: &str, value: &str) -> String {
+    format!("{name}={value}; Path=/; HttpOnly; Secure; SameSite=Lax")
+}
+
+/// Session-token Set-Cookie without Max-Age (dontRememberMe).
+pub fn session_cookie_no_max_age(token: &str, secret: &str) -> Result<String, FormatError> {
+    let signed = sign_cookie_value(token, secret)?;
+    Ok(set_session_cookie(SESSION_COOKIE, &percent_encode(&signed)))
+}
+
+/// Signed generic session cookie (dont_remember="true").
+pub fn signed_session_cookie(name: &str, value: &str, secret: &str) -> Result<String, FormatError> {
+    let signed = sign_cookie_value(value, secret)?;
+    Ok(set_session_cookie(name, &percent_encode(&signed)))
+}
+
+/// Extract a signed cookie's inner value by name suffix.
+pub fn signed_cookie_value(header: &str, name_suffix: &str, secret: &str) -> Option<String> {
+    for (name, value) in parse_cookies(header) {
+        if name.ends_with(name_suffix) {
+            return verify_signed_cookie_value(&value, secret).ok();
+        }
+    }
+    None
+}
+
 /// Session token Set-Cookie (signed, percent-encoded).
 pub fn session_cookie(token: &str, secret: &str, max_age: i64) -> Result<String, FormatError> {
     let signed = sign_cookie_value(token, secret)?;
@@ -91,6 +120,26 @@ pub fn session_data_cookie(
     secret: &str,
     now_ms: i64,
 ) -> Result<String, FormatError> {
+    session_data_cookie_inner(session, user, secret, now_ms, true)
+}
+
+/// cookieCache cookie without Max-Age (dontRememberMe).
+pub fn session_data_cookie_no_max_age(
+    session: &SessionRow,
+    user: &UserRow,
+    secret: &str,
+    now_ms: i64,
+) -> Result<String, FormatError> {
+    session_data_cookie_inner(session, user, secret, now_ms, false)
+}
+
+fn session_data_cookie_inner(
+    session: &SessionRow,
+    user: &UserRow,
+    secret: &str,
+    now_ms: i64,
+    max_age: bool,
+) -> Result<String, FormatError> {
     let expires_at = now_ms + COOKIE_CACHE_MAX_AGE_SECS * 1000;
     let session_data = format!(
         "{{\"session\":{},\"user\":{},\"updatedAt\":{},\"version\":\"1\"}}",
@@ -110,11 +159,15 @@ pub fn session_data_cookie(
         "{{\"session\":{session_data},\"expiresAt\":{expires_at},\"signature\":\"{signature}\"}}"
     );
     let encoded = BASE64URL_NOPAD.encode(payload.as_bytes());
-    Ok(set_cookie(
-        SESSION_DATA_COOKIE,
-        &encoded,
-        COOKIE_CACHE_MAX_AGE_SECS,
-    ))
+    if max_age {
+        Ok(set_cookie(
+            SESSION_DATA_COOKIE,
+            &encoded,
+            COOKIE_CACHE_MAX_AGE_SECS,
+        ))
+    } else {
+        Ok(set_session_cookie(SESSION_DATA_COOKIE, &encoded))
+    }
 }
 
 /// Parsed cookieCache payload.

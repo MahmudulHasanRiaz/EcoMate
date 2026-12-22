@@ -53,3 +53,46 @@ at integration.
 - Redis Cluster/Valkey/TLS/password via REDIS_URL untested;
   concurrency under load unmeasured; main's exact bullmq patch
   re-verify owed if ≠ 6.9.0.
+
+## Wave 7 lane B (2026-12-22) — remaining processors + scheduler leader
+
+Name mapping (Node evidence main `69d487c`, inventory 22 queues):
+no `order-events` / `courier-booking` / `analytics-rollup` queue
+exists; implemented the real queues: inbox-send, order-sms,
+courier-settlement-import, import, backup, tenant-backup, media,
+marketing, security-events, security-aggregate, metering.
+Store sync queues (product-sync, order-ingest, order-push,
+reconcile, maintenance, product-import, product-import-images)
++ tracking-dlq (no processor) remain unclaimed.
+
+- `runtime/processors_more.rs` — payload validation + Node error
+  semantics, IO behind seams (InboxSender with last-attempt
+  markFailed, OrderSmsSender, CourierSettlementImporter,
+  BackupRunner with exact dispatch order incl. silent noop,
+  TenantBackupRunner, MediaProcessor incl. `recover` sweep,
+  MarketingSyncer sweep/tenant/account, SecurityEventRecorder,
+  SecurityAggregator, StorageGauge name-gated). `import` fails
+  Unrecoverable `import_not_implemented: ...` exactly as Node;
+  claiming it is opt-in (`WORKER_RUST_IMPORT=fail-loud`).
+- `JobContext {id, name, attempts_made, max_attempts}` now flows
+  from BullMQ job into dispatch (name-based routing + attempts).
+- `runtime/scheduler.rs` — leader runtime: Redis `SET NX PX`
+  acquire, compare-renew/release Lua, fail-closed, renew-while-
+  running, no tick overlap; interval schedulers run only on the
+  holder. Repeatable registration parity (`node_repeatables`):
+  storage-gauge cron `5 0 * * *` Asia/Dhaka, media recover
+  every 300s attempts 1, backup-lifecycle-recovery every 60s —
+  idempotent upsert, same ids Node uses; bin opt-in
+  `WORKER_RUST_SCHEDULERS=register`. Dynamic
+  `backup-schedule-{sha256}` + marketing env interval stay
+  module-owned.
+- Typed envelopes added for all wave-7 payloads.
+
+Gaps (honest): seam IO bodies (channels send, SMS relay settling,
+settlement commit, backup pipelines, media derivatives, marketing
+sync, security record/aggregate, gauge) not ported — bin claims
+none of the new queues yet except opt-in import; interval
+scheduler work closures not wired in bin (no fake ticks); leader
+lock + repeatable upsert not yet proven against real Redis in
+this lane (unit/clippy only); tenant fairness, CPU pool, DLQ
+alerting still open.

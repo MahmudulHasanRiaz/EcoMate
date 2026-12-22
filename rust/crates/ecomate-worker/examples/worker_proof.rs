@@ -70,6 +70,7 @@ async fn main() {
         email: Some(Arc::new(ProofEmail)),
         tracking: Some(Arc::new(ProofTracking)),
         stock_sync: Some(Arc::new(ProofStock)),
+        ..Default::default()
     };
     let runtime = WorkerRuntime::start(&url, processors).await.unwrap();
     println!(

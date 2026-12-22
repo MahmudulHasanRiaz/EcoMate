@@ -361,7 +361,9 @@ async fn main() -> anyhow::Result<()> {
         .merge(inbox_extra::routes())
         .merge(job_applications::routes())
         .merge(job_postings::routes())
-        .merge(marketing::routes())
+        .merge(marketing::routes(marketing::MarketingState {
+            db: Arc::clone(&db),
+        }))
         .merge(notifications::routes())
         .merge(observability::routes())
         .merge(order_sms::routes())

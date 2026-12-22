@@ -9,10 +9,16 @@ pub mod cookies;
 pub mod errors;
 pub mod formats;
 pub mod http;
+pub mod http_account;
+pub mod http_internal;
 pub mod model;
+pub mod origin;
 pub mod otp;
 pub mod repo;
+pub mod repo_two_factor;
 pub mod service;
+pub mod signup;
+pub mod two_factor;
 
 /// Crate name, for boot log / metrics labels.
 pub const CRATE_NAME: &str = "ecomate-auth";

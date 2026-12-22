@@ -22,6 +22,12 @@ pub enum ProcessError {
 }
 
 impl ProcessError {
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Unrecoverable(m) | Self::Retryable(m) => m,
+        }
+    }
+
     pub fn into_bullmq(self) -> bullmq::Error {
         match self {
             Self::Unrecoverable(m) => bullmq::Error::Unrecoverable(m),
@@ -31,6 +37,24 @@ impl ProcessError {
 }
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// BullMQ job identity Node processors read: name (media recover /
+/// backup lifecycle-recovery / metering storage-gauge dispatch),
+/// attemptsMade + opts.attempts (inbox last-attempt marking).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobContext {
+    pub id: String,
+    pub name: String,
+    pub attempts_made: u32,
+    pub max_attempts: u32,
+}
+
+impl JobContext {
+    /// 1-based current attempt (Node `job.attemptsMade + 1`).
+    pub fn attempt(&self) -> u32 {
+        self.attempts_made + 1
+    }
+}
 
 /// Email IO seam (Node SmtpSettingsService resolve + BYO/relay).
 pub trait EmailSender: Send + Sync {
@@ -78,6 +102,20 @@ pub struct Processors {
     pub email: Option<Arc<dyn EmailSender>>,
     pub tracking: Option<Arc<dyn TrackingDispatcher>>,
     pub stock_sync: Option<Arc<dyn StockSyncer>>,
+    // Wave 7 seams (processors_more.rs).
+    pub inbox_send: Option<Arc<dyn super::processors_more::InboxSender>>,
+    pub order_sms: Option<Arc<dyn super::processors_more::OrderSmsSender>>,
+    pub courier_settlement: Option<Arc<dyn super::processors_more::CourierSettlementImporter>>,
+    pub backup: Option<Arc<dyn super::processors_more::BackupRunner>>,
+    pub tenant_backup: Option<Arc<dyn super::processors_more::TenantBackupRunner>>,
+    pub media: Option<Arc<dyn super::processors_more::MediaProcessor>>,
+    pub marketing: Option<Arc<dyn super::processors_more::MarketingSyncer>>,
+    pub security_events: Option<Arc<dyn super::processors_more::SecurityEventRecorder>>,
+    pub security_aggregate: Option<Arc<dyn super::processors_more::SecurityAggregator>>,
+    pub metering: Option<Arc<dyn super::processors_more::StorageGauge>>,
+    /// Claim `import` to fail jobs loudly exactly as Node does.
+    /// Opt-in: stealing the queue is a cutover decision.
+    pub import_fail_loud: bool,
 }
 
 impl Processors {
@@ -93,6 +131,39 @@ impl Processors {
         if self.stock_sync.is_some() {
             v.push("store-stock-sync");
         }
+        if self.tenant_backup.is_some() {
+            v.push("tenant-backup");
+        }
+        if self.inbox_send.is_some() {
+            v.push("inbox-send");
+        }
+        if self.import_fail_loud {
+            v.push("import");
+        }
+        if self.media.is_some() {
+            v.push("media");
+        }
+        if self.marketing.is_some() {
+            v.push("marketing");
+        }
+        if self.order_sms.is_some() {
+            v.push("order-sms");
+        }
+        if self.courier_settlement.is_some() {
+            v.push("courier-settlement-import");
+        }
+        if self.backup.is_some() {
+            v.push("backup");
+        }
+        if self.security_events.is_some() {
+            v.push("security-events");
+        }
+        if self.security_aggregate.is_some() {
+            v.push("security-aggregate");
+        }
+        if self.metering.is_some() {
+            v.push("metering");
+        }
         v
     }
 
@@ -101,13 +172,24 @@ impl Processors {
     pub async fn process(
         &self,
         queue: &str,
-        job_id: &str,
+        ctx: &JobContext,
         data: &Value,
     ) -> Result<Value, ProcessError> {
         match queue {
-            "email" => self.process_email(job_id, data).await,
-            "tracking" => self.process_tracking(job_id, data).await,
+            "email" => self.process_email(&ctx.id, data).await,
+            "tracking" => self.process_tracking(&ctx.id, data).await,
             "store-stock-sync" => self.process_stock_sync(data).await,
+            "inbox-send" => self.process_inbox_send(ctx, data).await,
+            "order-sms" => self.process_order_sms(ctx, data).await,
+            "courier-settlement-import" => self.process_courier_settlement(data).await,
+            "import" => self.process_import(ctx, data).await,
+            "backup" => self.process_backup(ctx, data).await,
+            "tenant-backup" => self.process_tenant_backup(data).await,
+            "media" => self.process_media(ctx, data).await,
+            "marketing" => self.process_marketing(data).await,
+            "security-events" => self.process_security_event(data).await,
+            "security-aggregate" => self.process_security_aggregate().await,
+            "metering" => self.process_metering(ctx).await,
             other => Err(ProcessError::Unrecoverable(format!(
                 "no_rust_processor: queue {other} is not claimed by the Rust worker"
             ))),
@@ -165,7 +247,7 @@ impl Processors {
     }
 }
 
-fn envelope_unrecoverable(e: EnvelopeError) -> ProcessError {
+pub(crate) fn envelope_unrecoverable(e: EnvelopeError) -> ProcessError {
     ProcessError::Unrecoverable(e.to_string())
 }
 

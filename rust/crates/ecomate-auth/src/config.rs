@@ -33,6 +33,58 @@ pub struct AuthConfig {
     pub membership_limit: i64,
     /// Public base URL for reset/verification links (`AUTH_PUBLIC_URL`).
     pub public_url: String,
+    /// `AUTH_ALLOWED_HOSTS` — dynamic baseURL allowedHosts (wildcard
+    /// `*.` entries allowed); unknown host fails closed (Node config.ts
+    /// DEFAULT_ALLOWED_HOSTS).
+    pub allowed_hosts: Vec<String>,
+    /// `AUTH_TRUSTED_HOSTS` — origin allowlist base layer (exact
+    /// host or host:port; DEFAULT_TRUSTED_HOSTS).
+    pub trusted_hosts: Vec<String>,
+    /// `AUTH_BASE_PROTOCOL` (`https` unless exactly `http`).
+    pub base_protocol: String,
+    /// `AUTH_PLATFORM_API_URL` — tenant-registry source; empty =
+    /// registry unconfigured (allowlist-only origins, Node parity).
+    pub platform_api_url: String,
+}
+
+/// Node `DEFAULT_ALLOWED_HOSTS` (config.ts).
+pub const DEFAULT_ALLOWED_HOSTS: &[&str] = &[
+    "faah.net",
+    "*.faah.net",
+    "em.commercians.com",
+    "*.em.commercians.com",
+    "ecomate.bd",
+    "*.ecomate.bd",
+];
+
+/// Node `DEFAULT_TRUSTED_HOSTS` (config.ts).
+pub const DEFAULT_TRUSTED_HOSTS: &[&str] = &[
+    "faah.net",
+    "em.commercians.com",
+    "auth.em.commercians.com",
+    "auth.staging.em.commercians.com",
+    "console.em.commercians.com",
+    "saas.em.commercians.com",
+    "saas.staging.em.commercians.com",
+    "ecomate.bd",
+];
+
+fn split_list(env: &HashMap<String, String>, name: &str, fallback: &[&str]) -> Vec<String> {
+    match get(env, name) {
+        Some(raw) => {
+            let items: Vec<String> = raw
+                .split(',')
+                .map(|v| v.trim().to_lowercase())
+                .filter(|v| !v.is_empty())
+                .collect();
+            if items.is_empty() {
+                fallback.iter().map(|v| v.to_string()).collect()
+            } else {
+                items
+            }
+        }
+        None => fallback.iter().map(|v| v.to_string()).collect(),
+    }
 }
 
 impl std::fmt::Debug for AuthConfig {
@@ -92,6 +144,17 @@ impl AuthConfig {
                 .unwrap_or("https://auth.em.commercians.com")
                 .trim_end_matches('/')
                 .to_string(),
+            allowed_hosts: split_list(env, "AUTH_ALLOWED_HOSTS", DEFAULT_ALLOWED_HOSTS),
+            trusted_hosts: split_list(env, "AUTH_TRUSTED_HOSTS", DEFAULT_TRUSTED_HOSTS),
+            base_protocol: if get(env, "AUTH_BASE_PROTOCOL") == Some("http") {
+                "http".to_string()
+            } else {
+                "https".to_string()
+            },
+            platform_api_url: get(env, "AUTH_PLATFORM_API_URL")
+                .unwrap_or_default()
+                .trim_end_matches('/')
+                .to_string(),
         })
     }
 
@@ -121,3 +184,11 @@ pub const RESET_TOKEN_TTL_SECS: i64 = 900;
 pub const OTP_TTL_SECS: i64 = 900;
 /// OTP allowed attempts (EcoMate config).
 pub const OTP_ALLOWED_ATTEMPTS: u32 = 5;
+/// Email-verification link TTL (auth-options expiresIn 24 h).
+pub const EMAIL_VERIFICATION_TTL_SECS: i64 = 60 * 60 * 24;
+/// Two-factor challenge cookie/row TTL (plugin default 600 s).
+pub const TWO_FACTOR_CHALLENGE_TTL_SECS: i64 = 600;
+/// Trust-device lifetime (plugin default 2592e3 s = 30 d).
+pub const TRUST_DEVICE_MAX_AGE_SECS: i64 = 2_592_000;
+/// TOTP issuer / BA appName.
+pub const APP_NAME: &str = "EcoMate";

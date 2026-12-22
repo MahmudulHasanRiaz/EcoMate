@@ -9,15 +9,17 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use subtle::ConstantTimeEq;
 
 use crate::cookies;
 use crate::errors::{AuthError, AuthResult};
+use crate::http_account::*;
+use crate::http_internal::{internal_membership, internal_memberships};
+use crate::origin::{self, OriginHeaders};
 use crate::otp;
 use crate::repo;
 use crate::service::{self, AuthState, SignInOutcome};
 
-fn cookie_header(headers: &HeaderMap) -> String {
+pub(crate) fn cookie_header(headers: &HeaderMap) -> String {
     headers
         .get("cookie")
         .and_then(|v| v.to_str().ok())
@@ -25,7 +27,7 @@ fn cookie_header(headers: &HeaderMap) -> String {
         .to_string()
 }
 
-fn client_ip(headers: &HeaderMap) -> String {
+pub(crate) fn client_ip(headers: &HeaderMap) -> String {
     // Trusted-proxy walk parity is corpus-owed; take last XFF entry
     // (Caddy appends its peer) — never the forgeable leftmost.
     headers
@@ -37,14 +39,14 @@ fn client_ip(headers: &HeaderMap) -> String {
         .unwrap_or_else(|| "unknown".to_string())
 }
 
-fn user_agent(headers: &HeaderMap) -> Option<String> {
+pub(crate) fn user_agent(headers: &HeaderMap) -> Option<String> {
     headers
         .get("user-agent")
         .and_then(|v| v.to_str().ok())
         .map(str::to_string)
 }
 
-fn with_cookies(body: Value, cookies: Vec<String>) -> Response {
+pub(crate) fn with_cookies(body: Value, cookies: Vec<String>) -> Response {
     let mut res = Json(body).into_response();
     for c in cookies {
         if let Ok(v) = c.parse() {
@@ -54,11 +56,44 @@ fn with_cookies(body: Value, cookies: Vec<String>) -> Response {
     res
 }
 
-fn outcome(o: SignInOutcome) -> Response {
+pub(crate) fn outcome(o: SignInOutcome) -> Response {
     with_cookies(o.body, o.cookies)
 }
 
-fn rate_check(state: &AuthState, headers: &HeaderMap, path: &str) -> AuthResult<String> {
+fn origin_headers(headers: &HeaderMap) -> OriginHeaders {
+    let get = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+    };
+    OriginHeaders {
+        origin: get("origin"),
+        referer: get("referer"),
+        has_cookie: headers.contains_key("cookie"),
+        sec_fetch_site: get("sec-fetch-site"),
+        sec_fetch_mode: get("sec-fetch-mode"),
+        sec_fetch_dest: get("sec-fetch-dest"),
+    }
+}
+
+/// Form-CSRF gate for credential endpoints (BA formCsrfMiddleware).
+pub(crate) async fn form_csrf_check(state: &AuthState, headers: &HeaderMap) -> AuthResult<()> {
+    let registry_hosts = state.registry.hosts().await;
+    origin::validate_form_csrf(&state.config, &registry_hosts, &origin_headers(headers))
+}
+
+/// Callback-URL trust check (BA origin middleware labels).
+pub(crate) async fn callback_check(
+    state: &AuthState,
+    url: Option<&str>,
+    label: &str,
+) -> AuthResult<()> {
+    let registry_hosts = state.registry.hosts().await;
+    origin::validate_callback_url(&state.config, &registry_hosts, url, label)
+}
+
+pub(crate) fn rate_check(state: &AuthState, headers: &HeaderMap, path: &str) -> AuthResult<String> {
     let ip = client_ip(headers);
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     if !state.rate.allow(&ip, path, now) {
@@ -73,6 +108,8 @@ struct SignInEmail {
     email: String,
     password: String,
     remember_me: Option<bool>,
+    #[serde(rename = "callbackURL")]
+    callback_url: Option<String>,
 }
 
 async fn sign_in_email(
@@ -80,6 +117,8 @@ async fn sign_in_email(
     headers: HeaderMap,
     Json(body): Json<SignInEmail>,
 ) -> AuthResult<Response> {
+    form_csrf_check(&state, &headers).await?;
+    callback_check(&state, body.callback_url.as_deref(), "callbackURL").await?;
     let ip = rate_check(&state, &headers, "/sign-in/email")?;
     let o = service::sign_in_email(
         &state,
@@ -139,7 +178,18 @@ async fn sign_out(State(state): State<AuthState>, headers: HeaderMap) -> AuthRes
 async fn list_sessions(State(state): State<AuthState>, headers: HeaderMap) -> AuthResult<Response> {
     let (_s, user) = service::require_session(&state, &cookie_header(&headers)).await?;
     let sessions = repo::list_sessions(&state.pool, &user.id).await?;
-    Ok(Json(Value::Array(sessions.iter().map(|s| s.to_json()).collect())).into_response())
+    // Raw session tokens are never exposed to clients (server.ts).
+    let list: Vec<Value> = sessions
+        .iter()
+        .map(|s| {
+            let mut v = s.to_json();
+            if let Some(obj) = v.as_object_mut() {
+                obj.remove("token");
+            }
+            v
+        })
+        .collect();
+    Ok(Json(Value::Array(list)).into_response())
 }
 
 async fn revoke_sessions(
@@ -408,72 +458,51 @@ async fn not_implemented() -> Response {
         .into_response()
 }
 
-// --- internal routes (x-platform-service-token, timing-safe) ---
-
-fn check_internal(state: &AuthState, headers: &HeaderMap) -> AuthResult<()> {
-    let presented = headers
-        .get("x-platform-service-token")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default();
-    let expected = state.config.internal_secret.as_bytes();
-    if presented.len() != expected.len() || !bool::from(presented.as_bytes().ct_eq(expected)) {
-        return Err(AuthError {
-            status: StatusCode::UNAUTHORIZED,
-            code: "unauthorized",
-            message: "unauthorized".into(),
-            retry_after: None,
-        });
-    }
-    Ok(())
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct MembershipQuery {
-    organization_id: Option<String>,
-    user_id: Option<String>,
-}
-
-async fn internal_membership(
-    State(state): State<AuthState>,
-    headers: HeaderMap,
-    Query(q): Query<MembershipQuery>,
-) -> AuthResult<Response> {
-    check_internal(&state, &headers)?;
-    let (Some(org), Some(user)) = (q.organization_id, q.user_id) else {
-        return Ok((
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "organizationId_and_userId_required" })),
-        )
-            .into_response());
-    };
-    let role = repo::membership_role(&state.pool, &org, &user).await?;
-    Ok(Json(json!({ "role": role })).into_response())
-}
-
-async fn internal_memberships(
-    State(state): State<AuthState>,
-    headers: HeaderMap,
-    Query(q): Query<MembershipQuery>,
-) -> AuthResult<Response> {
-    check_internal(&state, &headers)?;
-    let Some(org) = q.organization_id else {
-        return Ok((
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "organizationId_required" })),
-        )
-            .into_response());
-    };
-    let members = repo::list_members(&state.pool, &org).await?;
-    let list: Vec<Value> = members
-        .iter()
-        .map(|m| json!({ "userId": m.user_id, "role": m.role }))
-        .collect();
-    Ok(Json(json!({ "members": list })).into_response())
-}
-
 async fn health() -> Response {
     Json(json!({ "status": "ok", "service": "auth", "runtime": "rust" })).into_response()
+}
+
+/// Global BA origin middleware + dynamic baseURL host gate for
+/// `/api/better-auth/*`: unknown Host fails closed (500
+/// auth_handler_error, Node server.ts); non-GET with cookies must
+/// carry a trusted Origin/Referer.
+async fn origin_middleware(
+    State(state): State<AuthState>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let registry_hosts = state.registry.hosts().await;
+    let host = req
+        .headers()
+        .get("host")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+        .or_else(|| req.uri().authority().map(|a| a.to_string()));
+    match host {
+        Some(host) if origin::host_allowed(&state.config, &registry_hosts, &host) => {}
+        other => {
+            tracing::warn!(host = ?other, "auth.unknown_host");
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "auth_handler_error" })),
+            )
+                .into_response();
+        }
+    }
+    let method = req.method().clone();
+    if method != axum::http::Method::GET
+        && method != axum::http::Method::OPTIONS
+        && method != axum::http::Method::HEAD
+        && let Err(err) = origin::validate_origin(
+            &state.config,
+            &registry_hosts,
+            &origin_headers(req.headers()),
+            false,
+        )
+    {
+        return err.into_response();
+    }
+    next.run(req).await
 }
 
 /// Full auth router.
@@ -496,15 +525,32 @@ pub fn router(state: AuthState) -> Router {
         .route("/request-password-reset", post(request_password_reset))
         .route("/reset-password", post(reset_password))
         .route("/email-otp/reset-password", post(email_otp_reset))
-        // Honest 501 surface (later slices): sign-up, OAuth social,
-        // two-factor verify/enrol, admin, handoffs, email verification.
-        .route("/sign-up/email", post(not_implemented))
+        .route("/sign-up/email", post(sign_up_email))
+        .route("/send-verification-email", post(send_verification_email))
+        .route("/verify-email", get(verify_email))
+        .route("/two-factor/enable", post(two_factor_enable))
+        .route("/two-factor/disable", post(two_factor_disable))
+        .route("/two-factor/get-totp-uri", post(two_factor_get_totp_uri))
+        .route(
+            "/two-factor/generate-backup-codes",
+            post(two_factor_generate_backup_codes),
+        )
+        .route("/two-factor/verify-totp", post(two_factor_verify_totp))
+        .route(
+            "/two-factor/verify-backup-code",
+            post(two_factor_verify_backup_code),
+        )
+        // Honest 501 surface (later slices): OAuth social + callback,
+        // two-factor OTP method, admin, handoffs, org writes.
         .route("/sign-in/social", post(not_implemented))
-        .route("/two-factor/verify-totp", post(not_implemented))
-        .route("/two-factor/verify-backup-code", post(not_implemented))
-        .route("/two-factor/enable", post(not_implemented))
-        .route("/send-verification-email", post(not_implemented))
-        .fallback(not_implemented);
+        .route("/callback/{provider}", get(not_implemented))
+        .route("/two-factor/send-otp", post(not_implemented))
+        .route("/two-factor/verify-otp", post(not_implemented))
+        .fallback(not_implemented)
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            origin_middleware,
+        ));
     Router::new()
         .nest("/api/better-auth", ba)
         .route("/internal/membership", get(internal_membership))
