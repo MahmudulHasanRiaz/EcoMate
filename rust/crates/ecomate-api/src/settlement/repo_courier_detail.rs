@@ -573,3 +573,22 @@ fn divergence(historical: Option<&Value>, effective: &Value) -> Value {
         })
     }
 }
+
+/// Adjustments for one row (controller getRow include).
+pub async fn list_adjustments_for_row(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    row_id: &str,
+) -> Result<Vec<Value>, ApiError> {
+    rows_json(
+        conn,
+        format!(
+            "SELECT {ADJUSTMENT_JSON} AS j \
+             FROM \"CourierSettlementAdjustment\" a \
+             WHERE a.tenant_id = $1::uuid AND a.\"rowId\" = $2 \
+             ORDER BY a.id ASC"
+        ),
+        vec![Bind::Tenant(tenant_id), text(Some(row_id))],
+    )
+    .await
+}

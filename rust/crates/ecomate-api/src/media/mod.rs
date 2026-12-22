@@ -1,6 +1,7 @@
 //! Media routes (26, wave 13 SQL legs; storage seam).
 mod dto;
 mod handlers;
+mod handlers_upload;
 mod repo;
 use axum::{
     Router,
@@ -8,6 +9,7 @@ use axum::{
 };
 use handlers as h;
 pub use handlers::{BoxFut, MediaState, MediaStorage};
+pub use handlers_upload::MediaDerivatives;
 pub fn routes(state: MediaState) -> Router {
     Router::new()
         .route("/api/files", get(h::not_yet))
@@ -38,7 +40,7 @@ pub fn routes(state: MediaState) -> Router {
         .route("/api/media/recover-stuck", post(h::not_yet))
         .route("/api/media/reprocess-failed", post(h::not_yet))
         .route("/api/upload/from-url", post(h::upload_from_url))
-        .route("/api/upload/image", post(h::not_yet))
-        .route("/api/upload/images", post(h::not_yet))
+        .route("/api/upload/image", post(handlers_upload::upload_image))
+        .route("/api/upload/images", post(handlers_upload::upload_images))
         .with_state(state)
 }

@@ -75,13 +75,13 @@ const DEPOSIT: &[Col] = &[
     ("updatedAt", D),
 ];
 
-fn bad(m: impl Into<String>) -> ApiError {
+pub(super) fn bad(m: impl Into<String>) -> ApiError {
     ApiError(HttpError::bad_request(m))
 }
-fn not_found(m: impl Into<String>) -> ApiError {
+pub(super) fn not_found(m: impl Into<String>) -> ApiError {
     ApiError(HttpError::not_found(m))
 }
-fn conflict(m: impl Into<String>) -> ApiError {
+pub(super) fn conflict(m: impl Into<String>) -> ApiError {
     ApiError(HttpError::conflict(m))
 }
 
@@ -117,15 +117,15 @@ pub fn fmt_poisha(poisha: i128) -> String {
 }
 
 /// Node Number(Decimal) JSON shape from poisha, exact digits.
-fn num_poisha(poisha: i128) -> Value {
+pub(super) fn num_poisha(poisha: i128) -> Value {
     let text = fmt_poisha(poisha);
     let trimmed = text.trim_end_matches('0').trim_end_matches('.');
     serde_json::from_str(trimmed).unwrap_or(Value::Null)
 }
 
-type Binds = Vec<Option<String>>;
+pub(super) type Binds = Vec<Option<String>>;
 
-async fn fetch_row(
+pub(super) async fn fetch_row(
     conn: &mut PgConnection,
     sql: &str,
     binds: &Binds,
@@ -137,7 +137,7 @@ async fn fetch_row(
     q.fetch_optional(&mut *conn).await.map_err(db_err)
 }
 
-async fn fetch_json_row(
+pub(super) async fn fetch_json_row(
     conn: &mut PgConnection,
     sql: &str,
     binds: &Binds,
@@ -149,11 +149,11 @@ async fn fetch_json_row(
     q.fetch_optional(&mut *conn).await.map_err(db_err)
 }
 
-fn s(v: &str) -> Option<String> {
+pub(super) fn s(v: &str) -> Option<String> {
     Some(v.to_string())
 }
 
-async fn insert_credit_note(
+pub(super) async fn insert_credit_note(
     conn: &mut PgConnection,
     tenant_id: &str,
     amount_poisha: i128,
@@ -164,7 +164,7 @@ async fn insert_credit_note(
     let sql = format!(
         "INSERT INTO \"CreditNote\" (\"id\",\"tenantId\",\"amount\",\"currency\",\
          \"reason\",\"appliedInvoiceId\",\"createdAt\") VALUES \
-         ($1,$2,$3::numeric,$4,$5,$6,$7::timestamp) RETURNING {} AS j",
+         ($1,$2::uuid,$3::numeric,$4,$5,$6,$7::timestamp) RETURNING {} AS j",
         obj_json("", CREDIT_NOTE)
     );
     fetch_json_row(
@@ -217,25 +217,25 @@ pub async fn reject_proof(
 }
 
 /// Invoice snapshot needed by settle + paid effects.
-struct InvoiceEffect {
-    id: String,
-    tenant_id: String,
-    number: String,
-    status: String,
-    kind: String,
-    subscription_id: Option<String>,
-    period_start: Option<OffsetDateTime>,
-    period_end: Option<OffsetDateTime>,
-    currency: String,
+pub(super) struct InvoiceEffect {
+    pub(super) id: String,
+    pub(super) tenant_id: String,
+    pub(super) number: String,
+    pub(super) status: String,
+    pub(super) kind: String,
+    pub(super) subscription_id: Option<String>,
+    pub(super) period_start: Option<OffsetDateTime>,
+    pub(super) period_end: Option<OffsetDateTime>,
+    pub(super) currency: String,
 }
 
-fn parse_wall(text: Option<String>) -> Option<OffsetDateTime> {
+pub(super) fn parse_wall(text: Option<String>) -> Option<OffsetDateTime> {
     let text = text?;
     let normalized = format!("{}Z", text.replace(' ', "T"));
     OffsetDateTime::parse(&normalized, &time::format_description::well_known::Rfc3339).ok()
 }
 
-fn wall_text(t: OffsetDateTime) -> String {
+pub(super) fn wall_text(t: OffsetDateTime) -> String {
     format!(
         "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}",
         t.year(),
@@ -248,7 +248,7 @@ fn wall_text(t: OffsetDateTime) -> String {
     )
 }
 
-async fn invoice_effect(
+pub(super) async fn invoice_effect(
     conn: &mut PgConnection,
     invoice_id: &str,
     for_update: bool,
@@ -278,7 +278,7 @@ async fn invoice_effect(
 }
 
 /// (total, paid, credit, remaining) poisha, remaining clamped >= 0.
-async fn invoice_balance(
+pub(super) async fn invoice_balance(
     conn: &mut PgConnection,
     invoice_id: &str,
 ) -> Result<(i128, i128, i128, i128), ApiError> {
@@ -300,7 +300,7 @@ async fn invoice_balance(
 
 /// OPEN + remaining 0 -> PAID conditional claim.
 /// Returns (status, transitioned, total, paid, credit).
-async fn settle_invoice(
+pub(super) async fn settle_invoice(
     conn: &mut PgConnection,
     invoice_id: &str,
 ) -> Result<(String, bool, i128, i128, i128), ApiError> {
@@ -509,7 +509,10 @@ async fn purchase_effect(
 }
 
 /// Trusted-deposit apply on PAID transition (exactly-once flag).
-async fn apply_paid_deposit(conn: &mut PgConnection, invoice_id: &str) -> Result<(), ApiError> {
+pub(super) async fn apply_paid_deposit(
+    conn: &mut PgConnection,
+    invoice_id: &str,
+) -> Result<(), ApiError> {
     let Some(row) = fetch_row(
         conn,
         "SELECT \"tenantId\",status::text AS status,metadata FROM \"Invoice\" \
@@ -557,15 +560,15 @@ async fn apply_paid_deposit(conn: &mut PgConnection, invoice_id: &str) -> Result
     Ok(())
 }
 
-struct PaidEffects {
-    purchase_applied: Option<Value>,
-    extended_end: Option<OffsetDateTime>,
-    reactivated: bool,
+pub(super) struct PaidEffects {
+    pub(super) purchase_applied: Option<Value>,
+    pub(super) extended_end: Option<OffsetDateTime>,
+    pub(super) reactivated: bool,
 }
 
 /// Paid effects: purchase, deposit, extension, reactivation.
 /// TOPUP never reaches here (501 gate before claim).
-async fn paid_effects(
+pub(super) async fn paid_effects(
     conn: &mut PgConnection,
     invoice: &InvoiceEffect,
     transitioned: bool,

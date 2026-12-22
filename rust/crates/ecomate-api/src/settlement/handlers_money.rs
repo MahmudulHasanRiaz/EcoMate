@@ -1,5 +1,6 @@
 //! Wave 14 handlers: commission v2 rule writes + courier-settlement
-//! read tranche. Remaining routes get named honest 501s below.
+//! read tranche. Wave 18 write/import legs live in
+//! handlers_courier_write.rs / handlers_courier_import.rs.
 
 use axum::Json;
 use axum::extract::{Extension, Path, Query, State};
@@ -733,86 +734,3 @@ pub(crate) async fn deactivate_mapping(
         .await?,
     ))
 }
-
-// ── Named honest 501s (remaining settlement surface) ──
-
-macro_rules! not_ported {
-    ($name:ident, $route:literal) => {
-        pub(crate) async fn $name() -> HandlerResult {
-            Err(ApiError::not_ported($route))
-        }
-    };
-}
-
-not_ported!(
-    np_ack_exception,
-    "POST /api/courier-settlement/exceptions/:id/acknowledge"
-);
-not_ported!(np_upload, "POST /api/courier-settlement/invoices/upload");
-not_ported!(np_source, "GET /api/courier-settlement/invoices/:id/source");
-not_ported!(
-    np_create_adjustment,
-    "POST /api/courier-settlement/invoices/:id/adjustments"
-);
-not_ported!(
-    np_adjustment_preview,
-    "POST /api/courier-settlement/invoices/:id/adjustments/preview"
-);
-not_ported!(
-    np_preview_draft,
-    "GET /api/courier-settlement/invoices/:id/preview"
-);
-not_ported!(
-    np_import,
-    "POST /api/courier-settlement/invoices/:id/import"
-);
-not_ported!(
-    np_finalize,
-    "POST /api/courier-settlement/invoices/:id/finalize"
-);
-not_ported!(
-    np_discard,
-    "POST /api/courier-settlement/invoices/:id/discard"
-);
-not_ported!(
-    np_reclaim,
-    "POST /api/courier-settlement/invoices/:id/reclaim-stale"
-);
-not_ported!(
-    np_repair,
-    "POST /api/courier-settlement/invoices/:id/repair-accounting"
-);
-not_ported!(
-    np_post_accounting,
-    "POST /api/courier-settlement/invoices/:id/post-accounting"
-);
-not_ported!(
-    np_reverse_adjustment,
-    "POST /api/courier-settlement/adjustments/:id/reverse"
-);
-not_ported!(
-    np_reconciliation,
-    "GET /api/courier-settlement/reconciliation"
-);
-not_ported!(np_row_detail, "GET /api/courier-settlement/rows/:rowId");
-not_ported!(
-    np_row_match,
-    "POST /api/courier-settlement/rows/:rowId/match"
-);
-not_ported!(
-    np_row_revalidate,
-    "POST /api/courier-settlement/rows/:rowId/revalidate"
-);
-not_ported!(
-    np_approve_finance_rule,
-    "POST /api/courier-settlement/finance-rules"
-);
-not_ported!(
-    np_test_finance_rule,
-    "POST /api/courier-settlement/finance-rules/test"
-);
-not_ported!(
-    np_cost_projection,
-    "GET /api/courier-settlement/orders/:orderId/cost-projection"
-);
-not_ported!(np_apply_credit, "POST /api/orders/:id/apply-credit");

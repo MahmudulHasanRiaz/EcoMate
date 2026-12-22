@@ -10,6 +10,7 @@ mod processors;
 mod processors_more;
 mod processors_store;
 mod scheduler;
+mod store_sync_engine;
 #[cfg(test)]
 #[allow(clippy::panic, clippy::expect_used, clippy::unwrap_used)]
 mod tests;
@@ -32,6 +33,7 @@ pub use scheduler::{
     IntervalScheduler, LeaderClient, RepeatableSpec, SchedulerRuntime, node_repeatables,
     register_repeatables,
 };
+pub use store_sync_engine::{EnqueueFn, PushOutcome, StoreCipher, StoreProvider, StoreSyncEngine};
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

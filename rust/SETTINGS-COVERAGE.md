@@ -90,3 +90,27 @@ Node evidence: main controllers/services/drizzle repos fetched
   Gaps: feed logs table shape via to_jsonb (pin at golden),
   custom-code entitlement on landing serving, footer/branding
   composition, encryption/storage/verify/balance seams unwired.
+
+## Wave 18 lane A — media upload ingest
+Node evidence: upload.controller + media.service ingestFromMulter
++ storage.service upload/storage-keys (main, fetched 2026-12-22).
+- POST /api/upload/image + /api/upload/images implemented:
+  in-order multipart (folder field stream position honoured in
+  bulk), controller gate order mime-family → 15MB → magic bytes
+  (domain validate_upload), sha256 dedup returns existing Media
+  row, storage key tenants/<tenant>/<category|media>/<folder>/
+  <uuid|sanitised-name><mime-ext> (inbox refine images/voice),
+  filename collision -1/-2 loop, put via MediaStorage seam
+  (None = honest 501 before any write), Media row insert,
+  url /api/files?key=<encoded>, response {id,url,filename,size,
+  mimeType}; bulk {data:[{ok,originalname,...}|{ok:false,error}]},
+  20-file cap entry error, no-file 400 Node messages.
+- Derivatives behind MediaDerivatives seam in MediaState; bin
+  None = upload succeeds, processing not queued (logged; Node
+  schedule failure also non-fatal). Media-queue producer wiring
+  + reprocess/backfill/resize/files-delivery still 501.
+- Gaps: uploadedBy = tenant profile id (Node userId; verify at
+  golden), Media insert column defaults (processingStatus)
+  assumed DB defaults, multipart no nested/RFC5987, body fully
+  buffered (15MB/file gate after parse; axum body limit = bin
+  default — verify), no live DB/storage proof. Parity tick 0.

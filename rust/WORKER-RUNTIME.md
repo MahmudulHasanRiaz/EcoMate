@@ -151,3 +151,25 @@ alerting still open.
   permanent refusal), attempt cap 200. Opt-in
   WORKER_RUST_ORDER_SMS=relay. Gaps: entitlement feature gate,
   Node DelayedError (Retryable+backoff instead), no live proof.
+
+## Wave 18 lane A — store sync engine bodies
+- `runtime/store_sync_engine.rs`: StoreSyncEngine behind
+  StoreSyncer — product push (single + sweep assignments-first
+  cap 500, EMPTY_SWEEP SKIPPED item verbatim + SUCCESS finish),
+  product-delete via provider seam, stock sweep/change,
+  sync-all fan-out (external stores only, child SyncRun +
+  enqueue seam, excludedNativeCount), finish counts/status
+  (SUCCESS/PARTIAL/FAILED, total formula) + SyncRunItem rows
+  exact Node shapes. Provider IO behind StoreProvider seam,
+  credentials via StoreCipher decrypt seam (never logged);
+  absent provider/cipher/enqueue = Retryable BEFORE any
+  finish/item write — run never fake-completed.
+- Bin does NOT claim store queues yet: Shopify/Woo provider
+  adapter + cipher wiring + enqueue adapter owed (opt-in env
+  gate pattern like WORKER_RUST_ORDER_SMS).
+- Named gaps: order-ingest/order-push/reconcile/import/
+  maintenance bodies Retryable not-ported; rule-matched sweep
+  products (distribution rules) not ported — assignments only;
+  per-store serialization + circuit breaker + attempt/issue
+  retry ladder not ported; SyncRunItem/SyncRun column shapes
+  from Node service, verify DDL at golden. Parity tick 0.

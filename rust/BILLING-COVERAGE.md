@@ -152,3 +152,66 @@ Evidence: billing.money.drizzle.ts fetched from main HEAD
 Billing subset now 28/34 implemented (was 21/34); remaining 501:
 invoice create, invoice PDF, trusted enable, trusted disable,
 offers create, offers apply. No live-DB proof; parity tick 0.
+
+## Wave 18 (2026-12-22, billing sub-lane; local only, no push)
+
+Implemented the remaining 6 billing routes (34/34 registered
+implemented; parity tick still 0, no live-DB proof):
+- POST invoices — create-invoice DTO bounds, tenant 404,
+  exact poisha line/subtotal/discount, tax from stored `tax`
+  PlatformSetting (rate exact decimal rational, inclusive ->
+  0; DTO taxRatePercent overrides rate, inclusive still 0 per
+  Node), per-month advisory-lock numbering INV-YYMM-NNNN
+  (count + 3 candidate probes + epoch fallback, UTC month —
+  Node local getters, server-TZ assumption), invoice+lines,
+  open-credit spend/split (conditional claims, remainder
+  note), settle, paid effects when PAID at creation. Kind
+  MANUAL / BDT / metadata {} (operator DTO shape). Response
+  Node merged shape (money strings, total/paid/credit/
+  remaining numbers, lines). Post-commit mail/refresh/warmup
+  legs NOT ported (wave-14 precedent).
+- GET invoices/:id/pdf — READ_ROLES, real PDF bytes generated
+  in Rust (pdf.rs: minimal valid PDF 1.4, Helvetica, paginated,
+  xref-correct) from invoice detail + stored `branding`
+  setting (defaults EcoMate / support@ecomate.bd), exact
+  poisha totals/payments/credit/remaining in the document.
+  Headers Node-exact: application/pdf +
+  attachment; filename="invoice-<number>.pdf". Layout differs
+  from Node's PDF service; data + contract are the parity
+  surface. Non-ASCII transliterated (taka sign -> BDT).
+- POST enforcement/trusted-postpaid/enable — estimate exact
+  poisha, tenant 404, per-tenant advisory lock, paid-deposit
+  self-heal sweep, '*' grant FOR UPDATE create/reactivate
+  (COALESCE grantedBy/reason), peak = max(peak, estimate),
+  deposit invoice (MANUAL, untaxed, due +7d, trustedDeposit
+  metadata) for estimate - held - unpaid clamped 0, open
+  credit + settle + deposit apply when PAID at creation.
+  Returns {status, depositDue, invoice|null} exact numbers.
+- POST enforcement/trusted-postpaid/disable — conditional
+  revoke claim, 404 'Tenant does not have trusted postpaid
+  enabled', held/peak retained, exact status shape returned.
+- POST enforcement/offers — createOffer validation order/
+  messages (free_months 100% PERCENT + months, percent/fixed
+  bounds, flat_campaign/promo expiry required/future),
+  duration MONTHS/ONCE derivation, per-code advisory lock +
+  pre-check 409 'An offer with this code already exists',
+  exact value poisha.
+- POST enforcement/invoices/:invoiceId/offers — invoice +
+  coupon FOR UPDATE, validateCoupon order/messages before
+  OPEN check (active/expiry/cap/plan-scope/already-redeemed
+  409), exact percent (HALF_UP once, cap subtotal) / fixed
+  discount, payments-or-credit refusal, tax recompute with
+  non-taxable trusted-deposit leg + stored tax setting,
+  conditional OPEN update, redemption insert (unique
+  backstop -> 409) + cap-conditional counter, settle, paid
+  effects on zero-total PAID (activated = extended).
+  TOPUP invoice: conditional honest 501 before any write
+  (email/SMS credit legs not wired, wave-14 rule).
+Platform tenantId binds `$n::uuid` in all new SQL (and the
+shared credit-note insert). New files repo_invoice.rs,
+repo_offers.rs, pdf.rs, handlers_wave18.rs (<700 lines each);
+repo_money.rs only visibility widening + that uuid bind.
+DTO validation messages approximate (class-validator not
+exact); service-thrown messages exact. Missing-grant deposit
+apply log leg not ported (flag still applied, held increment
+no-ops). Gates: see lane report (fmt/clippy/test exit codes).

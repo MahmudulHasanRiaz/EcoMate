@@ -5,13 +5,19 @@
 //! Wave 14: proof approve/reject, credit-note create,
 //! grant/revoke, refund/deposit review implemented
 //! (repo_money.rs; TOPUP invoices conditional 501).
-//! Honest 501 remaining: invoice create/PDF, trusted
-//! enable/disable, offers create+apply. See BILLING-COVERAGE.md.
+//! Wave 18: invoice create/PDF, trusted enable/disable,
+//! offers create+apply implemented (repo_invoice.rs,
+//! repo_offers.rs, pdf.rs). No honest 501 left in this
+//! module; TOPUP conditional 501 remains. BILLING-COVERAGE.md.
 
 mod dto;
 mod handlers;
+mod handlers_wave18;
+mod pdf;
 mod repo;
+mod repo_invoice;
 mod repo_money;
+mod repo_offers;
 
 use axum::Router;
 use axum::routing::{get, patch, post};
@@ -46,14 +52,17 @@ pub fn router(state: PlatformState) -> Router {
         )
         .route(
             "/api/billing/invoices",
-            get(handlers::list_invoices).post(handlers::write_np),
+            get(handlers::list_invoices).post(handlers_wave18::create_invoice),
         )
         .route("/api/billing/invoices/{id}", get(handlers::invoice_detail))
         .route(
             "/api/billing/invoices/{id}/breakdown",
             get(handlers::invoice_breakdown),
         )
-        .route("/api/billing/invoices/{id}/pdf", get(handlers::read_np))
+        .route(
+            "/api/billing/invoices/{id}/pdf",
+            get(handlers_wave18::invoice_pdf),
+        )
         .route("/api/billing/payments", get(handlers::list_payments))
         .route(
             "/api/billing/credit-notes",
@@ -82,19 +91,19 @@ pub fn router(state: PlatformState) -> Router {
         )
         .route(
             "/api/billing/enforcement/trusted-postpaid/enable",
-            post(handlers::write_np),
+            post(handlers_wave18::enable_trusted),
         )
         .route(
             "/api/billing/enforcement/trusted-postpaid/disable",
-            post(handlers::write_np),
+            post(handlers_wave18::disable_trusted),
         )
         .route(
             "/api/billing/enforcement/offers",
-            get(handlers::list_offers).post(handlers::write_np),
+            get(handlers::list_offers).post(handlers_wave18::create_offer),
         )
         .route(
             "/api/billing/enforcement/invoices/{invoiceId}/offers",
-            post(handlers::write_np),
+            post(handlers_wave18::apply_offer),
         )
         .route(
             "/api/billing/enforcement/refunds",

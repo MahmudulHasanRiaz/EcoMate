@@ -124,3 +124,69 @@ Implemented (+9 routes, honest 501 now 21):
 Gaps: descriptor-slot validation simplified to courier+mappable
 allowlist; mapping activity-audit leg not ported; trend `to`
 param ignored (window ends now, Node default); no live-DB proof.
+
+## Wave 18 (2026-12-22, settle-a lane; local, not pushed)
+
+Implemented all 21 remaining wave17 routes (+21; route-level
+honest 501 now 0):
+- POST exceptions/:id/acknowledge (invoiceId query required,
+  red = NotFound, refresh invoice state + activity).
+- POST invoices/upload (multipart, 25MB cap, CSV + XLSX parse,
+  provider detect steadfast/pathao/redx/carrybee, alias
+  overrides, draft create/resume by SHA, analyze state).
+- GET invoices/:id/source, GET invoices/:id/preview,
+  POST invoices/:id/import (prepare: match, expected COD,
+  findings; commit tx: rows, exceptions, courier_settlement
+  payments idempotent by transactionId, marginal credit
+  grants; draft/IMPORTING claim only).
+- POST invoices/:id/adjustments (source/cost/settlement
+  classes, counterpart + correction journal, cost write-back,
+  cascade), POST adjustments/preview, POST
+  adjustments/:id/reverse (compensating journal, restore
+  effective, cascade; already-reversed 400).
+- POST invoices/:id/finalize (READY/REVIEW claim CAS,
+  red/unacked-yellow gates, snapshot, cost write-back, then
+  accounting: disabled skip / posted / failed+warning),
+  discard (pre-finalize hard delete, FINALIZING/finalized
+  conflict), reclaim-stale (FINALIZING >15min conditional),
+  repair-accounting + post-accounting (ACCOUNTING_FAILED
+  only, adopt-or-post J1, lazy accounts, JE counter).
+- GET reconciliation queue, GET rows/:rowId, POST
+  rows/:rowId/match (dispatch pinning, MANUAL, NO_MATCH
+  cleanup), POST rows/:rowId/revalidate (materialize
+  findings preserving acknowledged).
+- POST finance-rules (allowlist, enabled credentials check,
+  archive previous, version bump), POST finance-rules/test
+  (pure arithmetic).
+- GET orders/:orderId/cost-projection (finalized states,
+  DATA non-superseded), POST orders/:id/apply-credit
+  (order+customer lock, clamp min(requested,balance,due),
+  PAID customer_credit payment + negative entry).
+Money exact Decimal/poisha; tenant_id=$n::uuid binds;
+conditional claims + atomic tx throughout.
+
+Honest seams / gaps (not route 501s):
+- File storage: SettlementState has no storage wiring; upload
+  analyzes in memory, fileStorageId stays NULL (Node
+  storeFile-failure shape). Preview/import/source read bytes
+  only from an http(s) fileStorageId URL; no stored file =
+  Node-shaped 400; non-URL storage key = honest 501
+  "courier settlement file storage read (non-URL storage
+  key)". Rust-only upload->import needs storage wiring.
+- Import commit synchronous at all sizes; Node async
+  >=5000-row queue leg not ported (same result shape).
+- Invalid money cells: value 0 + proven=false (Node NaN +
+  proven=false); never silently proven.
+- Expected-COD divergence flag not fully ported (false).
+- XLSX reader minimal: shared strings + first worksheet,
+  cached values only, formulas never evaluated.
+- No live-DB/golden proof; SQL compile-verified only.
+  Parity-ticked stays 0.
+
+Gates (wave18-settle-a/rust): cargo fmt exit 0;
+SQLX_OFFLINE=true cargo clippy -j 1 -p ecomate-api
+--all-targets -- -D warnings exit 0 (pre-existing
+tower-http manifest warning only); cargo test -j 1
+-p ecomate-api exit 0, 134 passed / 0 failed (incl. 3 new
+courier parse/logic unit tests). New files all <700 lines;
+handlers_money.rs 736 (pre-existing 818, shrank).

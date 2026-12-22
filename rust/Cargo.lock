@@ -795,6 +795,7 @@ dependencies = [
  "ecomate-domain",
  "ecomate-integrations",
  "ecomate-realtime",
+ "flate2",
  "hmac",
  "reqwest",
  "rust_decimal",
@@ -989,9 +990,11 @@ dependencies = [
  "redis",
  "serde",
  "serde_json",
+ "sqlx",
  "thiserror",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

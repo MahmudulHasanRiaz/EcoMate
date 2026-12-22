@@ -2,12 +2,28 @@
 //! Coverage: rust/SETTLEMENT-COVERAGE.md. Guards (Roles/Feature)
 //! enforced by guard lane; table records Node surface.
 
+mod courier_logic;
+mod courier_parse;
+mod courier_xlsx;
 mod dto;
 mod handlers;
+mod handlers_courier_import;
+mod handlers_courier_write;
 mod handlers_money;
 mod repo;
 mod repo_courier;
+mod repo_courier_adjust;
+mod repo_courier_analyze;
+mod repo_courier_commit;
 mod repo_courier_detail;
+mod repo_courier_finance;
+mod repo_courier_import;
+mod repo_courier_journal;
+mod repo_courier_money;
+mod repo_courier_preview;
+mod repo_courier_source;
+mod repo_courier_write;
+mod repo_credit;
 mod repo_money;
 mod repo_reports;
 
@@ -21,16 +37,18 @@ use handlers::{
     list_legacy_rules, list_rules_v2, preview_rule, purposes, set_legacy_active,
     update_legacy_rule,
 };
+use handlers_courier_import::{import_invoice, preview_draft, source_file, upload};
+use handlers_courier_write::{
+    ack_exception, adjustment_preview, apply_credit, approve_finance_rule, cost_projection,
+    create_adjustment, discard, finalize, reclaim_stale, reconciliation, repair_accounting,
+    reverse_adjustment, row_detail, row_match, row_revalidate, test_finance_rule_handler,
+};
 use handlers_money::{
     activate_mapping, courier_activity, courier_adjustments, courier_balances, courier_effective,
     courier_exceptions, courier_finance_rules, courier_historical, courier_invoice_detail,
     courier_invoices, courier_mappings, courier_overview, create_mapping, create_rule_v2,
-    deactivate_mapping, earning_detail, end_rule_v2, np_ack_exception, np_adjustment_preview,
-    np_apply_credit, np_approve_finance_rule, np_cost_projection, np_create_adjustment, np_discard,
-    np_finalize, np_import, np_post_accounting, np_preview_draft, np_reclaim, np_reconciliation,
-    np_repair, np_reverse_adjustment, np_row_detail, np_row_match, np_row_revalidate, np_source,
-    np_test_finance_rule, np_upload, report, report_by_rule, report_drilldown, report_trend,
-    reverse_earning, set_rule_v2_active, update_rule_v2,
+    deactivate_mapping, earning_detail, end_rule_v2, report, report_by_rule, report_drilldown,
+    report_trend, reverse_earning, set_rule_v2_active, update_rule_v2,
 };
 
 /// Node-identical route table (34 courier-settlement +
@@ -88,16 +106,19 @@ pub fn routes(state: SettlementState) -> Router {
         )
         .route(
             "/api/courier-settlement/exceptions/{id}/acknowledge",
-            post(np_ack_exception),
+            post(ack_exception),
         )
-        .route("/api/courier-settlement/invoices/upload", post(np_upload))
+        .route(
+            "/api/courier-settlement/invoices/upload",
+            post(upload).layer(axum::extract::DefaultBodyLimit::max(26 * 1024 * 1024)),
+        )
         .route(
             "/api/courier-settlement/invoices/{id}",
             get(courier_invoice_detail),
         )
         .route(
             "/api/courier-settlement/invoices/{id}/source",
-            get(np_source),
+            get(source_file),
         )
         .route(
             "/api/courier-settlement/invoices/{id}/historical",
@@ -113,43 +134,43 @@ pub fn routes(state: SettlementState) -> Router {
         )
         .route(
             "/api/courier-settlement/invoices/{id}/adjustments",
-            get(courier_adjustments).post(np_create_adjustment),
+            get(courier_adjustments).post(create_adjustment),
         )
         .route(
             "/api/courier-settlement/invoices/{id}/adjustments/preview",
-            post(np_adjustment_preview),
+            post(adjustment_preview),
         )
         .route(
             "/api/courier-settlement/invoices/{id}/preview",
-            get(np_preview_draft),
+            get(preview_draft),
         )
         .route(
             "/api/courier-settlement/invoices/{id}/import",
-            post(np_import),
+            post(import_invoice),
         )
         .route(
             "/api/courier-settlement/invoices/{id}/finalize",
-            post(np_finalize),
+            post(finalize),
         )
         .route(
             "/api/courier-settlement/invoices/{id}/discard",
-            post(np_discard),
+            post(discard),
         )
         .route(
             "/api/courier-settlement/invoices/{id}/reclaim-stale",
-            post(np_reclaim),
+            post(reclaim_stale),
         )
         .route(
             "/api/courier-settlement/invoices/{id}/repair-accounting",
-            post(np_repair),
+            post(repair_accounting),
         )
         .route(
             "/api/courier-settlement/invoices/{id}/post-accounting",
-            post(np_post_accounting),
+            post(repair_accounting),
         )
         .route(
             "/api/courier-settlement/adjustments/{id}/reverse",
-            post(np_reverse_adjustment),
+            post(reverse_adjustment),
         )
         .route(
             "/api/courier-settlement/mappings",
@@ -165,31 +186,31 @@ pub fn routes(state: SettlementState) -> Router {
         )
         .route(
             "/api/courier-settlement/reconciliation",
-            get(np_reconciliation),
+            get(reconciliation),
         )
-        .route("/api/courier-settlement/rows/{rowId}", get(np_row_detail))
+        .route("/api/courier-settlement/rows/{rowId}", get(row_detail))
         .route(
             "/api/courier-settlement/rows/{rowId}/match",
-            post(np_row_match),
+            post(row_match),
         )
         .route(
             "/api/courier-settlement/rows/{rowId}/revalidate",
-            post(np_row_revalidate),
+            post(row_revalidate),
         )
         .route(
             "/api/courier-settlement/finance-rules",
-            get(courier_finance_rules).post(np_approve_finance_rule),
+            get(courier_finance_rules).post(approve_finance_rule),
         )
         .route(
             "/api/courier-settlement/finance-rules/test",
-            post(np_test_finance_rule),
+            post(test_finance_rule_handler),
         )
         .route(
             "/api/courier-settlement/orders/{orderId}/cost-projection",
-            get(np_cost_projection),
+            get(cost_projection),
         )
         // Customer credit (2)
         .route("/api/customers/{id}/credit", get(customer_credit))
-        .route("/api/orders/{id}/apply-credit", post(np_apply_credit))
+        .route("/api/orders/{id}/apply-credit", post(apply_credit))
         .with_state(state)
 }

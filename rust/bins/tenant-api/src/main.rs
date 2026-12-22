@@ -630,6 +630,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(media::routes(media::MediaState {
             db: Arc::clone(&db),
             storage: Some(Arc::clone(&media_storage)),
+            derivatives: None,
         }))
         .merge(settings::routes(settings::SettingsState {
             db: Arc::clone(&db),

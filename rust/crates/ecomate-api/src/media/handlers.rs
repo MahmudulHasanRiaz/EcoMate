@@ -42,8 +42,11 @@ pub trait MediaStorage: Send + Sync {
 pub struct MediaState {
     pub db: Arc<DbPool>,
     pub storage: Option<Arc<dyn MediaStorage>>,
+    /// Derivatives queue seam (wave 18); None = upload succeeds,
+    /// processing not queued (logged, Node schedule-failure parity).
+    pub derivatives: Option<Arc<dyn super::handlers_upload::MediaDerivatives>>,
 }
-fn tenant(ctx: &Option<Extension<TenantContext>>) -> Result<Uuid, ApiError> {
+pub(super) fn tenant(ctx: &Option<Extension<TenantContext>>) -> Result<Uuid, ApiError> {
     ctx.as_ref()
         .and_then(|Extension(c)| c.tenant_id.parse().ok())
         .ok_or_else(|| ApiError::forbidden("Tenant context required"))

@@ -1,9 +1,8 @@
-//! Billing handlers (wave 8 lane C): Node role gates first
-//! (READ_ROLES reads, SUPERADMIN+BILLING writes; proof
-//! approve/reject also SUPPORT in Node but stay 501 money legs),
-//! then real SQL legs from repo.rs. Money-effect operations
-//! (approve proof, create invoice/credit-note, enforcement
-//! writes, invoice PDF) remain honest 501 — never fake.
+//! Billing handlers (wave 8 lane C + wave 14 money legs):
+//! Node role gates first (READ_ROLES reads, SUPERADMIN+BILLING
+//! writes; proof approve/reject also SUPPORT), then real SQL
+//! legs from repo.rs / repo_money.rs. Wave-18 legs live in
+//! handlers_wave18.rs.
 
 use axum::Json;
 use axum::extract::{Extension, Path, Query, State};
@@ -16,7 +15,7 @@ use super::dto::{
 };
 use super::{repo, repo_money};
 use crate::error::{ApiError, HandlerResult};
-use crate::operator::{OperatorContext, READ_ROLES, WRITE_ROLES, require_read, require_roles};
+use crate::operator::{OperatorContext, WRITE_ROLES, require_read, require_roles};
 use crate::state::PlatformState;
 use crate::tenants::dto::{clamp_limit, clamp_page};
 
@@ -853,16 +852,4 @@ pub async fn review_deposit(
         })
         .await?;
     Ok(Json(out))
-}
-
-/// READ gate, then honest 501 (money-effect legs).
-pub async fn read_np(ctx: Option<Extension<OperatorContext>>) -> HandlerResult {
-    require_roles(&ctx, &READ_ROLES)?;
-    Err(ApiError::not_ported("This billing operation"))
-}
-
-/// WRITE gate, then honest 501 (money-effect legs).
-pub async fn write_np(ctx: Option<Extension<OperatorContext>>) -> HandlerResult {
-    require_roles(&ctx, &WRITE_ROLES)?;
-    Err(ApiError::not_ported("This billing operation"))
 }
