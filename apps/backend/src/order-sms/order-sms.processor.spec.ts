@@ -31,7 +31,9 @@ const job = (attemptsMade = 0) =>
   ({
     data: { tenantId: 'tenant-1', logId: 'log-1' },
     attemptsMade,
-    opts: { attempts: 3 },
+    opts: { attempts: 5 },
+    token: 'token-1',
+    moveToDelayed: jest.fn().mockResolvedValue(undefined),
   }) as never;
 
 describe('OrderSmsProcessor', () => {
@@ -96,7 +98,7 @@ describe('OrderSmsProcessor', () => {
     expect(data.costUnits).toBe(0);
   });
 
-  it('retries send_failed without settling, settles on last attempt', async () => {
+  it('send_failed stays queued in the outbox and the job is delayed, never settled failed', async () => {
     const { proc, prisma } = build({});
     global.fetch = jest.fn().mockResolvedValue({
       ok: true,
@@ -107,14 +109,61 @@ describe('OrderSmsProcessor', () => {
         segments: 1,
       }),
     }) as never;
+    const first = job(0) as never as { moveToDelayed: jest.Mock };
     await expect(
-      (proc as never as { handle(j: never): Promise<void> }).handle(job(0)),
-    ).rejects.toThrow(/send_failed/);
-    expect(prisma.orderSmsLog.update.mock.calls[0][0].data.status).toBeUndefined();
+      (proc as never as { handle(j: never): Promise<void> }).handle(first as never),
+    ).rejects.toThrow(/gateway_unavailable/);
+    // Row stays queued (no status settle), attempt recorded, job
+    // delayed ~1 minute instead of burning a BullMQ retry.
+    const data = prisma.orderSmsLog.update.mock.calls[0][0].data;
+    expect(data.status).toBeUndefined();
+    expect(data.error).toMatch(/^send_failed:/);
+    expect(first.moveToDelayed).toHaveBeenCalledTimes(1);
+    const delayedUntil = first.moveToDelayed.mock.calls[0][0] as number;
+    expect(delayedUntil).toBeGreaterThan(Date.now() + 50_000);
+    expect(delayedUntil).toBeLessThan(Date.now() + 100_000);
+  });
+
+  it('circuit open: queued jobs do not call the relay at all', async () => {
+    const { proc } = build({});
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        sent: false,
+        reason: 'send_failed',
+        remaining: 9,
+        segments: 1,
+      }),
+    }) as never;
+    const handle = (j: never) =>
+      (proc as never as { handle(j: never): Promise<void> }).handle(j);
+    // Three consecutive transient failures open the circuit.
+    for (let i = 0; i < 3; i += 1) {
+      await expect(handle(job(i))).rejects.toThrow(/gateway_unavailable/);
+    }
+    expect(global.fetch).toHaveBeenCalledTimes(3);
+    // The next queued SMS re-delays without touching the gateway.
+    const waiting = job(0) as never as { moveToDelayed: jest.Mock };
+    await expect(handle(waiting as never)).rejects.toThrow(
+      /gateway_circuit_open/,
+    );
+    expect(global.fetch).toHaveBeenCalledTimes(3);
+    expect(waiting.moveToDelayed).toHaveBeenCalledTimes(1);
+  });
+
+  it('expires a row queued over 24h instead of sending it stale', async () => {
+    const { proc, prisma } = build({
+      attempts: 4,
+      createdAt: new Date(Date.now() - 25 * 60 * 60 * 1000),
+    });
+    global.fetch = jest.fn() as never;
     await expect(
-      (proc as never as { handle(j: never): Promise<void> }).handle(job(2)),
-    ).rejects.toThrow(/send_failed/);
-    expect(prisma.orderSmsLog.update.mock.calls[1][0].data.status).toBe('failed');
+      (proc as never as { handle(j: never): Promise<void> }).handle(job()),
+    ).rejects.toThrow(/gateway_unavailable_expired/);
+    expect(global.fetch).not.toHaveBeenCalled();
+    const data = prisma.orderSmsLog.update.mock.calls[0][0].data;
+    expect(data.status).toBe('failed');
+    expect(data.error).toMatch(/^gateway_unavailable_expired:/);
   });
 
   it('settles sent on duplicate_reference (earlier attempt already sent)', async () => {

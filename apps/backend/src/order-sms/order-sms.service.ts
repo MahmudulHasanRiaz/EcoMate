@@ -717,8 +717,12 @@ export class OrderSmsService {
         >),
         {
           jobId: log.id,
-          attempts: 3,
-          backoff: { type: 'exponential', delay: 5000 },
+          // BullMQ attempts now only cover unexpected processor
+          // errors: gateway-down retries are delayed re-queues from
+          // the outbox circuit breaker and burn no attempt, so a
+          // long outage cannot exhaust this budget and lose the SMS.
+          attempts: 5,
+          backoff: { type: 'exponential', delay: 60000 },
           removeOnComplete: 100,
           removeOnFail: 1000,
         },

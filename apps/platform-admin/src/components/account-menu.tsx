@@ -297,8 +297,10 @@ export function MenuSub({
 /*                                                                     */
 /* Profile and Change password open CENTRED MODAL DIALOGS (live        */
 /* StackMate) — they do not navigate. MFA setup + recovery codes live  */
-/* on /account, reached from the Profile dialog's 2FA row. Settings    */
-/* goes to /settings; Theme switches the console theme; Status reads   */
+/* on /account, reached from the Profile dialog's 2FA row. Account     */
+/* settings also goes to /account (the user's own settings, never      */
+/* platform /settings); Theme switches the console theme; Status      */
+/* reads                                                              */
 /* GET /api/health once per session.                                   */
 /* ------------------------------------------------------------------ */
 
@@ -391,11 +393,15 @@ export function AccountMenu() {
       <MenuItem icon={KeyRound} onClick={() => setPasswordOpen(true)}>
         Change password
       </MenuItem>
+      {/* Account menu = this user's own settings (profile, 2FA,
+          password on /account). Platform settings live in the main
+          nav; sending the account menu there confused the two
+          (Boss, 2026-12-22). */}
       <MenuItem
         icon={SettingsIcon}
-        onClick={() => void navigate({ to: '/settings' })}
+        onClick={() => void navigate({ to: '/account' })}
       >
-        Settings
+        Account settings
       </MenuItem>
       <MenuSub icon={SunMoon} label={t('Theme')}>
         {THEME_CHOICES.map((choice) => (

@@ -1,6 +1,6 @@
 import { Inject, Logger, Optional } from '@nestjs/common';
 import { Processor } from '@nestjs/bullmq';
-import { Job, UnrecoverableError } from 'bullmq';
+import { DelayedError, Job, UnrecoverableError } from 'bullmq';
 import { PrismaService } from '../prisma/prisma.service';
 import { TenantWorkerHost } from '../tenancy/tenant-job';
 import { TenantRegistryService } from '../tenancy/tenant-registry.service';
@@ -15,6 +15,12 @@ import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import { OrderSmsExactlyOnceDrizzleRepository } from './order-sms-exactly-once-drizzle.repository';
+import {
+  SMS_OUTBOX_MAX_AGE_MS,
+  SMS_OUTBOX_MAX_TRANSIENT_ATTEMPTS,
+  SmsGatewayCircuitBreaker,
+  smsWakeJitterMs,
+} from './sms-gateway-circuit';
 import {
   laneDPinned,
   type LaneDPinnedClient,
@@ -61,8 +67,12 @@ interface RelayResult {
  *                         reference can never send again (reusing it
  *                         would read as duplicate_reference); a retry
  *                         must use a NEW reference (attempt suffix).
- *                         Row stays 'queued' until attempts run out,
- *                         then 'failed'. Never marked 'sent' on hope.
+ *                         Row stays 'queued' in the outbox until the
+ *                         gateway recovers (circuit breaker + delayed
+ *                         job, see sms-gateway-circuit.ts); it only
+ *                         settles 'failed' at the 24h outbox expiry or
+ *                         the transient-attempt hard cap. Never marked
+ *                         'sent' on hope.
  *                         If the refund itself failed (refunded:false)
  *                         there is no safe retry — settle 'failed' for
  *                         the operator adjustment path instead of
@@ -77,6 +87,13 @@ interface RelayResult {
 @Processor(ORDER_SMS_QUEUE)
 export class OrderSmsProcessor extends TenantWorkerHost<OrderSmsJob> {
   private readonly logger = new Logger(OrderSmsProcessor.name);
+
+  /**
+   * Gateway circuit breaker for this worker process. While it is
+   * open, queued jobs re-delay WITHOUT calling the relay and without
+   * burning a send attempt; one leased probe tests recovery.
+   */
+  private readonly circuit = new SmsGatewayCircuitBreaker();
 
   private readonly drizzleExactlyOnce?: OrderSmsExactlyOnceDrizzleRepository;
 
@@ -130,9 +147,11 @@ export class OrderSmsProcessor extends TenantWorkerHost<OrderSmsJob> {
     }
     if (log.status === 'sent' || log.status === 'failed') return; // settled
 
-    const attempts = (job.attemptsMade ?? 0) + 1;
-    const maxAttempts = job.opts?.attempts ?? 3;
-    const lastAttempt = attempts >= maxAttempts;
+    // Real send attempts live on the outbox row (delayed re-queues do
+    // not count); job.attemptsMade is only a fallback for rows loaded
+    // without the column.
+    const attempts =
+      ((log as { attempts?: number }).attempts ?? job.attemptsMade ?? 0) + 1;
 
     // Feature revoked between enqueue and send: do not spend balance.
     if (!this.featureFlags.canUse(ORDER_SMS_FEATURE)) {
@@ -161,6 +180,35 @@ export class OrderSmsProcessor extends TenantWorkerHost<OrderSmsJob> {
       }
     }
 
+    // Outbox expiry: an order SMS still queued after 24h is stale;
+    // settle it honestly instead of sending it a day late. This is
+    // also the hard stop that makes an endless retry loop impossible.
+    const createdAt = (log as { createdAt?: Date | string }).createdAt;
+    const queuedSince = createdAt ? new Date(createdAt).getTime() : NaN;
+    if (
+      Number.isFinite(queuedSince) &&
+      Date.now() - queuedSince > SMS_OUTBOX_MAX_AGE_MS
+    ) {
+      await this.settleFailed(
+        tenantId, exactlyOnce, log.id,
+        attempts - 1,
+        'gateway_unavailable_expired: SMS stayed queued over 24h (gateway unavailable); not sent',
+      );
+      throw new UnrecoverableError('gateway_unavailable_expired');
+    }
+
+    // Circuit gate: gateway known-down means this job must not call
+    // the relay at all. It re-delays to the next probe time (plus a
+    // per-row stagger) with its attempt count untouched.
+    const gate = this.circuit.acquire(Date.now());
+    if (!gate.allowed) {
+      await this.defer(
+        job,
+        gate.retryAt + smsWakeJitterMs(log.id),
+        'gateway_circuit_open',
+      );
+    }
+
     const prevRef = /\(ref=([^)]+)\)/.exec(log.error ?? '')?.[1];
     const reference = log.error?.startsWith('send_failed')
       ? `${log.id}:a${attempts}`
@@ -176,15 +224,14 @@ export class OrderSmsProcessor extends TenantWorkerHost<OrderSmsJob> {
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      if (lastAttempt) {
-        await this.settleFailed(tenantId, exactlyOnce, log.id, attempts, `platform_unavailable: ${message} (ref=${reference})`);
-      } else {
-        await this.recordAttempt(tenantId, exactlyOnce, log.id, attempts, `platform_unavailable: ${message} (ref=${reference})`);
-      }
-      throw new Error(`platform_unavailable: ${message}`);
+      await this.deferTransient(
+        job, tenantId, exactlyOnce, log.id, attempts, gate.probe,
+        `platform_unavailable: ${message}; queued for automatic retry when the gateway recovers (ref=${reference})`,
+      );
     }
 
     if (result.sent || result.reason === 'duplicate_reference') {
+      this.circuit.onReachable();
       {
         await exactlyOnce.settleSent(tenantId, log.id, {
           attempts,
@@ -214,23 +261,80 @@ export class OrderSmsProcessor extends TenantWorkerHost<OrderSmsJob> {
         throw new UnrecoverableError('send_failed_refund_incomplete');
       }
       // Refunded: retry under a NEW reference (attempt suffix, derived
-      // from the send_failed marker + ref recorded here).
-      if (lastAttempt) {
-        await this.settleFailed(
-          tenantId, exactlyOnce, log.id,
-          attempts,
-          `send_failed: platform gateway failed after balance consume; segments refunded (ref=${reference})`,
-          result,
-        );
-      } else {
-        await this.recordAttempt(tenantId, exactlyOnce, log.id, attempts, `send_failed: retrying (ref=${reference})`, result);
-      }
-      throw new Error('tenant_sms_send_failed: retrying');
+      // from the send_failed marker + ref recorded here), but only
+      // when the circuit lets a probe through — never in a tight
+      // loop against a down gateway.
+      await this.deferTransient(
+        job, tenantId, exactlyOnce, log.id, attempts, gate.probe,
+        `send_failed: platform gateway failed; segments refunded, queued for automatic retry when the gateway recovers (ref=${reference})`,
+        result,
+      );
     }
 
-    // Non-retryable refusals: settle failed with the exact reason.
+    // Non-retryable refusals: the relay answered, so the gateway path
+    // is reachable — close the circuit for the rest of the queue —
+    // then settle failed with the exact reason.
+    this.circuit.onReachable();
     await this.settleFailed(tenantId, exactlyOnce, log.id, attempts, reason, result);
     throw new UnrecoverableError(reason);
+  }
+
+  /**
+   * Transient gateway failure: keep the row 'queued' in the outbox,
+   * feed the circuit breaker, and delay this job until it may try
+   * again. Only the hard caps (24h age handled at load, transient
+   * attempt ceiling here) may settle it 'failed'. Always throws:
+   * DelayedError after a successful moveToDelayed, UnrecoverableError
+   * when a hard cap settles the row.
+   */
+  private async deferTransient(
+    job: Job<OrderSmsJob>,
+    tenantId: string,
+    exactlyOnce: OrderSmsExactlyOnceDrizzleRepository | null,
+    logId: string,
+    attempts: number,
+    wasProbe: boolean,
+    error: string,
+    providerResponse?: RelayResult,
+  ): Promise<never> {
+    const { open, retryAt } = this.circuit.onTransientFailure(
+      Date.now(),
+      wasProbe,
+    );
+    if (attempts >= SMS_OUTBOX_MAX_TRANSIENT_ATTEMPTS) {
+      await this.settleFailed(
+        tenantId, exactlyOnce, logId, attempts,
+        `${error}; transient attempt cap reached, not retried again`,
+        providerResponse,
+      );
+      throw new UnrecoverableError('gateway_unavailable_attempt_cap');
+    }
+    await this.recordAttempt(
+      tenantId, exactlyOnce, logId, attempts, error, providerResponse,
+    );
+    this.logger.warn(
+      `Order SMS queued for automatic retry (gateway ${open ? 'circuit open' : 'transient failure'}, next try ${new Date(retryAt).toISOString()})`,
+    );
+    await this.defer(job, retryAt + smsWakeJitterMs(logId), 'gateway_unavailable');
+  }
+
+  /**
+   * Delay this job without burning a BullMQ attempt. Falls back to a
+   * plain throw (BullMQ backoff) only if the job object cannot delay.
+   */
+  private async defer(
+    job: Job<OrderSmsJob>,
+    retryAt: number,
+    reason: string,
+  ): Promise<never> {
+    const moveToDelayed = (
+      job as { moveToDelayed?: (ts: number, token?: string) => Promise<void> }
+    ).moveToDelayed;
+    if (typeof moveToDelayed === 'function') {
+      await moveToDelayed.call(job, Math.max(retryAt, Date.now() + 1000), job.token);
+      throw new DelayedError(`${reason}: queued until gateway recovers`);
+    }
+    throw new Error(`${reason}: queued until gateway recovers`);
   }
 
   private async recordAttempt(

@@ -78,6 +78,8 @@ export interface ProcessorLog {
   id: string; orderId: string; displayId: string | null;
   eventType: string; transitionId: string | null; recipient: string;
   message: string; status: string; error: string | null;
+  /** Real send attempts so far + outbox age anchor (circuit breaker). */
+  attempts: number; createdAt: Date | string | null;
 }
 
 export class OrderSmsExactlyOnceDrizzleRepository {
@@ -175,7 +177,8 @@ export class OrderSmsExactlyOnceDrizzleRepository {
     return this.database.withTenant(tenantId, async (tx) => {
       const rows = await tx.query(
         `SELECT id, "orderId", "displayId", "eventType", "transitionId",
-                recipient, message, status, error
+                recipient, message, status, error, attempts,
+                ("createdAt" AT TIME ZONE 'UTC') AS "createdAt"
          FROM "OrderSmsLog" WHERE tenant_id = $1 AND id = $2 LIMIT 1`,
         [tenantId, logId],
       );
