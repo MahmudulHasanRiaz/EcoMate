@@ -275,3 +275,138 @@ exclude from integration).
    account-info/list-accounts: still fallback 501.
 6. New dep rsa =0.10.0 (pkcs1v15) — deny/audit owed at
    integration. Cargo.lock changes.
+
+## Wave 27 lane A (account endpoints)
+
+Evidence: BA 1.7.30 + @better-auth/core 1.7.30 dist read directly
+via npm tarballs (`api/routes/account.mjs`, `callback.mjs`,
+`oauth2/link-account.mjs`, `oauth2/state.mjs`,
+`oauth2/refresh-access-token.mjs`, `crypto/purpose.mjs`,
+`social-providers/{google,github,facebook}.mjs`, error codes,
+account schema) + EcoMate auth-options from `wave17-auth/node/`
+(accountLinking enabled, requireLocalEmailVerified false;
+allowDifferentEmails/allowUnlinkingAll/trustedProviders/
+storeAccountCookie/encryptOAuthTokens unset).
+
+### Implemented
+
+- POST /link-social (BA path; client name linkSocialAccount) —
+  sensitive (authoritative DB) session. Redirect leg: database
+  state with `link{userId,email,encryptedSessionToken}`
+  (HKDF-SHA256 purpose key `oauth-link-session-token`, `$ba$`
+  envelope when BETTER_AUTH_SECRETS set, golden vector tested),
+  additionalData merged under state keys, reserved
+  additionalParams rejected 400 VALIDATION_ERROR (BA zod),
+  `{url,redirect}` + Location + state cookie. idToken leg
+  (Google): already-linked-to-self → token update
+  `{url:"",status:true,redirect:false}`; linked to another user
+  → 409 SOCIAL_ACCOUNT_ALREADY_LINKED; unverified provider email
+  → 401 LINKING_NOT_ALLOWED; different email → 401
+  LINKING_DIFFERENT_EMAILS_NOT_ALLOWED; create failure → 417
+  LINKING_FAILED. Empty-credential provider → 404
+  PROVIDER_NOT_FOUND (same named divergence as sign-in/social).
+- Callback link leg: starting session must still be live
+  (decrypt + DB + owner + expiry), provider-verified email,
+  email must match link email; existing own account → token
+  update + scope merge; another user's → redirect
+  `error=account_already_linked_to_different_user`; failures
+  `unable_to_link_account` / `email_does_not_match`; success
+  redirects to callbackURL, no new session minted.
+- GET /list-accounts — session user's accounts, token fields and
+  password stripped (parseAccountOutput parity), `scope`
+  replaced by `scopes[]`.
+- POST /unlink-account — fresh session (freshAge 1d → 403
+  SESSION_NOT_FRESH), last account → 400
+  FAILED_TO_UNLINK_LAST_ACCOUNT, unknown/other-user id → 400
+  ACCOUNT_NOT_FOUND, delete scoped to owner, `{status:true}`.
+- POST /get-access-token — session user always wins over body
+  userId (HTTP caller without session → 401); account resolved
+  only among own accounts; refresh+persist when expiry within
+  5 s and refresh token present; `{accessToken,
+  accessTokenExpiresAt?, scopes, idToken?}`. Unknown provider
+  (incl. credential) → 400 PROVIDER_NOT_SUPPORTED; refresh
+  failure → 400 FAILED_TO_GET_ACCESS_TOKEN.
+- POST /refresh-token — forced refresh (grant_type=refresh_token,
+  client_secret_post), persist (scope intentionally not
+  overwritten), `{accessToken, refreshToken,
+  accessTokenExpiresAt?, refreshTokenExpiresAt?, scope?,
+  idToken?, providerId, accountId}`; missing refresh token →
+  400 REFRESH_TOKEN_NOT_FOUND; failure → 400
+  FAILED_TO_REFRESH_ACCESS_TOKEN. All EcoMate providers support
+  refresh in BA dist, so TOKEN_REFRESH_NOT_SUPPORTED unreachable.
+- GET /account-info?accountId= — valid-token resolution shared
+  with get-access-token, then provider getUserInfo raw
+  `{user,data}` + `account{id,providerId,accountId}`;
+  unconfigured provider → 400 PROVIDER_NOT_CONFIGURED; empty
+  access token → 400 ACCESS_TOKEN_NOT_FOUND; provider null →
+  401 FAILED_TO_GET_USER_INFO. Facebook debug_token app-binding
+  kept; Google/Facebook-JWT decode-without-verify is BA parity.
+- useAccountCookie selection → 400 ACCOUNT_NOT_FOUND
+  (storeAccountCookie unset, BA parity). Selection union
+  violations → 400 VALIDATION_ERROR. Tokens/secrets never
+  logged; FullAccountRow Debug redacts token fields.
+
+### Remaining gaps
+
+1. No live DB/provider proof (SQL compile/unit only); account
+   column shapes from BA schema + AUTH-DESIGN §2, verify vs DDL
+   at staging. findAccounts order is adapter-defined in BA;
+   oldest-first chosen here.
+2. Facebook idToken link leg → 404 ID_TOKEN_NOT_SUPPORTED here,
+   but BA 1.7.30 facebook declares an idToken config (supported
+   in Node) — same gap as sign-in/social wave 17.
+3. updateUserInfoOnLink unset in EcoMate → not ported (no-op
+   parity). Account-cookie (storeAccountCookie) flows not
+   ported (unset). encryptOAuthTokens unset → plaintext parity.
+4. Validation-error body shape for zod failures is provisional
+   (400 VALIDATION_ERROR); corpus from Node responses owed.
+   list-accounts uses DB session (stricter than BA cookie-cache
+   sessionMiddleware), consistent with existing handlers.
+5. Rate limits: default BA rule 100/60s applied per path
+   (no customRules entries for these paths in auth-options).
+
+## Wave 27 lane B (two-factor OTP + admin plugin)
+
+Evidence: BA 1.7.30 dist `plugins/two-factor/otp/index.mjs`,
+`plugins/admin/{routes,admin,has-permission,error-codes}.mjs`,
+`plugins/access/access.mjs`; AUTH-DESIGN §5; wave17
+`node/auth-options.ts` + `node/server.ts` Q7 edge gate.
+
+- POST /two-factor/send-otp: otpOptions unset in EcoMate → parity
+  400 `OTP_NOT_CONFIGURED` / "otp isn't configured" before any
+  session check (no row written, nothing sent).
+- POST /two-factor/verify-otp: BA has no otpOptions gate here —
+  full leg implemented (session/challenge resolve, sign-in
+  lockout, consume `2fa-otp-{key}`, 5-attempt counter restore,
+  plain-storeOTP compare, enrolment session-replace, shared
+  valid()). EcoMate parity answer today is 400 `OTP_HAS_EXPIRED`
+  (send never issues a row).
+- Admin plugin service fns (in-process `auth.api.*` equivalents):
+  list-users, get-user, set-role, ban-user, unban-user,
+  impersonate-user, stop-impersonating, remove-user,
+  list-user-sessions, revoke-user-session, revoke-user-sessions,
+  set-user-password, create-user, update-user, has-permission.
+  Roles: operator = only `user:impersonate`, user = nothing,
+  `admin` undefined (fail-closed, cannot be set either),
+  adminUserIds never set, defaultRole `user`, adminRoles
+  `['operator']` (operator targets cannot be impersonated).
+- HTTP parity: raw `/admin/*` edge-blocked 404
+  `{error:"not_found"}` except POST /admin/stop-impersonating
+  (Node server.ts Q7) — handlers wired behind the gate.
+
+### Remaining gaps
+
+1. No live DB proof (SQL compile/unit only); list-users filter
+   value typing is text/bool-cast based, corpus-owed.
+2. BA fromStatus message-only error bodies (stop-impersonating,
+   has-permission 400s) carry a status-name `code` here, matching
+   the existing Rust UNAUTHORIZED convention — corpus check owed.
+3. update-user/create-user unknown `data` keys ignored (BA
+   adapter may error); platformRole stripped per databaseHooks.
+
+## Wave 27 lane C (organization writes)
+18 org routes: create parity 403 (allowUserToCreateOrganization false),
+update/delete/check-slug, member remove/role/leave/list/get-active,
+invite/accept/reject/cancel/list invitations (48h, membershipLimit),
+dynamic roles CRUD, has-permission. Owner protections, access matrix
+owner/admin/staff verbatim. No live DB proof.

@@ -1,16 +1,7 @@
-//! OAuth social sign-in flow (wave 17): POST /sign-in/social,
-//! GET /callback/{provider}, POST /change-email.
-//!
-//! Evidence: BA 1.7.30 dist `api/routes/sign-in.mjs`,
-//! `api/routes/callback.mjs`, `oauth2/state.mjs`, `state.mjs`,
-//! `oauth2/link-account.mjs`, `api/routes/update-user.mjs`;
-//! EcoMate auth-options (google/github/facebook, accountLinking
-//! enabled + requireLocalEmailVerified false, changeEmail NOT
-//! enabled) + server.ts social-TOTP strict gate + Q11 callback
-//! TOTP hook. State: database strategy — signed
-//! `better-auth.state` cookie 300 s, verification row
-//! `auth-state:{state}` with JSON stateData, 600 s expiry,
-//! consumed atomically on callback.
+//! OAuth social sign-in (wave 17), callback link leg (wave 27),
+//! change-email. Evidence: BA 1.7.30 dist sign-in/callback/state/
+//! link-account/update-user; EcoMate auth-options/server.ts.
+//! State: database strategy, signed cookie 300 s, row 600 s.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -59,30 +50,26 @@ pub struct StateData {
     /// The state value itself (mismatch check).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub oauth_state: Option<String>,
+    /// Link leg (BA stateData.link): link, don't sign in.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub link: Option<crate::account_link::LinkState>,
 }
 
 /// sign-in/social request body (BA socialSignInBodySchema subset).
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SignInSocialBody {
-    /// Provider id.
     pub provider: String,
-    /// Callback URL after sign-in.
     #[serde(rename = "callbackURL")]
     pub callback_url: Option<String>,
-    /// New-user callback URL.
     #[serde(rename = "newUserCallbackURL")]
     pub new_user_callback_url: Option<String>,
-    /// Error callback URL.
     #[serde(rename = "errorCallbackURL")]
     pub error_callback_url: Option<String>,
-    /// Suppress Location header.
     pub disable_redirect: Option<bool>,
-    /// Extra scopes.
     pub scopes: Option<Vec<String>>,
     /// Explicit sign-up request.
     pub request_sign_up: Option<bool>,
-    /// Login hint (email).
     pub login_hint: Option<String>,
     /// Extra authorization params (reserved keys dropped).
     pub additional_params: Option<serde_json::Map<String, Value>>,
@@ -94,9 +81,7 @@ pub struct SignInSocialBody {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IdTokenBody {
-    /// The ID token.
     pub token: String,
-    /// Expected nonce.
     pub nonce: Option<String>,
     /// Access token to persist.
     pub access_token: Option<String>,
@@ -143,10 +128,8 @@ pub async fn sign_in_social(
         ));
     };
     let Some(creds) = state.config.social.get(def.id).filter(|c| c.enabled()) else {
-        // BA: provider configured with empty id/secret throws
-        // CLIENT_ID_AND_SECRET_REQUIRED inside createAuthorizationURL;
-        // EcoMate empty = disabled. Surface as provider-not-found
-        // rather than a 500 (named divergence, AUTH-COVERAGE).
+        // Empty creds = disabled in EcoMate → provider-not-found
+        // (named divergence from BA 500, AUTH-COVERAGE).
         return Err(AuthError::not_found(
             "PROVIDER_NOT_FOUND",
             "Provider not found",
@@ -231,6 +214,7 @@ pub async fn sign_in_social(
         expires_at: now.unix_timestamp() * 1000 + 600_000,
         request_sign_up: body.request_sign_up,
         oauth_state: Some(oauth_state.clone()),
+        link: None,
     };
     let value = serde_json::to_string(&state_data).map_err(|_| AuthError::internal())?;
     repo::replace_verification(
@@ -291,9 +275,7 @@ fn append_error(base: &str, error: &str, description: Option<&str>) -> String {
     url
 }
 
-/// GET /callback/{provider}?code&state (BA callbackOAuth order:
-/// state parse → provider error → code → exchange → userinfo →
-/// link/create → TOTP gate → session → redirect).
+/// GET /callback/{provider} (BA callbackOAuth order).
 #[allow(clippy::too_many_arguments)]
 pub async fn callback(
     state: &AuthState,
@@ -315,8 +297,7 @@ pub async fn callback(
     let Some(oauth_state) = oauth_state.filter(|s| !s.is_empty()) else {
         return Ok(fail(&default_error_url, "state_not_found", vec![]));
     };
-    // parseGenericState: row must exist; cookie must match; row is
-    // consumed either way after a successful parse.
+    // parseGenericState: row + cookie must match; row consumed.
     let Some(raw) =
         repo::consume_verification_value(&state.pool, &oauth_state_identifier(oauth_state)).await?
     else {
@@ -378,6 +359,18 @@ pub async fn callback(
         Ok(Some(info)) => info,
         _ => return Ok(fail(&error_base, "unable_to_get_user_info", clear_state)),
     };
+    // Link leg before email/sign-in handling (BA callback).
+    if let Some(link) = &state_data.link {
+        return match crate::account_link::callback_link(state, link, def.id, &user_info, &tokens)
+            .await?
+        {
+            Ok(()) => Ok(CallbackOutcome {
+                location: state_data.callback_url.clone(),
+                cookies: clear_state,
+            }),
+            Err(code) => Ok(fail(&error_base, code, clear_state)),
+        };
+    }
     if user_info.email.as_deref().unwrap_or_default().is_empty() {
         return Ok(fail(&error_base, "email_not_found", clear_state));
     }
@@ -414,8 +407,7 @@ pub async fn callback(
             })
         }
         HandleOutcome::TwoFactor(o) => {
-            // Q11 hook throws TWO_FACTOR_REQUIRED; BA redirectOnError
-            // carries it to errorCallbackURL (social/error → 2FA page).
+            // Q11: TWO_FACTOR_REQUIRED via errorCallbackURL.
             let mut cookies = clear_state;
             cookies.extend(o.cookies);
             Ok(fail(&error_base, "TWO_FACTOR_REQUIRED", cookies))
@@ -434,9 +426,8 @@ pub enum HandleOutcome {
     Error(String),
 }
 
-/// BA handleOAuthUserInfo with EcoMate accountLinking config
-/// (enabled, requireLocalEmailVerified false, trustedProviders
-/// empty → provider must assert a verified email to link).
+/// BA handleOAuthUserInfo, EcoMate accountLinking config
+/// (provider-verified email required to link; no trusted list).
 #[allow(clippy::too_many_arguments)]
 pub async fn handle_provider_user(
     state: &AuthState,
@@ -510,9 +501,8 @@ pub async fn handle_provider_user(
     if user.is_banned(now) {
         return Ok(HandleOutcome::Error("unable_to_create_session".into()));
     }
-    // Q11 social TOTP gate (databaseHooks.session.create.before):
-    // challenge instead of session; trust-device honoured; stale
-    // session cookie cleared so it cannot shadow the challenge.
+    // Q11 social TOTP gate: challenge, trust-device honoured,
+    // stale session cookies cleared.
     if user.two_factor_enabled.unwrap_or(false)
         && !trust_device_valid(state, cookie_header, &user.id).await
     {
@@ -532,12 +522,8 @@ pub async fn handle_provider_user(
     Ok(HandleOutcome::Session(outcome))
 }
 
-/// POST /change-email (BA update-user changeEmail). EcoMate does
-/// not enable changeEmail → 400 CHANGE_EMAIL_DISABLED, exactly
-/// like Node. The enabled flow (confirmation → verification,
-/// existing-email anti-enumeration `{status:true}`) is implemented
-/// behind the config flag so enabling it later is a config flip,
-/// not a port. Returns response cookies (session refresh leg).
+/// POST /change-email. Disabled in EcoMate → 400
+/// CHANGE_EMAIL_DISABLED (Node parity); enabled flow behind flag.
 pub async fn change_email(
     state: &AuthState,
     user: &UserRow,
@@ -580,9 +566,7 @@ pub async fn change_email(
         let _ = mint(&user.email, Some(&new_email), None)?;
         return Ok(vec![]);
     }
-    // EcoMate sets no sendChangeEmailConfirmation, so BA goes
-    // straight to the verification leg: mail the NEW address with
-    // a change-email-verification token (verify legs in signup.rs).
+    // No sendChangeEmailConfirmation: mail NEW address directly.
     let token = mint(
         &user.email,
         Some(&new_email),

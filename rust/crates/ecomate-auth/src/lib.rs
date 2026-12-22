@@ -29,6 +29,25 @@ pub mod two_factor;
 /// Crate name, for boot log / metrics labels.
 pub const CRATE_NAME: &str = "ecomate-auth";
 
+pub mod account_link;
+pub mod account_tokens;
+pub mod admin;
+pub mod admin_session;
+pub mod admin_users;
+pub mod http_account_link;
+pub mod http_admin;
+pub mod http_org;
+pub mod http_org_invite;
+pub mod oauth_account_http;
+pub mod org_access;
+pub mod repo_account;
+pub mod repo_admin;
+pub mod repo_org;
 #[cfg(test)]
 #[allow(clippy::panic, clippy::expect_used, clippy::unwrap_used)]
 mod tests;
+pub mod two_factor_otp;
+
+#[cfg(test)]
+#[allow(clippy::panic, clippy::expect_used, clippy::unwrap_used)]
+mod account_tests;

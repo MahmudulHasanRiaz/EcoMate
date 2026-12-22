@@ -274,7 +274,11 @@ async fn org_get_full(
             "members".into(),
             Value::Array(members.iter().map(|m| m.to_json()).collect()),
         );
-        obj.insert("invitations".into(), json!([]));
+        let invitations = crate::repo_org::list_invitations(&state.pool, &org_id).await?;
+        obj.insert(
+            "invitations".into(),
+            Value::Array(invitations.iter().map(|i| i.to_json()).collect()),
+        );
     }
     Ok(Json(body).into_response())
 }
@@ -518,6 +522,70 @@ pub fn router(state: AuthState) -> Router {
         .route("/organization/list", get(org_list))
         .route("/organization/get-full-organization", get(org_get_full))
         .route("/organization/set-active", post(org_set_active))
+        .route("/organization/create", post(crate::http_org::org_create))
+        .route("/organization/update", post(crate::http_org::org_update))
+        .route("/organization/delete", post(crate::http_org::org_delete))
+        .route(
+            "/organization/check-slug",
+            post(crate::http_org::org_check_slug),
+        )
+        .route(
+            "/organization/remove-member",
+            post(crate::http_org::org_remove_member),
+        )
+        .route(
+            "/organization/update-member-role",
+            post(crate::http_org::org_update_member_role),
+        )
+        .route("/organization/leave", post(crate::http_org::org_leave))
+        .route(
+            "/organization/list-members",
+            get(crate::http_org::org_list_members),
+        )
+        .route(
+            "/organization/get-active-member",
+            get(crate::http_org::org_get_active_member),
+        )
+        .route(
+            "/organization/invite-member",
+            post(crate::http_org_invite::org_invite_member),
+        )
+        .route(
+            "/organization/accept-invitation",
+            post(crate::http_org_invite::org_accept_invitation),
+        )
+        .route(
+            "/organization/reject-invitation",
+            post(crate::http_org_invite::org_reject_invitation),
+        )
+        .route(
+            "/organization/cancel-invitation",
+            post(crate::http_org_invite::org_cancel_invitation),
+        )
+        .route(
+            "/organization/list-invitations",
+            get(crate::http_org_invite::org_list_invitations),
+        )
+        .route(
+            "/organization/create-role",
+            post(crate::http_org_invite::org_create_role),
+        )
+        .route(
+            "/organization/list-roles",
+            get(crate::http_org_invite::org_list_roles),
+        )
+        .route(
+            "/organization/update-role",
+            post(crate::http_org_invite::org_update_role),
+        )
+        .route(
+            "/organization/delete-role",
+            post(crate::http_org_invite::org_delete_role),
+        )
+        .route(
+            "/organization/has-permission",
+            post(crate::http_org_invite::org_has_permission),
+        )
         .route("/email-otp/send-verification-otp", post(email_otp_send))
         .route("/sign-in/email-otp", post(email_otp_sign_in))
         .route("/phone-number/send-otp", post(phone_otp_send))
@@ -554,10 +622,33 @@ pub fn router(state: AuthState) -> Router {
             get(crate::http_oauth::impersonation_consume),
         )
         .route("/change-email", post(crate::http_oauth::change_email))
-        // Honest 501 surface (later slices): two-factor OTP method,
-        // admin, org writes.
-        .route("/two-factor/send-otp", post(not_implemented))
-        .route("/two-factor/verify-otp", post(not_implemented))
+        .route("/link-social", post(crate::http_account_link::link_social))
+        .route(
+            "/list-accounts",
+            get(crate::http_account_link::list_accounts),
+        )
+        .route(
+            "/unlink-account",
+            post(crate::http_account_link::unlink_account),
+        )
+        .route(
+            "/get-access-token",
+            post(crate::http_account_link::get_access_token),
+        )
+        .route(
+            "/refresh-token",
+            post(crate::http_account_link::refresh_token),
+        )
+        .route("/account-info", get(crate::http_account_link::account_info))
+        .route(
+            "/two-factor/send-otp",
+            post(crate::http_admin::two_factor_send_otp),
+        )
+        .route(
+            "/two-factor/verify-otp",
+            post(crate::http_admin::two_factor_verify_otp),
+        )
+        .merge(crate::http_admin::admin_router())
         .fallback(not_implemented)
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),

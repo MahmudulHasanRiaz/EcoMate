@@ -1,0 +1,218 @@
+use super::*;
+
+pub async fn products_list(
+    State(s): State<PosState>,
+    ctx: Option<Extension<TenantContext>>,
+    Query(q): Query<ProductListQuery>,
+) -> HandlerResult {
+    let t = repo::tenant(&ctx)?;
+    let pg: i64 = q
+        .page
+        .as_deref()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1)
+        .max(1);
+    let per: i64 = q
+        .per_page
+        .as_deref()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(20)
+        .clamp(1, 100);
+    let pat = q
+        .search
+        .as_ref()
+        .map(|x| format!("%{}%", repo::escape_like(x)));
+    let (cat, barcode, showroom) = (
+        q.category_id.clone(),
+        q.barcode.clone(),
+        q.showroom_id.clone(),
+    );
+    let out = with_tenant(&s.db, t, repo::ro(), |conn| {
+        Box::pin(async move {
+            let sql = format!(
+                "SELECT ({}||jsonb_build_object('price',p.price::text,\
+                 'showroomStock',COALESCE((SELECT sum(pi.quantity-pi.\"reservedQuantity\") \
+                   FROM \"PhysicalInventory\" pi WHERE pi.tenant_id=$1::uuid \
+                     AND pi.\"productId\"=p.id AND ($5::text IS NULL OR pi.\"warehouseId\"=$5)),0))) AS j, \
+                 count(*) OVER() AS total \
+                 FROM \"Product\" p WHERE p.tenant_id=$1::uuid \
+                 AND ($2::text IS NULL OR p.name ILIKE $2 ESCAPE '\\' OR p.sku ILIKE $2 ESCAPE '\\') \
+                 AND ($3::text IS NULL OR p.\"categoryId\"=$3) \
+                 AND ($4::text IS NULL OR p.barcode=$4 OR p.sku=$4) \
+                 ORDER BY p.name ASC, p.id ASC LIMIT $6 OFFSET $7",
+                repo::jrow("p")
+            );
+            let rows: Vec<(Value, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(t)
+                .bind(pat)
+                .bind(cat)
+                .bind(barcode)
+                .bind(showroom)
+                .bind(per)
+                .bind((pg - 1) * per)
+                .fetch_all(&mut *conn)
+                .await
+                .map_err(repo::db_err)?;
+            let total = rows.first().map(|r| r.1).unwrap_or(0);
+            Ok::<_, ApiError>(json!({"data":rows.into_iter().map(|r|r.0).collect::<Vec<_>>(),
+                "meta":repo::meta(total,pg,per)}))
+        })
+    })
+    .await?;
+    Ok(Json(out))
+}
+
+async fn availability(
+    conn: &mut sqlx::PgConnection,
+    t: Uuid,
+    product_id: &str,
+    variant_id: &Option<String>,
+    showroom_id: &str,
+) -> Result<Value, ApiError> {
+    let mode: Option<(Option<String>,)> = sqlx::query_as(
+        "SELECT \"availabilityMode\"::text FROM \"Product\" \
+         WHERE tenant_id=$1::uuid AND id=$2",
+    )
+    .bind(t)
+    .bind(product_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(repo::db_err)?;
+    let mode = mode
+        .and_then(|r| r.0)
+        .unwrap_or_else(|| "MANAGED_STOCK".into());
+    let (stock, reserved): (i64, i64) = match mode.as_str() {
+        "ALWAYS_IN_STOCK" => (999_999, 0),
+        "ALWAYS_OUT_OF_STOCK" => (0, 0),
+        "MANAGED_STOCK" => {
+            let row: (i64, i64) = sqlx::query_as(
+                "SELECT COALESCE(sum(quantity),0)::bigint, \
+                 COALESCE(sum(\"reservedQuantity\"),0)::bigint \
+                 FROM \"ManagedStock\" WHERE tenant_id=$1::uuid AND \"productId\"=$2 \
+                 AND ($3::text IS NULL OR \"variantId\"=$3)",
+            )
+            .bind(t)
+            .bind(product_id)
+            .bind(variant_id)
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap_or((0, 0));
+            row
+        }
+        _ => {
+            let row: (i64, i64) = sqlx::query_as(
+                "SELECT COALESCE(sum(quantity),0)::bigint, \
+                 COALESCE(sum(\"reservedQuantity\"),0)::bigint \
+                 FROM \"PhysicalInventory\" WHERE tenant_id=$1::uuid AND \"productId\"=$2 \
+                 AND \"warehouseId\"=$3 AND ($4::text IS NULL OR \"variantId\"=$4)",
+            )
+            .bind(t)
+            .bind(product_id)
+            .bind(showroom_id)
+            .bind(variant_id)
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            row
+        }
+    };
+    let network: Vec<Value> = if mode == "INVENTORY_CONTROLLED" {
+        let rows: Vec<(Value,)> = sqlx::query_as(
+            "SELECT jsonb_build_object('warehouseId',pi.\"warehouseId\",'warehouseName',w.name,\
+             'stock',sum(pi.quantity),'reserved',sum(pi.\"reservedQuantity\"),\
+             'available',sum(pi.quantity-pi.\"reservedQuantity\")) AS j \
+             FROM \"PhysicalInventory\" pi LEFT JOIN \"Warehouse\" w \
+               ON w.id=pi.\"warehouseId\" AND w.tenant_id=$1::uuid \
+             WHERE pi.tenant_id=$1::uuid AND pi.\"productId\"=$2 \
+               AND pi.\"warehouseId\"<>$3 AND ($4::text IS NULL OR pi.\"variantId\"=$4) \
+             GROUP BY pi.\"warehouseId\",w.name \
+             HAVING sum(pi.quantity-pi.\"reservedQuantity\")>0",
+        )
+        .bind(t)
+        .bind(product_id)
+        .bind(showroom_id)
+        .bind(variant_id)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(repo::db_err)?;
+        rows.into_iter().map(|r| r.0).collect()
+    } else {
+        Vec::new()
+    };
+    Ok(json!({"productId":product_id,"variantId":variant_id,
+        "currentShowroom":{"warehouseId":showroom_id,"stock":stock,
+            "reserved":reserved,"available":stock-reserved},
+        "network":network}))
+}
+
+pub async fn product_availability(
+    State(s): State<PosState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(id): Path<String>,
+    Query(q): Query<AvailabilityQuery>,
+) -> HandlerResult {
+    let t = repo::tenant(&ctx)?;
+    let showroom = q.showroom_id.clone().unwrap_or_default();
+    if showroom.is_empty() {
+        return Err(ApiError::bad("showroomId required"));
+    }
+    let variant = q.variant_id.clone();
+    let out = with_tenant(&s.db, t, repo::ro(), |conn| {
+        Box::pin(async move { availability(conn, t, &id, &variant, &showroom).await })
+    })
+    .await?;
+    Ok(Json(out))
+}
+
+pub async fn validate_stock(
+    State(s): State<PosState>,
+    ctx: Option<Extension<TenantContext>>,
+    headers: HeaderMap,
+    Json(d): Json<ValidateStockDto>,
+) -> HandlerResult {
+    let t = repo::tenant(&ctx)?;
+    let session_id = session_header(&headers)?;
+    let items = d.items.unwrap_or_default();
+    let out = with_tenant(&s.db, t, repo::ro(), |conn| {
+        Box::pin(async move {
+            let showroom = repo::session_showroom(conn, t, &session_id).await?;
+            let mut results = Vec::new();
+            let mut all_valid = true;
+            for item in &items {
+                let product_id = match (&item.product_id, &item.variant_id) {
+                    (Some(p), _) => Some(p.clone()),
+                    (None, Some(v)) => {
+                        let row: Option<(String,)> = sqlx::query_as(
+                            "SELECT \"productId\" FROM \"ProductVariant\" \
+                             WHERE tenant_id=$1::uuid AND id=$2",
+                        )
+                        .bind(t)
+                        .bind(v)
+                        .fetch_optional(&mut *conn)
+                        .await
+                        .map_err(repo::db_err)?;
+                        row.map(|r| r.0)
+                    }
+                    _ => None,
+                };
+                let qty = item.quantity.unwrap_or(0);
+                let avail = match &product_id {
+                    Some(pid) => availability(conn, t, pid, &item.variant_id, &showroom).await?,
+                    None => json!({"currentShowroom":{"stock":0,"reserved":0,"available":0}}),
+                };
+                let available = avail["currentShowroom"]["available"].as_i64().unwrap_or(0);
+                let valid = available >= qty;
+                if !valid {
+                    all_valid = false;
+                }
+                results.push(json!({"productId":product_id,"variantId":item.variant_id,
+                    "requestedQuantity":qty,"currentStock":avail["currentShowroom"]["stock"],
+                    "currentAvailable":available,"valid":valid,
+                    "reason":if valid {Value::Null} else {json!("Insufficient stock")}}));
+            }
+            Ok::<_, ApiError>(json!({"valid":all_valid,"items":results}))
+        })
+    })
+    .await?;
+    Ok(Json(out))
+}

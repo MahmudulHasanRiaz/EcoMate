@@ -304,7 +304,7 @@ async fn rearm_attempt(
     .await;
 }
 
-async fn assert_not_locked(state: &AuthState, row: &TwoFactorRow) -> AuthResult<()> {
+pub(crate) async fn assert_not_locked(state: &AuthState, row: &TwoFactorRow) -> AuthResult<()> {
     let Some(locked_until) = row.locked_until else {
         return Ok(());
     };
@@ -320,7 +320,7 @@ async fn assert_not_locked(state: &AuthState, row: &TwoFactorRow) -> AuthResult<
     Ok(())
 }
 
-async fn record_failure(state: &AuthState, row: &TwoFactorRow) -> AuthResult<()> {
+pub(crate) async fn record_failure(state: &AuthState, row: &TwoFactorRow) -> AuthResult<()> {
     let count = repo::increment_two_factor_failures(&state.pool, &row.id).await?;
     if count >= MAX_FAILED_ATTEMPTS {
         let until = OffsetDateTime::now_utc() + Duration::seconds(LOCKOUT_DURATION_SECS);
@@ -332,7 +332,7 @@ async fn record_failure(state: &AuthState, row: &TwoFactorRow) -> AuthResult<()>
 /// valid(): consume challenge, mint session, expire two_factor
 /// cookie, optional trust-device issuance. Session context returns
 /// the existing session token with no new cookies.
-async fn valid(
+pub(crate) async fn valid(
     state: &AuthState,
     ctx: &VerifyContext,
     trust_device: bool,

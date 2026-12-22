@@ -487,6 +487,7 @@ fn oauth_state_data_json_shape() {
         expires_at: 1_800_000_600_000,
         request_sign_up: None,
         oauth_state: Some("stateabc".into()),
+        link: None,
     };
     let json = serde_json::to_string(&data).unwrap();
     assert!(json.contains("\"callbackURL\":"));

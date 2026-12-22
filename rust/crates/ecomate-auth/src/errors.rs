@@ -79,6 +79,16 @@ impl AuthError {
         Self::new(StatusCode::NOT_FOUND, code, message)
     }
 
+    /// 409 generic (e.g. SOCIAL_ACCOUNT_ALREADY_LINKED).
+    pub fn conflict(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(StatusCode::CONFLICT, code, message)
+    }
+
+    /// 417 generic (BA EXPECTATION_FAILED, e.g. LINKING_FAILED).
+    pub fn expectation_failed(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(StatusCode::EXPECTATION_FAILED, code, message)
+    }
+
     /// 500 internal — never leaks detail.
     pub fn internal() -> Self {
         Self::new(

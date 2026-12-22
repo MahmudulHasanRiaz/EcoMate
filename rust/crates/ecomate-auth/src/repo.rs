@@ -500,5 +500,6 @@ pub async fn set_two_factor_enabled(
     Ok(())
 }
 
+pub use crate::repo_admin::*;
 pub use crate::repo_oauth::*;
 pub use crate::repo_two_factor::*;

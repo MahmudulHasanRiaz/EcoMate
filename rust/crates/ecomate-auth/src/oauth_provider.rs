@@ -1,17 +1,9 @@
-//! Social provider definitions + HTTP client seam (wave 17).
-//!
-//! Evidence: `@better-auth/core@1.7.30` dist
-//! `social-providers/{google,facebook,github}.mjs`,
-//! `oauth2/create-authorization-url.mjs`,
-//! `oauth2/validate-authorization-code.mjs`,
-//! `oauth2/token-endpoint-auth.mjs` (client_secret_post default).
-//! EcoMate configures only clientId/clientSecret per provider
-//! (auth-options), so every other BA option is at its default:
-//! Google scopes email/profile/openid + include_granted_scopes,
-//! Facebook email/public_profile (no PKCE verifier passed by BA),
-//! GitHub read:user/user:email. Secrets travel only in the token
-//! POST body / debug_token query exactly as BA sends them and are
-//! never logged.
+//! Social provider definitions + HTTP client seam (wave 17;
+//! account calls wave 27 in `oauth_account_http`).
+//! Evidence: `@better-auth/core@1.7.30` dist social-providers +
+//! oauth2 create-authorization-url/validate/token-endpoint-auth.
+//! EcoMate sets only clientId/clientSecret per provider, so BA
+//! defaults apply. Secrets are never logged.
 
 use std::time::Duration;
 
@@ -71,8 +63,7 @@ pub fn provider_def(id: &str) -> Option<ProviderDef> {
     }
 }
 
-/// Percent-encode one query/form component (URLSearchParams shape:
-/// space as `+`, unreserved `A-Za-z0-9*-._` kept).
+/// Percent-encode one query/form component (URLSearchParams shape).
 pub fn form_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
@@ -95,8 +86,7 @@ fn query_string(pairs: &[(&str, String)]) -> String {
         .join("&")
 }
 
-/// Reserved authorization params additionalParams may not override
-/// (BA create-authorization-url RESERVED_AUTHORIZATION_PARAMS).
+/// Reserved authorization params additionalParams may not override.
 const RESERVED: [&str; 8] = [
     "state",
     "client_id",
@@ -109,9 +99,7 @@ const RESERVED: [&str; 8] = [
 ];
 
 /// Build the provider authorization URL exactly as BA does
-/// (param order: response_type, client_id, state, scope,
-/// redirect_uri, login_hint, code_challenge_method/challenge,
-/// provider extras, additionalParams minus reserved).
+/// (param order + reserved-param drop per BA dist).
 #[allow(clippy::too_many_arguments)]
 pub fn authorization_url(
     def: &ProviderDef,
@@ -209,6 +197,23 @@ pub trait OAuthProviderClient: Send + Sync {
         token: &str,
         nonce: Option<&str>,
     ) -> Result<Option<ProviderUser>, String>;
+
+    /// Refresh an access token (BA `provider.refreshAccessToken`;
+    /// all EcoMate providers support it). Never log tokens.
+    async fn refresh_access_token(
+        &self,
+        def: &ProviderDef,
+        creds: &ProviderCreds,
+        refresh_token: &str,
+    ) -> Result<AccountTokens, String>;
+
+    /// Raw BA `getUserInfo` `{user, data}` for /account-info.
+    async fn account_info(
+        &self,
+        def: &ProviderDef,
+        creds: &ProviderCreds,
+        tokens: &AccountTokens,
+    ) -> Result<Option<Value>, String>;
 }
 
 /// Real provider HTTP client (reqwest, rustls, no redirects —
@@ -256,7 +261,7 @@ impl HttpOAuthProviderClient {
     }
 }
 
-fn tokens_from_json(data: &Value, now: OffsetDateTime) -> AccountTokens {
+pub(crate) fn tokens_from_json(data: &Value, now: OffsetDateTime) -> AccountTokens {
     let expires = |key: &str| {
         data.get(key)
             .and_then(Value::as_i64)
@@ -570,5 +575,24 @@ impl OAuthProviderClient for HttpOAuthProviderClient {
             return Ok(None);
         }
         Ok(google_user_from_claims(&claims))
+    }
+
+    async fn refresh_access_token(
+        &self,
+        def: &ProviderDef,
+        creds: &ProviderCreds,
+        refresh_token: &str,
+    ) -> Result<AccountTokens, String> {
+        crate::oauth_account_http::refresh_access_token(&self.client, def, creds, refresh_token)
+            .await
+    }
+
+    async fn account_info(
+        &self,
+        def: &ProviderDef,
+        creds: &ProviderCreds,
+        tokens: &AccountTokens,
+    ) -> Result<Option<Value>, String> {
+        crate::oauth_account_http::account_info(&self.client, def, creds, tokens).await
     }
 }
