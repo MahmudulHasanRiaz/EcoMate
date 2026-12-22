@@ -1,6 +1,4 @@
 //! POS routes (12). Coverage: rust/HR-POS-COVERAGE.md.
-//! Guards (feature/roles) enforced by guard lane.
-
 mod dto;
 mod handlers;
 mod repo;
@@ -9,22 +7,25 @@ use axum::{
     Router,
     routing::{get, patch, post},
 };
-use handlers::{create_order, not_yet};
+use handlers as h;
+pub use handlers::PosState;
 
-/// Node-identical route table (POS, 12 routes).
-/// Order create validates exact-poisha maths; legs honest 501.
-pub fn routes() -> Router {
+pub fn routes(state: PosState) -> Router {
     Router::new()
-        .route("/api/pos/customers", get(not_yet))
-        .route("/api/pos/customers/quick", post(not_yet))
-        .route("/api/pos/orders", post(create_order))
-        .route("/api/pos/orders/{id}", get(not_yet))
-        .route("/api/pos/orders/validate-stock", post(not_yet))
-        .route("/api/pos/products", get(not_yet))
-        .route("/api/pos/products/{id}/availability", get(not_yet))
-        .route("/api/pos/sessions", post(not_yet))
-        .route("/api/pos/sessions/{id}/close", patch(not_yet))
-        .route("/api/pos/sessions/{id}/orders", get(not_yet))
-        .route("/api/pos/sessions/active", get(not_yet))
-        .route("/api/pos/transfer-requests", post(not_yet))
+        .route("/api/pos/customers", get(h::customer_find))
+        .route("/api/pos/customers/quick", post(h::customer_quick))
+        .route("/api/pos/orders", post(h::order_create))
+        .route("/api/pos/orders/validate-stock", post(h::validate_stock))
+        .route("/api/pos/orders/{id}", get(h::order_get))
+        .route("/api/pos/products", get(h::products_list))
+        .route(
+            "/api/pos/products/{id}/availability",
+            get(h::product_availability),
+        )
+        .route("/api/pos/sessions", post(h::session_open))
+        .route("/api/pos/sessions/active", get(h::session_active))
+        .route("/api/pos/sessions/{id}/close", patch(h::session_close))
+        .route("/api/pos/sessions/{id}/orders", get(h::session_orders))
+        .route("/api/pos/transfer-requests", post(h::transfer_create))
+        .with_state(state)
 }

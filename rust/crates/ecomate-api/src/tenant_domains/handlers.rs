@@ -1,13 +1,108 @@
-//! Thin handlers: extract -> service -> map. Honest 501
-//! until the SQL/service leg lands (wave 6 sweep).
+//! Thin tenant-domain handlers (Node tenant-domains
+//! .controller.ts/.service.ts proxy legs).
+use super::dto::*;
+use super::repo;
+use crate::tenant_middleware::TenantContext;
+use axum::Json;
+use axum::extract::{Extension, Path, State};
+use ecomate_core::error::HttpError;
+use ecomate_db::DbPool;
+use serde_json::json;
+use std::sync::Arc;
+use uuid::Uuid;
 
-use axum::{Json, http::StatusCode};
-use serde_json::{Value, json};
+#[derive(Clone)]
+pub struct TenantDomainsState {
+    pub db: Arc<DbPool>,
+}
 
-/// Placeholder until parity leg lands (PLAN section 3).
-pub(crate) async fn not_yet() -> (StatusCode, Json<Value>) {
-    (
-        StatusCode::NOT_IMPLEMENTED,
-        Json(json!({ "message": "not yet ported (wave 6 sweep: tenant-domains)" })),
-    )
+fn tenant(ctx: &Option<Extension<TenantContext>>) -> Result<Uuid, ApiError> {
+    ctx.as_ref()
+        .and_then(|Extension(c)| c.tenant_id.parse().ok())
+        .ok_or_else(|| ApiError(HttpError::forbidden("Tenant context required")))
+}
+
+pub async fn list(
+    State(_s): State<TenantDomainsState>,
+    ctx: Option<Extension<TenantContext>>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    Ok(Json(
+        repo::platform_fetch(t, "", reqwest::Method::GET, None).await?,
+    ))
+}
+
+pub async fn add(
+    State(_s): State<TenantDomainsState>,
+    ctx: Option<Extension<TenantContext>>,
+    Json(body): Json<AddDomainBody>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let (host, purpose) = validate_add(&body)?;
+    // Node JSON.stringify drops undefined purpose.
+    let payload = match purpose {
+        Some(p) => json!({"host": host, "purpose": p}),
+        None => json!({"host": host}),
+    };
+    Ok(Json(
+        repo::platform_fetch(t, "", reqwest::Method::POST, Some(payload)).await?,
+    ))
+}
+
+pub async fn set_main(
+    State(_s): State<TenantDomainsState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(p1): Path<String>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let id = parse_uuid_param(&p1)?;
+    Ok(Json(
+        repo::platform_fetch(t, &format!("/{id}/main"), reqwest::Method::POST, None).await?,
+    ))
+}
+
+pub async fn set_redirect(
+    State(_s): State<TenantDomainsState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(p1): Path<String>,
+    Json(body): Json<SetRedirectBody>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let id = parse_uuid_param(&p1)?;
+    let enabled = body
+        .enabled
+        .ok_or_else(|| ApiError::bad("enabled must be a boolean value"))?;
+    Ok(Json(
+        repo::platform_fetch(
+            t,
+            &format!("/{id}/redirect"),
+            reqwest::Method::PATCH,
+            Some(json!({"enabled": enabled})),
+        )
+        .await?,
+    ))
+}
+
+pub async fn recheck(
+    State(_s): State<TenantDomainsState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(p1): Path<String>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let id = parse_uuid_param(&p1)?;
+    Ok(Json(
+        repo::platform_fetch(t, &format!("/{id}/recheck"), reqwest::Method::POST, None).await?,
+    ))
+}
+
+pub async fn remove(
+    State(_s): State<TenantDomainsState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(p1): Path<String>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let id = parse_uuid_param(&p1)?;
+    Ok(Json(
+        repo::platform_fetch(t, &format!("/{id}"), reqwest::Method::DELETE, None).await?,
+    ))
 }
