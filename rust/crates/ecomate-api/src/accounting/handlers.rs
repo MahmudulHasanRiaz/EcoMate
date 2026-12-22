@@ -12,17 +12,15 @@ use axum::extract::{Extension, Path, Query, State};
 use ecomate_core::error::HttpError;
 use ecomate_db::{AccessMode, DbPool, TxOptions, with_tenant};
 use ecomate_domain::accounting::{
-    JournalLine, PayslipStatus, balance_sheet_totals, check_entry_date, check_period_open,
-    check_postable, clamp_pagination, payslip_transition, profit_and_loss_totals,
-    trial_balance_totals, validate_journal,
+    JournalLine, balance_sheet_totals, check_entry_date, check_period_open, check_postable,
+    clamp_pagination, profit_and_loss_totals, trial_balance_totals, validate_journal,
 };
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::dto::{
-    ActorContext, ApiError, CreateEntryBody, EntriesQuery, PayslipStatusBody, PayslipsQuery,
-    ReportQuery,
+    ActorContext, ApiError, CreateEntryBody, EntriesQuery, PayslipsQuery, ReportQuery,
 };
 use super::repo;
 use crate::tenant_middleware::TenantContext;
@@ -348,34 +346,6 @@ pub async fn get_payslip(
     .await?;
     row.map(Json)
         .ok_or_else(|| ApiError::not_found_msg(format!("Payslip with ID {id} not found")))
-}
-
-/// PATCH /api/payroll/payslips/:id/status — lifecycle gate exact;
-/// compensation-expense posting on approve/cancel is the money
-/// leg remaining (501 after gate passes, never silent).
-pub async fn set_payslip_status(
-    State(state): State<AccountingState>,
-    ctx: Option<Extension<TenantContext>>,
-    Path(id): Path<String>,
-    Json(body): Json<PayslipStatusBody>,
-) -> HandlerResult {
-    let tenant_id = tenant_uuid(&ctx)?;
-    let id2 = id.clone();
-    let row = with_tenant(&state.db, tenant_id, read_opts(), |conn| {
-        Box::pin(async move { repo::get_row(conn, tenant_id, "Payslip", &id2).await })
-    })
-    .await?;
-    let row =
-        row.ok_or_else(|| ApiError::not_found_msg(format!("Payslip with ID {id} not found")))?;
-    let from = row
-        .get("status")
-        .and_then(Value::as_str)
-        .and_then(PayslipStatus::parse)
-        .ok_or_else(|| ApiError(HttpError::internal()))?;
-    payslip_transition(from, &body.status)?;
-    Err(ApiError::not_ported(
-        "payslip status money legs (compensation expense post/reverse)",
-    ))
 }
 
 /// Honest 501 placeholder handler factory for remaining legs.

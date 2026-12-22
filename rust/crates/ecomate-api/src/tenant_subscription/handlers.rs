@@ -1,14 +1,16 @@
-//! Thin tenant-subscription handlers
-//! (Node tenant-subscription.controller.ts). All five routes
-//! are platform-API proxy legs (see repo.rs); validation +
-//! tenant resolution run first, exactly as Node.
+//! Thin tenant-subscription handlers (Node
+//! tenant-subscription.controller.ts/.service.ts platform proxy,
+//! tenant_domains pattern). Entitlements WS publish after create
+//! not ported (no publish seam yet — named gap).
 use super::dto::*;
-use super::repo::platform_leg;
+use super::repo;
+use crate::guard::AuthUser;
 use crate::tenant_middleware::TenantContext;
 use axum::Json;
 use axum::extract::{Extension, Path, State};
 use ecomate_core::error::HttpError;
 use ecomate_db::DbPool;
+use serde_json::json;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -23,13 +25,11 @@ fn tenant(ctx: &Option<Extension<TenantContext>>) -> Result<Uuid, ApiError> {
         .ok_or_else(|| ApiError(HttpError::forbidden("Tenant context required")))
 }
 
-fn leg(method: &str, path: String) -> ApiError {
-    ApiError::not_implemented(platform_leg(method, &path))
-}
-
 /// GET /api/subscription/plans — public catalogue, no tenant id.
 pub async fn list_plans(State(_s): State<TenantSubscriptionState>) -> HandlerResult {
-    Err(leg("GET", "/public/plans".into()))
+    Ok(Json(
+        repo::platform_fetch("/public/plans", reqwest::Method::GET, None).await?,
+    ))
 }
 
 /// GET /api/subscription/trial-review
@@ -38,7 +38,14 @@ pub async fn trial_review(
     ctx: Option<Extension<TenantContext>>,
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
-    Err(leg("GET", format!("/internal/tenants/{t}/trial-review")))
+    Ok(Json(
+        repo::platform_fetch(
+            &format!("/internal/tenants/{t}/trial-review"),
+            reqwest::Method::GET,
+            None,
+        )
+        .await?,
+    ))
 }
 
 /// GET /api/subscription/plan-change-requests
@@ -47,23 +54,46 @@ pub async fn list_requests(
     ctx: Option<Extension<TenantContext>>,
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
-    Err(leg(
-        "GET",
-        format!("/internal/tenants/{t}/plan-change-requests"),
+    Ok(Json(
+        repo::platform_fetch(
+            &format!("/internal/tenants/{t}/plan-change-requests"),
+            reqwest::Method::GET,
+            None,
+        )
+        .await?,
     ))
 }
 
-/// POST /api/subscription/plan-change-requests
+/// POST /api/subscription/plan-change-requests — Node spreads dto
+/// + requestedBy (null when no user); undefined dto fields dropped.
 pub async fn create_request(
     State(_s): State<TenantSubscriptionState>,
     ctx: Option<Extension<TenantContext>>,
+    user: Option<Extension<AuthUser>>,
     Json(body): Json<CreatePlanChangeRequestBody>,
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
     validate_create(&body)?;
-    Err(leg(
-        "POST",
-        format!("/internal/tenants/{t}/plan-change-requests"),
+    let mut payload = json!({
+        "targetPlanId": body.target_plan_id,
+        "requestedBy": user.map(|Extension(u)| u.user_id),
+    });
+    if let Some(v) = &body.note {
+        payload["note"] = json!(v);
+    }
+    if let Some(v) = &body.add_on_ids {
+        payload["addOnIds"] = json!(v);
+    }
+    if let Some(v) = &body.coupon_code {
+        payload["couponCode"] = json!(v);
+    }
+    Ok(Json(
+        repo::platform_fetch(
+            &format!("/internal/tenants/{t}/plan-change-requests"),
+            reqwest::Method::POST,
+            Some(payload),
+        )
+        .await?,
     ))
 }
 
@@ -75,8 +105,12 @@ pub async fn get_request(
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
     let id = parse_uuid(&p1)?;
-    Err(leg(
-        "GET",
-        format!("/internal/tenants/{t}/plan-change-requests/{id}"),
+    Ok(Json(
+        repo::platform_fetch(
+            &format!("/internal/tenants/{t}/plan-change-requests/{id}"),
+            reqwest::Method::GET,
+            None,
+        )
+        .await?,
     ))
 }

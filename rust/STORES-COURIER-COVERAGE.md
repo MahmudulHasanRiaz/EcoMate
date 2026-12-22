@@ -82,3 +82,21 @@ as traits; dispatch/test-connection/etc validate then 501.
   fieldsPresent from enc columns only (hasStoreShopId false).
 - sanitize truncates by char, Node by grapheme cluster.
 - Guard metadata enforced by guard lane, not here.
+
+## Wave 14 provider legs
+Real reqwest client in ecomate-integrations outbound::provider
+(15s timeout, Node BASE_URLS/paths/headers/messages, credentials
+redacted Debug, never logged; encrypted blob only via cipher
+decrypt seam, None = honest 501).
+- Courier implemented +11: cities, zones, steadfast balance,
+  steadfast dispatch booking (payload caps/strip, other couriers
+  501), redx parcel/track/charge/cancel, carrybee details/cancel,
+  pathao info. Bin wires ProviderHttp::new() (no call until request).
+- Stores +5: test-connection (real reachability probe + health
+  row; authenticated=false until adapter+cipher, never faked),
+  sync/sync-product/stock-sync/sync-all behind SyncEnqueuer seam
+  (bin None = honest 501).
+- Remaining 501: courier bulk/payments/returns/police/webhook
+  intake/customer-history refresh/credential-sets write legs;
+  stores OAuth/bridge/import/webhook legs.
+- No live provider calls; builders/parsers golden-tested.

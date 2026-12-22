@@ -6,6 +6,7 @@ mod dto;
 mod handlers;
 mod handlers_accounts;
 mod handlers_entities;
+mod handlers_provider;
 mod repo;
 
 use axum::extract::{Extension, Path, State};
@@ -51,6 +52,15 @@ macro_rules! level_single {
          Path(id): Path<String>,
          Json(dto): Json<dto::AssignSingle>| async move {
             handlers_entities::set_single_product(State(s), ctx, Path(id), $level, Json(dto)).await
+        }
+    };
+}
+macro_rules! status_action {
+    ($status:literal) => {
+        |State(s): State<MarketingState>,
+         ctx: Option<Extension<crate::tenant_middleware::TenantContext>>,
+         Path(id): Path<String>| async move {
+            handlers_provider::entity_status(State(s), ctx, Path(id), $status).await
         }
     };
 }
@@ -108,13 +118,22 @@ pub fn routes(state: MarketingState) -> Router {
             post(handlers_accounts::disconnect_ad_account),
         )
         // POST MarketingController::refreshAdAccount
-        .route("/api/marketing/ad-accounts/{p1}/refresh", post(not_yet))
+        .route(
+            "/api/marketing/ad-accounts/{p1}/refresh",
+            post(handlers_provider::refresh_ad_account),
+        )
         // POST MarketingController::syncAdAccount
-        .route("/api/marketing/ad-accounts/{p1}/sync", post(not_yet))
+        .route(
+            "/api/marketing/ad-accounts/{p1}/sync",
+            post(handlers_provider::refresh_ad_account),
+        )
         // POST MarketingController::discoverAdAccounts
         .route("/api/marketing/ad-accounts/discover", post(not_yet))
         // POST MarketingEntitiesController::adSetPause
-        .route("/api/marketing/ad-sets/{p1}/pause", post(not_yet))
+        .route(
+            "/api/marketing/ad-sets/{p1}/pause",
+            post(status_action!("PAUSED")),
+        )
         // PUT MarketingEntitiesController::setAdSetProduct
         .route(
             "/api/marketing/ad-sets/{p1}/product",
@@ -141,11 +160,17 @@ pub fn routes(state: MarketingState) -> Router {
             get(not_yet),
         )
         // POST MarketingEntitiesController::adSetResume
-        .route("/api/marketing/ad-sets/{p1}/resume", post(not_yet))
+        .route(
+            "/api/marketing/ad-sets/{p1}/resume",
+            post(status_action!("ACTIVE")),
+        )
         // POST MarketingEntitiesController::adSetStatus
         .route("/api/marketing/ad-sets/{p1}/status", post(not_yet))
         // POST MarketingEntitiesController::adPause
-        .route("/api/marketing/ads/{p1}/pause", post(not_yet))
+        .route(
+            "/api/marketing/ads/{p1}/pause",
+            post(status_action!("PAUSED")),
+        )
         // PUT MarketingEntitiesController::setAdProduct
         .route("/api/marketing/ads/{p1}/product", put(level_single!("ad")))
         // GET MarketingEntitiesController::adProducts; POST MarketingEntitiesController::assignAdProducts
@@ -166,7 +191,10 @@ pub fn routes(state: MarketingState) -> Router {
         // GET MarketingEntitiesController::adSuggestions
         .route("/api/marketing/ads/{p1}/products/suggestions", get(not_yet))
         // POST MarketingEntitiesController::adResume
-        .route("/api/marketing/ads/{p1}/resume", post(not_yet))
+        .route(
+            "/api/marketing/ads/{p1}/resume",
+            post(status_action!("ACTIVE")),
+        )
         // POST MarketingEntitiesController::adStatus
         .route("/api/marketing/ads/{p1}/status", post(not_yet))
         // POST MarketingAnalysisController::rebuildAllocations
@@ -215,7 +243,10 @@ pub fn routes(state: MarketingState) -> Router {
             get(handlers_accounts::get_campaign).put(handlers_accounts::update_campaign),
         )
         // POST MarketingController::pauseCampaign
-        .route("/api/marketing/campaigns/{p1}/pause", post(not_yet))
+        .route(
+            "/api/marketing/campaigns/{p1}/pause",
+            post(status_action!("PAUSED")),
+        )
         // PUT MarketingEntitiesController::setCampaignProduct
         .route(
             "/api/marketing/campaigns/{p1}/product",
@@ -242,7 +273,10 @@ pub fn routes(state: MarketingState) -> Router {
             get(not_yet),
         )
         // POST MarketingController::resumeCampaign
-        .route("/api/marketing/campaigns/{p1}/resume", post(not_yet))
+        .route(
+            "/api/marketing/campaigns/{p1}/resume",
+            post(status_action!("ACTIVE")),
+        )
         // POST MarketingEntitiesController::campaignStatus
         .route("/api/marketing/campaigns/{p1}/status", post(not_yet))
         // POST MarketingCaptureController::capture

@@ -4,6 +4,7 @@
 //! immediately instead of burning the retry budget).
 
 mod errors;
+pub mod provider;
 mod rules;
 #[cfg(test)]
 mod tests;

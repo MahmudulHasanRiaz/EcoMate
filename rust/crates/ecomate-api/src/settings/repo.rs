@@ -1,10 +1,114 @@
-//! SQL port spec (legs pending, SETTINGS-COVERAGE.md):
-//! SystemSetting key/value rows tenant-predicated + RLS GUC;
-//! secret presence via `<key>_set`, values never selected for
-//! secret keys on read paths. UserSettings own-scoped upserts.
-//! SmtpConfig one row/tenant, passwordEncrypted only.
-//! AuthSettings provider rows, clientId/Secret AES-256-GCM
-//! `ivHex:tagHex:cipherHex`. LandingPage/CmsPage slug unique
-//! per tenant (409 on conflict). FeedConfig token hashed at
-//! rest — verify vs Node repo at SQL leg. All parameterized,
-//! tenant_id predicate + with_tenant tx.
+//! Settings SQL legs (wave 13). Node drizzle repos are the spec:
+//! SystemSetting, UserSettings, SmtpConfig, auth_settings,
+//! BlockSettings, LandingPage, CmsPage, ProductFeedConfig.
+//! Secret values never selected on presence reads; tenant_id
+//! binds carry `::uuid` casts.
+use super::dto::ApiError;
+use ecomate_core::error::HttpError;
+use serde_json::{Value, json};
+use sqlx::PgConnection;
+use uuid::Uuid;
+
+pub(super) fn db_err(e: sqlx::Error) -> ApiError {
+    tracing::error!(error = %e, "settings query failed");
+    ApiError(HttpError::internal())
+}
+
+pub(super) async fn upsert_setting(
+    conn: &mut PgConnection,
+    t: Uuid,
+    key: &str,
+    value: &str,
+) -> Result<(), ApiError> {
+    sqlx::query(
+        r#"INSERT INTO "SystemSetting" (id, tenant_id, key, value, "createdAt", "updatedAt")
+           VALUES (gen_random_uuid(), $1::uuid, $2, $3, now(), now())
+           ON CONFLICT (tenant_id, key) DO UPDATE SET value = $3, "updatedAt" = now()"#,
+    )
+    .bind(t)
+    .bind(key)
+    .bind(value)
+    .execute(conn)
+    .await
+    .map_err(db_err)?;
+    Ok(())
+}
+
+pub(super) const LANDING_JSON: &str = r#"jsonb_build_object(
+ 'tenantId',lp.tenant_id,'id',lp.id,'title',lp.title,'slug',lp.slug,
+ 'pageType',lp."pageType",'templateId',lp."templateId",'sections',lp.sections,
+ 'customHtml',lp."customHtml",'customCss',lp."customCss",'customJs',lp."customJs",
+ 'productIds',lp."productIds",'comboIds',lp."comboIds",'trackingJson',lp."trackingJson",
+ 'isActive',lp."isActive",'isDraft',lp."isDraft",
+ 'publishedAt',lp."publishedAt",'createdAt',lp."createdAt",'updatedAt',lp."updatedAt")"#;
+pub(super) const LANDING_PUBLIC_JSON: &str = r#"jsonb_build_object(
+ 'id',lp.id,'title',lp.title,'slug',lp.slug,
+ 'pageType',lp."pageType",'templateId',lp."templateId",'sections',lp.sections,
+ 'customHtml',lp."customHtml",'customCss',lp."customCss",'customJs',lp."customJs",
+ 'productIds',lp."productIds",'comboIds',lp."comboIds",'trackingJson',lp."trackingJson",
+ 'isActive',lp."isActive",'isDraft',lp."isDraft",
+ 'publishedAt',lp."publishedAt",'createdAt',lp."createdAt",'updatedAt',lp."updatedAt")"#;
+pub(super) const CMS_JSON: &str = r#"jsonb_build_object(
+ 'tenantId',c.tenant_id,'id',c.id,'slug',c.slug,'title',c.title,'content',c.content,
+ 'isActive',c."isActive",'showInFooter',c."showInFooter",'sortOrder',c."sortOrder",
+ 'type',c.type,'templateKey',c."templateKey",'config',c.config,
+ 'metaDescription',c."metaDescription",'ogImage',c."ogImage",
+ 'effectiveDate',c."effectiveDate",'version',c.version,
+ 'createdAt',c."createdAt",'updatedAt',c."updatedAt")"#;
+pub(super) const FEED_JSON: &str = r#"jsonb_build_object(
+ 'id',id,'tenantId',tenant_id,'platform',platform,'secureToken',"secureToken",
+ 'isActive',"isActive",'excludeOutOfStock',"excludeOutOfStock",
+ 'minPriceFilter',"minPriceFilter"::text,'googleProductCategory',"googleProductCategory",
+ 'lastFetchedAt',"lastFetchedAt",'createdAt',"createdAt",'updatedAt',"updatedAt")"#;
+
+/// Node BlockSettings DEFAULT_SETTINGS verbatim.
+pub(super) fn block_defaults() -> Value {
+    json!({
+      "phoneOrderRestriction": {"maxOrders":3,"timeWindowMinutes":60,"blockDurationMinutes":1440},
+      "ipOrderRestriction": {"maxOrders":10,"timeWindowMinutes":60,"blockDurationMinutes":1440},
+      "autoBlock": {"failedLoginThreshold":5,"failedLoginWindowMinutes":10,
+        "autoFullBlockIp":true,"autoOrderBlockIp":true,"autoOrderBlockPhone":true},
+      "wordpressCompanion": {
+        "orderRestriction": {"enabled":false,"mode":"global","maxOrders":1,
+          "timeWindowMinutes":1440,"message":"","supportPhone":""},
+        "incompleteCapture": {"enabled":true},
+        "phoneValidation": {"enabled":true},
+        "codCeiling": {"enabled":false,"maxAmount":0}},
+      "blockMessages": {
+        "orderBlockPhone": {"title":"Order Blocked","message":"Your phone number has been temporarily blocked. Please contact support for assistance.","ctaLabel":"Call Support","ctaAction":"tel:01700000000"},
+        "orderBlockIp": {"title":"Order Restricted","message":"Orders from your IP address are temporarily restricted.","ctaLabel":"Need Help?","ctaAction":"tel:01700000000"},
+        "fullBlockIp": {"title":"Access Denied","message":"Your IP address has been blocked. Please contact support.","ctaAction":"tel:01700000000","ctaLabel":"Contact Support"}}
+    })
+}
+
+/// Node deepMerge: objects merge recursively, else replace.
+pub(super) fn deep_merge(target: Value, source: &Value) -> Value {
+    match (target, source) {
+        (Value::Object(mut t), Value::Object(s)) => {
+            for (k, v) in s {
+                let merged = match t.remove(k) {
+                    Some(e) => deep_merge(e, v),
+                    None => v.clone(),
+                };
+                t.insert(k.clone(), merged);
+            }
+            Value::Object(t)
+        }
+        (_, s) => s.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn deep_merge_defaults_under_stored() {
+        let out = deep_merge(
+            block_defaults(),
+            &json!({"autoBlock":{"failedLoginThreshold":9}}),
+        );
+        assert_eq!(out["autoBlock"]["failedLoginThreshold"], 9);
+        assert_eq!(out["autoBlock"]["autoFullBlockIp"], true);
+        assert_eq!(out["phoneOrderRestriction"]["maxOrders"], 3);
+    }
+}

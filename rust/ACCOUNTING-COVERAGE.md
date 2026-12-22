@@ -57,3 +57,87 @@ opening-balances 2 + payroll 12 = **34 routes registered**.
    + employee display re-attach not ported (page slice in Rust).
 7. Guards (AccountingEnabledGuard, feature flags, permissions)
    recorded in route table; enforcement is guard-lane seam.
+
+## Wave 14 — payroll money legs (accounting/payroll sub-lane)
+
+Node evidence: wave10-acct payroll-drizzle.repository.ts
+(generatePayslipMoney ~898, approvePayslipMoney ~1295,
+setStatusMoney, createPaymentMoney ~1402, voidPaymentMoney
+~1513, markPayslipReviewed, post/reverseSalaryExpense,
+salariesCategoryId), payroll.service.ts, hr-payments.service.ts,
+GeneratePayslip/CreatePayment/VoidPayment DTOs + controllers.
+New files: accounting/repo_payroll_money.rs +
+handlers_payroll_money.rs; DTOs in dto.rs; routes in mod.rs.
+No cargo run in this lane (coordinator gates).
+
+Implemented (ONE with_tenant write tx each, tenant_id=$1::uuid
+everywhere, exact Decimal/poisha, HALF_UP 2dp round-once at
+persist boundaries, row locks + conditional claims):
+- POST /api/payroll/payslips/generate — employee FOR UPDATE,
+  active structure window (effectiveFrom<=periodEnd,
+  effectiveTo null/>=periodStart), duplicate periodKey 409,
+  pro-rata ratio exact Decimal ms-span clamped 0..1 (joining
+  tenure), structure earnings prorated+rounded per item,
+  structure deductions unprorated, approved ledger
+  earnings/deductions window, CommissionEarning v1 (approved,
+  unclaimed, createdAt window, no reversal) + CommissionLedgerV2
+  (qualifiedAt window, net of reversals, >0 items) FOR UPDATE,
+  payslip draft + items, commission snapshot claim
+  count-asserted (all locked v2 rows claimed incl. net<=0),
+  [employeeId,periodKey] 23505 -> 409 Conflict exact message.
+  Dhaka date-only period reduction + periodKey YYYY-MM.
+- PATCH /api/payroll/payslips/:id/approve — draft only (400
+  exact), conditional draft->paid + paidAt, compensation
+  expense post (totalEarnings minus Commission items, >0 only,
+  salaries category race-safe create, Expense ON CONFLICT
+  (tenant,sourceType,sourceId) DO NOTHING = exactly-once).
+- PATCH /api/payroll/payslips/:id/status — reviewed<-[draft]
+  (reviewedAt/By), approved<-[reviewed] (approvedAt/By +
+  expense post), cancelled<-[draft,reviewed] (expense reversal
+  -abs(original), payroll_reversal exactly-once); unknown
+  target 404-then `Invalid transition to "X"` (Node fallthrough).
+- POST /api/payroll/payslips/:id/payments — DTO gates
+  (<=2dp, >=0.01), payslip FOR UPDATE, draft/reviewed/cancelled
+  400, live non-voided sum + amount > netPay 400, gateway code
+  resolution (blank 400, unknown 400 exact), explicit account
+  must be active non-group asset (404/400 exact), insert +
+  paid/partially_paid flip conditional on payable status.
+- POST /api/payroll/payslips/:id/payments/:paymentId/void —
+  reason trim-required 400, payslip+payment FOR UPDATE,
+  mismatch 404, already-voided 400, conditional voidedAt IS
+  NULL claim, status recompute paid/partially_paid/approved,
+  paidAt=now iff paid else NULL (Node exact).
+
+Honest 501 named (leg unproven, never faked):
+- Payroll payment JOURNAL leg: PaymentJournalService
+  tryPostPayrollPayment/tryReversePayrollPayment exist only as
+  post-commit call sites in evidence — debit/credit accounts,
+  period resolution, accounting-enabled gate and idempotency
+  key absent. Create therefore 501s (whole tx rolls back, no
+  money moved) when a CoA account resolves via gateway or
+  explicit accountId (the journal cash/bank leg; trigger
+  condition inferred, flagged); void 501s when the payment
+  carries journalEntryId. Account-less payments/voids proceed.
+  Coordinator: supply payment-journal.service.ts evidence to
+  close; until then account-bearing salary payments are
+  refused, not silently unjournaled.
+- Still 501 (out of this sub-lane scope): POST
+  /api/accounting/payments/backfill-journals, POST
+  /api/payroll/salary-structure.
+
+Gaps / verify at gate:
+1. No cargo/live-DB proof in-lane. SQL shapes follow Node
+   column evidence; enum literal casts, extract(epoch) joining
+   ms, ANY(text[]) claim binds need compile+DB verdict.
+2. toDhakaDateOnly body not in evidence: implemented as
+   Asia/Dhaka (UTC+6) date reduction, midnight wall-as-UTC
+   binds, periodKey from start — golden-pin offset inputs.
+3. divMoney precision not in evidence: Decimal division
+   (28 sig digits) then per-item round; half-poisha boundary
+   with repeating ratio is the only divergence risk.
+4. Response bundle reuses wave10 get_payslip shape (money
+   ::text strings, employee row_to_json, items ORDER BY id);
+   Node generate returns insertion-order items + EMPLOYEE spec
+   + Decimal JSON — golden diff must pin.
+5. now() tx-constant wall-UTC replaces Node ts(new Date())
+   binds; TIMESTAMP(3) truncation by column type assumed.

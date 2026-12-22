@@ -1,0 +1,789 @@
+//! Landing/CMS/feed SQL legs (wave 13).
+use super::dto::*;
+use super::handlers::{SettingsState, ro, rw, tenant};
+use super::repo;
+use crate::tenant_middleware::TenantContext;
+use axum::Json;
+use axum::extract::{Extension, Path, Query, State};
+use ecomate_db::with_tenant;
+use ecomate_domain::settings::{validate_landing_create, validate_landing_slug};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use uuid::Uuid;
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListQuery {
+    pub page: Option<String>,
+    pub per_page: Option<String>,
+    pub search: Option<String>,
+    pub status: Option<String>,
+}
+fn paging(q: &ListQuery) -> (i64, i64) {
+    let page = q
+        .page
+        .as_deref()
+        .and_then(|x| x.parse::<f64>().ok())
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(|v| v.floor() as i64)
+        .unwrap_or(1);
+    let per = q
+        .per_page
+        .as_deref()
+        .and_then(|x| x.parse::<f64>().ok())
+        .filter(|v| v.is_finite())
+        .map(|v| (v.floor() as i64).clamp(1, 100))
+        .unwrap_or(20);
+    (page, per)
+}
+fn meta(total: i64, page: i64, per: i64) -> Value {
+    json!({"total": total, "page": page, "perPage": per,
+           "totalPages": if per > 0 { (total + per - 1) / per } else { 0 }})
+}
+
+// ---- landing-pages ----
+pub async fn landing_list(
+    State(s): State<SettingsState>,
+    ctx: Option<Extension<TenantContext>>,
+    Query(q): Query<ListQuery>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let (page, per) = paging(&q);
+    let search = q
+        .search
+        .as_deref()
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .map(|x| {
+            format!(
+                "%{}%",
+                x.replace('\\', "\\\\")
+                    .replace('%', "\\%")
+                    .replace('_', "\\_")
+            )
+        });
+    let (active, draft): (Option<bool>, Option<bool>) = match q.status.as_deref() {
+        Some("published") => (Some(true), Some(false)),
+        Some("draft") => (None, Some(true)),
+        Some("unpublished") => (Some(false), Some(false)),
+        _ => (None, None),
+    };
+    let out = with_tenant(&s.db, t, ro(), |conn| {
+        Box::pin(async move {
+            let sql = format!(
+                r#"SELECT {} AS j, count(*) OVER() AS total FROM "LandingPage" lp
+            WHERE lp.tenant_id = $1::uuid
+              AND ($2::text IS NULL OR lp.title ILIKE $2 ESCAPE '\' OR lp.slug ILIKE $2 ESCAPE '\')
+              AND ($3::bool IS NULL OR lp."isActive" = $3)
+              AND ($4::bool IS NULL OR lp."isDraft" = $4)
+            ORDER BY lp."createdAt" DESC, lp.id DESC LIMIT $5 OFFSET $6"#,
+                repo::LANDING_JSON
+            );
+            let rows: Vec<(Value, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(t)
+                .bind(&search)
+                .bind(active)
+                .bind(draft)
+                .bind(per)
+                .bind((page - 1) * per)
+                .fetch_all(&mut *conn)
+                .await
+                .map_err(repo::db_err)?;
+            let total = rows.first().map(|r| r.1).unwrap_or(0);
+            Ok::<_, ApiError>(
+                json!({"data": rows.into_iter().map(|r| r.0).collect::<Vec<_>>(),
+                                 "meta": meta(total, page, per)}),
+            )
+        })
+    })
+    .await?;
+    Ok(Json(out))
+}
+async fn landing_one(
+    s: &SettingsState,
+    t: Uuid,
+    id: &str,
+    public: bool,
+) -> Result<Value, ApiError> {
+    let id = id.to_string();
+    let row: Option<(Value,)> = with_tenant(&s.db, t, ro(), |conn| {
+        Box::pin(async move {
+            let sql = format!(
+                r#"SELECT {} AS j FROM "LandingPage" lp
+            WHERE lp.tenant_id = $1::uuid AND lp.id = $2"#,
+                if public {
+                    repo::LANDING_PUBLIC_JSON
+                } else {
+                    repo::LANDING_JSON
+                }
+            );
+            let r: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(t)
+                .bind(&id)
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(repo::db_err)?;
+            Ok::<_, ApiError>(r)
+        })
+    })
+    .await?;
+    row.map(|r| r.0)
+        .ok_or_else(|| ApiError::not_found("Landing page not found"))
+}
+pub async fn landing_get(
+    State(s): State<SettingsState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(id): Path<String>,
+) -> HandlerResult {
+    Ok(Json(landing_one(&s, tenant(&ctx)?, &id, false).await?))
+}
+async fn landing_by_slug(
+    s: &SettingsState,
+    t: Uuid,
+    slug: &str,
+    published_only: bool,
+) -> Result<Value, ApiError> {
+    let slug = slug.to_string();
+    let row: Option<(Value,)> = with_tenant(&s.db, t, ro(), |conn| {
+        Box::pin(async move {
+            let sql = format!(
+                r#"SELECT {} AS j FROM "LandingPage" lp
+            WHERE lp.tenant_id = $1::uuid AND lp.slug = $2
+              AND (NOT $3 OR (lp."isActive" AND NOT lp."isDraft")) LIMIT 1"#,
+                repo::LANDING_PUBLIC_JSON
+            );
+            let r: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(t)
+                .bind(&slug)
+                .bind(published_only)
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(repo::db_err)?;
+            Ok::<_, ApiError>(r)
+        })
+    })
+    .await?;
+    // Custom-code serving entitlement is guard/feature lane seam.
+    row.map(|r| r.0)
+        .ok_or_else(|| ApiError::not_found("Landing page not found"))
+}
+pub async fn landing_preview(
+    State(s): State<SettingsState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(slug): Path<String>,
+) -> HandlerResult {
+    Ok(Json(
+        landing_by_slug(&s, tenant(&ctx)?, &slug, false).await?,
+    ))
+}
+pub async fn landing_published(
+    State(s): State<SettingsState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(slug): Path<String>,
+) -> HandlerResult {
+    Ok(Json(landing_by_slug(&s, tenant(&ctx)?, &slug, true).await?))
+}
+pub async fn landing_create(
+    State(s): State<SettingsState>,
+    ctx: Option<Extension<TenantContext>>,
+    Json(d): Json<LandingPageDto>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    validate_landing_create(d.title.as_deref(), d.slug.as_deref())
+        .map_err(|e| ApiError::bad(e.to_string()))?;
+    let row: (Value,) = with_tenant(&s.db, t, rw(), |conn| Box::pin(async move {
+        let exists: Option<(String,)> = sqlx::query_as(
+            r#"SELECT id FROM "LandingPage" WHERE tenant_id = $1::uuid AND slug = $2"#)
+            .bind(t).bind(d.slug.as_deref()).fetch_optional(&mut *conn).await.map_err(repo::db_err)?;
+        if exists.is_some() { return Err(ApiError::conflict("Slug already exists")); }
+        let sql = format!(r#"INSERT INTO "LandingPage" (tenant_id, id, title, slug, "pageType",
+            "templateId", sections, "customHtml", "customCss", "customJs", "productIds",
+            "comboIds", "trackingJson", "isActive", "isDraft", "publishedAt", "createdAt", "updatedAt")
+            VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+                    false, true, NULL, now(), now())
+            RETURNING {} AS j"#, repo::LANDING_JSON.replace("lp.", ""));
+        let r: (Value,) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(t).bind(Uuid::new_v4().to_string()).bind(&d.title).bind(&d.slug)
+            .bind(d.page_type.as_deref().unwrap_or("template"))
+            .bind(d.template_id.clone().flatten())
+            .bind(d.sections.clone().unwrap_or_else(|| json!([])))
+            .bind(&d.custom_html).bind(&d.custom_css).bind(&d.custom_js)
+            .bind(d.product_ids.clone().unwrap_or_else(|| json!([])))
+            .bind(d.combo_ids.clone().unwrap_or_else(|| json!([])))
+            .bind(d.tracking_json.clone().unwrap_or_else(|| json!({})))
+            .fetch_one(&mut *conn).await.map_err(repo::db_err)?;
+        Ok::<_, ApiError>(r)
+    })).await?;
+    Ok(Json(row.0))
+}
+pub async fn landing_update(
+    State(s): State<SettingsState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(id): Path<String>,
+    Json(d): Json<LandingPageDto>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    if let Some(title) = &d.title
+        && title.trim().is_empty()
+    {
+        return Err(ApiError::bad("Page title must not be empty"));
+    }
+    if let Some(slug) = &d.slug {
+        validate_landing_slug(slug).map_err(|e| ApiError::bad(e.to_string()))?;
+    }
+    let row: Option<(Value,)> = with_tenant(&s.db, t, rw(), |conn| Box::pin(async move {
+        if let Some(slug) = &d.slug {
+            let dup: Option<(String,)> = sqlx::query_as(
+                r#"SELECT id FROM "LandingPage" WHERE tenant_id = $1::uuid AND slug = $2 AND id <> $3"#)
+                .bind(t).bind(slug).bind(&id).fetch_optional(&mut *conn).await.map_err(repo::db_err)?;
+            if dup.is_some() { return Err(ApiError::conflict("Slug already exists")); }
+        }
+        let sql = format!(r#"UPDATE "LandingPage" lp SET
+            title = COALESCE($3, title), slug = COALESCE($4, slug),
+            "pageType" = COALESCE($5, "pageType"),
+            "templateId" = CASE WHEN $6 THEN $7 ELSE "templateId" END,
+            sections = COALESCE($8, sections), "customHtml" = COALESCE($9, "customHtml"),
+            "customCss" = COALESCE($10, "customCss"), "customJs" = COALESCE($11, "customJs"),
+            "productIds" = COALESCE($12, "productIds"), "comboIds" = COALESCE($13, "comboIds"),
+            "trackingJson" = COALESCE($14, "trackingJson"), "updatedAt" = now()
+            WHERE lp.tenant_id = $1::uuid AND lp.id = $2 RETURNING {} AS j"#, repo::LANDING_JSON);
+        let r: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(t).bind(&id).bind(&d.title).bind(&d.slug).bind(&d.page_type)
+            .bind(d.template_id.is_some()).bind(d.template_id.clone().flatten())
+            .bind(&d.sections).bind(&d.custom_html).bind(&d.custom_css).bind(&d.custom_js)
+            .bind(&d.product_ids).bind(&d.combo_ids).bind(&d.tracking_json)
+            .fetch_optional(&mut *conn).await.map_err(repo::db_err)?;
+        Ok::<_, ApiError>(r)
+    })).await?;
+    Ok(Json(row.map(|r| r.0).ok_or_else(|| {
+        ApiError::not_found("Landing page not found")
+    })?))
+}
+async fn landing_flip(
+    s: SettingsState,
+    ctx: Option<Extension<TenantContext>>,
+    id: String,
+    publish: bool,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let row: Option<(Value,)> = with_tenant(&s.db, t, rw(), |conn| {
+        Box::pin(async move {
+            let sql = if publish {
+                format!(
+                    r#"UPDATE "LandingPage" lp SET "isActive" = true, "isDraft" = false,
+                "publishedAt" = now(), "updatedAt" = now()
+                WHERE lp.tenant_id = $1::uuid AND lp.id = $2 RETURNING {} AS j"#,
+                    repo::LANDING_JSON
+                )
+            } else {
+                format!(
+                    r#"UPDATE "LandingPage" lp SET "isActive" = false, "updatedAt" = now()
+                WHERE lp.tenant_id = $1::uuid AND lp.id = $2 RETURNING {} AS j"#,
+                    repo::LANDING_JSON
+                )
+            };
+            let r: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(t)
+                .bind(&id)
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(repo::db_err)?;
+            Ok::<_, ApiError>(r)
+        })
+    })
+    .await?;
+    Ok(Json(row.map(|r| r.0).ok_or_else(|| {
+        ApiError::not_found("Landing page not found")
+    })?))
+}
+pub async fn landing_publish(
+    State(s): State<SettingsState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(id): Path<String>,
+) -> HandlerResult {
+    landing_flip(s, ctx, id, true).await
+}
+pub async fn landing_unpublish(
+    State(s): State<SettingsState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(id): Path<String>,
+) -> HandlerResult {
+    landing_flip(s, ctx, id, false).await
+}
+pub async fn landing_delete(
+    State(s): State<SettingsState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(id): Path<String>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let row: Option<(Value,)> = with_tenant(&s.db, t, rw(), |conn| {
+        Box::pin(async move {
+            let sql = format!(
+                r#"DELETE FROM "LandingPage" lp WHERE lp.tenant_id = $1::uuid AND lp.id = $2
+            RETURNING {} AS j"#,
+                repo::LANDING_JSON
+            );
+            let r: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(t)
+                .bind(&id)
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(repo::db_err)?;
+            Ok::<_, ApiError>(r)
+        })
+    })
+    .await?;
+    Ok(Json(row.map(|r| r.0).ok_or_else(|| {
+        ApiError::not_found("Landing page not found")
+    })?))
+}
+
+// ---- cms-pages ----
+pub async fn cms_list(
+    State(s): State<SettingsState>,
+    ctx: Option<Extension<TenantContext>>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let rows: Vec<(Value,)> = with_tenant(&s.db, t, ro(), |conn| {
+        Box::pin(async move {
+            let sql = format!(
+                r#"SELECT {} AS j FROM "CmsPage" c WHERE c.tenant_id = $1::uuid
+            ORDER BY c."sortOrder" ASC, c."createdAt" DESC, c.id DESC"#,
+                repo::CMS_JSON
+            );
+            let r: Vec<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(t)
+                .fetch_all(&mut *conn)
+                .await
+                .map_err(repo::db_err)?;
+            Ok::<_, ApiError>(r)
+        })
+    })
+    .await?;
+    Ok(Json(json!(
+        rows.into_iter().map(|r| r.0).collect::<Vec<_>>()
+    )))
+}
+pub async fn cms_public(
+    State(s): State<SettingsState>,
+    ctx: Option<Extension<TenantContext>>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let rows: Vec<(Value,)> = with_tenant(&s.db, t, ro(), |conn| Box::pin(async move {
+        let r: Vec<(Value,)> = sqlx::query_as(
+            r#"SELECT jsonb_build_object('id',id,'slug',slug,'title',title,'type',type,'updatedAt',"updatedAt") AS j
+               FROM "CmsPage" WHERE tenant_id = $1::uuid AND "isActive" = true
+               ORDER BY "sortOrder" ASC, title ASC, id ASC"#)
+            .bind(t).fetch_all(&mut *conn).await.map_err(repo::db_err)?;
+        Ok::<_, ApiError>(r)
+    })).await?;
+    Ok(Json(json!(
+        rows.into_iter().map(|r| r.0).collect::<Vec<_>>()
+    )))
+}
+pub async fn cms_footer(
+    State(s): State<SettingsState>,
+    ctx: Option<Extension<TenantContext>>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let rows: Vec<(Value,)> = with_tenant(&s.db, t, ro(), |conn| Box::pin(async move {
+        let r: Vec<(Value,)> = sqlx::query_as(
+            r#"SELECT jsonb_build_object('id',id,'slug',slug,'title',title,'type',type) AS j
+               FROM "CmsPage" WHERE tenant_id = $1::uuid AND "isActive" = true AND "showInFooter" = true
+               ORDER BY "sortOrder" ASC, title ASC, id ASC"#)
+            .bind(t).fetch_all(&mut *conn).await.map_err(repo::db_err)?;
+        Ok::<_, ApiError>(r)
+    })).await?;
+    Ok(Json(json!(
+        rows.into_iter().map(|r| r.0).collect::<Vec<_>>()
+    )))
+}
+async fn cms_one(
+    s: &SettingsState,
+    t: Uuid,
+    col: &'static str,
+    v: &str,
+) -> Result<Option<Value>, ApiError> {
+    let v = v.to_string();
+    let row: Option<(Value,)> = with_tenant(&s.db, t, ro(), |conn| Box::pin(async move {
+        let sql = format!(r#"SELECT {} AS j FROM "CmsPage" c WHERE c.tenant_id = $1::uuid AND c.{col} = $2 LIMIT 1"#,
+            repo::CMS_JSON);
+        let r: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(t).bind(&v).fetch_optional(&mut *conn).await.map_err(repo::db_err)?;
+        Ok::<_, ApiError>(r)
+    })).await?;
+    Ok(row.map(|r| r.0))
+}
+pub async fn cms_get(
+    State(s): State<SettingsState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(id): Path<String>,
+) -> HandlerResult {
+    Ok(Json(
+        cms_one(&s, tenant(&ctx)?, "id", &id)
+            .await?
+            .ok_or_else(|| ApiError::not_found("Page not found"))?,
+    ))
+}
+pub async fn cms_by_slug(
+    State(s): State<SettingsState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(slug): Path<String>,
+) -> HandlerResult {
+    let page = cms_one(&s, tenant(&ctx)?, "slug", &slug)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Page not found"))?;
+    if page["isActive"] != json!(true) {
+        return Err(ApiError::not_found("Page is not active"));
+    }
+    // Media-meta/image-rewrite seams absent: stored page as-is
+    // (Node failure-safe fallback serves originals identically).
+    Ok(Json(page))
+}
+type CmsFields = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<bool>,
+    Option<bool>,
+    Option<i64>,
+    Option<String>,
+    Option<Option<String>>,
+    Option<Value>,
+    Option<Option<String>>,
+    Option<Option<String>>,
+    Option<Option<String>>,
+    Option<i64>,
+);
+fn cms_fields(b: &Map<String, Value>) -> CmsFields {
+    let s = |k: &str| b.get(k).and_then(Value::as_str).map(str::to_string);
+    let so = |k: &str| b.get(k).map(|v| v.as_str().map(str::to_string));
+    (
+        s("slug"),
+        s("title"),
+        s("content"),
+        b.get("isActive").and_then(Value::as_bool),
+        b.get("showInFooter").and_then(Value::as_bool),
+        b.get("sortOrder").and_then(Value::as_i64),
+        s("type"),
+        so("templateKey"),
+        b.get("config").cloned(),
+        so("metaDescription"),
+        so("ogImage"),
+        so("effectiveDate"),
+        b.get("version").and_then(Value::as_i64),
+    )
+}
+pub async fn cms_create(
+    State(s): State<SettingsState>,
+    ctx: Option<Extension<TenantContext>>,
+    Json(b): Json<Map<String, Value>>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let f = cms_fields(&b);
+    let row: (Value,) = with_tenant(&s.db, t, rw(), |conn| {
+        Box::pin(async move {
+            let dup: Option<(String,)> = sqlx::query_as(
+                r#"SELECT id FROM "CmsPage" WHERE tenant_id = $1::uuid AND slug = $2"#,
+            )
+            .bind(t)
+            .bind(&f.0)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            if dup.is_some() {
+                return Err(ApiError::conflict("Slug already exists"));
+            }
+            let sql = format!(
+                r#"INSERT INTO "CmsPage" (tenant_id, id, slug, title, content, "isActive",
+            "showInFooter", "sortOrder", type, "templateKey", config, "metaDescription", "ogImage",
+            "effectiveDate", version, "createdAt", "updatedAt")
+            VALUES ($1::uuid, $2, $3, $4, COALESCE($5,''), COALESCE($6,true), COALESCE($7,false),
+                    COALESCE($8,0), COALESCE($9,'page'), $10, $11, $12, $13, $14::timestamptz,
+                    COALESCE($15,1), now(), now())
+            RETURNING {} AS j"#,
+                repo::CMS_JSON.replace("c.", "")
+            );
+            let r: (Value,) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(t)
+                .bind(Uuid::new_v4().to_string())
+                .bind(&f.0)
+                .bind(&f.1)
+                .bind(&f.2)
+                .bind(f.3)
+                .bind(f.4)
+                .bind(f.5)
+                .bind(&f.6)
+                .bind(f.7.clone().flatten())
+                .bind(&f.8)
+                .bind(f.9.clone().flatten())
+                .bind(f.10.clone().flatten())
+                .bind(f.11.clone().flatten())
+                .bind(f.12)
+                .fetch_one(&mut *conn)
+                .await
+                .map_err(repo::db_err)?;
+            Ok::<_, ApiError>(r)
+        })
+    })
+    .await?;
+    Ok(Json(row.0))
+}
+pub async fn cms_update(
+    State(s): State<SettingsState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(id): Path<String>,
+    Json(b): Json<Map<String, Value>>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let f = cms_fields(&b);
+    let row: Option<(Value,)> = with_tenant(&s.db, t, rw(), |conn| Box::pin(async move {
+        if let Some(slug) = &f.0 {
+            let dup: Option<(String,)> = sqlx::query_as(
+                r#"SELECT id FROM "CmsPage" WHERE tenant_id = $1::uuid AND slug = $2 AND id <> $3"#)
+                .bind(t).bind(slug).bind(&id).fetch_optional(&mut *conn).await.map_err(repo::db_err)?;
+            if dup.is_some() { return Err(ApiError::conflict("Slug already exists")); }
+        }
+        let sql = format!(r#"UPDATE "CmsPage" c SET slug = COALESCE($3, slug),
+            title = COALESCE($4, title), content = COALESCE($5, content),
+            "isActive" = COALESCE($6, "isActive"), "showInFooter" = COALESCE($7, "showInFooter"),
+            "sortOrder" = COALESCE($8, "sortOrder"), type = COALESCE($9, type),
+            "templateKey" = CASE WHEN $10 THEN $11 ELSE "templateKey" END,
+            config = COALESCE($12, config),
+            "metaDescription" = CASE WHEN $13 THEN $14 ELSE "metaDescription" END,
+            "ogImage" = CASE WHEN $15 THEN $16 ELSE "ogImage" END,
+            "effectiveDate" = CASE WHEN $17 THEN $18::timestamptz ELSE "effectiveDate" END,
+            version = COALESCE($19, version), "updatedAt" = now()
+            WHERE c.tenant_id = $1::uuid AND c.id = $2 RETURNING {} AS j"#, repo::CMS_JSON);
+        let r: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(t).bind(&id).bind(&f.0).bind(&f.1).bind(&f.2).bind(f.3).bind(f.4).bind(f.5)
+            .bind(&f.6).bind(f.7.is_some()).bind(f.7.clone().flatten()).bind(&f.8)
+            .bind(f.9.is_some()).bind(f.9.clone().flatten())
+            .bind(f.10.is_some()).bind(f.10.clone().flatten())
+            .bind(f.11.is_some()).bind(f.11.clone().flatten()).bind(f.12)
+            .fetch_optional(&mut *conn).await.map_err(repo::db_err)?;
+        Ok::<_, ApiError>(r)
+    })).await?;
+    Ok(Json(
+        row.map(|r| r.0)
+            .ok_or_else(|| ApiError::not_found("Page not found"))?,
+    ))
+}
+pub async fn cms_delete(
+    State(s): State<SettingsState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(id): Path<String>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let n: u64 = with_tenant(&s.db, t, rw(), |conn| {
+        Box::pin(async move {
+            let r = sqlx::query(r#"DELETE FROM "CmsPage" WHERE tenant_id = $1::uuid AND id = $2"#)
+                .bind(t)
+                .bind(&id)
+                .execute(&mut *conn)
+                .await
+                .map_err(repo::db_err)?;
+            Ok::<_, ApiError>(r.rows_affected())
+        })
+    })
+    .await?;
+    if n == 0 {
+        return Err(ApiError::not_found("Page not found"));
+    }
+    Ok(Json(json!({"message": "Page deleted"})))
+}
+
+// ---- feed config ----
+pub async fn feed_list(
+    State(s): State<SettingsState>,
+    ctx: Option<Extension<TenantContext>>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let rows: Vec<(Value,)> = with_tenant(&s.db, t, ro(), |conn| {
+        Box::pin(async move {
+            let sql = format!(
+                r#"SELECT {} AS j FROM "ProductFeedConfig"
+            WHERE tenant_id = $1::uuid ORDER BY "createdAt" ASC, id ASC"#,
+                repo::FEED_JSON
+            );
+            let r: Vec<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(t)
+                .fetch_all(&mut *conn)
+                .await
+                .map_err(repo::db_err)?;
+            Ok::<_, ApiError>(r)
+        })
+    })
+    .await?;
+    Ok(Json(json!(
+        rows.into_iter().map(|r| r.0).collect::<Vec<_>>()
+    )))
+}
+fn random_token() -> String {
+    // 32 random bytes hex (Node crypto.randomBytes(32).toString('hex')).
+    let a = Uuid::new_v4().as_bytes().to_owned();
+    let b = Uuid::new_v4().as_bytes().to_owned();
+    a.iter()
+        .chain(b.iter())
+        .map(|x| format!("{x:02x}"))
+        .collect()
+}
+pub async fn feed_create(
+    State(s): State<SettingsState>,
+    ctx: Option<Extension<TenantContext>>,
+    Json(b): Json<Map<String, Value>>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let platform = b
+        .get("platform")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let token = random_token();
+    let row: (Value,) = with_tenant(&s.db, t, rw(), |conn| {
+        Box::pin(async move {
+            let dup: Option<(String,)> = sqlx::query_as(
+            r#"SELECT id FROM "ProductFeedConfig" WHERE tenant_id = $1::uuid AND platform = $2"#)
+            .bind(t).bind(&platform).fetch_optional(&mut *conn).await.map_err(repo::db_err)?;
+            if dup.is_some() {
+                return Err(ApiError::bad(format!(
+                    "Feed config for {platform} already exists"
+                )));
+            }
+            let sql = format!(
+                r#"INSERT INTO "ProductFeedConfig" (tenant_id, id, platform, "secureToken",
+            "isActive", "excludeOutOfStock", "minPriceFilter", "googleProductCategory",
+            "lastFetchedAt", "createdAt", "updatedAt")
+            VALUES ($1::uuid, $2, $3, $4, true, $5, $6::numeric, $7, NULL, now(), now())
+            RETURNING {} AS j"#,
+                repo::FEED_JSON
+            );
+            let min_price = b.get("minPriceFilter").map(|v| match v {
+                Value::Number(n) => n.to_string(),
+                Value::String(x) => x.clone(),
+                _ => String::new(),
+            });
+            let r: (Value,) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(t)
+                .bind(Uuid::new_v4().to_string())
+                .bind(&platform)
+                .bind(&token)
+                .bind(
+                    b.get("excludeOutOfStock")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                )
+                .bind(min_price.filter(|x| !x.is_empty()))
+                .bind(b.get("googleProductCategory").and_then(Value::as_str))
+                .fetch_one(&mut *conn)
+                .await
+                .map_err(repo::db_err)?;
+            Ok::<_, ApiError>(r)
+        })
+    })
+    .await?;
+    Ok(Json(row.0))
+}
+pub async fn feed_update(
+    State(s): State<SettingsState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(id): Path<String>,
+    Json(b): Json<Map<String, Value>>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let min_price = b.get("minPriceFilter").map(|v| match v {
+        Value::Number(n) => Some(n.to_string()),
+        Value::String(x) => Some(x.clone()),
+        _ => None,
+    });
+    let row: Option<(Value,)> = with_tenant(&s.db, t, rw(), |conn| {
+        Box::pin(async move {
+            let sql = format!(
+                r#"UPDATE "ProductFeedConfig" SET
+            "isActive" = COALESCE($3, "isActive"),
+            "excludeOutOfStock" = COALESCE($4, "excludeOutOfStock"),
+            "minPriceFilter" = CASE WHEN $5 THEN $6::numeric ELSE "minPriceFilter" END,
+            "googleProductCategory" = CASE WHEN $7 THEN $8 ELSE "googleProductCategory" END,
+            "updatedAt" = now()
+            WHERE tenant_id = $1::uuid AND id = $2 RETURNING {} AS j"#,
+                repo::FEED_JSON
+            );
+            let r: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(t)
+                .bind(&id)
+                .bind(b.get("isActive").and_then(Value::as_bool))
+                .bind(b.get("excludeOutOfStock").and_then(Value::as_bool))
+                .bind(b.contains_key("minPriceFilter"))
+                .bind(min_price.flatten())
+                .bind(b.contains_key("googleProductCategory"))
+                .bind(b.get("googleProductCategory").and_then(Value::as_str))
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(repo::db_err)?;
+            Ok::<_, ApiError>(r)
+        })
+    })
+    .await?;
+    Ok(Json(row.map(|r| r.0).ok_or_else(|| {
+        ApiError::not_found("Feed config not found")
+    })?))
+}
+pub async fn feed_regenerate(
+    State(s): State<SettingsState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(id): Path<String>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let token = random_token();
+    let row: Option<(Value,)> = with_tenant(&s.db, t, rw(), |conn| {
+        Box::pin(async move {
+            let sql = format!(
+                r#"UPDATE "ProductFeedConfig" SET "secureToken" = $3, "updatedAt" = now()
+            WHERE tenant_id = $1::uuid AND id = $2 RETURNING {} AS j"#,
+                repo::FEED_JSON
+            );
+            let r: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(t)
+                .bind(&id)
+                .bind(&token)
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(repo::db_err)?;
+            Ok::<_, ApiError>(r)
+        })
+    })
+    .await?;
+    Ok(Json(row.map(|r| r.0).ok_or_else(|| {
+        ApiError::not_found("Feed config not found")
+    })?))
+}
+#[derive(Debug, Default, Deserialize)]
+pub struct LogsQuery {
+    pub platform: Option<String>,
+}
+pub async fn feed_logs(
+    State(s): State<SettingsState>,
+    ctx: Option<Extension<TenantContext>>,
+    Query(q): Query<LogsQuery>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let rows: Vec<(Value,)> = with_tenant(&s.db, t, ro(), |conn| {
+        Box::pin(async move {
+            let r: Vec<(Value,)> = sqlx::query_as(
+                r#"SELECT to_jsonb(l) AS j FROM "ProductFeedLog" l
+               WHERE l.tenant_id = $1::uuid AND ($2::text IS NULL OR l.platform = $2)
+               ORDER BY l."createdAt" DESC, l.id DESC LIMIT 100"#,
+            )
+            .bind(t)
+            .bind(&q.platform)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            Ok::<_, ApiError>(r)
+        })
+    })
+    .await?;
+    Ok(Json(json!(
+        rows.into_iter().map(|r| r.0).collect::<Vec<_>>()
+    )))
+}

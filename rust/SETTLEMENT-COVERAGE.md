@@ -48,3 +48,63 @@ provisional). Parity-ticked: **0** (no live DB, no golden diff yet).
   HALF_UP away-from-zero -> -1 poisha).
 - Table/column shapes + lock orders: extract from drizzle
   repos per leg before staging.
+
+## Wave 14 (2026-12-22, settlement sub-lane; no cargo run — coordinator gates)
+
+Implemented (real SQL tx, tenant_id=$1::uuid everywhere, exact
+Decimal text binds, response = existing v2 list/get shape):
+- POST /api/hr/commissions/v2/rules (create)
+- PATCH /api/hr/commissions/v2/rules/:id (merged validation;
+  absent keeps, null clears nullable; employee immutable per DTO)
+- POST /api/hr/commissions/v2/rules/:id/active (idempotent
+  conditional UPDATE; activation overlap re-check under FOR UPDATE)
+- POST /api/hr/commissions/v2/rules/:id/end (Dhaka end-of-today;
+  already-ended idempotent no-op)
+  Validation Node order/messages: employee required/exists (404),
+  purpose allowlist + OrderStatus exists, amount >0 / percent <=100
+  / <=2dp, basis, threshold pair+period, min/cap >=0, end>=start,
+  overlap 409 exact Node message; 23505 partial-index backstop maps
+  to Node create/update conflict messages. Date-only bounds are
+  Dhaka days (from 00:00+06, to 23:59:59.999+06) stored UTC wall;
+  explicit instants converted to UTC. List/get effectiveFrom/To now
+  render the Dhaka day (+6h) instead of slicing the UTC wall.
+  Divergences (intended semantics): update overlap excludes self
+  and honours merged isActive (Node drizzle validateV2 passes
+  neither — PATCH of an active rule self-clashes there); null
+  purpose/amountType/amount/valueBasis/isActive on PATCH keep
+  existing instead of writing NULL; createdById NULL as Node
+  drizzle insert (controller actor dropped there too).
+
+Courier-settlement read tranche (Node evidence fetched via GitHub
+get_file_contents: overview/exceptions/adjustments/column-mapping/
+reconciliation/snapshot services, dto, overview-query,
+courier-settlement-drizzle.repository read SQL, pinned scalar
+specs, cost-projection FINALIZED states, economics):
+- GET overview, invoices, balances, exceptions,
+  invoices/:id (detail+rows/exceptions paging+historical/
+  effective/divergence), invoices/:id/historical,
+  invoices/:id/effective, invoices/:id/activity,
+  invoices/:id/adjustments, mappings, finance-rules.
+  Account filter 'legacy'=NULL; overview byAccount ignores account
+  filter and shipping sum is not date-bounded (Node verbatim);
+  exception KPI severity counts include all statuses; invoice
+  list openExceptions = all-exceptions count (Node naming);
+  balances LIMIT 5000 orders, expectedCod = overview variant
+  (approval_pending/exceptional = 0, PAID excl. courier_settlement,
+  applied credit all payments). Money aggregates exact Decimal
+  round2 HALF_UP (Node float round2 not replicated); Prisma
+  Decimal fields emitted as ::text strings, dates ISO-Z.
+  Gaps: overview default range start-of-month in UTC (Node
+  server-local); invalid query dates 400 (Node 500 RangeError);
+  no live-DB/golden proof yet.
+
+Still honest named 501 (30): commissions report, report/by-rule,
+report/trend, report/drilldown, v2 earnings/:id,
+earnings/:id/reverse; courier exceptions/:id/acknowledge,
+invoices/upload, invoices/:id/source, invoices/:id/adjustments
+POST, adjustments/preview, invoices/:id/preview, import, finalize,
+discard, reclaim-stale, repair-accounting, post-accounting,
+adjustments/:id/reverse, mappings POST/activate/deactivate,
+reconciliation, rows/:rowId, rows/:rowId/match,
+rows/:rowId/revalidate, finance-rules POST, finance-rules/test,
+orders/:orderId/cost-projection; orders/:id/apply-credit.

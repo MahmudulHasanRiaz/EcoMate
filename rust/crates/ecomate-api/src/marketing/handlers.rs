@@ -21,6 +21,10 @@ use crate::tenant_middleware::TenantContext;
 pub struct MarketingState {
     /// Tenant DB pool.
     pub db: Arc<DbPool>,
+    /// Credential cipher seam (token decrypt, wave 14).
+    pub cipher: Option<Arc<dyn crate::stores::CredentialCipher>>,
+    /// Provider HTTP client seam (wave 14).
+    pub provider: Option<Arc<ecomate_integrations::outbound::provider::ProviderHttp>>,
 }
 
 pub(super) fn tenant(ctx: &Option<Extension<TenantContext>>) -> Result<Uuid, ApiError> {

@@ -1,2 +1,2 @@
-//! DTOs for Node `permissions` — port from Node DTO files
-//! alongside the SQL leg; shapes pinned at golden pass.
+//! No request DTOs: both routes are parameterless GETs. Response
+//! shapes are built in repo.rs (Node getCatalogueTree/getKeys).

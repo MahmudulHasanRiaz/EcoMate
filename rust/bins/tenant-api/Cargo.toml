@@ -16,6 +16,7 @@ ecomate-cache = { path = "../../crates/ecomate-cache" }
 ecomate-domain = { path = "../../crates/ecomate-domain" }
 ecomate-api = { path = "../../crates/ecomate-api" }
 ecomate-realtime = { path = "../../crates/ecomate-realtime" }
+ecomate-integrations = { path = "../../crates/ecomate-integrations" }
 ecomate-worker = { path = "../../crates/ecomate-worker" }
 tokio.workspace = true
 axum.workspace = true

@@ -1,5 +1,5 @@
-//! Node `billing` routes (wave12 sweep): 6/6 platform-proxy legs
-//! (validation exact, honest 501 naming the platform endpoint).
+//! Node `billing` routes (wave12 sweep): 6/6 platform-proxy legs implemented
+//! (tenant_domains pattern; PDF buffered).
 mod dto;
 mod handlers;
 mod repo;

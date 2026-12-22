@@ -63,3 +63,11 @@ services, dto, constants read directly).
 - Ad-account list hasActivity/canDelete enrichment omitted;
   campaign get enrichment omitted (above).
 - Parity-ticked: 0.
+
+## Wave 14 provider legs
+Meta Graph client (v21.0): ad-account refresh/sync = token status
+probe (/me), campaigns/ad-sets/ads pause/resume = POST status
+PAUSED/ACTIVE. Token only via cipher decrypt seam (bin None =
+honest 501); Google/TikTok honest 501 (Node factory parity).
+Status route ({id}/status body shape) + analysis sync remain 501.
+No live calls; parity-ticked 0.

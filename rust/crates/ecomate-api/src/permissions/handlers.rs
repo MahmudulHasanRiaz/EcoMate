@@ -1,13 +1,17 @@
-//! Thin handlers: extract -> service -> map. Honest 501
-//! until the SQL/service leg lands (wave 6 sweep).
-
-use axum::{Json, http::StatusCode};
+//! Thin handlers (Node permissions.service.ts getCatalogue/getKeys).
+use super::repo;
+use axum::Json;
 use serde_json::{Value, json};
 
-/// Placeholder until parity leg lands (PLAN section 3).
-pub(crate) async fn not_yet() -> (StatusCode, Json<Value>) {
-    (
-        StatusCode::NOT_IMPLEMENTED,
-        Json(json!({ "message": "not yet ported (wave 6 sweep: permissions)" })),
-    )
+/// { groups: getCatalogueTree(), total: getAllCatalogueKeys().length }
+pub async fn get_catalogue() -> Json<Value> {
+    Json(json!({
+        "groups": repo::catalogue_tree(),
+        "total": repo::catalogue_keys().len(),
+    }))
+}
+
+/// Flat key list, catalogue order.
+pub async fn get_keys() -> Json<Value> {
+    Json(json!(repo::catalogue_keys()))
 }

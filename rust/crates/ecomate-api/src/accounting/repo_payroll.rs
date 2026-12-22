@@ -14,7 +14,7 @@ use uuid::Uuid;
 use super::dto::ApiError;
 use super::repo_more::db_err;
 
-const PAYSLIP_JSON: &str = "jsonb_build_object(\
+pub(super) const PAYSLIP_JSON: &str = "jsonb_build_object(\
  'tenantId',p.tenant_id,'id',p.id,'employeeId',p.\"employeeId\",\
  'periodStart',p.\"periodStart\",'periodEnd',p.\"periodEnd\",\
  'totalEarnings',p.\"totalEarnings\"::text,'totalDeductions',p.\"totalDeductions\"::text,\
@@ -37,7 +37,7 @@ const STRUCTURE_JSON: &str = "jsonb_build_object(\
  'isActive',s.\"isActive\",'createdById',s.\"createdById\",'updatedById',s.\"updatedById\",\
  'createdAt',s.\"createdAt\",'updatedAt',s.\"updatedAt\")";
 
-const PAYMENT_JSON: &str = "jsonb_build_object(\
+pub(super) const PAYMENT_JSON: &str = "jsonb_build_object(\
  'tenantId',pay.tenant_id,'id',pay.id,'payslipId',pay.\"payslipId\",\
  'amount',pay.amount::text,'paidAt',pay.\"paidAt\",'method',pay.method,\
  'accountId',pay.\"accountId\",'referenceNo',pay.\"referenceNo\",'note',pay.note,\

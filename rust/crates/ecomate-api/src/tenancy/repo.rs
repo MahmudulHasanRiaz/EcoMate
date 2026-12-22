@@ -1,5 +1,3 @@
-//! SQL port spec for Node `tenancy`: parameterised SQL,
-//! tenant_id predicate + RLS GUC via with_tenant, money
-//! ::text exact Decimal. Node sources:
-//! - apps/backend/src/tenancy/internal-registry.controller.ts
-//! - apps/backend/src/tenancy/tenant-resolve.controller.ts
+//! Tenancy has no SQL leg: Node resolve/refresh read the
+//! in-memory TenantRegistryService snapshot (platform registry
+//! poll), mirrored here by tenant_middleware::TenantRegistry.

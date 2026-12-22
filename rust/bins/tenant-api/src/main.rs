@@ -338,10 +338,17 @@ async fn main() -> anyhow::Result<()> {
         .merge(courier::routes(courier::CourierState {
             db: Arc::clone(&db),
             cipher: None,
+            provider: Some(Arc::new(
+                ecomate_integrations::outbound::provider::ProviderHttp::new(),
+            )),
         }))
         .merge(stores::routes(stores::StoresState {
             db: Arc::clone(&db),
             cipher: None,
+            provider: Some(Arc::new(
+                ecomate_integrations::outbound::provider::ProviderHttp::new(),
+            )),
+            sync_enqueue: None,
         }))
         .merge(hr::routes(hr::HrState {
             db: Arc::clone(&db),
@@ -352,7 +359,9 @@ async fn main() -> anyhow::Result<()> {
         .merge(access_presets::routes(access_presets::AccessPresetsState {
             db: Arc::clone(&db),
         }))
-        .merge(activity_logs::routes())
+        .merge(activity_logs::routes(activity_logs::ActivityLogsState {
+            db: Arc::clone(&db),
+        }))
         .merge(app_root::routes())
         .merge(attendance_devices::routes(
             attendance_devices::AttendanceDevicesState {
@@ -372,7 +381,9 @@ async fn main() -> anyhow::Result<()> {
                 db: Arc::clone(&db),
             },
         ))
-        .merge(cache_purge::routes())
+        .merge(cache_purge::routes(cache_purge::CachePurgeState {
+            db: Arc::clone(&db),
+        }))
         .merge(campaigns::routes(campaigns::CampaignsState {
             db: Arc::clone(&db),
         }))
@@ -381,9 +392,15 @@ async fn main() -> anyhow::Result<()> {
                 db: Arc::clone(&db),
             },
         ))
-        .merge(cod_mismatch::routes())
-        .merge(courier_extra::routes())
-        .merge(delivery_areas::routes())
+        .merge(cod_mismatch::routes(cod_mismatch::CodMismatchState {
+            db: Arc::clone(&db),
+        }))
+        .merge(courier_extra::routes(courier_extra::CourierExtraState {
+            db: Arc::clone(&db),
+        }))
+        .merge(delivery_areas::routes(delivery_areas::DeliveryAreasState {
+            db: Arc::clone(&db),
+        }))
         .merge(departments::routes(departments::DepartmentsState {
             db: Arc::clone(&db),
         }))
@@ -396,7 +413,9 @@ async fn main() -> anyhow::Result<()> {
         .merge(entitlements::routes(entitlements::EntitlementsState {
             db: Arc::clone(&db),
         }))
-        .merge(exchange::routes())
+        .merge(exchange::routes(exchange::ExchangeState {
+            db: Arc::clone(&db),
+        }))
         .merge(expense_categories::routes(
             expense_categories::ExpenseCategoriesState {
                 db: Arc::clone(&db),
@@ -408,8 +427,12 @@ async fn main() -> anyhow::Result<()> {
         .merge(hr_ledgers::routes(hr_ledgers::HrLedgersState {
             db: Arc::clone(&db),
         }))
-        .merge(hr_schedule::routes())
-        .merge(import::routes())
+        .merge(hr_schedule::routes(hr_schedule::HrScheduleState {
+            db: Arc::clone(&db),
+        }))
+        .merge(import::routes(import::ImportState {
+            db: Arc::clone(&db),
+        }))
         .merge(inbox_extra::routes(Arc::clone(&inbox_state)))
         .merge(job_applications::routes(
             job_applications::JobApplicationsState {
@@ -421,11 +444,17 @@ async fn main() -> anyhow::Result<()> {
         }))
         .merge(marketing::routes(marketing::MarketingState {
             db: Arc::clone(&db),
+            cipher: None,
+            provider: Some(Arc::new(
+                ecomate_integrations::outbound::provider::ProviderHttp::new(),
+            )),
         }))
         .merge(notifications::routes(notifications::NotificationsState {
             db: Arc::clone(&db),
         }))
-        .merge(observability::routes())
+        .merge(observability::routes(observability::ObservabilityState {
+            db: Arc::clone(&db),
+        }))
         .merge(order_sms::routes(order_sms::OrderSmsState {
             db: Arc::clone(&db),
         }))
@@ -434,7 +463,9 @@ async fn main() -> anyhow::Result<()> {
             db: Arc::clone(&db),
         }))
         .merge(permissions::routes())
-        .merge(pos_analytics::routes())
+        .merge(pos_analytics::routes(pos_analytics::PosAnalyticsState {
+            db: Arc::clone(&db),
+        }))
         .merge(provisioning::routes(provisioning::ProvisioningState {
             db: Arc::clone(&db),
         }))
@@ -442,7 +473,9 @@ async fn main() -> anyhow::Result<()> {
         .merge(referrals::routes(referrals::ReferralsState {
             db: Arc::clone(&db),
         }))
-        .merge(refunds::routes())
+        .merge(refunds::routes(refunds::RefundsState {
+            db: Arc::clone(&db),
+        }))
         .merge(returns::routes(returns::ReturnsState {
             db: Arc::clone(&db),
         }))
@@ -452,16 +485,26 @@ async fn main() -> anyhow::Result<()> {
         .merge(rtn::routes(rtn::RtnState {
             db: Arc::clone(&db),
         }))
-        .merge(sales_channel::routes())
-        .merge(scanner::routes())
-        .merge(search::routes())
-        .merge(security::routes())
+        .merge(sales_channel::routes(sales_channel::SalesChannelState {
+            db: Arc::clone(&db),
+        }))
+        .merge(scanner::routes(scanner::ScannerState {
+            db: Arc::clone(&db),
+        }))
+        .merge(search::routes(search::SearchState {
+            db: Arc::clone(&db),
+        }))
+        .merge(security::routes(security::SecurityState {
+            db: Arc::clone(&db),
+        }))
         .merge(security_dashboard::routes(
             security_dashboard::SecurityDashboardState {
                 db: Arc::clone(&db),
             },
         ))
-        .merge(shipment::routes())
+        .merge(shipment::routes(shipment::ShipmentState {
+            db: Arc::clone(&db),
+        }))
         .merge(shipping::routes(shipping::ShippingState {
             db: Arc::clone(&db),
         }))
@@ -473,8 +516,13 @@ async fn main() -> anyhow::Result<()> {
         .merge(tasks::routes(tasks::TasksState {
             db: Arc::clone(&db),
         }))
-        .merge(tenancy::routes())
-        .merge(tenant_auth::routes())
+        .merge(tenancy::routes(tenancy::TenancyState {
+            db: Arc::clone(&db),
+            registry: registry.clone(),
+        }))
+        .merge(tenant_auth::routes(tenant_auth::TenantAuthState {
+            db: Arc::clone(&db),
+        }))
         .merge(tenant_backup::routes(tenant_backup::TenantBackupState {
             db: Arc::clone(&db),
         }))
@@ -497,8 +545,14 @@ async fn main() -> anyhow::Result<()> {
         .merge(users::routes(users::UsersState {
             db: Arc::clone(&db),
         }))
-        .merge(media::routes())
-        .merge(settings::routes())
+        .merge(media::routes(media::MediaState {
+            db: Arc::clone(&db),
+            storage: None,
+        }))
+        .merge(settings::routes(settings::SettingsState {
+            db: Arc::clone(&db),
+            cipher: None,
+        }))
         .merge(realtime::router());
 
     let subscription_state = SubscriptionState::new(

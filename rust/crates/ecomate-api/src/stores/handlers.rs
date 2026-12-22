@@ -28,6 +28,18 @@ use crate::tenant_middleware::TenantContext;
 pub trait CredentialCipher: Send + Sync {
     /// Encrypt credential JSON -> credentialsEnc blob.
     fn encrypt(&self, credentials: &Value) -> Result<String, String>;
+    /// Decrypt credentialsEnc blob -> credential JSON (wave 14).
+    /// Default: not wired — callers honest-501, never plaintext.
+    fn decrypt(&self, _blob: &str) -> Result<Value, String> {
+        Err("credential decrypt seam not wired".into())
+    }
+}
+
+/// Sync enqueue seam (BullMQ producer in bin/worker lane).
+#[async_trait::async_trait]
+pub trait SyncEnqueuer: Send + Sync {
+    /// Enqueue sync job; returns job id.
+    async fn enqueue(&self, tenant: Uuid, store_id: &str, kind: &str) -> Result<String, String>;
 }
 
 /// Stores handler state.
@@ -37,6 +49,10 @@ pub struct StoresState {
     pub db: Arc<DbPool>,
     /// Credential cipher seam; None until encryption lane wires it.
     pub cipher: Option<Arc<dyn CredentialCipher>>,
+    /// Provider HTTP client seam (wave 14).
+    pub provider: Option<Arc<ecomate_integrations::outbound::provider::ProviderHttp>>,
+    /// Sync enqueue seam; None = honest 501.
+    pub sync_enqueue: Option<Arc<dyn SyncEnqueuer>>,
 }
 
 pub(super) fn tenant(ctx: &Option<Extension<TenantContext>>) -> Result<Uuid, ApiError> {

@@ -135,3 +135,107 @@ pub struct PreviewRuleDto {
     /// Active flag.
     pub is_active: Option<bool>,
 }
+
+/// V2 rule create/update body. Every field keeps raw Value so
+/// absent (None) vs explicit null (Some(Null)) vs value stays
+/// distinguishable (Node UpdateCommissionRuleV2Dto semantics:
+/// undefined keeps, null clears nullable fields).
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RuleV2Body {
+    /// Employee id (create only; update DTO has no employeeId).
+    pub employee_id: Option<Value>,
+    /// Rule name (nullable).
+    pub name: Option<Value>,
+    /// Purpose (commissionable status).
+    pub purpose: Option<Value>,
+    /// 'fixed' | 'percent'.
+    pub amount_type: Option<Value>,
+    /// Amount (number|string, exact, <=2dp per Node DTO).
+    pub amount: Option<Value>,
+    /// Value basis.
+    pub value_basis: Option<Value>,
+    /// Min order amount (nullable).
+    pub min_order_amount: Option<Value>,
+    /// Cap per order (nullable).
+    pub cap_per_order: Option<Value>,
+    /// Minimum count threshold (nullable).
+    pub minimum_count: Option<Value>,
+    /// Threshold period (nullable).
+    pub threshold_period: Option<Value>,
+    /// Effective from ISO/date-only (nullable).
+    pub effective_from: Option<Value>,
+    /// Effective to ISO/date-only (nullable).
+    pub effective_to: Option<Value>,
+    /// Active flag.
+    pub is_active: Option<Value>,
+}
+
+/// Courier invoice list / overview query (Node InvoiceListQueryDto;
+/// numbers kept text, parsed leniently like Node Number()).
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct InvoiceListQuery {
+    /// Page text.
+    pub page: Option<String>,
+    /// Limit text.
+    pub limit: Option<String>,
+    /// State filter.
+    pub state: Option<String>,
+    /// Draft-only flag text ('true').
+    pub draft: Option<String>,
+    /// Courier filter.
+    pub courier: Option<String>,
+    /// Credential set id or 'legacy'.
+    pub credential_set_id: Option<String>,
+    /// Search displayId/invoiceNo.
+    pub search: Option<String>,
+    /// Invoice-date / overview range from.
+    pub from: Option<String>,
+    /// Invoice-date / overview range to.
+    pub to: Option<String>,
+}
+
+/// Courier balances query (Node BalanceQueryDto).
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct BalanceQuery {
+    /// Courier filter (dispatch).
+    pub courier: Option<String>,
+    /// Credential set id or 'legacy'.
+    pub credential_set_id: Option<String>,
+}
+
+/// Courier exceptions list query.
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ExceptionsQuery {
+    /// Invoice scope.
+    pub invoice_id: Option<String>,
+    /// Lifecycle status.
+    pub status: Option<String>,
+    /// Severity.
+    pub severity: Option<String>,
+    /// Limit text (controller clamps to 500).
+    pub limit: Option<String>,
+}
+
+/// Courier invoice detail paging query.
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct InvoiceDetailQuery {
+    /// Rows page text.
+    pub rows_page: Option<String>,
+    /// Rows limit text.
+    pub rows_limit: Option<String>,
+    /// Exceptions limit text.
+    pub exceptions_limit: Option<String>,
+}
+
+/// Courier mappings list query.
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MappingsQuery {
+    /// Courier filter.
+    pub courier: Option<String>,
+}

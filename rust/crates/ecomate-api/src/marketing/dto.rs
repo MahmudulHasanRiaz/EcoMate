@@ -22,6 +22,9 @@ impl From<HttpError> for ApiError {
     }
 }
 impl ApiError {
+    pub fn not_implemented(m: impl Into<String>) -> Self {
+        Self(HttpError::new(501, m))
+    }
     pub fn not_found_msg(m: &str) -> Self {
         Self(HttpError::not_found(m.to_string()))
     }

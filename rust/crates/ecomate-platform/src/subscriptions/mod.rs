@@ -2,14 +2,16 @@
 //! 21 ported (summary, methods CRUD, proofs list/detail,
 //! invoices list/detail/breakdown, payments, subscriptions,
 //! credit-notes list, coupons CRUD, enforcement reads).
-//! Honest 501 (money-effect legs): proof approve/reject,
-//! invoice create/PDF, credit-note create, enforcement writes
-//! (grant/revoke/trusted enable/disable/offers create+apply,
-//! refund/deposit review). See BILLING-COVERAGE.md.
+//! Wave 14: proof approve/reject, credit-note create,
+//! grant/revoke, refund/deposit review implemented
+//! (repo_money.rs; TOPUP invoices conditional 501).
+//! Honest 501 remaining: invoice create/PDF, trusted
+//! enable/disable, offers create+apply. See BILLING-COVERAGE.md.
 
 mod dto;
 mod handlers;
 mod repo;
+mod repo_money;
 
 use axum::Router;
 use axum::routing::{get, patch, post};
@@ -36,11 +38,11 @@ pub fn router(state: PlatformState) -> Router {
         .route("/api/billing/proofs/{id}", get(handlers::proof_detail))
         .route(
             "/api/billing/proofs/{id}/approve",
-            post(handlers::proof_review_np),
+            post(handlers::approve_proof),
         )
         .route(
             "/api/billing/proofs/{id}/reject",
-            post(handlers::proof_review_np),
+            post(handlers::reject_proof),
         )
         .route(
             "/api/billing/invoices",
@@ -55,7 +57,7 @@ pub fn router(state: PlatformState) -> Router {
         .route("/api/billing/payments", get(handlers::list_payments))
         .route(
             "/api/billing/credit-notes",
-            get(handlers::list_credit_notes).post(handlers::write_np),
+            get(handlers::list_credit_notes).post(handlers::create_credit_note),
         )
         .route(
             "/api/billing/coupons",
@@ -68,11 +70,11 @@ pub fn router(state: PlatformState) -> Router {
         )
         .route(
             "/api/billing/enforcement/postpaid/grant",
-            post(handlers::write_np),
+            post(handlers::grant_postpaid),
         )
         .route(
             "/api/billing/enforcement/postpaid/revoke",
-            post(handlers::write_np),
+            post(handlers::revoke_postpaid),
         )
         .route(
             "/api/billing/enforcement/trusted-postpaid/{tenantId}",
@@ -100,7 +102,7 @@ pub fn router(state: PlatformState) -> Router {
         )
         .route(
             "/api/billing/enforcement/refunds/{id}/review",
-            post(handlers::write_np),
+            post(handlers::review_refund),
         )
         .route(
             "/api/billing/enforcement/deposits",
@@ -108,7 +110,7 @@ pub fn router(state: PlatformState) -> Router {
         )
         .route(
             "/api/billing/enforcement/deposits/{id}/review",
-            post(handlers::write_np),
+            post(handlers::review_deposit),
         )
         .with_state(state)
 }

@@ -1,102 +1,114 @@
-//! Request shapes for validated legs; rest pass through to 501.
-
+//! Settings DTOs + error (Node dto shapes, wave 13).
+use axum::{
+    Json,
+    http::StatusCode,
+    response::{IntoResponse, Response},
+};
+use ecomate_core::error::HttpError;
+use ecomate_db::DbError;
 use serde::Deserialize;
+use serde_json::Value;
+#[derive(Debug)]
+pub struct ApiError(pub HttpError);
+impl From<DbError> for ApiError {
+    fn from(_: DbError) -> Self {
+        Self(HttpError::internal())
+    }
+}
+impl ApiError {
+    pub fn bad(m: impl Into<String>) -> Self {
+        Self(HttpError::bad_request(m))
+    }
+    pub fn not_found(m: impl Into<String>) -> Self {
+        Self(HttpError::not_found(m.into()))
+    }
+    pub fn conflict(m: impl Into<String>) -> Self {
+        Self(HttpError::conflict(m))
+    }
+    pub fn forbidden(m: impl Into<String>) -> Self {
+        Self(HttpError::forbidden(m))
+    }
+    pub fn not_impl(m: impl Into<String>) -> Self {
+        Self(HttpError::new(501, m))
+    }
+}
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let status =
+            StatusCode::from_u16(self.0.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        let ts = time::OffsetDateTime::now_utc()
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into());
+        (status, Json(self.0.body("/", &ts))).into_response()
+    }
+}
+pub type HandlerResult = Result<Json<Value>, ApiError>;
 
-/// Landing create/update body (title/slug gates real).
+/// Landing create/update body (full Node DTO fields).
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LandingPageDto {
-    /// Page title.
     pub title: Option<String>,
-    /// URL slug.
     pub slug: Option<String>,
+    pub page_type: Option<String>,
+    pub template_id: Option<Option<String>>,
+    pub sections: Option<Value>,
+    pub custom_html: Option<String>,
+    pub custom_css: Option<String>,
+    pub custom_js: Option<String>,
+    pub product_ids: Option<Value>,
+    pub combo_ids: Option<Value>,
+    pub tracking_json: Option<Value>,
 }
-
-/// SMTP test body.
 #[derive(Debug, Default, Deserialize)]
 pub struct SmtpTestDto {
-    /// Recipient; falls back to signed-in email in Node.
     pub to: Option<String>,
 }
-
-/// Auth provider upsert body (mask = unchanged).
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AuthProviderDto {
-    /// Enabled flag.
     pub is_enabled: Option<bool>,
-    /// Client id.
     pub client_id: Option<String>,
-    /// Client secret or mask.
     pub client_secret: Option<String>,
 }
-
-/// Block-settings numeric gates extracted from Node DTO.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BlockSettingsDto {
-    /// Phone restriction.
     pub phone_order_restriction: Option<RestrictionDto>,
-    /// IP restriction.
     pub ip_order_restriction: Option<RestrictionDto>,
-    /// Auto-block thresholds.
     pub auto_block: Option<AutoBlockDto>,
-    /// WP companion.
     pub wordpress_companion: Option<WpCompanionDto>,
 }
-
-/// Restriction triple, all @Min(1).
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RestrictionDto {
-    /// Max orders.
     pub max_orders: Option<f64>,
-    /// Window minutes.
     pub time_window_minutes: Option<f64>,
-    /// Block minutes.
     pub block_duration_minutes: Option<f64>,
 }
-
-/// Auto-block thresholds @Min(1).
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AutoBlockDto {
-    /// Failed login threshold.
     pub failed_login_threshold: Option<f64>,
-    /// Failed login window.
     pub failed_login_window_minutes: Option<f64>,
 }
-
-/// WP companion nested gates.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WpCompanionDto {
-    /// Order restriction.
     pub order_restriction: Option<WpRestrictionDto>,
-    /// COD ceiling.
     pub cod_ceiling: Option<WpCodCeilingDto>,
 }
-
-/// WP restriction: mode allowlist, message/phone length caps.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WpRestrictionDto {
-    /// global | site_only.
     pub mode: Option<String>,
-    /// Max orders @Min(1).
     pub max_orders: Option<f64>,
-    /// Window @Min(1).
     pub time_window_minutes: Option<f64>,
-    /// Message @MaxLength(500).
     pub message: Option<String>,
-    /// Support phone @MaxLength(32).
     pub support_phone: Option<String>,
 }
-
-/// WP COD ceiling @Min(0).
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WpCodCeilingDto {
-    /// Max amount.
     pub max_amount: Option<f64>,
 }

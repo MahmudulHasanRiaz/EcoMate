@@ -1,4 +1,4 @@
-//! SQL port spec for Node `observability`: parameterised SQL,
-//! tenant_id predicate + RLS GUC via with_tenant, money
-//! ::text exact Decimal. Node sources:
-//! - apps/backend/src/observability/metrics.controller.ts
+//! No SQL: pool gauge reads DbPool::stats() in-process (Node
+//! MetricsService poolClients collect -> database.poolStats()).
+//! Queue gauges need BullMQ handles (22 OBSERVED_QUEUES in Node
+//! observability/queues.ts) — no Rust queue registry exists yet.

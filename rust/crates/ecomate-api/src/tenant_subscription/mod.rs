@@ -1,5 +1,5 @@
 //! Node `tenant-subscription` routes (wave12 sweep): 5/5
-//! platform-proxy legs (validation exact, honest 501).
+//! platform-proxy legs implemented (tenant_domains pattern).
 mod dto;
 mod handlers;
 mod repo;

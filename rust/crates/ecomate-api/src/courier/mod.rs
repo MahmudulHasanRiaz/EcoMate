@@ -5,6 +5,7 @@
 mod dto;
 mod handlers;
 mod handlers_accounts;
+mod handlers_provider;
 mod handlers_sets;
 mod repo;
 
@@ -15,6 +16,7 @@ use axum::{
 use handlers as h;
 use handlers::not_yet;
 use handlers_accounts as ha;
+use handlers_provider as hp;
 use handlers_sets as hs;
 
 pub use handlers::CourierState;
@@ -35,11 +37,11 @@ pub fn routes(state: CourierState) -> Router {
         )
         .route(
             "/api/couriers/carrybee/cancel/{consignmentId}",
-            post(not_yet),
+            post(hp::carrybee_cancel),
         )
         .route(
             "/api/couriers/carrybee/details/{consignmentId}",
-            get(not_yet),
+            get(hp::carrybee_details),
         )
         .route(
             "/api/couriers/channel-assignments",
@@ -50,7 +52,7 @@ pub fn routes(state: CourierState) -> Router {
             delete(ha::delete_assignment).put(ha::update_assignment),
         )
         .route("/api/couriers/channel-options", get(ha::channel_options))
-        .route("/api/couriers/cities", get(not_yet))
+        .route("/api/couriers/cities", get(hp::cities))
         .route(
             "/api/couriers/credential-sets",
             get(hs::list_credential_sets).post(hs::create_credential_set),
@@ -88,18 +90,30 @@ pub fn routes(state: CourierState) -> Router {
             get(h::get_default_note).put(h::set_default_note),
         )
         .route("/api/couriers/dispatch-logs", get(h::dispatch_logs))
-        .route("/api/couriers/dispatch/{courier}", post(h::dispatch))
+        .route("/api/couriers/dispatch/{courier}", post(hp::dispatch_book))
         .route(
             "/api/couriers/order-tracking/{orderId}",
             get(h::order_tracking),
         )
         .route("/api/couriers/pathao/bulk", post(not_yet))
-        .route("/api/couriers/pathao/info/{consignmentId}", get(not_yet))
-        .route("/api/couriers/redx/cancel/{trackingId}", patch(not_yet))
-        .route("/api/couriers/redx/charge", get(not_yet))
-        .route("/api/couriers/redx/parcel/{trackingId}", get(not_yet))
-        .route("/api/couriers/redx/track/{trackingId}", get(not_yet))
-        .route("/api/couriers/steadfast/balance", get(not_yet))
+        .route(
+            "/api/couriers/pathao/info/{consignmentId}",
+            get(hp::pathao_info),
+        )
+        .route(
+            "/api/couriers/redx/cancel/{trackingId}",
+            patch(hp::redx_cancel),
+        )
+        .route("/api/couriers/redx/charge", get(hp::redx_charge))
+        .route(
+            "/api/couriers/redx/parcel/{trackingId}",
+            get(hp::redx_parcel),
+        )
+        .route("/api/couriers/redx/track/{trackingId}", get(hp::redx_track))
+        .route(
+            "/api/couriers/steadfast/balance",
+            get(hp::steadfast_balance),
+        )
         .route("/api/couriers/steadfast/bulk", post(not_yet))
         .route("/api/couriers/steadfast/payment/{id}", get(not_yet))
         .route("/api/couriers/steadfast/payments", get(not_yet))
@@ -119,7 +133,7 @@ pub fn routes(state: CourierState) -> Router {
         )
         .route("/api/couriers/webhook-status", get(h::webhook_status))
         .route("/api/couriers/webhook/{courier}", post(not_yet))
-        .route("/api/couriers/zones", get(not_yet))
+        .route("/api/couriers/zones", get(hp::zones))
         .route("/api/webhooks/courier/carrybee", post(not_yet))
         .route("/api/webhooks/courier/pathao", post(not_yet))
         .route("/api/webhooks/courier/redx", post(not_yet))

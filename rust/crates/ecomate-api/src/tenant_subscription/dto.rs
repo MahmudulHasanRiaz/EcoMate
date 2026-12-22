@@ -1,8 +1,7 @@
 //! DTOs + error (Node dto/create-plan-change-request.dto.ts).
 //! Tenant subscription owns NO local data: every route proxies
-//! the platform API (tenant-subscription.service.ts), so after
-//! Node-exact validation each handler is an honest 501 naming
-//! the platform leg.
+//! the platform API (tenant-subscription.service.ts), handlers proxy after
+//! Node-exact validation.
 use axum::{
     Json,
     http::StatusCode,

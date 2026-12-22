@@ -9,21 +9,28 @@
 //!       balance-sheet,ledger/:accountId}
 //!   GET /api/accounts, GET /api/financial-periods
 //!   GET /api/payroll/payslips, GET /api/payroll/payslips/:id
-//!   PATCH /api/payroll/payslips/:id/status (lifecycle gate exact;
-//!       money legs honest 501)
+//!   PATCH /api/payroll/payslips/:id/status (reviewed/approved/
+//!       cancelled + compensation-expense post/reverse, wave14)
+//!   POST /api/payroll/payslips/generate, PATCH .../:id/approve
+//!       (draft->paid + expense), POST .../:id/payments,
+//!       POST .../:id/payments/:paymentId/void (wave14; journal
+//!       leg honest 501 when an account/journalEntryId is in
+//!       play — PaymentJournalService absent from evidence)
 //! REGISTERED 501 (remaining, see ACCOUNTING-COVERAGE.md):
 //!   POST /api/accounting/payments/backfill-journals
 //!   accounts POST/PUT/DELETE/:id/tree; periods POST/GET/:id/
 //!   close/open; opening-balances POST/GET; payroll salary-
-//!   structure POST/GET/history, summary, generate, approve,
-//!   payslip payments GET/POST/void
+//!   structure POST (GET/history + summary + payments GET
+//!   ported wave10)
 
 mod dto;
 mod handlers;
 mod handlers_more;
+mod handlers_payroll_money;
 mod repo;
 mod repo_more;
 mod repo_payroll;
+mod repo_payroll_money;
 
 use axum::Router;
 use axum::routing::{get, patch, post};
@@ -110,24 +117,27 @@ pub fn router(state: AccountingState) -> Router {
             "/api/payroll/summary/{employee_id}",
             get(handlers_more::payroll_summary),
         )
-        .route("/api/payroll/payslips/generate", post(handlers::not_ported))
+        .route(
+            "/api/payroll/payslips/generate",
+            post(handlers_payroll_money::generate_payslip),
+        )
         .route("/api/payroll/payslips", get(handlers::list_payslips))
         .route("/api/payroll/payslips/{id}", get(handlers::get_payslip))
         .route(
             "/api/payroll/payslips/{id}/approve",
-            patch(handlers::not_ported),
+            patch(handlers_payroll_money::approve_payslip),
         )
         .route(
             "/api/payroll/payslips/{id}/status",
-            patch(handlers::set_payslip_status),
+            patch(handlers_payroll_money::set_payslip_status),
         )
         .route(
             "/api/payroll/payslips/{id}/payments",
-            get(handlers_more::payslip_payments).post(handlers::not_ported),
+            get(handlers_more::payslip_payments).post(handlers_payroll_money::create_payment),
         )
         .route(
             "/api/payroll/payslips/{id}/payments/{payment_id}/void",
-            post(handlers::not_ported),
+            post(handlers_payroll_money::void_payment),
         )
         .with_state(state)
 }

@@ -1,8 +1,7 @@
 //! DTOs + error (Node billing.controller.ts ApplyCouponDto,
 //! dto/submit-proof.dto.ts). Tenant billing owns NO local data:
-//! every route proxies the platform API (billing.service.ts), so
-//! after Node-exact validation each handler is an honest 501
-//! naming the platform leg (no fake data, no local SQL exists).
+//! every route proxies the platform API (billing.service.ts), handlers proxy
+//! after Node-exact validation (no local SQL exists).
 use axum::{
     Json,
     http::StatusCode,

@@ -48,8 +48,8 @@ const RULE_V2_JSON: &str = "jsonb_build_object(\
  'purpose',r.purpose,'amountType',r.\"amountType\"::text,'amount',r.amount::text,\
  'valueBasis',r.\"valueBasis\",'minOrderAmount',r.\"minOrderAmount\"::text,\
  'capPerOrder',r.\"capPerOrder\"::text,'minimumCount',r.\"minimumCount\",\
- 'thresholdPeriod',r.\"thresholdPeriod\",'effectiveFrom',r.\"effectiveFrom\",\
- 'effectiveTo',r.\"effectiveTo\",'isActive',r.\"isActive\",\
+ 'thresholdPeriod',r.\"thresholdPeriod\",'effectiveFrom',to_char(r.\"effectiveFrom\" + interval '6 hours','YYYY-MM-DD'),\
+ 'effectiveTo',to_char(r.\"effectiveTo\" + interval '6 hours','YYYY-MM-DD'),'isActive',r.\"isActive\",\
  'createdById',r.\"createdById\",'createdAt',r.\"createdAt\",'updatedAt',r.\"updatedAt\",\
  'employee',CASE WHEN e.id IS NULL THEN NULL ELSE jsonb_build_object(\
  'id',e.id,'employeeId',e.\"employeeId\",'betterAuthUserId',e.\"betterAuthUserId\",\

@@ -327,23 +327,3 @@ pub async fn account_ledger(
     }
     Ok(Some((acct.get("j"), entries, td, tc)))
 }
-
-/// Generic single row by id.
-pub async fn get_row(
-    conn: &mut PgConnection,
-    tenant_id: Uuid,
-    table: &'static str,
-    id: &str,
-) -> Result<Option<Value>, ApiError> {
-    let sql = format!(
-        "SELECT row_to_json(t) AS j FROM \"{table}\" t \
-         WHERE t.tenant_id = $1::uuid AND t.id::text = $2 LIMIT 1"
-    );
-    let row = sqlx::query(AssertSqlSafe(sql.as_str()))
-        .bind(tenant_id)
-        .bind(id)
-        .fetch_optional(&mut *conn)
-        .await
-        .map_err(db_err)?;
-    Ok(row.map(|r| r.get::<Value, _>("j")))
-}

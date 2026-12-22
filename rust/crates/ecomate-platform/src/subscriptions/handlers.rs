@@ -14,7 +14,7 @@ use super::dto::{
     INVOICE_KINDS, INVOICE_STATUSES, ListQuery, PROOF_STATUSES, normalise_allowlist,
     normalise_status, opt_trimmed, search_term, validate_create_coupon, validate_method_fields,
 };
-use super::repo;
+use super::{repo, repo_money};
 use crate::error::{ApiError, HandlerResult};
 use crate::operator::{OperatorContext, READ_ROLES, WRITE_ROLES, require_read, require_roles};
 use crate::state::PlatformState;
@@ -631,6 +631,230 @@ pub async fn list_deposits(
     Ok(Json(Value::Array(out)))
 }
 
+const PROOF_ROLES: [&str; 3] = ["SUPERADMIN", "BILLING", "SUPPORT"];
+const METER_KEYS: [&str; 8] = [
+    "orders",
+    "storage_gb_months",
+    "events",
+    "swu",
+    "sms",
+    "email",
+    "conversations",
+    "sessions",
+];
+
+fn body_str(body: &Value, key: &str) -> Option<String> {
+    body.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+/// POST /api/billing/proofs/{id}/approve
+pub async fn approve_proof(
+    State(state): State<PlatformState>,
+    ctx: Option<Extension<OperatorContext>>,
+    Path(id): Path<String>,
+) -> HandlerResult {
+    let op = require_roles(&ctx, &PROOF_ROLES)?;
+    let actor = op.id.clone();
+    let out = state
+        .write(&op, "billing.proof.approve", |conn| {
+            Box::pin(async move { repo_money::approve_proof(conn, &id, &actor).await })
+        })
+        .await?;
+    Ok(Json(out))
+}
+
+/// POST /api/billing/proofs/{id}/reject
+pub async fn reject_proof(
+    State(state): State<PlatformState>,
+    ctx: Option<Extension<OperatorContext>>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> HandlerResult {
+    let op = require_roles(&ctx, &PROOF_ROLES)?;
+    let reason = body_str(&body, "reason").unwrap_or_default();
+    let clean = reason.trim().to_string();
+    if clean.len() < 3 {
+        return Err(bad("A rejection reason is required"));
+    }
+    let actor = op.id.clone();
+    let out = state
+        .write(&op, "billing.proof.reject", |conn| {
+            Box::pin(async move { repo_money::reject_proof(conn, &id, &clean, &actor).await })
+        })
+        .await?;
+    Ok(Json(out))
+}
+
+/// POST /api/billing/credit-notes
+pub async fn create_credit_note(
+    State(state): State<PlatformState>,
+    ctx: Option<Extension<OperatorContext>>,
+    Json(body): Json<Value>,
+) -> HandlerResult {
+    let op = require_roles(&ctx, &WRITE_ROLES)?;
+    let tenant_id = body_str(&body, "tenantId").unwrap_or_default();
+    if uuid::Uuid::parse_str(&tenant_id).is_err() {
+        return Err(bad("tenantId must be a UUID"));
+    }
+    let amount_raw = body.get("amount").cloned().unwrap_or(Value::Null);
+    let amount_text = match &amount_raw {
+        Value::Number(n) => n.to_string(),
+        _ => return Err(bad("amount must be a number")),
+    };
+    let amount = repo_money::parse_poisha(&amount_text);
+    // DTO: maxDecimalPlaces 2, min 0.01, max 999999999 — exact check
+    // on the decimal text, never f64.
+    let frac_digits = amount_text.split('.').nth(1).map_or(0, |f| {
+        f.trim_end_matches(|c: char| !c.is_ascii_digit()).len()
+    });
+    if frac_digits > 2 || !(1..=99_999_999_900).contains(&amount) {
+        return Err(bad(
+            "amount must be between 0.01 and 999999999 with at most 2 decimal places",
+        ));
+    }
+    let reason = body_str(&body, "reason").unwrap_or_default();
+    if !(3..=500).contains(&reason.chars().count()) {
+        return Err(bad("reason must be 3-500 characters"));
+    }
+    let currency = body_str(&body, "currency")
+        .filter(|c| c.chars().count() == 3)
+        .map(|c| c.to_uppercase())
+        .unwrap_or_else(|| "BDT".to_string());
+    if body.get("currency").is_some_and(|c| !c.is_null())
+        && body_str(&body, "currency").is_none_or(|c| c.chars().count() != 3)
+    {
+        return Err(bad("currency must be 3 characters"));
+    }
+    let applied = body_str(&body, "appliedInvoiceId");
+    if let Some(a) = &applied
+        && uuid::Uuid::parse_str(a).is_err()
+    {
+        return Err(bad("appliedInvoiceId must be a UUID"));
+    }
+    let reason = reason.trim().to_string();
+    let out = state
+        .write(&op, "billing.credit_note.create", |conn| {
+            Box::pin(async move {
+                repo_money::create_credit_note(
+                    conn,
+                    &tenant_id,
+                    amount,
+                    &currency,
+                    &reason,
+                    applied.as_deref(),
+                )
+                .await
+            })
+        })
+        .await?;
+    Ok(Json(out))
+}
+
+async fn grant_revoke(
+    state: PlatformState,
+    ctx: Option<Extension<OperatorContext>>,
+    body: Value,
+    grant: bool,
+) -> HandlerResult {
+    let op = require_roles(&ctx, &WRITE_ROLES)?;
+    let tenant_id = body_str(&body, "tenantId").unwrap_or_default();
+    let metric = body_str(&body, "metric").unwrap_or_default();
+    if tenant_id.is_empty() || metric.is_empty() {
+        return Err(bad("tenantId and metric are required"));
+    }
+    if grant && metric != "*" && !METER_KEYS.contains(&metric.as_str()) {
+        return Err(bad(format!(
+            "Unknown meter \"{metric}\" — grant a known meter key or \"*\""
+        )));
+    }
+    let reason = body_str(&body, "reason");
+    let actor = op.id.clone();
+    let purpose = if grant {
+        "billing.postpaid.granted"
+    } else {
+        "billing.postpaid.revoked"
+    };
+    let out = state
+        .write(&op, purpose, |conn| {
+            Box::pin(async move {
+                if grant {
+                    repo_money::grant_postpaid(conn, &tenant_id, &metric, &actor, reason.as_deref())
+                        .await
+                } else {
+                    repo_money::revoke_postpaid(conn, &tenant_id, &metric, &actor).await
+                }
+            })
+        })
+        .await?;
+    Ok(Json(out))
+}
+
+/// POST /api/billing/enforcement/postpaid/grant
+pub async fn grant_postpaid(
+    State(state): State<PlatformState>,
+    ctx: Option<Extension<OperatorContext>>,
+    Json(body): Json<Value>,
+) -> HandlerResult {
+    grant_revoke(state, ctx, body, true).await
+}
+
+/// POST /api/billing/enforcement/postpaid/revoke
+pub async fn revoke_postpaid(
+    State(state): State<PlatformState>,
+    ctx: Option<Extension<OperatorContext>>,
+    Json(body): Json<Value>,
+) -> HandlerResult {
+    grant_revoke(state, ctx, body, false).await
+}
+
+fn review_parts(body: &Value) -> Result<(String, Option<String>), ApiError> {
+    let decision = body_str(body, "decision").unwrap_or_default();
+    if decision != "APPROVED" && decision != "REJECTED" {
+        return Err(bad("decision must be APPROVED or REJECTED"));
+    }
+    Ok((decision, body_str(body, "rejectionReason")))
+}
+
+/// POST /api/billing/enforcement/refunds/{id}/review
+pub async fn review_refund(
+    State(state): State<PlatformState>,
+    ctx: Option<Extension<OperatorContext>>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> HandlerResult {
+    let op = require_roles(&ctx, &WRITE_ROLES)?;
+    let (decision, reason) = review_parts(&body)?;
+    let actor = op.id.clone();
+    let out = state
+        .write(&op, "billing.refund.review", |conn| {
+            Box::pin(async move {
+                repo_money::review_refund(conn, &id, &decision, &actor, reason.as_deref()).await
+            })
+        })
+        .await?;
+    Ok(Json(out))
+}
+
+/// POST /api/billing/enforcement/deposits/{id}/review
+pub async fn review_deposit(
+    State(state): State<PlatformState>,
+    ctx: Option<Extension<OperatorContext>>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> HandlerResult {
+    let op = require_roles(&ctx, &WRITE_ROLES)?;
+    let (decision, reason) = review_parts(&body)?;
+    let actor = op.id.clone();
+    let out = state
+        .write(&op, "billing.deposit.review", |conn| {
+            Box::pin(async move {
+                repo_money::review_deposit(conn, &id, &decision, &actor, reason.as_deref()).await
+            })
+        })
+        .await?;
+    Ok(Json(out))
+}
+
 /// READ gate, then honest 501 (money-effect legs).
 pub async fn read_np(ctx: Option<Extension<OperatorContext>>) -> HandlerResult {
     require_roles(&ctx, &READ_ROLES)?;
@@ -640,11 +864,5 @@ pub async fn read_np(ctx: Option<Extension<OperatorContext>>) -> HandlerResult {
 /// WRITE gate, then honest 501 (money-effect legs).
 pub async fn write_np(ctx: Option<Extension<OperatorContext>>) -> HandlerResult {
     require_roles(&ctx, &WRITE_ROLES)?;
-    Err(ApiError::not_ported("This billing operation"))
-}
-
-/// Proof approve/reject gate (Node also allows SUPPORT), then 501.
-pub async fn proof_review_np(ctx: Option<Extension<OperatorContext>>) -> HandlerResult {
-    require_roles(&ctx, &READ_ROLES)?;
     Err(ApiError::not_ported("This billing operation"))
 }

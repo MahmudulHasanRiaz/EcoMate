@@ -27,27 +27,22 @@ pub struct SettlementState {
     pub db: Arc<DbPool>,
 }
 
-type HandlerResult = Result<Json<Value>, ApiError>;
+pub(crate) type HandlerResult = Result<Json<Value>, ApiError>;
 
-fn tenant_uuid(ctx: &Option<Extension<TenantContext>>) -> Result<Uuid, ApiError> {
+pub(crate) fn tenant_uuid(ctx: &Option<Extension<TenantContext>>) -> Result<Uuid, ApiError> {
     ctx.as_ref()
         .and_then(|Extension(c)| c.tenant_id.parse::<Uuid>().ok())
         .ok_or_else(|| ApiError(HttpError::forbidden("Tenant context required")))
 }
 
-fn read_opts() -> TxOptions {
+pub(crate) fn read_opts() -> TxOptions {
     TxOptions {
         access_mode: AccessMode::ReadOnly,
         ..TxOptions::default()
     }
 }
 
-/// Honest 501 placeholder.
-pub(crate) async fn not_yet() -> HandlerResult {
-    Err(ApiError::not_ported("this route"))
-}
-
-fn money(v: &Value) -> Result<Decimal, ApiError> {
+pub(crate) fn money(v: &Value) -> Result<Decimal, ApiError> {
     let raw = match v {
         Value::Number(n) => n.to_string(),
         Value::String(s) => s.clone(),
@@ -56,7 +51,7 @@ fn money(v: &Value) -> Result<Decimal, ApiError> {
     Decimal::from_str(&raw).map_err(|_| ApiError::bad("Invalid money amount"))
 }
 
-fn opt_money(v: &Option<Value>) -> Result<Option<Option<Decimal>>, ApiError> {
+pub(crate) fn opt_money(v: &Option<Value>) -> Result<Option<Option<Decimal>>, ApiError> {
     match v {
         None => Ok(None),
         Some(Value::Null) => Ok(Some(None)),

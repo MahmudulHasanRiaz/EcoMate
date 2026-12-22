@@ -123,3 +123,32 @@ approve-payment.
 - IDs bound as text (assumes platform ID columns accept it, as in
   other platform repos). No SQL has run against live Postgres.
 - Tenant add-on active/state boundary uses second precision for "now".
+
+## Wave 14 (2026-12-22, money lane; local only, no push)
+
+Implemented 7 routes (subscriptions/repo_money.rs; integer poisha
+i128, HALF_UP 2dp parse, one tx each, conditional claims):
+- POST proofs/:id/approve — claim, payment insert, settle balance,
+  paid effects (one-time LIMIT_INCREASE/RATE_TIER/FEATURE_UNLOCK,
+  trusted-deposit held increment exactly-once, subscription
+  extension METERED anchor, tenant reactivation), overpayment
+  mints open credit. TOPUP invoices: conditional honest 501
+  BEFORE claim (email/SMS top-up credit legs need settings
+  snapshots not wired). Post-commit mail/refresh/warmup legs NOT
+  ported — response warmup always null.
+- POST proofs/:id/reject (reason >=3 trimmed).
+- POST credit-notes — open mint (tenant FOR UPDATE) and applied
+  branch (invoice FOR UPDATE, tenant-match, settle + paid
+  effects; TOPUP applied also conditional 501 pre-claim).
+- POST enforcement/postpaid/grant|revoke (FOR UPDATE, ON CONFLICT
+  DO NOTHING first grant, COALESCE reactivation). Meter-key
+  allowlist ASSUMED (orders, storage_gb_months, events, swu, sms,
+  email, conversations, sessions) — verify isMeterKey list.
+- POST enforcement/refunds/:id/review, deposits/:id/review —
+  PENDING conditional claim; approve mints open credit; deposit
+  links creditNoteId.
+Evidence: billing.money.drizzle.ts fetched from main HEAD
+(no ref pin — 69d487c ref unresolved; main may have drifted).
+Billing subset now 28/34 implemented (was 21/34); remaining 501:
+invoice create, invoice PDF, trusted enable, trusted disable,
+offers create, offers apply. No live-DB proof; parity tick 0.

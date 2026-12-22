@@ -13,9 +13,7 @@ use ecomate_domain::courier::{CourierError, is_supported_courier};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::dto::{
-    ApiError, DefaultNoteDto, DispatchDto, HandlerResult, ListQuery, UpdateCourierEnabledDto,
-};
+use super::dto::{ApiError, DefaultNoteDto, HandlerResult, ListQuery, UpdateCourierEnabledDto};
 use super::repo;
 use crate::stores::CredentialCipher;
 use crate::tenant_middleware::TenantContext;
@@ -27,6 +25,8 @@ pub struct CourierState {
     pub db: Arc<DbPool>,
     /// Credential cipher seam (account/set secret writes).
     pub cipher: Option<Arc<dyn CredentialCipher>>,
+    /// Provider HTTP client seam (wave 14); None = honest 501.
+    pub provider: Option<Arc<ecomate_integrations::outbound::provider::ProviderHttp>>,
 }
 
 pub(super) fn tenant(ctx: &Option<Extension<TenantContext>>) -> Result<Uuid, ApiError> {
@@ -354,16 +354,6 @@ pub async fn set_default_note(
     })
     .await?;
     Ok(Json(json!({"note": note})))
-}
-
-/// POST dispatch/{courier} — validation real, booking provider leg
-/// honest 501 (account resolve + collectable in domain, ready).
-pub async fn dispatch(Path(courier): Path<String>, Json(dto): Json<DispatchDto>) -> HandlerResult {
-    assert_courier(&courier)?;
-    if dto.order_ids.as_ref().is_none_or(|v| v.is_empty()) {
-        return Err(ApiError::bad("orderIds is required"));
-    }
-    Ok(not_yet().await.1)
 }
 
 /// GET /api/couriers/dispatch-logs — latest 50, filtered.

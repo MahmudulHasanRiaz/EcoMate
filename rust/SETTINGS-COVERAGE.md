@@ -59,3 +59,34 @@ feed, media, upload, images, file-validation, media-folders).
   seeding, guard metadata is guard-lane seam.
 - sanitize cap: Node UTF-16 slice(0,300) vs Rust chars —
   divergence only for astral chars near cap, pin at golden.
+
+## Wave 13 lane B — SQL legs
+Node evidence: main controllers/services/drizzle repos fetched
+2026-12-22 (landing/cms/media/settings/system/smtp/auth/block/feed).
+- Settings 39/56 implemented: system getAll (presence-only SQL,
+  secret values never selected, smtp_pass mask, family strip),
+  set key (role/feature gates, keep-on-empty secret), inventory,
+  legacy smtp get/put; user settings get + 5 puts (own-scoped,
+  profile fallback); smtp-settings get (hasPassword only,
+  balance platform seam absent = Node best-effort error shape) +
+  put (SAAS/display; BYO switch/connection change = verify+cipher
+  seam 501); auth-settings get/upsert behind SecretCipher seam
+  (mask preserved, bin None); block get/put (defaults deep-merge);
+  landing 9/9 CRUD/publish/preview/published; cms 8/8 (media-meta
+  seam absent = stored page, Node failure-safe fallback); feed
+  config list/create/update/regenerate/logs (token 32B hex).
+- Settings 501 (17): branding/footer/storefront/storage/PWA x6
+  composition, smtp test x2 + topup, feed catalog/preview/taxonomy.
+- Media 11/26 SQL: list (filters/category), get, attachments
+  (product/combo/category names; variant name leg missing),
+  updateMeta, move (logical), attach/detach, folders
+  list/create/rename/delete. Seam-implemented 3: delete,
+  bulk-delete, rename behind MediaStorage (bin None = 501 after
+  conflict/validation gates, never fake). 501 (12): files
+  delivery, resize processing, reprocess/backfill x3/migrate/
+  recover/reprocess-failed, upload x3.
+- tenant_id binds `$n::uuid` throughout; no live-DB proof,
+  column shapes from Node drizzle repos, verify at golden.
+  Gaps: feed logs table shape via to_jsonb (pin at golden),
+  custom-code entitlement on landing serving, footer/branding
+  composition, encryption/storage/verify/balance seams unwired.

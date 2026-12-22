@@ -1,13 +1,17 @@
-//! Thin tenant-billing handlers (Node billing.controller.ts).
-//! All six routes are platform-API proxy legs (see repo.rs);
-//! validation + tenant resolution run first, exactly as Node.
+//! Thin tenant-billing handlers (Node billing.controller.ts +
+//! billing.service.ts platform proxy, tenant_domains pattern).
+//! Entitlements WS publish after coupon/proof not ported (no
+//! publish seam in this crate state yet — named gap).
 use super::dto::*;
-use super::repo::platform_leg;
+use super::repo;
 use crate::tenant_middleware::TenantContext;
 use axum::Json;
 use axum::extract::{Extension, Path, State};
+use axum::http::header;
+use axum::response::{IntoResponse, Response};
 use ecomate_core::error::HttpError;
 use ecomate_db::DbPool;
+use serde_json::{Value, json};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -22,13 +26,11 @@ fn tenant(ctx: &Option<Extension<TenantContext>>) -> Result<Uuid, ApiError> {
         .ok_or_else(|| ApiError(HttpError::forbidden("Tenant context required")))
 }
 
-fn leg(method: &str, path: String) -> ApiError {
-    ApiError::not_implemented(platform_leg(method, &path))
-}
-
 /// GET /api/billing/methods — Node needs no tenant id here.
 pub async fn methods(State(_s): State<BillingState>) -> HandlerResult {
-    Err(leg("GET", "/internal/payment-methods".into()))
+    Ok(Json(
+        repo::platform_fetch("/internal/payment-methods", reqwest::Method::GET, None).await?,
+    ))
 }
 
 /// GET /api/billing/invoices
@@ -37,11 +39,18 @@ pub async fn invoices(
     ctx: Option<Extension<TenantContext>>,
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
-    Err(leg("GET", format!("/internal/tenants/{t}/invoices")))
+    Ok(Json(
+        repo::platform_fetch(
+            &format!("/internal/tenants/{t}/invoices"),
+            reqwest::Method::GET,
+            None,
+        )
+        .await?,
+    ))
 }
 
-/// GET /api/billing/invoices/{id} (platform list filtered by id,
-/// Node 404s 'Invoice not found' when absent — platform leg).
+/// GET /api/billing/invoices/{id} — platform list filtered by id,
+/// Node 404s 'Invoice not found' when absent.
 pub async fn invoice(
     State(_s): State<BillingState>,
     ctx: Option<Extension<TenantContext>>,
@@ -49,10 +58,22 @@ pub async fn invoice(
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
     let id = parse_uuid(&p1)?;
-    Err(leg(
-        "GET",
-        format!("/internal/tenants/{t}/invoices?invoiceId={id}&limit=1"),
-    ))
+    let list = repo::platform_fetch(
+        &format!("/internal/tenants/{t}/invoices?invoiceId={id}&limit=1"),
+        reqwest::Method::GET,
+        None,
+    )
+    .await?;
+    let found = list
+        .as_array()
+        .and_then(|rows| {
+            rows.iter()
+                .find(|row| row.get("id").and_then(Value::as_str) == Some(&id.to_string()))
+        })
+        .cloned();
+    found
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found("Invoice not found"))
 }
 
 /// POST /api/billing/invoices/{id}/coupon
@@ -64,14 +85,19 @@ pub async fn apply_coupon(
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
     let id = parse_uuid(&p1)?;
-    let _code = validate_coupon(&body)?;
-    Err(leg(
-        "POST",
-        format!("/internal/tenants/{t}/invoices/{id}/coupon"),
+    let code = validate_coupon(&body)?;
+    Ok(Json(
+        repo::platform_fetch(
+            &format!("/internal/tenants/{t}/invoices/{id}/coupon"),
+            reqwest::Method::POST,
+            Some(json!({ "code": code })),
+        )
+        .await?,
     ))
 }
 
-/// POST /api/billing/invoices/{id}/proofs
+/// POST /api/billing/invoices/{id}/proofs — Node spreads dto +
+/// invoiceId; undefined optional fields dropped by JSON.stringify.
 pub async fn submit_proof(
     State(_s): State<BillingState>,
     ctx: Option<Extension<TenantContext>>,
@@ -79,21 +105,48 @@ pub async fn submit_proof(
     Json(body): Json<SubmitProofBody>,
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
-    let _id = parse_uuid(&p1)?;
+    let id = parse_uuid(&p1)?;
     validate_proof(&body)?;
-    Err(leg("POST", format!("/internal/tenants/{t}/proofs")))
+    let mut payload = json!({
+        "methodId": body.method_id,
+        "amount": body.amount,
+        "transactionId": body.transaction_id,
+        "invoiceId": id.to_string(),
+    });
+    if let Some(v) = &body.sender_number {
+        payload["senderNumber"] = json!(v);
+    }
+    if let Some(v) = &body.note {
+        payload["note"] = json!(v);
+    }
+    Ok(Json(
+        repo::platform_fetch(
+            &format!("/internal/tenants/{t}/proofs"),
+            reqwest::Method::POST,
+            Some(payload),
+        )
+        .await?,
+    ))
 }
 
-/// GET /api/billing/invoices/{id}/pdf (platform-rendered PDF stream).
+/// GET /api/billing/invoices/{id}/pdf (platform-rendered PDF).
 pub async fn invoice_pdf(
     State(_s): State<BillingState>,
     ctx: Option<Extension<TenantContext>>,
     Path(p1): Path<String>,
-) -> HandlerResult {
+) -> Result<Response, ApiError> {
     let t = tenant(&ctx)?;
     let id = parse_uuid(&p1)?;
-    Err(leg(
-        "GET",
-        format!("/internal/tenants/{t}/invoices/{id}/pdf"),
-    ))
+    let (bytes, filename) = repo::platform_pdf(t, id).await?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/pdf".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{filename}\""),
+            ),
+        ],
+        bytes,
+    )
+        .into_response())
 }

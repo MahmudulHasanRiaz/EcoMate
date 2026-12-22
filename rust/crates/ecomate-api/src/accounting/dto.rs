@@ -205,3 +205,41 @@ pub struct OpeningBalanceBody {
     /// Credit.
     pub credit: Value,
 }
+
+/// POST /api/payroll/payslips/generate body (GeneratePayslipDto).
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeneratePayslipBody {
+    /// Employee id.
+    pub employee_id: String,
+    /// Period start ISO date/datetime.
+    pub period_start: String,
+    /// Period end ISO date/datetime.
+    pub period_end: String,
+}
+
+/// POST /api/payroll/payslips/:id/payments body (CreatePaymentDto;
+/// payslipId travels in the path, never the body). Amount is a
+/// JSON number in Node (@IsNumber maxDecimalPlaces 2, @Min 0.01);
+/// accepted number|string here, parsed exact, same gates.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatePaymentBody {
+    /// Payment amount (number or string, exact).
+    pub amount: Value,
+    /// Payment gateway code (method).
+    pub method: Option<String>,
+    /// Explicit CoA asset leaf account id.
+    pub account_id: Option<String>,
+    /// Reference number.
+    pub reference_no: Option<String>,
+    /// Note.
+    pub note: Option<String>,
+}
+
+/// POST /api/payroll/payslips/:id/payments/:paymentId/void body.
+#[derive(Debug, Deserialize)]
+pub struct VoidPaymentBody {
+    /// Void reason (required, non-empty after trim).
+    pub reason: String,
+}

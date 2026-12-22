@@ -5,6 +5,7 @@
 
 mod dto;
 mod handlers;
+mod handlers_provider;
 mod handlers_sync;
 mod repo;
 
@@ -14,9 +15,10 @@ use axum::{
 };
 use handlers as h;
 use handlers::not_yet;
+use handlers_provider as hp;
 use handlers_sync as hs;
 
-pub use handlers::{CredentialCipher, StoresState};
+pub use handlers::{CredentialCipher, StoresState, SyncEnqueuer};
 
 /// Node-identical route table (stores module, 77 routes).
 /// SQL legs wired; provider/OAuth/sync-engine = not_yet.
@@ -88,10 +90,13 @@ pub fn routes(state: StoresState) -> Router {
         .route("/api/stores/{id}/reconnect", post(not_yet))
         .route("/api/stores/{id}/remote-product", get(not_yet))
         .route("/api/stores/{id}/sku-mappings", post(not_yet))
-        .route("/api/stores/{id}/sync", post(not_yet))
-        .route("/api/stores/{id}/sync-product", post(not_yet))
+        .route("/api/stores/{id}/sync", post(hp::sync_store))
+        .route("/api/stores/{id}/sync-product", post(hp::sync_product))
         .route("/api/stores/{id}/sync-states", get(hs::sync_states))
-        .route("/api/stores/{id}/test-connection", post(not_yet))
+        .route(
+            "/api/stores/{id}/test-connection",
+            post(hp::test_connection),
+        )
         .route(
             "/api/stores/{id}/webhook-failures",
             get(hs::webhook_failures),
@@ -111,7 +116,7 @@ pub fn routes(state: StoresState) -> Router {
         .route("/api/stores/oauth/woocommerce/authorize", get(not_yet))
         .route("/api/stores/oauth/woocommerce/callback", post(not_yet))
         .route("/api/stores/oauth/woocommerce/return", get(not_yet))
-        .route("/api/stores/sync-all", post(not_yet))
+        .route("/api/stores/sync-all", post(hp::sync_all))
         .route("/api/sync/attempts", get(hs::sync_attempts))
         .route("/api/sync/attempts/{id}/ignore", post(hs::ignore_attempt))
         .route("/api/sync/attempts/{id}/retry", post(not_yet))
@@ -136,7 +141,7 @@ pub fn routes(state: StoresState) -> Router {
             "/api/sync/runs/{id}/reason-counts",
             get(hs::sync_run_reason_counts),
         )
-        .route("/api/sync/stores/{id}/stock-sync", post(not_yet))
+        .route("/api/sync/stores/{id}/stock-sync", post(hp::stock_sync))
         .route("/api/webhooks/stores/custom/{storeKey}", post(not_yet))
         .route("/api/webhooks/stores/shopify/{storeKey}", post(not_yet))
         .route("/api/webhooks/stores/woocommerce/{storeKey}", post(not_yet))
