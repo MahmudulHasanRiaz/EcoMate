@@ -120,7 +120,7 @@ pub async fn registry_payload(
 
     let domain_rows: Vec<(Uuid, String, String, bool, String)> = sqlx::query_as(
         r#"SELECT "tenantId", host, status, "isPrimary", role
-           FROM "TenantDomain" WHERE "tenantId" = ANY($1) ORDER BY id ASC"#,
+           FROM "TenantDomain" WHERE "tenantId" = ANY($1::uuid[]) ORDER BY id ASC"#,
     )
     .bind(&ids)
     .fetch_all(&mut *conn)
@@ -134,7 +134,7 @@ pub async fn registry_payload(
            FROM "SubscriptionAddOn" sa
            JOIN "Subscription" s ON s.id = sa."subscriptionId"
            JOIN "AddOn" a ON a.id = sa."addOnId"
-           WHERE s."tenantId" = ANY($1)
+           WHERE s."tenantId" = ANY($1::uuid[])
              AND sa."startedAt" <= $2::timestamp
              AND (sa."endedAt" IS NULL OR sa."endedAt" > $2::timestamp)
            ORDER BY sa.id ASC"#,
@@ -147,7 +147,7 @@ pub async fn registry_payload(
 
     let limit_overrides: Vec<(Uuid, String, Value)> = sqlx::query_as(
         r#"SELECT "tenantId", key, to_jsonb(value) FROM "TenantLimitOverride"
-           WHERE "tenantId" = ANY($1) ORDER BY key ASC, id ASC"#,
+           WHERE "tenantId" = ANY($1::uuid[]) ORDER BY key ASC, id ASC"#,
     )
     .bind(&ids)
     .fetch_all(&mut *conn)
@@ -156,7 +156,7 @@ pub async fn registry_payload(
 
     let pricing_overrides: Vec<(Uuid, String, String)> = sqlx::query_as(
         r#"SELECT "tenantId", key, value::text FROM "TenantPricingOverride"
-           WHERE "tenantId" = ANY($1) ORDER BY key ASC, id ASC"#,
+           WHERE "tenantId" = ANY($1::uuid[]) ORDER BY key ASC, id ASC"#,
     )
     .bind(&ids)
     .fetch_all(&mut *conn)
@@ -165,7 +165,7 @@ pub async fn registry_payload(
 
     let purchases: Vec<(Uuid, String, String, Value)> = sqlx::query_as(
         r#"SELECT "tenantId", type, "feeKey", effect FROM "TenantPurchase"
-           WHERE "tenantId" = ANY($1) AND status = 'APPLIED'
+           WHERE "tenantId" = ANY($1::uuid[]) AND status = 'APPLIED'
              AND type IN ('RATE_TIER', 'FEATURE_UNLOCK')
            ORDER BY "appliedAt" ASC NULLS LAST, id ASC"#,
     )
@@ -181,7 +181,7 @@ pub async fn registry_payload(
                   "depositHeldAmount"::text, "peakMonthlyAmount"::text,
                   reason, {created}
            FROM "PostpaidGrant"
-           WHERE "tenantId" = ANY($1) AND metric IN ('orders_per_month', '*')"#,
+           WHERE "tenantId" = ANY($1::uuid[]) AND metric IN ('orders_per_month', '*')"#,
         created = iso_ms(r#""createdAt""#),
     );
     type GrantTuple = (
@@ -212,7 +212,7 @@ pub async fn registry_payload(
     } else {
         sqlx::query_as(
             r#"SELECT "tenantId", metadata FROM "Invoice"
-               WHERE "tenantId" = ANY($1) AND status = 'OPEN'
+               WHERE "tenantId" = ANY($1::uuid[]) AND status = 'OPEN'
                  AND metadata->>'trustedDepositKind' IN ('initial', 'topup')"#,
         )
         .bind(&star_ids)
