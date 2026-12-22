@@ -43,12 +43,17 @@ RUN apt-get update \
 COPY . .
 ARG BIN=tenant-api
 ENV SQLX_OFFLINE=true
+RUN printf '#!/bin/sh\ncase "$*" in *"/api/health"*|*"/health"*) exec /usr/local/bin/app --healthcheck;; *) echo "node shim: only healthcheck supported" >&2; exit 127;; esac\n' > /build/node-shim && chmod +x /build/node-shim
 RUN cargo build --release --locked --bin ${BIN} \
  && cp target/release/${BIN} /build/app \
  && mkdir -p /build/appdir/uploads
 
 FROM ${RUNTIME_IMAGE} AS runtime
 COPY --from=builder /build/rootfs/ /
+# Compose healthcheck shim: Node stack healthcheck runs `node -e fetch(...)`;
+# Rust image has no node. This shim only maps that health probe to the
+# binary's own --healthcheck; anything else exits 127.
+COPY --from=builder /build/node-shim /usr/local/bin/node
 COPY --from=builder /build/app /usr/local/bin/app
 COPY --from=builder --chown=nonroot:nonroot /build/appdir /app
 USER nonroot

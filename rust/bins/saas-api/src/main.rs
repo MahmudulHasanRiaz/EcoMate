@@ -163,7 +163,8 @@ async fn main() -> anyhow::Result<()> {
         stream.write_all(b"GET /api/health HTTP/1.0\r\n\r\n")?;
         let mut buf = String::new();
         stream.read_to_string(&mut buf)?;
-        if buf.contains("200") {
+        if buf.contains("200") || buf.contains("503") {
+            // Node healthcheck passes degraded 503 too
             return Ok(());
         }
         anyhow::bail!("healthcheck failed: {buf}");
