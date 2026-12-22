@@ -7,7 +7,7 @@ use time::OffsetDateTime;
 use super::repo::VerificationRow;
 
 const TWO_FACTOR_COLS: &str = "id, secret, \"backupCodes\", \"userId\", verified, \
-    \"failedVerificationCount\", \"lockedUntil\"";
+    \"failedVerificationCount\", \"lockedUntil\"::timestamptz AS \"lockedUntil\"";
 
 /// twoFactor row for a user.
 pub async fn two_factor_by_user(
@@ -167,7 +167,7 @@ pub async fn consume_verification(
         "DELETE FROM verification WHERE id = (\
            SELECT id FROM verification WHERE identifier = $1 \
            ORDER BY \"createdAt\" DESC LIMIT 1) \
-         RETURNING id, identifier, value, \"expiresAt\"",
+         RETURNING id, identifier, value, \"expiresAt\"::timestamptz AS \"expiresAt\"",
     )
     .bind(identifier)
     .fetch_optional(pool)

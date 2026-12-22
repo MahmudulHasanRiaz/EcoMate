@@ -6,10 +6,10 @@ use time::OffsetDateTime;
 
 use crate::model::{MemberRow, OrgRow, SessionRow, UserRow};
 
-pub(crate) const USER_COLS: &str = "id, name, email, \"emailVerified\", image, \"createdAt\", \"updatedAt\", \
+pub(crate) const USER_COLS: &str = "id, name, email, \"emailVerified\", image, \"createdAt\"::timestamptz AS \"createdAt\", \"updatedAt\"::timestamptz AS \"updatedAt\", \
     \"twoFactorEnabled\", \"phoneNumber\", \"phoneNumberVerified\", \"platformRole\", role, \
-    banned, \"banReason\", \"banExpires\"";
-const SESSION_COLS: &str = "id, \"expiresAt\", token, \"createdAt\", \"updatedAt\", \"ipAddress\", \
+    banned, \"banReason\", \"banExpires\"::timestamptz AS \"banExpires\"";
+const SESSION_COLS: &str = "id, \"expiresAt\"::timestamptz AS \"expiresAt\", token, \"createdAt\"::timestamptz AS \"createdAt\", \"updatedAt\"::timestamptz AS \"updatedAt\", \"ipAddress\", \
     \"userAgent\", \"userId\", \"activeOrganizationId\", \"impersonatedBy\"";
 
 /// Find user by email, case-insensitive (BA lowercases on write;
@@ -223,7 +223,7 @@ pub async fn verification_by_identifier(
     identifier: &str,
 ) -> sqlx::Result<Option<VerificationRow>> {
     sqlx::query_as(
-        "SELECT id, identifier, value, \"expiresAt\" FROM verification \
+        "SELECT id, identifier, value, \"expiresAt\"::timestamptz AS \"expiresAt\" FROM verification \
          WHERE identifier = $1 ORDER BY \"createdAt\" DESC LIMIT 1",
     )
     .bind(identifier)
@@ -309,7 +309,7 @@ pub struct LockoutRow {
 /// Find lockout by lower-cased email.
 pub async fn lockout_by_email(pool: &PgPool, email: &str) -> sqlx::Result<Option<LockoutRow>> {
     sqlx::query_as(
-        "SELECT \"failedAttempts\", \"lockoutUntil\" FROM login_lockout WHERE email = $1",
+        "SELECT \"failedAttempts\", \"lockoutUntil\"::timestamptz AS \"lockoutUntil\" FROM login_lockout WHERE email = $1",
     )
     .bind(email)
     .fetch_optional(pool)
@@ -367,7 +367,7 @@ pub async fn membership_role(
 /// All members of an org.
 pub async fn list_members(pool: &PgPool, org_id: &str) -> sqlx::Result<Vec<MemberRow>> {
     sqlx::query_as(
-        "SELECT id, \"organizationId\", \"userId\", role, \"createdAt\" FROM member \
+        "SELECT id, \"organizationId\", \"userId\", role, \"createdAt\"::timestamptz AS \"createdAt\" FROM member \
          WHERE \"organizationId\" = $1 ORDER BY \"createdAt\" ASC",
     )
     .bind(org_id)
@@ -378,7 +378,7 @@ pub async fn list_members(pool: &PgPool, org_id: &str) -> sqlx::Result<Vec<Membe
 /// Organizations a user belongs to.
 pub async fn list_user_orgs(pool: &PgPool, user_id: &str) -> sqlx::Result<Vec<OrgRow>> {
     sqlx::query_as(
-        "SELECT o.id, o.name, o.slug, o.logo, o.\"createdAt\", o.metadata \
+        "SELECT o.id, o.name, o.slug, o.logo, o.\"createdAt\"::timestamptz AS \"createdAt\", o.metadata \
          FROM organization o JOIN member m ON m.\"organizationId\" = o.id \
          WHERE m.\"userId\" = $1 ORDER BY o.\"createdAt\" ASC",
     )
@@ -390,7 +390,7 @@ pub async fn list_user_orgs(pool: &PgPool, user_id: &str) -> sqlx::Result<Vec<Or
 /// Organization by id.
 pub async fn org_by_id(pool: &PgPool, id: &str) -> sqlx::Result<Option<OrgRow>> {
     sqlx::query_as(
-        "SELECT id, name, slug, logo, \"createdAt\", metadata FROM organization WHERE id = $1",
+        "SELECT id, name, slug, logo, \"createdAt\"::timestamptz AS \"createdAt\", metadata FROM organization WHERE id = $1",
     )
     .bind(id)
     .fetch_optional(pool)
@@ -441,7 +441,7 @@ pub async fn insert_user_with_credential(
 ) -> sqlx::Result<()> {
     let mut tx = pool.begin().await?;
     sqlx::query(
-        "INSERT INTO \"user\" (id, name, email, \"emailVerified\", image, \"createdAt\", \"updatedAt\") \
+        "INSERT INTO \"user\" (id, name, email, \"emailVerified\", image, \"createdAt\"::timestamptz AS \"createdAt\", \"updatedAt\"::timestamptz AS \"updatedAt\") \
          VALUES ($1,$2,$3,false,$4,$5,$5)",
     )
     .bind(id)

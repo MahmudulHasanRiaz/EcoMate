@@ -168,7 +168,7 @@ pub async fn feature_gate(
         r#"SELECT t.slug, pv.features, s.id::text, spv.features
            FROM "Tenant" t
            LEFT JOIN "PlanVersion" pv ON pv.id = t."planVersionId"
-           LEFT JOIN "Subscription" s ON s."tenantId" = t.id
+           LEFT JOIN "Subscription" s ON s."tenantId" = t.id::uuid
            LEFT JOIN "PlanVersion" spv ON spv.id = s."planVersionId"
            WHERE t.id = $1::uuid LIMIT 1"#,
     )

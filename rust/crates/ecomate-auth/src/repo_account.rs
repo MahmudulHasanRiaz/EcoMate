@@ -113,8 +113,8 @@ pub fn merge_scopes(stored: Option<&str>, incoming: &[String]) -> String {
 
 const FULL_COLS: &str = "id, \"accountId\", \"providerId\", \"userId\", \
     \"accessToken\", \"refreshToken\", \"idToken\", \
-    \"accessTokenExpiresAt\", \"refreshTokenExpiresAt\", scope, \
-    \"createdAt\", \"updatedAt\"";
+    \"accessTokenExpiresAt\"::timestamptz AS \"accessTokenExpiresAt\", \"refreshTokenExpiresAt\"::timestamptz AS \"refreshTokenExpiresAt\", scope, \
+    \"createdAt\"::timestamptz AS \"createdAt\", \"updatedAt\"::timestamptz AS \"updatedAt\"";
 
 /// All accounts owned by a user (BA `findAccounts`). BA leaves the
 /// order to the adapter; oldest-first is deterministic here.

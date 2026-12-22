@@ -8,13 +8,15 @@ use time::OffsetDateTime;
 
 use crate::model::{MemberRow, OrgRow, iso_ms};
 
-const MEMBER_COLS: &str = "id, \"organizationId\", \"userId\", role, \"createdAt\"";
-const ORG_COLS: &str = "id, name, slug, logo, \"createdAt\", metadata";
+const MEMBER_COLS: &str =
+    "id, \"organizationId\", \"userId\", role, \"createdAt\"::timestamptz AS \"createdAt\"";
+const ORG_COLS: &str =
+    "id, name, slug, logo, \"createdAt\"::timestamptz AS \"createdAt\", metadata";
 // AUTH-DESIGN §2 lists no invitation.createdAt; select typed NULL
 // so the JSON shape keeps the key without assuming the column.
-const INV_COLS: &str = "id, \"organizationId\", email, role, status, \"expiresAt\", \
+const INV_COLS: &str = "id, \"organizationId\", email, role, status, \"expiresAt\"::timestamptz AS \"expiresAt\", \
     \"inviterId\", NULL::timestamptz AS \"createdAt\"";
-const ROLE_COLS: &str = "id, \"organizationId\", role, permission, \"createdAt\", \"updatedAt\"";
+const ROLE_COLS: &str = "id, \"organizationId\", role, permission, \"createdAt\"::timestamptz AS \"createdAt\", \"updatedAt\"::timestamptz AS \"updatedAt\"";
 
 /// `invitation` row.
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -201,7 +203,7 @@ pub async fn member_by_email(
     email: &str,
 ) -> sqlx::Result<Option<MemberRow>> {
     sqlx::query_as(
-        "SELECT m.id, m.\"organizationId\", m.\"userId\", m.role, m.\"createdAt\" \
+        "SELECT m.id, m.\"organizationId\", m.\"userId\", m.role, m.\"createdAt\"::timestamptz AS \"createdAt\" \
          FROM member m JOIN \"user\" u ON u.id = m.\"userId\" \
          WHERE m.\"organizationId\" = $1 AND lower(u.email) = lower($2) LIMIT 1",
     )
@@ -248,7 +250,7 @@ pub async fn list_members_page(
         user_image: Option<String>,
     }
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT m.id, m.\"organizationId\", m.\"userId\", m.role, m.\"createdAt\", \
+        "SELECT m.id, m.\"organizationId\", m.\"userId\", m.role, m.\"createdAt\"::timestamptz AS \"createdAt\", \
          u.name AS user_name, u.email AS user_email, u.image AS user_image \
          FROM member m JOIN \"user\" u ON u.id = m.\"userId\" \
          WHERE m.\"organizationId\" = $1 ORDER BY m.\"createdAt\" ASC LIMIT $2 OFFSET $3",

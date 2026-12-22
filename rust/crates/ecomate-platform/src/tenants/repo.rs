@@ -56,7 +56,7 @@ const DOMAINS_JSON: &str = r#"COALESCE((SELECT jsonb_agg(jsonb_build_object(
     'createdAt', to_char(d."createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
     'updatedAt', to_char(d."updatedAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
     ORDER BY d."createdAt" ASC, d.id ASC)
-  FROM "TenantDomain" d WHERE d."tenantId" = t.id), '[]'::jsonb)"#;
+  FROM "TenantDomain" d WHERE d."tenantId" = t.id::uuid), '[]'::jsonb)"#;
 
 const PLAN_VERSION_JSON: &str = r#"(SELECT jsonb_build_object(
     'id', pv.id, 'planId', pv."planId", 'version', pv.version,
@@ -79,7 +79,7 @@ const SUBSCRIPTION_JSON: &str = r#"(SELECT jsonb_build_object(
     'currentPeriodEnd', to_char(s."currentPeriodEnd" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
     'createdAt', to_char(s."createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
     'updatedAt', to_char(s."updatedAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
-  FROM "Subscription" s WHERE s."tenantId" = t.id LIMIT 1)"#;
+  FROM "Subscription" s WHERE s."tenantId" = t.id::uuid LIMIT 1)"#;
 
 /// List page + total. System tenant always excluded (Node parity).
 pub async fn list_tenants(
@@ -158,8 +158,8 @@ pub async fn detail_tenant(conn: &mut PgConnection, id: Uuid) -> Result<Option<V
              'domains', {domains}, 'planVersion', {pv},
              'subscription', {sub},
              '_count', jsonb_build_object(
-               'invoices', (SELECT count(*) FROM "Invoice" WHERE "tenantId" = t.id),
-               'payments', (SELECT count(*) FROM "Payment" WHERE "tenantId" = t.id))) AS j
+               'invoices', (SELECT count(*) FROM "Invoice" WHERE "tenantId" = t.id::uuid),
+               'payments', (SELECT count(*) FROM "Payment" WHERE "tenantId" = t.id::uuid))) AS j
            FROM "Tenant" t WHERE t.id = $1 LIMIT 1"#,
         tenant = tenant_json(),
         domains = DOMAINS_JSON,
