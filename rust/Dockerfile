@@ -30,12 +30,14 @@ COPY . .
 ARG BIN=tenant-api
 ENV SQLX_OFFLINE=true
 RUN cargo build --release --locked --bin ${BIN} \
- && cp target/release/${BIN} /build/app
+ && cp target/release/${BIN} /build/app \
+ && mkdir -p /build/appdir/uploads
 
 FROM ${RUNTIME_IMAGE} AS runtime
-COPY --from=builder /build/app /app
+COPY --from=builder /build/app /usr/local/bin/app
+COPY --from=builder --chown=nonroot:nonroot /build/appdir /app
 USER nonroot
 # TODO parity: confirm health path/port per service from Node inventory.
 HEALTHCHECK --interval=15s --timeout=3s --retries=3 \
-  CMD ["/app", "--healthcheck"]
-ENTRYPOINT ["/app"]
+  CMD ["/usr/local/bin/app", "--healthcheck"]
+ENTRYPOINT ["/usr/local/bin/app"]
