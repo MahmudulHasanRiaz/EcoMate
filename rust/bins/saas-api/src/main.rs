@@ -200,8 +200,9 @@ async fn main() -> anyhow::Result<()> {
     let platform = ecomate_platform::router(state)
         .layer(axum::middleware::from_fn_with_state(seam, operator_seam))
         .layer(axum::middleware::from_fn(correlation_id));
+    // /api/health is owned by ecomate-platform ops module (wave 5
+    // lane C); bin keeps only live/ready probes.
     let app: Router = Router::new()
-        .route("/api/health", get(health))
         .route("/api/health/live", get(health))
         .merge(
             Router::new()

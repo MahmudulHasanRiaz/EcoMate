@@ -1,8 +1,6 @@
 //! Internal surface shapes + pure registry assembly rules.
 //! Node: internal.controller registry() + internal.drizzle.ts.
 
-use serde_json::{Value, json};
-
 /// System-tenant synthetic inbox features (Node exact list).
 pub const SYSTEM_FEATURES: [&str; 7] = [
     "admin_unified_inbox",
@@ -84,42 +82,6 @@ pub fn classify_host(raw: &str, primary_domain: &str) -> HostKind {
         return HostKind::Slug(slug.to_string());
     }
     HostKind::Custom(host)
-}
-
-/// Registry record assembly from repo row parts (Node field order).
-#[allow(clippy::too_many_arguments)]
-pub fn registry_record(
-    base: &Value,
-    hosts: Vec<String>,
-    main_host: Option<String>,
-    redirect_hosts: Vec<String>,
-    features: Vec<String>,
-    limits: Value,
-) -> Value {
-    let is_system = base["isSystem"].as_bool().unwrap_or(false);
-    let plan = if !base["planName"].is_null() {
-        json!({ "name": base["planName"], "features": features, "limits": limits })
-    } else if is_system {
-        json!({ "name": "EcoMate Support", "features": features, "limits": limits })
-    } else {
-        Value::Null
-    };
-    json!({
-        "id": base["id"], "slug": base["slug"], "name": base["name"],
-        "status": base["status"], "isSystem": is_system,
-        "trialEndsAt": base["trialEndsAt"],
-        "graceEndsAt": base["graceEndsAt"],
-        "hosts": hosts, "mainHost": main_host,
-        "redirectHosts": redirect_hosts,
-        "subscription": base["subscription"],
-        "plan": plan,
-        // Remaining computation slices (pricing/billing lanes):
-        // blockedAreas, quotaState, trustedPostpaid, effectivePricing.
-        "blockedAreas": [],
-        "quotaState": Value::Null,
-        "trustedPostpaid": Value::Null,
-        "effectivePricing": Value::Null,
-    })
 }
 
 #[cfg(test)]

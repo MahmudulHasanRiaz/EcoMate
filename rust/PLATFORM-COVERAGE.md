@@ -29,6 +29,20 @@ internal 27 = **146 routes registered**.
   404, reserved 404, "host is required" 400), GET
   settings/organization-limit. Service-token timing-safe, empty
   token fail-closed.
+- Registry computation (wave 5 lane A, Node main 69d487c):
+  blockedAreas (blocking.ts resolve config/areas, R-4 sanitize
+  order-preserving, system never blocked), quotaState (metering
+  included, period, plan/settings posGraceOrders default 10,
+  postpaid grant), trustedPostpaid (registryBillingState: '*'
+  grant, round2, unpaid OPEN deposit invoices, published only
+  enabled or depositHeld>0), effectivePricing (version pricing
+  + price-column baseFee fallback, rate-tier latest wins,
+  overrides base_fee/per_order_rate/minimum_monthly), limits
+  merge (plan+overrides win, add-on raise-only x quantity,
+  absent=unlimited), domains config (env bootstrap + stored
+  PlatformSetting `domains` merge + normalise, derived hosts/
+  URLs, edge-IP public filter). Subscription slice exact Node
+  {status,trialEndsAt,currentPeriodEnd}.
 
 ## Registered honest 501 (never fake)
 Tenants lifecycle/provisioning/export/domains/public-host (25),
@@ -37,12 +51,13 @@ secret sections + public (31), operators writes/invites/sessions
 (11), internal rest (24).
 
 ## Remaining / unknowns (honest)
-1. Registry computation slices: blockedAreas (pricing blocking
-   config), quotaState (metering), trustedPostpaid + postpaid
-   billing state, effectivePricing, domains config payload —
-   currently []/null, MUST land before registry parity tick.
-   Limit merge (plan+overrides+add-on raise-only) not applied;
-   raw plan limits returned.
+1. Registry computation landed wave 5 lane A (above). Remaining
+   registry unknowns: no live-DB/golden diff yet (SQL compile/
+   unit only; TenantLimitOverride.value type, PostpaidGrant/
+   Invoice metadata shapes from Node reads); domain validate()
+   boot gate + primaryHealthy probe state not ported (normalise
+   only); feature:<key> pricing overrides parsed by Node but
+   never reach registry output, skipped here.
 2. Tenant detail includes invoices(20)/provisioningJobs(1)/
    externalStoreBindings not yet; summary status-count system
    tenant inclusion unverified vs Node tenantStatusCounts.

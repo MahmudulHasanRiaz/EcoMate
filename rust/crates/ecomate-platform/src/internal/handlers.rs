@@ -5,7 +5,7 @@ use axum::extract::{Query, State};
 use axum::http::HeaderMap;
 use ecomate_core::error::HttpError;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::dto::{HostKind, classify_host};
 use super::repo;
@@ -31,15 +31,15 @@ pub async fn registry(State(state): State<PlatformState>, headers: HeaderMap) ->
         .format(&time::format_description::well_known::Rfc3339)
         .unwrap_or_default();
     let wall = generated_at.trim_end_matches('Z').to_string();
-    let tenants = state
+    let now_ms = (now.unix_timestamp_nanos() / 1_000_000) as i64;
+    let (domains, tenants) = state
         .system_read("internal.read", |conn| {
-            Box::pin(async move { repo::registry_tenants(conn, &wall).await })
+            Box::pin(async move { repo::registry_payload(conn, &wall, now_ms).await })
         })
         .await?;
     Ok(Json(json!({
         "generatedAt": generated_at,
-        // Domain config sync: settings/domain-config lane remaining.
-        "domains": Value::Null,
+        "domains": domains,
         "tenants": tenants,
     })))
 }

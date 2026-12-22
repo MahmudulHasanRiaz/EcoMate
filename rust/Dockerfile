@@ -22,6 +22,8 @@ RUN cargo chef prepare --recipe-path recipe.json
 
 FROM chef AS builder
 COPY --from=planner /build/recipe.json recipe.json
+# Vendored bullmq-official patch target must exist for cook (wave 4).
+COPY vendor vendor
 # Dependency layer: cached until Cargo.toml/Cargo.lock change.
 RUN cargo chef cook --release --recipe-path recipe.json
 COPY . .

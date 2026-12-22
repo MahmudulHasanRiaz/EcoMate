@@ -16,6 +16,7 @@ pub mod media;
 pub mod orders;
 pub mod payments;
 pub mod pos;
+pub mod realtime;
 pub mod settings;
 pub mod settlement;
 pub mod stock;

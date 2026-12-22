@@ -1,13 +1,16 @@
 //! Internal module (Batch 5 lane A). Node internal: 27 routes.
-//! PORTED: GET tenants/registry (computation slices labelled),
+//! PORTED: GET tenants/registry (computation complete: blockedAreas/
+//! quotaState/trustedPostpaid/effectivePricing/limits/domains),
 //! GET tenants/resolve-host, GET settings/organization-limit.
 //! REGISTERED 501: impersonations, inbox-bindings, payment-methods,
 //! settings secret proxies, auth-mail/saas-smtp/saas-sms/tenant-sms,
 //! sms/email balance+topups, tenant invoices/proofs/entitlements/
 //! media-retention.
 
+mod domains;
 mod dto;
 mod handlers;
+mod registry;
 mod repo;
 
 use axum::Router;

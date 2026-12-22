@@ -34,24 +34,39 @@ pub fn router(state: PlatformState) -> Router {
             "/api/settings/organization-limit",
             patch(handlers::not_ported),
         )
-        .route("/api/settings/saas-smtp", patch(handlers::not_ported))
-        .route("/api/settings/sms-gateway", patch(handlers::not_ported))
+        .route(
+            "/api/settings/saas-smtp",
+            get(handlers::not_ported).patch(handlers::not_ported),
+        )
+        .route(
+            "/api/settings/sms-gateway",
+            get(handlers::not_ported).patch(handlers::not_ported),
+        )
         .route(
             "/api/settings/sms-gateway/balance",
             get(handlers::not_ported),
         )
         .route("/api/settings/sms-gateway/test", post(handlers::not_ported))
-        .route("/api/settings/oauth", patch(handlers::not_ported))
-        .route("/api/settings/shopify-oauth", patch(handlers::not_ported))
+        .route(
+            "/api/settings/oauth",
+            get(handlers::not_ported).patch(handlers::not_ported),
+        )
+        .route(
+            "/api/settings/shopify-oauth",
+            get(handlers::not_ported).patch(handlers::not_ported),
+        )
         .route(
             "/api/settings/inbox-channel-apps",
-            patch(handlers::not_ported),
+            get(handlers::not_ported).patch(handlers::not_ported),
         )
         .route(
             "/api/settings/marketing-attribution-apps",
-            patch(handlers::not_ported),
+            get(handlers::not_ported).patch(handlers::not_ported),
         )
-        .route("/api/settings/saas-sms", patch(handlers::not_ported))
+        .route(
+            "/api/settings/saas-sms",
+            get(handlers::not_ported).patch(handlers::not_ported),
+        )
         .route("/api/settings/ad-tracking", get(handlers::not_ported))
         .route(
             "/api/settings/ad-tracking/{platform}",

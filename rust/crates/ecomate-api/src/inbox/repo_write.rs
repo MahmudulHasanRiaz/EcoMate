@@ -175,6 +175,8 @@ pub async fn insert_message(
              "firstResponseAt" = CASE
                WHEN $4 = 'OUTBOUND' AND "firstResponseAt" IS NULL THEN {NOW}
                ELSE "firstResponseAt" END,
+             "unreadCount" = CASE WHEN $4 = 'INBOUND'
+               THEN "unreadCount" + 1 ELSE "unreadCount" END,
              "updatedAt" = {NOW}
            WHERE tenant_id = $1 AND id = $2"#
     );
@@ -403,4 +405,25 @@ pub async fn audit(
         .await
         .map_err(db_err)?;
     Ok(())
+}
+
+/// Visitor read leg (Node `customerReadThroughAt` stamp); returns
+/// updated row count (0 = conversation not in tenant).
+pub async fn mark_customer_read(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    id: &str,
+) -> RepoResult<u64> {
+    let sql = format!(
+        r#"UPDATE "InboxConversation" SET
+             "customerReadThroughAt" = {NOW}, "updatedAt" = {NOW}
+           WHERE tenant_id = $1 AND id = $2"#
+    );
+    let res = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant_id)
+        .bind(id)
+        .execute(conn)
+        .await
+        .map_err(db_err)?;
+    Ok(res.rows_affected())
 }

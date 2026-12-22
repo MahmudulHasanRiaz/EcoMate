@@ -14,6 +14,7 @@ mod repo;
 mod repo_config;
 mod repo_list;
 mod repo_write;
+mod service;
 
 use std::sync::Arc;
 
@@ -22,6 +23,7 @@ use axum::routing::{delete, get, patch, post};
 
 pub use dto::InboxActor;
 pub use handlers::{EnqueueFn, InboxState, PublishFn};
+pub use service::{InboxService, ResumePage, SocketSend};
 
 /// Admin inbox routes (39). Webhooks/OAuth/public-website/internal
 /// routes belong to the channels lane (43 more of 82).

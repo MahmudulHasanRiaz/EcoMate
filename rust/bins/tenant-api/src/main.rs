@@ -5,10 +5,9 @@
 //! socketioxide gateway at `/api/socket.io`, health/live/ready,
 //! correlation id, graceful shutdown (PLAN §2/§7/§9).
 //!
-//! Known assembly gaps (named, not silent): inbox enqueue seam
-//! (worker lane), realtime ticket verification (spike placeholder
-//! in ecomate-realtime). Per-route RouteMeta table +
-//! subscription/limit guards landed wave 4 lane A.
+//! Wave 5 lane B: inbox DB seams + BullMQ enqueue producer +
+//! tenant ticket mint wired. Known gaps: settings/media routers
+//! not merged yet; no live DB/Redis proof in this assembly.
 
 mod http_middleware;
 mod registry;
@@ -29,15 +28,19 @@ use ecomate_api::guard::{
     CentralAuthClient, CentralAuthConfig, GuardState, PgProfileStore, SubscriptionState,
     subscription_guard,
 };
-use ecomate_api::inbox::{self, InboxState, PublishFn};
+use ecomate_api::inbox::{self, InboxService, InboxState, PublishFn, SocketSend};
 use ecomate_api::orders::{self, OrdersState};
 use ecomate_api::tenant_middleware::{TenantMiddlewareState, TenantRegistry, tenant_middleware};
-use ecomate_api::{courier, hr, payments, pos, settlement, stock, stores, warehouses};
+use ecomate_api::{courier, hr, payments, pos, realtime, settlement, stock, stores, warehouses};
 use ecomate_cache::Cache;
 use ecomate_core::config::{Service, env_string};
 use ecomate_core::observability::init_tracing;
 use ecomate_db::{DbKind, DbPool, PoolConfig};
 use ecomate_domain::tenancy::TenantDomainConfig;
+use ecomate_realtime::{
+    InboxSeams, MarkReadInput, RealtimeConfig, ResumeInput, ResumeOutput, SendInput,
+};
+use ecomate_worker::producer::JobProducer;
 use serde_json::{Value, json};
 
 /// Readiness dependencies.
@@ -217,7 +220,81 @@ async fn main() -> anyhow::Result<()> {
         store: Arc::new(PgProfileStore::new((*db).clone())),
     };
 
-    let (socket_layer, io) = ecomate_realtime::socket_layer();
+    // BullMQ producer (vendored client, Node wire): inbox-send
+    // enqueue seam shared by HTTP postMessage + socket send.
+    let producer = JobProducer::from_env();
+    let enqueue_send: ecomate_api::inbox::EnqueueFn = {
+        let producer = producer.clone();
+        Arc::new(move |tenant_id: String, message_id: String| {
+            producer.spawn_inbox_send(tenant_id, message_id);
+        })
+    };
+
+    // Inbox DB seams for the realtime gateway (assert/staff-name/
+    // send/mark-read/resume) over the same repo as HTTP handlers.
+    let inbox_service = InboxService::new(Arc::clone(&db), Some(Arc::clone(&enqueue_send)));
+    let seams = {
+        let svc = inbox_service.clone();
+        let assert_svc = svc.clone();
+        let name_svc = svc.clone();
+        let send_svc = svc.clone();
+        let read_svc = svc.clone();
+        let resume_svc = svc;
+        InboxSeams {
+            assert_conversation: Some(Arc::new(move |(tenant, conv): (String, String)| {
+                let svc = assert_svc.clone();
+                Box::pin(async move { svc.assert_conversation(&tenant, &conv).await })
+            })),
+            staff_name: Some(Arc::new(move |(tenant, user): (String, String)| {
+                let svc = name_svc.clone();
+                Box::pin(async move { svc.staff_name(&tenant, &user).await })
+            })),
+            send: Some(Arc::new(move |input: SendInput| {
+                let svc = send_svc.clone();
+                Box::pin(async move {
+                    svc.send_socket(SocketSend {
+                        tenant_id: input.tenant_id,
+                        actor: input.actor,
+                        user_id: input.user_id,
+                        conversation_id: input.conversation_id,
+                        body: input.body,
+                        direction: input.direction,
+                        client_message_id: input.client_message_id,
+                        reply_to_message_id: input.reply_to_message_id,
+                        attachment: input.attachment,
+                        catalog_product_ids: input.catalog_product_ids,
+                    })
+                    .await
+                })
+            })),
+            mark_read: Some(Arc::new(move |input: MarkReadInput| {
+                let svc = read_svc.clone();
+                Box::pin(async move {
+                    svc.mark_read(&input.tenant_id, &input.actor, &input.conversation_id)
+                        .await
+                })
+            })),
+            resume: Some(Arc::new(move |input: ResumeInput| {
+                let svc = resume_svc.clone();
+                Box::pin(async move {
+                    svc.resume(
+                        &input.tenant_id,
+                        input.conversation_id.as_deref(),
+                        input.cursor.as_deref(),
+                        input.public_only,
+                        input.limit,
+                    )
+                    .await
+                    .map(|page| ResumeOutput {
+                        messages: page.messages,
+                        next_cursor: page.next_cursor,
+                    })
+                })
+            })),
+        }
+    };
+    let (socket_layer, io) = ecomate_realtime::socket_layer_with(RealtimeConfig::from_env(), seams);
+    inbox_service.set_publish(inbox_publish(io.clone()));
 
     let modules = Router::new()
         .merge(catalog::router(CatalogState {
@@ -229,9 +306,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(inbox::router(Arc::new(InboxState {
             db: Arc::clone(&db),
             publish: Some(inbox_publish(io.clone())),
-            // Worker-lane seam: absent = QUEUED rows wait for the
-            // stuck-send sweep, never fake-sent.
-            enqueue_send: None,
+            enqueue_send: Some(enqueue_send),
             provider_available: false,
         })))
         .merge(accounting::router(AccountingState {
@@ -247,7 +322,8 @@ async fn main() -> anyhow::Result<()> {
         .merge(courier::routes())
         .merge(stores::routes())
         .merge(hr::routes())
-        .merge(pos::routes());
+        .merge(pos::routes())
+        .merge(realtime::router());
 
     let subscription_state = SubscriptionState::new(
         Arc::clone(&db),

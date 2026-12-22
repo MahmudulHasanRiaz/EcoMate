@@ -394,3 +394,36 @@ pub async fn list_entities(
         .await
         .map_err(db_err)
 }
+
+/// Resume replay (Node `messagesAfter`): messages strictly after
+/// the cursor (message id boundary by (createdAt,id)), oldest
+/// first. `public_only` excludes internal notes (visitor leg).
+/// No cursor = from the start of the conversation.
+pub async fn messages_after(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    conversation_id: &str,
+    cursor: Option<&str>,
+    public_only: bool,
+    limit: i64,
+) -> RepoResult<Vec<Value>> {
+    let sql = format!(
+        r#"SELECT {} FROM "InboxMessage" m
+           WHERE m.tenant_id = $1 AND m."conversationId" = $2
+             AND (NOT $5 OR m.direction <> 'INTERNAL_NOTE')
+             AND ($3::text IS NULL OR (m."createdAt", m.id) >
+               (SELECT "createdAt", id FROM "InboxMessage"
+                WHERE tenant_id = $1 AND id = $3))
+           ORDER BY m."createdAt" ASC, m.id ASC LIMIT $4"#,
+        message_json()
+    );
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant_id)
+        .bind(conversation_id)
+        .bind(cursor)
+        .bind(limit)
+        .bind(public_only)
+        .fetch_all(conn)
+        .await
+        .map_err(db_err)
+}

@@ -8,5 +8,6 @@
 /// Crate name, for boot log / metrics labels.
 pub const CRATE_NAME: &str = "ecomate-worker";
 
+pub mod producer;
 pub mod queues;
 pub mod runtime;

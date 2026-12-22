@@ -38,6 +38,14 @@ pub fn require_roles(
     }
 }
 
+/// Roles allowed to WRITE operator data (Node WRITE_ROLES /
+/// EXPORT_ROLES / add-on & pricing writes: SUPERADMIN + BILLING).
+pub const WRITE_ROLES: [&str; 2] = ["SUPERADMIN", "BILLING"];
+
+/// SUPERADMIN-only writes (commercial-config, rate-cards, basket,
+/// domains config — Node controllers, wave 5 lane C evidence).
+pub const SUPERADMIN_ONLY: [&str; 1] = ["SUPERADMIN"];
+
 /// Require READ_ROLES.
 pub fn require_read(ctx: &Option<Extension<OperatorContext>>) -> Result<OperatorContext, ApiError> {
     require_roles(ctx, &READ_ROLES)
