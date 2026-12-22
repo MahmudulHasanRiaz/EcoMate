@@ -21,7 +21,7 @@ pub fn verify_scrypt_password(stored: &str, password: &str) -> Result<bool, Form
     if salt.is_empty() || key_hex.is_empty() {
         return Err(FormatError::InvalidPasswordHash);
     }
-    let derived = derive(password, salt)?;
+    let derived = derive_key(password, salt)?;
     let derived_hex = hex_encode(&derived);
     if derived_hex.len() != key_hex.len() {
         return Ok(false);
@@ -30,7 +30,7 @@ pub fn verify_scrypt_password(stored: &str, password: &str) -> Result<bool, Form
 }
 
 /// Derive the 64-byte scrypt key exactly as BA does.
-fn derive(password: &str, salt_hex_string: &str) -> Result<[u8; 64], FormatError> {
+pub(crate) fn derive_key(password: &str, salt_hex_string: &str) -> Result<[u8; 64], FormatError> {
     let normalized: String = password.nfkc().collect();
     // log_n = 14 => N = 16384; r = 16, p = 1, len = 64.
     let params = scrypt::Params::new(14, 16, 1).map_err(|_| FormatError::Scrypt)?;

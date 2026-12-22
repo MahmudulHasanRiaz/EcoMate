@@ -6,8 +6,9 @@
 //! correlation id, graceful shutdown (PLAN §2/§7/§9).
 //!
 //! Wave 5 lane B: inbox DB seams + BullMQ enqueue producer +
-//! tenant ticket mint wired. Known gaps: settings/media routers
-//! not merged yet; no live DB/Redis proof in this assembly.
+//! tenant ticket mint wired. Wave 6 sweep: every tenant module
+//! router merged (1,185/1,185 routes registered); sweep handlers
+//! honest 501 until SQL legs land. No live DB/Redis proof yet.
 
 mod http_middleware;
 mod registry;
@@ -31,6 +32,17 @@ use ecomate_api::guard::{
 use ecomate_api::inbox::{self, InboxService, InboxState, PublishFn, SocketSend};
 use ecomate_api::orders::{self, OrdersState};
 use ecomate_api::tenant_middleware::{TenantMiddlewareState, TenantRegistry, tenant_middleware};
+use ecomate_api::{
+    access_presets, activity_logs, app_root, attendance_devices, billing, blocked_entries,
+    business_analytics, cache_purge, campaigns, channel_entities, cod_mismatch, courier_extra,
+    delivery_areas, departments, designations, dispatch, entitlements, exchange,
+    expense_categories, hr_extra, hr_ledgers, hr_schedule, import, inbox_extra, job_applications,
+    job_postings, marketing, media, notifications, observability, order_sms, orders_extra, packing,
+    permissions, pos_analytics, provisioning, rate_limit, referrals, refunds, returns, reviews,
+    rtn, sales_channel, scanner, search, security, security_dashboard, settings, shipment,
+    shipping, store_locations, tasks, tenancy, tenant_auth, tenant_backup, tenant_domains,
+    tenant_migration, tenant_subscription, tracking, users,
+};
 use ecomate_api::{courier, hr, payments, pos, realtime, settlement, stock, stores, warehouses};
 use ecomate_cache::Cache;
 use ecomate_core::config::{Service, env_string};
@@ -323,6 +335,66 @@ async fn main() -> anyhow::Result<()> {
         .merge(stores::routes())
         .merge(hr::routes())
         .merge(pos::routes())
+        .merge(access_presets::routes())
+        .merge(activity_logs::routes())
+        .merge(app_root::routes())
+        .merge(attendance_devices::routes())
+        .merge(billing::routes())
+        .merge(blocked_entries::routes())
+        .merge(business_analytics::routes())
+        .merge(cache_purge::routes())
+        .merge(campaigns::routes())
+        .merge(channel_entities::routes())
+        .merge(cod_mismatch::routes())
+        .merge(courier_extra::routes())
+        .merge(delivery_areas::routes())
+        .merge(departments::routes())
+        .merge(designations::routes())
+        .merge(dispatch::routes())
+        .merge(entitlements::routes())
+        .merge(exchange::routes())
+        .merge(expense_categories::routes())
+        .merge(hr_extra::routes())
+        .merge(hr_ledgers::routes())
+        .merge(hr_schedule::routes())
+        .merge(import::routes())
+        .merge(inbox_extra::routes())
+        .merge(job_applications::routes())
+        .merge(job_postings::routes())
+        .merge(marketing::routes())
+        .merge(notifications::routes())
+        .merge(observability::routes())
+        .merge(order_sms::routes())
+        .merge(orders_extra::routes())
+        .merge(packing::routes())
+        .merge(permissions::routes())
+        .merge(pos_analytics::routes())
+        .merge(provisioning::routes())
+        .merge(rate_limit::routes())
+        .merge(referrals::routes())
+        .merge(refunds::routes())
+        .merge(returns::routes())
+        .merge(reviews::routes())
+        .merge(rtn::routes())
+        .merge(sales_channel::routes())
+        .merge(scanner::routes())
+        .merge(search::routes())
+        .merge(security::routes())
+        .merge(security_dashboard::routes())
+        .merge(shipment::routes())
+        .merge(shipping::routes())
+        .merge(store_locations::routes())
+        .merge(tasks::routes())
+        .merge(tenancy::routes())
+        .merge(tenant_auth::routes())
+        .merge(tenant_backup::routes())
+        .merge(tenant_domains::routes())
+        .merge(tenant_migration::routes())
+        .merge(tenant_subscription::routes())
+        .merge(tracking::routes())
+        .merge(users::routes())
+        .merge(media::routes())
+        .merge(settings::routes())
         .merge(realtime::router());
 
     let subscription_state = SubscriptionState::new(

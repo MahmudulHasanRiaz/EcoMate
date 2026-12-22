@@ -1,0 +1,164 @@
+# EcoMate Rust PARALLEL staging stack (PLAN §11 shadow, §14 cutover step 1).
+#
+# Purpose: run Rust binaries BESIDE Node staging (Node intact, zero user
+# impact) for golden shadow diff + load comparison. This is NOT a deploy
+# file for production and must never be pointed at production DB/Redis.
+#
+# Safety invariants (do not weaken):
+# - Distinct host ports (14xxx) + distinct hostnames; Node staging keeps
+#   its ports/hosts. Nothing here joins Node's public routes.
+# - Same staging DB/Redis as Node staging, READ-MOSTLY: tenant/saas use
+#   a read-only DB role for shadow reads (see RUNBOOK §2); writes only
+#   against the synthetic parity-seed tenant with --include-writes.
+# - Worker claims NOTHING by default (no WORKER_RUST_* opt-in): BullMQ
+#   queues stay Node-owned until the worker cutover step. Enabling a
+#   claim is a deliberate, one-queue-at-a-time staging decision.
+# - auth-shadow is profile-gated OFF by default: auth cuts over last,
+#   separate night (Boss decision). Shadow = boot + health + format
+#   proof only, never session traffic.
+# - Secrets only via env_file on the staging host (Portainer env/secrets
+#   in the real stack); never commit a filled env file.
+#
+# Images: build-once ghcr digests from rust-ci (same digest staging ->
+# production later). Pin by digest before first real run; the :rust-<sha>
+# tag form below is a placeholder for that pin, never ship unpinned.
+#   docker build --build-arg BIN=tenant-api -t ... rust/   (landing/rust/Dockerfile)
+
+name: ecomate-rust-staging
+
+x-rust-common: &rust-common
+  restart: "no"            # shadow stack: a crash must stay visible, not flap
+  read_only: true
+  tmpfs:
+    - /tmp:size=64m
+  security_opt:
+    - no-new-privileges:true
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+  labels:
+    ecomate.stack: rust-staging-shadow
+    ecomate.cutover: pre-parity
+
+services:
+  rust-tenant-api:
+    <<: *rust-common
+    image: ghcr.io/mahmudulhasanriaz/ecomate-tenant-api:rust-REPLACE_WITH_CI_SHA
+    container_name: ecomate-rust-tenant-api
+    env_file:
+      - ./env/rust-tenant-api.env   # staging-only, not in git (see env/*.example)
+    environment:
+      # Node env-name parity (PLAN §9). PORT is the in-container port;
+      # host mapping below keeps it off Node's port.
+      PORT: "4000"
+      NODE_ENV: staging
+      # Registry poller reads Node/Rust saas internal endpoint; point at
+      # the Rust saas shadow once it is up, Node staging before that.
+      PLATFORM_API_URL: ${RUST_PLATFORM_API_URL:-http://rust-saas-api:4100}
+      TENANT_REGISTRY_REFRESH_MS: "60000"
+      # DEFAULT_TENANT_ID/SLUG intentionally ABSENT: shadow must resolve
+      # real hosts (parity-seed host), never a fallback tenant.
+    ports:
+      - "127.0.0.1:14000:4000"     # loopback only; expose via staging Caddy host rust-tenant.<staging-domain> when Boss approves
+    networks:
+      - staging
+    deploy:
+      resources:
+        limits:
+          memory: 512M             # RAM gate measurement ceiling, tune from baseline
+          cpus: "1.0"
+    healthcheck:
+      test: ["CMD", "/app", "--healthcheck"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+
+  rust-saas-api:
+    <<: *rust-common
+    image: ghcr.io/mahmudulhasanriaz/ecomate-saas-api:rust-REPLACE_WITH_CI_SHA
+    container_name: ecomate-rust-saas-api
+    env_file:
+      - ./env/rust-saas-api.env
+    environment:
+      PLATFORM_PORT: "4100"
+      NODE_ENV: staging
+    ports:
+      - "127.0.0.1:14100:4100"
+    networks:
+      - staging
+    deploy:
+      resources:
+        limits:
+          memory: 384M
+          cpus: "1.0"
+    healthcheck:
+      test: ["CMD", "/app", "--healthcheck"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+
+  rust-worker:
+    <<: *rust-common
+    image: ghcr.io/mahmudulhasanriaz/ecomate-worker:rust-REPLACE_WITH_CI_SHA
+    container_name: ecomate-rust-worker
+    env_file:
+      - ./env/rust-worker.env
+    environment:
+      NODE_ENV: staging
+      WORKER_MODE: ${WORKER_MODE:-all}
+      # NO WORKER_RUST_EMAIL / queue-claim opt-ins here by default.
+      # Health must report consuming:false, claimedQueues:[] until a
+      # deliberate per-queue staging claim (RUNBOOK §5).
+    ports:
+      - "127.0.0.1:14001:4000"     # worker health surface only
+    networks:
+      - staging
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: "1.0"
+    healthcheck:
+      test: ["CMD", "/app", "--healthcheck"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+    stop_grace_period: 30s         # drain policy is 25s (WORKER-QUEUES.md)
+
+  # Auth shadow: OFF unless explicitly started with the profile.
+  # Boot + /health + bidirectional format proof only. No session
+  # traffic, no cookie issuance to real clients, ever, in shadow.
+  rust-auth-shadow:
+    <<: *rust-common
+    profiles: ["auth-shadow"]
+    image: ghcr.io/mahmudulhasanriaz/ecomate-auth:rust-REPLACE_WITH_CI_SHA
+    container_name: ecomate-rust-auth-shadow
+    env_file:
+      - ./env/rust-auth-shadow.env
+    environment:
+      AUTH_PORT: "4200"
+      NODE_ENV: staging
+    ports:
+      - "127.0.0.1:14200:4200"
+    networks:
+      - staging
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: "0.5"
+    healthcheck:
+      test: ["CMD", "/app", "--healthcheck"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+
+networks:
+  staging:
+    # Join the EXISTING Node staging network so DB/Redis/service DNS
+    # names resolve identically (env parity). Name must match the real
+    # staging stack network on the host — verify in Portainer first.
+    external: true
+    name: ${STAGING_NETWORK:-ecomate-staging_default}

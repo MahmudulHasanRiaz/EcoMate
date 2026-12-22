@@ -1,0 +1,123 @@
+//! Auth service config: env names/defaults identical to Node
+//! `apps/auth-service/src/config.ts` (AUTH-DESIGN §8). Fail-closed on
+//! missing required secrets.
+
+use std::collections::HashMap;
+
+/// Runtime config for the auth service.
+#[derive(Clone)]
+pub struct AuthConfig {
+    /// `BETTER_AUTH_SECRET` — cookie signing + symmetric key.
+    pub secret: String,
+    /// Versioned secrets from `BETTER_AUTH_SECRETS` (`2:…,1:…`), if set.
+    pub secret_versions: Vec<(u32, String)>,
+    /// `INTERNAL_SERVICE_SECRET` — internal route token.
+    pub internal_secret: String,
+    /// Account lockout threshold (`AUTH_LOCKOUT_MAX_ATTEMPTS`, 4).
+    pub lockout_max_attempts: u32,
+    /// Account lockout minutes (`AUTH_LOCKOUT_MINUTES`, 15).
+    pub lockout_minutes: i64,
+    /// IP sign-in failures per window (`AUTH_IP_SIGNIN_MAX`, 10).
+    pub ip_signin_max: u32,
+    /// IP sign-in window seconds (`AUTH_IP_SIGNIN_WINDOW_SECONDS`, 60).
+    pub ip_signin_window_secs: i64,
+    /// IP sign-in block seconds (`AUTH_IP_SIGNIN_BLOCK_SECONDS`, 900).
+    pub ip_signin_block_secs: i64,
+    /// IP MFA attempts per window (`AUTH_IP_MFA_MAX`, 10).
+    pub ip_mfa_max: u32,
+    /// IP MFA window seconds (`AUTH_IP_MFA_WINDOW_SECONDS`, 600).
+    pub ip_mfa_window_secs: i64,
+    /// Organization limit fallback (`AUTH_ORG_LIMIT`, 5).
+    pub org_limit: i64,
+    /// Membership limit (`AUTH_MEMBERSHIP_LIMIT`, 100).
+    pub membership_limit: i64,
+    /// Public base URL for reset/verification links (`AUTH_PUBLIC_URL`).
+    pub public_url: String,
+}
+
+impl std::fmt::Debug for AuthConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthConfig")
+            .field("secret", &"[redacted]")
+            .field("internal_secret", &"[redacted]")
+            .finish_non_exhaustive()
+    }
+}
+
+fn get<'a>(env: &'a HashMap<String, String>, name: &str) -> Option<&'a str> {
+    env.get(name).map(String::as_str).filter(|v| !v.is_empty())
+}
+
+fn num(env: &HashMap<String, String>, name: &str, default: i64) -> i64 {
+    get(env, name)
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(default)
+}
+
+impl AuthConfig {
+    /// Build from an env map; missing required secret = error.
+    pub fn from_env_map(env: &HashMap<String, String>) -> Result<Self, String> {
+        let secret = get(env, "BETTER_AUTH_SECRET")
+            .ok_or("BETTER_AUTH_SECRET is required")?
+            .to_string();
+        let internal_secret = get(env, "INTERNAL_SERVICE_SECRET")
+            .ok_or("INTERNAL_SERVICE_SECRET is required")?
+            .to_string();
+        let mut secret_versions = Vec::new();
+        if let Some(raw) = get(env, "BETTER_AUTH_SECRETS") {
+            for part in raw.split(',') {
+                if let Some((v, s)) = part.trim().split_once(':')
+                    && let Ok(version) = v.trim().parse::<u32>()
+                    && !s.is_empty()
+                {
+                    secret_versions.push((version, s.to_string()));
+                }
+            }
+        }
+        Ok(Self {
+            secret,
+            secret_versions,
+            internal_secret,
+            lockout_max_attempts: num(env, "AUTH_LOCKOUT_MAX_ATTEMPTS", 4) as u32,
+            lockout_minutes: num(env, "AUTH_LOCKOUT_MINUTES", 15),
+            ip_signin_max: num(env, "AUTH_IP_SIGNIN_MAX", 10) as u32,
+            ip_signin_window_secs: num(env, "AUTH_IP_SIGNIN_WINDOW_SECONDS", 60),
+            ip_signin_block_secs: num(env, "AUTH_IP_SIGNIN_BLOCK_SECONDS", 900),
+            ip_mfa_max: num(env, "AUTH_IP_MFA_MAX", 10) as u32,
+            ip_mfa_window_secs: num(env, "AUTH_IP_MFA_WINDOW_SECONDS", 600),
+            org_limit: num(env, "AUTH_ORG_LIMIT", 5),
+            membership_limit: num(env, "AUTH_MEMBERSHIP_LIMIT", 100),
+            public_url: get(env, "AUTH_PUBLIC_URL")
+                .unwrap_or("https://auth.em.commercians.com")
+                .trim_end_matches('/')
+                .to_string(),
+        })
+    }
+
+    /// Build from process env.
+    pub fn from_env() -> Result<Self, String> {
+        Self::from_env_map(&std::env::vars().collect())
+    }
+
+    /// Versioned keys as `(&str)` pairs for format decryption.
+    pub fn secret_key_refs(&self) -> Vec<(u32, &str)> {
+        self.secret_versions
+            .iter()
+            .map(|(v, s)| (*v, s.as_str()))
+            .collect()
+    }
+}
+
+/// Session lifetime 7d, sliding refresh 1d, freshAge 1d (auth-options).
+pub const SESSION_EXPIRES_SECS: i64 = 60 * 60 * 24 * 7;
+/// Sliding-refresh threshold.
+pub const SESSION_UPDATE_AGE_SECS: i64 = 60 * 60 * 24;
+/// cookieCache maxAge.
+pub const COOKIE_CACHE_MAX_AGE_SECS: i64 = 300;
+/// Reset token TTL.
+pub const RESET_TOKEN_TTL_SECS: i64 = 900;
+/// Email/phone OTP TTL.
+pub const OTP_TTL_SECS: i64 = 900;
+/// OTP allowed attempts (EcoMate config).
+pub const OTP_ALLOWED_ATTEMPTS: u32 = 5;

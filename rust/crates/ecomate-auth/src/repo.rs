@@ -1,0 +1,428 @@
+//! SQLx repo over `ecomate_auth` — same tables, no DDL (AUTH-DESIGN §2).
+//! All values parameter-bound; identifiers quoted camelCase.
+
+use sqlx::PgPool;
+use time::OffsetDateTime;
+
+use crate::model::{MemberRow, OrgRow, SessionRow, UserRow};
+
+const USER_COLS: &str = "id, name, email, \"emailVerified\", image, \"createdAt\", \"updatedAt\", \
+    \"twoFactorEnabled\", \"phoneNumber\", \"phoneNumberVerified\", \"platformRole\", role, \
+    banned, \"banReason\", \"banExpires\"";
+const SESSION_COLS: &str = "id, \"expiresAt\", token, \"createdAt\", \"updatedAt\", \"ipAddress\", \
+    \"userAgent\", \"userId\", \"activeOrganizationId\", \"impersonatedBy\"";
+
+/// Find user by email, case-insensitive (BA lowercases on write;
+/// mixed-case login corpus item AUTH-DESIGN §12).
+pub async fn user_by_email(pool: &PgPool, email: &str) -> sqlx::Result<Option<UserRow>> {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {USER_COLS} FROM \"user\" WHERE lower(email) = lower($1) LIMIT 1"
+    )))
+    .bind(email)
+    .fetch_optional(pool)
+    .await
+}
+
+/// Find user by id.
+pub async fn user_by_id(pool: &PgPool, id: &str) -> sqlx::Result<Option<UserRow>> {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {USER_COLS} FROM \"user\" WHERE id = $1"
+    )))
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+}
+
+/// Find user by exact phone number.
+pub async fn user_by_phone(pool: &PgPool, phone: &str) -> sqlx::Result<Option<UserRow>> {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {USER_COLS} FROM \"user\" WHERE \"phoneNumber\" = $1 LIMIT 1"
+    )))
+    .bind(phone)
+    .fetch_optional(pool)
+    .await
+}
+
+/// Credential password hash for a user (`account` providerId credential).
+pub async fn credential_hash(pool: &PgPool, user_id: &str) -> sqlx::Result<Option<String>> {
+    let row: Option<(Option<String>,)> = sqlx::query_as(
+        "SELECT password FROM account WHERE \"userId\" = $1 AND \"providerId\" = 'credential' \
+         ORDER BY \"createdAt\" ASC LIMIT 1",
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.and_then(|(p,)| p))
+}
+
+/// Whether any account row exists for the user (H4 guard).
+pub async fn has_any_account(pool: &PgPool, user_id: &str) -> sqlx::Result<bool> {
+    let row: (bool,) = sqlx::query_as("SELECT EXISTS(SELECT 1 FROM account WHERE \"userId\" = $1)")
+        .bind(user_id)
+        .fetch_one(pool)
+        .await?;
+    Ok(row.0)
+}
+
+/// Update credential password hash (reset flow); inserts if missing.
+pub async fn set_credential_password(
+    pool: &PgPool,
+    user_id: &str,
+    hash: &str,
+    now: OffsetDateTime,
+) -> sqlx::Result<()> {
+    let updated = sqlx::query(
+        "UPDATE account SET password = $1, \"updatedAt\" = $2 \
+         WHERE \"userId\" = $3 AND \"providerId\" = 'credential'",
+    )
+    .bind(hash)
+    .bind(now)
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+    if updated.rows_affected() == 0 {
+        sqlx::query(
+            "INSERT INTO account (id, \"accountId\", \"providerId\", \"userId\", password, \
+             \"createdAt\", \"updatedAt\") VALUES ($1, $2, 'credential', $2, $3, $4, $4)",
+        )
+        .bind(crate::formats::generate_id(32))
+        .bind(user_id)
+        .bind(hash)
+        .bind(now)
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Insert a session row.
+pub async fn insert_session(pool: &PgPool, s: &SessionRow) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO session (id, \"expiresAt\", token, \"createdAt\", \"updatedAt\", \
+         \"ipAddress\", \"userAgent\", \"userId\", \"activeOrganizationId\", \"impersonatedBy\") \
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+    )
+    .bind(&s.id)
+    .bind(s.expires_at)
+    .bind(&s.token)
+    .bind(s.created_at)
+    .bind(s.updated_at)
+    .bind(&s.ip_address)
+    .bind(&s.user_agent)
+    .bind(&s.user_id)
+    .bind(&s.active_organization_id)
+    .bind(&s.impersonated_by)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Session by token.
+pub async fn session_by_token(pool: &PgPool, token: &str) -> sqlx::Result<Option<SessionRow>> {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {SESSION_COLS} FROM session WHERE token = $1"
+    )))
+    .bind(token)
+    .fetch_optional(pool)
+    .await
+}
+
+/// Sliding refresh: extend expiry + updatedAt.
+pub async fn refresh_session(
+    pool: &PgPool,
+    id: &str,
+    expires_at: OffsetDateTime,
+    now: OffsetDateTime,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE session SET \"expiresAt\" = $1, \"updatedAt\" = $2 WHERE id = $3")
+        .bind(expires_at)
+        .bind(now)
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Delete session by token; returns rows removed.
+pub async fn delete_session_by_token(pool: &PgPool, token: &str) -> sqlx::Result<u64> {
+    let r = sqlx::query("DELETE FROM session WHERE token = $1")
+        .bind(token)
+        .execute(pool)
+        .await?;
+    Ok(r.rows_affected())
+}
+
+/// Delete all sessions of a user (reset / revoke-sessions).
+pub async fn delete_user_sessions(pool: &PgPool, user_id: &str) -> sqlx::Result<u64> {
+    let r = sqlx::query("DELETE FROM session WHERE \"userId\" = $1")
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+    Ok(r.rows_affected())
+}
+
+/// Delete other sessions of a user.
+pub async fn delete_other_sessions(
+    pool: &PgPool,
+    user_id: &str,
+    keep_token: &str,
+) -> sqlx::Result<u64> {
+    let r = sqlx::query("DELETE FROM session WHERE \"userId\" = $1 AND token <> $2")
+        .bind(user_id)
+        .bind(keep_token)
+        .execute(pool)
+        .await?;
+    Ok(r.rows_affected())
+}
+
+/// List a user's sessions, newest first.
+pub async fn list_sessions(pool: &PgPool, user_id: &str) -> sqlx::Result<Vec<SessionRow>> {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {SESSION_COLS} FROM session WHERE \"userId\" = $1 ORDER BY \"createdAt\" DESC"
+    )))
+    .bind(user_id)
+    .fetch_all(pool)
+    .await
+}
+
+/// Set active organization on a session.
+pub async fn set_active_org(
+    pool: &PgPool,
+    token: &str,
+    org_id: Option<&str>,
+    now: OffsetDateTime,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE session SET \"activeOrganizationId\" = $1, \"updatedAt\" = $2 WHERE token = $3",
+    )
+    .bind(org_id)
+    .bind(now)
+    .bind(token)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Verification row.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct VerificationRow {
+    /// id
+    pub id: String,
+    /// identifier
+    pub identifier: String,
+    /// value
+    pub value: String,
+    /// expiresAt
+    #[sqlx(rename = "expiresAt")]
+    pub expires_at: OffsetDateTime,
+}
+
+/// Latest verification row for an identifier.
+pub async fn verification_by_identifier(
+    pool: &PgPool,
+    identifier: &str,
+) -> sqlx::Result<Option<VerificationRow>> {
+    sqlx::query_as(
+        "SELECT id, identifier, value, \"expiresAt\" FROM verification \
+         WHERE identifier = $1 ORDER BY \"createdAt\" DESC LIMIT 1",
+    )
+    .bind(identifier)
+    .fetch_optional(pool)
+    .await
+}
+
+/// Replace verification rows for an identifier (rotate-on-resend).
+pub async fn replace_verification(
+    pool: &PgPool,
+    identifier: &str,
+    value: &str,
+    expires_at: OffsetDateTime,
+    now: OffsetDateTime,
+) -> sqlx::Result<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("DELETE FROM verification WHERE identifier = $1")
+        .bind(identifier)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO verification (id, identifier, value, \"expiresAt\", \"createdAt\", \"updatedAt\") \
+         VALUES ($1,$2,$3,$4,$5,$5)",
+    )
+    .bind(crate::formats::generate_id(32))
+    .bind(identifier)
+    .bind(value)
+    .bind(expires_at)
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await
+}
+
+/// Update verification value (attempt counter write-back).
+pub async fn update_verification_value(
+    pool: &PgPool,
+    id: &str,
+    value: &str,
+    now: OffsetDateTime,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE verification SET value = $1, \"updatedAt\" = $2 WHERE id = $3")
+        .bind(value)
+        .bind(now)
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Delete verification row by id (consume).
+pub async fn delete_verification(pool: &PgPool, id: &str) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM verification WHERE id = $1")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Delete verification rows by identifier.
+pub async fn delete_verification_by_identifier(
+    pool: &PgPool,
+    identifier: &str,
+) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM verification WHERE identifier = $1")
+        .bind(identifier)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Lockout row.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct LockoutRow {
+    /// failedAttempts
+    #[sqlx(rename = "failedAttempts")]
+    pub failed_attempts: i32,
+    /// lockoutUntil
+    #[sqlx(rename = "lockoutUntil")]
+    pub lockout_until: Option<OffsetDateTime>,
+}
+
+/// Find lockout by lower-cased email.
+pub async fn lockout_by_email(pool: &PgPool, email: &str) -> sqlx::Result<Option<LockoutRow>> {
+    sqlx::query_as(
+        "SELECT \"failedAttempts\", \"lockoutUntil\" FROM login_lockout WHERE email = $1",
+    )
+    .bind(email)
+    .fetch_optional(pool)
+    .await
+}
+
+/// Upsert lockout row.
+pub async fn upsert_lockout(
+    pool: &PgPool,
+    email: &str,
+    attempts: i32,
+    until: Option<OffsetDateTime>,
+    now: OffsetDateTime,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO login_lockout (email, \"failedAttempts\", \"lockoutUntil\", \"updatedAt\") \
+         VALUES ($1,$2,$3,$4) ON CONFLICT (email) DO UPDATE SET \
+         \"failedAttempts\" = EXCLUDED.\"failedAttempts\", \
+         \"lockoutUntil\" = EXCLUDED.\"lockoutUntil\", \"updatedAt\" = EXCLUDED.\"updatedAt\"",
+    )
+    .bind(email)
+    .bind(attempts)
+    .bind(until)
+    .bind(now)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Clear lockout after success.
+pub async fn delete_lockout(pool: &PgPool, email: &str) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM login_lockout WHERE email = $1")
+        .bind(email)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Member role for (org, user) — internal membership contract.
+pub async fn membership_role(
+    pool: &PgPool,
+    org_id: &str,
+    user_id: &str,
+) -> sqlx::Result<Option<String>> {
+    let row: Option<(String,)> = sqlx::query_as(
+        "SELECT role FROM member WHERE \"organizationId\" = $1 AND \"userId\" = $2 LIMIT 1",
+    )
+    .bind(org_id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|(r,)| r))
+}
+
+/// All members of an org.
+pub async fn list_members(pool: &PgPool, org_id: &str) -> sqlx::Result<Vec<MemberRow>> {
+    sqlx::query_as(
+        "SELECT id, \"organizationId\", \"userId\", role, \"createdAt\" FROM member \
+         WHERE \"organizationId\" = $1 ORDER BY \"createdAt\" ASC",
+    )
+    .bind(org_id)
+    .fetch_all(pool)
+    .await
+}
+
+/// Organizations a user belongs to.
+pub async fn list_user_orgs(pool: &PgPool, user_id: &str) -> sqlx::Result<Vec<OrgRow>> {
+    sqlx::query_as(
+        "SELECT o.id, o.name, o.slug, o.logo, o.\"createdAt\", o.metadata \
+         FROM organization o JOIN member m ON m.\"organizationId\" = o.id \
+         WHERE m.\"userId\" = $1 ORDER BY o.\"createdAt\" ASC",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await
+}
+
+/// Organization by id.
+pub async fn org_by_id(pool: &PgPool, id: &str) -> sqlx::Result<Option<OrgRow>> {
+    sqlx::query_as(
+        "SELECT id, name, slug, logo, \"createdAt\", metadata FROM organization WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+}
+
+/// Mark email verified.
+pub async fn mark_email_verified(
+    pool: &PgPool,
+    user_id: &str,
+    now: OffsetDateTime,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE \"user\" SET \"emailVerified\" = true, \"updatedAt\" = $1 WHERE id = $2")
+        .bind(now)
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Mark phone verified.
+pub async fn mark_phone_verified(
+    pool: &PgPool,
+    user_id: &str,
+    now: OffsetDateTime,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE \"user\" SET \"phoneNumberVerified\" = true, \"updatedAt\" = $1 WHERE id = $2",
+    )
+    .bind(now)
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}

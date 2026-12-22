@@ -1,15 +1,11 @@
-//! auth binary: thin main (PLAN section 2). Same image/env/healthcheck
-//! contract as the Node service it replaces; routes land per module batch.
-//! TODO parity: health/readiness paths + body shape + default port must be
-//! confirmed against Node inventory (Batch 0 lane A) before staging.
+//! auth binary: thin main (PLAN section 2). Fail-closed boot on
+//! missing BETTER_AUTH_SECRET / INTERNAL_SERVICE_SECRET / AUTH_DB_URL.
+//! Port AUTH_PORT default 4200, health `/health` (Node inventory).
 
-use axum::routing::get;
-use axum::{Json, Router};
-use serde_json::json;
-
-async fn health() -> Json<serde_json::Value> {
-    Json(json!({"status": "ok", "service": "auth", "runtime": "rust"}))
-}
+use ecomate_auth::config::AuthConfig;
+use ecomate_auth::http;
+use ecomate_auth::service::AuthState;
+use ecomate_db::{DbKind, DbPool, PoolConfig};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -35,15 +31,34 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
+    let config = AuthConfig::from_env().map_err(anyhow::Error::msg)?;
+    let pool_config = PoolConfig::from_env(DbKind::Auth)?;
+    let db = DbPool::connect_lazy(pool_config)?;
+    let state = AuthState::new(db.pool().clone(), config);
+    let app = http::router(state);
+
     let addr = ecomate_core::config::bind_addr("AUTH_PORT", 4200)?;
-    let app = Router::new()
-        .route("/health", get(health))
-        .route("/health/ready", get(health));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(%addr, service = "auth", "listening");
     axum::serve(listener, app)
         .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
+            let ctrl_c = async {
+                let _ = tokio::signal::ctrl_c().await;
+            };
+            #[cfg(unix)]
+            let terminate = async {
+                if let Ok(mut sig) =
+                    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                {
+                    sig.recv().await;
+                }
+            };
+            #[cfg(not(unix))]
+            let terminate = std::future::pending::<()>();
+            tokio::select! {
+                () = ctrl_c => {},
+                () = terminate => {},
+            }
         })
         .await?;
     Ok(())
