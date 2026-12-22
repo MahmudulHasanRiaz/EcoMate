@@ -1,10 +1,9 @@
-//! worker binary skeleton (wave 3 lane A): config fail-closed,
-//! tenant DB pool, Redis reachability, queue registry inventory,
-//! health surface, graceful drain. BullMQ consumption itself is
-//! the worker-runtime lane (WORKER-QUEUES.md: wire compatibility
-//! via bullmq-official spike) — this skeleton never fake-consumes:
-//! it logs the exact queues it WILL claim and stays health-only
-//! until that lane lands.
+//! worker binary: config fail-closed, tenant DB pool, Redis
+//! reachability, queue registry, BullMQ consumption via
+//! ecomate-worker runtime (WORKER-QUEUES.md wire compatibility),
+//! health surface, graceful drain. Processor claims are opt-in
+//! via WORKER_RUST_* envs, default-enabled when WORKER_MODE=worker
+//! (Node compose worker service) unless explicitly =off.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -132,6 +131,18 @@ impl StoreCipher for EngineCipher {
     fn decrypt(&self, blob: &str) -> Result<Value, String> {
         let plain = self.0.decrypt(blob)?;
         serde_json::from_str(&plain).map_err(|_| "decryption failed".to_string())
+    }
+}
+
+/// Processor claim switch: explicit WORKER_RUST_* value wins
+/// (`off` disables, the claim value enables, any other value is
+/// honored as not-claiming); unset/empty defaults to enabled
+/// when WORKER_MODE=worker (Node compose sets it on the worker
+/// service only), disabled otherwise.
+fn claim_enabled(var: &str, claim_value: &str, worker_mode: bool) -> bool {
+    match env_string(var, "").as_str() {
+        "" => worker_mode,
+        v => v == claim_value,
     }
 }
 
@@ -432,7 +443,7 @@ async fn shutdown_signal() {
     tracing::info!(
         service = "worker",
         drain_deadline_secs = drain.deadline.as_secs(),
-        "shutdown signal received, draining (no in-flight jobs in skeleton)"
+        "shutdown signal received, draining"
     );
 }
 
@@ -477,15 +488,17 @@ async fn main() -> anyhow::Result<()> {
         }
     };
 
-    // WORKER_MODE gates processors in Node (tenant-worker only);
-    // recorded here so the runtime lane inherits the exact switch.
+    // WORKER_MODE=worker (Node compose, tenant-worker only)
+    // default-enables all processor claims; WORKER_RUST_*=off
+    // opts a claim back out.
     let mode = env_string("WORKER_MODE", "");
+    let worker_mode = mode == "worker";
     let processors = REGISTRY.iter().filter(|q| q.has_processor).count();
     tracing::info!(
         worker_mode = %mode,
         queues = REGISTRY.len(),
         processors,
-        "worker skeleton up: registry loaded, BullMQ consumption not yet wired (worker-runtime lane)"
+        "worker up: registry loaded, claiming processors per WORKER_MODE/WORKER_RUST_* switches"
     );
     for spec in REGISTRY {
         tracing::debug!(
@@ -503,10 +516,10 @@ async fn main() -> anyhow::Result<()> {
     // Wave 7 opt-ins: import fail-loud claim (identical Node
     // semantics) and repeatable registration (idempotent upsert,
     // same scheduler ids Node uses — safe beside Node).
-    if env_string("WORKER_RUST_IMPORT", "") == "fail-loud" {
+    if claim_enabled("WORKER_RUST_IMPORT", "fail-loud", worker_mode) {
         processors.import_fail_loud = true;
     }
-    if env_string("WORKER_RUST_SCHEDULERS", "") == "register" {
+    if claim_enabled("WORKER_RUST_SCHEDULERS", "register", worker_mode) {
         match ecomate_worker::runtime::register_repeatables(
             &redis_url_from_env(),
             &ecomate_worker::runtime::node_repeatables(),
@@ -517,7 +530,7 @@ async fn main() -> anyhow::Result<()> {
             Err(e) => tracing::error!(error = %e, "repeatable registration failed"),
         }
     }
-    if env_string("WORKER_RUST_EMAIL", "") == "relay" {
+    if claim_enabled("WORKER_RUST_EMAIL", "relay", worker_mode) {
         let base = env_string("PLATFORM_API_URL", "");
         let secret = env_string("INTERNAL_SERVICE_SECRET", "");
         if !base.is_empty() && !secret.is_empty() {
@@ -528,11 +541,11 @@ async fn main() -> anyhow::Result<()> {
             }));
         } else {
             tracing::warn!(
-                "WORKER_RUST_EMAIL=relay but PLATFORM_API_URL/INTERNAL_SERVICE_SECRET missing; email not claimed"
+                "email claim enabled but PLATFORM_API_URL/INTERNAL_SERVICE_SECRET missing; email not claimed"
             );
         }
     }
-    if env_string("WORKER_RUST_ORDER_SMS", "") == "relay" {
+    if claim_enabled("WORKER_RUST_ORDER_SMS", "relay", worker_mode) {
         let base = env_string("PLATFORM_API_URL", "");
         let secret = env_string("INTERNAL_SERVICE_SECRET", "");
         if !base.is_empty() && !secret.is_empty() {
@@ -545,7 +558,7 @@ async fn main() -> anyhow::Result<()> {
             }));
         } else {
             tracing::warn!(
-                "WORKER_RUST_ORDER_SMS=relay but PLATFORM_API_URL/INTERNAL_SERVICE_SECRET missing; order-sms not claimed"
+                "order-sms claim enabled but PLATFORM_API_URL/INTERNAL_SERVICE_SECRET missing; order-sms not claimed"
             );
         }
     }
@@ -559,7 +572,7 @@ async fn main() -> anyhow::Result<()> {
     // yet: engine fails those jobs retryable, never fake-success;
     // sync-all fan-out (child enqueue below), empty sweeps and
     // run finish are real. Cipher wired when APP_ENCRYPTION_KEY set.
-    if env_string("WORKER_RUST_STORE_SYNC", "") == "engine" {
+    if claim_enabled("WORKER_RUST_STORE_SYNC", "engine", worker_mode) {
         let producer = JobProducer::from_env();
         let enqueue: ecomate_worker::runtime::EnqueueFn = Arc::new(
             move |tenant_id: String, run_id: String, store_id: String, scope: String| {
@@ -593,7 +606,7 @@ async fn main() -> anyhow::Result<()> {
         }));
         tracing::info!(
             claimed = ?processors.claimed_queues(),
-            "store-sync engine claimed (WORKER_RUST_STORE_SYNC=engine)"
+            "store-sync engine claimed"
         );
     }
     let consuming = Arc::new(AtomicBool::new(false));

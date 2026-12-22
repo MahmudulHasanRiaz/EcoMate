@@ -26,6 +26,20 @@ COPY --from=planner /build/recipe.json recipe.json
 COPY vendor vendor
 # Dependency layer: cached until Cargo.toml/Cargo.lock change.
 RUN cargo chef cook --release --recipe-path recipe.json
+# Static busybox for compose CMD-SHELL healthchecks inherited from
+# the Node stack (wget via /bin/sh); distroless has no shell.
+# busybox-static is statically linked (verified: file/ldd), so it
+# runs on distroless. Only sh/wget/cat applets are linked.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends busybox-static \
+ && rm -rf /var/lib/apt/lists/* \
+ && mkdir -p /build/rootfs/bin \
+ && cp /bin/busybox /build/rootfs/bin/busybox \
+ && ln -s busybox /build/rootfs/bin/sh \
+ && ln -s busybox /build/rootfs/bin/wget \
+ && ln -s busybox /build/rootfs/bin/cat \
+ && /build/rootfs/bin/busybox --list | grep -qx wget \
+ && /build/rootfs/bin/sh -c true
 COPY . .
 ARG BIN=tenant-api
 ENV SQLX_OFFLINE=true
@@ -34,6 +48,7 @@ RUN cargo build --release --locked --bin ${BIN} \
  && mkdir -p /build/appdir/uploads
 
 FROM ${RUNTIME_IMAGE} AS runtime
+COPY --from=builder /build/rootfs/ /
 COPY --from=builder /build/app /usr/local/bin/app
 COPY --from=builder --chown=nonroot:nonroot /build/appdir /app
 USER nonroot
