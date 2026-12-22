@@ -83,8 +83,3 @@ pub async fn detail_operator(
         .ok_or_else(|| ApiError::not_found("User"))?;
     Ok(Json(user))
 }
-
-/// Registered honest 501 (operator writes/invites/sessions).
-pub async fn not_ported() -> HandlerResult {
-    Err(ApiError::not_ported("This users operation"))
-}

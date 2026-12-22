@@ -1,6 +1,4 @@
-//! Orders extra handlers (wave 8). Honest 501: update order,
-//! add/remove item, staff partial return, bulk dispatch, staff list
-//! (central-auth members seam).
+//! Orders extra handlers (wave 8; wave24 writes in handlers_write).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -40,13 +38,6 @@ fn err_response(e: &HttpError, path: &str) -> Response {
         .unwrap_or_default();
     let status = StatusCode::from_u16(e.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     (status, Json(e.body(path, &ts))).into_response()
-}
-
-pub async fn not_yet() -> (StatusCode, Json<Value>) {
-    (
-        StatusCode::NOT_IMPLEMENTED,
-        Json(json!({ "message": "not yet ported (wave 8: orders_extra)" })),
-    )
 }
 
 fn tenant_uuid(ctx: &TenantContext) -> Result<Uuid, HttpError> {

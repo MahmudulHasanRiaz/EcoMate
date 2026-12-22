@@ -49,7 +49,7 @@ pub(super) async fn not_yet() -> HandlerResult {
         "not yet ported (wave 13: composition/storage seam)",
     ))
 }
-fn held(ctx: &Option<Extension<TenantContext>>) -> HashSet<String> {
+pub(super) fn held(ctx: &Option<Extension<TenantContext>>) -> HashSet<String> {
     ctx.as_ref()
         .and_then(|Extension(c)| c.record.features.clone())
         .unwrap_or_default()

@@ -28,6 +28,10 @@ pub trait MediaStorage: Send + Sync {
         new: &'a str,
     ) -> BoxFut<'a, Result<String, String>>;
     /// Upload body (wave 16); default honest error until wired.
+    /// Read object bytes (files delivery); default honest error.
+    fn get<'a>(&'a self, _tenant: Uuid, _key: &'a str) -> BoxFut<'a, Result<Vec<u8>, String>> {
+        Box::pin(async { Err("media get seam not wired".to_string()) })
+    }
     fn put<'a>(
         &'a self,
         _tenant: Uuid,

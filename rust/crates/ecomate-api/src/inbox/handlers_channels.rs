@@ -410,16 +410,6 @@ pub async fn start_conversation(
     Json(json!({"conversationId": conversation_id, "message": wire})).into_response()
 }
 
-/// Honest 501 for routes owned by later lanes (provider/OAuth/media/
-/// collect/central-auth). Registered so the route table is complete;
-/// never a fake success.
-pub async fn not_yet_ported() -> Response {
-    err_response(
-        &HttpError::new(501, "Not implemented yet in Rust port"),
-        "/api/inbox",
-    )
-}
-
 /// GET /api/inbox/staff-candidates — central-auth seam absent =
 /// Node `!centralAuth` behaviour (empty list).
 pub async fn staff_candidates() -> Response {

@@ -8,14 +8,15 @@ use uuid::Uuid;
 use crate::error::ApiError;
 use ecomate_core::error::HttpError;
 
-fn db_err(e: sqlx::Error) -> ApiError {
+pub(super) fn db_err(e: sqlx::Error) -> ApiError {
     tracing::error!(error = %e, "operators query failed");
     ApiError(HttpError::internal())
 }
 
-const OPERATOR_JSON: &str = r#"jsonb_build_object(
-    'id', u.id, 'email', u.email, 'name', u.name, 'role', u.role,
-    'status', u.status,
+pub(super) const OPERATOR_JSON: &str = r#"jsonb_build_object(
+    'id', u.id, 'email', u.email, 'name', u.name, 'role', u.role::text,
+    'status', u.status::text, 'avatarKey', u."avatarKey",
+    'lastLoginAt', to_char(u."lastLoginAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
     'createdAt', to_char(u."createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
     'updatedAt', to_char(u."updatedAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))"#;
 

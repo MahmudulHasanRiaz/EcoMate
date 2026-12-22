@@ -52,13 +52,6 @@ pub fn err_response(e: &HttpError, path: &str) -> Response {
     (status, Json(e.body(path, &ts))).into_response()
 }
 
-pub async fn not_yet() -> (StatusCode, Json<Value>) {
-    (
-        StatusCode::NOT_IMPLEMENTED,
-        Json(json!({ "message": "not yet ported (wave 8: inbox_extra)" })),
-    )
-}
-
 fn header(headers: &HeaderMap, name: &str) -> String {
     headers
         .get(name)
@@ -769,11 +762,11 @@ pub async fn internal_staff_candidates(
 
 // ── Public website chat (tenant host + internal visitor proxy) ─────
 
-fn public_tenant(ctx: &TenantContext) -> Result<Uuid, HttpError> {
+pub(super) fn public_tenant(ctx: &TenantContext) -> Result<Uuid, HttpError> {
     Uuid::parse_str(&ctx.tenant_id).map_err(|_| HttpError::internal())
 }
 
-async fn website_enabled(state: &Arc<InboxState>, tid: Uuid) -> Result<bool, HttpError> {
+pub(super) async fn website_enabled(state: &Arc<InboxState>, tid: Uuid) -> Result<bool, HttpError> {
     let tid_str = tid.to_string();
     let status = with_tenant(&state.db, tid, TxOptions::default(), |conn| {
         Box::pin(async move {
@@ -924,7 +917,7 @@ pub async fn internal_public_start(
 }
 
 /// Verify visitor token + conversation row (Node visitorConversation).
-async fn visitor_conversation(
+pub(super) async fn visitor_conversation(
     state: &Arc<InboxState>,
     tid: Uuid,
     conversation_id: &str,

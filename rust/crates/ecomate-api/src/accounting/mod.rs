@@ -16,21 +16,23 @@
 //!       POST .../:id/payments/:paymentId/void (wave14; journal
 //!       leg honest 501 when an account/journalEntryId is in
 //!       play — PaymentJournalService absent from evidence)
-//! REGISTERED 501 (remaining, see ACCOUNTING-COVERAGE.md):
-//!   POST /api/accounting/payments/backfill-journals
-//!   accounts POST/PUT/DELETE/:id/tree; periods POST/GET/:id/
-//!   close/open; opening-balances POST/GET; payroll salary-
-//!   structure POST (GET/history + summary + payments GET
-//!   ported wave10)
+//! Wave 24: POST payments/backfill-journals (scan + per-kind
+//! posters, dry-run guards) and POST payroll/salary-structure
+//! ported (repo_wave24*). No unconditional 501 mounts remain
+//! in this module.
 
 mod dto;
 mod handlers;
 mod handlers_more;
 mod handlers_payroll_money;
+mod handlers_wave24;
 mod repo;
 mod repo_more;
 mod repo_payroll;
 mod repo_payroll_money;
+mod repo_wave24;
+mod repo_wave24_journal;
+mod repo_wave24_salary;
 
 use axum::Router;
 use axum::routing::{get, patch, post};
@@ -51,7 +53,7 @@ pub fn router(state: AccountingState) -> Router {
         )
         .route(
             "/api/accounting/payments/backfill-journals",
-            post(handlers::not_ported),
+            post(handlers_wave24::backfill_journals),
         )
         .route(
             "/api/accounting/reports/trial-balance",
@@ -104,7 +106,10 @@ pub fn router(state: AccountingState) -> Router {
             "/api/opening-balances/{period_id}",
             get(handlers_more::get_opening_balances),
         )
-        .route("/api/payroll/salary-structure", post(handlers::not_ported))
+        .route(
+            "/api/payroll/salary-structure",
+            post(handlers_wave24::set_salary_structure_handler),
+        )
         .route(
             "/api/payroll/salary-structure/history/{employee_id}",
             get(handlers_more::salary_structure_history),

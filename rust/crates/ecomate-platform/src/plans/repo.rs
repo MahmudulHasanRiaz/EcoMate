@@ -7,15 +7,15 @@ use uuid::Uuid;
 use crate::error::ApiError;
 use ecomate_core::error::HttpError;
 
-fn db_err(e: sqlx::Error) -> ApiError {
+pub(super) fn db_err(e: sqlx::Error) -> ApiError {
     tracing::error!(error = %e, "plans query failed");
     ApiError(HttpError::internal())
 }
 
-const VERSIONS_JSON: &str = r#"COALESCE((SELECT jsonb_agg(jsonb_build_object(
+pub(super) const VERSIONS_JSON: &str = r#"COALESCE((SELECT jsonb_agg(jsonb_build_object(
     'id', pv.id, 'planId', pv."planId", 'version', pv.version,
     'price', pv.price::text, 'currency', pv.currency,
-    'interval', pv.interval, 'intervalDays', pv."intervalDays",
+    'interval', pv.interval::text, 'intervalDays', pv."intervalDays",
     'trialDays', pv."trialDays", 'features', pv.features,
     'limits', pv.limits, 'pricing', pv.pricing,
     'graceDays', pv."graceDays", 'isDefault', pv."isDefault",

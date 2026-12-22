@@ -1,0 +1,435 @@
+//! Wave 24: GET /api/system-settings/storefront composition.
+//! Node getStorefrontConfig (~450 lines). Cache + media-meta
+//! (_mediaMeta) seams absent: computed per request, _mediaMeta
+//! omitted (named gap; cms precedent). Secret setting values
+//! are never selected: secret-pattern keys excluded in SQL,
+//! tracking_meta_destinations accessToken stripped in SQL via
+//! pg_input_is_valid-guarded jsonb projection, legacy access
+//! token presence-only (public projection needs pixelId only).
+use super::dto::*;
+use super::handlers::{SettingsState, held, ro, tenant};
+use super::handlers_footer_load::load_footer_state;
+use super::handlers_storefront_helpers::*;
+use super::repo;
+use crate::guard::can_use;
+use crate::tenant_middleware::TenantContext;
+use axum::Json;
+use axum::extract::{Extension, State};
+use ecomate_db::with_tenant;
+use serde_json::{Map, Value, json};
+
+type ShipRow = (String, String, Option<String>, Value, Option<String>);
+pub async fn storefront(
+    State(s): State<SettingsState>,
+    ctx: Option<Extension<TenantContext>>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let held = held(&ctx);
+    // All non-secret settings + token-stripped destinations.
+    let rows: Vec<(String, String)> = with_tenant(&s.db, t, ro(), |conn| {
+        Box::pin(async move {
+            let r: Vec<(String, String)> = sqlx::query_as(
+                r#"SELECT key,
+                     CASE WHEN key = 'tracking_meta_destinations'
+                            AND pg_input_is_valid(value, 'jsonb')
+                            AND jsonb_typeof(value::jsonb) = 'array'
+                          THEN COALESCE((SELECT jsonb_agg(e - 'accessToken')
+                                         FROM jsonb_array_elements(value::jsonb) e), '[]'::jsonb)::text
+                          ELSE value END
+                   FROM "SystemSetting" WHERE tenant_id = $1::uuid
+                     AND NOT (key ~* '(secret|password|passwd|_pass$|access_token|api_key|private_key|credential)')"#,
+            )
+            .bind(t)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            Ok::<_, ApiError>(r)
+        })
+    })
+    .await?;
+    let map: Map2 = rows.into_iter().collect();
+    // Shipping/payment sub-reads: Node logs + defaults on failure.
+    let shipping_options: Value = with_tenant(&s.db, t, ro(), |conn| {
+        Box::pin(async move {
+            let r: Vec<(String, String, String, i32)> = sqlx::query_as(
+                r#"SELECT id, name, amount::text, "sortOrder" FROM "ShippingOption"
+                   WHERE tenant_id = $1::uuid AND "isActive" = true
+                   ORDER BY "sortOrder" ASC, id ASC"#,
+            )
+            .bind(t)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            Ok::<_, ApiError>(json!(
+                r.into_iter()
+                    .map(|(id, name, amount, sort)| json!({"id": id, "name": name,
+                    "amount": num(amount.parse().unwrap_or(f64::NAN)), "sortOrder": sort}))
+                    .collect::<Vec<_>>()
+            ))
+        })
+    })
+    .await
+    .unwrap_or_else(|_| json!([]));
+    let shipping_zones: Value = with_tenant(&s.db, t, ro(), |conn| {
+        Box::pin(async move {
+            let r: Vec<ShipRow> = sqlx::query_as(
+                r#"SELECT id, type, amount::text, districts, label FROM "ShippingZoneGroup"
+                       WHERE tenant_id = $1::uuid AND "isActive" = true ORDER BY id ASC"#,
+            )
+            .bind(t)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            Ok::<_, ApiError>(json!(
+                r.into_iter()
+                    .map(
+                        |(id, ty, amount, districts, label)| json!({"id": id, "type": ty,
+                    "amount": amount.as_deref().filter(|a| !a.is_empty())
+                        .map(|a| num(a.parse().unwrap_or(f64::NAN))).unwrap_or(Value::Null),
+                    "districts": districts, "label": label})
+                    )
+                    .collect::<Vec<_>>()
+            ))
+        })
+    })
+    .await
+    .unwrap_or_else(|_| json!([]));
+    let mut payment_options = Map::new();
+    for k in ["FULL_PAYMENT", "PARTIAL_PAYMENT", "CASH_ON_DELIVERY"] {
+        payment_options.insert(k.into(), json!(true));
+    }
+    if let Ok(opts) = with_tenant(&s.db, t, ro(), |conn| {
+        Box::pin(async move {
+            let r: Vec<(String, bool)> = sqlx::query_as(
+                r#"SELECT type::text, enabled FROM "PaymentOption"
+                   WHERE tenant_id = $1::uuid ORDER BY id ASC"#,
+            )
+            .bind(t)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            Ok::<_, ApiError>(r)
+        })
+    })
+    .await
+    {
+        for (ty, enabled) in opts {
+            payment_options.insert(ty, json!(enabled));
+        }
+    }
+    let main_host = ctx
+        .as_ref()
+        .and_then(|Extension(c)| c.record.main_host.clone());
+    let canonical = resolve_canonical(&map, main_host.as_deref());
+    let (_footer_config, footer_groups, _broken) =
+        load_footer_state(&s, t, map.get("menu_config").map(String::as_str)).await;
+    let footer_configured = _footer_config["configured"].clone();
+    let hero_slides = parse_json(map.get("hero_slides").map(String::as_str), json!([]));
+    let systems = parse_json(
+        Some(map.get("store_systems").map_or("[]", String::as_str)),
+        json!([]),
+    );
+    let mut homepage = parse_json(map.get("homepage_sections").map(String::as_str), json!([]));
+    if !homepage.is_array()
+        || (homepage.as_array().is_some_and(|a| a.is_empty())
+            && !map.contains_key("homepage_sections"))
+    {
+        homepage = json!([
+            {"id": "1", "title": "Featured Gadgets", "type": "featured", "limit": 4, "enabled": true},
+            {"id": "2", "title": "New Arrivals", "type": "new_arrivals", "limit": 4, "enabled": true},
+            {"id": "3", "title": "Popular Items", "type": "popular", "limit": 4, "enabled": true},
+        ]);
+    }
+    let menu_cfg = parse_json(map.get("menu_config").map(String::as_str), json!({}));
+    let menu_part = |k: &str| {
+        if menu_cfg.get(k).is_some_and(|v| !v.is_null()) {
+            menu_cfg[k].clone()
+        } else {
+            json!({"mode": "include", "showAllCategories": false,
+                   "excludedCategories": [], "items": []})
+        }
+    };
+    let meta_entitled = can_use(&held, "integration_meta");
+    let tiktok_entitled = can_use(&held, "integration_tiktok");
+    let pixel_id = if meta_entitled {
+        let p = get(&map, "tracking_meta_pixel_id");
+        if p.is_empty() {
+            std::env::var("META_PIXEL_ID").unwrap_or_default()
+        } else {
+            p.into()
+        }
+    } else {
+        String::new()
+    };
+    let tiktok_code = if tiktok_entitled {
+        let p = get(&map, "tracking_tiktok_pixel_code");
+        if p.is_empty() {
+            std::env::var("TIKTOK_PIXEL_CODE").unwrap_or_default()
+        } else {
+            p.into()
+        }
+    } else {
+        String::new()
+    };
+    let delivery_info = {
+        let fallback = json!([
+            {"label": "Inside Dhaka", "value": "1–2 business days"},
+            {"label": "Outside Dhaka", "value": "3–5 business days"},
+            {"label": "Payment", "value": "Cash on Delivery"},
+        ]);
+        let parsed = match map.get("delivery_info_rows") {
+            None => fallback.clone(),
+            Some(raw) => parse_json(Some(raw), fallback),
+        };
+        let rows: Vec<Value> = parsed
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|r| {
+                        let (l, v) = (r["label"].as_str()?, r["value"].as_str()?);
+                        if l.trim().is_empty() || v.trim().is_empty() {
+                            None
+                        } else {
+                            Some(json!({"label": l.trim(), "value": v.trim()}))
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        json!({
+            "enabled": map.get("delivery_info_enabled").is_none_or(|v| v == "true"),
+            "title": get(&map, "delivery_info_title"),
+            "rows": rows,
+        })
+    };
+    let storefront_url = {
+        let u = get(&map, "storefront_url");
+        if !u.is_empty() {
+            u.to_string()
+        } else if let Ok(u) = std::env::var("STOREFRONT_URL")
+            .ok()
+            .filter(|x| !x.is_empty())
+            .ok_or(())
+        {
+            u
+        } else if let Ok(d) = std::env::var("CLIENT_DOMAIN")
+            .ok()
+            .filter(|x| !x.is_empty())
+            .ok_or(())
+        {
+            format!("https://{d}")
+        } else {
+            "http://localhost:3000".into()
+        }
+    };
+    let or = |k: &str, d: &str| {
+        let v = get(&map, k);
+        if v.is_empty() {
+            d.to_string()
+        } else {
+            v.to_string()
+        }
+    };
+    let mut result = Map::new();
+    result.insert("storefrontUrl".into(), json!(storefront_url));
+    if !canonical.is_empty() {
+        result.insert("canonicalDomain".into(), json!(canonical));
+    }
+    if let Some(v) = map.get("search_engine_indexing") {
+        result.insert("searchIndexingEnabled".into(), json!(v == "true"));
+    }
+    result.insert("homepageSections".into(), homepage);
+    result.insert(
+        "store".into(),
+        json!({
+        "name": or("store_name", "EcoMate"), "tagline": get(&map, "store_tagline"),
+        "email": get(&map, "store_email"), "phone": get(&map, "store_phone"),
+        "address": get(&map, "store_address")}),
+    );
+    result.insert("systems".into(), systems);
+    result.insert(
+        "currency".into(),
+        json!({
+        "code": or("currency", "BDT"), "symbol": or("currency_symbol", "৳")}),
+    );
+    result.insert("delivery".into(), json!({
+        "charge": num(parse_float(map.get("delivery_charge").map_or("0", String::as_str))),
+        "freeDeliveryMin": num(parse_float(map.get("free_delivery_min").map_or("0", String::as_str)))}));
+    result.insert(
+        "hero".into(),
+        json!({"slides": hero_slides,
+        "secondaryBanner": get(&map, "hero_secondary_banner"),
+        "secondaryBannerAlt": get(&map, "hero_secondary_banner_alt")}),
+    );
+    result.insert(
+        "social".into(),
+        json!({
+        "facebook": get(&map, "social_facebook"), "instagram": get(&map, "social_instagram"),
+        "youtube": get(&map, "social_youtube"), "whatsapp": get(&map, "social_whatsapp"),
+        "messengerUsername": get(&map, "social_messenger_username")}),
+    );
+    result.insert(
+        "order".into(),
+        json!({
+        "whatsapp": get(&map, "order_whatsapp"), "callNumber": get(&map, "order_call_number"),
+        "blockedPhoneMessage": or("blocked_phone_message",
+            "This phone number has been blocked. Please contact support.")}),
+    );
+    result.insert(
+        "branding".into(),
+        json!({
+        "storefrontFavicon": get(&map, "storefront_favicon"),
+        "storefrontOgImage": get(&map, "storefront_og_image"),
+        "storeLogo": get(&map, "store_logo"), "adminTitle": get(&map, "admin_title"),
+        "adminFavicon": get(&map, "admin_favicon"), "adminTagline": get(&map, "admin_tagline"),
+        "colors": {
+            "primary": or("brand_primary", "#1446CB"),
+            "primaryDark": or("brand_primary_dark", "#0F3497"),
+            "accent": or("brand_accent", "#E77250"), "text": or("brand_text", "#0a0a0a"),
+            "background": or("brand_bg", "#FFFFFF"), "success": or("brand_success", "#22C55E"),
+            "danger": or("brand_danger", "#EF4444"), "border": or("brand_border", "#E5E7EB"),
+            "shadowSoft": or("brand_shadow_soft", "0 8px 25px rgba(20,70,203,0.15)"),
+            "shadowStrong": or("brand_shadow_strong", "0 15px 45px -5px rgba(20,70,203,0.6)"),
+        }}),
+    );
+    result.insert(
+        "seo".into(),
+        json!({"title": get(&map, "seo_title"),
+        "description": get(&map, "seo_description"), "keywords": get(&map, "seo_keywords")}),
+    );
+    result.insert(
+        "footer".into(),
+        json!({"description": get(&map, "footer_description"),
+        "copyright": get(&map, "footer_copyright")}),
+    );
+    result.insert("about".into(), json!({"text": get(&map, "about_us_text")}));
+    result.insert(
+        "shipping".into(),
+        json!({"info": get(&map, "shipping_info")}),
+    );
+    result.insert("payment".into(), json!({"info": get(&map, "payment_info")}));
+    result.insert(
+        "meta".into(),
+        json!({
+        "pixelEnabled": meta_entitled && (map.get("tracking_meta_enabled")
+            .or_else(|| map.get("meta_pixel_enabled")).map_or("", String::as_str) == "true"),
+        "pixelId": pixel_id,
+        "pixelIds": if meta_entitled { public_pixel_ids(&map) } else { Vec::new() },
+        "purchaseMode": or("tracking_meta_purchase_mode", "validated"),
+        "validatedStatus": or("tracking_meta_validated_status", "Confirmed")}),
+    );
+    result.insert(
+        "tiktok".into(),
+        json!({
+        "pixelEnabled": tiktok_entitled && (map.get("tracking_tiktok_enabled")
+            .or_else(|| map.get("tiktok_pixel_enabled")).map_or("", String::as_str) == "true"),
+        "pixelCode": tiktok_code,
+        "purchaseMode": or("tracking_tiktok_purchase_mode", "validated"),
+        "validatedStatus": or("tracking_tiktok_validated_status", "Confirmed")}),
+    );
+    result.insert(
+        "menu".into(),
+        json!({
+        "header": menu_part("header"), "mobile": menu_part("mobile"),
+        "footer": {"version": 1, "configured": footer_configured,
+                   "groups": footer_groups.clone(), "columns": footer_groups}}),
+    );
+    result.insert(
+        "faq".into(),
+        json!({"items": parse_json(
+        Some(map.get("faq_items").map_or("[]", String::as_str)), json!([]))}),
+    );
+    result.insert("hours".into(), json!({
+        "label": or("hours_label", "Sat-Thu 10AM-10PM, Fri 3PM-10PM"),
+        "details": parse_json(Some(map.get("hours_details").map_or("[]", String::as_str)), json!([]))}));
+    result.insert(
+        "company".into(),
+        json!({
+        "name": get(&map, "company_name"), "registration": get(&map, "company_registration"),
+        "certifications": get(&map, "company_certifications"),
+        "teamSize": get(&map, "company_team_size"), "ceoName": get(&map, "company_ceo_name")}),
+    );
+    result.insert(
+        "checkout".into(),
+        json!({
+        "districtEnabled": get(&map, "checkout_district_enabled") != "false",
+        "thanaEnabled": get(&map, "checkout_thana_enabled") != "false",
+        "districtRequired": get(&map, "checkout_district_required") == "true",
+        "thanaRequired": get(&map, "checkout_thana_required") == "true",
+        "emailEnabled": get(&map, "checkout_email_enabled") != "false",
+        "emailRequired": get(&map, "checkout_email_required") == "true",
+        "paymentOptions": Value::Object(payment_options)}),
+    );
+    result.insert(
+        "shippingMode".into(),
+        json!(or("shipping_mode", "auto_district")),
+    );
+    result.insert("shippingOptions".into(), shipping_options);
+    result.insert("shippingZones".into(), shipping_zones);
+    result.insert(
+        "districtCharges".into(),
+        parse_json(
+            Some(map.get("district_charges").map_or("{}", String::as_str)),
+            json!({}),
+        ),
+    );
+    result.insert(
+        "catalogImageRatio".into(),
+        catalog_ratio(map.get("catalogImageRatio").map(String::as_str)),
+    );
+    result.insert(
+        "features".into(),
+        json!({
+        "sizeChart": get(&map, "size_chart_enabled") == "true",
+        "hideOosFromArchive": get(&map, "hide_oos_products") == "true",
+        "maintenanceMode": get(&map, "maintenance_mode") == "true",
+        "defaultVariantSelected": get(&map, "default_variant_selected") != "false",
+        "showReviews": can_use(&held, "storefront_reviews")
+            && get(&map, "show_reviews") != "false"}),
+    );
+    result.insert(
+        "planFeatures".into(),
+        json!(
+            ctx.as_ref()
+                .and_then(|Extension(c)| c.record.features.clone())
+                .unwrap_or_default()
+        ),
+    );
+    result.insert(
+        "thankYou".into(),
+        json!({
+        "title": get(&map, "thanks_page_title"),
+        "subtitle": get(&map, "thanks_page_subtitle"),
+        "description": get(&map, "thanks_page_description")}),
+    );
+    result.insert("deliveryInfo".into(), delivery_info);
+    for (out_key, key) in [
+        ("playStoreUrl", "play_store_url"),
+        ("appStoreUrl", "app_store_url"),
+        ("storefrontPlayStoreUrl", "storefront_play_store_url"),
+        ("storefrontAppStoreUrl", "storefront_app_store_url"),
+        ("adminPlayStoreUrl", "admin_play_store_url"),
+        ("adminAppStoreUrl", "admin_app_store_url"),
+        ("posPlayStoreUrl", "pos_play_store_url"),
+        ("posAppStoreUrl", "pos_app_store_url"),
+    ] {
+        result.insert(out_key.into(), json!(get(&map, key)));
+    }
+    Ok(Json(Value::Object(result)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn canonical_rules() {
+        assert_eq!(canonical_origin("https://Demo.Example.com/"), "");
+        assert_eq!(
+            canonical_origin("https://shop.example.org"),
+            "https://shop.example.org"
+        );
+        assert_eq!(canonical_origin("http://shop.example.org"), "");
+        assert_eq!(canonical_origin("https://localhost"), "");
+        assert_eq!(canonical_origin("https://shop.example.org:8443"), "");
+    }
+}

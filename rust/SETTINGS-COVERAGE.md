@@ -114,3 +114,58 @@ Node evidence: upload.controller + media.service ingestFromMulter
   assumed DB defaults, multipart no nested/RFC5987, body fully
   buffered (15MB/file gate after parse; axum body limit = bin
   default — verify), no live DB/storage proof. Parity tick 0.
+
+## Wave 24 lane A — settings 15 + media 8 + tracking 8
+Node evidence: system-settings controller/admin-pwa/footer-config,
+feed controller/service, media controller/service/queue,
+smtp-settings, tracking controller/capture/context/identity/
+page-view/replay/monitoring (main, fetched 2026-12-22).
+All 31 unconditional `not_yet` mounts replaced; no unconditional
+501 mount remains in settings/media/tracking `mod.rs`.
+- Settings: branding, footer-config, storefront, storage
+  (presence-only, secret never selected), admin/storefront/
+  inbox/POS PWA manifests, SMTP topup (platform proxy; 503 exact
+  when PLATFORM_API_URL/INTERNAL_SERVICE_SECRET absent, amount
+  forwarded as sent), feed catalog (gzip XML, exact decimal
+  price text) / preview / taxonomy (5,595 rows embedded).
+  Conditional seams: PWA icons 501 (image-render/sharp +
+  storage-original absent; invalid kind 404 exact); SMS
+  availability + platform OAuth absent = fail-closed
+  (smsAvailable false, env-only social providers); storefront
+  cache/media-meta absent (computed per request, `_mediaMeta`
+  omitted); feed catalog tenant-scoped — central-host
+  token→tenant resolution needs a system-lookup purpose outside
+  lane scope (no tenant context = 404 "Feed not found").
+  Footer starter/legacy ids are a per-build local sequence
+  (Node module seq divergence, ids opaque).
+- Media: files delivery (HMAC signature, sensitive categories
+  signature-only as Node actually calls it, denied = 404;
+  storage seam absent = conditional 501; byte seam cannot
+  represent Node S3 presigned 302), reprocess / reprocess-failed
+  / backfill / backfill-avif / backfill-derivatives /
+  recover-stuck behind MediaDerivatives queue seam (absent +
+  work present = 501 before any mutation; dry-run counts full;
+  derivative deletion skipped when storage seam absent),
+  migrate-orphans (known/local resolve + attachment sync exact;
+  external http(s) ingest seam absent = counted failed, URL
+  unchanged — Node ingest-failure path, never fake migrated).
+  Deterministic id order where Node order unspecified.
+- Tracking: events (opt-out cookie skip, unknown event success,
+  capture failure success, snapshot+outbox exactly-once,
+  DEDUPED marker, config snapshot token-stripped/secret
+  presence-only, context fold with fbc precedence), context
+  (merge rotating/static, sanitized URLs, failure swallowed),
+  page-view (direct insert; Node 5s buffer is perf-only),
+  identity (flag-gated externalId lazy assign + advanced-matching
+  hashes; fbLoginId central-auth seam absent = omitted, Node
+  no-client null), admin dead / replay / replay-bulk
+  (status-guarded DEAD→PENDING + audit event; adapter version
+  pinning warn-only in Node, no registry seam here), monitoring
+  health (relay/dispatcher real counts; BullMQ/Redis seam
+  absent = Node failure shapes redis connected:false, queue
+  -1s reachable:false).
+- tenant_id binds `$n::uuid` throughout touched files; secrets
+  never selected/returned/logged (destination accessToken
+  stripped in SQL, GA4/storage secrets presence-only).
+- No live-DB proof; parity tick 0. Client IP from
+  x-forwarded-for/x-real-ip headers (no ConnectInfo wiring).

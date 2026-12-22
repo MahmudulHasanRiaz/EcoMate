@@ -81,3 +81,43 @@ hr-payments 3, pos-analytics 3.
   --all-targets -D warnings exit 0 (pre-existing tower-http
   unused-dep manifest warning only).
 - Bin wiring: hr::routes(HrState{db}), pos::routes(PosState{db}).
+
+## Wave 24 lane C delta (employees)
+
+Implemented (no unconditional 501 mounts left in hr):
+- POST /api/employees — central user check, existing-employee
+  409, attendance-method gate, department/designation/preset/
+  manager checks, preset anti-escalation (default
+  system-preset-manager exempt), hire demotion via central
+  membership (admin/superadmin exempt, unknown org role 400),
+  EMP counter (Dhaka yyMMdd), nested salary structure (exact
+  Decimal, net mirrored to Employee.salary), nested bank
+  (primary, PENDING, accountName fallback central name),
+  shift preset/rotations + history, identity shape.
+  Saga order Node-exact: central PATCH before local tx, no
+  compensation on local failure.
+- PUT /api/employees/{id} — changed-reference checks,
+  self-reporting 400, status transitions, rehire/terminal
+  rules, history rows (status/department/designation/
+  employment_type/reporting_manager/personalInformation/
+  employmentInformation/shift), scalar whitelist update
+  (salary exact Decimal), shift rotation close/open,
+  custom access sanitize + anti-escalation + override upsert
+  after main tx, identity shape (role display fail-soft).
+- DELETE /api/employees/{id} — findOne, delete-guard precheck
+  (11 models, 409 archive message), central membership
+  restore/remove, delete tx with guard recheck + FK 409,
+  returns pre-delete detail + identity.
+- GET /api/employees/search/ba-users — central search (20),
+  exclude already-employed, role from org memberships
+  fail-soft, non-member = customer.
+
+Conditional 501 named: central-auth saga seam when
+INTERNAL_SERVICE_SECRET is absent — create/delete/search
+refuse before any write; update proceeds locally with
+employee role fallback. Central client: AUTH_INTERNAL_URL ->
+AUTH_SERVICE_URL -> http://auth:4200, 10s timeout, Node
+assertInternalOk / membership fail-closed messages.
+Table spelling note: override table written as
+`user_permission_overrides` (guard profile_store spelling);
+unverified vs live DDL. No live-DB/central proof in lane.

@@ -2,9 +2,14 @@
 //! 11, hr-self-service 22, employees 11, expenses 6.
 //! Coverage: rust/HR-POS-COVERAGE.md. Guards (feature
 //! admin_hr, roles/permissions) enforced by guard lane.
+mod central;
 mod dto;
+mod employee_common;
 mod handlers;
 mod handlers_attendance;
+mod handlers_employee_create;
+mod handlers_employee_delete;
+mod handlers_employee_update;
 mod handlers_leave;
 mod handlers_self;
 mod repo;
@@ -22,10 +27,15 @@ use handlers_self as sf;
 /// Node-identical route table (HR family, 74 routes).
 pub fn routes(state: HrState) -> Router {
     Router::new()
-        .route("/api/employees", get(h::employees_list).post(h::not_yet))
+        .route(
+            "/api/employees",
+            get(h::employees_list).post(handlers_employee_create::employee_create),
+        )
         .route(
             "/api/employees/{id}",
-            delete(h::not_yet).get(h::employee_get).put(h::not_yet),
+            delete(handlers_employee_delete::employee_delete)
+                .get(h::employee_get)
+                .put(handlers_employee_update::employee_update),
         )
         .route(
             "/api/employees/{id}/bank-accounts",
@@ -39,7 +49,10 @@ pub fn routes(state: HrState) -> Router {
             "/api/employees/bank-accounts/{accountId}/primary",
             post(h::bank_primary),
         )
-        .route("/api/employees/search/ba-users", get(h::not_yet))
+        .route(
+            "/api/employees/search/ba-users",
+            get(handlers_employee_delete::search_ba_users),
+        )
         .route(
             "/api/expenses",
             get(h::expenses_list).post(h::expense_create),

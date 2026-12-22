@@ -6,7 +6,6 @@ use super::repo;
 use crate::tenant_middleware::TenantContext;
 use axum::Json;
 use axum::extract::{Extension, Path, Query, State};
-use axum::http::StatusCode;
 use ecomate_db::{AccessMode, DbPool, TxOptions, with_tenant};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -25,12 +24,6 @@ fn ro() -> TxOptions {
         access_mode: AccessMode::ReadOnly,
         ..Default::default()
     }
-}
-pub(super) async fn not_yet() -> (StatusCode, Json<Value>) {
-    (
-        StatusCode::NOT_IMPLEMENTED,
-        Json(json!({"message":"not yet ported (wave 9 dispatch: courier/stock/money leg)"})),
-    )
 }
 macro_rules! q {
     ($conn:expr,$sql:expr,$t:expr,$b:expr) => {{

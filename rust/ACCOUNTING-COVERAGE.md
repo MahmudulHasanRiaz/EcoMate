@@ -141,3 +141,28 @@ Gaps / verify at gate:
    + Decimal JSON — golden diff must pin.
 5. now() tx-constant wall-UTC replaces Node ts(new Date())
    binds; TIMESTAMP(3) truncation by column type assumed.
+
+## Wave 24 lane C delta
+
+Implemented (no unconditional 501 mounts left in accounting):
+- POST /api/accounting/payments/backfill-journals — dryRun /
+  limit (default 500, max 2000 per kind), scan payroll ->
+  supplier -> order receipts (journalEntryId IS NULL guards,
+  paidAt/recordedAt DESC), per-candidate own tx, failure =
+  item `failed` (Node guard parity), dry-run read-only
+  `would_post`. Poster guards exact per kind (adopted,
+  payment_not_found/recorded/voided, COD settlement guard,
+  no_mapped_account, accounting_disabled, zero_amount),
+  system accounts lazily ensured, balanced exact-Decimal
+  two-leg journal, covering period lazy-create, JE counter,
+  conditional anchor stamp. Item amount exact string
+  (Node Number(amount) — exact wins).
+- POST /api/payroll/salary-structure — DTO validation, exact
+  Decimal from number text/string, employee FOR UPDATE,
+  Dhaka effectiveFrom vs joining date, HALF_UP 2dp amounts,
+  deactivate prior structures (effectiveTo = effectiveFrom-1d),
+  insert active, mirror netSalary to Employee.salary,
+  money ::text response. tenant_id $n::uuid throughout.
+
+Remaining: pre-existing conditional payroll journal legs
+only. No live-DB proof in this lane.

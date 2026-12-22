@@ -22,6 +22,16 @@ impl ApiError {
     pub fn not_found(m: impl Into<String>) -> Self {
         Self(HttpError::not_found(m.into()))
     }
+    pub fn conflict(m: impl Into<String>) -> Self {
+        Self(HttpError::conflict(m))
+    }
+    /// Honest conditional 501: named absent seam, no partial write.
+    pub fn seam(what: &str) -> Self {
+        Self(HttpError::new(
+            501,
+            format!("{what} seam is not wired in Rust (conditional 501; no partial write)"),
+        ))
+    }
 }
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {

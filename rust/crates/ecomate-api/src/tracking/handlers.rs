@@ -16,7 +16,7 @@ use uuid::Uuid;
 pub struct TrackingState {
     pub db: Arc<DbPool>,
 }
-fn tenant(ctx: &Option<Extension<TenantContext>>) -> Result<Uuid, ApiError> {
+pub(super) fn tenant_pub(ctx: &Option<Extension<TenantContext>>) -> Result<Uuid, ApiError> {
     ctx.as_ref()
         .and_then(|Extension(c)| c.tenant_id.parse().ok())
         .ok_or_else(|| ApiError::bad("Tenant context required"))
@@ -42,14 +42,14 @@ async fn settings(
 ) -> Result<HashMap<String, String>, ApiError> {
     let keys: Vec<String> = keys.iter().map(|k| k.to_string()).collect();
     with_tenant(&s.db,t,ro(),|conn|Box::pin(async move{
-  let rows:Vec<(String,String)>=sqlx::query_as(r#"SELECT key,value FROM "SystemSetting" WHERE tenant_id=$1 AND key=ANY($2::text[])"#).bind(t).bind(&keys).fetch_all(&mut *conn).await.map_err(repo::db_err)?;
+  let rows:Vec<(String,String)>=sqlx::query_as(r#"SELECT key,value FROM "SystemSetting" WHERE tenant_id=$1::uuid AND key=ANY($2::text[])"#).bind(t).bind(&keys).fetch_all(&mut *conn).await.map_err(repo::db_err)?;
   Ok::<_,ApiError>(rows.into_iter().collect())})).await
 }
 pub async fn source_policy_get(
     State(s): State<TrackingState>,
     ctx: Option<Extension<TenantContext>>,
 ) -> HandlerResult {
-    let t = tenant(&ctx)?;
+    let t = tenant_pub(&ctx)?;
     let keys: Vec<&str> = repo::CATEGORIES.iter().map(|c| c.1).collect();
     let map = settings(&s, t, &keys).await?;
     let settings:Vec<Value>=repo::CATEGORIES.iter().map(|(cat,key,def,label,desc)|json!({"category":cat,"key":key,"label":label,"description":desc,"enabled":repo::enabled(map.get(*key).map(String::as_str),*def),"defaultValue":def})).collect();
@@ -62,7 +62,7 @@ pub async fn source_policy_post(
     ctx: Option<Extension<TenantContext>>,
     Json(d): Json<SourcePolicyBody>,
 ) -> HandlerResult {
-    let t = tenant(&ctx)?;
+    let t = tenant_pub(&ctx)?;
     let cat = d.category.as_deref().unwrap_or("");
     let entry = repo::CATEGORIES
         .iter()
@@ -72,7 +72,7 @@ pub async fn source_policy_post(
         .enabled
         .ok_or_else(|| ApiError::bad("enabled must be a boolean value"))?;
     with_tenant(&s.db,t,TxOptions::default(),|conn|Box::pin(async move{
-  sqlx::query(r#"INSERT INTO "SystemSetting" (id,tenant_id,key,value,"createdAt","updatedAt") VALUES ($1,$2,$3,$4,(now() AT TIME ZONE 'UTC'),(now() AT TIME ZONE 'UTC')) ON CONFLICT (tenant_id,key) DO UPDATE SET value=EXCLUDED.value,"updatedAt"=(now() AT TIME ZONE 'UTC')"#)
+  sqlx::query(r#"INSERT INTO "SystemSetting" (id,tenant_id,key,value,"createdAt","updatedAt") VALUES ($1,$2::uuid,$3,$4,(now() AT TIME ZONE 'UTC'),(now() AT TIME ZONE 'UTC')) ON CONFLICT (tenant_id,key) DO UPDATE SET value=EXCLUDED.value,"updatedAt"=(now() AT TIME ZONE 'UTC')"#)
    .bind(Uuid::new_v4().to_string()).bind(t).bind(entry.1).bind(enabled.to_string()).execute(&mut *conn).await.map_err(repo::db_err)?;
   Ok::<_,ApiError>(())})).await?;
     Ok(Json(json!({"success":true})))
@@ -84,7 +84,7 @@ pub async fn config(
     // Node: isEnabledOrDefault(key,false,env) + identity flag + public
     // platform ids (entitlement-gated). GA4/Clarity ids stay null until
     // platform entitlement leg lands (never fake an id).
-    let t = tenant(&ctx)?;
+    let t = tenant_pub(&ctx)?;
     let map = settings(
         &s,
         t,

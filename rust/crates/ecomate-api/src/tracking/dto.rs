@@ -19,6 +19,9 @@ impl ApiError {
     pub fn bad(m: impl Into<String>) -> Self {
         Self(HttpError::bad_request(m))
     }
+    pub fn not_found(m: impl Into<String>) -> Self {
+        Self(HttpError::not_found(m))
+    }
 }
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {

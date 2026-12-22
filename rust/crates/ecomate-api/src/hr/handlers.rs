@@ -1,6 +1,6 @@
 //! Employees list/detail, bank accounts, expenses SQL legs.
-//! Employee create/update/remove/search-ba-users need central
-//! auth membership legs: honest 501, never fake.
+//! Create/update/remove/search-ba-users: handlers_employee_*
+//! (wave 24, central-auth saga legs in central.rs).
 use super::dto::*;
 use super::repo;
 use crate::guard::AuthUser;
@@ -17,17 +17,13 @@ pub struct HrState {
     pub db: Arc<DbPool>,
 }
 
-pub async fn not_yet() -> HandlerResult {
-    Err(ApiError::not_yet("hr leg"))
-}
-
-const EMP_J: &str = "((to_jsonb(e)-'tenant_id')||jsonb_build_object('tenantId',e.tenant_id::text,'salary',e.salary::text,\
+pub(super) const EMP_J: &str = "((to_jsonb(e)-'tenant_id')||jsonb_build_object('tenantId',e.tenant_id::text,'salary',e.salary::text,\
 'department',CASE WHEN d.id IS NULL THEN NULL ELSE jsonb_build_object('id',d.id,'name',d.name,'slug',d.slug) END,\
 'designation',CASE WHEN g.id IS NULL THEN NULL ELSE jsonb_build_object('id',g.id,'name',g.name,'slug',g.slug,'level',g.level) END,\
 'accessPreset',CASE WHEN a.id IS NULL THEN NULL ELSE jsonb_build_object('id',a.id,'name',a.name,'permissions',a.permissions) END,\
 'reportingTo',CASE WHEN r.id IS NULL THEN NULL ELSE jsonb_build_object('id',r.id,'employeeId',r.\"employeeId\",'betterAuthUserId',r.\"betterAuthUserId\") END,\
 'betterAuthUser',jsonb_build_object('name',COALESCE(NULLIF(TRIM(COALESCE(up.\"firstName\",'')||' '||COALESCE(up.\"lastName\",'')),''),''),'email',COALESCE(up.email,''),'image',NULL)))";
-const EMP_JOINS: &str = "LEFT JOIN \"Department\" d ON d.id=e.\"departmentId\" AND d.tenant_id=$1::uuid \
+pub(super) const EMP_JOINS: &str = "LEFT JOIN \"Department\" d ON d.id=e.\"departmentId\" AND d.tenant_id=$1::uuid \
 LEFT JOIN \"Designation\" g ON g.id=e.\"designationId\" AND g.tenant_id=$1::uuid \
 LEFT JOIN \"AccessPreset\" a ON a.id=e.\"accessPresetId\" AND a.tenant_id=$1::uuid \
 LEFT JOIN \"Employee\" r ON r.id=e.\"reportingToId\" AND r.tenant_id=$1::uuid \

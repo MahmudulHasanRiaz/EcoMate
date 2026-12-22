@@ -136,3 +136,52 @@ InboxConnection accessToken/refreshToken wipe, CustomerPhone.
 customerId, AuditLog shape); websiteChatEnabled feature legs
 guard-owned; auto-reply on visitor send missing; named
 senderName in visitor wire = null.
+
+## Wave 24 lane C delta
+
+Implemented (no unconditional 501 mounts left in inbox /
+inbox_extra):
+- DELETE /api/inbox/channels/connections/{id} — website returns
+  DISCONNECTED channel state; other channels null encrypted
+  token columns/expiry/connectedAt, best-effort platform
+  binding release + audit (savepoint), publish inbox.updated,
+  `{disconnected:true, connectionId}`. Secrets never selected.
+- POST /api/inbox/conversations/{id}/upload (staff) and
+  POST /api/inbox/public/website/conversations/{p1}/upload
+  (visitor) — shared chat_upload core: multipart (fields after
+  file), Node chat-media allow-list/size/duration/magic-byte/
+  document-signature guardrails, rate limits 10/10min per
+  conversation + 200/1h per tenant (in-memory; Redis counter
+  seam absent — named gap), sha256 dedup, tenant storage
+  ingest, Media row folder `inbox`, attachment shape.
+  Conditional 501 named: voice needing ffmpeg AAC-LC M4A
+  transcode (non-universal container / non-AAC codec; byte
+  probe stands in for ffprobe). Image re-encode/EXIF strip:
+  validated original stored (Node sharp-unavailable fallback;
+  named gap).
+- POST /api/inbox/conversations/{id}/collect — verify kinds
+  order/payment/product (no writes, money exact ::text);
+  write kinds email/phone/birthday/company/address with
+  profile resolve/create, dedupe, address fingerprint
+  (Node customer-address.util), audit, customerSummary
+  aggregates. One tenant tx (Node sequential txs; tightening).
+- POST /api/inbox/public/website/conversations/{p1}/
+  catalog-order — visitor/website guards, catalog snapshot
+  validation, clientOrderId idempotent prior return, live
+  reprice (exact Decimal total). Conditional 501 named:
+  catalog order-create seam (OrdersService.create with
+  skipGuestCheckoutValidation + conversation customer link;
+  guest handler would diverge, never faked). No order message
+  posted without an order.
+- POST /api/inbox/channels/whatsapp/embedded-signup — DTO
+  lengths, HMAC inbox-oauth state (kind/channel/tenant/expiry),
+  missing-code 400, platform channel-apps config check
+  (409 when WhatsApp unconfigured; secret presence only,
+  never logged). Conditional 501 named: WhatsApp
+  embedded-signup provider exchange seam (Meta code exchange,
+  number resolution, encrypted save, binding claim, webhook
+  subscribe).
+
+Remaining in these modules: the conditional seams above plus
+pre-existing OAuth callback/connect provider legs in
+inbox_extra. No live-DB proof in this lane.

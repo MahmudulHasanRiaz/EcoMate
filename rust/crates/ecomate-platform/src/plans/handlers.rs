@@ -6,12 +6,14 @@ use ecomate_core::error::HttpError;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use super::pricing::normalize_plan;
 use super::repo;
 use crate::error::{ApiError, HandlerResult};
 use crate::operator::{OperatorContext, require_read};
 use crate::state::PlatformState;
 
-fn with_current(mut plan: Value) -> Value {
+fn with_current(plan: Value) -> Value {
+    let mut plan = normalize_plan(plan);
     let current = plan
         .get("versions")
         .and_then(Value::as_array)
@@ -58,11 +60,6 @@ pub async fn detail_plan(
         .await?
         .ok_or_else(|| ApiError::not_found("Plan"))?;
     Ok(Json(with_current(plan)))
-}
-
-/// Registered honest 501 (plan writes: pricing/feature validation).
-pub async fn not_ported() -> HandlerResult {
-    Err(ApiError::not_ported("This plans operation"))
 }
 
 #[cfg(test)]

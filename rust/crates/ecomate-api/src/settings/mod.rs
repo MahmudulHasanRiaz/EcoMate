@@ -2,7 +2,14 @@
 //! Coverage: rust/SETTINGS-COVERAGE.md. Guards by guard lane.
 mod dto;
 mod handlers;
+mod handlers_feed;
+mod handlers_feed_xml;
+mod handlers_footer;
+mod handlers_footer_load;
 mod handlers_pages;
+mod handlers_public;
+mod handlers_storefront;
+mod handlers_storefront_helpers;
 mod repo;
 use axum::{
     Router,
@@ -10,7 +17,11 @@ use axum::{
 };
 use handlers as h;
 pub use handlers::{SecretCipher, SettingsState};
+use handlers_feed as f;
+use handlers_footer_load as ft;
 use handlers_pages as p;
+use handlers_public as pubh;
+use handlers_storefront as sf;
 
 pub fn routes(state: SettingsState) -> Router {
     Router::new()
@@ -18,32 +29,44 @@ pub fn routes(state: SettingsState) -> Router {
         .route("/api/system-settings/{key}", post(h::set_key))
         .route(
             "/api/system-settings/admin-pwa-icon/{kind}",
-            get(h::not_yet),
+            get(pubh::pwa_icon),
         )
-        .route("/api/system-settings/admin-pwa-manifest", get(h::not_yet))
-        .route("/api/system-settings/branding", get(h::not_yet))
-        .route("/api/system-settings/footer-config", get(h::not_yet))
-        .route("/api/system-settings/inbox-pwa-manifest", get(h::not_yet))
+        .route(
+            "/api/system-settings/admin-pwa-manifest",
+            get(pubh::admin_pwa_manifest),
+        )
+        .route("/api/system-settings/branding", get(pubh::branding))
+        .route("/api/system-settings/footer-config", get(ft::footer_config))
+        .route(
+            "/api/system-settings/inbox-pwa-manifest",
+            get(pubh::inbox_pwa_manifest),
+        )
         .route(
             "/api/system-settings/inventory-enabled",
             get(h::inventory_enabled),
         )
-        .route("/api/system-settings/pos-pwa-icon/{kind}", get(h::not_yet))
-        .route("/api/system-settings/pos-pwa-manifest", get(h::not_yet))
+        .route(
+            "/api/system-settings/pos-pwa-icon/{kind}",
+            get(pubh::pwa_icon),
+        )
+        .route(
+            "/api/system-settings/pos-pwa-manifest",
+            get(pubh::pos_pwa_manifest),
+        )
         .route(
             "/api/system-settings/smtp",
             get(h::get_smtp_legacy).put(h::put_smtp_legacy),
         )
         .route("/api/system-settings/smtp/test", post(h::smtp_test))
-        .route("/api/system-settings/storage", get(h::not_yet))
-        .route("/api/system-settings/storefront", get(h::not_yet))
+        .route("/api/system-settings/storage", get(pubh::storage))
+        .route("/api/system-settings/storefront", get(sf::storefront))
         .route(
             "/api/system-settings/storefront-pwa-icon/{kind}",
-            get(h::not_yet),
+            get(pubh::pwa_icon),
         )
         .route(
             "/api/system-settings/storefront-pwa-manifest",
-            get(h::not_yet),
+            get(pubh::storefront_pwa_manifest),
         )
         .route("/api/settings", get(h::get_user_settings))
         .route("/api/settings/account", put(h::put_account))
@@ -53,7 +76,7 @@ pub fn routes(state: SettingsState) -> Router {
         .route("/api/settings/profile", put(h::put_profile))
         .route("/api/settings/smtp", get(h::get_smtp).put(h::put_smtp))
         .route("/api/settings/smtp/test", post(h::smtp_test))
-        .route("/api/settings/smtp/topup", post(h::not_yet))
+        .route("/api/settings/smtp/topup", post(pubh::smtp_topup))
         .route("/api/auth-settings", get(h::get_auth_settings))
         .route(
             "/api/auth-settings/{provider}",
@@ -91,18 +114,21 @@ pub fn routes(state: SettingsState) -> Router {
         .route("/api/cms-pages/footer", get(p::cms_footer))
         .route("/api/cms-pages/public", get(p::cms_public))
         .route("/api/cms-pages/slug/{slug}", get(p::cms_by_slug))
-        .route("/api/v1/feeds/catalog/{token}/{platform}", get(h::not_yet))
+        .route(
+            "/api/v1/feeds/catalog/{token}/{platform}",
+            get(f::feed_catalog),
+        )
         .route(
             "/api/v1/feeds/config",
             get(p::feed_list).post(p::feed_create),
         )
         .route("/api/v1/feeds/config/{id}", post(p::feed_update))
-        .route("/api/v1/feeds/config/{id}/preview", get(h::not_yet))
+        .route("/api/v1/feeds/config/{id}/preview", get(f::feed_preview))
         .route(
             "/api/v1/feeds/config/{id}/regenerate-token",
             post(p::feed_regenerate),
         )
         .route("/api/v1/feeds/logs", get(p::feed_logs))
-        .route("/api/v1/feeds/taxonomy", get(h::not_yet))
+        .route("/api/v1/feeds/taxonomy", get(f::feed_taxonomy))
         .with_state(state)
 }

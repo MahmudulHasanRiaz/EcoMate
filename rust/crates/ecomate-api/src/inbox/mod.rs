@@ -3,12 +3,16 @@
 //! routes: rust/INBOX-COVERAGE.md. Guard chain (feature
 //! `admin_unified_inbox`, roles, permissions) runs in middleware.
 
+pub(crate) mod chat_upload;
+mod collect_summary;
 mod dto;
 mod handlers;
 mod handlers_channels;
+mod handlers_collect;
 mod handlers_config;
 mod handlers_ops;
 mod handlers_send;
+mod handlers_wave24;
 mod handlers_write;
 mod repo;
 mod repo_config;
@@ -69,7 +73,7 @@ pub fn router(state: Arc<InboxState>) -> Router {
         )
         .route(
             "/api/inbox/channels/connections/{id}",
-            delete(handlers_channels::not_yet_ported),
+            delete(handlers_wave24::disconnect_connection),
         )
         .route(
             "/api/inbox/realtime-ticket",
@@ -81,7 +85,7 @@ pub fn router(state: Arc<InboxState>) -> Router {
         )
         .route(
             "/api/inbox/channels/whatsapp/embedded-signup",
-            post(handlers_channels::not_yet_ported),
+            post(handlers_wave24::whatsapp_embedded_signup),
         )
         .route(
             "/api/inbox/staff-candidates",
@@ -132,7 +136,7 @@ pub fn router(state: Arc<InboxState>) -> Router {
         )
         .route(
             "/api/inbox/conversations/{id}/upload",
-            post(handlers_channels::not_yet_ported),
+            post(handlers_wave24::staff_upload),
         )
         .route(
             "/api/inbox/conversations/{id}/messages/{messageId}/media",
@@ -156,7 +160,7 @@ pub fn router(state: Arc<InboxState>) -> Router {
         )
         .route(
             "/api/inbox/conversations/{id}/collect",
-            post(handlers_channels::not_yet_ported),
+            post(handlers_collect::collect_from_message),
         )
         .route(
             "/api/inbox/conversations/{id}/tags",

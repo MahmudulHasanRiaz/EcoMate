@@ -425,3 +425,15 @@ courier encrypted-secret-without-cipher 501, Steadfast COD-change
 recompute seam 501. Next biggest: warehouses 40, platform
 settings 31, stock 27, payments 27, platform tenants 25,
 stores 25, platform internal 24.
+
+## Wave 24 lane C delta
+
+Unconditional 501 mounts removed: **12** (inbox 4, hr 4,
+accounting 2, inbox_extra 2). Zero unconditional mounts
+remain in those four modules. Conditional named seams left:
+WhatsApp embedded-signup provider exchange, voice ffmpeg
+transcode, catalog order-create, central-auth saga when
+INTERNAL_SERVICE_SECRET absent (employee create/delete/
+search), plus pre-existing conditional legs. Details:
+INBOX-COVERAGE.md / HR-POS-COVERAGE.md /
+ACCOUNTING-COVERAGE.md wave-24 sections.

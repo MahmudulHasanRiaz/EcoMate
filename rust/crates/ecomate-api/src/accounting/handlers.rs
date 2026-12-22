@@ -347,8 +347,3 @@ pub async fn get_payslip(
     row.map(Json)
         .ok_or_else(|| ApiError::not_found_msg(format!("Payslip with ID {id} not found")))
 }
-
-/// Honest 501 placeholder handler factory for remaining legs.
-pub async fn not_ported() -> HandlerResult {
-    Err(ApiError::not_ported("this route"))
-}

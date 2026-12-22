@@ -1,12 +1,13 @@
 //! Inbox extra routes (wave 8): internal console-inbox (23),
 //! public website chat (11), provider webhooks + OAuth (9).
 //! Node: InboxInternalController, InboxPublicController,
-//! InboxWebhooksController (main 69d487c). Honest 501: visitor
-//! upload (chat-media pipeline), catalog-order (order-create leg),
-//! OAuth connect/callback/embedded-signup provider exchange.
+//! InboxWebhooksController (main 69d487c). Wave 24: visitor
+//! upload + catalog-order legs ported (order-create = named
+//! conditional 501 seam); OAuth provider exchange honest 501.
 
 mod dto;
 mod handlers;
+mod handlers_wave24;
 mod handlers_webhook;
 mod repo;
 
@@ -60,11 +61,11 @@ pub fn routes(state: Arc<InboxState>) -> Router {
         )
         .route(
             "/api/inbox/public/website/conversations/{p1}/upload",
-            post(h::not_yet),
+            post(handlers_wave24::visitor_upload),
         )
         .route(
             "/api/inbox/public/website/conversations/{p1}/catalog-order",
-            post(h::not_yet),
+            post(handlers_wave24::visitor_catalog_order),
         )
         .route(
             "/api/inbox/public/website/conversations/{p1}/realtime-ticket",
