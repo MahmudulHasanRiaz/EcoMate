@@ -118,7 +118,7 @@ pub async fn registry_payload(
         .collect();
 
     let domain_rows: Vec<(String, String, String, bool, String)> = sqlx::query_as(
-        r#"SELECT "tenantId"::text, host::text, status::text, "isPrimary", role::text
+        r#"SELECT "tenantId"::text, host::text, status::text, "isPrimary"::boolean, role::text
            FROM "TenantDomain" WHERE "tenantId"::text = ANY($1::text[]) ORDER BY id ASC"#,
     )
     .bind(&ids)
@@ -129,7 +129,7 @@ pub async fn registry_payload(
     // Active add-ons only: startedAt <= now AND (endedAt IS NULL OR
     // endedAt > now), Node activeAddOnWhere parity.
     let addons: Vec<(String, i64, Value, Value)> = sqlx::query_as(
-        r#"SELECT s."tenantId"::text, sa.quantity, a.features, a.limits
+        r#"SELECT s."tenantId"::text, sa.quantity::bigint, a.features, a.limits
            FROM "SubscriptionAddOn" sa
            JOIN "Subscription" s ON s.id = sa."subscriptionId"
            JOIN "AddOn" a ON a.id = sa."addOnId"
@@ -176,7 +176,7 @@ pub async fn registry_payload(
     // registryBillingState: grants for meter + '*', then OPEN
     // trusted-deposit invoices for '*' holders only.
     let grant_sql = format!(
-        r#"SELECT "tenantId"::text, metric::text, "revokedAt" IS NOT NULL,
+        r#"SELECT "tenantId"::text, metric::text, ("revokedAt" IS NOT NULL)::boolean,
                   "depositHeldAmount"::text, "peakMonthlyAmount"::text,
                   reason::text, {created}
            FROM "PostpaidGrant"
