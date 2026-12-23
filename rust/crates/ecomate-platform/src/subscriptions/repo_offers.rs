@@ -31,7 +31,7 @@ fn metadata_poisha(v: Option<&Value>) -> i128 {
 /// OPEN initial/topup deposit invoices not yet applied.
 async fn unpaid_deposit_due(conn: &mut PgConnection, tenant_id: &str) -> Result<i128, ApiError> {
     let rows = sqlx::query(
-        "SELECT metadata FROM \"Invoice\" WHERE \"tenantId\" = $1::uuid \
+        "SELECT metadata FROM \"Invoice\" WHERE \"tenantId\"::text = $1::text \
          AND status = 'OPEN'::\"InvoiceStatus\" \
          AND metadata->>'trustedDepositKind' IN ('initial','topup')",
     )
@@ -60,7 +60,7 @@ async fn trusted_status_value(conn: &mut PgConnection, tenant_id: &str) -> Resul
         "SELECT \"depositHeldAmount\"::text AS held, \"peakMonthlyAmount\"::text AS peak, \
          reason, (\"revokedAt\" IS NULL) AS active, \
          to_char(\"createdAt\" AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS created \
-         FROM \"PostpaidGrant\" WHERE \"tenantId\" = $1::uuid AND metric = '*' LIMIT 1",
+         FROM \"PostpaidGrant\" WHERE \"tenantId\"::text = $1::text AND metric = '*' LIMIT 1",
         &vec![s(tenant_id)],
     )
     .await?;
@@ -93,7 +93,7 @@ async fn apply_unapplied_paid_deposits(
     tenant_id: &str,
 ) -> Result<(), ApiError> {
     let rows = sqlx::query(
-        "SELECT id, metadata FROM \"Invoice\" WHERE \"tenantId\" = $1::uuid \
+        "SELECT id, metadata FROM \"Invoice\" WHERE \"tenantId\"::text = $1::text \
          AND status = 'PAID'::\"InvoiceStatus\" \
          AND metadata->>'trustedDepositKind' IN ('initial','topup') \
          ORDER BY \"createdAt\" ASC, id ASC",
@@ -131,7 +131,7 @@ pub async fn enable_trusted(
     }
     let tenant = fetch_row(
         conn,
-        "SELECT id FROM \"Tenant\" WHERE id = $1::uuid LIMIT 1",
+        "SELECT id FROM \"Tenant\" WHERE id::text = $1::text LIMIT 1",
         &vec![s(tenant_id)],
     )
     .await?;
@@ -148,7 +148,7 @@ pub async fn enable_trusted(
         conn,
         "SELECT id, \"depositHeldAmount\"::text AS held, \
          \"peakMonthlyAmount\"::text AS peak FROM \"PostpaidGrant\" \
-         WHERE \"tenantId\" = $1::uuid AND metric = '*' LIMIT 1 FOR UPDATE",
+         WHERE \"tenantId\"::text = $1::text AND metric = '*' LIMIT 1 FOR UPDATE",
         &vec![s(tenant_id)],
     )
     .await?;
@@ -260,7 +260,7 @@ pub async fn disable_trusted(
     let grant = fetch_row(
         conn,
         "SELECT id, (\"revokedAt\" IS NULL) AS active FROM \"PostpaidGrant\" \
-         WHERE \"tenantId\" = $1::uuid AND metric = '*' LIMIT 1 FOR UPDATE",
+         WHERE \"tenantId\"::text = $1::text AND metric = '*' LIMIT 1 FOR UPDATE",
         &vec![s(tenant_id)],
     )
     .await?;
@@ -434,7 +434,7 @@ pub async fn apply_offer(
     let already = fetch_row(
         conn,
         "SELECT id FROM \"CouponRedemption\" WHERE \"couponId\" = $1 \
-         AND \"tenantId\" = $2::uuid LIMIT 1",
+         AND \"tenantId\"::text = $2::text LIMIT 1",
         &vec![s(&coupon_id), s(&tenant_id)],
     )
     .await?;

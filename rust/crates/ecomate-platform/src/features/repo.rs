@@ -56,7 +56,8 @@ pub async fn feature_by_key(conn: &mut PgConnection, key: &str) -> Result<Option
 
 async fn addon_by_id(conn: &mut PgConnection, id: &str) -> Result<Option<Value>, ApiError> {
     // AddOn.id is uuid-shaped; cast the text bind explicitly.
-    let sql = format!(r#"SELECT {ADDON_JSON} AS j FROM "AddOn" a WHERE a.id = $1::uuid LIMIT 1"#);
+    let sql =
+        format!(r#"SELECT {ADDON_JSON} AS j FROM "AddOn" a WHERE a.id::text = $1::text LIMIT 1"#);
     fetch_json_one(conn, &sql, &[some(id)]).await
 }
 

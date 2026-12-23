@@ -53,7 +53,7 @@ pub async fn ensure_system_tenant(
                 "UPDATE \"Tenant\" SET status = 'ACTIVE'::\"TenantStatus\", \
                  \"deletedAt\" = NULL, \"suspendedAt\" = NULL, \
                  \"updatedAt\" = $2::timestamp \
-                 WHERE id = $1::uuid AND status <> 'ACTIVE'::\"TenantStatus\"",
+                 WHERE id::text = $1::text AND status <> 'ACTIVE'::\"TenantStatus\"",
             )
             .bind(&id)
             .bind(wall_now())
@@ -110,7 +110,7 @@ pub async fn operator_identity(
     fetch_json_one(
         conn,
         "SELECT jsonb_build_object('name', name, 'email', email) \
-         FROM \"PlatformUser\" WHERE id = $1::uuid LIMIT 1",
+         FROM \"PlatformUser\" WHERE id::text = $1::text LIMIT 1",
         &[some(operator_id)],
     )
     .await

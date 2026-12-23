@@ -69,7 +69,7 @@ const PLAN_VERSION_JSON: &str = r#"(SELECT jsonb_build_object(
     'archivedAt', to_char(pv."archivedAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
     'createdAt', to_char(pv."createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
     'updatedAt', to_char(pv."updatedAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
-  FROM "PlanVersion" pv WHERE pv.id = t."planVersionId")"#;
+  FROM "PlanVersion" pv WHERE pv.id::text = t."planVersionId"::text)"#;
 
 const SUBSCRIPTION_JSON: &str = r#"(SELECT jsonb_build_object(
     'id', s.id, 'tenantId', s."tenantId", 'planVersionId', s."planVersionId",

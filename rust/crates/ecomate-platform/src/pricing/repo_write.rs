@@ -588,7 +588,7 @@ pub async fn archive_add_on(conn: &mut PgConnection, id: &str) -> Result<Value, 
 async fn tenant_subscription(conn: &mut PgConnection, tenant_id: &str) -> Result<String, ApiError> {
     let tenant = fetch_json_one(
         conn,
-        "SELECT to_jsonb(id) FROM \"Tenant\" WHERE id = $1::uuid LIMIT 1",
+        "SELECT to_jsonb(id) FROM \"Tenant\" WHERE id::text = $1::text LIMIT 1",
         &[some(tenant_id)],
     )
     .await?;
@@ -597,7 +597,7 @@ async fn tenant_subscription(conn: &mut PgConnection, tenant_id: &str) -> Result
     }
     let sub = fetch_json_one(
         conn,
-        "SELECT to_jsonb(id) FROM \"Subscription\" WHERE \"tenantId\" = $1::uuid \
+        "SELECT to_jsonb(id) FROM \"Subscription\" WHERE \"tenantId\"::text = $1::text \
          ORDER BY \"createdAt\" ASC LIMIT 1 FOR UPDATE",
         &[some(tenant_id)],
     )
@@ -900,7 +900,7 @@ pub async fn put_blocking_override(
 ) -> Result<Value, ApiError> {
     let tenant = fetch_json_one(
         conn,
-        "SELECT to_jsonb(id) FROM \"Tenant\" WHERE id = $1::uuid LIMIT 1",
+        "SELECT to_jsonb(id) FROM \"Tenant\" WHERE id::text = $1::text LIMIT 1",
         &[some(tenant_id)],
     )
     .await?;
@@ -954,7 +954,7 @@ pub async fn put_blocking_override(
            'note', note, 'createdBy', \"createdBy\", 'updatedBy', \"updatedBy\", \
            'createdAt', to_char(\"createdAt\" AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), \
            'updatedAt', to_char(\"updatedAt\" AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) \
-         FROM \"TenantBlockingOverride\" WHERE \"tenantId\" = $1::uuid LIMIT 1",
+         FROM \"TenantBlockingOverride\" WHERE \"tenantId\"::text = $1::text LIMIT 1",
         &[some(tenant_id)],
     )
     .await?
@@ -969,7 +969,7 @@ pub async fn delete_blocking_override(
 ) -> Result<Value, ApiError> {
     let tenant = fetch_json_one(
         conn,
-        "SELECT to_jsonb(id) FROM \"Tenant\" WHERE id = $1::uuid LIMIT 1",
+        "SELECT to_jsonb(id) FROM \"Tenant\" WHERE id::text = $1::text LIMIT 1",
         &[some(tenant_id)],
     )
     .await?;
@@ -978,7 +978,7 @@ pub async fn delete_blocking_override(
     }
     let deleted = fetch_json_one(
         conn,
-        "DELETE FROM \"TenantBlockingOverride\" WHERE \"tenantId\" = $1::uuid \
+        "DELETE FROM \"TenantBlockingOverride\" WHERE \"tenantId\"::text = $1::text \
          RETURNING to_jsonb(\"tenantId\"::text)",
         &[some(tenant_id)],
     )
@@ -1013,7 +1013,7 @@ pub async fn put_pricing_override(
 ) -> Result<Value, ApiError> {
     let tenant = fetch_json_one(
         conn,
-        "SELECT to_jsonb(id) FROM \"Tenant\" WHERE id = $1::uuid LIMIT 1",
+        "SELECT to_jsonb(id) FROM \"Tenant\" WHERE id::text = $1::text LIMIT 1",
         &[some(tenant_id)],
     )
     .await?;
@@ -1077,7 +1077,7 @@ pub async fn delete_pricing_override(
 ) -> Result<Value, ApiError> {
     let tenant = fetch_json_one(
         conn,
-        "SELECT to_jsonb(id) FROM \"Tenant\" WHERE id = $1::uuid LIMIT 1",
+        "SELECT to_jsonb(id) FROM \"Tenant\" WHERE id::text = $1::text LIMIT 1",
         &[some(tenant_id)],
     )
     .await?;
@@ -1087,7 +1087,7 @@ pub async fn delete_pricing_override(
     let deleted = fetch_json_one(
         conn,
         "DELETE FROM \"TenantPricingOverride\" \
-         WHERE \"tenantId\" = $1::uuid AND key = $2 RETURNING to_jsonb(key)",
+         WHERE \"tenantId\"::text = $1::text AND key = $2 RETURNING to_jsonb(key)",
         &[some(tenant_id), some(key)],
     )
     .await?;
@@ -1176,7 +1176,7 @@ async fn apply_purchase_effect(conn: &mut PgConnection, purchase_id: &str) -> Re
                         conn,
                         "SELECT jsonb_build_object('value', value) \
                          FROM \"TenantLimitOverride\" \
-                         WHERE \"tenantId\" = $1::uuid AND key = $2 LIMIT 1",
+                         WHERE \"tenantId\"::text = $1::text AND key = $2 LIMIT 1",
                         &[some(&tenant_id), some(key)],
                     )
                     .await?;
@@ -1308,7 +1308,7 @@ pub async fn create_purchase(
     let tenant = fetch_json_one(
         conn,
         "SELECT jsonb_build_object('status', status::text) FROM \"Tenant\" \
-         WHERE id = $1::uuid LIMIT 1",
+         WHERE id::text = $1::text LIMIT 1",
         &[some(tenant_id)],
     )
     .await?
@@ -1365,7 +1365,7 @@ pub async fn create_purchase(
             let sub = fetch_json_one(
                 conn,
                 "SELECT to_jsonb(id) FROM \"Subscription\" \
-                 WHERE id = $1 AND \"tenantId\" = $2::uuid LIMIT 1",
+                 WHERE id = $1 AND \"tenantId\"::text = $2::text LIMIT 1",
                 &[some(id), some(tenant_id)],
             )
             .await?;
@@ -1378,7 +1378,7 @@ pub async fn create_purchase(
             let sub = fetch_json_one(
                 conn,
                 "SELECT to_jsonb(id) FROM \"Subscription\" \
-                 WHERE \"tenantId\" = $1::uuid ORDER BY \"createdAt\" ASC LIMIT 1",
+                 WHERE \"tenantId\"::text = $1::text ORDER BY \"createdAt\" ASC LIMIT 1",
                 &[some(tenant_id)],
             )
             .await?;
@@ -1511,7 +1511,7 @@ pub async fn create_purchase(
         conn,
         "SELECT jsonb_build_object('id', id, 'amount', amount::text, \
            'currency', currency) FROM \"CreditNote\" \
-         WHERE \"tenantId\" = $1::uuid AND \"appliedInvoiceId\" IS NULL \
+         WHERE \"tenantId\"::text = $1::text AND \"appliedInvoiceId\" IS NULL \
          ORDER BY \"createdAt\" ASC, id ASC",
         &[some(tenant_id)],
     )
@@ -1579,7 +1579,7 @@ pub async fn cancel_purchase(
         conn,
         "SELECT jsonb_build_object('status', status::text, \
            'invoiceId', \"invoiceId\") FROM \"TenantPurchase\" \
-         WHERE id = $1 AND \"tenantId\" = $2::uuid LIMIT 1",
+         WHERE id = $1 AND \"tenantId\"::text = $2::text LIMIT 1",
         &[some(purchase_id), some(tenant_id)],
     )
     .await?
@@ -1592,7 +1592,7 @@ pub async fn cancel_purchase(
         conn,
         "UPDATE \"TenantPurchase\" SET status = 'CANCELLED'::\"PurchaseStatus\", \
          \"updatedAt\" = $1::timestamp WHERE id = $2 \
-         AND \"tenantId\" = $3::uuid \
+         AND \"tenantId\"::text = $3::text \
          AND status = 'PENDING'::\"PurchaseStatus\" RETURNING to_jsonb(id)",
         &[some(&now), some(purchase_id), some(tenant_id)],
     )

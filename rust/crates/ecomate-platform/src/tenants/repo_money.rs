@@ -43,8 +43,8 @@ async fn read_subscription(
              (extract(epoch from (s."currentPeriodEnd" AT TIME ZONE 'UTC')) * 1000)::bigint,
              pv.price::text, pv.currency, pv.pricing, p.name
            FROM "Subscription" s
-           JOIN "PlanVersion" pv ON pv.id = s."planVersionId"
-           JOIN "Plan" p ON p.id = pv."planId"
+           JOIN "PlanVersion" pv ON pv.id::text = s."planVersionId"::text
+           JOIN "Plan" p ON p.id::text = pv."planId"::text
            WHERE s."tenantId" = $1 LIMIT 1"#,
         )
         .bind(tenant_id)
@@ -84,7 +84,7 @@ async fn apply_trial_selection(
         r#"SELECT sa."addOnId",
              (extract(epoch from (sa."confirmedAt" AT TIME ZONE 'UTC')) * 1000)::bigint,
              a.name, a.price::text, a.currency
-           FROM "SubscriptionAddOn" sa JOIN "AddOn" a ON a.id = sa."addOnId"
+           FROM "SubscriptionAddOn" sa JOIN "AddOn" a ON a.id::text = sa."addOnId"::text
            WHERE sa."subscriptionId" = $1 AND sa."trialGranted" = true
              AND sa."endedAt" IS NULL
            ORDER BY sa."startedAt" ASC, sa.id ASC"#,
@@ -250,7 +250,7 @@ pub async fn change_plan(
              pv."intervalDays", pv.features, pv.limits,
              (extract(epoch from (pv."archivedAt" AT TIME ZONE 'UTC')) * 1000)::bigint,
              p.name
-           FROM "PlanVersion" pv JOIN "Plan" p ON p.id = pv."planId"
+           FROM "PlanVersion" pv JOIN "Plan" p ON p.id::text = pv."planId"::text
            WHERE pv.id = $1 LIMIT 1"#,
     )
     .bind(dto.plan_version_id)

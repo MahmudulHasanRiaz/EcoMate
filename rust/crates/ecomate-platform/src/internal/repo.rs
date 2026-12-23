@@ -131,8 +131,8 @@ pub async fn registry_payload(
     let addons: Vec<(String, i64, Value, Value)> = sqlx::query_as(
         r#"SELECT s."tenantId"::text, sa.quantity::bigint, to_jsonb(a.features), to_jsonb(a.limits)
            FROM "SubscriptionAddOn" sa
-           JOIN "Subscription" s ON s.id = sa."subscriptionId"
-           JOIN "AddOn" a ON a.id = sa."addOnId"
+           JOIN "Subscription" s ON s.id::text = sa."subscriptionId"::text
+           JOIN "AddOn" a ON a.id::text = sa."addOnId"::text
            WHERE s."tenantId"::text = ANY($1::text[])
              AND sa."startedAt" <= $2::timestamp
              AND (sa."endedAt" IS NULL OR sa."endedAt" > $2::timestamp)

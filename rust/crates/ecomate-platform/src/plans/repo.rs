@@ -24,7 +24,7 @@ pub(super) const VERSIONS_JSON: &str = r#"COALESCE((SELECT jsonb_agg(jsonb_build
     'createdAt', to_char(pv."createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
     'updatedAt', to_char(pv."updatedAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
     ORDER BY pv.version DESC, pv.id DESC)
-  FROM "PlanVersion" pv WHERE pv."planId" = p.id), '[]'::jsonb)"#;
+  FROM "PlanVersion" pv WHERE pv."planId"::text = p.id::text), '[]'::jsonb)"#;
 
 fn plan_sql(where_clause: &str) -> String {
     format!(

@@ -35,7 +35,7 @@ pub async fn claim_status(
         "SELECT jsonb_build_object('claimedById', l.\"claimedById\", \
          'holderName', cb.name, 'claimedAt', {}, 'claimExpiresAt', {}) \
          FROM \"Lead\" l LEFT JOIN \"PlatformUser\" cb ON cb.id = l.\"claimedById\" \
-         WHERE l.id = $1::uuid LIMIT 1",
+         WHERE l.id::text = $1::text LIMIT 1",
         date_expr("l.\"claimedAt\""),
         date_expr("l.\"claimExpiresAt\"")
     );
@@ -55,7 +55,7 @@ pub async fn claim_status(
              'requestedByName', COALESCE(u.name, 'Another operator'), 'createdAt', {}) \
              FROM \"LeadClaimRequest\" r \
              LEFT JOIN \"PlatformUser\" u ON u.id = r.\"requestedById\" \
-             WHERE r.\"leadId\" = $1::uuid AND r.\"holderId\" = $2::uuid \
+             WHERE r.\"leadId\"::text = $1::text AND r.\"holderId\"::text = $2::text \
              AND r.\"acknowledgedAt\" IS NULL ORDER BY r.\"createdAt\" ASC, r.id ASC",
             date_expr("r.\"createdAt\"")
         );
@@ -82,7 +82,7 @@ pub async fn claim(
     let sql = format!(
         "UPDATE \"Lead\" SET \"claimedById\" = $3, \"claimedAt\" = $2::timestamp, \
          \"claimExpiresAt\" = $2::timestamp + interval '90 seconds' \
-         WHERE id = $1::uuid AND (\"claimedById\" IS NULL \
+         WHERE id::text = $1::text AND (\"claimedById\" IS NULL \
          OR \"claimExpiresAt\" <= $2::timestamp OR \"claimedById\" = $3) \
          RETURNING {}",
         claim_obj()
@@ -99,7 +99,7 @@ pub async fn heartbeat(
     let now = wall_now();
     let sql = format!(
         "UPDATE \"Lead\" SET \"claimExpiresAt\" = $2::timestamp + interval '90 seconds' \
-         WHERE id = $1::uuid AND \"claimedById\" = $3 RETURNING {}",
+         WHERE id::text = $1::text AND \"claimedById\" = $3 RETURNING {}",
         claim_obj()
     );
     fetch_json_one(conn, &sql, &[some(id), some(&now), some(caller)]).await
@@ -113,7 +113,7 @@ pub async fn release(
 ) -> Result<Option<Value>, ApiError> {
     let sql = format!(
         "UPDATE \"Lead\" SET \"claimedById\" = NULL, \"claimedAt\" = NULL, \
-         \"claimExpiresAt\" = NULL WHERE id = $1::uuid AND \"claimedById\" = $2 \
+         \"claimExpiresAt\" = NULL WHERE id::text = $1::text AND \"claimedById\" = $2 \
          RETURNING {}",
         claim_obj()
     );
@@ -124,7 +124,7 @@ pub async fn release(
 pub async fn force_open(conn: &mut PgConnection, id: &str) -> Result<Option<Value>, ApiError> {
     let sql = format!(
         "UPDATE \"Lead\" SET \"claimedById\" = NULL, \"claimedAt\" = NULL, \
-         \"claimExpiresAt\" = NULL WHERE id = $1::uuid RETURNING {}",
+         \"claimExpiresAt\" = NULL WHERE id::text = $1::text RETURNING {}",
         claim_obj()
     );
     fetch_json_one(conn, &sql, &[some(id)]).await
@@ -280,7 +280,7 @@ pub async fn list(
 
 pub async fn detail(conn: &mut PgConnection, id: &str) -> Result<Option<Value>, ApiError> {
     let sql = format!(
-        "SELECT {} FROM \"Lead\" l {DETAIL_JOINS} WHERE l.id = $1::uuid LIMIT 1",
+        "SELECT {} FROM \"Lead\" l {DETAIL_JOINS} WHERE l.id::text = $1::text LIMIT 1",
         detail_obj()
     );
     let mut row = fetch_json_one(conn, &sql, &[some(id)]).await?;
@@ -346,7 +346,7 @@ pub async fn assert_mutable(
     caller: &str,
 ) -> Result<bool, ApiError> {
     let sql = "SELECT jsonb_build_object('claimedById', \"claimedById\", \
-        'claimExpiresAt', \"claimExpiresAt\"::text) FROM \"Lead\" WHERE id = $1::uuid";
+        'claimExpiresAt', \"claimExpiresAt\"::text) FROM \"Lead\" WHERE id::text = $1::text";
     let Some(row) = fetch_json_one(conn, sql, &[some(id)]).await? else {
         return Ok(false);
     };
@@ -368,7 +368,7 @@ async fn update_detail(
     binds: &[Option<String>],
 ) -> Result<Option<Value>, ApiError> {
     let sql = format!(
-        "UPDATE \"Lead\" SET {set_sql}, \"updatedAt\" = ${}::timestamp WHERE id = $1::uuid",
+        "UPDATE \"Lead\" SET {set_sql}, \"updatedAt\" = ${}::timestamp WHERE id::text = $1::text",
         binds.len() + 2
     );
     let mut all: Vec<Option<String>> = vec![some(id)];
@@ -404,7 +404,7 @@ pub async fn assign(
     update_detail(
         conn,
         id,
-        "\"assignedToId\" = $2::uuid",
+        "\"assignedToId\"::text = $2::text",
         &[assigned_to.map(str::to_string)],
     )
     .await
@@ -416,7 +416,7 @@ pub async fn operator_state(
     id: &str,
 ) -> Result<Option<(String, String)>, ApiError> {
     let sql = "SELECT jsonb_build_object('status', status, 'role', role) \
-               FROM \"PlatformUser\" WHERE id = $1::uuid";
+               FROM \"PlatformUser\" WHERE id::text = $1::text";
     Ok(fetch_json_one(conn, sql, &[some(id)]).await?.map(|v| {
         (
             v["status"].as_str().unwrap_or_default().to_string(),
@@ -461,7 +461,7 @@ pub async fn convert(
 ) -> Result<Option<Value>, ApiError> {
     let tenant = fetch_json_one(
         conn,
-        "SELECT jsonb_build_object('id', id) FROM \"Tenant\" WHERE id = $1::uuid",
+        "SELECT jsonb_build_object('id', id) FROM \"Tenant\" WHERE id::text = $1::text",
         &[some(tenant_id)],
     )
     .await?;
@@ -473,7 +473,7 @@ pub async fn convert(
     update_detail(
         conn,
         id,
-        "\"convertedTenantId\" = $2::uuid, status = 'WON'::\"LeadStatus\"",
+        "\"convertedTenantId\"::text = $2::text, status = 'WON'::\"LeadStatus\"",
         &[some(tenant_id)],
     )
     .await
@@ -487,7 +487,7 @@ pub async fn request_claim(
     caller: &str,
 ) -> Result<Option<Value>, ApiError> {
     let sql = "SELECT jsonb_build_object('claimedById', \"claimedById\", \
-        'claimExpiresAt', \"claimExpiresAt\"::text) FROM \"Lead\" WHERE id = $1::uuid";
+        'claimExpiresAt', \"claimExpiresAt\"::text) FROM \"Lead\" WHERE id::text = $1::text";
     let Some(row) = fetch_json_one(conn, sql, &[some(id)]).await? else {
         return Ok(None);
     };
@@ -592,7 +592,7 @@ pub async fn dispatches_for_lead(
 ) -> Result<Option<Vec<Value>>, ApiError> {
     let lead = fetch_json_one(
         conn,
-        "SELECT jsonb_build_object('id', id) FROM \"Lead\" WHERE id = $1::uuid LIMIT 1",
+        "SELECT jsonb_build_object('id', id) FROM \"Lead\" WHERE id::text = $1::text LIMIT 1",
         &[some(lead_id)],
     )
     .await?;
@@ -600,7 +600,7 @@ pub async fn dispatches_for_lead(
         return Ok(None);
     }
     let sql = format!(
-        "SELECT {} FROM \"AdDispatch\" WHERE \"leadId\" = $1::uuid \
+        "SELECT {} FROM \"AdDispatch\" WHERE \"leadId\"::text = $1::text \
          ORDER BY \"createdAt\" ASC, id ASC",
         dispatch_obj()
     );
@@ -613,7 +613,7 @@ pub async fn dispatches_for_lead(
 pub async fn retry_dispatch(conn: &mut PgConnection, id: &str) -> Result<Value, ApiError> {
     use ecomate_core::error::HttpError;
     let found_sql = format!(
-        "SELECT {} FROM \"AdDispatch\" WHERE id = $1::uuid LIMIT 1",
+        "SELECT {} FROM \"AdDispatch\" WHERE id::text = $1::text LIMIT 1",
         dispatch_obj()
     );
     let Some(row) = fetch_json_one(conn, &found_sql, &[some(id)]).await? else {
@@ -629,7 +629,7 @@ pub async fn retry_dispatch(conn: &mut PgConnection, id: &str) -> Result<Value, 
         "UPDATE \"AdDispatch\" SET status = 'pending', attempts = 0, \
          \"lastError\" = NULL, \"nextRetryAt\" = NULL, \
          \"updatedAt\" = $2::timestamp \
-         WHERE id = $1::uuid AND status = 'failed' RETURNING {}",
+         WHERE id::text = $1::text AND status = 'failed' RETURNING {}",
         dispatch_obj()
     );
     if let Some(updated) = fetch_json_one(conn, &update_sql, &[some(id), some(&wall_now())]).await?
@@ -640,7 +640,7 @@ pub async fn retry_dispatch(conn: &mut PgConnection, id: &str) -> Result<Value, 
     let fresh = fetch_json_one(
         conn,
         "SELECT jsonb_build_object('status', status) FROM \"AdDispatch\" \
-         WHERE id = $1::uuid LIMIT 1",
+         WHERE id::text = $1::text LIMIT 1",
         &[some(id)],
     )
     .await?;
@@ -682,7 +682,7 @@ pub async fn dispatch_lead(
          'ip', ip, 'userAgent', \"userAgent\", 'createdAt', \
          to_char(\"createdAt\" AT TIME ZONE 'UTC', \
            'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) \
-         FROM \"Lead\" WHERE id = $1::uuid LIMIT 1",
+         FROM \"Lead\" WHERE id::text = $1::text LIMIT 1",
         &[some(lead_id)],
     )
     .await
@@ -709,7 +709,7 @@ pub async fn dispatch_outcome(
          \"lastError\" = $5, \"nextRetryAt\" = $6::timestamp, \
          \"sentAt\" = COALESCE($7::timestamp, \"sentAt\"), \
          \"updatedAt\" = $8::timestamp \
-         WHERE id = $1::uuid AND status = 'pending' \
+         WHERE id::text = $1::text AND status = 'pending' \
          AND attempts = $2::integer \
          RETURNING jsonb_build_object('id', id)",
         &[

@@ -48,7 +48,7 @@ pub async fn resolve_by_store_id(
     }
     let sql = format!(
         "SELECT {RESOLVE_OBJ} FROM \"TenantExternalStoreBinding\" \
-         WHERE \"storeId\" = $1::uuid LIMIT 1"
+         WHERE \"storeId\"::text = $1::text LIMIT 1"
     );
     fetch_json_one(conn, &sql, &[some(store_id)])
         .await?
@@ -77,7 +77,7 @@ pub async fn claim(conn: &mut PgConnection, input: &ClaimInput) -> Result<Value,
     let tenant = fetch_json_one(
         conn,
         "SELECT jsonb_build_object('id', id::text) FROM \"Tenant\" \
-         WHERE id = $1::uuid LIMIT 1",
+         WHERE id::text = $1::text LIMIT 1",
         &[some(&input.tenant_id)],
     )
     .await?;
@@ -106,7 +106,7 @@ pub async fn claim(conn: &mut PgConnection, input: &ClaimInput) -> Result<Value,
     }
     let existing_sql = format!(
         "SELECT {} FROM \"TenantExternalStoreBinding\" \
-         WHERE \"storeId\" = $1::uuid LIMIT 1",
+         WHERE \"storeId\"::text = $1::text LIMIT 1",
         binding_obj()
     );
     let existing = fetch_json_one(conn, &existing_sql, &[some(&input.store_id)]).await?;
@@ -130,7 +130,7 @@ pub async fn release(conn: &mut PgConnection, store_id: &str) -> Result<Value, A
     let row = fetch_json_one(
         conn,
         "DELETE FROM \"TenantExternalStoreBinding\" \
-         WHERE \"storeId\" = $1::uuid AND status = 'PENDING'::\"BindingStatus\" \
+         WHERE \"storeId\"::text = $1::text AND status = 'PENDING'::\"BindingStatus\" \
          RETURNING jsonb_build_object('storeId', \"storeId\"::text, \
          'tenantId', \"tenantId\"::text)",
         &[some(store_id)],
@@ -150,7 +150,7 @@ pub async fn update_status(
     let sql = format!(
         "UPDATE \"TenantExternalStoreBinding\" \
          SET status = $2::\"BindingStatus\", \"updatedAt\" = now() \
-         WHERE \"storeId\" = $1::uuid RETURNING {}",
+         WHERE \"storeId\"::text = $1::text RETURNING {}",
         binding_obj()
     );
     fetch_json_one(conn, &sql, &[some(store_id), some(status)])
@@ -169,7 +169,7 @@ pub async fn sync_report(
         "UPDATE \"TenantExternalStoreBinding\" SET \
          \"lastSyncAt\" = $2::timestamp, \
          \"lastError\" = CASE WHEN $4::boolean THEN $3 ELSE \"lastError\" END, \
-         \"updatedAt\" = now() WHERE \"storeId\" = $1::uuid \
+         \"updatedAt\" = now() WHERE \"storeId\"::text = $1::text \
          RETURNING jsonb_build_object('storeId', \"storeId\"::text, \
          'lastSyncAt', {}, 'lastError', \"lastError\")",
         date_expr("\"lastSyncAt\"")

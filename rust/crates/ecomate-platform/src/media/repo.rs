@@ -103,7 +103,7 @@ pub async fn list(conn: &mut PgConnection, p: &ListParams) -> Result<Value, ApiE
 
 pub async fn detail(conn: &mut PgConnection, id: &str) -> Result<Option<Value>, ApiError> {
     let sql = format!(
-        "SELECT {} FROM \"MediaAsset\" WHERE id = $1::uuid LIMIT 1",
+        "SELECT {} FROM \"MediaAsset\" WHERE id::text = $1::text LIMIT 1",
         view_obj()
     );
     let row = fetch_json_one(conn, &sql, &[some(id)]).await?;
@@ -239,7 +239,7 @@ pub async fn update_field(
 ) -> Result<Option<Value>, ApiError> {
     let sql = format!(
         "UPDATE \"MediaAsset\" SET \"{column}\" = $2, \"updatedAt\" = now() \
-         WHERE id = $1::uuid RETURNING {}",
+         WHERE id::text = $1::text RETURNING {}",
         view_obj()
     );
     let row = fetch_json_one(conn, &sql, &[some(id), some(value)]).await?;
@@ -253,7 +253,7 @@ pub async fn update_tags(
 ) -> Result<Option<Value>, ApiError> {
     let sql = format!(
         "UPDATE \"MediaAsset\" SET tags = $2::text[], \"updatedAt\" = now() \
-         WHERE id = $1::uuid RETURNING {}",
+         WHERE id::text = $1::text RETURNING {}",
         view_obj()
     );
     let row: Option<Value> = sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(sql.as_str()))
@@ -275,7 +275,7 @@ pub async fn delete_row(
 ) -> Result<Option<(String, String)>, ApiError> {
     let row = fetch_json_one(
         conn,
-        "DELETE FROM \"MediaAsset\" WHERE id = $1::uuid \
+        "DELETE FROM \"MediaAsset\" WHERE id::text = $1::text \
          RETURNING jsonb_build_object('driver', driver, 'objectKey', \"objectKey\")",
         &[some(id)],
     )
@@ -304,7 +304,7 @@ pub async fn content_row(conn: &mut PgConnection, id: &str) -> Result<Option<Val
         "SELECT jsonb_build_object('driver', driver, \
          'objectKey', \"objectKey\", 'mimeType', \"mimeType\", \
          'originalFilename', \"originalFilename\") \
-         FROM \"MediaAsset\" WHERE id = $1::uuid LIMIT 1",
+         FROM \"MediaAsset\" WHERE id::text = $1::text LIMIT 1",
         &[some(id)],
     )
     .await
@@ -325,7 +325,7 @@ pub async fn avatar_row(
          'originalFilename', m.\"originalFilename\") \
          FROM \"PlatformUser\" u \
          JOIN \"MediaAsset\" m ON m.\"objectKey\" = u.\"avatarKey\" \
-         WHERE u.id = $1::uuid AND u.\"avatarKey\" = $2 LIMIT 1",
+         WHERE u.id::text = $1::text AND u.\"avatarKey\" = $2 LIMIT 1",
         &[some(user_id), some(key)],
     )
     .await
@@ -414,7 +414,7 @@ pub async fn tenant_slug(
     let row = fetch_json_one(
         conn,
         "SELECT jsonb_build_object('slug', slug) FROM \"Tenant\" \
-         WHERE id = $1::uuid LIMIT 1",
+         WHERE id::text = $1::text LIMIT 1",
         &[some(tenant_id)],
     )
     .await?;

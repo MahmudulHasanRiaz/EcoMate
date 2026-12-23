@@ -25,7 +25,7 @@ fn not_found(m: &str) -> ApiError {
 /// keys: callers shape/redact; value is never logged.
 pub async fn setting_row(conn: &mut PgConnection, key: &str) -> Result<Option<Value>, ApiError> {
     let row: Option<(Value,)> =
-        sqlx::query_as(r#"SELECT value FROM "PlatformSetting" WHERE key = $1 LIMIT 1"#)
+        sqlx::query_as(r#"SELECT to_jsonb(value) FROM "PlatformSetting" WHERE key = $1 LIMIT 1"#)
             .bind(key)
             .fetch_optional(&mut *conn)
             .await

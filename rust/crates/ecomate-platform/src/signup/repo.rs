@@ -175,7 +175,7 @@ pub async fn status_row(
              'tenant', CASE WHEN t.id IS NULL THEN NULL ELSE jsonb_build_object(
                'id', t.id::text, 'status', t.status::text) END) AS j
            FROM "SignupRequest" s
-           LEFT JOIN "ProvisioningJob" j ON j."signupId" = s.id
+           LEFT JOIN "ProvisioningJob" j ON j."signupId"::text = s.id::text
            LEFT JOIN "Tenant" t ON t.slug = s.slug
            WHERE s."verificationTokenHash" = $1 LIMIT 1"#,
     )
@@ -197,7 +197,7 @@ pub async fn latest_invoice(
              'total', total::text, 'currency', currency,
              'dueAt', to_char("dueAt" AT TIME ZONE 'UTC',
                'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) AS j
-           FROM "Invoice" WHERE "tenantId" = $1::uuid
+           FROM "Invoice" WHERE "tenantId"::text = $1::text
            ORDER BY "createdAt" DESC, id DESC LIMIT 1"#,
     )
     .bind(tenant_id)
@@ -220,7 +220,7 @@ pub async fn retry_row(
                'id', j.id::text, 'status', j.status::text, 'step', j.step,
                'attempts', j.attempts) END) AS j
            FROM "SignupRequest" s
-           LEFT JOIN "ProvisioningJob" j ON j."signupId" = s.id
+           LEFT JOIN "ProvisioningJob" j ON j."signupId"::text = s.id::text
            WHERE s."verificationTokenHash" = $1 LIMIT 1"#,
     )
     .bind(token_hash)
@@ -319,12 +319,13 @@ pub async fn insert_signup(
 
 /// Compensating delete after verification-mail failure.
 pub async fn delete_signup(conn: &mut PgConnection, id: &str) -> Result<bool, ApiError> {
-    let row: Option<(String,)> =
-        sqlx::query_as(r#"DELETE FROM "SignupRequest" WHERE id = $1::uuid RETURNING id::text"#)
-            .bind(id)
-            .fetch_optional(&mut *conn)
-            .await
-            .map_err(db_err)?;
+    let row: Option<(String,)> = sqlx::query_as(
+        r#"DELETE FROM "SignupRequest" WHERE id::text = $1::text RETURNING id::text"#,
+    )
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_err)?;
     Ok(row.is_some())
 }
 
@@ -393,7 +394,7 @@ pub async fn claim_verification(
                 r#"UPDATE "SignupRequest"
                    SET status = 'EXPIRED'::"SignupStatus",
                        "updatedAt" = $2::timestamp
-                   WHERE id = $1::uuid
+                   WHERE id::text = $1::text
                      AND status = 'PENDING_EMAIL'::"SignupStatus"
                    RETURNING id::text"#,
             )
@@ -410,7 +411,7 @@ pub async fn claim_verification(
         r#"UPDATE "SignupRequest"
            SET status = 'VERIFIED'::"SignupStatus",
                "verifiedAt" = $2::timestamp, "updatedAt" = $2::timestamp
-           WHERE id = $1::uuid AND status = 'PENDING_EMAIL'::"SignupStatus'
+           WHERE id::text = $1::text AND status = 'PENDING_EMAIL'::"SignupStatus'
            RETURNING id::text"#,
     )
     .bind(&id)
@@ -468,7 +469,7 @@ pub async fn rotate_verification(
                "verificationExpiresAt" = $3::timestamp,
                status = 'PENDING_EMAIL'::"SignupStatus",
                "updatedAt" = $4::timestamp
-           WHERE id = $1::uuid
+           WHERE id::text = $1::text
              AND status = 'PENDING_EMAIL'::"SignupStatus"
              AND "verificationTokenHash" IS NOT DISTINCT FROM $5
            RETURNING id::text"#,
@@ -506,7 +507,7 @@ pub async fn restore_verification(
            SET "verificationTokenHash" = $3,
                "verificationExpiresAt" = $4::timestamp,
                "updatedAt" = $5::timestamp
-           WHERE id = $1::uuid AND "verificationTokenHash" = $2
+           WHERE id::text = $1::text AND "verificationTokenHash" = $2
            RETURNING id::text"#,
     )
     .bind(id)
@@ -538,7 +539,7 @@ async fn latest_plan_version(
                'id', p.id::text, 'slug', p.slug, 'name', p.name,
                'isActive', p."isActive", 'isPublic', p."isPublic",
                'isFree', p."isFree")) AS j
-           FROM "PlanVersion" pv JOIN "Plan" p ON p.id = pv."planId"
+           FROM "PlanVersion" pv JOIN "Plan" p ON p.id::text = pv."planId"::text
            WHERE pv."archivedAt" IS NULL
              AND pv."effectiveFrom" <= $2::timestamp
              AND p.slug = $1 AND p."isActive" = true

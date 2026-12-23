@@ -122,7 +122,7 @@ pub async fn settings(conn: &mut PgConnection, kind: Kind) -> Result<BalanceSett
 async fn tenant_exists(conn: &mut PgConnection, tenant_id: &str) -> Result<bool, ApiError> {
     Ok(fetch_row(
         conn,
-        "SELECT id FROM \"Tenant\" WHERE id = $1::uuid LIMIT 1",
+        "SELECT id FROM \"Tenant\" WHERE id::text = $1::text LIMIT 1",
         &vec![s(tenant_id)],
     )
     .await?
@@ -137,7 +137,7 @@ pub async fn spendable(
 ) -> Result<i64, ApiError> {
     let sql = format!(
         "SELECT COALESCE(SUM(\"{}\"), 0)::text AS total FROM \"{}\" \
-         WHERE \"tenantId\" = $1::uuid AND \"{}\" > 0 \
+         WHERE \"tenantId\"::text = $1::text AND \"{}\" > 0 \
          AND (\"expiresAt\" IS NULL OR \"expiresAt\" > $2::timestamp)",
         kind.remaining_col(),
         kind.lot_table(),
@@ -165,7 +165,7 @@ pub async fn internal_balance(
     let sql = format!(
         "SELECT id, \"{}\"::bigint AS remaining, \
          to_char(\"expiresAt\" AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS expires \
-         FROM \"{}\" WHERE \"tenantId\" = $1::uuid AND \"{}\" > 0 \
+         FROM \"{}\" WHERE \"tenantId\"::text = $1::text AND \"{}\" > 0 \
          AND \"expiresAt\" > $2::timestamp AND \"expiresAt\" <= $3::timestamp \
          ORDER BY \"expiresAt\" ASC, id ASC",
         kind.remaining_col(),
@@ -223,7 +223,7 @@ pub async fn relay_guard(
 ) -> Result<Guard, ApiError> {
     let tenant = fetch_row(
         conn,
-        "SELECT status::text AS status FROM \"Tenant\" WHERE id = $1::uuid LIMIT 1",
+        "SELECT status::text AS status FROM \"Tenant\" WHERE id::text = $1::text LIMIT 1",
         &vec![s(tenant_id)],
     )
     .await?;
@@ -248,7 +248,7 @@ pub async fn duplicate_send(
     reference: &str,
 ) -> Result<bool, ApiError> {
     let sql = format!(
-        "SELECT id FROM \"{}\" WHERE \"tenantId\" = $1::uuid \
+        "SELECT id FROM \"{}\" WHERE \"tenantId\"::text = $1::text \
          AND kind = 'SEND'::\"{}\" AND reference = $2 LIMIT 1",
         kind.ledger_table(),
         kind.ledger_kind()
@@ -381,7 +381,7 @@ async fn locked_cache(
         conn,
         &format!(
             "SELECT \"balanceCached\"::bigint AS balance FROM \"{}\" \
-             WHERE \"tenantId\" = $1::uuid FOR UPDATE",
+             WHERE \"tenantId\"::text = $1::text FOR UPDATE",
             kind.account_table()
         ),
         &vec![s(tenant_id)],
@@ -454,7 +454,7 @@ pub async fn consume(
     let cache = locked_cache(conn, kind, tenant_id).await?;
     let lots_sql = format!(
         "SELECT id, \"{}\"::bigint AS remaining FROM \"{}\" \
-         WHERE \"tenantId\" = $1::uuid AND \"{}\" > 0 \
+         WHERE \"tenantId\"::text = $1::text AND \"{}\" > 0 \
          AND (\"expiresAt\" IS NULL OR \"expiresAt\" > $2::timestamp) \
          ORDER BY \"expiresAt\" ASC NULLS LAST, \"createdAt\" ASC, id ASC \
          FOR UPDATE",
@@ -496,7 +496,7 @@ pub async fn consume(
     }
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE \"{}\" SET \"balanceCached\" = \"balanceCached\" - $1::int, \
-         \"updatedAt\" = $2::timestamp WHERE \"tenantId\" = $3::uuid",
+         \"updatedAt\" = $2::timestamp WHERE \"tenantId\"::text = $3::text",
         kind.account_table()
     )))
     .bind(units.to_string())
@@ -557,7 +557,7 @@ pub async fn refund(
     }
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE \"{}\" SET \"balanceCached\" = \"balanceCached\" + $1::int, \
-         \"updatedAt\" = $2::timestamp WHERE \"tenantId\" = $3::uuid",
+         \"updatedAt\" = $2::timestamp WHERE \"tenantId\"::text = $3::text",
         kind.account_table()
     )))
     .bind(units.to_string())

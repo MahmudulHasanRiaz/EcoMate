@@ -126,9 +126,9 @@ pub async fn feature_gate(
     let row: Option<(String, Option<Value>, Option<Uuid>, Option<Value>)> = sqlx::query_as(
         r#"SELECT t.slug, pv.features, s.id, spv.features
            FROM "Tenant" t
-           LEFT JOIN "PlanVersion" pv ON pv.id = t."planVersionId"
+           LEFT JOIN "PlanVersion" pv ON pv.id::text = t."planVersionId"::text
            LEFT JOIN "Subscription" s ON s."tenantId"::text = t.id::text
-           LEFT JOIN "PlanVersion" spv ON spv.id = s."planVersionId"
+           LEFT JOIN "PlanVersion" spv ON spv.id::text = s."planVersionId"::text
            WHERE t.id = $1 LIMIT 1"#,
     )
     .bind(tenant_id)
@@ -148,7 +148,7 @@ pub async fn feature_gate(
     if let Some(sub_id) = sub_id {
         let rows: Vec<(String, Value)> = sqlx::query_as(
             r#"SELECT a.slug, a.features FROM "SubscriptionAddOn" sa
-               JOIN "AddOn" a ON a.id = sa."addOnId"
+               JOIN "AddOn" a ON a.id::text = sa."addOnId"::text
                WHERE sa."subscriptionId" = $1
                  AND sa."startedAt" <= $2::timestamp
                  AND (sa."endedAt" IS NULL OR sa."endedAt" > $2::timestamp)

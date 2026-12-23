@@ -328,7 +328,7 @@ async fn tenant_row(conn: &mut PgConnection, tenant_id: &str) -> Result<Option<V
     fetch_json_one(
         conn,
         "SELECT jsonb_build_object('id', id, 'name', name, 'slug', slug, \
-         'status', status::text) FROM \"Tenant\" WHERE id = $1::uuid LIMIT 1",
+         'status', status::text) FROM \"Tenant\" WHERE id::text = $1::text LIMIT 1",
         &[some(tenant_id)],
     )
     .await
@@ -337,7 +337,7 @@ async fn tenant_row(conn: &mut PgConnection, tenant_id: &str) -> Result<Option<V
 async fn spendable(conn: &mut PgConnection, kind: Kind, tenant_id: &str) -> Result<i64, ApiError> {
     let sql = format!(
         "SELECT jsonb_build_object('total', COALESCE(SUM(\"{}\"), 0)) \
-         FROM \"{}\" WHERE \"tenantId\" = $1::uuid AND \"{}\" > 0 \
+         FROM \"{}\" WHERE \"tenantId\"::text = $1::text AND \"{}\" > 0 \
          AND (\"expiresAt\" IS NULL OR \"expiresAt\" > $2::timestamp)",
         kind.remaining_col(),
         kind.lot_table(),
@@ -424,7 +424,7 @@ async fn sync_cache(
         "UPDATE \"{}\" SET \"balanceCached\" = $1::int, \
          \"lowBalanceNotifiedAt\" = CASE WHEN $1::int >= $2::int \
            THEN NULL ELSE \"lowBalanceNotifiedAt\" END, \
-         \"updatedAt\" = $3::timestamp WHERE \"tenantId\" = $4::uuid",
+         \"updatedAt\" = $3::timestamp WHERE \"tenantId\"::text = $4::text",
         kind.account_table()
     );
     sqlx::query(sqlx::AssertSqlSafe(sql))
@@ -512,7 +512,7 @@ pub async fn overview(conn: &mut PgConnection, kind: Kind) -> Result<Value, ApiE
          FROM \"{account}\" a JOIN \"Tenant\" t ON t.id = a.\"tenantId\" \
          LEFT JOIN (SELECT \"tenantId\", SUM(\"{rem}\") AS total FROM \"{lot}\" \
            WHERE \"{rem}\" > 0 AND (\"expiresAt\" IS NULL OR \"expiresAt\" > $1::timestamp) \
-           GROUP BY \"tenantId\") b ON b.\"tenantId\" = a.\"tenantId\" \
+           GROUP BY \"tenantId\") b ON b.\"tenantId\"::text = a.\"tenantId\"::text \
          WHERE COALESCE(b.total, 0) < $2::bigint \
          ORDER BY COALESCE(b.total, 0) ASC, t.name ASC LIMIT 100",
         account = kind.account_table(),
@@ -570,7 +570,7 @@ pub async fn tenant_balance(
            'expiresAt', to_char(\"expiresAt\" AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), \
            'topUpId', \"topUpId\", \
            'createdAt', to_char(\"createdAt\" AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) \
-         FROM \"{lot}\" WHERE \"tenantId\" = $1::uuid \
+         FROM \"{lot}\" WHERE \"tenantId\"::text = $1::text \
          ORDER BY \"createdAt\" DESC, id DESC LIMIT 100",
         total = kind.total_col(),
         rem = kind.remaining_col(),
@@ -580,7 +580,7 @@ pub async fn tenant_balance(
     let expiring_sql = format!(
         "SELECT jsonb_build_object('lotId', id, '{rem}', \"{rem}\", \
            'expiresAt', to_char(\"expiresAt\" AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) \
-         FROM \"{lot}\" WHERE \"tenantId\" = $1::uuid AND \"{rem}\" > 0 \
+         FROM \"{lot}\" WHERE \"tenantId\"::text = $1::text AND \"{rem}\" > 0 \
          AND \"expiresAt\" > $2::timestamp AND \"expiresAt\" <= $3::timestamp \
          ORDER BY \"expiresAt\" ASC, id ASC",
         rem = kind.remaining_col(),
@@ -597,7 +597,7 @@ pub async fn tenant_balance(
            'kind', kind::text, 'delta', delta, 'balanceAfter', \"balanceAfter\", \
            'reference', reference, 'note', note, \
            'createdAt', to_char(\"createdAt\" AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) \
-         FROM \"{}\" WHERE \"tenantId\" = $1::uuid \
+         FROM \"{}\" WHERE \"tenantId\"::text = $1::text \
          ORDER BY \"createdAt\" DESC, id DESC LIMIT 50",
         kind.ledger_table()
     );
@@ -703,7 +703,7 @@ pub async fn adjust(
     .await?;
     let lots_sql = format!(
         "SELECT id, \"{}\"::bigint AS remaining FROM \"{}\" \
-         WHERE \"tenantId\" = $1::uuid AND \"{}\" > 0 \
+         WHERE \"tenantId\"::text = $1::text AND \"{}\" > 0 \
          AND (\"expiresAt\" IS NULL OR \"expiresAt\" > $2::timestamp) \
          ORDER BY \"expiresAt\" ASC NULLS LAST, \"createdAt\" ASC, id ASC FOR UPDATE",
         kind.remaining_col(),
@@ -793,7 +793,7 @@ pub async fn list_topups(
                'status', i.status::text, 'total', i.total::text, \
                'currency', i.currency) END) \
          FROM \"{top}\" t LEFT JOIN \"Invoice\" i ON i.id = t.\"invoiceId\" \
-         WHERE t.\"tenantId\" = $1::uuid \
+         WHERE t.\"tenantId\"::text = $1::text \
          ORDER BY t.\"createdAt\" DESC, t.id DESC LIMIT 200",
         granted = kind.granted_col(),
         top = kind.topup_table(),
@@ -889,7 +889,7 @@ async fn apply_open_credit(
         conn,
         "SELECT jsonb_build_object('id', id, 'amount', amount::text, \
            'currency', currency) FROM \"CreditNote\" \
-         WHERE \"tenantId\" = $1::uuid AND \"appliedInvoiceId\" IS NULL \
+         WHERE \"tenantId\"::text = $1::text AND \"appliedInvoiceId\" IS NULL \
          ORDER BY \"createdAt\" ASC, id ASC",
         &[some(tenant_id)],
     )
@@ -1007,7 +1007,7 @@ async fn credit_topup(
         conn,
         "SELECT jsonb_build_object('pe', \
            to_char(\"currentPeriodEnd\" AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS')) \
-         FROM \"Tenant\" WHERE id = $1::uuid LIMIT 1",
+         FROM \"Tenant\" WHERE id::text = $1::text LIMIT 1",
         &[some(&tenant_id)],
     )
     .await?;
@@ -1074,7 +1074,7 @@ pub async fn create_topup(
         "SELECT jsonb_build_object('status', status::text, \
            'pe', to_char(\"currentPeriodEnd\" AT TIME ZONE 'UTC', \
              'YYYY-MM-DD\"T\"HH24:MI:SS.MS')) \
-         FROM \"Tenant\" WHERE id = $1::uuid LIMIT 1",
+         FROM \"Tenant\" WHERE id::text = $1::text LIMIT 1",
         &[some(tenant_id)],
     )
     .await?

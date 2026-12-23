@@ -93,7 +93,7 @@ async fn apply_open_credit(
     }
     let notes = sqlx::query(
         "SELECT id, amount::text AS amount, currency FROM \"CreditNote\" \
-         WHERE \"tenantId\" = $1::uuid AND \"appliedInvoiceId\" IS NULL \
+         WHERE \"tenantId\"::text = $1::text AND \"appliedInvoiceId\" IS NULL \
          ORDER BY \"createdAt\" ASC, id ASC",
     )
     .bind(tenant_id)
@@ -192,7 +192,7 @@ async fn credit_topup(
     let period = fetch_row(
         conn,
         "SELECT to_char(\"currentPeriodEnd\" AT TIME ZONE 'UTC',\
-         'YYYY-MM-DD\"T\"HH24:MI:SS.MS') AS pe FROM \"Tenant\" WHERE id = $1::uuid LIMIT 1",
+         'YYYY-MM-DD\"T\"HH24:MI:SS.MS') AS pe FROM \"Tenant\" WHERE id::text = $1::text LIMIT 1",
         &vec![s(&tenant_id)],
     )
     .await?;
@@ -237,7 +237,7 @@ async fn credit_topup(
             "UPDATE \"{}\" SET \"balanceCached\" = \"balanceCached\" + $1::int, \
              \"lowBalanceNotifiedAt\" = CASE WHEN \"balanceCached\" + $1::int >= $3::int \
              THEN NULL ELSE \"lowBalanceNotifiedAt\" END, \"updatedAt\" = $2::timestamp \
-             WHERE \"tenantId\" = $4::uuid RETURNING \"balanceCached\"::bigint AS balance",
+             WHERE \"tenantId\"::text = $4::text RETURNING \"balanceCached\"::bigint AS balance",
             kind.account_table()
         ),
         &vec![
@@ -282,7 +282,7 @@ pub async fn create_topup(
         "SELECT status::text AS status, \
          to_char(\"currentPeriodEnd\" AT TIME ZONE 'UTC',\
          'YYYY-MM-DD\"T\"HH24:MI:SS.MS') AS pe \
-         FROM \"Tenant\" WHERE id = $1::uuid LIMIT 1",
+         FROM \"Tenant\" WHERE id::text = $1::text LIMIT 1",
         &vec![s(tenant_id)],
     )
     .await?

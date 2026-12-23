@@ -294,7 +294,7 @@ pub async fn export_rows(conn: &mut PgConnection, id: Uuid) -> Result<Option<Val
     let plan_version = match &plan_version_id {
         Some(pv) => fetch_one_json(
             conn,
-            r#"SELECT to_jsonb(pv) FROM "PlanVersion" pv WHERE pv.id = $1::uuid LIMIT 1"#,
+            r#"SELECT to_jsonb(pv) FROM "PlanVersion" pv WHERE pv.id::text = $1::text LIMIT 1"#,
             &[Some(pv.clone())],
         )
         .await?
@@ -314,7 +314,7 @@ pub async fn export_rows(conn: &mut PgConnection, id: Uuid) -> Result<Option<Val
         let sub_pv = match &sub_pv_id {
             Some(pv) => fetch_one_json(
                 conn,
-                r#"SELECT to_jsonb(pv) FROM "PlanVersion" pv WHERE pv.id = $1::uuid LIMIT 1"#,
+                r#"SELECT to_jsonb(pv) FROM "PlanVersion" pv WHERE pv.id::text = $1::text LIMIT 1"#,
                 &[Some(pv.clone())],
             )
             .await?
@@ -326,7 +326,7 @@ pub async fn export_rows(conn: &mut PgConnection, id: Uuid) -> Result<Option<Val
             Some(sid) => {
                 let row: (Value,) = sqlx::query_as(
                     r#"SELECT COALESCE(jsonb_agg(to_jsonb(x)), '[]'::jsonb)
-                       FROM "SubscriptionAddOn" x WHERE x."subscriptionId" = $1::uuid"#,
+                       FROM "SubscriptionAddOn" x WHERE x."subscriptionId"::text = $1::text"#,
                 )
                 .bind(sid)
                 .fetch_one(&mut *conn)
@@ -358,7 +358,7 @@ pub async fn export_rows(conn: &mut PgConnection, id: Uuid) -> Result<Option<Val
             ] {
                 let sql = format!(
                     r#"SELECT COALESCE(jsonb_agg(to_jsonb(x)), '[]'::jsonb)
-                       FROM "{table}" x WHERE x."invoiceId" = $1::uuid"#
+                       FROM "{table}" x WHERE x."invoiceId"::text = $1::text"#
                 );
                 let row: (Value,) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(&invoice_id)

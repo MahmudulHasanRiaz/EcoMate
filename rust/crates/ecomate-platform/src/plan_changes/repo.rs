@@ -52,7 +52,7 @@ pub async fn list_quotes_for_tenant(
     tenant_id: &str,
 ) -> Result<Vec<Value>, ApiError> {
     let sql = format!(
-        "SELECT {} FROM \"Quote\" WHERE \"tenantId\" = $1::uuid \
+        "SELECT {} FROM \"Quote\" WHERE \"tenantId\"::text = $1::text \
          ORDER BY \"createdAt\" DESC, id DESC LIMIT 200",
         obj_json("", QUOTE)
     );
@@ -168,7 +168,7 @@ pub async fn list_requests_for_tenant(
     let sql = format!(
         "SELECT {REQUEST_OBJ} FROM \"PlanChangeRequest\" r \
          JOIN \"Plan\" tp ON tp.id = r.\"targetPlanId\" \
-         WHERE r.\"tenantId\" = $1::uuid ORDER BY r.\"createdAt\" DESC, r.id DESC LIMIT 200"
+         WHERE r.\"tenantId\"::text = $1::text ORDER BY r.\"createdAt\" DESC, r.id DESC LIMIT 200"
     );
     let mut rows = fetch_json(conn, &sql, &[some(tenant_id)]).await?;
     for row in &mut rows {
@@ -186,7 +186,7 @@ pub async fn request_for_tenant(
     let sql = format!(
         "SELECT {REQUEST_OBJ} FROM \"PlanChangeRequest\" r \
          JOIN \"Plan\" tp ON tp.id = r.\"targetPlanId\" \
-         WHERE r.id = $1 AND r.\"tenantId\" = $2::uuid LIMIT 1"
+         WHERE r.id = $1 AND r.\"tenantId\"::text = $2::text LIMIT 1"
     );
     let mut row = fetch_json_one(conn, &sql, &[some(id), some(tenant_id)]).await?;
     if let Some(row) = row.as_mut() {
@@ -376,7 +376,7 @@ pub async fn trial_review(
     let pending = fetch_json_one(
         conn,
         "SELECT to_jsonb(id) FROM \"PlanChangeRequest\" \
-         WHERE \"tenantId\" = $1::uuid AND status = 'PENDING'::\"PlanChangeRequestStatus\" LIMIT 1",
+         WHERE \"tenantId\"::text = $1::text AND status = 'PENDING'::\"PlanChangeRequestStatus\" LIMIT 1",
         &[some(tenant_id)],
     )
     .await?;

@@ -84,7 +84,7 @@ fn totals(rows: &[Value]) -> Value {
 async fn tenant_exists(conn: &mut PgConnection, tenant_id: &str) -> Result<bool, ApiError> {
     Ok(fetch_json_one(
         conn,
-        "SELECT to_jsonb(id) FROM \"Tenant\" WHERE id = $1::uuid LIMIT 1",
+        "SELECT to_jsonb(id) FROM \"Tenant\" WHERE id::text = $1::text LIMIT 1",
         &[some(tenant_id)],
     )
     .await?
@@ -130,7 +130,7 @@ pub async fn overview(conn: &mut PgConnection) -> Result<Value, ApiError> {
         let tenant = fetch_json_one(
             conn,
             "SELECT jsonb_build_object('id', id, 'name', name, 'slug', slug) \
-             FROM \"Tenant\" WHERE id = $1::uuid LIMIT 1",
+             FROM \"Tenant\" WHERE id::text = $1::text LIMIT 1",
             &[some(&tenant_id)],
         )
         .await?;
@@ -172,7 +172,7 @@ pub async fn tenant_usage(conn: &mut PgConnection, tenant_id: &str) -> Result<Va
          LEFT JOIN \"Subscription\" s ON s.\"tenantId\" = t.id \
          LEFT JOIN \"PlanVersion\" pv ON pv.id = COALESCE(s.\"planVersionId\", t.\"planVersionId\") \
          LEFT JOIN \"Plan\" p ON p.id = pv.\"planId\" \
-         WHERE t.id = $1::uuid LIMIT 1",
+         WHERE t.id::text = $1::text LIMIT 1",
         &[some(tenant_id)],
     )
     .await?;
@@ -184,14 +184,14 @@ pub async fn tenant_usage(conn: &mut PgConnection, tenant_id: &str) -> Result<Va
         "SELECT jsonb_build_object('key', key, 'value', value, 'note', note, \
            'createdAt', to_char(\"createdAt\" AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), \
            'updatedAt', to_char(\"updatedAt\" AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) \
-         FROM \"TenantLimitOverride\" WHERE \"tenantId\" = $1::uuid ORDER BY key ASC",
+         FROM \"TenantLimitOverride\" WHERE \"tenantId\"::text = $1::text ORDER BY key ASC",
         &[some(tenant_id)],
     )
     .await?;
     let rows = fetch_json(
         conn,
         "SELECT to_jsonb(u) || jsonb_build_object('tenantId', u.\"tenantId\"::text) \
-         FROM \"UsageDaily\" u WHERE u.\"tenantId\" = $1::uuid \
+         FROM \"UsageDaily\" u WHERE u.\"tenantId\"::text = $1::text \
          ORDER BY u.\"createdAt\" DESC LIMIT 366",
         &[some(tenant_id)],
     )
@@ -274,7 +274,7 @@ pub async fn delete_override(
     let deleted = fetch_json_one(
         conn,
         "DELETE FROM \"TenantLimitOverride\" \
-         WHERE \"tenantId\" = $1::uuid AND key = $2 RETURNING to_jsonb(key)",
+         WHERE \"tenantId\"::text = $1::text AND key = $2 RETURNING to_jsonb(key)",
         &[some(tenant_id), some(key)],
     )
     .await?;
@@ -300,7 +300,7 @@ pub async fn refresh_probe(
             "SELECT jsonb_build_object('usageRows', count(*), \
                'lastUsageAt', to_char(max(\"createdAt\") AT TIME ZONE 'UTC', \
                  'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) \
-             FROM \"UsageDaily\" WHERE \"tenantId\" = $1::uuid"
+             FROM \"UsageDaily\" WHERE \"tenantId\"::text = $1::text"
                 .to_string(),
             vec![some(id)],
         ),

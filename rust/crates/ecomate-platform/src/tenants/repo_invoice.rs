@@ -77,9 +77,9 @@ async fn invoice_balance(
     let row: Option<(String, String, String, String, String)> = sqlx::query_as(
         r#"SELECT i.total::text, i.status::text, i.number,
              COALESCE((SELECT sum(amount) FROM "Payment"
-                       WHERE "invoiceId" = i.id), 0)::text,
+                       WHERE "invoiceId"::text = i.id::text), 0)::text,
              COALESCE((SELECT sum(amount) FROM "CreditNote"
-                       WHERE "appliedInvoiceId" = i.id), 0)::text
+                       WHERE "appliedInvoiceId"::text = i.id::text), 0)::text
            FROM "Invoice" i WHERE i.id = $1 LIMIT 1"#,
     )
     .bind(invoice_id)

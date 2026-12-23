@@ -18,8 +18,9 @@ const ME_JSON: &str = r#"jsonb_build_object(
     'updatedAt', to_char(u."updatedAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))"#;
 
 pub async fn me_by_id(conn: &mut PgConnection, id: &str) -> Result<Option<Value>, ApiError> {
-    let sql =
-        format!(r#"SELECT {ME_JSON} AS j FROM "PlatformUser" u WHERE u.id = $1::uuid LIMIT 1"#);
+    let sql = format!(
+        r#"SELECT {ME_JSON} AS j FROM "PlatformUser" u WHERE u.id::text = $1::text LIMIT 1"#
+    );
     fetch_json_one(conn, &sql, &[Some(id.to_string())]).await
 }
 
@@ -37,7 +38,7 @@ pub async fn update_me(
              name = COALESCE($2, name),
              "avatarKey" = CASE WHEN $3 THEN $4 ELSE "avatarKey" END,
              "updatedAt" = $5::timestamp
-           WHERE id = $1::uuid"#,
+           WHERE id::text = $1::text"#,
     )
     .bind(id)
     .bind(patch.name.as_deref())

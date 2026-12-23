@@ -239,7 +239,7 @@ pub async fn stamp_tls_results(
             r#"UPDATE "TenantDomain"
                SET "tlsStatus" = $2, "lastCheckedAt" = $3::timestamp,
                    "updatedAt" = $3::timestamp
-               WHERE id = $1::uuid"#,
+               WHERE id::text = $1::text"#,
         )
         .bind(id)
         .bind(if ok { "ACTIVE" } else { "FAILED" })

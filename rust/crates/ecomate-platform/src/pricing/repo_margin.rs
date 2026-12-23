@@ -141,7 +141,7 @@ async fn tenant_margins(
     only_tenant: Option<&str>,
 ) -> Result<Vec<Value>, ApiError> {
     let (where_sql, binds): (String, Vec<Option<String>>) = match only_tenant {
-        Some(id) => ("WHERE t.id = $1::uuid ".to_string(), vec![some(id)]),
+        Some(id) => ("WHERE t.id::text = $1::text ".to_string(), vec![some(id)]),
         None => (
             "WHERE t.status <> 'DELETED'::\"TenantStatus\" ".to_string(),
             Vec::new(),
@@ -172,7 +172,7 @@ async fn tenant_margins(
     let usage_sql = match only_tenant {
         Some(_) => {
             "SELECT to_jsonb(u) || jsonb_build_object('tenantId', u.\"tenantId\"::text) \
-             FROM \"UsageDaily\" u WHERE u.\"tenantId\" = $1::uuid \
+             FROM \"UsageDaily\" u WHERE u.\"tenantId\"::text = $1::text \
              ORDER BY u.\"createdAt\" DESC LIMIT 5000"
         }
         None => {

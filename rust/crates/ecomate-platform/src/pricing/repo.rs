@@ -240,7 +240,7 @@ pub async fn list_attached(
 ) -> Result<Option<Vec<Value>>, ApiError> {
     let tenant = fetch_json_one(
         conn,
-        "SELECT to_jsonb(id) FROM \"Tenant\" WHERE id = $1::uuid LIMIT 1",
+        "SELECT to_jsonb(id) FROM \"Tenant\" WHERE id::text = $1::text LIMIT 1",
         &[some(tenant_id)],
     )
     .await?;
@@ -249,7 +249,7 @@ pub async fn list_attached(
     }
     let sub = fetch_json_one(
         conn,
-        "SELECT to_jsonb(id) FROM \"Subscription\" WHERE \"tenantId\" = $1::uuid LIMIT 1",
+        "SELECT to_jsonb(id) FROM \"Subscription\" WHERE \"tenantId\"::text = $1::text LIMIT 1",
         &[some(tenant_id)],
     )
     .await?;
@@ -322,7 +322,7 @@ pub async fn tenant_overrides(
         "SELECT jsonb_build_object('key', key, 'value', value::text, 'note', note, \
          'createdBy', \"createdBy\", 'updatedBy', \"updatedBy\", \
          'updatedAt', to_char(\"updatedAt\" AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) \
-         FROM \"TenantPricingOverride\" WHERE \"tenantId\" = $1::uuid ORDER BY key ASC",
+         FROM \"TenantPricingOverride\" WHERE \"tenantId\"::text = $1::text ORDER BY key ASC",
         &[some(tenant_id)],
     )
     .await
@@ -336,7 +336,7 @@ pub async fn list_purchases(
 ) -> Result<Option<Vec<Value>>, ApiError> {
     let tenant = fetch_json_one(
         conn,
-        "SELECT to_jsonb(id) FROM \"Tenant\" WHERE id = $1::uuid LIMIT 1",
+        "SELECT to_jsonb(id) FROM \"Tenant\" WHERE id::text = $1::text LIMIT 1",
         &[some(tenant_id)],
     )
     .await?;
@@ -377,7 +377,7 @@ pub async fn list_purchases(
     let sql = format!(
         "SELECT ({} || jsonb_build_object('invoice', {})) \
          FROM \"TenantPurchase\" p LEFT JOIN \"Invoice\" i ON i.id = p.\"invoiceId\" \
-         WHERE p.\"tenantId\" = $1::uuid{where_status} \
+         WHERE p.\"tenantId\"::text = $1::text{where_status} \
          ORDER BY p.\"createdAt\" DESC, p.id DESC",
         obj_json("p.", purchase_cols),
         joined_json("i.", invoice_cols),

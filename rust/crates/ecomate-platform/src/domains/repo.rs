@@ -75,7 +75,7 @@ pub async fn main_host(
 ) -> Result<Option<String>, ApiError> {
     let row: Option<(String,)> = sqlx::query_as(
         r#"SELECT host FROM "TenantDomain"
-           WHERE "tenantId" = $1::uuid AND "isPrimary" = true
+           WHERE "tenantId"::text = $1::text AND "isPrimary" = true
            ORDER BY "createdAt" ASC, id ASC LIMIT 1"#,
     )
     .bind(tenant_id)
@@ -167,10 +167,10 @@ pub async fn feature_gate(
     let row: Option<(String, Option<Value>, Option<String>, Option<Value>)> = sqlx::query_as(
         r#"SELECT t.slug, pv.features, s.id::text, spv.features
            FROM "Tenant" t
-           LEFT JOIN "PlanVersion" pv ON pv.id = t."planVersionId"
+           LEFT JOIN "PlanVersion" pv ON pv.id::text = t."planVersionId"::text
            LEFT JOIN "Subscription" s ON s."tenantId"::text = t.id::text
-           LEFT JOIN "PlanVersion" spv ON spv.id = s."planVersionId"
-           WHERE t.id = $1::uuid LIMIT 1"#,
+           LEFT JOIN "PlanVersion" spv ON spv.id::text = s."planVersionId"::text
+           WHERE t.id::text = $1::text LIMIT 1"#,
     )
     .bind(tenant_id)
     .fetch_optional(&mut *conn)
@@ -188,8 +188,8 @@ pub async fn feature_gate(
     if let Some(sub_id) = sub_id {
         let rows: Vec<(String, Value)> = sqlx::query_as(
             r#"SELECT a.slug, a.features FROM "SubscriptionAddOn" sa
-               JOIN "AddOn" a ON a.id = sa."addOnId"
-               WHERE sa."subscriptionId" = $1::uuid
+               JOIN "AddOn" a ON a.id::text = sa."addOnId"::text
+               WHERE sa."subscriptionId"::text = $1::text
                  AND sa."startedAt" <= $2::timestamp
                  AND (sa."endedAt" IS NULL OR sa."endedAt" > $2::timestamp)
                ORDER BY sa."startedAt" ASC, sa.id ASC"#,
@@ -208,7 +208,7 @@ pub async fn feature_gate(
     }
     let purchases: Vec<(Value,)> = sqlx::query_as(
         r#"SELECT effect FROM "TenantPurchase"
-           WHERE "tenantId" = $1::uuid AND status = 'APPLIED'::"PurchaseStatus"
+           WHERE "tenantId"::text = $1::text AND status = 'APPLIED'::"PurchaseStatus"
              AND type = 'FEATURE_UNLOCK'::"PurchaseType"
            ORDER BY "createdAt" ASC, id ASC"#,
     )
@@ -256,7 +256,7 @@ pub fn assert_custom_domain_feature(gate: &FeatureGate) -> Result<(), ApiError> 
 /// Tenant existence (Node requireTenant).
 pub async fn tenant_exists(conn: &mut PgConnection, tenant_id: &str) -> Result<bool, ApiError> {
     let row: Option<(String,)> =
-        sqlx::query_as(r#"SELECT id::text FROM "Tenant" WHERE id = $1::uuid LIMIT 1"#)
+        sqlx::query_as(r#"SELECT id::text FROM "Tenant" WHERE id::text = $1::text LIMIT 1"#)
             .bind(tenant_id)
             .fetch_optional(&mut *conn)
             .await
@@ -271,7 +271,7 @@ pub async fn list_domains(
 ) -> Result<Vec<Value>, ApiError> {
     let sql = format!(
         r#"SELECT {DOMAIN_JSON} AS j FROM "TenantDomain" d
-           WHERE d."tenantId" = $1::uuid
+           WHERE d."tenantId"::text = $1::text
            ORDER BY d."isPrimary" DESC, d."createdAt" ASC, d.id ASC"#
     );
     let rows: Vec<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
@@ -408,7 +408,7 @@ pub async fn guard_domain(
 ) -> Result<Option<Value>, ApiError> {
     let sql = format!(
         r#"SELECT {DOMAIN_JSON} AS j FROM "TenantDomain" d
-           WHERE d.id = $1::uuid AND d."tenantId" = $2::uuid LIMIT 1"#
+           WHERE d.id::text = $1::text AND d."tenantId"::text = $2::text LIMIT 1"#
     );
     let row: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(domain_id)
@@ -426,7 +426,7 @@ pub async fn guard_domain_by_id(
 ) -> Result<Option<Value>, ApiError> {
     let sql = format!(
         r#"SELECT {DOMAIN_JSON} AS j FROM "TenantDomain" d
-           WHERE d.id = $1::uuid LIMIT 1"#
+           WHERE d.id::text = $1::text LIMIT 1"#
     );
     let row: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(domain_id)
@@ -444,7 +444,7 @@ pub async fn owned_domain(
 ) -> Result<bool, ApiError> {
     let row: Option<(String,)> = sqlx::query_as(
         r#"SELECT id::text FROM "TenantDomain"
-           WHERE id = $1::uuid AND "tenantId" = $2::uuid LIMIT 1"#,
+           WHERE id::text = $1::text AND "tenantId"::text = $2::text LIMIT 1"#,
     )
     .bind(domain_id)
     .bind(tenant_id)
@@ -509,7 +509,7 @@ pub async fn siblings(
 ) -> Result<Vec<(String, String, String, bool)>, ApiError> {
     sqlx::query_as(
         r#"SELECT id::text, type::text, status::text, "isPrimary"
-           FROM "TenantDomain" WHERE "tenantId" = $1::uuid
+           FROM "TenantDomain" WHERE "tenantId"::text = $1::text
            ORDER BY "createdAt" ASC, id ASC"#,
     )
     .bind(tenant_id)
@@ -528,7 +528,7 @@ pub async fn mark_checked(
     let sql = format!(
         r#"UPDATE "TenantDomain" AS d SET "lastCheckedAt" = $2::timestamp,
              "isApex" = $3, "updatedAt" = $2::timestamp
-           WHERE d.id = $1::uuid RETURNING {DOMAIN_JSON} AS j"#
+           WHERE d.id::text = $1::text RETURNING {DOMAIN_JSON} AS j"#
     );
     let row: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(domain_id)
@@ -553,7 +553,7 @@ pub async fn verify_domain(
         sqlx::query(
             r#"UPDATE "TenantDomain" SET "isPrimary" = false,
                  "updatedAt" = $3::timestamp
-               WHERE "tenantId" = $1::uuid AND id <> $2::uuid"#,
+               WHERE "tenantId"::text = $1::text AND id::text <> $2::text"#,
         )
         .bind(tenant_id)
         .bind(domain_id)
@@ -568,7 +568,7 @@ pub async fn verify_domain(
              "verifiedAt" = $2::timestamp, "lastCheckedAt" = $2::timestamp,
              "tlsStatus" = 'PENDING', "isPrimary" = $3, "isApex" = $4,
              "makePrimaryOnVerify" = false, "updatedAt" = $2::timestamp
-           WHERE d.id = $1::uuid RETURNING {DOMAIN_JSON} AS j"#
+           WHERE d.id::text = $1::text RETURNING {DOMAIN_JSON} AS j"#
     );
     let row: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(domain_id)
@@ -591,7 +591,7 @@ pub async fn set_main(
     sqlx::query(
         r#"UPDATE "TenantDomain" SET "isPrimary" = false,
              "updatedAt" = $3::timestamp
-           WHERE "tenantId" = $1::uuid AND id <> $2::uuid"#,
+           WHERE "tenantId"::text = $1::text AND id::text <> $2::text"#,
     )
     .bind(tenant_id)
     .bind(domain_id)
@@ -603,7 +603,7 @@ pub async fn set_main(
         r#"UPDATE "TenantDomain" AS d SET "isPrimary" = true,
              role = 'STANDARD'::"TenantDomainRole",
              "makePrimaryOnVerify" = false, "updatedAt" = $2::timestamp
-           WHERE d.id = $1::uuid RETURNING {DOMAIN_JSON} AS j"#
+           WHERE d.id::text = $1::text RETURNING {DOMAIN_JSON} AS j"#
     );
     let row: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(domain_id)
@@ -628,7 +628,7 @@ pub async fn set_redirect(
     let sql = format!(
         r#"UPDATE "TenantDomain" AS d
            SET role = $2::"TenantDomainRole", "updatedAt" = $3::timestamp
-           WHERE d.id = $1::uuid RETURNING {DOMAIN_JSON} AS j"#
+           WHERE d.id::text = $1::text RETURNING {DOMAIN_JSON} AS j"#
     );
     let row: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(domain_id)
@@ -659,8 +659,8 @@ pub async fn remove_domain(
     if was_primary {
         let (count,): (i64,) = sqlx::query_as(
             r#"SELECT count(*) FROM "TenantDomain"
-               WHERE "tenantId" = $1::uuid AND role = 'REDIRECT'::"TenantDomainRole"
-                 AND id <> $2::uuid"#,
+               WHERE "tenantId"::text = $1::text AND role = 'REDIRECT'::"TenantDomainRole"
+                 AND id::text <> $2::text"#,
         )
         .bind(tenant_id)
         .bind(domain_id)
@@ -673,19 +673,20 @@ pub async fn remove_domain(
             )));
         }
     }
-    let deleted: Option<(String,)> =
-        sqlx::query_as(r#"DELETE FROM "TenantDomain" WHERE id = $1::uuid RETURNING id::text"#)
-            .bind(domain_id)
-            .fetch_optional(&mut *conn)
-            .await
-            .map_err(db_err)?;
+    let deleted: Option<(String,)> = sqlx::query_as(
+        r#"DELETE FROM "TenantDomain" WHERE id::text = $1::text RETURNING id::text"#,
+    )
+    .bind(domain_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_err)?;
     if deleted.is_none() {
         return Err(domain_not_found());
     }
     if was_primary {
         let sub: Option<(String,)> = sqlx::query_as(
             r#"SELECT id::text FROM "TenantDomain"
-               WHERE "tenantId" = $1::uuid AND type = 'SUBDOMAIN'::"TenantDomainType"
+               WHERE "tenantId"::text = $1::text AND type = 'SUBDOMAIN'::"TenantDomainType"
                ORDER BY "createdAt" ASC, id ASC LIMIT 1"#,
         )
         .bind(tenant_id)
@@ -695,7 +696,7 @@ pub async fn remove_domain(
         if let Some((sub_id,)) = sub {
             sqlx::query(
                 r#"UPDATE "TenantDomain" SET "isPrimary" = true,
-                     "updatedAt" = $2::timestamp WHERE id = $1::uuid"#,
+                     "updatedAt" = $2::timestamp WHERE id::text = $1::text"#,
             )
             .bind(sub_id)
             .bind(wall_now())

@@ -315,7 +315,7 @@ async fn mint_invoice(
             conn,
             "SELECT jsonb_build_object('id', id, 'amount', amount::text, \
                'currency', currency) FROM \"CreditNote\" \
-             WHERE \"tenantId\" = $1::uuid AND \"appliedInvoiceId\" IS NULL \
+             WHERE \"tenantId\"::text = $1::text AND \"appliedInvoiceId\" IS NULL \
              ORDER BY \"createdAt\" ASC, id ASC",
             &[some(tenant_id)],
         )
@@ -445,7 +445,7 @@ async fn coupon_discount(
     let already = fetch_json_one(
         conn,
         "SELECT to_jsonb(id) FROM \"CouponRedemption\" \
-         WHERE \"couponId\" = $1 AND \"tenantId\" = $2::uuid LIMIT 1",
+         WHERE \"couponId\" = $1 AND \"tenantId\"::text = $2::text LIMIT 1",
         &[some(&coupon_id), some(tenant_id)],
     )
     .await?;
@@ -481,7 +481,7 @@ async fn apply_plan_change(
     let tenant = fetch_json_one(
         conn,
         "SELECT jsonb_build_object('id', id, 'status', status::text) \
-         FROM \"Tenant\" WHERE id = $1::uuid LIMIT 1 FOR UPDATE",
+         FROM \"Tenant\" WHERE id::text = $1::text LIMIT 1 FOR UPDATE",
         &[some(tenant_id)],
     )
     .await?
@@ -500,7 +500,7 @@ async fn apply_plan_change(
          FROM \"Subscription\" s \
          JOIN \"PlanVersion\" pv ON pv.id = s.\"planVersionId\" \
          JOIN \"Plan\" p ON p.id = pv.\"planId\" \
-         WHERE s.\"tenantId\" = $1::uuid LIMIT 1 FOR UPDATE OF s",
+         WHERE s.\"tenantId\"::text = $1::text LIMIT 1 FOR UPDATE OF s",
         &[some(tenant_id)],
     )
     .await?;
@@ -630,7 +630,7 @@ async fn apply_plan_change(
     }
     sqlx::query(
         "UPDATE \"Tenant\" SET \"planVersionId\" = $1, \"updatedAt\" = $2::timestamp \
-         WHERE id = $3::uuid",
+         WHERE id::text = $3::text",
     )
     .bind(&target.plan_version_id)
     .bind(&now_wall)
@@ -799,7 +799,7 @@ pub async fn create_quote(
 ) -> Result<Value, ApiError> {
     let tenant = fetch_json_one(
         conn,
-        "SELECT to_jsonb(id) FROM \"Tenant\" WHERE id = $1::uuid LIMIT 1",
+        "SELECT to_jsonb(id) FROM \"Tenant\" WHERE id::text = $1::text LIMIT 1",
         &[some(tenant_id)],
     )
     .await?;
@@ -963,7 +963,7 @@ pub async fn create_request(
 ) -> Result<Value, ApiError> {
     let tenant = fetch_json_one(
         conn,
-        "SELECT to_jsonb(id) FROM \"Tenant\" WHERE id = $1::uuid LIMIT 1",
+        "SELECT to_jsonb(id) FROM \"Tenant\" WHERE id::text = $1::text LIMIT 1",
         &[some(tenant_id)],
     )
     .await?;
@@ -1004,7 +1004,7 @@ pub async fn create_request(
     let pending = fetch_json_one(
         conn,
         "SELECT to_jsonb(id) FROM \"PlanChangeRequest\" \
-         WHERE \"tenantId\" = $1::uuid \
+         WHERE \"tenantId\"::text = $1::text \
          AND status = 'PENDING'::\"PlanChangeRequestStatus\" LIMIT 1",
         &[some(tenant_id)],
     )

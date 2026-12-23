@@ -188,7 +188,7 @@ pub async fn apply_coupon(
     let already = fetch_row(
         conn,
         "SELECT id FROM \"CouponRedemption\" WHERE \"couponId\" = $1 \
-         AND \"tenantId\" = $2::uuid LIMIT 1",
+         AND \"tenantId\"::text = $2::text LIMIT 1",
         &vec![s(&coupon_id), s(tenant_id)],
     )
     .await?;

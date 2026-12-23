@@ -189,7 +189,7 @@ pub(super) async fn apply_open_credit(
     }
     let q = sqlx::query(
         "SELECT id, amount::text AS amount, currency FROM \"CreditNote\" \
-         WHERE \"tenantId\" = $1::uuid AND \"appliedInvoiceId\" IS NULL \
+         WHERE \"tenantId\"::text = $1::text AND \"appliedInvoiceId\" IS NULL \
          ORDER BY \"createdAt\" ASC, id ASC",
     )
     .bind(tenant_id);
@@ -368,7 +368,7 @@ pub async fn create_invoice(
     }
     let tenant = fetch_row(
         conn,
-        "SELECT id FROM \"Tenant\" WHERE id = $1::uuid LIMIT 1",
+        "SELECT id FROM \"Tenant\" WHERE id::text = $1::text LIMIT 1",
         &vec![s(tenant_id)],
     )
     .await?;

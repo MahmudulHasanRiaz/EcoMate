@@ -113,7 +113,7 @@ pub(super) async fn active_plan_rates(
     let rows: Vec<(String, Option<Value>)> = sqlx::query_as(
         r#"SELECT p.slug, lv.pricing FROM "Plan" p
            LEFT JOIN LATERAL (SELECT pv.pricing FROM "PlanVersion" pv
-             WHERE pv."planId" = p.id ORDER BY pv.version DESC, pv.id DESC LIMIT 1) lv ON true
+             WHERE pv."planId"::text = p.id::text ORDER BY pv.version DESC, pv.id DESC LIMIT 1) lv ON true
            WHERE p."isActive" = true
            ORDER BY p."sortOrder" ASC, p."createdAt" ASC, p.id ASC"#,
     )
@@ -242,7 +242,7 @@ pub(super) async fn version_guard(
     sqlx::query_as(
         r#"SELECT pv."planId", pv.version, pv."archivedAt" IS NOT NULL,
                   p."isActive", pv.features, pv.limits
-           FROM "PlanVersion" pv JOIN "Plan" p ON p.id = pv."planId"
+           FROM "PlanVersion" pv JOIN "Plan" p ON p.id::text = pv."planId"::text
            WHERE pv.id = $1 LIMIT 1"#,
     )
     .bind(version_id)
@@ -304,8 +304,8 @@ pub(super) async fn affected(
     let rows: Vec<(Uuid, Uuid, String, String, Uuid, String)> = sqlx::query_as(
         r#"SELECT s.id, s."tenantId", t.name, t.slug, s."planVersionId", s.status::text
            FROM "Subscription" s
-           JOIN "PlanVersion" pv ON pv.id = s."planVersionId"
-           JOIN "Tenant" t ON t.id = s."tenantId"
+           JOIN "PlanVersion" pv ON pv.id::text = s."planVersionId"::text
+           JOIN "Tenant" t ON t.id::text = s."tenantId"::text
            WHERE pv."planId" = $1 AND s."planVersionId" <> $2
              AND s.status IN ('TRIAL'::"SubscriptionStatus",
                               'ACTIVE'::"SubscriptionStatus",
@@ -383,7 +383,7 @@ pub(super) async fn public_plans(conn: &mut PgConnection) -> Result<Vec<Value>, 
              'badge', p.badge, 'sortOrder', p."sortOrder",
              'versions', COALESCE((SELECT jsonb_agg(v.j) FROM (
                 SELECT {VERSION_JSON} AS j FROM "PlanVersion"
-                WHERE "planId" = p.id
+                WHERE "planId"::text = p.id::text
                 ORDER BY version DESC, id DESC LIMIT 1) v), '[]'::jsonb)) AS j
            FROM "Plan" p
            WHERE p."isActive" = true AND p."isPublic" = true

@@ -980,7 +980,7 @@ pub async fn update_coupon(
 /// GET enforcement/postpaid/{tenantId} — grants newest first.
 pub async fn list_grants(conn: &mut PgConnection, tenant_id: &str) -> Result<Vec<Value>, ApiError> {
     let sql = format!(
-        "SELECT {} FROM \"PostpaidGrant\" WHERE \"tenantId\" = $1::uuid \
+        "SELECT {} FROM \"PostpaidGrant\" WHERE \"tenantId\"::text = $1::text \
          ORDER BY \"createdAt\" DESC, id DESC LIMIT 200",
         obj_json("", GRANT)
     );
@@ -990,14 +990,14 @@ pub async fn list_grants(conn: &mut PgConnection, tenant_id: &str) -> Result<Vec
 /// GET enforcement/trusted-postpaid/{tenantId} status view.
 pub async fn trusted_status(conn: &mut PgConnection, tenant_id: &str) -> Result<Value, ApiError> {
     let grant_sql = format!(
-        "SELECT {} FROM \"PostpaidGrant\" WHERE \"tenantId\" = $1::uuid AND metric = $2 LIMIT 1",
+        "SELECT {} FROM \"PostpaidGrant\" WHERE \"tenantId\"::text = $1::text AND metric = $2 LIMIT 1",
         obj_json("", GRANT)
     );
     let grant = fetch_json_one(conn, &grant_sql, &[some(tenant_id), some("*")]).await?;
     let unpaid = if grant.is_some() {
         let rows = fetch_json(
             conn,
-            "SELECT metadata FROM \"Invoice\" WHERE \"tenantId\" = $1::uuid AND status = 'OPEN' \
+            "SELECT metadata FROM \"Invoice\" WHERE \"tenantId\"::text = $1::text AND status = 'OPEN' \
              AND (metadata->>'trustedDepositKind' = $2 OR metadata->>'trustedDepositKind' = $3)",
             &[some(tenant_id), some("initial"), some("topup")],
         )

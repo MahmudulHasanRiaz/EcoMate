@@ -108,7 +108,7 @@ pub async fn export_audit(
 pub async fn audit_by_id(conn: &mut PgConnection, id: &str) -> Result<Option<Value>, ApiError> {
     let sql = format!(
         r#"SELECT {AUDIT_JSON} AS j FROM "AuditLog" a
-           WHERE a.id = $1::uuid LIMIT 1"#
+           WHERE a.id::text = $1::text LIMIT 1"#
     );
     crate::rowjson::fetch_json_one(conn, &sql, &[some(id)]).await
 }
