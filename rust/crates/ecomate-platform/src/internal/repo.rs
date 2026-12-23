@@ -118,7 +118,7 @@ pub async fn registry_payload(
         .collect();
 
     let domain_rows: Vec<(String, String, String, bool, String)> = sqlx::query_as(
-        r#"SELECT "tenantId"::text, host, status, "isPrimary", role
+        r#"SELECT "tenantId"::text, host::text, status::text, "isPrimary", role::text
            FROM "TenantDomain" WHERE "tenantId"::text = ANY($1::text[]) ORDER BY id ASC"#,
     )
     .bind(&ids)
@@ -145,7 +145,7 @@ pub async fn registry_payload(
     .map_err(db_err)?;
 
     let limit_overrides: Vec<(String, String, Value)> = sqlx::query_as(
-        r#"SELECT "tenantId"::text, key, to_jsonb(value) FROM "TenantLimitOverride"
+        r#"SELECT "tenantId"::text, key::text, to_jsonb(value) FROM "TenantLimitOverride"
            WHERE "tenantId"::text = ANY($1::text[]) ORDER BY key ASC, id ASC"#,
     )
     .bind(&ids)
@@ -154,7 +154,7 @@ pub async fn registry_payload(
     .map_err(db_err)?;
 
     let pricing_overrides: Vec<(String, String, String)> = sqlx::query_as(
-        r#"SELECT "tenantId"::text, key, value::text FROM "TenantPricingOverride"
+        r#"SELECT "tenantId"::text, key::text, value::text FROM "TenantPricingOverride"
            WHERE "tenantId"::text = ANY($1::text[]) ORDER BY key ASC, id ASC"#,
     )
     .bind(&ids)
@@ -163,7 +163,7 @@ pub async fn registry_payload(
     .map_err(db_err)?;
 
     let purchases: Vec<(String, String, String, Value)> = sqlx::query_as(
-        r#"SELECT "tenantId"::text, type, "feeKey", effect FROM "TenantPurchase"
+        r#"SELECT "tenantId"::text, type::text, "feeKey"::text, effect FROM "TenantPurchase"
            WHERE "tenantId"::text = ANY($1::text[]) AND status = 'APPLIED'
              AND type IN ('RATE_TIER', 'FEATURE_UNLOCK')
            ORDER BY "appliedAt" ASC NULLS LAST, id ASC"#,
@@ -176,9 +176,9 @@ pub async fn registry_payload(
     // registryBillingState: grants for meter + '*', then OPEN
     // trusted-deposit invoices for '*' holders only.
     let grant_sql = format!(
-        r#"SELECT "tenantId"::text, metric, "revokedAt" IS NOT NULL,
+        r#"SELECT "tenantId"::text, metric::text, "revokedAt" IS NOT NULL,
                   "depositHeldAmount"::text, "peakMonthlyAmount"::text,
-                  reason, {created}
+                  reason::text, {created}
            FROM "PostpaidGrant"
            WHERE "tenantId"::text = ANY($1::text[]) AND metric IN ('orders_per_month', '*')"#,
         created = iso_ms(r#""createdAt""#),
@@ -390,7 +390,7 @@ pub async fn tenant_by_slug(
     slug: &str,
 ) -> Result<Option<Value>, ApiError> {
     let row: Option<(String, String, String)> = sqlx::query_as(
-        r#"SELECT id::text, slug, status::text FROM "Tenant" WHERE slug = $1 LIMIT 1"#,
+        r#"SELECT id::text, slug::text, status::text FROM "Tenant" WHERE slug = $1 LIMIT 1"#,
     )
     .bind(slug)
     .fetch_optional(conn)
@@ -405,7 +405,7 @@ pub async fn tenant_by_domain(
     host: &str,
 ) -> Result<Option<Value>, ApiError> {
     let row: Option<(String, String, String)> = sqlx::query_as(
-        r#"SELECT t.id::text, t.slug, t.status::text
+        r#"SELECT t.id::text, t.slug::text, t.status::text
            FROM "TenantDomain" d JOIN "Tenant" t ON t.id::text = d."tenantId"::text
            WHERE d.host = $1
              AND (d.type = 'SUBDOMAIN' OR d.status IN ('VERIFIED', 'ACTIVE'))
