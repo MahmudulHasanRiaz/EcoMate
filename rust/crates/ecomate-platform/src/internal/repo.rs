@@ -48,7 +48,7 @@ fn iso_to_ms(iso: &str) -> Option<i64> {
 /// domainConfigSettingValue shape); absent = Null.
 async fn setting_value(conn: &mut PgConnection, key: &str) -> Result<Value, ApiError> {
     let row: Option<(Value,)> =
-        sqlx::query_as(r#"SELECT value FROM "PlatformSetting" WHERE key = $1 LIMIT 1"#)
+        sqlx::query_as(r#"SELECT to_jsonb(value) FROM "PlatformSetting" WHERE key = $1 LIMIT 1"#)
             .bind(key)
             .fetch_optional(conn)
             .await
@@ -129,7 +129,7 @@ pub async fn registry_payload(
     // Active add-ons only: startedAt <= now AND (endedAt IS NULL OR
     // endedAt > now), Node activeAddOnWhere parity.
     let addons: Vec<(String, i64, Value, Value)> = sqlx::query_as(
-        r#"SELECT s."tenantId"::text, sa.quantity::bigint, a.features, a.limits
+        r#"SELECT s."tenantId"::text, sa.quantity::bigint, to_jsonb(a.features), to_jsonb(a.limits)
            FROM "SubscriptionAddOn" sa
            JOIN "Subscription" s ON s.id = sa."subscriptionId"
            JOIN "AddOn" a ON a.id = sa."addOnId"
@@ -163,7 +163,7 @@ pub async fn registry_payload(
     .map_err(db_err)?;
 
     let purchases: Vec<(String, String, String, Value)> = sqlx::query_as(
-        r#"SELECT "tenantId"::text, type::text, "feeKey"::text, effect FROM "TenantPurchase"
+        r#"SELECT "tenantId"::text, type::text, "feeKey"::text, to_jsonb(effect) FROM "TenantPurchase"
            WHERE "tenantId"::text = ANY($1::text[]) AND status = 'APPLIED'
              AND type IN ('RATE_TIER', 'FEATURE_UNLOCK')
            ORDER BY "appliedAt" ASC NULLS LAST, id ASC"#,
@@ -210,7 +210,7 @@ pub async fn registry_payload(
         Vec::new()
     } else {
         sqlx::query_as(
-            r#"SELECT "tenantId"::text, metadata FROM "Invoice"
+            r#"SELECT "tenantId"::text, to_jsonb(metadata) FROM "Invoice"
                WHERE "tenantId"::text = ANY($1::text[]) AND status = 'OPEN'
                  AND metadata->>'trustedDepositKind' IN ('initial', 'topup')"#,
         )
