@@ -348,8 +348,20 @@ pub async fn social_consume(
     let outcome =
         create_session_with_overrides(state, &user, Some(ip), user_agent, true, &overrides).await?;
     tracing::info!(host = %host, org = %row.organization_id, member, cookies = outcome.cookies.len(), "auth.social.consume_ok");
+    // Platform console: returnTo is the login page itself; landing
+    // back there relies on the login page auto-redirecting an
+    // existing session, which staging evidence (2026-12-24) shows
+    // does not happen — Boss bounced to login with a valid fresh
+    // session. Send platform operators to the console root
+    // (overview); auth/me + PlatformUser fallback authorize there.
+    // Tenant return-tos keep Node behavior exactly.
+    let location = if row.organization_id == CONSOLE_SOCIAL_ORG_ID {
+        format!("https://{host}/")
+    } else {
+        row.return_to.clone()
+    };
     Ok(RedirectOutcome {
-        location: row.return_to.clone(),
+        location,
         cookies: outcome.cookies,
     })
 }

@@ -68,18 +68,9 @@ const PAGE_CSS: &str = r##"
     color: #0078b5; background: none; border: 0; cursor: pointer; padding: 0; }
   .error { color: #dc2626; font-size: 13px; margin: 0 0 12px; min-height: 18px; }
   .foot { margin-top: 24px; font-size: 12px; color: #94a3b8; }
-  .lang-switch { display: flex; justify-content: flex-end; gap: 4px; margin-bottom: 12px; }
-  .lang-switch button { width: auto; height: 28px; padding: 0 10px; font-size: 12px;
-    background: transparent; color: #64748b; border: 1px solid #cbd5e1; box-shadow: none; }
-  .lang-switch button[aria-pressed="true"] { background: #1446cb; color: #fff; border-color: #1446cb; }
 "##;
 
 const PAGE_STRINGS_JSON: &str = r##"{"en": {"redirecting": "Redirecting to {provider}", "hint": "Connecting securely — choose your account on the next screen and you will come right back.", "tryAgain": "Try again", "cancel": "Cancel — back to sign in", "secured": "Secured by EcoMate", "twoFactorTitle": "Two-factor authentication — EcoMate", "enterCode": "Enter the 6-digit code from your authenticator app.", "verifyContinue": "Verify and continue", "useBackup": "Use a backup code instead", "useAuthenticator": "Use authenticator code instead", "backupPlaceholder": "Backup code", "verifyBackup": "Verify backup code", "sessionExpired": "Your sign-in session expired. Please sign in again.", "twoFactorRequired": "Two-factor authentication is required. Sign in with email and password.", "invalidCode": "Invalid code. Please check and try again.", "locked": "Too many attempts. Please wait a while and try again.", "signInFailed": "Sign-in failed. Please try again in a moment.", "signInUnavailable": "Sign-in is temporarily unavailable. Please try again in a moment.", "couldNotStart": "Could not start sign-in. Please try again.", "verifyFailed": "Verification failed. Please try again in a moment.", "verifyUnavailable": "Verification is temporarily unavailable. Please try again in a moment.", "timeout": "This is taking too long. Check your connection and try again.", "offline": "You appear to be offline. Check your connection and try again."}, "bn": {"redirecting": "{provider}-এ রিডাইরেক্ট হচ্ছে", "hint": "নিরাপদে কানেক্ট হচ্ছে — পরের স্ক্রিনে আপনার অ্যাকাউন্টটা সিলেক্ট করুন, তারপর এখানেই ফিরে আসবেন।", "tryAgain": "আবার চেষ্টা করুন", "cancel": "বাতিল — সাইন ইনে ফিরুন", "secured": "EcoMate দিয়ে সুরক্ষিত", "twoFactorTitle": "টু-ফ্যাক্টর অথেনটিকেশন — EcoMate", "enterCode": "অথেনটিকেটর অ্যাপের ৬ ডিজিটের কোডটা দিন।", "verifyContinue": "ভেরিফাই করে এগিয়ে যান", "useBackup": "ব্যাকআপ কোড ব্যবহার করুন", "useAuthenticator": "অথেনটিকেটর কোড ব্যবহার করুন", "backupPlaceholder": "ব্যাকআপ কোড", "verifyBackup": "ব্যাকআপ কোড ভেরিফাই করুন", "sessionExpired": "আপনার সাইন ইন সেশনের মেয়াদ শেষ। আবার সাইন ইন করুন।", "twoFactorRequired": "টু-ফ্যাক্টর অথেনটিকেশন লাগবে। ইমেইল আর পাসওয়ার্ড দিয়ে সাইন ইন করুন।", "invalidCode": "কোডটা ঠিক না। দেখে আবার চেষ্টা করুন।", "locked": "অনেকবার চেষ্টা হয়েছে। একটু অপেক্ষা করে আবার চেষ্টা করুন।", "signInFailed": "সাইন ইন হয়নি। একটু পরে আবার চেষ্টা করুন।", "signInUnavailable": "সাইন ইন এখন পাওয়া যাচ্ছে না। একটু পরে আবার চেষ্টা করুন।", "couldNotStart": "সাইন ইন শুরু করা যায়নি। আবার চেষ্টা করুন।", "verifyFailed": "ভেরিফাই হয়নি। একটু পরে আবার চেষ্টা করুন।", "verifyUnavailable": "ভেরিফাই এখন পাওয়া যাচ্ছে না। একটু পরে আবার চেষ্টা করুন।", "timeout": "অনেক সময় লাগছে। কানেকশন দেখে আবার চেষ্টা করুন।", "offline": "মনে হচ্ছে আপনি অফলাইন। কানেকশন দেখে আবার চেষ্টা করুন।"}}"##;
-
-const LANG_SWITCH_HTML: &str = r#"<div class="lang-switch" role="group" aria-label="Language / ভাষা">
-<button type="button" id="lang-en" aria-pressed="true">English</button>
-<button type="button" id="lang-bn" aria-pressed="false">বাংলা</button>
-</div>"#;
 
 const START_SCRIPT: &str = r##"(function () {
   var body = {
@@ -114,23 +105,10 @@ const START_SCRIPT: &str = r##"(function () {
         ph[j].setAttribute('placeholder', t(ph[j].getAttribute('data-i18n-placeholder')));
       }
     }
-    var enBtn = document.getElementById('lang-en');
-    var bnBtn = document.getElementById('lang-bn');
-    if (enBtn && enBtn.setAttribute) enBtn.setAttribute('aria-pressed', lang === 'en' ? 'true' : 'false');
-    if (bnBtn && bnBtn.setAttribute) bnBtn.setAttribute('aria-pressed', lang === 'bn' ? 'true' : 'false');
     if (document.title !== undefined && document.getElementById('page-title')) {
       document.title = t(document.getElementById('page-title').getAttribute('data-i18n'));
     }
   }
-  function setLang(next) {
-    lang = next;
-    try { window.localStorage.setItem('ecomate-auth-language', next); } catch (e) {}
-    applyLang();
-  }
-  var langEnBtn = document.getElementById('lang-en');
-  var langBnBtn = document.getElementById('lang-bn');
-  if (langEnBtn) langEnBtn.addEventListener('click', function () { setLang('en'); });
-  if (langBnBtn) langBnBtn.addEventListener('click', function () { setLang('bn'); });
   applyLang();
   function parseResponse(res) {
     return res.text().then(function (text) {
@@ -230,23 +208,10 @@ const TWO_FACTOR_SCRIPT: &str = r##"(function () {
         ph[j].setAttribute('placeholder', t(ph[j].getAttribute('data-i18n-placeholder')));
       }
     }
-    var enBtn = document.getElementById('lang-en');
-    var bnBtn = document.getElementById('lang-bn');
-    if (enBtn && enBtn.setAttribute) enBtn.setAttribute('aria-pressed', lang === 'en' ? 'true' : 'false');
-    if (bnBtn && bnBtn.setAttribute) bnBtn.setAttribute('aria-pressed', lang === 'bn' ? 'true' : 'false');
     if (document.title !== undefined && document.getElementById('page-title')) {
       document.title = t(document.getElementById('page-title').getAttribute('data-i18n'));
     }
   }
-  function setLang(next) {
-    lang = next;
-    try { window.localStorage.setItem('ecomate-auth-language', next); } catch (e) {}
-    applyLang();
-  }
-  var langEnBtn = document.getElementById('lang-en');
-  var langBnBtn = document.getElementById('lang-bn');
-  if (langEnBtn) langEnBtn.addEventListener('click', function () { setLang('en'); });
-  if (langBnBtn) langBnBtn.addEventListener('click', function () { setLang('bn'); });
   applyLang();
   function parseResponse(res) {
     return res.text().then(function (text) {
@@ -383,7 +348,7 @@ pub fn render_social_start_page(
         ],
     );
     format!(
-        "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>Sign in with {label} — EcoMate</title>\n<style>{PAGE_CSS}</style></head>\n<body><main class=\"card\">\n{LANG_SWITCH_HTML}\n<p class=\"logo\">EcoMate</p>\n<div class=\"mark\" aria-hidden=\"true\">{mark}</div>\n<p class=\"muted\" role=\"status\"><span data-i18n=\"redirecting\" data-provider=\"{label}\">Redirecting to {label}</span><span class=\"dots\" aria-hidden=\"true\"><span>.</span><span>.</span><span>.</span></span></p>\n<div class=\"progress\" aria-hidden=\"true\"><i></i></div>\n<p class=\"hint\" data-i18n=\"hint\">Connecting securely — choose your account on the next screen and you will come right back.</p>\n<p class=\"error\" id=\"error\" role=\"alert\"></p>\n<button id=\"retry\" type=\"button\" style=\"display:none\" data-i18n=\"tryAgain\">Try again</button>\n<p><a class=\"link\" href=\"{cancel}\" data-i18n=\"cancel\">Cancel — back to sign in</a></p>\n<p class=\"foot\" data-i18n=\"secured\">Secured by EcoMate</p>\n</main>\n<script>{script}</script></body></html>",
+        "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>Sign in with {label} — EcoMate</title>\n<style>{PAGE_CSS}</style></head>\n<body><main class=\"card\">\n\n<p class=\"logo\">EcoMate</p>\n<div class=\"mark\" aria-hidden=\"true\">{mark}</div>\n<p class=\"muted\" role=\"status\"><span data-i18n=\"redirecting\" data-provider=\"{label}\">Redirecting to {label}</span><span class=\"dots\" aria-hidden=\"true\"><span>.</span><span>.</span><span>.</span></span></p>\n<div class=\"progress\" aria-hidden=\"true\"><i></i></div>\n<p class=\"hint\" data-i18n=\"hint\">Connecting securely — choose your account on the next screen and you will come right back.</p>\n<p class=\"error\" id=\"error\" role=\"alert\"></p>\n<button id=\"retry\" type=\"button\" style=\"display:none\" data-i18n=\"tryAgain\">Try again</button>\n<p><a class=\"link\" href=\"{cancel}\" data-i18n=\"cancel\">Cancel — back to sign in</a></p>\n<p class=\"foot\" data-i18n=\"secured\">Secured by EcoMate</p>\n</main>\n<script>{script}</script></body></html>",
         label = escape_html(provider_label),
         mark = provider_mark(provider),
         cancel = escape_html(return_to),
@@ -400,7 +365,7 @@ pub fn render_two_factor_page(return_to: &str) -> String {
         ],
     );
     format!(
-        "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title id=\"page-title\" data-i18n=\"twoFactorTitle\">Two-factor authentication — EcoMate</title>\n<style>{PAGE_CSS}</style></head>\n<body><main class=\"card\">\n{LANG_SWITCH_HTML}\n<p class=\"logo\">EcoMate</p>\n<p class=\"muted\" data-i18n=\"enterCode\">Enter the 6-digit code from your authenticator app.</p>\n<p class=\"error\" id=\"error\" role=\"alert\"></p>\n<form id=\"totp-form\">\n<input id=\"code\" name=\"code\" inputmode=\"numeric\" autocomplete=\"one-time-code\" maxlength=\"6\" pattern=\"[0-9]{{6}}\" placeholder=\"••••••\" required autofocus>\n<button id=\"submit\" type=\"submit\" data-i18n=\"verifyContinue\">Verify and continue</button>\n</form>\n<button class=\"link\" id=\"backup-toggle\" type=\"button\" data-i18n=\"useBackup\">Use a backup code instead</button>\n<form id=\"backup-form\" style=\"display:none\">\n<input id=\"backup-code\" name=\"code\" autocomplete=\"off\" placeholder=\"Backup code\" data-i18n-placeholder=\"backupPlaceholder\" required>\n<button id=\"backup-submit\" type=\"submit\" data-i18n=\"verifyBackup\">Verify backup code</button>\n</form>\n<p><a class=\"link\" href=\"{cancel}\" data-i18n=\"cancel\">Cancel — back to sign in</a></p>\n<p class=\"foot\" data-i18n=\"secured\">Secured by EcoMate</p>\n</main>\n<script>{script}</script></body></html>",
+        "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title id=\"page-title\" data-i18n=\"twoFactorTitle\">Two-factor authentication — EcoMate</title>\n<style>{PAGE_CSS}</style></head>\n<body><main class=\"card\">\n\n<p class=\"logo\">EcoMate</p>\n<p class=\"muted\" data-i18n=\"enterCode\">Enter the 6-digit code from your authenticator app.</p>\n<p class=\"error\" id=\"error\" role=\"alert\"></p>\n<form id=\"totp-form\">\n<input id=\"code\" name=\"code\" inputmode=\"numeric\" autocomplete=\"one-time-code\" maxlength=\"6\" pattern=\"[0-9]{{6}}\" placeholder=\"••••••\" required autofocus>\n<button id=\"submit\" type=\"submit\" data-i18n=\"verifyContinue\">Verify and continue</button>\n</form>\n<button class=\"link\" id=\"backup-toggle\" type=\"button\" data-i18n=\"useBackup\">Use a backup code instead</button>\n<form id=\"backup-form\" style=\"display:none\">\n<input id=\"backup-code\" name=\"code\" autocomplete=\"off\" placeholder=\"Backup code\" data-i18n-placeholder=\"backupPlaceholder\" required>\n<button id=\"backup-submit\" type=\"submit\" data-i18n=\"verifyBackup\">Verify backup code</button>\n</form>\n<p><a class=\"link\" href=\"{cancel}\" data-i18n=\"cancel\">Cancel — back to sign in</a></p>\n<p class=\"foot\" data-i18n=\"secured\">Secured by EcoMate</p>\n</main>\n<script>{script}</script></body></html>",
         cancel = escape_html(return_to),
     )
 }
@@ -419,7 +384,8 @@ mod tests {
             "https://saas.example/login",
         );
         assert!(html.contains("class=\"card\""));
-        assert!(html.contains("বাংলা"));
+        assert!(!html.contains("lang-switch")); // Boss: no visible toggle, auto-detect only
+        assert!(html.contains("রিডাইরেক্ট"));
         assert!(html.contains("Redirecting to Google"));
         assert!(!html.contains("__PROVIDER__"));
         assert!(!html.contains("__STRINGS__"));

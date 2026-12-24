@@ -3,6 +3,13 @@
 
 use serde::Deserialize;
 
+fn null_as_default<'de, D>(d: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
+}
+
 /// Backend role (Node `UserRole`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UserRole {
@@ -86,14 +93,14 @@ pub struct CentralSessionData {
 pub struct CentralUser {
     /// Central user id.
     pub id: String,
-    /// Email.
-    #[serde(default)]
+    /// Email (null-tolerant: BA may send null).
+    #[serde(default, deserialize_with = "null_as_default")]
     pub email: String,
     /// Email verified flag.
     #[serde(default)]
     pub email_verified: bool,
-    /// Display name.
-    #[serde(default)]
+    /// Display name (null-tolerant: BA may send null).
+    #[serde(default, deserialize_with = "null_as_default")]
     pub name: String,
     /// BA admin-plugin role, when present.
     #[serde(default)]

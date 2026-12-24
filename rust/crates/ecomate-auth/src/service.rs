@@ -700,19 +700,26 @@ pub async fn get_session(
     }
     let Some(token) = cookies::session_token_from_cookies(cookie_header, &state.config.secret)
     else {
+        if cookie_header.contains("better-auth.session_token") {
+            tracing::warn!(reason = "token_unverifiable", "auth.get_session_none");
+        }
         return Ok(None);
     };
     let Some(mut session) = repo::session_by_token(&state.pool, &token).await? else {
+        tracing::warn!(reason = "session_row_missing", "auth.get_session_none");
         return Ok(None);
     };
     if session.expires_at <= now {
+        tracing::warn!(reason = "session_expired", "auth.get_session_none");
         repo::delete_session_by_token(&state.pool, &token).await?;
         return Ok(None);
     }
     let Some(user) = repo::user_by_id(&state.pool, &session.user_id).await? else {
+        tracing::warn!(reason = "user_missing", "auth.get_session_none");
         return Ok(None);
     };
     if user.is_banned(now) {
+        tracing::warn!(reason = "user_banned", "auth.get_session_none");
         return Ok(None);
     }
     let mut out_cookies = Vec::new();

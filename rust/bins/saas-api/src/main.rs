@@ -53,24 +53,47 @@ async fn operator_seam(
     let host = header_str(&request, "host");
     let correlation = header_str(&request, CORRELATION_ID_HEADER)
         .or_else(|| header_str(&request, REQUEST_ID_HEADER));
-    if let Ok(Some(session)) = seam
+    // Outcome logging (no cookie/token/secret values): a silent
+    // seam drop made console login bounce undiagnosable.
+    let has_cookie = cookie.as_deref().is_some_and(|c| !c.is_empty());
+    match seam
         .client
         .get_session(cookie.as_deref(), host.as_deref(), correlation.as_deref())
         .await
     {
-        let role = match session.user.platform_role.clone() {
-            Some(role) if !role.trim().is_empty() => Some(role),
-            _ => lookup_platform_role(&seam.db, &session.user.id).await,
-        };
-        if let Some(role) = role {
-            request.extensions_mut().insert(OperatorContext {
-                id: session.user.id.clone(),
-                role,
-                name: session.user.name.clone(),
-                email: session.user.email.clone(),
-                two_factor_enabled: session.user.two_factor_enabled.unwrap_or(false),
-            });
+        Ok(Some(session)) => {
+            let role = match session.user.platform_role.clone() {
+                Some(role) if !role.trim().is_empty() => Some(role),
+                _ => lookup_platform_role(&seam.db, &session.user.id).await,
+            };
+            match role {
+                Some(role) => {
+                    request.extensions_mut().insert(OperatorContext {
+                        id: session.user.id.clone(),
+                        role,
+                        name: session.user.name.clone(),
+                        email: session.user.email.clone(),
+                        two_factor_enabled: session.user.two_factor_enabled.unwrap_or(false),
+                    });
+                }
+                None => tracing::warn!(
+                    host = host.as_deref().unwrap_or(""),
+                    reason = "no_platform_role",
+                    "saas.operator_seam_rejected"
+                ),
+            }
         }
+        Ok(None) if has_cookie => tracing::warn!(
+            host = host.as_deref().unwrap_or(""),
+            reason = "session_none_with_cookie",
+            "saas.operator_seam_rejected"
+        ),
+        Ok(None) => {}
+        Err(_) => tracing::warn!(
+            host = host.as_deref().unwrap_or(""),
+            reason = "session_upstream_error",
+            "saas.operator_seam_rejected"
+        ),
     }
     next.run(request).await
 }
