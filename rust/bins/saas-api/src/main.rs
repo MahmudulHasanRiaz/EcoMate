@@ -132,9 +132,13 @@ async fn lookup_platform_role(
     // Social sign-in can mint a session for a central user whose
     // id differs from the PlatformUser row (same email): fall
     // back to email match (2026-12-24 Google leg 401 proof).
-    let row: Option<(String,)> = sqlx::query_as(
-        r#"SELECT role::text FROM "PlatformUser"
-           WHERE id::text = $1::text OR lower(email) = lower($2)
+    let email = email.trim();
+    let row: Option<(String, bool, bool)> = sqlx::query_as(
+        r#"SELECT role::text,
+                  (id::text = $1::text) AS id_match,
+                  (lower(btrim(email)) = lower($2)) AS email_match
+           FROM "PlatformUser"
+           WHERE id::text = $1::text OR lower(btrim(email)) = lower($2)
            ORDER BY (id::text = $1::text) DESC LIMIT 1"#,
     )
     .bind(user_id)
@@ -147,7 +151,23 @@ async fn lookup_platform_role(
         tracing::error!(error = %e, "saas.platform_role_lookup_failed");
         seam_unavailable("PLATFORM_DB_UNAVAILABLE", "Platform database unavailable")
     })?;
-    Ok(row.map(|(role,)| role))
+    // Outcome only (domain, never full email/id): distinguishes
+    // id-match vs email-match vs no row on the next live attempt.
+    let domain = email.rsplit('@').next().unwrap_or("");
+    match &row {
+        Some((role, id_match, email_match)) => tracing::info!(
+            match_kind = if *id_match { "id_match" } else { "email_match" },
+            id_match, email_match, role_present = !role.trim().is_empty(),
+            email_domain = domain, email_present = !email.is_empty(),
+            "saas.platform_role_lookup"
+        ),
+        None => tracing::warn!(
+            match_kind = "none", email_domain = domain,
+            email_present = !email.is_empty(), user_id_present = !user_id.is_empty(),
+            "saas.platform_role_lookup"
+        ),
+    }
+    Ok(row.map(|(role, _, _)| role).filter(|r| !r.trim().is_empty()))
 }
 
 async fn health() -> Json<Value> {
