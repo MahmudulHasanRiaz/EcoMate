@@ -45,19 +45,18 @@ async fn store_email_otp(state: &AuthState, kind: &str, email: &str) -> AuthResu
     let now = OffsetDateTime::now_utc();
     if let Some(row) =
         repo::verification_by_identifier(&state.pool, &email_otp_identifier(kind, email)).await?
+        && otp_reusable(row.created_at, row.expires_at, now)
     {
-        if otp_reusable(row.created_at, row.expires_at, now) {
-            let (stored, _) = split_otp_value(&row.value);
-            let plain = symmetric_decrypt_versioned(
-                &state.config.secret_key_refs(),
-                Some(&state.config.secret),
-                stored,
-            )
-            .unwrap_or_default();
-            if !plain.is_empty() {
-                tracing::info!(kind, "auth.otp.resend_deduped");
-                return Ok(plain);
-            }
+        let (stored, _) = split_otp_value(&row.value);
+        let plain = symmetric_decrypt_versioned(
+            &state.config.secret_key_refs(),
+            Some(&state.config.secret),
+            stored,
+        )
+        .unwrap_or_default();
+        if !plain.is_empty() {
+            tracing::info!(kind, "auth.otp.resend_deduped");
+            return Ok(plain);
         }
     }
     let code = generate_otp(6);
@@ -407,7 +406,7 @@ mod dedupe_tests {
     use super::*;
     #[test]
     fn resend_window_reuses_code() {
-        let t0 = OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap();
+        let t0 = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_700_000_000);
         assert!(otp_reusable(
             t0,
             t0 + Duration::seconds(900),
