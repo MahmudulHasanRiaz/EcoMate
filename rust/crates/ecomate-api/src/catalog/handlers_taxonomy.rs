@@ -617,6 +617,7 @@ pub async fn delete_combo(
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

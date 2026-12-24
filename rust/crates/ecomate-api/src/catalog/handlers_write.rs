@@ -474,6 +474,7 @@ pub async fn delete_variant(
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::{ids_from, parse_id};
     use serde_json::json;
