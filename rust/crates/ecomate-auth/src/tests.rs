@@ -110,6 +110,14 @@ fn session_cookie_round_trip_and_cache() {
     let (user, session) = sample_user_session();
     let set = cookies::session_cookie(&session.token, SECRET, 604800).unwrap();
     assert!(set.starts_with("__Secure-better-auth.session_token="));
+    // Node parity (auth-options advanced): host-only (no Domain),
+    // Path=/, HttpOnly, Secure, SameSite=Lax. A Domain attr would
+    // leak the session across tenant hosts; missing Path/Secure
+    // would make the browser drop it on the tenant host.
+    assert!(!set.contains("Domain="), "{set}");
+    for attr in ["Max-Age=604800", "Path=/", "HttpOnly", "Secure", "SameSite=Lax"] {
+        assert!(set.contains(attr), "{attr} missing in {set}");
+    }
     let header = set.split(';').next().unwrap().to_string();
     assert_eq!(
         cookies::session_token_from_cookies(&header, SECRET).as_deref(),

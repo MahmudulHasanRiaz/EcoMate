@@ -96,6 +96,9 @@ async fn run(
         tracing::warn!(
             tenant_id = %tenant_id,
             cookie_present = cookie.is_some(),
+            session_token_present = cookie
+                .as_deref()
+                .is_some_and(|c| c.contains("better-auth.session_token=")),
             "guard.authentication_required"
         );
         return Err(GuardError::authentication_required());

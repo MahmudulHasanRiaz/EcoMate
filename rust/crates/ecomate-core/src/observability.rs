@@ -155,17 +155,26 @@ pub async fn correlation_id(mut request: Request, next: Next) -> Response {
 pub async fn request_log(request: Request, next: Next) -> Response {
     let method = request.method().clone();
     let path = request.uri().path().to_string();
+    // Host + Set-Cookie count: tenant cookie diagnosis needs proof
+    // which host a sign-in hit and whether cookies left the service
+    // (names/values never logged).
+    let host = header_str(&request, "host").unwrap_or_default();
     let correlation = header_str(&request, CORRELATION_ID_HEADER).unwrap_or_default();
     let started = Instant::now();
     let response = next.run(request).await;
     let status = response.status().as_u16();
+    let set_cookie_count = response
+        .headers()
+        .get_all(axum::http::header::SET_COOKIE)
+        .iter()
+        .count();
     let duration_ms = started.elapsed().as_millis() as u64;
     if status >= 500 {
-        tracing::error!(%method, path = %path, status, duration_ms, correlation_id = %correlation, "http.request");
+        tracing::error!(%method, path = %path, host = %host, status, set_cookie_count, duration_ms, correlation_id = %correlation, "http.request");
     } else if status >= 400 {
-        tracing::warn!(%method, path = %path, status, duration_ms, correlation_id = %correlation, "http.request");
+        tracing::warn!(%method, path = %path, host = %host, status, set_cookie_count, duration_ms, correlation_id = %correlation, "http.request");
     } else {
-        tracing::info!(%method, path = %path, status, duration_ms, correlation_id = %correlation, "http.request");
+        tracing::info!(%method, path = %path, host = %host, status, set_cookie_count, duration_ms, correlation_id = %correlation, "http.request");
     }
     response
 }

@@ -19,7 +19,7 @@ use axum::response::{IntoResponse, Response};
 use ecomate_core::error::HttpError;
 use ecomate_db::with_tenant;
 use ecomate_domain::settings::{
-    brand_color, brand_display, normalize_login_methods, social_providers,
+    brand_color, brand_display, normalize_login_methods,
 };
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -82,6 +82,62 @@ fn central_auth_host() -> String {
     }
 }
 
+/// Node parity: union env providers with platform
+/// `GET /public/oauth-providers` ids (already enabled+creds
+/// filtered platform-side). Pure; tested.
+fn merge_social_providers(env: &[&str], platform: Option<&Value>) -> Vec<&'static str> {
+    let listed: Vec<&str> = platform
+        .and_then(|r| r.get("providers"))
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    ["google", "github", "facebook"]
+        .into_iter()
+        .filter(|p| env.contains(p) || listed.contains(p))
+        .collect()
+}
+
+/// GET platform public oauth-providers (ids only, no secrets).
+/// None on any failure = env-only + loud warn (Node fail-closed).
+async fn platform_oauth() -> Option<Value> {
+    let base = std::env::var("PLATFORM_API_URL").unwrap_or_default();
+    let base = base.trim().trim_end_matches('/');
+    if base.is_empty() {
+        tracing::warn!("tenant.branding.oauth_unconfigured: PLATFORM_API_URL empty; socialProviders env-only");
+        return None;
+    }
+    let base = if base.ends_with("/api") {
+        base.to_string()
+    } else {
+        format!("{base}/api")
+    };
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(3))
+        .build()
+        .ok()?;
+    match client
+        .get(format!("{base}/public/oauth-providers"))
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => match r.json::<Value>().await {
+            Ok(v) => Some(v),
+            Err(_) => {
+                tracing::warn!("tenant.branding.oauth_bad_json: socialProviders env-only");
+                None
+            }
+        },
+        Ok(r) => {
+            tracing::warn!(status = r.status().as_u16(), "tenant.branding.oauth_fetch_failed: socialProviders env-only");
+            None
+        }
+        Err(e) => {
+            tracing::warn!(timeout = e.is_timeout(), "tenant.branding.oauth_fetch_failed: socialProviders env-only");
+            None
+        }
+    }
+}
+
 pub async fn branding(
     State(s): State<SettingsState>,
     ctx: Option<Extension<TenantContext>>,
@@ -125,6 +181,12 @@ pub async fn branding(
             env_providers.push(p);
         }
     }
+    // Platform-stored OAuth (console-configured) is the real
+    // source when env is empty — env-only hid the tenant
+    // sign-in social buttons while auth had google enabled
+    // (2026-12-25). Fetch failure = env-only + loud warn.
+    let platform = platform_oauth().await;
+    let providers = merge_social_providers(&env_providers, platform.as_ref());
     let tagline = get(&map, "admin_tagline");
     Ok(Json(json!({
         "storeName": get(&map, "store_name"),
@@ -150,8 +212,7 @@ pub async fn branding(
         "loginMethods": normalize_login_methods(
             map.get("login_methods").map(String::as_str), sms_available),
         "smsAvailable": sms_available,
-        // Platform-OAuth seam absent = env-only list (Node fail-closed).
-        "socialProviders": social_providers(&env_providers, &[]),
+        "socialProviders": providers,
         "centralAuthHost": central_auth_host(),
     })))
 }
@@ -585,6 +646,16 @@ mod tests {
         assert_eq!(whole_words("Features Test Store", 10), "Features");
         assert_eq!(initials("Features Test Store"), "FTS");
         assert_eq!(clean_name("  a   b "), "a b");
+    }
+    #[test]
+    fn social_merge_platform_union() {
+        let root = json!({"providers":["google","unknown"]});
+        assert_eq!(
+            merge_social_providers(&["facebook"], Some(&root)),
+            vec!["google", "facebook"]
+        );
+        assert_eq!(merge_social_providers(&["github"], None), vec!["github"]);
+        assert!(merge_social_providers(&[], Some(&json!({"providers":[]}))).is_empty());
     }
     #[test]
     fn central_host_rules() {
