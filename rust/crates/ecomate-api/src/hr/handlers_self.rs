@@ -466,7 +466,7 @@ pub async fn performance(
                    WHERE o.tenant_id=$1::uuid \
                      AND o.\"assignedToId\"=(SELECT id FROM up) \
                      AND o.\"trashedAt\" IS NULL GROUP BY s.name),'[]'::jsonb),\
-                 'recentOrders',COALESCE((SELECT jsonb_agg(x ORDER BY x.\"createdAt\" DESC) FROM (\
+                 'recentOrders',COALESCE((SELECT jsonb_agg(x ORDER BY \"createdAt\" DESC) FROM (\
                    SELECT jsonb_build_object('id',o.id,'displayId',o.\"displayId\",\
                      'total',o.total::text,'guestName',o.\"guestName\",\
                      'guestPhone',o.\"guestPhone\",\
@@ -488,7 +488,7 @@ pub async fn performance(
                    WHERE tenant_id=$1::uuid AND \"assignedToId\"=(SELECT id FROM up)),\
                  'convertedLeads',(SELECT count(*)::int FROM \"CheckoutLead\" \
                    WHERE tenant_id=$1::uuid AND \"convertedById\"=(SELECT id FROM up)),\
-                 'tasks',COALESCE((SELECT jsonb_agg(x ORDER BY x.\"createdAt\" DESC) FROM (\
+                 'tasks',COALESCE((SELECT jsonb_agg(x ORDER BY \"createdAt\" DESC) FROM (\
                    SELECT jsonb_build_object('id',id,'displayId',\"displayId\",\
                      'title',title,\
                      'status',CASE WHEN status::text='in progress' \
@@ -556,7 +556,7 @@ pub async fn performance(
             .bind(&id)
             .bind(&central)
             .bind(&ms)
-            .bind(year)
+            .bind(year.to_string())
             .fetch_one(&mut *conn)
             .await
             .map_err(repo::db_err)?;
@@ -629,6 +629,17 @@ mod performance_tests {
         assert_eq!(out["financial"]["latestPayslip"]["netPay"], 30000.0);
         assert_eq!(out["leaves"]["totalRemaining"], 15.0);
         assert_eq!(out["leaves"]["pendingCount"], 2);
+    }
+    #[test]
+    fn performance_sql_orders_by_subquery_column_not_jsonb_field() {
+        // Live 500 root: x is the jsonb column, not a composite
+        // row, so x."createdAt" is invalid in Postgres. The
+        // subquery exposes "createdAt" as its own column.
+        let src = include_str!("handlers_self.rs");
+        let bad = ["jsonb_agg(x ORDER BY x.", "\\\"createdAt\\\""].concat();
+        let good = ["jsonb_agg(x ORDER BY ", "\\\"createdAt\\\" DESC)"].concat();
+        assert!(!src.contains(&bad));
+        assert_eq!(src.matches(&good).count(), 2);
     }
     #[test]
     fn empty_inputs_zero_shape() {

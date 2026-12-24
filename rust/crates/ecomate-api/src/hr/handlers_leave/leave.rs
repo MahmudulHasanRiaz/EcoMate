@@ -461,7 +461,7 @@ pub async fn leave_balances(
             )
             .bind(t)
             .bind(&employee_id)
-            .bind(year)
+            .bind(year.to_string())
             .fetch_all(&mut *conn)
             .await
             .map_err(repo::db_err)?;
