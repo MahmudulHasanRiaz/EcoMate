@@ -145,12 +145,21 @@ async fn get_session(
     Query(q): Query<GetSessionQuery>,
 ) -> AuthResult<Response> {
     rate_check(&state, &headers, "/get-session")?;
-    let resolved = service::get_session(
-        &state,
-        &cookie_header(&headers),
-        q.disable_cookie_cache.unwrap_or(false),
-    )
-    .await?;
+    let cookie = cookie_header(&headers);
+    let resolved =
+        service::get_session(&state, &cookie, q.disable_cookie_cache.unwrap_or(false)).await?;
+    // Outcome only (host/found/flags; never cookie/token):
+    // reload-bounce diagnosis needs proof get-session was hit.
+    tracing::info!(
+        host = headers
+            .get(axum::http::header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or(""),
+        found = resolved.is_some(),
+        cookie_present = cookie.contains("better-auth.session_token"),
+        disable_cookie_cache = q.disable_cookie_cache.unwrap_or(false),
+        "auth.get_session"
+    );
     match resolved {
         Some(r) => Ok(with_cookies(
             json!({ "session": r.session, "user": r.user }),

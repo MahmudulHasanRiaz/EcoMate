@@ -507,9 +507,10 @@ pub async fn overview(conn: &mut PgConnection, kind: Kind) -> Result<Value, ApiE
         .await?
         .unwrap_or_else(|| json!({}));
     let low_sql = format!(
-        "SELECT jsonb_build_object('id', t.id, 'name', t.name, 'slug', t.slug, \
+        "SELECT jsonb_build_object('id', t.id::text, 'tenantId', t.id::text, \
+           'name', t.name, 'slug', t.slug, 'status', t.status::text, \
            'balance', COALESCE(b.total, 0)) \
-         FROM \"{account}\" a JOIN \"Tenant\" t ON t.id = a.\"tenantId\" \
+         FROM \"{account}\" a JOIN \"Tenant\" t ON t.id::text = a.\"tenantId\"::text \
          LEFT JOIN (SELECT \"tenantId\", SUM(\"{rem}\") AS total FROM \"{lot}\" \
            WHERE \"{rem}\" > 0 AND (\"expiresAt\" IS NULL OR \"expiresAt\" > $1::timestamp) \
            GROUP BY \"tenantId\") b ON b.\"tenantId\"::text = a.\"tenantId\"::text \
@@ -528,6 +529,21 @@ pub async fn overview(conn: &mut PgConnection, kind: Kind) -> Result<Value, ApiE
         ],
     )
     .await?;
+    // Console overview contract (live bundle): expiringLots[] with
+    // emailsRemaining/smsRemaining, topUpVolume{count,*Granted,revenueBDT}.
+    // Missing expiringLots crashed overview render (length of undefined).
+    let exp_sql = format!(
+        "SELECT jsonb_build_object('id', id::text, 'tenantId', \"tenantId\"::text, \
+           '{rem}', \"{rem}\", \
+           'expiresAt', to_char(\"expiresAt\" AT TIME ZONE 'UTC', \
+             'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) \
+         FROM \"{lot}\" WHERE \"{rem}\" > 0 AND \"expiresAt\" > $1::timestamp \
+           AND \"expiresAt\" <= $2::timestamp \
+         ORDER BY \"expiresAt\" ASC LIMIT 500",
+        rem = kind.remaining_col(),
+        lot = kind.lot_table(),
+    );
+    let expiring_lots = fetch_json(conn, &exp_sql, &[some(&now), some(&horizon)]).await?;
     let pending_poisha = parse_poisha(agg["pendingAmount"].as_str().unwrap_or("0")).unwrap_or(0);
     let paid_poisha = parse_poisha(agg["paidAmount"].as_str().unwrap_or("0")).unwrap_or(0);
     let count = |key: &str| agg[key].as_i64().unwrap_or(0);
@@ -547,6 +563,12 @@ pub async fn overview(conn: &mut PgConnection, kind: Kind) -> Result<Value, ApiE
             "amountBDT": poisha_number(paid_poisha),
         },
         "grantedTotal": count("grantedTotal"),
+        "expiringLots": expiring_lots,
+        "topUpVolume": {
+            "count": count("paidTopUps"),
+            kind.granted_col(): count("grantedTotal"),
+            "revenueBDT": poisha_number(paid_poisha),
+        },
         "topUp": settings.top_up_view(),
     }))
 }

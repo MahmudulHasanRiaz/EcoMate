@@ -205,7 +205,19 @@ impl CentralAuthClient {
             .await
             .map_err(|e| GuardError::auth_unavailable_detail(&e.to_string()))?;
         if resp.status().as_u16() >= 500 || resp.status().as_u16() == 429 {
+            tracing::warn!(
+                status = resp.status().as_u16(),
+                "central_auth.get_session_upstream_error"
+            );
             return Err(GuardError::auth_upstream_unavailable());
+        }
+        if resp.status().as_u16() >= 400 {
+            // 4xx (origin/host/rate) was silently read as
+            // "no session" — name it (status only, no cookie).
+            tracing::warn!(
+                status = resp.status().as_u16(),
+                "central_auth.get_session_rejected"
+            );
         }
         let value: serde_json::Value = resp.json().await.unwrap_or(serde_json::Value::Null);
         if value.get("session").is_some_and(|s| !s.is_null()) {

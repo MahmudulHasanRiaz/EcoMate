@@ -134,6 +134,22 @@ async fn correlation_id(mut request: Request, next: Next) -> Response {
     response
 }
 
+/// Request outcome log (method + path + status only; never
+/// query/cookie/body): console overview crash 2026-12-24 was
+/// undiagnosable because no log named the failing endpoint.
+async fn request_log(request: Request, next: Next) -> Response {
+    let method = request.method().clone();
+    let path = request.uri().path().to_string();
+    let response = next.run(request).await;
+    let status = response.status().as_u16();
+    if status >= 400 {
+        tracing::warn!(%method, path = %path, status, "saas.request");
+    } else {
+        tracing::info!(%method, path = %path, status, "saas.request");
+    }
+    response
+}
+
 async fn health() -> Json<Value> {
     Json(json!({"status": "ok", "service": "saas-api", "runtime": "rust"}))
 }
@@ -231,6 +247,7 @@ async fn main() -> anyhow::Result<()> {
             ecomate_core::perf::perf_layer,
         ))
         .layer(axum::middleware::from_fn_with_state(seam, operator_seam))
+        .layer(axum::middleware::from_fn(request_log))
         .layer(axum::middleware::from_fn(correlation_id));
     // /api/health is owned by ecomate-platform ops module (wave 5
     // lane C); bin keeps only live/ready probes.
