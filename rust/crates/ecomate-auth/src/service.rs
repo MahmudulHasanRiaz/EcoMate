@@ -179,7 +179,10 @@ impl Mailer for PlatformMailer {
             .post("/internal/auth-mail/send", Value::Object(body))
             .await
         {
-            Ok(_) => Ok(()),
+            Ok(_) => {
+                tracing::info!(to, kind, "auth.mail.sent");
+                Ok(())
+            }
             Err(e) => {
                 tracing::error!(kind, error = %e, "auth.mail.relay_failed");
                 Err(e)

@@ -93,6 +93,11 @@ async fn run(
     };
 
     if user.is_none() && !meta.public {
+        tracing::warn!(
+            tenant_id = %tenant_id,
+            cookie_present = cookie.is_some(),
+            "guard.authentication_required"
+        );
         return Err(GuardError::authentication_required());
     }
 

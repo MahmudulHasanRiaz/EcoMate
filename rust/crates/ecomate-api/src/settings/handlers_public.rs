@@ -38,7 +38,7 @@ pub(super) async fn settings_map(
     with_tenant(&s.db, t, ro(), |conn| {
         Box::pin(async move {
             let rows: Vec<(String, String)> = sqlx::query_as(
-                r#"SELECT key, value FROM "SystemSetting"
+                r#"SELECT key, COALESCE(value, '') FROM "SystemSetting"
                    WHERE tenant_id = $1::uuid AND key = ANY($2::text[]) ORDER BY key ASC"#,
             )
             .bind(t)

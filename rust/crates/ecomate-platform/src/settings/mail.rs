@@ -339,6 +339,21 @@ pub async fn send_message(
         message.push_str(&format!("Reply-To: {reply_to}\r\n"));
     }
     message.push_str(&format!("To: {to}\r\n"));
+    // nodemailer adds Date + Message-ID automatically; Gmail
+    // spam-scores/drops mail without them (hand-rolled gap).
+    let now = time::OffsetDateTime::now_utc();
+    let date = now
+        .format(&time::format_description::well_known::Rfc2822)
+        .unwrap_or_default();
+    if !date.is_empty() {
+        message.push_str(&format!("Date: {date}\r\n"));
+    }
+    let domain = from_addr.rsplit('@').next().unwrap_or("ecomate.bd");
+    message.push_str(&format!(
+        "Message-ID: <{}@{}>\r\n",
+        uuid::Uuid::new_v4().simple(),
+        domain
+    ));
     message.push_str(&format!("Subject: {}\r\n", header_encode(&mail.subject)));
     message.push_str("MIME-Version: 1.0\r\n");
     match (&mail.text, &mail.html) {
@@ -385,6 +400,7 @@ pub async fn send_message(
             text.trim()
         )));
     }
+    tracing::info!(to = %to, smtp_reply = %text.trim(), "platform.mail.sent");
     let _ = conn.command("QUIT", &[221]).await;
     Ok(())
 }
