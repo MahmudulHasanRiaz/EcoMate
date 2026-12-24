@@ -10,12 +10,20 @@ use ecomate_core::error::HttpError;
 use crate::error::ApiError;
 
 /// Authenticated platform operator (Node `CurrentPlatformUser`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct OperatorContext {
     /// Central user id (== PlatformUser.id invariant in Node).
+    /// NOTE: central ids are 32-char alphanumeric (generateId),
+    /// NOT uuids — never UUID-gate lookups on this id.
     pub id: String,
     /// Platform role: SUPERADMIN / BILLING / SUPPORT / READONLY.
     pub role: String,
+    /// Session display name (for /auth/me full-shape fallback).
+    pub name: String,
+    /// Session email (for /auth/me full-shape fallback).
+    pub email: String,
+    /// Session twoFactorEnabled (console /auth/me reads it).
+    pub two_factor_enabled: bool,
 }
 
 /// Roles allowed to READ operator data (Node READ_ROLES; READONLY
@@ -59,6 +67,7 @@ mod tests {
         Some(Extension(OperatorContext {
             id: "op-1".into(),
             role: role.into(),
+            ..Default::default()
         }))
     }
 

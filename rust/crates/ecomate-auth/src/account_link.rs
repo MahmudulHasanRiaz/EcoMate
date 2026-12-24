@@ -169,14 +169,14 @@ pub async fn link_social(
             "Provider not found",
         ));
     };
-    let Some(creds) = state.config.social.get(def.id).filter(|c| c.enabled()) else {
+    let Some(creds) = state.social_creds(def.id) else {
         return Err(AuthError::not_found(
             "PROVIDER_NOT_FOUND",
             "Provider not found",
         ));
     };
     if let Some(id_token) = &body.id_token {
-        return link_social_id_token(state, def.id, creds, user, id_token).await;
+        return link_social_id_token(state, def.id, &creds, user, id_token).await;
     }
     let additional: Vec<(String, String)> = body
         .additional_params
@@ -235,7 +235,7 @@ pub async fn link_social(
     let redirect_uri = format!("{}/callback/{}", base_url(state, host), def.id);
     let url = authorization_url(
         &def,
-        creds,
+        &creds,
         &oauth_state,
         &code_verifier,
         &redirect_uri,

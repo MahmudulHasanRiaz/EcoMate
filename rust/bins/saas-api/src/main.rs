@@ -66,6 +66,9 @@ async fn operator_seam(
             request.extensions_mut().insert(OperatorContext {
                 id: session.user.id.clone(),
                 role,
+                name: session.user.name.clone(),
+                email: session.user.email.clone(),
+                two_factor_enabled: session.user.two_factor_enabled.unwrap_or(false),
             });
         }
     }
@@ -73,13 +76,15 @@ async fn operator_seam(
 }
 
 async fn lookup_platform_role(db: &DbPool, user_id: &str) -> Option<String> {
-    let id = uuid::Uuid::parse_str(user_id).ok()?;
-    let row: Option<(String,)> =
-        sqlx::query_as(r#"SELECT role FROM "PlatformUser" WHERE id = $1 LIMIT 1"#)
-            .bind(id)
-            .fetch_optional(db.pool())
-            .await
-            .ok()?;
+    // Central ids are 32-char alphanumeric, PlatformUser.id is
+    // text — a UUID gate here silently drops every real operator.
+    let row: Option<(String,)> = sqlx::query_as(
+        r#"SELECT role::text FROM "PlatformUser" WHERE id::text = $1::text LIMIT 1"#,
+    )
+    .bind(user_id)
+    .fetch_optional(db.pool())
+    .await
+    .ok()?;
     row.map(|(role,)| role)
 }
 

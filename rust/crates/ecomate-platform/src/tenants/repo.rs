@@ -62,7 +62,7 @@ const PLAN_VERSION_JSON: &str = r#"(SELECT jsonb_build_object(
     'id', pv.id, 'planId', pv."planId", 'version', pv.version,
     'price', pv.price::text, 'currency', pv.currency,
     'interval', pv.interval, 'intervalDays', pv."intervalDays",
-    'trialDays', pv."trialDays", 'features', pv.features,
+    'trialDays', pv."trialDays", 'features', COALESCE(to_jsonb(pv.features), '[]'::jsonb),
     'limits', pv.limits, 'pricing', pv.pricing,
     'graceDays', pv."graceDays", 'isDefault', pv."isDefault",
     'effectiveFrom', to_char(pv."effectiveFrom" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),

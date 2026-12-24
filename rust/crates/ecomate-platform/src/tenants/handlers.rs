@@ -6,7 +6,9 @@ use ecomate_core::error::HttpError;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::dto::{TenantListQuery, clamp_limit, clamp_page, like_pattern, normalise_status};
+use super::dto::{
+    TENANT_STATUSES, TenantListQuery, clamp_limit, clamp_page, like_pattern, normalise_status,
+};
 use super::repo;
 use crate::error::{ApiError, HandlerResult};
 use crate::operator::{OperatorContext, require_read};
@@ -67,7 +69,12 @@ pub async fn summary(
             })
         })
         .await?;
-    let mut counts = serde_json::Map::new();
+    // Zero-fill every status: overview reads counts.ACTIVE etc.
+    // directly; a missing key is undefined arithmetic/crash.
+    let mut counts: serde_json::Map<String, Value> = TENANT_STATUSES
+        .iter()
+        .map(|s| ((*s).to_string(), json!(0)))
+        .collect();
     let mut total = 0i64;
     for (status, count) in grouped {
         counts.insert(status, json!(count));

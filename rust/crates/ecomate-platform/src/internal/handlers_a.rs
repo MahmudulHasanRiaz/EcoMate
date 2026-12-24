@@ -186,7 +186,18 @@ async fn secret_settings(
         })
         .await?;
     let is_record = stored.as_ref().is_some_and(Value::is_object);
-    let root = stored.clone().unwrap_or(Value::Null);
+    // Decrypt enc:v1: secret fields in memory (Node internal
+    // settings proxy returns plaintext to the service-token
+    // caller only). Without this the auth service's OAuth
+    // settings fetch 501s on every encrypted row and social
+    // login stays disabled. Undecryptable = section disabled
+    // by decrypt_row, never ciphertext exposed.
+    let mut root = stored.clone().unwrap_or(Value::Null);
+    crate::settings::secret::decrypt_row(
+        key,
+        &mut root,
+        crate::settings::secret::cipher().as_ref(),
+    );
     let mut out = serde_json::Map::new();
     for (name, fields) in spec.sections {
         let section = if name.is_empty() {

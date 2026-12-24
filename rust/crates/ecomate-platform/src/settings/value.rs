@@ -140,7 +140,7 @@ pub fn trial_view(rows: &Rows) -> Value {
                 .cloned()
                 .collect(),
         ),
-        _ => Value::Null,
+        _ => Value::Array(Vec::new()),
     };
     let policy = match t.map(|m| as_string(m.get("trialEndPolicy"))) {
         Some("suspend_immediately") => "suspend_immediately",

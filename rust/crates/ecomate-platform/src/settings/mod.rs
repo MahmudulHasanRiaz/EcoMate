@@ -12,7 +12,7 @@ pub(crate) mod dto;
 mod handlers;
 pub(crate) mod mail;
 pub(crate) mod repo;
-mod secret;
+pub(crate) mod secret;
 pub(crate) mod sms;
 mod update;
 mod update_apps;

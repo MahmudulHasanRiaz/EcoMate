@@ -6,7 +6,7 @@
 //! Never fake-sent: unconfigured relay = loud mail error /
 //! silent SMS not-sent (sms-sender never-throw parity).
 
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -282,6 +282,10 @@ pub struct AuthState {
     pub registry: Arc<crate::origin::TenantRegistry>,
     /// Social provider HTTP seam (real client by default).
     pub oauth_client: Arc<dyn crate::oauth_provider::OAuthProviderClient>,
+    /// Live social provider config: env at boot, then platform-
+    /// stored settings merged over it (oauth_settings refresher;
+    /// Node rebuilds the BA instance, Rust swaps this cell).
+    pub social: Arc<RwLock<crate::config::SocialProviders>>,
 }
 
 impl AuthState {
@@ -312,9 +316,11 @@ impl AuthState {
                 &config.internal_secret,
             ))
         };
+        let social = Arc::new(RwLock::new(config.social.clone()));
         Self {
             registry,
             pool,
+            social,
             config: Arc::new(config),
             mailer,
             sms,
@@ -324,6 +330,25 @@ impl AuthState {
             hash_sem: Arc::new(Semaphore::new(8)),
             oauth_client: Arc::new(crate::oauth_provider::HttpOAuthProviderClient::new()),
         }
+    }
+}
+
+impl AuthState {
+    /// Live credentials for a provider (env + platform-stored
+    /// merge); `None` when unknown or disabled.
+    pub fn social_creds(&self, provider: &str) -> Option<crate::config::ProviderCreds> {
+        self.social
+            .read()
+            .ok()?
+            .get(provider)
+            .filter(|c| c.enabled())
+            .cloned()
+    }
+
+    /// Any-configured credentials (incl. disabled) for stored
+    /// account token refresh; `None` for unknown providers.
+    pub fn social_creds_any(&self, provider: &str) -> Option<crate::config::ProviderCreds> {
+        self.social.read().ok()?.get(provider).cloned()
     }
 }
 

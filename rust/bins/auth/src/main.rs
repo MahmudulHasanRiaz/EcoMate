@@ -53,6 +53,14 @@ async fn main() -> anyhow::Result<()> {
     let pool_config = PoolConfig::from_env(DbKind::Auth)?;
     let db = DbPool::connect_lazy(pool_config)?;
     let state = AuthState::new(db.pool().clone(), config);
+    // Platform-stored OAuth credentials (Node oauth-settings
+    // loader + refresher): boot retry, then periodic merge over
+    // env. Without this, empty AUTH_GOOGLE_ID/SECRET env leaves
+    // Google disabled even when console settings hold creds.
+    tokio::spawn(ecomate_auth::oauth_settings::load_and_refresh(
+        state.config.clone(),
+        state.social.clone(),
+    ));
     let app = http::router(state).layer(axum::middleware::from_fn_with_state(
         ecomate_core::perf::PerfLimits::new(256).map_err(anyhow::Error::msg)?,
         ecomate_core::perf::perf_layer,

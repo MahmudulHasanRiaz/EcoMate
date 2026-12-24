@@ -17,6 +17,7 @@ pub mod model;
 pub mod oauth;
 pub mod oauth_provider;
 pub mod oauth_rsa;
+pub mod oauth_settings;
 pub mod origin;
 pub mod otp;
 pub mod repo;

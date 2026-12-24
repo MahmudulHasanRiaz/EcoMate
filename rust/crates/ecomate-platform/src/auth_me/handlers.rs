@@ -142,18 +142,30 @@ pub async fn me(
     ctx: Option<Extension<OperatorContext>>,
 ) -> HandlerResult {
     let op = operator(&ctx)?;
-    if uuid::Uuid::parse_str(&op.id).is_ok() {
-        let id = op.id.clone();
-        let row = state
-            .read(&op, "auth.me.read", |conn| {
-                Box::pin(async move { repo::me_by_id(conn, &id).await })
-            })
-            .await?;
-        if let Some(row) = row {
-            return Ok(Json(row));
+    // Central ids are 32-char alphanumeric, not uuids: query
+    // for every operator (repo binds id::text). The old UUID
+    // gate returned a bare {id, role} for every real operator
+    // and crashed the console shell/overview (2026-12-24).
+    let id = op.id.clone();
+    let row = state
+        .read(&op, "auth.me.read", |conn| {
+            Box::pin(async move { repo::me_by_id(conn, &id).await })
+        })
+        .await?;
+    if let Some(mut row) = row {
+        if let Some(map) = row.as_object_mut() {
+            map.insert("twoFactorEnabled".into(), json!(op.two_factor_enabled));
         }
+        return Ok(Json(row));
     }
-    Ok(Json(json!({ "id": op.id, "role": op.role })))
+    // Central-only operator (no PlatformUser row yet): full
+    // shape from the session, never bare {id, role}.
+    Ok(Json(json!({
+        "id": op.id, "email": op.email, "name": op.name,
+        "role": op.role, "status": "ACTIVE", "avatarKey": null,
+        "twoFactorEnabled": op.two_factor_enabled,
+        "lastLoginAt": null, "createdAt": null, "updatedAt": null,
+    })))
 }
 
 /// PATCH /api/auth/me: own name/avatarKey (audit write tx).
@@ -165,9 +177,6 @@ pub async fn update_me(
 ) -> HandlerResult {
     let op = operator(&ctx)?;
     let patch = parse_me_patch(&body)?;
-    if uuid::Uuid::parse_str(&op.id).is_err() {
-        return Err(seam("PlatformUser row for central-only operator"));
-    }
     if let Some(email) = body.get("email").and_then(Value::as_str) {
         let id = op.id.clone();
         let current = state

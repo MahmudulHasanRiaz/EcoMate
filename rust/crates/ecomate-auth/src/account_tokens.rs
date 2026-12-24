@@ -83,7 +83,7 @@ fn account_provider(
     crate::config::ProviderCreds,
 )> {
     let def = provider_def(&account.provider_id)?;
-    let creds = state.config.social.get(def.id)?.clone();
+    let creds = state.social_creds_any(def.id)?;
     Some((def, creds))
 }
 

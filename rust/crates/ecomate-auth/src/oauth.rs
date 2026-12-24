@@ -127,7 +127,11 @@ pub async fn sign_in_social(
             "Provider not found",
         ));
     };
-    let Some(creds) = state.config.social.get(def.id).filter(|c| c.enabled()) else {
+    let Some(creds) = state.social_creds(def.id) else {
+        tracing::warn!(
+            provider = def.id,
+            "auth.oauth.provider_not_configured: sign-in/social for disabled/unconfigured provider (check platform OAuth settings + AUTH_*_ID/SECRET env)"
+        );
         // Empty creds = disabled in EcoMate → provider-not-found
         // (named divergence from BA 500, AUTH-COVERAGE).
         return Err(AuthError::not_found(
@@ -156,7 +160,7 @@ pub async fn sign_in_social(
         }
         let user_info = state
             .oauth_client
-            .verify_google_id_token(creds, &id_token.token, id_token.nonce.as_deref())
+            .verify_google_id_token(&creds, &id_token.token, id_token.nonce.as_deref())
             .await
             .map_err(|_| AuthError::internal())?;
         let Some(user_info) = user_info else {
@@ -236,7 +240,7 @@ pub async fn sign_in_social(
         .unwrap_or_default();
     let url = authorization_url(
         &def,
-        creds,
+        &creds,
         &oauth_state,
         &code_verifier,
         &redirect_uri(state, host, def.id),
@@ -338,14 +342,18 @@ pub async fn callback(
     let Some(def) = provider_def(provider_id) else {
         return Ok(fail(&error_base, "oauth_provider_not_found", clear_state));
     };
-    let Some(creds) = state.config.social.get(def.id).filter(|c| c.enabled()) else {
+    let Some(creds) = state.social_creds(def.id) else {
+        tracing::warn!(
+            provider = def.id,
+            "auth.oauth.provider_not_configured: callback for disabled/unconfigured provider"
+        );
         return Ok(fail(&error_base, "oauth_provider_not_found", clear_state));
     };
     let tokens = match state
         .oauth_client
         .exchange_code(
             &def,
-            creds,
+            &creds,
             code,
             &state_data.code_verifier,
             &redirect_uri(state, host, def.id),
@@ -355,7 +363,7 @@ pub async fn callback(
         Ok(tokens) => tokens,
         Err(_) => return Ok(fail(&error_base, "invalid_code", clear_state)),
     };
-    let user_info = match state.oauth_client.user_info(&def, creds, &tokens).await {
+    let user_info = match state.oauth_client.user_info(&def, &creds, &tokens).await {
         Ok(Some(info)) => info,
         _ => return Ok(fail(&error_base, "unable_to_get_user_info", clear_state)),
     };
