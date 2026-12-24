@@ -18,9 +18,7 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use ecomate_core::error::HttpError;
 use ecomate_db::with_tenant;
-use ecomate_domain::settings::{
-    brand_color, brand_display, normalize_login_methods,
-};
+use ecomate_domain::settings::{brand_color, brand_display, normalize_login_methods};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -103,7 +101,9 @@ async fn platform_oauth() -> Option<Value> {
     let base = std::env::var("PLATFORM_API_URL").unwrap_or_default();
     let base = base.trim().trim_end_matches('/');
     if base.is_empty() {
-        tracing::warn!("tenant.branding.oauth_unconfigured: PLATFORM_API_URL empty; socialProviders env-only");
+        tracing::warn!(
+            "tenant.branding.oauth_unconfigured: PLATFORM_API_URL empty; socialProviders env-only"
+        );
         return None;
     }
     let base = if base.ends_with("/api") {
@@ -128,11 +128,17 @@ async fn platform_oauth() -> Option<Value> {
             }
         },
         Ok(r) => {
-            tracing::warn!(status = r.status().as_u16(), "tenant.branding.oauth_fetch_failed: socialProviders env-only");
+            tracing::warn!(
+                status = r.status().as_u16(),
+                "tenant.branding.oauth_fetch_failed: socialProviders env-only"
+            );
             None
         }
         Err(e) => {
-            tracing::warn!(timeout = e.is_timeout(), "tenant.branding.oauth_fetch_failed: socialProviders env-only");
+            tracing::warn!(
+                timeout = e.is_timeout(),
+                "tenant.branding.oauth_fetch_failed: socialProviders env-only"
+            );
             None
         }
     }

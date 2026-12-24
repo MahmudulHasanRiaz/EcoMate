@@ -115,7 +115,13 @@ fn session_cookie_round_trip_and_cache() {
     // leak the session across tenant hosts; missing Path/Secure
     // would make the browser drop it on the tenant host.
     assert!(!set.contains("Domain="), "{set}");
-    for attr in ["Max-Age=604800", "Path=/", "HttpOnly", "Secure", "SameSite=Lax"] {
+    for attr in [
+        "Max-Age=604800",
+        "Path=/",
+        "HttpOnly",
+        "Secure",
+        "SameSite=Lax",
+    ] {
         assert!(set.contains(attr), "{attr} missing in {set}");
     }
     let header = set.split(';').next().unwrap().to_string();
