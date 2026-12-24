@@ -64,9 +64,7 @@ async fn operator_seam(
         Ok(Some(session)) => {
             let role = match session.user.platform_role.clone() {
                 Some(role) if !role.trim().is_empty() => Some(role),
-                _ => {
-                    lookup_platform_role(&seam.db, &session.user.id, &session.user.email).await
-                }
+                _ => lookup_platform_role(&seam.db, &session.user.id, &session.user.email).await,
             };
             match role {
                 Some(role) => {
