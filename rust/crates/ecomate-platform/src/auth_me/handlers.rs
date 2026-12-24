@@ -139,9 +139,21 @@ fn central_response(
 /// get the id/role shape the session proved.
 pub async fn me(
     State(state): State<PlatformState>,
+    headers: HeaderMap,
     ctx: Option<Extension<OperatorContext>>,
 ) -> HandlerResult {
-    let op = operator(&ctx)?;
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let op = match operator(&ctx) {
+        Ok(op) => op,
+        Err(e) => {
+            tracing::info!(host = %host, status = 401, role_present = false, "saas.auth_me");
+            return Err(e);
+        }
+    };
     // Central ids are 32-char alphanumeric, not uuids: query
     // for every operator (repo binds id::text). The old UUID
     // gate returned a bare {id, role} for every real operator
@@ -168,14 +180,20 @@ pub async fn me(
             if !matches!(map.get("status"), Some(Value::String(v)) if !v.is_empty()) {
                 map.insert("status".into(), json!("ACTIVE"));
             }
+            // Console shell may gate on platformRole (central
+            // user field name) rather than role: mirror it.
+            let role = map.get("role").cloned().unwrap_or_else(|| json!(op.role));
+            map.insert("platformRole".into(), role);
         }
+        tracing::info!(host = %host, status = 200, role_present = !op.role.is_empty(), row = true, "saas.auth_me");
         return Ok(Json(row));
     }
+    tracing::info!(host = %host, status = 200, role_present = !op.role.is_empty(), row = false, "saas.auth_me");
     // Central-only operator (no PlatformUser row yet): full
     // shape from the session, never bare {id, role}.
     Ok(Json(json!({
         "id": op.id, "email": op.email, "name": op.name,
-        "role": op.role, "status": "ACTIVE", "avatarKey": null,
+        "role": op.role, "platformRole": op.role, "status": "ACTIVE", "avatarKey": null,
         "twoFactorEnabled": op.two_factor_enabled,
         "lastLoginAt": null, "createdAt": null, "updatedAt": null,
     })))

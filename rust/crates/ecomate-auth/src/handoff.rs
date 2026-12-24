@@ -360,6 +360,7 @@ pub async fn social_consume(
     } else {
         row.return_to.clone()
     };
+    tracing::info!(host = %host, location_path = if row.organization_id == CONSOLE_SOCIAL_ORG_ID { "/" } else { "return_to" }, "auth.social.consume_redirect");
     Ok(RedirectOutcome {
         location,
         cookies: outcome.cookies,
