@@ -374,10 +374,7 @@ mod tests {
     /// CTE names are not table references.
     #[test]
     fn sql_table_names_match_ddl_case() {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .canonicalize()
-            .expect("rust workspace root");
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut files = Vec::new();
         rs_files(&root.join("crates"), &mut files);
         rs_files(&root.join("bins"), &mut files);
