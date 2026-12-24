@@ -64,7 +64,9 @@ async fn operator_seam(
         Ok(Some(session)) => {
             let role = match session.user.platform_role.clone() {
                 Some(role) if !role.trim().is_empty() => Some(role),
-                _ => lookup_platform_role(&seam.db, &session.user.id).await,
+                _ => {
+                    lookup_platform_role(&seam.db, &session.user.id, &session.user.email).await
+                }
             };
             match role {
                 Some(role) => {
@@ -98,13 +100,19 @@ async fn operator_seam(
     next.run(request).await
 }
 
-async fn lookup_platform_role(db: &DbPool, user_id: &str) -> Option<String> {
+async fn lookup_platform_role(db: &DbPool, user_id: &str, email: &str) -> Option<String> {
     // Central ids are 32-char alphanumeric, PlatformUser.id is
     // text — a UUID gate here silently drops every real operator.
+    // Social sign-in can mint a session for a central user whose
+    // id differs from the PlatformUser row (same email): fall
+    // back to email match (2026-12-24 Google leg 401 proof).
     let row: Option<(String,)> = sqlx::query_as(
-        r#"SELECT role::text FROM "PlatformUser" WHERE id::text = $1::text LIMIT 1"#,
+        r#"SELECT role::text FROM "PlatformUser"
+           WHERE id::text = $1::text OR lower(email) = lower($2)
+           ORDER BY (id::text = $1::text) DESC LIMIT 1"#,
     )
     .bind(user_id)
+    .bind(email)
     .fetch_optional(db.pool())
     .await
     .ok()?;
