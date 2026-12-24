@@ -157,17 +157,24 @@ async fn lookup_platform_role(
     match &row {
         Some((role, id_match, email_match)) => tracing::info!(
             match_kind = if *id_match { "id_match" } else { "email_match" },
-            id_match, email_match, role_present = !role.trim().is_empty(),
-            email_domain = domain, email_present = !email.is_empty(),
+            id_match,
+            email_match,
+            role_present = !role.trim().is_empty(),
+            email_domain = domain,
+            email_present = !email.is_empty(),
             "saas.platform_role_lookup"
         ),
         None => tracing::warn!(
-            match_kind = "none", email_domain = domain,
-            email_present = !email.is_empty(), user_id_present = !user_id.is_empty(),
+            match_kind = "none",
+            email_domain = domain,
+            email_present = !email.is_empty(),
+            user_id_present = !user_id.is_empty(),
             "saas.platform_role_lookup"
         ),
     }
-    Ok(row.map(|(role, _, _)| role).filter(|r| !r.trim().is_empty()))
+    Ok(row
+        .map(|(role, _, _)| role)
+        .filter(|r| !r.trim().is_empty()))
 }
 
 async fn health() -> Json<Value> {
