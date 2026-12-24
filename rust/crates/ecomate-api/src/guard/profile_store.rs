@@ -332,7 +332,7 @@ impl ProfileStore for PgProfileStore {
                         sqlx::query(
                             "INSERT INTO \"CustomerProfile\" \
                              (tenant_id, id, \"betterAuthUserId\", phone, email, name, \"createdAt\", \"updatedAt\") \
-                             VALUES ($1::uuid,$2,$3,'',$4,$5,now(),now()) \
+                             VALUES ($1::uuid,$2,$3,NULL,$4,$5,now(),now()) \
                              ON CONFLICT DO NOTHING",
                         )
                         .bind(tenant_id)
@@ -367,10 +367,14 @@ impl ProfileStore for PgProfileStore {
         email: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<String, GuardError>> + Send + 'a>> {
         Box::pin(async move {
-            let (pid, uid, mail) = (
+            let (pid, uid, mail, phone) = (
                 profile.id.clone(),
                 central_user_id.to_string(),
                 email.to_string(),
+                // Empty phone collides on unique (tenant_id, phone):
+                // second phoneless customer 500s auth/me. NULLs are
+                // distinct in Postgres unique indexes.
+                profile.phone.clone().filter(|p| !p.trim().is_empty()),
             );
             let name = format!("{} {}", profile.first_name, profile.last_name);
             let name = if name.trim().is_empty() {
@@ -383,8 +387,8 @@ impl ProfileStore for PgProfileStore {
                     let row = sqlx::query(
                         "INSERT INTO \"CustomerProfile\" \
                          (tenant_id, id, \"betterAuthUserId\", phone, email, name, \"createdAt\", \"updatedAt\") \
-                         VALUES ($1::uuid,$2,$3,'',$4,$5,now(),now()) \
-                         ON CONFLICT (tenant_id, \"betterAuthUserId\") DO UPDATE SET id = \"CustomerProfile\".id \
+                         VALUES ($1::uuid,$2,$3,$6,$4,$5,now(),now()) \
+                         ON CONFLICT DO NOTHING \
                          RETURNING id",
                     )
                     .bind(tenant_id)
@@ -392,10 +396,43 @@ impl ProfileStore for PgProfileStore {
                     .bind(&uid)
                     .bind(&mail)
                     .bind(&name)
-                    .fetch_one(&mut *conn)
+                    .bind(&phone)
+                    .fetch_optional(&mut *conn)
                     .await
                     .map_err(db_err)?;
-                    Ok::<_, GuardError>(row.get::<String, _>("id"))
+                    if let Some(row) = row {
+                        return Ok::<_, GuardError>(row.get::<String, _>("id"));
+                    }
+                    let existing = sqlx::query(
+                        "SELECT id FROM \"CustomerProfile\" \
+                         WHERE tenant_id = $1::uuid AND \"betterAuthUserId\" = $2 LIMIT 1",
+                    )
+                    .bind(tenant_id)
+                    .bind(&uid)
+                    .fetch_optional(&mut *conn)
+                    .await
+                    .map_err(db_err)?;
+                    if let Some(row) = existing {
+                        return Ok::<_, GuardError>(row.get::<String, _>("id"));
+                    }
+                    // Phone already belongs to a guest CustomerProfile:
+                    // link it to this central user instead of 500.
+                    let row = sqlx::query(
+                        "UPDATE \"CustomerProfile\" SET \"betterAuthUserId\" = $3, \"updatedAt\" = now() \
+                         WHERE tenant_id = $1::uuid AND phone = $2 \
+                           AND (\"betterAuthUserId\" IS NULL OR \"betterAuthUserId\" = $3) \
+                         RETURNING id",
+                    )
+                    .bind(tenant_id)
+                    .bind(&phone)
+                    .bind(&uid)
+                    .fetch_optional(&mut *conn)
+                    .await
+                    .map_err(db_err)?;
+                    match row {
+                        Some(row) => Ok(row.get::<String, _>("id")),
+                        None => Err(db_err("customer profile conflict unresolved")),
+                    }
                 })
             })
             .await
@@ -433,5 +470,15 @@ impl ProfileStore for PgProfileStore {
             )
             .await
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn phoneless_customer_never_inserts_empty_phone() {
+        let src = include_str!("profile_store.rs");
+        assert!(!src.contains("VALUES ($1::uuid,$2,$3,'',"));
+        assert!(src.contains("filter(|p| !p.trim().is_empty())"));
     }
 }
