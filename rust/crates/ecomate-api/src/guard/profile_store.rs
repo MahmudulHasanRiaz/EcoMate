@@ -113,6 +113,16 @@ impl From<ecomate_db::DbError> for GuardError {
     }
 }
 
+/// Live DDL: CustomerProfile.phone NOT NULL + unique
+/// (tenant_id, phone). Phoneless users need a deterministic
+/// per-user placeholder: '' duplicates, NULL violates NOT NULL.
+fn customer_phone(phone: Option<&str>, central_user_id: &str) -> String {
+    match phone.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(p) => p.to_string(),
+        None => format!("auth:{central_user_id}"),
+    }
+}
+
 fn db_err<T: std::fmt::Display>(e: T) -> GuardError {
     tracing::error!(error = %e, "guard profile query failed");
     // DB failure is NOT an auth denial: 401 here makes the tenant
@@ -335,7 +345,7 @@ impl ProfileStore for PgProfileStore {
                         sqlx::query(
                             "INSERT INTO \"CustomerProfile\" \
                              (tenant_id, id, \"betterAuthUserId\", phone, email, name, \"createdAt\", \"updatedAt\") \
-                             VALUES ($1::uuid,$2,$3,NULL,$4,$5,now(),now()) \
+                             VALUES ($1::uuid,$2,$3,$6,$4,$5,now(),now()) \
                              ON CONFLICT DO NOTHING",
                         )
                         .bind(tenant_id)
@@ -343,6 +353,7 @@ impl ProfileStore for PgProfileStore {
                         .bind(&uid)
                         .bind(&mail)
                         .bind(name)
+                        .bind(customer_phone(None, &uid))
                         .execute(&mut *conn)
                         .await
                         .map_err(db_err)?;
@@ -374,10 +385,7 @@ impl ProfileStore for PgProfileStore {
                 profile.id.clone(),
                 central_user_id.to_string(),
                 email.to_string(),
-                // Empty phone collides on unique (tenant_id, phone):
-                // second phoneless customer 500s auth/me. NULLs are
-                // distinct in Postgres unique indexes.
-                profile.phone.clone().filter(|p| !p.trim().is_empty()),
+                customer_phone(profile.phone.as_deref(), central_user_id),
             );
             let name = format!("{} {}", profile.first_name, profile.last_name);
             let name = if name.trim().is_empty() {
@@ -479,10 +487,12 @@ impl ProfileStore for PgProfileStore {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn phoneless_customer_never_inserts_empty_phone() {
+    fn phoneless_customer_gets_unique_placeholder_phone() {
+        assert_eq!(super::customer_phone(None, "u1"), "auth:u1");
+        assert_eq!(super::customer_phone(Some("  "), "u2"), "auth:u2");
+        assert_eq!(super::customer_phone(Some(" 017 "), "u3"), "017");
         let src = include_str!("profile_store.rs");
-        assert!(!src.contains(concat!("VALUES ($1::uuid,$2,$3,'", "',")));
-        assert!(src.contains("filter(|p| !p.trim().is_empty())"));
+        assert!(!src.contains(concat!("VALUES ($1::uuid,$2,$3,", "NULL")));
     }
 
     #[test]
