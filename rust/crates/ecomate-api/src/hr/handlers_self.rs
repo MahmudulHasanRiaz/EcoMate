@@ -35,7 +35,7 @@ async fn resolve(
                  'reportingTo',CASE WHEN r.id IS NULL THEN NULL ELSE jsonb_build_object('employeeId',r.\"employeeId\",'betterAuthUserId',r.\"betterAuthUserId\",'betterAuthUser',jsonb_build_object('name',COALESCE(NULLIF(TRIM(COALESCE(mup.\"firstName\",'')||' '||COALESCE(mup.\"lastName\",'')),''),''))) END,\
                  'betterAuthUser',jsonb_build_object('name',COALESCE(NULLIF(TRIM(COALESCE(up.\"firstName\",'')||' '||COALESCE(up.\"lastName\",'')),''),''),'email',COALESCE(up.email,''),'image',NULL),\
                  'salaryStructures',COALESCE((SELECT jsonb_agg({} ORDER BY ss.\"effectiveFrom\" DESC) \
-                   FROM \"SalaryStructure\" ss WHERE ss.tenant_id=$1::uuid AND ss.\"employeeId\"=e.id AND ss.\"isActive\"),'[]'::jsonb),\
+                   FROM \"SalaryStructure\" ss WHERE ss.tenant_id=$1::uuid AND ss.\"employeeId\"=e.id AND ss.\"isActive\" LIMIT 1),'[]'::jsonb),\
                  'bankAccounts',COALESCE((SELECT jsonb_agg({} ORDER BY b.\"isPrimary\" DESC) \
                    FROM \"EmployeeBankAccount\" b WHERE b.tenant_id=$1::uuid AND b.\"employeeId\"=e.id),'[]'::jsonb),\
                  'weeklyOffs',COALESCE((SELECT jsonb_agg({}) FROM \"WeeklyOff\" w \
@@ -306,6 +306,135 @@ pub async fn schedule(
     Ok(Json(out))
 }
 
+fn num(v: &Value) -> f64 {
+    v.as_f64()
+        .or_else(|| v.as_str().and_then(|x| x.parse().ok()))
+        .unwrap_or(0.0)
+}
+fn cnt(v: &Value) -> i64 {
+    v.as_i64().unwrap_or_else(|| num(v) as i64)
+}
+fn pct(part: i64, total: i64) -> i64 {
+    if total > 0 {
+        (part as f64 / total as f64 * 100.0).round() as i64
+    } else {
+        0
+    }
+}
+
+/// Node HrSelfService.getPerformance aggregation, verbatim
+/// shape: {orders,leads,tasks,attendance,financial,leaves}.
+/// The old Rust shape {employee,performance:{...}} crashed
+/// the tenant-admin my-profile page (frontend 500, API 200).
+fn aggregate_performance(inp: &Value, base_salary: f64, month_start: &str) -> Value {
+    let (mut total_assigned, mut delivered, mut processing, mut cancelled) =
+        (0i64, 0i64, 0i64, 0i64);
+    let mut delivered_amount = 0.0f64;
+    for g in inp["orderStatusGroups"].as_array().into_iter().flatten() {
+        let c = cnt(&g["count"]);
+        total_assigned += c;
+        let name = g["statusName"].as_str().unwrap_or_default().to_lowercase();
+        if name.contains("deliver") {
+            delivered += c;
+            delivered_amount += num(&g["totalSum"]);
+        } else if name.contains("cancel") || name.contains("fail") || name.contains("return") {
+            cancelled += c;
+        } else {
+            processing += c;
+        }
+    }
+    let recent_orders: Vec<Value> = inp["recentOrders"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|o| {
+            json!({"id":o["id"],"displayId":o["displayId"],
+            "customerName":o["customer"]["name"].as_str().filter(|x|!x.is_empty())
+                .or_else(||o["guestName"].as_str().filter(|x|!x.is_empty())).unwrap_or("Customer"),
+            "customerPhone":o["customer"]["phone"].as_str().filter(|x|!x.is_empty())
+                .or_else(||o["guestPhone"].as_str()).unwrap_or_default(),
+            "total":num(&o["total"]),
+            "status":o["status"]["name"].as_str().filter(|x|!x.is_empty()).unwrap_or("Pending"),
+            "statusColor":o["status"]["color"].as_str().filter(|x|!x.is_empty()).unwrap_or("#6B7280"),
+            "createdAt":o["createdAt"]})
+        })
+        .collect();
+    let assigned_leads = cnt(&inp["assignedLeads"]);
+    let converted_leads = cnt(&inp["convertedLeads"]);
+    let tasks = inp["tasks"].as_array().cloned().unwrap_or_default();
+    let completed = tasks.iter().filter(|t| t["status"] == "done").count() as i64;
+    let total_tasks = tasks.len() as i64;
+    let recent_tasks: Vec<Value> = tasks
+        .iter()
+        .map(|t| {
+            json!({"id":t["id"],"displayId":t["displayId"],"title":t["title"],
+            "status":t["status"],"priority":t["priority"],
+            "dueDate":t["dueDate"],"createdAt":t["createdAt"]})
+        })
+        .collect();
+    let (mut present, mut late, mut half, mut absent, mut worked) = (0i64, 0i64, 0i64, 0i64, 0i64);
+    for d in inp["attendanceDays"].as_array().into_iter().flatten() {
+        match d["status"].as_str().unwrap_or_default() {
+            "PRESENT" => present += 1,
+            "LATE" => late += 1,
+            "HALF_DAY" => half += 1,
+            "ABSENT" => absent += 1,
+            _ => {}
+        }
+        worked += cnt(&d["workedMinutes"]);
+    }
+    let on_time = if present + late > 0 {
+        pct(present, present + late)
+    } else {
+        100
+    };
+    let (mut total_commission, mut month_commission) = (0.0f64, 0.0f64);
+    for c in inp["commissions"].as_array().into_iter().flatten() {
+        let amt = num(&c["amount"]);
+        total_commission += amt;
+        if c["createdAt"].as_str().unwrap_or_default() >= month_start {
+            month_commission += amt;
+        }
+    }
+    let total_bonuses: f64 = inp["earnings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|e| num(&e["amount"]))
+        .sum();
+    let latest = &inp["latestPayslip"];
+    let latest_payslip = if latest.is_null() {
+        Value::Null
+    } else {
+        json!({"periodKey":latest["periodKey"],"netPay":num(&latest["netPay"]),
+        "status":latest["status"],"paidAt":latest["paidAt"]})
+    };
+    let balances = inp["leaveBalances"].as_array().cloned().unwrap_or_default();
+    let total_remaining: f64 = balances
+        .iter()
+        .map(|b| num(&b["remainingDays"]) + num(&b["remaining"]))
+        .sum();
+    json!({
+        "orders":{"totalAssignedOrders":total_assigned,"deliveredOrders":delivered,
+            "processingOrders":processing,"cancelledOrders":cancelled,
+            "totalDeliveredAmount":delivered_amount,
+            "deliveryRate":pct(delivered,total_assigned),"recentOrders":recent_orders},
+        "leads":{"assignedLeads":assigned_leads,"convertedLeads":converted_leads,
+            "conversionRate":pct(converted_leads,assigned_leads)},
+        "tasks":{"totalTasks":total_tasks,"completedTasks":completed,
+            "pendingTasks":total_tasks-completed,
+            "completionRate":pct(completed,total_tasks),"recentTasks":recent_tasks},
+        "attendance":{"presentDays":present,"lateDays":late,"halfDays":half,
+            "absentDays":absent,"totalWorkedMinutes":worked,
+            "workedHours":((worked as f64/60.0)*10.0).round()/10.0,"onTimeRate":on_time},
+        "financial":{"baseSalary":base_salary,"totalCommission":total_commission,
+            "monthCommission":month_commission,"totalBonuses":total_bonuses,
+            "latestPayslip":latest_payslip},
+        "leaves":{"totalRemaining":total_remaining,
+            "pendingCount":cnt(&inp["pendingLeaveCount"]),"balances":balances}
+    })
+}
+
 pub async fn performance(
     State(s): State<HrState>,
     ctx: Option<Extension<TenantContext>>,
@@ -313,37 +442,199 @@ pub async fn performance(
 ) -> HandlerResult {
     let t = repo::tenant(&ctx)?;
     let (id, emp) = resolve(&s, t, &user).await?;
-    let out = with_tenant(&s.db, t, repo::ro(), |conn| {
+    let central = emp["betterAuthUserId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let base_salary = num(&emp["salary"]);
+    let today = repo::dhaka_today();
+    let month_start = format!("{}-01", &today[..7]);
+    let year: i64 = today[..4].parse().unwrap_or(2026);
+    let ms = month_start.clone();
+    let inp = with_tenant(&s.db, t, repo::ro(), |conn| {
         Box::pin(async move {
+            // Node performanceInputs, same selects/predicates.
             let row: (Value,) = sqlx::query_as(
-                "SELECT jsonb_build_object(\
-                 'attendanceDays',(SELECT count(*) FROM \"AttendanceDay\" \
+                "WITH up AS (SELECT id,username FROM \"User\" \
+                   WHERE tenant_id=$1::uuid AND \"betterAuthUserId\"=$3 LIMIT 1) \
+                 SELECT jsonb_build_object(\
+                 'orderStatusGroups',COALESCE((SELECT jsonb_agg(jsonb_build_object(\
+                   'statusName',s.name,'count',count(*)::int,\
+                   'totalSum',COALESCE(sum(o.total),0)::text)) \
+                   FROM \"Order\" o LEFT JOIN \"OrderStatus\" s \
+                     ON s.id=o.\"statusId\" AND s.tenant_id=$1::uuid \
+                   WHERE o.tenant_id=$1::uuid \
+                     AND o.\"assignedToId\"=(SELECT id FROM up) \
+                     AND o.\"trashedAt\" IS NULL GROUP BY s.name),'[]'::jsonb),\
+                 'recentOrders',COALESCE((SELECT jsonb_agg(x ORDER BY x.\"createdAt\" DESC) FROM (\
+                   SELECT jsonb_build_object('id',o.id,'displayId',o.\"displayId\",\
+                     'total',o.total::text,'guestName',o.\"guestName\",\
+                     'guestPhone',o.\"guestPhone\",\
+                     'createdAt',to_char(o.\"createdAt\" AT TIME ZONE 'UTC',\
+                       'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),\
+                     'status',CASE WHEN s.id IS NULL THEN NULL ELSE \
+                       jsonb_build_object('name',s.name,'color',s.color) END,\
+                     'customer',CASE WHEN c.id IS NULL THEN NULL ELSE \
+                       jsonb_build_object('name',c.name,'phone',c.phone) END) AS x,\
+                     o.\"createdAt\" AS \"createdAt\" \
+                   FROM \"Order\" o \
+                   LEFT JOIN \"OrderStatus\" s ON s.id=o.\"statusId\" AND s.tenant_id=$1::uuid \
+                   LEFT JOIN \"CustomerProfile\" c ON c.id=o.\"customerId\" AND c.tenant_id=$1::uuid \
+                   WHERE o.tenant_id=$1::uuid \
+                     AND o.\"assignedToId\"=(SELECT id FROM up) \
+                     AND o.\"trashedAt\" IS NULL \
+                   ORDER BY o.\"createdAt\" DESC,o.id ASC LIMIT 10) r),'[]'::jsonb),\
+                 'assignedLeads',(SELECT count(*)::int FROM \"CheckoutLead\" \
+                   WHERE tenant_id=$1::uuid AND \"assignedToId\"=(SELECT id FROM up)),\
+                 'convertedLeads',(SELECT count(*)::int FROM \"CheckoutLead\" \
+                   WHERE tenant_id=$1::uuid AND \"convertedById\"=(SELECT id FROM up)),\
+                 'tasks',COALESCE((SELECT jsonb_agg(x ORDER BY x.\"createdAt\" DESC) FROM (\
+                   SELECT jsonb_build_object('id',id,'displayId',\"displayId\",\
+                     'title',title,\
+                     'status',CASE WHEN status::text='in progress' \
+                       THEN 'in_progress' ELSE status::text END,\
+                     'priority',priority::text,\
+                     'dueDate',CASE WHEN \"dueDate\" IS NULL THEN NULL ELSE \
+                       to_char(\"dueDate\" AT TIME ZONE 'UTC',\
+                         'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') END,\
+                     'createdAt',to_char(\"createdAt\" AT TIME ZONE 'UTC',\
+                       'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) AS x,\
+                     \"createdAt\" AS \"createdAt\" \
+                   FROM \"Task\" WHERE tenant_id=$1::uuid AND \
+                     (assignee=(SELECT username FROM up) \
+                      OR assignee=(SELECT id FROM up) \
+                      OR \"createdById\"=(SELECT id FROM up)) \
+                   ORDER BY \"createdAt\" DESC,id ASC LIMIT 10) r),'[]'::jsonb),\
+                 'attendanceDays',COALESCE((SELECT jsonb_agg(jsonb_build_object(\
+                   'status',status::text,'workedMinutes',\"workedMinutes\")) \
+                   FROM \"AttendanceDay\" WHERE tenant_id=$1::uuid \
+                     AND \"employeeId\"=$2 AND date>=$4::date),'[]'::jsonb),\
+                 'commissions',COALESCE((SELECT jsonb_agg(jsonb_build_object(\
+                   'amount',amount::text,\
+                   'createdAt',to_char(\"createdAt\" AT TIME ZONE 'UTC',\
+                     'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'))) \
+                   FROM \"CommissionEarning\" WHERE tenant_id=$1::uuid \
+                     AND \"employeeId\"=$2 \
+                     AND status::text IN ('approved','paid')),'[]'::jsonb),\
+                 'earnings',COALESCE((SELECT jsonb_agg(jsonb_build_object(\
+                   'amount',amount::text)) FROM \"EmployeeEarning\" \
                    WHERE tenant_id=$1::uuid AND \"employeeId\"=$2 \
-                   AND date>=date_trunc('month',now())::date),\
-                 'presentDays',(SELECT count(*) FROM \"AttendanceDay\" \
+                     AND status::text IN ('approved','paid')),'[]'::jsonb),\
+                 'latestPayslip',(SELECT jsonb_build_object('periodKey',\"periodKey\",\
+                   'netPay',\"netPay\"::text,'status',status::text,\
+                   'paidAt',CASE WHEN \"paidAt\" IS NULL THEN NULL ELSE \
+                     to_char(\"paidAt\" AT TIME ZONE 'UTC',\
+                       'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') END) \
+                   FROM \"Payslip\" WHERE tenant_id=$1::uuid AND \"employeeId\"=$2 \
+                   ORDER BY \"periodStart\" DESC,id ASC LIMIT 1),\
+                 'pendingLeaveCount',(SELECT count(*)::int FROM \"LeaveRequest\" \
                    WHERE tenant_id=$1::uuid AND \"employeeId\"=$2 \
-                   AND status::text IN ('PRESENT','LATE') \
-                   AND date>=date_trunc('month',now())::date),\
-                 'lateDays',(SELECT count(*) FROM \"AttendanceDay\" \
-                   WHERE tenant_id=$1::uuid AND \"employeeId\"=$2 AND status::text='LATE' \
-                   AND date>=date_trunc('month',now())::date),\
-                 'workedMinutes',(SELECT COALESCE(sum(\"workedMinutes\"),0) FROM \"AttendanceDay\" \
-                   WHERE tenant_id=$1::uuid AND \"employeeId\"=$2 \
-                   AND date>=date_trunc('month',now())::date),\
-                 'tasksCompleted',(SELECT count(*) FROM \"Task\" \
-                   WHERE tenant_id=$1::uuid AND \"assignedEmployeeId\"=$2 \
-                   AND status::text IN ('done','completed'))) AS j",
+                     AND status::text='pending'),\
+                 'leaveBalances',COALESCE((SELECT jsonb_agg(jsonb_build_object(\
+                   'typeId',lt.id,'typeName',lt.name,'code',lt.code,\
+                   'daysPerYear',lt.\"daysPerYear\",'isPaid',lt.\"isPaid\",\
+                   'usedDays',COALESCE(u.used,0),'pendingDays',COALESCE(p.pending,0),\
+                   'remainingDays',lt.\"daysPerYear\"-COALESCE(u.used,0)) \
+                   ORDER BY lt.\"createdAt\" ASC) \
+                   FROM \"LeaveType\" lt \
+                   LEFT JOIN (SELECT \"typeId\",sum(days)::int AS used \
+                     FROM \"LeaveRequest\" WHERE tenant_id=$1::uuid \
+                       AND \"employeeId\"=$2 AND status::text='approved' \
+                       AND \"startDate\">=make_timestamp($5::int,1,1,0,0,0) \
+                       AND \"startDate\"<make_timestamp($5::int+1,1,1,0,0,0) \
+                     GROUP BY \"typeId\") u ON u.\"typeId\"=lt.id \
+                   LEFT JOIN (SELECT \"typeId\",sum(days)::int AS pending \
+                     FROM \"LeaveRequest\" WHERE tenant_id=$1::uuid \
+                       AND \"employeeId\"=$2 AND status::text='pending' \
+                       AND \"startDate\">=make_timestamp($5::int,1,1,0,0,0) \
+                       AND \"startDate\"<make_timestamp($5::int+1,1,1,0,0,0) \
+                     GROUP BY \"typeId\") p ON p.\"typeId\"=lt.id \
+                   WHERE lt.tenant_id=$1::uuid AND lt.\"isActive\"),'[]'::jsonb)\
+                 ) AS j",
             )
             .bind(t)
             .bind(&id)
+            .bind(&central)
+            .bind(&ms)
+            .bind(year)
             .fetch_one(&mut *conn)
             .await
             .map_err(repo::db_err)?;
-            Ok::<_, ApiError>(json!({"employee":emp,"performance":row.0}))
+            Ok::<_, ApiError>(row.0)
         })
     })
     .await?;
-    Ok(Json(out))
+    Ok(Json(aggregate_performance(&inp, base_salary, &month_start)))
+}
+
+#[cfg(test)]
+mod performance_tests {
+    use super::*;
+    #[test]
+    fn node_shape_and_aggregation() {
+        let inp = json!({
+            "orderStatusGroups":[
+                {"statusName":"Delivered","count":3,"totalSum":"1500.50"},
+                {"statusName":"Cancelled","count":1,"totalSum":"200"},
+                {"statusName":"Processing","count":2,"totalSum":"900"}],
+            "recentOrders":[{"id":"o1","displayId":"1001","total":"500",
+                "guestName":null,"guestPhone":null,
+                "createdAt":"2026-12-25T00:00:00.000Z",
+                "status":{"name":"Delivered","color":"#0f0"},
+                "customer":{"name":"A","phone":"01"}}],
+            "assignedLeads":4,"convertedLeads":1,
+            "tasks":[{"id":"t1","displayId":"T1","title":"x","status":"done",
+                "priority":"high","dueDate":null,"createdAt":"2026-12-25T00:00:00.000Z"},
+                {"id":"t2","displayId":"T2","title":"y","status":"in_progress",
+                "priority":"low","dueDate":null,"createdAt":"2026-12-25T00:00:00.000Z"}],
+            "attendanceDays":[{"status":"PRESENT","workedMinutes":480},
+                {"status":"LATE","workedMinutes":60}],
+            "commissions":[{"amount":"100","createdAt":"2026-12-02T00:00:00.000Z"},
+                {"amount":"50","createdAt":"2026-11-02T00:00:00.000Z"}],
+            "earnings":[{"amount":"25"}],
+            "latestPayslip":{"periodKey":"2026-11","netPay":"30000",
+                "status":"paid","paidAt":null},
+            "pendingLeaveCount":2,
+            "leaveBalances":[{"remainingDays":10},{"remainingDays":5}]
+        });
+        let out = aggregate_performance(&inp, 40000.0, "2026-12-01");
+        // Exact Node top-level keys — no employee/performance wrapper.
+        let keys: Vec<_> = out.as_object().unwrap().keys().cloned().collect();
+        assert_eq!(
+            keys,
+            [
+                "attendance",
+                "financial",
+                "leads",
+                "leaves",
+                "orders",
+                "tasks"
+            ]
+        );
+        assert_eq!(out["orders"]["totalAssignedOrders"], 6);
+        assert_eq!(out["orders"]["deliveredOrders"], 3);
+        assert_eq!(out["orders"]["totalDeliveredAmount"], 1500.5);
+        assert_eq!(out["orders"]["deliveryRate"], 50);
+        assert_eq!(out["orders"]["recentOrders"][0]["customerName"], "A");
+        assert_eq!(out["leads"]["conversionRate"], 25);
+        assert_eq!(out["tasks"]["completedTasks"], 1);
+        assert_eq!(out["tasks"]["completionRate"], 50);
+        assert_eq!(out["attendance"]["onTimeRate"], 50);
+        assert_eq!(out["attendance"]["workedHours"], 9.0);
+        assert_eq!(out["financial"]["totalCommission"], 150.0);
+        assert_eq!(out["financial"]["monthCommission"], 100.0);
+        assert_eq!(out["financial"]["latestPayslip"]["netPay"], 30000.0);
+        assert_eq!(out["leaves"]["totalRemaining"], 15.0);
+        assert_eq!(out["leaves"]["pendingCount"], 2);
+    }
+    #[test]
+    fn empty_inputs_zero_shape() {
+        let out = aggregate_performance(&json!({}), 0.0, "2026-12-01");
+        assert_eq!(out["orders"]["recentOrders"], json!([]));
+        assert_eq!(out["attendance"]["onTimeRate"], 100);
+        assert_eq!(out["financial"]["latestPayslip"], Value::Null);
+        assert_eq!(out["leaves"]["balances"], json!([]));
+    }
 }
 
 pub async fn my_leave_types(
