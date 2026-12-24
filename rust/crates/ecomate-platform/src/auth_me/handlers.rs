@@ -167,6 +167,10 @@ pub async fn me(
     if let Some(mut row) = row {
         if let Some(map) = row.as_object_mut() {
             map.insert("twoFactorEnabled".into(), json!(op.two_factor_enabled));
+            // Console gate (live bundle): SUPERADMIN requires
+            // mfaEnabled === true, else unauthenticated on reload.
+            map.insert("mfaEnabled".into(), json!(op.two_factor_enabled));
+            map.insert("mfaRequired".into(), json!(op.role == "SUPERADMIN"));
             // Shell renders initials/avatar from name/email:
             // never null (session values are the fallback).
             for (key, fallback) in [("name", &op.name), ("email", &op.email)] {
@@ -195,6 +199,8 @@ pub async fn me(
         "id": op.id, "email": op.email, "name": op.name,
         "role": op.role, "platformRole": op.role, "status": "ACTIVE", "avatarKey": null,
         "twoFactorEnabled": op.two_factor_enabled,
+        "mfaEnabled": op.two_factor_enabled,
+        "mfaRequired": op.role == "SUPERADMIN",
         "lastLoginAt": null, "createdAt": null, "updatedAt": null,
     })))
 }
@@ -232,7 +238,17 @@ pub async fn update_me(
         })
         .await?;
     match row {
-        Some(row) => Ok(Json(row)),
+        Some(mut row) => {
+            // Same console contract as GET /auth/me: profile
+            // dialog replaces its user with this response.
+            if let Some(map) = row.as_object_mut() {
+                map.insert("twoFactorEnabled".into(), json!(op.two_factor_enabled));
+                map.insert("mfaEnabled".into(), json!(op.two_factor_enabled));
+                map.insert("mfaRequired".into(), json!(op.role == "SUPERADMIN"));
+                map.insert("platformRole".into(), json!(op.role));
+            }
+            Ok(Json(row))
+        }
         None => Err(seam("PlatformUser row for central-only operator")),
     }
 }
