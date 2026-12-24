@@ -86,7 +86,7 @@ async fn consume_email_otp(
 pub async fn send_email_otp(state: &AuthState, email: &str, kind: &str) -> AuthResult<()> {
     let key = email.trim().to_lowercase();
     let user = repo::user_by_email(&state.pool, &key).await?;
-    if user.is_none() && kind == "sign-in" {
+    if user.is_none() {
         return Err(AuthError::bad_request("USER_NOT_FOUND", "User not found"));
     }
     let code = store_email_otp(state, kind, &key).await?;
@@ -134,7 +134,17 @@ pub async fn sign_in_email_otp(
         );
         return Err(AuthError::bad_request("INVALID_OTP", "Invalid OTP"));
     }
-    if !user.email_verified && repo::has_any_account(&state.pool, &user.id).await? {
+    if user.is_banned(OffsetDateTime::now_utc()) {
+        return Err(AuthError::forbidden(
+            "BANNED_USER",
+            "You have been banned from this application",
+        ));
+    }
+    if !user.email_verified
+        && repo::credential_hash(&state.pool, &user.id)
+            .await?
+            .is_some()
+    {
         // H4 hook message class; exact string corpus-owed (coverage doc).
         return Err(AuthError::forbidden(
             "EMAIL_NOT_VERIFIED",
@@ -348,5 +358,8 @@ pub async fn email_otp_reset_password(
     let hash = hash_password_bounded(state, new_password.to_string()).await?;
     repo::set_credential_password(&state.pool, &user.id, &hash, now).await?;
     repo::delete_user_sessions(&state.pool, &user.id).await?;
+    // Node: OTP reset clears lockout + marks email verified.
+    let _ = repo::delete_lockout(&state.pool, &key).await;
+    let _ = repo::mark_email_verified(&state.pool, &user.id, now).await;
     Ok(())
 }

@@ -455,7 +455,7 @@ pub async fn category_rows(
 /// Product->tag link via ProductTag join (shape assumed, verify DDL).
 pub async fn tag_facets(conn: &mut PgConnection, tenant_id: Uuid) -> Result<Vec<Value>, ApiError> {
     sqlx::query_scalar(
-        "SELECT row_to_json(t) || jsonb_build_object('_count', \
+        "SELECT to_jsonb(t) || jsonb_build_object('_count', \
            jsonb_build_object('products', count(p.id))) \
          FROM \"Tag\" t \
          JOIN \"ProductTag\" pt ON pt.\"tagId\" = t.id AND pt.tenant_id = t.tenant_id \
@@ -575,7 +575,7 @@ pub async fn combo_with_items(
     id: Uuid,
 ) -> Result<Option<Value>, ApiError> {
     sqlx::query_scalar(
-        "SELECT row_to_json(c) || jsonb_build_object('items', COALESCE((\
+        "SELECT to_jsonb(c) || jsonb_build_object('items', COALESCE((\
            SELECT jsonb_agg(row_to_json(ci)) FROM \"ComboItem\" ci \
            WHERE ci.\"comboId\" = c.id AND ci.tenant_id = c.tenant_id), '[]'::jsonb)) \
          FROM \"Combo\" c WHERE c.tenant_id=$1::uuid AND c.id=$2",

@@ -91,7 +91,7 @@ pub async fn list_connections(
     let t = tenant(&ctx)?;
     let include = q.include_disconnected.as_deref() == Some("true");
     let rows = with_tenant(&s.db, t, ro(), |conn| Box::pin(async move {
-        let sql = r#"SELECT (row_to_json(c) || jsonb_build_object(
+        let sql = r#"SELECT (to_jsonb(c) || jsonb_build_object(
             '_count', jsonb_build_object('adAccounts',
               (SELECT count(*) FROM "AdAccount" a WHERE a.tenant_id=$1::uuid AND a."connectionId"=c.id)))) AS j
             FROM "MarketingConnection" c

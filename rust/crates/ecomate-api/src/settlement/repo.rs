@@ -62,7 +62,7 @@ const RULE_V2_JSON: &str = "jsonb_build_object(\
 const RULE_V2_FROM: &str = "FROM \"CommissionRuleV2\" r \
  LEFT JOIN \"Employee\" e ON e.id = r.\"employeeId\" AND e.tenant_id = $1::uuid \
  LEFT JOIN \"Department\" d ON d.id = e.\"departmentId\" AND d.tenant_id = $1::uuid \
- LEFT JOIN \"UserProfile\" up ON up.\"betterAuthUserId\" = e.\"betterAuthUserId\" \
+ LEFT JOIN \"User\" up ON up.\"betterAuthUserId\" = e.\"betterAuthUserId\" \
  AND up.tenant_id = $1::uuid";
 
 /// describeRule (Node commission-math.ts verbatim).

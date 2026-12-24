@@ -102,7 +102,7 @@ pub async fn get_one(
     let t = tenant(&ctx)?;
     let out=with_tenant(&s.db,t,ro(),|conn|Box::pin(async move{
   let mut task=repo::one(conn,t,&id).await?.ok_or_else(||ApiError::not_found("Task not found"))?;
-  let sql=format!(r#"SELECT {} || jsonb_build_object('employee',CASE WHEN e.id IS NULL THEN NULL ELSE jsonb_build_object('id',e.id,'employeeId',e."employeeId",'betterAuthUserId',e."betterAuthUserId",'betterAuthUser',jsonb_build_object('name',COALESCE(NULLIF(TRIM(COALESCE(up."firstName",'')||' '||COALESCE(up."lastName",'')),''),''),'email',COALESCE(up.email,''),'image',NULL)) END) AS j FROM "TaskTimeEntry" te LEFT JOIN "Employee" e ON e.id=te."employeeId" AND e.tenant_id=$1 LEFT JOIN "UserProfile" up ON up."betterAuthUserId"=e."betterAuthUserId" AND up.tenant_id=$1 WHERE te.tenant_id=$1 AND te."taskId"=$2 ORDER BY te."startedAt" DESC,te.id DESC LIMIT 20"#,repo::entry_json());
+  let sql=format!(r#"SELECT {} || jsonb_build_object('employee',CASE WHEN e.id IS NULL THEN NULL ELSE jsonb_build_object('id',e.id,'employeeId',e."employeeId",'betterAuthUserId',e."betterAuthUserId",'betterAuthUser',jsonb_build_object('name',COALESCE(NULLIF(TRIM(COALESCE(up."firstName",'')||' '||COALESCE(up."lastName",'')),''),''),'email',COALESCE(up.email,''),'image',NULL)) END) AS j FROM "TaskTimeEntry" te LEFT JOIN "Employee" e ON e.id=te."employeeId" AND e.tenant_id=$1 LEFT JOIN "User" up ON up."betterAuthUserId"=e."betterAuthUserId" AND up.tenant_id=$1 WHERE te.tenant_id=$1 AND te."taskId"=$2 ORDER BY te."startedAt" DESC,te.id DESC LIMIT 20"#,repo::entry_json());
   let rows:Vec<(Value,)>=sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str())).bind(t).bind(&id).fetch_all(&mut *conn).await.map_err(repo::db_err)?;
   if let Some(o)=task.as_object_mut(){o.insert("timeEntries".into(),Value::Array(rows.into_iter().map(|r|r.0).collect()));}
   Ok::<_,ApiError>(task)})).await?;
@@ -413,7 +413,7 @@ pub async fn time_entries(
     let out=with_tenant(&s.db,t,ro(),|conn|Box::pin(async move{
   let ex:Option<(String,)>=sqlx::query_as(r#"SELECT id FROM "Task" WHERE tenant_id=$1 AND id=$2"#).bind(t).bind(&id).fetch_optional(&mut *conn).await.map_err(repo::db_err)?;
   if ex.is_none(){return Err(ApiError::not_found("Task not found"));}
-  let sql=format!(r#"SELECT {} || jsonb_build_object('employee',CASE WHEN e.id IS NULL THEN NULL ELSE jsonb_build_object('id',e.id,'employeeId',e."employeeId",'betterAuthUserId',e."betterAuthUserId",'betterAuthUser',jsonb_build_object('name',COALESCE(NULLIF(TRIM(COALESCE(up."firstName",'')||' '||COALESCE(up."lastName",'')),''),''),'image',NULL)) END) AS j,count(*) OVER() AS total FROM "TaskTimeEntry" te LEFT JOIN "Employee" e ON e.id=te."employeeId" AND e.tenant_id=$1 LEFT JOIN "UserProfile" up ON up."betterAuthUserId"=e."betterAuthUserId" AND up.tenant_id=$1 WHERE te.tenant_id=$1 AND te."taskId"=$2 ORDER BY te."startedAt" DESC,te.id DESC LIMIT $3 OFFSET $4"#,repo::entry_json());
+  let sql=format!(r#"SELECT {} || jsonb_build_object('employee',CASE WHEN e.id IS NULL THEN NULL ELSE jsonb_build_object('id',e.id,'employeeId',e."employeeId",'betterAuthUserId',e."betterAuthUserId",'betterAuthUser',jsonb_build_object('name',COALESCE(NULLIF(TRIM(COALESCE(up."firstName",'')||' '||COALESCE(up."lastName",'')),''),''),'image',NULL)) END) AS j,count(*) OVER() AS total FROM "TaskTimeEntry" te LEFT JOIN "Employee" e ON e.id=te."employeeId" AND e.tenant_id=$1 LEFT JOIN "User" up ON up."betterAuthUserId"=e."betterAuthUserId" AND up.tenant_id=$1 WHERE te.tenant_id=$1 AND te."taskId"=$2 ORDER BY te."startedAt" DESC,te.id DESC LIMIT $3 OFFSET $4"#,repo::entry_json());
   let rows:Vec<(Value,i64)>=sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str())).bind(t).bind(&id).bind(per).bind((pg-1)*per).fetch_all(&mut *conn).await.map_err(repo::db_err)?;
   let total=rows.first().map(|r|r.1).unwrap_or(0);
   Ok::<_,ApiError>(json!({"data":rows.into_iter().map(|r|r.0).collect::<Vec<_>>(),"meta":repo::meta(total,pg,per)}))})).await?;
@@ -450,7 +450,7 @@ pub async fn productivity(
      COALESCE(NULLIF(TRIM(COALESCE(up."firstName",'')||' '||COALESCE(up."lastName",'')),''),'Unknown') AS name,COALESCE(up.email,'') AS email
      FROM "Employee" e LEFT JOIN "Department" d ON d.id=e."departmentId" AND d.tenant_id=$1
      LEFT JOIN "Designation" g ON g.id=e."designationId" AND g.tenant_id=$1
-     LEFT JOIN "UserProfile" up ON up."betterAuthUserId"=e."betterAuthUserId" AND up.tenant_id=$1
+     LEFT JOIN "User" up ON up."betterAuthUserId"=e."betterAuthUserId" AND up.tenant_id=$1
      WHERE e.tenant_id=$1 AND e.status='active' AND ($4::text IS NULL OR e."departmentId"=$4) AND ($5::text IS NULL OR e.id=$5))
    SELECT jsonb_build_object('employeeId',em.id,'employeeCode',em."employeeId",'name',em.name,'email',em.email,'avatar',em."profilePictureUrl",'department',em.dept,'designation',em.desig,
     'assigned',a.n,'completed',c.n,'pending',GREATEST(0,a.n-c.n),

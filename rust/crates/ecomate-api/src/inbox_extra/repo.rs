@@ -48,7 +48,7 @@ pub async fn operator_profile(
     operator_id: &str,
 ) -> RepoResult<Option<(String, String, String, String)>> {
     sqlx::query_as(
-        r#"SELECT id, "firstName", "lastName", status FROM "UserProfile"
+        r#"SELECT id, "firstName", "lastName", status FROM "User"
            WHERE tenant_id = $1::uuid AND "betterAuthUserId" = $2 LIMIT 1"#,
     )
     .bind(tenant_id)
@@ -66,7 +66,7 @@ pub async fn heal_operator_profile(
     last: &str,
 ) -> RepoResult<()> {
     sqlx::query(
-        r#"UPDATE "UserProfile" SET "firstName" = $3, "lastName" = $4,
+        r#"UPDATE "User" SET "firstName" = $3, "lastName" = $4,
              status = 'active', "updatedAt" = now()
            WHERE tenant_id = $1::uuid AND id = $2"#,
     )
@@ -93,7 +93,7 @@ pub async fn create_operator_profile(
 ) -> RepoResult<String> {
     let id = uuid::Uuid::new_v4().to_string();
     sqlx::query(
-        r#"INSERT INTO "UserProfile"
+        r#"INSERT INTO "User"
              (tenant_id, id, "firstName", "lastName", username, email, phone,
               "emailVerified", "betterAuthUserId", status, "createdAt", "updatedAt")
            VALUES ($1::uuid,$2,$3,$4,$5,$6,'',false,$7,'active',now(),now())"#,
@@ -131,7 +131,7 @@ pub async fn operator_profiles(
         r#"SELECT jsonb_build_object('id', id, 'firstName', "firstName",
              'lastName', "lastName", 'betterAuthUserId', "betterAuthUserId",
              'email', email)
-           FROM "UserProfile"
+           FROM "User"
            WHERE tenant_id = $1::uuid AND username LIKE $2 || '%'
            ORDER BY "createdAt" ASC"#,
     )

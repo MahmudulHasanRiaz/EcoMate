@@ -30,6 +30,9 @@ pub fn bad(m: impl Into<String>) -> ApiError {
 pub struct MePatch {
     pub name: Option<String>,
     pub avatar_key: Option<Option<String>>,
+    /// Console sends avatarAssetId (MediaAsset id); repo resolves
+    /// to objectKey. Outer None = untouched, inner None = remove.
+    pub avatar_asset_id: Option<Option<String>>,
 }
 
 pub fn parse_me_patch(body: &Value) -> Result<MePatch, ApiError> {
@@ -71,7 +74,17 @@ pub fn parse_me_patch(body: &Value) -> Result<MePatch, ApiError> {
         }
         Some(_) => return Err(bad("avatarKey must be a string")),
     };
-    Ok(MePatch { name, avatar_key })
+    let avatar_asset_id = match body.get("avatarAssetId") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(Value::String(s)) if !s.trim().is_empty() => Some(Some(s.trim().to_string())),
+        Some(_) => return Err(bad("avatarAssetId must be a string")),
+    };
+    Ok(MePatch {
+        name,
+        avatar_key,
+        avatar_asset_id,
+    })
 }
 
 /// Change-password DTO (current/new, aliases accepted).

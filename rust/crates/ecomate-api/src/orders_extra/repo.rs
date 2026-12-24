@@ -161,7 +161,7 @@ fn lock_json() -> String {
 }
 
 const LOCK_FROM: &str = r#"FROM "OrderEditLock" l
-  LEFT JOIN "UserProfile" u
+  LEFT JOIN "User" u
     ON u.tenant_id = l.tenant_id AND u.id = l."userId""#;
 
 pub async fn order_exists(conn: &mut PgConnection, tenant_id: &str, id: &str) -> RepoResult<bool> {

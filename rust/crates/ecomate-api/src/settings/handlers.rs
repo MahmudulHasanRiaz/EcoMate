@@ -356,7 +356,7 @@ async fn user_settings(s: &SettingsState, t: Uuid, user_id: &str) -> Result<Valu
             .bind(t).bind(&uid).fetch_optional(&mut *conn).await.map_err(repo::db_err)?;
         let st = row.map(|r| r.0).unwrap_or_else(|| json!({}));
         let acct: Option<(Option<String>, Option<String>)> = sqlx::query_as(
-            r#"SELECT username, email FROM "UserProfile" WHERE tenant_id = $1::uuid AND id = $2"#)
+            r#"SELECT username, email FROM "User" WHERE tenant_id = $1::uuid AND id = $2"#)
             .bind(t).bind(&uid).fetch_optional(&mut *conn).await.map_err(repo::db_err)?;
         let parse_list = |v: &Value| -> Value {
             v.as_str().and_then(|x| serde_json::from_str(x).ok()).unwrap_or_else(|| json!([]))

@@ -47,6 +47,12 @@ impl UserRole {
 
 /// Org role → backend role (`ORG_ROLE_TO_USER_ROLE`); None = unknown.
 pub fn map_org_role(org_role: &str) -> Option<UserRole> {
+    // BA comma multi-roles: highest known role wins.
+    for known in ["owner", "admin", "cashier", "packing_assistant", "employee"] {
+        if org_role.split(',').any(|r| r.trim() == known) {
+            return map_org_role(known);
+        }
+    }
     match org_role {
         "owner" => Some(UserRole::Superadmin),
         "admin" => Some(UserRole::Admin),

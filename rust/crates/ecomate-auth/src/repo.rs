@@ -6,7 +6,7 @@ use time::OffsetDateTime;
 
 use crate::model::{MemberRow, OrgRow, SessionRow, UserRow};
 
-pub(crate) const USER_COLS: &str = "id, name, email, \"emailVerified\", image, \"createdAt\"::timestamptz AS \"createdAt\", \"updatedAt\"::timestamptz AS \"updatedAt\", \
+pub(crate) const USER_COLS: &str = "id, name, email, \"emailVerified\", image, \"createdAt\", \"updatedAt\", \
     \"twoFactorEnabled\", \"phoneNumber\", \"phoneNumberVerified\", \"platformRole\", role, \
     banned, \"banReason\", \"banExpires\"::timestamptz AS \"banExpires\"";
 const SESSION_COLS: &str = "id, \"expiresAt\"::timestamptz AS \"expiresAt\", token, \"createdAt\"::timestamptz AS \"createdAt\", \"updatedAt\"::timestamptz AS \"updatedAt\", \"ipAddress\", \
@@ -178,7 +178,7 @@ pub async fn delete_other_sessions(
 /// List a user's sessions, newest first.
 pub async fn list_sessions(pool: &PgPool, user_id: &str) -> sqlx::Result<Vec<SessionRow>> {
     sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {SESSION_COLS} FROM session WHERE \"userId\" = $1 ORDER BY \"createdAt\" DESC"
+        "SELECT {SESSION_COLS} FROM session WHERE \"userId\" = $1 AND \"expiresAt\" > now() ORDER BY \"createdAt\" DESC"
     )))
     .bind(user_id)
     .fetch_all(pool)
@@ -441,7 +441,7 @@ pub async fn insert_user_with_credential(
 ) -> sqlx::Result<()> {
     let mut tx = pool.begin().await?;
     sqlx::query(
-        "INSERT INTO \"user\" (id, name, email, \"emailVerified\", image, \"createdAt\"::timestamptz AS \"createdAt\", \"updatedAt\"::timestamptz AS \"updatedAt\") \
+        "INSERT INTO \"user\" (id, name, email, \"emailVerified\", image, \"createdAt\", \"updatedAt\") \
          VALUES ($1,$2,$3,false,$4,$5,$5)",
     )
     .bind(id)

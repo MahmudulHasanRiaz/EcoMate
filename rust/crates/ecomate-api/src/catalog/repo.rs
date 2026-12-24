@@ -23,7 +23,7 @@ pub(super) fn db_err_pub(e: sqlx::Error) -> ApiError {
     ApiError(HttpError::internal())
 }
 
-const PRODUCT_JSON: &str = r#"row_to_json(p) || jsonb_build_object(
+const PRODUCT_JSON: &str = r#"to_jsonb(p) || jsonb_build_object(
     'variants', COALESCE((SELECT jsonb_agg(row_to_json(v) ORDER BY v."sortOrder")
         FROM "ProductVariant" v
         WHERE v."productId" = p.id AND v.tenant_id = p.tenant_id), '[]'::jsonb))"#;
@@ -404,7 +404,7 @@ pub async fn list_attributes(
     tenant_id: Uuid,
 ) -> Result<Vec<Value>, ApiError> {
     sqlx::query_scalar(
-        r#"SELECT row_to_json(a) || jsonb_build_object('values',
+        r#"SELECT to_jsonb(a) || jsonb_build_object('values',
                COALESCE((SELECT jsonb_agg(row_to_json(av) ORDER BY av."sortOrder")
                    FROM "AttributeValue" av
                    WHERE av."attributeId" = a.id AND av.tenant_id = a.tenant_id),

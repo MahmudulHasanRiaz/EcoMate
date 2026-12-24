@@ -59,6 +59,14 @@ pub(crate) async fn org_invite_member(
         require_member_resolved(&state, &headers, body.organization_id.as_deref()).await?;
     require_permission(&state, &org_id, &member, "invitation", "create").await?;
     validate_assignable_role(&state, &org_id, &body.role).await?;
+    if body.role.split(',').any(|r| r.trim() == "owner")
+        && !member.role.split(',').any(|r| r.trim() == "owner")
+    {
+        return Err(AuthError::forbidden(
+            "YOU_ARE_NOT_ALLOWED_TO_INVITE_AN_OWNER",
+            "Only an owner can invite an owner",
+        ));
+    }
     check_membership_limit(&state, &org_id).await?;
     let email = body.email.trim().to_lowercase();
     if email.is_empty() || !email.contains('@') {

@@ -20,7 +20,7 @@ pub(super) const TASK_JSON: &str = r#"jsonb_build_object(
  'assignedEmployee',CASE WHEN ae.id IS NULL THEN NULL ELSE jsonb_build_object('id',ae.id,'employeeId',ae."employeeId",'betterAuthUserId',ae."betterAuthUserId",'profilePictureUrl',ae."profilePictureUrl",'betterAuthUser',jsonb_build_object('name',COALESCE(NULLIF(TRIM(COALESCE(up."firstName",'')||' '||COALESCE(up."lastName",'')),''),''),'email',COALESCE(up.email,''),'image',NULL)) END)"#;
 pub(super) const JOINS: &str = r#"LEFT JOIN "User" cb ON cb.id=t."createdById" AND cb.tenant_id=$1
  LEFT JOIN "Employee" ae ON ae.id=t."assignedEmployeeId" AND ae.tenant_id=$1
- LEFT JOIN "UserProfile" up ON up."betterAuthUserId"=ae."betterAuthUserId" AND up.tenant_id=$1"#;
+ LEFT JOIN "User" up ON up."betterAuthUserId"=ae."betterAuthUserId" AND up.tenant_id=$1"#;
 pub(super) fn status_label(s: &str) -> Result<&str, ApiError> {
     Ok(match s {
         "backlog" => "backlog",

@@ -59,8 +59,8 @@ pub async fn get_entry(
     id: &str,
 ) -> Result<Option<Value>, ApiError> {
     let row = sqlx::query(
-        "SELECT row_to_json(e) || jsonb_build_object('lines', COALESCE((\
-           SELECT jsonb_agg(row_to_json(l) || jsonb_build_object('account', row_to_json(a)) \
+        "SELECT to_jsonb(e) || jsonb_build_object('lines', COALESCE((\
+           SELECT jsonb_agg(to_jsonb(l) || jsonb_build_object('account', row_to_json(a)) \
              ORDER BY l.\"createdAt\") \
            FROM \"JournalEntryLine\" l LEFT JOIN \"Account\" a \
              ON a.id = l.\"accountId\" AND a.tenant_id = l.tenant_id \

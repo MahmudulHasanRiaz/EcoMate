@@ -88,6 +88,17 @@ fn query_has(query: &str, key: &str) -> bool {
 /// host (except app marker), non-login path, unknown tenant host.
 pub async fn validate_return_to(state: &AuthState, raw: Option<&str>) -> Option<ValidReturnTo> {
     let raw = raw.filter(|r| !r.is_empty())?;
+    // WHATWG URL normalization parity: reject backslash and
+    // dot-segments (raw or %2e) that browsers resolve elsewhere.
+    let lower = raw.to_lowercase();
+    if raw.contains('\\')
+        || lower.contains("/../")
+        || lower.contains("/./")
+        || lower.contains("%2e%2e")
+        || lower.ends_with("/..")
+    {
+        return None;
+    }
     let url = parse_https_url(raw)?;
     if url.has_userinfo || query_has(&url.query, "code") || query_has(&url.query, "token") {
         return None;

@@ -763,6 +763,9 @@ pub async fn require_session(
     let user = repo::user_by_id(&state.pool, &session.user_id)
         .await?
         .ok_or_else(|| AuthError::unauthorized("UNAUTHORIZED", "Unauthorized"))?;
+    if user.is_banned(now) {
+        return Err(AuthError::unauthorized("UNAUTHORIZED", "Unauthorized"));
+    }
     Ok((session, user))
 }
 

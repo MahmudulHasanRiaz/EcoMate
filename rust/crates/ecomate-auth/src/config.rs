@@ -17,7 +17,7 @@ pub struct AuthConfig {
     pub lockout_max_attempts: u32,
     /// Account lockout minutes (`AUTH_LOCKOUT_MINUTES`, 15).
     pub lockout_minutes: i64,
-    /// IP sign-in failures per window (`AUTH_IP_SIGNIN_MAX`, 10).
+    /// IP sign-in failures per window (`AUTH_IP_SIGNIN_MAX_FAILURES`, 10).
     pub ip_signin_max: u32,
     /// IP sign-in window seconds (`AUTH_IP_SIGNIN_WINDOW_SECONDS`, 60).
     pub ip_signin_window_secs: i64,
@@ -213,6 +213,14 @@ fn get<'a>(env: &'a HashMap<String, String>, name: &str) -> Option<&'a str> {
     env.get(name).map(String::as_str).filter(|v| !v.is_empty())
 }
 
+fn num2(env: &HashMap<String, String>, name: &str, alias: &str, default: i64) -> i64 {
+    get(env, name)
+        .or_else(|| get(env, alias))
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(default)
+}
+
 fn num(env: &HashMap<String, String>, name: &str, default: i64) -> i64 {
     get(env, name)
         .and_then(|v| v.trim().parse::<i64>().ok())
@@ -246,10 +254,22 @@ impl AuthConfig {
             internal_secret,
             lockout_max_attempts: num(env, "AUTH_LOCKOUT_MAX_ATTEMPTS", 4) as u32,
             lockout_minutes: num(env, "AUTH_LOCKOUT_MINUTES", 15),
-            ip_signin_max: num(env, "AUTH_IP_SIGNIN_MAX", 10) as u32,
+            ip_signin_max: num2(env, "AUTH_IP_SIGNIN_MAX_FAILURES", "AUTH_IP_SIGNIN_MAX", 10)
+                as u32,
             ip_signin_window_secs: num(env, "AUTH_IP_SIGNIN_WINDOW_SECONDS", 60),
-            ip_signin_block_secs: num(env, "AUTH_IP_SIGNIN_BLOCK_SECONDS", 900),
-            ip_mfa_max: num(env, "AUTH_IP_MFA_MAX", 10) as u32,
+            ip_signin_block_secs: num2(
+                env,
+                "AUTH_IP_SIGNIN_BLOCK_SECONDS",
+                "AUTH_IP_SIGNIN_BLOCK_MINUTES",
+                900,
+            ) * if get(env, "AUTH_IP_SIGNIN_BLOCK_SECONDS").is_none()
+                && get(env, "AUTH_IP_SIGNIN_BLOCK_MINUTES").is_some()
+            {
+                60
+            } else {
+                1
+            },
+            ip_mfa_max: num2(env, "AUTH_IP_MFA_MAX_ATTEMPTS", "AUTH_IP_MFA_MAX", 10) as u32,
             ip_mfa_window_secs: num(env, "AUTH_IP_MFA_WINDOW_SECONDS", 600),
             org_limit: num(env, "AUTH_ORG_LIMIT", 5),
             membership_limit: num(env, "AUTH_MEMBERSHIP_LIMIT", 100),

@@ -112,7 +112,8 @@ impl From<ecomate_db::DbError> for GuardError {
     }
 }
 
-fn db_err<T>(_: T) -> GuardError {
+fn db_err<T: std::fmt::Display>(e: T) -> GuardError {
+    tracing::error!(error = %e, "guard profile query failed");
     // Node: profile/loader DB errors deny fail-closed; the guard
     // surfaces 401 for permission loads. Profile read errors are
     // unhandled 500s in Node — keep that distinction at call sites
@@ -138,8 +139,9 @@ impl ProfileStore for PgProfileStore {
                 |conn| {
                     Box::pin(async move {
                         let row = sqlx::query(
-                            "SELECT id, status, \"firstName\", \"lastName\", email, phone, \
-                         \"moduleAccess\" FROM \"UserProfile\" \
+                            "SELECT id, status::text AS status, \"firstName\", \"lastName\", email, \
+                         \"phoneNumber\" AS phone, to_jsonb(\"moduleAccess\") AS \"moduleAccess\" \
+                         FROM \"User\" \
                          WHERE tenant_id = $1::uuid AND \"betterAuthUserId\" = $2 LIMIT 1",
                         )
                         .bind(tenant_id)
@@ -297,8 +299,8 @@ impl ProfileStore for PgProfileStore {
                 Box::pin(async move {
                     let id = Uuid::new_v4().to_string();
                     sqlx::query(
-                        "INSERT INTO \"UserProfile\" \
-                         (tenant_id, id, \"firstName\", \"lastName\", username, email, phone, \
+                        "INSERT INTO \"User\" \
+                         (tenant_id, id, \"firstName\", \"lastName\", username, email, \"phoneNumber\", \
                           \"emailVerified\", \"betterAuthUserId\", status, \"createdAt\", \"updatedAt\") \
                          VALUES ($1::uuid,$2,$3,$4,$5,$6,'',$7,$8,'active',now(),now())",
                     )
@@ -416,7 +418,7 @@ impl ProfileStore for PgProfileStore {
                 |conn| {
                     Box::pin(async move {
                         let row = sqlx::query(
-                            "SELECT id FROM \"UserProfile\" \
+                            "SELECT id FROM \"User\" \
                          WHERE tenant_id = $1::uuid AND username = $2 LIMIT 1",
                         )
                         .bind(tenant_id)

@@ -141,7 +141,7 @@ pub(crate) async fn preview_rule(
                 "SELECT NULLIF(TRIM(COALESCE(up.\"firstName\",'') || ' ' || \
                      COALESCE(up.\"lastName\",'')),'' ) AS name \
                      FROM \"Employee\" e \
-                     LEFT JOIN \"UserProfile\" up \
+                     LEFT JOIN \"User\" up \
                      ON up.\"betterAuthUserId\" = e.\"betterAuthUserId\" \
                      AND up.tenant_id = $1::uuid \
                      WHERE e.tenant_id = $1::uuid AND e.id = $2 LIMIT 1",

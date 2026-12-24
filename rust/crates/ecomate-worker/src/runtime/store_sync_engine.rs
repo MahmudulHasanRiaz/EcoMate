@@ -232,7 +232,7 @@ impl StoreSyncEngine {
         with_tenant(&self.db, t, TxOptions::default(), |conn| {
             Box::pin(async move {
                 let rows: Vec<(Value,)> = sqlx::query_as(
-                    r#"SELECT row_to_json(p) || jsonb_build_object(
+                    r#"SELECT to_jsonb(p) || jsonb_build_object(
                               'externalId', m."externalId")
                        FROM "Product" p
                        JOIN "ProductStoreAssignment" a

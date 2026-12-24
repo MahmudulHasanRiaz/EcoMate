@@ -380,7 +380,7 @@ pub async fn attach_identity(
     let (profile, overrides, reporting_name) = with_tenant(&state.db, t, repo::ro(), |conn| {
         Box::pin(async move {
             let profile: Option<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
-                "SELECT \"firstName\", \"lastName\", email FROM \"UserProfile\" \
+                "SELECT \"firstName\", \"lastName\", email FROM \"User\" \
                      WHERE tenant_id=$1::uuid AND \"betterAuthUserId\"=$2 LIMIT 1",
             )
             .bind(t)
@@ -401,7 +401,7 @@ pub async fn attach_identity(
             let reporting_name = match &rid {
                 Some(rid) => {
                     let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
-                        "SELECT \"firstName\", \"lastName\" FROM \"UserProfile\" \
+                        "SELECT \"firstName\", \"lastName\" FROM \"User\" \
                          WHERE tenant_id=$1::uuid AND \"betterAuthUserId\"=$2 LIMIT 1",
                     )
                     .bind(t)
@@ -532,7 +532,7 @@ pub async fn profile_name(conn: &mut PgConnection, t: Uuid, ba: Option<&str>) ->
         return Ok(String::new());
     };
     let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT \"firstName\", \"lastName\" FROM \"UserProfile\" \
+        "SELECT \"firstName\", \"lastName\" FROM \"User\" \
          WHERE tenant_id=$1::uuid AND \"betterAuthUserId\"=$2 LIMIT 1",
     )
     .bind(t)

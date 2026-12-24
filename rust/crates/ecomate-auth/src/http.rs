@@ -180,6 +180,8 @@ async fn sign_out(State(state): State<AuthState>, headers: HeaderMap) -> AuthRes
         vec![
             cookies::clear_cookie(cookies::SESSION_COOKIE),
             cookies::clear_cookie(cookies::SESSION_DATA_COOKIE),
+            cookies::clear_cookie(cookies::DONT_REMEMBER_COOKIE),
+            cookies::clear_cookie(cookies::ADMIN_SESSION_COOKIE),
         ],
     ))
 }
@@ -469,6 +471,85 @@ async fn email_otp_reset(
     Ok(Json(json!({ "success": true })).into_response())
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChangePassword {
+    current_password: String,
+    new_password: String,
+    revoke_other_sessions: Option<bool>,
+}
+
+/// POST /change-password (BA): verify current, set new scrypt
+/// hash, optionally revoke other sessions. Was missing -> 501
+/// broke console change-password (2026-12-24 audit).
+async fn change_password(
+    State(state): State<AuthState>,
+    headers: HeaderMap,
+    Json(body): Json<ChangePassword>,
+) -> AuthResult<Response> {
+    form_csrf_check(&state, &headers).await?;
+    rate_check(&state, &headers, "/change-password")?;
+    let (session, user) = service::require_session(&state, &cookie_header(&headers)).await?;
+    service::validate_user_password(&state, &user.id, Some(&body.current_password)).await?;
+    if !crate::formats::password_length_ok(&body.new_password) {
+        return Err(crate::errors::AuthError::bad_request(
+            "PASSWORD_TOO_SHORT",
+            "Password is too short",
+        ));
+    }
+    let now = time::OffsetDateTime::now_utc();
+    let hash = service::hash_password_bounded(&state, body.new_password.clone()).await?;
+    repo::set_credential_password(&state.pool, &user.id, &hash, now).await?;
+    if body.revoke_other_sessions.unwrap_or(false) {
+        repo::delete_other_sessions(&state.pool, &user.id, &session.token).await?;
+    }
+    Ok(Json(json!({ "status": true })).into_response())
+}
+
+/// GET /reset-password/{token}?callbackURL= — mailed link target:
+/// validate token, redirect to callback with ?token= (BA shape);
+/// invalid -> callback with ?error=INVALID_TOKEN. Was 501.
+async fn reset_password_link(
+    State(state): State<AuthState>,
+    headers: HeaderMap,
+    axum::extract::Path(token): axum::extract::Path<String>,
+    Query(q): Query<std::collections::HashMap<String, String>>,
+) -> AuthResult<Response> {
+    let callback = q
+        .get("callbackURL")
+        .cloned()
+        .unwrap_or_else(|| "/reset-password".to_string());
+    callback_check(&state, Some(&callback), "callbackURL").await?;
+    let identifier = crate::formats::reset_password_identifier(&token);
+    let row = repo::verification_by_identifier(&state.pool, &identifier).await?;
+    let valid = row
+        .as_ref()
+        .is_some_and(|r| r.expires_at > time::OffsetDateTime::now_utc());
+    let sep = if callback.contains('?') { '&' } else { '?' };
+    let location = if valid {
+        format!("{callback}{sep}token={token}")
+    } else {
+        format!("{callback}{sep}error=INVALID_TOKEN")
+    };
+    let _ = headers;
+    Ok((
+        StatusCode::FOUND,
+        [(axum::http::header::LOCATION, location)],
+    )
+        .into_response())
+}
+
+/// POST /email-otp/request-password-reset: send forget-password OTP.
+async fn email_otp_request_reset(
+    State(state): State<AuthState>,
+    headers: HeaderMap,
+    Json(body): Json<ResetRequest>,
+) -> AuthResult<Response> {
+    rate_check(&state, &headers, "/email-otp/request-password-reset")?;
+    otp::send_email_otp(&state, &body.email, "forget-password").await?;
+    Ok(Json(json!({ "success": true })).into_response())
+}
+
 async fn not_implemented() -> Response {
     (
         StatusCode::NOT_IMPLEMENTED,
@@ -607,6 +688,12 @@ pub fn router(state: AuthState) -> Router {
         .route("/phone-number/verify", post(phone_otp_verify))
         .route("/request-password-reset", post(request_password_reset))
         .route("/reset-password", post(reset_password))
+        .route("/reset-password/{token}", get(reset_password_link))
+        .route("/change-password", post(change_password))
+        .route(
+            "/email-otp/request-password-reset",
+            post(email_otp_request_reset),
+        )
         .route("/email-otp/reset-password", post(email_otp_reset))
         .route("/sign-up/email", post(sign_up_email))
         .route("/send-verification-email", post(send_verification_email))

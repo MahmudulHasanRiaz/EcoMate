@@ -69,7 +69,7 @@ pub async fn store_products(
             repo::require_store(conn, t, id).await?;
             let offset = (page - 1) * per;
             let rows: Vec<(Value, i64)> = sqlx::query_as(
-                r#"SELECT (row_to_json(p) || jsonb_build_object(
+                r#"SELECT (to_jsonb(p) || jsonb_build_object(
                       'assigned', a.id IS NOT NULL,
                       'mapped', m.id IS NOT NULL)) AS j,
                     count(*) OVER () AS total

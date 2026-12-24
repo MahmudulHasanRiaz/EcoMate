@@ -350,7 +350,7 @@ pub async fn pending_invitation(
 ) -> sqlx::Result<Option<InvitationRow>> {
     sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {INV_COLS} FROM invitation WHERE \"organizationId\" = $1 \
-         AND lower(email) = lower($2) AND status = 'pending' \
+         AND lower(email) = lower($2) AND status = 'pending' AND \"expiresAt\" > now() \
          ORDER BY \"expiresAt\" DESC LIMIT 1"
     )))
     .bind(org_id)

@@ -29,7 +29,7 @@ pub async fn list_assignments(
                 return Err(ApiError::not_found_msg(not_found));
             }
             let sql = format!(
-                r#"SELECT (row_to_json(a) || jsonb_build_object(
+                r#"SELECT (to_jsonb(a) || jsonb_build_object(
             'productName', p.name)) AS j
             FROM "MarketingProductAssignment" a
             LEFT JOIN "Product" p ON p.id=a."productId" AND p.tenant_id=$1::uuid

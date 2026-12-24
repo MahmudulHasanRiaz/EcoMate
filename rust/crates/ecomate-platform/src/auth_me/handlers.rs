@@ -159,9 +159,10 @@ pub async fn me(
     // gate returned a bare {id, role} for every real operator
     // and crashed the console shell/overview (2026-12-24).
     let id = op.id.clone();
+    let email = op.email.clone();
     let row = state
         .read(&op, "auth.me.read", |conn| {
-            Box::pin(async move { repo::me_by_id(conn, &id).await })
+            Box::pin(async move { repo::me_by_id_or_email(conn, &id, &email).await })
         })
         .await?;
     if let Some(mut row) = row {
@@ -232,9 +233,10 @@ pub async fn update_me(
         }
     }
     let id = op.id.clone();
+    let email = op.email.clone();
     let row = state
         .write(&op, "auth.me.write", |conn| {
-            Box::pin(async move { repo::update_me(conn, &id, &patch).await })
+            Box::pin(async move { repo::update_me(conn, &id, &email, &patch).await })
         })
         .await?;
     match row {
@@ -246,6 +248,14 @@ pub async fn update_me(
                 map.insert("mfaEnabled".into(), json!(op.two_factor_enabled));
                 map.insert("mfaRequired".into(), json!(op.role == "SUPERADMIN"));
                 map.insert("platformRole".into(), json!(op.role));
+                for (key, fallback) in [("name", &op.name), ("email", &op.email)] {
+                    if !matches!(map.get(key), Some(Value::String(v)) if !v.is_empty()) {
+                        map.insert(key.into(), json!(fallback));
+                    }
+                }
+                if !matches!(map.get("status"), Some(Value::String(v)) if !v.is_empty()) {
+                    map.insert("status".into(), json!("ACTIVE"));
+                }
             }
             Ok(Json(row))
         }

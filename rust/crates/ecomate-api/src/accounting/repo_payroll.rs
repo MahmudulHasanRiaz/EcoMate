@@ -98,7 +98,7 @@ pub async fn list_payslips(
          COALESCE(up.\"lastName\",'')),''),''),'email',COALESCE(up.email,''))) END) AS j \
          FROM \"Payslip\" p \
          LEFT JOIN \"Employee\" e ON e.id = p.\"employeeId\" AND e.tenant_id = $1::uuid \
-         LEFT JOIN \"UserProfile\" up ON up.\"betterAuthUserId\" = e.\"betterAuthUserId\" \
+         LEFT JOIN \"User\" up ON up.\"betterAuthUserId\" = e.\"betterAuthUserId\" \
          AND up.tenant_id = $1::uuid \
          WHERE {where_sql} ORDER BY p.\"createdAt\" DESC, p.id DESC LIMIT $4 OFFSET $5"
     );

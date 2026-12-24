@@ -56,14 +56,19 @@ impl IpBucket {
 pub fn rate_limit_for(path: &str) -> u32 {
     match path {
         "/sign-up/email" => 10,
-        "/request-password-reset" => 3,
+        "/request-password-reset"
+        | "/email-otp/request-password-reset"
+        | "/email-otp/send-verification-otp" => 3,
         "/send-verification-email" => 3,
         "/phone-number/send-otp" => 3,
         "/phone-number/verify" => 10,
         "/sign-in/email-otp" => 100,
         "/email-otp/reset-password" => 10,
         "/sign-in/social" => 100,
-        "/social/landing" | "/social/consume" | "/social/app-exchange" => 20,
+        "/social/landing"
+        | "/social/consume"
+        | "/social/app-exchange"
+        | "/impersonation/consume" => 20,
         "/get-session" => 600,
         "/organization/list" | "/organization/get-full-organization" => 600,
         _ => 100,

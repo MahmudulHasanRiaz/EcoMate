@@ -137,7 +137,7 @@ pub async fn stop_impersonating(
     };
     let admin_session = repo::session_by_token(&state.pool, &admin_token)
         .await?
-        .filter(|s| s.user_id == admin.id)
+        .filter(|s| s.user_id == admin.id && s.expires_at > OffsetDateTime::now_utc())
         .ok_or_else(failed_admin_session)?;
     repo::delete_session_by_token(&state.pool, &session.token).await?;
     let now_ms = OffsetDateTime::now_utc().unix_timestamp() * 1000;

@@ -58,10 +58,15 @@ pub fn oauth_providers_public(rows: &Rows, env: Env) -> Value {
         })
         .copied()
         .collect();
-    json!({
-        "providers": providers,
-        "centralAuthHost": format!("https://{}", central_auth_host(rows, env)),
-    })
+    let host = central_auth_host(rows, env);
+    // Empty host hides social buttons in console; never emit
+    // dead "https://auth." when domains unconfigured.
+    let central = if host == "auth." || host.is_empty() {
+        String::new()
+    } else {
+        format!("https://{host}")
+    };
+    json!({ "providers": providers, "centralAuthHost": central })
 }
 
 pub fn shopify_public(rows: &Rows) -> Value {

@@ -268,7 +268,7 @@ async fn load_orders(
     let rows = with_tenant(&s.db, t, ro(), |conn| {
         Box::pin(async move {
             let rows: Vec<(Value,)> = sqlx::query_as(
-                r#"SELECT row_to_json(o) || jsonb_build_object(
+                r#"SELECT to_jsonb(o) || jsonb_build_object(
                      'items', COALESCE((SELECT jsonb_agg(jsonb_build_object(
                         'manualName', oi."manualName", 'quantity', oi.quantity,
                         'price', oi.price::text,
