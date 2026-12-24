@@ -599,7 +599,10 @@ mod performance_tests {
         });
         let out = aggregate_performance(&inp, 40000.0, "2026-12-01");
         // Exact Node top-level keys — no employee/performance wrapper.
-        let keys: Vec<_> = out.as_object().unwrap().keys().cloned().collect();
+        let keys: Vec<_> = out
+            .as_object()
+            .map(|o| o.keys().cloned().collect::<Vec<_>>())
+            .unwrap_or_default();
         assert_eq!(
             keys,
             [
