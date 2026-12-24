@@ -2,6 +2,7 @@
 //! pagination, validation, config, observability (PLAN section 9).
 
 pub mod config;
+pub mod ddl_guard;
 pub mod error;
 pub mod money;
 pub mod observability;

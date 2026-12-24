@@ -100,7 +100,7 @@ pub async fn send_email_otp(state: &AuthState, email: &str, kind: &str) -> AuthR
         .mailer
         .send_auth_mail(&key, mail_kind, Some(&code), None)
         .await
-        .map_err(|_| AuthError::internal())?;
+        .map_err(|e| AuthError::internal_logged("otp.send_mail", e))?;
     Ok(())
 }
 

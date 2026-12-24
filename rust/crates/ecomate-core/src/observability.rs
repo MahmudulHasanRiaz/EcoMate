@@ -13,6 +13,16 @@
 //!   never null); secret headers/fields redacted (list below).
 //! - Log level env is `LOG_LEVEL` (both APIs).
 
+use std::future::Future;
+use std::panic::AssertUnwindSafe;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+use std::time::Instant;
+
+use axum::extract::Request;
+use axum::http::{HeaderValue, StatusCode};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
 use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberInitExt};
 
 pub const CORRELATION_ID_HEADER: &str = "x-correlation-id";
@@ -68,7 +78,10 @@ pub fn resolve_request_id(correlation: Option<&str>, request: Option<&str>) -> S
 /// (never panics on double-init).
 pub fn init_tracing(service: &str) -> bool {
     let level = std::env::var("LOG_LEVEL").unwrap_or_else(|_| "info".to_string());
-    let filter = EnvFilter::try_new(map_level(&level)).unwrap_or_else(|_| EnvFilter::new("info"));
+    let filter = EnvFilter::try_new(map_level(&level)).unwrap_or_else(|e| {
+        eprintln!("warn: invalid LOG_LEVEL {level:?} ({e}); falling back to info");
+        EnvFilter::new("info")
+    });
     let layer = fmt::layer()
         .json()
         .flatten_event(true)
@@ -105,6 +118,104 @@ macro_rules! request_span {
     ($request_id:expr, $tenant_id:expr) => {
         tracing::info_span!("request", requestId = %$request_id, tenantId = %$tenant_id)
     };
+}
+
+fn header_str(req: &Request, name: &str) -> Option<String> {
+    req.headers()
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+}
+
+/// Correlation-id middleware shared by all bins: resolve inbound
+/// id, stamp request + response with both header spellings.
+pub async fn correlation_id(mut request: Request, next: Next) -> Response {
+    let id = resolve_request_id(
+        header_str(&request, CORRELATION_ID_HEADER).as_deref(),
+        header_str(&request, REQUEST_ID_HEADER).as_deref(),
+    );
+    if let Ok(v) = HeaderValue::from_str(&id) {
+        request
+            .headers_mut()
+            .insert(CORRELATION_ID_HEADER, v.clone());
+        request.headers_mut().insert(REQUEST_ID_HEADER, v);
+    }
+    let mut response = next.run(request).await;
+    if let Ok(v) = HeaderValue::from_str(&id) {
+        response
+            .headers_mut()
+            .insert(CORRELATION_ID_HEADER, v.clone());
+        response.headers_mut().insert(REQUEST_ID_HEADER, v);
+    }
+    response
+}
+
+/// Request outcome log: method/path/status/duration/correlation
+/// only — never query, cookie, or body.
+pub async fn request_log(request: Request, next: Next) -> Response {
+    let method = request.method().clone();
+    let path = request.uri().path().to_string();
+    let correlation = header_str(&request, CORRELATION_ID_HEADER).unwrap_or_default();
+    let started = Instant::now();
+    let response = next.run(request).await;
+    let status = response.status().as_u16();
+    let duration_ms = started.elapsed().as_millis() as u64;
+    if status >= 500 {
+        tracing::error!(%method, path = %path, status, duration_ms, correlation_id = %correlation, "http.request");
+    } else if status >= 400 {
+        tracing::warn!(%method, path = %path, status, duration_ms, correlation_id = %correlation, "http.request");
+    } else {
+        tracing::info!(%method, path = %path, status, duration_ms, correlation_id = %correlation, "http.request");
+    }
+    response
+}
+
+struct CatchUnwind<F> {
+    inner: Pin<Box<F>>,
+}
+impl<F: Future> Future for CatchUnwind<F> {
+    type Output = Result<F::Output, Box<dyn std::any::Any + Send>>;
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        match std::panic::catch_unwind(AssertUnwindSafe(|| self.inner.as_mut().poll(cx))) {
+            Ok(Poll::Ready(v)) => Poll::Ready(Ok(v)),
+            Ok(Poll::Pending) => Poll::Pending,
+            Err(payload) => Poll::Ready(Err(payload)),
+        }
+    }
+}
+
+/// Panic catch: a handler panic becomes a logged 500 in the Node
+/// error shape instead of a dropped connection / dead task.
+pub async fn catch_panic(request: Request, next: Next) -> Response {
+    let method = request.method().clone();
+    let path = request.uri().path().to_string();
+    let correlation = header_str(&request, CORRELATION_ID_HEADER).unwrap_or_default();
+    let fut = CatchUnwind {
+        inner: Box::pin(next.run(request)),
+    };
+    match fut.await {
+        Ok(resp) => resp,
+        Err(payload) => {
+            let msg = payload
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "unknown panic".to_string());
+            tracing::error!(%method, path = %path, correlation_id = %correlation, panic = %msg, "http.panic");
+            let ts = time::OffsetDateTime::now_utc()
+                .format(&time::format_description::well_known::Rfc3339)
+                .unwrap_or_default();
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                axum::Json(serde_json::json!({
+                    "statusCode": 500, "code": "INTERNAL_SERVER_ERROR",
+                    "message": "Internal server error", "error": "Internal Server Error",
+                    "timestamp": ts, "path": path,
+                })),
+            )
+                .into_response()
+        }
+    }
 }
 
 #[cfg(test)]

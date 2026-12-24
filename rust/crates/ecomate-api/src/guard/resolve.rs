@@ -138,7 +138,11 @@ pub async fn resolve_user(
             profile.module_access.as_ref(),
         )
         .await
-        .map_err(|_| GuardError::permissions_load_failed())?;
+        // Preserve 500 DB failures; only genuine loader denials
+        // stay 401. Never destroy session on DB error.
+        .inspect_err(|e| {
+            tracing::error!(status = e.status, error = %e.message, "guard permissions load failed");
+        })?;
 
     let impersonation_actor = session.session.impersonated_by.clone();
     Ok(Some(AuthUser {

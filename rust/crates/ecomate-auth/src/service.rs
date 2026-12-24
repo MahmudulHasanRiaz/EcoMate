@@ -6,6 +6,7 @@
 //! Never fake-sent: unconfigured relay = loud mail error /
 //! silent SMS not-sent (sms-sender never-throw parity).
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 use serde_json::{Value, json};
@@ -286,6 +287,9 @@ pub struct AuthState {
     /// stored settings merged over it (oauth_settings refresher;
     /// Node rebuilds the BA instance, Rust swaps this cell).
     pub social: Arc<RwLock<crate::config::SocialProviders>>,
+    /// Schema verified flag for /health/ready (boot check sets it;
+    /// readiness re-verifies while false).
+    pub schema_ok: Arc<AtomicBool>,
 }
 
 impl AuthState {
@@ -329,11 +333,20 @@ impl AuthState {
             rate: Arc::new(RateLimiter::new()),
             hash_sem: Arc::new(Semaphore::new(8)),
             oauth_client: Arc::new(crate::oauth_provider::HttpOAuthProviderClient::new()),
+            schema_ok: Arc::new(AtomicBool::new(false)),
         }
     }
 }
 
 impl AuthState {
+    /// Mark schema verified (boot self-check).
+    pub fn set_schema_ok(&self, ok: bool) {
+        self.schema_ok.store(ok, Ordering::SeqCst);
+    }
+    /// Schema verified?
+    pub fn schema_ok(&self) -> bool {
+        self.schema_ok.load(Ordering::SeqCst)
+    }
     /// Live credentials for a provider (env + platform-stored
     /// merge); `None` when unknown or disabled.
     pub fn social_creds(&self, provider: &str) -> Option<crate::config::ProviderCreds> {
@@ -370,10 +383,10 @@ pub async fn verify_password_bounded(
         .hash_sem
         .acquire()
         .await
-        .map_err(|_| AuthError::internal())?;
+        .map_err(|e| AuthError::internal_logged("service.hash_sem_acquire", e))?;
     tokio::task::spawn_blocking(move || verify_password(&stored, &password))
         .await
-        .map_err(|_| AuthError::internal())?
+        .map_err(|e| AuthError::internal_logged("service.verify_password_join", e))?
         .map_err(AuthError::from)
 }
 
@@ -383,10 +396,10 @@ pub async fn hash_password_bounded(state: &AuthState, password: String) -> AuthR
         .hash_sem
         .acquire()
         .await
-        .map_err(|_| AuthError::internal())?;
+        .map_err(|e| AuthError::internal_logged("service.hash_sem_acquire", e))?;
     tokio::task::spawn_blocking(move || crate::formats::hash_scrypt_password(&password))
         .await
-        .map_err(|_| AuthError::internal())?
+        .map_err(|e| AuthError::internal_logged("service.hash_password_join", e))?
         .map_err(AuthError::from)
 }
 

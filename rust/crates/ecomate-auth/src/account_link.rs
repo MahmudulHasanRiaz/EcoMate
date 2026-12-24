@@ -217,13 +217,15 @@ pub async fn link_social(
         }),
     };
     // BA spreads additionalData under the state keys (state wins).
-    let mut value = serde_json::to_value(&state_data).map_err(|_| AuthError::internal())?;
+    let mut value = serde_json::to_value(&state_data)
+        .map_err(|e| AuthError::internal_logged("account_link.state_to_value", e))?;
     if let (Some(extra), Some(obj)) = (&body.additional_data, value.as_object_mut()) {
         for (k, v) in extra {
             obj.entry(k.clone()).or_insert_with(|| v.clone());
         }
     }
-    let value = serde_json::to_string(&value).map_err(|_| AuthError::internal())?;
+    let value = serde_json::to_string(&value)
+        .map_err(|e| AuthError::internal_logged("account_link.state_serialize", e))?;
     repo::replace_verification(
         &state.pool,
         &oauth_state_identifier(&oauth_state),
@@ -276,7 +278,7 @@ async fn link_social_id_token(
         .oauth_client
         .verify_google_id_token(creds, &id_token.token, id_token.nonce.as_deref())
         .await
-        .map_err(|_| AuthError::internal())?;
+        .map_err(|e| AuthError::internal_logged("account_link.google_id_token_verify", e))?;
     let Some(info) = info else {
         return Err(AuthError::unauthorized("INVALID_TOKEN", "Invalid token"));
     };
@@ -328,7 +330,8 @@ async fn link_social_id_token(
         now,
     )
     .await
-    .map_err(|_| {
+    .map_err(|e| {
+        tracing::error!(context = "account_link.create_account", error = %e, "auth.internal_error");
         AuthError::expectation_failed(
             "LINKING_FAILED",
             "Account not linked - unable to create account",

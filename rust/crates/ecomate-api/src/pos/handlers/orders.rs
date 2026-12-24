@@ -87,10 +87,10 @@ pub async fn transfer_create(
             }
             let header_id = repo::new_id();
             sqlx::query(
-                "INSERT INTO \"StockTransfer\" (tenant_id,id,\"fromWarehouseId\",\
-                 \"toWarehouseId\",status,\"requestedById\",\"orderId\",\
-                 \"createdAt\",\"updatedAt\") \
-                 VALUES ($1::uuid,$2,$3,$4,'REQUESTED',$5,$6,now(),now())",
+                "INSERT INTO \"StockTransfer\" (tenant_id,id,\"sourceWarehouseId\",\
+                 \"destWarehouseId\",status,\"requestedBy\",\"orderId\",\
+                 \"createdAt\") \
+                 VALUES ($1::uuid,$2,$3,$4,'REQUESTED',$5,$6,now())",
             )
             .bind(t)
             .bind(&header_id)
@@ -104,8 +104,8 @@ pub async fn transfer_create(
             for item in &items {
                 sqlx::query(
                     "INSERT INTO \"StockTransferItem\" (tenant_id,id,\"transferId\",\
-                     \"productId\",\"variantId\",quantity,\"createdAt\",\"updatedAt\") \
-                     VALUES ($1::uuid,$2,$3,$4,$5,$6,now(),now())",
+                     \"productId\",\"variantId\",quantity,\"createdAt\") \
+                     VALUES ($1::uuid,$2,$3,$4,$5,$6,now())",
                 )
                 .bind(t)
                 .bind(repo::new_id())

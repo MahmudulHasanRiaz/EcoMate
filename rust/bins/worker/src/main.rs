@@ -745,7 +745,16 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/health", get(health))
         .route("/api/health/live", get(health))
         .route("/api/health/ready", get(ready))
-        .with_state(state);
+        .with_state(state)
+        .layer(axum::middleware::from_fn(
+            ecomate_core::observability::catch_panic,
+        ))
+        .layer(axum::middleware::from_fn(
+            ecomate_core::observability::request_log,
+        ))
+        .layer(axum::middleware::from_fn(
+            ecomate_core::observability::correlation_id,
+        ));
 
     let addr = Service::Worker.bind_addr()?;
     let listener = tokio::net::TcpListener::bind(addr).await?;

@@ -744,7 +744,16 @@ async fn main() -> anyhow::Result<()> {
         )
         .merge(modules)
         .fallback(http_middleware::not_found)
-        .layer(socket_layer);
+        .layer(socket_layer)
+        .layer(axum::middleware::from_fn(
+            ecomate_core::observability::catch_panic,
+        ))
+        .layer(axum::middleware::from_fn(
+            ecomate_core::observability::request_log,
+        ))
+        .layer(axum::middleware::from_fn(
+            ecomate_core::observability::correlation_id,
+        ));
 
     let addr = Service::TenantApi.bind_addr()?;
     let listener = tokio::net::TcpListener::bind(addr).await?;

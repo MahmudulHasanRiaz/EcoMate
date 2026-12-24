@@ -558,8 +558,53 @@ async fn not_implemented() -> Response {
         .into_response()
 }
 
+/// Liveness: process up only, no dependencies.
 async fn health() -> Response {
     Json(json!({ "status": "ok", "service": "auth", "runtime": "rust" })).into_response()
+}
+
+/// Readiness: DB ping + schema flag. Wrong AUTH_DB_URL / missing
+/// BA tables = 503 here, not scattered request 500s.
+async fn health_ready(State(state): State<AuthState>) -> Response {
+    let ping = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        sqlx::query("SELECT 1").execute(&state.pool),
+    )
+    .await;
+    let db_ok = matches!(ping, Ok(Ok(_)));
+    if let Ok(Err(e)) = &ping {
+        tracing::error!(error = %e, "auth readiness db ping failed");
+    }
+    let mut schema_ok = state.schema_ok();
+    if db_ok && !schema_ok {
+        match repo::verify_auth_schema(&state.pool).await {
+            Ok((_db, missing)) => {
+                schema_ok = missing.is_empty();
+                state.set_schema_ok(schema_ok);
+                if !schema_ok {
+                    tracing::error!(?missing, "auth readiness schema mismatch");
+                }
+            }
+            Err(e) => tracing::error!(error = %e, "auth readiness schema check failed"),
+        }
+    }
+    let ok = db_ok && schema_ok;
+    (
+        if ok {
+            StatusCode::OK
+        } else {
+            StatusCode::SERVICE_UNAVAILABLE
+        },
+        Json(json!({
+            "status": if ok { "ok" } else { "error" },
+            "service": "auth", "runtime": "rust",
+            "checks": {
+                "database": if db_ok { "ok" } else { "down" },
+                "schema": if schema_ok { "ok" } else { "mismatch" },
+            },
+        })),
+    )
+        .into_response()
 }
 
 /// Global BA origin middleware + dynamic baseURL host gate for
@@ -770,6 +815,6 @@ pub fn router(state: AuthState) -> Router {
         .route("/internal/membership", get(internal_membership))
         .route("/internal/memberships", get(internal_memberships))
         .route("/health", get(health))
-        .route("/health/ready", get(health))
+        .route("/health/ready", get(health_ready))
         .with_state(state)
 }

@@ -136,9 +136,19 @@ pub const DEFAULT_CONSOLE_HOSTS: &[&str] = &[
     "saas.staging.em.commercians.com",
 ];
 
+fn parse_i64_warn(name: &str, raw: &str) -> Option<i64> {
+    match raw.trim().parse::<i64>() {
+        Ok(v) => Some(v),
+        Err(e) => {
+            tracing::warn!(env = name, value = raw, error = %e, "auth config parse failed; using default");
+            None
+        }
+    }
+}
+
 fn clamped(env: &HashMap<String, String>, name: &str, default: i64, lo: i64, hi: i64) -> i64 {
     get(env, name)
-        .and_then(|v| v.trim().parse::<i64>().ok())
+        .and_then(|v| parse_i64_warn(name, v))
         .map(|v| v.clamp(lo, hi))
         .unwrap_or(default)
 }
@@ -216,14 +226,14 @@ fn get<'a>(env: &'a HashMap<String, String>, name: &str) -> Option<&'a str> {
 fn num2(env: &HashMap<String, String>, name: &str, alias: &str, default: i64) -> i64 {
     get(env, name)
         .or_else(|| get(env, alias))
-        .and_then(|v| v.trim().parse::<i64>().ok())
+        .and_then(|v| parse_i64_warn(name, v))
         .filter(|v| *v > 0)
         .unwrap_or(default)
 }
 
 fn num(env: &HashMap<String, String>, name: &str, default: i64) -> i64 {
     get(env, name)
-        .and_then(|v| v.trim().parse::<i64>().ok())
+        .and_then(|v| parse_i64_warn(name, v))
         .filter(|v| *v > 0)
         .unwrap_or(default)
 }

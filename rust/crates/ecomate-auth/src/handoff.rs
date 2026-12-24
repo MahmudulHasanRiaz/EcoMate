@@ -552,13 +552,28 @@ pub async fn impersonation_consume(
             let client = reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(5))
                 .build();
-            if let Ok(client) = client {
-                let _ = client
+            match client {
+                Ok(client) => match client
                     .post(url)
                     .header("x-platform-service-token", secret)
                     .json(&body)
                     .send()
-                    .await;
+                    .await
+                {
+                    Ok(resp) if resp.status().is_success() => {}
+                    Ok(resp) => tracing::warn!(
+                        status = resp.status().as_u16(),
+                        "auth.impersonation_consumed_callback_failed"
+                    ),
+                    Err(e) => tracing::warn!(
+                        error = %e,
+                        "auth.impersonation_consumed_callback_failed"
+                    ),
+                },
+                Err(e) => tracing::warn!(
+                    error = %e,
+                    "auth.impersonation_consumed_callback_client_failed"
+                ),
             }
         });
     }

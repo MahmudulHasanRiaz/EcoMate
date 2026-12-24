@@ -70,10 +70,10 @@ impl PerfLimits {
 fn env_u64(name: &str, default: u64) -> Result<u64, String> {
     match std::env::var(name) {
         Err(_) => Ok(default),
-        Ok(v) => v
-            .trim()
-            .parse::<u64>()
-            .map_err(|_| format!("{name} must be a positive integer")),
+        Ok(v) => v.trim().parse::<u64>().map_err(|e| {
+            tracing::warn!(env = name, value = %v, error = %e, "perf env parse failed");
+            format!("{name} must be a positive integer")
+        }),
     }
 }
 
@@ -98,11 +98,13 @@ pub async fn perf_layer(
         .and_then(|v| v.parse::<usize>().ok())
         && len > body_limit
     {
+        tracing::warn!(path = %path, len, body_limit, "perf.body_too_large");
         return node_error(413, "Payload Too Large", &path);
     }
     req.extensions_mut()
         .insert(DefaultBodyLimit::max(body_limit));
     let Ok(_permit) = limits.semaphore.clone().try_acquire_owned() else {
+        tracing::warn!(path = %path, "perf.load_shed");
         let mut resp = node_error(503, "Service Unavailable", &path);
         resp.headers_mut()
             .insert(header::RETRY_AFTER, header::HeaderValue::from_static("1"));
@@ -110,7 +112,10 @@ pub async fn perf_layer(
     };
     match tokio::time::timeout(deadline, next.run(req)).await {
         Ok(resp) => resp,
-        Err(_) => node_error(408, "Request Timeout", &path),
+        Err(_) => {
+            tracing::warn!(path = %path, deadline_ms = deadline.as_millis() as u64, "perf.request_timeout");
+            node_error(408, "Request Timeout", &path)
+        }
     }
 }
 

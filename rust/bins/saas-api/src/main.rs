@@ -15,14 +15,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::{Request, State};
-use axum::http::{HeaderValue, StatusCode};
+use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use ecomate_api::guard::{CentralAuthClient, CentralAuthConfig};
 use ecomate_core::config::{Service, env_string};
-use ecomate_core::observability::{CORRELATION_ID_HEADER, REQUEST_ID_HEADER, resolve_request_id};
+use ecomate_core::observability::{
+    CORRELATION_ID_HEADER, REQUEST_ID_HEADER, catch_panic, correlation_id, request_log,
+};
 use ecomate_db::{DbKind, DbPool, PoolConfig};
 use ecomate_platform::{AuditSink, OperatorContext, PlatformState};
 use serde_json::{Value, json};
@@ -63,8 +65,12 @@ async fn operator_seam(
     {
         Ok(Some(session)) => {
             let role = match session.user.platform_role.clone() {
-                Some(role) if !role.trim().is_empty() => Some(role),
+                Some(role) if !role.trim().is_empty() => Ok(Some(role)),
                 _ => lookup_platform_role(&seam.db, &session.user.id, &session.user.email).await,
+            };
+            let role = match role {
+                Ok(role) => role,
+                Err(resp) => return resp,
             };
             match role {
                 Some(role) => {
@@ -89,16 +95,38 @@ async fn operator_seam(
             "saas.operator_seam_rejected"
         ),
         Ok(None) => {}
-        Err(_) => tracing::warn!(
-            host = host.as_deref().unwrap_or(""),
-            reason = "session_upstream_error",
-            "saas.operator_seam_rejected"
-        ),
+        Err(e) => {
+            // Upstream auth failure is NOT "no session": returning
+            // 401 here destroys the console session on a transient
+            // auth outage. 503 coded, session untouched.
+            tracing::error!(
+                host = host.as_deref().unwrap_or(""),
+                reason = "session_upstream_error",
+                status = e.status, error = %e.message,
+                "saas.operator_seam_upstream_error"
+            );
+            return seam_unavailable(
+                "AUTH_UPSTREAM_UNAVAILABLE",
+                "Central auth service unavailable",
+            );
+        }
     }
     next.run(request).await
 }
 
-async fn lookup_platform_role(db: &DbPool, user_id: &str, email: &str) -> Option<String> {
+fn seam_unavailable(code: &'static str, message: &'static str) -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({ "statusCode": 503, "code": code, "message": message })),
+    )
+        .into_response()
+}
+
+async fn lookup_platform_role(
+    db: &DbPool,
+    user_id: &str,
+    email: &str,
+) -> Result<Option<String>, Response> {
     // Central ids are 32-char alphanumeric, PlatformUser.id is
     // text — a UUID gate here silently drops every real operator.
     // Social sign-in can mint a session for a central user whose
@@ -113,47 +141,13 @@ async fn lookup_platform_role(db: &DbPool, user_id: &str, email: &str) -> Option
     .bind(email)
     .fetch_optional(db.pool())
     .await
-    .ok()?;
-    row.map(|(role,)| role)
-}
-
-/// Correlation-id middleware: platform echoes both headers
-/// (observability doc: request-id.middleware.ts).
-async fn correlation_id(mut request: Request, next: Next) -> Response {
-    let id = resolve_request_id(
-        header_str(&request, CORRELATION_ID_HEADER).as_deref(),
-        header_str(&request, REQUEST_ID_HEADER).as_deref(),
-    );
-    if let Ok(value) = HeaderValue::from_str(&id) {
-        request
-            .headers_mut()
-            .insert(CORRELATION_ID_HEADER, value.clone());
-        request.headers_mut().insert(REQUEST_ID_HEADER, value);
-    }
-    let mut response = next.run(request).await;
-    if let Ok(value) = HeaderValue::from_str(&id) {
-        response
-            .headers_mut()
-            .insert(CORRELATION_ID_HEADER, value.clone());
-        response.headers_mut().insert(REQUEST_ID_HEADER, value);
-    }
-    response
-}
-
-/// Request outcome log (method + path + status only; never
-/// query/cookie/body): console overview crash 2026-12-24 was
-/// undiagnosable because no log named the failing endpoint.
-async fn request_log(request: Request, next: Next) -> Response {
-    let method = request.method().clone();
-    let path = request.uri().path().to_string();
-    let response = next.run(request).await;
-    let status = response.status().as_u16();
-    if status >= 400 {
-        tracing::warn!(%method, path = %path, status, "saas.request");
-    } else {
-        tracing::info!(%method, path = %path, status, "saas.request");
-    }
-    response
+    .map_err(|e| {
+        // DB error != no_platform_role: 503 distinct code so a
+        // platform DB outage never masquerades as a role denial.
+        tracing::error!(error = %e, "saas.platform_role_lookup_failed");
+        seam_unavailable("PLATFORM_DB_UNAVAILABLE", "Platform database unavailable")
+    })?;
+    Ok(row.map(|(role,)| role))
 }
 
 async fn health() -> Json<Value> {
@@ -253,6 +247,7 @@ async fn main() -> anyhow::Result<()> {
             ecomate_core::perf::perf_layer,
         ))
         .layer(axum::middleware::from_fn_with_state(seam, operator_seam))
+        .layer(axum::middleware::from_fn(catch_panic))
         .layer(axum::middleware::from_fn(request_log))
         .layer(axum::middleware::from_fn(correlation_id));
     // /api/health is owned by ecomate-platform ops module (wave 5
@@ -264,7 +259,8 @@ async fn main() -> anyhow::Result<()> {
                 .route("/api/health/ready", get(ready))
                 .with_state(Arc::clone(&db)),
         )
-        .merge(platform);
+        .merge(platform)
+        .layer(axum::middleware::from_fn(catch_panic));
 
     let addr = Service::SaasApi.bind_addr()?;
     let listener = tokio::net::TcpListener::bind(addr).await?;

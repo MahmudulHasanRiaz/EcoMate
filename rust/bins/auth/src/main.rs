@@ -27,13 +27,7 @@ async fn main() -> anyhow::Result<()> {
         }
         anyhow::bail!("healthcheck failed: {buf}");
     }
-    tracing_subscriber::fmt()
-        .json()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
+    ecomate_core::observability::init_tracing("auth");
 
     let config = AuthConfig::from_env().map_err(anyhow::Error::msg)?;
     tracing::info!(
@@ -58,14 +52,17 @@ async fn main() -> anyhow::Result<()> {
     // not scattered relation-"user" request errors (2026-12-24).
     {
         let pool = db.pool().clone();
+        let schema_state = state.clone();
         tokio::spawn(async move {
             for attempt in 1..=5 {
                 match ecomate_auth::repo::verify_auth_schema(&pool).await {
                     Ok((database, missing)) if missing.is_empty() => {
+                        schema_state.set_schema_ok(true);
                         tracing::info!(database, "auth schema verified");
                         return;
                     }
                     Ok((database, missing)) => {
+                        schema_state.set_schema_ok(false);
                         tracing::error!(
                             database,
                             ?missing,
@@ -89,10 +86,20 @@ async fn main() -> anyhow::Result<()> {
         state.config.clone(),
         state.social.clone(),
     ));
-    let app = http::router(state).layer(axum::middleware::from_fn_with_state(
-        ecomate_core::perf::PerfLimits::new(256).map_err(anyhow::Error::msg)?,
-        ecomate_core::perf::perf_layer,
-    ));
+    let app = http::router(state)
+        .layer(axum::middleware::from_fn_with_state(
+            ecomate_core::perf::PerfLimits::new(256).map_err(anyhow::Error::msg)?,
+            ecomate_core::perf::perf_layer,
+        ))
+        .layer(axum::middleware::from_fn(
+            ecomate_core::observability::catch_panic,
+        ))
+        .layer(axum::middleware::from_fn(
+            ecomate_core::observability::request_log,
+        ))
+        .layer(axum::middleware::from_fn(
+            ecomate_core::observability::correlation_id,
+        ));
 
     let addr = ecomate_core::config::bind_addr("AUTH_PORT", 4200)?;
     let listener = tokio::net::TcpListener::bind(addr).await?;

@@ -646,3 +646,63 @@ fn auth_sql_tables_match_ddl_evidence() {
     }
     assert!(seen.contains("user"), "sweep must actually see user");
 }
+
+/// Auth timestamp columns are TIMESTAMP (no tz); OffsetDateTime
+/// decode needs ::timestamptz cast in every select list. Audit
+/// batch dropped USER_COLS casts -> login decode 500 (2026-12-24).
+#[test]
+fn auth_timestamp_selects_cast_timestamptz() {
+    let sources = [
+        include_str!("repo.rs"),
+        include_str!("repo_admin.rs"),
+        include_str!("repo_oauth.rs"),
+        include_str!("repo_org.rs"),
+        include_str!("repo_account.rs"),
+        include_str!("repo_two_factor.rs"),
+    ];
+    const TS: [&str; 9] = [
+        "createdAt",
+        "updatedAt",
+        "expiresAt",
+        "banExpires",
+        "lockedUntil",
+        "lockoutUntil",
+        "accessTokenExpiresAt",
+        "refreshTokenExpiresAt",
+        "consumedAt",
+    ];
+    for src in sources {
+        let cleaned = src.replace('\\', "");
+        for line in cleaned.lines() {
+            let selectish =
+                line.contains("_COLS") || line.contains("SELECT") || line.contains("RETURNING");
+            if !selectish || line.contains("INSERT") {
+                continue;
+            }
+            for col in TS {
+                let bare = format!("\"{col}\"");
+                let cast = format!("\"{col}\"::timestamptz AS \"{col}\"");
+                if line.contains(&bare) && !line.contains(&cast) {
+                    // ORDER BY / WHERE references are not decodes.
+                    // UPDATE..SET assignments are binds, not decodes;
+                    // only the RETURNING list after them decodes.
+                    let line = match line.split_once("RETURNING") {
+                        Some((_, tail)) => tail,
+                        None => line,
+                    };
+                    let head = line
+                        .split("ORDER BY")
+                        .next()
+                        .unwrap_or(line)
+                        .split("WHERE")
+                        .next()
+                        .unwrap_or(line);
+                    assert!(
+                        !head.contains(&bare),
+                        "timestamp {col} selected without ::timestamptz: {line}"
+                    );
+                }
+            }
+        }
+    }
+}

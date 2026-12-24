@@ -162,7 +162,7 @@ pub async fn sign_in_social(
             .oauth_client
             .verify_google_id_token(&creds, &id_token.token, id_token.nonce.as_deref())
             .await
-            .map_err(|_| AuthError::internal())?;
+            .map_err(|e| AuthError::internal_logged("oauth.google_id_token_verify", e))?;
         let Some(user_info) = user_info else {
             return Err(AuthError::unauthorized("INVALID_TOKEN", "Invalid token"));
         };
@@ -220,7 +220,8 @@ pub async fn sign_in_social(
         oauth_state: Some(oauth_state.clone()),
         link: None,
     };
-    let value = serde_json::to_string(&state_data).map_err(|_| AuthError::internal())?;
+    let value = serde_json::to_string(&state_data)
+        .map_err(|e| AuthError::internal_logged("oauth.state_serialize", e))?;
     repo::replace_verification(
         &state.pool,
         &oauth_state_identifier(&oauth_state),
@@ -503,7 +504,7 @@ pub async fn handle_provider_user(
             now,
         )
         .await
-        .map_err(|_| AuthError::internal())?;
+        .map_err(|e| AuthError::internal_logged("oauth.create_user", e))?;
         (user, true)
     };
     if user.is_banned(now) {

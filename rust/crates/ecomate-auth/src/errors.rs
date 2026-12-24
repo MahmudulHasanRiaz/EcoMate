@@ -89,6 +89,14 @@ impl AuthError {
         Self::new(StatusCode::EXPECTATION_FAILED, code, message)
     }
 
+    /// 500 internal, logging the underlying error with context.
+    /// Use instead of `map_err(|_| AuthError::internal())` so the
+    /// root cause is never swallowed.
+    pub fn internal_logged<E: std::fmt::Display>(context: &'static str, err: E) -> Self {
+        tracing::error!(context, error = %err, "auth.internal_error");
+        Self::internal()
+    }
+
     /// 500 internal — never leaks detail.
     pub fn internal() -> Self {
         Self::new(

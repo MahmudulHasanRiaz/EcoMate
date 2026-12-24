@@ -107,18 +107,18 @@ impl PgProfileStore {
 }
 
 impl From<ecomate_db::DbError> for GuardError {
-    fn from(_: ecomate_db::DbError) -> Self {
+    fn from(e: ecomate_db::DbError) -> Self {
+        tracing::error!(error = %e, "guard profile db error");
         GuardError::internal()
     }
 }
 
 fn db_err<T: std::fmt::Display>(e: T) -> GuardError {
     tracing::error!(error = %e, "guard profile query failed");
-    // Node: profile/loader DB errors deny fail-closed; the guard
-    // surfaces 401 for permission loads. Profile read errors are
-    // unhandled 500s in Node — keep that distinction at call sites
-    // by mapping there; this helper is the loader mapping.
-    GuardError::permissions_load_failed()
+    // DB failure is NOT an auth denial: 401 here makes the tenant
+    // frontend sign the user out ("Could not load your account")
+    // on a transient DB/schema error. 500 logged, session kept.
+    GuardError::internal()
 }
 
 impl ProfileStore for PgProfileStore {
@@ -229,7 +229,8 @@ impl ProfileStore for PgProfileStore {
                 |conn| {
                     Box::pin(async move {
                         let overrides = sqlx::query(
-                            "SELECT \"overridePermissions\", \"deniedPermissions\" \
+                            "SELECT override_permissions AS \"overridePermissions\", \
+                         denied_permissions AS \"deniedPermissions\" \
                          FROM \"user_permission_overrides\" \
                          WHERE tenant_id = $1::uuid AND \"betterAuthUserId\" = $2 LIMIT 1",
                         )
@@ -242,7 +243,7 @@ impl ProfileStore for PgProfileStore {
                             "SELECT e.\"accessPresetId\" AS preset_id, \
                          p.permissions AS preset_permissions \
                          FROM \"Employee\" e \
-                         LEFT JOIN \"access_presets\" p \
+                         LEFT JOIN \"AccessPreset\" p \
                            ON p.id = e.\"accessPresetId\" AND p.tenant_id = $1::uuid \
                          WHERE e.tenant_id = $1::uuid AND e.\"betterAuthUserId\" = $2 LIMIT 1",
                         )

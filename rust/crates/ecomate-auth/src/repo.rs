@@ -6,7 +6,7 @@ use time::OffsetDateTime;
 
 use crate::model::{MemberRow, OrgRow, SessionRow, UserRow};
 
-pub(crate) const USER_COLS: &str = "id, name, email, \"emailVerified\", image, \"createdAt\", \"updatedAt\", \
+pub(crate) const USER_COLS: &str = "id, name, email, \"emailVerified\", image, \"createdAt\"::timestamptz AS \"createdAt\", \"updatedAt\"::timestamptz AS \"updatedAt\", \
     \"twoFactorEnabled\", \"phoneNumber\", \"phoneNumberVerified\", \"platformRole\", role, \
     banned, \"banReason\", \"banExpires\"::timestamptz AS \"banExpires\"";
 const SESSION_COLS: &str = "id, \"expiresAt\"::timestamptz AS \"expiresAt\", token, \"createdAt\"::timestamptz AS \"createdAt\", \"updatedAt\"::timestamptz AS \"updatedAt\", \"ipAddress\", \

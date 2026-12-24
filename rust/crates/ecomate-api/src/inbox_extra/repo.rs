@@ -94,7 +94,7 @@ pub async fn create_operator_profile(
     let id = uuid::Uuid::new_v4().to_string();
     sqlx::query(
         r#"INSERT INTO "User"
-             (tenant_id, id, "firstName", "lastName", username, email, phone,
+             (tenant_id, id, "firstName", "lastName", username, email, "phoneNumber",
               "emailVerified", "betterAuthUserId", status, "createdAt", "updatedAt")
            VALUES ($1::uuid,$2,$3,$4,$5,$6,'',false,$7,'active',now(),now())"#,
     )
@@ -152,7 +152,7 @@ pub async fn disconnect_connection(
     id: &str,
 ) -> RepoResult<bool> {
     let sql = r#"UPDATE "InboxChannelConnection" SET status = 'DISCONNECTED',
-             "accessToken" = NULL, "refreshToken" = NULL,
+             "accessTokenEnc" = NULL, "refreshTokenEnc" = NULL,
              "connectedAt" = NULL, "updatedAt" = {NOW}
            WHERE tenant_id = $1::uuid AND id = $2"#
         .replace("{NOW}", NOW);
