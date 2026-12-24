@@ -32,6 +32,45 @@ pub struct MarketingState {
     pub sync_enqueue: Option<Arc<dyn crate::stores::SyncEnqueuer>>,
 }
 
+/// Catalogue micro per attribution provider (per-provider gate
+/// previously absent — MARKETING-COVERAGE.md). LinkedIn has no
+/// catalogue key.
+pub(super) fn provider_feature(provider: &str) -> Option<&'static str> {
+    match provider {
+        "facebook" | "meta" => Some("attribution_meta"),
+        "google" | "google_ads" => Some("attribution_google"),
+        "tiktok" => Some("attribution_tiktok"),
+        _ => None,
+    }
+}
+
+pub(super) fn provider_entitled(ctx: &Option<Extension<TenantContext>>, provider: &str) -> bool {
+    match provider_feature(provider) {
+        Some(f) => {
+            let held: std::collections::HashSet<String> = ctx
+                .as_ref()
+                .and_then(|Extension(c)| c.record.features.clone())
+                .unwrap_or_default()
+                .into_iter()
+                .collect();
+            crate::guard::can_use(&held, f)
+        }
+        None => true,
+    }
+}
+
+pub(super) fn assert_provider(
+    ctx: &Option<Extension<TenantContext>>,
+    provider: &str,
+) -> Result<(), ApiError> {
+    match provider_feature(provider) {
+        Some(f) if !provider_entitled(ctx, provider) => Err(ApiError(HttpError::forbidden(
+            format!("Feature \"{f}\" is not included in your plan"),
+        ))),
+        _ => Ok(()),
+    }
+}
+
 pub(super) fn tenant(ctx: &Option<Extension<TenantContext>>) -> Result<Uuid, ApiError> {
     ctx.as_ref()
         .and_then(|Extension(c)| c.tenant_id.parse::<Uuid>().ok())
@@ -73,10 +112,11 @@ pub(super) async fn not_yet() -> (StatusCode, Json<Value>) {
 
 /// GET /api/marketing/platforms — constants + oauthEnabled false
 /// until platform OAuth availability leg lands (config-gated UI).
-pub async fn list_platforms() -> HandlerResult {
+pub async fn list_platforms(ctx: Option<Extension<TenantContext>>) -> HandlerResult {
     Ok(Json(Value::Array(
         MARKETING_PLATFORMS
             .iter()
+            .filter(|(slug, _)| provider_entitled(&ctx, slug))
             .map(|(slug, name)| json!({"slug": slug, "name": name, "oauthEnabled": false}))
             .collect(),
     )))

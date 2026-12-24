@@ -216,7 +216,7 @@ fn normalize_body(s: &str) -> String {
 /// Send one message via the effective SMTP config.
 /// `platform_name`/`support_email` come from branding (Node
 /// fromAddress/replyTo fallbacks).
-pub async fn send_message(
+async fn send_message_once(
     smtp: &SmtpEffective,
     platform_name: &str,
     support_email: &str,
@@ -257,7 +257,14 @@ pub async fn send_message(
             greeting.trim()
         )));
     }
-    let ehlo_name = "ecomate.local";
+    let ehlo_domain = smtp
+        .from
+        .rsplit('@')
+        .next()
+        .filter(|d| d.contains('.') && !d.contains(char::is_whitespace))
+        .unwrap_or("ecomate.bd")
+        .to_string();
+    let ehlo_name = ehlo_domain.as_str();
     let caps = plain.command(&format!("EHLO {ehlo_name}"), &[250]).await?;
     let (mut conn, caps) = if !smtp.secure && caps.to_uppercase().contains("STARTTLS") {
         plain.command("STARTTLS", &[220]).await?;
@@ -356,6 +363,8 @@ pub async fn send_message(
     ));
     message.push_str(&format!("Subject: {}\r\n", header_encode(&mail.subject)));
     message.push_str("MIME-Version: 1.0\r\n");
+    message.push_str("Auto-Submitted: auto-generated\r\n");
+    message.push_str("X-Auto-Response-Suppress: All\r\n");
     match (&mail.text, &mail.html) {
         (Some(text), Some(html)) => {
             let boundary = format!("ecomate-{}", uuid::Uuid::new_v4().simple());
@@ -405,6 +414,33 @@ pub async fn send_message(
     Ok(())
 }
 
+/// Transient SMTP failure (4xx / timeout / connection) is safe
+/// to retry once: acceptance (250 after DATA) is the only
+/// success, so a retry can at worst duplicate, never lose.
+pub fn smtp_retryable(message: &str) -> bool {
+    message.contains("(4")
+        || message.contains("timed out")
+        || message.contains("connection failed")
+        || message.contains("closed unexpectedly")
+}
+
+pub async fn send_message(
+    smtp: &SmtpEffective,
+    platform_name: &str,
+    support_email: &str,
+    mail: &OutgoingMail,
+) -> Result<(), ApiError> {
+    match send_message_once(smtp, platform_name, support_email, mail).await {
+        Ok(()) => Ok(()),
+        Err(e) if smtp_retryable(&e.0.message.to_string()) => {
+            tracing::warn!(error = %e.0.message.to_string(), "platform.mail.retry_once");
+            tokio::time::sleep(Duration::from_millis(800)).await;
+            send_message_once(smtp, platform_name, support_email, mail).await
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// Send the console test email (Node sendTest wording verbatim).
 pub async fn send_test(
     smtp: &SmtpEffective,
@@ -443,6 +479,14 @@ mod tests {
         assert!(!out.contains("abc"));
         assert_eq!(sanitize(""), "Sending the test email failed.");
         assert!(sanitize(&"x".repeat(400)).len() <= 300);
+    }
+
+    #[test]
+    fn retryable_classification() {
+        assert!(smtp_retryable("SMTP send failed (450): try later"));
+        assert!(smtp_retryable("SMTP server timed out"));
+        assert!(!smtp_retryable("SMTP send failed (550): no such user"));
+        assert!(!smtp_retryable("SMTP command failed (535): auth"));
     }
 
     #[test]

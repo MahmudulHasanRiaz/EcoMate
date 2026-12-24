@@ -142,7 +142,12 @@ fn validate_effect(effect: Option<&Value>, at: &str) -> Vec<String> {
                     .iter()
                     .filter_map(|f| f.as_str().map(str::to_string))
                     .collect();
-                let unknown = unknown_feature_keys(&keys);
+                // unknown_feature_keys exempts '*' (plan features
+                // may carry it); an unlock grant may not.
+                let mut unknown = unknown_feature_keys(&keys);
+                if keys.iter().any(|k| k == "*") {
+                    unknown.push("*".to_string());
+                }
                 if !unknown.is_empty() {
                     errors.push(format!(
                         "{at}.features contains unknown feature key(s): {}",
@@ -409,7 +414,7 @@ pub(super) fn validate_pricing(value: &Value) -> Vec<String> {
                     );
                     match entry.get("featureKey").and_then(Value::as_str) {
                         Some(k) if !k.is_empty() => {
-                            if !unknown_feature_keys(&[k.to_string()]).is_empty() {
+                            if k == "*" || !unknown_feature_keys(&[k.to_string()]).is_empty() {
                                 errors.push(format!(
                                     "{at}.featureKey \"{k}\" is not a known feature"
                                 ));

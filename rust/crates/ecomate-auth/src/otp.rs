@@ -28,10 +28,40 @@ pub fn valid_bd_phone(phone: &str) -> bool {
         && matches!(rest.as_bytes()[0], b'3'..=b'9')
 }
 
+/// Resend inside this window re-sends the SAME code: a double
+/// click / resend can never invalidate the code already in the
+/// user's inbox (the intermittent "code never works" class).
+pub const OTP_RESEND_DEDUPE_SECS: i64 = 60;
+
+pub fn otp_reusable(
+    created_at: OffsetDateTime,
+    expires_at: OffsetDateTime,
+    now: OffsetDateTime,
+) -> bool {
+    expires_at > now && (now - created_at).whole_seconds() < OTP_RESEND_DEDUPE_SECS
+}
+
 async fn store_email_otp(state: &AuthState, kind: &str, email: &str) -> AuthResult<String> {
+    let now = OffsetDateTime::now_utc();
+    if let Some(row) =
+        repo::verification_by_identifier(&state.pool, &email_otp_identifier(kind, email)).await?
+    {
+        if otp_reusable(row.created_at, row.expires_at, now) {
+            let (stored, _) = split_otp_value(&row.value);
+            let plain = symmetric_decrypt_versioned(
+                &state.config.secret_key_refs(),
+                Some(&state.config.secret),
+                stored,
+            )
+            .unwrap_or_default();
+            if !plain.is_empty() {
+                tracing::info!(kind, "auth.otp.resend_deduped");
+                return Ok(plain);
+            }
+        }
+    }
     let code = generate_otp(6);
     let stored = symmetric_encrypt(&state.config.secret, &code)?;
-    let now = OffsetDateTime::now_utc();
     repo::replace_verification(
         &state.pool,
         &email_otp_identifier(kind, email),
@@ -96,11 +126,19 @@ pub async fn send_email_otp(state: &AuthState, email: &str, kind: &str) -> AuthR
         "forget-password" => "otp-forget-password",
         _ => "otp-email-verification",
     };
-    state
+    if let Err(e) = state
         .mailer
         .send_auth_mail(&key, mail_kind, Some(&code), None)
         .await
-        .map_err(|e| AuthError::internal_logged("otp.send_mail", e))?;
+    {
+        // Transparent failure: no live code the user never got.
+        let _ =
+            repo::delete_verification_by_identifier(&state.pool, &email_otp_identifier(kind, &key))
+                .await;
+        tracing::warn!(kind, "auth.otp.mail_failed_code_revoked");
+        return Err(AuthError::internal_logged("otp.send_mail", e));
+    }
+    tracing::info!(kind, "auth.otp.mail_accepted");
     Ok(())
 }
 
@@ -362,4 +400,28 @@ pub async fn email_otp_reset_password(
     let _ = repo::delete_lockout(&state.pool, &key).await;
     let _ = repo::mark_email_verified(&state.pool, &user.id, now).await;
     Ok(())
+}
+
+#[cfg(test)]
+mod dedupe_tests {
+    use super::*;
+    #[test]
+    fn resend_window_reuses_code() {
+        let t0 = OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap();
+        assert!(otp_reusable(
+            t0,
+            t0 + Duration::seconds(900),
+            t0 + Duration::seconds(59)
+        ));
+        assert!(!otp_reusable(
+            t0,
+            t0 + Duration::seconds(900),
+            t0 + Duration::seconds(60)
+        ));
+        assert!(!otp_reusable(
+            t0,
+            t0 + Duration::seconds(10),
+            t0 + Duration::seconds(20)
+        ));
+    }
 }

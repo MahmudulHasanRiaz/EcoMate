@@ -2,7 +2,7 @@
 //! Wave 24 lane B: all 8 former unconditional 501 mounts
 //! implemented (apply refresh push = named non-fatal seam).
 
-mod catalogue;
+pub(crate) mod catalogue;
 mod dto;
 mod handlers;
 mod handlers_public;

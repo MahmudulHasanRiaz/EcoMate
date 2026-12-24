@@ -54,7 +54,7 @@ pub async fn update_product(
     let updated = with_tenant(&state.db, tenant_id, TxOptions::default(), |conn| {
         Box::pin(async move {
             if let Some(slug) = body.get("slug").and_then(Value::as_str)
-                && rw::slug_taken(conn, tenant_id, slug, Some(id)).await?
+                && rw::slug_taken(conn, tenant_id, slug, Some(&id.to_string())).await?
             {
                 return Err(ApiError::slug_exists());
             }
@@ -142,7 +142,7 @@ pub async fn update_draft(
     let id = parse_id(&id, "Product")?;
     let updated = with_tenant(&state.db, tenant_id, TxOptions::default(), |conn| {
         Box::pin(async move {
-            let existing = repo::product_by_id(conn, tenant_id, id).await?;
+            let existing = repo::product_by_id(conn, tenant_id, &id.to_string()).await?;
             let Some(existing) = existing else {
                 return Ok::<_, ApiError>(None);
             };
@@ -172,7 +172,7 @@ pub async fn publish_draft(
     let id = parse_id(&id, "Product")?;
     let published = with_tenant(&state.db, tenant_id, TxOptions::default(), |conn| {
         Box::pin(async move {
-            let existing = repo::product_by_id(conn, tenant_id, id).await?;
+            let existing = repo::product_by_id(conn, tenant_id, &id.to_string()).await?;
             let Some(existing) = existing else {
                 return Ok::<_, ApiError>(None);
             };
@@ -293,7 +293,7 @@ pub async fn generate_variants(
         });
     let updated = with_tenant(&state.db, tenant_id, TxOptions::default(), |conn| {
         Box::pin(async move {
-            let product = repo::product_by_id(conn, tenant_id, id).await?;
+            let product = repo::product_by_id(conn, tenant_id, &id.to_string()).await?;
             let Some(product) = product else { return Ok(None) };
             if rw::variant_has_orders(conn, tenant_id, Some(id), None).await? {
                 return Err(ApiError(HttpError::bad_request(
@@ -413,7 +413,7 @@ pub async fn reorder_variants(
     let product = with_tenant(&state.db, tenant_id, TxOptions::default(), |conn| {
         Box::pin(async move {
             rw::reorder_variants(conn, tenant_id, id, &ordered).await?;
-            repo::product_by_id(conn, tenant_id, id).await
+            repo::product_by_id(conn, tenant_id, &id.to_string()).await
         })
     })
     .await?

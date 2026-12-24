@@ -157,9 +157,8 @@ pub async fn get_tag(
     Path(id): Path<String>,
 ) -> HandlerResult {
     let tenant_id = tenant_uuid_pub(&ctx)?;
-    let id = parse_id(&id, "Tag")?;
     let row = with_tenant(&state.db, tenant_id, read_opts_pub(), |conn| {
-        Box::pin(async move { repo::get_simple(conn, tenant_id, SimpleTable::Tag, id).await })
+        Box::pin(async move { repo::get_simple(conn, tenant_id, SimpleTable::Tag, &id).await })
     })
     .await?
     .ok_or_else(|| ApiError::not_found("Tag"))?;
@@ -461,9 +460,10 @@ pub async fn get_size_chart(
     Path(id): Path<String>,
 ) -> HandlerResult {
     let tenant_id = tenant_uuid_pub(&ctx)?;
-    let id = parse_id(&id, "Size chart")?;
     let row = with_tenant(&state.db, tenant_id, read_opts_pub(), |conn| {
-        Box::pin(async move { repo::get_simple(conn, tenant_id, SimpleTable::SizeChart, id).await })
+        Box::pin(
+            async move { repo::get_simple(conn, tenant_id, SimpleTable::SizeChart, &id).await },
+        )
     })
     .await?
     .ok_or_else(|| ApiError::not_found("Size chart"))?;
@@ -520,10 +520,9 @@ pub async fn delete_size_chart(
     Path(id): Path<String>,
 ) -> HandlerResult {
     let tenant_id = tenant_uuid_pub(&ctx)?;
-    let id = parse_id(&id, "Size chart")?;
     let deleted = with_tenant(&state.db, tenant_id, TxOptions::default(), |conn| {
         Box::pin(
-            async move { repo::delete_simple(conn, tenant_id, SimpleTable::SizeChart, id).await },
+            async move { repo::delete_simple(conn, tenant_id, SimpleTable::SizeChart, &id).await },
         )
     })
     .await?;
@@ -606,9 +605,8 @@ pub async fn delete_combo(
     Path(id): Path<String>,
 ) -> HandlerResult {
     let tenant_id = tenant_uuid_pub(&ctx)?;
-    let id = parse_id(&id, "Combo")?;
     let deleted = with_tenant(&state.db, tenant_id, TxOptions::default(), |conn| {
-        Box::pin(async move { repo::delete_simple(conn, tenant_id, SimpleTable::Combo, id).await })
+        Box::pin(async move { repo::delete_simple(conn, tenant_id, SimpleTable::Combo, &id).await })
     })
     .await?;
     if !deleted {

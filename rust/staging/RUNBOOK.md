@@ -34,10 +34,12 @@ digest, p50/p95/p99, RPS, error %, container CPU/RAM
 connections (`pg_stat_activity` count by application_name), Redis ops.
 ```
 k6 run -e BASE_URL=http://127.0.0.1:<node-tenant-port> \
+       -e CONFIRM_TARGET=127.0.0.1:<node-tenant-port> \
        -e TENANT_HOST=parity-seed.<staging-domain> \
        -e STAFF_COOKIE='<staging staff cookie>' \
        load/tenant-journey.k6.js        # reads only
-# repeat with -e INCLUDE_WRITES=1 (synthetic tenant), then clean orders
+# repeat with -e INCLUDE_WRITES=1 -e CONFIRM_WRITES=synthetic-tenant
+# (synthetic tenant only), then clean orders
 ```
 Run reads 3×, take median p95. Inbox webhook burst + WS fanout +
 import parse scenarios are PLAN §12 items still to script — baseline
@@ -60,7 +62,7 @@ cargo run -p ecomate-parity -- --node http://127.0.0.1:<node-port> \
   --rust http://127.0.0.1:14000 --corpus landing/rust/parity/corpus \
   --seed seed/seed.json --json            # reads; diffs logged
 # writes only after read diff = 0: add --include-writes --node-db/--rust-db (read-only roles)
-k6 run -e BASE_URL=http://127.0.0.1:14000 … load/tenant-journey.k6.js
+k6 run -e BASE_URL=http://127.0.0.1:14000 -e CONFIRM_TARGET=127.0.0.1:14000 … load/tenant-journey.k6.js
 ```
 Gate table per scenario: Node p50/p95/p99/RAM vs Rust same. Module
 tick in PARITY-LOG only on corpus pass + isolation + money suites.

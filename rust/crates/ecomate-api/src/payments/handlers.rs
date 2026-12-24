@@ -130,6 +130,18 @@ pub(crate) async fn create_payment(
     if body.gateway_code.as_deref().is_none_or(|s| s.is_empty()) {
         return Err(ApiError::bad("gatewayCode must be a string"));
     }
+    // Micro gate: recording a payment through a gateway the plan
+    // does not include is denied (verify of an already-received
+    // payment stays allowed).
+    if let Some(f) = super::handlers_gateways::gateway_feature(
+        body.gateway_code.as_deref().unwrap_or_default(),
+        None,
+    ) && !crate::guard::can_use(&super::handlers_gateways::held_features(&ctx), f)
+    {
+        return Err(ApiError::forbidden(format!(
+            "Feature \"{f}\" is not included in your plan"
+        )));
+    }
     let amount = match &body.amount {
         Some(v) => money(v)?,
         None => return Err(ApiError::bad("amount must be a number")),

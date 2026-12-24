@@ -25,7 +25,7 @@ use uuid::Uuid;
 use super::dto;
 use super::repo;
 use crate::inbox::bridge;
-use crate::inbox::{InboxActor, InboxState};
+use crate::inbox::{InboxActor, InboxState, website_chat_entitled};
 use crate::tenant_middleware::TenantContext;
 
 pub const SYSTEM_TENANT_SLUG: &str = "ecomate-support";
@@ -766,7 +766,16 @@ pub(super) fn public_tenant(ctx: &TenantContext) -> Result<Uuid, HttpError> {
     Uuid::parse_str(&ctx.tenant_id).map_err(|_| HttpError::internal())
 }
 
-pub(super) async fn website_enabled(state: &Arc<InboxState>, tid: Uuid) -> Result<bool, HttpError> {
+pub(super) async fn website_enabled(
+    state: &Arc<InboxState>,
+    tid: Uuid,
+    entitled: bool,
+) -> Result<bool, HttpError> {
+    // Entitlement leg (inbox_website_chat + storefront_live_chat);
+    // internal console proxy passes entitled=true (system tenant).
+    if !entitled {
+        return Ok(false);
+    }
     let tid_str = tid.to_string();
     let status = with_tenant(&state.db, tid, TxOptions::default(), |conn| {
         Box::pin(async move {
@@ -789,7 +798,7 @@ pub async fn public_status(
         Ok(t) => t,
         Err(e) => return err_response(&e, path),
     };
-    match website_enabled(&state, tid).await {
+    match website_enabled(&state, tid, website_chat_entitled(&ctx)).await {
         Ok(enabled) => Json(json!({ "enabled": enabled })).into_response(),
         Err(e) => err_response(&e, path),
     }
@@ -807,13 +816,19 @@ pub async fn internal_public_status(
         Ok(t) => t,
         Err(e) => return err_response(&e, path),
     };
-    match website_enabled(&state, tid).await {
+    match website_enabled(&state, tid, true).await {
         Ok(enabled) => Json(json!({ "enabled": enabled })).into_response(),
         Err(e) => err_response(&e, path),
     }
 }
 
-async fn start_visitor(state: &Arc<InboxState>, tid: Uuid, body: &Value, path: &str) -> Response {
+async fn start_visitor(
+    state: &Arc<InboxState>,
+    tid: Uuid,
+    body: &Value,
+    path: &str,
+    entitled: bool,
+) -> Response {
     let phone_raw = body["phone"].as_str().unwrap_or("");
     let Some(phone) = normalize_phone(phone_raw).filter(|p| {
         p.len() == 14
@@ -826,7 +841,7 @@ async fn start_visitor(state: &Arc<InboxState>, tid: Uuid, body: &Value, path: &
             path,
         );
     };
-    match website_enabled(state, tid).await {
+    match website_enabled(state, tid, entitled).await {
         Ok(true) => {}
         Ok(false) => {
             return err_response(
@@ -896,7 +911,7 @@ pub async fn public_start(
 ) -> Response {
     let path = "/api/inbox/public/website/conversations";
     match public_tenant(&ctx) {
-        Ok(tid) => start_visitor(&state, tid, &body, path).await,
+        Ok(tid) => start_visitor(&state, tid, &body, path, website_chat_entitled(&ctx)).await,
         Err(e) => err_response(&e, path),
     }
 }
@@ -911,7 +926,7 @@ pub async fn internal_public_start(
         return err_response(&e, path);
     }
     match system_tenant_id(&headers) {
-        Ok(tid) => start_visitor(&state, tid, &body, path).await,
+        Ok(tid) => start_visitor(&state, tid, &body, path, true).await,
         Err(e) => err_response(&e, path),
     }
 }
@@ -991,6 +1006,12 @@ pub async fn public_profile(
     Json(body): Json<Value>,
 ) -> Response {
     let path = "/api/inbox/public/website/conversations/profile";
+    if !website_chat_entitled(&ctx) {
+        return err_response(
+            &HttpError::forbidden("Website live chat is not available for this store"),
+            path,
+        );
+    }
     match public_tenant(&ctx) {
         Ok(tid) => visitor_profile(&state, tid, &id, &body, path).await,
         Err(e) => err_response(&e, path),
@@ -1056,6 +1077,7 @@ async fn visitor_send(
     id: &str,
     body: &Value,
     path: &str,
+    entitled: bool,
 ) -> Response {
     let token = body["visitorToken"].as_str().unwrap_or("");
     let text = body["body"].as_str().unwrap_or("").trim().to_string();
@@ -1073,7 +1095,7 @@ async fn visitor_send(
         Ok(c) => c,
         Err(e) => return err_response(&e, path),
     };
-    match website_enabled(state, tid).await {
+    match website_enabled(state, tid, entitled).await {
         Ok(true) => {}
         Ok(false) => {
             return err_response(
@@ -1161,8 +1183,14 @@ pub async fn public_send(
     Json(body): Json<Value>,
 ) -> Response {
     let path = "/api/inbox/public/website/conversations/messages";
+    if !website_chat_entitled(&ctx) {
+        return err_response(
+            &HttpError::forbidden("Website live chat is not available for this store"),
+            path,
+        );
+    }
     match public_tenant(&ctx) {
-        Ok(tid) => visitor_send(&state, tid, &id, &body, path).await,
+        Ok(tid) => visitor_send(&state, tid, &id, &body, path, website_chat_entitled(&ctx)).await,
         Err(e) => err_response(&e, path),
     }
 }
@@ -1178,7 +1206,7 @@ pub async fn internal_public_send(
         return err_response(&e, path);
     }
     match system_tenant_id(&headers) {
-        Ok(tid) => visitor_send(&state, tid, &id, &body, path).await,
+        Ok(tid) => visitor_send(&state, tid, &id, &body, path, true).await,
         Err(e) => err_response(&e, path),
     }
 }
@@ -1257,6 +1285,12 @@ pub async fn public_messages(
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     let path = "/api/inbox/public/website/conversations/messages";
+    if !website_chat_entitled(&ctx) {
+        return err_response(
+            &HttpError::forbidden("Website live chat is not available for this store"),
+            path,
+        );
+    }
     match public_tenant(&ctx) {
         Ok(tid) => visitor_messages(&state, tid, &id, &q, path).await,
         Err(e) => err_response(&e, path),
@@ -1286,6 +1320,12 @@ pub async fn public_react(
     Json(body): Json<Value>,
 ) -> Response {
     let path = "/api/inbox/public/website/conversations/messages/reactions";
+    if !website_chat_entitled(&ctx) {
+        return err_response(
+            &HttpError::forbidden("Website live chat is not available for this store"),
+            path,
+        );
+    }
     let tid = match public_tenant(&ctx) {
         Ok(t) => t,
         Err(e) => return err_response(&e, path),
@@ -1458,6 +1498,12 @@ pub async fn public_edit(
     Json(body): Json<Value>,
 ) -> Response {
     let path = "/api/inbox/public/website/conversations/messages";
+    if !website_chat_entitled(&ctx) {
+        return err_response(
+            &HttpError::forbidden("Website live chat is not available for this store"),
+            path,
+        );
+    }
     match public_tenant(&ctx) {
         Ok(tid) => visitor_mutate(&state, tid, &id, &message_id, &body, "edit", path).await,
         Err(e) => err_response(&e, path),
@@ -1471,6 +1517,12 @@ pub async fn public_delete(
     Json(body): Json<Value>,
 ) -> Response {
     let path = "/api/inbox/public/website/conversations/messages";
+    if !website_chat_entitled(&ctx) {
+        return err_response(
+            &HttpError::forbidden("Website live chat is not available for this store"),
+            path,
+        );
+    }
     match public_tenant(&ctx) {
         Ok(tid) => visitor_mutate(&state, tid, &id, &message_id, &body, "delete", path).await,
         Err(e) => err_response(&e, path),
@@ -1492,7 +1544,7 @@ pub async fn public_realtime_ticket(
     if let Err(e) = visitor_conversation(&state, tid, &id, token).await {
         return err_response(&e, path);
     }
-    match website_enabled(&state, tid).await {
+    match website_enabled(&state, tid, website_chat_entitled(&ctx)).await {
         Ok(true) => {}
         Ok(false) => {
             return err_response(

@@ -15,7 +15,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::dto::{InboxActor, StartConversationDto};
-use super::handlers::{ApiErr, InboxState, channel_state, err_response, tenant_uuid};
+use super::handlers::{
+    ApiErr, InboxState, assert_channel, channel_state, err_response, tenant_uuid,
+};
 use super::repo;
 use super::repo_config;
 use super::repo_list;
@@ -97,6 +99,9 @@ pub async fn create_channel_entity(
             );
         }
     };
+    if let Err(e) = assert_channel(&ctx, channel) {
+        return err_response(&e, path);
+    }
     let Some(platform) = channel.entity_platform() else {
         return err_response(
             &HttpError::bad_request("Website chat has no messaging entity"),
@@ -200,6 +205,9 @@ pub async fn connect_intent(
             path,
         );
     }
+    if let Err(e) = assert_channel(&ctx, channel) {
+        return err_response(&e, path);
+    }
     let tid = match tenant_uuid(&ctx) {
         Ok(t) => t,
         Err(e) => return err_response(&e, path),
@@ -255,6 +263,9 @@ pub async fn start_conversation(
     Json(dto): Json<StartConversationDto>,
 ) -> Response {
     let path = "/api/inbox/conversations/start";
+    if let Err(e) = assert_channel(&ctx, Channel::WhatsApp) {
+        return err_response(&e, path);
+    }
     let errors = dto.validate();
     if !errors.is_empty() {
         return validation(errors, path);

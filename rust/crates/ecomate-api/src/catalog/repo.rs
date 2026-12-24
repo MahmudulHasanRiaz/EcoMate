@@ -28,6 +28,78 @@ const PRODUCT_JSON: &str = r#"to_jsonb(p) || jsonb_build_object(
         FROM "ProductVariant" v
         WHERE v."productId" = p.id AND v.tenant_id = p.tenant_id), '[]'::jsonb))"#;
 
+/// Product list SQL. $4 categoryId binds as text: tenant ids are
+/// text columns, and `text = uuid` has no operator in Postgres.
+fn list_products_sql(order_col: &str, dir: &str) -> String {
+    format!(
+        r#"SELECT {PRODUCT_JSON} AS j, count(*) OVER () AS total
+           FROM "Product" p
+           WHERE p.tenant_id = $1::uuid
+             AND ($2::text IS NULL OR p.name ILIKE '%' || $2 || '%'
+                  OR p.slug ILIKE '%' || $2 || '%' OR p.sku ILIKE '%' || $2 || '%')
+             AND ($3::text IS NULL OR p.type = $3)
+             AND ($4::text IS NULL OR p."categoryId" = $4)
+             AND ($5::numeric IS NULL OR p."effectivePrice" >= $5)
+             AND ($6::numeric IS NULL OR p."effectivePrice" <= $6)
+             AND ($7::bool IS NULL OR p."isActive" = $7)
+             AND ($8::bool IS NULL OR p."isFeatured" = $8)
+             AND ($9::text IS NULL OR p.status = $9)
+             AND ($10::text[] IS NULL OR p.id::text = ANY($10))
+             AND ($11::text IS NULL OR EXISTS (SELECT 1 FROM "Brand" b
+                    WHERE b.id = p."brandId" AND b.tenant_id = p.tenant_id
+                      AND b.slug = $11))
+             AND ($12::bool IS NULL OR (p.stock > COALESCE(p."reservedStock",0)) = $12)
+           ORDER BY {order_col} {dir}, p.id
+           LIMIT $13 OFFSET $14"#
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        SimpleTable, delete_product_sql, delete_simple_sql, get_simple_sql, list_products_sql,
+        product_by_id_sql, sku_available_sql,
+    };
+
+    #[test]
+    fn category_filter_binds_text_not_uuid() {
+        let sql = list_products_sql("p.\"createdAt\"", "DESC");
+        assert!(sql.contains(r#"($4::text IS NULL OR p."categoryId" = $4)"#));
+        assert!(!sql.contains("$4::uuid"));
+    }
+
+    /// DDL (Node gate-a/category/brand/pilot schemas): every tenant
+    /// entity id is text, tenant_id alone is uuid. A uuid bind or
+    /// ::uuid cast against id makes Postgres reject text = uuid.
+    #[test]
+    fn id_lookups_bind_text_not_uuid() {
+        let by_id = product_by_id_sql();
+        assert!(by_id.contains("p.id = $2::text"), "{by_id}");
+        let sku = sku_available_sql();
+        assert!(sku.contains("($3::text IS NULL OR id <> $3)"), "{sku}");
+        assert!(sku.contains("($3::text IS NULL OR p.id <> $3)"), "{sku}");
+        for table in [
+            SimpleTable::Category,
+            SimpleTable::Brand,
+            SimpleTable::Tag,
+            SimpleTable::SizeChart,
+            SimpleTable::Combo,
+        ] {
+            let get = get_simple_sql(table);
+            assert!(get.contains("t.id = $2::text"), "{get}");
+            let del = delete_simple_sql(table);
+            assert!(del.contains("id = $2::text"), "{del}");
+        }
+        assert!(delete_product_sql().contains("id = $2::text"));
+        for sql in [by_id, sku.to_string()] {
+            assert!(
+                !sql.contains("$2::uuid") && !sql.contains("$3::uuid"),
+                "{sql}"
+            );
+        }
+    }
+}
+
 /// Product list + total. Filters mirror Node findAll plan; cursor /
 /// keyset path and derivative enrichment remain (see mod.rs table).
 pub async fn list_products(
@@ -53,36 +125,15 @@ pub async fn list_products(
             .map(str::to_string)
             .collect()
     });
-    let sql = format!(
-        r#"SELECT {PRODUCT_JSON} AS j, count(*) OVER () AS total
-           FROM "Product" p
-           WHERE p.tenant_id = $1::uuid
-             AND ($2::text IS NULL OR p.name ILIKE '%' || $2 || '%'
-                  OR p.slug ILIKE '%' || $2 || '%' OR p.sku ILIKE '%' || $2 || '%')
-             AND ($3::text IS NULL OR p.type = $3)
-             AND ($4::uuid IS NULL OR p."categoryId" = $4)
-             AND ($5::numeric IS NULL OR p."effectivePrice" >= $5)
-             AND ($6::numeric IS NULL OR p."effectivePrice" <= $6)
-             AND ($7::bool IS NULL OR p."isActive" = $7)
-             AND ($8::bool IS NULL OR p."isFeatured" = $8)
-             AND ($9::text IS NULL OR p.status = $9)
-             AND ($10::text[] IS NULL OR p.id::text = ANY($10))
-             AND ($11::text IS NULL OR EXISTS (SELECT 1 FROM "Brand" b
-                    WHERE b.id = p."brandId" AND b.tenant_id = p.tenant_id
-                      AND b.slug = $11))
-             AND ($12::bool IS NULL OR (p.stock > COALESCE(p."reservedStock",0)) = $12)
-           ORDER BY {order_col} {dir}, p.id
-           LIMIT $13 OFFSET $14"#
-    );
+    let sql = list_products_sql(order_col, dir);
     let rows: Vec<(Value, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
         .bind(q.search.as_deref())
         .bind(q.r#type.as_deref())
-        .bind(
-            q.category_id
-                .as_deref()
-                .and_then(|s| s.parse::<Uuid>().ok()),
-        )
+        // "categoryId" is text (all tenant ids are text); a uuid
+        // bind makes Postgres reject text = uuid at parse time,
+        // 500ing the whole list even with no category filter.
+        .bind(q.category_id.as_deref())
         .bind(q.min_price.and_then(|v| Decimal::try_from(v).ok()))
         .bind(q.max_price.and_then(|v| Decimal::try_from(v).ok()))
         .bind(q.is_active.as_deref().map(|s| s == "true"))
@@ -100,15 +151,21 @@ pub async fn list_products(
     Ok((rows.into_iter().map(|r| r.0).collect(), total))
 }
 
+/// Product-by-id SQL. "Product".id is text (DDL), so $2 binds text;
+/// a uuid bind has no text = uuid operator and 500s the lookup.
+fn product_by_id_sql() -> String {
+    format!(
+        r#"SELECT {PRODUCT_JSON} FROM "Product" p WHERE p.tenant_id = $1::uuid AND p.id = $2::text"#
+    )
+}
+
 /// One product by id (any status; Node findOne).
 pub async fn product_by_id(
     conn: &mut PgConnection,
     tenant_id: Uuid,
-    id: Uuid,
+    id: &str,
 ) -> Result<Option<Value>, ApiError> {
-    let sql = format!(
-        r#"SELECT {PRODUCT_JSON} FROM "Product" p WHERE p.tenant_id = $1::uuid AND p.id = $2"#
-    );
+    let sql = product_by_id_sql();
     sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
         .bind(id)
@@ -155,25 +212,29 @@ pub async fn slug_available(
     Ok(!exists)
 }
 
+/// Check-SKU SQL. Exclude id compares against text "Product".id,
+/// so $3 is text, never ::uuid.
+fn sku_available_sql() -> &'static str {
+    r#"SELECT EXISTS(SELECT 1 FROM "Product"
+            WHERE tenant_id = $1::uuid AND sku = $2 AND ($3::text IS NULL OR id <> $3))
+         OR EXISTS(SELECT 1 FROM "ProductVariant" v JOIN "Product" p ON p.id = v."productId"
+            WHERE v.tenant_id = $1::uuid AND v.sku = $2 AND ($3::text IS NULL OR p.id <> $3))"#
+}
+
 /// SKU availability across product + variant SKUs, optional exclude.
 pub async fn sku_available(
     conn: &mut PgConnection,
     tenant_id: Uuid,
     sku: &str,
-    exclude_id: Option<Uuid>,
+    exclude_id: Option<&str>,
 ) -> Result<bool, ApiError> {
-    let exists: bool = sqlx::query_scalar(
-        r#"SELECT EXISTS(SELECT 1 FROM "Product"
-                WHERE tenant_id = $1::uuid AND sku = $2 AND ($3::uuid IS NULL OR id <> $3))
-             OR EXISTS(SELECT 1 FROM "ProductVariant" v JOIN "Product" p ON p.id = v."productId"
-                WHERE v.tenant_id = $1::uuid AND v.sku = $2 AND ($3::uuid IS NULL OR p.id <> $3))"#,
-    )
-    .bind(tenant_id)
-    .bind(sku)
-    .bind(exclude_id)
-    .fetch_one(conn)
-    .await
-    .map_err(db_err_pub)?;
+    let exists: bool = sqlx::query_scalar(sku_available_sql())
+        .bind(tenant_id)
+        .bind(sku)
+        .bind(exclude_id)
+        .fetch_one(conn)
+        .await
+        .map_err(db_err_pub)?;
     Ok(!exists)
 }
 
@@ -234,13 +295,18 @@ pub async fn insert_product(
     Ok(row)
 }
 
+fn delete_product_sql() -> &'static str {
+    r#"DELETE FROM "Product" WHERE tenant_id = $1::uuid AND id = $2::text"#
+}
+
 /// Delete product; false when absent (Node: 'Product deleted').
+/// id is text (DDL), bound as text like product_by_id.
 pub async fn delete_product(
     conn: &mut PgConnection,
     tenant_id: Uuid,
-    id: Uuid,
+    id: &str,
 ) -> Result<bool, ApiError> {
-    let r = sqlx::query(r#"DELETE FROM "Product" WHERE tenant_id = $1::uuid AND id = $2"#)
+    let r = sqlx::query(delete_product_sql())
         .bind(tenant_id)
         .bind(id)
         .execute(conn)
@@ -316,17 +382,23 @@ pub async fn list_simple(
         .map_err(db_err_pub)
 }
 
+/// Simple-table by-id SQL. Category/Brand/Tag/SizeChart/Combo ids
+/// are all text (DDL); only tenant_id is uuid.
+fn get_simple_sql(table: SimpleTable) -> String {
+    format!(
+        r#"SELECT row_to_json(t) FROM {} t WHERE t.tenant_id = $1::uuid AND t.id = $2::text"#,
+        table.name()
+    )
+}
+
 /// One simple-table row by id.
 pub async fn get_simple(
     conn: &mut PgConnection,
     tenant_id: Uuid,
     table: SimpleTable,
-    id: Uuid,
+    id: &str,
 ) -> Result<Option<Value>, ApiError> {
-    let sql = format!(
-        r#"SELECT row_to_json(t) FROM {} t WHERE t.tenant_id = $1::uuid AND t.id = $2"#,
-        table.name()
-    );
+    let sql = get_simple_sql(table);
     sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
         .bind(id)
@@ -335,17 +407,21 @@ pub async fn get_simple(
         .map_err(db_err_pub)
 }
 
-/// Delete simple-table row; false when absent.
+fn delete_simple_sql(table: SimpleTable) -> String {
+    format!(
+        r#"DELETE FROM {} WHERE tenant_id = $1::uuid AND id = $2::text"#,
+        table.name()
+    )
+}
+
+/// Delete simple-table row; false when absent. Text id, as get_simple.
 pub async fn delete_simple(
     conn: &mut PgConnection,
     tenant_id: Uuid,
     table: SimpleTable,
-    id: Uuid,
+    id: &str,
 ) -> Result<bool, ApiError> {
-    let sql = format!(
-        r#"DELETE FROM {} WHERE tenant_id = $1::uuid AND id = $2"#,
-        table.name()
-    );
+    let sql = delete_simple_sql(table);
     let r = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
         .bind(id)

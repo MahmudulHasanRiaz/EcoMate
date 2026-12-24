@@ -45,6 +45,7 @@ pub mod bridge {
     pub use super::handlers_send::post_message;
     pub use super::handlers_write::update_conversation;
 }
+pub(crate) use handlers::website_chat_entitled;
 pub use handlers::{EnqueueFn, InboxState, PublishFn};
 pub use service::{InboxService, ResumePage, SocketSend};
 

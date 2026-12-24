@@ -12,14 +12,44 @@ logins; seed/catalog data present; rollback Node images recorded
 `ecomate-saas-platform-api:b006c3e`, auth `ecomate-saas-auth-service:29b7628`).
 
 ## 1. Login / session (auth last service)
-- [ ] Tenant admin sign-in email+password → lands in admin, no loop.
-  Evidence: final URL + session cookie name/flags (HttpOnly/Secure/Lax,
-  host-only), get-session body (user id/email match).
-- [ ] Reload + navigate 3 admin pages → session persists, no 401 flash.
-- [ ] Email OTP sign-in (if enabled) → code arrives, verifies once,
-  replay of same code fails. Evidence: mail timestamp, second-attempt error.
+
+Proven 2026-12-25 (Asia/Dhaka, Boss's own browser, staging): tenant
+Google + reload, tenant email-code + reload, tenant password, console
+Google + reload. Console email-code + MFA reached overview and a
+deliberately wrong MFA code was rejected; reload after that specific
+console email-code+MFA leg bounced earlier the same night, so it is
+NOT ticked below. A separate Mac Chrome leg (tenant email-code reload
+→ sign-in, no session cookie reaching tenant host; console Google
+stayed on /login) remains an unresolved browser discrepancy — Boss's
+pass does not hide it. Console password login is not yet proven.
+These ticks do NOT tick PARITY-LOG (golden/isolation/money/p95 open).
+
+- [x] Tenant admin sign-in email+password → lands in admin, no loop.
+  PASS 2026-12-25, verified by Boss himself.
+  Evidence still owed: final URL + session cookie name/flags
+  (HttpOnly/Secure/Lax, host-only), get-session body (user id/email).
+- [x] Tenant admin Login with Google → lands in admin; reload several
+  times → session persists. PASS 2026-12-25 (Boss).
+- [x] Tenant email-code sign-in → code arrives, verifies, lands in
+  admin; reload → session persists. PASS 2026-12-25 (Boss).
+- [ ] Email-code replay: same code second attempt fails.
+  Evidence: mail timestamp, second-attempt error.
+- [ ] Navigate 3 admin pages after login → session persists, no 401 flash.
+  (Reload alone is proven above; 3-page navigation is not recorded.)
 - [ ] Sign-out → staff route returns 401; sign back in works.
-- [ ] Console (saas) operator login → console loads; wrong password rejected.
+- [x] Console (saas) Login with Google → console loads; reload →
+  session stays (saas `GET /api/auth/me` 200, platform role present).
+  PASS 2026-12-25 (Boss).
+- [x] Console email-code + authenticator MFA → overview loads;
+  deliberately wrong MFA code rejected ("Invalid code. Please try
+  again."). PASS 2026-12-25.
+- [ ] Console email-code+MFA → reload stays signed in on current build.
+  (Bounced to /login 2026-12-25 00:34 on rust-8023357; console Google
+  reload pass above does not prove this leg.)
+- [ ] Console password login → console loads. (Not yet proven.)
+- [ ] Wrong password rejected (console and tenant).
+- [ ] Mac Chrome discrepancy resolved: tenant email-code reload and
+  console Google reproduce Boss-browser pass, or root cause recorded.
 - [ ] Session from tenant A host not accepted as tenant B staff session.
 
 ## 2. Catalog

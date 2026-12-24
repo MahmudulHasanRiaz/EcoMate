@@ -13,7 +13,69 @@ use serde_json::{Map, Value, json};
 use super::dto::{AdminGatewaysQuery, ApiError, BankAccountBody, GatewaysQuery};
 use super::handlers::{HandlerResult, PaymentsState, read_opts, tenant_uuid};
 use super::repo_gateways;
+use crate::guard::can_use;
 use crate::tenant_middleware::TenantContext;
+use std::collections::HashSet;
+
+/// Held entitlement snapshot (feed-handler pattern).
+pub(crate) fn held_features(ctx: &Option<Extension<TenantContext>>) -> HashSet<String> {
+    ctx.as_ref()
+        .and_then(|Extension(c)| c.record.features.clone())
+        .unwrap_or_default()
+        .into_iter()
+        .collect()
+}
+
+/// Catalogue micro for a gateway row: known provider codes map to
+/// `gateway_<code>`, seeded `cash`/`cod` to `gateway_cod`, and
+/// bank/manual-type gateways to `gateway_manual`. Unknown custom
+/// codes have no catalogue key (None = not micro-gated).
+pub(crate) fn gateway_feature(code: &str, gateway_type: Option<&str>) -> Option<&'static str> {
+    match code.trim().to_ascii_lowercase().as_str() {
+        "bkash" => Some("gateway_bkash"),
+        "nagad" => Some("gateway_nagad"),
+        "rocket" => Some("gateway_rocket"),
+        "sslcommerz" => Some("gateway_sslcommerz"),
+        "surjopay" => Some("gateway_surjopay"),
+        "aamarpay" => Some("gateway_aamarpay"),
+        "piprapay" => Some("gateway_piprapay"),
+        "cash" | "cod" => Some("gateway_cod"),
+        "bank" | "manual" => Some("gateway_manual"),
+        _ if gateway_type == Some("manual") => Some("gateway_manual"),
+        _ => None,
+    }
+}
+
+fn gateway_entitled(ctx: &Option<Extension<TenantContext>>, row: &Value) -> bool {
+    match gateway_feature(
+        row.get("code").and_then(Value::as_str).unwrap_or_default(),
+        row.get("type").and_then(Value::as_str),
+    ) {
+        Some(f) => can_use(&held_features(ctx), f),
+        None => true,
+    }
+}
+
+/// Deny configuring/using a gateway whose micro is not held.
+/// Disabling an existing gateway stays allowed (downgrade path).
+fn assert_gateway(
+    ctx: &Option<Extension<TenantContext>>,
+    code: &str,
+    gateway_type: Option<&str>,
+) -> Result<(), ApiError> {
+    match gateway_feature(code, gateway_type) {
+        Some(f) if !can_use(&held_features(ctx), f) => Err(ApiError::forbidden(format!(
+            "Feature \"{f}\" is not included in your plan"
+        ))),
+        _ => Ok(()),
+    }
+}
+
+fn filter_entitled(ctx: &Option<Extension<TenantContext>>, rows: Vec<Value>) -> Vec<Value> {
+    rows.into_iter()
+        .filter(|r| gateway_entitled(ctx, r))
+        .collect()
+}
 
 const OPTION_TYPES: [&str; 3] = ["FULL_PAYMENT", "PARTIAL_PAYMENT", "CASH_ON_DELIVERY"];
 
@@ -75,7 +137,8 @@ pub(crate) async fn list_gateways(
         Box::pin(async move { repo_gateways::public_list(conn, tenant_id, is_pos).await })
     })
     .await?;
-    Ok(Json(json!(rows)))
+    // Node public list is entitlement-filtered (domain payments doc).
+    Ok(Json(json!(filter_entitled(&ctx, rows))))
 }
 
 /// POST /api/gateways
@@ -91,6 +154,7 @@ pub(crate) async fn create_gateway(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
+    assert_gateway(&ctx, &code, body.get("type").and_then(Value::as_str))?;
     let write = super::repo_gateway_write::GatewayWrite {
         code,
         phone_number: normalized_phone(&body),
@@ -114,6 +178,9 @@ pub(crate) async fn upsert_gateway(
 ) -> HandlerResult {
     let tenant_id = tenant_uuid(&ctx)?;
     let body = body_object(body)?;
+    if body.get("enabled").and_then(Value::as_bool) != Some(false) {
+        assert_gateway(&ctx, &code, body.get("type").and_then(Value::as_str))?;
+    }
     let write = super::repo_gateway_write::GatewayWrite {
         code,
         phone_number: normalized_phone(&body),
@@ -141,7 +208,7 @@ pub(crate) async fn list_admin(
         })
     })
     .await?;
-    Ok(Json(json!(rows)))
+    Ok(Json(json!(filter_entitled(&ctx, rows))))
 }
 
 /// GET /api/gateways/options
@@ -151,10 +218,15 @@ pub(crate) async fn list_options(
 ) -> HandlerResult {
     let tenant_id = tenant_uuid(&ctx)?;
     // Self-heal ensure writes, so read-write tx (Node ensure first).
-    let rows = with_tenant(&state.db, tenant_id, TxOptions::default(), |conn| {
+    let mut rows = with_tenant(&state.db, tenant_id, TxOptions::default(), |conn| {
         Box::pin(async move { repo_gateways::list_options(conn, tenant_id).await })
     })
     .await?;
+    for option in &mut rows {
+        if let Some(gateways) = option.get_mut("gateways").and_then(Value::as_array_mut) {
+            gateways.retain(|g| gateway_entitled(&ctx, g));
+        }
+    }
     Ok(Json(json!(rows)))
 }
 
@@ -189,7 +261,7 @@ pub(crate) async fn payment_form(
         Box::pin(async move { repo_gateways::payment_form(conn, tenant_id).await })
     })
     .await?;
-    Ok(Json(json!(rows)))
+    Ok(Json(json!(filter_entitled(&ctx, rows))))
 }
 
 /// GET /api/gateways/:code
@@ -205,7 +277,14 @@ pub(crate) async fn find_one(
     })
     .await?;
     match row {
-        Some(gateway) => Ok(Json(gateway)),
+        Some(gateway) => {
+            assert_gateway(
+                &ctx,
+                gateway.get("code").and_then(Value::as_str).unwrap_or(&code),
+                gateway.get("type").and_then(Value::as_str),
+            )?;
+            Ok(Json(gateway))
+        }
         None => Err(ApiError::not_found(format!("Gateway \"{code}\" not found"))),
     }
 }
@@ -270,6 +349,7 @@ pub(crate) async fn create_bank_account(
     Json(dto): Json<BankAccountBody>,
 ) -> HandlerResult {
     let tenant_id = tenant_uuid(&ctx)?;
+    assert_gateway(&ctx, "bank", None)?;
     validate_bank_body(&dto, true)?;
     let created = with_tenant(&state.db, tenant_id, TxOptions::default(), |conn| {
         Box::pin(async move {
@@ -288,6 +368,7 @@ pub(crate) async fn update_bank_account(
     Json(dto): Json<BankAccountBody>,
 ) -> HandlerResult {
     let tenant_id = tenant_uuid(&ctx)?;
+    assert_gateway(&ctx, "bank", None)?;
     validate_bank_body(&dto, false)?;
     let updated = with_tenant(&state.db, tenant_id, TxOptions::default(), |conn| {
         Box::pin(async move {
@@ -437,4 +518,25 @@ pub(crate) async fn delete_combo_override(
     Path((combo_id, type_)): Path<(String, String)>,
 ) -> HandlerResult {
     delete_override(state, ctx, "combo", combo_id, type_).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::gateway_feature;
+    #[test]
+    fn gateway_feature_mapping() {
+        assert_eq!(gateway_feature("nagad", None), Some("gateway_nagad"));
+        assert_eq!(
+            gateway_feature("SSLCommerz", None),
+            Some("gateway_sslcommerz")
+        );
+        assert_eq!(gateway_feature("cash", None), Some("gateway_cod"));
+        assert_eq!(gateway_feature("cod", None), Some("gateway_cod"));
+        assert_eq!(gateway_feature("bank", None), Some("gateway_manual"));
+        assert_eq!(
+            gateway_feature("custom-x", Some("manual")),
+            Some("gateway_manual")
+        );
+        assert_eq!(gateway_feature("custom-x", Some("api")), None);
+    }
 }

@@ -23,6 +23,7 @@ use axum::{
 use handlers as h;
 pub use handlers::PaymentsState;
 use handlers_gateways as g;
+pub(crate) use handlers_gateways::gateway_feature;
 use handlers_piprapay as pp;
 use handlers_provider as p;
 

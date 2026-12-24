@@ -436,6 +436,13 @@ pub async fn convert_lead(
     body: Option<Json<Value>>,
 ) -> Response {
     let body = body.map(|Json(v)| v).unwrap_or_else(|| json!({}));
+    let held_features: std::collections::HashSet<String> = ctx
+        .record
+        .features
+        .clone()
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
     run(
         state.clone(),
         &ctx,
@@ -537,6 +544,7 @@ pub async fn convert_lead(
                 actor,
                 String::new(),
                 String::new(),
+                held_features,
             )
             .await?;
             let order_id = order["id"]

@@ -258,6 +258,7 @@ fn parse_add_on(body: &Value, require_name: bool) -> Result<AddOnFields, ApiErro
         body["intervalDays"].as_i64(),
     )?;
     let features = string_array(body.get("features"), "features")?;
+    crate::plans::catalogue::validate_grant_features(&features, "Add-on features").map_err(bad)?;
     let limits = match body.get("limits") {
         None | Some(Value::Null) => json!({}),
         Some(v) if v.is_object() => v.clone(),
@@ -486,6 +487,8 @@ pub async fn update_add_on(
     }
     if let Some(v) = body.get("features") {
         let features = string_array(Some(v), "features")?;
+        crate::plans::catalogue::validate_grant_features(&features, "Add-on features")
+            .map_err(bad)?;
         push(
             &mut sets,
             &mut binds,
@@ -994,12 +997,7 @@ fn override_key_ok(key: &str) -> bool {
         return true;
     }
     match key.strip_prefix("feature:") {
-        Some(feature) => {
-            !feature.is_empty()
-                && feature
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-        }
+        Some(feature) => crate::plans::catalogue::FEATURE_KEYS.contains(&feature),
         None => false,
     }
 }
@@ -1360,6 +1358,21 @@ pub async fn create_purchase(
         Some(v) if v.is_object() => v.clone(),
         Some(_) => return Err(bad("effect must be an object")),
     };
+    if purchase_type == "FEATURE_UNLOCK" {
+        let features: Vec<String> = match effect.get("features") {
+            Some(Value::Array(items)) if !items.is_empty() => items
+                .iter()
+                .map(|f| {
+                    f.as_str()
+                        .map(str::to_string)
+                        .ok_or_else(|| bad("effect.features must be an array of strings"))
+                })
+                .collect::<Result<_, _>>()?,
+            _ => return Err(bad("effect.features must be a non-empty array of strings")),
+        };
+        crate::plans::catalogue::validate_grant_features(&features, "Feature unlock")
+            .map_err(bad)?;
+    }
     let subscription_id = match body["subscriptionId"].as_str() {
         Some(id) => {
             let sub = fetch_json_one(

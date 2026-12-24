@@ -231,7 +231,14 @@ pub async fn sync_effective_price(
     .execute(&mut *conn)
     .await
     .map_err(db_err_pub)?;
-    super::repo::product_by_id(conn, tenant_id, id).await
+    super::repo::product_by_id(conn, tenant_id, &id.to_string()).await
+}
+
+/// Slug-taken SQL. Exclude compares against text "Product".id
+/// (DDL), so $3 is text, never ::uuid.
+fn slug_taken_sql() -> &'static str {
+    "SELECT EXISTS(SELECT 1 FROM \"Product\" WHERE tenant_id=$1::uuid AND slug=$2 \
+     AND ($3::text IS NULL OR id<>$3))"
 }
 
 /// Slug taken by another product?
@@ -239,18 +246,15 @@ pub async fn slug_taken(
     conn: &mut PgConnection,
     tenant_id: Uuid,
     slug: &str,
-    exclude: Option<Uuid>,
+    exclude: Option<&str>,
 ) -> Result<bool, ApiError> {
-    sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM \"Product\" WHERE tenant_id=$1::uuid AND slug=$2 \
-         AND ($3::uuid IS NULL OR id<>$3))",
-    )
-    .bind(tenant_id)
-    .bind(slug)
-    .bind(exclude)
-    .fetch_one(&mut *conn)
-    .await
-    .map_err(db_err_pub)
+    sqlx::query_scalar(slug_taken_sql())
+        .bind(tenant_id)
+        .bind(slug)
+        .bind(exclude)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(db_err_pub)
 }
 
 /// Delete many products; returns deleted count (bulk/delete legs
@@ -585,4 +589,16 @@ pub async fn combo_with_items(
     .fetch_optional(&mut *conn)
     .await
     .map_err(db_err_pub)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::slug_taken_sql;
+
+    #[test]
+    fn slug_taken_exclude_binds_text_not_uuid() {
+        let sql = slug_taken_sql();
+        assert!(sql.contains("($3::text IS NULL OR id<>$3)"), "{sql}");
+        assert!(!sql.contains("$3::uuid"), "{sql}");
+    }
 }

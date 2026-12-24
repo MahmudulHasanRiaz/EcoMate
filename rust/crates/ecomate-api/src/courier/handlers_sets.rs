@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::dto::{ApiError, CredentialSetDto, HandlerResult};
 use super::handlers::{CourierState, not_yet, ro, rw, tenant};
-use super::handlers_accounts::account_meta;
+use super::handlers_accounts::{account_meta, multiple_denied, multiple_entitled};
 use super::repo;
 use crate::tenant_middleware::TenantContext;
 
@@ -94,6 +94,7 @@ pub async fn create_credential_set(
         field_enc(&dto.webhook_secret)?,
     );
     let t = tenant(&ctx)?;
+    let entitled = multiple_entitled(&ctx);
     let row = with_tenant(&s.db, t, rw(), |conn| {
         Box::pin(async move {
             let count: (i64,) = sqlx::query_as(
@@ -104,6 +105,9 @@ pub async fn create_credential_set(
             .fetch_one(&mut *conn)
             .await
             .map_err(repo::db_err)?;
+            if count.0 >= 1 && !entitled {
+                return Err(multiple_denied());
+            }
             let is_default = count.0 == 0 || dto.is_default == Some(true);
             if is_default && count.0 > 0 {
                 sqlx::query(
@@ -343,6 +347,20 @@ pub async fn make_default_credential_set(
             let uid = id
                 .parse::<uuid::Uuid>()
                 .map_err(|_| ApiError::not_found("Credential set not found"))?;
+            if !multiple_entitled(&ctx) {
+                let count: (i64,) = sqlx::query_as(
+                    r#"SELECT count(*) FROM "CourierCredentialSet"
+                       WHERE tenant_id=$1::uuid AND courier=$2"#,
+                )
+                .bind(t)
+                .bind(&courier)
+                .fetch_one(&mut *conn)
+                .await
+                .map_err(repo::db_err)?;
+                if count.0 > 1 {
+                    return Err(multiple_denied());
+                }
+            }
             sqlx::query(
                 r#"UPDATE "CourierCredentialSet" SET "isDefault"=false,
                      "updatedAt"=now()

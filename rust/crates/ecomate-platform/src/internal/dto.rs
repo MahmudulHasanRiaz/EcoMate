@@ -44,7 +44,11 @@ pub fn effective_features(
             }
         }
     }
-    out
+    // Orphan child (granted without its prerequisite in the
+    // union) is pruned: guard canUse would deny it, so it must
+    // not reach the tenant snapshot/dashboard either. It
+    // reappears once the prerequisite is granted.
+    crate::plans::catalogue::prune_orphans(out)
 }
 
 /// Host classification for resolve-host (simplified Node
@@ -103,6 +107,38 @@ mod tests {
         assert_eq!(f, v(&["a", "b", "c", "d"]));
         let f = effective_features(&[], &[], &[], false, true);
         assert!(f.contains(&"admin_unified_inbox".to_string()));
+    }
+
+    #[test]
+    fn orphan_child_pruned_until_parent_granted() {
+        // Add-on grants admin_coupons, plan lacks prerequisites.
+        let f = effective_features(
+            &v(&["admin_orders"]),
+            &v(&["admin_coupons"]),
+            &[],
+            false,
+            false,
+        );
+        assert_eq!(f, v(&["admin_orders"]));
+        let f = effective_features(
+            &v(&["admin_products", "admin_orders"]),
+            &v(&["admin_coupons"]),
+            &v(&["store_migration"]),
+            false,
+            false,
+        );
+        assert_eq!(
+            f,
+            v(&[
+                "admin_products",
+                "admin_orders",
+                "admin_coupons",
+                "store_migration"
+            ])
+        );
+        // Plan '*' satisfies prerequisites: child survives.
+        let f = effective_features(&v(&["*"]), &v(&["admin_coupons"]), &[], false, false);
+        assert_eq!(f, v(&["*", "admin_coupons"]));
     }
 
     #[test]

@@ -215,6 +215,9 @@ pub struct VerificationRow {
     /// expiresAt
     #[sqlx(rename = "expiresAt")]
     pub expires_at: OffsetDateTime,
+    /// createdAt
+    #[sqlx(rename = "createdAt")]
+    pub created_at: OffsetDateTime,
 }
 
 /// Latest verification row for an identifier.
@@ -223,7 +226,7 @@ pub async fn verification_by_identifier(
     identifier: &str,
 ) -> sqlx::Result<Option<VerificationRow>> {
     sqlx::query_as(
-        "SELECT id, identifier, value, \"expiresAt\"::timestamptz AS \"expiresAt\" FROM verification \
+        "SELECT id, identifier, value, \"expiresAt\"::timestamptz AS \"expiresAt\", \"createdAt\"::timestamptz AS \"createdAt\" FROM verification \
          WHERE identifier = $1 ORDER BY \"createdAt\" DESC LIMIT 1",
     )
     .bind(identifier)

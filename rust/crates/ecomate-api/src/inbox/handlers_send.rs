@@ -16,7 +16,8 @@ use serde_json::json;
 
 use super::dto::{InboxActor, PostMessageDto};
 use super::handlers::{
-    ApiErr, InboxState, enrich_messages, err_response, realtime_message, tenant_uuid,
+    ApiErr, InboxState, enrich_messages, entitled_channel_values, err_response, realtime_message,
+    tenant_uuid,
 };
 
 fn validation(errors: Vec<String>, path: &str) -> Response {
@@ -89,6 +90,8 @@ pub async fn post_message(
         None,
     );
     let id_in = id.clone();
+    let entitled = entitled_channel_values(&ctx);
+    let outbound = direction == Direction::Outbound;
     let result = with_tenant(&state.db, tid, TxOptions::default(), |conn| {
         Box::pin(async move {
             let id = &id_in;
@@ -96,6 +99,11 @@ pub async fn post_message(
                 return Err(ApiErr(HttpError::not_found("Conversation not found")));
             };
             let channel = Channel::parse(&guard.1).map_err(|_| ApiErr(HttpError::internal()))?;
+            if outbound && !entitled.iter().any(|c| c == channel.as_str()) {
+                return Err(ApiErr(HttpError::forbidden(
+                    "Feature is not included in your plan",
+                )));
+            }
             // Idempotent resend by clientMessageId (Node heal path:
             // QUEUED outbound re-enqueues after commit).
             if let Some(cmid) = &client_message_id

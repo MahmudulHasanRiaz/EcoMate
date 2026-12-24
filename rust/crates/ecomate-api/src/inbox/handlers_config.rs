@@ -14,7 +14,7 @@ use ecomate_domain::inbox::{Channel, clean_keywords, validate_auto_reply};
 use serde_json::{Value, json};
 
 use super::dto::{AddTagDto, AutoReplyDto, InboxActor, SavedReplyDto};
-use super::handlers::{ApiErr, InboxState, err_response, tenant_uuid};
+use super::handlers::{ApiErr, InboxState, assert_channel, err_response, tenant_uuid};
 use super::repo;
 use super::repo_config;
 use super::repo_list;
@@ -363,6 +363,11 @@ pub async fn create_auto_reply_rule(
         .as_ref()
         .and_then(|c| c.as_deref())
         .map(str::to_string);
+    if let Some(c) = channel.as_deref().and_then(|c| Channel::parse(c).ok())
+        && let Err(e) = assert_channel(&ctx, c)
+    {
+        return err_response(&e, path);
+    }
     let name = name.to_string();
     let reply = reply.to_string();
     let tid = match tenant_uuid(&ctx) {

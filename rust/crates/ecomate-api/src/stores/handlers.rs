@@ -204,6 +204,27 @@ pub async fn create(
     if !STORE_KINDS.contains(&dto.kind.as_str()) {
         return Err(ApiError::bad(StoresError::InvalidKind.to_string()));
     }
+    // Per-kind micro gate (admin_custom_stores and siblings were
+    // only route-gated on OAuth authorize, not on create).
+    let kind_feature = match dto.kind.as_str() {
+        "CUSTOM" => Some("admin_custom_stores"),
+        "WOOCOMMERCE" => Some("admin_woocommerce_stores"),
+        "SHOPIFY" => Some("admin_shopify_stores"),
+        _ => None,
+    };
+    if let Some(f) = kind_feature {
+        let held: std::collections::HashSet<String> = ctx
+            .as_ref()
+            .and_then(|Extension(c)| c.record.features.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        if !crate::guard::can_use(&held, f) {
+            return Err(ApiError::forbidden(format!(
+                "Feature \"{f}\" is not included in your plan"
+            )));
+        }
+    }
     if dto.name.trim().is_empty() || dto.name.chars().count() > 255 {
         return Err(ApiError::bad(
             "name must be shorter than or equal to 255 characters",

@@ -135,3 +135,94 @@ pub fn router(state: CatalogState) -> Router {
         )
         .with_state(state)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use axum::body::Body;
+    use axum::extract::Extension;
+    use axum::http::{Request, StatusCode};
+    use ecomate_db::{DbKind, DbPool, PoolConfig};
+    use tower::ServiceExt;
+
+    use super::{CatalogState, router};
+    use crate::tenant_middleware::TenantContext;
+
+    /// Regression: `GET /api/products/check-slug/:slug` (Node
+    /// ProductsController.checkSlug, registered before `:id`) must
+    /// dispatch to check_slug, never to get_product. The parity
+    /// corpus once called the query form `/check-slug?slug=...`,
+    /// which is a 3-segment path matching `/api/products/{id}` with
+    /// id="check-slug" in Node and Rust alike (404 Product) — that
+    /// was the apparent shadowing; the route table was correct.
+    /// Proof here: with a tenant context and an unreachable pool,
+    /// check_slug reaches the DB layer (500). The query form is an
+    /// {id} lookup: "Product".id is text (DDL), so get_product no
+    /// longer UUID-parses it away — it reaches the DB layer too
+    /// (500 here; a live DB misses and 404s, as in Node).
+    #[tokio::test]
+    async fn check_slug_not_shadowed_by_product_id_route() {
+        let pool = DbPool::connect_lazy(PoolConfig {
+            kind: DbKind::Tenant,
+            url: "postgres://u:p@127.0.0.1:1/ecomate".to_string(),
+            max_connections: 1,
+            prewarm: 0,
+            idle_timeout: Duration::from_millis(1_000),
+            acquire_timeout: Duration::from_millis(200),
+            statement_timeout: Duration::from_millis(30_000),
+            lock_timeout: Duration::from_millis(5_000),
+            idle_in_transaction_timeout: Duration::from_millis(60_000),
+        })
+        .expect("lazy pool");
+        let tenant_id = "11111111-1111-4111-8111-111111111111";
+        let app = router(CatalogState { db: Arc::new(pool) }).layer(Extension(TenantContext {
+            tenant_id: tenant_id.to_string(),
+            slug: "shop".to_string(),
+            status: "active".to_string(),
+            base_domain: None,
+            canonical_host: None,
+            is_alias: false,
+            is_system: false,
+            record: Arc::new(ecomate_domain::tenancy::TenantRecord {
+                id: tenant_id.to_string(),
+                slug: "shop".to_string(),
+                status: "active".to_string(),
+                ..Default::default()
+            }),
+        }));
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/products/check-slug/shoe")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(
+            res.status(),
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "check-slug/:slug must reach check_slug (DB layer), not get_product 404"
+        );
+
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/products/check-slug?slug=shoe")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(
+            res.status(),
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "query form matches {{id}} in Node too (text id lookup, DB miss = 404 live); \
+             corpus must use the param form"
+        );
+    }
+}

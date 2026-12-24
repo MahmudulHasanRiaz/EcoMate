@@ -97,11 +97,10 @@ pub async fn get_product(
     Path(id): Path<String>,
 ) -> HandlerResult {
     let tenant_id = tenant_uuid_pub(&ctx)?;
-    let id = id
-        .parse::<Uuid>()
-        .map_err(|_| ApiError::not_found("Product"))?;
+    // "Product".id is text (DDL): pass the path id through as text,
+    // unknown ids 404 from the empty lookup like Node findOne.
     let product = with_tenant(&state.db, tenant_id, read_opts_pub(), |conn| {
-        Box::pin(async move { repo::product_by_id(conn, tenant_id, id).await })
+        Box::pin(async move { repo::product_by_id(conn, tenant_id, &id).await })
     })
     .await?
     .ok_or_else(|| ApiError::not_found("Product"))?;
@@ -158,9 +157,13 @@ pub async fn check_sku(
     Query(q): Query<CheckSkuQuery>,
 ) -> HandlerResult {
     let tenant_id = tenant_uuid_pub(&ctx)?;
-    let exclude = q.exclude_id.as_deref().and_then(|s| s.parse::<Uuid>().ok());
+    // excludeId is a text product id (DDL), never parsed as uuid:
+    // a parse failure must not silently drop the exclusion.
+    let exclude = q.exclude_id.clone();
     let available = with_tenant(&state.db, tenant_id, read_opts_pub(), |conn| {
-        Box::pin(async move { repo::sku_available(conn, tenant_id, &sku, exclude).await })
+        Box::pin(
+            async move { repo::sku_available(conn, tenant_id, &sku, exclude.as_deref()).await },
+        )
     })
     .await?;
     Ok(Json(json!({ "available": available })))
@@ -204,11 +207,8 @@ pub async fn delete_product(
     Path(id): Path<String>,
 ) -> HandlerResult {
     let tenant_id = tenant_uuid_pub(&ctx)?;
-    let id = id
-        .parse::<Uuid>()
-        .map_err(|_| ApiError::not_found("Product"))?;
     let deleted = with_tenant(&state.db, tenant_id, TxOptions::default(), |conn| {
-        Box::pin(async move { repo::delete_product(conn, tenant_id, id).await })
+        Box::pin(async move { repo::delete_product(conn, tenant_id, &id).await })
     })
     .await?;
     if !deleted {
@@ -238,11 +238,10 @@ async fn get_simple(
     id: &str,
 ) -> HandlerResult {
     let tenant_id = tenant_uuid_pub(ctx)?;
-    let id = id
-        .parse::<Uuid>()
-        .map_err(|_| ApiError::not_found(table.entity()))?;
+    // Simple-table ids are text (DDL); unknown id 404s on empty row.
+    let id = id.to_string();
     let row = with_tenant(&state.db, tenant_id, read_opts_pub(), |conn| {
-        Box::pin(async move { repo::get_simple(conn, tenant_id, table, id).await })
+        Box::pin(async move { repo::get_simple(conn, tenant_id, table, &id).await })
     })
     .await?
     .ok_or_else(|| ApiError::not_found(table.entity()))?;
@@ -256,11 +255,9 @@ async fn delete_simple(
     id: &str,
 ) -> HandlerResult {
     let tenant_id = tenant_uuid_pub(ctx)?;
-    let id = id
-        .parse::<Uuid>()
-        .map_err(|_| ApiError::not_found(table.entity()))?;
+    let id = id.to_string();
     let deleted = with_tenant(&state.db, tenant_id, TxOptions::default(), |conn| {
-        Box::pin(async move { repo::delete_simple(conn, tenant_id, table, id).await })
+        Box::pin(async move { repo::delete_simple(conn, tenant_id, table, &id).await })
     })
     .await?;
     if !deleted {

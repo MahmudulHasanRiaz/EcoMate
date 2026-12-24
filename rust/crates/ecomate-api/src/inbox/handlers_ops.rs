@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 
 use super::dto::{InboxActor, ListConversationsQuery};
 use super::handlers::{
-    ApiErr, InboxState, conversation_view, enrich_messages, err_response, realtime_message,
-    tenant_uuid,
+    ApiErr, InboxState, assert_channel, conversation_view, enrich_messages,
+    entitled_channel_values, err_response, realtime_message, tenant_uuid,
 };
 use super::repo;
 use super::repo_list;
@@ -34,7 +34,10 @@ pub async fn list_conversations(
     let user_id = actor.and_then(|Extension(a)| a.user_id);
     let limit = q.limit();
 
-    let mut plan = ListPlan::default();
+    let mut plan = ListPlan {
+        channels_in: Some(entitled_channel_values(&ctx)),
+        ..ListPlan::default()
+    };
     if let Some(raw) = q.channel.as_deref().filter(|s| !s.is_empty()) {
         match Channel::parse(raw) {
             Ok(c) => plan.channel = Some(c.as_str().to_string()),
@@ -340,6 +343,13 @@ pub async fn get_conversation(
         Ok(v) => v,
         Err(ApiErr(e)) => return err_response(&e, path),
     };
+    if let Some(channel) = conversation["channel"]
+        .as_str()
+        .and_then(|c| Channel::parse(c).ok())
+        && let Err(e) = assert_channel(&ctx, channel)
+    {
+        return err_response(&e, path);
+    }
     let stats_input: Vec<(Direction, i64)> = messages
         .iter()
         .filter_map(|m| {
@@ -396,12 +406,17 @@ pub async fn list_messages(
         access_mode: AccessMode::ReadOnly,
         ..TxOptions::default()
     };
+    let entitled = entitled_channel_values(&ctx);
     let result = with_tenant(&state.db, tid, opts, |conn| {
         Box::pin(async move {
             let Some(guard) = repo::conversation_guard(conn, &tenant_id, &id).await? else {
                 return Err(ApiErr(HttpError::not_found("Conversation not found")));
             };
-            let _ = guard;
+            if !entitled.iter().any(|c| c == &guard.1) {
+                return Err(ApiErr(HttpError::forbidden(
+                    "Feature is not included in your plan",
+                )));
+            }
             let conversation = repo::conversation_by_id(conn, &tenant_id, &id).await?;
             let customer = conversation
                 .as_ref()

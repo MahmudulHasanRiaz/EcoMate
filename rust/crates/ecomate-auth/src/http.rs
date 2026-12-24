@@ -345,7 +345,12 @@ async fn email_otp_send(
         body.kind.as_deref().unwrap_or("sign-in"),
     )
     .await?;
-    Ok(Json(json!({ "success": true })).into_response())
+    Ok(Json(json!({
+        "success": true,
+        "delivery": "accepted",
+        "resendAfterSeconds": otp::OTP_RESEND_DEDUPE_SECS,
+    }))
+    .into_response())
 }
 
 #[derive(Deserialize)]
@@ -369,6 +374,21 @@ async fn email_otp_sign_in(
         &cookie_header(&headers),
     )
     .await?;
+    // Tenant reload diagnosis: cookie is host-only (per-origin
+    // design), so sign-in Host vs Origin host decides where the
+    // session cookie lands. Log hosts + cookie count only.
+    tracing::info!(
+        host = headers
+            .get(axum::http::header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or(""),
+        origin = headers
+            .get(axum::http::header::ORIGIN)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or(""),
+        cookies = o.cookies.len(),
+        "auth.email_otp.sign_in_ok"
+    );
     Ok(outcome(o))
 }
 

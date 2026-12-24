@@ -11,6 +11,8 @@ use super::repo::{CONV_FROM, RepoResult, TS, conversation_json, db_err, message_
 pub struct ListPlan {
     /// Channel filter.
     pub channel: Option<String>,
+    /// Entitled channels only (micro gate); None = unconstrained.
+    pub channels_in: Option<Vec<String>>,
     /// Entity filter (via connection).
     pub entity_id: Option<String>,
     /// Connection filter.
@@ -105,6 +107,7 @@ pub async fn list_conversations(
                   OR c."externalThreadId" LIKE $16 ESCAPE '\'
                   OR conn."displayName" ILIKE $16 ESCAPE '\'
                   OR ent.name ILIKE $16 ESCAPE '\')
+             AND ($21::text[] IS NULL OR c.channel = ANY($21))
              {cursor}
            ORDER BY {order} LIMIT $20"#,
         conv = conversation_json(),
@@ -135,6 +138,7 @@ pub async fn list_conversations(
         .bind(plan.cursor_id.as_deref())
         .bind(plan.cursor_unread)
         .bind(limit + 1)
+        .bind(plan.channels_in.as_deref())
         .fetch_all(&mut *conn)
         .await
         .map_err(db_err)?;
@@ -157,6 +161,7 @@ async fn count_conversations(
     // of an unbounded-cursor recount.
     let mut recount = ListPlan {
         channel: plan.channel.clone(),
+        channels_in: plan.channels_in.clone(),
         entity_id: plan.entity_id.clone(),
         connection_id: plan.connection_id.clone(),
         status: plan.status.clone(),

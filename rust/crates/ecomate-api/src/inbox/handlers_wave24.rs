@@ -22,7 +22,9 @@ use uuid::Uuid;
 
 use super::chat_upload::{file_and_fields, store_chat_media};
 use super::dto::InboxActor;
-use super::handlers::{ApiErr, InboxState, channel_state, err_response, tenant_uuid};
+use super::handlers::{
+    ApiErr, InboxState, assert_channel, channel_state, err_response, tenant_uuid,
+};
 use super::repo;
 use super::repo_write;
 use crate::tenant_middleware::TenantContext;
@@ -326,6 +328,9 @@ pub async fn whatsapp_embedded_signup(
     Json(body): Json<Value>,
 ) -> Response {
     let path = "/api/inbox/channels/whatsapp/embedded-signup";
+    if let Err(e) = assert_channel(&ctx, Channel::WhatsApp) {
+        return err_response(&e, path);
+    }
     let mut errors = Vec::new();
     let check = |errors: &mut Vec<String>, field: &str, max: usize, required: bool| match body
         [field]

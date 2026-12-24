@@ -52,6 +52,42 @@ fn can_use_with_ancestors(held: &HashSet<String>, feature: &str, path: &mut Vec<
     ok
 }
 
+/// Node `TenantEntitlementsService.getActiveFeatures`: only usable
+/// features are reported, so a dependency-orphan child (parent
+/// missing) never shows as active while `can_use` denies it — the
+/// dashboard hides it instead of rendering a locked option. `*`
+/// is kept raw (Node `canUse('*')` is true, and `*` satisfies every
+/// prerequisite except explicit-only `store_migration`, which is
+/// listed only when explicitly held). The system tenant's inbox
+/// grant is unioned in as the Node backstop for a registry payload
+/// that omits a channel key. No record features + non-system = []
+/// (fail closed, as the guard treats it; Node's non-production
+/// dev-wildcard `['*']` is not reproduced here).
+pub fn active_features(features: Option<&[String]>, is_system: bool) -> Vec<String> {
+    let Some(features) = features else {
+        return if is_system {
+            ecomate_domain::tenancy::SYSTEM_TENANT_INBOX_FEATURES
+                .iter()
+                .map(|f| f.to_string())
+                .collect()
+        } else {
+            Vec::new()
+        };
+    };
+    let mut active: Vec<String> = features.to_vec();
+    if is_system {
+        // Node dedupes the whole union via Set, order-preserving.
+        let mut seen: HashSet<String> = HashSet::new();
+        active.retain(|f| seen.insert(f.clone()));
+        for f in ecomate_domain::tenancy::SYSTEM_TENANT_INBOX_FEATURES {
+            if seen.insert(f.to_string()) {
+                active.push(f.to_string());
+            }
+        }
+    }
+    validate_dependencies(&active)
+}
+
 /// Node `validateDependencies`: iteratively drop features whose
 /// prerequisites are unmet (`*` passes through untouched).
 pub fn validate_dependencies(features: &[String]) -> Vec<String> {

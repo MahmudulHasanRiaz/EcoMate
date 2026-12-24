@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::dto::{ApiError, HandlerResult};
-use super::handlers::{MarketingState, ro, rw, tenant, uuid};
+use super::handlers::{MarketingState, assert_provider, provider_entitled, ro, rw, tenant, uuid};
 use super::repo;
 use crate::inbox::InboxActor;
 use crate::tenant_middleware::TenantContext;
@@ -91,8 +91,18 @@ fn unauthorized() -> ApiError {
 }
 
 /// GET oauth/providers — booleans only, fail closed unconfigured.
-pub async fn providers() -> HandlerResult {
-    Ok(Json(mkt::availability(&fetch_apps().await)))
+/// Unentitled providers report unavailable (hidden, Boss rule).
+pub async fn providers(ctx: Ctx) -> HandlerResult {
+    let mut out = mkt::availability(&fetch_apps().await);
+    if let Some(rows) = out.as_array_mut() {
+        for row in rows.iter_mut() {
+            let provider = row["provider"].as_str().unwrap_or_default().to_string();
+            if !provider_entitled(&ctx, &provider) {
+                row["configured"] = json!(false);
+            }
+        }
+    }
+    Ok(Json(out))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -120,6 +130,7 @@ async fn authorize_url(
     return_to: Option<String>,
 ) -> HandlerResult {
     let provider = require_provider(provider_param)?;
+    assert_provider(ctx, provider)?;
     let t = tenant(ctx).map_err(|_| unauthorized())?;
     let user_id = actor
         .as_ref()
@@ -623,7 +634,9 @@ pub async fn available(
     Path(id): Path<String>,
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
-    Ok(Json(available_accounts(&s, t, uuid(&id)?).await?))
+    let out = available_accounts(&s, t, uuid(&id)?).await?;
+    assert_provider(&ctx, out["provider"].as_str().unwrap_or_default())?;
+    Ok(Json(out))
 }
 /// GET connections/oauth/pending/{id}
 pub async fn pending(
@@ -676,6 +689,7 @@ fn validate_ids(ids: &[String]) -> Result<(), ApiError> {
 #[allow(clippy::type_complexity)]
 async fn select_accounts(
     s: &MarketingState,
+    ctx: &Ctx,
     t: Uuid,
     connection_id: Uuid,
     ids: &[String],
@@ -683,6 +697,7 @@ async fn select_accounts(
 ) -> Result<Value, ApiError> {
     validate_ids(ids)?;
     let (conn, apps) = load_connection(s, t, connection_id).await?;
+    assert_provider(ctx, conn.provider)?;
     let accounts = MarketingHttp::new()
         .list_ad_accounts(conn.provider, &apps, &conn.access_token, &[])
         .await
@@ -809,7 +824,7 @@ pub async fn select(
     let t = tenant(&ctx)?;
     let actor_id = actor.and_then(|Extension(a)| a.user_id);
     Ok(Json(
-        select_accounts(&s, t, uuid(&id)?, &dto.provider_account_ids, actor_id).await?,
+        select_accounts(&s, &ctx, t, uuid(&id)?, &dto.provider_account_ids, actor_id).await?,
     ))
 }
 /// POST connections/oauth/complete
@@ -821,7 +836,7 @@ pub async fn complete(
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
     let actor_id = actor.and_then(|Extension(a)| a.user_id);
-    let result = select_accounts(&s, t, dto.pending_id, &dto.account_ids, actor_id).await?;
+    let result = select_accounts(&s, &ctx, t, dto.pending_id, &dto.account_ids, actor_id).await?;
     let connected = result["connected"].as_array().map(Vec::len).unwrap_or(0);
     let skipped = result["skipped"].as_array().cloned().unwrap_or_default();
     if connected == 0 && !skipped.is_empty() {
@@ -863,6 +878,7 @@ pub async fn discover(
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
     let (conn, apps) = load_connection(&s, t, dto.connection_id).await?;
+    assert_provider(&ctx, conn.provider)?;
     let accounts = MarketingHttp::new()
         .list_ad_accounts(conn.provider, &apps, &conn.access_token, &[])
         .await
@@ -955,6 +971,7 @@ pub async fn create_connection(
     Json(dto): Json<CreateConnectionBody>,
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
+    assert_provider(&ctx, &dto.provider)?;
     if dto.provider.is_empty() || dto.provider.chars().count() > 64 || dto.access_token.is_empty() {
         return Err(ApiError::bad("Validation failed"));
     }
@@ -1107,6 +1124,7 @@ pub async fn refresh_connection(
         return Ok(Json(Value::Null));
     }
     let slug = slug.unwrap_or_default();
+    assert_provider(&ctx, &slug)?;
     let cipher = s
         .cipher
         .as_ref()

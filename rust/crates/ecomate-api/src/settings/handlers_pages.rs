@@ -1,7 +1,8 @@
 //! Landing/CMS/feed SQL legs (wave 13).
 use super::dto::*;
-use super::handlers::{SettingsState, ro, rw, tenant};
+use super::handlers::{SettingsState, held, ro, rw, tenant};
 use super::repo;
+use crate::guard::can_use;
 use crate::tenant_middleware::TenantContext;
 use axum::Json;
 use axum::extract::{Extension, Path, Query, State};
@@ -137,11 +138,34 @@ pub async fn landing_get(
 ) -> HandlerResult {
     Ok(Json(landing_one(&s, tenant(&ctx)?, &id, false).await?))
 }
+fn custom_code_entitled(ctx: &Option<Extension<TenantContext>>) -> bool {
+    can_use(&held(ctx), "admin_landing_custom_code")
+}
+
+/// Writing non-empty custom code needs the micro; clearing it
+/// (empty/absent) always stays allowed.
+fn assert_custom_code_write(
+    ctx: &Option<Extension<TenantContext>>,
+    d: &LandingPageDto,
+) -> Result<(), ApiError> {
+    let writes_code = [&d.custom_html, &d.custom_css, &d.custom_js]
+        .into_iter()
+        .flatten()
+        .any(|v| !v.trim().is_empty());
+    if writes_code && !custom_code_entitled(ctx) {
+        return Err(ApiError::forbidden(
+            "Feature \"admin_landing_custom_code\" is not included in your plan",
+        ));
+    }
+    Ok(())
+}
+
 async fn landing_by_slug(
     s: &SettingsState,
     t: Uuid,
     slug: &str,
     published_only: bool,
+    entitled: bool,
 ) -> Result<Value, ApiError> {
     let slug = slug.to_string();
     let row: Option<(Value,)> = with_tenant(&s.db, t, ro(), |conn| {
@@ -163,9 +187,17 @@ async fn landing_by_slug(
         })
     })
     .await?;
-    // Custom-code serving entitlement is guard/feature lane seam.
-    row.map(|r| r.0)
-        .ok_or_else(|| ApiError::not_found("Landing page not found"))
+    // Custom-code serving gate: stored code is stripped from
+    // preview/published output when the micro is not held.
+    let mut page = row
+        .map(|r| r.0)
+        .ok_or_else(|| ApiError::not_found("Landing page not found"))?;
+    if !entitled {
+        for key in ["customHtml", "customCss", "customJs"] {
+            page[key] = Value::Null;
+        }
+    }
+    Ok(page)
 }
 pub async fn landing_preview(
     State(s): State<SettingsState>,
@@ -173,7 +205,7 @@ pub async fn landing_preview(
     Path(slug): Path<String>,
 ) -> HandlerResult {
     Ok(Json(
-        landing_by_slug(&s, tenant(&ctx)?, &slug, false).await?,
+        landing_by_slug(&s, tenant(&ctx)?, &slug, false, custom_code_entitled(&ctx)).await?,
     ))
 }
 pub async fn landing_published(
@@ -181,7 +213,9 @@ pub async fn landing_published(
     ctx: Option<Extension<TenantContext>>,
     Path(slug): Path<String>,
 ) -> HandlerResult {
-    Ok(Json(landing_by_slug(&s, tenant(&ctx)?, &slug, true).await?))
+    Ok(Json(
+        landing_by_slug(&s, tenant(&ctx)?, &slug, true, custom_code_entitled(&ctx)).await?,
+    ))
 }
 pub async fn landing_create(
     State(s): State<SettingsState>,
@@ -189,6 +223,7 @@ pub async fn landing_create(
     Json(d): Json<LandingPageDto>,
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
+    assert_custom_code_write(&ctx, &d)?;
     validate_landing_create(d.title.as_deref(), d.slug.as_deref())
         .map_err(|e| ApiError::bad(e.to_string()))?;
     let row: (Value,) = with_tenant(&s.db, t, rw(), |conn| Box::pin(async move {
@@ -223,6 +258,7 @@ pub async fn landing_update(
     Json(d): Json<LandingPageDto>,
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
+    assert_custom_code_write(&ctx, &d)?;
     if let Some(title) = &d.title
         && title.trim().is_empty()
     {

@@ -51,6 +51,16 @@ pub(super) fn now_ms() -> i64 {
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
 }
+pub(super) fn feature_entitled(ctx: &Ctx, feature: &str) -> bool {
+    let held: std::collections::HashSet<String> = ctx
+        .as_ref()
+        .and_then(|Extension(c)| c.record.features.clone())
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    crate::guard::can_use(&held, feature)
+}
+
 fn tenant(ctx: &Ctx) -> Result<Uuid, ApiError> {
     ctx.as_ref()
         .and_then(|Extension(c)| c.tenant_id.parse::<Uuid>().ok())
@@ -117,6 +127,11 @@ pub(super) async fn verify(
     })
     .await?;
     if kind == "NATIVE" || status == "DISCONNECTED" {
+        return Err(unauthorized());
+    }
+    // Custom bridge store use needs admin_custom_stores (401
+    // pattern: bridge failures never leak plan state).
+    if kind == "CUSTOM" && !feature_entitled(ctx, "admin_custom_stores") {
         return Err(unauthorized());
     }
     let secret = blob

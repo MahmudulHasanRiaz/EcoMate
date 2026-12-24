@@ -92,6 +92,7 @@ pub async fn create_order(
     actor: OrderActor,
     client_ip: String,
     user_agent: String,
+    held_features: std::collections::HashSet<String>,
 ) -> Result<Value, HttpError> {
     let tid_s = tid.to_string();
     if dto.items.is_empty() || dto.items.len() > 100 {
@@ -203,6 +204,30 @@ pub async fn create_order(
                     &gateways,
                 ) {
                     return Err(ApiErr(bad(e)));
+                }
+                // Entitlement leg (Node canUseFeature, previously
+                // missing): a gateway whose micro is not held is
+                // unavailable at guest/customer checkout, exactly
+                // like a disabled gateway. COD with no explicit
+                // gateway code still needs gateway_cod.
+                let feature = match dto_c.gateway_code.as_deref() {
+                    Some(code) if !code.trim().is_empty() => {
+                        crate::payments::gateway_feature(code, None)
+                    }
+                    _ if dto_c
+                        .payment_option_type
+                        .as_deref()
+                        .unwrap_or("CASH_ON_DELIVERY")
+                        == "CASH_ON_DELIVERY" =>
+                    {
+                        Some("gateway_cod")
+                    }
+                    _ => None,
+                };
+                if let Some(f) = feature
+                    && !crate::guard::can_use(&held_features, f)
+                {
+                    return Err(ApiErr(bad("Selected payment gateway is not available")));
                 }
                 Ok(())
             })

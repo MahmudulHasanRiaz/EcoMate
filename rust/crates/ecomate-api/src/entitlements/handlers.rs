@@ -53,11 +53,16 @@ fn access_state_str(record: &TenantRecord, is_system: bool) -> &'static str {
         AccessState::Suspended => "suspended",
     }
 }
-fn features(record: &TenantRecord) -> Value {
-    match &record.features {
-        Some(f) => json!(f),
-        None => json!([]),
-    }
+/// Node `getActiveFeatures()` (both /me snapshot and /public):
+/// usable features only — dependency orphans are dropped so the
+/// dashboard hides them rather than showing a locked option;
+/// `*` stays raw. System = record OR context (Node
+/// `isSystemTenant`).
+fn features(record: &TenantRecord, is_system_ctx: bool) -> Value {
+    json!(crate::guard::active_features(
+        record.features.as_deref(),
+        record.is_system || is_system_ctx,
+    ))
 }
 fn limits_obj(record: &TenantRecord) -> Value {
     let mut m = serde_json::Map::new();
@@ -105,7 +110,7 @@ pub async fn me(
         "status": record.status,
         "isSystem": record.is_system,
         "planName": Value::Null,
-        "features": features(&record),
+        "features": features(&record, is_system),
         "limits": limits_obj(&record),
         "blockedAreas": record.blocked_areas,
         "accessState": access_state_str(&record, is_system),
@@ -122,7 +127,7 @@ pub async fn public(ctx: Option<Extension<TenantContext>>) -> HandlerResult {
     Ok(Json(json!({
         // planName not carried by TenantRecord (gap).
         "planName": Value::Null,
-        "features": features(&record),
+        "features": features(&record, is_system),
         "accessState": access_state_str(&record, is_system),
     })))
 }

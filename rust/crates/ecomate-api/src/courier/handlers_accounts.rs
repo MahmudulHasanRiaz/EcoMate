@@ -14,6 +14,25 @@ use super::handlers::{CourierState, assert_courier, not_yet, ro, rw, tenant, uui
 use super::repo;
 use crate::tenant_middleware::TenantContext;
 
+/// multiple_courier_accounts micro: first account per courier is
+/// the admin_courier baseline; a second account, channel-routing
+/// assignments and default-switching need the micro.
+pub(super) fn multiple_entitled(ctx: &Option<Extension<TenantContext>>) -> bool {
+    let held: std::collections::HashSet<String> = ctx
+        .as_ref()
+        .and_then(|Extension(c)| c.record.features.clone())
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    crate::guard::can_use(&held, "multiple_courier_accounts")
+}
+
+pub(super) fn multiple_denied() -> ApiError {
+    ApiError(HttpError::forbidden(
+        "Feature \"multiple_courier_accounts\" is not included in your plan",
+    ))
+}
+
 /// Account meta shape (fieldsPresent only, never values).
 pub(super) fn account_meta(row: &Value) -> Value {
     let fields: Vec<&str> = [
@@ -117,6 +136,7 @@ pub async fn create_account(
         _ => None,
     };
     let t = tenant(&ctx)?;
+    let entitled = multiple_entitled(&ctx);
     let row = with_tenant(&s.db, t, rw(), |conn| {
         Box::pin(async move {
             let count: (i64,) = sqlx::query_as(
@@ -128,6 +148,9 @@ pub async fn create_account(
             .fetch_one(&mut *conn)
             .await
             .map_err(repo::db_err)?;
+            if count.0 >= 1 && !entitled {
+                return Err(multiple_denied());
+            }
             let is_default = count.0 == 0 || dto.is_default == Some(true);
             if is_default && count.0 > 0 {
                 sqlx::query(
@@ -214,6 +237,22 @@ pub async fn update_account(
                         "Cannot disable the default {courier} account '{}' — make another account default first.",
                         existing.get("label").and_then(Value::as_str).unwrap_or_default()
                     )));
+                }
+            }
+            if dto.enabled == Some(true) && !multiple_entitled(&ctx) {
+                let others: (i64,) = sqlx::query_as(
+                    r#"SELECT count(*) FROM "CourierCredentialSet"
+                       WHERE tenant_id=$1::uuid AND courier=$2 AND id<>$3
+                         AND enabled=true"#,
+                )
+                .bind(t)
+                .bind(&courier)
+                .bind(id)
+                .fetch_one(&mut *conn)
+                .await
+                .map_err(repo::db_err)?;
+                if others.0 >= 1 {
+                    return Err(multiple_denied());
                 }
             }
             let row: (Value,) = sqlx::query_as(
@@ -324,6 +363,20 @@ pub async fn make_default(
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string();
+            if !multiple_entitled(&ctx) {
+                let count: (i64,) = sqlx::query_as(
+                    r#"SELECT count(*) FROM "CourierCredentialSet"
+                       WHERE tenant_id=$1::uuid AND courier=$2"#,
+                )
+                .bind(t)
+                .bind(&courier)
+                .fetch_one(&mut *conn)
+                .await
+                .map_err(repo::db_err)?;
+                if count.0 > 1 {
+                    return Err(multiple_denied());
+                }
+            }
             if existing.get("enabled").and_then(Value::as_bool) == Some(false) {
                 return Err(ApiError::bad(format!(
                     "Enable '{}' before making it the default {courier} account.",
@@ -412,6 +465,9 @@ pub async fn create_assignment(
     if channel_ref.trim().is_empty() {
         return Err(ApiError::bad("channelRefId is required"));
     }
+    if !multiple_entitled(&ctx) {
+        return Err(multiple_denied());
+    }
     let t = tenant(&ctx)?;
     let row = with_tenant(&s.db, t, rw(), |conn| {
         Box::pin(async move {
@@ -463,6 +519,9 @@ pub async fn update_assignment(
     Json(dto): Json<AssignmentDto>,
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
+    if !multiple_entitled(&ctx) {
+        return Err(multiple_denied());
+    }
     let id = uuid(&id)?;
     let account_id = dto.account_id.as_deref().map(uuid).transpose()?;
     let row = with_tenant(&s.db, t, rw(), |conn| {

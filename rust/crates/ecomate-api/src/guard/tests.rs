@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use serde_json::json;
 
 use super::errors::GuardError;
-use super::features::{can_use, validate_dependencies};
+use super::features::{active_features, can_use, validate_dependencies};
 use super::metadata::RouteMeta;
 use super::permissions::{
     EffectivePermissionsInput, all_permissions, compute_effective_permissions,
@@ -64,6 +64,53 @@ fn validate_dependencies_drops_orphans() {
     assert_eq!(out, vec!["admin_orders".to_string()]);
     let star = validate_dependencies(&["*".to_string(), "admin_brands".to_string()]);
     assert_eq!(star.len(), 2);
+}
+
+fn strs(features: &[&str]) -> Vec<String> {
+    features.iter().map(|f| f.to_string()).collect()
+}
+
+#[test]
+fn active_features_hides_dependency_orphans() {
+    // Node getActiveFeatures: orphan child dropped (transitively),
+    // usable + unknown keys kept, order preserved.
+    let out = active_features(
+        Some(&strs(&[
+            "inbox_facebook",
+            "admin_orders",
+            "admin_discount_campaigns",
+            "admin_coupons",
+            "made_up_key",
+        ])),
+        false,
+    );
+    assert_eq!(out, strs(&["admin_orders", "made_up_key"]));
+    // Parent present: child stays.
+    let out = active_features(
+        Some(&strs(&["inbox_facebook", "admin_unified_inbox"])),
+        false,
+    );
+    assert_eq!(out, strs(&["inbox_facebook", "admin_unified_inbox"]));
+    // `*` kept raw (Node canUse('*')); orphans under `*` are usable
+    // and stay; store_migration listed only when explicitly held.
+    assert_eq!(active_features(Some(&strs(&["*"])), false), strs(&["*"]));
+    assert_eq!(
+        active_features(Some(&strs(&["*", "admin_brands"])), false),
+        strs(&["*", "admin_brands"])
+    );
+    assert_eq!(
+        active_features(Some(&strs(&["*", "store_migration"])), false),
+        strs(&["*", "store_migration"])
+    );
+    // No features: fail closed, except the system inbox grant.
+    assert!(active_features(None, false).is_empty());
+    let sys = active_features(None, true);
+    assert!(sys.contains(&"admin_unified_inbox".to_string()));
+    assert!(sys.contains(&"inbox_website_chat".to_string()));
+    // System union dedupes and backfills missing channel keys.
+    let sys = active_features(Some(&strs(&["storefront", "storefront"])), true);
+    assert_eq!(sys.iter().filter(|f| *f == "storefront").count(), 1);
+    assert!(sys.contains(&"inbox_facebook".to_string()));
 }
 
 #[test]
@@ -304,6 +351,10 @@ fn route_meta_table_lookup() {
     assert_eq!(slug.path, "/api/products/slug/:slug");
     let by_id = lookup_route_meta("GET", "/api/products/abc-123").expect("by id");
     assert_eq!(by_id.path, "/api/products/:id");
+    // check-slug/:slug is its own public route, never :id metadata.
+    let check_slug = lookup_route_meta("GET", "/api/products/check-slug/shoe").expect("check-slug");
+    assert_eq!(check_slug.path, "/api/products/check-slug/:slug");
+    assert!(check_slug.meta.public);
     // SkipTenant + SkipSubscription install landing.
     let install = lookup_route_meta("GET", "/api/store-install").expect("install");
     assert!(install.meta.public && install.meta.skip_tenant && install.meta.skip_subscription);

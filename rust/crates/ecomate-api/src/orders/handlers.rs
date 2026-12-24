@@ -211,7 +211,22 @@ pub async fn create_order_handler(
         .unwrap_or("")
         .to_string();
     let actor = actor.map(|Extension(a)| a).unwrap_or_default();
-    match super::create::create_order(state.db.clone(), tid, dto, actor, ip, ua).await {
+    match super::create::create_order(
+        state.db.clone(),
+        tid,
+        dto,
+        actor,
+        ip,
+        ua,
+        ctx.record
+            .features
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .collect(),
+    )
+    .await
+    {
         Ok(v) => (StatusCode::CREATED, Json(v)).into_response(),
         Err(e) => err_response_pub(&e, "/api/orders"),
     }

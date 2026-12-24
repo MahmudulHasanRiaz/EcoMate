@@ -5,22 +5,27 @@ use ecomate_core::error::HttpError;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Row};
 
-const ORDER_COLUMNS: &str = "o.id, o.\"orderNumber\", o.status, o.subtotal::text AS subtotal, \
+/// Real "Order" columns (Node gate-a DDL): displayId (no
+/// orderNumber), statusId (no status), paymentOptionType enum
+/// (no paymentMethod). Selecting a nonexistent column 500s both
+/// list and detail. Enum columns cast ::text like orders_extra.
+const ORDER_COLUMNS: &str = "o.id, o.\"displayId\", o.\"statusId\", o.subtotal::text AS subtotal, \
     o.discount::text AS discount, o.\"autoDiscount\"::text AS \"autoDiscount\", \
     o.\"shippingCost\"::text AS \"shippingCost\", o.total::text AS total, \
-    o.\"paymentMethod\", o.\"paymentStatus\", o.\"guestName\", o.\"guestPhone\"";
+    o.\"paymentOptionType\"::text AS \"paymentOptionType\", \
+    o.\"paymentStatus\"::text AS \"paymentStatus\", o.\"guestName\", o.\"guestPhone\"";
 
 fn order_json(row: &sqlx::postgres::PgRow) -> Value {
     json!({
         "id": row.try_get::<String, _>("id").unwrap_or_default(),
-        "orderNumber": row.try_get::<Option<String>, _>("orderNumber").ok().flatten(),
-        "status": row.try_get::<Option<String>, _>("status").ok().flatten(),
+        "displayId": row.try_get::<Option<String>, _>("displayId").ok().flatten(),
+        "statusId": row.try_get::<Option<String>, _>("statusId").ok().flatten(),
         "subtotal": row.try_get::<Option<String>, _>("subtotal").ok().flatten(),
         "discount": row.try_get::<Option<String>, _>("discount").ok().flatten(),
         "autoDiscount": row.try_get::<Option<String>, _>("autoDiscount").ok().flatten(),
         "shippingCost": row.try_get::<Option<String>, _>("shippingCost").ok().flatten(),
         "total": row.try_get::<Option<String>, _>("total").ok().flatten(),
-        "paymentMethod": row.try_get::<Option<String>, _>("paymentMethod").ok().flatten(),
+        "paymentOptionType": row.try_get::<Option<String>, _>("paymentOptionType").ok().flatten(),
         "paymentStatus": row.try_get::<Option<String>, _>("paymentStatus").ok().flatten(),
         "guestName": row.try_get::<Option<String>, _>("guestName").ok().flatten(),
         "guestPhone": row.try_get::<Option<String>, _>("guestPhone").ok().flatten(),
@@ -137,4 +142,31 @@ pub async fn list_customers(
             })
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ORDER_COLUMNS;
+
+    #[test]
+    fn order_columns_are_real_order_columns() {
+        for col in [
+            r#"o."displayId""#,
+            r#"o."statusId""#,
+            r#"o."paymentOptionType"::text"#,
+            r#"o."paymentStatus"::text"#,
+            r#"o."shippingCost"::text"#,
+        ] {
+            assert!(
+                ORDER_COLUMNS.contains(col),
+                "missing {col}: {ORDER_COLUMNS}"
+            );
+        }
+        for gone in [r#""orderNumber""#, "o.status,", r#""paymentMethod""#] {
+            assert!(
+                !ORDER_COLUMNS.contains(gone),
+                "nonexistent {gone}: {ORDER_COLUMNS}"
+            );
+        }
+    }
 }

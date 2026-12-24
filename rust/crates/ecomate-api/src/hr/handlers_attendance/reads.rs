@@ -95,13 +95,46 @@ pub async fn today(
                 None if sessions.is_empty() => ("not_checked_in", false),
                 None => ("checked_out", false),
             };
+            // Live elapsed (Node computeMinutes): stored workedMinutes is
+            // only materialized at check-out, so returning it while a
+            // session is open made the header clock restart from 0 on
+            // every mount/poll. Compute seconds from session timestamps.
+            let (live_worked_s, live_break_s) =
+                live_seconds(&sessions, time::OffsetDateTime::now_utc());
+            let (worked_minutes, break_minutes, worked_seconds, break_seconds) = if open.is_some() {
+                (
+                    json!(live_worked_s / 60),
+                    json!(live_break_s / 60),
+                    json!(live_worked_s),
+                    json!(live_break_s),
+                )
+            } else {
+                // Checked out: stored (possibly adjusted) minutes win.
+                let wm = day["workedMinutes"].as_i64();
+                let bm = day["breakMinutes"].as_i64();
+                (
+                    day["workedMinutes"].clone(),
+                    day["breakMinutes"].clone(),
+                    json!(wm.map(|m| m * 60).unwrap_or(live_worked_s)),
+                    json!(bm.map(|m| m * 60).unwrap_or(live_break_s)),
+                )
+            };
             let mut v = json!({"state":state,"day":day,"missingCheckout":missing,
-                "workedMinutes":day["workedMinutes"],"breakMinutes":day["breakMinutes"],
+                "workedMinutes":worked_minutes,"breakMinutes":break_minutes,
+                "workedSeconds":worked_seconds,"breakSeconds":break_seconds,
                 "scheduledMinutes":day["scheduledMinutes"],
                 "overtimeMinutes":day["overtimeMinutes"],"lateMinutes":day["lateMinutes"],
                 "earlyLeaveMinutes":day["earlyLeaveMinutes"],
                 "outsideShift":day["outsideShift"]});
-            if let Some(first) = sessions.first() {
+            if let Some(o) = open {
+                v["checkInAt"] = o["checkInAt"].clone();
+                if let Some(b) = o["breaks"]
+                    .as_array()
+                    .and_then(|bs| bs.iter().find(|b| b["endedAt"].is_null()))
+                {
+                    v["breakStartedAt"] = b["startedAt"].clone();
+                }
+            } else if let Some(first) = sessions.first() {
                 v["checkInAt"] = first["checkInAt"].clone();
             }
             if let Some(last) = sessions.last() {
@@ -299,4 +332,50 @@ pub async fn daily_overview(
     })
     .await?;
     Ok(Json(out))
+}
+
+fn ts(v: &Value) -> Option<time::OffsetDateTime> {
+    time::OffsetDateTime::parse(v.as_str()?, &time::format_description::well_known::Rfc3339).ok()
+}
+
+/// Node computeMinutes at second precision: open session/break counted
+/// to `at`, so elapsed survives page leave/return and poll overwrite.
+fn live_seconds(sessions: &[Value], at: time::OffsetDateTime) -> (i64, i64) {
+    let (mut worked, mut breaks) = (0i64, 0i64);
+    for s in sessions {
+        let Some(start) = ts(&s["checkInAt"]) else {
+            continue;
+        };
+        let end = ts(&s["checkOutAt"]).unwrap_or(at);
+        worked += (end - start).whole_seconds().max(0);
+        for b in s["breaks"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+            let Some(bs) = ts(&b["startedAt"]) else {
+                continue;
+            };
+            let be = ts(&b["endedAt"]).unwrap_or(at);
+            let dur = (be - bs).whole_seconds().max(0);
+            breaks += dur;
+            worked -= dur;
+        }
+    }
+    (worked.max(0), breaks.max(0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn open_session_elapsed_not_zero() {
+        let at = ts(&json!("2026-12-25T03:02:00+00:00")).unwrap();
+        let sessions = vec![json!({"checkInAt":"2026-12-25T03:00:00+00:00",
+            "checkOutAt":null,"breaks":[]})];
+        assert_eq!(live_seconds(&sessions, at), (120, 0));
+    }
+    #[test]
+    fn open_break_excluded_from_worked() {
+        let at = ts(&json!("2026-12-25T04:00:00+00:00")).unwrap();
+        let sessions = vec![json!({"checkInAt":"2026-12-25T03:00:00+00:00",
+            "checkOutAt":null,"breaks":[{"startedAt":"2026-12-25T03:30:00+00:00","endedAt":null}]})];
+        assert_eq!(live_seconds(&sessions, at), (1800, 1800));
+    }
 }

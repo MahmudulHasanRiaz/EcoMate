@@ -396,4 +396,35 @@ mod tests {
         .await;
         assert_eq!(body, "tenant:t-zammam");
     }
+
+    #[tokio::test]
+    async fn x_tenant_host_wrong_or_missing_secret_never_overrides() {
+        // Private peer alone is not enough: wrong secret and missing
+        // secret both fall back to the real Host (no tenant here).
+        for headers in [
+            vec![
+                ("host", "api.faah.net"),
+                ("x-tenant-host", "zammam.faah.net"),
+                ("x-internal-secret", "wrong-secret"),
+            ],
+            vec![
+                ("host", "api.faah.net"),
+                ("x-tenant-host", "zammam.faah.net"),
+            ],
+        ] {
+            let (_, _, body) = probe(&headers, "172.20.0.5:1234").await;
+            assert_eq!(body, "none");
+        }
+        // Override cannot move a request off its real tenant host
+        // without the secret either.
+        let (_, _, body) = probe(
+            &[
+                ("host", "zammam.faah.net"),
+                ("x-tenant-host", "nope.faah.net"),
+            ],
+            "203.0.113.9:1234",
+        )
+        .await;
+        assert_eq!(body, "tenant:t-zammam");
+    }
 }

@@ -15,6 +15,6 @@
       "host": "{seed.tenantHost}"
     },
     "method": "GET",
-    "path": "/api/products/check-slug?slug=parity-free-slug-xyz"
+    "path": "/api/products/check-slug/parity-free-slug-xyz"
   }
 }

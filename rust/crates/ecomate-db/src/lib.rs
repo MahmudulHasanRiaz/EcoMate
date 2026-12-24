@@ -33,7 +33,7 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-use sqlx::{Executor, PgConnection, PgPool};
+use sqlx::{Connection, Executor, PgConnection, PgPool};
 use uuid::Uuid;
 
 /// Crate name, for boot log / metrics labels.
@@ -468,7 +468,16 @@ where
             ""
         }
     );
-    conn.execute(sqlx::AssertSqlSafe(begin.as_str()))
+    // sqlx Transaction, never a bare execute("BEGIN"): only the
+    // Transaction guard tracks transaction depth, so only it queues
+    // a ROLLBACK when this future is dropped/cancelled mid-tx (perf
+    // timeout, client disconnect, panic) — including cancellation
+    // during BEGIN itself. A manual BEGIN returned to the pool with
+    // the tx still open: the next checkout inherited the stale
+    // app.tenant_id GUC and the cancelled request's uncommitted
+    // writes, which its COMMIT would persist.
+    let mut tx = conn
+        .begin_with(sqlx::AssertSqlSafe(begin.as_str()))
         .await
         .map_err(DbError::from)?;
     // First statement after BEGIN: tx-local GUCs (RLS identity + timeouts).
@@ -476,17 +485,17 @@ where
     for v in &guc_values {
         q = q.bind(v);
     }
-    if let Err(e) = q.execute(&mut *conn).await {
-        let _ = conn.execute("ROLLBACK").await;
+    if let Err(e) = q.execute(&mut *tx).await {
+        let _ = tx.rollback().await;
         return Err(E::from(DbError::from(e)));
     }
-    match f(&mut conn).await {
+    match f(&mut tx).await {
         Ok(value) => {
-            conn.execute("COMMIT").await.map_err(DbError::from)?;
+            tx.commit().await.map_err(DbError::from)?;
             Ok(value)
         }
         Err(e) => {
-            if let Err(rb) = conn.execute("ROLLBACK").await {
+            if let Err(rb) = tx.rollback().await {
                 tracing::error!(error = %rb, "rollback failed after tx error");
             }
             Err(e)
@@ -815,6 +824,195 @@ mod tests {
             guc_statement(&[], &cfg, &opts),
             Err(DbError::TimeoutHierarchy)
         ));
+        Ok(())
+    }
+
+    // ---- Isolation invariants (proof lane 2) ----
+
+    fn tenant_cfg() -> DbResult<PoolConfig> {
+        PoolConfig::from_env_map(
+            DbKind::Tenant,
+            &env(&[("TENANT_DATABASE_URL", "postgres://u:p@h/ecomate")]),
+        )
+    }
+
+    /// Lazy pool pointing nowhere: any checkout attempt would surface
+    /// as a Sqlx/acquire error, so a fast typed error proves the
+    /// rejection happened before checkout.
+    fn unreachable_pool() -> DbResult<DbPool> {
+        DbPool::connect_lazy(PoolConfig {
+            kind: DbKind::Tenant,
+            url: "postgres://u:p@127.0.0.1:1/ecomate".to_string(),
+            max_connections: 1,
+            prewarm: 0,
+            idle_timeout: Duration::from_millis(1_000),
+            acquire_timeout: Duration::from_millis(200),
+            statement_timeout: Duration::from_millis(30_000),
+            lock_timeout: Duration::from_millis(5_000),
+            idle_in_transaction_timeout: Duration::from_millis(60_000),
+        })
+    }
+
+    #[test]
+    fn platform_and_system_gucs_never_set_tenant_id() -> DbResult<()> {
+        let cfg = tenant_cfg()?;
+        // Identity slices exactly as with_platform / with_system build
+        // them: tenant tables must stay fail-closed (no app.tenant_id).
+        for identity in [
+            vec![
+                ("app.context_mode", "platform".to_string()),
+                ("app.platform_purpose", "audit".to_string()),
+            ],
+            vec![
+                ("app.context_mode", "system-lookup".to_string()),
+                ("app.lookup_purpose", "domain-resolution".to_string()),
+            ],
+        ] {
+            let (text, values) = guc_statement(&identity, &cfg, &TxOptions::default())?;
+            assert!(!text.contains("app.tenant_id"), "{text}");
+            assert!(
+                text.contains("set_config('app.context_mode', $1, true)"),
+                "{text}"
+            );
+            // Every GUC tx-local: no session-level state can leak
+            // across pool checkouts.
+            assert_eq!(text.matches(", true)").count(), values.len(), "{text}");
+            assert!(!text.contains(", false)"), "{text}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn tenant_guc_sets_only_tenant_identity() -> DbResult<()> {
+        let cfg = tenant_cfg()?;
+        let (text, values) = guc_statement(
+            &[(
+                "app.tenant_id",
+                "11111111-1111-4111-8111-111111111111".into(),
+            )],
+            &cfg,
+            &TxOptions::default(),
+        )?;
+        assert!(!text.contains("app.context_mode"), "{text}");
+        assert_eq!(values[0], "11111111-1111-4111-8111-111111111111");
+        assert_eq!(text.matches(", true)").count(), values.len(), "{text}");
+        Ok(())
+    }
+
+    #[test]
+    fn banned_tenant_id_variants_rejected() {
+        // Uppercase / whitespace spellings must not slip the ban.
+        assert!(matches!(
+            parse_tenant_id(" 00000000-0000-4000-8000-000000000000 "),
+            Err(DbError::BannedTenantId)
+        ));
+        assert!(matches!(
+            validate_tenant_id(Uuid::nil()),
+            Err(DbError::BannedTenantId)
+        ));
+    }
+
+    #[tokio::test]
+    async fn with_tenant_banned_id_rejected_before_checkout() -> DbResult<()> {
+        let db = unreachable_pool()?;
+        let result = with_tenant(&db, Uuid::nil(), TxOptions::default(), |_conn| {
+            Box::pin(async { Ok::<(), DbError>(()) })
+        })
+        .await;
+        assert!(matches!(result, Err(DbError::BannedTenantId)), "{result:?}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn with_platform_without_audit_sink_fails_closed() -> DbResult<()> {
+        let db = unreachable_pool()?;
+        let meta = PlatformMeta {
+            operator_id: "op-1".to_string(),
+            purpose: "audit".to_string(),
+            read_only: true,
+            opts: TxOptions::default(),
+        };
+        let result = with_platform(
+            &db,
+            meta,
+            None::<fn(AuditPhase) -> std::future::Ready<Result<(), String>>>,
+            |_conn| Box::pin(async { Ok::<(), DbError>(()) }),
+        )
+        .await;
+        assert!(
+            matches!(result, Err(DbError::PlatformAuditNotConfigured)),
+            "{result:?}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn with_platform_blank_identity_rejected_before_audit_intent() -> DbResult<()> {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let db = unreachable_pool()?;
+        for (operator_id, purpose) in [("", "audit"), ("op-1", "  ")] {
+            let intent_called = Arc::new(AtomicBool::new(false));
+            let flag = Arc::clone(&intent_called);
+            let meta = PlatformMeta {
+                operator_id: operator_id.to_string(),
+                purpose: purpose.to_string(),
+                read_only: true,
+                opts: TxOptions::default(),
+            };
+            let result = with_platform(
+                &db,
+                meta,
+                Some(move |_phase: AuditPhase| {
+                    flag.store(true, Ordering::SeqCst);
+                    async { Ok::<(), String>(()) }
+                }),
+                |_conn| Box::pin(async { Ok::<(), DbError>(()) }),
+            )
+            .await;
+            assert!(
+                matches!(result, Err(DbError::InvalidPlatformContext)),
+                "{result:?}"
+            );
+            assert!(!intent_called.load(Ordering::SeqCst));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn with_platform_audit_intent_failure_never_runs_work() -> DbResult<()> {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let db = unreachable_pool()?;
+        let work_ran = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&work_ran);
+        let meta = PlatformMeta {
+            operator_id: "op-1".to_string(),
+            purpose: "audit".to_string(),
+            read_only: false,
+            opts: TxOptions::default(),
+        };
+        let result = with_platform(
+            &db,
+            meta,
+            Some(|_phase: AuditPhase| async { Err::<(), String>("sink down".to_string()) }),
+            move |_conn| {
+                flag.store(true, Ordering::SeqCst);
+                Box::pin(async { Ok::<(), DbError>(()) })
+            },
+        )
+        .await;
+        assert!(
+            matches!(
+                result,
+                Err(DbError::PlatformAudit {
+                    phase: "intent",
+                    ..
+                })
+            ),
+            "{result:?}"
+        );
+        assert!(!work_ran.load(Ordering::SeqCst));
         Ok(())
     }
 }

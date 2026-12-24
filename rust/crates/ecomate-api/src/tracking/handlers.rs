@@ -36,6 +36,22 @@ async fn settings(
   let rows:Vec<(String,String)>=sqlx::query_as(r#"SELECT key,value FROM "SystemSetting" WHERE tenant_id=$1::uuid AND key=ANY($2::text[])"#).bind(t).bind(&keys).fetch_all(&mut *conn).await.map_err(repo::db_err)?;
   Ok::<_,ApiError>(rows.into_iter().collect())})).await
 }
+fn offline_entitled(ctx: &Option<Extension<TenantContext>>) -> bool {
+    let held: std::collections::HashSet<String> = ctx
+        .as_ref()
+        .and_then(|Extension(c)| c.record.features.clone())
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    crate::guard::can_use(&held, "offline_conversion")
+}
+
+/// Categories whose conversion sending is the offline_conversion
+/// micro (POS / manual / incomplete-conversion orders).
+fn is_offline_category(cat: &str) -> bool {
+    matches!(cat, "POS" | "MANUAL" | "INCOMPLETE_CONVERSION")
+}
+
 pub async fn source_policy_get(
     State(s): State<TrackingState>,
     ctx: Option<Extension<TenantContext>>,
@@ -43,7 +59,8 @@ pub async fn source_policy_get(
     let t = tenant_pub(&ctx)?;
     let keys: Vec<&str> = repo::CATEGORIES.iter().map(|c| c.1).collect();
     let map = settings(&s, t, &keys).await?;
-    let settings:Vec<Value>=repo::CATEGORIES.iter().map(|(cat,key,def,label,desc)|json!({"category":cat,"key":key,"label":label,"description":desc,"enabled":repo::enabled(map.get(*key).map(String::as_str),*def),"defaultValue":def})).collect();
+    let entitled = offline_entitled(&ctx);
+    let settings:Vec<Value>=repo::CATEGORIES.iter().map(|(cat,key,def,label,desc)|json!({"category":cat,"key":key,"label":label,"description":desc,"enabled":repo::enabled(map.get(*key).map(String::as_str),*def) && (entitled || !is_offline_category(cat)),"defaultValue":def})).collect();
     Ok(Json(
         json!({"settings":settings,"description":"Configure which order sources should have tracking events sent to advertising platforms (Meta, TikTok, etc.)."}),
     ))
@@ -62,6 +79,11 @@ pub async fn source_policy_post(
     let enabled = d
         .enabled
         .ok_or_else(|| ApiError::bad("enabled must be a boolean value"))?;
+    if enabled && is_offline_category(cat) && !offline_entitled(&ctx) {
+        return Err(ApiError(ecomate_core::error::HttpError::forbidden(
+            "Feature \"offline_conversion\" is not included in your plan",
+        )));
+    }
     with_tenant(&s.db,t,TxOptions::default(),|conn|Box::pin(async move{
   sqlx::query(r#"INSERT INTO "SystemSetting" (tenant_id,key,value,"updatedAt") VALUES ($1::uuid,$2,$3,(now() AT TIME ZONE 'UTC')) ON CONFLICT (tenant_id,key) DO UPDATE SET value=EXCLUDED.value,"updatedAt"=(now() AT TIME ZONE 'UTC')"#)
    .bind(t).bind(entry.1).bind(enabled.to_string()).execute(&mut *conn).await.map_err(repo::db_err)?;
@@ -98,4 +120,18 @@ pub async fn config(
   "externalIdEnabled":flag("tracking_customer_external_id","TRACKING_CUSTOMER_EXTERNAL_ID"),
   "ga4":Value::Null,"clarity":Value::Null}),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_offline_category;
+
+    #[test]
+    fn offline_categories() {
+        assert!(is_offline_category("POS"));
+        assert!(is_offline_category("MANUAL"));
+        assert!(is_offline_category("INCOMPLETE_CONVERSION"));
+        assert!(!is_offline_category("DIRECT_WEBSITE"));
+        assert!(!is_offline_category("EXTERNAL_STORE"));
+    }
 }

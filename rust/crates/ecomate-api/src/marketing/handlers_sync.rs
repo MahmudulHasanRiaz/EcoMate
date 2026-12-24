@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::dto::{ApiError, HandlerResult};
-use super::handlers::{MarketingState, ro, rw, tenant};
+use super::handlers::{MarketingState, provider_entitled, ro, rw, tenant};
 use super::handlers_sync_consume::{consume_insight_spend, run_campaign_spend_allocations_hook};
 use super::handlers_sync_entities::{apply_ad_sets, apply_ads, apply_campaigns, apply_insights};
 use super::handlers_sync_status::{finish_ok, mark, mark_error};
@@ -453,6 +453,12 @@ pub async fn analysis_sync(
     .await?;
     let mut results = Vec::new();
     for acct in &accounts {
+        if !provider_entitled(&ctx, &acct.slug) {
+            results.push(json!({"adAccountId": acct.id.to_string(),
+                "skipped": true,
+                "reason": "provider feature is not included in the current plan"}));
+            continue;
+        }
         let key = (t, acct.id);
         let already = {
             let mut set = running().lock().unwrap_or_else(|e| e.into_inner());

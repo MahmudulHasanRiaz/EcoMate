@@ -25,14 +25,17 @@ production cutover recommendation must say so.
 `load-read.k6.js` in this pack (adapted from staging/load/
 tenant-journey.k6.js): read-heavy mix — public product list, product by
 slug, staff orders list, inbox list, dashboard stats. Writes OFF by
-default (INCLUDE_WRITES=1 only on synthetic tenant). Ramp capped
-10→25 VU, error-rate abort ≥5%. Never production; script refuses
-non-staging targets. Breakpoint testing belongs on a separate host
+default (INCLUDE_WRITES=1 + CONFIRM_WRITES=synthetic-tenant, synthetic
+seed tenant only). Ramp capped 10→25 VU (MAX_VUS hard max 25),
+error-rate abort ≥5%. Never production: script refuses production/
+non-staging BASE_URL and TENANT_HOST independently and requires
+CONFIRM_TARGET to exactly repeat the BASE_URL host[:port]. Breakpoint testing belongs on a separate host
 (Boss rule), not shared staging/VPS.
 
 Run:
 ```bash
 k6 run -e BASE_URL=https://<staging-tenant-base> \
+       -e CONFIRM_TARGET=<staging-tenant-base-host> \
        -e TENANT_HOST=<staging-tenant-host> \
        -e STAFF_COOKIE='<staging staff cookie>' \
        load-read.k6.js

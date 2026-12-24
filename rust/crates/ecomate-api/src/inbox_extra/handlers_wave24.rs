@@ -22,8 +22,8 @@ use serde_json::{Value, json};
 
 use super::handlers::{ApiErr, err_response, public_tenant, visitor_conversation, website_enabled};
 use super::repo;
-use crate::inbox::InboxState;
 use crate::inbox::chat_upload::{file_and_fields, store_chat_media};
+use crate::inbox::{InboxState, website_chat_entitled};
 use crate::tenant_middleware::TenantContext;
 
 const WEBSITE_OFF: &str = "Website live chat is not available for this store";
@@ -53,7 +53,7 @@ pub async fn visitor_upload(
     if let Err(e) = visitor_conversation(&state, tid, &id, &token).await {
         return err_response(&e, path);
     }
-    match website_enabled(&state, tid).await {
+    match website_enabled(&state, tid, website_chat_entitled(&ctx)).await {
         Ok(true) => {}
         Ok(false) => return err_response(&HttpError::forbidden(WEBSITE_OFF), path),
         Err(e) => return err_response(&e, path),
@@ -89,7 +89,7 @@ pub async fn visitor_catalog_order(
     if let Err(e) = visitor_conversation(&state, tid, &id, token).await {
         return err_response(&e, path);
     }
-    match website_enabled(&state, tid).await {
+    match website_enabled(&state, tid, website_chat_entitled(&ctx)).await {
         Ok(true) => {}
         Ok(false) => return err_response(&HttpError::forbidden(WEBSITE_OFF), path),
         Err(e) => return err_response(&e, path),

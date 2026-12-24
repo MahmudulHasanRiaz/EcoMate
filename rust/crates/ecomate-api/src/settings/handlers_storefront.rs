@@ -117,6 +117,11 @@ pub async fn storefront(
             payment_options.insert(ty, json!(enabled));
         }
     }
+    // COD checkout option needs the gateway_cod micro, not just
+    // the PaymentOption row (guest order create denies otherwise).
+    if !can_use(&held, "gateway_cod") {
+        payment_options.insert("CASH_ON_DELIVERY".into(), json!(false));
+    }
     let main_host = ctx
         .as_ref()
         .and_then(|Extension(c)| c.record.main_host.clone());
@@ -387,13 +392,17 @@ pub async fn storefront(
         "showReviews": can_use(&held, "storefront_reviews")
             && get(&map, "show_reviews") != "false"}),
     );
+    // Node planFeatures = getActiveFeatures(): usable only,
+    // dependency orphans dropped (hidden, not locked), `*` raw.
     result.insert(
         "planFeatures".into(),
-        json!(
-            ctx.as_ref()
-                .and_then(|Extension(c)| c.record.features.clone())
-                .unwrap_or_default()
-        ),
+        json!(match ctx.as_ref() {
+            Some(Extension(c)) => crate::guard::active_features(
+                c.record.features.as_deref(),
+                c.record.is_system || c.is_system,
+            ),
+            None => Vec::new(),
+        }),
     );
     result.insert(
         "thankYou".into(),

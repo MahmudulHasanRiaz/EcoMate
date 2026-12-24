@@ -23,7 +23,67 @@ use uuid::Uuid;
 
 use super::dto::InboxActor;
 use super::repo;
+use crate::guard::can_use;
 use crate::tenant_middleware::TenantContext;
+use std::collections::HashSet;
+
+/// Catalogue micro per inbox channel (Node assertChannelFeature,
+/// previously not ported — INBOX-COVERAGE.md gap 4).
+pub(crate) fn channel_feature(channel: Channel) -> &'static str {
+    match channel {
+        Channel::Messenger => "inbox_facebook",
+        Channel::Instagram => "inbox_instagram",
+        Channel::WhatsApp => "inbox_whatsapp",
+        Channel::TikTok => "inbox_tiktok",
+        Channel::Website => "inbox_website_chat",
+    }
+}
+
+fn held(ctx: &TenantContext) -> HashSet<String> {
+    ctx.record
+        .features
+        .clone()
+        .unwrap_or_default()
+        .into_iter()
+        .collect()
+}
+
+/// System (console support) tenant holds every inbox micro
+/// (domain SYSTEM_TENANT_INBOX_FEATURES); others need the held
+/// feature plus its catalogue prerequisites (can_use).
+pub(crate) fn channel_entitled(ctx: &TenantContext, channel: Channel) -> bool {
+    ctx.is_system || ctx.record.is_system || can_use(&held(ctx), channel_feature(channel))
+}
+
+/// Website live chat needs BOTH the admin-side micro and the
+/// storefront widget micro (Node websiteChatEnabled entitlement
+/// leg, previously unchecked).
+pub(crate) fn website_chat_entitled(ctx: &TenantContext) -> bool {
+    ctx.is_system
+        || ctx.record.is_system
+        || (can_use(&held(ctx), "inbox_website_chat")
+            && can_use(&held(ctx), "storefront_live_chat"))
+}
+
+pub(crate) fn assert_channel(ctx: &TenantContext, channel: Channel) -> Result<(), HttpError> {
+    if channel_entitled(ctx, channel) {
+        Ok(())
+    } else {
+        Err(HttpError::forbidden(format!(
+            "Feature \"{}\" is not included in your plan",
+            channel_feature(channel)
+        )))
+    }
+}
+
+/// Entitled channel wire values, for list filtering.
+pub(crate) fn entitled_channel_values(ctx: &TenantContext) -> Vec<String> {
+    Channel::ALL
+        .into_iter()
+        .filter(|c| channel_entitled(ctx, *c))
+        .map(|c| c.as_str().to_string())
+        .collect()
+}
 
 /// Event fanout seam (realtime lane): receives the Node event object.
 pub type PublishFn = Arc<dyn Fn(Value) + Send + Sync>;
@@ -280,7 +340,10 @@ pub async fn list_channels(
         Err(ApiErr(e)) => return err_response(&e, "/api/inbox/channels"),
     };
     let mut out: Vec<Value> = Vec::new();
-    for channel in Channel::ALL {
+    for channel in Channel::ALL
+        .into_iter()
+        .filter(|c| channel_entitled(&ctx, *c))
+    {
         let mine: Vec<&Value> = rows
             .iter()
             .filter(|r| r["channel"] == channel.as_str())
@@ -319,6 +382,12 @@ pub async fn set_website(
     Extension(ctx): Extension<Arc<TenantContext>>,
     enable: bool,
 ) -> Response {
+    if enable && !website_chat_entitled(&ctx) {
+        return err_response(
+            &HttpError::forbidden("Feature \"inbox_website_chat\" is not included in your plan"),
+            "/api/inbox/channels/website",
+        );
+    }
     let status = if enable { "CONNECTED" } else { "DISCONNECTED" };
     let tid = match tenant_uuid(&ctx) {
         Ok(t) => t,

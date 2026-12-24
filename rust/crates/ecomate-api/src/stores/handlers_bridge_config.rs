@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 
 use super::dto::{ApiError, HandlerResult};
 use super::handlers::{StoresState, ro};
-use super::handlers_bridge::{BridgeQuery, Ctx, now_ms, verify};
+use super::handlers_bridge::{BridgeQuery, Ctx, feature_entitled, now_ms, verify};
 use super::handlers_bridge_companion::{chrono_like_rfc3339, normalize_companion, rec};
 use super::repo;
 
@@ -181,7 +181,8 @@ pub async fn config(
     let ga4_server = ga4_browser.is_some()
         && on("tracking_ga4_server_events_enabled")
         && get("tracking_ga4_api_secret", Some("GA_API_SECRET")).is_some();
-    let clarity_id = if on("tracking_clarity_enabled") {
+    let clarity_entitled = feature_entitled(&ctx, "integration_clarity");
+    let clarity_id = if clarity_entitled && on("tracking_clarity_enabled") {
         get("tracking_clarity_project_id", None).filter(|v| {
             (6..=20).contains(&v.trim().len())
                 && v.trim().chars().all(|c| c.is_ascii_alphanumeric())
@@ -223,7 +224,10 @@ pub async fn config(
     }
     let block_rec = rec(Some(&block));
     let messages = rec(block_rec.get("blockMessages"));
-    let companion = normalize_companion(&block);
+    let mut companion = normalize_companion(&block);
+    if !feature_entitled(&ctx, "admin_incomplete_orders") {
+        companion["incompleteCapture"]["enabled"] = json!(false);
+    }
     let mut canonical: Vec<String> = phones.into_iter().collect();
     canonical.sort();
     let truncated = canonical.len() > 2000;
@@ -247,7 +251,7 @@ pub async fn config(
         "ga4": {"entitled": true, "enabled": ga4_browser.is_some(),
           "measurementId": ga4_browser, "serverEvents": ga4_server,
           "apiSecret": Value::Null},
-        "clarity": {"entitled": true, "enabled": clarity_id.is_some(),
+        "clarity": {"entitled": clarity_entitled, "enabled": clarity_id.is_some(),
           "projectId": clarity_id},
         "googleAds": {"entitled": true, "enabled": ads_on,
           "conversionId": if ads_on { ads_id.map(Value::String).unwrap_or(Value::Null) } else { Value::Null },

@@ -95,6 +95,9 @@ pub async fn get_all(
             admin_price_tags: can_use(&h, "admin_price_tags"),
         },
     );
+    if !can_use(&h, "integration_clarity") {
+        map.retain(|k, _| !k.starts_with("tracking_clarity"));
+    }
     Ok(Json(json!(map)))
 }
 
@@ -140,6 +143,14 @@ pub async fn set_key(
         Some("integration_clarity")
     } else if key.starts_with("tracking_google_ads") || key.starts_with("google_ads") {
         Some("integration_google_ads")
+    } else if matches!(
+        key.as_str(),
+        "tracking_send_pos_orders"
+            | "tracking_send_manual_orders"
+            | "tracking_send_incomplete_conversion_orders"
+    ) {
+        // Offline-order conversion sending (offline_conversion).
+        Some("offline_conversion")
     } else if key == "price_label" {
         Some("admin_price_tags")
     } else {

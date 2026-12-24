@@ -25,7 +25,9 @@ mod tests;
 
 pub use client::{CentralAuthClient, CentralAuthConfig};
 pub use errors::GuardError;
-pub use features::{can_use, dependencies_of, is_catalogue_feature, validate_dependencies};
+pub use features::{
+    active_features, can_use, dependencies_of, is_catalogue_feature, validate_dependencies,
+};
 pub use metadata::{RouteMeta, RouteMetaEntry, lookup_route_meta};
 pub use middleware::{GuardState, guard};
 pub use permissions::{

@@ -12,7 +12,9 @@ use uuid::Uuid;
 
 use super::dto::{ApiError, HandlerResult};
 use super::handlers::{StoresState, ro, rw};
-use super::handlers_bridge::{BridgeQuery, Ctx, block_reasons, now_ms, unauthorized, verify};
+use super::handlers_bridge::{
+    BridgeQuery, Ctx, block_reasons, feature_entitled, now_ms, unauthorized, verify,
+};
 use super::repo;
 
 pub(super) fn rec(v: Option<&Value>) -> Map<String, Value> {
@@ -352,6 +354,11 @@ pub async fn incomplete_orders(
     let mut msg = prefix.into_bytes();
     msg.extend_from_slice(&body);
     let (t, store_id) = verify(&s, &ctx, &q, &msg).await?;
+    if !feature_entitled(&ctx, "admin_incomplete_orders") {
+        return Ok(Json(json!({
+            "accepted": false, "status": "feature_not_included"
+        })));
+    }
     let parsed: Value =
         serde_json::from_slice(&body).map_err(|_| ApiError::bad("Body must be valid JSON"))?;
     let b = rec(Some(&parsed));

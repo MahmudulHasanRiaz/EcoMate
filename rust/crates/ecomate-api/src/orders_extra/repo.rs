@@ -19,6 +19,8 @@ const NOW: &str = "(now() AT TIME ZONE 'UTC')";
 const TS: &str = "'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'";
 
 /// Order row JSON for list/detail/public shapes (subset + items).
+/// No "paymentMethod" column on "Order" (DDL: paymentOptionType /
+/// paymentStatus enums) — selecting it 500s every public/my lookup.
 fn order_json() -> String {
     format!(
         r#"jsonb_build_object(
@@ -30,14 +32,14 @@ fn order_json() -> String {
           'autoDiscount', o."autoDiscount"::text,
           'shippingCharge', o."shippingCharge"::text,
           'total', o.total::text,
-          'paymentMethod', o."paymentMethod",
-          'paymentStatus', o."paymentStatus",
+          'paymentOptionType', o."paymentOptionType"::text,
+          'paymentStatus', o."paymentStatus"::text,
           'guestName', o."guestName", 'guestPhone', o."guestPhone",
           'customerEmail', o."customerEmail",
           'customerPhone', o."customerPhone",
           'shippingAddress', o."shippingAddress",
           'timeline', o.timeline,
-          'courierService', o."courierService",
+          'courierService', o."courierService"::text,
           'courierTrackingCode', o."courierTrackingCode",
           'courierConsignmentId', o."courierConsignmentId",
           'assignedToId', o."assignedToId",
@@ -859,4 +861,16 @@ pub async fn submit_payment_proof(
         return Ok(None);
     }
     order_by_id(conn, tenant_id, order_id).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::order_json;
+
+    #[test]
+    fn order_json_uses_real_order_columns() {
+        let sql = order_json();
+        assert!(!sql.contains(r#"o."paymentMethod""#));
+        assert!(sql.contains(r#"o."paymentOptionType"::text"#));
+    }
 }
