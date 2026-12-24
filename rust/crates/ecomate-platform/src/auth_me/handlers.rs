@@ -155,6 +155,19 @@ pub async fn me(
     if let Some(mut row) = row {
         if let Some(map) = row.as_object_mut() {
             map.insert("twoFactorEnabled".into(), json!(op.two_factor_enabled));
+            // Shell renders initials/avatar from name/email:
+            // never null (session values are the fallback).
+            for (key, fallback) in [("name", &op.name), ("email", &op.email)] {
+                if !matches!(map.get(key), Some(Value::String(v)) if !v.is_empty()) {
+                    map.insert(key.into(), json!(fallback));
+                }
+            }
+            if !matches!(map.get("role"), Some(Value::String(v)) if !v.is_empty()) {
+                map.insert("role".into(), json!(op.role));
+            }
+            if !matches!(map.get("status"), Some(Value::String(v)) if !v.is_empty()) {
+                map.insert("status".into(), json!("ACTIVE"));
+            }
         }
         return Ok(Json(row));
     }

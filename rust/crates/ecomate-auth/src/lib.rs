@@ -20,6 +20,7 @@ pub mod oauth_rsa;
 pub mod oauth_settings;
 pub mod origin;
 pub mod otp;
+pub mod pages;
 pub mod repo;
 pub mod repo_oauth;
 pub mod repo_two_factor;

@@ -219,6 +219,7 @@ pub async fn social_landing(
         ));
     };
     let Ok((_session, user)) = require_session(state, cookie_header).await else {
+        tracing::warn!(host = %valid.host, org = %valid.organization_id, "auth.social.landing_no_session");
         return Ok(RedirectOutcome {
             location: with_error_param(&valid.return_to, "social_failed"),
             cookies: vec![],
@@ -241,6 +242,7 @@ pub async fn social_landing(
             cookies: vec![],
         });
     }
+    tracing::info!(host = %valid.host, org = %valid.organization_id, "auth.social.landing_minted");
     Ok(RedirectOutcome {
         location: format!(
             "https://{}/api/better-auth/social/consume?code={code}&rt={}",
@@ -310,6 +312,7 @@ pub async fn social_consume(
         cookies: vec![],
     };
     let Some(code) = code.filter(|c| handoff_code_shape_ok(c)) else {
+        tracing::warn!(host = %host, reason = "bad_code_shape", "auth.social.consume_failed");
         return Ok(fail);
     };
     let now = OffsetDateTime::now_utc();
@@ -322,15 +325,19 @@ pub async fn social_consume(
     )
     .await?
     else {
+        tracing::warn!(host = %host, reason = "claim_miss_expired_or_used", "auth.social.consume_failed");
         return Ok(fail);
     };
     if host.is_empty() || !is_host_of_organization(state, host, &row.organization_id).await? {
+        tracing::warn!(host = %host, org = %row.organization_id, reason = "host_not_of_org", "auth.social.consume_failed");
         return Ok(fail);
     }
     let Some(user) = repo::user_by_id(&state.pool, &row.user_id).await? else {
+        tracing::warn!(host = %host, reason = "user_missing", "auth.social.consume_failed");
         return Ok(fail);
     };
     if user.is_banned(now) {
+        tracing::warn!(host = %host, reason = "user_banned", "auth.social.consume_failed");
         return Ok(fail);
     }
     let member = repo::member_exists(&state.pool, &row.organization_id, &row.user_id).await?;
@@ -340,6 +347,7 @@ pub async fn social_consume(
     };
     let outcome =
         create_session_with_overrides(state, &user, Some(ip), user_agent, true, &overrides).await?;
+    tracing::info!(host = %host, org = %row.organization_id, member, cookies = outcome.cookies.len(), "auth.social.consume_ok");
     Ok(RedirectOutcome {
         location: row.return_to.clone(),
         cookies: outcome.cookies,

@@ -144,12 +144,13 @@ pub async fn overview(conn: &mut PgConnection) -> Result<Value, ApiError> {
             top_tenants.push(tenant);
         }
     }
+    let count = |key: &str| agg[key].as_i64().unwrap_or(0);
     Ok(json!({
-        "tenantCount": agg["tenantCount"],
-        "usageRowCount": agg["usageRowCount"],
-        "tenantsWithUsage": agg["tenantsWithUsage"],
-        "overrideCount": agg["overrideCount"],
-        "tenantsWithOverrides": agg["tenantsWithOverrides"],
+        "tenantCount": count("tenantCount"),
+        "usageRowCount": count("usageRowCount"),
+        "tenantsWithUsage": count("tenantsWithUsage"),
+        "overrideCount": count("overrideCount"),
+        "tenantsWithOverrides": count("tenantsWithOverrides"),
         "totals": totals(&rows),
         "topTenants": top_tenants,
     }))
@@ -205,6 +206,12 @@ pub async fn tenant_usage(conn: &mut PgConnection, tenant_id: &str) -> Result<Va
         if let Some(key) = row["key"].as_str() {
             effective.insert(key.to_string(), row["value"].clone());
         }
+    }
+    let mut tenant = tenant;
+    if let Some(map) = tenant.as_object_mut()
+        && !matches!(map.get("planLimits"), Some(Value::Object(_)))
+    {
+        map.insert("planLimits".into(), Value::Object(serde_json::Map::new()));
     }
     Ok(json!({
         "tenant": tenant,

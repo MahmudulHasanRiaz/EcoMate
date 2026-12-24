@@ -105,6 +105,13 @@ pub async fn callback(
         &cookie_header(&headers),
     )
     .await?;
+    // Outcome only: location path (no query/code), cookie count.
+    tracing::info!(
+        provider = %provider,
+        location_path = outcome.location.split('?').next().unwrap_or_default(),
+        cookies = outcome.cookies.len(),
+        "auth.oauth.callback"
+    );
     Ok(redirect_response(RedirectOutcome {
         location: outcome.location,
         cookies: outcome.cookies,
@@ -225,12 +232,6 @@ pub async fn change_email(
     Ok(with_cookies(json!({ "status": true }), cookies))
 }
 
-fn js_string(value: &str) -> String {
-    serde_json::to_string(value)
-        .unwrap_or_else(|_| "\"\"".to_string())
-        .replace('<', "\\u003c")
-}
-
 fn html_page(body: String) -> Response {
     let mut res = (StatusCode::OK, body).into_response();
     if let Ok(v) = "text/html; charset=utf-8".parse() {
@@ -275,28 +276,12 @@ pub async fn social_start_page(
     } else {
         valid.return_to.clone()
     };
-    html_page(format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
-         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-         <title>Redirecting to {label} — EcoMate</title></head><body>\
-         <main><h1>EcoMate</h1><p>Redirecting to {label}…</p>\
-         <p id=\"error\" role=\"alert\"></p>\
-         <a href={cancel_js}>Cancel — back to sign in</a></main>\
-         <script>(async()=>{{try{{\
-         const res=await fetch('/api/better-auth/sign-in/social',{{method:'POST',\
-         headers:{{'content-type':'application/json'}},\
-         body:JSON.stringify({{provider:{provider_js},callbackURL:{callback_js},\
-         errorCallbackURL:{error_js}}})}});\
-         const data=await res.json().catch(()=>null);\
-         if(data&&data.url){{window.location.href=data.url;return;}}\
-         document.getElementById('error').textContent='Sign-in failed. Please try again.';\
-         }}catch(e){{document.getElementById('error').textContent=\
-         'Sign-in is temporarily unavailable. Please try again in a moment.';}}}})();</script>\
-         </body></html>",
-        cancel_js = js_string(&cancel),
-        provider_js = js_string(&provider),
-        callback_js = js_string(&callback),
-        error_js = js_string(&error_callback),
+    html_page(crate::pages::render_social_start_page(
+        &provider,
+        label,
+        &callback,
+        &error_callback,
+        &cancel,
     ))
 }
 
@@ -321,27 +306,5 @@ pub async fn two_factor_page(
         )
             .into_response();
     };
-    let landing = format!(
-        "/api/better-auth/social/landing?rt={}",
-        crate::oauth_provider::form_encode(&valid.return_to)
-    );
-    html_page(format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
-         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-         <title>Two-factor authentication — EcoMate</title></head><body>\
-         <main><h1>EcoMate</h1><p>Enter the 6-digit code from your authenticator app.</p>\
-         <p id=\"error\" role=\"alert\"></p>\
-         <input id=\"code\" inputmode=\"numeric\" autocomplete=\"one-time-code\">\
-         <button id=\"verify\" type=\"button\">Verify and continue</button></main>\
-         <script>document.getElementById('verify').addEventListener('click',async()=>{{\
-         try{{const res=await fetch('/api/better-auth/two-factor/verify-totp',\
-         {{method:'POST',headers:{{'content-type':'application/json'}},\
-         body:JSON.stringify({{code:document.getElementById('code').value}})}});\
-         if(res.ok){{window.location.href={landing_js};return;}}\
-         document.getElementById('error').textContent='Invalid code. Please check and try again.';\
-         }}catch(e){{document.getElementById('error').textContent=\
-         'Verification is temporarily unavailable. Please try again in a moment.';}}}});</script>\
-         </body></html>",
-        landing_js = js_string(&landing),
-    ))
+    html_page(crate::pages::render_two_factor_page(&valid.return_to))
 }

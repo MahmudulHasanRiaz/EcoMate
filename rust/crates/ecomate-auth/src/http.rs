@@ -267,13 +267,13 @@ async fn org_get_full(
     let org = repo::org_by_id(&state.pool, &org_id)
         .await?
         .ok_or_else(|| AuthError::not_found("ORGANIZATION_NOT_FOUND", "Organization not found"))?;
-    let members = repo::list_members(&state.pool, &org_id).await?;
+    // Better Auth get-full-organization members carry the nested
+    // `user` summary (same shape as list-members); bare member
+    // rows crash clients reading member.user.name.
+    let members = crate::repo_org::list_members_page(&state.pool, &org_id, 1000, 0).await?;
     let mut body = org.to_json();
     if let Some(obj) = body.as_object_mut() {
-        obj.insert(
-            "members".into(),
-            Value::Array(members.iter().map(|m| m.to_json()).collect()),
-        );
+        obj.insert("members".into(), Value::Array(members));
         let invitations = crate::repo_org::list_invitations(&state.pool, &org_id).await?;
         obj.insert(
             "invitations".into(),

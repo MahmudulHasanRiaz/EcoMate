@@ -14,7 +14,7 @@ pub(super) fn db_err(e: sqlx::Error) -> ApiError {
 }
 
 pub(super) const OPERATOR_JSON: &str = r#"jsonb_build_object(
-    'id', u.id, 'email', u.email, 'name', u.name, 'role', u.role::text,
+    'id', u.id, 'email', COALESCE(u.email, ''), 'name', COALESCE(u.name, ''), 'role', u.role::text,
     'status', u.status::text, 'avatarKey', u."avatarKey",
     'lastLoginAt', to_char(u."lastLoginAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
     'createdAt', to_char(u."createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),

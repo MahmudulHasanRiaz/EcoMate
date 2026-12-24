@@ -194,7 +194,7 @@ pub(crate) async fn two_factor_verify_totp(
 ) -> AuthResult<Response> {
     let ip = rate_check(&state, &headers, "/two-factor/verify-totp")?;
     mfa_ip_check(&state, &ip)?;
-    let o = two_factor::verify_totp(
+    let result = two_factor::verify_totp(
         &state,
         &cookie_header(&headers),
         &body.code,
@@ -202,8 +202,12 @@ pub(crate) async fn two_factor_verify_totp(
         &ip,
         user_agent(&headers).as_deref(),
     )
-    .await?;
-    Ok(outcome(o))
+    .await;
+    match &result {
+        Ok(o) => tracing::info!(cookies = o.cookies.len(), "auth.two_factor.verify_totp_ok"),
+        Err(e) => tracing::warn!(error = ?e, "auth.two_factor.verify_totp_failed"),
+    }
+    Ok(outcome(result?))
 }
 
 pub(crate) async fn two_factor_verify_backup_code(

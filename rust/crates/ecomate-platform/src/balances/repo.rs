@@ -530,22 +530,23 @@ pub async fn overview(conn: &mut PgConnection, kind: Kind) -> Result<Value, ApiE
     .await?;
     let pending_poisha = parse_poisha(agg["pendingAmount"].as_str().unwrap_or("0")).unwrap_or(0);
     let paid_poisha = parse_poisha(agg["paidAmount"].as_str().unwrap_or("0")).unwrap_or(0);
+    let count = |key: &str| agg[key].as_i64().unwrap_or(0);
     Ok(json!({
         "kind": kind.label(),
-        "totalBalance": agg["totalBalance"],
-        "tenantsWithBalance": agg["tenantsWithBalance"],
-        "expiringSoon": agg["expiringSoon"],
+        "totalBalance": count("totalBalance"),
+        "tenantsWithBalance": count("tenantsWithBalance"),
+        "expiringSoon": count("expiringSoon"),
         "threshold": settings.low_balance_threshold,
         "lowBalanceTenants": low,
         "pendingTopUps": {
-            "count": agg["pendingTopUps"],
+            "count": count("pendingTopUps"),
             "amountBDT": poisha_number(pending_poisha),
         },
         "paidTopUps": {
-            "count": agg["paidTopUps"],
+            "count": count("paidTopUps"),
             "amountBDT": poisha_number(paid_poisha),
         },
-        "grantedTotal": agg["grantedTotal"],
+        "grantedTotal": count("grantedTotal"),
         "topUp": settings.top_up_view(),
     }))
 }

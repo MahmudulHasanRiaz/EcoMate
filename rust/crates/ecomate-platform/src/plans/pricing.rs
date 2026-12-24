@@ -396,6 +396,13 @@ pub(super) fn normalize_version(mut version: Value) -> Value {
     if let Value::Object(map) = &mut version {
         map.insert("price".into(), price);
         map.insert("pricing".into(), pricing);
+        // Frontend maps/keys these directly: never null.
+        if !matches!(map.get("features"), Some(Value::Array(_))) {
+            map.insert("features".into(), Value::Array(Vec::new()));
+        }
+        if !matches!(map.get("limits"), Some(Value::Object(_))) {
+            map.insert("limits".into(), Value::Object(Map::new()));
+        }
     }
     version
 }

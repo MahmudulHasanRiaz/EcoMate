@@ -414,9 +414,32 @@ pub fn central_auth_host(rows: &Rows, env: Env) -> String {
     format!("auth.{}", if app.is_empty() { primary } else { app })
 }
 
-/// GET /api/settings — Node getAll() shape.
+/// Domains section for getAll: effective domain config (same
+/// derivation as GET /api/domains/config). Node getAll() has no
+/// `domains` key in the evidence copy, but the console shell
+/// reads settings.domains.* — an absent section is an undefined
+/// dereference crash, an extra section is harmless. appDomain /
+/// fallbackDomain are explicit nulls here (never absent).
+pub fn domains_view(rows: &Rows) -> Value {
+    let mut cfg = crate::domains::config::load(rows.get("domains"));
+    if let Some(map) = cfg.as_object_mut() {
+        map.entry("appDomain".to_string()).or_insert(Value::Null);
+        map.entry("fallbackDomain".to_string())
+            .or_insert(Value::Null);
+        if !matches!(map.get("baseDomains"), Some(Value::Array(_))) {
+            map.insert("baseDomains".into(), Value::Array(Vec::new()));
+        }
+        if !matches!(map.get("platformHosts"), Some(Value::Object(_))) {
+            map.insert("platformHosts".into(), json!({}));
+        }
+    }
+    cfg
+}
+
+/// GET /api/settings — Node getAll() shape + domains section.
 pub fn all_settings(rows: &Rows, env: Env) -> Value {
     json!({
+        "domains": domains_view(rows),
         "smtp": smtp_public(rows, env),
         "trial": trial_view(rows),
         "tax": tax_view(rows),
@@ -465,6 +488,10 @@ mod tests {
         assert!(!text.contains("shh"));
         assert_eq!(all["adTracking"]["tiktok"]["eventName"], "SubmitForm");
         assert_eq!(all["organizationLimit"]["limit"], 5);
+        assert!(all["domains"]["primaryDomain"].is_string());
+        assert!(all["domains"]["baseDomains"].is_array());
+        assert!(all["domains"]["platformHosts"].is_object());
+        assert!(all["domains"].get("appDomain").is_some());
     }
 
     #[test]

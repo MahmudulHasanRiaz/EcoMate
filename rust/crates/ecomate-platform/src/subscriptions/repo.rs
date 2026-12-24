@@ -264,10 +264,12 @@ pub async fn summary(conn: &mut PgConnection) -> Result<Value, ApiError> {
     )
     .await?
     .unwrap_or_else(|| json!({}));
+    // Counts are numbers in Node; never null (frontend arithmetic).
+    let count = |key: &str| row[key].as_i64().unwrap_or(0);
     Ok(json!({
-        "pendingProofs": row["pendingProofs"],
-        "openInvoices": row["openInvoices"],
-        "overdueInvoices": row["overdueInvoices"],
+        "pendingProofs": count("pendingProofs"),
+        "openInvoices": count("openInvoices"),
+        "overdueInvoices": count("overdueInvoices"),
         "collectedAmount": num(money_f64(&row["collectedAmount"])),
         "collectedCurrency": row["collectedCurrency"],
     }))

@@ -77,7 +77,100 @@ pub async fn overview(conn: &mut PgConnection) -> Result<Value, ApiError> {
         ) AS j"#
     );
     let row = fetch_json_one(conn, &sql, &[]).await?;
-    Ok(row.unwrap_or_else(|| json!({})))
+    Ok(shape_overview(row.unwrap_or_else(|| json!({}))))
+}
+
+/// Frontend-safe metrics overview: every nested section exists,
+/// byStatus zero-filled for every known status (overview reads
+/// byStatus.ACTIVE etc. directly — a missing key is undefined
+/// arithmetic), counts and money totals are JSON numbers (money
+/// arrives as exact decimal text; `.toFixed()` on a string
+/// crashes the shell).
+pub fn shape_overview(overview: Value) -> Value {
+    const TENANT_STATUSES: [&str; 9] = [
+        "PENDING_VERIFICATION",
+        "PROVISIONING",
+        "TRIAL",
+        "ACTIVE",
+        "PAST_DUE",
+        "PAYMENT_PENDING",
+        "SUSPENDED",
+        "CANCELLED",
+        "DELETED",
+    ];
+    const SUBSCRIPTION_STATUSES: [&str; 7] = [
+        "TRIAL",
+        "ACTIVE",
+        "PAST_DUE",
+        "PAYMENT_PENDING",
+        "SUSPENDED",
+        "CANCELLED",
+        "EXPIRED",
+    ];
+    let count = |v: &Value| v.as_i64().unwrap_or(0);
+    let money = |v: &Value| {
+        let n = match v {
+            Value::Number(n) => n.as_f64().unwrap_or(0.0),
+            Value::String(s) => s.parse().unwrap_or(0.0),
+            _ => 0.0,
+        };
+        serde_json::Number::from_f64(n).map_or(json!(0), Value::Number)
+    };
+    let by_status = |section: &Value, statuses: &[&str]| {
+        let mut map = serde_json::Map::new();
+        if let Some(existing) = section["byStatus"].as_object() {
+            for (k, v) in existing {
+                map.insert(k.clone(), json!(count(v)));
+            }
+        }
+        for status in statuses {
+            map.entry((*status).to_string()).or_insert(json!(0));
+        }
+        Value::Object(map)
+    };
+    let tls = match overview["domains"]["byTlsStatus"].as_object() {
+        Some(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), json!(count(v))))
+                .collect(),
+        ),
+        None => json!({}),
+    };
+    json!({
+        "tenants": {
+            "total": count(&overview["tenants"]["total"]),
+            "byStatus": by_status(&overview["tenants"], &TENANT_STATUSES),
+        },
+        "subscriptions": {
+            "total": count(&overview["subscriptions"]["total"]),
+            "byStatus": by_status(&overview["subscriptions"], &SUBSCRIPTION_STATUSES),
+        },
+        "invoices": {
+            "open": count(&overview["invoices"]["open"]),
+            "openTotal": money(&overview["invoices"]["openTotal"]),
+            "paidTotal": money(&overview["invoices"]["paidTotal"]),
+            "overdue": count(&overview["invoices"]["overdue"]),
+        },
+        "operators": {
+            "total": count(&overview["operators"]["total"]),
+            "active": count(&overview["operators"]["active"]),
+        },
+        "leads": {
+            "total": count(&overview["leads"]["total"]),
+            "new": count(&overview["leads"]["new"]),
+        },
+        "domains": {
+            "total": count(&overview["domains"]["total"]),
+            "byTlsStatus": tls,
+        },
+        "jobs": {
+            "provisioningPending": count(&overview["jobs"]["provisioningPending"]),
+            "provisioningFailed": count(&overview["jobs"]["provisioningFailed"]),
+            "outboxPending": count(&overview["jobs"]["outboxPending"]),
+            "adDispatchPending": count(&overview["jobs"]["adDispatchPending"]),
+        },
+        "auditLast24h": count(&overview["auditLast24h"]),
+    })
 }
 
 /// Domain block for /api/health (counts only, fail-soft upstream).
@@ -153,4 +246,31 @@ pub async fn search(conn: &mut PgConnection, q: &str) -> Result<Value, ApiError>
         "invoices": invoices,
         "leads": leads,
     }))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use serde_json::json;
+
+    use super::shape_overview;
+
+    #[test]
+    fn overview_frontend_safe() {
+        let out = shape_overview(json!({
+            "tenants": {"total": 2, "byStatus": {"ACTIVE": 2}},
+            "invoices": {"open": 1, "openTotal": "499.50", "paidTotal": "1000"}
+        }));
+        assert_eq!(out["tenants"]["byStatus"]["ACTIVE"], json!(2));
+        assert_eq!(out["tenants"]["byStatus"]["TRIAL"], json!(0));
+        assert_eq!(out["subscriptions"]["byStatus"]["EXPIRED"], json!(0));
+        assert_eq!(out["invoices"]["openTotal"], json!(499.5));
+        assert_eq!(out["invoices"]["paidTotal"], json!(1000.0));
+        assert_eq!(out["operators"]["active"], json!(0));
+        assert_eq!(out["domains"]["byTlsStatus"], json!({}));
+        assert_eq!(out["auditLast24h"], json!(0));
+        let empty = shape_overview(json!(null));
+        assert_eq!(empty["tenants"]["total"], json!(0));
+        assert_eq!(empty["jobs"]["outboxPending"], json!(0));
+    }
 }
