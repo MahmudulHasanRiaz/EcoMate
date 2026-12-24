@@ -503,3 +503,43 @@ pub async fn set_two_factor_enabled(
 pub use crate::repo_admin::*;
 pub use crate::repo_oauth::*;
 pub use crate::repo_two_factor::*;
+
+/// Better Auth + service tables in `ecomate_auth` (AUTH-DESIGN §2,
+/// Drizzle map of live DDL). Table names are lowercase/camelCase
+/// exactly as created — `"user"`, never tenant-DB `"User"`.
+pub const AUTH_TABLES: [&str; 12] = [
+    "user",
+    "session",
+    "account",
+    "verification",
+    "organization",
+    "organizationRole",
+    "member",
+    "invitation",
+    "twoFactor",
+    "login_lockout",
+    "impersonation_handoff",
+    "social_handoff",
+];
+
+/// Boot self-check: which database the auth pool actually reached
+/// and which BA tables are missing there. A wrong `AUTH_DB_URL`
+/// (tenant/platform DB) otherwise surfaces only as scattered
+/// `relation "user" does not exist` request errors
+/// (2026-12-24 staging). Returns (database, missing tables).
+pub async fn verify_auth_schema(pool: &PgPool) -> sqlx::Result<(String, Vec<&'static str>)> {
+    let (database,): (String,) = sqlx::query_as("SELECT current_database()")
+        .fetch_one(pool)
+        .await?;
+    let mut missing = Vec::new();
+    for table in AUTH_TABLES {
+        let (found,): (Option<String>,) = sqlx::query_as("SELECT to_regclass($1)::text")
+            .bind(format!("\"{table}\""))
+            .fetch_one(pool)
+            .await?;
+        if found.is_none() {
+            missing.push(table);
+        }
+    }
+    Ok((database, missing))
+}

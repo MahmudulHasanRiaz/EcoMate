@@ -53,6 +53,34 @@ async fn main() -> anyhow::Result<()> {
     let pool_config = PoolConfig::from_env(DbKind::Auth)?;
     let db = DbPool::connect_lazy(pool_config)?;
     let state = AuthState::new(db.pool().clone(), config);
+    // Boot schema self-check: a wrong AUTH_DB_URL (tenant/platform
+    // DB) must be one loud log line naming the database reached,
+    // not scattered relation-"user" request errors (2026-12-24).
+    {
+        let pool = db.pool().clone();
+        tokio::spawn(async move {
+            for attempt in 1..=5 {
+                match ecomate_auth::repo::verify_auth_schema(&pool).await {
+                    Ok((database, missing)) if missing.is_empty() => {
+                        tracing::info!(database, "auth schema verified");
+                        return;
+                    }
+                    Ok((database, missing)) => {
+                        tracing::error!(
+                            database,
+                            ?missing,
+                            "auth schema mismatch: AUTH_DB_URL does not point at ecomate_auth"
+                        );
+                        return;
+                    }
+                    Err(e) => {
+                        tracing::warn!(attempt, error = %e, "auth schema check failed");
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            }
+        });
+    }
     // Platform-stored OAuth credentials (Node oauth-settings
     // loader + refresher): boot retry, then periodic merge over
     // env. Without this, empty AUTH_GOOGLE_ID/SECRET env leaves

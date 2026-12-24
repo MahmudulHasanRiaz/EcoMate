@@ -604,3 +604,45 @@ fn rs256_verify_round_trip_and_rejects_tamper() {
     assert!(!crate::oauth_rsa::verify_rs256(&tampered, n, "AQAB"));
     assert!(!crate::oauth_rsa::verify_rs256("not-a-jwt", n, "AQAB"));
 }
+
+/// Regression (2026-12-24): auth SQL must only reference the
+/// `ecomate_auth` tables from AUTH-DESIGN §2 — lowercase `"user"`,
+/// never tenant `"User"` or any invented table. Sweeps the repo
+/// sources so a wrong-table query fails CI, not staging login.
+#[test]
+fn auth_sql_tables_match_ddl_evidence() {
+    let sources = [
+        include_str!("repo.rs"),
+        include_str!("repo_admin.rs"),
+        include_str!("repo_oauth.rs"),
+        include_str!("repo_org.rs"),
+        include_str!("repo_account.rs"),
+        include_str!("repo_two_factor.rs"),
+    ];
+    let mut seen = std::collections::HashSet::new();
+    for src in sources {
+        let cleaned = src.replace('\\', "");
+        for (i, _) in cleaned.match_indices([' ', '\n', '\t']) {
+            let rest = &cleaned[i + 1..];
+            for kw in ["FROM ", "JOIN ", "INTO ", "UPDATE "] {
+                if let Some(after) = rest.strip_prefix(kw) {
+                    let name: String = after
+                        .trim_start_matches('"')
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .collect();
+                    if !name.is_empty() && name != "SET" {
+                        seen.insert(name);
+                    }
+                }
+            }
+        }
+    }
+    for table in &seen {
+        assert!(
+            crate::repo::AUTH_TABLES.contains(&table.as_str()),
+            "auth SQL references non-DDL table {table:?}"
+        );
+    }
+    assert!(seen.contains("user"), "sweep must actually see user");
+}
