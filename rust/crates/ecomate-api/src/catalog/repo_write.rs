@@ -3,6 +3,9 @@
 //! allowlists (Node DTO fields); values always bound. Money bound as
 //! Decimal parsed from the JSON number's string form (exact, never
 //! f64). Tenant predicate on every statement (RLS second line).
+//! DDL (gate-a): entity id/FK columns are TEXT (Prisma uuid() is
+//! client-side; ids may be cuid) — only tenant_id is uuid. Entity
+//! ids bind as &str/String, generated ids gen_random_uuid()::text.
 
 use rust_decimal::Decimal;
 use serde_json::Value;
@@ -14,7 +17,7 @@ use super::repo::db_err_pub;
 use ecomate_core::error::HttpError;
 
 /// Column bind kind for allowlisted writes.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Col {
     /// text
     Text,
@@ -24,8 +27,6 @@ pub enum Col {
     Int,
     /// boolean
     Bool,
-    /// uuid
-    Uuid,
     /// jsonb
     Json,
     /// AvailabilityMode enum
@@ -41,7 +42,6 @@ impl Col {
             Self::Money => "::numeric",
             Self::Int => "::bigint",
             Self::Bool => "::boolean",
-            Self::Uuid => "::uuid",
             Self::Json => "::jsonb",
             Self::Availability => "::\"AvailabilityMode\"",
             Self::Ts => "::timestamptz",
@@ -66,7 +66,6 @@ macro_rules! bind_col {
             Col::Money => $q.bind(dec(v)),
             Col::Int => $q.bind(v.as_i64()),
             Col::Bool => $q.bind(v.as_bool()),
-            Col::Uuid => $q.bind(v.as_str().and_then(|s| s.parse::<Uuid>().ok())),
             Col::Json => $q.bind(if v.is_null() { None } else { Some(v.clone()) }),
         }
     }};
@@ -78,7 +77,7 @@ pub async fn patch_row(
     conn: &mut PgConnection,
     table: &str,
     tenant_id: Uuid,
-    id: Uuid,
+    id: &str,
     body: &Value,
     cols: &[(&str, &str, Col)],
 ) -> Result<Option<Value>, ApiError> {
@@ -133,7 +132,7 @@ pub async fn insert_row(
         .copied()
         .collect();
     let mut names = vec!["id".to_string(), "tenant_id".to_string()];
-    let mut vals = vec!["gen_random_uuid()".to_string(), "$1".to_string()];
+    let mut vals = vec!["gen_random_uuid()::text".to_string(), "$1".to_string()];
     for (i, (_, col, kind)) in present.iter().enumerate() {
         names.push(format!("\"{col}\""));
         vals.push(format!("${}{}", i + 2, kind.cast()));
@@ -173,14 +172,14 @@ pub const PRODUCT_COLS: &[(&str, &str, Col)] = &[
     ("standardCost", "standardCost", Col::Money),
     ("lowStockQty", "lowStockQty", Col::Int),
     ("weightGram", "weightGram", Col::Int),
-    ("categoryId", "categoryId", Col::Uuid),
-    ("brandId", "brandId", Col::Uuid),
+    ("categoryId", "categoryId", Col::Text),
+    ("brandId", "brandId", Col::Text),
     ("tags", "tags", Col::Json),
     ("images", "images", Col::Json),
     ("seoMeta", "seoMeta", Col::Json),
     ("isFeatured", "isFeatured", Col::Bool),
     ("isActive", "isActive", Col::Bool),
-    ("sizeChartId", "sizeChartId", Col::Uuid),
+    ("sizeChartId", "sizeChartId", Col::Text),
     ("videoUrl", "videoUrl", Col::Text),
     ("detailRows", "detailRows", Col::Json),
     ("descriptionSections", "descriptionSections", Col::Json),
@@ -193,7 +192,7 @@ pub const PRODUCT_COLS: &[(&str, &str, Col)] = &[
 pub async fn sync_effective_price(
     conn: &mut PgConnection,
     tenant_id: Uuid,
-    id: Uuid,
+    id: &str,
 ) -> Result<Option<Value>, ApiError> {
     let row: Option<(Option<String>, Option<Decimal>, Option<Decimal>)> = sqlx::query_as(
         "SELECT type, \"basePrice\", \"salePrice\" FROM \"Product\" \
@@ -231,7 +230,7 @@ pub async fn sync_effective_price(
     .execute(&mut *conn)
     .await
     .map_err(db_err_pub)?;
-    super::repo::product_by_id(conn, tenant_id, &id.to_string()).await
+    super::repo::product_by_id(conn, tenant_id, id).await
 }
 
 /// Slug-taken SQL. Exclude compares against text "Product".id
@@ -262,7 +261,7 @@ pub async fn slug_taken(
 pub async fn delete_products(
     conn: &mut PgConnection,
     tenant_id: Uuid,
-    ids: &[Uuid],
+    ids: &[String],
 ) -> Result<i64, ApiError> {
     let r = sqlx::query("DELETE FROM \"Product\" WHERE tenant_id=$1::uuid AND id = ANY($2)")
         .bind(tenant_id)
@@ -288,8 +287,8 @@ pub const VARIANT_COLS: &[(&str, &str, Col)] = &[
 pub async fn variant_of(
     conn: &mut PgConnection,
     tenant_id: Uuid,
-    product_id: Uuid,
-    variant_id: Uuid,
+    product_id: &str,
+    variant_id: &str,
 ) -> Result<Option<Value>, ApiError> {
     sqlx::query_scalar(
         "SELECT row_to_json(v) FROM \"ProductVariant\" v \
@@ -307,15 +306,15 @@ pub async fn variant_of(
 pub async fn variant_has_orders(
     conn: &mut PgConnection,
     tenant_id: Uuid,
-    product_id: Option<Uuid>,
-    variant_id: Option<Uuid>,
+    product_id: Option<&str>,
+    variant_id: Option<&str>,
 ) -> Result<bool, ApiError> {
     sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM \"OrderItem\" oi \
          JOIN \"ProductVariant\" v ON v.id = oi.\"variantId\" \
          WHERE oi.tenant_id=$1::uuid \
-           AND ($2::uuid IS NULL OR v.\"productId\"=$2) \
-           AND ($3::uuid IS NULL OR oi.\"variantId\"=$3))",
+           AND ($2::text IS NULL OR v.\"productId\"=$2) \
+           AND ($3::text IS NULL OR oi.\"variantId\"=$3))",
     )
     .bind(tenant_id)
     .bind(product_id)
@@ -329,12 +328,12 @@ pub async fn variant_has_orders(
 pub async fn delete_variants(
     conn: &mut PgConnection,
     tenant_id: Uuid,
-    product_id: Uuid,
-    variant_id: Option<Uuid>,
+    product_id: &str,
+    variant_id: Option<&str>,
 ) -> Result<i64, ApiError> {
     let r = sqlx::query(
         "DELETE FROM \"ProductVariant\" WHERE tenant_id=$1::uuid AND \"productId\"=$2 \
-         AND ($3::uuid IS NULL OR id=$3)",
+         AND ($3::text IS NULL OR id=$3)",
     )
     .bind(tenant_id)
     .bind(product_id)
@@ -349,8 +348,8 @@ pub async fn delete_variants(
 pub async fn reorder_variants(
     conn: &mut PgConnection,
     tenant_id: Uuid,
-    product_id: Uuid,
-    ordered: &[Uuid],
+    product_id: &str,
+    ordered: &[String],
 ) -> Result<(), ApiError> {
     for (i, vid) in ordered.iter().enumerate() {
         sqlx::query(
@@ -372,13 +371,13 @@ pub async fn reorder_variants(
 pub async fn attribute_values(
     conn: &mut PgConnection,
     tenant_id: Uuid,
-    attribute_ids: &[Uuid],
-    value_ids: Option<&[Uuid]>,
-) -> Result<Vec<(Uuid, Uuid, String)>, ApiError> {
+    attribute_ids: &[String],
+    value_ids: Option<&[String]>,
+) -> Result<Vec<(String, String, String)>, ApiError> {
     sqlx::query_as(
         "SELECT id, \"attributeId\", value FROM \"AttributeValue\" \
          WHERE tenant_id=$1::uuid AND \"attributeId\" = ANY($2) \
-           AND ($3::uuid[] IS NULL OR id = ANY($3)) \
+           AND ($3::text[] IS NULL OR id = ANY($3)) \
          ORDER BY \"sortOrder\", \"createdAt\"",
     )
     .bind(tenant_id)
@@ -394,19 +393,19 @@ pub async fn attribute_values(
 pub async fn insert_variant(
     conn: &mut PgConnection,
     tenant_id: Uuid,
-    product_id: Uuid,
+    product_id: &str,
     sku: &str,
     sort_order: i64,
     price: Option<Decimal>,
     sale_price: Option<Decimal>,
     standard_cost: Option<Decimal>,
     stock: i64,
-    attribute_value_ids: &[Uuid],
-) -> Result<Uuid, ApiError> {
-    let id: Uuid = sqlx::query_scalar(
+    attribute_value_ids: &[String],
+) -> Result<String, ApiError> {
+    let id: String = sqlx::query_scalar(
         "INSERT INTO \"ProductVariant\" (id, tenant_id, \"productId\", sku, \"sortOrder\", \
            price, \"salePrice\", \"standardCost\", stock, \"createdAt\", \"updatedAt\") \
-         VALUES (gen_random_uuid(), $1::uuid, $2, $3, $4, $5, $6, $7, $8, now(), now()) \
+         VALUES (gen_random_uuid()::text, $1::uuid, $2, $3, $4, $5, $6, $7, $8, now(), now()) \
          RETURNING id",
     )
     .bind(tenant_id)
@@ -424,10 +423,10 @@ pub async fn insert_variant(
         sqlx::query(
             "INSERT INTO \"ProductVariantAttributeValue\" \
                (id, tenant_id, \"variantId\", \"attributeValueId\") \
-             VALUES (gen_random_uuid(), $1::uuid, $2, $3) ON CONFLICT DO NOTHING",
+             VALUES (gen_random_uuid()::text, $1::uuid, $2, $3) ON CONFLICT DO NOTHING",
         )
         .bind(tenant_id)
-        .bind(id)
+        .bind(id.as_str())
         .bind(av)
         .execute(&mut *conn)
         .await
@@ -478,8 +477,8 @@ pub async fn tag_facets(conn: &mut PgConnection, tenant_id: Uuid) -> Result<Vec<
 pub async fn merge_tags(
     conn: &mut PgConnection,
     tenant_id: Uuid,
-    keep: Uuid,
-    remove: Uuid,
+    keep: &str,
+    remove: &str,
 ) -> Result<&'static str, ApiError> {
     for (id, label) in [(keep, "keep-not-found"), (remove, "remove-not-found")] {
         let exists: bool = sqlx::query_scalar(
@@ -496,7 +495,7 @@ pub async fn merge_tags(
     }
     sqlx::query(
         "INSERT INTO \"ProductTag\" (id, tenant_id, \"productId\", \"tagId\") \
-         SELECT gen_random_uuid(), tenant_id, \"productId\", $3 FROM \"ProductTag\" \
+         SELECT gen_random_uuid()::text, tenant_id, \"productId\", $3 FROM \"ProductTag\" \
          WHERE tenant_id=$1::uuid AND \"tagId\"=$2 ON CONFLICT DO NOTHING",
     )
     .bind(tenant_id)
@@ -524,7 +523,7 @@ pub async fn merge_tags(
 pub async fn bulk_delete_tags(
     conn: &mut PgConnection,
     tenant_id: Uuid,
-    ids: &[Uuid],
+    ids: &[String],
 ) -> Result<i64, ApiError> {
     let r = sqlx::query("DELETE FROM \"Tag\" WHERE tenant_id=$1::uuid AND id = ANY($2)")
         .bind(tenant_id)
@@ -535,11 +534,19 @@ pub async fn bulk_delete_tags(
     Ok(r.rows_affected() as i64)
 }
 
+/// ComboItem insert SQL. id/productId/comboId are text (DDL);
+/// quantity ($4) is a plain integer — never cast ::uuid.
+fn combo_item_insert_sql() -> &'static str {
+    "INSERT INTO \"ComboItem\" (id, tenant_id, \"comboId\", \"productId\", quantity, \
+       \"createdAt\", \"updatedAt\") \
+     VALUES (gen_random_uuid()::text, $1::uuid, $2, $3, $4, now(), now())"
+}
+
 /// Combo items replace: delete + insert {productId, quantity}.
 pub async fn replace_combo_items(
     conn: &mut PgConnection,
     tenant_id: Uuid,
-    combo_id: Uuid,
+    combo_id: &str,
     items: &[Value],
 ) -> Result<(), ApiError> {
     sqlx::query("DELETE FROM \"ComboItem\" WHERE tenant_id=$1::uuid AND \"comboId\"=$2")
@@ -552,22 +559,19 @@ pub async fn replace_combo_items(
         let Some(pid) = item
             .get("productId")
             .and_then(Value::as_str)
-            .and_then(|s| s.parse::<Uuid>().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
         else {
             return Err(ApiError(HttpError::bad_request("Invalid combo item")));
         };
-        sqlx::query(
-            "INSERT INTO \"ComboItem\" (id, tenant_id, \"comboId\", \"productId\", quantity, \
-               \"createdAt\", \"updatedAt\") \
-             VALUES (gen_random_uuid(), $1::uuid, $2, $3, $4::uuid, now(), now())",
-        )
-        .bind(tenant_id)
-        .bind(combo_id)
-        .bind(pid)
-        .bind(item.get("quantity").and_then(Value::as_i64).unwrap_or(1))
-        .execute(&mut *conn)
-        .await
-        .map_err(db_err_pub)?;
+        sqlx::query(combo_item_insert_sql())
+            .bind(tenant_id)
+            .bind(combo_id)
+            .bind(pid)
+            .bind(item.get("quantity").and_then(Value::as_i64).unwrap_or(1))
+            .execute(&mut *conn)
+            .await
+            .map_err(db_err_pub)?;
     }
     Ok(())
 }
@@ -576,7 +580,7 @@ pub async fn replace_combo_items(
 pub async fn combo_with_items(
     conn: &mut PgConnection,
     tenant_id: Uuid,
-    id: Uuid,
+    id: &str,
 ) -> Result<Option<Value>, ApiError> {
     sqlx::query_scalar(
         "SELECT to_jsonb(c) || jsonb_build_object('items', COALESCE((\
@@ -593,12 +597,33 @@ pub async fn combo_with_items(
 
 #[cfg(test)]
 mod tests {
-    use super::slug_taken_sql;
+    use super::{Col, PRODUCT_COLS, combo_item_insert_sql, slug_taken_sql};
 
     #[test]
     fn slug_taken_exclude_binds_text_not_uuid() {
         let sql = slug_taken_sql();
         assert!(sql.contains("($3::text IS NULL OR id<>$3)"), "{sql}");
         assert!(!sql.contains("$3::uuid"), "{sql}");
+    }
+
+    #[test]
+    fn combo_item_quantity_is_plain_int_and_ids_text() {
+        let sql = combo_item_insert_sql();
+        assert!(sql.contains("gen_random_uuid()::text"), "{sql}");
+        assert!(sql.contains("$4, now()"), "{sql}");
+        assert!(!sql.contains("$4::uuid"), "{sql}");
+        // Only tenant_id ($1) keeps the uuid cast.
+        assert_eq!(sql.matches("::uuid").count(), 1, "{sql}");
+    }
+
+    #[test]
+    fn product_fk_cols_bind_text_not_uuid() {
+        for key in ["categoryId", "brandId", "sizeChartId"] {
+            let kind = PRODUCT_COLS
+                .iter()
+                .find(|(k, _, _)| *k == key)
+                .map(|(_, _, kind)| *kind);
+            assert_eq!(kind, Some(Col::Text), "{key}");
+        }
     }
 }

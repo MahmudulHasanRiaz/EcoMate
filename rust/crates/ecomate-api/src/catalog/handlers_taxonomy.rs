@@ -8,7 +8,6 @@ use ecomate_core::error::HttpError;
 use ecomate_db::{TxOptions, with_tenant};
 use ecomate_domain::catalog::build_category_tree;
 use serde_json::{Value, json};
-use uuid::Uuid;
 
 use super::dto::{ApiError, WriteBody};
 use super::handlers::{CatalogState, HandlerResult, read_opts_pub, tenant_uuid_pub};
@@ -20,13 +19,13 @@ use crate::tenant_middleware::TenantContext;
 const CATEGORY_COLS: &[(&str, &str, Col)] = &[
     ("name", "name", Col::Text),
     ("slug", "slug", Col::Text),
-    ("parentId", "parentId", Col::Uuid),
+    ("parentId", "parentId", Col::Text),
     ("image", "image", Col::Text),
     ("sortOrder", "sortOrder", Col::Int),
     ("isActive", "isActive", Col::Bool),
     ("showInMenu", "showInMenu", Col::Bool),
     ("menuSortOrder", "menuSortOrder", Col::Int),
-    ("sizeChartId", "sizeChartId", Col::Uuid),
+    ("sizeChartId", "sizeChartId", Col::Text),
 ];
 const BRAND_COLS: &[(&str, &str, Col)] = &[
     ("name", "name", Col::Text),
@@ -47,7 +46,7 @@ const ATTRIBUTE_VALUE_COLS: &[(&str, &str, Col)] = &[
     ("hexCode", "hexCode", Col::Text),
     ("image", "image", Col::Text),
     ("sortOrder", "sortOrder", Col::Int),
-    ("attributeId", "attributeId", Col::Uuid),
+    ("attributeId", "attributeId", Col::Text),
 ];
 const SIZE_CHART_COLS: &[(&str, &str, Col)] = &[
     ("name", "name", Col::Text),
@@ -69,6 +68,16 @@ const COMBO_COLS: &[(&str, &str, Col)] = &[
     ("endsAt", "endsAt", Col::Ts),
 ];
 
+/// Entity ids are TEXT (only tenant_id is uuid): take the inserted
+/// row's id as a string, rejecting missing/blank instead of parsing
+/// it as a UUID (which silently yielded the nil uuid for text ids).
+fn row_id(row: &Value) -> Option<String> {
+    row.get("id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.trim().is_empty())
+        .map(str::to_owned)
+}
+
 async fn patch_simple(
     state: &CatalogState,
     ctx: &Option<Extension<TenantContext>>,
@@ -82,7 +91,7 @@ async fn patch_simple(
     let id = parse_id(id, entity)?;
     let table = table.to_string();
     let row = with_tenant(&state.db, tenant_id, TxOptions::default(), |conn| {
-        Box::pin(async move { rw::patch_row(conn, &table, tenant_id, id, &body, cols).await })
+        Box::pin(async move { rw::patch_row(conn, &table, tenant_id, &id, &body, cols).await })
     })
     .await?
     .ok_or_else(|| ApiError::not_found(entity))?;
@@ -234,7 +243,7 @@ pub async fn merge_tags(
     let keep = parse_id(keep, "Keep tag")?;
     let remove = parse_id(remove, "Remove tag")?;
     let outcome = with_tenant(&state.db, tenant_id, TxOptions::default(), |conn| {
-        Box::pin(async move { rw::merge_tags(conn, tenant_id, keep, remove).await })
+        Box::pin(async move { rw::merge_tags(conn, tenant_id, &keep, &remove).await })
     })
     .await?;
     match outcome {
@@ -258,7 +267,7 @@ pub async fn get_attribute(
     .await?;
     let row = rows
         .into_iter()
-        .find(|r| r["id"].as_str() == Some(&id.to_string()))
+        .find(|r| r["id"].as_str() == Some(id.as_str()))
         .ok_or_else(|| ApiError::not_found("Attribute"))?;
     Ok(Json(row))
 }
@@ -299,15 +308,11 @@ pub async fn create_attribute(
                     e
                 }
             })?;
-            let aid = row["id"]
-                .as_str()
-                .unwrap_or_default()
-                .parse::<Uuid>()
-                .unwrap_or_default();
+            let aid = row_id(&row).ok_or_else(|| ApiError(HttpError::internal()))?;
             if let Some(values) = body.get("values").and_then(Value::as_array) {
                 for v in values {
                     let mut v = v.clone();
-                    v["attributeId"] = json!(aid.to_string());
+                    v["attributeId"] = json!(aid.as_str());
                     rw::insert_row(
                         conn,
                         "\"AttributeValue\"",
@@ -380,7 +385,7 @@ pub async fn add_attribute_value(
 ) -> HandlerResult {
     let tenant_id = tenant_uuid_pub(&ctx)?;
     let id = parse_id(&id, "Attribute")?;
-    body["attributeId"] = json!(id.to_string());
+    body["attributeId"] = json!(id.as_str());
     let created = with_tenant(&state.db, tenant_id, TxOptions::default(), |conn| {
         Box::pin(async move {
             rw::insert_row(
@@ -555,15 +560,11 @@ pub async fn create_combo(
                 }
             }
             let row = rw::insert_row(conn, "\"Combo\"", tenant_id, &body, COMBO_COLS, true).await?;
-            let cid = row["id"]
-                .as_str()
-                .unwrap_or_default()
-                .parse::<Uuid>()
-                .unwrap_or_default();
+            let cid = row_id(&row).ok_or_else(|| ApiError(HttpError::internal()))?;
             if let Some(items) = body.get("items").and_then(Value::as_array) {
-                rw::replace_combo_items(conn, tenant_id, cid, items).await?;
+                rw::replace_combo_items(conn, tenant_id, &cid, items).await?;
             }
-            rw::combo_with_items(conn, tenant_id, cid)
+            rw::combo_with_items(conn, tenant_id, &cid)
                 .await
                 .map(|r| r.unwrap_or(row))
         })
@@ -583,14 +584,14 @@ pub async fn update_combo(
     let id = parse_id(&id, "Combo")?;
     let updated = with_tenant(&state.db, tenant_id, TxOptions::default(), |conn| {
         Box::pin(async move {
-            let row = rw::patch_row(conn, "\"Combo\"", tenant_id, id, &body, COMBO_COLS).await?;
+            let row = rw::patch_row(conn, "\"Combo\"", tenant_id, &id, &body, COMBO_COLS).await?;
             if row.is_none() {
                 return Ok(None);
             }
             if let Some(items) = body.get("items").and_then(Value::as_array) {
-                rw::replace_combo_items(conn, tenant_id, id, items).await?;
+                rw::replace_combo_items(conn, tenant_id, &id, items).await?;
             }
-            rw::combo_with_items(conn, tenant_id, id).await
+            rw::combo_with_items(conn, tenant_id, &id).await
         })
     })
     .await?
@@ -613,4 +614,37 @@ pub async fn delete_combo(
         return Err(ApiError::not_found("Combo"));
     }
     Ok(Json(json!({ "message": "Combo deleted" })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn row_id_accepts_non_uuid_text_id() {
+        // TEXT entity ids (cuid-style) must pass through unchanged.
+        let row = json!({ "id": "clx7k2p9q0001abcd" });
+        assert_eq!(row_id(&row).as_deref(), Some("clx7k2p9q0001abcd"));
+    }
+
+    #[test]
+    fn row_id_rejects_missing_or_blank_id() {
+        assert_eq!(row_id(&json!({})), None);
+        assert_eq!(row_id(&json!({ "id": "" })), None);
+        assert_eq!(row_id(&json!({ "id": "   " })), None);
+        assert_eq!(row_id(&json!({ "id": null })), None);
+        assert_eq!(row_id(&json!({ "id": 42 })), None);
+    }
+
+    #[test]
+    fn fk_id_cols_bind_as_text_not_uuid() {
+        for (cols, key) in [
+            (CATEGORY_COLS, "parentId"),
+            (CATEGORY_COLS, "sizeChartId"),
+            (ATTRIBUTE_VALUE_COLS, "attributeId"),
+        ] {
+            let (_, _, col) = cols.iter().find(|(k, _, _)| *k == key).unwrap();
+            assert!(matches!(col, Col::Text), "{key} must bind as text");
+        }
+    }
 }
