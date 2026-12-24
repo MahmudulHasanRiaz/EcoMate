@@ -247,27 +247,24 @@ pub struct OperationalPieces {
     pub statuses: Vec<(String, String, i64)>,
 }
 
-/// Node `operationalKpis`: lifecycle raw verbatim + tenant predicates.
-/// Courier literals normalize in SQL; COUNT(DISTINCT order_id) dedupes
-/// timeline vs dispatch branches (counting principle 2/3).
-pub async fn operational_kpis(
-    conn: &mut PgConnection,
-    tenant_id: Uuid,
-    start: i64,
-    end: i64,
-) -> Result<OperationalPieces, ApiError> {
-    let pieces = kpi_pieces(conn, tenant_id, start, end).await?;
-    let lifecycle = sqlx::query(
-        "WITH period AS (\
-         SELECT ($2::timestamp AT TIME ZONE 'UTC') AS range_start, \
-         ($3::timestamp AT TIME ZONE 'UTC') AS range_end), \
+/// Lifecycle events SQL. Bounds bind as `OffsetDateTime`
+/// (TIMESTAMPTZ): the casts MUST be `::timestamptz` — `::timestamp`
+/// makes the server describe $2/$3 as timestamp-without-tz and sqlx
+/// strong param checking rejects the bind on every call (500).
+/// Timeline guard: legacy non-array jsonb would make
+/// `jsonb_array_elements` raise ("cannot extract elements").
+const LIFECYCLE_SQL: &str = "WITH period AS (\
+         SELECT $2::timestamptz AS range_start, \
+         $3::timestamptz AS range_end), \
          events AS (\
          SELECT o.id AS order_id, \
          CASE WHEN e->>'status' = 'DELIVERED' THEN 'Delivered' \
          WHEN e->>'status' = 'PICKED_UP' THEN 'Shipping' \
          ELSE e->>'status' END AS status \
          FROM \"Order\" o \
-         CROSS JOIN LATERAL jsonb_array_elements(COALESCE(o.timeline::jsonb, '[]'::jsonb)) e \
+         CROSS JOIN LATERAL jsonb_array_elements(\
+         CASE WHEN jsonb_typeof(o.timeline) = 'array' \
+         THEN o.timeline ELSE '[]'::jsonb END) e \
          CROSS JOIN period p \
          WHERE o.tenant_id = $1::uuid AND o.\"trashedAt\" IS NULL \
          AND o.kind::text = 'SALE' AND e ? 'timestamp' \
@@ -286,13 +283,24 @@ pub async fn operational_kpis(
          WHERE d.tenant_id = $1::uuid AND o.kind::text = 'SALE' \
          AND (d.\"deliveredAt\" AT TIME ZONE 'UTC') BETWEEN p.range_start AND p.range_end) \
          SELECT status, COUNT(DISTINCT order_id)::int AS orders \
-         FROM events WHERE status IS NOT NULL GROUP BY status",
-    )
-    .bind(tenant_id)
-    .bind(ts(start))
-    .bind(ts(end))
-    .fetch_all(&mut *conn)
-    .await?;
+         FROM events WHERE status IS NOT NULL GROUP BY status";
+
+/// Node `operationalKpis`: lifecycle raw verbatim + tenant predicates.
+/// Courier literals normalize in SQL; COUNT(DISTINCT order_id) dedupes
+/// timeline vs dispatch branches (counting principle 2/3).
+pub async fn operational_kpis(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    start: i64,
+    end: i64,
+) -> Result<OperationalPieces, ApiError> {
+    let pieces = kpi_pieces(conn, tenant_id, start, end).await?;
+    let lifecycle = sqlx::query(LIFECYCLE_SQL)
+        .bind(tenant_id)
+        .bind(ts(start))
+        .bind(ts(end))
+        .fetch_all(&mut *conn)
+        .await?;
     let statuses = sqlx::query(
         "SELECT s.name, s.color, s.\"sortOrder\" FROM \"OrderStatus\" s \
          WHERE s.tenant_id = $1::uuid ORDER BY s.\"sortOrder\" ASC, s.id ASC",
@@ -365,13 +373,14 @@ pub async fn pipeline_kpis(
     .await?;
     Ok(PipelinePieces {
         pieces,
+        // OrderStatus.id / Order.statusId are TEXT in DDL (gate-a),
+        // not uuid: decoding as Uuid failed for every row, collapsing
+        // all tiles/groups to "" and corrupting cohort counts.
         statuses: statuses
             .iter()
             .map(|r| {
                 (
-                    r.try_get::<Uuid, _>("id")
-                        .map(|u| u.to_string())
-                        .unwrap_or_default(),
+                    r.try_get::<String, _>("id").unwrap_or_default(),
                     r.try_get::<String, _>("name").unwrap_or_default(),
                     r.try_get::<Option<String>, _>("color")
                         .ok()
@@ -385,9 +394,7 @@ pub async fn pipeline_kpis(
             .iter()
             .map(|r| {
                 (
-                    r.try_get::<Uuid, _>("statusId")
-                        .map(|u| u.to_string())
-                        .unwrap_or_default(),
+                    r.try_get::<String, _>("statusId").unwrap_or_default(),
                     i64::from(r.try_get::<i32, _>("_count").unwrap_or(0)),
                 )
             })
@@ -427,4 +434,28 @@ pub async fn activity_log(
             })
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LIFECYCLE_SQL;
+
+    /// Regression: bounds bind as OffsetDateTime (TIMESTAMPTZ); a
+    /// `::timestamp` cast makes PG describe $2/$3 as
+    /// timestamp-without-tz and sqlx strong param checking rejects
+    /// every operational/today-kpi call (500 before reaching PG).
+    #[test]
+    fn lifecycle_bounds_cast_timestamptz_not_timestamp() {
+        assert!(LIFECYCLE_SQL.contains("$2::timestamptz"));
+        assert!(LIFECYCLE_SQL.contains("$3::timestamptz"));
+        assert!(!LIFECYCLE_SQL.contains("$2::timestamp "));
+        assert!(!LIFECYCLE_SQL.contains("$3::timestamp "));
+    }
+
+    /// Regression: non-array timeline jsonb must not reach
+    /// jsonb_array_elements (PG: cannot extract elements).
+    #[test]
+    fn lifecycle_timeline_array_guarded() {
+        assert!(LIFECYCLE_SQL.contains("jsonb_typeof(o.timeline) = 'array'"));
+    }
 }

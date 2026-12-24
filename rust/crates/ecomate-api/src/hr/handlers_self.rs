@@ -32,18 +32,28 @@ async fn resolve(
                 "SELECT ({}||jsonb_build_object(\
                  'department',CASE WHEN d.id IS NULL THEN NULL ELSE (to_jsonb(d)-'tenant_id')||jsonb_build_object('tenantId',d.tenant_id::text) END,\
                  'designation',CASE WHEN g.id IS NULL THEN NULL ELSE (to_jsonb(g)-'tenant_id')||jsonb_build_object('tenantId',g.tenant_id::text) END,\
-                 'reportingTo',CASE WHEN r.id IS NULL THEN NULL ELSE jsonb_build_object('employeeId',r.\"employeeId\",'betterAuthUserId',r.\"betterAuthUserId\") END,\
+                 'reportingTo',CASE WHEN r.id IS NULL THEN NULL ELSE jsonb_build_object('employeeId',r.\"employeeId\",'betterAuthUserId',r.\"betterAuthUserId\",'betterAuthUser',jsonb_build_object('name',COALESCE(NULLIF(TRIM(COALESCE(mup.\"firstName\",'')||' '||COALESCE(mup.\"lastName\",'')),''),''))) END,\
                  'betterAuthUser',jsonb_build_object('name',COALESCE(NULLIF(TRIM(COALESCE(up.\"firstName\",'')||' '||COALESCE(up.\"lastName\",'')),''),''),'email',COALESCE(up.email,''),'image',NULL),\
                  'salaryStructures',COALESCE((SELECT jsonb_agg({} ORDER BY ss.\"effectiveFrom\" DESC) \
                    FROM \"SalaryStructure\" ss WHERE ss.tenant_id=$1::uuid AND ss.\"employeeId\"=e.id AND ss.\"isActive\"),'[]'::jsonb),\
                  'bankAccounts',COALESCE((SELECT jsonb_agg({} ORDER BY b.\"isPrimary\" DESC) \
                    FROM \"EmployeeBankAccount\" b WHERE b.tenant_id=$1::uuid AND b.\"employeeId\"=e.id),'[]'::jsonb),\
                  'weeklyOffs',COALESCE((SELECT jsonb_agg({}) FROM \"WeeklyOff\" w \
-                   WHERE w.tenant_id=$1::uuid AND w.\"employeeId\"=e.id AND w.\"effectiveTo\" IS NULL),'[]'::jsonb))) AS j \
+                   WHERE w.tenant_id=$1::uuid AND w.\"employeeId\"=e.id AND w.\"effectiveTo\" IS NULL),'[]'::jsonb),\
+                 'reports',COALESCE((SELECT jsonb_agg(jsonb_build_object(\
+                   'id',rep.id,'employeeId',rep.\"employeeId\",'status',rep.status::text,\
+                   'betterAuthUserId',rep.\"betterAuthUserId\",\
+                   'designation',CASE WHEN rg.id IS NULL THEN NULL ELSE jsonb_build_object('name',rg.name) END,\
+                   'betterAuthUser',jsonb_build_object('name',COALESCE(NULLIF(TRIM(COALESCE(rup.\"firstName\",'')||' '||COALESCE(rup.\"lastName\",'')),''),''),'email',COALESCE(rup.email,''))) \
+                   ORDER BY rep.id) FROM \"Employee\" rep \
+                   LEFT JOIN \"Designation\" rg ON rg.id=rep.\"designationId\" AND rg.tenant_id=$1::uuid \
+                   LEFT JOIN \"User\" rup ON rup.\"betterAuthUserId\"=rep.\"betterAuthUserId\" AND rup.tenant_id=$1::uuid \
+                   WHERE rep.tenant_id=$1::uuid AND rep.\"reportingToId\"=e.id),'[]'::jsonb))) AS j \
                  FROM \"Employee\" e \
                  LEFT JOIN \"Department\" d ON d.id=e.\"departmentId\" AND d.tenant_id=$1::uuid \
                  LEFT JOIN \"Designation\" g ON g.id=e.\"designationId\" AND g.tenant_id=$1::uuid \
                  LEFT JOIN \"Employee\" r ON r.id=e.\"reportingToId\" AND r.tenant_id=$1::uuid \
+                 LEFT JOIN \"User\" mup ON mup.\"betterAuthUserId\"=r.\"betterAuthUserId\" AND mup.tenant_id=$1::uuid \
                  LEFT JOIN \"User\" up ON up.\"betterAuthUserId\"=e.\"betterAuthUserId\" AND up.tenant_id=$1::uuid \
                  WHERE e.tenant_id=$1::uuid AND e.\"betterAuthUserId\"=$2",
                 repo::jrow("e"),
@@ -77,19 +87,21 @@ pub async fn profile(
         .as_str()
         .unwrap_or_default()
         .to_string();
+    // Node userProfileForProfile select is exactly
+    // { id, username, phoneNumber } — never the whole "User"
+    // row (moduleAccess/status/emailVerified stay server-side).
     let profile = with_tenant(&s.db, t, repo::ro(), |conn| {
         Box::pin(async move {
-            let sql = format!(
-                "SELECT {} AS j FROM \"User\" up WHERE up.tenant_id=$1::uuid \
-                 AND up.\"betterAuthUserId\"=$2",
-                repo::jrow("up")
-            );
-            let row: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
-                .bind(t)
-                .bind(&central)
-                .fetch_optional(&mut *conn)
-                .await
-                .map_err(repo::db_err)?;
+            let row: Option<(Value,)> = sqlx::query_as(
+                "SELECT jsonb_build_object('id',id,'username',username,\
+                 'phoneNumber',\"phoneNumber\") AS j FROM \"User\" \
+                 WHERE tenant_id=$1::uuid AND \"betterAuthUserId\"=$2 LIMIT 1",
+            )
+            .bind(t)
+            .bind(&central)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
             Ok::<_, ApiError>(row.map(|r| r.0).unwrap_or(Value::Null))
         })
     })

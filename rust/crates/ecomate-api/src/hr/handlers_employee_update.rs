@@ -543,23 +543,25 @@ pub async fn employee_update(
         }
         with_tenant(&s.db, t, repo::rw(), |conn| {
             Box::pin(async move {
+                // DDL: snake_case text[] columns, not camelCase
+                // jsonb (gate-a t-z user_permission_overrides).
                 sqlx::query(
                     "INSERT INTO \"user_permission_overrides\" \
-                     (tenant_id,id,\"betterAuthUserId\",\"overridePermissions\",\
-                     \"deniedPermissions\",\"createdAt\",\"updatedAt\") \
-                     VALUES ($1::uuid,$2,$3,$4::jsonb,$5::jsonb,now(),now()) \
+                     (tenant_id,id,\"betterAuthUserId\",override_permissions,\
+                     denied_permissions,\"createdAt\",\"updatedAt\") \
+                     VALUES ($1::uuid,$2,$3,$4,$5,now(),now()) \
                      ON CONFLICT (tenant_id, \"betterAuthUserId\") DO UPDATE SET \
-                     \"overridePermissions\"=CASE WHEN $6 THEN EXCLUDED.\"overridePermissions\" \
-                      ELSE \"user_permission_overrides\".\"overridePermissions\" END, \
-                     \"deniedPermissions\"=CASE WHEN $7 THEN EXCLUDED.\"deniedPermissions\" \
-                      ELSE \"user_permission_overrides\".\"deniedPermissions\" END, \
+                     override_permissions=CASE WHEN $6 THEN EXCLUDED.override_permissions \
+                      ELSE \"user_permission_overrides\".override_permissions END, \
+                     denied_permissions=CASE WHEN $7 THEN EXCLUDED.denied_permissions \
+                      ELSE \"user_permission_overrides\".denied_permissions END, \
                      \"updatedAt\"=now()",
                 )
                 .bind(t)
                 .bind(repo::new_id())
                 .bind(&ba_id)
-                .bind(json!(adds.clone().unwrap_or_default()).to_string())
-                .bind(json!(removes.clone().unwrap_or_default()).to_string())
+                .bind(adds.clone().unwrap_or_default())
+                .bind(removes.clone().unwrap_or_default())
                 .bind(adds.is_some())
                 .bind(removes.is_some())
                 .execute(&mut *conn)

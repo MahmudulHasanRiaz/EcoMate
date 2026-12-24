@@ -335,7 +335,28 @@ pub async fn daily_overview(
 }
 
 fn ts(v: &Value) -> Option<time::OffsetDateTime> {
-    time::OffsetDateTime::parse(v.as_str()?, &time::format_description::well_known::Rfc3339).ok()
+    let s = v.as_str()?;
+    if let Ok(t) = time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339) {
+        return Some(t);
+    }
+    // DAY_J is to_jsonb over TIMESTAMP(3) columns: PG renders
+    // naive wall time with no offset ("2026-12-25T03:00:00.123").
+    // Session TimeZone is pinned UTC (ecomate-db), so the stored
+    // wall time IS UTC. RFC3339-only parsing returned None for
+    // every real session and live elapsed collapsed to 0.
+    let naive = s.trim_end_matches('Z');
+    for fmt in [
+        "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond]",
+        "[year]-[month]-[day]T[hour]:[minute]:[second]",
+    ] {
+        let Ok(desc) = time::format_description::parse_borrowed::<2>(fmt) else {
+            continue;
+        };
+        if let Ok(t) = time::PrimitiveDateTime::parse(naive, &desc) {
+            return Some(t.assume_utc());
+        }
+    }
+    None
 }
 
 /// Node computeMinutes at second precision: open session/break counted
@@ -371,6 +392,18 @@ mod tests {
         let sessions = vec![json!({"checkInAt":"2026-12-25T03:00:00+00:00",
             "checkOutAt":null,"breaks":[]})];
         assert_eq!(live_seconds(&sessions, at), (120, 0));
+    }
+    #[test]
+    fn naive_pg_timestamp_elapsed_persists() {
+        // Real DAY_J shape: to_jsonb(TIMESTAMP(3)) has no offset.
+        // Check-in 32m ago must still read 1920s on poll/return.
+        let at = ts(&json!("2026-12-25T03:32:00+00:00")).unwrap();
+        let sessions = vec![json!({"checkInAt":"2026-12-25T03:00:00.123",
+            "checkOutAt":null,"breaks":[]})];
+        assert_eq!(live_seconds(&sessions, at), (1919, 0));
+        let sessions = vec![json!({"checkInAt":"2026-12-25T03:00:00",
+            "checkOutAt":null,"breaks":[{"startedAt":"2026-12-25T03:30:00.000","endedAt":null}]})];
+        assert_eq!(live_seconds(&sessions, at), (1800, 120));
     }
     #[test]
     fn open_break_excluded_from_worked() {

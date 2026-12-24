@@ -392,7 +392,10 @@ pub async fn operational_kpis(
         Box::pin(async move { repo_ops::operational_kpis(conn, tenant_id, start, end).await })
     })
     .await
-    .map_err(|_| ApiError::failed("Failed to fetch operational KPIs"))?;
+    .map_err(|e| {
+        tracing::error!(error = ?e, "operational KPIs query failed");
+        ApiError::failed("Failed to fetch operational KPIs")
+    })?;
     let tiles = activity_status_counts(&r.statuses, &r.event_rows, r.pieces.new_orders);
     Ok(Json(kpi_response(&r.pieces, &tiles)))
 }
@@ -409,7 +412,10 @@ pub async fn operational_pipeline_kpis(
         Box::pin(async move { repo_ops::pipeline_kpis(conn, tenant_id, start, end).await })
     })
     .await
-    .map_err(|_| ApiError::failed("Failed to fetch operational pipeline KPIs"))?;
+    .map_err(|e| {
+        tracing::error!(error = ?e, "operational pipeline KPIs query failed");
+        ApiError::failed("Failed to fetch operational pipeline KPIs")
+    })?;
     let tiles = cohort_status_counts(&r.statuses, &r.groups);
     Ok(Json(kpi_response(&r.pieces, &tiles)))
 }
@@ -427,7 +433,10 @@ pub async fn today_kpi(
         Box::pin(async move { repo_ops::operational_kpis(conn, tenant_id, start, end).await })
     })
     .await
-    .map_err(|_| ApiError::failed("Failed to fetch operational KPIs"))?;
+    .map_err(|e| {
+        tracing::error!(error = ?e, "operational KPIs query failed");
+        ApiError::failed("Failed to fetch operational KPIs")
+    })?;
     let tiles = activity_status_counts(&r.statuses, &r.event_rows, r.pieces.new_orders);
     Ok(Json(kpi_response(&r.pieces, &tiles)))
 }

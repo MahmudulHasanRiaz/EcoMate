@@ -228,9 +228,12 @@ impl ProfileStore for PgProfileStore {
                 },
                 |conn| {
                     Box::pin(async move {
+                        // text[] columns: to_jsonb or sqlx
+                        // Option<Value> get panics on type
+                        // mismatch for any non-NULL array.
                         let overrides = sqlx::query(
-                            "SELECT override_permissions AS \"overridePermissions\", \
-                         denied_permissions AS \"deniedPermissions\" \
+                            "SELECT to_jsonb(override_permissions) AS \"overridePermissions\", \
+                         to_jsonb(denied_permissions) AS \"deniedPermissions\" \
                          FROM \"user_permission_overrides\" \
                          WHERE tenant_id = $1::uuid AND \"betterAuthUserId\" = $2 LIMIT 1",
                         )
@@ -241,7 +244,7 @@ impl ProfileStore for PgProfileStore {
                         .map_err(db_err)?;
                         let employee = sqlx::query(
                             "SELECT e.\"accessPresetId\" AS preset_id, \
-                         p.permissions AS preset_permissions \
+                         to_jsonb(p.permissions) AS preset_permissions \
                          FROM \"Employee\" e \
                          LEFT JOIN \"AccessPreset\" p \
                            ON p.id = e.\"accessPresetId\" AND p.tenant_id = $1::uuid \
@@ -478,7 +481,17 @@ mod tests {
     #[test]
     fn phoneless_customer_never_inserts_empty_phone() {
         let src = include_str!("profile_store.rs");
-        assert!(!src.contains("VALUES ($1::uuid,$2,$3,'',"));
+        assert!(!src.contains(concat!("VALUES ($1::uuid,$2,$3,'", "',")));
         assert!(src.contains("filter(|p| !p.trim().is_empty())"));
+    }
+
+    #[test]
+    fn permission_arrays_read_as_jsonb() {
+        // override/denied/permissions are text[] in DDL;
+        // Option<Value> get on bare text[] panics in sqlx.
+        let src = include_str!("profile_store.rs");
+        assert!(src.contains("to_jsonb(override_permissions)"));
+        assert!(src.contains("to_jsonb(denied_permissions)"));
+        assert!(src.contains("to_jsonb(p.permissions)"));
     }
 }

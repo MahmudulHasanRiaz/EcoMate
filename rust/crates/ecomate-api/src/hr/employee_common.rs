@@ -388,8 +388,12 @@ pub async fn attach_identity(
             .fetch_optional(&mut *conn)
             .await
             .map_err(repo::db_err)?;
+            // DDL columns are snake_case text[] (gate-a t-z);
+            // to_jsonb so sqlx decodes Value (text[] alone is
+            // not JSONB-compatible), NULL array -> [].
             let overrides: Option<(Value, Value)> = sqlx::query_as(
-                "SELECT \"overridePermissions\", \"deniedPermissions\" \
+                "SELECT COALESCE(to_jsonb(override_permissions),'[]'::jsonb), \
+                 COALESCE(to_jsonb(denied_permissions),'[]'::jsonb) \
                  FROM \"user_permission_overrides\" \
                  WHERE tenant_id=$1::uuid AND \"betterAuthUserId\"=$2 LIMIT 1",
             )
@@ -565,5 +569,17 @@ mod tests {
             Some("2026-01-15")
         );
         assert!(dhaka_date_only("2026-02-30").is_none());
+    }
+
+    #[test]
+    fn overrides_sql_uses_snake_text_array_columns() {
+        // DDL: override_permissions/denied_permissions text[].
+        // CamelCase quoted names 42703; bare text[] cannot
+        // decode into serde_json::Value.
+        let src = include_str!("employee_common.rs");
+        assert!(src.contains("to_jsonb(override_permissions)"));
+        assert!(src.contains("to_jsonb(denied_permissions)"));
+        let camel = concat!("\"override", "Permissions\"");
+        assert!(!src.contains(camel));
     }
 }
