@@ -1259,8 +1259,6 @@ const PHRASES: Record<string, string> = {
   'Tutorials and guides for using EcoMate.': 'EcoMate ব্যবহারের টিউটোরিয়াল ও গাইড।',
   'Security': 'সিকিউরিটি',
   'Required': 'বাধ্যতামূলক',
-  'Optional': 'ঐচ্ছিক',
-  'Disabled': 'বন্ধ',
   'Two-factor authentication policy': 'টু-ফ্যাক্টর অথেন্টিকেশন পলিসি',
   'Save security settings': 'সিকিউরিটি সেটিংস সেভ করুন',
   'Security settings saved.': 'সিকিউরিটি সেটিংস সেভ হয়েছে।',
