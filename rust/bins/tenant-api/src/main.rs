@@ -155,6 +155,34 @@ impl ecomate_api::stores::SyncEnqueuer for StoreSyncEnqueuer {
     }
 }
 
+/// Tenant-backup enqueue adapter: Node `queue.add('backup'|
+/// 'restore', tenantJobPayload(...), {jobId, attempts: 1,
+/// removeOnComplete: true, removeOnFail: true})` on queue
+/// `tenant-backup`. The shared JobProducer has no remove-bool
+/// leg, so completed/failed jobs are kept by count (100/1000)
+/// instead of removed — jobId/payload/attempts are exact; the
+/// retention difference is a named gap, never a fake enqueue.
+struct TenantBackupEnqueuer {
+    producer: JobProducer,
+}
+
+#[async_trait::async_trait]
+impl tenant_backup::TenantBackupEnqueuer for TenantBackupEnqueuer {
+    async fn enqueue(
+        &self,
+        tenant: uuid::Uuid,
+        tenant_slug: &str,
+        operation: &str,
+        backup_id: &str,
+    ) -> Result<String, String> {
+        let (job_name, payload, job_id) =
+            tenant_backup::enqueue_spec(tenant, tenant_slug, operation, backup_id)?;
+        self.producer
+            .enqueue_with_options("tenant-backup", job_name, payload, Some(&job_id), 1, 2000)
+            .await
+    }
+}
+
 /// Readiness dependencies.
 #[derive(Clone)]
 struct HealthState {
@@ -335,6 +363,17 @@ async fn main() -> anyhow::Result<()> {
     // BullMQ producer (vendored client, Node wire): inbox-send
     // enqueue seam shared by HTTP postMessage + socket send.
     let producer = JobProducer::from_env();
+    // Tenant-backup create/restore enqueue seam (OnceLock in
+    // ecomate-api tenant_backup): without this registration the
+    // handlers fail closed with a conditional 501 before any
+    // row/claim mutation.
+    if tenant_backup::register_enqueue_seam(Arc::new(TenantBackupEnqueuer {
+        producer: producer.clone(),
+    })) {
+        tracing::info!("tenant-backup enqueue seam wired (queue tenant-backup)");
+    } else {
+        tracing::warn!("tenant-backup enqueue seam already registered; keeping first");
+    }
     let enqueue_send: ecomate_api::inbox::EnqueueFn = {
         let producer = producer.clone();
         Arc::new(move |tenant_id: String, message_id: String| {

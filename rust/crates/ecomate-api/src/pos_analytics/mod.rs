@@ -1,9 +1,9 @@
-//! Node `pos-analytics` routes (wave13 sweep B, 2/3 SQL legs).
-//! overview/transactions real; export.xlsx honest 501 after
-//! impersonation + session/range validation (ExcelJS seam absent).
+//! Node `pos-analytics` routes (wave13 sweep B; export.xlsx
+//! landed with the xlsx.rs writer — Node buildExport layout).
 mod dto;
 mod handlers;
 mod repo;
+mod xlsx;
 use axum::{Router, routing::get};
 use handlers as h;
 pub use handlers::PosAnalyticsState;

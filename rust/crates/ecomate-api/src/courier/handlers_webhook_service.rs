@@ -305,7 +305,8 @@ async fn steadfast_kept(
 }
 
 /// consignment_update: address/COD applied, no status change.
-/// COD leg needs cod-mismatch recompute seam: conditional 501.
+/// COD leg updates Dispatch.courierAmount then recomputes COD
+/// mismatch alerts in the same tx (Node codMismatch.recompute).
 async fn consignment_update(
     conn: &mut PgConnection,
     t: Uuid,
@@ -401,10 +402,9 @@ async fn consignment_update(
                 .await
                 .map_err(repo::db_err)?;
             }
-            // Node: codMismatch.recompute(orderId) — no Rust seam.
-            return Err(ApiError::not_implemented(
-                "cod-mismatch recompute seam not wired",
-            ));
+            crate::cod_mismatch::recompute(conn, t, &order.id)
+                .await
+                .map_err(|e| ApiError(e.0))?;
         }
     }
     wr::fill_manual(

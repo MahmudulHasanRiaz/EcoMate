@@ -30,3 +30,7 @@ sha2.workspace = true
 time.workspace = true
 image.workspace = true
 flate2.workspace = true
+# Tenant-backup .ecobak pipeline (bodies_backup.rs): AES-256-GCM
+# archive seal/open, CSPRNG IV.
+aes-gcm.workspace = true
+rand.workspace = true

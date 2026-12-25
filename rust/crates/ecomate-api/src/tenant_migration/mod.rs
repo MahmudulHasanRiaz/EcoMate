@@ -1,9 +1,11 @@
 //! Node `tenant-migration` routes. Lifecycle, chunk transfer,
-//! delta capture and cutover implemented; export/import/
-//! rollback/delta fetch/apply conditional-501 on package-crypto
-//! + catalog/COPY legs (see handlers module doc).
+//! delta capture, cutover and export/import/rollback data plane
+//! implemented; delta fetch/apply conditional-501 on the
+//! unevidenced delta package encoding (see handlers module doc).
+mod crypto;
 mod dto;
 mod handlers;
+mod pipeline;
 mod repo;
 mod storage;
 use axum::{

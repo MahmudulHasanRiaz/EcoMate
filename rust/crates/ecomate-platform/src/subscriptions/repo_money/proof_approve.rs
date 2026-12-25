@@ -24,15 +24,11 @@ pub async fn approve_proof(
     let method_id: Option<String> = proof.get("methodId");
     let transaction_id: Option<String> = proof.get("transactionId");
     let proof_poisha = parse_poisha(&proof.get::<String, _>("amount"));
-    // TOPUP gate before claim: top-up credit legs not wired.
+    // TOPUP invoices settle like any other; paid_effects credits
+    // the email/SMS lot exactly once on PAID.
     let invoice = invoice_effect(conn, &invoice_id, true)
         .await?
         .ok_or_else(|| not_found("Invoice not found"))?;
-    if invoice.kind == "TOPUP" {
-        return Err(ApiError::not_ported(
-            "TOPUP invoice proof approval (email/SMS credit legs)",
-        ));
-    }
     if let (Some(mid), Some(tid)) = (&method_id, &transaction_id) {
         let dup = fetch_row(
             conn,
@@ -161,11 +157,6 @@ pub async fn create_credit_note(
         .ok_or_else(|| not_found("Invoice not found"))?;
     if invoice.tenant_id != tenant_id {
         return Err(bad("The invoice does not belong to this tenant"));
-    }
-    if invoice.kind == "TOPUP" {
-        return Err(ApiError::not_ported(
-            "credit note applied to TOPUP invoice (email/SMS credit legs)",
-        ));
     }
     let was_open = invoice.status == "OPEN";
     let mut note = insert_credit_note(

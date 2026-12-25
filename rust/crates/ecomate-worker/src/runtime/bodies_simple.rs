@@ -5,8 +5,8 @@
 //! evidenced columns only. Backup: reconcile leg is real
 //! (orphan recovery over "BackupJob"); archive pipeline legs
 //! fail Unrecoverable named — never fake a backup, never
-//! retry-loop (Node archive layout not in evidence; see
-//! WORKER-RUNTIME wave28 note).
+//! retry-loop. Tenant-backup runs the real .ecobak pipeline
+//! in bodies_backup.rs (Node archive/catalog/service).
 
 use std::sync::Arc;
 
@@ -21,6 +21,9 @@ use super::processors_more::{
     TenantBackupRunner,
 };
 use crate::queues::{SecurityEventJob, TenantBackupJob};
+
+#[path = "bodies_backup.rs"]
+mod bodies_backup;
 
 // ---------- security-events ----------
 
@@ -315,35 +318,7 @@ impl TenantBackupRunner for DbTenantBackup {
     fn run<'a>(&'a self, job: &'a TenantBackupJob) -> BoxFuture<'a, Result<Value, ProcessError>> {
         Box::pin(async move {
             let tenant = tenant_uuid(&job.tenant_id)?;
-            // Real leg: verify the BackupJob row exists for this
-            // tenant (cross-tenant/missing = Unrecoverable), then
-            // fail named — snapshot archive semantics unported.
-            let backup_id = job.backup_id.clone();
-            let exists: Option<String> = tenant_tx(&self.db, tenant, |conn| {
-                Box::pin(async move {
-                    sqlx::query_scalar(
-                        r#"SELECT id FROM "BackupJob"
-                           WHERE tenant_id = $1::uuid AND id = $2 LIMIT 1"#,
-                    )
-                    .bind(tenant)
-                    .bind(&backup_id)
-                    .fetch_optional(&mut *conn)
-                    .await
-                    .map_err(db_retry)
-                })
-            })
-            .await?;
-            if exists.is_none() {
-                return Err(ProcessError::Unrecoverable(format!(
-                    "tenant_backup_not_found: {}",
-                    job.backup_id
-                )));
-            }
-            Err(ProcessError::Unrecoverable(format!(
-                "tenant_backup_pipeline_not_ported: operation {} archive layout not in \
-                 evidence; refusing to fake a tenant backup",
-                job.operation
-            )))
+            bodies_backup::run_tenant_backup(&self.db, tenant, &job.operation, &job.backup_id).await
         })
     }
 }

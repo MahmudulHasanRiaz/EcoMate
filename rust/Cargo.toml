@@ -74,6 +74,11 @@ bullmq-official = "=1.5.4"
 bcrypt = "=0.19.3"
 rand = "=0.9.5"
 aes-gcm = { version = "=0.11.1", features = ["alloc"] }
+# Tenant-migration package envelope (Node migration-package.ts):
+# Ed25519 sign/verify (SPKI DER public key in header). BSD-3-Clause,
+# deny.toml-allowed. futures-core polls sqlx COPY-out streams.
+ed25519-dalek = "=3.0.0"
+futures-core = "=0.3.34"
 rsa = { version = "=0.10.0", features = ["pkcs1v15"] }
 flate2 = "=1.1.11"
 async-trait = "=0.1.92"

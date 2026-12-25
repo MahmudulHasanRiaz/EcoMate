@@ -1,23 +1,22 @@
 //! Tenant-migration handlers (Node tenant-migration.service.ts +
 //! migration-data-plane.service.ts, main). Lifecycle, upload
-//! chunk/status, package chunk, delta capture start/stop and
-//! cutover are implemented. Export/import/rollback/delta
-//! fetch/apply run every Node validation + storage leg possible
-//! here, then conditional-501 on the missing data-plane legs:
-//! package crypto primitives (scrypt + AES-256-GCM + Ed25519 —
-//! no such deps in ecomate-api; adding them is a coordinator
-//! dependency decision, MIGRATION-COVERAGE.md) and the catalog/
-//! COPY export-apply pipeline. No phase mutation happens before
-//! that 501, and no transfer is ever faked.
+//! chunk/status, package chunk, delta capture start/stop,
+//! cutover, and the export/import/rollback data plane (package
+//! crypto envelope + catalog/COPY pipeline, crypto.rs /
+//! pipeline.rs) are implemented. Conditional-501 remains only
+//! where evidence is missing: delta package encoding (fetch
+//! read + apply crypto/bundle validation run first), media/file
+//! segments, and FK-cyclic apply graphs — always before any
+//! mutation, and no transfer is ever faked.
 use super::dto::*;
-use super::{repo, storage};
+use super::{crypto, pipeline, repo, storage};
 use crate::guard::AuthUser;
 use crate::tenant_middleware::TenantContext;
 use axum::Json;
 use axum::extract::{Extension, Path, State};
 use ecomate_core::error::HttpError;
 use ecomate_db::{AccessMode, DbPool, TxOptions, with_tenant};
-use ecomate_domain::migration::rules;
+use ecomate_domain::migration::{Mode, decode_bundle, rules};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
@@ -501,12 +500,12 @@ pub async fn package_chunk(
         "dataBase64": base64::engine::general_purpose::STANDARD.encode(chunk),
     })))
 }
-/// Conditional-501 for data-plane legs whose primitives are not
-/// in this crate (see module doc). Message names every missing
-/// leg so the gap is never mistaken for a completed transfer.
-fn data_plane_501(leg: &str) -> ApiError {
+/// Conditional-501 for legs whose wire/storage contract is not
+/// in evidence. Message names the exact missing leg so the gap
+/// is never mistaken for a completed transfer.
+fn data_plane_501(leg: &str, reason: &str) -> ApiError {
     ApiError::not_implemented(&format!(
-        "tenant-migration {leg} leg not yet ported: package crypto (scrypt/AES-256-GCM/Ed25519) + catalog/COPY pipeline not wired in ecomate-api"
+        "tenant-migration {leg} leg not yet ported: {reason}"
     ))
 }
 
@@ -521,6 +520,88 @@ async fn get_job(s: &TenantMigrationState, t: Uuid, id: &str) -> Result<Value, A
 fn check_passphrase(passphrase: Option<&str>) -> Result<(), ApiError> {
     ecomate_domain::migration::check_passphrase(passphrase.unwrap_or_default())
         .map_err(|e| ApiError::bad(e.to_string()))
+}
+
+fn parse_mode(raw: Option<&str>) -> Result<Option<Mode>, ApiError> {
+    match raw {
+        None => Ok(None),
+        Some("replace") => Ok(Some(Mode::Replace)),
+        Some("merge") => Ok(Some(Mode::Merge)),
+        _ => Err(ApiError::bad(
+            "mode must be one of the following values: replace, merge",
+        )),
+    }
+}
+
+fn mode_str(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Replace => "replace",
+        Mode::Merge => "merge",
+    }
+}
+
+/// Node archiveEncryptionKey(): snapshot passphrase source.
+/// Missing env is a hard 500 before any snapshot/apply mutation.
+/// The value itself is never logged or returned.
+fn archive_passphrase() -> Result<String, ApiError> {
+    ["TENANT_BACKUP_ENCRYPTION_KEY", "INTERNAL_SERVICE_SECRET"]
+        .iter()
+        .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
+        .ok_or_else(|| {
+            ApiError(HttpError::plain(
+                500,
+                "Tenant backup encryption key is not configured (TENANT_BACKUP_ENCRYPTION_KEY or INTERNAL_SERVICE_SECRET)",
+            ))
+        })
+}
+
+/// Job-row update after a data-plane leg has actually succeeded
+/// (or, for snapshotKey/verifying, after the snapshot object is
+/// stored). Column names are the evidenced job fields.
+async fn update_job(
+    s: &TenantMigrationState,
+    t: Uuid,
+    id: &str,
+    sql: &'static str,
+    binds: Vec<Value>,
+) -> Result<(), ApiError> {
+    let id = id.to_string();
+    with_tenant(&s.db, t, TxOptions::default(), |conn| {
+        Box::pin(async move {
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(t).bind(&id);
+            for bind in &binds {
+                query = match bind {
+                    Value::String(v) => query.bind(v.clone()),
+                    Value::Number(v) => query.bind(v.as_i64().unwrap_or_default()),
+                    other => query.bind(other.clone()),
+                };
+            }
+            query.execute(&mut *conn).await.map_err(repo::db_err)?;
+            Ok::<_, ApiError>(())
+        })
+    })
+    .await
+}
+
+async fn mark_failed(s: &TenantMigrationState, t: Uuid, id: &str, err: &ApiError) {
+    let message = err
+        .0
+        .message
+        .as_str()
+        .unwrap_or("Migration failed")
+        .chars()
+        .take(1000)
+        .collect::<String>();
+    let _ = update_job(
+        s,
+        t,
+        id,
+        r#"UPDATE "TenantMigrationJob"
+           SET phase='failed', "errorMessage"=$3, "updatedAt"=CURRENT_TIMESTAMP
+           WHERE tenant_id=$1 AND id=$2"#,
+        vec![json!(message)],
+    )
+    .await;
 }
 
 /// Node assembleUploaded: complete check, per-chunk storage read
@@ -560,14 +641,6 @@ async fn assemble_uploaded(
     Ok(pkg)
 }
 
-/// Pre-decrypt package checks Node unpackMigrationPackage runs
-/// before Ed25519 verify + AES-GCM decrypt (domain core).
-fn parse_package_precheck(pkg: &[u8]) -> Result<(), ApiError> {
-    ecomate_domain::migration::parse_package(pkg)
-        .map(|_| ())
-        .map_err(|e| ApiError::bad(e.to_string()))
-}
-
 pub async fn export_package(
     State(s): State<TenantMigrationState>,
     ctx: Option<Extension<TenantContext>>,
@@ -575,9 +648,64 @@ pub async fn export_package(
     Json(d): Json<PassphraseBody>,
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
-    get_job(&s, t, &id).await?;
+    let job = get_job(&s, t, &id).await?;
     check_passphrase(d.passphrase.as_deref())?;
-    Err(data_plane_501("export package"))
+    let mode = parse_mode(job["mode"].as_str())?.unwrap_or(Mode::DEFAULT);
+    // Catalog + COPY snapshot + seal + store all happen before
+    // the job row moves: a failure leaves phase/packageKey as-is.
+    let mut conn = connect_tenant_client(t).await?;
+    let catalog = pipeline::catalog(&mut conn).await?;
+    let (pkg, manifest) = pipeline::build_package(
+        &mut conn,
+        t,
+        &catalog,
+        mode,
+        d.passphrase.as_deref().unwrap_or_default(),
+    )
+    .await?;
+    let key =
+        storage::create_backup_key(&format!("tenants/{t}/migration"), &format!("{id}.ecomate"))?;
+    let package_bytes = pkg.len() as i64;
+    storage::store_backup(&key, pkg).await?;
+    update_job(
+        &s,
+        t,
+        &id,
+        r#"UPDATE "TenantMigrationJob"
+           SET phase='full_copy', "packageKey"=$3, "packageBytes"=$4,
+               "updatedAt"=CURRENT_TIMESTAMP
+           WHERE tenant_id=$1 AND id=$2"#,
+        vec![json!(key), json!(package_bytes)],
+    )
+    .await?;
+    Ok(Json(json!({
+        "jobId": id,
+        "phase": "full_copy",
+        "packageBytes": package_bytes,
+        "chunks": (package_bytes as u64)
+            .div_ceil(ecomate_domain::migration::CHUNK_BYTES),
+        "tables": manifest.tables.len(),
+        "watermark": manifest.watermark,
+    })))
+}
+
+/// Shared import/rollback apply: unpack (verify+decrypt),
+/// decode bundle, validate against target catalog — all before
+/// mutation — then single-transaction apply.
+async fn apply_package_bytes(
+    conn: &mut sqlx::PgConnection,
+    t: Uuid,
+    pkg: &[u8],
+    passphrase: &str,
+    mode_override: Option<Mode>,
+) -> Result<(ecomate_domain::migration::Manifest, Mode, u64), ApiError> {
+    let (header, plaintext) = crypto::unpack_package(pkg, passphrase)?;
+    let segments = decode_bundle(&plaintext).map_err(|e| ApiError::bad(e.to_string()))?;
+    let catalog = pipeline::catalog(conn).await?;
+    let prepared = pipeline::validate_segments(&header.manifest, &segments, &catalog, t)?;
+    let mode = mode_override.unwrap_or(header.manifest.mode);
+    let rows = pipeline::apply_tables(conn, t, &catalog, &prepared, mode).await?;
+    Ok((header.manifest, mode, rows))
 }
 
 pub async fn import_package(
@@ -587,17 +715,10 @@ pub async fn import_package(
     Json(d): Json<PassphraseBody>,
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
-    if let Some(mode) = d.mode.as_deref()
-        && mode != "replace"
-        && mode != "merge"
-    {
-        return Err(ApiError::bad(
-            "mode must be one of the following values: replace, merge",
-        ));
-    }
+    let mode_override = parse_mode(d.mode.as_deref())?;
     let job = get_job(&s, t, &id).await?;
     // Node package source order: uploaded chunks, else stored
-    // exported package, else 400. Assembly/storage legs are real.
+    // exported package, else 400.
     let pkg = if job["uploadTotalBytes"].as_i64().unwrap_or_default() > 0 {
         assemble_uploaded(&s, t, &id).await?
     } else if let Some(key) = job["packageKey"].as_str().filter(|k| !k.is_empty()) {
@@ -605,9 +726,69 @@ pub async fn import_package(
     } else {
         return Err(ApiError::bad("No package uploaded or exported"));
     };
-    parse_package_precheck(&pkg)?;
     check_passphrase(d.passphrase.as_deref())?;
-    Err(data_plane_501("import package"))
+    let passphrase = d.passphrase.clone().unwrap_or_default();
+    // Validate the whole package against the target catalog
+    // before snapshot or apply mutate anything. The apply leg
+    // re-validates on its own connection state; this pass is
+    // the zero-mutation gate (bad package = tenant untouched,
+    // no snapshot churn, phase unchanged).
+    let mut conn = connect_tenant_client(t).await?;
+    let (header, plaintext) = crypto::unpack_package(&pkg, &passphrase)?;
+    let segments = decode_bundle(&plaintext).map_err(|e| ApiError::bad(e.to_string()))?;
+    let catalog = pipeline::catalog(&mut conn).await?;
+    let prepared = pipeline::validate_segments(&header.manifest, &segments, &catalog, t)?;
+    let mode = mode_override.unwrap_or(header.manifest.mode);
+    // Pre-import snapshot (SPEC §12), sealed under the archive
+    // key; missing key fails before any mutation.
+    let archive = archive_passphrase()?;
+    let (snapshot, _snapshot_manifest) =
+        pipeline::build_package(&mut conn, t, &catalog, Mode::Replace, &archive).await?;
+    let snapshot_key = storage::create_backup_key(
+        &format!("tenants/{t}/migration-snapshot"),
+        &format!("{id}.ecomate"),
+    )?;
+    storage::store_backup(&snapshot_key, snapshot).await?;
+    update_job(
+        &s,
+        t,
+        &id,
+        r#"UPDATE "TenantMigrationJob"
+           SET phase='verifying', "snapshotKey"=$3, "updatedAt"=CURRENT_TIMESTAMP
+           WHERE tenant_id=$1 AND id=$2"#,
+        vec![json!(snapshot_key)],
+    )
+    .await?;
+    let rows = match pipeline::apply_tables(&mut conn, t, &catalog, &prepared, mode).await {
+        Ok(rows) => rows,
+        Err(e) => {
+            // Apply tx rolled back; snapshot stays for rollback.
+            mark_failed(&s, t, &id, &e).await;
+            return Err(e);
+        }
+    };
+    let checklist =
+        serde_json::to_value(&header.manifest.reconnect_checklist).unwrap_or_else(|_| json!([]));
+    update_job(
+        &s,
+        t,
+        &id,
+        r#"UPDATE "TenantMigrationJob"
+           SET phase='completed', progress=100,
+               "reconnectChecklist"=$3::jsonb,
+               "completedAt"=CURRENT_TIMESTAMP, "updatedAt"=CURRENT_TIMESTAMP
+           WHERE tenant_id=$1 AND id=$2"#,
+        vec![checklist],
+    )
+    .await?;
+    Ok(Json(json!({
+        "jobId": id,
+        "phase": "completed",
+        "mode": mode_str(mode),
+        "tables": prepared.len(),
+        "rows": rows,
+        "watermark": header.manifest.watermark,
+    })))
 }
 
 pub async fn rollback(
@@ -621,19 +802,28 @@ pub async fn rollback(
         return Err(ApiError::bad("No migration snapshot for this job"));
     };
     let pkg = storage::read_backup(key).await?;
-    parse_package_precheck(&pkg)?;
     // Node seals snapshots under archiveEncryptionKey(); missing
     // env is a hard 500 before any apply.
-    let key_set = ["TENANT_BACKUP_ENCRYPTION_KEY", "INTERNAL_SERVICE_SECRET"]
-        .iter()
-        .any(|k| std::env::var(k).is_ok_and(|v| !v.is_empty()));
-    if !key_set {
-        return Err(ApiError(HttpError::plain(
-            500,
-            "Tenant backup encryption key is not configured (TENANT_BACKUP_ENCRYPTION_KEY or INTERNAL_SERVICE_SECRET)",
-        )));
-    }
-    Err(data_plane_501("rollback snapshot restore"))
+    let archive = archive_passphrase()?;
+    let mut conn = connect_tenant_client(t).await?;
+    let (manifest, _mode, rows) =
+        apply_package_bytes(&mut conn, t, &pkg, &archive, Some(Mode::Replace)).await?;
+    update_job(
+        &s,
+        t,
+        &id,
+        r#"UPDATE "TenantMigrationJob"
+           SET phase='rolled_back', "updatedAt"=CURRENT_TIMESTAMP
+           WHERE tenant_id=$1 AND id=$2"#,
+        vec![],
+    )
+    .await?;
+    Ok(Json(json!({
+        "jobId": id,
+        "phase": "rolled_back",
+        "tables": manifest.tables.len(),
+        "rows": rows,
+    })))
 }
 
 fn require_tenant_db_url() -> Result<String, ApiError> {
@@ -809,7 +999,20 @@ pub async fn delta_fetch(
         return Err(ApiError::bad("since must be a watermark sequence number"));
     }
     check_passphrase(d.passphrase.as_deref())?;
-    Err(data_plane_501("delta fetch package"))
+    // Real read leg: collapse change log + fetch current rows.
+    // The delta package encoding itself is not in evidence
+    // (bundle segment kinds are table/file only), so sealing a
+    // package here would invent a wire format the other side
+    // cannot apply — conditional-501, zero mutation.
+    let since: i64 = d.since.as_deref().unwrap_or_default().parse().unwrap_or(0);
+    let mut conn = connect_tenant_client(t).await?;
+    let catalog = pipeline::catalog(&mut conn).await?;
+    let (changes, _watermark) = pipeline::delta_changes(&mut conn, t, &catalog, since).await?;
+    let _ = changes.len();
+    Err(data_plane_501(
+        "delta fetch package",
+        "delta package encoding not in evidence (bundle kinds are table/file only); change-log read/collapse/current-row fetch are wired",
+    ))
 }
 
 pub async fn delta_apply(
@@ -821,9 +1024,17 @@ pub async fn delta_apply(
     let t = tenant(&ctx)?;
     get_job(&s, t, &id).await?;
     let pkg = base64_decode(d.package_base64.as_deref().unwrap_or_default());
-    parse_package_precheck(&pkg)?;
     check_passphrase(d.passphrase.as_deref())?;
-    Err(data_plane_501("delta apply package"))
+    // Full envelope validation first (header/digest/signature/
+    // decrypt/bundle decode): a bad package 400s here, a good
+    // one reaches the honest encoding gap with zero mutation.
+    let (_header, plaintext) =
+        crypto::unpack_package(&pkg, d.passphrase.as_deref().unwrap_or_default())?;
+    decode_bundle(&plaintext).map_err(|e| ApiError::bad(e.to_string()))?;
+    Err(data_plane_501(
+        "delta apply package",
+        "delta package encoding not in evidence (bundle kinds are table/file only); envelope verify/decrypt/bundle decode are wired",
+    ))
 }
 
 /// Node cutover: best-effort delta stop (errors swallowed), then
@@ -854,11 +1065,14 @@ mod tests {
 
     #[test]
     fn data_plane_501_is_conditional_and_named() {
-        let err = data_plane_501("export package");
+        let err = data_plane_501(
+            "delta fetch package",
+            "delta package encoding not in evidence",
+        );
         assert_eq!(err.0.status, 501);
         let msg = err.0.message.as_str().unwrap_or_default();
-        assert!(msg.contains("export package"));
-        assert!(msg.contains("Ed25519"));
+        assert!(msg.contains("delta fetch package"));
+        assert!(msg.contains("not in evidence"));
     }
 
     #[test]

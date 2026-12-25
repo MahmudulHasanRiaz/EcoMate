@@ -143,6 +143,14 @@ const CLEAR_TABLES: [&str; 8] = [
     "VerificationToken",
 ];
 
+pub(super) fn is_preserve_table(name: &str) -> bool {
+    PRESERVE_TABLES.contains(&name)
+}
+
+pub(super) fn is_clear_table(name: &str) -> bool {
+    CLEAR_TABLES.contains(&name)
+}
+
 pub(super) fn is_migration_table(name: &str) -> bool {
     !PRESERVE_TABLES.contains(&name)
         && !name.starts_with("SecurityEvent")

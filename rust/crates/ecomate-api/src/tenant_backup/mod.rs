@@ -10,7 +10,7 @@ use axum::{
     routing::{delete, get, post},
 };
 use handlers as h;
-pub use handlers::{TenantBackupEnqueuer, TenantBackupState, register_enqueue_seam};
+pub use handlers::{TenantBackupEnqueuer, TenantBackupState, enqueue_spec, register_enqueue_seam};
 pub fn routes(state: TenantBackupState) -> Router {
     Router::new()
         .route("/api/tenant-backup", get(h::list).post(h::create))

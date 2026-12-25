@@ -18,6 +18,8 @@ pub(super) struct SessionRow {
     pub status: String,
     pub showroom_id: Option<String>,
     pub showroom_type: Option<String>,
+    pub showroom_name: Option<String>,
+    pub showroom_slug: Option<String>,
 }
 
 pub(super) async fn get_session(
@@ -25,8 +27,15 @@ pub(super) async fn get_session(
     t: Uuid,
     session_id: &str,
 ) -> Result<Option<SessionRow>, ApiError> {
-    let r: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
-        r#"SELECT s.status::text, w.id, w.type::text
+    #[allow(clippy::type_complexity)]
+    let r: Option<(
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    )> = sqlx::query_as(
+        r#"SELECT s.status::text, w.id, w.type::text, w.name, w.slug
            FROM "PosSession" s
            LEFT JOIN "Warehouse" w ON w.id=s."showroomId"
              AND w.tenant_id=$1::uuid
@@ -37,11 +46,15 @@ pub(super) async fn get_session(
     .fetch_optional(&mut *conn)
     .await
     .map_err(db_err)?;
-    Ok(r.map(|(status, showroom_id, showroom_type)| SessionRow {
-        status,
-        showroom_id,
-        showroom_type,
-    }))
+    Ok(r.map(
+        |(status, showroom_id, showroom_type, showroom_name, showroom_slug)| SessionRow {
+            status,
+            showroom_id,
+            showroom_type,
+            showroom_name,
+            showroom_slug,
+        },
+    ))
 }
 
 pub(super) async fn fetch_orders(

@@ -7,9 +7,9 @@
 //! are the exactly-once guards, money is integer poisha end to
 //! end (DB numeric text parsed exactly, never f64 arithmetic;
 //! JSON numbers only where Node returned Number(Decimal)).
-//! TOPUP invoices stay honest 501: email/SMS top-up credit legs
-//! need settings snapshots this lane does not wire — the check
-//! runs before any claim, so nothing is half-applied.
+//! TOPUP invoices settle normally: paid_effects credits the
+//! email/SMS lot via internal::topup::credit_paid_topup
+//! (exactly-once PENDING claim, settings snapshot at credit).
 
 use ecomate_core::error::HttpError;
 use ecomate_domain::billing::{BillingInterval, add_interval};

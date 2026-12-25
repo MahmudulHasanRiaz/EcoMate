@@ -270,6 +270,26 @@ async fn credit_topup(
     Ok(())
 }
 
+/// Credit a PAID TOPUP invoice's email/SMS lot, whichever kind
+/// the invoice carries (the other kind's lookup no-ops). Called
+/// from both paid_effects copies on every PAID settle path
+/// (proof approve, credit note, coupon/offer, zero-total
+/// create): the PENDING claim inside credit_topup makes the
+/// grant exactly-once, so re-entry after an earlier credit is a
+/// no-op and a TOPUP invoice settled outside create_topup still
+/// grants its units.
+pub(crate) async fn credit_paid_topup(
+    conn: &mut PgConnection,
+    invoice_id: &str,
+    number: &str,
+) -> Result<(), ApiError> {
+    for kind in [Kind::Email, Kind::Sms] {
+        let cfg = settings(conn, kind).await?;
+        credit_topup(conn, kind, invoice_id, number, &cfg).await?;
+    }
+    Ok(())
+}
+
 /// Top-up creation whole-op. amount_poisha exact from DTO number.
 pub async fn create_topup(
     conn: &mut PgConnection,

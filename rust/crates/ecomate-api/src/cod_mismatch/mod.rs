@@ -1,6 +1,8 @@
-//! Node `cod-mismatch` routes (wave13 sweep B, 2/2 SQL legs).
+//! Node `cod-mismatch` routes (wave13 sweep B, 2/2 SQL legs)
+//! + recompute leg for courier COD updates (not a route).
 mod dto;
 mod handlers;
+mod recompute;
 mod repo;
 use axum::{
     Router,
@@ -8,6 +10,7 @@ use axum::{
 };
 use handlers as h;
 pub use handlers::CodMismatchState;
+pub(crate) use recompute::recompute;
 pub fn routes(state: CodMismatchState) -> Router {
     Router::new()
         // GET CodMismatchController::list

@@ -374,8 +374,8 @@ pub(super) fn percent_discount(subtotal: i128, value_poisha: i128) -> i128 {
 /// validateCoupon order/messages before the OPEN check, exact
 /// discount + tax recompute (non-taxable deposit leg),
 /// redemption claim + cap-conditional counter, settle, paid
-/// effects on zero-total PAID. TOPUP conditional 501 before
-/// any write (top-up credit legs not wired, wave-14 rule).
+/// effects on zero-total PAID (TOPUP included: paid_effects
+/// credits the email/SMS lot exactly once).
 pub async fn apply_offer(
     conn: &mut PgConnection,
     invoice_id: &str,
@@ -443,11 +443,6 @@ pub async fn apply_offer(
     }
     if invoice["status"].as_str() != Some("OPEN") {
         return Err(bad("Coupons apply only to OPEN invoices"));
-    }
-    if invoice["kind"].as_str() == Some("TOPUP") {
-        return Err(ApiError::not_ported(
-            "offer applied to TOPUP invoice (email/SMS credit legs)",
-        ));
     }
     let subtotal = parse_poisha(invoice["subtotal"].as_str().unwrap_or("0"));
     let value = parse_poisha(coupon["value"].as_str().unwrap_or("0"));

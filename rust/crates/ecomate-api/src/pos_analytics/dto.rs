@@ -185,7 +185,6 @@ pub struct PosRange {
     pub end_ms: i64,
     pub from: String,
     pub to: String,
-    #[allow(dead_code)]
     pub period_days: i64,
 }
 

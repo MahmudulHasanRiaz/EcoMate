@@ -4,11 +4,12 @@
 //! credit-notes list, coupons CRUD, enforcement reads).
 //! Wave 14: proof approve/reject, credit-note create,
 //! grant/revoke, refund/deposit review implemented
-//! (repo_money.rs; TOPUP invoices conditional 501).
+//! (repo_money.rs).
 //! Wave 18: invoice create/PDF, trusted enable/disable,
 //! offers create+apply implemented (repo_invoice.rs,
 //! repo_offers.rs, pdf.rs). No honest 501 left in this
-//! module; TOPUP conditional 501 remains. BILLING-COVERAGE.md.
+//! module (TOPUP credit legs wired via internal::topup).
+//! BILLING-COVERAGE.md.
 
 mod dto;
 mod handlers;

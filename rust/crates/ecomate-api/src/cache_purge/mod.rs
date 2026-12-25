@@ -1,6 +1,7 @@
-//! Node `cache-purge` routes (wave13 sweep B, 1/2 real).
-//! GET version = SQL leg; POST purge-all = honest 501 (backend
-//! cache/Cloudflare/storefront-revalidate seams not in state).
+//! Node `cache-purge` routes (wave13 sweep B). GET version =
+//! SQL leg; POST purge-all = Node 4-layer purge (backend /
+//! Cloudflare / storefront / version bump), each layer reported
+//! honestly — see handlers.rs for the backend-layer caveat.
 mod dto;
 mod handlers;
 mod repo;

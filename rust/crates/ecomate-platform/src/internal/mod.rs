@@ -7,7 +7,8 @@
 //! legs are real (settings mail/SMS transports, enc:v1 secret
 //! decrypt, metered consume+refund). Remaining named conditional
 //! 501 legs: secret decryption on the settings-proxy reads when
-//! a stored secret is ciphertext, coupon on TOPUP invoice.
+//! a stored secret is ciphertext. TOPUP coupon/proof/credit-note
+//! paths credit via topup::credit_paid_topup in paid_effects.
 
 mod balances_repo;
 mod billing_repo;
@@ -21,7 +22,7 @@ mod paid;
 mod pdf;
 pub(crate) mod registry;
 mod repo;
-mod topup;
+pub(crate) mod topup;
 mod validate;
 mod writes;
 

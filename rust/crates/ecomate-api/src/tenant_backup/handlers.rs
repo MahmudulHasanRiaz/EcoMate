@@ -41,6 +41,41 @@ pub trait TenantBackupEnqueuer: Send + Sync {
     ) -> Result<String, String>;
 }
 
+/// Pure Node enqueue mapping (tenant-backup.service.ts create /
+/// requestRestore): queue `tenant-backup`, job name = operation,
+/// payload `tenantJobPayload({operation, backupId})` (tenantSlug
+/// only when the context carries one), jobId
+/// `tenant-backup-{id}` / `tenant-backup-restore-{id}`. The bin
+/// adapter applies attempts=1 (Node removeOnComplete/Fail=true;
+/// the shared producer keeps counts instead — named gap).
+/// Returns (job_name, payload, job_id).
+pub fn enqueue_spec(
+    tenant: Uuid,
+    tenant_slug: &str,
+    operation: &str,
+    backup_id: &str,
+) -> Result<(&'static str, Value, String), String> {
+    let (job_name, job_id) = match operation {
+        "backup" => ("backup", format!("tenant-backup-{backup_id}")),
+        "restore" => ("restore", format!("tenant-backup-restore-{backup_id}")),
+        other => return Err(format!("unknown tenant-backup operation: {other}")),
+    };
+    let mut payload = json!({
+        "operation": operation,
+        "backupId": backup_id,
+        "tenantId": tenant.to_string(),
+    });
+    if !tenant_slug.is_empty()
+        && let Some(obj) = payload.as_object_mut()
+    {
+        obj.insert(
+            "tenantSlug".to_string(),
+            Value::String(tenant_slug.to_string()),
+        );
+    }
+    Ok((job_name, payload, job_id))
+}
+
 static ENQUEUER: OnceLock<Arc<dyn TenantBackupEnqueuer>> = OnceLock::new();
 
 /// Register the enqueue seam once at boot (bin-owned wiring).
@@ -488,6 +523,25 @@ async fn download_inner(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enqueue_spec_matches_node() {
+        let t = Uuid::parse_str("11111111-1111-4111-8111-111111111111").unwrap();
+        let (job, payload, id) = enqueue_spec(t, "acme", "backup", "bk1").unwrap();
+        assert_eq!(job, "backup");
+        assert_eq!(id, "tenant-backup-bk1");
+        assert_eq!(
+            payload,
+            json!({"operation":"backup","backupId":"bk1",
+                   "tenantId":"11111111-1111-4111-8111-111111111111",
+                   "tenantSlug":"acme"})
+        );
+        let (job, payload, id) = enqueue_spec(t, "", "restore", "bk1").unwrap();
+        assert_eq!(job, "restore");
+        assert_eq!(id, "tenant-backup-restore-bk1");
+        assert!(payload.get("tenantSlug").is_none());
+        assert!(enqueue_spec(t, "acme", "wipe", "bk1").is_err());
+    }
 
     #[test]
     fn enqueue_seam_absent_is_conditional_501() {

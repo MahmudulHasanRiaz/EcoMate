@@ -3,8 +3,8 @@
 //! applyToInvoice (billing.money whole-op), billing.writes
 //! submitProofRow, billing.service invoicePdf (main). Pattern
 //! copied from subscriptions repo_offers/repo_invoice (private).
-//! TOPUP-invoice coupon = named conditional 501 (wave-18
-//! precedent: email/SMS credit legs), checked before any claim.
+//! TOPUP-invoice coupon settles through paid_effects, which
+//! credits the email/SMS lot exactly once.
 
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Row};
@@ -197,11 +197,6 @@ pub async fn apply_coupon(
     }
     if invoice["status"].as_str() != Some("OPEN") {
         return Err(bad("Coupons apply only to OPEN invoices"));
-    }
-    if invoice["kind"].as_str() == Some("TOPUP") {
-        return Err(ApiError::not_ported(
-            "offer applied to TOPUP invoice (email/SMS credit legs)",
-        ));
     }
     let subtotal = parse_poisha(invoice["subtotal"].as_str().unwrap_or("0"));
     let value = parse_poisha(coupon["value"].as_str().unwrap_or("0"));

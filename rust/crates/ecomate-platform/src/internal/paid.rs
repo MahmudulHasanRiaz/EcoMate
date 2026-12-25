@@ -479,14 +479,17 @@ pub(super) struct PaidEffects {
     pub(super) reactivated: bool,
 }
 
-/// Paid effects: purchase, deposit, extension, reactivation.
-/// TOPUP never reaches here (501 gate before claim).
+/// Paid effects: purchase, deposit, extension, reactivation,
+/// TOPUP email/SMS lot credit (exactly-once PENDING claim).
 pub(super) async fn paid_effects(
     conn: &mut PgConnection,
     invoice: &InvoiceEffect,
     transitioned: bool,
 ) -> Result<PaidEffects, ApiError> {
     let purchase_applied = purchase_effect(conn, &invoice.id).await?;
+    if invoice.kind == "TOPUP" {
+        super::topup::credit_paid_topup(conn, &invoice.id, &invoice.number).await?;
+    }
     if transitioned {
         apply_paid_deposit(conn, &invoice.id).await?;
     }
