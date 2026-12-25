@@ -413,6 +413,8 @@ mod tests {
                             // (AFTER INSERT OR UPDATE OR DELETE),
                             // not an UPDATE target.
                             "SET" | "SELECT" | "LATERAL" | "OF" | "OR" | "k" | "customer"
+                            // "STDIN" = COPY ... FROM STDIN, not a table.
+                            | "STDIN"
                         )
                         || name.starts_with("pg_")
                         || name == "information_schema"
