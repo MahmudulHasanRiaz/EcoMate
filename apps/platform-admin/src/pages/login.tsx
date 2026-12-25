@@ -69,6 +69,7 @@ export function LoginPage() {
     completeMfa,
     startMfaSetup,
     verifyMfaSetup,
+    skipMfaSetup,
     acknowledgeBackupCodes,
     api,
   } = useAuth();
@@ -322,6 +323,19 @@ export function LoginPage() {
         window.setTimeout(() => setCopied(false), 2000);
       })
       .catch(() => undefined);
+  }
+
+  async function skipSetup() {
+    setBusy(true);
+    setError(null);
+    try {
+      await skipMfaSetup();
+      void navigate({ to: '/' });
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
   }
 
   function backToSignIn() {
@@ -605,6 +619,14 @@ export function LoginPage() {
               >
                 I added it — enter a code
               </button>
+              <button
+                type="button"
+                className="button auth-btn button--ghost auth-btn-block"
+                disabled={busy}
+                onClick={() => void skipSetup()}
+              >
+                Skip for now
+              </button>
               </div>
             ) : (
               <form onSubmit={submitSetupPassword}>
@@ -646,6 +668,14 @@ export function LoginPage() {
                     onClick={backToSignIn}
                   >
                     Back
+                  </button>
+                  <button
+                    type="button"
+                    className="button auth-btn button--ghost"
+                    disabled={busy}
+                    onClick={() => void skipSetup()}
+                  >
+                    Skip for now
                   </button>
                 </div>
               </form>
@@ -690,6 +720,14 @@ export function LoginPage() {
                   onClick={() => setStep('setup')}
                 >
                   Back
+                </button>
+                <button
+                  type="button"
+                  className="button auth-btn button--ghost"
+                  disabled={busy}
+                  onClick={() => void skipSetup()}
+                >
+                  Skip for now
                 </button>
               </div>
             </form>

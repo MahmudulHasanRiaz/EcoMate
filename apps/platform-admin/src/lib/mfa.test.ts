@@ -61,6 +61,23 @@ describe('deriveMfaSetupRequired', () => {
       deriveMfaSetupRequired({ mfaEnabled: false, role: 'SUPPORT' }),
     ).toBe(false);
   });
+
+  it('never forces enrolment when the server says mfaRequired=false', () => {
+    expect(
+      deriveMfaSetupRequired({
+        mfaEnabled: false,
+        mfaRequired: false,
+        role: 'SUPERADMIN',
+      }),
+    ).toBe(false);
+    expect(
+      deriveMfaSetupRequired({
+        mfaEnabled: false,
+        mfaRequired: true,
+        role: 'SUPERADMIN',
+      }),
+    ).toBe(true);
+  });
 });
 
 describe('isTotpCode', () => {

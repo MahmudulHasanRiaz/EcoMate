@@ -94,6 +94,14 @@ interface AuthValue {
    * recovery codes are returned (shown once). */
   verifyMfaSetup: (code: string) => Promise<{ recoveryCodes: string[] }>;
   /**
+   * Skip MFA setup (special need): publishes the session only when
+   * the server says MFA is not required for this operator
+   * (`mfaRequired=false` from /auth/me, e.g. staging with
+   * AUTH_SUPERADMIN_MFA_REQUIRED=false). When MFA is required the
+   * skip is refused and enrolment stays mandatory.
+   */
+  skipMfaSetup: () => Promise<void>;
+  /**
    * Release the sign-in hold after the operator has seen the
    * first-setup recovery codes, publishing the session so the
    * console can be entered.
@@ -129,7 +137,7 @@ async function fetchMe(): Promise<PlatformUser> {
  * it again here so a returning session cannot bypass enrolment.
  */
 function isSessionPublishable(me: PlatformUser): boolean {
-  return !(me.role === 'SUPERADMIN' && me.mfaEnabled !== true);
+  return !deriveMfaSetupRequired(me);
 }
 
 /**
@@ -536,6 +544,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [storeSession],
   );
 
+  const skipMfaSetup = useCallback(async () => {
+    const me = await fetchMe();
+    if (deriveMfaSetupRequired(me)) {
+      throw new ApiError(
+        'MFA setup is required for this account and cannot be skipped.',
+        403,
+      );
+    }
+    holdRef.current = false;
+    storeSession({ user: me });
+  }, [storeSession]);
+
   const logout = useCallback(() => {
     settleSessionStatus('unauthenticated');
     holdRef.current = false;
@@ -557,6 +577,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       completeMfa,
       startMfaSetup,
       verifyMfaSetup,
+      skipMfaSetup,
       acknowledgeBackupCodes,
       logout,
       api,
@@ -571,6 +592,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       completeMfa,
       startMfaSetup,
       verifyMfaSetup,
+      skipMfaSetup,
       acknowledgeBackupCodes,
       logout,
       api,

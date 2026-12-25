@@ -46,9 +46,18 @@ export function isBaTwoFactorChallenge(
  */
 export function deriveMfaSetupRequired(me: {
   mfaEnabled?: boolean;
+  mfaRequired?: boolean;
   role: string;
 }): boolean {
-  return me.mfaEnabled !== true && me.role === 'SUPERADMIN';
+  // Server is authoritative: /auth/me sends mfaRequired=false when
+  // AUTH_SUPERADMIN_MFA_REQUIRED=false (staging), so an operator who
+  // turned MFA off is never forced back into enrolment at login.
+  // Absent/true keeps the forced-enrolment gate.
+  return (
+    me.mfaEnabled !== true &&
+    me.role === 'SUPERADMIN' &&
+    me.mfaRequired !== false
+  );
 }
 
 /**
