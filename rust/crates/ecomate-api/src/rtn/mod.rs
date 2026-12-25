@@ -1,6 +1,7 @@
-//! Node `rtn` routes (wave12 sweep): 3/5 reads implemented,
-//! create/finalize gates exact + named 501 mutation closures
-//! (finalize already-returned no-op implemented).
+//! Node `rtn` routes: reads + create/finalize mutation closures
+//! implemented (closure.rs); post-commit WS/cache legs are a
+//! named gap (resilient/log-only in Node).
+mod closure;
 mod dto;
 mod handlers;
 mod repo;

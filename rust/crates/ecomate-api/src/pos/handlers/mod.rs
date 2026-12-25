@@ -1,6 +1,5 @@
 //! POS handlers: sessions/customers/products/stock/transfer
-//! SQL legs; sale-create tx (stock+journal+commission)
-//! validate-then-501 honest, never fake PAID order.
+//! SQL legs; sale-create money closure in super::sale.
 use super::dto::*;
 use super::repo;
 use crate::guard::AuthUser;
@@ -9,7 +8,6 @@ use axum::Json;
 use axum::extract::{Extension, Path, Query, State};
 use axum::http::HeaderMap;
 use ecomate_db::{DbPool, with_tenant};
-use ecomate_domain::pos::{PosPayment, SaleLine, sale_totals, validate_payments_exact};
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use std::str::FromStr;

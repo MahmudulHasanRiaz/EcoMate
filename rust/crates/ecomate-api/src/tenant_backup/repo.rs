@@ -42,3 +42,142 @@ pub(super) async fn get_row(
         .map_err(db_err)?;
     Ok(r.map(|x| x.0))
 }
+
+/// Node ACTIVE_STATUSES.
+pub(super) const ACTIVE: [&str; 3] = ["pending", "running", "restoring"];
+
+/// Advisory xact lock, key byte-identical to Node
+/// (`tenant-backup:<tenantId>` hashtext) so Rust/Node creators
+/// serialise against each other during coexistence.
+pub(super) async fn advisory_lock(conn: &mut PgConnection, t: Uuid) -> Result<(), ApiError> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        .bind(format!("tenant-backup:{t}"))
+        .execute(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    Ok(())
+}
+
+pub(super) async fn active_exists(conn: &mut PgConnection, t: Uuid) -> Result<bool, ApiError> {
+    let sql = format!(
+        r#"SELECT id FROM "BackupJob" WHERE tenant_id=$1::uuid AND {VISIBLE}
+           AND status = ANY($2::text[]) LIMIT 1"#
+    );
+    let r: Option<(String,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(t)
+        .bind(ACTIVE.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    Ok(r.is_some())
+}
+
+/// Node createJob insert (manual, pending, manifest marker,
+/// expiresAt = now + 30d retention). Caller holds advisory lock
+/// and has checked active_exists in the same tx.
+pub(super) async fn insert_job(
+    conn: &mut PgConnection,
+    t: Uuid,
+    id: &str,
+    scope: &str,
+    created_by: Option<&str>,
+    manifest: &Value,
+) -> Result<Value, ApiError> {
+    sqlx::query(
+        r#"INSERT INTO "BackupJob" (tenant_id, id, type, scope, status,
+             progress, stage, locked, "createdBy", "expiresAt", manifest,
+             "createdAt", "updatedAt")
+           VALUES ($1::uuid, $2, 'manual', $3, 'pending', 0, NULL, false,
+             $4, ((now() + interval '30 days') AT TIME ZONE 'UTC'),
+             $5::jsonb, (now() AT TIME ZONE 'UTC'),
+             (now() AT TIME ZONE 'UTC'))"#,
+    )
+    .bind(t)
+    .bind(id)
+    .bind(scope)
+    .bind(created_by)
+    .bind(manifest)
+    .execute(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    get_row(conn, t, id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Backup not found"))
+}
+
+/// Node claimRestore CAS: completed -> restoring.
+/// Returns "active" | "changed" | "ok" (service Conflict texts).
+pub(super) async fn claim_restore(
+    conn: &mut PgConnection,
+    t: Uuid,
+    id: &str,
+) -> Result<&'static str, ApiError> {
+    advisory_lock(conn, t).await?;
+    if active_exists(conn, t).await? {
+        return Ok("active");
+    }
+    let sql = format!(
+        r#"UPDATE "BackupJob" SET status='restoring', progress=0,
+             stage='verifying', "errorMessage"=NULL,
+             "updatedAt"=(now() AT TIME ZONE 'UTC')
+           WHERE tenant_id=$1::uuid AND id=$2 AND status='completed'
+             AND {VISIBLE}
+           RETURNING id"#
+    );
+    let r: Option<(String,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(t)
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    Ok(if r.is_some() { "ok" } else { "changed" })
+}
+
+/// Node deleteJob: conditional on still-unlocked + non-active.
+pub(super) async fn delete_job(
+    conn: &mut PgConnection,
+    t: Uuid,
+    id: &str,
+) -> Result<bool, ApiError> {
+    let sql = format!(
+        r#"DELETE FROM "BackupJob" WHERE tenant_id=$1::uuid AND id=$2
+             AND locked=false AND status <> ALL($3::text[]) AND {VISIBLE}
+           RETURNING id"#
+    );
+    let r: Option<(String,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(t)
+        .bind(id)
+        .bind(ACTIVE.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    Ok(r.is_some())
+}
+
+/// Queue-enqueue failure marks (Node markCreateQueueFailed /
+/// markRestoreQueueFailed): create -> failed, restore -> completed.
+pub(super) async fn mark_queue_failed(
+    conn: &mut PgConnection,
+    t: Uuid,
+    id: &str,
+    restore: bool,
+    error: &str,
+) -> Result<(), ApiError> {
+    let sql = if restore {
+        r#"UPDATE "BackupJob" SET status='completed', stage=NULL,
+             "errorMessage"=$3, "updatedAt"=(now() AT TIME ZONE 'UTC')
+           WHERE tenant_id=$1::uuid AND id=$2"#
+    } else {
+        r#"UPDATE "BackupJob" SET status='failed',
+             "errorMessage"=$3, "updatedAt"=(now() AT TIME ZONE 'UTC')
+           WHERE tenant_id=$1::uuid AND id=$2"#
+    };
+    sqlx::query(sql)
+        .bind(t)
+        .bind(id)
+        .bind(error)
+        .execute(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    Ok(())
+}

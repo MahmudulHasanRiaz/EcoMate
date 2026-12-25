@@ -1,14 +1,21 @@
-//! Tenant-migration handlers. Lifecycle (list/create/extend/revoke/
-//! claim) + upload-status ported from Node service; data-plane IO
-//! legs (export/import/rollback/delta/cutover/package storage)
-//! honest 501 — COPY-stream + encrypted package + backup storage
-//! seams not yet wired in Rust. Never fake a transfer.
+//! Tenant-migration handlers (Node tenant-migration.service.ts +
+//! migration-data-plane.service.ts, main). Lifecycle, upload
+//! chunk/status, package chunk, delta capture start/stop and
+//! cutover are implemented. Export/import/rollback/delta
+//! fetch/apply run every Node validation + storage leg possible
+//! here, then conditional-501 on the missing data-plane legs:
+//! package crypto primitives (scrypt + AES-256-GCM + Ed25519 —
+//! no such deps in ecomate-api; adding them is a coordinator
+//! dependency decision, MIGRATION-COVERAGE.md) and the catalog/
+//! COPY export-apply pipeline. No phase mutation happens before
+//! that 501, and no transfer is ever faked.
 use super::dto::*;
-use super::repo;
+use super::{repo, storage};
 use crate::guard::AuthUser;
 use crate::tenant_middleware::TenantContext;
 use axum::Json;
 use axum::extract::{Extension, Path, State};
+use ecomate_core::error::HttpError;
 use ecomate_db::{AccessMode, DbPool, TxOptions, with_tenant};
 use ecomate_domain::migration::rules;
 use serde_json::{Value, json};
@@ -406,7 +413,24 @@ pub async fn upload_chunk(
         // Idempotent re-upload: Node returns status without storage.
         return Ok(Json(upload_status_value(&s, t, &id, Some(total)).await?));
     }
-    Err(ApiError::not_implemented("upload chunk storage"))
+    // Node: store chunk bytes in private backup namespace, insert
+    // chunk row (ON CONFLICT DO NOTHING), setPhase full_copy with
+    // uploadTotalBytes, return upload status.
+    let key = storage::create_backup_key(
+        &format!("tenants/{t}/migration-upload"),
+        &format!("{id}-{index}.chunk"),
+    )?;
+    let bytes = data.len() as i64;
+    storage::store_backup(&key, data).await?;
+    with_tenant(&s.db, t, TxOptions::default(), |conn| {
+        let (id, sha, key) = (id.clone(), sha.clone(), key.clone());
+        Box::pin(async move {
+            repo::insert_chunk(conn, t, &id, index, bytes, &sha, &key).await?;
+            repo::set_phase_upload(conn, t, &id, total).await
+        })
+    })
+    .await?;
+    Ok(Json(upload_status_value(&s, t, &id, Some(total)).await?))
 }
 fn base64_decode(s: &str) -> Vec<u8> {
     // Node Buffer.from(x,'base64') is lenient; checksum gate catches junk.
@@ -451,26 +475,400 @@ pub async fn package_chunk(
     if idx < 0 || idx as u64 * ecomate_domain::migration::CHUNK_BYTES >= total as u64 {
         return Err(ApiError::bad("Chunk index out of range"));
     }
-    Err(ApiError::not_implemented("package chunk storage read"))
+    // Node reads the byte range from private backup storage;
+    // the seam loads the whole object, slicing in memory.
+    let package_key = job["packageKey"].as_str().unwrap_or_default().to_string();
+    let data = storage::read_backup(&package_key).await?;
+    if data.len() as i64 != total {
+        return Err(ApiError(HttpError::plain(
+            500,
+            "Migration package size mismatch",
+        )));
+    }
+    let start = (idx as u64 * ecomate_domain::migration::CHUNK_BYTES) as usize;
+    let end = usize::min(
+        data.len(),
+        start + ecomate_domain::migration::CHUNK_BYTES as usize,
+    );
+    let chunk = &data[start..end];
+    use base64::Engine;
+    Ok(Json(json!({
+        "jobId": id,
+        "index": idx,
+        "chunks": (total as u64).div_ceil(ecomate_domain::migration::CHUNK_BYTES),
+        "totalBytes": total,
+        "sha256": ecomate_domain::migration::sha256_hex(chunk),
+        "dataBase64": base64::engine::general_purpose::STANDARD.encode(chunk),
+    })))
 }
-macro_rules! leg501 {
-    ($name:ident, $leg:literal) => {
-        pub async fn $name() -> HandlerResult {
-            Err(ApiError::not_implemented($leg))
+/// Conditional-501 for data-plane legs whose primitives are not
+/// in this crate (see module doc). Message names every missing
+/// leg so the gap is never mistaken for a completed transfer.
+fn data_plane_501(leg: &str) -> ApiError {
+    ApiError::not_implemented(&format!(
+        "tenant-migration {leg} leg not yet ported: package crypto (scrypt/AES-256-GCM/Ed25519) + catalog/COPY pipeline not wired in ecomate-api"
+    ))
+}
+
+async fn get_job(s: &TenantMigrationState, t: Uuid, id: &str) -> Result<Value, ApiError> {
+    let id = id.to_string();
+    with_tenant(&s.db, t, ro(), |conn| {
+        Box::pin(async move { repo::job(conn, t, &id).await })
+    })
+    .await
+}
+
+fn check_passphrase(passphrase: Option<&str>) -> Result<(), ApiError> {
+    ecomate_domain::migration::check_passphrase(passphrase.unwrap_or_default())
+        .map_err(|e| ApiError::bad(e.to_string()))
+}
+
+/// Node assembleUploaded: complete check, per-chunk storage read
+/// + sha256 verify, assembled size check.
+async fn assemble_uploaded(
+    s: &TenantMigrationState,
+    t: Uuid,
+    job_id: &str,
+) -> Result<Vec<u8>, ApiError> {
+    let status = upload_status_value(s, t, job_id, None).await?;
+    if status["complete"] != json!(true) {
+        let missing: Vec<String> = status["missing"]
+            .as_array()
+            .map(|a| a.iter().map(|v| v.to_string()).collect())
+            .unwrap_or_default();
+        return Err(ApiError::bad(format!(
+            "Upload incomplete: missing chunks {}",
+            missing.join(",")
+        )));
+    }
+    let rows = with_tenant(&s.db, t, ro(), |conn| {
+        let job_id = job_id.to_string();
+        Box::pin(async move { repo::chunk_rows(conn, t, &job_id).await })
+    })
+    .await?;
+    let mut pkg: Vec<u8> = Vec::new();
+    for (index, sha, key) in rows {
+        let data = storage::read_backup(&key).await?;
+        if ecomate_domain::migration::sha256_hex(&data) != sha {
+            return Err(ApiError::bad(format!("Stored chunk {index} corrupted")));
         }
-    };
+        pkg.extend_from_slice(&data);
+    }
+    if pkg.len() as i64 != status["totalBytes"].as_i64().unwrap_or_default() {
+        return Err(ApiError::bad("Assembled package size mismatch"));
+    }
+    Ok(pkg)
 }
-leg501!(
-    export_package,
-    "export package (COPY + encrypted package + storage)"
-);
-leg501!(
-    import_package,
-    "import package (snapshot + apply + rollback)"
-);
-leg501!(rollback, "rollback snapshot restore");
-leg501!(delta_start, "delta capture start (triggers)");
-leg501!(delta_stop, "delta capture stop");
-leg501!(delta_fetch, "delta fetch package");
-leg501!(delta_apply, "delta apply package");
-leg501!(cutover, "cutover");
+
+/// Pre-decrypt package checks Node unpackMigrationPackage runs
+/// before Ed25519 verify + AES-GCM decrypt (domain core).
+fn parse_package_precheck(pkg: &[u8]) -> Result<(), ApiError> {
+    ecomate_domain::migration::parse_package(pkg)
+        .map(|_| ())
+        .map_err(|e| ApiError::bad(e.to_string()))
+}
+
+pub async fn export_package(
+    State(s): State<TenantMigrationState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(id): Path<String>,
+    Json(d): Json<PassphraseBody>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    get_job(&s, t, &id).await?;
+    check_passphrase(d.passphrase.as_deref())?;
+    Err(data_plane_501("export package"))
+}
+
+pub async fn import_package(
+    State(s): State<TenantMigrationState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(id): Path<String>,
+    Json(d): Json<PassphraseBody>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    if let Some(mode) = d.mode.as_deref()
+        && mode != "replace"
+        && mode != "merge"
+    {
+        return Err(ApiError::bad(
+            "mode must be one of the following values: replace, merge",
+        ));
+    }
+    let job = get_job(&s, t, &id).await?;
+    // Node package source order: uploaded chunks, else stored
+    // exported package, else 400. Assembly/storage legs are real.
+    let pkg = if job["uploadTotalBytes"].as_i64().unwrap_or_default() > 0 {
+        assemble_uploaded(&s, t, &id).await?
+    } else if let Some(key) = job["packageKey"].as_str().filter(|k| !k.is_empty()) {
+        storage::read_backup(key).await?
+    } else {
+        return Err(ApiError::bad("No package uploaded or exported"));
+    };
+    parse_package_precheck(&pkg)?;
+    check_passphrase(d.passphrase.as_deref())?;
+    Err(data_plane_501("import package"))
+}
+
+pub async fn rollback(
+    State(s): State<TenantMigrationState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(id): Path<String>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let job = get_job(&s, t, &id).await?;
+    let Some(key) = job["snapshotKey"].as_str().filter(|k| !k.is_empty()) else {
+        return Err(ApiError::bad("No migration snapshot for this job"));
+    };
+    let pkg = storage::read_backup(key).await?;
+    parse_package_precheck(&pkg)?;
+    // Node seals snapshots under archiveEncryptionKey(); missing
+    // env is a hard 500 before any apply.
+    let key_set = ["TENANT_BACKUP_ENCRYPTION_KEY", "INTERNAL_SERVICE_SECRET"]
+        .iter()
+        .any(|k| std::env::var(k).is_ok_and(|v| !v.is_empty()));
+    if !key_set {
+        return Err(ApiError(HttpError::plain(
+            500,
+            "Tenant backup encryption key is not configured (TENANT_BACKUP_ENCRYPTION_KEY or INTERNAL_SERVICE_SECRET)",
+        )));
+    }
+    Err(data_plane_501("rollback snapshot restore"))
+}
+
+fn require_tenant_db_url() -> Result<String, ApiError> {
+    std::env::var("TENANT_DATABASE_URL")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| {
+            ApiError(HttpError::plain(
+                500,
+                "TENANT_DATABASE_URL is required for migration",
+            ))
+        })
+}
+
+/// Node connectTenantClient: dedicated TENANT_DATABASE_URL
+/// session with app.tenant_id startup option, fail-closed when
+/// the role can bypass RLS or the tenant setting mismatches.
+async fn connect_tenant_client(t: Uuid) -> Result<sqlx::PgConnection, ApiError> {
+    use sqlx::Connection;
+    use std::str::FromStr;
+    let url = require_tenant_db_url()?;
+    let opts = sqlx::postgres::PgConnectOptions::from_str(&url)
+        .map_err(|_| ApiError(HttpError::plain(500, "TENANT_DATABASE_URL is invalid")))?
+        .options([("app.tenant_id", t.to_string())]);
+    let mut conn = sqlx::PgConnection::connect_with(&opts)
+        .await
+        .map_err(repo::db_err)?;
+    let row: Option<(bool, bool, Option<String>)> = sqlx::query_as(
+        "SELECT rolbypassrls, rolsuper,          current_setting('app.tenant_id', true)          FROM pg_roles WHERE rolname = current_user",
+    )
+    .fetch_optional(&mut conn)
+    .await
+    .map_err(repo::db_err)?;
+    match row {
+        Some((true, _, _)) | Some((_, true, _)) | None => Err(ApiError(HttpError::plain(
+            500,
+            "Migration refused: TENANT_DATABASE_URL role can bypass RLS",
+        ))),
+        Some((false, false, ref tenant)) if tenant.as_deref() != Some(t.to_string().as_str()) => {
+            Err(ApiError(HttpError::plain(
+                500,
+                "Migration refused: tenant context mismatch",
+            )))
+        }
+        Some(_) => Ok(conn),
+    }
+}
+
+/// Node startDeltaCapture: capture function + per-table triggers
+/// on the tenant-role session (DDL rights fail closed), then
+/// watermark = change-log max seq, phase -> delta.
+pub async fn delta_start(
+    State(s): State<TenantMigrationState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(id): Path<String>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    get_job(&s, t, &id).await?;
+    let mut conn = connect_tenant_client(t).await?;
+    let tables = repo::delta_tables(&mut conn).await?;
+    sqlx::query(
+        r#"CREATE OR REPLACE FUNCTION public.migration_capture() RETURNS trigger AS $$
+           DECLARE pk jsonb;
+           BEGIN
+             pk := to_jsonb(COALESCE(NEW, OLD));
+             INSERT INTO "TenantMigrationChangeLog"
+               (tenant_id, "jobId", "tableName", op, pk)
+             VALUES (
+               (NULLIF(current_setting('app.tenant_id', true), ''))::uuid,
+               current_setting('app.migration_job', true),
+               TG_TABLE_NAME,
+               CASE TG_OP WHEN 'INSERT' THEN 'I' WHEN 'UPDATE' THEN 'U' ELSE 'D' END,
+               pk
+             );
+             RETURN COALESCE(NEW, OLD);
+           END $$ LANGUAGE plpgsql"#,
+    )
+    .execute(&mut conn)
+    .await
+    .map_err(repo::db_err)?;
+    for table in &tables {
+        let trigger: String = format!("mig_cap_{table}").chars().take(63).collect();
+        let drop_sql = format!(
+            "DROP TRIGGER IF EXISTS {} ON public.{}",
+            repo::quote_ident(&trigger),
+            repo::quote_ident(table)
+        );
+        sqlx::query(sqlx::AssertSqlSafe(drop_sql.as_str()))
+            .execute(&mut conn)
+            .await
+            .map_err(repo::db_err)?;
+        let create_sql = format!(
+            "CREATE TRIGGER {} AFTER INSERT OR UPDATE OR DELETE ON public.{}              FOR EACH ROW EXECUTE FUNCTION public.migration_capture()",
+            repo::quote_ident(&trigger),
+            repo::quote_ident(table)
+        );
+        sqlx::query(sqlx::AssertSqlSafe(create_sql.as_str()))
+            .execute(&mut conn)
+            .await
+            .map_err(repo::db_err)?;
+    }
+    let wm: (i64,) = sqlx::query_as(
+        r#"SELECT COALESCE(MAX(seq), 0)::bigint
+           FROM "TenantMigrationChangeLog" WHERE tenant_id = $1"#,
+    )
+    .bind(t)
+    .fetch_one(&mut conn)
+    .await
+    .map_err(repo::db_err)?;
+    with_tenant(&s.db, t, TxOptions::default(), |pool_conn| {
+        let id = id.clone();
+        Box::pin(async move {
+            sqlx::query(
+                r#"UPDATE "TenantMigrationJob" SET phase='delta', watermark=$3,
+                     "updatedAt"=CURRENT_TIMESTAMP
+                   WHERE tenant_id=$1 AND id=$2"#,
+            )
+            .bind(t)
+            .bind(&id)
+            .bind(wm.0)
+            .execute(&mut *pool_conn)
+            .await
+            .map_err(repo::db_err)?;
+            Ok::<_, ApiError>(())
+        })
+    })
+    .await?;
+    Ok(Json(json!({
+        "jobId": id, "tables": tables.len(),
+        "watermark": wm.0.to_string(),
+    })))
+}
+
+/// Drop every mig_cap_* trigger on the tenant-role session,
+/// failures swallowed per trigger (Node catch per drop).
+async fn drop_capture_triggers(t: Uuid) -> Result<(), ApiError> {
+    let mut conn = connect_tenant_client(t).await?;
+    let triggers = repo::capture_triggers(&mut conn).await?;
+    for (trigger, table) in triggers {
+        let sql = format!(
+            "DROP TRIGGER IF EXISTS {} ON public.{}",
+            repo::quote_ident(&trigger),
+            repo::quote_ident(&table)
+        );
+        let _ = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .execute(&mut conn)
+            .await;
+    }
+    Ok(())
+}
+
+pub async fn delta_stop(
+    State(s): State<TenantMigrationState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(id): Path<String>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    get_job(&s, t, &id).await?;
+    drop_capture_triggers(t).await?;
+    Ok(Json(json!({"jobId": id, "stopped": true})))
+}
+
+pub async fn delta_fetch(
+    State(s): State<TenantMigrationState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(id): Path<String>,
+    Json(d): Json<DeltaFetchBody>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    get_job(&s, t, &id).await?;
+    // Node binds since as $2::bigint; junk fails the query.
+    if d.since.as_deref().is_none_or(|v| v.parse::<i64>().is_err()) {
+        return Err(ApiError::bad("since must be a watermark sequence number"));
+    }
+    check_passphrase(d.passphrase.as_deref())?;
+    Err(data_plane_501("delta fetch package"))
+}
+
+pub async fn delta_apply(
+    State(s): State<TenantMigrationState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(id): Path<String>,
+    Json(d): Json<DeltaApplyBody>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    get_job(&s, t, &id).await?;
+    let pkg = base64_decode(d.package_base64.as_deref().unwrap_or_default());
+    parse_package_precheck(&pkg)?;
+    check_passphrase(d.passphrase.as_deref())?;
+    Err(data_plane_501("delta apply package"))
+}
+
+/// Node cutover: best-effort delta stop (errors swallowed), then
+/// phase -> completed. Watermark echoed from the job row.
+pub async fn cutover(
+    State(s): State<TenantMigrationState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(id): Path<String>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let job = get_job(&s, t, &id).await?;
+    let _ = drop_capture_triggers(t).await;
+    with_tenant(&s.db, t, TxOptions::default(), |conn| {
+        let id = id.clone();
+        Box::pin(async move { repo::set_phase_completed(conn, t, &id).await })
+    })
+    .await?;
+    Ok(Json(json!({
+        "jobId": id, "phase": "completed",
+        "watermark": job["watermark"],
+    })))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn data_plane_501_is_conditional_and_named() {
+        let err = data_plane_501("export package");
+        assert_eq!(err.0.status, 501);
+        let msg = err.0.message.as_str().unwrap_or_default();
+        assert!(msg.contains("export package"));
+        assert!(msg.contains("Ed25519"));
+    }
+
+    #[test]
+    fn passphrase_gate_uses_node_message() {
+        let err = check_passphrase(Some("short")).unwrap_err();
+        assert_eq!(err.0.status, 400);
+        assert_eq!(
+            err.0.message.as_str(),
+            Some("Migration package passphrase must be at least 12 characters")
+        );
+        assert!(check_passphrase(Some("long-enough-passphrase")).is_ok());
+    }
+}

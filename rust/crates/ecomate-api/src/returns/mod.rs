@@ -1,7 +1,11 @@
-//! Node `returns` routes (wave 11 sweep SQL legs, 4/7).
+//! Node `returns` routes (wave 11 sweep SQL legs + money closures:
+//! create/mark-received/mark-damaged implemented; stock core shared
+//! pub(crate) with exchange/refunds/rtn/pos).
+pub(crate) mod create;
 mod dto;
 mod handlers;
 mod repo;
+pub(crate) mod stock_core;
 use axum::{
     Router,
     routing::{get, post, put},

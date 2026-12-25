@@ -1,6 +1,6 @@
 //! Refund SQL (Node refunds-drizzle.repository.ts reads +
-//! transitionRefund/rejectPendingRefund; create money cascade
-//! is the honest-501 leg in handlers). amount ::text (Decimal
+//! transitionRefund/rejectPendingRefund; create cascade in
+//! create.rs). amount ::text (Decimal
 //! JSON string in Node).
 use super::dto::ApiError;
 use ecomate_core::error::HttpError;

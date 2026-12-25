@@ -68,7 +68,6 @@ pub struct CreateReturnOrderBody {
     pub adjust_original_discount: Option<f64>,
     pub adjust_original_discount_type: Option<String>,
     pub adjust_original_shipping_charge: Option<f64>,
-    #[allow(dead_code)] // read by rtn.create closure leg (501)
     pub deliver_remaining_immediately: Option<bool>,
 }
 

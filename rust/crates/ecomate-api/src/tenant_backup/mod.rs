@@ -1,13 +1,16 @@
-//! Node `tenant-backup` routes (wave 11 sweep SQL legs, 4/8).
+//! Node `tenant-backup` routes. All 8 handlers implemented;
+//! create/restore enqueue through the registered BullMQ seam
+//! (conditional 501 until the bin registers the producer).
 mod dto;
 mod handlers;
 mod repo;
+mod storage;
 use axum::{
     Router,
     routing::{delete, get, post},
 };
 use handlers as h;
-pub use handlers::TenantBackupState;
+pub use handlers::{TenantBackupEnqueuer, TenantBackupState, register_enqueue_seam};
 pub fn routes(state: TenantBackupState) -> Router {
     Router::new()
         .route("/api/tenant-backup", get(h::list).post(h::create))

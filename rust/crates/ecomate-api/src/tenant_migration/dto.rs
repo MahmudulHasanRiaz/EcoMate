@@ -22,11 +22,8 @@ impl ApiError {
     pub fn not_found(m: impl Into<String>) -> Self {
         Self(HttpError::not_found(m.into()))
     }
-    pub fn not_implemented(leg: &str) -> Self {
-        Self(HttpError::plain(
-            501,
-            format!("tenant-migration {leg} leg not yet ported"),
-        ))
+    pub fn not_implemented(msg: &str) -> Self {
+        Self(HttpError::plain(501, msg.to_string()))
     }
 }
 impl IntoResponse for ApiError {
@@ -64,4 +61,23 @@ pub struct UploadChunk {
     pub total_bytes: Option<i64>,
     pub sha256: Option<String>,
     pub data_base64: Option<String>,
+}
+/// Node PassphraseDto (export/import).
+#[derive(Debug, Default, Deserialize)]
+pub struct PassphraseBody {
+    pub passphrase: Option<String>,
+    pub mode: Option<String>,
+}
+/// Node DeltaFetchDto.
+#[derive(Debug, Default, Deserialize)]
+pub struct DeltaFetchBody {
+    pub since: Option<String>,
+    pub passphrase: Option<String>,
+}
+/// Node DeltaApplyDto.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeltaApplyBody {
+    pub package_base64: Option<String>,
+    pub passphrase: Option<String>,
 }

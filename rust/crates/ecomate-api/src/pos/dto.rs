@@ -25,12 +25,6 @@ impl ApiError {
     pub fn forbidden(m: impl Into<String>) -> Self {
         Self(HttpError::forbidden(m))
     }
-    pub fn not_yet(leg: &str) -> Self {
-        Self(HttpError::new(
-            501,
-            format!("not yet ported: {leg} (HR-POS-COVERAGE.md)"),
-        ))
-    }
 }
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
@@ -57,6 +51,8 @@ pub struct SaleLineDto {
     pub product_id: Option<String>,
     pub variant_id: Option<String>,
     pub combo_id: Option<String>,
+    pub combo_selection: Option<Value>,
+    pub source_warehouse_id: Option<String>,
     pub quantity: Option<i64>,
     pub price: Option<Value>,
     pub discount: Option<Value>,
@@ -79,6 +75,15 @@ pub struct PosOrderDto {
     pub guest_phone: Option<String>,
     pub discount: Option<Value>,
     pub discount_type: Option<String>,
+    pub delivery_method: Option<String>,
+    pub delivery_address: Option<String>,
+    pub shipping_address: Option<Value>,
+    pub billing_address: Option<Value>,
+    pub channel: Option<String>,
+    pub channel_entity: Option<String>,
+    pub source_slug: Option<String>,
+    pub acquisition_type: Option<String>,
+    pub sales_channel: Option<String>,
     pub notes: Option<String>,
 }
 #[derive(Debug, Default, Deserialize)]

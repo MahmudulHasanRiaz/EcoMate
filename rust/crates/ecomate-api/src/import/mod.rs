@@ -1,7 +1,12 @@
-//! Node `import` routes (wave13 sweep A: upload validation +
-//! job-status registry; CSV processing legs honest 501).
+//! Node `import` routes: WooCommerce CSV product/order import
+//! (background jobs + status registry, dry-run validation).
+mod csv;
+mod customer;
 mod dto;
 mod handlers;
+mod media;
+mod orders;
+mod products;
 mod repo;
 use axum::{
     Router,

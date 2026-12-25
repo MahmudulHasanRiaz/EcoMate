@@ -1,13 +1,174 @@
-//! DTOs + error (departments shape).
+//! DTOs + error (departments shape) + service context/helpers.
 use axum::{
     Json,
     http::StatusCode,
     response::{IntoResponse, Response},
 };
 use ecomate_core::error::HttpError;
-use ecomate_db::DbError;
+use ecomate_db::{DbError, DbPool, TxFuture, TxOptions, with_tenant};
 use serde::Deserialize;
 use serde_json::Value;
+use sqlx::PgConnection;
+use std::sync::Arc;
+use uuid::Uuid;
+
+/// Service-layer failure carrying Node's `err.message` text: group /
+/// order errors surface it in the summary errors array, dry-run and
+/// job failure surface it verbatim. DB errors keep the driver
+/// message (Node surfaces the Prisma message the same way).
+#[derive(Debug)]
+pub(super) struct Fail(pub String);
+impl From<DbError> for Fail {
+    fn from(e: DbError) -> Self {
+        Self(e.to_string())
+    }
+}
+impl From<sqlx::Error> for Fail {
+    fn from(e: sqlx::Error) -> Self {
+        Self(e.to_string())
+    }
+}
+impl From<String> for Fail {
+    fn from(m: String) -> Self {
+        Self(m)
+    }
+}
+impl From<&str> for Fail {
+    fn from(m: &str) -> Self {
+        Self(m.to_string())
+    }
+}
+pub(super) type SResult<T> = Result<T, Fail>;
+
+/// Tenant-scoped service context. Each `run` is one tenant tx,
+/// mirroring one Node Prisma call (autocommit granularity): a group
+/// failure never poisons earlier groups, and no tx is held open
+/// across image downloads.
+#[derive(Clone)]
+pub(super) struct Ctx {
+    pub db: Arc<DbPool>,
+    pub tenant: Uuid,
+}
+impl Ctx {
+    pub async fn run<T, F>(&self, f: F) -> SResult<T>
+    where
+        F: for<'c> FnOnce(&'c mut PgConnection) -> TxFuture<'c, T, Fail>,
+    {
+        with_tenant(&self.db, self.tenant, TxOptions::default(), f).await
+    }
+}
+
+/// JS `parseFloat`: leading numeric prefix (sign, digits, dot,
+/// exponent), NaN when none. Input here is pre-cleaned by callers
+/// exactly like Node (`replace(/[^0-9.-]/g, '')` etc.).
+pub(super) fn js_parse_float(s: &str) -> Option<f64> {
+    let t = s.trim_start();
+    let bytes = t.as_bytes();
+    let mut i = 0;
+    if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
+        i += 1;
+    }
+    let mut digits = false;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+        digits = true;
+    }
+    if i < bytes.len() && bytes[i] == b'.' {
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+            digits = true;
+        }
+    }
+    if !digits {
+        return None;
+    }
+    if i < bytes.len() && (bytes[i] == b'e' || bytes[i] == b'E') {
+        let mut j = i + 1;
+        if j < bytes.len() && (bytes[j] == b'+' || bytes[j] == b'-') {
+            j += 1;
+        }
+        let exp_start = j;
+        while j < bytes.len() && bytes[j].is_ascii_digit() {
+            j += 1;
+        }
+        if j > exp_start {
+            i = j;
+        }
+    }
+    t[..i]
+        .parse::<f64>()
+        .ok()
+        .filter(|n| n.is_finite() || n.is_infinite())
+}
+
+/// JS `parseInt(s, 10)`: leading signed integer prefix, NaN when none.
+pub(super) fn js_parse_int(s: &str) -> Option<i64> {
+    let t = s.trim_start();
+    let (sign, rest) = match t.strip_prefix('-') {
+        Some(r) => (-1i64, r),
+        None => (1i64, t.strip_prefix('+').unwrap_or(t)),
+    };
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    if digits.is_empty() {
+        return None;
+    }
+    // JS numbers are f64: huge values saturate rather than fail.
+    digits.parse::<f64>().ok().map(|n| (sign as f64 * n) as i64)
+}
+
+/// Node import `utils/slugify.ts` verbatim: lowercase, strip
+/// `[^\w\s-]`, `[\s_]+` -> `-`, collapse `-`, trim `-`, 200 chars,
+/// empty -> `untitled`. (`\w` is ASCII in JS.)
+pub(super) fn slugify(text: &str) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    let lowered = text.to_lowercase();
+    let kept: String = lowered
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || c.is_whitespace() || *c == '-')
+        .collect();
+    let mut dashed = String::with_capacity(kept.len());
+    let mut in_sep = false;
+    for c in kept.chars() {
+        if c.is_whitespace() || c == '_' {
+            if !in_sep {
+                dashed.push('-');
+                in_sep = true;
+            }
+        } else {
+            dashed.push(c);
+            in_sep = false;
+        }
+    }
+    let mut collapsed = String::with_capacity(dashed.len());
+    let mut last_dash = false;
+    for c in dashed.chars() {
+        if c == '-' {
+            if !last_dash {
+                collapsed.push(c);
+            }
+            last_dash = true;
+        } else {
+            collapsed.push(c);
+            last_dash = false;
+        }
+    }
+    let trimmed: String = collapsed.trim_matches('-').chars().take(200).collect();
+    if trimmed.is_empty() {
+        "untitled".to_string()
+    } else {
+        trimmed
+    }
+}
+
+/// Money bind: JS number -> Decimal via its shortest string form
+/// (DB numeric(10,2) rounds like Prisma Decimal writes did).
+pub(super) fn dec(n: f64) -> rust_decimal::Decimal {
+    use std::str::FromStr;
+    rust_decimal::Decimal::from_str(&format!("{n}")).unwrap_or_default()
+}
 
 #[derive(Debug)]
 pub struct ApiError(pub HttpError);
@@ -35,9 +196,6 @@ impl ApiError {
     }
     pub fn internal() -> Self {
         Self(HttpError::internal())
-    }
-    pub fn not_implemented(m: impl Into<String>) -> Self {
-        Self(HttpError::new(501, m))
     }
 }
 impl IntoResponse for ApiError {
@@ -238,5 +396,17 @@ mod tests {
         assert_eq!(estimate_csv_rows("a\n1\n2\n"), 2);
         assert_eq!(estimate_csv_rows("a"), 1);
         assert!(parse_multipart("application/json", b"{}").is_none());
+    }
+    #[test]
+    fn js_numbers_and_slugify() {
+        assert_eq!(js_parse_float("12.34.56"), Some(12.34));
+        assert_eq!(js_parse_float("-.5"), Some(-0.5));
+        assert_eq!(js_parse_float("abc"), None);
+        assert_eq!(js_parse_int("10pcs"), Some(10));
+        assert_eq!(js_parse_int("-3"), Some(-3));
+        assert_eq!(slugify("Men's Panjabi (New!)"), "mens-panjabi-new");
+        assert_eq!(slugify("a_b  c--d"), "a-b-c-d");
+        assert_eq!(slugify("!!!"), "untitled");
+        assert_eq!(slugify(""), "");
     }
 }

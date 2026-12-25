@@ -1,10 +1,12 @@
 //! Thin RTN handlers (Node rtn.controller.ts / rtn.service.ts).
-//! Reads implemented; create/finalize run every Node pre-tx
-//! gate, then honest 501 naming the unported money/stock
-//! closure (see repo.rs). Finalize already-settled no-op is
-//! implemented exactly.
+//! Reads + create/finalize closures implemented (closure.rs).
+//! Post-commit WS status events + analytics/product cache
+//! invalidation are resilient/log-only in Node and not
+//! reproduced — named gap, logged on each mutation.
+use super::closure;
 use super::dto::*;
 use super::repo;
+use crate::guard::AuthUser;
 use crate::tenant_middleware::TenantContext;
 use axum::Json;
 use axum::extract::{Extension, Path, State};
@@ -79,15 +81,23 @@ pub async fn find_by_id(
 pub async fn create_from_partial(
     State(s): State<RtnState>,
     ctx: Option<Extension<TenantContext>>,
-    _actor: Option<Extension<RtnActorContext>>,
+    user: Option<Extension<AuthUser>>,
     Path(p1): Path<String>,
     Json(body): Json<CreateReturnOrderBody>,
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
     validate_create(&body)?;
-    with_tenant(&s.db, t, ro(), |conn| {
+    let actor_email = user
+        .as_ref()
+        .map(|Extension(u)| u.email.clone())
+        .unwrap_or_default();
+    let body = std::sync::Arc::new(body);
+    let gate_body = body.clone();
+    let gate_p1 = p1.clone();
+    let original_display = with_tenant(&s.db, t, ro(), move |conn| {
+        let body = gate_body.clone();
         Box::pin(async move {
-            let original = repo::original_for_create(conn, t, &p1).await?;
+            let original = repo::original_for_create(conn, t, &gate_p1).await?;
             let Some(original) =
                 original.filter(|o| o.get("trashed").and_then(Value::as_bool) != Some(true))
             else {
@@ -98,7 +108,7 @@ pub async fn create_from_partial(
                     "A Return Order cannot be created from another Return Order.",
                 ));
             }
-            if let Some(existing) = repo::preview_open(conn, t, &p1).await? {
+            if let Some(existing) = repo::preview_open(conn, t, &gate_p1).await? {
                 return Err(ApiError::conflict(format!(
                     "An open Return Order already exists for this order ({}). \
                      Resolve it first, then create another return.",
@@ -134,7 +144,7 @@ pub async fn create_from_partial(
                     )));
                 }
             }
-            let _rtn_display = derive_rtn_display_id(gs(&original, "displayId").unwrap_or(""));
+            let original_display = gs(&original, "displayId").unwrap_or("").to_string();
             let adj_shipping = body.adjust_original_shipping_charge.unwrap_or_else(|| {
                 gs(&original, "shippingCharge")
                     .and_then(|v| v.parse().ok())
@@ -182,26 +192,63 @@ pub async fn create_from_partial(
                      order amount ({remaining_subtotal:.2})."
                 )));
             }
-            Err::<Value, ApiError>(ApiError::not_implemented(
-                "rtn.create closure leg not implemented: RTN order/items \
-                 creation, original line reduction + hold release, totals/\
-                 status/timeline, recognition refresh, post-commit events",
-            ))
+            Ok::<String, ApiError>(original_display)
         })
     })
     .await?;
-    // Unreachable: closure above always errors (gate or 501).
-    Err(ApiError(HttpError::internal()))
+    let input = closure::CreateInput {
+        lines: body
+            .items
+            .clone()
+            .unwrap_or_default()
+            .iter()
+            .map(|i| {
+                (
+                    i.order_item_id.clone().unwrap_or_default(),
+                    i.quantity.unwrap_or(0.0) as i64,
+                )
+            })
+            .collect(),
+        reason: body.reason.clone(),
+        adjust_shipping: body.adjust_original_shipping_charge,
+        adjust_discount: body.adjust_original_discount,
+        adjust_discount_type: body.adjust_original_discount_type.clone(),
+        deliver_immediately: body.deliver_remaining_immediately != Some(false),
+        actor_email,
+    };
+    let rtn_id = with_tenant(&s.db, t, TxOptions::default(), move |conn| {
+        Box::pin(async move { closure::create_from_partial(conn, t, &p1, &input).await })
+    })
+    .await?;
+    // Node post-commit: WS status_changed (RTN + original) +
+    // analytics invalidation — resilient/log-only, not reproduced.
+    tracing::warn!(
+        rtn_id = %rtn_id,
+        original = %original_display,
+        "rtn create post-commit WS/analytics legs not reproduced"
+    );
+    let row = with_tenant(&s.db, t, ro(), move |conn| {
+        Box::pin(async move { repo::find_by_id(conn, t, &rtn_id).await })
+    })
+    .await?;
+    match row {
+        Some(v) => Ok(Json(v)),
+        None => Err(ApiError::not_found("Return order not found")),
+    }
 }
 
 pub async fn finalize_dispatch_return(
     State(s): State<RtnState>,
     ctx: Option<Extension<TenantContext>>,
-    _actor: Option<Extension<RtnActorContext>>,
+    user: Option<Extension<AuthUser>>,
     Path(p1): Path<String>,
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
-    let value = with_tenant(&s.db, t, ro(), |conn| {
+    let actor_email = user
+        .as_ref()
+        .map(|Extension(u)| u.email.clone())
+        .unwrap_or_default();
+    let gate = with_tenant(&s.db, t, ro(), |conn| {
         Box::pin(async move {
             let rows = repo::finalize_gate_rows(conn, t, &p1).await?;
             let Some(rows) = rows else {
@@ -246,7 +293,7 @@ pub async fn finalize_dispatch_return(
             if !full_pending && !partial_resolved && !full_heal {
                 if d_status == "RETURNED" {
                     // Idempotent already-settled no-op (Node exact).
-                    return Ok(json!({
+                    return Ok(Gate::Done(json!({
                         "outcome": "already_returned",
                         "dispatch": {
                             "id": dispatch.get("id").cloned().unwrap_or(Value::Null),
@@ -272,25 +319,132 @@ pub async fn finalize_dispatch_return(
                             "itemCount": 0,
                         })},
                         "restoredItems": [],
-                    }));
+                    })));
                 }
                 return Err(ApiError::bad(format!(
                     "This dispatch cannot be marked Returned from its current \
                      state ({d_status})."
                 )));
             }
-            let leg = if partial_resolved {
-                "rtn.finalize-partial-damage closure leg not implemented: \
-                 dispatch claim, RTN Returned, exact stock restoration, \
-                 damage settlement, timeline/audit, post-commit events"
-            } else {
-                "rtn.finalize-full-return closure leg not implemented: \
-                 dispatch claim, order Returned, stock restoreForOrder, \
-                 timeline/audit, post-commit events"
-            };
-            Err(ApiError::not_implemented(leg))
+            Ok(Gate::Run(Box::new(closure::FinalizeInput {
+                dispatch_id: gs(&dispatch, "id").unwrap_or("").to_string(),
+                expected_dispatch_status: d_status.to_string(),
+                order_id: gs(&order, "id").unwrap_or("").to_string(),
+                order_status_name: o_status.to_string(),
+                rtn: if rtn.is_null() {
+                    None
+                } else {
+                    Some((
+                        gs(&rtn, "id").unwrap_or("").to_string(),
+                        gs(&rtn, "displayId").unwrap_or("").to_string(),
+                    ))
+                },
+                partial_resolved,
+                consignment_id: gs(&dispatch, "consignmentId").map(str::to_string),
+                actor_email: String::new(), // filled by caller
+            })))
         })
     })
     .await?;
-    Ok(Json(value))
+    let mut input = match gate {
+        Gate::Done(value) => return Ok(Json(value)),
+        Gate::Run(input) => input,
+    };
+    input.actor_email = actor_email;
+    // Snapshot for the response shape (Node pre-tx reads).
+    let dispatch_id = input.dispatch_id.clone();
+    let old_status = input.expected_dispatch_status.clone();
+    let order_id = input.order_id.clone();
+    let rtn_pair = input.rtn.clone();
+    let outcome = with_tenant(&s.db, t, TxOptions::default(), move |conn| {
+        Box::pin(async move { closure::finalize(conn, t, &input).await })
+    })
+    .await?;
+    // Courier/consignment/display fields for the response.
+    let rows = with_tenant(&s.db, t, ro(), move |conn| {
+        Box::pin(async move { repo::finalize_gate_rows(conn, t, &dispatch_id).await })
+    })
+    .await?
+    .unwrap_or(Value::Null);
+    let dispatch = rows.get("dispatch").cloned().unwrap_or(Value::Null);
+    let order = rows.get("order").cloned().unwrap_or(Value::Null);
+    let _ = order_id;
+    match outcome {
+        closure::FinalizeOutcome::Raced {
+            dispatch_status,
+            order_status,
+        } => Ok(Json(json!({
+            "outcome": "already_returned",
+            "dispatch": {
+                "id": dispatch.get("id").cloned().unwrap_or(Value::Null),
+                "consignmentId": dispatch.get("consignmentId")
+                    .cloned().unwrap_or(Value::Null),
+                "courier": dispatch.get("courier").cloned().unwrap_or(Value::Null),
+                "status": dispatch_status,
+                "oldStatus": old_status,
+            },
+            "order": {
+                "id": order.get("id").cloned().unwrap_or(Value::Null),
+                "displayId": order.get("displayId").cloned().unwrap_or(Value::Null),
+                "status": order_status,
+            },
+            "rtn": match &rtn_pair {
+                Some((id, display_id)) => json!({
+                    "id": id,
+                    "displayId": display_id,
+                    "status": rows.get("rtn")
+                        .and_then(|r| r.get("statusName")).cloned()
+                        .unwrap_or(Value::Null),
+                    "itemCount": 0,
+                }),
+                None => Value::Null,
+            },
+            "restoredItems": [],
+        }))),
+        closure::FinalizeOutcome::Done {
+            order_status,
+            rtn_display_id,
+            restored_items,
+        } => {
+            // Node post-commit: WS status_changed + analytics/product
+            // cache invalidation — resilient/log-only, not reproduced.
+            tracing::warn!(
+                order_id = %order.get("id").and_then(|v| v.as_str()).unwrap_or(""),
+                "rtn finalize post-commit WS/analytics/cache legs not reproduced"
+            );
+            Ok(Json(json!({
+                "outcome": "returned",
+                "dispatch": {
+                    "id": dispatch.get("id").cloned().unwrap_or(Value::Null),
+                    "consignmentId": dispatch.get("consignmentId")
+                        .cloned().unwrap_or(Value::Null),
+                    "courier": dispatch.get("courier")
+                        .cloned().unwrap_or(Value::Null),
+                    "status": "RETURNED",
+                    "oldStatus": old_status,
+                },
+                "order": {
+                    "id": order.get("id").cloned().unwrap_or(Value::Null),
+                    "displayId": order.get("displayId")
+                        .cloned().unwrap_or(Value::Null),
+                    "status": order_status,
+                },
+                "rtn": match (&rtn_pair, &rtn_display_id) {
+                    (Some((id, _)), Some(display_id)) => json!({
+                        "id": id,
+                        "displayId": display_id,
+                        "status": "Returned",
+                        "itemCount": 0,
+                    }),
+                    _ => Value::Null,
+                },
+                "restoredItems": restored_items,
+            })))
+        }
+    }
+}
+
+enum Gate {
+    Done(Value),
+    Run(Box<closure::FinalizeInput>),
 }

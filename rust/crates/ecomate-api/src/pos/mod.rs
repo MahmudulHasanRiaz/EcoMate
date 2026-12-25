@@ -2,6 +2,7 @@
 mod dto;
 mod handlers;
 mod repo;
+mod sale;
 
 use axum::{
     Router,

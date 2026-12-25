@@ -1,5 +1,6 @@
-//! Node `exchange` routes (wave13 sweep A: 3 read legs;
-//! createFromOrder pre-checks exact + cascade 501).
+//! Node `exchange` routes (3 read legs; createFromOrder money
+//! cascade in create.rs).
+pub(crate) mod create;
 mod dto;
 mod handlers;
 mod repo;

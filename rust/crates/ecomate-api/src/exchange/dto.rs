@@ -137,6 +137,10 @@ pub struct CreateExchange {
     pub shipping_charge: f64,
     pub paid_confirmed: Option<f64>,
     pub paid_adjustment_reason: Option<String>,
+    pub return_reason: Option<String>,
+    pub customer_notes: Option<String>,
+    pub office_notes: Option<String>,
+    pub payment_option_type: Option<String>,
 }
 
 fn opt_num(body: &Value, k: &str) -> Result<Option<f64>, ApiError> {
@@ -201,7 +205,7 @@ pub fn validate_create(body: &Value) -> Result<CreateExchange, ApiError> {
         }
         _ => return Err(ApiError::bad("returningItems must be an array")),
     };
-    let _ = opt_max_len(body, "returnReason", 500)?;
+    let return_reason = opt_max_len(body, "returnReason", 500)?;
     let items_raw = match field(body, "items") {
         Some(Value::Array(a)) if !a.is_empty() => a.clone(),
         Some(Value::Array(_)) => return Err(ApiError::bad("items should not be empty")),
@@ -234,11 +238,11 @@ pub fn validate_create(body: &Value) -> Result<CreateExchange, ApiError> {
     let discount_type =
         opt_enum(body, "discountType", &["flat", "percentage"])?.unwrap_or_else(|| "flat".into());
     let shipping_charge = opt_num(body, "shippingCharge")?.unwrap_or(0.0);
-    let _ = opt_max_len(body, "customerNotes", 2000)?;
-    let _ = opt_max_len(body, "officeNotes", 2000)?;
+    let customer_notes = opt_max_len(body, "customerNotes", 2000)?;
+    let office_notes = opt_max_len(body, "officeNotes", 2000)?;
     let paid_confirmed = opt_num(body, "paidConfirmed")?;
     let paid_adjustment_reason = opt_max_len(body, "paidAdjustmentReason", 500)?;
-    let _ = opt_enum(
+    let payment_option_type = opt_enum(
         body,
         "paymentOptionType",
         &["CASH_ON_DELIVERY", "FULL_PAYMENT", "PARTIAL_PAYMENT"],
@@ -252,6 +256,10 @@ pub fn validate_create(body: &Value) -> Result<CreateExchange, ApiError> {
         shipping_charge,
         paid_confirmed,
         paid_adjustment_reason,
+        return_reason,
+        customer_notes,
+        office_notes,
+        payment_option_type,
     })
 }
 

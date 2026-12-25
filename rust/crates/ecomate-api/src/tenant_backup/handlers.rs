@@ -1,18 +1,61 @@
-//! Thin tenant-backup handlers (Node tenant-backup.service.ts).
-//! create/restore (queue job options + archive worker), remove
-//! (storage delete seam), download (storage stream) honest 501.
+//! Tenant-backup handlers (Node tenant-backup.service.ts +
+//! tenant-backup-drizzle.repository.ts, main). list/get/lock/
+//! download-ticket SQL legs; create/restore validate + claim in
+//! the advisory-lock tx exactly as Node, then enqueue through
+//! the registered BullMQ seam (bin wires the producer; absent
+//! seam = conditional 501 BEFORE any row/claim mutation, never
+//! an orphan pending row or a fake enqueue). remove/download
+//! ride the private-backup storage legs in `storage.rs`.
+//! Activity-log record leg not ported (same gap as lock).
 use super::dto::*;
-use super::repo;
+use super::{repo, storage};
+use crate::guard::AuthUser;
 use crate::tenant_middleware::TenantContext;
 use axum::Json;
-use axum::extract::{Extension, Path, State};
+use axum::extract::{Extension, Path, Query, State};
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use ecomate_core::error::HttpError;
 use ecomate_db::{AccessMode, DbPool, TxOptions, with_tenant};
 use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Value, json};
 use sha2::Sha256;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 use uuid::Uuid;
+
+/// BullMQ enqueue seam for the `tenant-backup` queue. The bin
+/// registers the producer adapter (Node options: jobId
+/// `tenant-backup-{id}` / `tenant-backup-restore-{id}`,
+/// attempts 1, removeOnComplete/Fail true; payload
+/// {operation, backupId, tenantId, tenantSlug?}).
+#[async_trait::async_trait]
+pub trait TenantBackupEnqueuer: Send + Sync {
+    /// Enqueue backup/restore job; returns job id.
+    async fn enqueue(
+        &self,
+        tenant: Uuid,
+        tenant_slug: &str,
+        operation: &str,
+        backup_id: &str,
+    ) -> Result<String, String>;
+}
+
+static ENQUEUER: OnceLock<Arc<dyn TenantBackupEnqueuer>> = OnceLock::new();
+
+/// Register the enqueue seam once at boot (bin-owned wiring).
+/// Returns false when a seam was already registered.
+pub fn register_enqueue_seam(seam: Arc<dyn TenantBackupEnqueuer>) -> bool {
+    ENQUEUER.set(seam).is_ok()
+}
+
+fn enqueuer() -> Result<&'static Arc<dyn TenantBackupEnqueuer>, ApiError> {
+    ENQUEUER.get().ok_or_else(|| {
+        ApiError::not_implemented(
+            "tenant-backup enqueue seam not wired (bin must register the BullMQ producer for queue tenant-backup)",
+        )
+    })
+}
 
 #[derive(Clone)]
 pub struct TenantBackupState {
@@ -191,23 +234,268 @@ pub async fn download_ticket(
     })))
 }
 
-pub async fn create() -> HandlerResult {
-    Err(ApiError::not_implemented(
-        "not yet ported (wave 11 tenant-backup: create enqueue jobId/attempts + archive worker)",
-    ))
+fn tenant_slug(ctx: &Option<Extension<TenantContext>>) -> String {
+    ctx.as_ref()
+        .map(|Extension(c)| c.slug.clone())
+        .unwrap_or_default()
 }
-pub async fn remove() -> HandlerResult {
-    Err(ApiError::not_implemented(
-        "not yet ported (wave 11 tenant-backup: remove storage delete seam)",
-    ))
+
+/// Node archiveEncryptionKey() fail-closed gate (create only):
+/// secret presence, never the key material itself.
+fn assert_archive_key_configured() -> Result<(), ApiError> {
+    let set = ["TENANT_BACKUP_ENCRYPTION_KEY", "INTERNAL_SERVICE_SECRET"]
+        .iter()
+        .any(|k| std::env::var(k).is_ok_and(|v| !v.is_empty()));
+    if set {
+        Ok(())
+    } else {
+        // Node throws plain Error -> 500.
+        Err(ApiError(HttpError::plain(
+            500,
+            "Tenant backup encryption key is not configured (TENANT_BACKUP_ENCRYPTION_KEY or INTERNAL_SERVICE_SECRET)",
+        )))
+    }
 }
-pub async fn restore() -> HandlerResult {
-    Err(ApiError::not_implemented(
-        "not yet ported (wave 11 tenant-backup: restore claim + enqueue + archive worker)",
-    ))
+
+pub async fn create(
+    State(s): State<TenantBackupState>,
+    ctx: Option<Extension<TenantContext>>,
+    user: Option<Extension<AuthUser>>,
+    Json(dto): Json<CreateBody>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let scope = dto.scope.unwrap_or_default();
+    if scope != "db_only" && scope != "db_files" {
+        return Err(ApiError::bad("scope must be db_only or db_files"));
+    }
+    // Fail closed before creating a row that can never succeed.
+    assert_archive_key_configured()?;
+    if std::env::var("TENANT_DATABASE_URL").is_ok_and(|v| v.is_empty())
+        || std::env::var("TENANT_DATABASE_URL").is_err()
+    {
+        return Err(ApiError::bad(
+            "Tenant backup is not configured (TENANT_DATABASE_URL)",
+        ));
+    }
+    let seam = enqueuer()?;
+    let id = Uuid::new_v4().to_string();
+    let created_by = user.map(|Extension(u)| u.user_id);
+    let (jid, jscope, jby) = (id.clone(), scope.clone(), created_by.clone());
+    let row = with_tenant(&s.db, t, TxOptions::default(), |conn| {
+        Box::pin(async move {
+            repo::advisory_lock(conn, t).await?;
+            if repo::active_exists(conn, t).await? {
+                return Err(ApiError::conflict(
+                    "A backup or restore is already in progress for this tenant",
+                ));
+            }
+            // ARCHIVE_MAGIC/VERSION marker (Node archive.ts).
+            let manifest = json!({"format": "ECOBAK", "version": 1, "pending": true});
+            repo::insert_job(conn, t, &jid, &jscope, jby.as_deref(), &manifest).await
+        })
+    })
+    .await?;
+    if let Err(e) = seam.enqueue(t, &tenant_slug(&ctx), "backup", &id).await {
+        let msg: String = e.chars().take(1000).collect();
+        let _ = with_tenant(&s.db, t, TxOptions::default(), |conn| {
+            let id = id.clone();
+            Box::pin(async move { repo::mark_queue_failed(conn, t, &id, false, &msg).await })
+        })
+        .await;
+        return Err(ApiError(HttpError::plain(500, e)));
+    }
+    Ok(Json(serialize(&row)))
 }
-pub async fn download() -> HandlerResult {
-    Err(ApiError::not_implemented(
-        "not yet ported (wave 11 tenant-backup: ticket download storage stream)",
-    ))
+
+pub async fn remove(
+    State(s): State<TenantBackupState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(p1): Path<String>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let id = p1.clone();
+    let row = with_tenant(&s.db, t, ro(), |conn| {
+        Box::pin(async move { repo::get_row(conn, t, &id).await })
+    })
+    .await?
+    .ok_or_else(|| ApiError::not_found("Backup not found"))?;
+    if row["locked"] == json!(true) {
+        return Err(ApiError::conflict(
+            "Backup is locked; unlock it before deleting",
+        ));
+    }
+    if repo::ACTIVE.contains(&row["status"].as_str().unwrap_or_default()) {
+        return Err(ApiError::conflict("Backup is in progress"));
+    }
+    if let Some(key) = row["fileKey"].as_str().filter(|k| !k.is_empty()) {
+        storage::delete_backup(&s.db, t, key).await?;
+    }
+    let deleted = with_tenant(&s.db, t, TxOptions::default(), |conn| {
+        let id = p1.clone();
+        Box::pin(async move { repo::delete_job(conn, t, &id).await })
+    })
+    .await?;
+    if !deleted {
+        return Err(ApiError::conflict(
+            "Backup changed before it could be deleted",
+        ));
+    }
+    Ok(Json(json!({"id": p1, "deleted": true})))
+}
+
+pub async fn restore(
+    State(s): State<TenantBackupState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(p1): Path<String>,
+    Json(dto): Json<RestoreBody>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    if dto.confirm_slug.as_deref() != Some(tenant_slug(&ctx).as_str())
+        || dto.confirm_slug.as_deref().is_none_or(str::is_empty)
+    {
+        return Err(ApiError::bad(
+            "confirmSlug must match your store slug to restore",
+        ));
+    }
+    let id = p1.clone();
+    let row = with_tenant(&s.db, t, ro(), |conn| {
+        Box::pin(async move { repo::get_row(conn, t, &id).await })
+    })
+    .await?
+    .ok_or_else(|| ApiError::not_found("Backup not found"))?;
+    if row["status"] != json!("completed") || row["fileKey"].is_null() {
+        return Err(ApiError::bad("Only a completed backup can be restored"));
+    }
+    if let Some(scope) = dto.scope.as_deref()
+        && Some(scope) != row["scope"].as_str()
+    {
+        return Err(ApiError::bad(format!(
+            "Backup scope is {}; restore scope must match",
+            row["scope"].as_str().unwrap_or_default()
+        )));
+    }
+    let seam = enqueuer()?;
+    let claim = with_tenant(&s.db, t, TxOptions::default(), |conn| {
+        let id = p1.clone();
+        Box::pin(async move { repo::claim_restore(conn, t, &id).await })
+    })
+    .await?;
+    match claim {
+        "active" => {
+            return Err(ApiError::conflict(
+                "A backup or restore is already in progress for this tenant",
+            ));
+        }
+        "ok" => {}
+        _ => {
+            return Err(ApiError::conflict(
+                "Backup changed before restore could start",
+            ));
+        }
+    }
+    if let Err(e) = seam.enqueue(t, &tenant_slug(&ctx), "restore", &p1).await {
+        let msg: String = e.chars().take(1000).collect();
+        let _ = with_tenant(&s.db, t, TxOptions::default(), |conn| {
+            let id = p1.clone();
+            Box::pin(async move { repo::mark_queue_failed(conn, t, &id, true, &msg).await })
+        })
+        .await;
+        return Err(ApiError(HttpError::plain(500, e)));
+    }
+    Ok(Json(json!({"id": p1, "status": "restoring"})))
+}
+
+/// Ticket-bound download (Node downloadByTicket): HMAC payload
+/// carries tenant + backup; the ticket is the credential.
+pub async fn download(
+    State(s): State<TenantBackupState>,
+    ctx: Option<Extension<TenantContext>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    match download_inner(&s, &ctx, q.get("ticket").map(String::as_str)).await {
+        Ok(resp) => resp,
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn download_inner(
+    s: &TenantBackupState,
+    ctx: &Option<Extension<TenantContext>>,
+    ticket: Option<&str>,
+) -> Result<Response, ApiError> {
+    let t = tenant(ctx)?;
+    let parts: Vec<&str> = ticket.unwrap_or_default().split('.').collect();
+    if parts.len() != 2 || parts[0].is_empty() || parts[1].is_empty() {
+        return Err(ApiError::bad("Invalid download ticket"));
+    }
+    let (payload, signature) = (parts[0], parts[1]);
+    let mut mac = Hmac::<Sha256>::new_from_slice(download_secret()?.as_bytes())
+        .map_err(|_| ApiError(HttpError::internal()))?;
+    mac.update(payload.as_bytes());
+    let expected = mac.finalize().into_bytes();
+    let supplied = base64url_decode(signature).unwrap_or_default();
+    // Constant-time compare (Node timingSafeEqual + length gate).
+    let mut diff = (supplied.len() != expected.len()) as u8;
+    for (a, b) in supplied.iter().zip(expected.iter()) {
+        diff |= a ^ b;
+    }
+    if diff != 0 {
+        return Err(ApiError::bad("Invalid download ticket"));
+    }
+    let decoded: Value = base64url_decode(payload)
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .ok_or_else(|| ApiError::bad("Invalid download ticket"))?;
+    let backup_id = decoded["backupId"].as_str().unwrap_or_default();
+    let exp_ms = decoded["exp"].as_f64().unwrap_or_default();
+    let now_ms = time::OffsetDateTime::now_utc().unix_timestamp() * 1000;
+    if backup_id.is_empty()
+        || decoded["tenantId"].as_str() != Some(t.to_string().as_str())
+        || exp_ms < now_ms as f64
+    {
+        return Err(ApiError::bad("Expired or invalid download ticket"));
+    }
+    let id = backup_id.to_string();
+    let row = with_tenant(&s.db, t, ro(), |conn| {
+        Box::pin(async move { repo::get_row(conn, t, &id).await })
+    })
+    .await?
+    .ok_or_else(|| ApiError::not_found("Backup not found"))?;
+    let file_key = row["fileKey"].as_str().unwrap_or_default();
+    if row["status"] != json!("completed") || file_key.is_empty() {
+        return Err(ApiError::bad("Backup file is not available"));
+    }
+    let bytes = storage::read_backup(&s.db, t, file_key).await?;
+    let filename = format!(
+        "tenant-backup-{}.ecobak",
+        row["id"].as_str().unwrap_or_default()
+    );
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "application/octet-stream".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{filename}\""),
+            ),
+            (header::CONTENT_LENGTH, bytes.len().to_string()),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enqueue_seam_absent_is_conditional_501() {
+        // Registry is process-global; only assert the error shape
+        // when no seam was registered by another test/binary.
+        if ENQUEUER.get().is_none() {
+            let err = enqueuer().err().expect("seam absent");
+            assert_eq!(err.0.status, 501);
+        }
+    }
 }

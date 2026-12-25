@@ -1,10 +1,9 @@
-//! Thin import handlers (Node import.controller.ts). Upload
-//! validation exact (file presence, mime/ext, empty CSV);
-//! CSV processing (products/orders, incl. dry-run header
-//! validation inside importFromCsv) is honest 501 — no job is
-//! created, so status stays Node's unknown-job response.
+//! Thin import handlers (Node import.controller.ts): upload
+//! validation exact, dry-run products synchronous, real imports
+//! run in background with job progress/completion/failure in the
+//! in-memory registry.
 use super::dto::*;
-use super::repo;
+use super::{orders, products, repo};
 use crate::tenant_middleware::TenantContext;
 use axum::Json;
 use axum::body::Bytes;
@@ -13,6 +12,7 @@ use axum::http::HeaderMap;
 use ecomate_core::error::HttpError;
 use ecomate_db::DbPool;
 use serde::Deserialize;
+use serde_json::json;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -58,36 +58,76 @@ pub struct ProductsQuery {
 }
 
 pub async fn import_products(
-    State(_s): State<ImportState>,
+    State(s): State<ImportState>,
     ctx: Option<Extension<TenantContext>>,
     Query(q): Query<ProductsQuery>,
     headers: HeaderMap,
     body: Bytes,
 ) -> HandlerResult {
-    let _t = tenant(&ctx)?;
-    let (_csv, _rows) = validated_csv(&headers, &body)?;
-    let _mode = if q.mode.as_deref() == Some("update") {
+    let t = tenant(&ctx)?;
+    let (csv, rows) = validated_csv(&headers, &body)?;
+    let mode = if q.mode.as_deref() == Some("update") {
         "update"
     } else {
         "create"
     };
-    let _dry_run = q.dry_run.as_deref() == Some("true");
-    Err(ApiError::not_implemented(
-        "not yet ported (import products CSV processing leg: ImportService.importFromCsv incl. dry-run validation + background job progress)",
-    ))
+    let dry_run = q.dry_run.as_deref() == Some("true");
+    // Node creates the job before the dry-run branch (a dry-run job
+    // stays pending and is never returned to the caller).
+    let job_id = repo::create_job("products", rows);
+    let ctx = Ctx {
+        db: s.db.clone(),
+        tenant: t,
+    };
+    if dry_run {
+        let (summary, errors) = products::import_from_csv(&ctx, &csv, mode, true, &|_| {})
+            .await
+            .map_err(|e| ApiError::bad(e.0))?;
+        return Ok(Json(json!({
+            "status": "completed",
+            "summary": summary,
+            "errors": errors,
+        })));
+    }
+    let progress_job = job_id.clone();
+    let spawn_job = job_id.clone();
+    tokio::spawn(async move {
+        let on_progress = |processed: i64| repo::update_progress(&progress_job, processed);
+        match products::import_from_csv(&ctx, &csv, mode, false, &on_progress).await {
+            Ok((summary, errors)) => repo::complete_job(&spawn_job, summary, errors),
+            Err(e) => repo::fail_job(&spawn_job, e.0),
+        }
+    });
+    Ok(Json(json!({
+        "jobId": job_id, "status": "processing", "message": "Import started",
+    })))
 }
 
 pub async fn import_orders(
-    State(_s): State<ImportState>,
+    State(s): State<ImportState>,
     ctx: Option<Extension<TenantContext>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> HandlerResult {
-    let _t = tenant(&ctx)?;
-    let (_csv, _rows) = validated_csv(&headers, &body)?;
-    Err(ApiError::not_implemented(
-        "not yet ported (import orders CSV processing leg: OrderImportService.importFromCsv + background job progress)",
-    ))
+    let t = tenant(&ctx)?;
+    let (csv, rows) = validated_csv(&headers, &body)?;
+    let job_id = repo::create_job("orders", rows);
+    let ctx = Ctx {
+        db: s.db.clone(),
+        tenant: t,
+    };
+    let progress_job = job_id.clone();
+    let spawn_job = job_id.clone();
+    tokio::spawn(async move {
+        let on_progress = |processed: i64| repo::update_progress(&progress_job, processed);
+        match orders::import_from_csv(&ctx, &csv, &on_progress).await {
+            Ok((summary, errors)) => repo::complete_job(&spawn_job, summary, errors),
+            Err(e) => repo::fail_job(&spawn_job, e.0),
+        }
+    });
+    Ok(Json(json!({
+        "jobId": job_id, "status": "processing", "message": "Import started",
+    })))
 }
 
 pub async fn get_job_status(

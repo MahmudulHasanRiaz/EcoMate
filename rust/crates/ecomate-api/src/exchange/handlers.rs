@@ -1,9 +1,8 @@
 //! Thin exchange handlers (Node exchange.service.ts).
-//! settlementPreview/readiness/findById full SQL legs;
-//! createFromOrder runs DTO + every read-only pre-check, then
-//! honest 501 before the display-id mint / money cascade.
+//! createFromOrder money cascade lives in create.rs.
 use super::dto::*;
 use super::repo;
+use crate::guard::AuthUser;
 use crate::tenant_middleware::TenantContext;
 use axum::Json;
 use axum::extract::{Extension, Path, State};
@@ -299,6 +298,10 @@ pub async fn find_by_id(
     Path(p1): Path<String>,
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
+    find_exchange(&s, t, &p1).await.map(Json)
+}
+
+pub(super) async fn find_exchange(s: &ExchangeState, t: Uuid, p1: &str) -> Result<Value, ApiError> {
     let sql = format!(
         r#"SELECT ({} || jsonb_build_object(
              'status',CASE WHEN os.id IS NULL THEN NULL ELSE {} END,
@@ -342,6 +345,7 @@ pub async fn find_by_id(
         repo::jrow("ref"),
         repo::jrow("i")
     );
+    let p1 = p1.to_string();
     let row = with_tenant(&s.db, t, ro(), |conn| {
         Box::pin(async move {
             let r: Option<(Value, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
@@ -355,7 +359,7 @@ pub async fn find_by_id(
     })
     .await?;
     match row {
-        Some((v, false)) => Ok(Json(v)),
+        Some((v, false)) => Ok(v),
         _ => Err(ApiError::not_found("Exchange order not found")),
     }
 }
@@ -363,204 +367,28 @@ pub async fn find_by_id(
 pub async fn create_from_order(
     State(s): State<ExchangeState>,
     ctx: Option<Extension<TenantContext>>,
+    user: Option<Extension<AuthUser>>,
     Path(p1): Path<String>,
     Json(body): Json<Value>,
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
     let dto = validate_create(&body)?;
-    // Read-only pre-checks in Node order; nothing is written
-    // (display-id mint is the first write and stays unported).
-    with_tenant(&s.db, t, ro(), |conn| {
+    let (actor_user_id, actor_email) = user
+        .as_ref()
+        .map(|Extension(u)| (u.user_id.clone(), u.email.clone()))
+        .unwrap_or_default();
+    let mode = dto.mode.clone();
+    let outcome = with_tenant(&s.db, t, TxOptions::default(), move |conn| {
         Box::pin(async move {
-            let original: Option<(String, bool, Option<String>)> =
-                sqlx::query_as(
-                    r#"SELECT o.kind::text, o."trashedAt" IS NOT NULL,
-                         os.name
-                       FROM "Order" o
-                       LEFT JOIN "OrderStatus" os ON os.id=o."statusId"
-                         AND os.tenant_id=$1::uuid
-                       WHERE o.tenant_id=$1::uuid AND o.id=$2 LIMIT 1"#,
-                )
-                .bind(t)
-                .bind(&p1)
-                .fetch_optional(&mut *conn)
-                .await
-                .map_err(repo::db_err)?;
-            let (kind, _trashed, status_name) = match original {
-                Some(o) if !o.1 => o,
-                _ => return Err(ApiError::not_found("Order not found")),
-            };
-            if kind != "SALE" {
-                return Err(ApiError::bad(
-                    "An exchange can only be created from a sale order.",
-                ));
-            }
-            if !matches!(
-                status_name.as_deref(),
-                Some("Shipping" | "Delivered" | "Partial" | "Return Pending")
-            ) {
-                return Err(ApiError::bad(format!(
-                    "An exchange can only be created from an order in Shipping, Delivered, Partial or Return Pending status (current: {}).",
-                    status_name.as_deref().unwrap_or("unknown")
-                )));
-            }
-            if dto.items.is_empty() {
-                return Err(ApiError::bad(
-                    "Select at least one product for the exchange.",
-                ));
-            }
-            if dto.mode == "PARTIAL" {
-                let returning = dto.returning_items.as_deref().unwrap_or(&[]);
-                if returning.is_empty() {
-                    return Err(ApiError::bad(
-                        "Select at least one returning item for a partial exchange.",
-                    ));
-                }
-                // assertNoManualLines + returns.validateItemsInput
-                // not reproduced (named gap); membership/qty caps:
-                let lines: Vec<(Option<String>, Option<String>, i64)> =
-                    sqlx::query_as(
-                        r#"SELECT i."productId", i."variantId", i.quantity
-                           FROM "OrderItem" i
-                           WHERE i.tenant_id=$1::uuid AND i."orderId"=$2"#,
-                    )
-                    .bind(t)
-                    .bind(&p1)
-                    .fetch_all(&mut *conn)
-                    .await
-                    .map_err(repo::db_err)?;
-                let mut ordered: HashMap<(String, String), i64> = HashMap::new();
-                for (pid, vid, qty) in &lines {
-                    if let Some(pid) = pid {
-                        *ordered
-                            .entry((pid.clone(), vid.clone().unwrap_or_default()))
-                            .or_default() += qty;
-                    }
-                }
-                if !ordered.is_empty() {
-                    for line in returning {
-                        let key = (
-                            line.product_id.clone(),
-                            line.variant_id.clone().unwrap_or_default(),
-                        );
-                        match ordered.get(&key) {
-                            None => {
-                                return Err(ApiError::bad(
-                                    "A returning item is not part of the original order.",
-                                ))
-                            }
-                            Some(&cap) if line.quantity > cap => {
-                                return Err(ApiError::bad(format!(
-                                    "Returning quantity ({}) exceeds the ordered quantity ({cap}).",
-                                    line.quantity
-                                )))
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-            }
-            // Product/variant availability gate.
-            for line in &dto.items {
-                let product: Option<(String, bool, String, i64, i64)> =
-                    sqlx::query_as(
-                        r#"SELECT p.name, p."manageStock",
-                             p."availabilityMode"::text,
-                             p."managedStockQuantity", p."reservedStock"
-                           FROM "Product" p
-                           WHERE p.tenant_id=$1::uuid AND p.id=$2 LIMIT 1"#,
-                    )
-                    .bind(t)
-                    .bind(&line.product_id)
-                    .fetch_optional(&mut *conn)
-                    .await
-                    .map_err(repo::db_err)?;
-                let (name, manage_stock, mode, qty, reserved) = product
-                    .ok_or_else(|| {
-                        ApiError::bad("A selected product no longer exists.")
-                    })?;
-                let (mut m_qty, mut m_reserved) = (qty, reserved);
-                if let Some(vid) = &line.variant_id {
-                    let variant: Option<(i64, i64)> = sqlx::query_as(
-                        r#"SELECT v."managedStockQuantity", v."reservedStock"
-                           FROM "ProductVariant" v
-                           WHERE v.tenant_id=$1::uuid AND v.id=$2
-                             AND v."productId"=$3 LIMIT 1"#,
-                    )
-                    .bind(t)
-                    .bind(vid)
-                    .bind(&line.product_id)
-                    .fetch_optional(&mut *conn)
-                    .await
-                    .map_err(repo::db_err)?;
-                    let (vq, vr) = variant.ok_or_else(|| {
-                        ApiError::bad(format!(
-                            "A selected variant of \"{name}\" no longer exists."
-                        ))
-                    })?;
-                    m_qty = vq;
-                    m_reserved = vr;
-                }
-                if mode == "ALWAYS_OUT_OF_STOCK" {
-                    return Err(ApiError::bad(format!(
-                        "Product \"{name}\" is out of stock and cannot be ordered."
-                    )));
-                }
-                if mode == "MANAGED_STOCK"
-                    && manage_stock
-                    && m_qty - m_reserved < line.quantity
-                {
-                    return Err(ApiError::bad(format!(
-                        "Only {} unit(s) of \"{name}\" are in stock (requested {}).",
-                        m_qty - m_reserved,
-                        line.quantity
-                    )));
-                }
-            }
-            let subtotal: f64 = dto
-                .items
-                .iter()
-                .map(|i| i.price * i.quantity as f64)
-                .sum();
-            if dto.discount_type == "flat" && dto.discount > subtotal {
-                return Err(ApiError::bad(format!(
-                    "Discount ({}) cannot exceed the order amount ({subtotal:.2}).",
-                    js_num(dto.discount)
-                )));
-            }
-            if let Some(confirmed) = dto.paid_confirmed {
-                let paid: (Option<String>,) = sqlx::query_as(
-                    r#"SELECT sum(p.amount)::text FROM "Payment" p
-                       WHERE p.tenant_id=$1::uuid AND p."orderId"=$2
-                         AND p.status::text='PAID'"#,
-                )
-                .bind(t)
-                .bind(&p1)
-                .fetch_one(&mut *conn)
-                .await
-                .map_err(repo::db_err)?;
-                let recorded = money(&paid.0);
-                if (confirmed - recorded).abs() > 0.005
-                    && dto
-                        .paid_adjustment_reason
-                        .as_deref()
-                        .unwrap_or("")
-                        .trim()
-                        .is_empty()
-                {
-                    return Err(ApiError::bad(format!(
-                        "paidConfirmed ({}) differs from recorded payments ({}) — provide paidAdjustmentReason explaining the difference.",
-                        js_num(confirmed),
-                        js_num(recorded)
-                    )));
-                }
-            }
-            let _ = dto.shipping_charge;
-            Ok::<_, ApiError>(())
+            super::create::create_from_order(conn, t, &p1, &dto, &actor_user_id, &actor_email).await
         })
     })
     .await?;
-    Err(ApiError::not_implemented(
-        "not yet ported (exchange create money cascade: display-id mint + stock reserve/verify + settlement credit/refund/payment-transfer + Return(EXCHANGE) leg + original status/timeline)",
-    ))
+    let exchange = find_exchange(&s, t, &outcome.exchange_id).await?;
+    Ok(Json(json!({
+        "exchange": exchange,
+        "settlement": outcome.settlement,
+        "mode": mode,
+        "returnRecord": outcome.return_record
+    })))
 }

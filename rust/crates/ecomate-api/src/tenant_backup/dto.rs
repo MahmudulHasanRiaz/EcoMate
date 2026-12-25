@@ -52,6 +52,20 @@ pub struct LockBody {
     pub locked: Option<bool>,
 }
 
+/// Node CreateTenantBackupDto: scope required, db_only|db_files.
+#[derive(Debug, Default, Deserialize)]
+pub struct CreateBody {
+    pub scope: Option<String>,
+}
+
+/// Node RestoreTenantBackupDto.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreBody {
+    pub confirm_slug: Option<String>,
+    pub scope: Option<String>,
+}
+
 /// Node serialize(): fileKey never leaves the service.
 pub fn serialize(row: &Value) -> Value {
     serde_json::json!({
@@ -92,6 +106,15 @@ pub fn base64url(data: &[u8]) -> String {
     out
 }
 
+/// base64url decode (Node Buffer.from(x, 'base64url')); None on
+/// any invalid character/length — ticket verification fails closed.
+pub fn base64url_decode(s: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(s.trim_end_matches('='))
+        .ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,5 +124,13 @@ mod tests {
         assert_eq!(base64url(b"f"), "Zg");
         assert_eq!(base64url(b"fo"), "Zm8");
         assert_eq!(base64url(b""), "");
+    }
+    #[test]
+    fn b64url_roundtrip_and_rejects() {
+        for raw in [&b"hello?"[..], b"f", b"fo", b"\x00\xff\xfe binary"] {
+            assert_eq!(base64url_decode(&base64url(raw)).as_deref(), Some(raw));
+        }
+        assert_eq!(base64url_decode("not!base64url"), None);
+        assert_eq!(base64url_decode("a"), None);
     }
 }

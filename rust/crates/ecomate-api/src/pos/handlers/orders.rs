@@ -138,73 +138,63 @@ pub async fn transfer_create(
     Ok(Json(out))
 }
 
-/// Sale create: exact maths + full-discount guard real;
-/// stock/order/payment/journal/commission tx leg honest 501.
+/// Sale create: full money closure in super::super::sale
+/// (Node pos-sale-drizzle createInTx).
 pub async fn order_create(
-    State(_s): State<PosState>,
+    State(s): State<PosState>,
     ctx: Option<Extension<TenantContext>>,
     user: Option<Extension<AuthUser>>,
     headers: HeaderMap,
     Json(d): Json<PosOrderDto>,
 ) -> HandlerResult {
-    let _t = repo::tenant(&ctx)?;
-    let _session = session_header(&headers)?;
-    let discount = dec_text(&d.discount).unwrap_or_else(|| "0".into());
-    if d.discount_type.as_deref() == Some("percentage") && discount == "100" {
-        let allowed = user
-            .as_ref()
-            .map(|Extension(u)| {
-                u.permissions.iter().any(|p| p == "apply_discounts")
-                    || matches!(
-                        u.role,
-                        crate::guard::UserRole::Admin | crate::guard::UserRole::Superadmin
-                    )
-            })
-            .unwrap_or(false);
-        if !allowed {
-            return Err(ApiError::forbidden(
-                "A full discount needs an admin or the Apply Discounts permission",
-            ));
-        }
+    let t = repo::tenant(&ctx)?;
+    let session_id = session_header(&headers)?;
+    let idempotency_key = headers
+        .get("idempotency-key")
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| !v.is_empty())
+        .map(str::to_string);
+    let can_full = user
+        .as_ref()
+        .map(|Extension(u)| {
+            u.permissions.iter().any(|p| p == "apply_discounts")
+                || matches!(
+                    u.role,
+                    crate::guard::UserRole::Admin | crate::guard::UserRole::Superadmin
+                )
+        })
+        .unwrap_or(false);
+    // Full-discount guard, percentage form — before pricing (Node).
+    let discount = dec_text(&d.discount).and_then(|v| Decimal::from_str(&v).ok());
+    if d.discount_type.as_deref() == Some("percentage")
+        && discount == Some(Decimal::from(100))
+        && !can_full
+    {
+        return Err(ApiError::forbidden(
+            "A full discount needs an admin or the Apply Discounts permission",
+        ));
     }
-    let items = d.items.unwrap_or_default();
-    if items.is_empty() {
+    if d.items.as_deref().is_none_or(|items| items.is_empty()) {
         return Err(ApiError::bad("items must contain at least 1 element"));
     }
-    let mut lines = Vec::new();
-    for item in &items {
-        let price = dec_text(&item.price).unwrap_or_else(|| "0".into());
-        let line_discount = dec_text(&item.discount).unwrap_or_else(|| "0".into());
-        lines.push(SaleLine {
-            item_id: item
-                .product_id
-                .clone()
-                .or_else(|| item.variant_id.clone())
-                .unwrap_or_default(),
-            unit_price: Decimal::from_str(&price)
-                .map_err(|_| ApiError::bad("price must be a valid decimal"))?,
-            quantity: item.quantity.unwrap_or(0),
-            discount: Decimal::from_str(&line_discount)
-                .map_err(|_| ApiError::bad("discount must be a valid decimal"))?,
-        });
-    }
-    let order_discount = if d.discount_type.as_deref() == Some("percentage") {
-        Decimal::ZERO
-    } else {
-        Decimal::from_str(&discount)
-            .map_err(|_| ApiError::bad("discount must be a valid decimal"))?
-    };
-    let totals = sale_totals(&lines, order_discount).map_err(|e| ApiError::bad(e.to_string()))?;
-    let mut payments = Vec::new();
-    for p in d.payments.as_deref().unwrap_or(&[]) {
-        payments.push(PosPayment {
-            method: p.method.clone().unwrap_or_default(),
-            amount: Decimal::from_str(&dec_text(&p.amount).unwrap_or_else(|| "0".into()))
-                .map_err(|_| ApiError::bad("amount must be a valid decimal"))?,
-        });
-    }
-    validate_payments_exact(&payments, totals.total).map_err(|e| ApiError::bad(e.to_string()))?;
-    Err(ApiError::not_yet(
-        "pos sale-create tx leg (stock deduct + order/payment/journal/commission)",
-    ))
+    let cashier_id = user
+        .as_ref()
+        .map(|Extension(u)| u.user_id.clone())
+        .unwrap_or_default();
+    let outcome = with_tenant(&s.db, t, repo::rw(), move |conn| {
+        Box::pin(async move {
+            super::super::sale::create_sale(
+                conn,
+                t,
+                &d,
+                &session_id,
+                &cashier_id,
+                idempotency_key.as_deref(),
+                can_full,
+            )
+            .await
+        })
+    })
+    .await?;
+    Ok(Json(outcome.order))
 }

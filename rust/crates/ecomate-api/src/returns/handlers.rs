@@ -1,7 +1,14 @@
 //! Thin return handlers (Node returns.service.ts).
-//! create/mark-received/mark-damaged (stock+money closures) honest 501.
+//! create = createReturnInTx money closure; mark-received = guarded
+//! restore core + dispatch status leg; mark-damaged = damage write-off
+//! closure. Post-commit referral conversion hook (PARTIAL create) is
+//! the one named side leg not reproduced — it lives in the referrals
+//! module with no pub(crate) entry (Node: resilient, failure only logs).
+use super::create::{CreateReturnInput, create_return_in_tx, restore_stock_for_return_tx};
 use super::dto::*;
 use super::repo;
+use super::stock_core as core;
+use crate::guard::AuthUser;
 use crate::tenant_middleware::TenantContext;
 use axum::Json;
 use axum::extract::{Extension, Path, Query, State};
@@ -349,18 +356,329 @@ pub async fn close(
     }
 }
 
-pub async fn create() -> HandlerResult {
-    Err(ApiError::not_implemented(
-        "not yet ported (wave 11 returns: create guard/adjustments money closure)",
-    ))
+fn actor_email(user: &Option<Extension<AuthUser>>) -> Option<String> {
+    user.as_ref()
+        .map(|Extension(u)| u.email.clone())
+        .filter(|e| !e.is_empty())
 }
-pub async fn mark_received() -> HandlerResult {
-    Err(ApiError::not_implemented(
-        "not yet ported (wave 11 returns: mark-received restock/dispatch closure)",
-    ))
+
+pub async fn create(
+    State(s): State<ReturnsState>,
+    ctx: Option<Extension<TenantContext>>,
+    user: Option<Extension<AuthUser>>,
+    Json(body): Json<Value>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let dto = validate_create(&body)?;
+    let performed_by = actor_email(&user);
+    let out = with_tenant(&s.db, t, TxOptions::default(), |conn| {
+        Box::pin(async move {
+            let outcome = create_return_in_tx(
+                conn,
+                t,
+                &CreateReturnInput {
+                    order_id: dto.order_id.clone(),
+                    typ: dto.typ.clone(),
+                    items: dto.items.clone(),
+                    reason: dto.reason.clone(),
+                    source: dto.source.clone(),
+                    courier: dto.courier.clone(),
+                    courier_return_id: dto.courier_return_id.clone(),
+                    courier_status: dto.courier_status.clone(),
+                    exchange_order_id: dto.exchange_order_id.clone(),
+                    shipping_adjustment: dto.shipping_adjustment,
+                    discount_adjustment: dto.discount_adjustment,
+                    mark_original_delivered: dto.mark_original_delivered,
+                    performed_by: performed_by.clone(),
+                },
+            )
+            .await
+            .map_err(ApiError)?;
+            Ok::<_, ApiError>(outcome.ret)
+        })
+    })
+    .await?;
+    Ok(Json(out))
 }
-pub async fn mark_damaged() -> HandlerResult {
-    Err(ApiError::not_implemented(
-        "not yet ported (wave 11 returns: mark-damaged stock write-off closure)",
-    ))
+
+pub async fn mark_received(
+    State(s): State<ReturnsState>,
+    ctx: Option<Extension<TenantContext>>,
+    user: Option<Extension<AuthUser>>,
+    Path(p1): Path<String>,
+    Json(body): Json<Value>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let items_raw = validate_mark_received(&body)?;
+    let performed_by = actor_email(&user);
+    // load() first (Node): not-found before any validation of items.
+    let loaded = with_tenant(&s.db, t, ro(), |conn| {
+        let p1 = p1.clone();
+        Box::pin(async move {
+            let r: Option<(String, String, Option<String>, String, Value, bool)> = sqlx::query_as(
+                r#"SELECT status::text,type::text,courier,"orderId",items,
+                              "stockReconciled"
+                       FROM "Return" WHERE tenant_id=$1::uuid AND id=$2 LIMIT 1"#,
+            )
+            .bind(t)
+            .bind(&p1)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            Ok::<_, ApiError>(r)
+        })
+    })
+    .await?;
+    let Some((status, return_type, courier, order_id, stored_items, reconciled)) = loaded else {
+        return Err(ApiError::not_found(format!("Return not found: {p1}")));
+    };
+    if status == "CLOSED" {
+        return Err(ApiError::bad("Return is CLOSED — cannot restock"));
+    }
+    let restocked = if reconciled || status == "RESTOCKED" {
+        // Idempotent: already-restocked row returns as-is.
+        let sql = format!(
+            r#"SELECT {} AS j FROM "Return" r
+               WHERE r.tenant_id=$1::uuid AND r.id=$2 LIMIT 1"#,
+            repo::RETURN_JSON
+        );
+        with_tenant(&s.db, t, ro(), |conn| {
+            let p1 = p1.clone();
+            Box::pin(async move {
+                let r: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+                    .bind(t)
+                    .bind(&p1)
+                    .fetch_optional(&mut *conn)
+                    .await
+                    .map_err(repo::db_err)?;
+                r.map(|x| x.0)
+                    .ok_or_else(|| ApiError::not_found(format!("Return not found: {p1}")))
+            })
+        })
+        .await?
+    } else {
+        let effective = match &items_raw {
+            Some(v) => core::validate_items_shape(v).map_err(ApiError)?,
+            None => core::validate_items_shape(&stored_items).map_err(ApiError)?,
+        };
+        if effective.is_empty() {
+            return Err(ApiError::bad(
+                "Return item quantities are unknown — provide items (the courier never reports the split)",
+            ));
+        }
+        with_tenant(&s.db, t, TxOptions::default(), |conn| {
+            let p1 = p1.clone();
+            let performed_by = performed_by.clone();
+            Box::pin(async move {
+                restore_stock_for_return_tx(
+                    conn,
+                    t,
+                    &p1,
+                    Some(effective),
+                    performed_by.as_deref(),
+                    None,
+                )
+                .await
+                .map_err(ApiError)
+            })
+        })
+        .await?
+    };
+    // Dispatch follows the Return type (separate tx, Node order).
+    if return_type == "FULL" || return_type == "PARTIAL" {
+        let dispatch_status = if return_type == "FULL" {
+            "RETURNED"
+        } else {
+            "PARTIAL"
+        };
+        with_tenant(&s.db, t, TxOptions::default(), |conn| {
+            let order_id = order_id.clone();
+            let courier = courier.clone();
+            Box::pin(async move {
+                sqlx::query(
+                    r#"UPDATE "Dispatch" AS d SET status=$3::"DispatchStatus",
+                         "updatedAt"=(now() AT TIME ZONE 'UTC')
+                       WHERE d.tenant_id=$1::uuid AND d."orderId"=$2
+                         AND ($4::text IS NULL OR d.courier::text=$4)"#,
+                )
+                .bind(t)
+                .bind(&order_id)
+                .bind(dispatch_status)
+                .bind(&courier)
+                .execute(&mut *conn)
+                .await
+                .map_err(repo::db_err)?;
+                Ok::<_, ApiError>(())
+            })
+        })
+        .await?;
+    }
+    Ok(Json(restocked))
+}
+
+pub async fn mark_damaged(
+    State(s): State<ReturnsState>,
+    ctx: Option<Extension<TenantContext>>,
+    user: Option<Extension<AuthUser>>,
+    Path(p1): Path<String>,
+    Json(body): Json<Value>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let requested = validate_mark_damaged(&body)?;
+    let performed_by = actor_email(&user);
+    let out = with_tenant(&s.db, t, TxOptions::default(), |conn| {
+        let p1 = p1.clone();
+        let performed_by = performed_by.clone();
+        Box::pin(async move {
+            // load() + gates (Node markDamaged order).
+            let ret: Option<(String, bool, Value, String, Option<String>)> =
+                sqlx::query_as(
+                    r#"SELECT status::text,"stockReconciled",items,"orderId","displayId"
+                       FROM "Return" WHERE tenant_id=$1::uuid AND id=$2
+                       FOR UPDATE"#,
+                )
+                .bind(t)
+                .bind(&p1)
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(repo::db_err)?;
+            let Some((status, reconciled, items_json, order_id, display_id)) = ret else {
+                return Err(ApiError::not_found(format!("Return not found: {p1}")));
+            };
+            if status == "CLOSED" {
+                return Err(ApiError::bad(
+                    "Return is CLOSED — damage cannot be recorded.",
+                ));
+            }
+            if !reconciled && status != "RESTOCKED" {
+                return Err(ApiError::bad(
+                    "Receive this return before marking any received unit damaged.",
+                ));
+            }
+            if requested.is_empty() {
+                return Err(ApiError::bad(
+                    "Select at least one received unit to mark damaged.",
+                ));
+            }
+            let mut rows: Vec<core::ReturnItem> = items_json
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .map(|it| core::ReturnItem {
+                            product_id: it
+                                .get("productId")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .to_string(),
+                            variant_id: it
+                                .get("variantId")
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                            quantity: it
+                                .get("quantity")
+                                .and_then(Value::as_f64)
+                                .unwrap_or(0.0) as i64,
+                            damaged_quantity: it
+                                .get("damagedQuantity")
+                                .and_then(Value::as_f64)
+                                .unwrap_or(0.0) as i64,
+                            damage_log: it
+                                .get("damageLog")
+                                .and_then(Value::as_array)
+                                .cloned()
+                                .unwrap_or_default(),
+                            warehouse_id: it
+                                .get("warehouseId")
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let now = core::now_iso();
+            let mut touched_qty = 0i64;
+            for (product_id, variant_id, quantity) in &requested {
+                let qty = *quantity;
+                let idx = rows.iter().position(|r| {
+                    &r.product_id == product_id && &r.variant_id == variant_id
+                });
+                let Some(idx) = idx else {
+                    return Err(ApiError::bad(format!(
+                        "Product {product_id} is not part of this return."
+                    )));
+                };
+                let remaining = rows[idx].quantity - rows[idx].damaged_quantity;
+                if qty <= 0 || qty > remaining {
+                    return Err(ApiError::bad(format!(
+                        "Cannot mark {qty} damaged — only {} good unit(s) remain on this line.",
+                        remaining.max(0)
+                    )));
+                }
+                let warehouse_id = rows[idx].warehouse_id.clone();
+                core::damage_write_off(
+                    conn,
+                    t,
+                    product_id,
+                    variant_id.as_deref(),
+                    qty,
+                    warehouse_id.as_deref(),
+                    &format!("damage-{}", display_id.as_deref().unwrap_or(&p1)),
+                    performed_by.as_deref(),
+                )
+                .await
+                .map_err(ApiError)?;
+                rows[idx].damaged_quantity += qty;
+                rows[idx].damage_log.push(json!({
+                    "qty": qty, "at": now, "phase": "later",
+                    "by": performed_by,
+                }));
+                touched_qty += qty;
+            }
+            let items_out =
+                Value::Array(rows.iter().map(core::ReturnItem::to_json).collect()).to_string();
+            let sql = format!(
+                r#"UPDATE "Return" AS r SET items=$3::jsonb,
+                     "updatedAt"=(now() AT TIME ZONE 'UTC')
+                   WHERE r.tenant_id=$1::uuid AND r.id=$2
+                   RETURNING {} AS j"#,
+                repo::RETURN_JSON
+            );
+            let (updated,): (Value,) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(t)
+                .bind(&p1)
+                .bind(&items_out)
+                .fetch_one(&mut *conn)
+                .await
+                .map_err(repo::db_err)?;
+            let order_status: Option<(Option<String>,)> = sqlx::query_as(
+                r#"SELECT s.name FROM "Order" o
+                   LEFT JOIN "OrderStatus" s ON s.id=o."statusId"
+                     AND s.tenant_id=$1::uuid
+                   WHERE o.tenant_id=$1::uuid AND o.id=$2 LIMIT 1"#,
+            )
+            .bind(t)
+            .bind(&order_id)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            let status_name = order_status
+                .and_then(|r| r.0)
+                .unwrap_or_else(|| "Unknown".into());
+            let entry = json!({
+                "status": status_name, "oldStatus": status_name,
+                "timestamp": now,
+                "note": format!(
+                    "Marked {touched_qty} unit(s) damaged from return {}; sellable stock written off.",
+                    display_id.as_deref().unwrap_or(&p1)
+                ),
+                "performedBy": performed_by,
+            });
+            core::append_timeline(conn, t, &order_id, &[entry])
+                .await
+                .map_err(ApiError)?;
+            Ok::<_, ApiError>(updated)
+        })
+    })
+    .await?;
+    Ok(Json(out))
 }

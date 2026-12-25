@@ -1,11 +1,7 @@
 //! RTN read SQL (Node rtn-drizzle.repository.ts: preview +
 //! full findById spec; money ::text, dates ISO-ms-Z, enums
-//! ::text) + create/finalize pre-tx gate reads. The money/
-//! stock mutation closures ('rtn.create',
-//! 'rtn.finalize-full-return', 'rtn.finalize-partial-damage'
-//! — hold release, stock restore, damage settlement,
-//! recognition, post-commit events/cache) are NOT ported:
-//! handlers 501 naming the leg after Node-exact gates pass.
+//! ::text) + create/finalize pre-tx gate reads. Mutation
+//! closures live in closure.rs.
 use super::dto::ApiError;
 use ecomate_core::error::HttpError;
 use serde_json::Value;

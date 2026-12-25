@@ -1,8 +1,5 @@
 //! Import job registry (Node ImportJobManager: in-memory Map,
-//! process-global, no tenant scoping — mirrored, incl. that
-//! gap). Processing legs are honest 501 in handlers, so no job
-//! is ever created here yet; status of any id is Node's
-//! unknown-job 400 until the processing leg lands and registers.
+//! process-global, no tenant scoping — mirrored, incl. that gap).
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -25,13 +22,20 @@ fn jobs() -> &'static Mutex<HashMap<String, Job>> {
 }
 
 fn now_iso() -> String {
-    time::OffsetDateTime::now_utc()
-        .format(&time::format_description::well_known::Rfc3339)
-        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into())
+    // JS Date.toISOString(): millis + Z.
+    let now = time::OffsetDateTime::now_utc();
+    let fmt = time::format_description::parse_borrowed::<2>(
+        "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z",
+    );
+    match fmt {
+        Ok(f) => now
+            .format(&f)
+            .unwrap_or_else(|_| "1970-01-01T00:00:00.000Z".into()),
+        Err(_) => "1970-01-01T00:00:00.000Z".into(),
+    }
 }
 
-/// Node createJob (pending). Used once processing lands.
-#[allow(dead_code)]
+/// Node createJob (pending).
 pub(super) fn create_job(kind: &'static str, total: i64) -> String {
     let id = uuid::Uuid::new_v4().to_string();
     if let Ok(mut map) = jobs().lock() {
@@ -53,6 +57,40 @@ pub(super) fn create_job(kind: &'static str, total: i64) -> String {
     id
 }
 
+/// Node updateProgress: status processing + processed count.
+pub(super) fn update_progress(id: &str, processed: i64) {
+    if let Ok(mut map) = jobs().lock()
+        && let Some(job) = map.get_mut(id)
+    {
+        job.status = "processing";
+        job.processed = processed;
+    }
+}
+
+/// Node completeJob.
+pub(super) fn complete_job(id: &str, summary: Value, errors: Value) {
+    if let Ok(mut map) = jobs().lock()
+        && let Some(job) = map.get_mut(id)
+    {
+        job.status = "completed";
+        job.summary = summary;
+        job.errors = errors;
+        job.completed_at = Some(now_iso());
+    }
+}
+
+/// Node failJob.
+pub(super) fn fail_job(id: &str, error: String) {
+    if let Ok(mut map) = jobs().lock()
+        && let Some(job) = map.get_mut(id)
+    {
+        job.status = "failed";
+        job.error = Some(error);
+        job.errors = json!([]);
+        job.completed_at = Some(now_iso());
+    }
+}
+
 pub(super) fn job_json(id: &str) -> Option<Value> {
     let map = jobs().lock().ok()?;
     let j = map.get(id)?;
@@ -69,4 +107,35 @@ pub(super) fn job_json(id: &str) -> Option<Value> {
         out["completedAt"] = json!(c);
     }
     Some(out)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn job_lifecycle() {
+        let id = create_job("products", 10);
+        let j = job_json(&id).unwrap();
+        assert_eq!(j["status"], "pending");
+        assert_eq!(j["progress"]["total"], 10);
+        assert!(j["summary"].is_null());
+        update_progress(&id, 4);
+        let j = job_json(&id).unwrap();
+        assert_eq!(j["status"], "processing");
+        assert_eq!(j["progress"]["processed"], 4);
+        complete_job(&id, json!({"productsCreated": 2}), json!([]));
+        let j = job_json(&id).unwrap();
+        assert_eq!(j["status"], "completed");
+        assert_eq!(j["summary"]["productsCreated"], 2);
+        assert!(j["completedAt"].is_string());
+
+        let id2 = create_job("orders", 1);
+        fail_job(&id2, "boom".into());
+        let j = job_json(&id2).unwrap();
+        assert_eq!(j["status"], "failed");
+        assert_eq!(j["error"], "boom");
+        assert!(job_json("nope").is_none());
+    }
 }

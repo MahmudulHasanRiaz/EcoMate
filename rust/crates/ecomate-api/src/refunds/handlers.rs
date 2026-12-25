@@ -1,8 +1,7 @@
 //! Thin refund handlers (Node refunds.service.ts +
-//! refund-permission.guard.ts). findAll/findOne/updateStatus are
-//! full SQL legs; create runs DTO + permission guard + every
-//! read-only create guard, then honest 501 for the money cascade
-//! (refund+negative ledger+journal+timeline+cancel/stock legs).
+//! refund-permission.guard.ts). create money cascade lives in
+//! create.rs (refund slices + negative ledger + timeline +
+//! cancel/target-status/stock/dispatch legs).
 use super::dto::*;
 use super::repo;
 use crate::guard::AuthUser;
@@ -150,147 +149,52 @@ pub async fn create(
     Json(body): Json<Value>,
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
-    let _actor = refund_guard(&s, t, &user).await?;
+    let recorded_by = refund_guard(&s, t, &user).await?;
     let dto = validate_create(&body)?;
-    // Read-only twin of resolveCreateGuards (same order/messages).
-    with_tenant(&s.db, t, ro(), |conn| {
+    let amount_text = body
+        .get("amount")
+        .map(|v| v.to_string())
+        .unwrap_or_else(|| dto.amount.to_string());
+    let actor_email = user
+        .as_ref()
+        .map(|Extension(u)| u.email.clone())
+        .filter(|e| !e.is_empty());
+    // cancelToo: read-only prechecks + dispatch prepare BEFORE the
+    // write tx (Node order; an API-courier push leg 501s here with
+    // nothing written). Write tx re-checks every guard under lock.
+    let dto = Arc::new(dto);
+    let amount_text = Arc::new(amount_text);
+    let plan = if dto.cancel_too {
+        let dto_c = dto.clone();
+        let amount_c = amount_text.clone();
+        Some(
+            with_tenant(&s.db, t, ro(), |conn| {
+                Box::pin(async move {
+                    super::create::prepare_cancel_too(conn, t, &dto_c, &amount_c).await
+                })
+            })
+            .await?,
+        )
+    } else {
+        None
+    };
+    let plan = plan.map(Arc::new);
+    let row = with_tenant(&s.db, t, TxOptions::default(), |conn| {
         Box::pin(async move {
-            let order: Option<(String,)> = sqlx::query_as(
-                r#"SELECT o.kind::text FROM "Order" o
-                   WHERE o.tenant_id=$1::uuid AND o.id=$2 LIMIT 1"#,
+            super::create::create_refund(
+                conn,
+                t,
+                &dto,
+                &amount_text,
+                &recorded_by,
+                actor_email.as_deref(),
+                plan.as_deref().map(|v| v.as_slice()),
             )
-            .bind(t)
-            .bind(&dto.order_id)
-            .fetch_optional(&mut *conn)
             .await
-            .map_err(repo::db_err)?;
-            let kind = order
-                .map(|r| r.0)
-                .ok_or_else(|| ApiError::not_found("Order not found"))?;
-            if kind != "SALE" {
-                return Err(ApiError::bad(format!(
-                    "Refunds can only be issued against a sale order. This order is a {kind} transaction — reverse it through its own return/exchange flow."
-                )));
-            }
-            if dto.method.trim().is_empty() {
-                return Err(ApiError::bad(
-                    "Refund method is required — where the money went back (e.g. bkash, cash).",
-                ));
-            }
-            if dto.reason.trim().is_empty() {
-                return Err(ApiError::bad(
-                    "Refund reason is required — it is recorded on the ledger row.",
-                ));
-            }
-            if let Some(target) = &dto.target_status_id
-                && !dto.cancel_too && !target.is_empty() {
-                    let st: Option<(String,)> = sqlx::query_as(
-                        r#"SELECT os.name FROM "OrderStatus" os
-                           WHERE os.tenant_id=$1::uuid AND os.id=$2 LIMIT 1"#,
-                    )
-                    .bind(t)
-                    .bind(target)
-                    .fetch_optional(&mut *conn)
-                    .await
-                    .map_err(repo::db_err)?;
-                    // 'Cancelled' target is Node's pinned two-tx leg;
-                    // it falls into the same 501 below, not a 400.
-                    if st.is_none() {
-                        return Err(ApiError::bad("Invalid target status"));
-                    }
-                }
-            let gateway_code = dto
-                .gateway_code
-                .clone()
-                .filter(|g| !g.is_empty())
-                .unwrap_or_else(|| dto.method.clone());
-            if gateway_code.trim().is_empty() {
-                return Err(ApiError::bad("Payment gateway is required"));
-            }
-            let gw: Option<(Option<String>,)> = sqlx::query_as(
-                r#"SELECT pg."accountId" FROM "PaymentGateway" pg
-                   WHERE pg.tenant_id=$1::uuid AND pg.code=$2 LIMIT 1"#,
-            )
-            .bind(t)
-            .bind(&gateway_code)
-            .fetch_optional(&mut *conn)
-            .await
-            .map_err(repo::db_err)?;
-            if gw.is_none() {
-                return Err(ApiError::bad(format!(
-                    "Unknown payment gateway \"{gateway_code}\". Configure it in Settings → Payment Gateways."
-                )));
-            }
-            if let Some(account_id) = &dto.account_id
-                && !account_id.is_empty() {
-                    let acc: Option<(String, String, bool, bool)> = sqlx::query_as(
-                        r#"SELECT a.name, a.type::text, a."isGroup", a."isActive"
-                           FROM "Account" a
-                           WHERE a.tenant_id=$1::uuid AND a.id=$2 LIMIT 1"#,
-                    )
-                    .bind(t)
-                    .bind(account_id)
-                    .fetch_optional(&mut *conn)
-                    .await
-                    .map_err(repo::db_err)?;
-                    let (name, ty, is_group, is_active) = acc.ok_or_else(|| {
-                        ApiError::not_found(format!("Account {account_id} not found"))
-                    })?;
-                    if ty != "asset" || is_group || !is_active {
-                        return Err(ApiError::bad(format!(
-                            "Account \"{name}\" is not an active, non-group Asset account (Cash/Bank)"
-                        )));
-                    }
-                }
-            let paid: (String,) = sqlx::query_as(
-                r#"SELECT COALESCE(SUM(p.amount),0)::text FROM "Payment" p
-                   WHERE p.tenant_id=$1::uuid AND p."orderId"=$2
-                     AND p.status::text='PAID'"#,
-            )
-            .bind(t)
-            .bind(&dto.order_id)
-            .fetch_one(&mut *conn)
-            .await
-            .map_err(repo::db_err)?;
-            let paid_n: f64 = paid.0.parse().unwrap_or(0.0);
-            if paid_n <= 0.0 {
-                return Err(ApiError::bad(
-                    "This order has no completed payment, so there is nothing to refund.",
-                ));
-            }
-            let legacy: (String,) = sqlx::query_as(
-                r#"SELECT COALESCE(SUM(r.amount),0)::text FROM "Refund" r
-                   WHERE r.tenant_id=$1::uuid AND r."orderId"=$2
-                     AND r.status IN ('approved','completed')
-                     AND r.method IS NULL"#,
-            )
-            .bind(t)
-            .bind(&dto.order_id)
-            .fetch_one(&mut *conn)
-            .await
-            .map_err(repo::db_err)?;
-            let outstanding = paid_n - legacy.0.parse::<f64>().unwrap_or(0.0);
-            if dto.amount > outstanding {
-                return Err(ApiError::bad(format!(
-                    "Refund amount ({}) exceeds the amount actually paid less prior refunds (outstanding refundable: {})",
-                    js_num(dto.amount),
-                    js_num(outstanding)
-                )));
-            }
-            if dto.cancel_too && dto.amount < outstanding {
-                return Err(ApiError::bad(format!(
-                    "Refund with cancel requires a FULL refund: {} would still be outstanding after this partial refund of {}. Refund the full outstanding balance to cancel atomically.",
-                    js_num(outstanding - dto.amount),
-                    js_num(dto.amount)
-                )));
-            }
-            Ok::<_, ApiError>(())
         })
     })
     .await?;
-    Err(ApiError::not_implemented(
-        "not yet ported (refunds create money cascade: refund + negative payment ledger + journal + timeline + source allocations + cancel/target-status/stock/dispatch legs)",
-    ))
+    Ok(Json(row))
 }
 
 pub async fn update_status(

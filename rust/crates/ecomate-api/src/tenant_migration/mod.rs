@@ -1,8 +1,11 @@
-//! Node `tenant-migration` routes (wave 10 sweep batch 2).
-//! Lifecycle + upload-status real; data-plane IO honest 501.
+//! Node `tenant-migration` routes. Lifecycle, chunk transfer,
+//! delta capture and cutover implemented; export/import/
+//! rollback/delta fetch/apply conditional-501 on package-crypto
+//! + catalog/COPY legs (see handlers module doc).
 mod dto;
 mod handlers;
 mod repo;
+mod storage;
 use axum::{
     Router,
     routing::{get, post},
