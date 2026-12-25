@@ -129,6 +129,14 @@ export function SettingsPage() {
   }, [sectionId, refresh, settings]);
 
   const section = getSettingsSection(sectionId);
+  if (section?.superadminOnly && !isSuperadmin) {
+    return (
+      <Navigate
+        to="/settings/$sectionId"
+        params={{ sectionId: DEFAULT_SETTINGS_SECTION.id }}
+      />
+    );
+  }
   if (!section) {
     return (
       <Navigate

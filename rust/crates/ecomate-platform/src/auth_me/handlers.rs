@@ -14,6 +14,10 @@ use axum::response::{IntoResponse, Response};
 use ecomate_core::error::HttpError;
 use serde_json::{Value, json};
 
+use ecomate_core::mfa_policy::{
+    MfaPolicy, PlatformMfaPolicy, effective_platform_policy, setup_prompt, superadmin_env_required,
+};
+
 use super::dto::{parse_change_password, parse_me_patch};
 use super::repo;
 use crate::error::{ApiError, HandlerResult};
@@ -33,25 +37,34 @@ fn seam(what: &str) -> ApiError {
     ))
 }
 
-/// `AUTH_SUPERADMIN_MFA_REQUIRED` (default true, same parse as
-/// auth): only an explicit `false` drops the SUPERADMIN MFA
-/// requirement, so the console frontend shows the Disable
-/// option instead of hiding it behind `mfaRequired`.
-fn mfa_required(role: &str, env: Option<&str>) -> bool {
-    role == "SUPERADMIN"
-        && !matches!(
-            env.map(|v| v.trim().to_lowercase()).as_deref(),
-            Some("false")
-        )
-}
-
-fn superadmin_mfa_required(role: &str) -> bool {
-    mfa_required(
-        role,
+/// MFA contract fields for one operator: effective policy from
+/// the stored platform policy + env kill switch. `mfaRequired`
+/// is the compat bool (effective == required); `mfaSetupPrompt`
+/// follows the prompt matrix (required always, optional for
+/// platform roles, disabled never, env-off SUPERADMIN never).
+fn mfa_fields(policy: &PlatformMfaPolicy, role: &str, enrolled: bool) -> Value {
+    let env_required = superadmin_env_required(
         std::env::var("AUTH_SUPERADMIN_MFA_REQUIRED")
             .ok()
             .as_deref(),
-    )
+    );
+    let effective = effective_platform_policy(policy, role, env_required);
+    let env_suppressed = role == "SUPERADMIN" && !env_required;
+    json!({
+        "mfaPolicy": effective.as_str(),
+        "mfaRequired": effective == MfaPolicy::Required,
+        "mfaEnabled": enrolled,
+        "twoFactorEnabled": enrolled,
+        "mfaSetupPrompt": setup_prompt(effective, enrolled, true, env_suppressed),
+    })
+}
+
+fn insert_mfa_fields(map: &mut serde_json::Map<String, Value>, fields: Value) {
+    if let Value::Object(fields) = fields {
+        for (k, v) in fields {
+            map.insert(k, v);
+        }
+    }
 }
 
 fn auth_base() -> String {
@@ -186,16 +199,10 @@ pub async fn me(
             Box::pin(async move { repo::me_by_id_or_email(conn, &id, &email).await })
         })
         .await?;
+    let policy = crate::settings::mfa::load_policy(&state, &op).await?;
     if let Some(mut row) = row {
         if let Some(map) = row.as_object_mut() {
-            map.insert("twoFactorEnabled".into(), json!(op.two_factor_enabled));
-            // Console gate (live bundle): SUPERADMIN requires
-            // mfaEnabled === true, else unauthenticated on reload.
-            map.insert("mfaEnabled".into(), json!(op.two_factor_enabled));
-            map.insert(
-                "mfaRequired".into(),
-                json!(superadmin_mfa_required(&op.role)),
-            );
+            insert_mfa_fields(map, mfa_fields(&policy, &op.role, op.two_factor_enabled));
             // Shell renders initials/avatar from name/email:
             // never null (session values are the fallback).
             for (key, fallback) in [("name", &op.name), ("email", &op.email)] {
@@ -220,14 +227,17 @@ pub async fn me(
     tracing::info!(host = %host, status = 200, role_present = !op.role.is_empty(), row = false, "saas.auth_me");
     // Central-only operator (no PlatformUser row yet): full
     // shape from the session, never bare {id, role}.
-    Ok(Json(json!({
+    let mut shape = json!({
         "id": op.id, "email": op.email, "name": op.name,
         "role": op.role, "platformRole": op.role, "status": "ACTIVE", "avatarKey": null,
         "twoFactorEnabled": op.two_factor_enabled,
         "mfaEnabled": op.two_factor_enabled,
-        "mfaRequired": superadmin_mfa_required(&op.role),
         "lastLoginAt": null, "createdAt": null, "updatedAt": null,
-    })))
+    });
+    if let Some(map) = shape.as_object_mut() {
+        insert_mfa_fields(map, mfa_fields(&policy, &op.role, op.two_factor_enabled));
+    }
+    Ok(Json(shape))
 }
 
 /// PATCH /api/auth/me: own name/avatarKey (audit write tx).
@@ -263,17 +273,13 @@ pub async fn update_me(
             Box::pin(async move { repo::update_me(conn, &id, &email, &patch).await })
         })
         .await?;
+    let policy = crate::settings::mfa::load_policy(&state, &op).await?;
     match row {
         Some(mut row) => {
             // Same console contract as GET /auth/me: profile
             // dialog replaces its user with this response.
             if let Some(map) = row.as_object_mut() {
-                map.insert("twoFactorEnabled".into(), json!(op.two_factor_enabled));
-                map.insert("mfaEnabled".into(), json!(op.two_factor_enabled));
-                map.insert(
-                    "mfaRequired".into(),
-                    json!(superadmin_mfa_required(&op.role)),
-                );
+                insert_mfa_fields(map, mfa_fields(&policy, &op.role, op.two_factor_enabled));
                 map.insert("platformRole".into(), json!(op.role));
                 for (key, fallback) in [("name", &op.name), ("email", &op.email)] {
                     if !matches!(map.get(key), Some(Value::String(v)) if !v.is_empty()) {
@@ -325,20 +331,29 @@ pub async fn change_password(
 
 #[cfg(test)]
 mod tests {
-    use super::mfa_required;
+    use super::*;
 
     #[test]
-    fn mfa_required_superadmin_by_default() {
-        assert!(mfa_required("SUPERADMIN", None));
-        assert!(mfa_required("SUPERADMIN", Some("true")));
-        assert!(mfa_required("SUPERADMIN", Some("yes")));
-        assert!(!mfa_required("BILLING", None));
-        assert!(!mfa_required("", None));
+    fn mfa_fields_default_policy_required() {
+        // Env may be set in the test environment; only assert
+        // shape invariants that hold either way for BILLING.
+        let fields = mfa_fields(&PlatformMfaPolicy::default(), "BILLING", false);
+        assert_eq!(fields["mfaPolicy"], "required");
+        assert_eq!(fields["mfaRequired"], true);
+        assert_eq!(fields["mfaSetupPrompt"], true);
+        assert_eq!(fields["mfaEnabled"], false);
+        let enrolled = mfa_fields(&PlatformMfaPolicy::default(), "BILLING", true);
+        assert_eq!(enrolled["mfaSetupPrompt"], false);
+        assert_eq!(enrolled["twoFactorEnabled"], true);
     }
 
     #[test]
-    fn mfa_not_required_when_env_false() {
-        assert!(!mfa_required("SUPERADMIN", Some("false")));
-        assert!(!mfa_required("SUPERADMIN", Some(" False ")));
+    fn mfa_fields_disabled_never_prompts() {
+        let mut policy = PlatformMfaPolicy::default();
+        policy.platform[3] = MfaPolicy::Disabled; // READONLY
+        let fields = mfa_fields(&policy, "READONLY", false);
+        assert_eq!(fields["mfaPolicy"], "disabled");
+        assert_eq!(fields["mfaRequired"], false);
+        assert_eq!(fields["mfaSetupPrompt"], false);
     }
 }

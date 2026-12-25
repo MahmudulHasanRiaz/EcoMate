@@ -18,6 +18,7 @@ pub fn routes(state: UsersState) -> Router {
             delete(h::remove).get(h::get_one).put(h::update),
         )
         .route("/api/users/{p1}/deactivate", post(h::deactivate))
+        .route("/api/users/{p1}/reset-mfa", post(h::reset_mfa))
         .route("/api/users/{p1}/reactivate", post(h::reactivate))
         .route("/api/users/bulk-delete", post(h::bulk_delete))
         .route("/api/users/bulk-update", post(h::bulk_update))

@@ -392,8 +392,15 @@ export interface PlatformUser {
   createdAt?: string;
   /** TOTP MFA enrolled (from /auth/me). */
   mfaEnabled?: boolean;
-  /** True for SUPERADMIN: MFA enrollment is enforced at login. */
+  /** Effective policy demands enrolment (from /auth/me). */
   mfaRequired?: boolean;
+  /** Effective tri-state policy for this operator's role. */
+  mfaPolicy?: 'required' | 'optional' | 'disabled';
+  /** Prompt enrolment at this sign-in (false inside grace/disabled). */
+  mfaSetupPrompt?: boolean;
+  /** Unused backup codes, when the backend reports a count. */
+  mfaBackupCodesRemaining?: number;
+  backupCodesRemaining?: number;
 }
 
 /** One operator session = one Better Auth session (one row per login). */

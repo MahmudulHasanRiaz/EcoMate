@@ -653,4 +653,75 @@ describe('UserAuthForm (Phase 3)', () => {
       await screen.getByLabelText('Phone number').all(),
     ).toHaveLength(0)
   })
+
+  it('OTP login: twoFactorRedirect routes to the challenge, never skippable', async () => {
+    signInEmailOtp.mockResolvedValue({
+      data: { twoFactorRedirect: true, twoFactorMethods: ['totp'] },
+      error: null,
+    })
+    const screen = await goToOtpCodeStep('admin@example.com')
+    const otpInput = screen.container.querySelector(
+      'input[autocomplete="one-time-code"]',
+    )
+    await userEvent.fill(otpInput as HTMLInputElement, '123456')
+    await userEvent.click(screen.getByText('Verify and sign in'))
+
+    await expect
+      .element(
+        screen.getByText(
+          'Two-factor authentication is on for this account. Enter the 6-digit code from your authenticator app to continue.',
+        ),
+      )
+      .toBeInTheDocument()
+    expect(await screen.getByText('Skip for now').all()).toHaveLength(0)
+    expect(navigate).not.toHaveBeenCalled()
+  })
+
+  it('optional policy prompt: setup stage with Skip, skip signs in', async () => {
+    getMe.mockResolvedValue({
+      data: {
+        ...staffProfile,
+        mfaPolicy: 'optional',
+        mfaEnabled: false,
+        mfaSetupPrompt: true,
+      },
+    })
+    const screen = await fillAndSubmit(
+      'admin@example.com',
+      'correct horse battery',
+    )
+    await expect
+      .element(screen.getByText('Set up two-factor authentication'))
+      .toBeInTheDocument()
+    expect(navigate).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByText('Skip for now'))
+    await vi.waitFor(() =>
+      expect(navigate).toHaveBeenCalledWith({ to: '/', replace: true }),
+    )
+  })
+
+  it('required policy prompt: setup stage with no Skip', async () => {
+    getMe.mockResolvedValue({
+      data: {
+        ...staffProfile,
+        mfaPolicy: 'required',
+        mfaRequired: true,
+        mfaEnabled: false,
+        mfaSetupPrompt: true,
+      },
+    })
+    const screen = await fillAndSubmit(
+      'admin@example.com',
+      'correct horse battery',
+    )
+    await expect
+      .element(
+        screen.getByText(
+          'Two-factor authentication is required for your role.',
+        ),
+      )
+      .toBeInTheDocument()
+    expect(await screen.getByText('Skip for now').all()).toHaveLength(0)
+    expect(navigate).not.toHaveBeenCalled()
+  })
 })

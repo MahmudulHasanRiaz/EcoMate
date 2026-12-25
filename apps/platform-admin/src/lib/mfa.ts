@@ -12,9 +12,137 @@ import {
  * carries recovery codes: codes are shown only at first MFA setup
  * or on explicit regenerate from the account page.
  */
+export type MfaPolicy = 'required' | 'optional' | 'disabled';
+export type TenantForcePolicy = MfaPolicy | 'inherit';
+
+export function normalizeMfaPolicy(
+  value: unknown,
+  fallback: MfaPolicy = 'optional',
+): MfaPolicy {
+  return value === 'required' || value === 'optional' || value === 'disabled'
+    ? value
+    : fallback;
+}
+export function normalizeTenantForcePolicy(
+  value: unknown,
+): TenantForcePolicy {
+  return value === 'required' || value === 'optional' || value === 'disabled'
+    ? value
+    : 'inherit';
+}
+
+export interface PlatformMfaPolicySettings {
+  platform: Record<'SUPERADMIN' | 'BILLING' | 'SUPPORT' | 'READONLY', MfaPolicy>;
+  tenantForce: { owner: TenantForcePolicy; admin: TenantForcePolicy };
+  graceDays: number;
+}
+
+export const DEFAULT_PLATFORM_MFA_POLICY: PlatformMfaPolicySettings = {
+  platform: {
+    SUPERADMIN: 'required',
+    BILLING: 'optional',
+    SUPPORT: 'optional',
+    READONLY: 'optional',
+  },
+  tenantForce: { owner: 'inherit', admin: 'inherit' },
+  graceDays: 0,
+};
+
+/** Tolerate a missing/partial backend payload: every field defaults. */
+export function normalizePlatformMfaPolicy(
+  raw: unknown,
+): PlatformMfaPolicySettings {
+  const body = (raw ?? {}) as Record<string, any>;
+  const platform = (body.platform ?? {}) as Record<string, unknown>;
+  const tenantForce = (body.tenantForce ?? {}) as Record<string, unknown>;
+  const grace = Number(body.graceDays);
+  return {
+    platform: {
+      SUPERADMIN: normalizeMfaPolicy(platform.SUPERADMIN, 'required'),
+      BILLING: normalizeMfaPolicy(platform.BILLING),
+      SUPPORT: normalizeMfaPolicy(platform.SUPPORT),
+      READONLY: normalizeMfaPolicy(platform.READONLY),
+    },
+    tenantForce: {
+      owner: normalizeTenantForcePolicy(tenantForce.owner),
+      admin: normalizeTenantForcePolicy(tenantForce.admin),
+    },
+    graceDays: Number.isFinite(grace) && grace >= 0 ? Math.floor(grace) : 0,
+  };
+}
+
+export type MfaSetupState =
+  | 'enrolled'
+  | 'setup-required'
+  | 'setup-optional'
+  | 'none';
+
+export interface MfaSetupDerivation {
+  policy: MfaPolicy;
+  enrolled: boolean;
+  /** Show the enrolment prompt at sign-in. */
+  prompt: boolean;
+  /** Policy demands enrolment (even inside a grace window). */
+  required: boolean;
+  /** Skip is offered — setup only, never the enrolled challenge. */
+  canSkip: boolean;
+  state: MfaSetupState;
+}
+
+export function deriveMfaSetupState(me: {
+  mfaEnabled?: boolean;
+  mfaRequired?: boolean;
+  mfaPolicy?: string;
+  mfaSetupPrompt?: boolean;
+  role?: string;
+}): MfaSetupDerivation {
+  const enrolled = me.mfaEnabled === true;
+  const policy: MfaPolicy =
+    me.mfaPolicy === 'required' ||
+    me.mfaPolicy === 'optional' ||
+    me.mfaPolicy === 'disabled'
+      ? me.mfaPolicy
+      : me.mfaRequired === true ||
+          (me.role === 'SUPERADMIN' && me.mfaRequired !== false)
+        ? 'required'
+        : 'optional';
+  const required = policy === 'required';
+  // Enrolled users are always challenged (never a setup prompt, never
+  // skippable); disabled never prompts. A missing prompt flag on an
+  // old backend prompts only when required (grace windows arrive as
+  // an explicit mfaSetupPrompt=false from the new backend).
+  const prompt =
+    !enrolled &&
+    policy !== 'disabled' &&
+    (typeof me.mfaSetupPrompt === 'boolean'
+      ? me.mfaSetupPrompt
+      : required);
+  return {
+    policy,
+    enrolled,
+    prompt,
+    required,
+    canSkip: prompt && policy === 'optional',
+    state: enrolled
+      ? 'enrolled'
+      : prompt
+        ? required
+          ? 'setup-required'
+          : 'setup-optional'
+        : 'none',
+  };
+}
+
 export type LoginOutcome =
   | { kind: 'session'; user: PlatformUser }
-  | { kind: 'mfa'; mfaSetupRequired: boolean };
+  | {
+      kind: 'mfa';
+      /** True when the enrolment prompt (not the challenge) is next. */
+      mfaSetupRequired: boolean;
+      mfaPolicy: MfaPolicy;
+      mfaSetupPrompt: boolean;
+      canSkipSetup: boolean;
+    };
 
 /**
  * BA sign-in challenge detection.
@@ -38,26 +166,15 @@ export function isBaTwoFactorChallenge(
   return isTwoFactorRequiredError(error);
 }
 
-/**
- * Forced MFA enrolment (survey §7.1): a signed-in
- * operator with TOTP off who is a SUPERADMIN must enroll before
- * entering the console. `mfaEnabled` / `role` come from `GET /auth/me`
- * (the platform-api shim), never from the BA session user.
- */
+/** Back-compat boolean: enrolment must happen before entering. */
 export function deriveMfaSetupRequired(me: {
   mfaEnabled?: boolean;
   mfaRequired?: boolean;
+  mfaPolicy?: string;
+  mfaSetupPrompt?: boolean;
   role: string;
 }): boolean {
-  // Server is authoritative: /auth/me sends mfaRequired=false when
-  // AUTH_SUPERADMIN_MFA_REQUIRED=false (staging), so an operator who
-  // turned MFA off is never forced back into enrolment at login.
-  // Absent/true keeps the forced-enrolment gate.
-  return (
-    me.mfaEnabled !== true &&
-    me.role === 'SUPERADMIN' &&
-    me.mfaRequired !== false
-  );
+  return deriveMfaSetupState(me).state === 'setup-required';
 }
 
 /**

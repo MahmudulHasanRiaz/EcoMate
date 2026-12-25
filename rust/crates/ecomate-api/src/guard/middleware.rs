@@ -104,6 +104,36 @@ async fn run(
         return Err(GuardError::authentication_required());
     }
 
+    // MFA required-not-enrolled gate (after grace): only
+    // me/enrolment/policy surfaces pass; public routes and
+    // impersonated sessions are exempt.
+    if !meta.public
+        && let Some(user) = user.as_ref()
+        && tenant_id != Uuid::nil()
+        && !super::mfa::gate_allows(
+            request.method().as_str(),
+            request.uri().path(),
+        )
+        // Only unenrolled owner/admin can ever be gated
+        // (staff/customer required is clamped; force is
+        // owner/admin only) — everyone else skips the load.
+        && super::mfa::prompt_eligible(user.role)
+        && !user.impersonated
+        && !user.session.user.two_factor_enabled.unwrap_or(false)
+    {
+        let policy_text = state.store.mfa_policy_text(tenant_id).await?;
+        let tenant_policy = policy_text
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+            .map(|v| ecomate_core::mfa_policy::TenantMfaPolicy::from_json(&v))
+            .unwrap_or_default();
+        let platform = super::mfa::platform_mfa_policy().await;
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        if super::mfa::user_gate_blocks(&platform, &tenant_policy, user, now) {
+            return Err(GuardError::mfa_setup_required());
+        }
+    }
+
     let held_features: HashSet<String> = tenant
         .as_ref()
         .and_then(|t| t.record.features.clone())

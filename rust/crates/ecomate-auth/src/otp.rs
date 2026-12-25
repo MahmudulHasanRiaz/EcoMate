@@ -142,8 +142,8 @@ pub async fn send_email_otp(state: &AuthState, email: &str, kind: &str) -> AuthR
 }
 
 /// POST /sign-in/email-otp. H4: unverified user with an account row
-/// gets 403 instead of BA's account-revoking default. Console
-/// operators (platformRole set) with TOTP get the challenge gate.
+/// gets 403 instead of BA's account-revoking default. Every
+/// enrolled user gets the TOTP challenge gate.
 #[allow(clippy::too_many_arguments)]
 pub async fn sign_in_email_otp(
     state: &AuthState,
@@ -190,9 +190,9 @@ pub async fn sign_in_email_otp(
     }
     repo::mark_email_verified(&state.pool, &user.id, OffsetDateTime::now_utc()).await?;
     state.ip_signin.clear(ip);
-    let is_operator = user.platform_role.is_some();
-    if is_operator
-        && user.two_factor_enabled.unwrap_or(false)
+    // TOTP challenge for EVERY enrolled user (tenant staff and
+    // customers included) — email-OTP must never bypass MFA.
+    if user.two_factor_enabled.unwrap_or(false)
         && !trust_device_valid(state, cookie_header, &user.id).await
     {
         return two_factor_challenge(state, &user).await;
@@ -263,6 +263,7 @@ pub async fn verify_phone_otp(
     code: &str,
     ip: &str,
     user_agent: Option<&str>,
+    cookie_header: &str,
 ) -> AuthResult<SignInOutcome> {
     if !valid_bd_phone(phone) {
         return Err(AuthError::bad_request(
@@ -316,6 +317,12 @@ pub async fn verify_phone_otp(
         .ok_or_else(|| AuthError::bad_request("USER_NOT_FOUND", "User not found"))?;
     repo::mark_phone_verified(&state.pool, &user.id, now).await?;
     state.ip_signin.clear(ip);
+    // Phone-OTP must never bypass an enrolled TOTP either.
+    if user.two_factor_enabled.unwrap_or(false)
+        && !trust_device_valid(state, cookie_header, &user.id).await
+    {
+        return two_factor_challenge(state, &user).await;
+    }
     create_session(state, &user, Some(ip), user_agent, true).await
 }
 

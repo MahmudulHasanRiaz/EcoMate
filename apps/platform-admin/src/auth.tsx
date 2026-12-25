@@ -18,7 +18,8 @@ import {
   baErrorMessage,
 } from './lib/ba-auth-errors';
 import {
-  deriveMfaSetupRequired,
+  deriveMfaSetupState,
+  type MfaPolicy,
   extractTotpSecret,
   isBaTwoFactorChallenge,
   isTotpCode,
@@ -61,6 +62,8 @@ interface AuthValue {
    * cookie-only and `session` starts null on every boot).
    */
   sessionStatus: SessionStatus;
+  /** Enrolment prompt pending (e.g. social return / reload mid-setup). */
+  mfaSetupPending: { policy: MfaPolicy; canSkip: boolean } | null;
   login: (email: string, password: string) => Promise<LoginOutcome>;
   /**
    * Email-OTP first factor: send a
@@ -94,11 +97,10 @@ interface AuthValue {
    * recovery codes are returned (shown once). */
   verifyMfaSetup: (code: string) => Promise<{ recoveryCodes: string[] }>;
   /**
-   * Skip MFA setup (special need): publishes the session only when
-   * the server says MFA is not required for this operator
-   * (`mfaRequired=false` from /auth/me, e.g. staging with
-   * AUTH_SUPERADMIN_MFA_REQUIRED=false). When MFA is required the
-   * skip is refused and enrolment stays mandatory.
+   * Skip MFA *setup* (never the enrolled challenge): publishes the
+   * session only when the effective policy is `optional` and the
+   * server prompted (`mfaSetupPrompt`). Required/disabled/no-prompt
+   * skips are refused.
    */
   skipMfaSetup: () => Promise<void>;
   /**
@@ -137,7 +139,11 @@ async function fetchMe(): Promise<PlatformUser> {
  * it again here so a returning session cannot bypass enrolment.
  */
 function isSessionPublishable(me: PlatformUser): boolean {
-  return !deriveMfaSetupRequired(me);
+  // A setup prompt (required or optional) blocks publishing until
+  // enrolment completes or (optional only) is skipped — this is what
+  // makes social returns and reloads land on the setup step.
+  // Enrolled users were already challenged by BA before a session.
+  return !deriveMfaSetupState(me).prompt;
 }
 
 /**
@@ -180,6 +186,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   sessionRef.current = session;
   const [sessionStatus, setSessionStatus] =
     useState<SessionStatus>('loading');
+  const [mfaSetupPending, setMfaSetupPending] = useState<{
+    policy: MfaPolicy;
+    canSkip: boolean;
+  } | null>(null);
   const sessionStatusRef = useRef<SessionStatus>('loading');
   const settleSessionStatus = useCallback((next: SessionStatus) => {
     sessionStatusRef.current = next;
@@ -222,6 +232,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     (next: Session | null) => {
       sessionRef.current = next;
       setSession(next);
+      if (next) setMfaSetupPending(null);
       if (next) {
         settleSessionStatus('authenticated');
       } else if (sessionStatusRef.current === 'authenticated') {
@@ -241,11 +252,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const publishCentralSession = useCallback(
     (next: Session | null) => {
       if (next && !isSessionPublishable(next.user)) {
-        // Forced MFA enrolment owns the next step on the login page;
+        // MFA enrolment prompt owns the next step on the login page;
         // settle so the splash does not strand the operator.
+        const setup = deriveMfaSetupState(next.user);
+        setMfaSetupPending({ policy: setup.policy, canSkip: setup.canSkip });
         settleSessionStatus('unauthenticated');
         return;
       }
+      if (next) setMfaSetupPending(null);
       if (holdRef.current) {
         pendingSessionRef.current = next;
         // Mid-login (MFA / enrolment): the login
@@ -338,7 +352,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   /**
    * Shared post-first-factor completion for BA sign-ins
    * (password in `login`, email OTP in `loginWithEmailOtp`):
-   * force SUPERADMIN MFA enrolment, otherwise publish the session.
+   * prompt MFA enrolment when policy says so, otherwise publish.
    * Recovery codes are NEVER issued here: an already-configured
    * account keeps its existing codes, and BA's
    * `generate-backup-codes` (which invalidates the previous set on
@@ -350,9 +364,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
    */
   const finishCentralLogin = useCallback(
     async (me: PlatformUser): Promise<LoginOutcome> => {
-      if (deriveMfaSetupRequired(me)) {
-        // Hold stays on: no context session until enrolment completes.
-        return { kind: 'mfa', mfaSetupRequired: true };
+      const setup = deriveMfaSetupState(me);
+      if (setup.prompt) {
+        // Hold stays on: no context session until enrolment completes
+        // (required) or is skipped (optional only).
+        return {
+          kind: 'mfa',
+          mfaSetupRequired: true,
+          mfaPolicy: setup.policy,
+          mfaSetupPrompt: true,
+          canSkipSetup: setup.canSkip,
+        };
       }
       holdRef.current = false;
       storeSession({ user: me });
@@ -372,7 +394,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           password,
         });
         if (isBaTwoFactorChallenge(data, error)) {
-          return { kind: 'mfa', mfaSetupRequired: false };
+          return { kind: 'mfa', mfaSetupRequired: false, mfaPolicy: 'required', mfaSetupPrompt: false, canSkipSetup: false };
         }
         if (error || !data?.user) {
           throw new ApiError(
@@ -424,7 +446,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           otp: otp.trim(),
         });
         if (isBaTwoFactorChallenge(data, error)) {
-          return { kind: 'mfa', mfaSetupRequired: false };
+          return { kind: 'mfa', mfaSetupRequired: false, mfaPolicy: 'required', mfaSetupPrompt: false, canSkipSetup: false };
         }
         if (error || !data?.user) {
           throw new ApiError(
@@ -546,7 +568,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const skipMfaSetup = useCallback(async () => {
     const me = await fetchMe();
-    if (deriveMfaSetupRequired(me)) {
+    if (!deriveMfaSetupState(me).canSkip) {
       throw new ApiError(
         'MFA setup is required for this account and cannot be skipped.',
         403,
@@ -571,6 +593,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     () => ({
       session,
       sessionStatus,
+      mfaSetupPending,
       login,
       sendEmailOtp,
       loginWithEmailOtp,
@@ -586,6 +609,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [
       session,
       sessionStatus,
+      mfaSetupPending,
       login,
       sendEmailOtp,
       loginWithEmailOtp,

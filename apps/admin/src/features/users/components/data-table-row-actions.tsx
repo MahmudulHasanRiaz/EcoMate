@@ -1,7 +1,7 @@
 import { DotsHorizontalIcon } from '@radix-ui/react-icons'
 import { type Row } from '@tanstack/react-table'
 import { type AdminTableFeatures } from '@/components/data-table'
-import { UserCheck, UserPen, UserX } from 'lucide-react'
+import { ShieldOff, UserCheck, UserPen, UserX } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -14,6 +14,8 @@ import {
 import { type UserResponse } from '../api'
 import { useUserMutations } from '../hooks'
 import { useUsers } from './users-provider'
+import { useAuthStore } from '@/stores/auth-store'
+import { isOwnerRole } from '@/lib/mfa-policy'
 
 type DataTableRowActionsProps = {
   row: Row<AdminTableFeatures, UserResponse>
@@ -23,6 +25,9 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   const { setOpen, setCurrentRow } = useUsers()
   const { deactivateUser, reactivateUser } = useUserMutations()
   const user = row.original
+  const currentUser = useAuthStore((state) => state.auth.user)
+  const canResetMfa =
+    isOwnerRole(currentUser?.role) && currentUser?.id !== user.id
   const isInactive = user.status === 'inactive'
   return (
     <>
@@ -48,6 +53,19 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
               <UserPen size={16} />
             </DropdownMenuShortcut>
           </DropdownMenuItem>
+          {canResetMfa && (
+            <DropdownMenuItem
+              onClick={() => {
+                setCurrentRow(user)
+                setOpen('reset-mfa')
+              }}
+            >
+              Reset MFA
+              <DropdownMenuShortcut>
+                <ShieldOff size={16} />
+              </DropdownMenuShortcut>
+            </DropdownMenuItem>
+          )}
           <DropdownMenuSeparator />
           {isInactive ? (
             <DropdownMenuItem

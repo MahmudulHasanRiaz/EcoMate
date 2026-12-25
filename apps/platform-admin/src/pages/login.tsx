@@ -8,7 +8,7 @@ import { QrCode } from '../components/qr-code';
 import { SessionSplash } from '../components/session-splash';
 import { SocialSignIn } from '../components/social-sign-in';
 import { errorMessage, ApiError, readJson } from '../lib/api';
-import { groupSecret } from '../lib/mfa';
+import { groupSecret, type MfaPolicy } from '../lib/mfa';
 import {
   forgotPasswordUrl,
   isSocialProviderId,
@@ -63,6 +63,7 @@ export function LoginPage() {
   const {
     session,
     sessionStatus,
+    mfaSetupPending,
     login,
     sendEmailOtp,
     loginWithEmailOtp,
@@ -93,6 +94,9 @@ export function LoginPage() {
   // First-setup enrolment codes only — a normal login for an
   // already-configured account never shows or re-issues codes.
   const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
+  // Policy for the setup prompt: Skip renders only when optional.
+  const [setupPolicy, setSetupPolicy] = useState<MfaPolicy>('required');
+  const [canSkipSetup, setCanSkipSetup] = useState(false);
   const [copied, setCopied] = useState(false);
   const [step, setStep] = useState<Step>('password');
   const [error, setError] = useState<string | null>(null);
@@ -136,6 +140,11 @@ export function LoginPage() {
       });
     const params = new URLSearchParams(window.location.search);
     const failed = params.get('error');
+    if (failed === 'TWO_FACTOR_REQUIRED' || failed === 'two_factor_required') {
+      // Social callback challenged an enrolled operator: straight to
+      // the code step — the challenge is never skippable.
+      setStep('code');
+    } else
     if (failed) {
       setSocialError(
         failed === 'access_denied'
@@ -149,6 +158,17 @@ export function LoginPage() {
       cancelled = true;
     };
   }, [api]);
+
+  // Social return / reload with a pending enrolment prompt: enter
+  // the setup step (password first — no password was typed here).
+  useEffect(() => {
+    if (!mfaSetupPending || session) return;
+    setSetupPolicy(mfaSetupPending.policy);
+    setCanSkipSetup(mfaSetupPending.canSkip);
+    setStep((current) =>
+      current === 'password' ? 'setup' : current,
+    );
+  }, [mfaSetupPending, session]);
 
   // OTP resend cooldown ticker (60s after each send).
   useEffect(() => {
@@ -188,7 +208,9 @@ export function LoginPage() {
         setStep('code');
         return;
       }
-      // SUPERADMIN without MFA: enroll before proceeding. The password
+      setSetupPolicy(outcome.mfaPolicy);
+      setCanSkipSetup(outcome.canSkipSetup);
+      // Enrolment prompted by policy: enroll before proceeding. The password
       // just typed is passed through: BA's twoFactor.enable needs it.
       const next = await startMfaSetup(password);
       setSetup(next);
@@ -235,7 +257,9 @@ export function LoginPage() {
         setStep('code');
         return;
       }
-      // SUPERADMIN without MFA: enrolment needs the password (BA's
+      setSetupPolicy(outcome.mfaPolicy);
+      setCanSkipSetup(outcome.canSkipSetup);
+      // Enrolment prompted by policy: enrolment needs the password (BA's
       // twoFactor.enable requires it) — the setup step asks for it,
       // because this path never typed one.
       setSetup(null);
@@ -575,9 +599,9 @@ export function LoginPage() {
               <div>
                 <h2 className="auth-step-title">Set up MFA</h2>
               <p className="muted-note">
-                Superadmin accounts must use two-factor authentication. Add
-                this account to your authenticator app, then enter a code to
-                finish signing in.
+                {setupPolicy === 'required'
+                  ? 'Two-factor authentication is required for your role. Add this account to your authenticator app, then enter a code to finish signing in.'
+                  : 'Protect your account with two-factor authentication. Add this account to your authenticator app, then enter a code to finish signing in.'}
               </p>
               <p className="muted-note">
                 Scan the code with your authenticator app, or enter the key
@@ -619,6 +643,7 @@ export function LoginPage() {
               >
                 I added it — enter a code
               </button>
+              {canSkipSetup ? (
               <button
                 type="button"
                 className="button auth-btn button--ghost auth-btn-block"
@@ -627,14 +652,15 @@ export function LoginPage() {
               >
                 Skip for now
               </button>
+              ) : null}
               </div>
             ) : (
               <form onSubmit={submitSetupPassword}>
                 <h2 className="auth-step-title">Set up MFA</h2>
                 <p className="muted-note">
-                  Superadmin accounts must use two-factor authentication.
-                  Enter your password to start the setup — your
-                  authenticator app is next.
+                  {setupPolicy === 'required'
+                    ? 'Two-factor authentication is required for your role. Enter your password to start the setup — your authenticator app is next.'
+                    : 'Protect your account with two-factor authentication. Enter your password to start the setup — your authenticator app is next.'}
                 </p>
                 <label className="field auth-field">
                   <span>Password</span>
@@ -669,6 +695,7 @@ export function LoginPage() {
                   >
                     Back
                   </button>
+                  {canSkipSetup ? (
                   <button
                     type="button"
                     className="button auth-btn button--ghost"
@@ -677,6 +704,7 @@ export function LoginPage() {
                   >
                     Skip for now
                   </button>
+                  ) : null}
                 </div>
               </form>
             )
@@ -721,6 +749,7 @@ export function LoginPage() {
                 >
                   Back
                 </button>
+                {canSkipSetup ? (
                 <button
                   type="button"
                   className="button auth-btn button--ghost"
@@ -729,6 +758,7 @@ export function LoginPage() {
                 >
                   Skip for now
                 </button>
+                ) : null}
               </div>
             </form>
           ) : null}
@@ -746,6 +776,33 @@ export function LoginPage() {
                   <li key={rc}>{rc}</li>
                 ))}
               </ul>
+              <div className="button-row">
+                <button
+                  type="button"
+                  className="button auth-btn button--ghost"
+                  onClick={() => copyText(recoveryCodes.join('\n'))}
+                >
+                  {copied ? 'Copied' : 'Copy codes'}
+                </button>
+                <button
+                  type="button"
+                  className="button auth-btn button--ghost"
+                  onClick={() => {
+                    const url = URL.createObjectURL(
+                      new Blob([recoveryCodes.join('\n') + '\n'], {
+                        type: 'text/plain',
+                      }),
+                    );
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = 'ecomate-recovery-codes.txt';
+                    a.click();
+                    URL.revokeObjectURL(url);
+                  }}
+                >
+                  Download codes
+                </button>
+              </div>
               <button
                 type="button"
                 className="button auth-btn auth-btn-primary auth-btn-block"

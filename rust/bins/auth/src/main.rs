@@ -86,6 +86,12 @@ async fn main() -> anyhow::Result<()> {
         state.config.clone(),
         state.social.clone(),
     ));
+    // Platform MFA policy cache (same refresher precedent):
+    // disable/enable context resolution reads this cell.
+    tokio::spawn(ecomate_auth::mfa::load_and_refresh(
+        state.config.clone(),
+        state.mfa_platform.clone(),
+    ));
     let app = http::router(state)
         .layer(axum::middleware::from_fn_with_state(
             ecomate_core::perf::PerfLimits::new(256).map_err(anyhow::Error::msg)?,

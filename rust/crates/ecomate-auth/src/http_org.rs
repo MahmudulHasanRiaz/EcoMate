@@ -181,13 +181,34 @@ pub(crate) async fn org_update(
         ));
     }
     // metadata: Value -> JSON text column; explicit null clears.
-    let metadata: Option<Option<String>> = body.data.metadata.as_ref().map(|v| {
-        if v.is_null() {
-            None
-        } else {
-            Some(v.to_string())
+    // `mfaPolicy` is server-owned (tenant-policy mirror): strip
+    // any client-supplied value and preserve the mirrored one,
+    // so the BA org API can never forge or erase MFA policy.
+    let metadata: Option<Option<String>> = match body.data.metadata.as_ref() {
+        None => None,
+        Some(v) => {
+            let existing = crate::repo::org_by_id(&state.pool, &org_id).await?;
+            let mirrored = existing
+                .as_ref()
+                .and_then(|o| o.metadata.as_deref())
+                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                .and_then(|root| root.get("mfaPolicy").cloned());
+            let mut root = if v.is_null() { json!({}) } else { v.clone() };
+            if let Some(map) = root.as_object_mut() {
+                map.remove("mfaPolicy");
+                if let Some(mirror) = mirrored {
+                    map.insert("mfaPolicy".into(), mirror);
+                }
+                Some(if map.is_empty() && v.is_null() {
+                    None
+                } else {
+                    Some(root.to_string())
+                })
+            } else {
+                Some(Some(v.to_string()))
+            }
         }
-    });
+    };
     let org = repo_org::update_org(
         &state.pool,
         &org_id,

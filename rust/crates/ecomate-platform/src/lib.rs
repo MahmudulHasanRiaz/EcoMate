@@ -46,6 +46,7 @@ use axum::Router;
 
 pub use error::{ApiError, HandlerResult};
 pub use operator::{OperatorContext, READ_ROLES, SUPERADMIN_ONLY, WRITE_ROLES};
+pub use settings::mfa::{gate_allows as mfa_gate_allows, load_policy_system as load_mfa_policy};
 pub use state::{AuditSink, PlatformState};
 
 /// Crate name, for boot log / metrics labels.

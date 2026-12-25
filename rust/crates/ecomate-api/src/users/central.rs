@@ -190,3 +190,21 @@ pub async fn member_roles(org_id: &str) -> Result<HashMap<String, String>, ApiEr
         })
         .collect())
 }
+
+/// POST /internal/mfa/reset — admin MFA reset leg (deletes
+/// twoFactor, clears twoFactorEnabled, revokes sessions, emails
+/// the user; all central-side).
+pub async fn reset_mfa(user_id: &str, email: &str, actor_id: &str) -> Result<Value, ApiError> {
+    let (status, body) = request(
+        reqwest::Method::POST,
+        "/internal/mfa/reset",
+        Some(json!({
+            "userId": user_id,
+            "email": email,
+            "actorId": actor_id,
+        })),
+    )
+    .await?;
+    assert_ok(status, &body, &[200], "reset central MFA")?;
+    Ok(body)
+}

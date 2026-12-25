@@ -13,7 +13,7 @@ use crate::http::{
     callback_check, cookie_header, form_csrf_check, outcome, rate_check, user_agent,
 };
 use crate::service::{self, AuthState};
-use crate::{signup, two_factor};
+use crate::{mfa, signup, two_factor};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -109,6 +109,16 @@ pub(crate) async fn verify_email(
     }
 }
 
+async fn host_org(state: &AuthState, headers: &HeaderMap) -> Option<String> {
+    let host = headers
+        .get("x-forwarded-host")
+        .or_else(|| headers.get("host"))
+        .and_then(|v| v.to_str().ok())
+        .map(|h| h.split(',').next().unwrap_or_default().trim().to_string())
+        .filter(|h| !h.is_empty());
+    mfa::host_org(state, host.as_deref()).await
+}
+
 #[derive(Deserialize)]
 pub(crate) struct TwoFactorEnable {
     password: Option<String>,
@@ -122,13 +132,16 @@ pub(crate) async fn two_factor_enable(
     Json(body): Json<TwoFactorEnable>,
 ) -> AuthResult<Response> {
     rate_check(&state, &headers, "/two-factor/enable")?;
-    let (_s, user) = service::require_session(&state, &cookie_header(&headers)).await?;
+    let (session, user) = service::require_session(&state, &cookie_header(&headers)).await?;
+    let org = host_org(&state, &headers).await;
     let body = two_factor::enable(
         &state,
         &user,
         body.password.as_deref(),
         body.method.as_deref(),
         body.issuer.as_deref(),
+        session.impersonated_by.is_some(),
+        org.as_deref(),
     )
     .await?;
     Ok(Json(body).into_response())
@@ -137,6 +150,8 @@ pub(crate) async fn two_factor_enable(
 #[derive(Deserialize)]
 pub(crate) struct TwoFactorPassword {
     password: Option<String>,
+    /// TOTP or backup code (disable / regenerate when enrolled).
+    code: Option<String>,
 }
 
 pub(crate) async fn two_factor_disable(
@@ -145,12 +160,16 @@ pub(crate) async fn two_factor_disable(
     Json(body): Json<TwoFactorPassword>,
 ) -> AuthResult<Response> {
     rate_check(&state, &headers, "/two-factor/disable")?;
-    let (_s, user) = service::require_session(&state, &cookie_header(&headers)).await?;
+    let (session, user) = service::require_session(&state, &cookie_header(&headers)).await?;
+    let org = host_org(&state, &headers).await;
     let o = two_factor::disable(
         &state,
         &user,
         body.password.as_deref(),
+        body.code.as_deref(),
         &cookie_header(&headers),
+        session.impersonated_by.is_some(),
+        org.as_deref(),
     )
     .await?;
     Ok(outcome(o))
@@ -162,8 +181,14 @@ pub(crate) async fn two_factor_get_totp_uri(
     Json(body): Json<TwoFactorPassword>,
 ) -> AuthResult<Response> {
     rate_check(&state, &headers, "/two-factor/get-totp-uri")?;
-    let (_s, user) = service::require_session(&state, &cookie_header(&headers)).await?;
-    let body = two_factor::get_totp_uri(&state, &user, body.password.as_deref()).await?;
+    let (session, user) = service::require_session(&state, &cookie_header(&headers)).await?;
+    let body = two_factor::get_totp_uri(
+        &state,
+        &user,
+        session.impersonated_by.is_some(),
+        body.password.as_deref(),
+    )
+    .await?;
     Ok(Json(body).into_response())
 }
 
@@ -173,9 +198,27 @@ pub(crate) async fn two_factor_generate_backup_codes(
     Json(body): Json<TwoFactorPassword>,
 ) -> AuthResult<Response> {
     rate_check(&state, &headers, "/two-factor/generate-backup-codes")?;
+    let (session, user) = service::require_session(&state, &cookie_header(&headers)).await?;
+    let body = two_factor::generate_backup_codes_endpoint(
+        &state,
+        &user,
+        body.password.as_deref(),
+        body.code.as_deref(),
+        session.impersonated_by.is_some(),
+    )
+    .await?;
+    Ok(Json(body).into_response())
+}
+
+/// GET /two-factor/backup-codes — remaining count only, never
+/// the stored codes themselves.
+pub(crate) async fn two_factor_backup_codes_status(
+    State(state): State<AuthState>,
+    headers: HeaderMap,
+) -> AuthResult<Response> {
+    rate_check(&state, &headers, "/two-factor/backup-codes")?;
     let (_s, user) = service::require_session(&state, &cookie_header(&headers)).await?;
-    let body =
-        two_factor::generate_backup_codes_endpoint(&state, &user, body.password.as_deref()).await?;
+    let body = two_factor::backup_codes_status(&state, &user).await?;
     Ok(Json(body).into_response())
 }
 

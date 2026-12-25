@@ -293,6 +293,9 @@ pub struct AuthState {
     /// Schema verified flag for /health/ready (boot check sets it;
     /// readiness re-verifies while false).
     pub schema_ok: Arc<AtomicBool>,
+    /// Cached platform MFA policy (mfa refresher; defaults =
+    /// platform roles required until first fetch).
+    pub mfa_platform: Arc<RwLock<crate::mfa::MfaPolicyCache>>,
 }
 
 impl AuthState {
@@ -337,6 +340,7 @@ impl AuthState {
             hash_sem: Arc::new(Semaphore::new(8)),
             oauth_client: Arc::new(crate::oauth_provider::HttpOAuthProviderClient::new()),
             schema_ok: Arc::new(AtomicBool::new(false)),
+            mfa_platform: Arc::new(RwLock::new(crate::mfa::MfaPolicyCache::default())),
         }
     }
 }

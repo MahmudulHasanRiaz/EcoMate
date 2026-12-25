@@ -14,6 +14,7 @@ mod billing_repo;
 mod domains;
 mod dto;
 mod handlers;
+pub(crate) use handlers::guard;
 mod handlers_a;
 mod handlers_b;
 mod paid;
@@ -60,6 +61,10 @@ pub fn router(state: PlatformState) -> Router {
         .route(
             "/api/internal/payment-methods",
             get(handlers_a::payment_methods),
+        )
+        .route(
+            "/api/internal/settings/mfa-policy",
+            get(crate::settings::mfa::internal_mfa_policy),
         )
         .route(
             "/api/internal/settings/oauth",

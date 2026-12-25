@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
 import { Check, Copy, ShieldCheck, ShieldOff } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
@@ -9,6 +9,12 @@ import {
   getBaErrorCode,
 } from '@/lib/ba-auth-errors'
 import { copyToClipboard } from '@/lib/clipboard'
+import { apiClient } from '@/lib/api-client'
+import {
+  deriveMfaSetupState,
+  type MfaPolicy,
+} from '@/lib/mfa-policy'
+import { useAuthStore } from '@/stores/auth-store'
 import { useFeatures } from '@/context/features-provider'
 import { Button } from '@/components/ui/button'
 import {
@@ -73,9 +79,44 @@ export function TwoFactorCard() {
   const [codesSaved, setCodesSaved] = useState(false)
   const [disableOpen, setDisableOpen] = useState(false)
   const [disablePassword, setDisablePassword] = useState('')
+  const [disableCode, setDisableCode] = useState('')
+  const [regenCode, setRegenCode] = useState('')
+  const storeUser = useAuthStore((state) => state.auth.user)
+  const [policy, setPolicy] = useState<MfaPolicy | null>(
+    storeUser?.mfaPolicy ?? null,
+  )
+  const [backupCodesRemaining, setBackupCodesRemaining] = useState<
+    number | undefined
+  >(storeUser?.mfaBackupCodesRemaining ?? storeUser?.backupCodesRemaining)
+
+  // Policy + remaining count from /auth/me (absent on old backends:
+  // defaults keep the card behaving as before).
+  useEffect(() => {
+    let cancelled = false
+    apiClient
+      .get('/auth/me')
+      .then((res) => {
+        if (cancelled) return
+        const me = res.data?.user || res.data
+        if (!me) return
+        setPolicy(deriveMfaSetupState(me).policy)
+        const remaining =
+          me.mfaBackupCodesRemaining ?? me.backupCodesRemaining
+        if (typeof remaining === 'number') setBackupCodesRemaining(remaining)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   // Hooks above must run unconditionally; the gate renders after them.
   if (!featuresLoading && !hasFeature(TWO_FACTOR_AUTH_FEATURE)) {
+    return null
+  }
+  // Disabled policy hides enrolment entirely (enrolled users keep
+  // management so they can turn it off).
+  if (policy === 'disabled' && !enabled) {
     return null
   }
 
@@ -138,15 +179,21 @@ export function TwoFactorCard() {
       toast.error('Please enter your password to confirm it is you.')
       return
     }
+    if (!/^\d{6}$/.test(regenCode.trim())) {
+      toast.error('Enter the 6-digit code from your authenticator app.')
+      return
+    }
     setBusy(true)
     try {
       const { data, error } = await authClient.twoFactor.generateBackupCodes({
         password,
-      })
+        code: regenCode.trim(),
+      } as { password: string })
       if (error) throw error
       setCodes(data?.backupCodes ?? [])
       setCodesSaved(false)
       setPassword('')
+      setRegenCode('')
       toast.success('New recovery codes generated. The old ones no longer work.')
     } catch (error: any) {
       toast.error(baErrorMessage(error, 'Could not generate recovery codes.'))
@@ -156,21 +203,30 @@ export function TwoFactorCard() {
   }
 
   async function handleDisable() {
+    if (policy === 'required') return
     if (!disablePassword) {
       toast.error('Please enter your password to confirm it is you.')
+      return
+    }
+    if (!disableCode.trim()) {
+      toast.error(
+        'Enter a code from your authenticator app or a recovery code.',
+      )
       return
     }
     setBusy(true)
     try {
       const { error } = await authClient.twoFactor.disable({
         password: disablePassword,
-      })
+        code: disableCode.trim(),
+      } as { password: string })
       if (error) throw error
       setEnabledOverride(false)
       setEnrol(null)
       setCodes(null)
       setDisableOpen(false)
       setDisablePassword('')
+      setDisableCode('')
       await refetchSession().catch(() => {})
       toast.success('Two-factor authentication is off.')
     } catch (error: any) {
@@ -319,14 +375,57 @@ export function TwoFactorCard() {
             <>
               <p role='status' className='flex items-center gap-1.5 text-sm text-indigo-700 dark:text-indigo-300'>
                 <Check className='h-4 w-4' /> Two-factor authentication is on.
+                {backupCodesRemaining !== undefined
+                  ? ` Recovery codes remaining: ${backupCodesRemaining}.`
+                  : ''}
               </p>
+              {policy === 'required' && (
+                <p className='text-sm text-muted-foreground'>
+                  Two-factor authentication is required for your role and
+                  cannot be turned off.
+                </p>
+              )}
 
               {codes ? (
-                <RecoveryCodes
-                  codes={codes}
-                  saved={codesSaved}
-                  onSaved={() => setCodesSaved(true)}
-                />
+                <>
+                  <RecoveryCodes
+                    codes={codes}
+                    saved={codesSaved}
+                    onSaved={() => setCodesSaved(true)}
+                  />
+                  <div className='grid gap-2 sm:max-w-sm'>
+                    <label htmlFor='totp-regen-password-2' className='text-sm font-medium'>
+                      Confirm your password
+                    </label>
+                    <PasswordInput
+                      id='totp-regen-password-2'
+                      autoComplete='current-password'
+                      placeholder='********'
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                    />
+                    <label htmlFor='totp-regen-code-2' className='text-sm font-medium'>
+                      Code from your authenticator app
+                    </label>
+                    <Input
+                      id='totp-regen-code-2'
+                      inputMode='numeric'
+                      autoComplete='one-time-code'
+                      placeholder='123456'
+                      value={regenCode}
+                      onChange={(e) => setRegenCode(e.target.value)}
+                    />
+                    <Button
+                      className='mt-1 w-fit'
+                      variant='outline'
+                      disabled={busy || !password || regenCode.trim().length < 6}
+                      onClick={handleRegenerate}
+                    >
+                      {busy ? <EcoMateLoader size='sm' /> : null}
+                      Generate new recovery codes
+                    </Button>
+                  </div>
+                </>
               ) : (
                 <div className='grid gap-2 rounded-md border border-border p-3'>
                   <p className='text-sm font-medium'>Recovery codes</p>
@@ -347,10 +446,21 @@ export function TwoFactorCard() {
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                     />
+                    <label htmlFor='totp-regen-code' className='text-sm font-medium'>
+                      Code from your authenticator app
+                    </label>
+                    <Input
+                      id='totp-regen-code'
+                      inputMode='numeric'
+                      autoComplete='one-time-code'
+                      placeholder='123456'
+                      value={regenCode}
+                      onChange={(e) => setRegenCode(e.target.value)}
+                    />
                     <Button
                       className='mt-1 w-fit'
                       variant='outline'
-                      disabled={busy || !password}
+                      disabled={busy || !password || regenCode.trim().length < 6}
                       onClick={handleRegenerate}
                     >
                       {busy ? <EcoMateLoader size='sm' /> : null}
@@ -360,7 +470,7 @@ export function TwoFactorCard() {
                 </div>
               )}
 
-              {!disableOpen ? (
+              {policy === 'required' ? null : !disableOpen ? (
                 <div>
                   <Button
                     variant='outline'
@@ -393,10 +503,23 @@ export function TwoFactorCard() {
                       value={disablePassword}
                       onChange={(e) => setDisablePassword(e.target.value)}
                     />
+                    <label
+                      htmlFor='totp-disable-code'
+                      className='text-sm font-medium'
+                    >
+                      Code from your authenticator app or a recovery code
+                    </label>
+                    <Input
+                      id='totp-disable-code'
+                      autoComplete='one-time-code'
+                      placeholder='123456 or XXXXX-XXXXX'
+                      value={disableCode}
+                      onChange={(e) => setDisableCode(e.target.value)}
+                    />
                     <div className='mt-1 flex gap-2'>
                       <Button
                         variant='outline'
-                        disabled={busy || !disablePassword}
+                        disabled={busy || !disablePassword || !disableCode.trim()}
                         onClick={handleDisable}
                       >
                         {busy ? <EcoMateLoader size='sm' /> : null}
@@ -408,6 +531,7 @@ export function TwoFactorCard() {
                         onClick={() => {
                           setDisableOpen(false)
                           setDisablePassword('')
+                          setDisableCode('')
                         }}
                       >
                         Keep it on
@@ -438,16 +562,35 @@ function RecoveryCodes({
     <div className='grid gap-2 rounded-md border border-border p-3'>
       <div className='flex items-center justify-between gap-2'>
         <p className='text-sm font-medium'>Recovery codes</p>
-        <Button
-          type='button'
-          variant='outline'
-          size='sm'
-          onClick={() =>
-            copyToClipboard(codes.join('\n'), 'Recovery codes')
-          }
-        >
-          <Copy className='h-3.5 w-3.5' /> Copy all
-        </Button>
+        <div className='flex gap-2'>
+          <Button
+            type='button'
+            variant='outline'
+            size='sm'
+            onClick={() =>
+              copyToClipboard(codes.join('\n'), 'Recovery codes')
+            }
+          >
+            <Copy className='h-3.5 w-3.5' /> Copy all
+          </Button>
+          <Button
+            type='button'
+            variant='outline'
+            size='sm'
+            onClick={() => {
+              const url = URL.createObjectURL(
+                new Blob([codes.join('\n') + '\n'], { type: 'text/plain' }),
+              )
+              const a = document.createElement('a')
+              a.href = url
+              a.download = 'ecomate-recovery-codes.txt'
+              a.click()
+              URL.revokeObjectURL(url)
+            }}
+          >
+            Download
+          </Button>
+        </div>
       </div>
       <p className='text-sm text-muted-foreground'>
         Save these now — each code works once, and they are never shown again.

@@ -8,13 +8,20 @@ import type { BaClientError } from '../lib/ba-auth-errors';
 import { baErrorMessage } from '../lib/ba-auth-errors';
 import { authClient } from '../lib/better-auth-client';
 import { formatDateTime } from '../lib/format';
-import { extractTotpSecret, groupSecret } from '../lib/mfa';
+import {
+  deriveMfaSetupState,
+  extractTotpSecret,
+  groupSecret,
+  type MfaPolicy,
+} from '../lib/mfa';
 import { roleLabel } from '../lib/users';
 import type { PlatformUser } from '../types';
 
 interface MfaStatus {
   enabled: boolean;
   required: boolean;
+  policy: MfaPolicy;
+  backupCodesRemaining?: number;
 }
 
 /** Throw a readable error when a BA client call came back with `error`. */
@@ -38,6 +45,8 @@ export function AccountPage() {
   const [setupPassword, setSetupPassword] = useState('');
   const [regenPassword, setRegenPassword] = useState('');
   const [disablePassword, setDisablePassword] = useState('');
+  const [disableCode, setDisableCode] = useState('');
+  const [regenCode, setRegenCode] = useState('');
   // Backup codes issued by `twoFactor.enable`, shown after verify.
   const [pendingBackupCodes, setPendingBackupCodes] = useState<string[]>([]);
   const [mfaCode, setMfaCode] = useState('');
@@ -63,9 +72,13 @@ export function AccountPage() {
       setProfile(next);
       // /auth/me is the status source — the shim derives
       // mfaEnabled from BA twoFactorEnabled.
+      const derived = deriveMfaSetupState(next);
       setMfaStatus({
         enabled: next.mfaEnabled ?? false,
-        required: next.mfaRequired ?? false,
+        required: derived.required,
+        policy: derived.policy,
+        backupCodesRemaining:
+          next.mfaBackupCodesRemaining ?? next.backupCodesRemaining,
       });
     } catch (err) {
       setError(errorMessage(err));
@@ -193,11 +206,19 @@ export function AccountPage() {
       // databaseHooks.user.update.before → 403
       // SUPERADMIN_MFA_DISABLE_FORBIDDEN), so a direct API call
       // cannot bypass it either.
+      if (!disableCode.trim()) {
+        setError('Enter a code from your authenticator app or a recovery code.');
+        return;
+      }
       const { error } = await authClient.twoFactor.disable({
         password: disablePassword,
-      });
+        // Contract: password + TOTP/backup code. Extra field is read
+        // by the auth-service hook; BA's typed client omits it.
+        code: disableCode.trim(),
+      } as { password: string });
       throwBaError(error, 'Could not disable two-factor authentication.');
       setDisablePassword('');
+      setDisableCode('');
       setDisableOpen(false);
       setNotice('Two-factor authentication is now disabled.');
       await load();
@@ -219,13 +240,19 @@ export function AccountPage() {
         setError('Enter your password to issue new recovery codes.');
         return;
       }
+      if (!/^\d{6}$/.test(regenCode.trim())) {
+        setError('Enter the 6-digit code from your authenticator app.');
+        return;
+      }
       const { data, error } =
         await authClient.twoFactor.generateBackupCodes({
           password: regenPassword,
-        });
+          code: regenCode.trim(),
+        } as { password: string });
       throwBaError(error, 'Could not issue new recovery codes.');
       setMfaRecoveryCodes(data?.backupCodes ?? []);
       setRegenPassword('');
+      setRegenCode('');
       setNotice('New recovery codes issued. The old ones no longer work.');
       await load();
     } catch (err) {
@@ -281,6 +308,7 @@ export function AccountPage() {
         </section>
       ) : null}
 
+      {!(mfaStatus && !mfaStatus.enabled && mfaStatus.policy === 'disabled') ? (
       <section className="card">
         <h2>Two-factor authentication</h2>
         {mfaStatus ? (
@@ -289,8 +317,12 @@ export function AccountPage() {
               {mfaStatus.enabled
                 ? 'Enabled.'
                 : mfaStatus.required
-                  ? 'Not enabled yet — superadmin accounts must enroll before they can sign in.'
+                  ? 'Not enabled yet — two-factor authentication is required for your role.'
                   : 'Not enabled. Optional for your role, recommended for everyone with console access.'}
+              {mfaStatus.enabled &&
+              mfaStatus.backupCodesRemaining !== undefined
+                ? ` Recovery codes remaining: ${mfaStatus.backupCodesRemaining}.`
+                : ''}
             </p>
             {!mfaStatus.enabled && !mfaSetup ? (
               <div className="form-actions">
@@ -371,6 +403,18 @@ export function AccountPage() {
                         placeholder="••••••••••••"
                       />
                     </label>
+                      <label>
+                      Code from your authenticator app
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        value={regenCode}
+                        onChange={(e) => setRegenCode(e.target.value)}
+                        required
+                        placeholder="123456"
+                      />
+                    </label>
                   <div className="form-actions">
                     <button type="submit" className="button button--accent" disabled={busy === 'mfa-codes'}>
                       {busy === 'mfa-codes'
@@ -381,9 +425,9 @@ export function AccountPage() {
                 </form>
                 {mfaStatus.required ? (
                   <p className="muted-note">
-                    Superadmin accounts must keep MFA enabled. If you lose
-                    your device, another superadmin can reset it from the
-                    users list.
+                    Two-factor authentication is required for your role and
+                    cannot be turned off. If you lose your device, a
+                    superadmin can reset it from the users list.
                   </p>
                 ) : (
                   <div className="form-actions">
@@ -412,9 +456,37 @@ export function AccountPage() {
                 <li key={rc}>{rc}</li>
               ))}
             </ul>
+            <div className="button-row">
+              <button
+                type="button"
+                className="button button--ghost"
+                onClick={() => copyText(mfaRecoveryCodes.join('\n'))}
+              >
+                {copied ? 'Copied' : 'Copy codes'}
+              </button>
+              <button
+                type="button"
+                className="button button--ghost"
+                onClick={() => {
+                  const url = URL.createObjectURL(
+                    new Blob([mfaRecoveryCodes.join('\n') + '\n'], {
+                      type: 'text/plain',
+                    }),
+                  );
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = 'ecomate-recovery-codes.txt';
+                  a.click();
+                  URL.revokeObjectURL(url);
+                }}
+              >
+                Download codes
+              </button>
+            </div>
           </>
         ) : null}
       </section>
+      ) : null}
 
       <Modal
         open={disableOpen}
@@ -422,8 +494,8 @@ export function AccountPage() {
         onClose={() => setDisableOpen(false)}
       >
         <p className="muted-note">
-          Your account will no longer require a code at sign-in.{' '}
-          {'Enter your password to confirm.'}
+          Your account will no longer require a code at sign-in. Enter
+          your password and a code to confirm.
         </p>
         <form className="inline-form" onSubmit={disableMfa}>
                       <label>
@@ -437,13 +509,25 @@ export function AccountPage() {
                 placeholder="••••••••••••"
               />
             </label>
+              <label>
+              Code from your authenticator app or a recovery code
+              <input
+                type="text"
+                autoComplete="one-time-code"
+                value={disableCode}
+                onChange={(e) => setDisableCode(e.target.value)}
+                required
+                placeholder="123456 or XXXX-XXXXX"
+              />
+            </label>
           <div className="form-actions">
             <button
               type="submit"
               className="button button--danger-solid"
               disabled={
                 busy === 'mfa-disable' ||
-                !disablePassword.trim()
+                !disablePassword.trim() ||
+                !disableCode.trim()
               }
             >
               {busy === 'mfa-disable'

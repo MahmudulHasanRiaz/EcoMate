@@ -100,7 +100,22 @@ export function useUserMutations() {
     },
   })
 
+  const resetUserMfa = useMutation({
+    mutationFn: usersApi.resetMfa,
+    onSuccess: () => {
+      toast.success('Two-factor authentication reset')
+      queryClient.invalidateQueries({ queryKey: ['users'] })
+    },
+    onError: (error: any) => {
+      toast.error(
+        error.response?.data?.message ||
+          'Failed to reset two-factor authentication',
+      )
+    },
+  })
+
   return {
+    resetUserMfa,
     createUser,
     updateUser,
     deleteUser,

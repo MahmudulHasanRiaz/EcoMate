@@ -153,6 +153,7 @@ import { Route as AuthenticatedMonAnalyticsProductsIndexRouteImport } from './ro
 import { Route as AuthenticatedMonAnalyticsProductsIdRouteImport } from './routes/_authenticated/mon/analytics/products/$id'
 import { Route as AuthenticatedMonMarketingCatalogIndexRouteImport } from './routes/_authenticated/mon/marketing/catalog/index'
 import { Route as AuthenticatedMonSettingsAuthIndexRouteImport } from './routes/_authenticated/mon/settings/auth/index'
+import { Route as AuthenticatedMonSettingsSecurityIndexRouteImport } from './routes/_authenticated/mon/settings/security/index'
 import { Route as AuthenticatedMonSettingsBackupIndexRouteImport } from './routes/_authenticated/mon/settings/backup/index'
 import { Route as AuthenticatedMonSettingsMigrationIndexRouteImport } from './routes/_authenticated/mon/settings/migration/index'
 import { Route as AuthenticatedMonSettingsBillingIndexRouteImport } from './routes/_authenticated/mon/settings/billing/index'
@@ -1049,6 +1050,12 @@ const AuthenticatedMonSettingsAuthIndexRoute =
     path: '/auth/',
     getParentRoute: () => AuthenticatedMonSettingsRouteRoute,
   } as any)
+const AuthenticatedMonSettingsSecurityIndexRoute =
+  AuthenticatedMonSettingsSecurityIndexRouteImport.update({
+    id: '/security/',
+    path: '/security/',
+    getParentRoute: () => AuthenticatedMonSettingsRouteRoute,
+  } as any)
 const AuthenticatedMonSettingsBackupIndexRoute =
   AuthenticatedMonSettingsBackupIndexRouteImport.update({
     id: '/backup/',
@@ -1551,6 +1558,7 @@ export interface FileRoutesByFullPath {
   '/mon/analytics/products/': typeof AuthenticatedMonAnalyticsProductsIndexRoute
   '/mon/marketing/catalog/': typeof AuthenticatedMonMarketingCatalogIndexRoute
   '/mon/settings/auth/': typeof AuthenticatedMonSettingsAuthIndexRoute
+  '/mon/settings/security/': typeof AuthenticatedMonSettingsSecurityIndexRoute
   '/mon/settings/backup/': typeof AuthenticatedMonSettingsBackupIndexRoute
   '/mon/settings/migration/': typeof AuthenticatedMonSettingsMigrationIndexRoute
   '/mon/settings/billing/': typeof AuthenticatedMonSettingsBillingIndexRoute
@@ -1751,6 +1759,7 @@ export interface FileRoutesByTo {
   '/mon/analytics/products': typeof AuthenticatedMonAnalyticsProductsIndexRoute
   '/mon/marketing/catalog': typeof AuthenticatedMonMarketingCatalogIndexRoute
   '/mon/settings/auth': typeof AuthenticatedMonSettingsAuthIndexRoute
+  '/mon/settings/security': typeof AuthenticatedMonSettingsSecurityIndexRoute
   '/mon/settings/backup': typeof AuthenticatedMonSettingsBackupIndexRoute
   '/mon/settings/migration': typeof AuthenticatedMonSettingsMigrationIndexRoute
   '/mon/settings/billing': typeof AuthenticatedMonSettingsBillingIndexRoute
@@ -1956,6 +1965,7 @@ export interface FileRoutesById {
   '/_authenticated/mon/analytics/products/': typeof AuthenticatedMonAnalyticsProductsIndexRoute
   '/_authenticated/mon/marketing/catalog/': typeof AuthenticatedMonMarketingCatalogIndexRoute
   '/_authenticated/mon/settings/auth/': typeof AuthenticatedMonSettingsAuthIndexRoute
+  '/_authenticated/mon/settings/security/': typeof AuthenticatedMonSettingsSecurityIndexRoute
   '/_authenticated/mon/settings/backup/': typeof AuthenticatedMonSettingsBackupIndexRoute
   '/_authenticated/mon/settings/migration/': typeof AuthenticatedMonSettingsMigrationIndexRoute
   '/_authenticated/mon/settings/billing/': typeof AuthenticatedMonSettingsBillingIndexRoute
@@ -2161,6 +2171,7 @@ export interface FileRouteTypes {
     | '/mon/analytics/products/'
     | '/mon/marketing/catalog/'
     | '/mon/settings/auth/'
+    | '/mon/settings/security/'
     | '/mon/settings/backup/'
     | '/mon/settings/migration/'
     | '/mon/settings/billing/'
@@ -2361,6 +2372,7 @@ export interface FileRouteTypes {
     | '/mon/analytics/products'
     | '/mon/marketing/catalog'
     | '/mon/settings/auth'
+    | '/mon/settings/security'
     | '/mon/settings/backup'
     | '/mon/settings/migration'
     | '/mon/settings/billing'
@@ -2565,6 +2577,7 @@ export interface FileRouteTypes {
     | '/_authenticated/mon/analytics/products/'
     | '/_authenticated/mon/marketing/catalog/'
     | '/_authenticated/mon/settings/auth/'
+    | '/_authenticated/mon/settings/security/'
     | '/_authenticated/mon/settings/backup/'
     | '/_authenticated/mon/settings/migration/'
     | '/_authenticated/mon/settings/billing/'
@@ -3642,6 +3655,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedMonSettingsAuthIndexRouteImport
       parentRoute: typeof AuthenticatedMonSettingsRouteRoute
     }
+    '/_authenticated/mon/settings/security/': {
+      id: '/_authenticated/mon/settings/security/'
+      path: '/security'
+      fullPath: '/mon/settings/security/'
+      preLoaderRoute: typeof AuthenticatedMonSettingsSecurityIndexRouteImport
+      parentRoute: typeof AuthenticatedMonSettingsRouteRoute
+    }
     '/_authenticated/mon/settings/backup/': {
       id: '/_authenticated/mon/settings/backup/'
       path: '/backup'
@@ -4104,6 +4124,7 @@ const AuthenticatedMonPagesRouteRouteWithChildren =
 interface AuthenticatedMonSettingsRouteRouteChildren {
   AuthenticatedMonSettingsTrackingMonitoringRoute: typeof AuthenticatedMonSettingsTrackingMonitoringRoute
   AuthenticatedMonSettingsAuthIndexRoute: typeof AuthenticatedMonSettingsAuthIndexRoute
+  AuthenticatedMonSettingsSecurityIndexRoute: typeof AuthenticatedMonSettingsSecurityIndexRoute
   AuthenticatedMonSettingsBackupIndexRoute: typeof AuthenticatedMonSettingsBackupIndexRoute
   AuthenticatedMonSettingsMigrationIndexRoute: typeof AuthenticatedMonSettingsMigrationIndexRoute
   AuthenticatedMonSettingsBillingIndexRoute: typeof AuthenticatedMonSettingsBillingIndexRoute
@@ -4136,6 +4157,8 @@ const AuthenticatedMonSettingsRouteRouteChildren: AuthenticatedMonSettingsRouteR
       AuthenticatedMonSettingsTrackingMonitoringRoute,
     AuthenticatedMonSettingsAuthIndexRoute:
       AuthenticatedMonSettingsAuthIndexRoute,
+    AuthenticatedMonSettingsSecurityIndexRoute:
+      AuthenticatedMonSettingsSecurityIndexRoute,
     AuthenticatedMonSettingsBackupIndexRoute:
       AuthenticatedMonSettingsBackupIndexRoute,
     AuthenticatedMonSettingsMigrationIndexRoute:

@@ -4,6 +4,7 @@ import {
   getSettingsSection,
   SETTINGS_SECTIONS,
   settingsGroups,
+  visibleSettingsSections,
 } from './sections';
 
 describe('settings sections registry', () => {
@@ -31,7 +32,8 @@ describe('settings sections registry', () => {
     // Media retention (Slice 3) is the 16th; Marketing attribution
     // platform apps are the 17th; Tracking is the 18th;
     // Media retention (Slice 3) is the 16th; Tracking is the 17th;
-    // Sales & support inbox (console inbox) is the 19th.
+    // Sales & support inbox (console inbox) is the 19th;
+    // Security (MFA policy) is the 20th.
     expect(SETTINGS_SECTIONS.map((s) => s.id).sort()).toEqual([
       'ad-tracking',
       'branding',
@@ -47,6 +49,7 @@ describe('settings sections registry', () => {
       'retention',
       'saas-sms',
       'saas-smtp',
+      'security',
       'sms-gateway',
       'smtp',
       'tax',
@@ -60,6 +63,18 @@ describe('settings sections registry', () => {
     expect(getSettingsSection('smtp')?.label).toBe('Platform email (SMTP)');
     expect(getSettingsSection('nope')).toBeUndefined();
     expect(getSettingsSection(undefined)).toBeUndefined();
+  });
+
+  it('hides Security entirely for non-SUPERADMIN roles', () => {
+    expect(
+      visibleSettingsSections('SUPERADMIN').some((s) => s.id === 'security'),
+    ).toBe(true);
+    for (const role of ['BILLING', 'SUPPORT', 'READONLY', undefined]) {
+      expect(
+        visibleSettingsSections(role).some((s) => s.id === 'security'),
+      ).toBe(false);
+    }
+    expect(getSettingsSection('security')?.group).toBe('Auth');
   });
 
   it('groups render in first-seen order', () => {

@@ -1,5 +1,6 @@
 import { UsersActionDialog } from './users-action-dialog'
 import { UsersDeleteDialog } from './users-delete-dialog'
+import { UsersResetMfaDialog } from './users-reset-mfa-dialog'
 import { useUsers } from './users-provider'
 
 export function UsersDialogs() {
@@ -28,6 +29,18 @@ export function UsersDialogs() {
             open={open === 'delete'}
             onOpenChange={() => {
               setOpen('delete')
+              setTimeout(() => {
+                setCurrentRow(null)
+              }, 500)
+            }}
+            currentRow={currentRow}
+          />
+
+          <UsersResetMfaDialog
+            key={`user-reset-mfa-${currentRow.id}`}
+            open={open === 'reset-mfa'}
+            onOpenChange={() => {
+              setOpen('reset-mfa')
               setTimeout(() => {
                 setCurrentRow(null)
               }, 500)

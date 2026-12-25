@@ -24,6 +24,9 @@ pub struct OperatorContext {
     pub email: String,
     /// Session twoFactorEnabled (console /auth/me reads it).
     pub two_factor_enabled: bool,
+    /// Session is an impersonation session: exempt from the MFA
+    /// required gate, barred from MFA policy/reset actions.
+    pub impersonated: bool,
 }
 
 /// Roles allowed to READ operator data (Node READ_ROLES; READONLY

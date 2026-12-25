@@ -85,6 +85,15 @@ pub trait ProfileStore: Send + Sync {
         central_user_id: &'a str,
         email: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<String, GuardError>> + Send + 'a>>;
+    /// Stored tenant MFA policy JSON text (`SystemSetting
+    /// mfa_policy`); default None = never written (optional).
+    fn mfa_policy_text<'a>(
+        &'a self,
+        tenant_id: Uuid,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<String>, GuardError>> + Send + 'a>> {
+        let _ = tenant_id;
+        Box::pin(async move { Ok(None) })
+    }
     /// Username taken in this tenant?
     fn username_exists<'a>(
         &'a self,
@@ -446,6 +455,36 @@ impl ProfileStore for PgProfileStore {
                     }
                 })
             })
+            .await
+        })
+    }
+
+    fn mfa_policy_text<'a>(
+        &'a self,
+        tenant_id: Uuid,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<String>, GuardError>> + Send + 'a>> {
+        Box::pin(async move {
+            with_tenant(
+                &self.db,
+                tenant_id,
+                TxOptions {
+                    access_mode: AccessMode::ReadOnly,
+                    ..TxOptions::default()
+                },
+                |conn| {
+                    Box::pin(async move {
+                        let row: Option<(String,)> = sqlx::query_as(
+                            "SELECT value FROM \"SystemSetting\" \
+                             WHERE tenant_id = $1::uuid AND key = 'mfa_policy' LIMIT 1",
+                        )
+                        .bind(tenant_id)
+                        .fetch_optional(&mut *conn)
+                        .await
+                        .map_err(db_err)?;
+                        Ok::<_, GuardError>(row.map(|r| r.0))
+                    })
+                },
+            )
             .await
         })
     }

@@ -74,3 +74,52 @@ pub(crate) async fn internal_memberships(
         .collect();
     Ok(Json(json!({ "members": list })).into_response())
 }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MfaResetBody {
+    user_id: Option<String>,
+    email: Option<String>,
+    #[allow(dead_code)]
+    actor_id: Option<String>,
+    #[allow(dead_code)]
+    reason: Option<String>,
+}
+
+/// POST /internal/mfa/reset (service token): admin MFA reset —
+/// deletes twoFactor, clears twoFactorEnabled, revokes all
+/// sessions, emails the user. Actor authorization (SUPERADMIN /
+/// tenant owner, not self, not impersonated) is enforced by the
+/// calling service before this leg.
+pub(crate) async fn internal_mfa_reset(
+    State(state): State<AuthState>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<MfaResetBody>,
+) -> AuthResult<Response> {
+    check_internal(&state, &headers)?;
+    let result =
+        crate::mfa::reset_mfa(&state, body.user_id.as_deref(), body.email.as_deref()).await?;
+    Ok(Json(result).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MfaTenantPolicyBody {
+    organization_id: String,
+    policy: Value,
+}
+
+/// POST /internal/mfa-policy/tenant (service token): mirror a
+/// tenant MFA policy into organization.metadata.mfaPolicy.
+/// Tenant-api is the writer; values are re-clamped on parse so
+/// staff/customer can never become required through the mirror.
+pub(crate) async fn internal_mfa_tenant_policy(
+    State(state): State<AuthState>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<MfaTenantPolicyBody>,
+) -> AuthResult<Response> {
+    check_internal(&state, &headers)?;
+    let policy = ecomate_core::mfa_policy::TenantMfaPolicy::from_json(&body.policy);
+    crate::mfa::mirror_tenant_policy(&state, &body.organization_id, &policy).await?;
+    Ok(Json(json!({ "success": true })).into_response())
+}

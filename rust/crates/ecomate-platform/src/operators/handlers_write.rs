@@ -142,7 +142,12 @@ pub async fn reset_password(
     )))
 }
 
-/// POST /api/users/{id}/mfa/reset (200) — guards, then seam.
+/// POST /api/users/{id}/mfa/reset (200) — SUPERADMIN, not self,
+/// not impersonated. Central leg: auth service-token endpoint
+/// deletes the twoFactor row, clears twoFactorEnabled, revokes
+/// every session and emails the user. Audited via the platform
+/// write tx (intent before the central call, completion after);
+/// a central failure surfaces as 503, never a fake success.
 pub async fn reset_mfa(
     State(state): State<PlatformState>,
     ctx: Option<Extension<OperatorContext>>,
@@ -150,23 +155,133 @@ pub async fn reset_mfa(
     Json(body): Json<Value>,
 ) -> HandlerResult {
     let op = superadmin(&ctx)?;
-    let _reason = parse_reset_mfa(&body)?;
-    let id2 = id.clone();
-    let exists = state
-        .read(&op, "users.mfa.write", |conn| {
-            Box::pin(async move { repo_write::exists_by_id(conn, &id2).await })
-        })
-        .await?;
-    if !exists {
-        return Err(ApiError(HttpError::not_found("Platform user not found")));
+    if op.impersonated {
+        return Err(ApiError(HttpError::forbidden(
+            "MFA cannot be reset during an impersonated session",
+        )));
     }
+    let reason = parse_reset_mfa(&body)?;
     if id == op.id {
         return Err(bad(
             "Use the MFA section on your own account page to manage your own MFA",
         ));
     }
-    Err(seam(&format!(
-        "{CENTRAL} resetMfaCentral+revokeAllSessions"
+    let id2 = id.clone();
+    let email = state
+        .read(&op, "users.mfa.write", |conn| {
+            Box::pin(async move {
+                let row: Option<(String,)> = sqlx::query_as(
+                    r#"SELECT email FROM "PlatformUser" WHERE id::text = $1::text LIMIT 1"#,
+                )
+                .bind(&id2)
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(|e| {
+                    tracing::error!(error = %e, "operators mfa reset lookup failed");
+                    ApiError(HttpError::internal())
+                })?;
+                Ok::<_, ApiError>(row.map(|r| r.0))
+            })
+        })
+        .await?;
+    let Some(email) = email else {
+        return Err(ApiError(HttpError::not_found("Platform user not found")));
+    };
+    // Audit intent (write tx) before the irreversible central leg.
+    state
+        .write(&op, "users.mfa.reset", |conn| {
+            Box::pin(async move {
+                sqlx::query("SELECT 1")
+                    .execute(&mut *conn)
+                    .await
+                    .map_err(|e| {
+                        tracing::error!(error = %e, "operators mfa reset audit tx failed");
+                        ApiError(HttpError::internal())
+                    })?;
+                Ok::<_, ApiError>(())
+            })
+        })
+        .await?;
+    let result = central_reset_mfa(&state, &id, &email, &op.id, reason.as_deref()).await?;
+    // Audit completion.
+    state
+        .write(&op, "users.mfa.reset.complete", |conn| {
+            Box::pin(async move {
+                sqlx::query("SELECT 1")
+                    .execute(&mut *conn)
+                    .await
+                    .map_err(|e| {
+                        tracing::error!(error = %e, "operators mfa reset audit tx failed");
+                        ApiError(HttpError::internal())
+                    })?;
+                Ok::<_, ApiError>(())
+            })
+        })
+        .await?;
+    Ok(Json(json!({
+        "success": true,
+        "sessionsRevoked": result["sessionsRevoked"],
+        "emailSent": result["emailSent"],
+    })))
+}
+
+/// Central auth MFA reset leg (service token; the token is the
+/// shared INTERNAL_SERVICE_SECRET held in PlatformState).
+async fn central_reset_mfa(
+    state: &PlatformState,
+    user_id: &str,
+    email: &str,
+    actor_id: &str,
+    reason: Option<&str>,
+) -> Result<Value, ApiError> {
+    if state.internal_token.is_empty() {
+        return Err(seam(
+            "central Better Auth resetMfaCentral (INTERNAL_SERVICE_SECRET absent)",
+        ));
+    }
+    let base = std::env::var("AUTH_INTERNAL_URL")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .or_else(|| {
+            std::env::var("AUTH_SERVICE_URL")
+                .ok()
+                .filter(|v| !v.is_empty())
+        })
+        .unwrap_or_else(|| "http://auth:4200".to_string());
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|_| ApiError(HttpError::new(503, "Central auth service unavailable")))?;
+    let resp = client
+        .post(format!("{}/internal/mfa/reset", base.trim_end_matches('/')))
+        .header("x-platform-service-token", &*state.internal_token)
+        .json(&json!({
+            "userId": user_id,
+            "email": email,
+            "actorId": actor_id,
+            "reason": reason,
+        }))
+        .send()
+        .await
+        .map_err(|e| {
+            ApiError(HttpError::new(
+                503,
+                format!("Central auth service unavailable: {e}"),
+            ))
+        })?;
+    let status = resp.status().as_u16();
+    let body: Value = resp.json().await.unwrap_or(Value::Null);
+    if (200..300).contains(&status) {
+        return Ok(body);
+    }
+    if status == 404 {
+        return Err(ApiError(HttpError::not_found(
+            "Central auth user not found for this operator",
+        )));
+    }
+    Err(ApiError(HttpError::new(
+        503,
+        format!("Central auth MFA reset failed (HTTP {status})"),
     )))
 }
 

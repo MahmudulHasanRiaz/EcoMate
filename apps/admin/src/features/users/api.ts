@@ -64,6 +64,10 @@ export const usersApi = {
     password: string
     }>) => apiClient.put<UserResponse>(`/users/${id}`, data),
 
+  // Owner-only (contract): clears enrolment + recovery codes.
+  resetMfa: (id: string) =>
+    apiClient.post(`/users/${id}/reset-mfa`),
+
   deactivate: (id: string) =>
     apiClient.post<UserResponse>(`/users/${id}/deactivate`),
 

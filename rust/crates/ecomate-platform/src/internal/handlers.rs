@@ -12,7 +12,7 @@ use super::repo;
 use crate::error::{ApiError, HandlerResult};
 use crate::state::{PlatformState, token_matches};
 
-pub(super) fn guard(state: &PlatformState, headers: &HeaderMap) -> Result<(), ApiError> {
+pub(crate) fn guard(state: &PlatformState, headers: &HeaderMap) -> Result<(), ApiError> {
     // Node clients send the internal secret as
     // x-platform-service-token (registry, worker relays) or
     // Authorization: Bearer (auth-service SMS relay contract);

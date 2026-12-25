@@ -13,7 +13,9 @@ use serde_json::{Value, json};
 use crate::cookies;
 use crate::errors::{AuthError, AuthResult};
 use crate::http_account::*;
-use crate::http_internal::{internal_membership, internal_memberships};
+use crate::http_internal::{
+    internal_membership, internal_memberships, internal_mfa_reset, internal_mfa_tenant_policy,
+};
 use crate::origin::{self, OriginHeaders};
 use crate::otp;
 use crate::repo;
@@ -433,6 +435,7 @@ async fn phone_otp_verify(
         &body.code,
         &ip,
         user_agent(&headers).as_deref(),
+        &cookie_header(&headers),
     )
     .await?;
     Ok(outcome(o))
@@ -775,6 +778,10 @@ pub fn router(state: AuthState) -> Router {
             "/two-factor/generate-backup-codes",
             post(two_factor_generate_backup_codes),
         )
+        .route(
+            "/two-factor/backup-codes",
+            get(two_factor_backup_codes_status),
+        )
         .route("/two-factor/verify-totp", post(two_factor_verify_totp))
         .route(
             "/two-factor/verify-backup-code",
@@ -847,6 +854,11 @@ pub fn router(state: AuthState) -> Router {
         .nest("/api/better-auth", ba)
         .route("/internal/membership", get(internal_membership))
         .route("/internal/memberships", get(internal_memberships))
+        .route("/internal/mfa/reset", post(internal_mfa_reset))
+        .route(
+            "/internal/mfa-policy/tenant",
+            post(internal_mfa_tenant_policy),
+        )
         .route("/health", get(health))
         .route("/health/ready", get(health_ready))
         .with_state(state)

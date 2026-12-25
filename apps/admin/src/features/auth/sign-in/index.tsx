@@ -8,6 +8,8 @@ import { AuthLayout } from '../auth-layout'
 import { AuthBrandHeader } from '../auth-brand-header'
 import { AuthCardFooter } from '../auth-card-footer'
 import { UserAuthForm } from './components/user-auth-form'
+import { apiClient } from '@/lib/api-client'
+import { deriveMfaSetupState, type MfaPolicy } from '@/lib/mfa-policy'
 
 /**
  * Tenant admin sign-in (login redesign Step 1, polished to
@@ -35,6 +37,10 @@ export function SignIn() {
   // registered > session-expired. Never stack warnings (Boss
   // screenshot 2026-12-06).
   const [blocked, setBlocked] = useState(false)
+  const [initialMfaSetup, setInitialMfaSetup] = useState<{
+    policy: MfaPolicy
+    canSkip: boolean
+  } | null>(null)
   const navigate = useNavigate()
   // Boot session check before render (same reload-flash pattern as the
   // console, Boss 2026-12-10): a signed-in operator reloading
@@ -56,8 +62,30 @@ export function SignIn() {
         setBootPhase('form')
         return
       }
-      navigate({ to: redirect || '/', replace: true })
-      return
+      // Social return / reload: an enrolment prompt from policy must
+      // show before entering (required = no skip, optional = skip
+      // setup). A failed /auth/me read falls through to the app,
+      // whose layout re-checks membership.
+      let cancelled = false
+      apiClient
+        .get('/auth/me')
+        .then((res) => {
+          if (cancelled) return
+          const me = res.data?.user || res.data
+          const setup = deriveMfaSetupState(me ?? {})
+          if (setup.prompt && me?.role !== 'customer') {
+            setInitialMfaSetup({ policy: setup.policy, canSkip: setup.canSkip })
+            setBootPhase('form')
+          } else {
+            navigate({ to: redirect || '/', replace: true })
+          }
+        })
+        .catch(() => {
+          if (!cancelled) navigate({ to: redirect || '/', replace: true })
+        })
+      return () => {
+        cancelled = true
+      }
     }
     if (!bootRefetchedRef.current) {
       // A settled null can be a stale cached reading (see the
@@ -99,7 +127,9 @@ export function SignIn() {
   }
   const banner = blocked
     ? null
-    : error
+    : error === 'TWO_FACTOR_REQUIRED' || error === 'two_factor_required'
+      ? null // the form shows the challenge step instead
+      : error
       ? 'error'
       : customer === '1'
         ? 'customer'
@@ -165,7 +195,7 @@ export function SignIn() {
               </span>
             </div>
           )}
-          <UserAuthForm redirectTo={redirect} onBlockedChange={setBlocked} />
+          <UserAuthForm redirectTo={redirect} onBlockedChange={setBlocked} initialMfaSetup={initialMfaSetup} />
         </CardContent>
         <AuthCardFooter showSignUp />
       </Card>

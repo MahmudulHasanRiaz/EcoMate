@@ -12,6 +12,8 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { useFeatures } from '@/context/features-provider'
 import { SidebarNav } from './components/sidebar-nav'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
+import { useAuthStore } from '@/stores/auth-store'
+import { isOwnerRole } from '@/lib/mfa-policy'
 import {
   isPaymentPending,
   isPaymentPendingAllowedPath,
@@ -25,6 +27,8 @@ export function Settings() {
   // is false until verified) — the old fail-open showed add-on entries
   // (SMTP, Backup, Store Availability) to tenants without them.
   const { hasFeature } = useFeatures()
+  const currentRole = useAuthStore((state) => state.auth.user?.role)
+  const isOwner = isOwnerRole(currentRole)
   const showSmtp = hasFeature('smtp_server')
   const showStoreAvailability = hasFeature('admin_stores')
   const showBackup = hasFeature('db_backup')
@@ -80,6 +84,10 @@ export function Settings() {
           : []),
         { title: 'SMS Notifications', href: '/mon/settings/sms', icon: <MessageSquare size={18} /> },
         { title: 'Auth & Integrations', href: '/mon/settings/auth', icon: <Shield size={18} /> },
+        // Owner-only: hidden entirely for everyone else.
+        ...(isOwner
+          ? [{ title: 'Security', href: '/mon/settings/security', icon: <Shield size={18} /> }]
+          : []),
       ],
     },
     ...(showStoreAvailability

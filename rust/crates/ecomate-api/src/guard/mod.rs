@@ -12,6 +12,7 @@ mod errors;
 mod feature_catalogue;
 mod features;
 mod metadata;
+pub(crate) mod mfa;
 mod middleware;
 mod permission_catalogue;
 mod permissions;

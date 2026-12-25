@@ -154,6 +154,31 @@ fn auth_mail_content(
                 ),
             )
         }
+        "mfa-enabled" | "mfa-disabled" | "mfa-reset" | "mfa-policy-required" => {
+            let (en, bn) = match kind {
+                "mfa-enabled" => (
+                    "Two-factor authentication was enabled on your account. If this was not you, contact support immediately.",
+                    "আপনার অ্যাকাউন্টে টু-ফ্যাক্টর অথেনটিকেশন চালু করা হয়েছে। এটি আপনি না করে থাকলে অবিলম্বে সাপোর্টে যোগাযোগ করুন।",
+                ),
+                "mfa-disabled" => (
+                    "Two-factor authentication was disabled on your account. If this was not you, contact support immediately.",
+                    "আপনার অ্যাকাউন্টে টু-ফ্যাক্টর অথেনটিকেশন বন্ধ করা হয়েছে। এটি আপনি না করে থাকলে অবিলম্বে সাপোর্টে যোগাযোগ করুন।",
+                ),
+                "mfa-reset" => (
+                    "An administrator reset two-factor authentication on your account and signed out all sessions. Please sign in and set it up again if your role requires it.",
+                    "একজন অ্যাডমিনিস্ট্রেটর আপনার অ্যাকাউন্টের টু-ফ্যাক্টর অথেনটিকেশন রিসেট করেছেন এবং সব সেশন সাইন আউট করেছেন। আপনার ভূমিকার জন্য প্রয়োজন হলে সাইন ইন করে আবার চালু করুন।",
+                ),
+                _ => (
+                    "Two-factor authentication is now required for your account. Please sign in and set it up within the grace period.",
+                    "আপনার অ্যাকাউন্টের জন্য এখন টু-ফ্যাক্টর অথেনটিকেশন বাধ্যতামূলক। অনুগ্রহ করে সাইন ইন করে গ্রেস পিরিয়ডের মধ্যে এটি চালু করুন।",
+                ),
+            };
+            (
+                format!("{platform_name}: two-factor authentication update"),
+                format!("{en}\n{bn}"),
+                format!("<p>{}</p><p>{}</p>", escape_html(en), escape_html(bn)),
+            )
+        }
         _ => {
             // verification
             let link = url.unwrap_or_default();
@@ -187,12 +212,16 @@ pub async fn auth_mail_send(
         return Err(bad("to must be shorter than or equal to 254 characters"));
     }
     let kind = req_str(&body, "kind", 1, 64)?;
-    const KINDS: [&str; 5] = [
+    const KINDS: [&str; 9] = [
         "otp-sign-in",
         "otp-forget-password",
         "otp-email-verification",
         "verification",
         "reset",
+        "mfa-enabled",
+        "mfa-disabled",
+        "mfa-reset",
+        "mfa-policy-required",
     ];
     if !KINDS.contains(&kind.as_str()) {
         return Err(bad(format!(

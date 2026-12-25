@@ -82,6 +82,13 @@ impl GuardError {
             "This route requires an authenticated user",
         )
     }
+    /// 403 MFA_SETUP_REQUIRED (required-not-enrolled, grace over).
+    pub fn mfa_setup_required() -> Self {
+        Self::coded(
+            "MFA_SETUP_REQUIRED",
+            "Two-factor authentication setup is required for your role. Please enable it to continue.",
+        )
+    }
     /// 403 ROLE_DENIED.
     pub fn role_denied() -> Self {
         Self::coded("ROLE_DENIED", "Your role cannot access this area")

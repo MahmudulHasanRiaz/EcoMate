@@ -30,6 +30,7 @@ import {
   Palette,
   Percent,
   Send,
+  ShieldCheck,
   Smartphone,
   Target,
   Users,
@@ -65,6 +66,8 @@ export interface SettingsSectionDef {
   icon: LucideIcon;
   /** Nav group heading; groups render in first-seen order. */
   group: string;
+  /** Hidden entirely (nav, tabs, direct URL) for non-SUPERADMIN. */
+  superadminOnly?: boolean;
   component: ComponentType<SettingsSectionProps>;
 }
 
@@ -138,6 +141,14 @@ export const SETTINGS_SECTIONS: SettingsSectionDef[] = [
     icon: KeyRound,
     group: 'Auth',
     component: lazySection(() => import('./oauth'), 'OAuthSection'),
+  },
+  {
+    id: 'security',
+    label: 'Security',
+    icon: ShieldCheck,
+    group: 'Auth',
+    superadminOnly: true,
+    component: lazySection(() => import('./security'), 'SecuritySection'),
   },
   {
     id: 'inbox-channels',
@@ -221,4 +232,13 @@ export function settingsGroups(): string[] {
     if (!groups.includes(section.group)) groups.push(section.group);
   }
   return groups;
+}
+
+/** Sections visible to a role — inaccessible sections are hidden. */
+export function visibleSettingsSections(
+  role: string | undefined,
+): SettingsSectionDef[] {
+  return SETTINGS_SECTIONS.filter(
+    (section) => !section.superadminOnly || role === 'SUPERADMIN',
+  );
 }

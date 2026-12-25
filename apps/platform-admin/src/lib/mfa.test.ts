@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   deriveMfaSetupRequired,
+  deriveMfaSetupState,
+  normalizePlatformMfaPolicy,
   extractTotpSecret,
   groupSecret,
   isBaTwoFactorChallenge,
@@ -102,5 +104,84 @@ describe('extractTotpSecret', () => {
     expect(extractTotpSecret('otpauth://totp/EcoMate:x?issuer=EcoMate')).toBe(
       '',
     );
+  });
+});
+
+describe('deriveMfaSetupState matrix (policy x enrolled x prompt)', () => {
+  const policies = ['required', 'optional', 'disabled'] as const;
+  it('enrolled always challenges: no prompt, never skippable', () => {
+    for (const mfaPolicy of policies) {
+      for (const mfaSetupPrompt of [true, false]) {
+        const d = deriveMfaSetupState({
+          mfaEnabled: true, mfaPolicy, mfaSetupPrompt, role: 'BILLING',
+        });
+        expect(d.state).toBe('enrolled');
+        expect(d.prompt).toBe(false);
+        expect(d.canSkip).toBe(false);
+      }
+    }
+  });
+  it('required + prompt: setup-required, no skip', () => {
+    const d = deriveMfaSetupState({
+      mfaEnabled: false, mfaPolicy: 'required', mfaSetupPrompt: true, role: 'SUPPORT',
+    });
+    expect(d).toMatchObject({ state: 'setup-required', prompt: true, canSkip: false, required: true });
+  });
+  it('required + no prompt (grace): straight in, still required', () => {
+    const d = deriveMfaSetupState({
+      mfaEnabled: false, mfaPolicy: 'required', mfaSetupPrompt: false, role: 'SUPPORT',
+    });
+    expect(d).toMatchObject({ state: 'none', prompt: false, canSkip: false, required: true });
+  });
+  it('optional + prompt: setup-optional, skip allowed', () => {
+    const d = deriveMfaSetupState({
+      mfaEnabled: false, mfaPolicy: 'optional', mfaSetupPrompt: true, role: 'READONLY',
+    });
+    expect(d).toMatchObject({ state: 'setup-optional', prompt: true, canSkip: true, required: false });
+  });
+  it('optional + no prompt: straight in', () => {
+    const d = deriveMfaSetupState({
+      mfaEnabled: false, mfaPolicy: 'optional', mfaSetupPrompt: false, role: 'READONLY',
+    });
+    expect(d).toMatchObject({ state: 'none', prompt: false, canSkip: false });
+  });
+  it('disabled never prompts, even if prompt flag is set', () => {
+    for (const mfaSetupPrompt of [true, false]) {
+      const d = deriveMfaSetupState({
+        mfaEnabled: false, mfaPolicy: 'disabled', mfaSetupPrompt, role: 'SUPERADMIN',
+      });
+      expect(d).toMatchObject({ state: 'none', prompt: false, canSkip: false, required: false });
+    }
+  });
+  it('missing fields default from legacy mfaRequired/role', () => {
+    expect(deriveMfaSetupState({ role: 'SUPERADMIN' }).state).toBe('setup-required');
+    expect(deriveMfaSetupState({ role: 'BILLING' }).state).toBe('none');
+    expect(
+      deriveMfaSetupState({ role: 'BILLING', mfaRequired: true }).state,
+    ).toBe('setup-required');
+    expect(
+      deriveMfaSetupState({ role: 'SUPERADMIN', mfaRequired: false }).state,
+    ).toBe('none');
+  });
+});
+
+describe('normalizePlatformMfaPolicy', () => {
+  it('defaults every missing field', () => {
+    expect(normalizePlatformMfaPolicy(null)).toEqual({
+      platform: { SUPERADMIN: 'required', BILLING: 'optional', SUPPORT: 'optional', READONLY: 'optional' },
+      tenantForce: { owner: 'inherit', admin: 'inherit' },
+      graceDays: 0,
+    });
+    expect(
+      normalizePlatformMfaPolicy({
+        platform: { SUPPORT: 'disabled', BILLING: 'bogus' },
+        tenantForce: { owner: 'required', admin: 'bogus' },
+        graceDays: 7,
+      }),
+    ).toMatchObject({
+      platform: { SUPPORT: 'disabled', BILLING: 'optional' },
+      tenantForce: { owner: 'required', admin: 'inherit' },
+      graceDays: 7,
+    });
   });
 });

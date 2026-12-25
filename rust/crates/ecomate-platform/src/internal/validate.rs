@@ -204,6 +204,16 @@ pub fn assert_auth_mail(
         }
         return Ok(());
     }
+    if matches!(
+        kind,
+        "mfa-enabled" | "mfa-disabled" | "mfa-reset" | "mfa-policy-required"
+    ) {
+        // Notification kinds: no OTP, no link.
+        if otp.is_some() || url.is_some() {
+            return Err(bad("MFA notification mail carries no OTP or link."));
+        }
+        return Ok(());
+    }
     if otp.is_some() {
         return Err(bad("An OTP is not allowed for this mail kind."));
     }

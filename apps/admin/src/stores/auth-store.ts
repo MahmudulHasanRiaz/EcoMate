@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import type { MfaPolicy } from '@/lib/mfa-policy'
 
 /**
  * Tenant auth state — Phase 3 central Better Auth cutover.
@@ -28,6 +29,13 @@ export interface AuthUser {
   firstName?: string
   lastName?: string
   username?: string
+  /** MFA policy fields from /auth/me (absent on old backends). */
+  mfaPolicy?: MfaPolicy
+  mfaRequired?: boolean
+  mfaEnabled?: boolean
+  mfaSetupPrompt?: boolean
+  mfaBackupCodesRemaining?: number
+  backupCodesRemaining?: number
 }
 
 interface AuthState {

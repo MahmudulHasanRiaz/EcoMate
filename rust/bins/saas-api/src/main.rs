@@ -42,6 +42,43 @@ fn header_str(request: &Request, name: &str) -> Option<String> {
 struct OperatorSeam {
     client: CentralAuthClient,
     db: Arc<DbPool>,
+    platform: PlatformState,
+    /// MFA policy cache (30 s) for the required gate.
+    mfa_cache: Arc<
+        std::sync::Mutex<
+            Option<(
+                ecomate_core::mfa_policy::PlatformMfaPolicy,
+                std::time::Instant,
+            )>,
+        >,
+    >,
+}
+
+impl OperatorSeam {
+    async fn mfa_policy(&self) -> ecomate_core::mfa_policy::PlatformMfaPolicy {
+        if let Ok(guard) = self.mfa_cache.lock()
+            && let Some((policy, at)) = guard.as_ref()
+            && at.elapsed() < Duration::from_secs(30)
+        {
+            return policy.clone();
+        }
+        match ecomate_platform::load_mfa_policy(&self.platform).await {
+            Ok(policy) => {
+                if let Ok(mut guard) = self.mfa_cache.lock() {
+                    *guard = Some((policy.clone(), std::time::Instant::now()));
+                }
+                policy
+            }
+            Err(e) => {
+                tracing::warn!(error = %e.0.message, "saas.mfa_policy.load_failed");
+                self.mfa_cache
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|(p, _)| p.clone()))
+                    .unwrap_or_default()
+            }
+        }
+    }
 }
 
 /// Resolve session -> OperatorContext extension (best-effort;
@@ -74,12 +111,61 @@ async fn operator_seam(
             };
             match role {
                 Some(role) => {
+                    let impersonated = session.session.impersonated_by.is_some();
+                    let enrolled = session.user.two_factor_enabled.unwrap_or(false);
+                    // MFA required-not-enrolled gate (after
+                    // grace): only me/logout/policy/health pass;
+                    // enrolment lives on the auth service.
+                    // Impersonated sessions are exempt.
+                    if !enrolled
+                        && !impersonated
+                        && !ecomate_platform::mfa_gate_allows(
+                            request.method().as_str(),
+                            request.uri().path(),
+                        )
+                        && !request.uri().path().starts_with("/api/internal/")
+                    {
+                        let policy = seam.mfa_policy().await;
+                        let env_required = ecomate_core::mfa_policy::superadmin_env_required(
+                            std::env::var("AUTH_SUPERADMIN_MFA_REQUIRED")
+                                .ok()
+                                .as_deref(),
+                        );
+                        let effective = ecomate_core::mfa_policy::effective_platform_policy(
+                            &policy,
+                            &role,
+                            env_required,
+                        );
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_secs() as i64)
+                            .unwrap_or(0);
+                        if ecomate_core::mfa_policy::gate_blocks(
+                            effective,
+                            enrolled,
+                            policy.updated_at,
+                            policy.grace_days,
+                            now,
+                            impersonated,
+                        ) {
+                            return (
+                                StatusCode::FORBIDDEN,
+                                Json(json!({
+                                    "statusCode": 403,
+                                    "code": "MFA_SETUP_REQUIRED",
+                                    "message": "Two-factor authentication setup is required for your role. Please enable it to continue.",
+                                })),
+                            )
+                                .into_response();
+                        }
+                    }
                     request.extensions_mut().insert(OperatorContext {
                         id: session.user.id.clone(),
                         role,
                         name: session.user.name.clone(),
                         email: session.user.email.clone(),
-                        two_factor_enabled: session.user.two_factor_enabled.unwrap_or(false),
+                        two_factor_enabled: enrolled,
+                        impersonated,
                     });
                 }
                 None => tracing::warn!(
@@ -266,6 +352,8 @@ async fn main() -> anyhow::Result<()> {
     let seam = OperatorSeam {
         client: CentralAuthClient::new(CentralAuthConfig::from_env()),
         db: Arc::clone(&db),
+        platform: state.clone(),
+        mfa_cache: Arc::new(std::sync::Mutex::new(None)),
     };
 
     let platform = ecomate_platform::router(state)

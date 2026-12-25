@@ -11,6 +11,7 @@ mod apps;
 pub(crate) mod dto;
 mod handlers;
 pub(crate) mod mail;
+pub(crate) mod mfa;
 pub(crate) mod repo;
 pub(crate) mod secret;
 pub(crate) mod sms;
@@ -27,6 +28,10 @@ use crate::state::PlatformState;
 pub fn router(state: PlatformState) -> Router {
     Router::new()
         .route("/api/settings", get(handlers::get_settings))
+        .route(
+            "/api/settings/mfa-policy",
+            get(mfa::get_mfa_policy).patch(mfa::patch_mfa_policy),
+        )
         .route(
             "/api/settings/retention",
             get(handlers::get_retention).patch(handlers::patch_retention),

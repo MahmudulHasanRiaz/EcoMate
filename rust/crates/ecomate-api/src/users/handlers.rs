@@ -11,7 +11,7 @@
 use super::central;
 use super::dto::*;
 use super::repo;
-use crate::guard::{CentralAuthClient, map_org_role, map_user_role};
+use crate::guard::{AuthUser, CentralAuthClient, UserRole, map_org_role, map_user_role};
 use crate::tenant_middleware::TenantContext;
 use axum::Json;
 use axum::extract::{Extension, Path, Query, State};
@@ -915,5 +915,117 @@ pub async fn invite(
     .map_err(ApiError)?;
     Ok(Json(json!({
         "message": "Invitation sent", "email": email, "role": role,
+    })))
+}
+
+/// POST /api/users/{id}/reset-mfa — owner-only MFA reset for
+/// admin/staff (never the owner, never self, never while
+/// impersonated). Central leg deletes the enrolment, revokes
+/// sessions and emails the user; an AuditLog entry lands here.
+pub async fn reset_mfa(
+    State(s): State<UsersState>,
+    ctx: Option<Extension<TenantContext>>,
+    user: Option<Extension<AuthUser>>,
+    Path(p1): Path<String>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let actor = user
+        .as_ref()
+        .map(|Extension(u)| u)
+        .ok_or_else(|| ApiError(HttpError::unauthorized("Unauthorized")))?;
+    if actor.role != UserRole::Superadmin {
+        return Err(ApiError::forbidden(
+            "Only the owner may reset another user's MFA",
+        ));
+    }
+    if actor.impersonated {
+        return Err(ApiError::forbidden(
+            "MFA cannot be reset during an impersonated session",
+        ));
+    }
+    if p1 == actor.user_id {
+        return Err(ApiError::bad(
+            "Use the MFA section on your own account page to manage your own MFA",
+        ));
+    }
+    let target_id = p1.clone();
+    let row = with_tenant(
+        &s.db,
+        t,
+        TxOptions {
+            access_mode: AccessMode::ReadOnly,
+            ..Default::default()
+        },
+        |conn| Box::pin(async move { repo::profile_by(conn, t, "id", &target_id).await }),
+    )
+    .await?;
+    let Some((profile, ba_id)) = row else {
+        return Err(ApiError::not_found("User not found"));
+    };
+    let Some(ba_id) = ba_id.filter(|v| !v.is_empty()) else {
+        return Err(ApiError::bad(
+            "This user has no central auth account; MFA reset is not available",
+        ));
+    };
+    if ba_id == actor.central_user_id {
+        return Err(ApiError::bad(
+            "Use the MFA section on your own account page to manage your own MFA",
+        ));
+    }
+    // Owner target is never resettable from inside the tenant;
+    // customer/unknown targets are out of scope (admin/staff only).
+    let target_role = role_for(t, Some(&ba_id)).await?;
+    if target_role == "superadmin" {
+        return Err(ApiError::forbidden(
+            "The owner's MFA cannot be reset from inside the workspace",
+        ));
+    }
+    if !matches!(
+        target_role,
+        "admin" | "employee" | "cashier" | "packing_assistant"
+    ) {
+        return Err(ApiError::forbidden(
+            "MFA reset is available for admin and staff users only",
+        ));
+    }
+    let email = profile["email"].as_str().unwrap_or_default().to_string();
+    let result = central::reset_mfa(&ba_id, &email, &actor.central_user_id).await?;
+    // Audit entry (best-effort after the irreversible central
+    // leg; failure logs loud, never fakes the reset result).
+    let actor_id = actor.user_id.clone();
+    let sessions_revoked = result["sessionsRevoked"].clone();
+    let audit = with_tenant(&s.db, t, TxOptions::default(), |conn| {
+        Box::pin(async move {
+            sqlx::query(
+                r#"INSERT INTO "AuditLog"
+                     (tenant_id, id, action, "entityType", "entityId",
+                      metadata, "createdAt")
+                   VALUES ($1::uuid, gen_random_uuid()::text,
+                     'users.mfa.reset', 'User', $2, $3::jsonb, now())"#,
+            )
+            .bind(t)
+            .bind(&p1)
+            .bind(
+                json!({
+                    "actorUserId": actor_id,
+                    "targetRole": target_role,
+                    "sessionsRevoked": sessions_revoked,
+                })
+                .to_string(),
+            )
+            .execute(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            Ok::<_, ApiError>(())
+        })
+    })
+    .await;
+    if let Err(e) = audit {
+        tracing::error!(error = %e.0.message, "users.mfa.reset audit insert failed");
+    }
+    Ok(Json(json!({
+        "success": true,
+        "sessionsRevoked": result["sessionsRevoked"],
+        "emailSent": result["emailSent"],
     })))
 }

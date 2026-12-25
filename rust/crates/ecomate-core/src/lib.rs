@@ -4,6 +4,7 @@
 pub mod config;
 pub mod ddl_guard;
 pub mod error;
+pub mod mfa_policy;
 pub mod money;
 pub mod observability;
 pub mod perf;

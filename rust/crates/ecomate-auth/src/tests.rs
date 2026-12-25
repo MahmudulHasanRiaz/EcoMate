@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use time::OffsetDateTime;
 
-use crate::abuse::{IpBucket, RateLimiter, lockout_after_failure, rate_limit_for};
+use crate::abuse::{IpBucket, RateLimiter, lockout_after_failure, rate_limit_for, rate_window_for};
 use crate::config::AuthConfig;
 use crate::cookies;
 use crate::formats::{
@@ -179,6 +179,29 @@ fn lockout_and_ip_bucket_rules() {
     }
     assert!(!rl.allow("1.1.1.1", "/request-password-reset", 600));
     assert!(rl.allow("1.1.1.1", "/request-password-reset", 660));
+    // MFA surface: BA two-factor rule 3 per 10 s on every
+    // /two-factor/* path; account lockout 10 failures / 15 min;
+    // 5 attempts per sign-in challenge.
+    for path in [
+        "/two-factor/enable",
+        "/two-factor/disable",
+        "/two-factor/verify-totp",
+        "/two-factor/verify-backup-code",
+        "/two-factor/generate-backup-codes",
+        "/two-factor/get-totp-uri",
+        "/two-factor/backup-codes",
+    ] {
+        assert_eq!(rate_window_for(path), (10, 3), "{path}");
+    }
+    assert_eq!(crate::two_factor::MAX_FAILED_ATTEMPTS, 10);
+    assert_eq!(crate::two_factor::LOCKOUT_DURATION_SECS, 900);
+    assert_eq!(crate::two_factor::CHALLENGE_ALLOWED_ATTEMPTS, 5);
+    let mfa_rl = RateLimiter::new();
+    for _ in 0..3 {
+        assert!(mfa_rl.allow("2.2.2.2", "/two-factor/verify-totp", 1000));
+    }
+    assert!(!mfa_rl.allow("2.2.2.2", "/two-factor/verify-totp", 1000));
+    assert!(mfa_rl.allow("2.2.2.2", "/two-factor/verify-totp", 1010));
 }
 
 #[test]

@@ -10,6 +10,7 @@ mod handlers_pages;
 mod handlers_public;
 mod handlers_storefront;
 mod handlers_storefront_helpers;
+mod mfa;
 mod repo;
 use axum::{
     Router,
@@ -69,6 +70,10 @@ pub fn routes(state: SettingsState) -> Router {
             get(pubh::storefront_pwa_manifest),
         )
         .route("/api/settings", get(h::get_user_settings))
+        .route(
+            "/api/settings/mfa-policy",
+            get(mfa::get_mfa_policy).put(mfa::put_mfa_policy),
+        )
         .route("/api/settings/account", put(h::put_account))
         .route("/api/settings/appearance", put(h::put_appearance))
         .route("/api/settings/display", put(h::put_display))

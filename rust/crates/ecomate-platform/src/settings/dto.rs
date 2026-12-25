@@ -11,7 +11,7 @@ use crate::error::ApiError;
 use ecomate_core::error::HttpError;
 
 /// Non-secret PlatformSetting keys (Node NON_SECRET_SETTING_KEYS).
-pub const NON_SECRET_KEYS: [&str; 10] = [
+pub const NON_SECRET_KEYS: [&str; 11] = [
     "landing",
     "trial_defaults",
     "billing_settings",
@@ -22,6 +22,7 @@ pub const NON_SECRET_KEYS: [&str; 10] = [
     "retention_settings",
     "saas_smtp",
     "saas_sms",
+    "mfa_policy",
 ];
 
 /// Secret-bearing keys (Node SECRET_SETTING_KEYS).

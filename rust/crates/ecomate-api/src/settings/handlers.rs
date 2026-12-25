@@ -73,6 +73,11 @@ pub async fn get_all(
     })).await?;
     let mut map: BTreeMap<String, String> = BTreeMap::new();
     for (k, v) in rows {
+        // MFA policy is read via its own endpoint, not the
+        // generic settings dump.
+        if k == "mfa_policy" {
+            continue;
+        }
         match v {
             Some(val) => {
                 map.insert(k, val);
@@ -111,6 +116,13 @@ pub async fn set_key(
     let t = tenant(&ctx)?;
     if key.trim().is_empty() {
         return Err(ApiError::bad("key must be a non-empty string"));
+    }
+    // MFA policy has its own owner-gated endpoint; the generic
+    // key writer must never bypass it.
+    if key == "mfa_policy" {
+        return Err(ApiError::forbidden(
+            "MFA policy is managed via /api/settings/mfa-policy",
+        ));
     }
     let r = role(&user);
     let admin = matches!(r, Some(UserRole::Superadmin | UserRole::Admin));

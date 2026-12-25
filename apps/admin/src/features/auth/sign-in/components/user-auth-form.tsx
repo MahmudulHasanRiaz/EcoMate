@@ -31,6 +31,12 @@ import {
   InputOTPSeparator,
   InputOTPSlot,
 } from '@/components/ui/input-otp'
+import { QRCodeSVG } from 'qrcode.react'
+import {
+  deriveMfaSetupState,
+  isTwoFactorChallenge,
+  type MfaPolicy,
+} from '@/lib/mfa-policy'
 import { SocialSignIn } from './social-sign-in'
 import { useResendCooldown } from '../../use-resend-cooldown'
 import { usePublicBranding } from '../../use-public-branding'
@@ -96,6 +102,8 @@ interface UserAuthFormProps extends React.HTMLAttributes<HTMLDivElement> {
    *  so the page can suppress lower-priority banners (session-expired)
    *  instead of stacking two warnings. */
   onBlockedChange?: (blocked: boolean) => void
+  /** Social return with a pending enrolment prompt (sign-in page). */
+  initialMfaSetup?: { policy: MfaPolicy; canSkip: boolean } | null
 }
 
 // Phone OTP UI (login round 3): the whole phone flow is BUILT —
@@ -147,21 +155,18 @@ interface UserAuthFormProps extends React.HTMLAttributes<HTMLDivElement> {
  * no session yet (BA twoFactor plugin; console isBaTwoFactorChallenge) — the form switches to the challenge screen
  * instead of erroring out.
  *
- * OTP login (D7 flip, 2026-11-26): "Email me a sign-in code instead"
- * sends a 6-digit code to the email (`emailOtp.sendVerificationOtp`,
- * type `sign-in`) and signs in with it (`signIn.emailOtp`) — no
- * password needed. The code is valid 15 minutes; 5 wrong tries lock
- * that code (TOO_MANY_ATTEMPTS). Note: OTP sign-in does NOT trigger
- * a TOTP challenge — BA's twoFactor plugin only gates
- * `/sign-in/email|username|phone-number`, and the mailbox OTP is
- * itself the possession proof (the same mailbox already resets the
- * password without TOTP, so OTP login adds no new mailbox-compromise
- * path). The password path stays exactly as before.
+ * OTP login: "Email me a sign-in code instead" sends a 6-digit code
+ * and signs in with it (`signIn.emailOtp`). An enrolled account is
+ * challenged after ANY first factor (password, email OTP, phone OTP,
+ * social): twoFactorRedirect / TWO_FACTOR_REQUIRED routes to the
+ * challenge stage, which is never skippable. A not-yet-enrolled
+ * account may get the setup prompt from /auth/me policy fields.
  */
 export function UserAuthForm({
   className,
   redirectTo,
   onBlockedChange,
+  initialMfaSetup,
   ...props
 }: UserAuthFormProps) {
   const [isLoading, setIsLoading] = useState(false)
@@ -169,9 +174,40 @@ export function UserAuthForm({
   useEffect(() => {
     onBlockedChange?.(customerBlocked !== '')
   }, [customerBlocked, onBlockedChange])
+  // Social callback challenged an enrolled user (?error=
+  // TWO_FACTOR_REQUIRED): straight to the challenge, never skippable.
+  useEffect(() => {
+    const failed = new URLSearchParams(window.location.search).get('error')
+    if (failed === 'TWO_FACTOR_REQUIRED' || failed === 'two_factor_required') {
+      setStage('challenge')
+    }
+  }, [])
+  useEffect(() => {
+    if (!initialMfaSetup) return
+    setSetupPolicy(initialMfaSetup.policy)
+    setCanSkipSetup(initialMfaSetup.canSkip)
+    setStage('mfa-setup')
+  }, [initialMfaSetup])
   const [stage, setStage] = useState<
-    'email' | 'password' | 'otp-code' | 'phone' | 'phone-code' | 'challenge'
+    | 'email'
+    | 'password'
+    | 'otp-code'
+    | 'phone'
+    | 'phone-code'
+    | 'challenge'
+    | 'mfa-setup'
+    | 'mfa-recovery'
   >('email')
+  const [setupPolicy, setSetupPolicy] = useState<MfaPolicy>('optional')
+  const [canSkipSetup, setCanSkipSetup] = useState(false)
+  const [setupPassword, setSetupPassword] = useState('')
+  const [setupEnrol, setSetupEnrol] = useState<{
+    totpURI: string
+    backupCodes: string[]
+  } | null>(null)
+  const [setupCode, setSetupCode] = useState('')
+  const [setupError, setSetupError] = useState('')
+  const [recoveryCodes, setRecoveryCodes] = useState<string[]>([])
   const [useBackupCode, setUseBackupCode] = useState(false)
   const [email, setEmail] = useState('')
   const [otpError, setOtpError] = useState('')
@@ -357,10 +393,14 @@ export function UserAuthForm({
     setIsLoading(true)
     setOtpError('')
     try {
-      const { error } = await authClient.signIn.emailOtp({
+      const { data: signInData, error } = await authClient.signIn.emailOtp({
         email,
         otp: data.code,
       })
+      if (isTwoFactorChallenge(signInData, error)) {
+        setStage('challenge')
+        return
+      }
       if (error) throw error
       await completeSignIn()
     } catch (error: any) {
@@ -459,10 +499,14 @@ export function UserAuthForm({
       // /phone-number/verify) — it verifies the code AND creates the
       // session. (`signIn.phoneNumber` is the password-based phone
       // sign-in, not the OTP one.)
-      const { error } = await authClient.phoneNumber.verify({
+      const { data: signInData, error } = await authClient.phoneNumber.verify({
         phoneNumber: phone,
         code: data.code,
       })
+      if (isTwoFactorChallenge(signInData, error)) {
+        setStage('challenge')
+        return
+      }
       if (error) throw error
       await completeSignIn()
     } catch (error: any) {
@@ -503,7 +547,10 @@ export function UserAuthForm({
    * customer bounce, and land in the app. Runs after password sign-in AND
    * after a successful TOTP challenge.
    */
-  async function completeSignIn() {
+  async function completeSignIn(options?: {
+    skipSetupPrompt?: boolean
+    typedPassword?: string
+  }) {
     let me: {
       id: string
       email: string
@@ -512,6 +559,12 @@ export function UserAuthForm({
       firstName?: string
       lastName?: string
       username?: string
+      mfaPolicy?: MfaPolicy
+      mfaRequired?: boolean
+      mfaEnabled?: boolean
+      mfaSetupPrompt?: boolean
+      mfaBackupCodesRemaining?: number
+      backupCodesRemaining?: number
     }
     try {
       const res = await apiClient.get('/auth/me')
@@ -545,6 +598,21 @@ export function UserAuthForm({
       return
     }
 
+    // Enrolment prompt (required = no skip, optional = skip setup
+    // only). Enrolled users were challenged before a session existed;
+    // disabled/no-prompt goes straight in.
+    const setup = deriveMfaSetupState(me)
+    if (setup.prompt && !options?.skipSetupPrompt) {
+      setSetupPolicy(setup.policy)
+      setCanSkipSetup(setup.canSkip)
+      if (options?.typedPassword) setSetupPassword(options.typedPassword)
+      setSetupEnrol(null)
+      setSetupCode('')
+      setSetupError('')
+      setStage('mfa-setup')
+      return
+    }
+
     auth.setUser({
       id: me.id,
       email: me.email,
@@ -553,6 +621,12 @@ export function UserAuthForm({
       firstName: me.firstName,
       lastName: me.lastName,
       username: me.username,
+      mfaPolicy: me.mfaPolicy,
+      mfaRequired: me.mfaRequired,
+      mfaEnabled: me.mfaEnabled,
+      mfaSetupPrompt: me.mfaSetupPrompt,
+      mfaBackupCodesRemaining: me.mfaBackupCodesRemaining,
+      backupCodesRemaining: me.backupCodesRemaining,
     })
     auth.setSignedIn(true)
 
@@ -596,7 +670,7 @@ export function UserAuthForm({
             }
             throw error
           }
-          await completeSignIn()
+          await completeSignIn({ typedPassword: data.password })
           return
         } catch (error: any) {
           // Only retry on network errors (no HTTP response from the service:
@@ -634,7 +708,7 @@ export function UserAuthForm({
         setShake(true)
         return
       }
-      await completeSignIn()
+      await completeSignIn({ skipSetupPrompt: true })
     } catch {
       toast.error('Could not verify the code. Please try again.')
       setShake(true)
@@ -659,13 +733,85 @@ export function UserAuthForm({
         setShake(true)
         return
       }
-      await completeSignIn()
+      await completeSignIn({ skipSetupPrompt: true })
     } catch {
       toast.error('Could not verify the recovery code. Please try again.')
       setShake(true)
     } finally {
       setIsLoading(false)
     }
+  }
+
+  async function onStartMfaSetup() {
+    if (!setupPassword) {
+      setSetupError('Enter your password to start two-factor setup.')
+      return
+    }
+    setIsLoading(true)
+    setSetupError('')
+    try {
+      const { data, error } = await authClient.twoFactor.enable({
+        password: setupPassword,
+      })
+      if (error || !data || data.method !== 'totp') {
+        setSetupError(
+          baErrorMessage(error, 'Could not start two-factor setup.'),
+        )
+        return
+      }
+      setSetupEnrol({ totpURI: data.totpURI, backupCodes: data.backupCodes })
+      setRecoveryCodes(data.backupCodes ?? [])
+    } catch {
+      setSetupError('Could not start two-factor setup. Please try again.')
+    } finally {
+      setIsLoading(false)
+    }
+  }
+
+  async function onVerifyMfaSetup() {
+    if (setupCode.length < 6) return
+    setIsLoading(true)
+    setSetupError('')
+    try {
+      const { error } = await authClient.twoFactor.verifyTotp({
+        code: setupCode,
+      })
+      if (error) {
+        setSetupError(baErrorMessage(error, 'Invalid code. Please try again.'))
+        return
+      }
+      if (recoveryCodes.length > 0) {
+        setStage('mfa-recovery')
+        return
+      }
+      await completeSignIn({ skipSetupPrompt: true })
+    } catch {
+      setSetupError('Could not verify the code. Please try again.')
+    } finally {
+      setIsLoading(false)
+    }
+  }
+
+  async function onSkipMfaSetup() {
+    // Skip SETUP only, and only when policy is optional.
+    if (!canSkipSetup) return
+    setIsLoading(true)
+    try {
+      await completeSignIn({ skipSetupPrompt: true })
+    } finally {
+      setIsLoading(false)
+    }
+  }
+
+  function downloadRecoveryCodes() {
+    const url = URL.createObjectURL(
+      new Blob([recoveryCodes.join('\n') + '\n'], { type: 'text/plain' }),
+    )
+    const a = document.createElement('a')
+    a.href = url
+    a.download = 'ecomate-recovery-codes.txt'
+    a.click()
+    URL.revokeObjectURL(url)
   }
 
   const otpSlots = (keyPrefix: string) => (
@@ -686,6 +832,155 @@ export function UserAuthForm({
       </InputOTPGroup>
     </>
   )
+
+  if (stage === 'mfa-setup' || stage === 'mfa-recovery') {
+    const totpSecret = setupEnrol
+      ? new URL(setupEnrol.totpURI).searchParams.get('secret') ?? ''
+      : ''
+    return (
+      <div
+        className={cn('auth-step grid gap-3', shake && 'auth-shake', className)}
+        onAnimationEnd={() => setShake(false)}
+        {...props}
+      >
+        {stage === 'mfa-recovery' ? (
+          <>
+            <p className='text-sm font-medium'>Save your recovery codes</p>
+            <p className='text-sm text-muted-foreground'>
+              Two-factor authentication is on. Keep these codes somewhere
+              safe — each one signs you in once if you lose your
+              authenticator. They are shown only this once.
+            </p>
+            <ul className='grid grid-cols-2 gap-1.5 font-mono text-xs'>
+              {recoveryCodes.map((code) => (
+                <li
+                  key={code}
+                  className='rounded-md bg-muted px-2 py-1.5 text-center'
+                >
+                  {code}
+                </li>
+              ))}
+            </ul>
+            <div className='flex gap-2'>
+              <Button
+                type='button'
+                variant='outline'
+                onClick={() =>
+                  void navigator.clipboard?.writeText(recoveryCodes.join('\n'))
+                }
+              >
+                Copy codes
+              </Button>
+              <Button
+                type='button'
+                variant='outline'
+                onClick={downloadRecoveryCodes}
+              >
+                Download codes
+              </Button>
+            </div>
+            <Button
+              type='button'
+              className='auth-btn auth-btn-primary'
+              disabled={isLoading}
+              onClick={() => {
+                setIsLoading(true)
+                void completeSignIn({ skipSetupPrompt: true }).finally(() =>
+                  setIsLoading(false),
+                )
+              }}
+            >
+              Continue
+            </Button>
+          </>
+        ) : (
+          <>
+            <p className='text-sm font-medium'>
+              Set up two-factor authentication
+            </p>
+            <p className='text-sm text-muted-foreground'>
+              {setupPolicy === 'required'
+                ? 'Two-factor authentication is required for your role.'
+                : 'Protect your account with two-factor authentication.'}
+            </p>
+            {!setupEnrol ? (
+              <div className='grid gap-2'>
+                <label htmlFor='mfa-setup-password' className='text-sm font-medium'>
+                  Confirm your password
+                </label>
+                <PasswordInput
+                  id='mfa-setup-password'
+                  autoComplete='current-password'
+                  value={setupPassword}
+                  onChange={(e) => setSetupPassword(e.target.value)}
+                />
+                {setupError && (
+                  <p role='alert' className='text-sm text-destructive'>
+                    {setupError}
+                  </p>
+                )}
+                <Button
+                  type='button'
+                  className='auth-btn auth-btn-primary'
+                  disabled={isLoading || !setupPassword}
+                  onClick={() => void onStartMfaSetup()}
+                >
+                  Continue
+                </Button>
+              </div>
+            ) : (
+              <div className='grid gap-3'>
+                <p className='text-sm text-muted-foreground'>
+                  Scan the QR code with your authenticator app, or enter
+                  the key manually, then enter a code to finish.
+                </p>
+                <div className='w-fit rounded-md border border-border bg-white p-3'>
+                  <QRCodeSVG value={setupEnrol.totpURI} size={160} />
+                </div>
+                <code className='break-all rounded-md bg-muted px-2 py-1.5 font-mono text-xs'>
+                  {totpSecret}
+                </code>
+                <label htmlFor='mfa-setup-code' className='text-sm font-medium'>
+                  Code from your authenticator app
+                </label>
+                <Input
+                  id='mfa-setup-code'
+                  inputMode='numeric'
+                  autoComplete='one-time-code'
+                  placeholder='123456'
+                  value={setupCode}
+                  onChange={(e) => setSetupCode(e.target.value)}
+                />
+                {setupError && (
+                  <p role='alert' className='text-sm text-destructive'>
+                    {setupError}
+                  </p>
+                )}
+                <Button
+                  type='button'
+                  className='auth-btn auth-btn-primary'
+                  disabled={isLoading || setupCode.length < 6}
+                  onClick={() => void onVerifyMfaSetup()}
+                >
+                  Verify and sign in
+                </Button>
+              </div>
+            )}
+            {canSkipSetup && (
+              <button
+                type='button'
+                disabled={isLoading}
+                onClick={() => void onSkipMfaSetup()}
+                className='auth-link min-h-0 text-sm font-medium underline underline-offset-4'
+              >
+                Skip for now
+              </button>
+            )}
+          </>
+        )}
+      </div>
+    )
+  }
 
   if (stage === 'challenge') {
     return (

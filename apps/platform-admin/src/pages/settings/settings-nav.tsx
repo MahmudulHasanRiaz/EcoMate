@@ -1,7 +1,8 @@
 import { Link } from '@tanstack/react-router';
 import { Settings as SettingsIcon } from 'lucide-react';
 import { ScrollableTabs } from '../../components/ui';
-import { SETTINGS_SECTIONS, settingsGroups } from './sections';
+import { useAuth } from '../../auth';
+import { settingsGroups, visibleSettingsSections } from './sections';
 
 /**
  * Settings nav — StackMate SettingsShell pattern: a 240px column beside
@@ -13,6 +14,8 @@ import { SETTINGS_SECTIONS, settingsGroups } from './sections';
  * link is the spec behaviour.
  */
 export function SettingsNav({ activeId }: { activeId: string }) {
+  const { session } = useAuth();
+  const sections = visibleSettingsSections(session?.user.role);
   return (
     <nav className="settings-nav" aria-label="Settings sections">
       <div className="settings-nav-brand">
@@ -26,7 +29,7 @@ export function SettingsNav({ activeId }: { activeId: string }) {
           role="group"
           aria-label={group}
         >
-          {SETTINGS_SECTIONS.filter((s) => s.group === group).map(
+          {sections.filter((s) => s.group === group).map(
             (section) => {
               const Icon = section.icon;
               const active = section.id === activeId;
@@ -59,10 +62,12 @@ export function SettingsNav({ activeId }: { activeId: string }) {
  * Desktop hides this; the column nav shows instead.
  */
 export function SettingsTabs({ activeId }: { activeId: string }) {
+  const { session } = useAuth();
+  const sections = visibleSettingsSections(session?.user.role);
   return (
     <div className="settings-tabs">
       <ScrollableTabs label="Settings sections">
-        {SETTINGS_SECTIONS.map((section) => (
+        {sections.map((section) => (
           <Link
             key={section.id}
             to="/settings/$sectionId"

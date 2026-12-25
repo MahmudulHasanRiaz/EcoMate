@@ -53,7 +53,7 @@ pub async fn me(
         u.role.as_str().to_string(),
         u.permissions.clone(),
     );
-    let profile = with_tenant(&s.db, t, ro(), |conn| {
+    let (profile, policy_text) = with_tenant(&s.db, t, ro(), |conn| {
         Box::pin(async move {
             let sql = format!(
                 r#"SELECT {} AS j, u."betterAuthUserId" FROM "User" u
@@ -90,10 +90,55 @@ pub async fn me(
                 obj.insert("isEmployee".into(), json!(is_employee));
                 obj.insert("permissions".into(), json!(permissions));
             }
-            Ok::<_, ApiError>(profile)
+            let policy_row: Option<(String,)> = sqlx::query_as(
+                r#"SELECT value FROM "SystemSetting"
+                   WHERE tenant_id = $1::uuid AND key = 'mfa_policy' LIMIT 1"#,
+            )
+            .bind(t)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            Ok::<_, ApiError>((profile, policy_row.map(|r| r.0)))
         })
     })
     .await?;
+    // MFA contract fields: effective policy for this role
+    // (platform force > tenant policy), compat bool, enrolment,
+    // prompt (required always; optional owner/admin only;
+    // staff/customer silent; disabled never).
+    let mut profile = profile;
+    {
+        use ecomate_core::mfa_policy::{
+            MfaPolicy, TenantMfaPolicy, effective_tenant_policy, setup_prompt, tenant_policy_role,
+        };
+        let tenant_policy = policy_text
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+            .map(|v| TenantMfaPolicy::from_json(&v))
+            .unwrap_or_default();
+        let platform = crate::guard::mfa::platform_mfa_policy().await;
+        let enrolled = u.session.user.two_factor_enabled.unwrap_or(false);
+        let policy_role = tenant_policy_role(u.role.as_str()).unwrap_or("customer");
+        let effective = effective_tenant_policy(&platform, &tenant_policy, policy_role);
+        if let Some(obj) = profile.as_object_mut() {
+            obj.insert("mfaPolicy".into(), json!(effective.as_str()));
+            obj.insert(
+                "mfaRequired".into(),
+                json!(effective == MfaPolicy::Required),
+            );
+            obj.insert("mfaEnabled".into(), json!(enrolled));
+            obj.insert("twoFactorEnabled".into(), json!(enrolled));
+            obj.insert(
+                "mfaSetupPrompt".into(),
+                json!(setup_prompt(
+                    effective,
+                    enrolled,
+                    crate::guard::mfa::prompt_eligible(u.role),
+                    false,
+                )),
+            );
+        }
+    }
     Ok(Json(profile))
 }
 

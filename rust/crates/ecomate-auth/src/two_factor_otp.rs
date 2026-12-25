@@ -77,6 +77,12 @@ pub async fn verify_otp(
 ) -> AuthResult<SignInOutcome> {
     let ctx = crate::two_factor::resolve_verify_context(state, cookie_header).await?;
     let user = ctx.user().clone();
+    if let VerifyContext::Session { session, .. } = &ctx
+        && session.impersonated_by.is_some()
+        && !user.two_factor_enabled.unwrap_or(false)
+    {
+        return Err(crate::two_factor::impersonation_forbidden());
+    }
     let is_sign_in = ctx.is_sign_in();
     // Lockout row only consulted on sign-in (BA: twoFactor stays
     // null for session contexts, so no assert/record/reset there).
@@ -116,6 +122,7 @@ pub async fn verify_otp(
             let old_token = session.token.clone();
             repo::set_two_factor_enabled(&state.pool, &user.id, true, OffsetDateTime::now_utc())
                 .await?;
+            crate::mfa::notify(state, &user.email, "mfa-enabled").await;
             // replaceSession: new session cookies, old row deleted.
             let mut updated = user.clone();
             updated.two_factor_enabled = Some(true);
