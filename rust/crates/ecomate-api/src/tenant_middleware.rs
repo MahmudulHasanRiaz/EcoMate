@@ -62,9 +62,47 @@ impl RegistrySnapshot {
     }
 }
 
+/// Outcome of one completed registry sync (Node
+/// TenantRegistrySyncService.refreshNow + getStatus, reduced to
+/// what this process tracks).
+#[derive(Debug, Clone)]
+pub struct RegistrySyncStatus {
+    pub tenants: usize,
+    /// Entitlement fingerprint differed from the previous sync.
+    pub changed: bool,
+    pub last_refresh_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RegistryRefreshError {
+    /// Poller never started (PLATFORM_API_URL /
+    /// INTERNAL_SERVICE_SECRET missing): nothing can re-fetch.
+    NotConfigured,
+    /// Platform fetch failed; last-known-good snapshot kept.
+    Failed(String),
+    /// Poll did not complete in time (it may still land; the
+    /// snapshot swap is not cancelled).
+    Timeout,
+}
+
+#[derive(Default)]
+struct SyncState {
+    poller_alive: bool,
+    /// Seq of the most recently begun poll.
+    begun_seq: u64,
+    /// Seq + outcome of the most recently completed poll.
+    completed_seq: u64,
+    changed: bool,
+    last_refresh_at_ms: i64,
+    last_error: Option<String>,
+}
+
 #[derive(Clone, Default)]
 pub struct TenantRegistry {
     inner: Arc<RwLock<Arc<RegistrySnapshot>>>,
+    refresh: Arc<tokio::sync::Notify>,
+    sync: Arc<RwLock<SyncState>>,
+    done: Arc<tokio::sync::Notify>,
 }
 
 impl TenantRegistry {
@@ -72,6 +110,106 @@ impl TenantRegistry {
         if let Ok(mut guard) = self.inner.write() {
             *guard = Arc::new(snapshot);
         }
+    }
+
+    /// Ask the poller (tenant-api bin) to refresh now instead of
+    /// waiting for the next interval (Node refreshNow()).
+    /// Fire-and-forget; entitlements refresh uses refresh_now.
+    pub fn request_refresh(&self) {
+        self.refresh.notify_one();
+    }
+
+    /// Poller side: resolves when a refresh is requested.
+    pub async fn refresh_requested(&self) {
+        self.refresh.notified().await;
+    }
+
+    /// Poller side: mark the sync loop running (refresh_now
+    /// answers NotConfigured until then).
+    pub fn mark_poller_alive(&self) {
+        if let Ok(mut s) = self.sync.write() {
+            s.poller_alive = true;
+        }
+    }
+
+    /// Poller side: a platform fetch is starting. Returns its seq.
+    pub fn begin_refresh(&self) -> u64 {
+        match self.sync.write() {
+            Ok(mut s) => {
+                s.begun_seq += 1;
+                s.begun_seq
+            }
+            Err(_) => 0,
+        }
+    }
+
+    /// Poller side: fetch finished (snapshot already swapped on
+    /// success, last-known-good kept on error). Wakes refresh_now
+    /// waiters for this seq.
+    pub fn complete_refresh(&self, seq: u64, changed: bool, error: Option<String>) {
+        if let Ok(mut s) = self.sync.write() {
+            s.completed_seq = seq;
+            s.changed = changed;
+            s.last_error = error;
+            s.last_refresh_at_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+                .unwrap_or(0);
+        }
+        self.done.notify_waiters();
+    }
+
+    /// Immediate refresh (Node refreshNow, awaited): wake the
+    /// poller and wait until a poll that BEGAN after this request
+    /// completes — a stale in-flight poll that fetched pre-toggle
+    /// data can never ack this request; the stored Notify permit
+    /// makes the poller re-fetch right after it. On success the
+    /// snapshot the middleware/guard read is already swapped.
+    pub async fn refresh_now(
+        &self,
+        timeout: std::time::Duration,
+    ) -> Result<RegistrySyncStatus, RegistryRefreshError> {
+        let begun_at_request = {
+            let s = self
+                .sync
+                .read()
+                .map_err(|_| RegistryRefreshError::Failed("registry sync state poisoned".into()))?;
+            if !s.poller_alive {
+                return Err(RegistryRefreshError::NotConfigured);
+            }
+            s.begun_seq
+        };
+        self.refresh.notify_one();
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            // Register before checking so a completion between
+            // check and await cannot be missed.
+            let notified = self.done.notified();
+            tokio::pin!(notified);
+            let _ = notified.as_mut().enable();
+            {
+                let s = self.sync.read().map_err(|_| {
+                    RegistryRefreshError::Failed("registry sync state poisoned".into())
+                })?;
+                if s.completed_seq > begun_at_request {
+                    if let Some(e) = &s.last_error {
+                        return Err(RegistryRefreshError::Failed(e.clone()));
+                    }
+                    return Ok(RegistrySyncStatus {
+                        tenants: self.tenant_count(),
+                        changed: s.changed,
+                        last_refresh_at_ms: s.last_refresh_at_ms,
+                    });
+                }
+            }
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                return Err(RegistryRefreshError::Timeout);
+            }
+        }
+    }
+
+    pub fn tenant_count(&self) -> usize {
+        self.snapshot().by_id.len()
     }
 
     pub fn snapshot(&self) -> Arc<RegistrySnapshot> {
@@ -426,5 +564,141 @@ mod tests {
         )
         .await;
         assert_eq!(body, "tenant:t-zammam");
+    }
+
+    #[tokio::test]
+    async fn refresh_request_wakes_poller() {
+        let registry = TenantRegistry::default();
+        assert_eq!(registry.tenant_count(), 0);
+        registry.request_refresh();
+        // Notify stores one permit: poller resolves immediately.
+        tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            registry.refresh_requested(),
+        )
+        .await
+        .expect("refresh wakeup");
+    }
+
+    fn record(features: &[&str]) -> TenantRecord {
+        TenantRecord {
+            id: "t-1".into(),
+            slug: "zammam".into(),
+            status: "ACTIVE".into(),
+            features: Some(features.iter().map(|f| f.to_string()).collect()),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn refresh_now_not_configured_without_poller() {
+        let registry = TenantRegistry::default();
+        let err = registry
+            .refresh_now(std::time::Duration::from_millis(50))
+            .await
+            .expect_err("no poller");
+        assert_eq!(err, RegistryRefreshError::NotConfigured);
+    }
+
+    #[tokio::test]
+    async fn refresh_now_awaits_swap_and_reports_status() {
+        let registry = TenantRegistry::default();
+        registry.replace(RegistrySnapshot::from_records(
+            vec![record(&["storefront", "pos"])],
+            None,
+        ));
+        registry.mark_poller_alive();
+        // Fake poller: on wake, swap in toggled-off features.
+        let poller = registry.clone();
+        tokio::spawn(async move {
+            poller.refresh_requested().await;
+            let seq = poller.begin_refresh();
+            poller.replace(RegistrySnapshot::from_records(
+                vec![record(&["storefront"])],
+                None,
+            ));
+            poller.complete_refresh(seq, true, None);
+        });
+        let status = registry
+            .refresh_now(std::time::Duration::from_secs(2))
+            .await
+            .expect("refresh");
+        assert_eq!(status.tenants, 1);
+        assert!(status.changed);
+        assert!(status.last_refresh_at_ms > 0);
+        // Toggle visible immediately in the snapshot guard reads.
+        let snap = registry.snapshot();
+        assert_eq!(
+            snap.by_slug["zammam"].features.as_deref(),
+            Some(&["storefront".to_string()][..])
+        );
+    }
+
+    #[tokio::test]
+    async fn refresh_now_never_acked_by_stale_in_flight_poll() {
+        let registry = TenantRegistry::default();
+        registry.mark_poller_alive();
+        // Poll begun BEFORE the request (fetched pre-toggle data).
+        let stale_seq = registry.begin_refresh();
+        let waiter = {
+            let registry = registry.clone();
+            tokio::spawn(async move {
+                registry
+                    .refresh_now(std::time::Duration::from_secs(2))
+                    .await
+            })
+        };
+        // Let refresh_now capture begun_seq + store its permit.
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        registry.replace(RegistrySnapshot::from_records(
+            vec![record(&["storefront", "pos"])],
+            None,
+        ));
+        registry.complete_refresh(stale_seq, true, None);
+        // Stored permit wakes the poller for a fresh fetch.
+        tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            registry.refresh_requested(),
+        )
+        .await
+        .expect("re-poll wakeup");
+        let seq = registry.begin_refresh();
+        registry.replace(RegistrySnapshot::from_records(
+            vec![record(&["storefront"])],
+            None,
+        ));
+        registry.complete_refresh(seq, true, None);
+        let status = waiter.await.expect("join").expect("refresh");
+        assert_eq!(status.tenants, 1);
+        assert_eq!(
+            registry.snapshot().by_slug["zammam"].features.as_deref(),
+            Some(&["storefront".to_string()][..])
+        );
+    }
+
+    #[tokio::test]
+    async fn refresh_now_failed_poll_and_timeout() {
+        let registry = TenantRegistry::default();
+        registry.mark_poller_alive();
+        let poller = registry.clone();
+        tokio::spawn(async move {
+            poller.refresh_requested().await;
+            let seq = poller.begin_refresh();
+            poller.complete_refresh(seq, false, Some("registry poll HTTP 500".into()));
+        });
+        let err = registry
+            .refresh_now(std::time::Duration::from_secs(2))
+            .await
+            .expect_err("failed poll");
+        assert_eq!(
+            err,
+            RegistryRefreshError::Failed("registry poll HTTP 500".into())
+        );
+        // Alive but never completing: timeout, not a fake success.
+        let err = registry
+            .refresh_now(std::time::Duration::from_millis(50))
+            .await
+            .expect_err("timeout");
+        assert_eq!(err, RegistryRefreshError::Timeout);
     }
 }

@@ -548,6 +548,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(entitlements::routes(entitlements::EntitlementsState {
             db: Arc::clone(&db),
             storage: Some(Arc::clone(&media_storage)),
+            registry: registry.clone(),
         }))
         .merge(exchange::routes(exchange::ExchangeState {
             db: Arc::clone(&db),

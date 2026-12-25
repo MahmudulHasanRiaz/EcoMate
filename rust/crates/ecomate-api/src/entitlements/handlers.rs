@@ -1,12 +1,16 @@
 //! Entitlements handlers. Snapshot legs read TenantContext.record
 //! (features/limits/quota/blockedAreas); fields the record does
-//! not carry (planName, trustedPostpaid object, full snapshot,
-//! registry-sync status) are named gaps in COVERAGE.md, never
-//! invented. Internal legs: PlatformServiceTokenGuard fail-closed
-//! (env token timing-safe + no forwarded headers + private peer).
+//! not carry (planName, trustedPostpaid object, full snapshot)
+//! are named gaps in COVERAGE.md, never invented. Internal legs:
+//! PlatformServiceTokenGuard fail-closed (env token timing-safe +
+//! no forwarded headers + private peer). Refresh wakes the
+//! registry poller (the same sync the 60s poll runs), awaits the
+//! platform re-fetch + in-memory snapshot swap, so a console
+//! feature toggle is visible on the next request, not at the
+//! next poll.
 use super::dto::*;
 use super::repo;
-use crate::tenant_middleware::TenantContext;
+use crate::tenant_middleware::{TenantContext, TenantRegistry};
 use axum::Json;
 use axum::extract::{ConnectInfo, Extension, Path, Query, State};
 use axum::http::HeaderMap;
@@ -23,6 +27,8 @@ pub struct EntitlementsState {
     /// Media storage seam for internal-media content/rename/remove
     /// (wave 28); None = named conditional 501 on those legs only.
     pub storage: Option<Arc<dyn crate::media::MediaStorage>>,
+    /// Registry refresh trigger (Node TenantRegistrySyncService).
+    pub registry: TenantRegistry,
 }
 fn ro() -> TxOptions {
     TxOptions {
@@ -168,14 +174,20 @@ fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 /// private peer, no proxy-forwarded headers. Env unset = refused.
 fn assert_platform_token(headers: &HeaderMap, peer: Option<SocketAddr>) -> Result<(), ApiError> {
     let expected = std::env::var("INTERNAL_SERVICE_SECRET").unwrap_or_default();
+    assert_platform_token_with(headers, peer, &expected)
+}
+fn assert_platform_token_with(
+    headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+    expected: &str,
+) -> Result<(), ApiError> {
     let forwarded = headers.keys().any(|k| {
         let k = k.as_str();
         k.starts_with("x-forwarded-") || k == "forwarded"
     });
     let ok = !expected.is_empty()
         && !forwarded
-        && header(headers, "x-platform-service-token")
-            .is_some_and(|p| secret_matches(p, &expected))
+        && header(headers, "x-platform-service-token").is_some_and(|p| secret_matches(p, expected))
         && peer.is_some_and(|a| is_private_ip(&a.ip().to_string()));
     if ok {
         Ok(())
@@ -198,16 +210,43 @@ fn assert_internal(headers: &HeaderMap, peer: Option<SocketAddr>) -> Result<(), 
     }
 }
 
+/// Platform push after a console feature toggle / plan write
+/// (proxy::push_entitlement_refresh, 5s caller timeout): await
+/// the registry re-fetch so `refreshed: true` means the snapshot
+/// already carries the toggle. 503 = sync not configured, 502 =
+/// platform fetch failed/timed out (last-known-good kept; the
+/// 60s poll remains the fallback).
 pub async fn refresh(
+    State(s): State<EntitlementsState>,
     headers: HeaderMap,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
 ) -> HandlerResult {
     assert_platform_token(&headers, Some(peer))?;
-    // Registry sync service is not in EntitlementsState; refusing
-    // to fake {refreshed, ...status}.
-    Err(ApiError::not_implemented(
-        "not yet ported (wave 10: entitlements refresh — TenantRegistrySyncService not in state)",
-    ))
+    refresh_response(&s.registry).await
+}
+
+async fn refresh_response(registry: &crate::tenant_middleware::TenantRegistry) -> HandlerResult {
+    use crate::tenant_middleware::RegistryRefreshError;
+    match registry
+        .refresh_now(std::time::Duration::from_millis(4_500))
+        .await
+    {
+        Ok(status) => Ok(Json(json!({
+            "refreshed": true,
+            "tenants": status.tenants,
+            "changed": status.changed,
+            "lastRefreshAt": repo::rfc3339(status.last_refresh_at_ms / 1000),
+        }))),
+        Err(RegistryRefreshError::NotConfigured) => Err(ApiError::service_unavailable(
+            "tenant registry sync is not configured (PLATFORM_API_URL / INTERNAL_SERVICE_SECRET)",
+        )),
+        Err(RegistryRefreshError::Failed(e)) => Err(ApiError::bad_gateway(format!(
+            "tenant registry refresh failed: {e}"
+        ))),
+        Err(RegistryRefreshError::Timeout) => Err(ApiError::bad_gateway(
+            "tenant registry refresh timed out; the poll will still apply it",
+        )),
+    }
 }
 
 pub async fn internal_usage(
@@ -766,4 +805,87 @@ pub async fn swu_ingest(
         .await?;
     }
     Ok(Json(json!({"accepted": true, "pendingBuckets": 0})))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use crate::tenant_middleware::{RegistrySnapshot, TenantRegistry};
+
+    fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        for (k, v) in pairs {
+            h.insert(
+                axum::http::HeaderName::from_bytes(k.as_bytes()).expect("name"),
+                v.parse().expect("value"),
+            );
+        }
+        h
+    }
+    fn peer(ip: &str) -> Option<SocketAddr> {
+        Some(format!("{ip}:1234").parse().expect("peer"))
+    }
+
+    #[test]
+    fn platform_token_parity() {
+        let good = headers(&[("x-platform-service-token", "s3cret")]);
+        // Direct private peer + exact token: allowed.
+        assert!(assert_platform_token_with(&good, peer("172.20.0.5"), "s3cret").is_ok());
+        // Wrong token, public peer, missing peer: refused.
+        assert!(assert_platform_token_with(&good, peer("172.20.0.5"), "other").is_err());
+        assert!(assert_platform_token_with(&good, peer("203.0.113.9"), "s3cret").is_err());
+        assert!(assert_platform_token_with(&good, None, "s3cret").is_err());
+        // Env unset (empty expected) fails closed even if the
+        // caller sends an empty token.
+        let empty = headers(&[("x-platform-service-token", "")]);
+        assert!(assert_platform_token_with(&empty, peer("172.20.0.5"), "").is_err());
+        // Proxy-forwarded request is not a direct platform call.
+        let fwd = headers(&[
+            ("x-platform-service-token", "s3cret"),
+            ("x-forwarded-for", "203.0.113.9"),
+        ]);
+        assert!(assert_platform_token_with(&fwd, peer("172.20.0.5"), "s3cret").is_err());
+        // Internal-secret header is not a substitute on this leg.
+        let internal = headers(&[("x-internal-secret", "s3cret")]);
+        assert!(assert_platform_token_with(&internal, peer("172.20.0.5"), "s3cret").is_err());
+    }
+
+    #[tokio::test]
+    async fn refresh_response_not_configured_is_503() {
+        let registry = TenantRegistry::default();
+        let err = refresh_response(&registry).await.expect_err("503");
+        assert_eq!(err.0.status, 503);
+    }
+
+    #[tokio::test]
+    async fn refresh_response_reports_swapped_snapshot() {
+        let registry = TenantRegistry::default();
+        registry.mark_poller_alive();
+        let poller = registry.clone();
+        tokio::spawn(async move {
+            poller.refresh_requested().await;
+            let seq = poller.begin_refresh();
+            poller.replace(RegistrySnapshot::from_records(
+                vec![TenantRecord {
+                    id: "t-1".into(),
+                    slug: "zammam".into(),
+                    status: "ACTIVE".into(),
+                    features: Some(vec!["storefront".into()]),
+                    ..Default::default()
+                }],
+                None,
+            ));
+            poller.complete_refresh(seq, true, None);
+        });
+        let Json(body) = refresh_response(&registry).await.expect("refresh");
+        assert_eq!(body["refreshed"], true);
+        assert_eq!(body["tenants"], 1);
+        assert_eq!(body["changed"], true);
+        assert!(
+            body["lastRefreshAt"]
+                .as_str()
+                .is_some_and(|s| s.ends_with('Z'))
+        );
+    }
 }

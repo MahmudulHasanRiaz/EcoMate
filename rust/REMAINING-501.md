@@ -1,4 +1,23 @@
-# Remaining honest-501 inventory (wave 20 lane A, 2026-12-22)
+# Remaining honest-501 inventory
+
+## Recount 2026-12-25 (lane A, head ea5cec5 + this batch)
+
+Method: textual call/construction sites of
+`not_implemented`/`not_yet`/`not_ported` in rust/crates+bins,
+excluding helper definitions (51) and comments. **124 sites:
+35 unconditional, 88 seam/input-conditional, 1 intentional**
+(auth fallback). Biggest modules: marketing 23, stores 22,
+courier 15 (mostly credential/provider seam-conditional).
+This batch fixes 2 unconditional: entitlements refresh +
+tenancy registry refresh (Notify trigger into bin poller).
+Remaining unconditional are money cascades (exchange/refunds/
+returns/rtn), import CSV, tenant-backup/migration storage,
+job CV storage, campaigns send (email seam exists, claim/
+recipient port missing), cache-purge (2/4 layers need Node
+semantics), pos-analytics xlsx, scanner, attendance devices.
+Parity tick still 0 — implemented != proven.
+
+---
 
 Method: grep route mounts whose handler is the module `not_yet` /
 `not_ported` stub in every `crates/*/src/**/mod.rs` (method-level

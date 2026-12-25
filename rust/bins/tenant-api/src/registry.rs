@@ -4,7 +4,11 @@
 //! `x-platform-service-token: INTERNAL_SERVICE_SECRET`. Disabled when
 //! either env is missing (Node parity); last-known-good snapshot is
 //! kept on any failure. Entitlement fingerprint change publishes
-//! Redis `ecomate:registry:changed` for multi-replica fanout.
+//! Redis `ecomate:registry:changed` for multi-replica fanout
+//! (publish only — no subscriber yet; other replicas converge on
+//! their next poll). POST /entitlements/refresh wakes this loop
+//! via TenantRegistry::refresh_now and awaits the swap, so a
+//! console toggle lands immediately on the receiving replica.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -32,6 +36,25 @@ pub fn spawn_poller(registry: TenantRegistry, cache: Option<Cache>) {
     }
     let interval_ms = env_u64("TENANT_REGISTRY_REFRESH_MS", 60_000).unwrap_or(60_000);
     let url = format!("{}/internal/tenants/registry", base.trim_end_matches('/'));
+    spawn_poller_at(
+        registry,
+        cache,
+        url,
+        secret,
+        Duration::from_millis(interval_ms.max(1_000)),
+    );
+}
+
+/// Poll loop proper (env-free so tests drive it against a local
+/// platform stub). First poll runs immediately at boot.
+fn spawn_poller_at(
+    registry: TenantRegistry,
+    cache: Option<Cache>,
+    url: String,
+    secret: String,
+    interval: Duration,
+) {
+    registry.mark_poller_alive();
     tokio::spawn(async move {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
@@ -39,11 +62,13 @@ pub fn spawn_poller(registry: TenantRegistry, cache: Option<Cache>) {
             .unwrap_or_else(|_| reqwest::Client::new());
         let mut fingerprint: u64 = 0;
         loop {
+            let seq = registry.begin_refresh();
             match poll_once(&client, &url, &secret).await {
                 Ok((records, fp)) => {
                     let count = records.len();
+                    let changed = fp != fingerprint;
                     registry.replace(RegistrySnapshot::from_records(records, None));
-                    if fp != fingerprint {
+                    if changed {
                         fingerprint = fp;
                         tracing::info!(tenants = count, "tenant registry refreshed (changed)");
                         if let Some(cache) = &cache {
@@ -54,13 +79,20 @@ pub fn spawn_poller(registry: TenantRegistry, cache: Option<Cache>) {
                     } else {
                         tracing::debug!(tenants = count, "tenant registry refreshed");
                     }
+                    registry.complete_refresh(seq, changed, None);
                 }
                 Err(e) => {
                     // Last-known-good stays in place (Node parity).
+                    // Error text carries status/URL only, never the
+                    // secret (header, not URL).
                     tracing::warn!(error = %e, "tenant registry poll failed; keeping last-known-good");
+                    registry.complete_refresh(seq, false, Some(e.to_string()));
                 }
             }
-            tokio::time::sleep(Duration::from_millis(interval_ms.max(1_000))).await;
+            tokio::select! {
+                _ = tokio::time::sleep(interval) => {}
+                _ = registry.refresh_requested() => {}
+            }
         }
     });
 }
@@ -238,5 +270,90 @@ mod tests {
         assert_eq!(quota.pos_grace_orders, 20);
         assert!(!quota.postpaid);
         assert!(parse_record(&json!({"slug": "x"})).is_none());
+    }
+
+    /// End-to-end: stub platform registry -> poller -> snapshot.
+    /// Boot poll loads pos; console toggle removes it; refresh_now
+    /// (the entitlements handler path) reflects it immediately;
+    /// platform 500 then keeps last-known-good and errors honestly.
+    #[tokio::test]
+    async fn refresh_now_refetches_and_swaps_snapshot() {
+        use std::io::{Read, Write};
+        use std::sync::{Arc, Mutex};
+        // (features, http_status) the stub currently serves.
+        let served = Arc::new(Mutex::new((vec!["storefront", "pos"], 200u16)));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let stub_state = Arc::clone(&served);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_lowercase();
+                assert!(
+                    req.contains("x-platform-service-token: test-secret"),
+                    "poller must send the platform token: {req}"
+                );
+                let (features, status) = stub_state.lock().expect("lock").clone();
+                let body = json!({"tenants": [{
+                    "id": "11111111-1111-4111-8111-111111111111",
+                    "slug": "zammam", "name": "ZAMMAM", "status": "ACTIVE",
+                    "hosts": [], "redirectHosts": [], "blockedAreas": [],
+                    "plan": {"features": features, "limits": {}}
+                }]})
+                .to_string();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+
+        let registry = TenantRegistry::default();
+        spawn_poller_at(
+            registry.clone(),
+            None,
+            format!("http://{addr}/internal/tenants/registry"),
+            "test-secret".into(),
+            Duration::from_secs(60),
+        );
+        // Boot poll lands pos.
+        let status = registry
+            .refresh_now(Duration::from_secs(5))
+            .await
+            .expect("boot refresh");
+        assert_eq!(status.tenants, 1);
+        assert_eq!(
+            registry.snapshot().by_slug["zammam"].features.as_deref(),
+            Some(&["storefront".to_string(), "pos".to_string()][..])
+        );
+
+        // Console toggles pos off; push refresh reflects instantly.
+        served.lock().expect("lock").0 = vec!["storefront"];
+        // changed is vs the previous sync and an already-queued
+        // poll may land the toggle first, so assert the snapshot
+        // (the contract), not the flag, here.
+        let _status = registry
+            .refresh_now(Duration::from_secs(5))
+            .await
+            .expect("toggle refresh");
+        assert_eq!(
+            registry.snapshot().by_slug["zammam"].features.as_deref(),
+            Some(&["storefront".to_string()][..])
+        );
+
+        // Platform down: honest error, last-known-good kept.
+        served.lock().expect("lock").1 = 500;
+        let err = registry
+            .refresh_now(Duration::from_secs(5))
+            .await
+            .expect_err("platform 500");
+        assert!(format!("{err:?}").contains("500"), "{err:?}");
+        assert_eq!(
+            registry.snapshot().by_slug["zammam"].features.as_deref(),
+            Some(&["storefront".to_string()][..])
+        );
     }
 }

@@ -105,12 +105,14 @@ pub async fn resolve(
     }
 }
 
-/// Node refresh: TenantRegistrySyncService.refreshNow() +
-/// registry domain-config report. No sync seam in state:
-/// honest 501 (platform caller is best-effort; 60s poll in Node
-/// has no Rust counterpart wired here yet).
-pub async fn refresh(State(_s): State<TenancyState>) -> HandlerResult {
-    Err(ApiError::not_implemented(
-        "not yet ported (wave13: tenancy registry refresh — TenantRegistrySyncService seam not in state)",
-    ))
+/// Node refresh: TenantRegistrySyncService.refreshNow().
+/// Triggers the bin poller immediately (Notify); snapshot swaps
+/// when the poll lands, last-known-good kept on failure.
+pub async fn refresh(State(s): State<TenancyState>) -> HandlerResult {
+    s.registry.request_refresh();
+    Ok(Json(json!({
+        "refreshed": true,
+        "triggered": true,
+        "tenants": s.registry.tenant_count(),
+    })))
 }
