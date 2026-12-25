@@ -111,7 +111,7 @@ pub async fn overview(conn: &mut PgConnection) -> Result<Value, ApiError> {
     let rows = fetch_json(
         conn,
         "SELECT to_jsonb(u) || jsonb_build_object('tenantId', u.\"tenantId\"::text) \
-         FROM \"UsageDaily\" u ORDER BY u.\"createdAt\" DESC LIMIT 5000",
+         FROM \"UsageDaily\" u ORDER BY u.date DESC, u.\"updatedAt\" DESC LIMIT 5000",
         &[],
     )
     .await?;
@@ -193,7 +193,7 @@ pub async fn tenant_usage(conn: &mut PgConnection, tenant_id: &str) -> Result<Va
         conn,
         "SELECT to_jsonb(u) || jsonb_build_object('tenantId', u.\"tenantId\"::text) \
          FROM \"UsageDaily\" u WHERE u.\"tenantId\"::text = $1::text \
-         ORDER BY u.\"createdAt\" DESC LIMIT 366",
+         ORDER BY u.date DESC, u.\"updatedAt\" DESC LIMIT 366",
         &[some(tenant_id)],
     )
     .await?;
@@ -245,7 +245,7 @@ pub async fn put_override(
         conn,
         "INSERT INTO \"TenantLimitOverride\" (\"id\", \"tenantId\", \"key\", \"value\", \
            \"note\", \"createdAt\", \"updatedAt\") VALUES \
-           ($1, $2::uuid, $3, $4::bigint, $5, $6::timestamp, $6::timestamp) \
+           ($1, $2, $3, $4::bigint, $5, $6::timestamp, $6::timestamp) \
          ON CONFLICT (\"tenantId\", \"key\") DO UPDATE SET \
            value = EXCLUDED.value, note = EXCLUDED.note, \
            \"updatedAt\" = EXCLUDED.\"updatedAt\" \

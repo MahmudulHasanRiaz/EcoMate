@@ -8,7 +8,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::pure::{DAY_MS, wall_ms};
-use super::repo::{db_err, tenant_json};
+use super::repo::{db_err, tenant_json, uuid_from_text};
 use super::repo_lifecycle::{bad, fetch_one_json, tenant_not_found};
 use crate::error::ApiError;
 use ecomate_core::error::HttpError;
@@ -23,7 +23,7 @@ pub async fn lifecycle_state(
              (extract(epoch from ("deletedAt" AT TIME ZONE 'UTC')) * 1000)::bigint
            FROM "Tenant" WHERE id = $1 LIMIT 1"#,
     )
-    .bind(id)
+    .bind(id.to_string())
     .fetch_optional(&mut *conn)
     .await
     .map_err(db_err)
@@ -53,7 +53,7 @@ pub async fn soft_delete(
            RETURNING slug,
              (extract(epoch from ("deletedAt" AT TIME ZONE 'UTC')) * 1000)::bigint"#,
     )
-    .bind(id)
+    .bind(id.to_string())
     .bind(wall_ms(now_ms))
     .fetch_optional(&mut *conn)
     .await
@@ -102,7 +102,7 @@ pub async fn restore(
         tenant_json()
     );
     let row: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(id)
+        .bind(id.to_string())
         .bind(wall_ms(deleted_at))
         .bind(wall_ms(now_ms))
         .fetch_optional(&mut *conn)
@@ -134,7 +134,7 @@ pub async fn latest_provisioning_job(
            FROM "ProvisioningJob" j WHERE j."tenantId" = $1
            ORDER BY j."createdAt" DESC, j.id DESC LIMIT 1"#;
     let row: Option<(Value,)> = sqlx::query_as(sql)
-        .bind(id)
+        .bind(id.to_string())
         .fetch_optional(&mut *conn)
         .await
         .map_err(db_err)?;
@@ -148,7 +148,7 @@ pub async fn public_host(
 ) -> Result<Option<(String, String, Option<String>)>, ApiError> {
     let tenant: Option<(String, String)> =
         sqlx::query_as(r#"SELECT slug, name FROM "Tenant" WHERE id = $1 LIMIT 1"#)
-            .bind(id)
+            .bind(id.to_string())
             .fetch_optional(&mut *conn)
             .await
             .map_err(db_err)?;
@@ -160,7 +160,7 @@ pub async fn public_host(
              AND status IN ('VERIFIED', 'ACTIVE')
            ORDER BY "isPrimary" DESC, "createdAt" ASC, id ASC LIMIT 1"#,
     )
-    .bind(id)
+    .bind(id.to_string())
     .fetch_optional(&mut *conn)
     .await
     .map_err(db_err)?;
@@ -180,20 +180,26 @@ pub async fn binding_pre_read(
     ),
     ApiError,
 > {
-    let binding: Option<(Uuid, String, Option<String>, String)> = sqlx::query_as(
+    let binding: Option<(String, String, Option<String>, String)> = sqlx::query_as(
         r#"SELECT "tenantId", provider, "domainNormalised", status::text
            FROM "TenantExternalStoreBinding" WHERE "storeId" = $1 LIMIT 1"#,
     )
-    .bind(store_id)
+    .bind(store_id.to_string())
     .fetch_optional(&mut *conn)
     .await
     .map_err(db_err)?;
     let slug: Option<(String,)> =
         sqlx::query_as(r#"SELECT slug FROM "Tenant" WHERE id = $1 LIMIT 1"#)
-            .bind(tenant_id)
+            .bind(tenant_id.to_string())
             .fetch_optional(&mut *conn)
             .await
             .map_err(db_err)?;
+    let binding = match binding {
+        Some((tenant_id, provider, domain, status)) => {
+            Some((uuid_from_text(&tenant_id)?, provider, domain, status))
+        }
+        None => None,
+    };
     Ok((binding, slug.map(|s| s.0)))
 }
 
@@ -203,12 +209,12 @@ pub async fn delete_binding(
     tenant_id: Uuid,
     store_id: Uuid,
 ) -> Result<bool, ApiError> {
-    let row: Option<(Uuid,)> = sqlx::query_as(
+    let row: Option<(String,)> = sqlx::query_as(
         r#"DELETE FROM "TenantExternalStoreBinding"
            WHERE "tenantId" = $1 AND "storeId" = $2 RETURNING "storeId""#,
     )
-    .bind(tenant_id)
-    .bind(store_id)
+    .bind(tenant_id.to_string())
+    .bind(store_id.to_string())
     .fetch_optional(&mut *conn)
     .await
     .map_err(db_err)?;
@@ -227,7 +233,7 @@ pub async fn purge_rows(
              (extract(epoch from ("deletedAt" AT TIME ZONE 'UTC')) * 1000)::bigint
            FROM "Tenant" WHERE id = $1 FOR UPDATE"#,
     )
-    .bind(id)
+    .bind(id.to_string())
     .fetch_optional(&mut *conn)
     .await
     .map_err(db_err)?;
@@ -235,22 +241,22 @@ pub async fn purge_rows(
     if status != "DELETED" || deleted_at.is_none_or(|d| d > cutoff_ms) {
         return Err(bad("Retention window is still open"));
     }
-    let signups: Vec<(Uuid,)> =
+    let signups: Vec<(String,)> =
         sqlx::query_as(r#"DELETE FROM "SignupRequest" WHERE slug = $1 RETURNING id"#)
             .bind(&slug)
             .fetch_all(&mut *conn)
             .await
             .map_err(db_err)?;
-    let bindings: Vec<(Uuid,)> = sqlx::query_as(
+    let bindings: Vec<(String,)> = sqlx::query_as(
         r#"DELETE FROM "TenantExternalStoreBinding" WHERE "tenantId" = $1
            RETURNING "storeId""#,
     )
-    .bind(id)
+    .bind(id.to_string())
     .fetch_all(&mut *conn)
     .await
     .map_err(db_err)?;
     sqlx::query(r#"DELETE FROM "Tenant" WHERE id = $1"#)
-        .bind(id)
+        .bind(id.to_string())
         .execute(&mut *conn)
         .await
         .map_err(db_err)?;
@@ -263,7 +269,7 @@ pub async fn purge_rows(
 pub async fn export_rows(conn: &mut PgConnection, id: Uuid) -> Result<Option<Value>, ApiError> {
     let tenant: Option<(Value,)> =
         sqlx::query_as(r#"SELECT to_jsonb(t) FROM "Tenant" t WHERE t.id = $1 LIMIT 1"#)
-            .bind(id)
+            .bind(id.to_string())
             .fetch_optional(&mut *conn)
             .await
             .map_err(db_err)?;
@@ -280,7 +286,7 @@ pub async fn export_rows(conn: &mut PgConnection, id: Uuid) -> Result<Option<Val
                FROM "{table}" x WHERE x."tenantId" = $1"#
         );
         let row: (Value,) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(id)
+            .bind(id.to_string())
             .fetch_one(&mut *conn)
             .await
             .map_err(db_err)?;

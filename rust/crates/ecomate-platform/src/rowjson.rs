@@ -226,6 +226,43 @@ mod tests {
         assert_eq!(round2(0.0), 0.0);
     }
 
+    /// Platform DB id/FK columns are all TEXT (gate-a schema,
+    /// zero uuid columns): a uuid-cast comparison bind is PG
+    /// "operator does not exist: text = uuid" at runtime, and
+    /// "UsageDaily" has no createdAt (date/updatedAt only).
+    /// Sweep sources so neither regresses.
+    #[test]
+    fn no_text_uuid_comparison_or_usagedaily_created_at() {
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, out);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    out.push(path);
+                }
+            }
+        }
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        walk(&src, &mut files);
+        let mut bad = Vec::new();
+        for file in files {
+            let text = std::fs::read_to_string(&file).unwrap();
+            for (i, line) in text.lines().enumerate() {
+                // Comparison casts to uuid (INSERT VALUES uuid
+                // casts are assignment casts, fine).
+                if line.contains(concat!("= ", "$")) && line.contains(concat!("::", "uuid")) {
+                    bad.push(format!("{}:{}: {}", file.display(), i + 1, line.trim()));
+                }
+                if line.contains("UsageDaily") && line.contains(concat!("u.\"", "createdAt\"")) {
+                    bad.push(format!("{}:{}: {}", file.display(), i + 1, line.trim()));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "text/uuid sweep:\n{}", bad.join("\n"));
+    }
+
     #[test]
     fn cols_json_shapes() {
         let s = obj_json("p.", &[("id", Kind::V), ("amount", Kind::M)]);

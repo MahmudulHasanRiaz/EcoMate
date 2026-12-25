@@ -60,7 +60,7 @@ pub async fn detail_operator(conn: &mut PgConnection, id: Uuid) -> Result<Option
         json = OPERATOR_JSON
     );
     let row: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(id)
+        .bind(id.to_string())
         .fetch_optional(conn)
         .await
         .map_err(db_err)?;

@@ -1,5 +1,5 @@
-//! Audit SQL over "AuditLog". tenantId is a uuid column: binds
-//! cast $n::uuid, output ::text. actorType enum emitted ::text.
+//! Audit SQL over "AuditLog". tenantId is a TEXT column: binds
+//! cast $n::text, output ::text. actorType enum emitted ::text.
 
 use serde_json::Value;
 use sqlx::PgConnection;
@@ -48,7 +48,7 @@ fn filters(q: &AuditQuery) -> Result<Filters, ApiError> {
         add("a.\"actorType\" = ${n}::\"AuditActorType\"".into(), some(v));
     }
     if let Some(v) = q.tenant_uuid()? {
-        add("a.\"tenantId\" = ${n}::uuid".into(), Some(v));
+        add("a.\"tenantId\" = ${n}::text".into(), Some(v));
     }
     let (from, to) = q.range()?;
     if let Some(v) = from {

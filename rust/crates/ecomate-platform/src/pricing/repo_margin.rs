@@ -173,11 +173,11 @@ async fn tenant_margins(
         Some(_) => {
             "SELECT to_jsonb(u) || jsonb_build_object('tenantId', u.\"tenantId\"::text) \
              FROM \"UsageDaily\" u WHERE u.\"tenantId\"::text = $1::text \
-             ORDER BY u.\"createdAt\" DESC LIMIT 5000"
+             ORDER BY u.date DESC, u.\"updatedAt\" DESC LIMIT 5000"
         }
         None => {
             "SELECT to_jsonb(u) || jsonb_build_object('tenantId', u.\"tenantId\"::text) \
-             FROM \"UsageDaily\" u ORDER BY u.\"createdAt\" DESC LIMIT 20000"
+             FROM \"UsageDaily\" u ORDER BY u.date DESC, u.\"updatedAt\" DESC LIMIT 20000"
         }
     };
     let usage = crate::rowjson::fetch_json(conn, usage_sql, &binds).await?;

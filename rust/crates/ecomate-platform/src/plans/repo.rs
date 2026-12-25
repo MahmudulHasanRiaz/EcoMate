@@ -1,4 +1,6 @@
 //! Plans SQL (Node plans.drizzle.ts: list/detail + versions batch).
+//! Platform id/FK columns are TEXT: Uuid params (kept for
+//! validation) bind as strings, never as uuid.
 
 use serde_json::Value;
 use sqlx::PgConnection;
@@ -55,7 +57,7 @@ pub async fn list_plans(conn: &mut PgConnection) -> Result<Vec<Value>, ApiError>
 pub async fn detail_plan(conn: &mut PgConnection, id: Uuid) -> Result<Option<Value>, ApiError> {
     let sql = plan_sql("WHERE p.id = $1 LIMIT 1");
     let row: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(id)
+        .bind(id.to_string())
         .fetch_optional(conn)
         .await
         .map_err(db_err)?;

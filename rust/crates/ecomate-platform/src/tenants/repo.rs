@@ -9,6 +9,12 @@ use uuid::Uuid;
 use crate::error::ApiError;
 use ecomate_core::error::HttpError;
 
+/// Platform id/FK columns are TEXT: decode as String, parse back
+/// only where a Uuid is needed downstream.
+pub(super) fn uuid_from_text(s: &str) -> Result<Uuid, ApiError> {
+    s.parse().map_err(|_| ApiError(HttpError::internal()))
+}
+
 pub(super) fn db_err(e: sqlx::Error) -> ApiError {
     tracing::error!(error = %e, "tenants query failed");
     ApiError(HttpError::internal())
@@ -274,7 +280,7 @@ pub async fn detail_tenant(conn: &mut PgConnection, id: Uuid) -> Result<Option<V
         sub = subscription_json(),
     );
     let row: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(id)
+        .bind(id.to_string())
         .fetch_optional(&mut *conn)
         .await
         .map_err(db_err)?;

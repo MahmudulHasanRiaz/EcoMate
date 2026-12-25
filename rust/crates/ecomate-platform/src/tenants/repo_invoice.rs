@@ -56,12 +56,12 @@ pub(super) async fn insert_credit_note(
              reason, "appliedInvoiceId", "createdAt")
            VALUES ($1,$2,$3::numeric,$4,$5,$6,$7::timestamp)"#,
     )
-    .bind(Uuid::new_v4())
-    .bind(tenant_id)
+    .bind(Uuid::new_v4().to_string())
+    .bind(tenant_id.to_string())
     .bind(fmt_poisha(amount_poisha))
     .bind(currency)
     .bind(reason)
-    .bind(applied_invoice_id)
+    .bind(applied_invoice_id.map(|v| v.to_string()))
     .bind(wall_ms(now))
     .execute(&mut *conn)
     .await
@@ -82,7 +82,7 @@ async fn invoice_balance(
                        WHERE "appliedInvoiceId"::text = i.id::text), 0)::text
            FROM "Invoice" i WHERE i.id = $1 LIMIT 1"#,
     )
-    .bind(invoice_id)
+    .bind(invoice_id.to_string())
     .fetch_optional(&mut *conn)
     .await
     .map_err(db_err)?;
@@ -105,12 +105,12 @@ async fn apply_open_credit(
     if remaining <= 0 {
         return Ok(());
     }
-    let notes: Vec<(Uuid, String, String)> = sqlx::query_as(
+    let notes: Vec<(String, String, String)> = sqlx::query_as(
         r#"SELECT id, amount::text, currency FROM "CreditNote"
            WHERE "tenantId" = $1 AND "appliedInvoiceId" IS NULL
            ORDER BY "createdAt" ASC, id ASC"#,
     )
-    .bind(tenant_id)
+    .bind(tenant_id.to_string())
     .fetch_all(&mut *conn)
     .await
     .map_err(db_err)?;
@@ -118,11 +118,11 @@ async fn apply_open_credit(
         if remaining <= 0 {
             break;
         }
-        let claimed: Option<(Uuid,)> = sqlx::query_as(
+        let claimed: Option<(String,)> = sqlx::query_as(
             r#"UPDATE "CreditNote" SET "appliedInvoiceId" = $1
                WHERE id = $2 AND "appliedInvoiceId" IS NULL RETURNING id"#,
         )
-        .bind(invoice_id)
+        .bind(invoice_id.to_string())
         .bind(note_id)
         .fetch_optional(&mut *conn)
         .await
@@ -174,7 +174,7 @@ async fn next_invoice_number(conn: &mut PgConnection, now: i64) -> Result<String
     .map_err(db_err)?;
     for attempt in 0..3 {
         let candidate = format!("{prefix}{:04}", count + 1 + attempt);
-        let existing: Option<(Uuid,)> =
+        let existing: Option<(String,)> =
             sqlx::query_as(r#"SELECT id FROM "Invoice" WHERE number = $1 LIMIT 1"#)
                 .bind(&candidate)
                 .fetch_optional(&mut *conn)
@@ -244,9 +244,9 @@ pub(super) async fn mint_invoice(
         obj_json("i.", INVOICE_COLS)
     );
     let row: (Value,) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(invoice_id)
-        .bind(tenant_id)
-        .bind(subscription_id)
+        .bind(invoice_id.to_string())
+        .bind(tenant_id.to_string())
+        .bind(subscription_id.map(|v| v.to_string()))
         .bind(&number)
         .bind(fmt_poisha(subtotal))
         .bind(fmt_poisha(discount))
@@ -272,8 +272,8 @@ pub(super) async fn mint_invoice(
             obj_json("l.", INVOICE_LINE_COLS)
         );
         let inserted: (Value,) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(Uuid::new_v4())
-            .bind(invoice_id)
+            .bind(Uuid::new_v4().to_string())
+            .bind(invoice_id.to_string())
             .bind(line.description.trim())
             .bind(quantity)
             .bind(fmt_poisha(line.unit_price_poisha))
@@ -291,12 +291,12 @@ pub(super) async fn mint_invoice(
         invoice_balance(conn, invoice_id).await?;
     let mut status = status;
     if status == "OPEN" && remaining_p <= 0 {
-        let updated: Option<(Uuid,)> = sqlx::query_as(
+        let updated: Option<(String,)> = sqlx::query_as(
             r#"UPDATE "Invoice" SET status = 'PAID'::"InvoiceStatus",
                  "paidAt" = $2::timestamp, "updatedAt" = $2::timestamp
                WHERE id = $1 AND status = 'OPEN'::"InvoiceStatus" RETURNING id"#,
         )
-        .bind(invoice_id)
+        .bind(invoice_id.to_string())
         .bind(wall_ms(now))
         .fetch_optional(&mut *conn)
         .await

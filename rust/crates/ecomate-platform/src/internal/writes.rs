@@ -1,12 +1,11 @@
 //! Internal SQL legs (wave 22): impersonation dedupe, inbox
 //! bindings, payment methods, entitlements, media retention,
 //! tenant invoices. Node: internal.writes.drizzle.ts +
-//! internal.drizzle.ts + retention.drizzle.ts (main). Tenant ids
-//! bind as uuid where the column is uuid.
+//! internal.drizzle.ts + retention.drizzle.ts (main). Platform
+//! id/FK columns are TEXT: ids bind/compare as text, never uuid.
 
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, PgConnection, Row};
-use uuid::Uuid;
 
 use super::paid::{fetch_json_row, fetch_row, num_poisha, parse_poisha, s};
 use super::registry::merge_plan_limits;
@@ -95,7 +94,7 @@ pub async fn record_impersonation(
     sqlx::query(
         "INSERT INTO \"AuditLog\" (\"id\", \"actorType\", \"actorId\", \"tenantId\", \
          \"action\", \"entity\", \"entityId\", \"before\", \"after\", \"ip\", \"userAgent\") \
-         VALUES ($1, 'SYSTEM'::\"AuditActorType\", NULL, $2::uuid, $3, 'Tenant', $2, \
+         VALUES ($1, 'SYSTEM'::\"AuditActorType\", NULL, $2, $3, 'Tenant', $2, \
          NULL, $4::jsonb, NULL, NULL)",
     )
     .bind(new_id())
@@ -467,9 +466,10 @@ pub async fn tenant_invoices(
     if invoices.is_empty() {
         return Ok(invoices);
     }
-    let ids: Vec<Uuid> = invoices
+    // TEXT id columns: ANY($1) binds text[], not uuid[].
+    let ids: Vec<String> = invoices
         .iter()
-        .filter_map(|i| i["id"].as_str().and_then(|v| v.parse().ok()))
+        .filter_map(|i| i["id"].as_str().map(str::to_string))
         .collect();
     let line_cols: &[Col] = &[
         ("id", V),
@@ -505,7 +505,7 @@ pub async fn tenant_invoices(
     .fetch_all(&mut *conn)
     .await
     .map_err(db_err)?;
-    let sums: Vec<(Uuid, String, String)> = sqlx::query_as(
+    let sums: Vec<(String, String, String)> = sqlx::query_as(
         "SELECT i.id, \
          COALESCE((SELECT sum(amount) FROM \"Payment\" WHERE \"invoiceId\" = i.id), 0)::text, \
          COALESCE((SELECT sum(amount) FROM \"CreditNote\" \
@@ -521,7 +521,7 @@ pub async fn tenant_invoices(
         let total = parse_poisha(invoice["total"].as_str().unwrap_or("0"));
         let (paid, credit) = sums
             .iter()
-            .find(|(uid, _, _)| uid.to_string() == id)
+            .find(|(uid, _, _)| *uid == id)
             .map(|(_, p, c)| (parse_poisha(p), parse_poisha(c)))
             .unwrap_or((0, 0));
         if let Some(obj) = invoice.as_object_mut() {

@@ -418,9 +418,9 @@ pub async fn audit_export(state: &PlatformState, op: &OperatorContext, tenant_id
     let _ = state
         .write(op, "tenants.export", |conn| {
             Box::pin(async move {
-                let _: Option<(Uuid,)> =
+                let _: Option<(String,)> =
                     sqlx::query_as(r#"SELECT id FROM "Tenant" WHERE id = $1 LIMIT 1"#)
-                        .bind(tenant_id)
+                        .bind(tenant_id.to_string())
                         .fetch_optional(&mut *conn)
                         .await
                         .map_err(super::repo::db_err)?;

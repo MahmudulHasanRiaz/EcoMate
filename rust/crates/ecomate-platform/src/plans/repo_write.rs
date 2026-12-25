@@ -1,5 +1,8 @@
 //! Plans write/public SQL (Node plans.drizzle.ts). Money binds as
 //! exact Decimal text ::numeric; features ::text[]; json ::jsonb.
+//! Platform id/FK columns are TEXT: Uuid params (kept for
+//! validation) bind as strings and text id decodes parse back
+//! to Uuid where downstream needs it.
 
 use ecomate_core::error::HttpError;
 use serde_json::{Value, json};
@@ -28,6 +31,15 @@ pub(super) const VERSION_JSON: &str = r#"jsonb_build_object(
   'isDefault', "isDefault",
   'createdAt', to_char("createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
   'updatedAt', to_char("updatedAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))"#;
+
+/// Parse a TEXT id column back to Uuid; malformed stored id is
+/// an internal error, never a panic.
+fn parse_uuid(s: &str) -> Result<Uuid, ApiError> {
+    s.parse().map_err(|_| {
+        tracing::error!("plans: stored id is not a uuid");
+        ApiError(HttpError::internal())
+    })
+}
 
 fn coded(e: sqlx::Error) -> ApiError {
     if e.as_database_error()
@@ -71,7 +83,7 @@ pub(super) async fn plan_by_id(
 ) -> Result<Option<Value>, ApiError> {
     let sql = format!(r#"SELECT {PLAN_JSON} AS j FROM "Plan" WHERE id = $1 LIMIT 1"#);
     let row: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(id)
+        .bind(id.to_string())
         .fetch_optional(conn)
         .await
         .map_err(db_err)?;
@@ -85,7 +97,7 @@ pub(super) async fn latest_version(
         r#"SELECT {VERSION_JSON} AS j FROM "PlanVersion" WHERE "planId" = $1 ORDER BY version DESC, id DESC LIMIT 1"#
     );
     let row: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(plan_id)
+        .bind(plan_id.to_string())
         .fetch_optional(conn)
         .await
         .map_err(db_err)?;
@@ -141,8 +153,8 @@ async fn insert_version(
            RETURNING {VERSION_JSON}"#
     );
     let row: (Value,) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(Uuid::new_v4())
-        .bind(plan_id)
+        .bind(Uuid::new_v4().to_string())
+        .bind(plan_id.to_string())
         .bind(v.version)
         .bind(money_text(v.price))
         .bind(&v.currency)
@@ -175,7 +187,7 @@ pub(super) async fn create_plan(
     );
     let plan_id = Uuid::new_v4();
     let row: (Value,) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(plan_id)
+        .bind(plan_id.to_string())
         .bind(&dto.slug)
         .bind(&dto.name)
         .bind(dto.description.as_deref())
@@ -218,7 +230,7 @@ pub(super) async fn update_metadata(
            WHERE id = $1 RETURNING {PLAN_JSON}"#
     );
     let row: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(id)
+        .bind(id.to_string())
         .bind(patch.name.as_deref())
         .bind(patch.description.is_some())
         .bind(patch.description.as_deref())
@@ -239,16 +251,27 @@ pub(super) async fn version_guard(
     conn: &mut PgConnection,
     version_id: Uuid,
 ) -> Result<Option<(Uuid, i64, bool, bool, Value, Value)>, ApiError> {
-    sqlx::query_as(
+    let row: Option<(String, i64, bool, bool, Value, Value)> = sqlx::query_as(
         r#"SELECT pv."planId", pv.version, pv."archivedAt" IS NOT NULL,
                   p."isActive", pv.features, pv.limits
            FROM "PlanVersion" pv JOIN "Plan" p ON p.id::text = pv."planId"::text
            WHERE pv.id = $1 LIMIT 1"#,
     )
-    .bind(version_id)
+    .bind(version_id.to_string())
     .fetch_optional(conn)
     .await
-    .map_err(db_err)
+    .map_err(db_err)?;
+    match row {
+        Some((plan_id, version, archived, active, features, limits)) => Ok(Some((
+            parse_uuid(&plan_id)?,
+            version,
+            archived,
+            active,
+            features,
+            limits,
+        ))),
+        None => Ok(None),
+    }
 }
 
 pub(super) async fn set_default(
@@ -263,12 +286,12 @@ pub(super) async fn set_default(
         .execute(&mut *conn)
         .await
         .map_err(db_err)?;
-    let row: Option<(Uuid,)> = sqlx::query_as(
+    let row: Option<(String,)> = sqlx::query_as(
         r#"UPDATE "PlanVersion" SET "isDefault" = true,
              "updatedAt" = (now() AT TIME ZONE 'UTC')
            WHERE id = $1 RETURNING id"#,
     )
-    .bind(version_id)
+    .bind(version_id.to_string())
     .fetch_optional(conn)
     .await
     .map_err(|e| {
@@ -301,7 +324,7 @@ pub(super) async fn affected(
     plan_id: Uuid,
     version_id: Uuid,
 ) -> Result<Vec<Affected>, ApiError> {
-    let rows: Vec<(Uuid, Uuid, String, String, Uuid, String)> = sqlx::query_as(
+    let rows: Vec<(String, String, String, String, String, String)> = sqlx::query_as(
         r#"SELECT s.id, s."tenantId", t.name, t.slug, s."planVersionId", s.status::text
            FROM "Subscription" s
            JOIN "PlanVersion" pv ON pv.id::text = s."planVersionId"::text
@@ -312,22 +335,23 @@ pub(super) async fn affected(
                               'PAST_DUE'::"SubscriptionStatus")
            ORDER BY s."createdAt" ASC, s.id ASC"#,
     )
-    .bind(plan_id)
-    .bind(version_id)
+    .bind(plan_id.to_string())
+    .bind(version_id.to_string())
     .fetch_all(conn)
     .await
     .map_err(db_err)?;
-    Ok(rows
-        .into_iter()
-        .map(|r| Affected {
-            subscription_id: r.0,
-            tenant_id: r.1,
-            tenant_name: r.2,
-            tenant_slug: r.3,
-            from_version_id: r.4,
-            status: r.5,
+    rows.into_iter()
+        .map(|r| {
+            Ok(Affected {
+                subscription_id: parse_uuid(&r.0)?,
+                tenant_id: parse_uuid(&r.1)?,
+                tenant_name: r.2,
+                tenant_slug: r.3,
+                from_version_id: parse_uuid(&r.4)?,
+                status: r.5,
+            })
         })
-        .collect())
+        .collect()
 }
 
 pub(super) async fn apply_one(
@@ -337,14 +361,14 @@ pub(super) async fn apply_one(
     snapshot: &Value,
     now_ms: i64,
 ) -> Result<(), ApiError> {
-    let row: Option<(Uuid,)> = sqlx::query_as(
+    let row: Option<(String,)> = sqlx::query_as(
         r#"UPDATE "Subscription" SET "planVersionId" = $2,
              "entitlementsSnapshot" = $3::jsonb,
              "updatedAt" = (to_timestamp($4::double precision / 1000.0) AT TIME ZONE 'UTC')
            WHERE id = $1 RETURNING id"#,
     )
-    .bind(sub.subscription_id)
-    .bind(version_id)
+    .bind(sub.subscription_id.to_string())
+    .bind(version_id.to_string())
     .bind(snapshot.to_string())
     .bind(now_ms as f64)
     .fetch_optional(&mut *conn)
@@ -353,13 +377,13 @@ pub(super) async fn apply_one(
     if row.is_none() {
         return Err(ApiError(HttpError::coded_db("P2025", "")));
     }
-    let row: Option<(Uuid,)> = sqlx::query_as(
+    let row: Option<(String,)> = sqlx::query_as(
         r#"UPDATE "Tenant" SET "planVersionId" = $2,
              "updatedAt" = (to_timestamp($3::double precision / 1000.0) AT TIME ZONE 'UTC')
            WHERE id = $1 RETURNING id"#,
     )
-    .bind(sub.tenant_id)
-    .bind(version_id)
+    .bind(sub.tenant_id.to_string())
+    .bind(version_id.to_string())
     .bind(now_ms as f64)
     .fetch_optional(conn)
     .await

@@ -8,7 +8,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::pure::wall_ms;
-use super::repo::db_err;
+use super::repo::{db_err, uuid_from_text};
 use super::repo_lifecycle::{conflict, tenant_not_found, unique_or_db};
 use crate::error::ApiError;
 use ecomate_core::error::HttpError;
@@ -61,7 +61,7 @@ pub async fn main_host(
            WHERE "tenantId" = $1 AND "isPrimary" = true
            ORDER BY "createdAt" ASC, id ASC LIMIT 1"#,
     )
-    .bind(tenant_id)
+    .bind(tenant_id.to_string())
     .fetch_optional(&mut *conn)
     .await
     .map_err(db_err)?;
@@ -123,7 +123,7 @@ pub async fn feature_gate(
     tenant_id: Uuid,
     now_ms: i64,
 ) -> Result<Option<FeatureGate>, ApiError> {
-    let row: Option<(String, Option<Value>, Option<Uuid>, Option<Value>)> = sqlx::query_as(
+    let row: Option<(String, Option<Value>, Option<String>, Option<Value>)> = sqlx::query_as(
         r#"SELECT t.slug, pv.features, s.id, spv.features
            FROM "Tenant" t
            LEFT JOIN "PlanVersion" pv ON pv.id::text = t."planVersionId"::text
@@ -131,7 +131,7 @@ pub async fn feature_gate(
            LEFT JOIN "PlanVersion" spv ON spv.id::text = s."planVersionId"::text
            WHERE t.id = $1 LIMIT 1"#,
     )
-    .bind(tenant_id)
+    .bind(tenant_id.to_string())
     .fetch_optional(&mut *conn)
     .await
     .map_err(db_err)?;
@@ -172,7 +172,7 @@ pub async fn feature_gate(
              AND type = 'FEATURE_UNLOCK'::"PurchaseType"
            ORDER BY "createdAt" ASC, id ASC"#,
     )
-    .bind(tenant_id)
+    .bind(tenant_id.to_string())
     .fetch_all(&mut *conn)
     .await
     .map_err(db_err)?;
@@ -218,9 +218,9 @@ pub fn assert_custom_domain_feature(gate: &FeatureGate) -> Result<(), ApiError> 
 
 /// List domains (Node list: requireTenant, primary first).
 pub async fn list_domains(conn: &mut PgConnection, tenant_id: Uuid) -> Result<Value, ApiError> {
-    let exists: Option<(Uuid,)> =
+    let exists: Option<(String,)> =
         sqlx::query_as(r#"SELECT id FROM "Tenant" WHERE id = $1 LIMIT 1"#)
-            .bind(tenant_id)
+            .bind(tenant_id.to_string())
             .fetch_optional(&mut *conn)
             .await
             .map_err(db_err)?;
@@ -233,7 +233,7 @@ pub async fn list_domains(conn: &mut PgConnection, tenant_id: Uuid) -> Result<Va
            ORDER BY d."isPrimary" DESC, d."createdAt" ASC, d.id ASC"#
     );
     let rows: Vec<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(tenant_id)
+        .bind(tenant_id.to_string())
         .fetch_all(&mut *conn)
         .await
         .map_err(db_err)?;
@@ -253,8 +253,8 @@ pub async fn guard_domain(
            WHERE d.id = $1 AND d."tenantId" = $2 LIMIT 1"#
     );
     let row: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(domain_id)
-        .bind(tenant_id)
+        .bind(domain_id.to_string())
+        .bind(tenant_id.to_string())
         .fetch_optional(&mut *conn)
         .await
         .map_err(db_err)?;
@@ -286,8 +286,8 @@ pub async fn insert_domain(
            RETURNING {DOMAIN_JSON} AS j"#
     );
     let row: (Value,) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(Uuid::new_v4())
-        .bind(tenant_id)
+        .bind(Uuid::new_v4().to_string())
+        .bind(tenant_id.to_string())
         .bind(host)
         .bind(domain_type)
         .bind(role)
@@ -306,14 +306,17 @@ pub async fn siblings(
     conn: &mut PgConnection,
     tenant_id: Uuid,
 ) -> Result<Vec<(Uuid, String, String, bool)>, ApiError> {
-    sqlx::query_as(
+    let rows: Vec<(String, String, String, bool)> = sqlx::query_as(
         r#"SELECT id, type::text, status::text, "isPrimary" FROM "TenantDomain"
            WHERE "tenantId" = $1 ORDER BY "createdAt" ASC, id ASC"#,
     )
-    .bind(tenant_id)
+    .bind(tenant_id.to_string())
     .fetch_all(&mut *conn)
     .await
-    .map_err(db_err)
+    .map_err(db_err)?;
+    rows.into_iter()
+        .map(|(id, ty, status, primary)| Ok((uuid_from_text(&id)?, ty, status, primary)))
+        .collect()
 }
 
 /// Verify failed: stamp lastCheckedAt + isApex (markDomainChecked).
@@ -330,7 +333,7 @@ pub async fn mark_checked(
            WHERE d.id = $1 RETURNING {DOMAIN_JSON} AS j"#
     );
     let row: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(domain_id)
+        .bind(domain_id.to_string())
         .bind(wall_ms(now_ms))
         .bind(is_apex)
         .fetch_optional(&mut *conn)
@@ -355,8 +358,8 @@ pub async fn verify_domain(
                  "updatedAt" = $3::timestamp
                WHERE "tenantId" = $1 AND id <> $2"#,
         )
-        .bind(tenant_id)
-        .bind(domain_id)
+        .bind(tenant_id.to_string())
+        .bind(domain_id.to_string())
         .bind(wall_ms(now_ms))
         .execute(&mut *conn)
         .await
@@ -371,7 +374,7 @@ pub async fn verify_domain(
            WHERE d.id = $1 RETURNING {DOMAIN_JSON} AS j"#
     );
     let row: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(domain_id)
+        .bind(domain_id.to_string())
         .bind(wall_ms(now_ms))
         .bind(promote)
         .bind(is_apex)
@@ -394,8 +397,8 @@ pub async fn set_main(
              "updatedAt" = $3::timestamp
            WHERE "tenantId" = $1 AND id <> $2"#,
     )
-    .bind(tenant_id)
-    .bind(domain_id)
+    .bind(tenant_id.to_string())
+    .bind(domain_id.to_string())
     .bind(wall_ms(now_ms))
     .execute(&mut *conn)
     .await
@@ -407,7 +410,7 @@ pub async fn set_main(
            WHERE d.id = $1 RETURNING {DOMAIN_JSON} AS j"#
     );
     let row: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(domain_id)
+        .bind(domain_id.to_string())
         .bind(wall_ms(now_ms))
         .fetch_optional(&mut *conn)
         .await
@@ -433,7 +436,7 @@ pub async fn set_redirect(
            WHERE d.id = $1 RETURNING {DOMAIN_JSON} AS j"#
     );
     let row: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(domain_id)
+        .bind(domain_id.to_string())
         .bind(if enabled { "REDIRECT" } else { "STANDARD" })
         .bind(wall_ms(now_ms))
         .fetch_optional(&mut *conn)
@@ -465,8 +468,8 @@ pub async fn remove_domain(
                WHERE "tenantId" = $1 AND role = 'REDIRECT'::"TenantDomainRole"
                  AND id <> $2"#,
         )
-        .bind(tenant_id)
-        .bind(domain_id)
+        .bind(tenant_id.to_string())
+        .bind(domain_id.to_string())
         .fetch_one(&mut *conn)
         .await
         .map_err(db_err)?;
@@ -476,9 +479,9 @@ pub async fn remove_domain(
             ));
         }
     }
-    let deleted: Option<(Uuid,)> =
+    let deleted: Option<(String,)> =
         sqlx::query_as(r#"DELETE FROM "TenantDomain" WHERE id = $1 RETURNING id"#)
-            .bind(domain_id)
+            .bind(domain_id.to_string())
             .fetch_optional(&mut *conn)
             .await
             .map_err(db_err)?;
@@ -486,12 +489,12 @@ pub async fn remove_domain(
         return Err(domain_not_found());
     }
     if was_primary {
-        let sub: Option<(Uuid,)> = sqlx::query_as(
+        let sub: Option<(String,)> = sqlx::query_as(
             r#"SELECT id FROM "TenantDomain"
                WHERE "tenantId" = $1 AND type = 'SUBDOMAIN'::"TenantDomainType"
                ORDER BY "createdAt" ASC, id ASC LIMIT 1"#,
         )
-        .bind(tenant_id)
+        .bind(tenant_id.to_string())
         .fetch_optional(&mut *conn)
         .await
         .map_err(db_err)?;

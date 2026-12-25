@@ -87,7 +87,7 @@ pub async fn tenant_guard(
     id: Uuid,
 ) -> Result<Option<(String, String, String)>, ApiError> {
     sqlx::query_as(r#"SELECT slug, status::text, "ownerEmail" FROM "Tenant" WHERE id = $1 LIMIT 1"#)
-        .bind(id)
+        .bind(id.to_string())
         .fetch_optional(&mut *conn)
         .await
         .map_err(db_err)
@@ -126,7 +126,7 @@ pub async fn create_tenant(
     conn: &mut PgConnection,
     input: &CreateInput,
 ) -> Result<Value, ApiError> {
-    let existing: Option<(Uuid,)> =
+    let existing: Option<(String,)> =
         sqlx::query_as(r#"SELECT id FROM "Tenant" WHERE slug = $1 LIMIT 1"#)
             .bind(&input.slug)
             .fetch_optional(&mut *conn)
@@ -186,19 +186,19 @@ pub async fn create_tenant(
              "currentPeriodEnd", "graceEndsAt", "suspendedAt", "deletedAt",
              "createdAt", "updatedAt")
            VALUES ($1,$2,$3,$4::"TenantStatus",false,$5,$6,NULL,
-             $7::uuid,$8::timestamp,$9::timestamp,$10::timestamp,
+             $7::text,$8::timestamp,$9::timestamp,$10::timestamp,
              NULL,NULL,NULL,$11::timestamp,$11::timestamp)
            RETURNING {} AS j"#,
         tenant_json()
     );
     let tenant: (Value,) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(input.id)
+        .bind(input.id.to_string())
         .bind(&input.slug)
         .bind(&input.name)
         .bind(status)
         .bind(&input.owner_email)
         .bind(&input.owner_phone)
-        .bind(input.plan_version_id)
+        .bind(input.plan_version_id.map(|v| v.to_string()))
         .bind(wall_ms(trial_ends))
         .bind(plan_version.as_ref().map(|_| wall_ms(now)))
         .bind(plan_version.as_ref().map(|_| wall_ms(trial_ends)))
@@ -227,8 +227,8 @@ pub async fn create_tenant(
              'createdAt', to_char(d."createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
              'updatedAt', to_char(d."updatedAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) AS j"#;
     let domain: (Value,) = sqlx::query_as(domain_sql)
-        .bind(domain_id)
-        .bind(input.id)
+        .bind(domain_id.to_string())
+        .bind(input.id.to_string())
         .bind(&host)
         .bind(&input.primary_domain)
         .bind(wall_ms(now))
@@ -254,7 +254,7 @@ pub async fn create_tenant(
                  "canceledAt", "endedAt", "pendingPlanVersionId",
                  "pendingPlanEffectiveAt", "entitlementsSnapshot",
                  "freePeriodsRemaining", "createdAt", "updatedAt")
-               VALUES ($1,$2,$3::uuid,'TRIAL'::"SubscriptionStatus",
+               VALUES ($1,$2,$3::text,'TRIAL'::"SubscriptionStatus",
                  $4::timestamp,$4::timestamp,$5::timestamp,$5::timestamp,
                  false,NULL,NULL,NULL,NULL,$6::jsonb,$7,
                  $4::timestamp,$4::timestamp)
@@ -262,9 +262,9 @@ pub async fn create_tenant(
             obj_json("s.", SUBSCRIPTION_COLS)
         );
         let row: (Value,) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(Uuid::new_v4())
-            .bind(input.id)
-            .bind(input.plan_version_id)
+            .bind(Uuid::new_v4().to_string())
+            .bind(input.id.to_string())
+            .bind(input.plan_version_id.map(|v| v.to_string()))
             .bind(wall_ms(now))
             .bind(wall_ms(trial_ends))
             .bind(snapshot.to_string())
@@ -306,7 +306,7 @@ pub async fn update_status(
         r#"SELECT status::text, slug, "ownerEmail", name FROM "Tenant"
            WHERE id = $1 FOR UPDATE"#,
     )
-    .bind(id)
+    .bind(id.to_string())
     .fetch_optional(&mut *conn)
     .await
     .map_err(db_err)?;
@@ -326,17 +326,17 @@ pub async fn update_status(
         tenant_json()
     );
     let tenant: (Value,) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(id)
+        .bind(id.to_string())
         .bind(status)
         .bind(&now)
         .fetch_one(&mut *conn)
         .await
         .map_err(db_err)?;
-    let sub: Option<(Uuid, String)> = sqlx::query_as(
+    let sub: Option<(String, String)> = sqlx::query_as(
         r#"SELECT id, status::text FROM "Subscription"
            WHERE "tenantId" = $1 FOR UPDATE"#,
     )
-    .bind(id)
+    .bind(id.to_string())
     .fetch_optional(&mut *conn)
     .await
     .map_err(db_err)?;
@@ -403,7 +403,7 @@ pub async fn update_media_retention(
     );
     let row: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(days)
-        .bind(id)
+        .bind(id.to_string())
         .fetch_optional(&mut *conn)
         .await
         .map_err(db_err)?;
@@ -422,7 +422,7 @@ pub async fn extend_trial(
         r#"SELECT (extract(epoch from ("trialEndsAt" AT TIME ZONE 'UTC')) * 1000)::bigint
            FROM "Tenant" WHERE id = $1 FOR UPDATE"#,
     )
-    .bind(id)
+    .bind(id.to_string())
     .fetch_optional(&mut *conn)
     .await
     .map_err(db_err)?;
@@ -436,7 +436,7 @@ pub async fn extend_trial(
         tenant_json()
     );
     let tenant: (Value,) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(id)
+        .bind(id.to_string())
         .bind(wall_ms(trial_ends))
         .fetch_one(&mut *conn)
         .await
@@ -446,7 +446,7 @@ pub async fn extend_trial(
              "currentPeriodEnd" = $2::timestamp,
              "updatedAt" = (now() AT TIME ZONE 'UTC') WHERE "tenantId" = $1"#,
     )
-    .bind(id)
+    .bind(id.to_string())
     .bind(wall_ms(trial_ends))
     .execute(&mut *conn)
     .await
@@ -461,20 +461,20 @@ pub async fn cancel(
     at_period_end: bool,
     now_ms: i64,
 ) -> Result<Value, ApiError> {
-    let locked: Option<(Uuid,)> =
+    let locked: Option<(String,)> =
         sqlx::query_as(r#"SELECT id FROM "Tenant" WHERE id = $1 FOR UPDATE"#)
-            .bind(id)
+            .bind(id.to_string())
             .fetch_optional(&mut *conn)
             .await
             .map_err(db_err)?;
     if locked.is_none() {
         return Err(tenant_not_found());
     }
-    let sub: Option<(Uuid, String)> = sqlx::query_as(
+    let sub: Option<(String, String)> = sqlx::query_as(
         r#"SELECT id, status::text FROM "Subscription"
            WHERE "tenantId" = $1 FOR UPDATE"#,
     )
-    .bind(id)
+    .bind(id.to_string())
     .fetch_optional(&mut *conn)
     .await
     .map_err(db_err)?;
@@ -508,7 +508,7 @@ pub async fn cancel(
             r#"UPDATE "Tenant" SET status = 'CANCELLED'::"TenantStatus",
                  "updatedAt" = (now() AT TIME ZONE 'UTC') WHERE id = $1"#,
         )
-        .bind(id)
+        .bind(id.to_string())
         .execute(&mut *conn)
         .await
         .map_err(db_err)?;
