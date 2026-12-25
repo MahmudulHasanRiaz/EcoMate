@@ -33,6 +33,12 @@ impl ApiError {
     pub fn not_implemented(m: impl Into<String>) -> Self {
         Self(HttpError::new(501, m))
     }
+    pub fn bad_gateway(m: impl Into<String>) -> Self {
+        Self(HttpError::new(502, m))
+    }
+    pub fn service_unavailable(m: impl Into<String>) -> Self {
+        Self(HttpError::new(503, m))
+    }
 }
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {

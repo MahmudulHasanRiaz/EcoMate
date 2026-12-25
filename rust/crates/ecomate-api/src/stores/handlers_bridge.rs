@@ -376,7 +376,7 @@ pub async fn tracking_events(
 #[cfg(test)]
 mod tests {
     use super::super::handlers_bridge_companion::normalize_companion;
-    use super::super::handlers_bridge_config::canonical_bd;
+    use super::super::handlers_bridge_config::{canonical_bd, platform_enabled};
     use super::*;
 
     #[test]
@@ -394,6 +394,14 @@ mod tests {
         assert_eq!(c["orderRestriction"]["mode"], "site_only");
         assert_eq!(c["cod"]["mode"], "native");
         assert_eq!(c["cod"]["popupEnabled"], false);
+    }
+
+    #[test]
+    fn bridge_platform_needs_entitlement_and_config() {
+        assert!(platform_enabled(true, true));
+        assert!(!platform_enabled(false, true));
+        assert!(!platform_enabled(true, false));
+        assert!(!platform_enabled(false, false));
     }
 
     #[test]

@@ -100,10 +100,60 @@ pub async fn get_all(
             admin_price_tags: can_use(&h, "admin_price_tags"),
         },
     );
-    if !can_use(&h, "integration_clarity") {
-        map.retain(|k, _| !k.starts_with("tracking_clarity"));
-    }
+    strip_unentitled_tracking(&mut map, &h);
     Ok(Json(json!(map)))
+}
+
+/// Catalogue micro gating a generic settings key, if any.
+pub(super) fn gated_feature_for_key(key: &str) -> Option<&'static str> {
+    if key.starts_with("smtp_") {
+        Some("smtp_server")
+    } else if key.starts_with("storage_") {
+        Some("s3_storage")
+    } else if key.starts_with("tracking_meta") || key.starts_with("meta_pixel") {
+        Some("integration_meta")
+    } else if key.starts_with("tracking_tiktok") || key.starts_with("tiktok_pixel") {
+        Some("integration_tiktok")
+    } else if key.starts_with("tracking_ga4") {
+        Some("integration_ga4")
+    } else if key.starts_with("tracking_clarity") {
+        Some("integration_clarity")
+    } else if key.starts_with("tracking_google_ads") || key.starts_with("google_ads") {
+        Some("integration_google_ads")
+    } else if matches!(
+        key,
+        "tracking_send_pos_orders"
+            | "tracking_send_manual_orders"
+            | "tracking_send_incomplete_conversion_orders"
+    ) {
+        // Offline-order conversion sending (offline_conversion).
+        Some("offline_conversion")
+    } else if key == "price_label" {
+        Some("admin_price_tags")
+    } else {
+        None
+    }
+}
+
+/// Hide tracking/integration keys whose micro is not held from
+/// the generic settings dump (clarity precedent, now every
+/// platform + offline_conversion), so inaccessible options
+/// never render.
+pub(super) fn strip_unentitled_tracking(
+    map: &mut BTreeMap<String, String>,
+    held: &HashSet<String>,
+) {
+    map.retain(|k, _| match gated_feature_for_key(k) {
+        Some(
+            f @ ("integration_meta"
+            | "integration_tiktok"
+            | "integration_ga4"
+            | "integration_clarity"
+            | "integration_google_ads"
+            | "offline_conversion"),
+        ) => can_use(held, f),
+        _ => true,
+    });
 }
 
 pub async fn set_key(
@@ -141,40 +191,6 @@ pub async fn set_key(
             "Only superadmins may change the canonical domain",
         ));
     }
-    let gated = if key.starts_with("smtp_") {
-        Some("smtp_server")
-    } else if key.starts_with("storage_") {
-        Some("s3_storage")
-    } else if key.starts_with("tracking_meta") || key.starts_with("meta_pixel") {
-        Some("integration_meta")
-    } else if key.starts_with("tracking_tiktok") || key.starts_with("tiktok_pixel") {
-        Some("integration_tiktok")
-    } else if key.starts_with("tracking_ga4") {
-        Some("integration_ga4")
-    } else if key.starts_with("tracking_clarity") {
-        Some("integration_clarity")
-    } else if key.starts_with("tracking_google_ads") || key.starts_with("google_ads") {
-        Some("integration_google_ads")
-    } else if matches!(
-        key.as_str(),
-        "tracking_send_pos_orders"
-            | "tracking_send_manual_orders"
-            | "tracking_send_incomplete_conversion_orders"
-    ) {
-        // Offline-order conversion sending (offline_conversion).
-        Some("offline_conversion")
-    } else if key == "price_label" {
-        Some("admin_price_tags")
-    } else {
-        None
-    };
-    if let Some(f) = gated
-        && !can_use(&held(&ctx), f)
-    {
-        return Err(ApiError::forbidden(format!(
-            "Feature \"{f}\" is not included in your plan"
-        )));
-    }
     let mut value = body
         .get("value")
         .and_then(Value::as_str)
@@ -182,6 +198,19 @@ pub async fn set_key(
         .to_string();
     if value == "null" || value == "undefined" {
         value = String::new();
+    }
+    // Turning an offline-conversion switch OFF stays allowed
+    // without the micro (downgrade path, source-policy parity);
+    // turning it on requires offline_conversion.
+    let disabling_offline =
+        gated_feature_for_key(&key) == Some("offline_conversion") && value != "true";
+    if let Some(f) = gated_feature_for_key(&key)
+        && !disabling_offline
+        && !can_use(&held(&ctx), f)
+    {
+        return Err(ApiError::forbidden(format!(
+            "Feature \"{f}\" is not included in your plan"
+        )));
     }
     // Empty/mask secret submission keeps stored (never wipe credential).
     if should_persist_setting(&key, &value) {
@@ -877,4 +906,63 @@ pub async fn update_block(
         })
         .await?;
     Ok(Json(out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{gated_feature_for_key, strip_unentitled_tracking};
+    use std::collections::{BTreeMap, HashSet};
+
+    #[test]
+    fn tracking_keys_stripped_when_unentitled() {
+        let mut map: BTreeMap<String, String> = [
+            ("tracking_meta_pixel_id", "1"),
+            ("tracking_tiktok_pixel_code", "2"),
+            ("tracking_ga4_measurement_id", "G-1"),
+            ("tracking_clarity_project_id", "3"),
+            ("tracking_google_ads_conversion_id", "4"),
+            ("tracking_send_pos_orders", "true"),
+            ("tracking_consent_required", "true"),
+            ("currency", "BDT"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        strip_unentitled_tracking(&mut map, &HashSet::new());
+        assert_eq!(
+            map.keys().map(String::as_str).collect::<Vec<_>>(),
+            vec!["currency", "tracking_consent_required"]
+        );
+        let held: HashSet<String> = [
+            "integration_meta".to_string(),
+            "offline_conversion".to_string(),
+        ]
+        .into_iter()
+        .collect();
+        let mut map: BTreeMap<String, String> = [
+            ("tracking_meta_pixel_id", "1"),
+            ("tracking_send_manual_orders", "true"),
+            ("tracking_ga4_measurement_id", "G-1"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        strip_unentitled_tracking(&mut map, &held);
+        assert!(map.contains_key("tracking_meta_pixel_id"));
+        assert!(map.contains_key("tracking_send_manual_orders"));
+        assert!(!map.contains_key("tracking_ga4_measurement_id"));
+    }
+
+    #[test]
+    fn gated_feature_mapping() {
+        assert_eq!(
+            gated_feature_for_key("tracking_send_incomplete_conversion_orders"),
+            Some("offline_conversion")
+        );
+        assert_eq!(
+            gated_feature_for_key("tracking_meta_enabled"),
+            Some("integration_meta")
+        );
+        assert_eq!(gated_feature_for_key("currency"), None);
+    }
 }

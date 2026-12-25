@@ -5,8 +5,11 @@
 //! SMS-availability + platform-OAuth seams are absent in
 //! SettingsState: Node fail-closed shapes (smsAvailable=false,
 //! env-only social providers) — never a guessed provider.
-//! PWA icon PNG rendering needs the sharp/image seam (absent):
-//! kind validation exact, then honest 501 naming the seam.
+//! PWA icon PNGs render in-process (image crate): tenant
+//! favicon/logo decoded, contain-resized and composited on the
+//! brand background; no/unfetchable/undecodable logo (incl.
+//! SVG/ICO, which the image build cannot decode) falls back to
+//! a generated brand-colour + initials icon — never 501.
 use super::dto::*;
 use super::handlers::{SettingsState, held, ro, tenant};
 use super::repo;
@@ -14,7 +17,7 @@ use crate::guard::can_use;
 use crate::tenant_middleware::TenantContext;
 use axum::Json;
 use axum::extract::{Extension, Path, State};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use ecomate_core::error::HttpError;
 use ecomate_db::with_tenant;
@@ -475,19 +478,572 @@ pub async fn pos_pwa_manifest(
 ) -> Result<Response, ApiError> {
     manifest(s, ctx, "pos").await
 }
-/// Icon kinds exact; PNG render (sharp) + storage-original read
-/// seams absent in SettingsState -> honest conditional 501.
-pub async fn pwa_icon(Path(kind): Path<String>) -> Result<Response, ApiError> {
-    if !["192", "512", "maskable-512", "apple-180"].contains(&kind.as_str()) {
-        return Ok((
+/// Icon kinds exact (Node): 192 / 512 / maskable-512 / apple-180.
+fn icon_spec(kind: &str) -> Option<(u32, bool)> {
+    match kind {
+        "192" => Some((192, false)),
+        "512" => Some((512, false)),
+        "maskable-512" => Some((512, true)),
+        "apple-180" => Some((180, false)),
+        _ => None,
+    }
+}
+fn parse_hex(v: &str, fallback: [u8; 3]) -> [u8; 3] {
+    let hex = v.trim().strip_prefix('#').unwrap_or("");
+    let pair = |s: &str| u8::from_str_radix(s, 16).ok();
+    match hex.len() {
+        6 => match (pair(&hex[0..2]), pair(&hex[2..4]), pair(&hex[4..6])) {
+            (Some(r), Some(g), Some(b)) => [r, g, b],
+            _ => fallback,
+        },
+        3 => {
+            let c: Vec<Option<u8>> = hex
+                .chars()
+                .map(|ch| ch.to_digit(16).map(|d| (d * 17) as u8))
+                .collect();
+            match c.as_slice() {
+                [Some(r), Some(g), Some(b)] => [*r, *g, *b],
+                _ => fallback,
+            }
+        }
+        _ => fallback,
+    }
+}
+/// SSRF guard for tenant-configured logo URLs: https only,
+/// public DNS hostname only (no IP literals, localhost,
+/// single-label/internal suffixes, userinfo, non-443 port).
+/// Relative paths resolve against the tenant's own host hint.
+/// Residual: DNS rebinding to a private address is not pinned.
+fn public_host_ok(host: &str) -> bool {
+    let host = host.trim().trim_end_matches('.').to_lowercase();
+    if host.is_empty()
+        || !host.contains('.')
+        || host.parse::<std::net::IpAddr>().is_ok()
+        || !host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.'))
+        || host.starts_with(['-', '.'])
+        || host.contains("..")
+    {
+        return false;
+    }
+    !matches!(
+        host.rsplit('.').next().unwrap_or(""),
+        "local" | "internal" | "lan" | "home" | "corp" | "intranet"
+    ) && host != "localhost"
+}
+fn public_https_url(raw: &str, host_hint: Option<&str>) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty()
+        || raw
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+    {
+        return None;
+    }
+    if let Some(path) = raw.strip_prefix('/') {
+        if path.starts_with('/') {
+            return None; // protocol-relative: host not tenant-chosen here
+        }
+        let hint = host_hint?.trim();
+        let hint = hint
+            .strip_prefix("https://")
+            .or_else(|| hint.strip_prefix("http://"))
+            .unwrap_or(hint);
+        let hint = hint.split(['/', '?', '#']).next().unwrap_or("");
+        let (host, port) = match hint.rsplit_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (hint, None),
+        };
+        if hint.contains('@') || !public_host_ok(host) || port.is_some_and(|p| p != "443") {
+            return None;
+        }
+        return Some(format!("https://{host}{raw}"));
+    }
+    let rest = raw.strip_prefix("https://")?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') || authority.starts_with('[') {
+        return None;
+    }
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (authority, None),
+    };
+    if !public_host_ok(host) || port.is_some_and(|p| p != "443") {
+        return None;
+    }
+    Some(raw.to_string())
+}
+const ICON_MAX_BYTES: usize = 2 * 1024 * 1024;
+/// Fetch one logo candidate: data: URI or guarded https with
+/// manual redirects (each hop re-guarded), 3s timeout, 2MiB cap.
+/// Err is a log-safe category, never the (possibly signed) URL.
+async fn fetch_logo(raw: &str, host_hint: Option<&str>) -> Result<Vec<u8>, &'static str> {
+    use base64::Engine;
+    let raw = raw.trim();
+    if let Some(rest) = raw.strip_prefix("data:") {
+        let (meta, payload) = rest.split_once(',').ok_or("data-uri-malformed")?;
+        if !meta.to_lowercase().ends_with(";base64") || payload.len() > ICON_MAX_BYTES * 4 / 3 + 8 {
+            return Err("data-uri-unsupported");
+        }
+        return base64::engine::general_purpose::STANDARD
+            .decode(payload)
+            .or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(payload))
+            .map_err(|_| "data-uri-bad-base64");
+    }
+    let mut url = public_https_url(raw, host_hint).ok_or("url-rejected")?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(3))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "client-build")?;
+    for _ in 0..=3 {
+        let mut resp = client
+            .get(&url)
+            .header(header::ACCEPT, "image/*")
+            .send()
+            .await
+            .map_err(|_| "fetch-failed")?;
+        if resp.status().is_redirection() {
+            let loc = resp
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .ok_or("redirect-no-location")?
+                .to_string();
+            // Absolute https or root-relative on the same host only.
+            url = if loc.starts_with('/') && !loc.starts_with("//") {
+                let authority = url
+                    .strip_prefix("https://")
+                    .and_then(|r| r.split('/').next())
+                    .unwrap_or("");
+                public_https_url(&loc, Some(authority)).ok_or("redirect-rejected")?
+            } else {
+                public_https_url(&loc, None).ok_or("redirect-rejected")?
+            };
+            continue;
+        }
+        if !resp.status().is_success() {
+            return Err("fetch-status");
+        }
+        if resp
+            .content_length()
+            .is_some_and(|n| n > ICON_MAX_BYTES as u64)
+        {
+            return Err("too-large");
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = resp.chunk().await.map_err(|_| "fetch-body")? {
+            if bytes.len() + chunk.len() > ICON_MAX_BYTES {
+                return Err("too-large");
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        if bytes.is_empty() {
+            return Err("empty");
+        }
+        return Ok(bytes);
+    }
+    Err("too-many-redirects")
+}
+fn encode_png(canvas: &image::RgbaImage) -> Result<Vec<u8>, String> {
+    let mut buf = std::io::Cursor::new(Vec::new());
+    canvas
+        .write_to(&mut buf, image::ImageFormat::Png)
+        .map_err(|e| format!("png encode: {e}"))?;
+    Ok(buf.into_inner())
+}
+/// Decode + contain-resize + alpha-composite on brand bg.
+/// Maskable keeps content inside the safe zone (70% box);
+/// other kinds use an 88% box. Err = try next candidate.
+fn render_logo_icon(
+    logo: &[u8],
+    size: u32,
+    maskable: bool,
+    bg: [u8; 3],
+) -> Result<Vec<u8>, String> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(logo));
+    reader = reader
+        .with_guessed_format()
+        .map_err(|e| format!("logo format: {e}"))?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    let img = reader.decode().map_err(|e| format!("logo decode: {e}"))?;
+    if img.width() == 0 || img.height() == 0 {
+        return Err("logo empty".into());
+    }
+    let box_px = (f64::from(size) * if maskable { 0.70 } else { 0.88 }).round() as u32;
+    let scale = f64::from(box_px) / f64::from(img.width().max(img.height()));
+    let w = ((f64::from(img.width()) * scale).round() as u32).clamp(1, size);
+    let h = ((f64::from(img.height()) * scale).round() as u32).clamp(1, size);
+    let resized = img
+        .resize_exact(w, h, image::imageops::FilterType::Lanczos3)
+        .to_rgba8();
+    let mut canvas =
+        image::RgbaImage::from_pixel(size, size, image::Rgba([bg[0], bg[1], bg[2], 255]));
+    image::imageops::overlay(
+        &mut canvas,
+        &resized,
+        i64::from((size - w) / 2),
+        i64::from((size - h) / 2),
+    );
+    encode_png(&canvas)
+}
+/// 5x7 bitmap glyphs (A-Z, 0-9), rows top-to-bottom.
+fn glyph(c: char) -> Option<&'static str> {
+    Some(match c {
+        'A' => concat!(
+            "01110", "10001", "10001", "11111", "10001", "10001", "10001"
+        ),
+        'B' => concat!(
+            "11110", "10001", "10001", "11110", "10001", "10001", "11110"
+        ),
+        'C' => concat!(
+            "01110", "10001", "10000", "10000", "10000", "10001", "01110"
+        ),
+        'D' => concat!(
+            "11100", "10010", "10001", "10001", "10001", "10010", "11100"
+        ),
+        'E' => concat!(
+            "11111", "10000", "10000", "11110", "10000", "10000", "11111"
+        ),
+        'F' => concat!(
+            "11111", "10000", "10000", "11110", "10000", "10000", "10000"
+        ),
+        'G' => concat!(
+            "01110", "10001", "10000", "10111", "10001", "10001", "01111"
+        ),
+        'H' => concat!(
+            "10001", "10001", "10001", "11111", "10001", "10001", "10001"
+        ),
+        'I' => concat!(
+            "01110", "00100", "00100", "00100", "00100", "00100", "01110"
+        ),
+        'J' => concat!(
+            "00111", "00010", "00010", "00010", "00010", "10010", "01100"
+        ),
+        'K' => concat!(
+            "10001", "10010", "10100", "11000", "10100", "10010", "10001"
+        ),
+        'L' => concat!(
+            "10000", "10000", "10000", "10000", "10000", "10000", "11111"
+        ),
+        'M' => concat!(
+            "10001", "11011", "10101", "10101", "10001", "10001", "10001"
+        ),
+        'N' => concat!(
+            "10001", "10001", "11001", "10101", "10011", "10001", "10001"
+        ),
+        'O' => concat!(
+            "01110", "10001", "10001", "10001", "10001", "10001", "01110"
+        ),
+        'P' => concat!(
+            "11110", "10001", "10001", "11110", "10000", "10000", "10000"
+        ),
+        'Q' => concat!(
+            "01110", "10001", "10001", "10001", "10101", "10010", "01101"
+        ),
+        'R' => concat!(
+            "11110", "10001", "10001", "11110", "10100", "10010", "10001"
+        ),
+        'S' => concat!(
+            "01111", "10000", "10000", "01110", "00001", "00001", "11110"
+        ),
+        'T' => concat!(
+            "11111", "00100", "00100", "00100", "00100", "00100", "00100"
+        ),
+        'U' => concat!(
+            "10001", "10001", "10001", "10001", "10001", "10001", "01110"
+        ),
+        'V' => concat!(
+            "10001", "10001", "10001", "10001", "10001", "01010", "00100"
+        ),
+        'W' => concat!(
+            "10001", "10001", "10001", "10101", "10101", "10101", "01010"
+        ),
+        'X' => concat!(
+            "10001", "01010", "00100", "00100", "00100", "01010", "10001"
+        ),
+        'Y' => concat!(
+            "10001", "01010", "00100", "00100", "00100", "00100", "00100"
+        ),
+        'Z' => concat!(
+            "11111", "00001", "00010", "00100", "01000", "10000", "11111"
+        ),
+        '0' => concat!(
+            "01110", "10001", "10011", "10101", "11001", "10001", "01110"
+        ),
+        '1' => concat!(
+            "00100", "01100", "00100", "00100", "00100", "00100", "01110"
+        ),
+        '2' => concat!(
+            "01110", "10001", "00001", "00110", "01000", "10000", "11111"
+        ),
+        '3' => concat!(
+            "11111", "00010", "00100", "00010", "00001", "10001", "01110"
+        ),
+        '4' => concat!(
+            "00010", "00110", "01010", "10010", "11111", "00010", "00010"
+        ),
+        '5' => concat!(
+            "11111", "10000", "11110", "00001", "00001", "10001", "01110"
+        ),
+        '6' => concat!(
+            "00110", "01000", "10000", "11110", "10001", "10001", "01110"
+        ),
+        '7' => concat!(
+            "11111", "00001", "00010", "00100", "01000", "01000", "01000"
+        ),
+        '8' => concat!(
+            "01110", "10001", "10001", "01110", "10001", "10001", "01110"
+        ),
+        '9' => concat!(
+            "01110", "10001", "10001", "01111", "00001", "00010", "01100"
+        ),
+        _ => return None,
+    })
+}
+fn contrast_fg(bg: [u8; 3]) -> [u8; 3] {
+    let lum = 0.2126 * f64::from(bg[0]) + 0.7152 * f64::from(bg[1]) + 0.0722 * f64::from(bg[2]);
+    if lum > 150.0 {
+        [17, 17, 17]
+    } else {
+        [255, 255, 255]
+    }
+}
+/// Generated fallback: primary-colour field, up-to-2 initials
+/// in contrast colour (geometric diamond when initials have no
+/// glyph, e.g. Bangla), accent bar under the mark.
+fn render_fallback_icon(
+    name: &str,
+    size: u32,
+    maskable: bool,
+    primary: [u8; 3],
+) -> Result<Vec<u8>, String> {
+    let fg = contrast_fg(primary);
+    let px = image::Rgba([fg[0], fg[1], fg[2], 255]);
+    let mut canvas = image::RgbaImage::from_pixel(
+        size,
+        size,
+        image::Rgba([primary[0], primary[1], primary[2], 255]),
+    );
+    let letters: Vec<char> = initials(name).chars().take(2).collect();
+    let glyphs: Vec<&str> = letters.iter().filter_map(|c| glyph(*c)).collect();
+    let content = f64::from(size) * if maskable { 0.58 } else { 0.72 };
+    if glyphs.len() == letters.len() && !glyphs.is_empty() {
+        // Unit grid: 5 wide/glyph + 1 gap, 7 tall.
+        let units_w = (glyphs.len() * 6 - 1) as f64;
+        let unit = (content / units_w).min(content / 7.0).floor().max(1.0) as u32;
+        let (gw, gh) = (unit * units_w as u32, unit * 7);
+        let (ox, oy) = ((size - gw) / 2, (size - gh) / 2);
+        for (gi, g) in glyphs.iter().enumerate() {
+            for (i, bit) in g.bytes().enumerate() {
+                if bit != b'1' {
+                    continue;
+                }
+                let (cx, cy) = ((i % 5) as u32, (i / 5) as u32);
+                for dy in 0..unit {
+                    for dx in 0..unit {
+                        canvas.put_pixel(
+                            ox + (gi as u32 * 6 + cx) * unit + dx,
+                            oy + cy * unit + dy,
+                            px,
+                        );
+                    }
+                }
+            }
+        }
+        // Accent bar under initials.
+        let bar_y = oy + gh + unit;
+        if bar_y + unit / 2 < size {
+            for y in bar_y..bar_y + (unit / 2).max(2) {
+                for x in ox..ox + gw {
+                    canvas.put_pixel(x, y, px);
+                }
+            }
+        }
+    } else {
+        // Diamond mark for non-Latin initials.
+        let half = (content / 2.0) as i64;
+        let c = i64::from(size / 2);
+        for y in 0..size {
+            for x in 0..size {
+                let d = (i64::from(x) - c).abs() + (i64::from(y) - c).abs();
+                if d <= half && d >= half * 2 / 3 {
+                    canvas.put_pixel(x, y, px);
+                }
+            }
+        }
+        let dot = (half / 4).max(2);
+        for y in (c - dot)..=(c + dot) {
+            for x in (c - dot)..=(c + dot) {
+                if (x - c).abs() + (y - c).abs() <= dot {
+                    canvas.put_pixel(x as u32, y as u32, px);
+                }
+            }
+        }
+    }
+    encode_png(&canvas)
+}
+/// Real PNG icon; branding/logo failure degrades to the
+/// generated fallback (short cache), never 501/500.
+pub async fn pwa_icon(
+    State(s): State<SettingsState>,
+    ctx: Option<Extension<TenantContext>>,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(kind): Path<String>,
+) -> Response {
+    let Some((size, maskable)) = icon_spec(&kind) else {
+        return (
             StatusCode::NOT_FOUND,
             Json(json!({"message": "Icon not found"})),
         )
-            .into_response());
+            .into_response();
+    };
+    let branding = match tenant(&ctx) {
+        Ok(t) => match pwa_branding(&s, t).await {
+            Ok(b) => b,
+            Err(_) => {
+                tracing::warn!("pwa_icon.branding_failed: serving generated fallback icon");
+                PwaBranding {
+                    store_name: String::new(),
+                    admin_title: String::new(),
+                    admin_favicon: String::new(),
+                    storefront_favicon: String::new(),
+                    store_logo: String::new(),
+                    primary: "#1446CB".into(),
+                    background: "#FFFFFF".into(),
+                }
+            }
+        },
+        Err(_) => PwaBranding {
+            store_name: String::new(),
+            admin_title: String::new(),
+            admin_favicon: String::new(),
+            storefront_favicon: String::new(),
+            store_logo: String::new(),
+            primary: "#1446CB".into(),
+            background: "#FFFFFF".into(),
+        },
+    };
+    let host_hint = ctx.as_ref().and_then(|Extension(c)| {
+        c.canonical_host
+            .clone()
+            .or_else(|| c.base_domain.as_ref().map(|d| format!("{}.{}", c.slug, d)))
+    });
+    let mut candidates: Vec<&str> = if uri.path().contains("storefront") {
+        vec![
+            &branding.storefront_favicon,
+            &branding.store_logo,
+            &branding.admin_favicon,
+        ]
+    } else {
+        vec![
+            &branding.admin_favicon,
+            &branding.store_logo,
+            &branding.storefront_favicon,
+        ]
+    };
+    candidates.retain(|c| !c.trim().is_empty());
+    candidates.dedup();
+    let bg = parse_hex(&color(&branding.background, "#FFFFFF"), [255, 255, 255]);
+    let mut rendered: Option<Vec<u8>> = None;
+    for (i, cand) in candidates.iter().enumerate() {
+        let bytes = match fetch_logo(cand, host_hint.as_deref()).await {
+            Ok(b) => b,
+            Err(reason) => {
+                tracing::warn!(candidate = i, reason, "pwa_icon.logo_fetch_failed");
+                continue;
+            }
+        };
+        let job = tokio::task::spawn_blocking(move || render_logo_icon(&bytes, size, maskable, bg));
+        match job.await {
+            Ok(Ok(png)) => {
+                rendered = Some(png);
+                break;
+            }
+            Ok(Err(e)) => {
+                tracing::warn!(candidate = i, error = %e, "pwa_icon.logo_render_failed")
+            }
+            Err(_) => tracing::warn!(candidate = i, "pwa_icon.render_task_failed"),
+        }
     }
-    Err(ApiError::not_impl(
-        "PWA icon rendering needs the image-render (sharp) + storage-original seams",
-    ))
+    let from_logo = rendered.is_some();
+    let png = match rendered {
+        Some(p) => p,
+        None => {
+            let name = {
+                let store = clean_name(&branding.store_name);
+                if !store.is_empty() {
+                    store
+                } else {
+                    let title = clean_name(&branding.admin_title);
+                    if title.is_empty() {
+                        "EcoMate".into()
+                    } else {
+                        title
+                    }
+                }
+            };
+            let primary = parse_hex(&color(&branding.primary, "#1446CB"), [0x14, 0x46, 0xCB]);
+            let job = tokio::task::spawn_blocking(move || {
+                render_fallback_icon(&name, size, maskable, primary)
+            });
+            match job.await {
+                Ok(Ok(p)) => p,
+                // Solid-colour last resort: still a valid icon.
+                _ => {
+                    let canvas = image::RgbaImage::from_pixel(
+                        size,
+                        size,
+                        image::Rgba([primary[0], primary[1], primary[2], 255]),
+                    );
+                    encode_png(&canvas).unwrap_or_default()
+                }
+            }
+        }
+    };
+    let etag = format!(
+        "\"pwa-{}-{}\"",
+        &hex::encode(Sha256::digest(&png))[..16],
+        kind
+    );
+    // Manifest URLs are versioned (?v=): logo icons cache a day;
+    // generated fallback caches briefly so a fixed logo appears.
+    let cache = if from_logo {
+        "public, max-age=86400"
+    } else {
+        "public, max-age=300"
+    };
+    if headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim() == etag || v.trim() == "*")
+    {
+        return (
+            StatusCode::NOT_MODIFIED,
+            [
+                (header::ETAG, etag),
+                (header::CACHE_CONTROL, cache.to_string()),
+            ],
+        )
+            .into_response();
+    }
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "image/png".to_string()),
+            (header::CACHE_CONTROL, cache.to_string()),
+            (header::ETAG, etag),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+        ],
+        png,
+    )
+        .into_response()
 }
 
 // ---- storage presence (secret value never selected) ----
@@ -668,5 +1224,106 @@ mod tests {
         // env-independent branches via direct shape checks
         assert_eq!(color("#1446CB", "#fff"), "#1446CB");
         assert_eq!(color("red", "#FFFFFF"), "#FFFFFF");
+    }
+    #[test]
+    fn icon_kinds_exact() {
+        assert_eq!(icon_spec("192"), Some((192, false)));
+        assert_eq!(icon_spec("512"), Some((512, false)));
+        assert_eq!(icon_spec("maskable-512"), Some((512, true)));
+        assert_eq!(icon_spec("apple-180"), Some((180, false)));
+        assert_eq!(icon_spec("256"), None);
+        assert_eq!(icon_spec(""), None);
+    }
+    #[test]
+    fn hex_and_contrast() {
+        assert_eq!(parse_hex("#1446CB", [0, 0, 0]), [0x14, 0x46, 0xCB]);
+        assert_eq!(parse_hex("#abc", [0, 0, 0]), [0xaa, 0xbb, 0xcc]);
+        assert_eq!(parse_hex("red", [1, 2, 3]), [1, 2, 3]);
+        assert_eq!(contrast_fg([0x14, 0x46, 0xCB]), [255, 255, 255]);
+        assert_eq!(contrast_fg([255, 255, 255]), [17, 17, 17]);
+    }
+    #[test]
+    fn logo_url_ssrf_guard() {
+        assert_eq!(
+            public_https_url("https://cdn.example.com/logo.png", None).as_deref(),
+            Some("https://cdn.example.com/logo.png")
+        );
+        for bad in [
+            "http://cdn.example.com/logo.png",
+            "https://localhost/logo.png",
+            "https://127.0.0.1/logo.png",
+            "https://10.0.0.5/logo.png",
+            "https://[::1]/logo.png",
+            "https://metadata/logo.png",
+            "https://svc.internal/logo.png",
+            "https://user@cdn.example.com/logo.png",
+            "https://cdn.example.com:8443/logo.png",
+            "//cdn.example.com/logo.png",
+            "javascript:alert(1)",
+        ] {
+            assert_eq!(
+                public_https_url(bad, Some("shop.example.com")),
+                None,
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            public_https_url(
+                "/api/files?key=tenants%2Fx%2Flogo.png",
+                Some("shop.example.com")
+            )
+            .as_deref(),
+            Some("https://shop.example.com/api/files?key=tenants%2Fx%2Flogo.png")
+        );
+        assert_eq!(public_https_url("/logo.png", None), None);
+        assert_eq!(public_https_url("/logo.png", Some("localhost")), None);
+    }
+    fn decode(png: &[u8]) -> image::RgbaImage {
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        image::load_from_memory(png).unwrap().to_rgba8()
+    }
+    #[test]
+    fn fallback_icon_real_png_with_initials() {
+        for (size, maskable) in [(192, false), (512, false), (512, true), (180, false)] {
+            let png =
+                render_fallback_icon("Zammam Store", size, maskable, [0x14, 0x46, 0xCB]).unwrap();
+            let img = decode(&png);
+            assert_eq!((img.width(), img.height()), (size, size));
+            assert_eq!(img.get_pixel(0, 0).0, [0x14, 0x46, 0xCB, 255]);
+            let fg = img.pixels().filter(|p| p.0 == [255, 255, 255, 255]).count();
+            assert!(fg > (size as usize) * 4, "initials drawn at {size}: {fg}");
+        }
+        // Non-Latin initials -> diamond mark, still not solid.
+        let img = decode(&render_fallback_icon("ঢাকা স্টোর", 192, false, [0x14, 0x46, 0xCB]).unwrap());
+        assert!(img.pixels().any(|p| p.0 == [255, 255, 255, 255]));
+        // Empty name caller passes EcoMate; glyph table sanity.
+        assert!(glyph('E').is_some() && glyph('9').is_some() && glyph('ঢ').is_none());
+    }
+    #[test]
+    fn logo_composite_contain_and_maskable_padding() {
+        // 200x100 opaque red source.
+        let src = image::RgbaImage::from_pixel(200, 100, image::Rgba([255, 0, 0, 255]));
+        let mut buf = std::io::Cursor::new(Vec::new());
+        src.write_to(&mut buf, image::ImageFormat::Png).unwrap();
+        let logo = buf.into_inner();
+        let img = decode(&render_logo_icon(&logo, 192, false, [255, 255, 255]).unwrap());
+        assert_eq!((img.width(), img.height()), (192, 192));
+        assert_eq!(img.get_pixel(0, 0).0, [255, 255, 255, 255]); // bg corner
+        assert_eq!(img.get_pixel(96, 96).0, [255, 0, 0, 255]); // centre logo
+        // Square logo: maskable keeps 15% bg ring, any-icon 6%.
+        let sq = image::RgbaImage::from_pixel(64, 64, image::Rgba([255, 0, 0, 255]));
+        let mut buf = std::io::Cursor::new(Vec::new());
+        sq.write_to(&mut buf, image::ImageFormat::Png).unwrap();
+        let logo = buf.into_inner();
+        let m = decode(&render_logo_icon(&logo, 512, true, [255, 255, 255]).unwrap());
+        assert_eq!(m.get_pixel(25, 256).0, [255, 255, 255, 255]);
+        assert_eq!(m.get_pixel(256, 256).0, [255, 0, 0, 255]);
+        let a = decode(&render_logo_icon(&logo, 512, false, [255, 255, 255]).unwrap());
+        assert_eq!(a.get_pixel(60, 256).0, [255, 0, 0, 255]);
+    }
+    #[test]
+    fn undecodable_logo_errors_for_fallback() {
+        assert!(render_logo_icon(b"<svg xmlns='x'/>", 192, false, [255, 255, 255]).is_err());
+        assert!(render_logo_icon(b"not an image", 192, false, [255, 255, 255]).is_err());
     }
 }

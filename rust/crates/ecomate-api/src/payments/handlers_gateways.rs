@@ -29,7 +29,9 @@ pub(crate) fn held_features(ctx: &Option<Extension<TenantContext>>) -> HashSet<S
 /// Catalogue micro for a gateway row: known provider codes map to
 /// `gateway_<code>`, seeded `cash`/`cod` to `gateway_cod`, and
 /// bank/manual-type gateways to `gateway_manual`. Unknown custom
-/// codes have no catalogue key (None = not micro-gated).
+/// codes have no catalogue key (None = fail closed everywhere:
+/// hidden from lists, denied on configure/use; disabling an
+/// existing row stays allowed via the upsert enabled=false leg).
 pub(crate) fn gateway_feature(code: &str, gateway_type: Option<&str>) -> Option<&'static str> {
     match code.trim().to_ascii_lowercase().as_str() {
         "bkash" => Some("gateway_bkash"),
@@ -46,17 +48,29 @@ pub(crate) fn gateway_feature(code: &str, gateway_type: Option<&str>) -> Option<
     }
 }
 
-fn gateway_entitled(ctx: &Option<Extension<TenantContext>>, row: &Value) -> bool {
-    match gateway_feature(
-        row.get("code").and_then(Value::as_str).unwrap_or_default(),
-        row.get("type").and_then(Value::as_str),
-    ) {
-        Some(f) => can_use(&held_features(ctx), f),
-        None => true,
+/// Pure entitlement decision over a held set (unit-testable):
+/// unknown code/type = not entitled (fail closed).
+pub(crate) fn gateway_entitled_held(
+    held: &HashSet<String>,
+    code: &str,
+    gateway_type: Option<&str>,
+) -> bool {
+    match gateway_feature(code, gateway_type) {
+        Some(f) => can_use(held, f),
+        None => false,
     }
 }
 
-/// Deny configuring/using a gateway whose micro is not held.
+fn gateway_entitled(ctx: &Option<Extension<TenantContext>>, row: &Value) -> bool {
+    gateway_entitled_held(
+        &held_features(ctx),
+        row.get("code").and_then(Value::as_str).unwrap_or_default(),
+        row.get("type").and_then(Value::as_str),
+    )
+}
+
+/// Deny configuring/using a gateway whose micro is not held, and
+/// any unknown gateway code (no catalogue micro to hold).
 /// Disabling an existing gateway stays allowed (downgrade path).
 fn assert_gateway(
     ctx: &Option<Extension<TenantContext>>,
@@ -66,6 +80,9 @@ fn assert_gateway(
     match gateway_feature(code, gateway_type) {
         Some(f) if !can_use(&held_features(ctx), f) => Err(ApiError::forbidden(format!(
             "Feature \"{f}\" is not included in your plan"
+        ))),
+        None => Err(ApiError::forbidden(format!(
+            "Unknown payment gateway \"{code}\" is not included in your plan"
         ))),
         _ => Ok(()),
     }
@@ -522,7 +539,8 @@ pub(crate) async fn delete_combo_override(
 
 #[cfg(test)]
 mod tests {
-    use super::gateway_feature;
+    use super::{gateway_entitled_held, gateway_feature};
+    use std::collections::HashSet;
     #[test]
     fn gateway_feature_mapping() {
         assert_eq!(gateway_feature("nagad", None), Some("gateway_nagad"));
@@ -538,5 +556,23 @@ mod tests {
             Some("gateway_manual")
         );
         assert_eq!(gateway_feature("custom-x", Some("api")), None);
+    }
+
+    #[test]
+    fn unknown_gateway_fails_closed() {
+        let all: HashSet<String> = ["*".to_string()].into_iter().collect();
+        // Even a wildcard plan cannot entitle an unknown code.
+        assert!(!gateway_entitled_held(&all, "custom-x", Some("api")));
+        assert!(!gateway_entitled_held(&all, "", None));
+        // Custom manual-type gateway rides gateway_manual.
+        let manual: HashSet<String> = ["gateway_manual".to_string()].into_iter().collect();
+        assert!(gateway_entitled_held(&manual, "custom-x", Some("manual")));
+        assert!(!gateway_entitled_held(
+            &HashSet::new(),
+            "custom-x",
+            Some("manual")
+        ));
+        // Known code needs its own micro.
+        assert!(!gateway_entitled_held(&manual, "bkash", None));
     }
 }

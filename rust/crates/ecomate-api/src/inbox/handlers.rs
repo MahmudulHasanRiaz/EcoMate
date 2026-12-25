@@ -298,9 +298,10 @@ pub async fn overview(
         access_mode: AccessMode::ReadOnly,
         ..TxOptions::default()
     };
+    let entitled = entitled_channel_values(&ctx);
     let result = with_tenant(&state.db, tid, opts, |conn| {
         Box::pin(async move {
-            repo::overview(conn, &tenant_id, user.as_deref())
+            repo::overview(conn, &tenant_id, user.as_deref(), &entitled)
                 .await
                 .map_err(ApiErr::from)
         })

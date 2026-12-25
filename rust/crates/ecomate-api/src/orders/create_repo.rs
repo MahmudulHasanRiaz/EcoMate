@@ -70,7 +70,7 @@ pub(super) async fn settings(
 pub(super) async fn guest_payment_catalog(
     conn: &mut PgConnection,
     tid: &str,
-) -> R<(Vec<(String, bool)>, Vec<(String, bool, String)>)> {
+) -> R<(Vec<(String, bool)>, Vec<(String, bool, String, String)>)> {
     let opts = sqlx::query(
         "SELECT o.type::text AS type, o.enabled FROM \"PaymentOption\" o \
          WHERE o.tenant_id = $1::uuid ORDER BY o.id ASC",
@@ -80,7 +80,7 @@ pub(super) async fn guest_payment_catalog(
     .await
     .map_err(internal)?;
     let gws = sqlx::query(
-        "SELECT g.code, g.enabled, g.\"paymentOptionType\"::text AS pot \
+        "SELECT g.code, g.enabled, g.\"paymentOptionType\"::text AS pot, g.type::text AS gtype \
          FROM \"PaymentGateway\" g WHERE g.tenant_id = $1::uuid ORDER BY g.id ASC",
     )
     .bind(tid)
@@ -97,6 +97,7 @@ pub(super) async fn guest_payment_catalog(
                     r.get("code"),
                     r.get("enabled"),
                     r.get::<Option<String>, _>("pot").unwrap_or_default(),
+                    r.get::<Option<String>, _>("gtype").unwrap_or_default(),
                 )
             })
             .collect(),

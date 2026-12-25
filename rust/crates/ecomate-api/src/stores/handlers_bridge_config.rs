@@ -37,11 +37,20 @@ pub(super) fn canonical_bd(raw: &str) -> Option<String> {
     ok.then(|| format!("+88{s}"))
 }
 
+/// Platform gate for the bridge config: a platform is only
+/// `enabled` (and only emits its ids/codes) when the tenant holds
+/// its integration micro; `entitled` reports the micro itself,
+/// never a hardcoded true.
+pub(super) fn platform_enabled(entitled: bool, configured_on: bool) -> bool {
+    entitled && configured_on
+}
+
 /// GET config: HMAC `config.{storeId}.{ts}`. DB projection of
-/// SystemSetting + BlockSettings; entitlement seam absent = entitled
-/// (Node optional-absent semantics, named gap); server tokens never
-/// returned (see module doc); meta multi-destination array not
-/// parsed — legacy single pixel only (named gap).
+/// SystemSetting + BlockSettings; every platform leg is gated on
+/// its integration micro (meta/tiktok/ga4/clarity/googleAds);
+/// server tokens never returned (see module doc); meta
+/// multi-destination array not parsed — legacy single pixel only
+/// (named gap).
 pub async fn config(
     State(s): State<StoresState>,
     ctx: Ctx,
@@ -155,8 +164,12 @@ pub async fn config(
             })
     };
     let on = |k: &str| get(k, None).as_deref() == Some("true");
-    let meta_on = on("tracking_meta_enabled");
-    let tiktok_on = on("tracking_tiktok_enabled");
+    let meta_entitled = feature_entitled(&ctx, "integration_meta");
+    let tiktok_entitled = feature_entitled(&ctx, "integration_tiktok");
+    let ga4_entitled = feature_entitled(&ctx, "integration_ga4");
+    let ads_entitled = feature_entitled(&ctx, "integration_google_ads");
+    let meta_on = platform_enabled(meta_entitled, on("tracking_meta_enabled"));
+    let tiktok_on = platform_enabled(tiktok_entitled, on("tracking_tiktok_enabled"));
     let pixel = get("tracking_meta_pixel_id", Some("META_PIXEL_ID"));
     let destinations: Vec<Value> = if meta_on {
         pixel.iter().map(|p| json!({"pixelId": p})).collect()
@@ -169,7 +182,9 @@ pub async fn config(
             && (4..=20).contains(&(v.len() - 2))
             && v[2..].chars().all(|c| c.is_ascii_alphanumeric())
     });
-    let ga4_browser = if on("tracking_ga4_enabled") {
+    let ga4_browser = if !ga4_entitled {
+        None
+    } else if on("tracking_ga4_enabled") {
         ga4_id.clone()
     } else if !settings.contains_key("tracking_ga4_enabled") {
         std::env::var("GA_MEASUREMENT_ID")
@@ -194,7 +209,7 @@ pub async fn config(
         "tracking_google_ads_conversion_id",
         Some("GA_ADS_CONVERSION_ID"),
     );
-    let ads_on = ads_id.is_some();
+    let ads_on = platform_enabled(ads_entitled, ads_id.is_some());
     let purchase_label = get(
         "tracking_google_ads_conversion_label",
         Some("GA_ADS_CONVERSION_LABEL"),
@@ -242,18 +257,18 @@ pub async fn config(
       "version": 1, "storeId": store_id,
       "currency": get("currency", None).unwrap_or_else(|| "BDT".into()),
       "platforms": {
-        "meta": {"entitled": true, "enabled": meta_on,
+        "meta": {"entitled": meta_entitled, "enabled": meta_on,
           "pixelIds": destinations.iter().filter_map(|d| d["pixelId"].as_str()).collect::<Vec<_>>(),
           "destinations": destinations},
-        "tiktok": {"entitled": true, "enabled": tiktok_on,
+        "tiktok": {"entitled": tiktok_entitled, "enabled": tiktok_on,
           "pixelCode": if tiktok_on { get("tracking_tiktok_pixel_code", Some("TIKTOK_PIXEL_CODE")).map(Value::String).unwrap_or(Value::Null) } else { Value::Null },
           "accessToken": Value::Null},
-        "ga4": {"entitled": true, "enabled": ga4_browser.is_some(),
+        "ga4": {"entitled": ga4_entitled, "enabled": ga4_browser.is_some(),
           "measurementId": ga4_browser, "serverEvents": ga4_server,
           "apiSecret": Value::Null},
         "clarity": {"entitled": clarity_entitled, "enabled": clarity_id.is_some(),
           "projectId": clarity_id},
-        "googleAds": {"entitled": true, "enabled": ads_on,
+        "googleAds": {"entitled": ads_entitled, "enabled": ads_on,
           "conversionId": if ads_on { ads_id.map(Value::String).unwrap_or(Value::Null) } else { Value::Null },
           "conversionLabel": if ads_on { purchase_label.map(Value::String).unwrap_or(Value::Null) } else { Value::Null },
           "labels": labels}},

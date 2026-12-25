@@ -2,10 +2,15 @@
 //! verify, raw-body signature verify via ecomate-integrations,
 //! event normalization + ingest SQL. Channel-app config + binding
 //! resolve from platform-api internal endpoints (60s cache),
-//! fail-closed — Node ChannelAppsClient parity. OAuth connect
+//! fail-closed — Node ChannelAppsClient parity. Ingest is also
+//! gated on the tenant's channel micro (`inbox_*`): the effective
+//! feature set comes from the platform registry (same snapshot
+//! the guard enforces, incl. overrides/payment-pending/system),
+//! cached 60s with stale-on-outage; no registry ever fetched =
+//! fail closed, exactly like a binding miss. OAuth connect
 //! pages/embedded-signup/callback provider legs remain honest 501.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -25,6 +30,7 @@ use uuid::Uuid;
 
 use super::handlers::{ApiErr, err_response};
 use super::repo;
+use crate::guard::can_use;
 use crate::inbox::InboxState;
 
 fn s(v: &Value) -> String {
@@ -184,6 +190,100 @@ async fn resolve_binding(channel: &str, external_account_id: &str) -> Option<(St
         map.insert(key, (value.clone(), Instant::now()));
     }
     value
+}
+
+// ── Channel-micro entitlement (registry snapshot) ───────────────────
+
+static REGISTRY_CACHE: Mutex<Option<(Value, Instant)>> = Mutex::new(None);
+
+/// Catalogue micro per webhook channel wire value.
+fn channel_feature_wire(channel: &str) -> Option<&'static str> {
+    match channel {
+        "MESSENGER" => Some("inbox_facebook"),
+        "INSTAGRAM" => Some("inbox_instagram"),
+        "WHATSAPP" => Some("inbox_whatsapp"),
+        "TIKTOK" => Some("inbox_tiktok"),
+        "WEBSITE" => Some("inbox_website_chat"),
+        _ => None,
+    }
+}
+
+/// Pure decision over a registry payload: system tenant holds
+/// every inbox micro; others need the channel micro plus its
+/// catalogue prerequisites in `plan.features`. Tenant absent /
+/// plan absent / unknown channel = not entitled (fail closed).
+fn registry_tenant_entitled(registry: &Value, tenant_id: &str, channel: &str) -> bool {
+    let Some(feature) = channel_feature_wire(channel) else {
+        return false;
+    };
+    let Some(tenant) = registry["tenants"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|t| t["id"].as_str() == Some(tenant_id)))
+    else {
+        return false;
+    };
+    if tenant["isSystem"].as_bool() == Some(true) {
+        return true;
+    }
+    let held: HashSet<String> = tenant["plan"]["features"]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|f| f.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    can_use(&held, feature)
+}
+
+/// Registry snapshot, 60s cache. A failed refresh serves the
+/// stale snapshot (entitlement revocation waits out a platform
+/// outage instead of dropping entitled tenants' messages);
+/// never fetched = None = fail closed.
+async fn fetch_registry() -> Option<Value> {
+    if let Ok(cache) = REGISTRY_CACHE.lock()
+        && let Some((value, at)) = &*cache
+        && at.elapsed() < Duration::from_secs(60)
+    {
+        return Some(value.clone());
+    }
+    let fetched = async {
+        let (base, secret) = platform_base_secret()?;
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .ok()?;
+        let res = client
+            .get(format!("{base}/internal/tenants/registry"))
+            .header("x-platform-service-token", &secret)
+            .send()
+            .await
+            .ok()?;
+        if !res.status().is_success() {
+            return None;
+        }
+        res.json::<Value>().await.ok()
+    }
+    .await;
+    match fetched {
+        Some(value) => {
+            if let Ok(mut cache) = REGISTRY_CACHE.lock() {
+                *cache = Some((value.clone(), Instant::now()));
+            }
+            Some(value)
+        }
+        None => REGISTRY_CACHE
+            .lock()
+            .ok()
+            .and_then(|cache| cache.as_ref().map(|(value, _)| value.clone())),
+    }
+}
+
+async fn webhook_entitled(tenant_id: &str, channel: &str) -> bool {
+    match fetch_registry().await {
+        Some(registry) => registry_tenant_entitled(&registry, tenant_id, channel),
+        None => false,
+    }
 }
 
 // ── Hub verification ────────────────────────────────────────────────
@@ -349,6 +449,17 @@ impl Ingest {
 
 async fn binding_ingest(channel: &str, account_id: &str) -> Option<Ingest> {
     let (tenant_id, connection_id) = resolve_binding(channel, account_id).await?;
+    // Channel-micro gate: a tenant whose plan no longer includes
+    // this channel gets no ingest (webhook still answers
+    // received=true, same as a binding miss — no provider retry
+    // storm, no plan-state oracle).
+    if !webhook_entitled(&tenant_id, channel).await {
+        tracing::warn!(
+            channel,
+            "inbox webhook dropped: channel feature not entitled or registry unavailable"
+        );
+        return None;
+    }
     let tenant_uuid = Uuid::parse_str(&tenant_id).ok()?;
     Some(Ingest {
         tenant_id: tenant_uuid,
@@ -1087,6 +1198,27 @@ mod tests {
         }));
         assert_eq!(a["kind"], "voice");
         assert_eq!(a["mimeType"], "audio/ogg");
+    }
+
+    #[test]
+    fn registry_entitlement_gate() {
+        let registry = json!({"tenants": [
+            {"id": "t1", "isSystem": false,
+             "plan": {"features": ["admin_unified_inbox", "inbox_facebook"]}},
+            {"id": "t2", "isSystem": false,
+             "plan": {"features": ["inbox_whatsapp"]}},
+            {"id": "sys", "isSystem": true, "plan": null},
+            {"id": "t3", "isSystem": false, "plan": null},
+        ]});
+        assert!(registry_tenant_entitled(&registry, "t1", "MESSENGER"));
+        assert!(!registry_tenant_entitled(&registry, "t1", "WHATSAPP"));
+        // Dependency orphan: inbox_whatsapp without the parent.
+        assert!(!registry_tenant_entitled(&registry, "t2", "WHATSAPP"));
+        assert!(registry_tenant_entitled(&registry, "sys", "TIKTOK"));
+        assert!(!registry_tenant_entitled(&registry, "t3", "MESSENGER"));
+        assert!(!registry_tenant_entitled(&registry, "missing", "MESSENGER"));
+        assert!(!registry_tenant_entitled(&registry, "t1", "BOGUS"));
+        assert!(!registry_tenant_entitled(&json!({}), "t1", "MESSENGER"));
     }
 
     #[test]

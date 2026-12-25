@@ -93,34 +93,45 @@ pub(super) fn message_json() -> String {
     )
 }
 
-/// Overview aggregates (Node repository.overview queries verbatim).
+/// Overview aggregates (Node repository.overview queries, plus
+/// the channel-micro filter: counts only cover entitled
+/// channels, so an unentitled channel's conversations never leak
+/// into totals/queues/byConnection. Empty entitled set = all
+/// zero, never an unfiltered count).
 pub async fn overview(
     conn: &mut PgConnection,
     tenant_id: &str,
     current_user_id: Option<&str>,
+    entitled_channels: &[String],
 ) -> RepoResult<Value> {
     let by_status: Vec<(String, i64)> = sqlx::query_as(
         r#"SELECT status, count(*)::bigint FROM "InboxConversation"
-           WHERE tenant_id = $1::uuid GROUP BY status ORDER BY status"#,
+           WHERE tenant_id = $1::uuid AND channel = ANY($2::text[])
+           GROUP BY status ORDER BY status"#,
     )
     .bind(tenant_id)
+    .bind(entitled_channels)
     .fetch_all(&mut *conn)
     .await
     .map_err(db_err)?;
     let by_channel: Vec<(String, i64)> = sqlx::query_as(
         r#"SELECT channel, count(*)::bigint FROM "InboxConversation"
-           WHERE tenant_id = $1::uuid GROUP BY channel ORDER BY channel"#,
+           WHERE tenant_id = $1::uuid AND channel = ANY($2::text[])
+           GROUP BY channel ORDER BY channel"#,
     )
     .bind(tenant_id)
+    .bind(entitled_channels)
     .fetch_all(&mut *conn)
     .await
     .map_err(db_err)?;
     let by_connection: Vec<(Option<String>, i64, Option<i64>)> = sqlx::query_as(
         r#"SELECT "connectionId", count(*)::bigint, sum("unreadCount")::bigint
-           FROM "InboxConversation" WHERE tenant_id = $1::uuid
+           FROM "InboxConversation"
+           WHERE tenant_id = $1::uuid AND channel = ANY($2::text[])
            GROUP BY "connectionId" ORDER BY "connectionId" ASC NULLS LAST"#,
     )
     .bind(tenant_id)
+    .bind(entitled_channels)
     .fetch_all(&mut *conn)
     .await
     .map_err(db_err)?;
@@ -131,10 +142,12 @@ pub async fn overview(
              count(*) FILTER (WHERE "unreadCount" > 0)::bigint,
              count(*) FILTER (WHERE $2::text IS NOT NULL AND "assignedToUserId" = $2
                                 AND status IN ('OPEN','PENDING'))::bigint
-           FROM "InboxConversation" WHERE tenant_id = $1::uuid"#,
+           FROM "InboxConversation"
+           WHERE tenant_id = $1::uuid AND channel = ANY($3::text[])"#,
     )
     .bind(tenant_id)
     .bind(current_user_id)
+    .bind(entitled_channels)
     .fetch_one(&mut *conn)
     .await
     .map_err(db_err)?;

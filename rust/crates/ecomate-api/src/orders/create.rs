@@ -189,9 +189,13 @@ pub async fn create_order(
                     .into_iter()
                     .map(|(kind, enabled)| PaymentOptionRow { kind, enabled })
                     .collect();
+                let gateway_types: std::collections::HashMap<String, String> = gws
+                    .iter()
+                    .map(|(code, _, _, gtype)| (code.to_ascii_lowercase(), gtype.clone()))
+                    .collect();
                 let gateways: Vec<GatewayRow> = gws
                     .into_iter()
-                    .map(|(code, enabled, payment_option_type)| GatewayRow {
+                    .map(|(code, enabled, payment_option_type, _)| GatewayRow {
                         code,
                         enabled,
                         payment_option_type,
@@ -208,11 +212,19 @@ pub async fn create_order(
                 // Entitlement leg (Node canUseFeature, previously
                 // missing): a gateway whose micro is not held is
                 // unavailable at guest/customer checkout, exactly
-                // like a disabled gateway. COD with no explicit
-                // gateway code still needs gateway_cod.
-                let feature = match dto_c.gateway_code.as_deref() {
+                // like a disabled gateway. An explicit unknown
+                // gateway code fails closed (no catalogue micro).
+                // COD with no explicit gateway code still needs
+                // gateway_cod.
+                let entitled = match dto_c.gateway_code.as_deref() {
                     Some(code) if !code.trim().is_empty() => {
-                        crate::payments::gateway_feature(code, None)
+                        crate::payments::gateway_entitled_held(
+                            &held_features,
+                            code,
+                            gateway_types
+                                .get(&code.trim().to_ascii_lowercase())
+                                .map(String::as_str),
+                        )
                     }
                     _ if dto_c
                         .payment_option_type
@@ -220,13 +232,11 @@ pub async fn create_order(
                         .unwrap_or("CASH_ON_DELIVERY")
                         == "CASH_ON_DELIVERY" =>
                     {
-                        Some("gateway_cod")
+                        crate::guard::can_use(&held_features, "gateway_cod")
                     }
-                    _ => None,
+                    _ => true,
                 };
-                if let Some(f) = feature
-                    && !crate::guard::can_use(&held_features, f)
-                {
+                if !entitled {
                     return Err(ApiErr(bad("Selected payment gateway is not available")));
                 }
                 Ok(())

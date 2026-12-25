@@ -4,8 +4,8 @@
 //! MarketingSyncStatus/AdAccount error and propagates (Node
 //! throw). Google/TikTok adapters absent in this copy =
 //! per-account skipped result with honest reason (never synced
-//! through Meta). Per-provider micro entitlement has no seam in
-//! this copy (guard lane) — not faked as granted/denied here.
+//! through Meta). Per-provider micro entitlement is gated per
+//! account in analysis_sync (provider_entitled skip).
 //! Tokens only via cipher seam, Authorization header, never
 //! logged/returned. Money exact Decimal.
 

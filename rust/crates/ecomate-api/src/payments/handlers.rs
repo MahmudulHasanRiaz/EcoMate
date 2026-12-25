@@ -131,16 +131,47 @@ pub(crate) async fn create_payment(
         return Err(ApiError::bad("gatewayCode must be a string"));
     }
     // Micro gate: recording a payment through a gateway the plan
-    // does not include is denied (verify of an already-received
-    // payment stays allowed).
-    if let Some(f) = super::handlers_gateways::gateway_feature(
-        body.gateway_code.as_deref().unwrap_or_default(),
-        None,
-    ) && !crate::guard::can_use(&super::handlers_gateways::held_features(&ctx), f)
-    {
-        return Err(ApiError::forbidden(format!(
-            "Feature \"{f}\" is not included in your plan"
-        )));
+    // does not include is denied, and an unknown gateway code
+    // fails closed (verify of an already-received payment stays
+    // allowed).
+    let code = body.gateway_code.as_deref().unwrap_or_default().to_string();
+    // Unknown code: only a configured manual-type gateway can
+    // still be entitled (gateway_manual); anything else fails
+    // closed. Known codes never need the lookup.
+    let gateway_type: Option<String> =
+        if super::handlers_gateways::gateway_feature(&code, None).is_none() {
+            let code_lookup = code.clone();
+            with_tenant(&state.db, tenant_id, read_opts(), |conn| {
+                Box::pin(async move {
+                    let row: Option<(Option<String>,)> = sqlx::query_as(
+                        "SELECT type::text FROM \"PaymentGateway\" \
+                         WHERE tenant_id = $1::uuid AND code = $2 LIMIT 1",
+                    )
+                    .bind(tenant_id)
+                    .bind(&code_lookup)
+                    .fetch_optional(&mut *conn)
+                    .await
+                    .map_err(repo::db_err)?;
+                    Ok::<_, ApiError>(row.and_then(|r| r.0))
+                })
+            })
+            .await?
+        } else {
+            None
+        };
+    if !super::handlers_gateways::gateway_entitled_held(
+        &super::handlers_gateways::held_features(&ctx),
+        &code,
+        gateway_type.as_deref(),
+    ) {
+        return Err(ApiError::forbidden(
+            match super::handlers_gateways::gateway_feature(&code, gateway_type.as_deref()) {
+                Some(f) => format!("Feature \"{f}\" is not included in your plan"),
+                None => {
+                    format!("Unknown payment gateway \"{code}\" is not included in your plan")
+                }
+            },
+        ));
     }
     let amount = match &body.amount {
         Some(v) => money(v)?,

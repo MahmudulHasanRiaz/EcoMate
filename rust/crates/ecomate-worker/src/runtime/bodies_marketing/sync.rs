@@ -4,13 +4,16 @@
 //! MarketingSyncStatus/AdAccount error and propagates (Node
 //! throw). Google/TikTok adapters absent in this copy =
 //! per-account skipped result with honest reason (never synced
-//! through Meta). Per-provider micro entitlement has no seam in
-//! this copy (guard lane) — not faked as granted/denied here.
+//! through Meta). Per-provider micro entitlement is gated on
+//! the platform registry snapshot (same effective features the
+//! tenant guard enforces; 60s cache, stale-on-outage, never
+//! fetched = retryable error, never a silent sync).
 //! Tokens only via cipher seam, Authorization header, never
 //! logged/returned. Money exact Decimal.
 
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use ecomate_db::with_tenant;
 use ecomate_integrations::outbound::marketing::{self as mkt, MarketingHttp, OAuthApps};
@@ -389,6 +392,89 @@ async fn sync_account(
     }
 }
 
+/// Catalogue micro per attribution provider (api marketing
+/// provider_feature parity). Providers with no catalogue key
+/// (e.g. LinkedIn) are not micro-gated, matching the api leg.
+fn provider_feature(provider: &str) -> Option<&'static str> {
+    match provider {
+        "facebook" | "meta" => Some("attribution_meta"),
+        "google" | "google_ads" => Some("attribution_google"),
+        "tiktok" => Some("attribution_tiktok"),
+        _ => None,
+    }
+}
+
+/// Pure decision over a registry payload. Attribution micros
+/// depend on `marketing_attribution` (catalogue DEPENDENCY_MAP);
+/// `*` satisfies both. Tenant/plan absent = not entitled.
+fn registry_provider_entitled(registry: &Value, tenant_id: &str, provider: &str) -> bool {
+    let Some(feature) = provider_feature(provider) else {
+        return true;
+    };
+    let Some(tenant) = registry["tenants"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|t| t["id"].as_str() == Some(tenant_id)))
+    else {
+        return false;
+    };
+    if tenant["isSystem"].as_bool() == Some(true) {
+        return true;
+    }
+    let held: HashSet<&str> = tenant["plan"]["features"]
+        .as_array()
+        .map(|rows| rows.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    held.contains("*") || (held.contains(feature) && held.contains("marketing_attribution"))
+}
+
+static REGISTRY_CACHE: Mutex<Option<(Value, Instant)>> = Mutex::new(None);
+
+/// Registry snapshot, 60s cache, stale-on-outage; never fetched
+/// = None (caller fails retryable, never syncs ungated).
+async fn fetch_registry() -> Option<Value> {
+    if let Ok(cache) = REGISTRY_CACHE.lock()
+        && let Some((value, at)) = &*cache
+        && at.elapsed() < Duration::from_secs(60)
+    {
+        return Some(value.clone());
+    }
+    let base = std::env::var("PLATFORM_API_URL").unwrap_or_default();
+    let secret = std::env::var("INTERNAL_SERVICE_SECRET").unwrap_or_default();
+    let base = base.trim_end_matches('/').to_string();
+    let fetched = async {
+        if base.is_empty() || secret.is_empty() {
+            return None;
+        }
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .ok()?;
+        let res = client
+            .get(format!("{base}/internal/tenants/registry"))
+            .header("x-platform-service-token", &secret)
+            .send()
+            .await
+            .ok()?;
+        if !res.status().is_success() {
+            return None;
+        }
+        res.json::<Value>().await.ok()
+    }
+    .await;
+    match fetched {
+        Some(value) => {
+            if let Ok(mut cache) = REGISTRY_CACHE.lock() {
+                *cache = Some((value.clone(), Instant::now()));
+            }
+            Some(value)
+        }
+        None => REGISTRY_CACHE
+            .lock()
+            .ok()
+            .and_then(|cache| cache.as_ref().map(|(value, _)| value.clone())),
+    }
+}
+
 /// Node syncAll for one tenant (worker marketing body).
 /// `only_account` restricts to one AdAccount id (sync-account).
 pub async fn sync_all_tenant(
@@ -442,8 +528,25 @@ pub async fn sync_all_tenant(
         })
     })
     .await?;
+    // Entitlement snapshot once per tenant sync; unavailable
+    // registry = retryable (501 shim), never an ungated sync.
+    let registry = if accounts.is_empty() {
+        Value::Null
+    } else {
+        fetch_registry().await.ok_or_else(|| {
+            ApiError::not_implemented(
+                "marketing sync entitlement registry unavailable                  (PLATFORM_API_URL / INTERNAL_SERVICE_SECRET or platform unreachable)",
+            )
+        })?
+    };
     let mut results = Vec::new();
     for acct in &accounts {
+        if !registry_provider_entitled(&registry, &t.to_string(), &acct.slug) {
+            results.push(json!({"adAccountId": acct.id.to_string(),
+                "skipped": true,
+                "reason": "provider feature is not included in the current plan"}));
+            continue;
+        }
         let key = (t, acct.id);
         let already = {
             let mut set = running().lock().unwrap_or_else(|e| e.into_inner());
@@ -467,6 +570,27 @@ pub async fn sync_all_tenant(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn registry_provider_gate() {
+        let registry = json!({"tenants": [
+            {"id": "t1", "plan": {"features": ["marketing_attribution", "attribution_meta"]}},
+            {"id": "t2", "plan": {"features": ["attribution_meta"]}},
+            {"id": "t3", "plan": {"features": ["*"]}},
+            {"id": "t4", "plan": null},
+        ]});
+        assert!(registry_provider_entitled(&registry, "t1", "facebook"));
+        assert!(!registry_provider_entitled(&registry, "t1", "tiktok"));
+        // Dependency orphan: attribution_meta without the parent.
+        assert!(!registry_provider_entitled(&registry, "t2", "facebook"));
+        assert!(registry_provider_entitled(&registry, "t3", "google_ads"));
+        assert!(!registry_provider_entitled(&registry, "t4", "facebook"));
+        assert!(!registry_provider_entitled(
+            &registry, "missing", "facebook"
+        ));
+        // No catalogue key = not micro-gated (api parity).
+        assert!(registry_provider_entitled(&registry, "missing", "linkedin"));
+    }
+
     #[test]
     fn window_rules() {
         assert_eq!(
