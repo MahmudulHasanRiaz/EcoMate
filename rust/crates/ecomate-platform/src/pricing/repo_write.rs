@@ -1922,6 +1922,7 @@ pub async fn pricing_preview(
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod preview_tests {
     use super::*;
 
