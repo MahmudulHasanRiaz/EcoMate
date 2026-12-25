@@ -5103,3 +5103,25 @@ fieldset.readonly-fieldset:disabled{opacity:.75}
 .kanban-more{margin:8px 0 0;width:100%}
 .route-fallback{max-width:520px;margin:15vh auto;padding:24px;text-align:center}
 
+
+/* Tenant-detail Features tab: per-tenant feature toggles. */
+.tf-toolbar{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin:12px 0}
+.tf-search{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--em-border);border-radius:4px;padding:6px 10px;background:var(--em-surface)}
+.tf-search input{border:0;background:transparent;color:inherit;font:inherit;outline:none;min-width:200px}
+.tf-filter{display:inline-flex;align-items:center;gap:6px;font-size:13px}
+.tf-count{margin-left:auto;font-size:13px;color:var(--em-text-muted)}
+.tf-group{margin-top:16px}
+.tf-group-title{font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:var(--em-text-muted);margin:0 0 6px}
+.tf-list{list-style:none;margin:0;padding:0;border:1px solid var(--em-border);border-radius:4px}
+.tf-row{display:flex;align-items:center;gap:10px;padding:9px 12px;border-top:1px solid var(--em-border)}
+.tf-row:first-child{border-top:0}
+.tf-main{display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:1;min-width:0}
+.tf-label{font-weight:600}
+.tf-key{font-size:12px;color:var(--em-text-muted)}
+.tf-desc{flex-basis:100%;font-size:13px;color:var(--em-text-muted)}
+.tf-deps{flex-basis:100%;font-size:12px;color:var(--em-text-muted)}
+.tf-switch{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--em-border);border-radius:999px;padding:3px 10px 3px 3px;background:var(--em-surface-muted);color:var(--em-text-muted);font:inherit;font-size:12px;font-weight:600;cursor:pointer}
+.tf-switch-thumb{width:18px;height:18px;border-radius:999px;background:var(--em-surface);border:1px solid var(--em-border);transition:transform .15s ease}
+.tf-switch[data-on='true']{background:var(--em-accent-soft);color:var(--em-accent)}
+.tf-switch[data-on='true'] .tf-switch-thumb{transform:translateX(2px);background:var(--em-accent)}
+.tf-switch:disabled{opacity:.55;cursor:not-allowed}

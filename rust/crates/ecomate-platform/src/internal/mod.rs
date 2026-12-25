@@ -12,7 +12,7 @@
 mod balances_repo;
 mod billing_repo;
 mod domains;
-mod dto;
+pub(crate) mod dto;
 mod handlers;
 pub(crate) use handlers::guard;
 mod handlers_a;

@@ -9,7 +9,9 @@
 //! routes live in subscriptions, no overlap), content, console
 //! inbox, media, leads, plan changes, domains, signup, balances,
 //! usage, features, external stores, jobs, auth-me, own-tracking,
-//! audit, ops. All 380 saas-api routes registered; DB legs honest
+//! audit, ops. All 380 Node saas-api routes registered, plus
+//! tenant_features (per-tenant feature toggles, Boss 2026-12-25,
+//! no Node counterpart); DB legs honest
 //! 501 unless coverage docs say ported. Every DB access goes
 //! through audit-mandatory `with_platform`; secrets never selected.
 
@@ -39,6 +41,7 @@ mod settings;
 mod signup;
 mod state;
 mod subscriptions;
+mod tenant_features;
 mod tenants;
 mod usage;
 
@@ -52,12 +55,13 @@ pub use state::{AuditSink, PlatformState};
 /// Crate name, for boot log / metrics labels.
 pub const CRATE_NAME: &str = "ecomate-platform";
 
-/// Aggregate saas-api router (all 380 routes registered).
+/// Aggregate saas-api router (380 Node routes + tenant_features).
 /// Session guard lane inserts `OperatorContext` extension;
 /// internal routes check `x-platform-service-token` themselves.
 pub fn router(state: PlatformState) -> Router {
     Router::new()
         .merge(tenants::router(state.clone()))
+        .merge(tenant_features::router(state.clone()))
         .merge(plans::router(state.clone()))
         .merge(subscriptions::router(state.clone()))
         .merge(pricing::router(state.clone()))
@@ -92,7 +96,7 @@ mod tests {
 
     use super::*;
 
-    /// Full 380-route assembly must not panic on duplicate/conflicting
+    /// Full route assembly must not panic on duplicate/conflicting
     /// routes (axum matchit panics at construction).
     #[tokio::test]
     async fn router_assembles_all_modules() {

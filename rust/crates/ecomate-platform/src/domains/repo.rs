@@ -136,6 +136,9 @@ pub struct FeatureGate {
     pub add_on_features: Vec<String>,
     /// Applied feature-unlock features.
     pub unlock_features: Vec<String>,
+    /// Per-tenant feature override state for custom_domain:
+    /// Some(true) granted, Some(false) removed, None = none.
+    pub custom_domain_override: Option<bool>,
 }
 
 /// MODULE_ADDON_FEATURES (features/effective-features.ts).
@@ -227,12 +230,28 @@ pub async fn feature_gate(
         plan_features,
         add_on_features,
         unlock_features,
+        custom_domain_override: crate::tenant_features::repo::load(conn, tenant_id)
+            .await?
+            .state_of("custom_domain"),
     }))
 }
 
 /// Node assertCustomDomainFeature: no plan = allowed; else the
 /// effective union must carry custom_domain.
 pub fn assert_custom_domain_feature(gate: &FeatureGate) -> Result<(), ApiError> {
+    // Per-tenant override wins over every other source: a
+    // disabled override removes custom domains even when the
+    // plan/add-on grants them; an enabled override grants them
+    // even with no plan.
+    match gate.custom_domain_override {
+        Some(true) => return Ok(()),
+        Some(false) => {
+            return Err(ApiError(HttpError::forbidden(
+                "The current plan does not include custom domains",
+            )));
+        }
+        None => {}
+    }
     let Some(plan) = &gate.plan_features else {
         return Ok(());
     };

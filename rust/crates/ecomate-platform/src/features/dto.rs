@@ -202,19 +202,23 @@ pub fn parse_bulk_kind(body: &Value) -> Result<Vec<(String, &'static str)>, ApiE
     Ok(out)
 }
 
-/// Validated convert-to-addon body. Price is exact 2dp money text
-/// (poisha-exact, never float-stored); absent price = 0.00.
+/// Validated convert-to-addon body (Node ConvertToAddOnDto +
+/// AddOnsService.convertFromFeature): `price` is REQUIRED
+/// (never defaulted), and `dryRun` defaults to TRUE — only an
+/// explicit `dryRun: false` executes the conversion. The slug
+/// is derived from the feature key (`_` -> `-`), never taken
+/// from the body.
 #[derive(Debug)]
 pub struct ConvertDto {
-    pub slug: Option<String>,
     pub name: Option<String>,
     pub description: Option<Option<String>>,
+    /// Exact 2dp money text for storage.
     pub price_text: String,
-    pub currency: String,
+    /// Price as sent, echoed in the Node envelope.
+    pub price: f64,
     pub interval: &'static str,
     pub interval_days: Option<i64>,
-    pub is_public: bool,
-    pub metering: Option<Value>,
+    pub dry_run: bool,
 }
 
 pub fn parse_convert(body: &Value) -> Result<ConvertDto, ApiError> {
@@ -228,27 +232,27 @@ pub fn parse_convert(body: &Value) -> Result<ConvertDto, ApiError> {
     if !body.is_object() {
         return Err(bad("body must be an object"));
     }
-    let price_text = match body.get("price") {
-        None | Some(Value::Null) => "0.00".to_string(),
-        Some(Value::Number(n)) => {
-            let v = n.as_f64().ok_or_else(|| bad("price must be a number"))?;
-            if !(0.0..=999_999_999.0).contains(&v) {
-                return Err(bad("price must not be less than 0"));
-            }
-            crate::rowjson::money_text(v).map_err(bad)?
-        }
-        Some(Value::String(s)) => {
-            let v: f64 = s
-                .trim()
-                .parse()
-                .map_err(|_| bad("price must be a number"))?;
-            if !(0.0..=999_999_999.0).contains(&v) {
-                return Err(bad("price must not be less than 0"));
-            }
-            crate::rowjson::money_text(v).map_err(bad)?
-        }
-        Some(_) => return Err(bad("price must be a number")),
+    // Node @IsNumber() @Min(0) price!: absent/null is a 400,
+    // never a silent 0-price conversion.
+    let price = match body.get("price") {
+        Some(Value::Number(n)) => n
+            .as_f64()
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| bad("price must be a number"))?,
+        Some(Value::String(s)) => s
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| bad("price must be a number"))?,
+        _ => return Err(bad("price must be a number")),
     };
+    if price < 0.0 {
+        return Err(bad("price must not be less than 0"));
+    }
+    if price > 999_999_999.0 {
+        return Err(bad("price must not be greater than 999999999"));
+    }
     let interval = match body.get("interval").and_then(Value::as_str) {
         None => "MONTHLY",
         Some("MONTHLY") => "MONTHLY",
@@ -264,38 +268,36 @@ pub fn parse_convert(body: &Value) -> Result<ConvertDto, ApiError> {
     let interval_days = match body.get("intervalDays") {
         None | Some(Value::Null) => None,
         Some(v) => match v.as_i64() {
-            Some(n) if (1..=3660).contains(&n) => Some(n),
+            Some(n) if n >= 1 => Some(n),
             _ => return Err(bad("intervalDays must be a positive integer")),
         },
     };
-    if interval == "CUSTOM" && interval_days.is_none() {
-        return Err(bad("intervalDays is required for CUSTOM interval"));
-    }
-    let slug = req_nonempty(opt_str(body, "slug", 120)?, "slug")?.map(|s| slugify_key(&s));
-    let currency = req_nonempty(opt_str(body, "currency", 10)?, "currency")?
-        .unwrap_or_else(|| "BDT".to_string())
-        .to_uppercase();
-    let is_public = match body.get("isPublic") {
-        None => true,
-        Some(Value::Bool(b)) => *b,
-        Some(_) => return Err(bad("isPublic must be a boolean value")),
+    // Node: name @MinLength(2) when present.
+    let name = match opt_str(body, "name", 200)? {
+        Some(Some(name)) if name.chars().count() < 2 => {
+            return Err(bad("name must be longer than or equal to 2 characters"));
+        }
+        other => req_nonempty(other, "name")?,
     };
-    let metering = match body.get("metering") {
-        None | Some(Value::Null) => None,
-        Some(v @ Value::Object(_)) => Some(v.clone()),
-        Some(_) => return Err(bad("metering must be an object")),
+    let dry_run = match body.get("dryRun") {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(bad("dryRun must be a boolean value")),
     };
     Ok(ConvertDto {
-        slug,
-        name: req_nonempty(opt_str(body, "name", 200)?, "name")?,
+        name,
         description: opt_str(body, "description", 2000)?,
-        price_text,
-        currency,
+        price_text: crate::rowjson::money_text(price).map_err(bad)?,
+        price,
         interval,
         interval_days,
-        is_public,
-        metering,
+        dry_run,
     })
+}
+
+/// Node convert slug: feature key with `_` -> `-` verbatim.
+pub fn convert_slug(key: &str) -> String {
+    key.replace('_', "-")
 }
 
 #[cfg(test)]
@@ -330,8 +332,32 @@ mod tests {
     fn convert_money_exact() {
         let dto = parse_convert(&json!({"price": 499.5})).unwrap();
         assert_eq!(dto.price_text, "499.50");
-        assert_eq!(parse_convert(&json!({})).unwrap().price_text, "0.00");
+        assert_eq!(dto.price, 499.5);
+        // Price is required — never a silent 0 conversion.
+        assert!(parse_convert(&json!({})).is_err());
+        assert!(parse_convert(&json!({"price": null})).is_err());
         assert!(parse_convert(&json!({"price": -1})).is_err());
-        assert!(parse_convert(&json!({"interval":"CUSTOM"})).is_err());
+        // CUSTOM without intervalDays is allowed (Node defaults 30
+        // at attach time); a non-positive value is not.
+        assert!(parse_convert(&json!({"price": 1, "interval":"CUSTOM"})).is_ok());
+        assert!(parse_convert(&json!({"price": 1, "intervalDays": 0})).is_err());
+    }
+
+    #[test]
+    fn convert_dry_run_defaults_true() {
+        // Only explicit dryRun:false executes (Node `!== false`).
+        assert!(parse_convert(&json!({"price": 1})).unwrap().dry_run);
+        assert!(
+            parse_convert(&json!({"price": 1, "dryRun": true}))
+                .unwrap()
+                .dry_run
+        );
+        assert!(
+            !parse_convert(&json!({"price": 1, "dryRun": false}))
+                .unwrap()
+                .dry_run
+        );
+        assert!(parse_convert(&json!({"price": 1, "dryRun": "no"})).is_err());
+        assert_eq!(convert_slug("admin_hr_careers"), "admin-hr-careers");
     }
 }

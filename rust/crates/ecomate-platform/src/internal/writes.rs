@@ -303,6 +303,10 @@ pub async fn entitlements(conn: &mut PgConnection, tenant_id: &str) -> Result<Va
             "pv_grace",
         )
     };
+    // Per-tenant feature overrides apply to the plan feature
+    // list here too, so this internal view never disagrees
+    // with the registry snapshot the guard enforces.
+    let feature_overrides = crate::tenant_features::repo::load(conn, tenant_id).await?;
     let plan = row.get::<Option<String>, _>(cols.0).map(|id| {
         let limits = row.get::<Option<Value>, _>(cols.4).unwrap_or(Value::Null);
         let pairs: Vec<(String, Value)> = overrides
@@ -313,7 +317,18 @@ pub async fn entitlements(conn: &mut PgConnection, tenant_id: &str) -> Result<Va
             "id": id,
             "version": row.get::<i64, _>(cols.1),
             "name": row.get::<Option<String>, _>(cols.2),
-            "features": row.get::<Option<Value>, _>(cols.3).unwrap_or(json!([])),
+            "features": crate::tenant_features::dto::apply_overrides(
+                row.get::<Option<Value>, _>(cols.3)
+                    .unwrap_or(json!([]))
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                &feature_overrides,
+            ),
             "limits": merge_plan_limits(&limits, &pairs),
             "trialDays": row.get::<i64, _>(cols.5),
             "graceDays": row.get::<i64, _>(cols.6),
@@ -339,6 +354,7 @@ pub async fn entitlements(conn: &mut PgConnection, tenant_id: &str) -> Result<Va
         "overrides": overrides.iter().map(|(k, v, n)| json!({
             "key": k, "value": v, "note": n,
         })).collect::<Vec<_>>(),
+        "featureOverrides": feature_overrides.to_value(),
         "trialEndsAt": row.get::<Option<String>, _>("trial"),
         "graceEndsAt": row.get::<Option<String>, _>("grace"),
         "validUntil": valid_until,

@@ -27,13 +27,15 @@ fn not_found() -> ApiError {
     ApiError(HttpError::not_found("Feature not found"))
 }
 
-/// Kind query.
+/// List query (Node kind/category/search).
 #[derive(Deserialize)]
 pub struct KindQuery {
     kind: Option<String>,
+    category: Option<String>,
+    search: Option<String>,
 }
 
-/// GET /api/features?kind=initial|add-on
+/// GET /api/features?kind=initial|add-on&category=&search=
 pub async fn list_features(
     State(state): State<PlatformState>,
     ctx: Option<Extension<OperatorContext>>,
@@ -42,9 +44,13 @@ pub async fn list_features(
     let op = require_read(&ctx)?;
     validate_kind(q.kind.as_deref()).map_err(|m| ApiError(HttpError::bad_request(m)))?;
     let kind = q.kind.as_deref().and_then(kind_db);
+    let category = q.category.clone();
+    let search = q.search.clone();
     let rows = state
         .read(&op, "features.read", |conn| {
-            Box::pin(async move { repo::list_features(conn, kind).await })
+            Box::pin(async move {
+                repo::list_features(conn, kind, category.as_deref(), search.as_deref()).await
+            })
         })
         .await?;
     Ok(Json(Value::Array(rows.into_iter().map(shape).collect())))
@@ -57,13 +63,25 @@ pub async fn detail_feature(
     Path(key): Path<String>,
 ) -> HandlerResult {
     let op = require_read(&ctx)?;
-    let row = state
+    let (row, plans) = state
         .read(&op, "features.read", |conn| {
-            Box::pin(async move { repo::feature_by_key(conn, &key).await })
+            Box::pin(async move {
+                let row = repo::feature_by_key(conn, &key).await?;
+                let plans = if row.is_some() {
+                    repo::feature_plans(conn, &key).await?
+                } else {
+                    Vec::new()
+                };
+                Ok::<_, ApiError>((row, plans))
+            })
         })
         .await?;
     match row {
-        Some(row) => Ok(Json(shape(row))),
+        Some(row) => {
+            let mut detail = shape(row);
+            detail["plans"] = Value::Array(plans);
+            Ok(Json(detail))
+        }
         None => Err(not_found()),
     }
 }
@@ -96,20 +114,28 @@ pub async fn bulk_kind(
 ) -> HandlerResult {
     let op = require_roles(&ctx, &WRITE_ROLES)?;
     let items = parse_bulk_kind(&body)?;
-    let rows = state
+    let kind = items
+        .first()
+        .map(|(_, kind)| kind_api(kind))
+        .unwrap_or("initial");
+    let (requested, changed) = state
         .write(&op, "features.write", |conn| {
             Box::pin(async move { repo::bulk_kind(conn, &items).await })
         })
         .await?;
-    let shaped: Vec<Value> = rows.into_iter().map(shape).collect();
+    // Node envelope: {kind, requested, updated, keys}.
     Ok(Json(json!({
-        "updated": shaped.len(),
-        "features": shaped,
+        "kind": kind,
+        "requested": requested,
+        "updated": changed.len(),
+        "keys": changed,
     })))
 }
 
 /// POST /api/features/{key}/convert-to-addon (WRITE_ROLES).
-/// Idempotent when the feature is already linked to an add-on.
+/// Node parity: dryRun defaults true (preview only, no writes);
+/// already converted = 409; execute returns the Node envelope
+/// and pushes an entitlement refresh.
 pub async fn convert_to_addon(
     State(state): State<PlatformState>,
     ctx: Option<Extension<OperatorContext>>,
@@ -122,17 +148,20 @@ pub async fn convert_to_addon(
     if key.trim().is_empty() {
         return Err(bad("key should not be empty"));
     }
+    let dry_run = dto.dry_run;
+    let purpose = if dry_run {
+        "features.convert-to-addon.dry-run"
+    } else {
+        "features.convert-to-addon"
+    };
     let out = state
-        .write(&op, "features.convert-to-addon", |conn| {
+        .write(&op, purpose, |conn| {
             Box::pin(async move { repo::convert_to_addon(conn, &key, &dto).await })
         })
         .await?;
-    match out {
-        Some((feature, addon, already)) => Ok(Json(json!({
-            "feature": shape(feature),
-            "addOn": addon,
-            "alreadyConverted": already,
-        }))),
-        None => Err(not_found()),
+    if !dry_run {
+        // Node pushRefresh('*') after execute; best-effort.
+        let _ = crate::proxy::push_entitlement_refresh().await;
     }
+    Ok(Json(out))
 }

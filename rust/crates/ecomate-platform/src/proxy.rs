@@ -108,6 +108,46 @@ pub async fn forward(
     })
 }
 
+/// Best-effort entitlement refresh push (Node
+/// TenantRefreshService.pushRefresh / UsageService.pushRefresh):
+/// POST {apiBase}/entitlements/refresh with the internal secret.
+/// Returns the Node envelope `{ok, error?, status?}` — a failed
+/// push never rolls back the saved write; the 60s registry poll
+/// is the fallback. Secret is read from env, never returned.
+pub async fn push_entitlement_refresh() -> serde_json::Value {
+    use serde_json::json;
+    let Some(secret) = internal_secret() else {
+        return json!({
+            "ok": false,
+            "error": "INTERNAL_SERVICE_SECRET is not configured; the tenant will pick up the change on its next registry poll",
+        });
+    };
+    let url = format!("{}/entitlements/refresh", api_base());
+    match forward(
+        "POST",
+        &url,
+        &[("x-platform-service-token", secret)],
+        None,
+        Duration::from_millis(5_000),
+    )
+    .await
+    {
+        Ok(r) if (200..300).contains(&r.status) => {
+            let status: serde_json::Value =
+                serde_json::from_slice(&r.body).unwrap_or(serde_json::Value::Null);
+            json!({ "ok": true, "status": status })
+        }
+        Ok(r) => json!({
+            "ok": false,
+            "error": format!("Tenant refresh HTTP {}", r.status),
+        }),
+        Err(e) => {
+            tracing::warn!(error = %e, "entitlement refresh push failed");
+            json!({ "ok": false, "error": e })
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {

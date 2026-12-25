@@ -381,6 +381,8 @@ pub async fn put_override(
     )
     .await?
     .ok_or_else(|| ApiError(HttpError::internal()))?;
+    // Node envelope: {override, refresh} — handler adds refresh
+    // after commit; tenantId kept for existing console readers.
     Ok(json!({ "tenantId": tenant_id, "override": row }))
 }
 
@@ -406,7 +408,9 @@ pub async fn delete_override(
     if deleted.is_none() {
         return Err(ApiError::not_found("Limit override"));
     }
-    Ok(json!({ "tenantId": tenant_id, "key": key, "deleted": true }))
+    // Node envelope: {cleared: true, refresh} — handler adds
+    // refresh after commit.
+    Ok(json!({ "tenantId": tenant_id, "key": key, "deleted": true, "cleared": true }))
 }
 
 /// Refresh probe: real SQL state, then the named conditional 501

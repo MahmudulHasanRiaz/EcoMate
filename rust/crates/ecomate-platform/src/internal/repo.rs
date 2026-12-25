@@ -270,6 +270,9 @@ pub async fn registry_payload(
             _ => {}
         }
     }
+    // Per-tenant feature overrides (console toggles), applied
+    // last in effective_features.
+    let feature_overrides = crate::tenant_features::repo::load_many(conn, &ids).await?;
     let mut grants: HashMap<String, Vec<GrantRow>> = HashMap::new();
     for (tid, metric, revoked, held, peak, reason, granted_at) in grant_rows {
         grants.entry(tid).or_default().push(GrantRow {
@@ -294,12 +297,14 @@ pub async fn registry_payload(
             let has_plan = base["hasPlanVersion"].as_bool().unwrap_or(false);
             let payment_pending = base["status"] == "PAYMENT_PENDING"
                 || base["subscription"]["status"] == "PAYMENT_PENDING";
+            let overrides = feature_overrides.get(tid).cloned().unwrap_or_default();
             let features = effective_features(
                 &strings(&base["planFeatures"]),
                 addon_features.get(tid).map(Vec::as_slice).unwrap_or(&[]),
                 unlocks.get(tid).map(Vec::as_slice).unwrap_or(&[]),
                 payment_pending,
                 is_system,
+                &overrides,
             );
             let pricing = parse_pricing_slice(&base["planPricing"]);
             let override_areas = strings(&base["blockingAreas"]);
@@ -331,10 +336,16 @@ pub async fn registry_payload(
                 grants.get(tid).map(Vec::as_slice).unwrap_or(&[]),
                 invoice_meta.get(tid).map(Vec::as_slice).unwrap_or(&[]),
             );
+            // A tenant with no plan version but enabled feature
+            // overrides still needs a plan object, or the
+            // tenant-api snapshot would drop the granted
+            // features entirely.
             let plan = if has_plan {
                 json!({ "name": base["planName"], "features": features, "limits": limits })
             } else if is_system {
                 json!({ "name": "EcoMate Support", "features": features, "limits": limits })
+            } else if !features.is_empty() {
+                json!({ "name": Value::Null, "features": features, "limits": limits })
             } else {
                 Value::Null
             };

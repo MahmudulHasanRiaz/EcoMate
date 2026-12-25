@@ -22,7 +22,7 @@ export interface TenantDomain {
   verificationToken?: string | null;
   verifiedAt?: string | null;
   lastCheckedAt?: string | null;
-  tenant?: { id: string; name: string; slug: string };
+  tenant?: { id: string; name: string; slug: string } | null;
 }
 
 /**
@@ -490,7 +490,7 @@ export interface PaymentProof {
   reviewedAt?: string | null;
   rejectionReason?: string | null;
   createdAt: string;
-  tenant?: { id: string; name: string; slug: string };
+  tenant?: { id: string; name: string; slug: string } | null;
   invoice?: {
     id: string;
     number: string;
@@ -532,7 +532,7 @@ export interface PlanChangeRequest {
     name: string;
     slug: string;
     currentPlanName: string | null;
-  };
+  } | null;
 }
 
 export interface InvoiceLine {
@@ -572,7 +572,7 @@ export interface Invoice {
   paidAmount?: number;
   creditAmount?: number;
   remaining?: number;
-  tenant?: { id: string; name: string; slug: string };
+  tenant?: { id: string; name: string; slug: string } | null;
   lines?: InvoiceLine[];
   payments?: Payment[];
   proofs?: PaymentProof[];
@@ -595,7 +595,7 @@ export interface Payment {
   reference?: string | null;
   receivedAt: string;
   recordedBy?: string | null;
-  tenant?: { id: string; name: string; slug: string };
+  tenant?: { id: string; name: string; slug: string } | null;
   invoice?: { id: string; number: string };
   method?: { id: string; type: string; name: string };
   proof?: { id: string; transactionId: string };
@@ -614,7 +614,7 @@ export interface Subscription {
   cancelAtPeriodEnd: boolean;
   pendingPlanVersionId?: string | null;
   pendingPlanEffectiveAt?: string | null;
-  tenant?: { id: string; name: string; slug: string };
+  tenant?: { id: string; name: string; slug: string } | null;
   planVersion?: PlanVersion | null;
   addOns?: Array<{
     id: string;
@@ -642,7 +642,7 @@ export interface CreditNote {
   reason: string;
   appliedInvoiceId?: string | null;
   createdAt: string;
-  tenant?: { id: string; name: string; slug: string };
+  tenant?: { id: string; name: string; slug: string } | null;
   appliedInvoice?: { id: string; number: string } | null;
 }
 

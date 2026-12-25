@@ -57,11 +57,17 @@ const TenantDetailAddOnsSection = lazy(() =>
   })),
 );
 const TenantSmsBalanceCard = lazy(() => import('./tenant-sms-balance').then((m) => ({ default: m.TenantSmsBalanceCard })));
+const TenantDetailFeaturesSection = lazy(() =>
+  import('./tenant-detail-features-section').then((m) => ({
+    default: m.TenantDetailFeaturesSection,
+  })),
+);
 const TenantTrustedPostpaidCard = lazy(() => import('./tenant-trusted-postpaid').then((m) => ({ default: m.TenantTrustedPostpaidCard })));
 
 type TabKey =
   | 'overview'
   | 'billing'
+  | 'features'
   | 'addons'
   | 'usage'
   | 'domains'
@@ -117,7 +123,9 @@ function filenameFrom(header: string | null): string | null {
 
 export function TenantDetailPage() {
   const { tenantId } = useParams({ from: '/tenants/$tenantId' });
-  const { api } = useAuth();
+  const { api, session } = useAuth();
+  const canWriteFeatures =
+    session?.user.role === 'SUPERADMIN' || session?.user.role === 'BILLING';
   const navigate = useNavigate();
   const [tenant, setTenant] = useState<Tenant | null>(null);
   const [plans, setPlans] = useState<PlanOption[]>([]);
@@ -801,6 +809,7 @@ export function TenantDetailPage() {
   const tabs = [
     ['overview', 'Overview'],
     ['billing', 'Billing'],
+    ['features', 'Features'],
     ['addons', 'Add-ons'],
     ['usage', 'Usage & credits'],
     ['domains', 'Domains & stores'],
@@ -1578,6 +1587,14 @@ export function TenantDetailPage() {
       </section>
 
         </>
+      ) : null}
+      {tab === 'features' ? (
+        <Suspense fallback={<Skeleton />}><TenantDetailFeaturesSection
+          tenantId={tenantId}
+          canWrite={canWriteFeatures}
+          api={api}
+          onNotice={setNotice}
+        /></Suspense>
       ) : null}
       {tab === 'addons' ? (
         <Suspense fallback={<Skeleton />}><TenantDetailAddOnsSection

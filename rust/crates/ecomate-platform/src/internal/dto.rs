@@ -18,15 +18,21 @@ pub const RESERVED_SLUGS: [&str; 13] = [
     "support", "blog",
 ];
 
-/// Feature union: plan ∪ add-ons ∪ unlocks, order-preserving.
-/// Payment-pending -> empty (Boss 2026-12-14 whole-tenant gate).
-/// System tenant adds synthetic inbox set.
+/// Feature union: plan ∪ add-ons ∪ unlocks, order-preserving,
+/// then per-tenant overrides applied last (disabled removes
+/// even plan/add-on grants, enabled adds beyond the plan —
+/// tenant_features::dto). Payment-pending -> empty (Boss
+/// 2026-12-14 whole-tenant gate; overrides never resurrect a
+/// payment-pending tenant). System tenant adds synthetic
+/// inbox set before overrides, so an operator can still
+/// disable a synthetic feature for the system tenant.
 pub fn effective_features(
     plan: &[String],
     addons: &[String],
     unlocks: &[String],
     payment_pending: bool,
     is_system: bool,
+    overrides: &crate::tenant_features::dto::FeatureOverrides,
 ) -> Vec<String> {
     if payment_pending {
         return Vec::new();
@@ -44,11 +50,12 @@ pub fn effective_features(
             }
         }
     }
-    // Orphan child (granted without its prerequisite in the
-    // union) is pruned: guard canUse would deny it, so it must
-    // not reach the tenant snapshot/dashboard either. It
-    // reappears once the prerequisite is granted.
-    crate::plans::catalogue::prune_orphans(out)
+    // Overrides last; apply_overrides also prunes dependency
+    // orphans (granted without prerequisite — guard canUse
+    // would deny it, so it must not reach the tenant
+    // snapshot/dashboard either; it reappears once the
+    // prerequisite is granted).
+    crate::tenant_features::dto::apply_overrides(out, overrides)
 }
 
 /// Host classification for resolve-host (simplified Node
@@ -96,16 +103,30 @@ mod tests {
         items.iter().map(|s| s.to_string()).collect()
     }
 
+    fn no_overrides() -> crate::tenant_features::dto::FeatureOverrides {
+        crate::tenant_features::dto::FeatureOverrides::default()
+    }
+
     #[test]
     fn payment_pending_gets_no_features() {
-        assert!(effective_features(&v(&["storefront"]), &[], &[], true, false).is_empty());
+        assert!(
+            effective_features(&v(&["storefront"]), &[], &[], true, false, &no_overrides())
+                .is_empty()
+        );
     }
 
     #[test]
     fn union_and_system_set() {
-        let f = effective_features(&v(&["a", "b"]), &v(&["b", "c"]), &v(&["d"]), false, false);
+        let f = effective_features(
+            &v(&["a", "b"]),
+            &v(&["b", "c"]),
+            &v(&["d"]),
+            false,
+            false,
+            &no_overrides(),
+        );
         assert_eq!(f, v(&["a", "b", "c", "d"]));
-        let f = effective_features(&[], &[], &[], false, true);
+        let f = effective_features(&[], &[], &[], false, true, &no_overrides());
         assert!(f.contains(&"admin_unified_inbox".to_string()));
     }
 
@@ -118,6 +139,7 @@ mod tests {
             &[],
             false,
             false,
+            &no_overrides(),
         );
         assert_eq!(f, v(&["admin_orders"]));
         let f = effective_features(
@@ -126,6 +148,7 @@ mod tests {
             &v(&["store_migration"]),
             false,
             false,
+            &no_overrides(),
         );
         assert_eq!(
             f,
@@ -137,8 +160,35 @@ mod tests {
             ])
         );
         // Plan '*' satisfies prerequisites: child survives.
-        let f = effective_features(&v(&["*"]), &v(&["admin_coupons"]), &[], false, false);
+        let f = effective_features(
+            &v(&["*"]),
+            &v(&["admin_coupons"]),
+            &[],
+            false,
+            false,
+            &no_overrides(),
+        );
         assert_eq!(f, v(&["*", "admin_coupons"]));
+    }
+
+    #[test]
+    fn overrides_applied_last() {
+        use crate::tenant_features::dto::FeatureOverrides;
+        let overrides = FeatureOverrides {
+            enabled: v(&["admin_hr"]),
+            disabled: v(&["admin_coupons"]),
+        };
+        let f = effective_features(
+            &v(&["admin_products", "admin_orders", "admin_coupons"]),
+            &[],
+            &[],
+            false,
+            false,
+            &overrides,
+        );
+        assert_eq!(f, v(&["admin_products", "admin_orders", "admin_hr"]));
+        // Payment-pending stays empty even with enabled overrides.
+        assert!(effective_features(&[], &[], &[], true, false, &overrides).is_empty());
     }
 
     #[test]

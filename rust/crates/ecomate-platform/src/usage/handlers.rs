@@ -71,13 +71,15 @@ pub async fn put_override(
     if note.as_ref().is_some_and(|n| n.chars().count() > 500) {
         return Err(bad("note must be shorter than or equal to 500 characters"));
     }
-    let out = state
+    let mut out = state
         .write(&op, "usage.override.put", |conn| {
             Box::pin(
                 async move { repo::put_override(conn, &id, &key, value, note.as_deref()).await },
             )
         })
         .await?;
+    // Node: refresh push after commit, envelope {override, refresh}.
+    out["refresh"] = crate::proxy::push_entitlement_refresh().await;
     Ok(Json(out))
 }
 
@@ -88,11 +90,13 @@ pub async fn delete_override(
     Path((id, key)): Path<(String, String)>,
 ) -> HandlerResult {
     let op = require_roles(&ctx, &WRITE_ROLES)?;
-    let out = state
+    let mut out = state
         .write(&op, "usage.override.delete", |conn| {
             Box::pin(async move { repo::delete_override(conn, &id, &key).await })
         })
         .await?;
+    // Node: refresh push after commit, envelope {cleared, refresh}.
+    out["refresh"] = crate::proxy::push_entitlement_refresh().await;
     Ok(Json(out))
 }
 

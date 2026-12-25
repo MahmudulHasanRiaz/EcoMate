@@ -85,6 +85,24 @@ function tabFromParam(param: unknown): Tab {
     : 'proofs';
 }
 
+/**
+ * Null-row guards: list payloads can carry null rows (joined
+ * relations that no longer exist serialise as null), and a row's
+ * `tenant` join is null when the tenant row is gone. Filter on
+ * ingest so render code never dereferences a null row, and use
+ * optional chaining + a "Deleted tenant" label for the join.
+ */
+function nonNullRows<T>(rows: unknown): T[] {
+  return Array.isArray(rows)
+    ? rows.filter((row): row is T => !!row && typeof row === 'object')
+    : [];
+}
+
+function cleanPage<T>(page: Page<T> | null | undefined): Page<T> | null {
+  if (!page || typeof page !== 'object') return null;
+  return { ...page, data: nonNullRows<T>(page.data) };
+}
+
 /** The engine trace is stored verbatim as Invoice.metadata on
  * SUBSCRIPTION/METERED invoices; ONE_TIME invoices carry purchase
  * metadata instead, so detect a trace by its shape. */
@@ -297,27 +315,27 @@ export function BillingPage() {
     // failures are named, the rest still render.
     const results = await Promise.allSettled([
       api(`/billing/proofs?status=${proofStatus}&${pg('proofs')}${q}`).then((r) =>
-        readJson<Page<PaymentProof>>(r),
+        readJson<Page<PaymentProof>>(r).then(cleanPage),
       ),
       api(
         `/billing/invoices?${pg('invoices')}${invoiceStatus ? `&status=${invoiceStatus}` : ''}${invoiceKind ? `&kind=${invoiceKind}` : ''}${q}`,
-      ).then((r) => readJson<Page<Invoice>>(r)),
+      ).then((r) => readJson<Page<Invoice>>(r).then(cleanPage)),
       api(`/billing/payments?${pg('payments')}${q}`).then((r) =>
-        readJson<Page<Payment>>(r),
+        readJson<Page<Payment>>(r).then(cleanPage),
       ),
       api(`/billing/subscriptions?${pg('subscriptions')}${q}`).then((r) =>
-        readJson<Page<Subscription>>(r),
+        readJson<Page<Subscription>>(r).then(cleanPage),
       ),
       api(
         requestStatus
           ? `/plan-change-requests?status=${requestStatus}`
           : '/plan-change-requests',
-      ).then((r) => readJson<PlanChangeRequest[]>(r)),
+      ).then((r) => readJson<PlanChangeRequest[]>(r).then((rows) => nonNullRows<PlanChangeRequest>(rows))),
       api(`/billing/credit-notes?${pg('credits')}${q}`).then((r) =>
-        readJson<Page<CreditNote>>(r),
+        readJson<Page<CreditNote>>(r).then(cleanPage),
       ),
       api(`/billing/coupons?${pg('coupons')}${q}`).then((r) =>
-        readJson<Page<Coupon>>(r),
+        readJson<Page<Coupon>>(r).then(cleanPage),
       ),
     ]);
     const labels = [
@@ -350,10 +368,10 @@ export function BillingPage() {
   const loadReference = useCallback(async () => {
     const results = await Promise.allSettled([
       api('/billing/summary').then((r) => readJson<BillingSummary>(r)),
-      api('/plans').then((r) => readJson<Plan[]>(r)),
-      api('/tenants?limit=20').then((r) => readJson<Page<Tenant>>(r)),
+      api('/plans').then((r) => readJson<Plan[]>(r)).then((rows) => nonNullRows<Plan>(rows)),
+      api('/tenants?limit=20').then((r) => readJson<Page<Tenant>>(r)).then(cleanPage),
       api('/jobs').then((r) => readJson<JobsStatus>(r)),
-      api('/billing/methods').then((r) => readJson<PaymentMethod[]>(r)),
+      api('/billing/methods').then((r) => readJson<PaymentMethod[]>(r)).then((rows) => nonNullRows<PaymentMethod>(rows)),
     ]);
     const labels = ['summary', 'plans', 'tenants', 'jobs', 'payment methods'];
     const setters = [setSummary, setPlans, setTenants, setJobs, setMethods] as const;
@@ -444,8 +462,8 @@ export function BillingPage() {
       await readJson<unknown>(response);
       setNotice(
         effectiveAt === 'next_period'
-          ? `Plan change scheduled for ${request.tenant.name} at renewal.`
-          : `${request.tenant.name} moved to ${request.targetPlanName}.`,
+          ? `Plan change scheduled for ${request.tenant?.name ?? 'Deleted tenant'} at renewal.`
+          : `${request.tenant?.name ?? 'Deleted tenant'} moved to ${request.targetPlanName}.`,
       );
       setRefresh((value) => value + 1);
     } catch (err) {
@@ -950,10 +968,10 @@ export function BillingPage() {
                           {proof.tenant ? (
                             <Link
                               to="/tenants/$tenantId"
-                              params={{ tenantId: proof.tenant.id }}
+                              params={{ tenantId: proof.tenant?.id ?? proof.tenantId }}
                               className="table-link"
                             >
-                              {proof.tenant.name}
+                              {proof.tenant?.name ?? 'Deleted tenant'}
                             </Link>
                           ) : (
                             '—'
@@ -1145,7 +1163,7 @@ export function BillingPage() {
               <div className="form-row">
                 <label className="inline-field">
                   <span>Tenant</span>
-                <SearchableSelect value={invoiceTenantId} onChange={setInvoiceTenantId} ariaLabel="Invoice tenant" placeholder="Select a tenant" onSearch={(query) => { void api(`/tenants?limit=20${query ? `&search=${encodeURIComponent(query)}` : ''}`).then((r) => readJson<Page<Tenant>>(r)).then((page) => setTenants((current) => { const keep = (current?.data ?? []).filter((t) => t.id === invoiceTenantId && !page.data.some((p) => p.id === t.id)); return { ...page, data: [...keep, ...page.data] }; })).catch((err) => setError(errorMessage(err))); }} options={(tenants?.data ?? []).map((tenant) => ({ value: tenant.id, label: `${tenant.name} (${tenant.slug})` }))} />
+                <SearchableSelect value={invoiceTenantId} onChange={setInvoiceTenantId} ariaLabel="Invoice tenant" placeholder="Select a tenant" onSearch={(query) => { void api(`/tenants?limit=20${query ? `&search=${encodeURIComponent(query)}` : ''}`).then((r) => readJson<Page<Tenant>>(r)).then((rawPage) => { const page = cleanPage(rawPage); if (!page) return; setTenants((current) => { const keep = (current?.data ?? []).filter((t) => t?.id === invoiceTenantId && !page.data.some((p) => p?.id === t?.id)); return { ...page, data: [...keep, ...page.data] }; }); }).catch((err) => setError(errorMessage(err))); }} options={nonNullRows<Tenant>(tenants?.data).map((tenant) => ({ value: tenant.id, label: `${tenant.name} (${tenant.slug})` }))} />
               </label>
               <label className="inline-field">
                 <span>Description</span>
@@ -1221,10 +1239,10 @@ export function BillingPage() {
                           {invoice.tenant ? (
                             <Link
                               to="/tenants/$tenantId"
-                              params={{ tenantId: invoice.tenant.id }}
+                              params={{ tenantId: invoice.tenant?.id ?? invoice.tenantId }}
                               className="table-link"
                             >
-                              {invoice.tenant.name}
+                              {invoice.tenant?.name ?? 'Deleted tenant'}
                             </Link>
                           ) : (
                             '—'
@@ -1351,7 +1369,7 @@ export function BillingPage() {
           </dl>
 
           <h3 className="subhead">Lines</h3>
-          {(selectedInvoice.lines ?? []).length === 0 ? (
+          {nonNullRows(selectedInvoice.lines).length === 0 ? (
             <p className="muted-note">No invoice lines.</p>
           ) : (
             <div className="table-wrap">
@@ -1365,7 +1383,7 @@ export function BillingPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {selectedInvoice.lines?.map((line) => (
+                  {nonNullRows(selectedInvoice.lines).map((line) => (
                     <tr key={line.id}>
                       <td>{line.description}</td>
                       <td>{line.quantity}</td>
@@ -1381,7 +1399,7 @@ export function BillingPage() {
           <InvoiceTraceSection invoice={selectedInvoice} />
 
           <h3 className="subhead">Payments</h3>
-          {(selectedInvoice.payments ?? []).length === 0 ? (
+          {nonNullRows(selectedInvoice.payments).length === 0 ? (
             <p className="muted-note">No payments recorded.</p>
           ) : (
             <div className="table-wrap">
@@ -1395,7 +1413,7 @@ export function BillingPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {selectedInvoice.payments?.map((payment) => (
+                  {nonNullRows(selectedInvoice.payments).map((payment) => (
                     <tr key={payment.id}>
                       <td>{formatDate(payment.receivedAt)}</td>
                       <td>{payment.method?.name ?? '—'}</td>
@@ -1409,7 +1427,7 @@ export function BillingPage() {
           )}
 
           <h3 className="subhead">Proofs</h3>
-          {(selectedInvoice.proofs ?? []).length === 0 ? (
+          {nonNullRows(selectedInvoice.proofs).length === 0 ? (
             <p className="muted-note">No proofs attached.</p>
           ) : (
             <div className="table-wrap">
@@ -1423,7 +1441,7 @@ export function BillingPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {selectedInvoice.proofs?.map((proof) => (
+                  {nonNullRows(selectedInvoice.proofs).map((proof) => (
                     <tr key={proof.id}>
                       <td className="mono">{proof.transactionId}</td>
                       <td>{proof.method?.name ?? '—'}</td>
@@ -1438,7 +1456,7 @@ export function BillingPage() {
             </div>
           )}
           <h3 className="subhead">Credit notes</h3>
-          {(selectedInvoice.creditNotes ?? []).length === 0 ? (
+          {nonNullRows(selectedInvoice.creditNotes).length === 0 ? (
             <p className="muted-note">No credit notes on this invoice.</p>
           ) : (
             <div className="table-wrap">
@@ -1451,7 +1469,7 @@ export function BillingPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {selectedInvoice.creditNotes?.map((note) => (
+                  {nonNullRows(selectedInvoice.creditNotes).map((note) => (
                     <tr key={note.id}>
                       <td>{formatDate(note.createdAt)}</td>
                       <td>{note.reason}</td>
@@ -1526,10 +1544,10 @@ export function BillingPage() {
                         {payment.tenant ? (
                           <Link
                             to="/tenants/$tenantId"
-                            params={{ tenantId: payment.tenant.id }}
+                            params={{ tenantId: payment.tenant?.id ?? payment.tenantId }}
                             className="table-link"
                           >
-                            {payment.tenant.name}
+                            {payment.tenant?.name ?? 'Deleted tenant'}
                           </Link>
                         ) : (
                           '—'
@@ -1584,10 +1602,10 @@ export function BillingPage() {
                         {subscription.tenant ? (
                           <Link
                             to="/tenants/$tenantId"
-                            params={{ tenantId: subscription.tenant.id }}
+                            params={{ tenantId: subscription.tenant?.id ?? subscription.tenantId }}
                             className="table-link"
                           >
-                            {subscription.tenant.name}
+                            {subscription.tenant?.name ?? 'Deleted tenant'}
                           </Link>
                         ) : (
                           '—'
@@ -1709,12 +1727,12 @@ export function BillingPage() {
                         <td>
                           <Link
                             to="/tenants/$tenantId"
-                            params={{ tenantId: request.tenant.id }}
+                            params={{ tenantId: request.tenant?.id ?? request.tenantId }}
                             className="table-link"
                           >
-                            {request.tenant.name}
+                            {request.tenant?.name ?? 'Deleted tenant'}
                           </Link>
-                          <span className="sub">{request.tenant.slug}</span>
+                          <span className="sub">{request.tenant?.slug ?? ''}</span>
                         </td>
                         <td>{planChangeSummary(request)}</td>
                         <td>
@@ -1812,10 +1830,10 @@ export function BillingPage() {
                         {note.tenant ? (
                           <Link
                             to="/tenants/$tenantId"
-                            params={{ tenantId: note.tenant.id }}
+                            params={{ tenantId: note.tenant?.id ?? note.tenantId }}
                             className="table-link"
                           >
-                            {note.tenant.name}
+                            {note.tenant?.name ?? 'Deleted tenant'}
                           </Link>
                         ) : (
                           '—'
@@ -2224,8 +2242,8 @@ export function BillingPage() {
           body={
             <>
               <p>
-                Move {confirmApply.tenant.name} from{' '}
-                {confirmApply.tenant.currentPlanName ?? 'no plan'} to{' '}
+                Move {confirmApply.tenant?.name ?? 'Deleted tenant'} from{' '}
+                {confirmApply.tenant?.currentPlanName ?? 'no plan'} to{' '}
                 {confirmApply.targetPlanName}? This runs the same plan
                 change as the operator flow.
               </p>
@@ -2282,7 +2300,7 @@ export function BillingPage() {
           body={
             <>
               <p>
-                Reject {confirmRejectRequest.tenant.name}&rsquo;s request to
+                Reject {confirmRejectRequest.tenant?.name ?? 'Deleted tenant'}&rsquo;s request to
                 move to {confirmRejectRequest.targetPlanName}? The tenant
                 will see the reason.
               </p>
