@@ -459,13 +459,14 @@ pub async fn performance(
                    WHERE tenant_id=$1::uuid AND \"betterAuthUserId\"=$3 LIMIT 1) \
                  SELECT jsonb_build_object(\
                  'orderStatusGroups',COALESCE((SELECT jsonb_agg(jsonb_build_object(\
-                   'statusName',s.name,'count',count(*)::int,\
-                   'totalSum',COALESCE(sum(o.total),0)::text)) \
+                   'statusName',g.name,'count',g.cnt,'totalSum',g.total)) \
+                   FROM (SELECT s.name AS name,count(*)::int AS cnt,\
+                     COALESCE(sum(o.total),0)::text AS total \
                    FROM \"Order\" o LEFT JOIN \"OrderStatus\" s \
                      ON s.id=o.\"statusId\" AND s.tenant_id=$1::uuid \
                    WHERE o.tenant_id=$1::uuid \
                      AND o.\"assignedToId\"=(SELECT id FROM up) \
-                     AND o.\"trashedAt\" IS NULL GROUP BY s.name),'[]'::jsonb),\
+                     AND o.\"trashedAt\" IS NULL GROUP BY s.name) g),'[]'::jsonb),\
                  'recentOrders',COALESCE((SELECT jsonb_agg(x ORDER BY \"createdAt\" DESC) FROM (\
                    SELECT jsonb_build_object('id',o.id,'displayId',o.\"displayId\",\
                      'total',o.total::text,'guestName',o.\"guestName\",\
@@ -640,6 +641,18 @@ mod performance_tests {
         let good = ["jsonb_agg(x ORDER BY ", "\\\"createdAt\\\" DESC)"].concat();
         assert!(!src.contains(&bad));
         assert_eq!(src.matches(&good).count(), 2);
+    }
+    #[test]
+    fn performance_sql_no_nested_aggregate() {
+        // Live 500: aggregate function calls cannot be nested —
+        // count/sum inside jsonb_agg argument. Group in a
+        // subquery first, then jsonb_agg over its rows.
+        let src = include_str!("handlers_self.rs");
+        let bad1 = ["'count',", "count(*)"].concat();
+        let bad2 = ["'totalSum',COALESCE(", "sum("].concat();
+        assert!(!src.contains(&bad1));
+        assert!(!src.contains(&bad2));
+        assert!(src.contains("'statusName',g.name,'count',g.cnt"));
     }
     #[test]
     fn empty_inputs_zero_shape() {
