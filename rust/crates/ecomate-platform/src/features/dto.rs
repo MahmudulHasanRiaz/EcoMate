@@ -38,30 +38,6 @@ pub fn kind_api(kind: &str) -> &'static str {
     }
 }
 
-/// Slug for a converted add-on: lowercase kebab from the feature
-/// key (keys may carry `.`/`:`/`_` separators).
-pub fn slugify_key(key: &str) -> String {
-    let mut out = String::with_capacity(key.len());
-    let mut last_dash = true;
-    for c in key.chars() {
-        if c.is_ascii_alphanumeric() {
-            out.push(c.to_ascii_lowercase());
-            last_dash = false;
-        } else if !last_dash {
-            out.push('-');
-            last_dash = true;
-        }
-    }
-    while out.ends_with('-') {
-        out.pop();
-    }
-    if out.is_empty() {
-        "feature".to_string()
-    } else {
-        out
-    }
-}
-
 fn opt_str(body: &Value, key: &str, max: usize) -> Result<Option<Option<String>>, ApiError> {
     match body.get(key) {
         None => Ok(None),
@@ -320,7 +296,6 @@ mod tests {
 
     #[test]
     fn slug_and_bulk_shapes() {
-        assert_eq!(slugify_key("pos.advanced_reports"), "pos-advanced-reports");
         let bulk = parse_bulk_kind(&json!({"keys":["b","a"],"kind":"add-on"})).unwrap();
         assert_eq!(bulk, vec![("a".into(), "ADD_ON"), ("b".into(), "ADD_ON")]);
         let items = parse_bulk_kind(&json!({"items":[{"key":"x","kind":"initial"}]})).unwrap();
