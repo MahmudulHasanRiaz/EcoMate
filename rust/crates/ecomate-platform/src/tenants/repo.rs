@@ -166,6 +166,22 @@ pub(super) fn shape_tenant_row(mut row: Value) -> Value {
         if !matches!(map.get("domains"), Some(Value::Array(_))) {
             map.insert("domains".into(), Value::Array(Vec::new()));
         }
+        // Node detail includes these arrays; absent = undefined in
+        // console. Real includes are a later slice, never undefined.
+        for key in ["invoices", "provisioningJobs", "externalStoreBindings"] {
+            if !matches!(map.get(key), Some(Value::Array(_))) {
+                map.insert(key.into(), Value::Array(Vec::new()));
+            }
+        }
+        let domain_count = map
+            .get("domains")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        if let Some(count) = map.get_mut("_count").and_then(Value::as_object_mut) {
+            count
+                .entry("domains".to_string())
+                .or_insert_with(|| Value::from(domain_count));
+        }
         if let Some(pv) = map.get_mut("planVersion") {
             shape_plan_version(pv);
         }
@@ -327,6 +343,9 @@ mod tests {
         assert_eq!(row["planVersion"]["plan"]["id"], json!("p1"));
         assert_eq!(row["subscription"]["planVersion"]["price"], json!(490.5));
         assert_eq!(row["subscriptions"][0]["id"], json!("s1"));
+        assert_eq!(row["invoices"], json!([]));
+        assert_eq!(row["provisioningJobs"], json!([]));
+        assert_eq!(row["externalStoreBindings"], json!([]));
 
         let bare = shape_tenant_row(json!({"id": "t2", "planVersion": null, "subscription": null}));
         assert_eq!(bare["domains"], json!([]));

@@ -156,6 +156,107 @@ pub async fn overview(conn: &mut PgConnection) -> Result<Value, ApiError> {
     }))
 }
 
+fn num(v: Option<&Value>) -> Option<f64> {
+    v.and_then(Value::as_f64).filter(|n| n.is_finite())
+}
+
+fn num_json(v: Option<f64>) -> Value {
+    match v {
+        Some(n) if n.fract() == 0.0 && n.abs() < 9.0e15 => json!(n as i64),
+        Some(n) => serde_json::Number::from_f64(n).map_or(Value::Null, Value::Number),
+        None => Value::Null,
+    }
+}
+
+/// Console TenantUsage.metrics (types.ts UsageMetricRow[]): one row
+/// per key in planLimits ∪ overrides ∪ usage totals. Missing this
+/// array crashed tenant-detail Overview on a 200 (result.metrics.map).
+pub fn build_metrics(
+    plan_limits: &Value,
+    overrides: &[Value],
+    totals: &Value,
+    captured_at: Option<&str>,
+) -> Vec<Value> {
+    let mut keys: Vec<String> = Vec::new();
+    let mut push = |k: &str| {
+        if !keys.iter().any(|x| x == k) {
+            keys.push(k.to_string());
+        }
+    };
+    if let Some(map) = plan_limits.as_object() {
+        for k in map.keys() {
+            push(k);
+        }
+    }
+    for row in overrides {
+        if let Some(k) = row["key"].as_str() {
+            push(k);
+        }
+    }
+    if let Some(map) = totals.as_object() {
+        for k in map.keys() {
+            push(k);
+        }
+    }
+    keys.sort();
+    keys.iter()
+        .map(|key| {
+            let plan_limit = num(plan_limits.get(key));
+            let override_v = overrides
+                .iter()
+                .find(|r| r["key"].as_str() == Some(key.as_str()))
+                .and_then(|r| num(r.get("value")));
+            let limit = override_v.or(plan_limit);
+            let used = num(totals.get(key));
+            let percent = match (used, limit) {
+                (Some(u), Some(l)) if l > 0.0 => Some((u / l * 1000.0).round() / 10.0),
+                _ => None,
+            };
+            let label = key
+                .split(['_', '-'])
+                .filter(|w| !w.is_empty())
+                .map(|w| {
+                    let mut c = w.chars();
+                    match c.next() {
+                        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+                        None => String::new(),
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            json!({
+                "key": key,
+                "label": if label.is_empty() { key.clone() } else { label },
+                "planLimit": num_json(plan_limit),
+                "override": num_json(override_v),
+                "limit": num_json(limit),
+                "used": num_json(used),
+                "percent": num_json(percent),
+                "warning": percent.is_some_and(|p| p >= 75.0),
+                "over": matches!((used, limit), (Some(u), Some(l)) if u > l),
+                "capturedAt": captured_at,
+            })
+        })
+        .collect()
+}
+
+/// Console TenantUsage.history: metric -> [{date, value}] ascending.
+pub fn build_history(rows: &[Value]) -> Value {
+    let mut map: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    for row in rows.iter().rev() {
+        let date = row["date"]
+            .as_str()
+            .or_else(|| row["day"].as_str())
+            .unwrap_or_default();
+        for (metric, units) in row_metrics(row) {
+            map.entry(metric)
+                .or_default()
+                .push(json!({ "date": date, "value": num_json(Some(units)) }));
+        }
+    }
+    Value::Object(map.into_iter().map(|(k, v)| (k, Value::Array(v))).collect())
+}
+
 /// GET /api/usage/tenants/{id} — tenant usage, plan limits,
 /// overrides and the merged effective limits.
 pub async fn tenant_usage(conn: &mut PgConnection, tenant_id: &str) -> Result<Value, ApiError> {
@@ -213,11 +314,28 @@ pub async fn tenant_usage(conn: &mut PgConnection, tenant_id: &str) -> Result<Va
     {
         map.insert("planLimits".into(), Value::Object(serde_json::Map::new()));
     }
+    let totals = totals(&rows);
+    let last_collected_at = rows
+        .first()
+        .and_then(|r| r["updatedAt"].as_str().or_else(|| r["date"].as_str()))
+        .map(str::to_string);
+    let metrics = build_metrics(
+        &tenant["planLimits"],
+        &overrides,
+        &totals,
+        last_collected_at.as_deref(),
+    );
+    let history = build_history(&rows);
+    let plan_name = tenant["planName"].clone();
     Ok(json!({
         "tenant": tenant,
+        "planName": plan_name,
+        "metrics": metrics,
         "overrides": overrides,
+        "history": history,
+        "lastCollectedAt": last_collected_at,
         "effectiveLimits": Value::Object(effective),
-        "totals": totals(&rows),
+        "totals": totals,
         "daily": rows,
     }))
 }
@@ -352,5 +470,40 @@ mod tests {
             json!({"metric": "orders", "value": 3}),
         ];
         assert_eq!(totals(&rows)["orders"], json!(5));
+    }
+
+    #[test]
+    fn metrics_frontend_shape() {
+        // Regression: tenant-detail crashed on 200 without metrics.
+        let m = build_metrics(
+            &json!({"orders": 100, "products": null}),
+            &[json!({"key": "orders", "value": 50})],
+            &json!({"orders": 60, "sms": 3}),
+            Some("2026-12-25T00:00:00.000Z"),
+        );
+        assert_eq!(m.len(), 3);
+        let orders = m.iter().find(|r| r["key"] == "orders").unwrap();
+        assert_eq!(orders["planLimit"], json!(100));
+        assert_eq!(orders["override"], json!(50));
+        assert_eq!(orders["limit"], json!(50));
+        assert_eq!(orders["used"], json!(60));
+        assert_eq!(orders["percent"], json!(120));
+        assert_eq!(orders["warning"], json!(true));
+        assert_eq!(orders["over"], json!(true));
+        assert_eq!(orders["label"], json!("Orders"));
+        let products = m.iter().find(|r| r["key"] == "products").unwrap();
+        assert!(products["limit"].is_null() && products["used"].is_null());
+        assert!(build_metrics(&json!(null), &[], &json!({}), None).is_empty());
+    }
+
+    #[test]
+    fn history_shape() {
+        let rows = vec![
+            json!({"date": "2026-12-25", "metric": "orders", "value": 2}),
+            json!({"date": "2026-12-24", "metric": "orders", "value": 1}),
+        ];
+        let h = build_history(&rows);
+        assert_eq!(h["orders"][0]["date"], json!("2026-12-24"));
+        assert_eq!(h["orders"][1]["value"], json!(2));
     }
 }
