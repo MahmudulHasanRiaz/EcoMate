@@ -92,7 +92,7 @@ function tabFromParam(param: unknown): Tab {
  * ingest so render code never dereferences a null row, and use
  * optional chaining + a "Deleted tenant" label for the join.
  */
-function nonNullRows<T>(rows: unknown): T[] {
+function nonNullRows<T>(rows: readonly (T | null | undefined)[] | null | undefined): T[] {
   return Array.isArray(rows)
     ? rows.filter((row): row is T => !!row && typeof row === 'object')
     : [];

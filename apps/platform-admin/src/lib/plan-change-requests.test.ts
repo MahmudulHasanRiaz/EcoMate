@@ -65,8 +65,14 @@ describe('plan-change-requests lib', () => {
   });
 
   it('summarises a tenant with no plan as "No plan → target"', () => {
-    const request = makeRequest();
-    request.tenant.currentPlanName = null;
+    const request = makeRequest({
+      tenant: {
+        id: 'tenant-1',
+        name: 'My Store',
+        slug: 'mystore',
+        currentPlanName: null,
+      },
+    });
     expect(planChangeSummary(request)).toBe('No plan → Growth');
   });
 

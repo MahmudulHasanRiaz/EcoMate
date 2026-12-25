@@ -107,13 +107,12 @@ export function TenantDetailFeaturesSection({
     const previous = state;
     // Optimistic: flip the row now, revert on error. The server
     // response (which may auto-enable prerequisites) wins after.
-    if (previous && body.enabled !== null) {
+    const enabled = body.enabled;
+    if (previous && enabled !== null) {
       setState({
         ...previous,
         features: previous.features.map((row) =>
-          row.key === body.key
-            ? { ...row, enabled: body.enabled, effective: body.enabled }
-            : row,
+          row.key === body.key ? { ...row, enabled, effective: enabled } : row,
         ),
       });
     }
