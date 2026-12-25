@@ -50,27 +50,33 @@ pub(super) fn tenant_uuid_pub(ctx: &TenantContext) -> Result<Uuid, HttpError> {
     Uuid::parse_str(&ctx.tenant_id).map_err(|_| HttpError::internal())
 }
 
-/// GET /api/orders — staff list.
+/// GET /api/orders — staff list (Node findAll contract:
+/// filters + {data, meta}).
 pub async fn list_orders(
     State(state): State<Arc<OrdersState>>,
     Extension(ctx): Extension<Arc<TenantContext>>,
-    Query(q): Query<PageQuery>,
+    Query(q): Query<super::dto::OrdersListQuery>,
 ) -> Response {
     let tid = match tenant_uuid_pub(&ctx) {
         Ok(t) => t,
         Err(e) => return err_response_pub(&e, "/api/orders"),
     };
-    let (limit, offset) = q.bounds();
+    let plan = match q.plan() {
+        Ok(p) => p,
+        Err(message) => {
+            return err_response_pub(&HttpError::bad_request(message), "/api/orders");
+        }
+    };
     let result = with_tenant(&state.db, tid, TxOptions::default(), |conn| {
         Box::pin(async move {
-            repo::list_orders(conn, &tid.to_string(), limit, offset)
+            super::repo_list::list_orders_page(conn, &tid.to_string(), &plan)
                 .await
                 .map_err(ApiErr)
         })
     })
     .await;
     match result {
-        Ok(items) => Json(json!({ "data": items })).into_response(),
+        Ok(page) => Json(page).into_response(),
         Err(ApiErr(e)) => err_response_pub(&e, "/api/orders"),
     }
 }

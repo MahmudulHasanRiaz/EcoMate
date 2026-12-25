@@ -21,10 +21,13 @@ pub async fn adjustments_list(
             let sql = format!(
                 "SELECT ({}||jsonb_build_object('employee',\
                  CASE WHEN e.id IS NULL THEN NULL ELSE jsonb_build_object(\
-                 'employeeId',e.\"employeeId\",'betterAuthUserId',e.\"betterAuthUserId\") END)) AS j, \
+                 'employeeId',e.\"employeeId\",'betterAuthUserId',e.\"betterAuthUserId\",\
+                 'betterAuthUser',jsonb_build_object('name',\
+                   COALESCE(NULLIF(TRIM(COALESCE(up.\"firstName\",'')||' '||COALESCE(up.\"lastName\",'')),'') ,''))) END)) AS j, \
                  count(*) OVER() AS total \
                  FROM \"AttendanceAdjustment\" adj \
                  LEFT JOIN \"Employee\" e ON e.id=adj.\"employeeId\" AND e.tenant_id=$1::uuid \
+                 LEFT JOIN \"User\" up ON up.\"betterAuthUserId\"=e.\"betterAuthUserId\" AND up.tenant_id=$1::uuid \
                  WHERE adj.tenant_id=$1::uuid \
                  AND ($2::text IS NULL OR adj.\"employeeId\"=$2) \
                  ORDER BY adj.\"adjustedAt\" DESC, adj.id DESC LIMIT $3 OFFSET $4",

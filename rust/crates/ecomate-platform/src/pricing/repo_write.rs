@@ -11,7 +11,6 @@ use std::str::FromStr;
 
 use super::repo;
 use crate::error::ApiError;
-use crate::internal::registry::parse_pricing_slice;
 use crate::rowjson::{
     Col, Kind, db_err, fetch_json, fetch_json_one, money_f64, new_id, num, obj_json, wall_now,
 };
@@ -1626,75 +1625,376 @@ pub async fn cancel_purchase(
     purchase_row(conn, tenant_id, purchase_id).await
 }
 
+/// Canonical PricingDocument JSON for a resolved doc: the full
+/// parsed version document (freeMonths/oneTimeFees/overLimit/
+/// blocking preserved) with the resolved baseFee/metering/
+/// meters/featurePrices/pricedLimits overlaid, so console reads
+/// `effectivePricing.baseFee.amount` /
+/// `effectivePricing.metering.ratePerUnit` exactly as Node.
+fn effective_pricing_json(version_row: &Value, doc: &crate::metered::PricingDoc) -> Value {
+    let mut out = crate::plans::pricing::resolve_version_pricing(version_row);
+    let Some(map) = out.as_object_mut() else {
+        return out;
+    };
+    match &doc.base_fee {
+        Some((amount, currency)) => {
+            map.insert(
+                "baseFee".into(),
+                json!({"amount": crate::metered::dec_json(*amount), "currency": currency}),
+            );
+        }
+        None => {
+            map.remove("baseFee");
+        }
+    }
+    match &doc.billing_cycle {
+        Some(cycle) => {
+            map.insert("billingCycle".into(), json!(cycle));
+        }
+        None => {
+            map.remove("billingCycle");
+        }
+    }
+    let metering_json = |m: &crate::metered::Metering| {
+        let mut v = json!({
+            "metric": m.metric,
+            "included": crate::metered::dec_json(m.included),
+            "ratePerUnit": crate::metered::dec_json(m.rate_per_unit),
+            "minimumMonthly": m.minimum_monthly.map(crate::metered::dec_json),
+        });
+        if let Some(w) = &m.window {
+            v["window"] = json!(w);
+        }
+        v
+    };
+    match &doc.metering {
+        Some(m) => {
+            map.insert("metering".into(), metering_json(m));
+        }
+        None => {
+            map.remove("metering");
+        }
+    }
+    if doc.meters.is_empty() {
+        map.remove("meters");
+    } else {
+        map.insert(
+            "meters".into(),
+            Value::Array(doc.meters.iter().map(metering_json).collect()),
+        );
+    }
+    if doc.feature_prices.is_empty() {
+        map.remove("featurePrices");
+    } else {
+        map.insert(
+            "featurePrices".into(),
+            Value::Array(
+                doc.feature_prices
+                    .iter()
+                    .map(|e| {
+                        let mut v = json!({
+                            "featureKey": e.feature_key,
+                            "amount": crate::metered::dec_json(e.amount),
+                            "period": e.period,
+                        });
+                        if let Some(days) = e.period_days {
+                            v["periodDays"] = crate::metered::dec_json(days);
+                        }
+                        if e.included {
+                            v["included"] = json!(true);
+                        }
+                        v
+                    })
+                    .collect(),
+            ),
+        );
+    }
+    if doc.priced_limits.is_empty() {
+        map.remove("pricedLimits");
+    } else {
+        map.insert(
+            "pricedLimits".into(),
+            Value::Array(
+                doc.priced_limits
+                    .iter()
+                    .map(|l| {
+                        json!({
+                            "limitKey": l.limit_key,
+                            "included": crate::metered::dec_json(l.included),
+                            "unitPrice": crate::metered::dec_json(l.unit_price),
+                        })
+                    })
+                    .collect(),
+            ),
+        );
+    }
+    out
+}
+
+/// Node ResolvedAddOn JSON (undefined fields dropped).
+fn resolved_add_on_json(a: &crate::metered::ResolvedAddOn) -> Value {
+    let mut v = json!({
+        "name": a.name,
+        "baseFee": crate::metered::dec_json(a.base_fee),
+        "catalogFee": crate::metered::dec_json(a.catalog_fee),
+        "priceOverridden": a.price_overridden,
+        "features": a.features,
+        "includedInPackage": a.included_in_package,
+    });
+    if let Some(m) = &a.metering {
+        let mut metering = json!({
+            "metric": m.metric,
+            "included": crate::metered::dec_json(m.included),
+            "ratePerUnit": crate::metered::dec_json(m.rate_per_unit),
+            "minimumMonthly": m.minimum_monthly.map(crate::metered::dec_json),
+        });
+        if let Some(w) = &m.window {
+            metering["window"] = json!(w);
+        }
+        v["metering"] = metering;
+    }
+    if let Some(period) = &a.period {
+        v["period"] = json!(period);
+    }
+    if let Some(days) = a.period_days {
+        v["periodDays"] = crate::metered::dec_json(days);
+    }
+    v
+}
+
+/// Pure canonical preview shape (Node PricingService.preview +
+/// console PricingPreview): planId/planName/versionId/version,
+/// effectivePricing, sources, addOns, hypotheticalOrders and
+/// bill{lines[{description,quantity,unitPrice}],total,trace}.
+/// Money fields are JSON numbers, never strings/undefined, so
+/// the plan/pricing card cannot render NaN.
+#[allow(clippy::too_many_arguments)]
+fn preview_shape(
+    plan_id: &str,
+    plan_name: &str,
+    version_id: &str,
+    version: &Value,
+    effective_pricing: Value,
+    sources: &crate::metered::Sources,
+    add_ons: &[crate::metered::ResolvedAddOn],
+    orders: i64,
+    bill: crate::metered::EngineOutput,
+) -> Value {
+    json!({
+        "planId": plan_id,
+        "planName": plan_name,
+        "versionId": version_id,
+        "version": version,
+        "effectivePricing": effective_pricing,
+        "sources": {
+            "baseFee": sources.base_fee,
+            "ratePerUnit": sources.rate_per_unit,
+            "minimumMonthly": sources.minimum_monthly,
+        },
+        "addOns": add_ons.iter().map(resolved_add_on_json).collect::<Vec<_>>(),
+        "hypotheticalOrders": orders,
+        "bill": {
+            "lines": bill.lines.iter().map(|l| json!({
+                "description": l.description,
+                "quantity": 1,
+                "unitPrice": poisha_number(l.unit_price_poisha),
+            })).collect::<Vec<_>>(),
+            "total": poisha_number(bill.total_poisha),
+            "trace": bill.trace,
+        },
+    })
+}
+
 /// GET /api/plans/{id}/versions/{versionId}/pricing-preview
+/// (Node PricingService.preview): with tenantId, the tenant
+/// subscription's overrides/purchases/add-ons resolve into the
+/// effective pricing; without, plan values only. orders defaults
+/// to 0 (Node), never to the included allowance.
 pub async fn pricing_preview(
     conn: &mut PgConnection,
     plan_id: &str,
     version_id: &str,
-    units: Option<i64>,
+    tenant_id: Option<&str>,
+    orders: i64,
 ) -> Result<Value, ApiError> {
     let row = fetch_json_one(
         conn,
         "SELECT jsonb_build_object('planId', p.id, 'planName', p.name, \
-           'planSlug', p.slug, 'versionId', pv.id, 'version', pv.version, \
+           'versionId', pv.id, 'version', pv.version, \
            'price', pv.price::text, 'currency', pv.currency, \
            'interval', pv.interval::text, 'intervalDays', pv.\"intervalDays\", \
            'features', pv.features, 'limits', pv.limits, 'pricing', pv.pricing) \
          FROM \"Plan\" p JOIN \"PlanVersion\" pv ON pv.\"planId\" = p.id \
-         WHERE p.id = $1 AND pv.id = $2 LIMIT 1",
-        &[some(plan_id), some(version_id)],
+         WHERE pv.id = $1 LIMIT 1",
+        &[some(version_id)],
     )
-    .await?
-    .ok_or_else(|| ApiError::not_found("Plan version"))?;
-    let price_poisha = parse_poisha(row["price"].as_str().unwrap_or("0")).unwrap_or(0);
-    let slice = parse_pricing_slice(&row["pricing"]);
-    let base_poisha = slice
-        .base_fee
-        .as_ref()
-        .map(|(amount, _)| parse_poisha(&format!("{amount}")).unwrap_or(price_poisha))
-        .unwrap_or(price_poisha);
-    let (included, rate, minimum) = match &slice.metering {
-        Some(m) => (m.included, m.rate_per_unit, m.minimum_monthly),
-        None => (0, 0.0, None),
+    .await?;
+    let Some(row) = row.filter(|r| r["planId"].as_str() == Some(plan_id)) else {
+        return Err(ApiError::not_found("Plan version"));
     };
-    let units = units.unwrap_or(included).max(0);
-    let overage_units = (units - included).max(0);
-    // Exact Decimal overage, HALF_UP once to poisha.
-    let rate_dec = Decimal::from_str(&format!("{rate}")).unwrap_or(Decimal::ZERO);
-    let overage_poisha = (rate_dec * Decimal::from(overage_units) * Decimal::from(100))
-        .round_dp_with_strategy(0, RoundingStrategy::MidpointAwayFromZero)
-        .to_string()
-        .parse::<i128>()
-        .unwrap_or(0);
-    let subtotal = base_poisha + overage_poisha;
-    let minimum_poisha = minimum.and_then(|m| parse_poisha(&format!("{m}")));
-    let (total, floor_applied) = match minimum_poisha {
-        Some(min) if min > subtotal => (min, true),
-        _ => (subtotal, false),
+    let plan_name = row["planName"].as_str().unwrap_or_default().to_string();
+    let price_text = row["price"].as_str().unwrap_or("0").to_string();
+    let currency = row["currency"].as_str().unwrap_or("BDT").to_string();
+    let features: Vec<String> = row["features"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|i| i.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let now = crate::metered::now_ms();
+    let resolved = match tenant_id {
+        Some(tenant_id) => {
+            let sub = fetch_json_one(
+                conn,
+                "SELECT to_jsonb(id) FROM \"Subscription\" \
+                 WHERE \"tenantId\"::text = $1::text LIMIT 1",
+                &[some(tenant_id)],
+            )
+            .await?;
+            let Some(sub_id) = sub.as_ref().and_then(Value::as_str) else {
+                return Err(ApiError(HttpError::not_found("Tenant has no subscription")));
+            };
+            crate::metered::resolve_subscription_pricing(
+                conn,
+                sub_id,
+                &row["pricing"],
+                &price_text,
+                &currency,
+                &features,
+                now,
+            )
+            .await?
+        }
+        None => {
+            let (pricing, sources) = crate::metered::resolve_effective_pricing(
+                crate::metered::resolve_version_pricing(&row["pricing"], &price_text, &currency),
+                &[],
+                &[],
+            );
+            crate::metered::ResolvedPricing {
+                pricing,
+                sources,
+                add_ons: Vec::new(),
+            }
+        }
     };
-    Ok(json!({
-        "planId": row["planId"],
-        "planName": row["planName"],
-        "planSlug": row["planSlug"],
-        "versionId": row["versionId"],
-        "version": row["version"],
-        "price": poisha_number(price_poisha),
-        "currency": row["currency"],
-        "interval": row["interval"],
-        "intervalDays": row["intervalDays"],
-        "features": row["features"],
-        "limits": row["limits"],
-        "pricing": row["pricing"],
-        "estimate": {
-            "units": units,
-            "included": included,
-            "overageUnits": overage_units,
-            "ratePerUnit": num(rate),
-            "baseFee": poisha_number(base_poisha),
-            "overage": poisha_number(overage_poisha),
-            "minimumMonthly": minimum_poisha.map(poisha_number),
-            "floorApplied": floor_applied,
-            "total": poisha_number(total),
-        },
-    }))
+    let interval = row["interval"].as_str().unwrap_or("MONTHLY");
+    let interval_days = row["intervalDays"].as_i64();
+    let period_end = crate::tenants::pure::add_interval_ms(now, interval, interval_days);
+    let interval_label = match interval {
+        "ONE_TIME" => "one-time".to_string(),
+        "YEARLY" => "yearly".to_string(),
+        "CUSTOM" => format!("{}-day", interval_days.unwrap_or(30)),
+        _ => "monthly".to_string(),
+    };
+    let usage = [("orders_per_month".to_string(), Decimal::from(orders))];
+    let bill = crate::metered::engine_compute(&crate::metered::EngineInput {
+        pricing: &resolved.pricing,
+        sources: &resolved.sources,
+        add_ons: &resolved.add_ons,
+        usage: &usage,
+        held_limits: None,
+        period_start_ms: now,
+        period_end_ms: period_end,
+        plan_name: &plan_name,
+        interval_label: &interval_label,
+        period_label: format!(
+            "{} to {}",
+            crate::metered::dhaka_date(now),
+            crate::metered::dhaka_date(period_end)
+        ),
+        minimum_factor: None,
+    })?;
+    Ok(preview_shape(
+        plan_id,
+        &plan_name,
+        version_id,
+        &row["version"],
+        effective_pricing_json(&row, &resolved.pricing),
+        &resolved.sources,
+        &resolved.add_ons,
+        orders,
+        bill,
+    ))
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+
+    #[test]
+    fn preview_shape_is_canonical() {
+        // Legacy version: pricing {} -> baseFee falls back to the
+        // price column; metering rate/included/minimum present.
+        let row = json!({
+            "planId": "p1", "planName": "Growth", "versionId": "v1",
+            "version": 3, "price": "490.00", "currency": "BDT",
+            "interval": "MONTHLY", "intervalDays": null,
+            "features": [], "limits": {},
+            "pricing": {"pricingVersion": 1, "freeMonths": 2,
+                        "metering": {"metric": "orders_per_month",
+                                     "included": 100, "ratePerUnit": 10,
+                                     "minimumMonthly": 500}},
+        });
+        let (pricing, sources) = crate::metered::resolve_effective_pricing(
+            crate::metered::resolve_version_pricing(&row["pricing"], "490.00", "BDT"),
+            &[],
+            &[],
+        );
+        let usage = [("orders_per_month".to_string(), Decimal::from(150))];
+        let bill = crate::metered::engine_compute(&crate::metered::EngineInput {
+            pricing: &pricing,
+            sources: &sources,
+            add_ons: &[],
+            usage: &usage,
+            held_limits: None,
+            period_start_ms: 1_767_225_600_000,
+            period_end_ms: 1_769_904_000_000,
+            plan_name: "Growth",
+            interval_label: "monthly",
+            period_label: "2026-01-01 to 2026-02-01".into(),
+            minimum_factor: None,
+        })
+        .expect("engine");
+        let out = preview_shape(
+            "p1",
+            "Growth",
+            "v1",
+            &row["version"],
+            effective_pricing_json(&row, &pricing),
+            &sources,
+            &[],
+            150,
+            bill,
+        );
+        // Canonical fields the console card reads.
+        assert_eq!(out["planId"], "p1");
+        assert_eq!(out["planName"], "Growth");
+        assert_eq!(out["versionId"], "v1");
+        assert_eq!(out["version"], 3);
+        assert_eq!(out["hypotheticalOrders"], 150);
+        assert_eq!(out["effectivePricing"]["baseFee"]["amount"], 490);
+        assert_eq!(out["effectivePricing"]["baseFee"]["currency"], "BDT");
+        assert_eq!(out["effectivePricing"]["metering"]["ratePerUnit"], 10);
+        assert_eq!(out["effectivePricing"]["metering"]["included"], 100);
+        assert_eq!(out["effectivePricing"]["metering"]["minimumMonthly"], 500);
+        assert_eq!(out["effectivePricing"]["freeMonths"], 2);
+        assert_eq!(out["sources"]["baseFee"], "plan");
+        assert_eq!(out["addOns"], json!([]));
+        // Bill: base 490 + max(500, 50 x 10) = 990; numeric lines.
+        assert_eq!(out["bill"]["total"], 990);
+        for line in out["bill"]["lines"].as_array().expect("lines") {
+            assert!(line["quantity"].is_number());
+            assert!(line["unitPrice"].is_number());
+            assert!(line["description"].is_string());
+        }
+        assert_eq!(out["bill"]["trace"]["planName"], "Growth");
+        // No legacy non-canonical shape leaks.
+        assert!(out.get("estimate").is_none());
+        assert!(out.get("pricing").is_none());
+        assert!(out.get("price").is_none());
+    }
 }

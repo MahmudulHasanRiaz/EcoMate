@@ -6,7 +6,7 @@
 //! main `69d487c`).
 
 use rust_decimal::Decimal;
-use serde_json::Value;
+use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
@@ -23,10 +23,156 @@ pub(super) fn db_err_pub(e: sqlx::Error) -> ApiError {
     ApiError(HttpError::internal())
 }
 
-const PRODUCT_JSON: &str = r#"to_jsonb(p) || jsonb_build_object(
-    'variants', COALESCE((SELECT jsonb_agg(row_to_json(v) ORDER BY v."sortOrder")
+/// Node product row (Prisma/Drizzle list+detail include): scalars
+/// with tenantId (not tenant_id) and managedStockQuantity (the
+/// "stock" column — raw to_jsonb leaked `stock`, so every admin
+/// stock cell read managedStockQuantity=undefined and totals went
+/// NaN), category/brand summaries, variants with attributeValues,
+/// plus _phys* sums shape_product folds into availableStock
+/// (Node enrichProductsWithAvailableStock) and then removes.
+const PRODUCT_JSON: &str = r#"((to_jsonb(p) - 'tenant_id' - 'stock') || jsonb_build_object(
+    'tenantId', p.tenant_id::text,
+    'managedStockQuantity', p.stock,
+    '_physQty', COALESCE((SELECT SUM(pi.quantity) FROM "PhysicalInventory" pi
+        WHERE pi.tenant_id = p.tenant_id AND pi."productId" = p.id
+          AND pi."variantId" IS NULL), 0),
+    '_physRes', COALESCE((SELECT SUM(pi."reservedQuantity") FROM "PhysicalInventory" pi
+        WHERE pi.tenant_id = p.tenant_id AND pi."productId" = p.id
+          AND pi."variantId" IS NULL), 0),
+    'category', (SELECT CASE WHEN c.id IS NULL THEN NULL ELSE
+        jsonb_build_object('id', c.id, 'name', c.name, 'slug', c.slug) END
+        FROM "Category" c
+        WHERE c.id = p."categoryId" AND c.tenant_id = p.tenant_id),
+    'brand', (SELECT CASE WHEN b.id IS NULL THEN NULL ELSE
+        jsonb_build_object('id', b.id, 'name', b.name, 'slug', b.slug,
+            'logo', b.logo, 'isActive', b."isActive") END
+        FROM "Brand" b
+        WHERE b.id = p."brandId" AND b.tenant_id = p.tenant_id),
+    'variants', COALESCE((SELECT jsonb_agg(
+        ((to_jsonb(v) - 'tenant_id' - 'stock') || jsonb_build_object(
+            'tenantId', v.tenant_id::text,
+            'managedStockQuantity', v.stock,
+            '_vPhys', COALESCE((SELECT SUM(pi.quantity) FROM "PhysicalInventory" pi
+                WHERE pi.tenant_id = v.tenant_id AND pi."variantId" = v.id), 0),
+            '_vRes', COALESCE((SELECT SUM(pi."reservedQuantity") FROM "PhysicalInventory" pi
+                WHERE pi.tenant_id = v.tenant_id AND pi."variantId" = v.id), 0),
+            'attributeValues', COALESCE((SELECT jsonb_agg(jsonb_build_object(
+                    'attributeValue', CASE WHEN av.id IS NULL THEN NULL ELSE
+                        jsonb_build_object('id', av.id, 'value', av.value,
+                            'attribute', CASE WHEN a.id IS NULL THEN NULL ELSE
+                                jsonb_build_object('id', a.id, 'name', a.name) END)
+                    END)
+                    ORDER BY av."attributeId", av."sortOrder", pvav.id)
+                FROM "ProductVariantAttributeValue" pvav
+                LEFT JOIN "AttributeValue" av
+                    ON av.id = pvav."attributeValueId" AND av.tenant_id = v.tenant_id
+                LEFT JOIN "Attribute" a
+                    ON a.id = av."attributeId" AND a.tenant_id = v.tenant_id
+                WHERE pvav.tenant_id = v.tenant_id AND pvav."variantId" = v.id),
+                '[]'::jsonb)))
+        ORDER BY v."sortOrder", v.id)
         FROM "ProductVariant" v
-        WHERE v."productId" = p.id AND v.tenant_id = p.tenant_id), '[]'::jsonb))"#;
+        WHERE v."productId" = p.id AND v.tenant_id = p.tenant_id), '[]'::jsonb)))"#;
+
+/// Rename raw DB keys on a product/variant row to the Node wire
+/// names and fold _phys* sums into availableStock. Idempotent:
+/// already-shaped rows (PRODUCT_JSON) pass through with only the
+/// availableStock computation applied. Write-path returns
+/// (row_to_json) carry no _phys*, so INVENTORY_CONTROLLED reads
+/// physical 0 there — list/detail reads carry the real sums.
+pub fn shape_variant(v: &mut Value, mode: &str) {
+    let Some(o) = v.as_object_mut() else { return };
+    if let Some(t) = o.remove("tenant_id") {
+        o.entry("tenantId".to_string()).or_insert(t);
+    }
+    if let Some(stock) = o.remove("stock") {
+        o.entry("managedStockQuantity".to_string()).or_insert(stock);
+    }
+    let phys = o.remove("_vPhys").and_then(|x| x.as_i64()).unwrap_or(0);
+    let phys_res = o.remove("_vRes").and_then(|x| x.as_i64()).unwrap_or(0);
+    let managed = o
+        .get("managedStockQuantity")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let reserved = o.get("reservedStock").and_then(Value::as_i64).unwrap_or(0);
+    let available = match mode {
+        "MANAGED_STOCK" => json!(managed - reserved),
+        "INVENTORY_CONTROLLED" => json!(phys - phys_res),
+        "ALWAYS_IN_STOCK" => Value::Null,
+        _ => json!(0),
+    };
+    o.insert("availableStock".to_string(), available);
+    o.entry("attributeValues".to_string())
+        .or_insert_with(|| json!([]));
+}
+
+/// Shape one product row (see shape_variant). Variable products
+/// aggregate ACTIVE variants only (Node enrich rule); simple
+/// products use their own managed/physical (variantId-null) sums.
+pub fn shape_product(p: &mut Value) {
+    let mode = p["availabilityMode"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let variable = p["type"].as_str() == Some("variable");
+    if let Some(variants) = p.get_mut("variants").and_then(Value::as_array_mut) {
+        for v in variants.iter_mut() {
+            shape_variant(v, &mode);
+        }
+    }
+    let Some(o) = p.as_object_mut() else { return };
+    if let Some(t) = o.remove("tenant_id") {
+        o.entry("tenantId".to_string()).or_insert(t);
+    }
+    if let Some(stock) = o.remove("stock") {
+        o.entry("managedStockQuantity".to_string()).or_insert(stock);
+    }
+    let phys = o.remove("_physQty").and_then(|x| x.as_i64()).unwrap_or(0);
+    let phys_res = o.remove("_physRes").and_then(|x| x.as_i64()).unwrap_or(0);
+    let active: Vec<&Value> = o
+        .get("variants")
+        .and_then(Value::as_array)
+        .map(|vs| {
+            vs.iter()
+                .filter(|v| v["isActive"].as_bool() != Some(false))
+                .collect()
+        })
+        .unwrap_or_default();
+    let managed_available = if variable {
+        active
+            .iter()
+            .map(|v| {
+                v["managedStockQuantity"].as_i64().unwrap_or(0)
+                    - v["reservedStock"].as_i64().unwrap_or(0)
+            })
+            .sum()
+    } else {
+        o.get("managedStockQuantity")
+            .and_then(Value::as_i64)
+            .unwrap_or(0)
+            - o.get("reservedStock").and_then(Value::as_i64).unwrap_or(0)
+    };
+    // Variant physical sums were folded into variant availableStock
+    // above; for INVENTORY_CONTROLLED that is exactly phys-reserved.
+    let physical_available = if variable {
+        active
+            .iter()
+            .map(|v| v["availableStock"].as_i64().unwrap_or(0))
+            .sum()
+    } else {
+        phys - phys_res
+    };
+    let available = match mode.as_str() {
+        "MANAGED_STOCK" => json!(managed_available),
+        "INVENTORY_CONTROLLED" => json!(physical_available),
+        "ALWAYS_IN_STOCK" => Value::Null,
+        _ => json!(0),
+    };
+    o.insert("availableStock".to_string(), available);
+    o.entry("variants".to_string()).or_insert_with(|| json!([]));
+    o.entry("category".to_string()).or_insert(Value::Null);
+    o.entry("brand".to_string()).or_insert(Value::Null);
+}
 
 /// Product list SQL. $4 categoryId binds as text: tenant ids are
 /// text columns, and `text = uuid` has no operator in Postgres.
@@ -66,6 +212,61 @@ mod tests {
         let sql = list_products_sql("p.\"createdAt\"", "DESC");
         assert!(sql.contains(r#"($4::text IS NULL OR p."categoryId" = $4)"#));
         assert!(!sql.contains("$4::uuid"));
+    }
+
+    #[test]
+    fn product_shape_renames_stock_and_computes_available() {
+        // Raw row_to_json shape that made admin stock undefined/NaN.
+        let mut p = serde_json::json!({
+            "tenant_id": "t1", "id": "p1", "type": "simple",
+            "availabilityMode": "MANAGED_STOCK", "stock": 10,
+            "reservedStock": 3, "_physQty": 99, "_physRes": 1,
+            "variants": []
+        });
+        super::shape_product(&mut p);
+        assert_eq!(p["managedStockQuantity"], 10);
+        assert_eq!(p["availableStock"], 7);
+        assert_eq!(p["tenantId"], "t1");
+        assert!(p.get("stock").is_none());
+        assert!(p.get("tenant_id").is_none());
+        assert!(p.get("_physQty").is_none());
+        assert_eq!(p["category"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn variable_product_available_sums_active_variants_only() {
+        let mut p = serde_json::json!({
+            "tenantId": "t1", "id": "p1", "type": "variable",
+            "availabilityMode": "INVENTORY_CONTROLLED",
+            "managedStockQuantity": 0, "reservedStock": 0,
+            "_physQty": 50, "_physRes": 5,
+            "variants": [
+                {"id": "v1", "isActive": true, "stock": 4, "reservedStock": 1,
+                 "_vPhys": 8, "_vRes": 2, "tenant_id": "t1"},
+                {"id": "v2", "isActive": false, "stock": 9, "reservedStock": 0,
+                 "_vPhys": 100, "_vRes": 0, "tenant_id": "t1"}
+            ]
+        });
+        super::shape_product(&mut p);
+        // Physical: active variant 8-2 only; inactive 100 excluded,
+        // simple-row _phys* ignored for variable products.
+        assert_eq!(p["availableStock"], 6);
+        assert_eq!(p["variants"][0]["managedStockQuantity"], 4);
+        assert_eq!(p["variants"][0]["availableStock"], 6);
+        assert_eq!(p["variants"][0]["tenantId"], "t1");
+        assert!(p["variants"][0].get("stock").is_none());
+        assert_eq!(p["variants"][0]["attributeValues"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn always_in_stock_available_is_null_not_nan() {
+        let mut p = serde_json::json!({
+            "id": "p1", "type": "simple", "availabilityMode": "ALWAYS_IN_STOCK",
+            "stock": 0, "reservedStock": 0, "variants": []
+        });
+        super::shape_product(&mut p);
+        assert_eq!(p["availableStock"], serde_json::Value::Null);
+        assert_eq!(p["managedStockQuantity"], 0);
     }
 
     /// DDL (Node gate-a/category/brand/pilot schemas): every tenant
@@ -148,7 +349,15 @@ pub async fn list_products(
         .await
         .map_err(db_err_pub)?;
     let total = rows.first().map(|r| r.1).unwrap_or(0);
-    Ok((rows.into_iter().map(|r| r.0).collect(), total))
+    Ok((
+        rows.into_iter()
+            .map(|(mut r, _)| {
+                shape_product(&mut r);
+                r
+            })
+            .collect(),
+        total,
+    ))
 }
 
 /// Product-by-id SQL. "Product".id is text (DDL), so $2 binds text;
@@ -166,12 +375,16 @@ pub async fn product_by_id(
     id: &str,
 ) -> Result<Option<Value>, ApiError> {
     let sql = product_by_id_sql();
-    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+    let mut row: Option<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
         .bind(id)
         .fetch_optional(conn)
         .await
-        .map_err(db_err_pub)
+        .map_err(db_err_pub)?;
+    if let Some(p) = row.as_mut() {
+        shape_product(p);
+    }
+    Ok(row)
 }
 
 /// One product by slug; public callers see ACTIVE only (Node F16).
@@ -186,13 +399,17 @@ pub async fn product_by_slug(
            WHERE p.tenant_id = $1::uuid AND p.slug = $2
              AND ($3 OR (p."isActive" = true AND p.status = 'active'))"#
     );
-    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+    let mut row: Option<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
         .bind(slug)
         .bind(staff)
         .fetch_optional(conn)
         .await
-        .map_err(db_err_pub)
+        .map_err(db_err_pub)?;
+    if let Some(p) = row.as_mut() {
+        shape_product(p);
+    }
+    Ok(row)
 }
 
 /// Slug availability across tenant products.
@@ -251,7 +468,7 @@ pub async fn insert_product(
             .and_then(|v| v.as_f64())
             .and_then(|v| Decimal::try_from(v).ok())
     };
-    let row: Value = sqlx::query_scalar(
+    let mut row: Value = sqlx::query_scalar(
         r#"INSERT INTO "Product" (id, tenant_id, name, slug, type, description,
                "shortDesc", "basePrice", "salePrice", "effectivePrice", sku,
                stock, "availabilityMode", "standardCost", "categoryId", "brandId",
@@ -292,6 +509,7 @@ pub async fn insert_product(
     .fetch_one(conn)
     .await
     .map_err(db_err_pub)?;
+    shape_product(&mut row);
     Ok(row)
 }
 

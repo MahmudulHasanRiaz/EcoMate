@@ -41,23 +41,7 @@ pub async fn today(
             .await
             .map_err(repo::db_err)?;
             let mode = mode.map(|r| r.0).unwrap_or_else(|| "APP".into());
-            let (allowed, blocked) = if method.as_deref() == Some("NONE") {
-                (false, Some("This employee's attendance is disabled."))
-            } else if mode == "MACHINE" {
-                (
-                    false,
-                    Some("Application attendance is disabled in MACHINE mode."),
-                )
-            } else if mode == "BOTH" && method.as_deref() == Some("MACHINE") {
-                (
-                    false,
-                    Some(
-                        "This employee uses machine attendance. Application check-in is disabled.",
-                    ),
-                )
-            } else {
-                (true, None)
-            };
+            let gate = app_gate(method.as_deref(), &mode);
             let sql = format!(
                 "SELECT {DAY_J} AS j FROM \"AttendanceDay\" d \
                  WHERE d.tenant_id=$1::uuid AND d.\"employeeId\"=$2 AND d.date=$3::date"
@@ -69,12 +53,14 @@ pub async fn today(
                 .fetch_optional(&mut *conn)
                 .await
                 .map_err(repo::db_err)?;
-            let gate = json!({"appAttendanceAllowed":allowed,"blockedReason":blocked,
-                "attendanceMethod":method,"mode":mode});
             let Some(day) = row.map(|r| r.0) else {
-                let mut v = json!({"state":"not_checked_in","workedMinutes":0,
+                // Node getDayState: no day row = state "none" (not
+                // "not_checked_in"), metrics keys always present.
+                let mut v = json!({"state":"none","workedMinutes":0,
                     "breakMinutes":0,"workedSeconds":0,"breakSeconds":0,
-                    "missingCheckout":false});
+                    "missingCheckout":false,"scheduledMinutes":null,
+                    "overtimeMinutes":null,"lateMinutes":null,
+                    "earlyLeaveMinutes":null,"outsideShift":false});
                 if let (Some(o), Some(g)) = (v.as_object_mut(), gate.as_object()) {
                     for (k, val) in g {
                         o.insert(k.clone(), val.clone());
@@ -92,7 +78,7 @@ pub async fn today(
                         .unwrap_or(false);
                     (if on_break { "on_break" } else { "working" }, true)
                 }
-                None if sessions.is_empty() => ("not_checked_in", false),
+                None if sessions.is_empty() => ("before_work", false),
                 None => ("checked_out", false),
             };
             // Live elapsed (Node computeMinutes): stored workedMinutes is
@@ -174,6 +160,8 @@ pub async fn attendance_list(
                  CASE WHEN e.id IS NULL THEN NULL ELSE jsonb_build_object(\
                  'employeeId',e.\"employeeId\",'status',e.status::text,\
                  'betterAuthUserId',e.\"betterAuthUserId\",\
+                 'betterAuthUser',jsonb_build_object('name',\
+                   COALESCE(NULLIF(TRIM(COALESCE(up.\"firstName\",'')||' '||COALESCE(up.\"lastName\",'')),'') ,'')),\
                  'department',CASE WHEN dep.id IS NULL THEN NULL ELSE jsonb_build_object('name',dep.name) END,\
                  'designation',CASE WHEN des.id IS NULL THEN NULL ELSE jsonb_build_object('name',des.name) END) END,\
                  '_count',jsonb_build_object('sessions',jsonb_array_length({DAY_J}->'sessions')))) AS j, \
@@ -182,6 +170,7 @@ pub async fn attendance_list(
                  LEFT JOIN \"Employee\" e ON e.id=d.\"employeeId\" AND e.tenant_id=$1::uuid \
                  LEFT JOIN \"Department\" dep ON dep.id=e.\"departmentId\" AND dep.tenant_id=$1::uuid \
                  LEFT JOIN \"Designation\" des ON des.id=e.\"designationId\" AND des.tenant_id=$1::uuid \
+                 LEFT JOIN \"User\" up ON up.\"betterAuthUserId\"=e.\"betterAuthUserId\" AND up.tenant_id=$1::uuid \
                  WHERE d.tenant_id=$1::uuid \
                  AND ($2::text IS NULL OR d.date=$2::date) \
                  AND ($3::text IS NULL OR d.date>=$3::date) \
@@ -205,7 +194,19 @@ pub async fn attendance_list(
                 .await
                 .map_err(repo::db_err)?;
             let total = rows.first().map(|r| r.1).unwrap_or(0);
-            Ok::<_, ApiError>(json!({"data":rows.into_iter().map(|r|r.0).collect::<Vec<_>>(),
+            let data: Vec<Value> = rows
+                .into_iter()
+                .map(|(mut r, _)| {
+                    // Node findAll maps missingCheckoutOf(sessions).
+                    let missing = r["sessions"]
+                        .as_array()
+                        .map(|ss| ss.iter().any(|x| x["checkOutAt"].is_null()))
+                        .unwrap_or(false);
+                    r["missingCheckout"] = json!(missing);
+                    r
+                })
+                .collect();
+            Ok::<_, ApiError>(json!({"data":data,
                 "meta":repo::meta(total,pg,per)}))
         })
     })
@@ -246,11 +247,60 @@ pub async fn history(
                 .fetch_all(&mut *conn)
                 .await
                 .map_err(repo::db_err)?;
-            Ok::<_, ApiError>(Value::Array(rows.into_iter().map(|r| r.0).collect()))
+            let data: Vec<Value> = rows
+                .into_iter()
+                .map(|(mut r,)| {
+                    let missing = r["sessions"]
+                        .as_array()
+                        .map(|ss| ss.iter().any(|x| x["checkOutAt"].is_null()))
+                        .unwrap_or(false);
+                    r["missingCheckout"] = json!(missing);
+                    r
+                })
+                .collect();
+            Ok::<_, ApiError>(Value::Array(data))
         })
     })
     .await?;
     Ok(Json(out))
+}
+
+/// Node effectiveMethod gate as spread into getDayState:
+/// {appAllowed, appMethod, appBlockedReason?}. The old Rust names
+/// (appAttendanceAllowed/blockedReason/attendanceMethod/mode) left
+/// every frontend gate read undefined.
+fn app_gate(method: Option<&str>, mode: &str) -> Value {
+    let (allowed, effective, blocked): (bool, &str, Option<&str>) = match (method, mode) {
+        (Some("NONE"), _) => (
+            false,
+            "NONE",
+            Some("This employee's attendance is disabled."),
+        ),
+        (_, "MACHINE") => (
+            false,
+            method.unwrap_or("APP"),
+            Some("Application attendance is disabled in MACHINE mode."),
+        ),
+        (Some("MACHINE"), "BOTH") => (
+            false,
+            "MACHINE",
+            Some("This employee uses machine attendance. Application check-in is disabled."),
+        ),
+        _ => (
+            true,
+            if mode == "BOTH" {
+                method.unwrap_or("APP")
+            } else {
+                "APP"
+            },
+            None,
+        ),
+    };
+    let mut gate = json!({"appAllowed": allowed, "appMethod": effective});
+    if let Some(reason) = blocked {
+        gate["appBlockedReason"] = json!(reason);
+    }
+    gate
 }
 
 pub async fn report(
@@ -259,41 +309,224 @@ pub async fn report(
     Query(q): Query<HistoryQuery>,
 ) -> HandlerResult {
     let t = repo::tenant(&ctx)?;
-    let (emp, from, to) = (
-        q.employee_id.clone().unwrap_or_default(),
-        q.from.clone(),
-        q.to.clone(),
-    );
+    let emp = q.employee_id.clone().unwrap_or_default();
+    // Node report(): default range = current Dhaka month.
+    let today = repo::dhaka_today();
+    let from = match &q.from {
+        Some(d) => repo::valid_date(&d[..10.min(d.len())])?,
+        None => format!("{}-01", &today[..7]),
+    };
+    let to = match &q.to {
+        Some(d) => repo::valid_date(&d[..10.min(d.len())])?,
+        None => today.clone(),
+    };
     let out = with_tenant(&s.db, t, repo::ro(), |conn| {
         Box::pin(async move {
-            let row: (Value,) = sqlx::query_as(
-                "SELECT jsonb_build_object(\
-                 'employeeId',$2,'totalDays',count(*),\
-                 'presentDays',count(*) FILTER (WHERE status::text IN ('PRESENT','LATE')),\
-                 'lateDays',count(*) FILTER (WHERE status::text='LATE'),\
-                 'absentDays',count(*) FILTER (WHERE status::text='ABSENT'),\
-                 'onLeaveDays',count(*) FILTER (WHERE status::text='ON_LEAVE'),\
-                 'weeklyOffDays',count(*) FILTER (WHERE status::text='WEEKLY_OFF'),\
-                 'totalWorkedMinutes',COALESCE(sum(\"workedMinutes\"),0),\
-                 'totalBreakMinutes',COALESCE(sum(\"breakMinutes\"),0),\
-                 'totalOvertimeMinutes',COALESCE(sum(\"overtimeMinutes\"),0),\
-                 'totalLateMinutes',COALESCE(sum(\"lateMinutes\"),0)) AS j \
-                 FROM \"AttendanceDay\" WHERE tenant_id=$1::uuid AND \"employeeId\"=$2 \
-                 AND ($3::text IS NULL OR date>=$3::date) \
-                 AND ($4::text IS NULL OR date<=$4::date)",
+            let exists: Option<(String,)> = sqlx::query_as(
+                "SELECT id FROM \"Employee\" WHERE tenant_id=$1::uuid AND id=$2",
             )
             .bind(t)
             .bind(&emp)
-            .bind(from)
-            .bind(to)
-            .fetch_one(&mut *conn)
+            .fetch_optional(&mut *conn)
             .await
             .map_err(repo::db_err)?;
-            Ok::<_, ApiError>(row.0)
+            if exists.is_none() {
+                return Err(ApiError::not_found("Employee not found"));
+            }
+            // Node report legs (packet47-B): days+sessions, approved
+            // leaves overlapping, weekly-offs effective in range.
+            let days: Vec<(Value,)> = sqlx::query_as(
+                "SELECT jsonb_build_object('date',d.date::text,'status',d.status::text,\
+                 'workedMinutes',d.\"workedMinutes\",'breakMinutes',d.\"breakMinutes\",\
+                 'scheduledMinutes',d.\"scheduledMinutes\",'overtimeMinutes',d.\"overtimeMinutes\",\
+                 'lateMinutes',d.\"lateMinutes\",'earlyLeaveMinutes',d.\"earlyLeaveMinutes\",\
+                 'outsideShift',d.\"outsideShift\",'hasSessions',count(s.id)>0,\
+                 'hasOpenSession',COALESCE(bool_or(s.id IS NOT NULL AND s.\"checkOutAt\" IS NULL),false)) AS j \
+                 FROM \"AttendanceDay\" d \
+                 LEFT JOIN \"AttendanceSession\" s ON s.\"dayId\"=d.id AND s.tenant_id=$1::uuid \
+                 WHERE d.tenant_id=$1::uuid AND d.\"employeeId\"=$2 \
+                 AND d.date>=$3::date AND d.date<=$4::date \
+                 GROUP BY d.id ORDER BY d.date ASC, d.id ASC",
+            )
+            .bind(t)
+            .bind(&emp)
+            .bind(&from)
+            .bind(&to)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            let leaves: Vec<(String, String)> = sqlx::query_as(
+                "SELECT l.\"startDate\"::date::text, l.\"endDate\"::date::text \
+                 FROM \"LeaveRequest\" l \
+                 WHERE l.tenant_id=$1::uuid AND l.\"employeeId\"=$2 \
+                 AND l.status='approved'::\"LeaveStatus\" \
+                 AND l.\"startDate\"::date<=$4::date AND l.\"endDate\"::date>=$3::date \
+                 ORDER BY l.\"startDate\" ASC, l.id ASC",
+            )
+            .bind(t)
+            .bind(&emp)
+            .bind(&from)
+            .bind(&to)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            let weekly: Vec<(i32, String, Option<String>)> = sqlx::query_as(
+                "SELECT w.\"dayOfWeek\", w.\"effectiveFrom\"::date::text, \
+                 w.\"effectiveTo\"::date::text FROM \"WeeklyOff\" w \
+                 WHERE w.tenant_id=$1::uuid AND w.\"employeeId\"=$2 \
+                 AND w.\"effectiveFrom\"::date<=$4::date \
+                 AND (w.\"effectiveTo\" IS NULL OR w.\"effectiveTo\"::date>=$3::date) \
+                 ORDER BY w.\"effectiveFrom\" ASC, w.id ASC",
+            )
+            .bind(t)
+            .bind(&emp)
+            .bind(&from)
+            .bind(&to)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            let days: Vec<Value> = days.into_iter().map(|r| r.0).collect();
+            Ok::<_, ApiError>(build_report(&emp, &from, &to, &days, &leaves, &weekly))
         })
     })
     .await?;
     Ok(Json(out))
+}
+
+/// Node buildReport rollup, verbatim field names. The old Rust
+/// shape (totalDays/presentDays/totalWorkedMinutes/...) matched no
+/// consumer, so every report tile read undefined.
+fn build_report(
+    employee_id: &str,
+    from: &str,
+    to: &str,
+    days: &[Value],
+    leaves: &[(String, String)],
+    weekly: &[(i32, String, Option<String>)],
+) -> Value {
+    use std::collections::{HashMap, HashSet};
+    let parse = |s: &str| {
+        let y: i32 = s[..4].parse().unwrap_or(2026);
+        let m: u8 = s[5..7].parse().unwrap_or(1);
+        let d: u8 = s[8..10].parse().unwrap_or(1);
+        time::Date::from_calendar_date(
+            y,
+            time::Month::try_from(m).unwrap_or(time::Month::January),
+            d,
+        )
+        .unwrap_or(time::Date::MIN)
+    };
+    let (from_d, to_d) = (parse(from), parse(to));
+    let mut leave_set: HashSet<String> = HashSet::new();
+    for (start, end) in leaves {
+        let mut cur = parse(start).max(from_d);
+        let last = parse(end).min(to_d);
+        while cur <= last {
+            leave_set.insert(format!(
+                "{:04}-{:02}-{:02}",
+                cur.year(),
+                cur.month() as u8,
+                cur.day()
+            ));
+            cur += time::Duration::days(1);
+        }
+    }
+    let mut weekly_set: HashSet<String> = HashSet::new();
+    for (dow, eff_from, eff_to) in weekly {
+        let mut cur = from_d;
+        while cur <= to_d {
+            // Node getUTCDay: Sunday=0.
+            let js_dow = cur.weekday().number_days_from_sunday() as i32;
+            let key = format!(
+                "{:04}-{:02}-{:02}",
+                cur.year(),
+                cur.month() as u8,
+                cur.day()
+            );
+            if js_dow == *dow
+                && key.as_str() >= eff_from.as_str()
+                && eff_to.as_deref().is_none_or(|e| key.as_str() <= e)
+            {
+                weekly_set.insert(key);
+            }
+            cur += time::Duration::days(1);
+        }
+    }
+    let by_key: HashMap<&str, &Value> = days
+        .iter()
+        .filter_map(|d| d["date"].as_str().map(|k| (k, d)))
+        .collect();
+    let days_in_range = (to_d - from_d).whole_days() + 1;
+    let (mut present, mut missing, mut worked, mut breaks) = (0i64, 0i64, 0i64, 0i64);
+    let (mut overtime, mut scheduled, mut days_overtime) = (0i64, 0i64, 0i64);
+    let (mut days_late, mut late_total, mut early, mut days_outside) = (0i64, 0i64, 0i64, 0i64);
+    let mut rows: Vec<Value> = Vec::new();
+    let mut cur = from_d;
+    while cur <= to_d {
+        let key = format!(
+            "{:04}-{:02}-{:02}",
+            cur.year(),
+            cur.month() as u8,
+            cur.day()
+        );
+        let raw = by_key.get(key.as_str()).copied();
+        let is_present = raw.is_some_and(|r| {
+            r["hasSessions"].as_bool().unwrap_or(false) || r["status"] == "PRESENT"
+        });
+        let is_leave = leave_set.contains(&key);
+        let is_weekly =
+            weekly_set.contains(&key) || raw.is_some_and(|r| r["status"] == "WEEKLY_OFF");
+        let is_missing = raw.is_some_and(|r| r["hasOpenSession"].as_bool().unwrap_or(false));
+        if is_present {
+            present += 1;
+        }
+        if is_missing {
+            missing += 1;
+        }
+        let num = |k: &str| raw.and_then(|r| r[k].as_i64()).unwrap_or(0);
+        worked += num("workedMinutes");
+        breaks += num("breakMinutes");
+        overtime += num("overtimeMinutes");
+        scheduled += num("scheduledMinutes");
+        early += num("earlyLeaveMinutes");
+        if num("overtimeMinutes") > 0 {
+            days_overtime += 1;
+        }
+        if num("lateMinutes") > 0 {
+            days_late += 1;
+            late_total += num("lateMinutes");
+        }
+        if raw.is_some_and(|r| r["outsideShift"].as_bool().unwrap_or(false)) {
+            days_outside += 1;
+        }
+        rows.push(json!({
+            "date": key,
+            "status": raw.map(|r| r["status"].clone()).unwrap_or(Value::Null),
+            "present": is_present, "leave": is_leave, "weeklyOff": is_weekly,
+            "workedMinutes": num("workedMinutes"), "breakMinutes": num("breakMinutes"),
+            "missingCheckout": is_missing,
+            "scheduledMinutes": raw.map(|r| r["scheduledMinutes"].clone()).unwrap_or(Value::Null),
+            "overtimeMinutes": raw.map(|r| r["overtimeMinutes"].clone()).unwrap_or(Value::Null),
+            "lateMinutes": raw.map(|r| r["lateMinutes"].clone()).unwrap_or(Value::Null),
+            "earlyLeaveMinutes": raw.map(|r| r["earlyLeaveMinutes"].clone()).unwrap_or(Value::Null),
+            "outsideShift": raw.is_some_and(|r| r["outsideShift"].as_bool().unwrap_or(false)),
+        }));
+        cur += time::Duration::days(1);
+    }
+    let leave_days = leave_set.len() as i64;
+    let weekly_days = weekly_set.len() as i64;
+    json!({
+        "employeeId": employee_id, "from": from, "to": to,
+        "daysInRange": days_in_range, "present": present,
+        "absent": (days_in_range - present - leave_days - weekly_days).max(0),
+        "leaveDays": leave_days, "weeklyOffDays": weekly_days,
+        "missingCheckout": missing, "workedMinutes": worked,
+        "breakMinutes": breaks, "hasShiftData": scheduled > 0,
+        "scheduledMinutes": scheduled, "overtimeMinutes": overtime,
+        "daysWithOvertime": days_overtime, "daysLate": days_late,
+        "lateMinutes": late_total, "earlyLeaveMinutes": early,
+        "daysOutsideShift": days_outside, "days": rows,
+    })
 }
 
 pub async fn daily_overview(
@@ -306,24 +539,59 @@ pub async fn daily_overview(
         Some(d) => repo::valid_date(&d[..10.min(d.len())])?,
         None => repo::dhaka_today(),
     };
+    let prev = {
+        let y: i32 = date[..4].parse().unwrap_or(2026);
+        let m: u8 = date[5..7].parse().unwrap_or(1);
+        let d: u8 = date[8..10].parse().unwrap_or(1);
+        let base = time::Date::from_calendar_date(
+            y,
+            time::Month::try_from(m).unwrap_or(time::Month::January),
+            d,
+        )
+        .unwrap_or(time::Date::MIN);
+        let p = base - time::Duration::days(1);
+        format!("{:04}-{:02}-{:02}", p.year(), p.month() as u8, p.day())
+    };
     let out = with_tenant(&s.db, t, repo::ro(), |conn| {
         Box::pin(async move {
+            // Node dailyOverview (packet46-B): {date,total,counts{6
+            // statuses},currentlyWorking,onBreak,missingCheckout,
+            // worked/break/overtime/late minutes}. The old flat
+            // present/late/absent/totalEmployees shape left every
+            // overview tile undefined.
             let row: (Value,) = sqlx::query_as(
-                "SELECT jsonb_build_object('date',$2,\
-                 'totalEmployees',(SELECT count(*) FROM \"Employee\" \
-                   WHERE tenant_id=$1::uuid AND status::text NOT IN ('terminated','inactive')),\
-                 'present',count(*) FILTER (WHERE d.status::text='PRESENT'),\
-                 'late',count(*) FILTER (WHERE d.status::text='LATE'),\
-                 'absent',count(*) FILTER (WHERE d.status::text='ABSENT'),\
-                 'onLeave',count(*) FILTER (WHERE d.status::text='ON_LEAVE'),\
-                 'weeklyOff',count(*) FILTER (WHERE d.status::text='WEEKLY_OFF'),\
-                 'checkedIn',count(DISTINCT s.\"dayId\") FILTER (WHERE s.\"checkOutAt\" IS NULL)) AS j \
+                "SELECT jsonb_build_object('date',$2::text,\
+                 'counts',jsonb_build_object(\
+                   'PRESENT',count(*) FILTER (WHERE d.status::text='PRESENT'),\
+                   'ABSENT',count(*) FILTER (WHERE d.status::text='ABSENT'),\
+                   'LATE',count(*) FILTER (WHERE d.status::text='LATE'),\
+                   'HALF_DAY',count(*) FILTER (WHERE d.status::text='HALF_DAY'),\
+                   'ON_LEAVE',count(*) FILTER (WHERE d.status::text='ON_LEAVE'),\
+                   'WEEKLY_OFF',count(*) FILTER (WHERE d.status::text='WEEKLY_OFF')),\
+                 'total',count(*),\
+                 'workedMinutes',COALESCE(sum(d.\"workedMinutes\"),0),\
+                 'breakMinutes',COALESCE(sum(d.\"breakMinutes\"),0),\
+                 'overtimeMinutes',COALESCE(sum(d.\"overtimeMinutes\"),0),\
+                 'lateMinutes',COALESCE(sum(d.\"lateMinutes\"),0),\
+                 'currentlyWorking',(SELECT count(*) FROM \"AttendanceSession\" s \
+                   JOIN \"AttendanceDay\" dd ON dd.id=s.\"dayId\" AND dd.tenant_id=$1::uuid \
+                   WHERE s.tenant_id=$1::uuid AND dd.date=$2::date AND s.\"checkOutAt\" IS NULL \
+                   AND NOT EXISTS (SELECT 1 FROM \"AttendanceBreak\" b \
+                     WHERE b.tenant_id=$1::uuid AND b.\"sessionId\"=s.id AND b.\"endedAt\" IS NULL)),\
+                 'onBreak',(SELECT count(*) FROM \"AttendanceSession\" s \
+                   JOIN \"AttendanceDay\" dd ON dd.id=s.\"dayId\" AND dd.tenant_id=$1::uuid \
+                   WHERE s.tenant_id=$1::uuid AND dd.date=$2::date AND s.\"checkOutAt\" IS NULL \
+                   AND EXISTS (SELECT 1 FROM \"AttendanceBreak\" b \
+                     WHERE b.tenant_id=$1::uuid AND b.\"sessionId\"=s.id AND b.\"endedAt\" IS NULL)),\
+                 'missingCheckout',(SELECT count(*) FROM \"AttendanceSession\" s \
+                   JOIN \"AttendanceDay\" dd ON dd.id=s.\"dayId\" AND dd.tenant_id=$1::uuid \
+                   WHERE s.tenant_id=$1::uuid AND dd.date=$3::date AND s.\"checkOutAt\" IS NULL)) AS j \
                  FROM \"AttendanceDay\" d \
-                 LEFT JOIN \"AttendanceSession\" s ON s.\"dayId\"=d.id AND s.tenant_id=$1::uuid \
                  WHERE d.tenant_id=$1::uuid AND d.date=$2::date",
             )
             .bind(t)
             .bind(&date)
+            .bind(&prev)
             .fetch_one(&mut *conn)
             .await
             .map_err(repo::db_err)?;
@@ -404,6 +672,56 @@ mod tests {
         let sessions = vec![json!({"checkInAt":"2026-12-25T03:00:00",
             "checkOutAt":null,"breaks":[{"startedAt":"2026-12-25T03:30:00.000","endedAt":null}]})];
         assert_eq!(live_seconds(&sessions, at), (1800, 120));
+    }
+
+    #[test]
+    fn gate_uses_node_field_names() {
+        // Frontend reads appAllowed/appMethod/appBlockedReason.
+        assert_eq!(
+            app_gate(Some("APP"), "APP"),
+            json!({"appAllowed": true, "appMethod": "APP"})
+        );
+        assert_eq!(
+            app_gate(Some("MACHINE"), "BOTH"),
+            json!({"appAllowed": false, "appMethod": "MACHINE",
+                "appBlockedReason": "This employee uses machine attendance. Application check-in is disabled."})
+        );
+        assert_eq!(app_gate(None, "MACHINE")["appMethod"], "APP");
+        assert_eq!(app_gate(Some("NONE"), "APP")["appAllowed"], false);
+        assert_eq!(app_gate(Some("MACHINE"), "APP")["appMethod"], "APP");
+    }
+    #[test]
+    fn report_uses_node_shape() {
+        let days = vec![
+            json!({"date":"2026-12-01","status":"PRESENT","workedMinutes":480,
+                "breakMinutes":30,"scheduledMinutes":480,"overtimeMinutes":0,
+                "lateMinutes":5,"earlyLeaveMinutes":0,"outsideShift":false,
+                "hasSessions":true,"hasOpenSession":false}),
+            json!({"date":"2026-12-02","status":"WEEKLY_OFF","workedMinutes":null,
+                "breakMinutes":null,"scheduledMinutes":null,"overtimeMinutes":null,
+                "lateMinutes":null,"earlyLeaveMinutes":null,"outsideShift":false,
+                "hasSessions":false,"hasOpenSession":false}),
+        ];
+        // 2026-12-02 is a Wednesday (dayOfWeek 3).
+        let r = build_report(
+            "emp-1",
+            "2026-12-01",
+            "2026-12-03",
+            &days,
+            &[("2026-12-03".into(), "2026-12-03".into())],
+            &[(3, "2026-01-01".into(), None)],
+        );
+        assert_eq!(r["daysInRange"], 3);
+        assert_eq!(r["present"], 1);
+        assert_eq!(r["leaveDays"], 1);
+        assert_eq!(r["weeklyOffDays"], 1);
+        assert_eq!(r["absent"], 0);
+        assert_eq!(r["workedMinutes"], 480);
+        assert_eq!(r["daysLate"], 1);
+        assert_eq!(r["hasShiftData"], true);
+        assert_eq!(r["days"][0]["present"], true);
+        assert_eq!(r["days"][2]["leave"], true);
+        assert!(r.get("totalDays").is_none());
     }
     #[test]
     fn open_break_excluded_from_worked() {

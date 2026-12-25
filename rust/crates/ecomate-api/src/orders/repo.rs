@@ -32,26 +32,6 @@ fn order_json(row: &sqlx::postgres::PgRow) -> Value {
     })
 }
 
-/// Staff order list page, newest first.
-pub async fn list_orders(
-    conn: &mut PgConnection,
-    tenant_id: &str,
-    limit: i64,
-    offset: i64,
-) -> Result<Vec<Value>, HttpError> {
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {ORDER_COLUMNS} FROM \"Order\" o WHERE o.tenant_id = $1::uuid \
-         ORDER BY o.\"createdAt\" DESC LIMIT $2 OFFSET $3"
-    )))
-    .bind(tenant_id)
-    .bind(limit)
-    .bind(offset)
-    .fetch_all(conn)
-    .await
-    .map_err(|_| HttpError::internal())?;
-    Ok(rows.iter().map(order_json).collect())
-}
-
 /// One order by id within tenant.
 pub async fn get_order(
     conn: &mut PgConnection,

@@ -109,7 +109,7 @@ fn obj(v: Option<&Value>) -> Option<&Map<String, Value>> {
 }
 
 /// Lenient read parse (Node parsePricingDocument).
-pub(super) fn parse_pricing(value: Option<&Value>) -> Value {
+pub(crate) fn parse_pricing(value: Option<&Value>) -> Value {
     let mut doc = Map::new();
     doc.insert("pricingVersion".into(), json!(1));
     let Some(value) = obj(value) else {
@@ -290,7 +290,7 @@ fn parse_metering(m: &Map<String, Value>, verbatim_metric: bool) -> Value {
 }
 
 /// Node resolveVersionPricing: absent baseFee falls back to price.
-pub(super) fn resolve_version_pricing(version: &Value) -> Value {
+pub(crate) fn resolve_version_pricing(version: &Value) -> Value {
     let mut doc = parse_pricing(version.get("pricing"));
     if doc.get("baseFee").is_none() {
         let price = decimal_of(&decimal_to_number(version.get("price")))

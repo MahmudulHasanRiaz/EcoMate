@@ -241,12 +241,113 @@ pub async fn bulk_dispatch(
 
 // ── GET /api/orders/staff/list ──────────────────────────────────────
 
-pub async fn staff_list() -> Response {
-    // Node: 503 when centralAuth unconfigured; Rust has no
-    // central-auth organization-members seam at all.
-    render(
-        Err(logic::seam("central-auth organization members").into()),
-        200,
-        "/api/orders/staff/list",
-    )
+type StaffProfile = (String, Option<String>, Option<String>, Option<String>);
+
+/// Node getStaff merge: active profiles holding a staff org
+/// membership; unknown org roles / non-members never surface.
+pub(super) fn merge_staff(
+    profiles: &[StaffProfile],
+    role_by_central_id: &HashMap<String, String>,
+) -> Vec<Value> {
+    profiles
+        .iter()
+        .filter_map(|(id, first, last, better_auth_id)| {
+            let org_role = better_auth_id
+                .as_deref()
+                .and_then(|ba| role_by_central_id.get(ba))?;
+            let role = crate::guard::map_org_role(org_role)?;
+            Some(json!({
+                "id": id,
+                "firstName": first,
+                "lastName": last,
+                "role": role.as_str(),
+            }))
+        })
+        .collect()
+}
+
+pub async fn staff_list(
+    State(state): State<Arc<OrdersState>>,
+    Extension(ctx): Extension<Arc<TenantContext>>,
+) -> Response {
+    let path = "/api/orders/staff/list";
+    // Node getStaff: centralAuth unconfigured = 503, exact message.
+    if std::env::var("INTERNAL_SERVICE_SECRET")
+        .map(|v| v.is_empty())
+        .unwrap_or(true)
+    {
+        return render(
+            Err(HttpError::new(503, "Central auth client is not configured").into()),
+            200,
+            path,
+        );
+    }
+    // Org id = tenant id (guard/users precedent;
+    // Node resolveTenantIdForOrg).
+    let roles = match crate::users::member_roles(&ctx.tenant_id).await {
+        Ok(r) => r,
+        Err(e) => {
+            let http = if e.0.status == 501 {
+                HttpError::new(503, "Central auth client is not configured")
+            } else {
+                e.0
+            };
+            return render(Err(http.into()), 200, path);
+        }
+    };
+    run(&state, &ctx, 200, path, move |conn, tid| {
+        Box::pin(async move {
+            // Node staffProfiles SQL verbatim.
+            let profiles: Vec<StaffProfile> = sqlx::query_as(
+                "SELECT u.id, u.\"firstName\", u.\"lastName\", \
+                        u.\"betterAuthUserId\" \
+                 FROM \"User\" u \
+                 WHERE u.tenant_id = $1::uuid \
+                   AND u.status = 'active'::\"UserStatus\" \
+                 ORDER BY u.\"firstName\" ASC NULLS LAST, u.id ASC",
+            )
+            .bind(&tid)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            Ok(Value::Array(merge_staff(&profiles, &roles)))
+        })
+    })
+    .await
+}
+
+#[cfg(test)]
+mod staff_tests {
+    use super::merge_staff;
+    use std::collections::HashMap;
+
+    #[test]
+    fn staff_merge_keeps_only_known_org_members() {
+        let profiles = vec![
+            (
+                "p1".into(),
+                Some("A".into()),
+                Some("B".into()),
+                Some("ba1".into()),
+            ),
+            ("p2".into(), Some("C".into()), None, Some("ba2".into())),
+            ("p3".into(), Some("D".into()), None, None),
+            ("p4".into(), Some("E".into()), None, Some("ba4".into())),
+        ];
+        let roles: HashMap<String, String> = [
+            ("ba1".into(), "owner".into()),
+            ("ba2".into(), "customer".into()),
+            ("ba4".into(), "employee".into()),
+        ]
+        .into_iter()
+        .collect();
+        let out = merge_staff(&profiles, &roles);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0]["id"], "p1");
+        assert_eq!(out[0]["role"], "superadmin");
+        assert_eq!(out[0]["firstName"], "A");
+        assert_eq!(out[1]["id"], "p4");
+        assert_eq!(out[1]["role"], "employee");
+        assert!(out[1]["lastName"].is_null());
+    }
 }

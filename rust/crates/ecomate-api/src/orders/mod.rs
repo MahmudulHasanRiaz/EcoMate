@@ -16,6 +16,7 @@ mod handlers;
 mod handlers_family;
 mod handlers_write;
 mod repo;
+mod repo_list;
 mod repo_write;
 
 use std::sync::Arc;

@@ -132,7 +132,13 @@ pub async fn create_draft(
             let id = row["id"].as_str().unwrap_or_default().to_string();
             rw::sync_effective_price(conn, tenant_id, &id)
                 .await
-                .map(|r| r.unwrap_or(row))
+                .map(|r| {
+                    r.unwrap_or_else(|| {
+                        let mut row = row;
+                        repo::shape_product(&mut row);
+                        row
+                    })
+                })
         })
     })
     .await?;
@@ -375,7 +381,7 @@ pub async fn update_variant(
             {
                 return Ok::<_, ApiError>(None);
             }
-            let row = rw::patch_row(
+            let mut row = rw::patch_row(
                 conn,
                 "\"ProductVariant\"",
                 tenant_id,
@@ -384,7 +390,16 @@ pub async fn update_variant(
                 rw::VARIANT_COLS,
             )
             .await?;
-            rw::sync_effective_price(conn, tenant_id, &id).await?;
+            let product = rw::sync_effective_price(conn, tenant_id, &id).await?;
+            if let Some(v) = row.as_mut() {
+                // Node variant row: managedStockQuantity, not stock.
+                let mode = product
+                    .as_ref()
+                    .and_then(|p| p["availabilityMode"].as_str())
+                    .unwrap_or("MANAGED_STOCK")
+                    .to_string();
+                repo::shape_variant(v, &mode);
+            }
             Ok(row)
         })
     })

@@ -8,6 +8,9 @@ use axum::{
     Router,
     routing::{delete, get, post},
 };
+/// Bulk org-member roles (orders staff/list reuses the same
+/// central-auth internal leg as the users role filter).
+pub(crate) use central::member_roles;
 use handlers as h;
 pub use handlers::UsersState;
 pub fn routes(state: UsersState) -> Router {

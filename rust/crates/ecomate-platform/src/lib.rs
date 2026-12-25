@@ -43,7 +43,7 @@ mod signup;
 mod state;
 mod subscriptions;
 mod tenant_features;
-mod tenants;
+pub(crate) mod tenants;
 mod usage;
 
 use axum::Router;

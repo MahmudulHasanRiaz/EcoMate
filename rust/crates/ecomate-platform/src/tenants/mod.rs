@@ -23,7 +23,7 @@ mod handlers;
 mod handlers_domains;
 mod handlers_export;
 mod handlers_write;
-mod pure;
+pub(crate) mod pure;
 mod repo;
 mod repo_delete;
 mod repo_domains;

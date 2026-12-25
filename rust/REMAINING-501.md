@@ -411,13 +411,12 @@ takes bridge+import, courier webhook intake, attribution+capture.
 - POST /api/dispatch/cancel-preview
 - POST /api/dispatch/sync-status
 
-## ecomate-api/orders_extra: 6
+## ecomate-api/orders_extra: 5
 - PUT /api/orders/{id}
 - POST /api/orders/{id}/items
 - DELETE /api/orders/{id}/items/{p2}
 - POST /api/orders/{id}/staff-partial-return
 - POST /api/orders/bulk/dispatch
-- GET /api/orders/staff/list
 
 ## ecomate-api/hr: 4
 - POST /api/employees

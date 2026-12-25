@@ -93,14 +93,39 @@ pub async fn pricing_preview(
     Query(q): Query<HashMap<String, String>>,
 ) -> HandlerResult {
     let op = require_read(&ctx)?;
-    let units = q
-        .get("units")
-        .or_else(|| q.get("orders"))
-        .and_then(|v| v.parse::<i64>().ok());
+    // Node ParseUUIDPipe on both ids.
+    for id in [&plan_id, &version_id] {
+        if uuid::Uuid::parse_str(id).is_err() {
+            return Err(ApiError(ecomate_core::error::HttpError::bad_request(
+                "Validation failed (uuid is expected)",
+            )));
+        }
+    }
+    // Node: orders = Number(query.orders); non-integer/negative
+    // is a 400, absent defaults to 0.
+    let orders = match q.get("orders") {
+        None => 0,
+        Some(raw) => match raw.parse::<i64>() {
+            Ok(n) if n >= 0 => n,
+            _ => {
+                return Err(ApiError(ecomate_core::error::HttpError::bad_request(
+                    "orders must be a non-negative integer",
+                )));
+            }
+        },
+    };
+    let tenant_id = q.get("tenantId").filter(|v| !v.is_empty()).cloned();
     let out = state
         .read(&op, "pricing.preview", |conn| {
             Box::pin(async move {
-                repo_write::pricing_preview(conn, &plan_id, &version_id, units).await
+                repo_write::pricing_preview(
+                    conn,
+                    &plan_id,
+                    &version_id,
+                    tenant_id.as_deref(),
+                    orders,
+                )
+                .await
             })
         })
         .await?;

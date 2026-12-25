@@ -172,3 +172,22 @@ guessed vs Node restoreForOrder; restore re-reserve
 missing; verify-payment response shape provisional;
 tracking_url returns stored value only (provider URL templates
 unverified, never fabricated).
+
+## 2026-12-26 orders page journey fix (unpushed, parent coordinates)
+- GET /api/orders was a subset stub: `perPage` ignored (snake_case
+  field), no filters, `{data:[subset]}` with no `meta` — admin page
+  contract broken. Now Node findAll: page/perPage clamps (10/1000),
+  search/statusId/paymentStatus/courier/assignedToId/date range/
+  sort allowlist/trashed/kind/type/store/channel filters,
+  `{data, meta{total,page,perPage,totalPages,statusCounts}}`,
+  full list rows (status/assignee/items/payments/dispatches/
+  editLock/counts) + transformOrder snapshot-customer/address/
+  timeline/lock-expiry/badge legs. Gap: trackingUrl = stored
+  dispatch URL only (provider URL builder not ported, not fabricated);
+  search phone leg is digits-substring, not Node spelling set.
+- GET /api/orders/staff/list was a named 501 seam. Now Node getStaff:
+  active `User` profiles (staffProfiles SQL verbatim) ∩ central-auth
+  org members (`/internal/memberships`, org id = tenant id, users
+  member_roles leg), unknown org roles dropped, shape
+  `[{id,firstName,lastName,role}]`; secret absent = Node 503
+  'Central auth client is not configured'.

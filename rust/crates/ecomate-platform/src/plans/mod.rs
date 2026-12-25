@@ -8,7 +8,7 @@ mod handlers;
 mod handlers_public;
 mod handlers_write;
 mod logic;
-mod pricing;
+pub(crate) mod pricing;
 mod pricing_validate;
 mod repo;
 mod repo_write;
