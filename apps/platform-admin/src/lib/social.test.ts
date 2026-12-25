@@ -4,6 +4,7 @@ import {
   isSocialProviderId,
   socialProviderLabel,
   socialStartUrl,
+  forgotPasswordUrl,
 } from './social';
 
 describe('socialStartUrl', () => {
@@ -64,5 +65,20 @@ describe('socialProviderLabel', () => {
     expect(socialProviderLabel('google')).toBe('Google');
     expect(socialProviderLabel('github')).toBe('GitHub');
     expect(socialProviderLabel('facebook')).toBe('Facebook');
+  });
+});
+
+describe('forgotPasswordUrl', () => {
+  it('builds the central forgot-password URL', () => {
+    expect(
+      forgotPasswordUrl('https://auth.staging.em.commercians.com'),
+    ).toBe('https://auth.staging.em.commercians.com/auth/forgot-password');
+  });
+
+  it('strips trailing slashes and falls back to same-origin path', () => {
+    expect(forgotPasswordUrl('https://auth.example.com///')).toBe(
+      'https://auth.example.com/auth/forgot-password',
+    );
+    expect(forgotPasswordUrl('')).toBe('/auth/forgot-password');
   });
 });

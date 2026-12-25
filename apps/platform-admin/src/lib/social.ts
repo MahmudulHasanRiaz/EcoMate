@@ -65,3 +65,14 @@ export function socialStartUrl(
   const returnTo = `${origin}${target}`;
   return `${centralAuthHost}/auth/social/start?provider=${provider}&rt=${encodeURIComponent(returnTo)}`;
 }
+
+/**
+ * Central forgot-password page URL. The reset flow lives on the
+ * central auth host (`GET /auth/forgot-password`); when the host is
+ * not known yet (public endpoint not loaded/failed), fall back to the
+ * same path on the current origin so the link is never missing.
+ */
+export function forgotPasswordUrl(centralAuthHost: string): string {
+  const host = centralAuthHost.replace(/\/+$/, '');
+  return `${host}/auth/forgot-password`;
+}

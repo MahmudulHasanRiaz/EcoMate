@@ -9,7 +9,11 @@ import { SessionSplash } from '../components/session-splash';
 import { SocialSignIn } from '../components/social-sign-in';
 import { errorMessage, ApiError, readJson } from '../lib/api';
 import { groupSecret } from '../lib/mfa';
-import { isSocialProviderId, type SocialProviderId } from '../lib/social';
+import {
+  forgotPasswordUrl,
+  isSocialProviderId,
+  type SocialProviderId,
+} from '../lib/social';
 
 type Step =
   | 'password'
@@ -429,6 +433,11 @@ export function LoginPage() {
                       placeholder="••••••••••••"
                     />
                   </label>
+                  <p className="muted-note" style={{ textAlign: 'right' }}>
+                    <a href={forgotPasswordUrl(centralAuthHost)}>
+                      Forgot password?
+                    </a>
+                  </p>
                   {error ? (
                     <div className="notice notice--error" role="alert">
                       {error}
