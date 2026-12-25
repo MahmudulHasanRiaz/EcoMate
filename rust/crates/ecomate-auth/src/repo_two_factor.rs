@@ -167,7 +167,8 @@ pub async fn consume_verification(
         "DELETE FROM verification WHERE id = (\
            SELECT id FROM verification WHERE identifier = $1 \
            ORDER BY \"createdAt\" DESC LIMIT 1) \
-         RETURNING id, identifier, value, \"expiresAt\"::timestamptz AS \"expiresAt\"",
+         RETURNING id, identifier, value, \"expiresAt\"::timestamptz AS \"expiresAt\", \
+         \"createdAt\"::timestamptz AS \"createdAt\"",
     )
     .bind(identifier)
     .fetch_optional(pool)

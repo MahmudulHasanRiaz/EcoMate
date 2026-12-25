@@ -720,3 +720,33 @@ fn auth_timestamp_selects_cast_timestamptz() {
         }
     }
 }
+
+/// Regression (2026-12-25): consume_verification RETURNING omitted
+/// "createdAt" that VerificationRow requires -> decode error after
+/// DELETE, swallowed in begin_attempt -> instant INVALID_TWO_FACTOR
+/// _COOKIE ("session expired") on a correct, immediate TOTP code.
+#[test]
+fn consume_verification_returning_covers_row() {
+    let src = include_str!("repo_two_factor.rs").replace('\\', "");
+    let start = src
+        .find("pub async fn consume_verification(")
+        .expect("consume_verification exists");
+    let body = &src[start..];
+    for col in [
+        "id",
+        "identifier",
+        "value",
+        "\"expiresAt\"::timestamptz AS \"expiresAt\"",
+        "\"createdAt\"::timestamptz AS \"createdAt\"",
+    ] {
+        assert!(
+            body.contains(col),
+            "consume_verification RETURNING missing {col}"
+        );
+    }
+    let tf = include_str!("two_factor.rs");
+    assert!(
+        !tf.contains(".ok()\n        .flatten()"),
+        "begin_attempt must not swallow consume errors as expired"
+    );
+}

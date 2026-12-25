@@ -262,10 +262,10 @@ async fn begin_attempt(
     expires_at: OffsetDateTime,
 ) -> AuthResult<u32> {
     let attempts_id = two_factor_attempts_identifier(identifier);
-    let consumed = repo::consume_verification(&state.pool, &attempts_id)
-        .await
-        .ok()
-        .flatten();
+    // DB/decode errors must surface as 500, never masquerade as an
+    // expired challenge (2026-12-25: missing RETURNING column was
+    // swallowed here -> instant "session expired" on correct code).
+    let consumed = repo::consume_verification(&state.pool, &attempts_id).await?;
     let Some(consumed) = consumed else {
         return Err(AuthError::unauthorized(
             "INVALID_TWO_FACTOR_COOKIE",
