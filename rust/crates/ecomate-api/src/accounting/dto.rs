@@ -34,6 +34,7 @@ impl ApiError {
         Self(HttpError::not_found(msg))
     }
     /// Honest 501 for not-yet-ported legs (never fake success).
+    #[allow(dead_code)]
     pub fn not_ported(what: &str) -> Self {
         Self(HttpError::new(
             501,

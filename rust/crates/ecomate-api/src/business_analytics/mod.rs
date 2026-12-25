@@ -3,9 +3,10 @@
 //! admin_analytics + view_analytics (financial routes also
 //! view_financial_summary) — enforced in the guard layer.
 //!
-//! PORTED: 27/29 (inventory/value scoped; unscoped delegates to
+//! PORTED: 29/29 routes (inventory/value unscoped delegates to
 //! the absent FIFO valuation and stays honest 501 naming the leg).
-//! Rollup backfill/coverage: honest 501 (rollup engine absent).
+//! Rollup backfill/coverage: rollup.rs (derive + whole-day
+//! replace + coverage, platform-token gated).
 //! Coverage: rust/ANALYTICS-COVERAGE.md wave-15 section.
 
 mod cohort;
@@ -38,13 +39,13 @@ mod repo;
 mod repo_expenses;
 mod repo_settlement;
 mod return_impact;
+mod rollup;
 mod sales_compute;
 
 use axum::{
     Router,
     routing::{get, post},
 };
-use handlers as h;
 pub use handlers::BusinessAnalyticsState;
 
 /// Node-identical route table for `business-analytics` (29 routes).
@@ -154,11 +155,11 @@ pub fn routes(state: BusinessAnalyticsState) -> Router {
         )
         .route(
             "/api/internal/analytics-rollups/backfill",
-            post(h::rollup_backfill_stub),
+            post(rollup::rollup_backfill),
         )
         .route(
             "/api/internal/analytics-rollups/coverage",
-            get(h::rollup_coverage_stub),
+            get(rollup::rollup_coverage),
         )
         .with_state(state)
 }

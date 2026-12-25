@@ -13,7 +13,7 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
-use super::{repo_commercial, repo_margin, repo_write};
+use super::{basket, repo_commercial, repo_margin, repo_write};
 use crate::error::{ApiError, HandlerResult};
 use crate::operator::{OperatorContext, SUPERADMIN_ONLY, WRITE_ROLES, require_read, require_roles};
 use crate::state::PlatformState;
@@ -115,13 +115,14 @@ pub async fn get_basket(
     let op = require_read(&ctx)?;
     let out = state
         .read(&op, "pricing.basket", |conn| {
-            Box::pin(async move { repo_commercial::get_basket(conn).await })
+            Box::pin(async move { basket::overview(conn).await })
         })
         .await?;
     Ok(Json(out))
 }
 
-/// POST /api/pricing/basket/fetch (conditional 501 seam)
+/// POST /api/pricing/basket/fetch — provider APIs outside tx,
+/// each success recorded in its own write tx.
 pub async fn fetch_basket(
     State(state): State<PlatformState>,
     ctx: Option<Extension<OperatorContext>>,
@@ -129,11 +130,7 @@ pub async fn fetch_basket(
 ) -> HandlerResult {
     let op = require_roles(&ctx, &SUPERADMIN_ONLY)?;
     let body = body_or_empty(body);
-    let out = state
-        .write(&op, "pricing.basket.fetch", |conn| {
-            Box::pin(async move { repo_commercial::fetch_basket(conn, &body).await })
-        })
-        .await?;
+    let out = basket::fetch_from_apis(&state, &op, &body).await?;
     Ok(Json(out))
 }
 
@@ -144,28 +141,25 @@ pub async fn record_basket(
     Json(body): Json<Value>,
 ) -> HandlerResult {
     let op = require_roles(&ctx, &SUPERADMIN_ONLY)?;
+    let input = basket::validate_record(&body)?;
     let actor_id = op.id.clone();
     let out = state
         .write(&op, "pricing.basket.record", |conn| {
-            Box::pin(async move { repo_commercial::record_basket(conn, &actor_id, &body).await })
+            Box::pin(async move { basket::record_price(conn, &actor_id, &input).await })
         })
         .await?;
     Ok(Json(out))
 }
 
-/// POST /api/pricing/basket/remind (conditional 501 seam)
+/// POST /api/pricing/basket/remind — no body (Node).
 pub async fn remind_basket(
     State(state): State<PlatformState>,
     ctx: Option<Extension<OperatorContext>>,
     body: Option<Json<Value>>,
 ) -> HandlerResult {
     let op = require_roles(&ctx, &SUPERADMIN_ONLY)?;
-    let body = body_or_empty(body);
-    let out = state
-        .write(&op, "pricing.basket.remind", |conn| {
-            Box::pin(async move { repo_commercial::remind_basket(conn, &body).await })
-        })
-        .await?;
+    let _ = body_or_empty(body);
+    let out = basket::send_stale_reminders(&state, &op).await?;
     Ok(Json(out))
 }
 

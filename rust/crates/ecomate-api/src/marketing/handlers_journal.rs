@@ -1,6 +1,6 @@
-//! Shared marketing journal posting (wave 23): account-by-name
-//! lookup (code constants behind GitHub 429 — ensure-create not
-//! guessed), period lookup, balanced 2-line journal insert.
+//! Shared marketing journal posting (wave 23): ensure-account
+//! by Node code constants (marketing.constants.ts), period
+//! lookup, balanced 2-line journal insert.
 
 use rust_decimal::Decimal;
 use serde_json::Value;
@@ -10,7 +10,7 @@ use uuid::Uuid;
 use super::dto::ApiError;
 use super::repo;
 
-/// Account id by exact Node name (code constants unverified, 429).
+/// Account id by exact Node name.
 pub(super) async fn account_by_name(
     conn: &mut PgConnection,
     t: Uuid,
@@ -27,16 +27,48 @@ pub(super) async fn account_by_name(
     .map_err(repo::db_err)?;
     Ok(row.map(|r| r.0))
 }
+/// Node ensureAccount: find by code, else create leaf
+/// (marketing.constants.ts code/name/type).
 pub(super) async fn require_account(
     conn: &mut PgConnection,
     t: Uuid,
     name: &str,
 ) -> Result<Uuid, ApiError> {
-    account_by_name(conn, t, name).await?.ok_or_else(|| {
-        ApiError::not_implemented(format!(
-            "marketing account ensure-create leg (code constant unverified): {name} absent"
-        ))
-    })
+    let (code, kind) = match name {
+        "Marketing Expenses" => ("marketing-expense", "expense"),
+        "Marketing Prepaid Credit" => ("marketing-prepaid", "asset"),
+        "Marketing Payable" => ("marketing-payable", "liability"),
+        _ => {
+            return account_by_name(conn, t, name).await?.ok_or_else(|| {
+                ApiError::not_implemented(format!("marketing account absent: {name}"))
+            });
+        }
+    };
+    let row: Option<(Uuid,)> = sqlx::query_as(
+        "SELECT id FROM \"Account\" WHERE tenant_id=$1::uuid AND code=$2 \
+         ORDER BY \"createdAt\" LIMIT 1",
+    )
+    .bind(t)
+    .bind(code)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(repo::db_err)?;
+    if let Some((id,)) = row {
+        return Ok(id);
+    }
+    let sql = format!(
+        "INSERT INTO \"Account\" (id, tenant_id, code, name, type, \"isGroup\", \
+         \"createdAt\", \"updatedAt\") VALUES (gen_random_uuid(), $1::uuid, $2, $3, \
+         '{kind}', false, now(), now()) RETURNING id"
+    );
+    let (id,): (Uuid,) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(t)
+        .bind(code)
+        .bind(name)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(repo::db_err)?;
+    Ok(id)
 }
 
 /// Open period covering a timestamp: (id, isClosed). Node picks

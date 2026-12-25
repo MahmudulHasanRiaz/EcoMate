@@ -3,9 +3,10 @@
 //! leg of `rtn.service.ts` + `stock/cancel-return-stock.service.ts`
 //! `restoreForReturnOrder` (packet30-A SQL twin semantics).
 //!
-//! Damage items: Node's controller never passes a body to
-//! `finalizeDispatchReturn`, so `buildDamageMap`/`persistDispatchDamage`
-//! are unreachable over HTTP — not ported (no fake surface). Post-commit
+//! Damage items: the RTN controller never passes a body, but the
+//! scanner DISPATCH_RETURN purpose does — `buildDamageMap` /
+//! `persistDispatchDamage` ported for that leg (damage map empty
+//! on the plain HTTP path). Post-commit
 //! legs (WS `order.status_changed`, analytics/product cache invalidation,
 //! inventory publish) are resilient/log-only in Node and not reproduced —
 //! named gap, logged by handlers.
@@ -858,7 +859,11 @@ pub(super) struct FinalizeInput {
     pub rtn: Option<(String, String)>,
     pub partial_resolved: bool,
     pub consignment_id: Option<String>,
+    pub courier: Option<String>,
     pub actor_email: String,
+    /// Scanner-confirmed damage lines (productId, variantId,
+    /// damagedQuantity); empty on the RTN HTTP path (Node).
+    pub damage_items: Vec<(String, Option<String>, i64)>,
 }
 
 pub(super) enum FinalizeOutcome {
@@ -872,6 +877,200 @@ pub(super) enum FinalizeOutcome {
         rtn_display_id: Option<String>,
         restored_items: Vec<Value>,
     },
+}
+
+/// Settlement line for damage mapping (Node settlementItems).
+pub(super) struct SettlementItem {
+    pub product_id: Option<String>,
+    pub variant_id: Option<String>,
+    pub quantity: i64,
+    pub source_warehouse_id: Option<String>,
+}
+
+fn damage_key(product_id: Option<&str>, variant_id: Option<&str>) -> (String, String) {
+    (
+        product_id.unwrap_or_default().to_string(),
+        variant_id.unwrap_or_default().to_string(),
+    )
+}
+
+/// Node buildDamageMap: damagedQuantity floored, <=0 skipped,
+/// line must belong to the settlement, cumulative cap per line.
+pub(super) fn build_damage_map(
+    requested: &[(String, Option<String>, i64)],
+    settlement: &[SettlementItem],
+) -> Result<HashMap<(String, String), i64>, ApiError> {
+    let mut map: HashMap<(String, String), i64> = HashMap::new();
+    for (product_id, variant_id, damaged) in requested {
+        if *damaged <= 0 {
+            continue;
+        }
+        if product_id.is_empty() {
+            return Err(bad("Damage line is missing a product."));
+        }
+        let key = damage_key(Some(product_id), variant_id.as_deref());
+        let Some(line) = settlement
+            .iter()
+            .find(|it| damage_key(it.product_id.as_deref(), it.variant_id.as_deref()) == key)
+        else {
+            return Err(bad("A damaged line is not part of this return."));
+        };
+        let next = map.get(&key).copied().unwrap_or(0) + damaged;
+        if next > line.quantity {
+            return Err(bad(format!(
+                "Damaged quantity exceeds the returned quantity for product {product_id}."
+            )));
+        }
+        map.insert(key, next);
+    }
+    Ok(map)
+}
+
+/// Node persistDispatchDamage: damage fact on the Return row in
+/// the same tx as the stock movement; creates the row when the
+/// courier flow had none. Returns the Return id.
+#[allow(clippy::too_many_arguments)]
+async fn persist_dispatch_damage(
+    conn: &mut PgConnection,
+    t: Uuid,
+    order_id: &str,
+    consignment_id: Option<&str>,
+    courier: Option<&str>,
+    return_type: &str,
+    settlement: &[SettlementItem],
+    damage_by_key: &HashMap<(String, String), i64>,
+    actor_email: &str,
+    now: &str,
+) -> Result<String, ApiError> {
+    #[allow(clippy::type_complexity)]
+    let existing: Option<(String, String, Value, bool, Option<String>, Option<String>)> =
+        sqlx::query_as(
+            r#"SELECT id,"displayId",items,"stockReconciled",status::text,
+                 CASE WHEN "receivedAt" IS NULL THEN NULL
+                      ELSE to_char("receivedAt",'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') END
+               FROM "Return"
+               WHERE tenant_id=$1::uuid AND "orderId"=$2
+                 AND status::text <> 'CLOSED'
+                 AND ($3::text IS NULL OR "courierReturnId"=$3)
+               ORDER BY "createdAt" DESC, id DESC LIMIT 1"#,
+        )
+        .bind(t)
+        .bind(order_id)
+        .bind(if return_type == "PARTIAL" {
+            consignment_id
+        } else {
+            None
+        })
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    if let Some((_, display_id, _, reconciled, status, _)) = &existing
+        && (*reconciled || status.as_deref() == Some("RESTOCKED"))
+    {
+        return Err(bad(format!(
+            "Return {display_id} was already received — mark damage from its detail page."
+        )));
+    }
+    let previous: Vec<Value> = existing
+        .as_ref()
+        .and_then(|e| e.2.as_array().cloned())
+        .unwrap_or_default();
+    let rows: Vec<Value> = settlement
+        .iter()
+        .map(|it| {
+            let key = damage_key(it.product_id.as_deref(), it.variant_id.as_deref());
+            let damaged = it
+                .quantity
+                .min(damage_by_key.get(&key).copied().unwrap_or(0));
+            let prev = previous.iter().find(|r| {
+                damage_key(
+                    r.get("productId").and_then(Value::as_str),
+                    r.get("variantId").and_then(Value::as_str),
+                ) == key
+            });
+            let prev_damaged = prev
+                .and_then(|r| r.get("damagedQuantity"))
+                .and_then(Value::as_i64)
+                .unwrap_or(0)
+                .max(0);
+            let total_damaged = it.quantity.min(prev_damaged + damaged);
+            let mut row = json!({
+                "productId": it.product_id,
+                "variantId": it.variant_id,
+                "quantity": it.quantity,
+                "damagedQuantity": total_damaged,
+            });
+            if let Some(w) = &it.source_warehouse_id {
+                row["warehouseId"] = json!(w);
+            }
+            if total_damaged > 0 {
+                let mut log: Vec<Value> = prev
+                    .and_then(|r| r.get("damageLog"))
+                    .and_then(|v| v.as_array().cloned())
+                    .unwrap_or_default();
+                if damaged > 0 {
+                    log.push(json!({
+                        "qty": damaged, "at": now,
+                        "phase": "receive", "by": actor_email,
+                    }));
+                }
+                row["damageLog"] = Value::Array(log);
+            }
+            row
+        })
+        .collect();
+    let received_by = core::resolve_received_by_id(conn, t, Some(actor_email))
+        .await
+        .map_err(core_err)?;
+    if let Some((existing_id, _, _, _, _, received_at)) = &existing {
+        sqlx::query(
+            r#"UPDATE "Return" SET status='RESTOCKED'::"ReturnStatus",
+                 items=$3::jsonb,"stockReconciled"=true,
+                 "stockReconciledAt"=(now() AT TIME ZONE 'UTC'),
+                 "receivedAt"=CASE WHEN $4::text IS NULL
+                                   THEN (now() AT TIME ZONE 'UTC')
+                                   ELSE "receivedAt" END,
+                 "receivedById"=$5,"updatedAt"=(now() AT TIME ZONE 'UTC')
+               WHERE tenant_id=$1::uuid AND id=$2"#,
+        )
+        .bind(t)
+        .bind(existing_id)
+        .bind(Value::Array(rows))
+        .bind(received_at)
+        .bind(&received_by)
+        .execute(&mut *conn)
+        .await
+        .map_err(db_err)?;
+        return Ok(existing_id.clone());
+    }
+    let display_id = core::mint_return_display_id(conn, t)
+        .await
+        .map_err(core_err)?;
+    let id = Uuid::new_v4().to_string();
+    sqlx::query(
+        r#"INSERT INTO "Return" AS r
+             (tenant_id,id,"orderId","displayId",type,status,items,source,
+              courier,"courierReturnId","stockReconciled","stockReconciledAt",
+              "receivedAt","receivedById","createdBy","createdAt","updatedAt")
+           VALUES ($1::uuid,$2,$3,$4,$5::"ReturnType",'RESTOCKED'::"ReturnStatus",
+                   $6::jsonb,'COURIER'::"ReturnSource",$7,$8,true,
+                   (now() AT TIME ZONE 'UTC'),(now() AT TIME ZONE 'UTC'),
+                   $9,$10,(now() AT TIME ZONE 'UTC'),(now() AT TIME ZONE 'UTC'))"#,
+    )
+    .bind(t)
+    .bind(&id)
+    .bind(order_id)
+    .bind(&display_id)
+    .bind(return_type)
+    .bind(Value::Array(rows))
+    .bind(courier)
+    .bind(consignment_id)
+    .bind(&received_by)
+    .bind(actor_email)
+    .execute(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    Ok(id)
 }
 
 /// Node finalize tx: atomic dispatch claim, then partial (RTN →
@@ -945,18 +1144,45 @@ pub(super) async fn finalize(
         if rtn_status.as_ref().map(|r| r.0.as_str()) != Some("Return Pending") {
             return Err(bad("The Return Order is not in a returnable state."));
         }
-        let rtn_items: Vec<(Option<String>, Option<String>, i64)> = sqlx::query_as(
-            r#"SELECT "productId", "variantId", quantity FROM "OrderItem"
-               WHERE tenant_id=$1::uuid AND "orderId"=$2
-               ORDER BY "createdAt" ASC, id ASC"#,
+        #[allow(clippy::type_complexity)]
+        let rtn_items: Vec<(Option<String>, Option<String>, i64, Option<String>)> = sqlx::query_as(
+            r#"SELECT "productId", "variantId", quantity, "sourceWarehouseId"
+                   FROM "OrderItem"
+                   WHERE tenant_id=$1::uuid AND "orderId"=$2
+                   ORDER BY "createdAt" ASC, id ASC"#,
         )
         .bind(t)
         .bind(rtn_id)
         .fetch_all(&mut *conn)
         .await
         .map_err(db_err)?;
+        let settlement: Vec<SettlementItem> = rtn_items
+            .iter()
+            .map(|(p, v, q, w)| SettlementItem {
+                product_id: p.clone(),
+                variant_id: v.clone(),
+                quantity: *q,
+                source_warehouse_id: w.clone(),
+            })
+            .collect();
+        let damage_by_key = build_damage_map(&input.damage_items, &settlement)?;
+        if !damage_by_key.is_empty() {
+            persist_dispatch_damage(
+                conn,
+                t,
+                &input.order_id,
+                input.consignment_id.as_deref(),
+                input.courier.as_deref(),
+                "PARTIAL",
+                &settlement,
+                &damage_by_key,
+                &input.actor_email,
+                &now,
+            )
+            .await?;
+        }
 
-        match restore_for_return_order(conn, t, rtn_id, &input.actor_email).await? {
+        match restore_for_return_order(conn, t, rtn_id, &input.actor_email, &damage_by_key).await? {
             RestoreRtn::Restored | RestoreRtn::AlreadyRestored => {}
             RestoreRtn::Failed(reason) => {
                 // Honest settlement: roll everything back so staff can
@@ -1032,12 +1258,22 @@ pub(super) async fn finalize(
             rtn_display_id: Some(rtn_display_id.clone()),
             restored_items: rtn_items
                 .into_iter()
-                .map(|(product_id, variant_id, quantity)| {
-                    json!({
+                .map(|(product_id, variant_id, quantity, _)| {
+                    let damaged = quantity.min(
+                        damage_by_key
+                            .get(&damage_key(product_id.as_deref(), variant_id.as_deref()))
+                            .copied()
+                            .unwrap_or(0),
+                    );
+                    let mut item = json!({
                         "productId": product_id.unwrap_or_default(),
                         "variantId": variant_id,
-                        "quantity": quantity,
-                    })
+                        "quantity": quantity - damaged,
+                    });
+                    if damaged > 0 {
+                        item["damagedQuantity"] = json!(damaged);
+                    }
+                    item
                 })
                 .collect(),
         });
@@ -1078,20 +1314,76 @@ pub(super) async fn finalize(
         from_status = "Return Pending".into();
     }
 
-    let full_items: Vec<(Option<String>, Option<String>, i64)> = sqlx::query_as(
-        r#"SELECT "productId", "variantId", quantity FROM "OrderItem"
-           WHERE tenant_id=$1::uuid AND "orderId"=$2
-           ORDER BY "createdAt" ASC, id ASC"#,
+    #[allow(clippy::type_complexity)]
+    let full_items: Vec<(Option<String>, Option<String>, i64, Option<String>)> = sqlx::query_as(
+        r#"SELECT "productId", "variantId", quantity, "sourceWarehouseId"
+               FROM "OrderItem"
+               WHERE tenant_id=$1::uuid AND "orderId"=$2
+               ORDER BY "createdAt" ASC, id ASC"#,
     )
     .bind(t)
     .bind(&input.order_id)
     .fetch_all(&mut *conn)
     .await
     .map_err(db_err)?;
-
-    core::restore_for_order(conn, t, &input.order_id, "return", Some(&input.actor_email))
+    let settlement: Vec<SettlementItem> = full_items
+        .iter()
+        .map(|(p, v, q, w)| SettlementItem {
+            product_id: p.clone(),
+            variant_id: v.clone(),
+            quantity: *q,
+            source_warehouse_id: w.clone(),
+        })
+        .collect();
+    let damage_by_key = build_damage_map(&input.damage_items, &settlement)?;
+    if damage_by_key.is_empty() {
+        core::restore_for_order(conn, t, &input.order_id, "return", Some(&input.actor_email))
+            .await
+            .map_err(core_err)?;
+    } else {
+        // Node: persist damage row, then item-level restore of
+        // GOOD units only (restoreForReturnItems).
+        let return_id = persist_dispatch_damage(
+            conn,
+            t,
+            &input.order_id,
+            input.consignment_id.as_deref(),
+            input.courier.as_deref(),
+            "FULL",
+            &settlement,
+            &damage_by_key,
+            &input.actor_email,
+            &now,
+        )
+        .await?;
+        let items: Vec<core::ReturnItem> = settlement
+            .iter()
+            .map(|it| core::ReturnItem {
+                product_id: it.product_id.clone().unwrap_or_default(),
+                variant_id: it.variant_id.clone(),
+                quantity: it.quantity,
+                damaged_quantity: damage_by_key
+                    .get(&damage_key(
+                        it.product_id.as_deref(),
+                        it.variant_id.as_deref(),
+                    ))
+                    .copied()
+                    .unwrap_or(0),
+                damage_log: Vec::new(),
+                warehouse_id: it.source_warehouse_id.clone(),
+            })
+            .collect();
+        core::restore_for_return_items(
+            conn,
+            t,
+            &input.order_id,
+            &items,
+            &return_id,
+            Some(&input.actor_email),
+        )
         .await
         .map_err(core_err)?;
+    }
 
     sqlx::query(
         r#"UPDATE "Order"
@@ -1137,12 +1429,20 @@ pub(super) async fn finalize(
         rtn_display_id: None,
         restored_items: full_items
             .into_iter()
-            .map(|(product_id, variant_id, quantity)| {
-                json!({
+            .map(|(product_id, variant_id, quantity, _)| {
+                let damaged = damage_by_key
+                    .get(&damage_key(product_id.as_deref(), variant_id.as_deref()))
+                    .copied()
+                    .unwrap_or(0);
+                let mut item = json!({
                     "productId": product_id.unwrap_or_default(),
                     "variantId": variant_id,
-                    "quantity": quantity,
-                })
+                    "quantity": quantity - damaged,
+                });
+                if damaged > 0 {
+                    item["damagedQuantity"] = json!(damaged);
+                }
+                item
             })
             .collect(),
     })
@@ -1172,12 +1472,14 @@ struct ProductInfo {
 
 /// Node `restoreForReturnOrder`: restore EXACTLY the RTN quantities,
 /// claim-aware per original line, idempotent via `stockRestored`.
-/// Damage map is empty on the HTTP path (controller passes none).
+/// Damaged units (scanner leg) are never restocked: good =
+/// quantity - damaged, capped per line, costing wanted likewise.
 async fn restore_for_return_order(
     conn: &mut PgConnection,
     t: Uuid,
     rtn_id: &str,
     actor_email: &str,
+    damage_by_key: &HashMap<(String, String), i64>,
 ) -> Result<RestoreRtn, ApiError> {
     let rtn: Option<(String, String, bool, Option<String>)> = sqlx::query_as(
         r#"SELECT kind::text, "displayId", "stockRestored", "returnOfOrderId"
@@ -1252,7 +1554,8 @@ async fn restore_for_return_order(
 
     let mut failures: Vec<String> = Vec::new();
     // (sourceOrderItemId, comboId, quantity) for the costing leg.
-    let mut costing_items: Vec<(String, bool, i64)> = Vec::new();
+    #[allow(clippy::type_complexity)]
+    let mut costing_items: Vec<(String, bool, i64, Option<String>, Option<String>)> = Vec::new();
 
     for (
         item_id,
@@ -1273,7 +1576,13 @@ async fn restore_for_return_order(
             continue;
         }
         if let Some(src) = source_order_item_id {
-            costing_items.push((src.clone(), combo_id.is_some(), *quantity));
+            costing_items.push((
+                src.clone(),
+                combo_id.is_some(),
+                *quantity,
+                product_id.clone(),
+                variant_id.clone(),
+            ));
         }
         // Claim evidence from the original line; a deleted line means
         // the units had been deducted (split left the claim for us).
@@ -1345,7 +1654,14 @@ async fn restore_for_return_order(
             .await
             .map_err(db_err)?;
             for (snap_product, snap_variant, total_qty, s_mode, s_manage, s_wh, s_name) in snaps {
-                let good = total_qty;
+                let damaged = total_qty.min(
+                    damage_by_key
+                        .get(&damage_key(Some(&snap_product), snap_variant.as_deref()))
+                        .copied()
+                        .unwrap_or(0)
+                        .max(0),
+                );
+                let good = total_qty - damaged;
                 if good <= 0 {
                     continue;
                 }
@@ -1411,7 +1727,14 @@ async fn restore_for_return_order(
             warehouse_id: product_warehouse.clone(),
             name: product_name.clone(),
         };
-        let good = *quantity;
+        let damaged = (*quantity).min(
+            damage_by_key
+                .get(&damage_key(product_id.as_deref(), variant_id.as_deref()))
+                .copied()
+                .unwrap_or(0)
+                .max(0),
+        );
+        let good = *quantity - damaged;
         if good <= 0 {
             continue;
         }
@@ -1455,10 +1778,11 @@ async fn restore_for_return_order(
         && let Some(cycle) = &cycle_id
     {
         let return_reference = format!("rtn-{rtn_id}");
-        for (src, is_combo, qty) in &costing_items {
+        for (src, is_combo, qty, product_id, variant_id) in &costing_items {
             if *is_combo {
-                let snaps: Vec<(String, i64)> = sqlx::query_as(
-                    r#"SELECT id, "unitQuantity" FROM "OrderItemComboComponent"
+                let snaps: Vec<(String, i64, Option<String>, Option<String>)> = sqlx::query_as(
+                    r#"SELECT id, "unitQuantity", "productId", "variantId"
+                       FROM "OrderItemComboComponent"
                        WHERE tenant_id=$1::uuid AND "orderItemId"=$2
                        ORDER BY "createdAt" ASC, id ASC"#,
                 )
@@ -1467,27 +1791,45 @@ async fn restore_for_return_order(
                 .fetch_all(&mut *conn)
                 .await
                 .map_err(db_err)?;
-                for (snap_id, unit_qty) in snaps {
+                for (snap_id, unit_qty, snap_product, snap_variant) in snaps {
+                    let total = unit_qty * qty;
+                    let damaged = total.min(
+                        damage_by_key
+                            .get(&damage_key(
+                                snap_product.as_deref(),
+                                snap_variant.as_deref(),
+                            ))
+                            .copied()
+                            .unwrap_or(0)
+                            .max(0),
+                    );
                     core::restore_costing_consumption(
                         conn,
                         t,
                         cycle,
                         "COMBO_COMPONENT",
                         &snap_id,
-                        unit_qty * qty,
+                        total - damaged,
                         &return_reference,
                     )
                     .await
                     .map_err(core_err)?;
                 }
             } else {
+                let damaged = (*qty).min(
+                    damage_by_key
+                        .get(&damage_key(product_id.as_deref(), variant_id.as_deref()))
+                        .copied()
+                        .unwrap_or(0)
+                        .max(0),
+                );
                 core::restore_costing_consumption(
                     conn,
                     t,
                     cycle,
                     "ORDER_ITEM",
                     src,
-                    *qty,
+                    qty - damaged,
                     &return_reference,
                 )
                 .await

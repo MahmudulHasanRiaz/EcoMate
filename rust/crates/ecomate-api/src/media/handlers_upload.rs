@@ -27,7 +27,7 @@ pub trait MediaDerivatives: Send + Sync {
     fn schedule<'a>(&'a self, tenant: Uuid, media_id: &'a str) -> BoxFut<'a, Result<(), String>>;
 }
 
-pub(super) struct Part {
+pub(crate) struct Part {
     pub name: String,
     pub filename: Option<String>,
     pub mimetype: String,
@@ -36,7 +36,7 @@ pub(super) struct Part {
 
 /// In-order multipart parser (no nested/RFC5987 — named gap,
 /// same as import parser). Text fields: filename None.
-pub(super) fn parse_parts(content_type: &str, body: &[u8]) -> Vec<Part> {
+pub(crate) fn parse_parts(content_type: &str, body: &[u8]) -> Vec<Part> {
     let Some(boundary) = content_type
         .split(';')
         .map(str::trim)

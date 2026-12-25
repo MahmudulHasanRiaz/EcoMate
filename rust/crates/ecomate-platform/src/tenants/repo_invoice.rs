@@ -193,8 +193,7 @@ pub(super) struct MintLine {
     pub(super) unit_price_poisha: i128,
 }
 
-/// Node mintInvoice (SUBSCRIPTION kind here; METERED only via the
-/// close-out seam). Returns merged invoice shape.
+/// Node mintInvoice. Returns merged invoice shape.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn mint_invoice(
     conn: &mut PgConnection,
@@ -208,6 +207,8 @@ pub(super) async fn mint_invoice(
     tax_rate_text: &str,
     tax_inclusive: bool,
     now: i64,
+    kind: &str,
+    notes: Option<&str>,
 ) -> Result<Value, ApiError> {
     if lines.is_empty() {
         return Err(bad("An invoice needs at least one line"));
@@ -238,7 +239,7 @@ pub(super) async fn mint_invoice(
              metadata, "createdAt", "updatedAt")
            VALUES ($1,$2,$3,$4,'OPEN'::"InvoiceStatus",$5::numeric,
              $6::numeric,$7::numeric,$8::numeric,'BDT',$9::timestamp,NULL,
-             $10::timestamp,$11::timestamp,NULL,'SUBSCRIPTION'::"InvoiceKind",
+             $10::timestamp,$11::timestamp,$14,$15::"InvoiceKind",
              $12::jsonb,$13::timestamp,$13::timestamp)
            RETURNING {} AS j"#,
         obj_json("i.", INVOICE_COLS)
@@ -257,6 +258,8 @@ pub(super) async fn mint_invoice(
         .bind(period_end.map(wall_ms))
         .bind(metadata.to_string())
         .bind(wall_ms(now))
+        .bind(notes)
+        .bind(kind)
         .fetch_one(&mut *conn)
         .await
         .map_err(db_err)?;

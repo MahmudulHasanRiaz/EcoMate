@@ -94,16 +94,16 @@ pub async fn expense_get(
     Ok(Json(out))
 }
 
-/// Journal branch detection (Node pinned leg): accounting on +
-/// category account + payment account. Returns true => 501.
+/// Journal branch (Node createPrisma): accounting_enabled +
+/// category account + payment account -> category account id.
 async fn journal_branch(
     conn: &mut sqlx::PgConnection,
     t: Uuid,
     category_id: &str,
     payment_account_id: &Option<String>,
-) -> Result<bool, ApiError> {
+) -> Result<Option<String>, ApiError> {
     if payment_account_id.is_none() {
-        return Ok(false);
+        return Ok(None);
     }
     let row: Option<(Option<String>, Option<Value>)> = sqlx::query_as(
         "SELECT c.\"accountId\", (SELECT ss.value FROM \"SystemSetting\" ss \
@@ -116,9 +116,138 @@ async fn journal_branch(
     .await
     .map_err(repo::db_err)?;
     Ok(match row {
-        Some((Some(_), Some(v))) => v == json!(true) || v == json!("true"),
-        _ => false,
+        Some((Some(acct), Some(v))) if v == json!(true) || v == json!("true") => Some(acct),
+        _ => None,
     })
+}
+
+fn dec_of(v: &Value) -> rust_decimal::Decimal {
+    match v {
+        Value::String(s) => s.parse().unwrap_or_default(),
+        Value::Number(n) => n.to_string().parse().unwrap_or_default(),
+        _ => rust_decimal::Decimal::ZERO,
+    }
+}
+
+/// Dhaka YYMMDD for the EXP-JE counter (Node dhakaDateParts).
+fn dhaka_yymmdd(expense_date: Option<&str>) -> String {
+    let dt = expense_date
+        .and_then(|d| {
+            time::OffsetDateTime::parse(d, &time::format_description::well_known::Rfc3339).ok()
+        })
+        .map(|d| d + time::Duration::hours(6))
+        .unwrap_or_else(|| time::OffsetDateTime::now_utc() + time::Duration::hours(6));
+    // Date-only input: wall date is the Dhaka day (no shift).
+    if let Some(d) = expense_date.filter(|d| d.len() == 10) {
+        return format!("{}{}{}", &d[2..4], &d[5..7], &d[8..10]);
+    }
+    format!(
+        "{:02}{:02}{:02}",
+        dt.year() % 100,
+        dt.month() as u8,
+        dt.day()
+    )
+}
+
+/// Node createExpenseJournalEntry: Dr category account / Cr
+/// payment account for amount+tax, EXP-JE counter, referenceNo =
+/// expense id. No covering period = Node pre-check 400 (the
+/// journal branch is only entered when accounting is on).
+#[allow(clippy::too_many_arguments)]
+async fn create_expense_journal(
+    conn: &mut sqlx::PgConnection,
+    t: Uuid,
+    expense_id: &str,
+    total: rust_decimal::Decimal,
+    expense_date: Option<&str>,
+    description: &str,
+    expense_account_id: &str,
+    payment_account_id: &str,
+    actor: &Option<String>,
+) -> Result<(), ApiError> {
+    let period: Option<(String,)> = sqlx::query_as(
+        "SELECT id FROM \"FinancialPeriod\" WHERE tenant_id=$1::uuid \
+         AND \"startDate\" <= COALESCE($2::timestamp, now()) \
+         AND \"endDate\" >= COALESCE($2::timestamp, now()) \
+         ORDER BY \"startDate\" DESC LIMIT 1",
+    )
+    .bind(t)
+    .bind(expense_date)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(repo::db_err)?;
+    let Some((period_id,)) = period else {
+        return Err(ApiError::bad(
+            "No open financial period covers this expense date. Create a financial period in Chart of Accounts first.",
+        ));
+    };
+    let date_str = dhaka_yymmdd(expense_date);
+    let (counter_date, seq): (String, i64) = sqlx::query_as(
+        "INSERT INTO \"OrderCounter\" (tenant_id,date,family,seq) \
+         VALUES ($1::uuid,$2,'EXP-JE',1) \
+         ON CONFLICT (tenant_id,date,family) \
+         DO UPDATE SET seq=\"OrderCounter\".seq+1 RETURNING date,seq",
+    )
+    .bind(t)
+    .bind(&date_str)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(repo::db_err)?;
+    let total_text = total.normalize().to_string();
+    let entry_id: String = sqlx::query_scalar(
+        "INSERT INTO \"JournalEntry\" (tenant_id,id,\"entryNo\",\"periodId\",\
+         \"entryDate\",description,\"totalDebit\",\"totalCredit\",\"isOpening\",\
+         \"referenceNo\",\"createdBy\",\"createdAt\",\"updatedAt\") \
+         VALUES ($1::uuid,gen_random_uuid(),$2,$3,\
+         COALESCE($4::timestamp,now()),$5,$6::numeric,$6::numeric,false,$7,$8,now(),now()) \
+         RETURNING id",
+    )
+    .bind(t)
+    .bind(format!("EXP-JE-{counter_date}-{seq:04}"))
+    .bind(&period_id)
+    .bind(expense_date)
+    .bind(format!("Expense: {description}"))
+    .bind(&total_text)
+    .bind(expense_id)
+    .bind(actor)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(repo::db_err)?;
+    for (account_id, debit, credit, line_desc) in [
+        (expense_account_id, total_text.as_str(), "0", description),
+        (
+            payment_account_id,
+            "0",
+            total_text.as_str(),
+            "Payment via account",
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO \"JournalEntryLine\" (tenant_id,id,\"entryId\",\
+             \"accountId\",debit,credit,description,\"createdAt\",\"updatedAt\") \
+             VALUES ($1::uuid,gen_random_uuid(),$2,$3,$4::numeric,$5::numeric,$6,now(),now())",
+        )
+        .bind(t)
+        .bind(&entry_id)
+        .bind(account_id)
+        .bind(debit)
+        .bind(credit)
+        .bind(line_desc)
+        .execute(&mut *conn)
+        .await
+        .map_err(repo::db_err)?;
+    }
+    sqlx::query(
+        "UPDATE \"Expense\" SET \"journalEntryId\"=$3 \
+         WHERE tenant_id=$1::uuid AND id=$2",
+    )
+    .bind(t)
+    .bind(expense_id)
+    .bind(&entry_id)
+    .execute(&mut *conn)
+    .await
+    .map_err(repo::db_err)?;
+    Ok(())
 }
 
 pub async fn expense_create(
@@ -178,11 +307,8 @@ pub async fn expense_create(
                     _ => {}
                 }
             }
-            if journal_branch(conn, t, &category_id, &d.payment_account_id).await? {
-                return Err(ApiError::not_yet(
-                    "expense journal-entry leg (accounting on)",
-                ));
-            }
+            let journal_account =
+                journal_branch(conn, t, &category_id, &d.payment_account_id).await?;
             let new_id = repo::new_id();
             sqlx::query(
                 "INSERT INTO \"Expense\" (tenant_id,id,description,\"categoryId\",amount,\
@@ -207,6 +333,26 @@ pub async fn expense_create(
             .execute(&mut *conn)
             .await
             .map_err(repo::db_err)?;
+            if let (Some(expense_account), Some(payment_account)) =
+                (&journal_account, &d.payment_account_id)
+            {
+                let tax_amt = tax
+                    .as_deref()
+                    .and_then(|x| x.parse::<rust_decimal::Decimal>().ok())
+                    .unwrap_or_default();
+                create_expense_journal(
+                    conn,
+                    t,
+                    &new_id,
+                    amt + tax_amt,
+                    d.expense_date.as_deref(),
+                    d.description.as_deref().unwrap_or_default(),
+                    expense_account,
+                    payment_account,
+                    &actor,
+                )
+                .await?;
+            }
             expense_row(conn, t, &new_id)
                 .await?
                 .ok_or_else(|| ApiError::not_found("Expense not found"))
@@ -232,17 +378,6 @@ pub async fn expense_update(
             let existing = expense_row(conn, t, &id)
                 .await?
                 .ok_or_else(|| ApiError::not_found(format!("Expense with ID {id} not found")))?;
-            // Journal recompute leg pinned in Node: refuse, never
-            // silently skip journal rewrite.
-            if existing["journalEntryId"].is_string()
-                && (amount.is_some()
-                    || tax.is_some()
-                    || d.category_id.is_some()
-                    || d.payment_account_id.is_some()
-                    || d.expense_date.is_some())
-            {
-                return Err(ApiError::not_yet("expense journal recompute leg"));
-            }
             sqlx::query(
                 "UPDATE \"Expense\" SET description=COALESCE($3,description),\
                  \"categoryId\"=COALESCE($4,\"categoryId\"),\
@@ -272,6 +407,145 @@ pub async fn expense_update(
             .execute(&mut *conn)
             .await
             .map_err(repo::db_err)?;
+            // Journal recompute (Node updatePrisma): journaled
+            // expense + amount/tax/category/payment/date actually
+            // changed -> rewrite entry totals + dr/cr lines in
+            // place, same tx. No category account / payment
+            // account = Node leaves the entry untouched.
+            if let Some(journal_id) = existing["journalEntryId"].as_str() {
+                let amount_changed = amount
+                    .as_deref()
+                    .and_then(|a| a.parse::<rust_decimal::Decimal>().ok())
+                    .is_some_and(|a| a != dec_of(&existing["amount"]));
+                let tax_changed = tax
+                    .as_deref()
+                    .and_then(|a| a.parse::<rust_decimal::Decimal>().ok())
+                    .is_some_and(|a| a != dec_of(&existing["taxAmount"]));
+                let category_changed = d
+                    .category_id
+                    .as_deref()
+                    .is_some_and(|c| Some(c) != existing["categoryId"].as_str());
+                let payment_changed = d
+                    .payment_account_id
+                    .as_deref()
+                    .is_some_and(|c| Some(c) != existing["paymentAccountId"].as_str());
+                let date_changed = d.expense_date.as_deref().is_some_and(|dt| {
+                    existing["expenseDate"]
+                        .as_str()
+                        .is_none_or(|cur| !cur.starts_with(&dt[..dt.len().min(10)]))
+                });
+                if amount_changed
+                    || tax_changed
+                    || category_changed
+                    || payment_changed
+                    || date_changed
+                {
+                    let new_amount = amount
+                        .as_deref()
+                        .and_then(|a| a.parse::<rust_decimal::Decimal>().ok())
+                        .unwrap_or_else(|| dec_of(&existing["amount"]));
+                    let new_tax = tax
+                        .as_deref()
+                        .and_then(|a| a.parse::<rust_decimal::Decimal>().ok())
+                        .unwrap_or_else(|| dec_of(&existing["taxAmount"]));
+                    let total = (new_amount + new_tax).normalize().to_string();
+                    let category_id = d
+                        .category_id
+                        .clone()
+                        .or_else(|| existing["categoryId"].as_str().map(str::to_string));
+                    let payment_account = d
+                        .payment_account_id
+                        .clone()
+                        .or_else(|| existing["paymentAccountId"].as_str().map(str::to_string));
+                    let cat_account: Option<Option<String>> = match &category_id {
+                        Some(cid) => sqlx::query_scalar(
+                            "SELECT \"accountId\" FROM \"expense_categories\" \
+                             WHERE tenant_id=$1::uuid AND id=$2",
+                        )
+                        .bind(t)
+                        .bind(cid)
+                        .fetch_optional(&mut *conn)
+                        .await
+                        .map_err(repo::db_err)?,
+                        None => None,
+                    };
+                    if let (Some(Some(cat_account)), Some(payment_account)) =
+                        (cat_account, payment_account)
+                    {
+                        sqlx::query(
+                            "UPDATE \"JournalEntry\" SET \
+                             \"totalDebit\"=$3::numeric,\"totalCredit\"=$3::numeric,\
+                             description=COALESCE($4,description),\
+                             \"entryDate\"=COALESCE($5::timestamp,\"entryDate\"),\
+                             \"updatedBy\"=$6,\"updatedAt\"=now() \
+                             WHERE tenant_id=$1::uuid AND id=$2",
+                        )
+                        .bind(t)
+                        .bind(journal_id)
+                        .bind(&total)
+                        .bind(
+                            d.description
+                                .as_ref()
+                                .map(|desc| format!("Expense: {desc}")),
+                        )
+                        .bind(if date_changed {
+                            d.expense_date.as_deref()
+                        } else {
+                            None
+                        })
+                        .bind(&actor)
+                        .execute(&mut *conn)
+                        .await
+                        .map_err(repo::db_err)?;
+                        // Lines by debit/credit nature (Node).
+                        let lines: Vec<(String, String, String)> = sqlx::query_as(
+                            "SELECT id,debit::text,credit::text \
+                             FROM \"JournalEntryLine\" \
+                             WHERE tenant_id=$1::uuid AND \"entryId\"=$2",
+                        )
+                        .bind(t)
+                        .bind(journal_id)
+                        .fetch_all(&mut *conn)
+                        .await
+                        .map_err(repo::db_err)?;
+                        for (line_id, debit, credit) in &lines {
+                            let is_dr = debit
+                                .parse::<rust_decimal::Decimal>()
+                                .is_ok_and(|v| v > rust_decimal::Decimal::ZERO);
+                            let is_cr = credit
+                                .parse::<rust_decimal::Decimal>()
+                                .is_ok_and(|v| v > rust_decimal::Decimal::ZERO);
+                            if is_dr {
+                                sqlx::query(
+                                    "UPDATE \"JournalEntryLine\" SET \
+                                     debit=$3::numeric,credit=0,\"accountId\"=$4 \
+                                     WHERE tenant_id=$1::uuid AND id=$2",
+                                )
+                                .bind(t)
+                                .bind(line_id)
+                                .bind(&total)
+                                .bind(&cat_account)
+                                .execute(&mut *conn)
+                                .await
+                                .map_err(repo::db_err)?;
+                            } else if is_cr {
+                                sqlx::query(
+                                    "UPDATE \"JournalEntryLine\" SET \
+                                     credit=$3::numeric,debit=0,\"accountId\"=$4 \
+                                     WHERE tenant_id=$1::uuid AND id=$2",
+                                )
+                                .bind(t)
+                                .bind(line_id)
+                                .bind(&total)
+                                .bind(&payment_account)
+                                .execute(&mut *conn)
+                                .await
+                                .map_err(repo::db_err)?;
+                            }
+                        }
+                    }
+                }
+            }
             expense_row(conn, t, &id)
                 .await?
                 .ok_or_else(|| ApiError::not_found("Expense not found"))

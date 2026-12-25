@@ -12,6 +12,7 @@ use axum::{
 };
 use handlers as h;
 pub use handlers::ReturnsState;
+pub(crate) use handlers::mark_received;
 pub fn routes(state: ReturnsState) -> Router {
     Router::new()
         .route("/api/returns", get(h::list).post(h::create))

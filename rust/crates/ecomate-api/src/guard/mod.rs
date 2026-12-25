@@ -32,7 +32,8 @@ pub use features::{
 pub use metadata::{RouteMeta, RouteMetaEntry, lookup_route_meta};
 pub use middleware::{GuardState, guard};
 pub use permissions::{
-    EffectivePermissionsInput, all_permissions, compute_effective_permissions, is_known_permission,
+    EMPLOYEE_DEFAULT_PERMISSIONS, EffectivePermissionsInput, all_permissions,
+    compute_effective_permissions, is_known_permission, module_permission_keys,
     role_default_permissions, sanitize_permissions,
 };
 pub use profile_store::{PgProfileStore, ProfileStore, UserProfileRow};

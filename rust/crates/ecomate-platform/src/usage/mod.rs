@@ -1,7 +1,7 @@
-//! usage module (6 routes). Wave 28 lane 2: overview, tenant
-//! usage and limit-override writes implemented over UsageDaily +
-//! TenantLimitOverride; refresh mounts are named conditional 501
-//! after validation/SQL (tenant-backend metering recompute seam).
+//! usage module (6 routes): overview, tenant usage and
+//! limit-override writes over UsageDaily + TenantLimitOverride;
+//! refresh fetches tenant backends and upserts snapshots, plus
+//! the scheduled sweep (spawn_usage_refresh).
 
 #[allow(dead_code)]
 pub(crate) mod dto;
@@ -12,6 +12,8 @@ use axum::Router;
 use axum::routing::{delete, get, post};
 
 use crate::state::PlatformState;
+
+pub use repo::spawn_usage_refresh;
 
 /// usage router (6 routes).
 pub fn router(state: PlatformState) -> Router {

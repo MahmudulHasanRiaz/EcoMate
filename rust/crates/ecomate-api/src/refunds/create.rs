@@ -4,13 +4,12 @@
 //! plus the Prisma-pinned targetStatusId=Cancelled leg folded
 //! into the same tx (Node ran refund tx, then status+release
 //! tx; observable state identical, atomicity strictly stronger)
-//! and `dispatch-cancel` eligibility/apply for the MANUAL and
-//! PICKUP_FAILED outcomes (no external courier call exists for
-//! those). An eligible API-courier dispatch (carrybee/redx/
-//! pathao) needs the courier cancel push, which has no
-//! pub(crate) entry in the Rust courier module — that leg stays
-//! an honest conditional 501 BEFORE any write, never a fake
-//! local cancel. Post-commit legs (WS publish, analytics/COD
+//! and `dispatch-cancel` eligibility/apply for MANUAL,
+//! PICKUP_FAILED and API outcomes. The API courier cancel push
+//! (carrybee/redx/pathao) runs in the handler between prepare
+//! and the write tx (Node prepare/apply split: external call
+//! never inside a DB tx, failure = 503 with nothing written).
+//! Post-commit legs (WS publish, analytics/COD
 //! invalidation, payment-journal mirror, product-cache) are
 //! resilient/log-only in Node and not reproduced — named gap,
 //! same as updateStatus.
@@ -208,11 +207,16 @@ async fn resolve_guards(
 
 #[derive(Debug, Clone)]
 pub(super) struct DispatchOutcome {
-    dispatch_id: String,
-    courier: String,
-    reference: Option<String>,
+    pub(super) dispatch_id: String,
+    pub(super) courier: String,
+    pub(super) reference: Option<String>,
     pickup_failed: bool,
     warning: Option<String>,
+    /// API mode: handler pushes the courier cancel and fills
+    /// `response` before the write tx; None response at apply
+    /// time is a bug and fails closed (never fake local cancel).
+    pub(super) api: bool,
+    pub(super) response: Option<Value>,
 }
 
 pub(super) fn courier_label(courier: &str) -> &str {
@@ -296,9 +300,9 @@ pub(super) fn format_collected_at(iso: &str) -> String {
     )
 }
 
-/// assertCancelTooPrechecks + DispatchCancelService.prepare for the
-/// outcomes that need no external call. API-push outcomes 501 here,
-/// before any write (Node pushes the courier cancel at this point).
+/// assertCancelTooPrechecks + DispatchCancelService.prepare
+/// evaluation. API outcomes are returned unpushed; the handler
+/// pushes each courier cancel before the write tx.
 pub(super) async fn prepare_cancel_too(
     conn: &mut PgConnection,
     t: Uuid,
@@ -365,6 +369,8 @@ pub(super) async fn prepare_cancel_too(
                 reference,
                 pickup_failed: true,
                 warning: None,
+                api: false,
+                response: None,
             });
         } else if manual {
             outcomes.push(DispatchOutcome {
@@ -373,6 +379,8 @@ pub(super) async fn prepare_cancel_too(
                 reference,
                 pickup_failed: false,
                 warning,
+                api: false,
+                response: None,
             });
         } else if api_push {
             // Node pushCourierCancel: no reference -> 400 first.
@@ -382,15 +390,22 @@ pub(super) async fn prepare_cancel_too(
                     "The {label} dispatch has no consignment/tracking id yet — the booking cannot be cancelled with the courier."
                 )));
             }
-            return Err(ApiError::not_implemented(format!(
-                "not yet ported (refunds cancelToo courier cancel push for {label}: the booking must be cancelled with the courier before the refund/cancel can proceed; nothing was written)"
-            )));
+            outcomes.push(DispatchOutcome {
+                dispatch_id: id,
+                courier,
+                reference,
+                pickup_failed: false,
+                warning: None,
+                api: true,
+                response: None,
+            });
         }
     }
     Ok(outcomes)
 }
 
-/// DispatchCancelService.apply for MANUAL outcomes (in caller tx).
+/// DispatchCancelService.apply (in caller tx): MANUAL +
+/// PICKUP_FAILED + API outcomes, Node timeline notes verbatim.
 async fn apply_dispatch_outcomes(
     conn: &mut PgConnection,
     t: Uuid,
@@ -405,8 +420,17 @@ async fn apply_dispatch_outcomes(
     let mut entries: Vec<Value> = Vec::new();
     for o in outcomes {
         let label = courier_label(&o.courier);
-        let auto_confirmed = o.reference.is_none() || o.pickup_failed;
-        let response = if o.pickup_failed {
+        // MANUAL with nothing owed auto-confirms; API never does.
+        let auto_confirmed = !o.api && (o.reference.is_none() || o.pickup_failed);
+        if o.api && o.response.is_none() {
+            return Err(ApiError::not_implemented(format!(
+                "refunds cancelToo courier cancel push for {label} was not pushed; nothing was written"
+            )));
+        }
+        let mode = if o.api { "API" } else { "MANUAL" };
+        let response = if o.api {
+            o.response.clone().unwrap_or(Value::Null)
+        } else if o.pickup_failed {
             json!({"pickupFailed": true, "note": "Pickup already failed at the courier — the booking is treated as already cancelled; no courier cancel was pushed and no panel cancellation is owed."})
         } else {
             json!({"manual": true, "warning": o.warning})
@@ -415,7 +439,7 @@ async fn apply_dispatch_outcomes(
             r#"UPDATE "Dispatch" d SET status='CANCELLED',
                  "courierCancelRef"=$3,
                  "courierCancelAt"=(now() AT TIME ZONE 'UTC'),
-                 "courierCancelMode"='MANUAL'::"CourierCancelMode",
+                 "courierCancelMode"=$7::"CourierCancelMode",
                  "courierCancelResponse"=$4::jsonb,
                  "panelCancelConfirmedAt"=CASE WHEN $5
                    THEN (now() AT TIME ZONE 'UTC')
@@ -432,10 +456,20 @@ async fn apply_dispatch_outcomes(
         .bind(response.to_string())
         .bind(auto_confirmed)
         .bind(actor)
+        .bind(mode)
         .execute(&mut *conn)
         .await
         .map_err(repo::db_err)?;
-        if o.pickup_failed {
+        if o.api {
+            entries.push(json!({
+                "type": "dispatch.cancelled", "visibility": "private",
+                "timestamp": at,
+                "note": format!("Dispatch cancelled with {label} (booking {}) — the courier booking was cancelled as part of the order cancellation.", o.reference.as_deref().unwrap_or_default()),
+                "performedBy": actor, "courier": o.courier,
+                "dispatchId": o.dispatch_id, "courierReference": o.reference,
+                "courierCancelMode": "API", "panelCancelPending": false
+            }));
+        } else if o.pickup_failed {
             entries.push(json!({
                 "type": "dispatch.cancelled", "visibility": "private",
                 "timestamp": at,

@@ -1,7 +1,7 @@
 //! Plan-change money legs (wave 28 lane 2): quote create/accept,
 //! internal request create, request apply + approve-payment.
 //! One audit tx per operation; status transitions are conditional
-//! claims executed after the metered close-out seam check and
+//! claims executed after the metered close-out verification and
 //! before any other write, so a lost race rolls everything back.
 //! Money is integer poisha, HALF_UP once per persisted field;
 //! tenantId binds $n::uuid and decodes ::text.
@@ -223,9 +223,9 @@ struct MintLine {
     unit_price_poisha: i128,
 }
 
-/// Mint a SUBSCRIPTION invoice: exact poisha lines, stored tax
-/// setting, open-credit spend (conditional claims, split excess),
-/// settle to PAID when fully covered.
+/// Mint an invoice: exact poisha lines, prepared tax snapshot,
+/// open-credit spend (conditional claims, split excess), settle
+/// to PAID when fully covered.
 #[allow(clippy::too_many_arguments)]
 async fn mint_invoice(
     conn: &mut PgConnection,
@@ -236,6 +236,11 @@ async fn mint_invoice(
     metadata: &Value,
     period_start: &str,
     period_end: &str,
+    tax_rate_text: &str,
+    tax_inclusive: bool,
+    now_wall: &str,
+    kind: &str,
+    notes: Option<&str>,
 ) -> Result<Value, ApiError> {
     if lines.is_empty() {
         return Err(bad("An invoice needs at least one line"));
@@ -243,15 +248,8 @@ async fn mint_invoice(
     let subtotal: i128 = lines.iter().map(|l| l.unit_price_poisha.max(0)).sum();
     let discount = discount_poisha.clamp(0, subtotal);
     let taxable = subtotal - discount;
-    let tax_setting = crate::settings::repo::setting_value(conn, "tax").await?;
-    let inclusive = tax_setting["inclusive"].as_bool() == Some(true);
-    let rate_text = tax_setting["ratePercent"]
-        .as_f64()
-        .filter(|v| v.is_finite())
-        .map(|_| tax_setting["ratePercent"].to_string())
-        .unwrap_or_else(|| "0".to_string());
-    let (rate_num, rate_scale) = decimal_rational(&rate_text);
-    let tax = if inclusive || taxable <= 0 || rate_num <= 0 {
+    let (rate_num, rate_scale) = decimal_rational(tax_rate_text);
+    let tax = if tax_inclusive || taxable <= 0 || rate_num <= 0 {
         0
     } else {
         div_half_up(taxable * rate_num, 100 * 10i128.pow(rate_scale))
@@ -259,8 +257,11 @@ async fn mint_invoice(
     let total = subtotal - discount + tax;
     let number = next_invoice_number(conn).await?;
     let invoice_id = new_id();
-    let now = wall_now();
-    let due = wall_of(OffsetDateTime::now_utc() + time::Duration::days(7));
+    let now = now_wall.to_string();
+    let due = wall_of(
+        parse_wall(Some(now_wall)).unwrap_or_else(OffsetDateTime::now_utc)
+            + time::Duration::days(7),
+    );
     sqlx::query(
         "INSERT INTO \"Invoice\" (\"id\", \"tenantId\", \"subscriptionId\", \"number\", \
          \"status\", \"subtotal\", \"discount\", \"tax\", \"total\", \"currency\", \"dueAt\", \
@@ -268,7 +269,7 @@ async fn mint_invoice(
          \"createdAt\", \"updatedAt\") VALUES ($1, $2::uuid, $3, $4, \
          'OPEN'::\"InvoiceStatus\", $5::numeric, $6::numeric, $7::numeric, \
          $8::numeric, 'BDT', $9::timestamp, NULL, $10::timestamp, $11::timestamp, \
-         NULL, 'SUBSCRIPTION'::\"InvoiceKind\", $12::jsonb, $13::timestamp, $13::timestamp)",
+         $14, $15::\"InvoiceKind\", $12::jsonb, $13::timestamp, $13::timestamp)",
     )
     .bind(&invoice_id)
     .bind(tenant_id)
@@ -347,7 +348,7 @@ async fn mint_invoice(
                 .bind(fmt_poisha(amount - remaining))
                 .bind(note["currency"].as_str().unwrap_or("BDT"))
                 .bind(format!("Credit remainder from invoice {number}"))
-                .bind(wall_now())
+                .bind(&now)
                 .execute(&mut *conn)
                 .await
                 .map_err(db_err)?;
@@ -366,7 +367,7 @@ async fn mint_invoice(
             "UPDATE \"Invoice\" SET status = 'PAID'::\"InvoiceStatus\", \
              \"paidAt\" = $1::timestamp, \"updatedAt\" = $1::timestamp \
              WHERE id = $2 AND status = 'OPEN'::\"InvoiceStatus\" RETURNING to_jsonb(id)",
-            &[some(&wall_now()), some(&invoice_id)],
+            &[some(&now), some(&invoice_id)],
         )
         .await?;
         if settled.is_some() {
@@ -387,7 +388,8 @@ async fn mint_invoice(
         "credit": poisha_number(credit_applied),
         "remaining": poisha_number(remaining.max(0)),
         "currency": "BDT",
-        "kind": "SUBSCRIPTION",
+        "kind": kind,
+        "notes": notes,
         "lines": line_views,
     }))
 }
@@ -474,8 +476,10 @@ async fn apply_plan_change(
     claim_sql: &str,
     claim_binds: &[Option<String>],
     claim_conflict: &str,
+    prepared: &crate::metered::Prepared,
 ) -> Result<Value, ApiError> {
-    let now = OffsetDateTime::now_utc();
+    let now = OffsetDateTime::from_unix_timestamp_nanos(i128::from(prepared.now_ms) * 1_000_000)
+        .unwrap_or_else(|_| OffsetDateTime::now_utc());
     let now_wall = wall_of(now);
     // Lock tenant + subscription; snapshot for proration/seam.
     let tenant = fetch_json_one(
@@ -504,21 +508,45 @@ async fn apply_plan_change(
         &[some(tenant_id)],
     )
     .await?;
-    // Metered close-out seam (tenants change-plan precedent): fail
-    // BEFORE any write, claim included.
-    if let Some(sub) = &sub
-        && sub["oldPricing"]
-            .get("metering")
-            .is_some_and(|m| !m.is_null())
-        && sub["status"].as_str() != Some("TRIAL")
-        && sub["periodEnd"]
-            .as_str()
-            .is_some_and(|e| e > now_wall.as_str())
-    {
-        return Err(ApiError::not_ported(
-            "Metered close-out preparation for plan change (pricing engine usage fetch)",
-        ));
-    }
+    // Metered close-out verification against locked state,
+    // before any write, claim included.
+    let mint_usage = {
+        let period_end_ms = sub
+            .as_ref()
+            .and_then(|s| parse_wall(s["periodEnd"].as_str()))
+            .map(|t| (t.unix_timestamp_nanos() / 1_000_000) as i64)
+            .unwrap_or(0);
+        let required_now = match &sub {
+            Some(sub) => crate::metered::close_out_required(
+                "immediate",
+                &sub["oldPricing"],
+                sub["status"].as_str().unwrap_or_default(),
+                period_end_ms,
+                prepared.now_ms,
+            ),
+            None => false,
+        };
+        let locked = sub.as_ref().map(|sub| {
+            (
+                sub["id"].as_str().unwrap_or_default().to_string(),
+                sub["planVersionId"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+                parse_wall(sub["periodStart"].as_str())
+                    .map(|t| (t.unix_timestamp_nanos() / 1_000_000) as i64)
+                    .unwrap_or(0),
+                period_end_ms,
+            )
+        });
+        crate::metered::check_locked(
+            Some(prepared),
+            required_now,
+            locked
+                .as_ref()
+                .map(|(id, pv, start, end)| (id.as_str(), pv.as_str(), *start, *end)),
+        )?
+    };
     // Exactly-once claim of the quote/request.
     let claimed = fetch_json_one(conn, claim_sql, claim_binds).await?;
     if claimed.is_none() {
@@ -746,6 +774,11 @@ async fn apply_plan_change(
                 &metadata,
                 &now_wall,
                 &period_end_wall,
+                &prepared.tax_rate_text,
+                prepared.tax_inclusive,
+                &now_wall,
+                "SUBSCRIPTION",
+                None,
             )
             .await?;
             if let Some(coupon_id) = coupon_id {
@@ -779,6 +812,36 @@ async fn apply_plan_change(
             }
         }
     }
+    let mut usage_invoice = Value::Null;
+    if mint_usage && let Some(close_out) = &prepared.close_out {
+        let lines: Vec<MintLine> = close_out
+            .lines
+            .iter()
+            .map(|line| MintLine {
+                description: line.description.clone(),
+                unit_price_poisha: line.unit_price_poisha,
+            })
+            .collect();
+        usage_invoice = mint_invoice(
+            conn,
+            tenant_id,
+            None,
+            &lines,
+            0,
+            &close_out.trace,
+            &crate::metered::wall_ms(close_out.period_start_ms),
+            &now_wall,
+            &prepared.tax_rate_text,
+            prepared.tax_inclusive,
+            &now_wall,
+            "METERED",
+            Some(&format!(
+                "Metered close-out — plan change from {} to {}",
+                close_out.old_plan_name, target.plan_name
+            )),
+        )
+        .await?;
+    }
     Ok(json!({
         "tenantId": tenant_id,
         "planId": target.plan_id,
@@ -786,6 +849,7 @@ async fn apply_plan_change(
         "subscriptionId": subscription_id,
         "prorationCredit": poisha_number(proration),
         "invoice": invoice,
+        "usageInvoice": usage_invoice,
         "keptAddOns": kept,
     }))
 }
@@ -886,11 +950,90 @@ pub async fn create_quote(
         .ok_or_else(|| ApiError(HttpError::internal()))
 }
 
+/// Quote pre-read for metered preparation: status guard first,
+/// expiry reported (not marked) so the handler can skip the
+/// usage fetch and let the write tx mark EXPIRED.
+pub struct QuotePreRead {
+    pub tenant_id: String,
+    pub plan_version_id: String,
+    pub expired: bool,
+}
+
+pub async fn quote_pre_read(conn: &mut PgConnection, id: &str) -> Result<QuotePreRead, ApiError> {
+    let quote = repo::get_quote(conn, id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Quote"))?;
+    let status = quote["status"].as_str().unwrap_or_default();
+    if status != "SENT" {
+        return Err(conflict(if status == "DRAFT" {
+            "Only a sent quote can be accepted"
+        } else {
+            "This quote has already been decided"
+        }));
+    }
+    let expired = quote["validUntil"]
+        .as_str()
+        .is_some_and(|valid_until| valid_until < format!("{}Z", wall_now()).as_str());
+    Ok(QuotePreRead {
+        tenant_id: quote["tenantId"].as_str().unwrap_or_default().to_string(),
+        plan_version_id: quote["planVersionId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
+        expired,
+    })
+}
+
+/// Request pre-read for metered preparation: status + payment
+/// guards before any usage fetch.
+pub struct RequestPreRead {
+    pub tenant_id: String,
+    pub plan_version_id: String,
+    pub coupon_present: bool,
+}
+
+pub async fn request_pre_read(
+    conn: &mut PgConnection,
+    id: &str,
+    body: &Value,
+) -> Result<RequestPreRead, ApiError> {
+    let request = fetch_request(conn, id).await?;
+    if request["status"].as_str() != Some("PENDING") {
+        return Err(conflict(
+            "This plan change request has already been decided",
+        ));
+    }
+    if request["paymentStatus"].as_str() == Some("PENDING_APPROVAL") {
+        return Err(conflict(
+            "Payment not yet approved — the operator must approve the payment first",
+        ));
+    }
+    let coupon_present = body["couponCode"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some()
+        || request["couponCode"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some();
+    Ok(RequestPreRead {
+        tenant_id: request["tenantId"].as_str().unwrap_or_default().to_string(),
+        plan_version_id: request["targetPlanVersionId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
+        coupon_present,
+    })
+}
+
 /// POST /api/billing/quotes/{id}/accept — SENT claim + plan apply.
 pub async fn accept_quote(
     conn: &mut PgConnection,
     id: &str,
     body: &Value,
+    prepared: Option<&crate::metered::Prepared>,
 ) -> Result<Value, ApiError> {
     let quote = repo::get_quote(conn, id)
         .await?
@@ -916,6 +1059,11 @@ pub async fn accept_quote(
         .await?;
         return Err(bad("This quote has expired"));
     }
+    let prepared = prepared.ok_or_else(|| {
+        conflict(
+            "Metered close-out must be prepared before the plan-change transaction — please retry",
+        )
+    })?;
     let tenant_id = quote["tenantId"].as_str().unwrap_or_default().to_string();
     let version_id = quote["planVersionId"]
         .as_str()
@@ -943,6 +1091,7 @@ pub async fn accept_quote(
          WHERE id = $2 AND status = 'SENT' RETURNING to_jsonb(id)",
         &[some(&now), some(id)],
         "This quote has already been decided",
+        prepared,
     )
     .await?;
     let quote = repo::get_quote(conn, id)
@@ -1116,17 +1265,23 @@ async fn console_row(conn: &mut PgConnection, id: &str) -> Result<Value, ApiErro
 }
 
 /// POST /api/plan-change-requests/{id}/apply — PENDING claim +
-/// plan switch + invoice (metered seam = conditional 501).
+/// plan switch + invoices (metered close-out prepared pre-tx).
 pub async fn apply_request(
     conn: &mut PgConnection,
     id: &str,
     actor_id: &str,
     body: &Value,
+    prepared: &crate::metered::Prepared,
 ) -> Result<Value, ApiError> {
     let request = fetch_request(conn, id).await?;
     if request["status"].as_str() != Some("PENDING") {
         return Err(conflict(
             "This plan change request has already been decided",
+        ));
+    }
+    if request["paymentStatus"].as_str() == Some("PENDING_APPROVAL") {
+        return Err(conflict(
+            "Payment not yet approved — the operator must approve the payment first",
         ));
     }
     let tenant_id = request["tenantId"].as_str().unwrap_or_default().to_string();
@@ -1180,6 +1335,7 @@ pub async fn apply_request(
          RETURNING to_jsonb(id)",
         &[some(actor_id), some(&now), some(id)],
         "This plan change request has already been decided",
+        prepared,
     )
     .await?;
     let row = console_row(conn, id).await?;

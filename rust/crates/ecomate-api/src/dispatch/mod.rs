@@ -14,6 +14,7 @@ use axum::{
 use handlers as h;
 pub use handlers::DispatchState;
 use handlers_write as w;
+pub(crate) use handlers_write::update_status as update_dispatch_status;
 pub fn routes(state: DispatchState) -> Router {
     Router::new()
         .route("/api/dispatch", get(h::list).post(w::create))

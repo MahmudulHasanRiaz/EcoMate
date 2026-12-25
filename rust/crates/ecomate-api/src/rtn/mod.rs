@@ -12,6 +12,7 @@ use axum::{
 pub use dto::RtnActorContext;
 use handlers as h;
 pub use handlers::RtnState;
+pub(crate) use handlers::finalize_dispatch_return_items;
 pub fn routes(state: RtnState) -> Router {
     Router::new()
         .route("/api/rtn/{p1}", get(h::find_by_id))

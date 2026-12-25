@@ -485,6 +485,37 @@ impl ProviderHttp {
             _ => data,
         })
     }
+    /// Pathao cancel: POST orders/{id}/cancel, no body (Node
+    /// cancelPathaoOrder). Error envelope on HTTP 200 = rejection;
+    /// success envelope returned verbatim for the dispatch audit.
+    pub async fn pathao_cancel(&self, c: &Credentials, id: &str) -> PResult {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(bad("consignmentId is required"));
+        }
+        let token = self.pathao_token(c).await?;
+        let data = self
+            .json_fetch(
+                reqwest::Method::POST,
+                format!(
+                    "{}/aladdin/api/v1/orders/{}/cancel",
+                    base_url("pathao", &c.mode),
+                    urlenc(id)
+                ),
+                &[("Authorization", format!("Bearer {token}"))],
+                None,
+            )
+            .await?;
+        if data.get("type").and_then(Value::as_str) == Some("error") {
+            return Err(bad(format!(
+                "Pathao cancel rejected: {}",
+                data.get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("request not accepted")
+            )));
+        }
+        Ok(data)
+    }
     /// Cities/zones via enabled geo courier (pathao first, Node).
     pub async fn geo(&self, courier: &str, c: &Credentials, city: Option<&str>) -> PResult {
         let kind = if city.is_some() { "zones" } else { "cities" };

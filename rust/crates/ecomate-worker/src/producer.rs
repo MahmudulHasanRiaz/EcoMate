@@ -206,6 +206,73 @@ impl JobProducer {
         Ok(())
     }
 
+    /// Node TenantDataService.removeTenantJobs: scan every
+    /// registered queue's waiting/delayed/paused/waiting-children
+    /// jobs (page 1000, max 100 pages, offset advances only past
+    /// pages with no tenant jobs) and remove this tenant's.
+    /// Best-effort per queue: failures log and continue, removals
+    /// already counted stay. Active/completed/failed untouched.
+    pub async fn remove_tenant_jobs(&self, tenant_id: &str) -> usize {
+        let mut removed = 0usize;
+        for spec in crate::queues::REGISTRY {
+            match self.remove_tenant_jobs_in_queue(spec.name, tenant_id).await {
+                Ok(count) => removed += count,
+                Err(error) => {
+                    tracing::warn!(
+                        queue = spec.name,
+                        tenant = %tenant_id,
+                        %error,
+                        "queue cleanup failed during tenant purge"
+                    );
+                }
+            }
+        }
+        removed
+    }
+
+    async fn remove_tenant_jobs_in_queue(
+        &self,
+        queue_name: &str,
+        tenant_id: &str,
+    ) -> Result<usize, String> {
+        let queue = self.queue(queue_name).await?;
+        let types = ["waiting", "delayed", "paused", "waiting-children"];
+        let mut removed = 0usize;
+        let mut start: i64 = 0;
+        for _page in 0..100 {
+            let jobs = queue
+                .get_jobs(&types, start, start + 999, true)
+                .await
+                .map_err(|e| format!("bullmq getJobs {queue_name} failed: {e}"))?;
+            if jobs.is_empty() {
+                break;
+            }
+            let page_len = jobs.len();
+            let mut removed_in_page = 0usize;
+            for job in &jobs {
+                if job.data().get("tenantId").and_then(Value::as_str) == Some(tenant_id) {
+                    // Node job.remove() throws on failure and the
+                    // per-queue catch keeps prior removals; a
+                    // locked job (Ok(false)) still counts in Node
+                    // only when remove resolves — mirror that.
+                    queue
+                        .remove(job.id())
+                        .await
+                        .map_err(|e| format!("bullmq remove {queue_name} failed: {e}"))?;
+                    removed += 1;
+                    removed_in_page += 1;
+                }
+            }
+            if removed_in_page == 0 {
+                start += page_len as i64;
+            }
+            if page_len < 1000 {
+                break;
+            }
+        }
+        Ok(removed)
+    }
+
     /// Fire-and-forget inbox-send enqueue for HTTP/socket seams:
     /// spawns the add, logs failures with ids only (never body).
     /// A failed enqueue leaves the QUEUED row for the stuck-send

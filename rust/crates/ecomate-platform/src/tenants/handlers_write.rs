@@ -412,9 +412,21 @@ pub async fn change_plan(
     let op = require_roles(&ctx, &WRITE_ROLES)?;
     let id = parse_id(&id)?;
     let dto = validate_change_plan(&parse_body(&body).map_err(bad)?).map_err(bad)?;
+    // Node prepareChangePlan: metered close-out + tax snapshot
+    // prepared before the write tx (usage fetch outside any tx).
+    let prepared = crate::metered::prepare_change_plan(
+        &state,
+        &crate::metered::PrepareInput {
+            tenant_id: &id.to_string(),
+            plan_version_id: &dto.plan_version_id.to_string(),
+            effective_at: &dto.effective_at,
+            coupon_present: dto.coupon_code.is_some(),
+        },
+    )
+    .await?;
     let (out, slug, immediate) = state
         .write(&op, "tenants.plan.change", |conn| {
-            Box::pin(async move { repo_money::change_plan(conn, id, &dto).await })
+            Box::pin(async move { repo_money::change_plan(conn, id, &dto, &prepared).await })
         })
         .await?;
     if immediate {

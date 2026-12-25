@@ -14,8 +14,7 @@
 //!   POST /api/payroll/payslips/generate, PATCH .../:id/approve
 //!       (draft->paid + expense), POST .../:id/payments,
 //!       POST .../:id/payments/:paymentId/void (wave14; journal
-//!       leg honest 501 when an account/journalEntryId is in
-//!       play — PaymentJournalService absent from evidence)
+//!       post/reverse post-commit via repo_wave24, Node try*)
 //! Wave 24: POST payments/backfill-journals (scan + per-kind
 //! posters, dry-run guards) and POST payroll/salary-structure
 //! ported (repo_wave24*). No unconditional 501 mounts remain

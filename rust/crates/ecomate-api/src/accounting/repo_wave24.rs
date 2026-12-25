@@ -406,3 +406,111 @@ fn entry_date_of(when: &Option<String>) -> String {
         }
     }
 }
+
+/// Compensating reversal (Node reverseAnchored): mirror the
+/// original entry's lines on its own accounts, stamp
+/// reversalJournalEntryId exactly-once. Adopted/skipped outcomes
+/// mirror Node; caller (try*) never lets this break the money.
+pub async fn reverse_candidate(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    kind: Kind,
+    id: &str,
+    reason: &str,
+) -> Result<Value, ApiError> {
+    let sql = format!(
+        "SELECT \"journalEntryId\", \"reversalJournalEntryId\" FROM {} \
+         WHERE tenant_id = $1::uuid AND id = $2 FOR UPDATE",
+        kind.table()
+    );
+    let row = sqlx::query(AssertSqlSafe(sql.as_str()))
+        .bind(tenant_id)
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    let Some(row) = row else {
+        return Ok(skip("payment_not_found"));
+    };
+    if let Some(rev) = row.get::<Option<String>, _>("reversalJournalEntryId") {
+        return Ok(outcome("adopted", Some(&rev), None));
+    }
+    let Some(journal_id) = row.get::<Option<String>, _>("journalEntryId") else {
+        return Ok(skip("nothing_to_reverse"));
+    };
+    if !journal_enabled(conn, tenant_id).await? {
+        return Ok(skip("accounting_disabled"));
+    }
+    let source: Option<(String, Option<String>)> = sqlx::query_as(
+        "SELECT \"entryNo\", \"referenceNo\" FROM \"JournalEntry\" \
+         WHERE tenant_id = $1::uuid AND id = $2 LIMIT 1",
+    )
+    .bind(tenant_id)
+    .bind(&journal_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    let Some((entry_no, reference_no)) = source else {
+        return Ok(skip("journal_entry_not_found"));
+    };
+    let lines: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT \"accountId\", debit::text, credit::text \
+         FROM \"JournalEntryLine\" WHERE tenant_id = $1::uuid \
+         AND \"entryId\" = $2 ORDER BY id ASC",
+    )
+    .bind(tenant_id)
+    .bind(&journal_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    // Mirror: debit <-> credit, exact Decimal (Node money()).
+    let legs: Vec<(String, Decimal, Decimal)> = lines
+        .into_iter()
+        .map(|(account, debit, credit)| {
+            (
+                account,
+                round2(credit.parse().unwrap_or(Decimal::ZERO)),
+                round2(debit.parse().unwrap_or(Decimal::ZERO)),
+            )
+        })
+        .collect();
+    let prefix = match kind {
+        Kind::Order => "PAY",
+        Kind::Payroll => "PRL",
+        Kind::Supplier => "SUP",
+    };
+    let description = format!(
+        "Reversal of {entry_no}{} — {reason}",
+        reference_no.map(|r| format!(" ({r})")).unwrap_or_default()
+    );
+    let reversal_id = write_journal(
+        conn,
+        tenant_id,
+        &legs,
+        &entry_date_of(&None),
+        &format!("{prefix}-{id}-REV"),
+        &description,
+        None,
+    )
+    .await?;
+    let stamp_sql = format!(
+        "UPDATE {} SET \"reversalJournalEntryId\" = $3 \
+         WHERE tenant_id = $1::uuid AND id = $2 \
+         AND \"reversalJournalEntryId\" IS NULL RETURNING id",
+        kind.table()
+    );
+    let stamped: Option<String> = sqlx::query_scalar(AssertSqlSafe(stamp_sql.as_str()))
+        .bind(tenant_id)
+        .bind(id)
+        .bind(&reversal_id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    if stamped.is_none() {
+        return Err(bad(format!(
+            "journal reversal anchor {} {id} was already stamped; rolling back duplicate entry",
+            kind.table()
+        )));
+    }
+    Ok(outcome("reversed", Some(&reversal_id), None))
+}

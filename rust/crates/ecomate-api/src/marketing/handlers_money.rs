@@ -237,7 +237,7 @@ pub async fn post_funding(
             let mut new_journal_id: Option<Uuid> = None;
             let mut entry_no: Option<String> = None;
             if ftype != "promotional" {
-                let prepaid = require_account(conn, t, "Marketing Prepaid").await?;
+                let prepaid = require_account(conn, t, "Marketing Prepaid Credit").await?;
                 let funding_acct_id = dto
                     .funding_account_id
                     .as_deref()
@@ -429,8 +429,8 @@ pub async fn consume_funding(
                 if calculated_cost > Decimal::ZERO && ftype != "promotional" {
                     last_paid_rate = rate;
                     if let Some((period_id, _)) = period {
-                        let expense = require_account(conn, t, "Marketing Expense").await?;
-                        let prepaid = require_account(conn, t, "Marketing Prepaid").await?;
+                        let expense = require_account(conn, t, "Marketing Expenses").await?;
+                        let prepaid = require_account(conn, t, "Marketing Prepaid Credit").await?;
                         post_journal(
                             conn,
                             t,
@@ -453,7 +453,7 @@ pub async fn consume_funding(
                 && last_paid_rate > Decimal::ZERO
                 && let Some((period_id, _)) = period
             {
-                let expense = require_account(conn, t, "Marketing Expense").await?;
+                let expense = require_account(conn, t, "Marketing Expenses").await?;
                 let payable = require_account(conn, t, "Marketing Payable").await?;
                 post_journal(
                     conn,

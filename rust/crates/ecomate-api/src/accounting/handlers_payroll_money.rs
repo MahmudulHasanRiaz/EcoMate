@@ -151,6 +151,53 @@ fn parse_amount(v: &Value) -> Result<Decimal, ApiError> {
     Decimal::from_str(&raw).map_err(|_| bad("amount must be a finite number"))
 }
 
+/// Node tryPost/tryReversePayrollPayment: post-commit, outcome
+/// logged, never breaks the money movement or the response.
+async fn journal_leg(
+    state: &AccountingState,
+    tenant_id: uuid::Uuid,
+    payment_id: &str,
+    reverse_reason: Option<&str>,
+) {
+    let payment_id = payment_id.to_string();
+    let reverse_reason = reverse_reason.map(str::to_string);
+    let result = with_tenant(&state.db, tenant_id, TxOptions::default(), |conn| {
+        Box::pin(async move {
+            match &reverse_reason {
+                Some(reason) => {
+                    super::repo_wave24::reverse_candidate(
+                        conn,
+                        tenant_id,
+                        super::repo_wave24::Kind::Payroll,
+                        &payment_id,
+                        reason,
+                    )
+                    .await
+                }
+                None => {
+                    super::repo_wave24::post_candidate(
+                        conn,
+                        tenant_id,
+                        super::repo_wave24::Kind::Payroll,
+                        &payment_id,
+                        false,
+                    )
+                    .await
+                }
+            }
+        })
+    })
+    .await;
+    match result {
+        Ok(outcome) => {
+            tracing::info!(%outcome, "payroll payment journal leg");
+        }
+        Err(e) => {
+            tracing::error!(error = ?e.0, "payroll payment journal leg failed (money already committed)");
+        }
+    }
+}
+
 /// POST /api/payroll/payslips/:id/payments
 pub async fn create_payment(
     State(state): State<AccountingState>,
@@ -183,6 +230,9 @@ pub async fn create_payment(
         })
     })
     .await?;
+    if let Some(pid) = row.pointer("/payment/id").and_then(Value::as_str) {
+        journal_leg(&state, tenant_id, pid, None).await;
+    }
     Ok(Json(row))
 }
 
@@ -201,6 +251,8 @@ pub async fn void_payment(
         return Err(bad("reason is required to void a payment"));
     }
     let actor_id = actor.and_then(|Extension(a)| a.0);
+    let journal_reason = format!("payroll payment voided: {reason}");
+    let journal_payment_id = payment_id.clone();
     let row = with_tenant(&state.db, tenant_id, TxOptions::default(), |conn| {
         Box::pin(async move {
             repo_payroll_money::void_payment(
@@ -215,6 +267,13 @@ pub async fn void_payment(
         })
     })
     .await?;
+    journal_leg(
+        &state,
+        tenant_id,
+        &journal_payment_id,
+        Some(&journal_reason),
+    )
+    .await;
     Ok(Json(row))
 }
 

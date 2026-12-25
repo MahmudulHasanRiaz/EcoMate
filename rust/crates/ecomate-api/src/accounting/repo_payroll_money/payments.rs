@@ -45,8 +45,8 @@ async fn payment_and_payslip(
 
 /// createPaymentMoney: guard, live-sum, gateway/account
 /// resolution and status flip in one tx under the payslip lock.
-/// Journal leg: honest 501 before commit when an account
-/// resolves (see module doc) — no partial money movement.
+/// Journal leg is post-commit in the handler (Node tryPost:
+/// never breaks the money movement).
 pub async fn create_payment(
     conn: &mut PgConnection,
     tenant_id: Uuid,
@@ -135,14 +135,6 @@ pub async fn create_payment(
         account_id = Some(explicit.to_string());
     }
 
-    if account_id.is_some() {
-        // Journal leg unproven (PaymentJournalService absent
-        // from evidence): refuse whole tx, never fake/skip.
-        return Err(ApiError::not_ported(
-            "payroll payment journal leg (PaymentJournalService.tryPostPayrollPayment)",
-        ));
-    }
-
     let payment_id = Uuid::new_v4().to_string();
     sqlx::query(
         "INSERT INTO \"PayrollPayment\" (tenant_id, id, \"payslipId\", \
@@ -198,8 +190,8 @@ pub async fn create_payment(
 }
 
 /// voidPaymentMoney: void + status recompute, payslip-locked,
-/// conditional on voidedAt IS NULL. Journal reversal leg:
-/// honest 501 before commit when journalEntryId is present.
+/// conditional on voidedAt IS NULL. Journal reversal is
+/// post-commit in the handler (Node tryReverse).
 pub async fn void_payment(
     conn: &mut PgConnection,
     tenant_id: Uuid,
@@ -242,11 +234,6 @@ pub async fn void_payment(
     }
     if pay.get::<bool, _>("voided") {
         return Err(bad("Payment is already voided".to_string()));
-    }
-    if pay.get::<Option<String>, _>("journal_entry_id").is_some() {
-        return Err(ApiError::not_ported(
-            "payroll payment journal reversal leg (PaymentJournalService.tryReversePayrollPayment)",
-        ));
     }
 
     let voided = sqlx::query(

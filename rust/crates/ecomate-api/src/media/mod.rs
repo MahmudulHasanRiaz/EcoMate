@@ -15,6 +15,7 @@ pub use handlers::{BoxFut, MediaState, MediaStorage};
 use handlers_maint as m;
 use handlers_migrate as mg;
 pub use handlers_upload::MediaDerivatives;
+pub(crate) use handlers_upload::parse_parts;
 pub fn routes(state: MediaState) -> Router {
     Router::new()
         .route("/api/files", get(m::files))

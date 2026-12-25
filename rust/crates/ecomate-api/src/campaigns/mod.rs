@@ -1,8 +1,9 @@
-//! Node `campaigns` routes (wave10 SQL legs; send/test 501
-//! email-queue leg).
+//! Node `campaigns` routes (wave10 SQL legs; send/test claim +
+//! dispatch in send.rs).
 mod dto;
 mod handlers;
 mod repo;
+mod send;
 use axum::{
     Router,
     routing::{delete, get, post},
@@ -16,8 +17,8 @@ pub fn routes(state: CampaignsState) -> Router {
             "/api/campaigns/{p1}",
             delete(h::remove).get(h::get_one).put(h::update),
         )
-        .route("/api/campaigns/{p1}/send", post(h::send))
-        .route("/api/campaigns/{p1}/test", post(h::send_test))
+        .route("/api/campaigns/{p1}/send", post(send::send))
+        .route("/api/campaigns/{p1}/test", post(send::send_test))
         .route(
             "/api/campaigns/templates",
             get(h::list_templates).post(h::create_template),

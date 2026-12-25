@@ -1,7 +1,7 @@
 //! Thin job-application handlers (Node job-applications
-//! .service.ts admin legs). CV file storage is the external
-//! leg: honest 501 after Node existence/namespace checks; the
-//! cvUrl reference is left untouched on delete.
+//! .service.ts admin legs). CV download/delete run the private
+//! storage legs (cv_storage.rs, Node StorageService backup
+//! semantics).
 use super::dto::*;
 use super::repo;
 use crate::guard::AuthUser;
@@ -159,44 +159,94 @@ pub async fn update(
     Ok(Json(row))
 }
 
+/// GET …/:id/cv — Node downloadCv: attachment disposition, safe
+/// content type from the storage key, never inline.
 pub async fn download_cv(
     State(s): State<JobApplicationsState>,
     ctx: Option<Extension<TenantContext>>,
     Path(p1): Path<String>,
-) -> HandlerResult {
+) -> Result<axum::response::Response, ApiError> {
+    use axum::http::header;
+    use axum::response::IntoResponse;
     let t = tenant(&ctx)?;
     assert_careers(&ctx)?;
+    let p1_meta = p1.clone();
     let meta = with_tenant(&s.db, t, ro(), |conn| {
-        Box::pin(async move { repo::cv_meta(conn, t, &p1).await })
+        Box::pin(async move { repo::cv_meta(conn, t, &p1_meta).await })
     })
     .await?;
-    let (cv_url, _original) = meta.ok_or_else(|| ApiError::not_found("Application not found"))?;
+    let (cv_url, original) = meta.ok_or_else(|| ApiError::not_found("Application not found"))?;
     let cv_url =
         cv_url.ok_or_else(|| ApiError::not_found("CV not available for this application"))?;
     if !cv_url.starts_with("private-local/") {
         return Err(ApiError::forbidden("CV storage location is not permitted"));
     }
-    Err(ApiError::not_implemented(
-        "CV download from private storage is not implemented in the Rust service yet",
-    ))
+    let buffer = super::cv_storage::read_cv(&cv_url)
+        .await
+        .map_err(|_| ApiError::not_found("CV file not found in storage"))?;
+    let filename = cv_download_filename(original.as_deref(), &cv_url);
+    Ok((
+        [
+            (header::CONTENT_TYPE, cv_mime_type(&cv_url).to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{filename}\""),
+            ),
+        ],
+        buffer,
+    )
+        .into_response())
 }
 
+/// DELETE …/:id/cv — Node deleteCv: file delete is best-effort
+/// (already-gone/provider hiccup still clears the reference),
+/// then clearCv stamps cvDeletedAt/By and returns the list shape.
 pub async fn delete_cv(
     State(s): State<JobApplicationsState>,
     ctx: Option<Extension<TenantContext>>,
+    user: Option<Extension<AuthUser>>,
     Path(p1): Path<String>,
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
     assert_careers(&ctx)?;
+    let p1_meta = p1.clone();
     let meta = with_tenant(&s.db, t, ro(), |conn| {
-        Box::pin(async move { repo::cv_meta(conn, t, &p1).await })
+        Box::pin(async move { repo::cv_meta(conn, t, &p1_meta).await })
     })
     .await?;
     let (cv_url, _original) = meta.ok_or_else(|| ApiError::not_found("Application not found"))?;
-    if cv_url.is_none() {
+    let Some(key) = cv_url else {
         return Err(ApiError::bad("This application has no CV to delete"));
-    }
-    Err(ApiError::not_implemented(
-        "CV deletion from private storage is not implemented in the Rust service yet",
-    ))
+    };
+    let _ = super::cv_storage::delete_cv_file(&key).await;
+    let deleted_by = user.map(|Extension(u)| u.user_id);
+    let row = with_tenant(&s.db, t, TxOptions::default(), |conn| {
+        Box::pin(async move {
+            let updated: Option<(String,)> = sqlx::query_as(
+                "UPDATE \"JobApplication\" a SET \"cvUrl\"=NULL, \
+                   \"cvDeletedAt\"=(now() AT TIME ZONE 'UTC'), \
+                   \"cvDeletedById\"=$3, \
+                   \"updatedAt\"=(now() AT TIME ZONE 'UTC') \
+                 WHERE a.tenant_id=$1::uuid AND a.id=$2 RETURNING a.id",
+            )
+            .bind(t)
+            .bind(&p1)
+            .bind(&deleted_by)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            if updated.is_none() {
+                // Node clearCv P2025 -> coded 404.
+                return Err(ApiError(ecomate_core::error::HttpError::coded_db(
+                    "P2025",
+                    " (JobApplication)",
+                )));
+            }
+            repo::list_shape(conn, t, &p1)
+                .await?
+                .ok_or_else(|| ApiError::not_found("Application not found"))
+        })
+    })
+    .await?;
+    Ok(Json(row))
 }

@@ -355,6 +355,8 @@ async fn main() -> anyhow::Result<()> {
         platform: state.clone(),
         mfa_cache: Arc::new(std::sync::Mutex::new(None)),
     };
+    // Node UsageService.onModuleInit scheduled sweep.
+    ecomate_platform::spawn_usage_refresh(state.clone());
 
     let platform = ecomate_platform::router(state)
         .layer(axum::middleware::from_fn_with_state(

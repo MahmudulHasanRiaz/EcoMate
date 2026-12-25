@@ -1,5 +1,18 @@
 # Remaining honest-501 inventory
 
+## Delta 2026-12-25 (scanner execute / job CV / attendance probe lane)
+
+Implemented, removing their unconditional 501 sites: scanner
+execute (all five purposes incl. batch + DISPATCH_RETURN damage
+items via rtn buildDamageMap/persistDispatchDamage; delegates
+dispatch/rtn/orders/returns handlers), job apply (multipart +
+honeypot + CV magic-byte/private-local storage) + CV
+download/delete, attendance-device TCP probe test/sync (3s, Node
+error strings, sync-state writes) + credential encryption on
+create (AppCipher Node format). Remaining in these modules:
+scanner resolve DISPATCH_RETURN/RETURN_RECEIVE linked-candidate
+legs (1 site). Parity tick still 0 — implemented != proven.
+
 ## Recount 2026-12-25 (lane A, head ea5cec5 + this batch)
 
 Method: textual call/construction sites of

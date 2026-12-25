@@ -1,10 +1,14 @@
-//! Node `internal/provisioning` routes (wave 11 sweep, 3/7).
+//! Node `internal/provisioning` routes (7/7): bootstrap,
+//! rollback, export legs, purge, owner password reset.
+mod bootstrap;
+mod central;
 mod dto;
 mod handlers;
+mod media;
 mod repo;
 use axum::{Router, routing::post};
 use handlers as h;
-pub use handlers::ProvisioningState;
+pub use handlers::{ProvisioningState, QueuePurger};
 pub fn routes(state: ProvisioningState) -> Router {
     Router::new()
         .route("/api/internal/provisioning", post(h::provision))

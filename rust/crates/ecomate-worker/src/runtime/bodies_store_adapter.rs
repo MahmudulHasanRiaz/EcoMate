@@ -1,4 +1,4 @@
-//! Wave28 store provider adapter: integrations Shopify/Woo
+//! Wave28 store provider adapter: integrations Shopify/Woo/Custom
 //! StoreProvider -> worker StoreProvider seam. Push via
 //! upsert_product (externalId from mapping injected by engine,
 //! find_by_sku first-contact fallback), Woo stock via
@@ -8,6 +8,7 @@
 use ecomate_integrations::outbound::store::{
     ShopifyStore, StoreProvider as RemoteStore, StoreSecrets, WooStore,
 };
+use ecomate_integrations::outbound::store_custom::CustomBridgeStore;
 use ecomate_integrations::outbound::store_write::UpsertProduct;
 use serde_json::{Value, json};
 
@@ -17,6 +18,7 @@ use super::store_sync_engine::{PushOutcome, StoreProvider};
 pub struct IntegrationsStoreProvider {
     woo: WooStore,
     shopify: ShopifyStore,
+    custom: CustomBridgeStore,
 }
 
 impl Default for IntegrationsStoreProvider {
@@ -30,6 +32,7 @@ impl IntegrationsStoreProvider {
         Self {
             woo: WooStore::new(),
             shopify: ShopifyStore::new(),
+            custom: CustomBridgeStore::new(),
         }
     }
 
@@ -91,6 +94,7 @@ impl IntegrationsStoreProvider {
         let found = match kind {
             "WOOCOMMERCE" => self.woo.find_by_sku(secrets, settings, sku).await,
             "SHOPIFY" => self.shopify.find_by_sku(secrets, settings, sku).await,
+            "CUSTOM" => self.custom.find_by_sku(secrets, settings, sku).await,
             _ => return Ok(None),
         };
         found.map_err(|e| e.0)
@@ -116,7 +120,8 @@ impl StoreProvider for IntegrationsStoreProvider {
             let out = match kind {
                 "WOOCOMMERCE" => self.woo.upsert_product(&secrets, &settings, &req).await,
                 "SHOPIFY" => self.shopify.upsert_product(&secrets, &settings, &req).await,
-                "CUSTOM" | "NATIVE" => {
+                "CUSTOM" => self.custom.upsert_product(&secrets, &settings, &req).await,
+                "NATIVE" => {
                     return Ok(PushOutcome::Skipped {
                         reason: format!("store kind {kind} has no remote push"),
                     });
@@ -170,7 +175,24 @@ impl StoreProvider for IntegrationsStoreProvider {
                     "shopify_stock_not_ported: inventory_levels leg not in integrations trait"
                         .into(),
                 ),
-                "CUSTOM" | "NATIVE" => Ok(()),
+                "CUSTOM" => {
+                    let secrets = Self::secrets(store, credentials);
+                    let settings = Self::settings(store);
+                    let external_id = self
+                        .external_id(kind, &secrets, &settings, product)
+                        .await?
+                        .ok_or_else(|| {
+                            "custom stock: product not mapped remotely (no externalId/SKU match)"
+                                .to_string()
+                        })?;
+                    let qty = product.get("stock").and_then(Value::as_i64).unwrap_or(0);
+                    self.custom
+                        .publish_stock_quantity(&secrets, &settings, &external_id, qty)
+                        .await
+                        .map(|_| ())
+                        .map_err(|e| e.0)
+                }
+                "NATIVE" => Ok(()),
                 other => Err(format!("unknown store kind {other}")),
             }
         })

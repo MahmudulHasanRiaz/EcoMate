@@ -35,6 +35,7 @@ use handlers_sets as hs;
 use handlers_webhook as hw;
 
 pub use handlers::CourierState;
+pub(crate) use handlers_provider::cancel_dispatch;
 
 /// Node-identical route table (courier-manager module, 56 routes).
 /// All 56 mounts wired (wave 23: sets/history/reconcile);

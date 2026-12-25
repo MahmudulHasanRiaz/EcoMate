@@ -18,6 +18,11 @@ use uuid::Uuid;
 #[derive(Clone)]
 pub struct RefundsState {
     pub db: Arc<DbPool>,
+    /// Courier credential cipher seam (cancelToo API push).
+    pub cipher: Option<Arc<dyn crate::stores::CredentialCipher>>,
+    /// Courier provider client seam; None = honest 501 on the
+    /// API-cancel leg only, before any write.
+    pub provider: Option<Arc<ecomate_integrations::outbound::provider::ProviderHttp>>,
 }
 
 fn tenant(ctx: &Option<Extension<TenantContext>>) -> Result<Uuid, ApiError> {
@@ -160,11 +165,12 @@ pub async fn create(
         .map(|Extension(u)| u.email.clone())
         .filter(|e| !e.is_empty());
     // cancelToo: read-only prechecks + dispatch prepare BEFORE the
-    // write tx (Node order; an API-courier push leg 501s here with
-    // nothing written). Write tx re-checks every guard under lock.
+    // write tx (Node order), then API courier cancel pushes
+    // (external, irreversible — failure = 503, nothing written),
+    // then the write tx re-checks every guard under lock.
     let dto = Arc::new(dto);
     let amount_text = Arc::new(amount_text);
-    let plan = if dto.cancel_too {
+    let mut plan = if dto.cancel_too {
         let dto_c = dto.clone();
         let amount_c = amount_text.clone();
         Some(
@@ -178,6 +184,43 @@ pub async fn create(
     } else {
         None
     };
+    if let Some(outcomes) = plan.as_mut() {
+        for outcome in outcomes.iter_mut().filter(|o| o.api) {
+            let label = super::create::courier_label(&outcome.courier).to_string();
+            let reference = outcome.reference.clone().unwrap_or_default();
+            let courier_state = crate::courier::CourierState {
+                db: Arc::clone(&s.db),
+                cipher: s.cipher.clone(),
+                provider: s.provider.clone(),
+            };
+            let reason = format!("Order cancelled by {recorded_by}");
+            match crate::courier::cancel_dispatch(
+                &courier_state,
+                t,
+                &outcome.courier,
+                &reference,
+                &reason,
+            )
+            .await
+            {
+                Ok(response) => outcome.response = Some(response),
+                Err(e) if e.0.status == 501 => return Err(ApiError(e.0)),
+                Err(e) => {
+                    let msg =
+                        e.0.message
+                            .as_str()
+                            .unwrap_or("courier cancel failed")
+                            .to_string();
+                    return Err(ApiError(HttpError::new(
+                        503,
+                        format!(
+                            "{label} could not cancel the booking ({msg}). The order and its dispatch were left unchanged."
+                        ),
+                    )));
+                }
+            }
+        }
+    }
     let plan = plan.map(Arc::new);
     let row = with_tenant(&s.db, t, TxOptions::default(), |conn| {
         Box::pin(async move {

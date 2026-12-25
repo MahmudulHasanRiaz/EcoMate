@@ -2,11 +2,11 @@
 //! remaining 29 mounts (add-on writes/attach family, preview,
 //! basket, commercial propose/approve/activate/preview, margin,
 //! rate-card create, override/blocking writes, purchases);
-//! basket fetch/remind are named conditional 501s after
-//! validation/SQL (external fetch / mail seams). Margin
+//! basket is ProviderPrice-backed with API fetch + reminder mail. Margin
 //! what-if/floor-check gates are READ_ROLES in Node (fixed).
 
 // Pure rules golden-tested; SQL legs consume them next slice.
+mod basket;
 #[allow(dead_code)]
 pub(crate) mod dto;
 mod handlers;

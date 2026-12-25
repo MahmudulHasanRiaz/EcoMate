@@ -29,9 +29,6 @@ impl ApiError {
     pub fn unauthorized(m: impl Into<String>) -> Self {
         Self(HttpError::unauthorized(m))
     }
-    pub fn not_implemented(m: impl Into<String>) -> Self {
-        Self(HttpError::new(501, m))
-    }
 }
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {

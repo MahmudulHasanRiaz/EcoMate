@@ -1,7 +1,8 @@
 //! Thin attendance-device handlers (Node attendance-devices.service.ts
-//! and attendance-settings.service.ts). TCP probe (test/sync) and
-//! credential encryption are external legs: honest 501, never
-//! plaintext credentials at rest / never returned.
+//! and attendance-settings.service.ts). TCP probe (test/sync,
+//! probe.rs) and credential encryption (AppCipher, Node
+//! EncryptionService format) implemented; credentials never
+//! plaintext at rest / never returned.
 use super::dto::*;
 use super::repo;
 use crate::guard::AuthUser;
@@ -101,20 +102,24 @@ pub async fn create_device(
         .ok_or_else(|| ApiError::bad("name should not be empty"))?;
     let name = req_str(m, "name")?.to_string();
     let device_type = req_str(m, "deviceType")?.to_string();
-    // EncryptionService.encrypt leg unwired: refuse rather than store
-    // plaintext. Empty string is falsy in Node (skipped).
-    if let Some(c) = m.get("credentialsEncrypted") {
-        match c {
-            Value::Null => {}
-            Value::String(x) if x.is_empty() => {}
-            Value::String(_) => {
-                return Err(ApiError::not_implemented(
-                    "not yet ported (wave10 attendance-devices: EncryptionService credential-encryption leg)",
-                ));
-            }
-            _ => return Err(ApiError::bad("credentialsEncrypted must be a string")),
+    // Node: `if (dto.credentialsEncrypted) data.credentialsEncrypted
+    // = encryption.encrypt(...)` — empty string is falsy (skipped),
+    // missing/invalid APP_ENCRYPTION_KEY throws (500, fail closed,
+    // never plaintext at rest).
+    let credentials_encrypted: Option<String> = match m.get("credentialsEncrypted") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(x)) if x.is_empty() => None,
+        Some(Value::String(x)) => {
+            let cipher = ecomate_integrations::seams::AppCipher::from_env()
+                .map_err(|e| ApiError(ecomate_core::error::HttpError::plain(500, e)))?;
+            Some(
+                cipher
+                    .encrypt(x)
+                    .map_err(|e| ApiError(ecomate_core::error::HttpError::plain(500, e)))?,
+            )
         }
-    }
+        Some(_) => return Err(ApiError::bad("credentialsEncrypted must be a string")),
+    };
     let vendor = opt_str(m, "vendor")?;
     let identifier = opt_str(m, "identifier")?;
     let location = opt_str(m, "location")?;
@@ -130,7 +135,7 @@ pub async fn create_device(
                    (tenant_id,id,name,"deviceType",vendor,identifier,location,
                     "connectionMethod",host,port,enabled,"syncStatus","lastSyncAt",
                     "lastSyncError","credentialsEncrypted","createdById","createdAt","updatedAt")
-                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'IDLE',NULL,NULL,NULL,$12,
+                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'IDLE',NULL,NULL,$12,$13,
                            (now() AT TIME ZONE 'UTC'),(now() AT TIME ZONE 'UTC'))
                    RETURNING {} AS j"#,
                 repo::DEVICE_JSON
@@ -147,6 +152,7 @@ pub async fn create_device(
                 .bind(host)
                 .bind(port)
                 .bind(enabled.unwrap_or(false))
+                .bind(credentials_encrypted)
                 .bind(actor)
                 .fetch_one(&mut *conn)
                 .await
@@ -256,21 +262,24 @@ pub async fn delete_device(
     Ok(Json(out))
 }
 
-/// test/sync shared pre-checks (404/400 parity), then honest 501:
-/// TCP probe to the physical device is external IO; no sync state
-/// is written (never fake CONNECTED/DISCONNECTED).
+/// test/sync shared device read (Node requireDeviceForSync):
+/// 404, then host/port gate (400, verb-exact). Returns
+/// (host, port, lastSyncAt ISO-or-null as pre-read).
 async fn probe_gate(
     s: &AttendanceDevicesState,
     t: Uuid,
     id: &str,
     verb: &str,
-) -> Result<(), ApiError> {
+) -> Result<(String, i32, Value), ApiError> {
     let id = id.to_string();
     let verb = verb.to_string();
     with_tenant(&s.db, t, ro(), |conn| {
         Box::pin(async move {
-            let row: Option<(Option<String>, Option<i32>)> = sqlx::query_as(
-                r#"SELECT host, port FROM "AttendanceDevice"
+            let row: Option<(Option<String>, Option<i32>, Option<String>)> = sqlx::query_as(
+                r#"SELECT host, port,
+                     CASE WHEN "lastSyncAt" IS NULL THEN NULL
+                          ELSE to_char("lastSyncAt",'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') END
+                   FROM "AttendanceDevice"
                    WHERE tenant_id=$1 AND id=$2 LIMIT 1"#,
             )
             .bind(t)
@@ -278,37 +287,130 @@ async fn probe_gate(
             .fetch_optional(&mut *conn)
             .await
             .map_err(repo::db_err)?;
-            let (host, port) =
+            let (host, port, last_sync_at) =
                 row.ok_or_else(|| ApiError::not_found("Attendance device not found"))?;
-            if host.as_deref().unwrap_or("").is_empty() || port.is_none() {
+            // Node `if (!device.host || !device.port)`: empty host
+            // and port 0 are falsy too.
+            if host.as_deref().unwrap_or("").is_empty() || port.is_none_or(|p| p == 0) {
                 return Err(ApiError::bad(format!(
                     "Device must have host and port configured before {verb}."
                 )));
+            }
+            Ok::<_, ApiError>((
+                host.unwrap_or_default(),
+                port.unwrap_or_default(),
+                last_sync_at.map_or(Value::Null, Value::String),
+            ))
+        })
+    })
+    .await
+}
+
+/// Node writeSyncState: status write outside the probe; a row
+/// deleted between read and write is a 404 (packet51-C pin).
+async fn write_sync_state(
+    s: &AttendanceDevicesState,
+    t: Uuid,
+    id: &str,
+    status: &str,
+    last_sync_error: Option<Option<&str>>,
+    touch_last_sync_at: bool,
+) -> Result<(), ApiError> {
+    let id = id.to_string();
+    let status = status.to_string();
+    let last_sync_error = last_sync_error.map(|o| o.map(str::to_string));
+    with_tenant(&s.db, t, TxOptions::default(), |conn| {
+        Box::pin(async move {
+            let r = sqlx::query(
+                r#"UPDATE "AttendanceDevice" SET
+                     "syncStatus"=CASE $3
+                       WHEN 'CONNECTED' THEN 'CONNECTED'
+                       WHEN 'DISCONNECTED' THEN 'DISCONNECTED'
+                       WHEN 'SYNCING' THEN 'SYNCING'
+                       ELSE 'FAILED' END,
+                     "lastSyncError"=CASE WHEN $4 THEN $5 ELSE "lastSyncError" END,
+                     "lastSyncAt"=CASE WHEN $6 THEN (now() AT TIME ZONE 'UTC')
+                                       ELSE "lastSyncAt" END,
+                     "updatedAt"=(now() AT TIME ZONE 'UTC')
+                   WHERE tenant_id=$1 AND id=$2"#,
+            )
+            .bind(t)
+            .bind(&id)
+            .bind(&status)
+            .bind(last_sync_error.is_some())
+            .bind(last_sync_error.flatten())
+            .bind(touch_last_sync_at)
+            .execute(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            if r.rows_affected() == 0 {
+                return Err(ApiError::not_found("Attendance device not found"));
             }
             Ok::<_, ApiError>(())
         })
     })
     .await
 }
+
+fn now_iso_ms() -> String {
+    // Node `new Date().toISOString()` shape (ms, Z).
+    let now = time::OffsetDateTime::now_utc();
+    format!(
+        "{}.{:03}Z",
+        now.format(&time::macros::format_description!(
+            "[year]-[month]-[day]T[hour]:[minute]:[second]"
+        ))
+        .unwrap_or_default(),
+        now.millisecond()
+    )
+}
+
+/// POST …/test — Node testConnection: probe, persist
+/// CONNECTED/DISCONNECTED + error, never throw on probe failure.
 pub async fn test(
     State(s): State<AttendanceDevicesState>,
     ctx: Option<Extension<TenantContext>>,
     Path(id): Path<String>,
 ) -> HandlerResult {
-    probe_gate(&s, tenant(&ctx)?, &id, "testing the connection").await?;
-    Err(ApiError::not_implemented(
-        "not yet ported (wave10 attendance-devices: device TCP probe leg, testConnection)",
-    ))
+    let t = tenant(&ctx)?;
+    let (host, port, last_sync_at) = probe_gate(&s, t, &id, "testing the connection").await?;
+    match super::probe::probe_tcp(&host, port).await {
+        Err(error) => {
+            write_sync_state(&s, t, &id, "DISCONNECTED", Some(Some(&error)), false).await?;
+            Ok(Json(json!({"syncStatus": "DISCONNECTED", "error": error})))
+        }
+        Ok(()) => {
+            write_sync_state(&s, t, &id, "CONNECTED", Some(None), false).await?;
+            Ok(Json(
+                json!({"syncStatus": "CONNECTED", "lastSyncAt": last_sync_at}),
+            ))
+        }
+    }
 }
+
+/// POST …/sync — Node syncDevice: SYNCING first, probe, then
+/// CONNECTED (+lastSyncAt=now) or FAILED (+error). No event pull
+/// exists in Node either — the probe IS the sync.
 pub async fn sync(
     State(s): State<AttendanceDevicesState>,
     ctx: Option<Extension<TenantContext>>,
     Path(id): Path<String>,
 ) -> HandlerResult {
-    probe_gate(&s, tenant(&ctx)?, &id, "syncing").await?;
-    Err(ApiError::not_implemented(
-        "not yet ported (wave10 attendance-devices: device TCP probe/sync leg, syncDevice)",
-    ))
+    let t = tenant(&ctx)?;
+    let (host, port, _last) = probe_gate(&s, t, &id, "syncing").await?;
+    write_sync_state(&s, t, &id, "SYNCING", Some(None), false).await?;
+    match super::probe::probe_tcp(&host, port).await {
+        Err(error) => {
+            write_sync_state(&s, t, &id, "FAILED", Some(Some(&error)), false).await?;
+            Ok(Json(json!({"syncStatus": "FAILED", "error": error})))
+        }
+        Ok(()) => {
+            write_sync_state(&s, t, &id, "CONNECTED", None, true).await?;
+            Ok(Json(
+                json!({"syncStatus": "CONNECTED", "lastSyncAt": now_iso_ms()}),
+            ))
+        }
+    }
 }
 
 pub async fn list_mappings(

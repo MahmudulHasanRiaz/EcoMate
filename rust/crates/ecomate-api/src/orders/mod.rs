@@ -33,6 +33,7 @@ pub use handlers::{
 use handlers as h;
 use handlers_family as f;
 use handlers_write as w;
+pub(crate) use handlers_write::update_order_status;
 
 /// Orders-family router; mount under tenant middleware + guards.
 pub fn router(state: Arc<OrdersState>) -> Router {

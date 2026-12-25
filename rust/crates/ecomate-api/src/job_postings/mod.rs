@@ -1,4 +1,5 @@
-//! Node `job-postings` routes (wave 11 sweep SQL legs, 6/7).
+//! Node `job-postings` routes (wave 11 sweep SQL legs +
+//! multipart apply/CV storage).
 mod dto;
 mod handlers;
 mod repo;

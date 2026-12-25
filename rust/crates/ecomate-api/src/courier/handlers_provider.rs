@@ -240,6 +240,31 @@ pub async fn carrybee_cancel(
             .map_err(perr)?,
     ))
 }
+/// Push one courier cancel (Node DispatchCancelService
+/// callCourierCancel): carrybee/redx/pathao via provider client.
+/// Caller wraps failure as 503 (nothing written yet).
+pub(crate) async fn cancel_dispatch(
+    s: &CourierState,
+    t: uuid::Uuid,
+    courier: &str,
+    reference: &str,
+    reason: &str,
+) -> Result<Value, ApiError> {
+    let p = need_provider(s)?;
+    let c = creds(s, t, courier).await?;
+    match courier {
+        "carrybee" => p.carrybee_cancel(&c, reference, reason).await,
+        "redx" => p.redx_cancel(&c, reference, reason).await,
+        "pathao" => p.pathao_cancel(&c, reference).await,
+        other => {
+            return Err(ApiError::bad(format!(
+                "{other} bookings cannot be cancelled from here"
+            )));
+        }
+    }
+    .map_err(perr)
+}
+
 /// GET pathao/info/{id}
 pub async fn pathao_info(
     State(s): State<CourierState>,

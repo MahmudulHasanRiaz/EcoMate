@@ -230,11 +230,11 @@ pub struct ListProducts {
     pub search: Option<String>,
 }
 
-struct Http {
+pub(crate) struct Http {
     client: reqwest::Client,
 }
 impl Http {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
             .build()
@@ -242,7 +242,7 @@ impl Http {
         Self { client }
     }
     /// (status, headers lower-cased, body text); transport = Err.
-    async fn call(
+    pub(crate) async fn call(
         &self,
         method: reqwest::Method,
         url: &str,
@@ -284,7 +284,7 @@ impl Http {
         let text = res.text().await.unwrap_or_default();
         Ok((status, headers, text))
     }
-    async fn probe(
+    pub(crate) async fn probe(
         &self,
         url: &str,
         headers: &[(&str, String)],
@@ -299,6 +299,12 @@ impl Http {
     async fn media_preflight(&self, settings: &Value) -> Option<bool> {
         let url = setting(settings, "mediaProbeUrl")?;
         match self.client.head(&url).send().await {
+            Ok(res) => Some(res.status().is_success()),
+            Err(_) => Some(false),
+        }
+    }
+    pub(crate) async fn media_preflight_url(&self, url: &str) -> Option<bool> {
+        match self.client.head(url).send().await {
             Ok(res) => Some(res.status().is_success()),
             Err(_) => Some(false),
         }

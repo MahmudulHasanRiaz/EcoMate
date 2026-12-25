@@ -32,6 +32,9 @@ impl ApiError {
     pub fn not_implemented(m: impl Into<String>) -> Self {
         Self(HttpError::new(501, m))
     }
+    pub fn service_unavailable(m: impl Into<String>) -> Self {
+        Self(HttpError::new(503, m))
+    }
 }
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
@@ -149,7 +152,133 @@ pub fn topo_order(names: &[String], edges: &[(String, String)]) -> Vec<String> {
     ordered
 }
 
+/// class-validator @IsEmail pragmatic subset (tenant_auth parity).
+pub fn is_email(s: &str) -> bool {
+    if s.contains(char::is_whitespace) || s.len() > 254 {
+        return false;
+    }
+    let mut parts = s.split('@');
+    let (local, host) = match (parts.next(), parts.next(), parts.next()) {
+        (Some(l), Some(h), None) => (l, h),
+        _ => return false,
+    };
+    !local.is_empty()
+        && host.contains('.')
+        && !host.starts_with('.')
+        && !host.ends_with('.')
+        && host.split('.').all(|p| !p.is_empty())
+}
+
+/// Validated ProvisionTenantDto. `passwordHash` is validated then
+/// dropped: the secret never enters the bootstrap input, logs, or
+/// any response (Node identity collapse).
+#[derive(Debug, Clone)]
+pub struct ProvisionInput {
+    pub tenant_id: String,
+    pub slug: String,
+    pub name: String,
+    pub owner_email: String,
+    pub owner_phone: Option<String>,
+    pub owner_name: Option<String>,
+    pub canonical_domain: Option<String>,
+}
+
+fn req_string(body: &Value, field: &str) -> Result<String, ApiError> {
+    body.get(field)
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| ApiError::bad(format!("{field} must be a string")))
+}
+
+fn opt_string(body: &Value, field: &str, max: usize) -> Result<Option<String>, ApiError> {
+    match body.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => {
+            if text.chars().count() > max {
+                return Err(ApiError::bad(format!(
+                    "{field} must be shorter than or equal to {max} characters"
+                )));
+            }
+            Ok(Some(text.clone()))
+        }
+        Some(_) => Err(ApiError::bad(format!("{field} must be a string"))),
+    }
+}
+
+fn max_len(field: &str, value: &str, max: usize) -> Result<(), ApiError> {
+    if value.chars().count() > max {
+        return Err(ApiError::bad(format!(
+            "{field} must be shorter than or equal to {max} characters"
+        )));
+    }
+    Ok(())
+}
+
+pub fn validate_provision(body: &Value) -> Result<ProvisionInput, ApiError> {
+    let tenant_id = req_string(body, "tenantId")?;
+    if tenant_id.parse::<uuid::Uuid>().is_err() {
+        return Err(ApiError::bad("tenantId must be a UUID"));
+    }
+    let slug = req_string(body, "slug")?;
+    if !valid_slug(&slug) {
+        return Err(ApiError::bad(
+            "slug must match /^[a-z0-9](?:[a-z0-9-]{1,28}[a-z0-9])$/ regular expression",
+        ));
+    }
+    let name = req_string(body, "name")?;
+    max_len("name", &name, 80)?;
+    let owner_email = req_string(body, "ownerEmail")?;
+    if !is_email(&owner_email) {
+        return Err(ApiError::bad("ownerEmail must be an email"));
+    }
+    max_len("ownerEmail", &owner_email, 254)?;
+    let owner_phone = opt_string(body, "ownerPhone", 30)?;
+    let owner_name = opt_string(body, "ownerName", 80)?;
+    // bcrypt hash from platform signup: format-checked, then dropped.
+    let password_hash = req_string(body, "passwordHash")?;
+    let bcrypt_ok = password_hash.len() > 4
+        && password_hash.starts_with("$2")
+        && matches!(password_hash.as_bytes()[2], b'a' | b'b' | b'y')
+        && password_hash.as_bytes()[3] == b'$';
+    if !bcrypt_ok {
+        return Err(ApiError::bad(
+            "passwordHash must match /^\\$2[aby]\\$/ regular expression",
+        ));
+    }
+    drop(password_hash);
+    let canonical_domain = opt_string(body, "canonicalDomain", 300)?;
+    Ok(ProvisionInput {
+        tenant_id,
+        slug,
+        name,
+        owner_email,
+        owner_phone,
+        owner_name,
+        canonical_domain,
+    })
+}
+
+/// Validated OwnerPasswordResetDto.
+pub fn validate_owner_reset(body: &Value) -> Result<(String, String, String), ApiError> {
+    let tenant_id = req_string(body, "tenantId")?;
+    if tenant_id.parse::<uuid::Uuid>().is_err() {
+        return Err(ApiError::bad("tenantId must be a UUID"));
+    }
+    let slug = req_string(body, "slug")?;
+    if !valid_slug(&slug) {
+        return Err(ApiError::bad(
+            "slug must match /^[a-z0-9](?:[a-z0-9-]{1,28}[a-z0-9])$/ regular expression",
+        ));
+    }
+    let email = req_string(body, "email")?;
+    if !is_email(&email) {
+        return Err(ApiError::bad("email must be an email"));
+    }
+    Ok((tenant_id, slug, email))
+}
+
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
     #[test]
@@ -166,5 +295,35 @@ mod tests {
         assert_eq!(topo_order(&names, &edges), vec!["A", "B", "C"]);
         let cycle = vec![("A".into(), "B".into()), ("B".into(), "A".into())];
         assert_eq!(topo_order(&names, &cycle), vec!["C", "A", "B"]);
+    }
+
+    #[test]
+    fn provision_dto_validation() {
+        let good = serde_json::json!({
+            "tenantId": "11111111-1111-4111-8111-111111111111",
+            "slug": "my-shop",
+            "name": "My Shop",
+            "ownerEmail": "owner@example.com",
+            "passwordHash": "$2b$10$abcdefghijklmnopqrstuv",
+        });
+        let input = validate_provision(&good).unwrap();
+        assert_eq!(input.slug, "my-shop");
+        let mut bad_hash = good.clone();
+        bad_hash["passwordHash"] = serde_json::json!("plaintext");
+        assert!(validate_provision(&bad_hash).is_err());
+        let mut bad_email = good.clone();
+        bad_email["ownerEmail"] = serde_json::json!("not-an-email");
+        assert!(validate_provision(&bad_email).is_err());
+        let mut long_name = good.clone();
+        long_name["name"] = serde_json::json!("x".repeat(81));
+        assert!(validate_provision(&long_name).is_err());
+        assert!(
+            validate_owner_reset(&serde_json::json!({
+                "tenantId": "11111111-1111-4111-8111-111111111111",
+                "slug": "my-shop",
+                "email": "owner@example.com",
+            }))
+            .is_ok()
+        );
     }
 }

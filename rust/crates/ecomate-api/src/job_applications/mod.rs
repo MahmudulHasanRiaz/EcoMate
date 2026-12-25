@@ -1,6 +1,7 @@
 //! Node `job-applications` routes (wave12 sweep, 5 routes:
-//! list/detail/update SQL; CV storage download/delete 501 after
-//! the Node existence/namespace checks).
+//! list/detail/update SQL; CV storage download/delete via
+//! cv_storage private-local legs).
+pub(crate) mod cv_storage;
 mod dto;
 mod handlers;
 mod repo;
@@ -8,6 +9,7 @@ use axum::{
     Router,
     routing::{delete, get},
 };
+pub(crate) use dto::sanitize_cv_name as sanitize_cv_name_pub;
 use handlers as h;
 pub use handlers::JobApplicationsState;
 pub fn routes(state: JobApplicationsState) -> Router {

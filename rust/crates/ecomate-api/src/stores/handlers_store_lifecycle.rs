@@ -185,7 +185,8 @@ fn callback_base() -> Result<String, ApiError> {
 /// ensure (generate+persist via cipher when absent; Shopify never
 /// generates, Node matrix), then provider registration via
 /// StoreProvider::ensure_webhooks against our intake callback.
-/// CUSTOM bridge has no provider adapter = conditional 501 named.
+/// CUSTOM registers on the bridge (no secret generation — the
+/// operator-supplied webhookSecret is the agreement, Node).
 /// Provider failure = bad-request with redacted provider message
 /// (probe_store pattern); secret never returned/logged.
 pub(crate) async fn webhooks_ensure(
@@ -227,11 +228,7 @@ pub(crate) async fn webhooks_ensure(
     let slug = match kind {
         "SHOPIFY" => "shopify",
         "WOOCOMMERCE" => "woocommerce",
-        "CUSTOM" => {
-            return Err(ApiError::not_implemented(
-                "custom bridge store adapter not yet ported",
-            ));
-        }
+        "CUSTOM" => "custom",
         other => return Err(ApiError::bad(format!("Unknown store kind: {other}"))),
     };
     // Reload after secret-ensure so a just-generated Woo secret is
@@ -243,9 +240,15 @@ pub(crate) async fn webhooks_ensure(
         secret: secrets.get("webhookSecret").map(str::to_string),
     };
     use ecomate_integrations::outbound::store::{ShopifyStore, StoreProvider, WooStore};
+    use ecomate_integrations::outbound::store_custom::CustomBridgeStore;
     let result = match kind {
         "SHOPIFY" => {
             ShopifyStore::new()
+                .ensure_webhooks(&secrets, &settings, &req)
+                .await
+        }
+        "CUSTOM" => {
+            CustomBridgeStore::new()
                 .ensure_webhooks(&secrets, &settings, &req)
                 .await
         }

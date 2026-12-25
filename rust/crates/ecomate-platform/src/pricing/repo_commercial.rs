@@ -1,19 +1,15 @@
 //! Commercial-config / rate-card / basket legs (wave 28 lane 2).
 //! Config lifecycle gates reuse dto::config_action_allowed exact
 //! messages; transitions are conditional claims; Decimal fields
-//! bind exact text ::numeric HALF_UP once at 4dp. Basket record/
-//! read persist in PlatformSetting 'pricing_basket'; fetch/remind
-//! end in named conditional 501s after validation + SQL (external
-//! competitor-price fetch / mail transport seams absent).
+//! bind exact text ::numeric HALF_UP once at 4dp. Basket legs
+//! live in basket.rs (ProviderPrice-backed, Node semantics).
 
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 
 use super::dto::config_action_allowed;
 use super::repo;
-use super::repo_write::{
-    bad, conflict, decimal_of, decimal_text, money_poisha, poisha_number, some,
-};
+use super::repo_write::{bad, conflict, decimal_of, decimal_text, some};
 use crate::error::ApiError;
 use crate::rowjson::{db_err, fetch_json_one, new_id, wall_now};
 use ecomate_core::error::HttpError;
@@ -559,139 +555,4 @@ pub async fn create_rate_card(
         .into_iter()
         .find(|c| c["id"].as_str() == Some(card_id.as_str()))
         .ok_or_else(|| ApiError(HttpError::internal()))
-}
-
-async fn basket_stored(conn: &mut PgConnection) -> Result<Value, ApiError> {
-    let row = fetch_json_one(
-        conn,
-        "SELECT value FROM \"PlatformSetting\" WHERE key = 'pricing_basket' LIMIT 1",
-        &[],
-    )
-    .await?;
-    Ok(match row {
-        Some(Value::String(s)) => serde_json::from_str(&s).unwrap_or_else(|_| json!({})),
-        Some(v) => v,
-        None => json!({}),
-    })
-}
-
-fn basket_view(stored: &Value) -> Value {
-    let items = stored["items"].as_array().cloned().unwrap_or_default();
-    let total_poisha: i128 = items
-        .iter()
-        .map(|item| item.get("price").and_then(money_poisha).unwrap_or(0).max(0))
-        .sum();
-    json!({
-        "items": items,
-        "itemCount": items.len(),
-        "totalPrice": poisha_number(total_poisha),
-        "recordedAt": stored["recordedAt"],
-        "recordedBy": stored["recordedBy"],
-    })
-}
-
-/// GET /api/pricing/basket
-pub async fn get_basket(conn: &mut PgConnection) -> Result<Value, ApiError> {
-    let stored = basket_stored(conn).await?;
-    Ok(basket_view(&stored))
-}
-
-/// POST /api/pricing/basket/record — persist the recorded basket.
-pub async fn record_basket(
-    conn: &mut PgConnection,
-    actor_id: &str,
-    body: &Value,
-) -> Result<Value, ApiError> {
-    let items = match body.get("items") {
-        Some(Value::Array(items)) => items.clone(),
-        _ => return Err(bad("items must be an array")),
-    };
-    if items.is_empty() || items.len() > 200 {
-        return Err(bad("items must contain between 1 and 200 entries"));
-    }
-    let mut normalised: Vec<Value> = Vec::new();
-    for item in &items {
-        let name = item["name"].as_str().unwrap_or_default().trim();
-        if name.is_empty() {
-            return Err(bad("each basket item needs a name"));
-        }
-        let price = item
-            .get("price")
-            .and_then(money_poisha)
-            .filter(|p| *p >= 0)
-            .ok_or_else(|| bad("each basket item needs a non-negative price"))?;
-        let url = item["url"]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        if let Some(url) = url
-            && !url.starts_with("https://")
-            && !url.starts_with("http://")
-        {
-            return Err(bad("basket item url must be http(s)"));
-        }
-        normalised.push(json!({
-            "name": name,
-            "competitor": item["competitor"],
-            "price": poisha_number(price),
-            "currency": item["currency"].as_str().unwrap_or("BDT"),
-            "url": url,
-            "note": item["note"],
-        }));
-    }
-    let stored = json!({
-        "items": normalised,
-        "recordedAt": format!("{}Z", wall_now()),
-        "recordedBy": actor_id,
-    });
-    sqlx::query(
-        "INSERT INTO \"PlatformSetting\" (key, value, \"updatedAt\") \
-         VALUES ('pricing_basket', $1::jsonb, now()) \
-         ON CONFLICT (key) DO UPDATE \
-         SET value = EXCLUDED.value, \"updatedAt\" = EXCLUDED.\"updatedAt\"",
-    )
-    .bind(stored.to_string())
-    .execute(&mut *conn)
-    .await
-    .map_err(db_err)?;
-    Ok(basket_view(&stored))
-}
-
-/// POST /api/pricing/basket/fetch — validation + SQL probe, then
-/// the named conditional 501 (external fetch seam).
-pub async fn fetch_basket(conn: &mut PgConnection, body: &Value) -> Result<Value, ApiError> {
-    if let Some(urls) = body.get("urls") {
-        let urls = urls
-            .as_array()
-            .ok_or_else(|| bad("urls must be an array"))?;
-        for url in urls {
-            let url = url.as_str().unwrap_or_default();
-            if !url.starts_with("https://") && !url.starts_with("http://") {
-                return Err(bad("urls must be http(s) URLs"));
-            }
-        }
-    }
-    let stored = basket_stored(conn).await?;
-    let _ = basket_view(&stored);
-    Err(ApiError::not_ported(
-        "Pricing basket fetch (external competitor-price fetch seam)",
-    ))
-}
-
-/// POST /api/pricing/basket/remind — validation + SQL probe, then
-/// the named conditional 501 (mail transport seam).
-pub async fn remind_basket(conn: &mut PgConnection, body: &Value) -> Result<Value, ApiError> {
-    if let Some(email) = body["email"].as_str()
-        && !(email.contains('@') && email.contains('.'))
-    {
-        return Err(bad("email must be a valid email address"));
-    }
-    let stored = basket_stored(conn).await?;
-    let view = basket_view(&stored);
-    if view["itemCount"].as_u64().unwrap_or(0) == 0 {
-        return Err(bad("Record a basket before sending a reminder"));
-    }
-    Err(ApiError::not_ported(
-        "Pricing basket reminder (mail transport seam)",
-    ))
 }

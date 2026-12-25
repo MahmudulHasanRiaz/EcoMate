@@ -51,6 +51,7 @@ pub struct OrderPayment {
     pub gateway_code: String,
     pub fee_amount: Option<Decimal>,
     pub applied_credit_amount: Option<Decimal>,
+    pub created_at_ms: i64,
 }
 
 #[derive(Clone)]
@@ -298,6 +299,7 @@ pub async fn fetch_orders(
                 gateway_code: text(r, "gatewayCode").unwrap_or_default(),
                 fee_amount: dec_opt(r, "feeAmount"),
                 applied_credit_amount: dec_opt(r, "appliedCreditAmount"),
+                created_at_ms: int_opt(r, "createdAtMs").unwrap_or(0),
             });
         }
     }

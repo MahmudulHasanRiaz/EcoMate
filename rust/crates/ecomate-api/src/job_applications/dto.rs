@@ -34,9 +34,6 @@ impl ApiError {
     pub fn forbidden(m: impl Into<String>) -> Self {
         Self(HttpError::forbidden(m))
     }
-    pub fn not_implemented(m: impl Into<String>) -> Self {
-        Self(HttpError::new(501, m))
-    }
 }
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
@@ -134,7 +131,6 @@ pub fn to_per_page(value: Option<&str>) -> i64 {
 }
 
 /// Node cv-file.ts sanitizeCvOriginalName.
-#[allow(dead_code)] // CV storage leg (501) helpers, tested
 pub fn sanitize_cv_name(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or("cv");
     // Node regex replaces each run of disallowed chars with one '_'.
@@ -157,7 +153,6 @@ pub fn sanitize_cv_name(name: &str) -> String {
     }
 }
 
-#[allow(dead_code)] // CV storage leg (501) helpers, tested
 fn ext_of(key: &str) -> String {
     let base = key.rsplit('/').next().unwrap_or(key);
     match base.rfind('.') {
@@ -167,7 +162,6 @@ fn ext_of(key: &str) -> String {
 }
 
 /// Node cvMimeTypeForKey / cvDownloadFilename.
-#[allow(dead_code)] // CV storage leg (501) helpers, tested
 pub fn cv_mime_type(key: &str) -> &'static str {
     match ext_of(key).as_str() {
         ".pdf" => "application/pdf",
@@ -176,7 +170,6 @@ pub fn cv_mime_type(key: &str) -> &'static str {
         _ => "application/octet-stream",
     }
 }
-#[allow(dead_code)] // CV storage leg (501) helpers, tested
 pub fn cv_download_filename(original: Option<&str>, key: &str) -> String {
     let ext = ext_of(key);
     let base = sanitize_cv_name(original.unwrap_or(""));

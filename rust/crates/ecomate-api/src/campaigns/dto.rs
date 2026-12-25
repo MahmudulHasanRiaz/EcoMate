@@ -22,13 +22,6 @@ impl ApiError {
     pub fn not_found(m: impl Into<String>) -> Self {
         Self(HttpError::not_found(m.into()))
     }
-    /// Honest 501 naming the external leg not yet ported.
-    pub fn not_implemented(leg: &str) -> Self {
-        Self(HttpError::new(
-            501,
-            format!("Not implemented yet in Rust port: {leg}"),
-        ))
-    }
 }
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {

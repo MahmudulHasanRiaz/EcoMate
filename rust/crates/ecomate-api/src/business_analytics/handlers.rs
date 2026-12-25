@@ -1,4 +1,4 @@
-//! BA handler shell: state, tenant extraction, honest-501 stubs.
+//! BA handler shell: state, tenant extraction.
 //! Guards (Roles superadmin/admin/employee + RequiresFeature
 //! admin_analytics + view_analytics[/view_financial_summary]) run in
 //! the guard layer; route table in mod.rs records each requirement.
@@ -33,19 +33,6 @@ pub fn read_opts() -> TxOptions {
         access_mode: AccessMode::ReadOnly,
         ..TxOptions::default()
     }
-}
-
-/// POST /api/internal/analytics-rollups/backfill — rollup engine absent.
-pub async fn rollup_backfill_stub() -> HandlerResult {
-    Err(ApiError::not_ported(
-        "analytics rollup engine (rollups/ backfill writer) absent",
-    ))
-}
-/// GET /api/internal/analytics-rollups/coverage — rollup engine absent.
-pub async fn rollup_coverage_stub() -> HandlerResult {
-    Err(ApiError::not_ported(
-        "analytics rollup engine (rollups/ coverage read) absent",
-    ))
 }
 
 pub fn respond(data: Value, meta: Value) -> HandlerResult {

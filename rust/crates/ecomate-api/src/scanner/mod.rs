@@ -1,10 +1,11 @@
-//! Node `scanner` routes (wave13 sweep B, 2/3 real + partial).
+//! Node `scanner` routes (wave13 sweep B + execute).
 //! purposes static; resolve = generic resolver SQL (+ handed-
 //! over/order-status/sticker adjustments; DISPATCH_RETURN and
-//! RETURN_RECEIVE linked-candidate legs honest 501); scan
-//! execute delegates to dispatch/rtn/orders/returns domain
-//! services — no seam in state, honest 501 after validation.
+//! RETURN_RECEIVE linked-candidate resolve legs honest 501);
+//! scan execute delegates to dispatch/rtn/orders/returns domain
+//! handlers (execute.rs, all five purposes incl. batch/damage).
 mod dto;
+mod execute;
 mod handlers;
 mod repo;
 use axum::{

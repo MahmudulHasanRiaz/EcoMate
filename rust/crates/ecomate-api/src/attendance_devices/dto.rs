@@ -27,9 +27,6 @@ impl ApiError {
     pub fn conflict(m: impl Into<String>) -> Self {
         Self(HttpError::conflict(m.into()))
     }
-    pub fn not_implemented(m: impl Into<String>) -> Self {
-        Self(HttpError::new(501, m))
-    }
 }
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {

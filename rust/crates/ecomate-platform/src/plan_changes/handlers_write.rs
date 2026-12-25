@@ -47,9 +47,38 @@ pub async fn accept_quote(
 ) -> HandlerResult {
     let op = require_roles(&ctx, &WRITE_ROLES)?;
     let body = body_or_empty(body);
+    let pre_id = id.clone();
+    let pre = state
+        .read(&op, "billing.quote.accept.prepare", |conn| {
+            Box::pin(async move { repo_write::quote_pre_read(conn, &pre_id).await })
+        })
+        .await?;
+    // Expired quotes skip preparation; the write tx marks EXPIRED.
+    let prepared = if pre.expired {
+        None
+    } else {
+        Some(
+            crate::metered::prepare_change_plan(
+                &state,
+                &crate::metered::PrepareInput {
+                    tenant_id: &pre.tenant_id,
+                    plan_version_id: &pre.plan_version_id,
+                    effective_at: "immediate",
+                    coupon_present: body["couponCode"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .is_some(),
+                },
+            )
+            .await?,
+        )
+    };
     let out = state
         .write(&op, "billing.quote.accepted", |conn| {
-            Box::pin(async move { repo_write::accept_quote(conn, &id, &body).await })
+            Box::pin(
+                async move { repo_write::accept_quote(conn, &id, &body, prepared.as_ref()).await },
+            )
         })
         .await?;
     Ok(Json(out))
@@ -81,9 +110,27 @@ pub async fn apply_request(
     let op = require_roles(&ctx, &WRITE_ROLES)?;
     let actor_id = op.id.clone();
     let body = body_or_empty(body);
+    let (pre_id, pre_body) = (id.clone(), body.clone());
+    let pre = state
+        .read(&op, "plan-change-request.apply.prepare", |conn| {
+            Box::pin(async move { repo_write::request_pre_read(conn, &pre_id, &pre_body).await })
+        })
+        .await?;
+    let prepared = crate::metered::prepare_change_plan(
+        &state,
+        &crate::metered::PrepareInput {
+            tenant_id: &pre.tenant_id,
+            plan_version_id: &pre.plan_version_id,
+            effective_at: "immediate",
+            coupon_present: pre.coupon_present,
+        },
+    )
+    .await?;
     let out = state
         .write(&op, "plan-change-request.applied", |conn| {
-            Box::pin(async move { repo_write::apply_request(conn, &id, &actor_id, &body).await })
+            Box::pin(async move {
+                repo_write::apply_request(conn, &id, &actor_id, &body, &prepared).await
+            })
         })
         .await?;
     Ok(Json(out))

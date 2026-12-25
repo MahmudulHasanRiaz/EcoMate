@@ -1,6 +1,8 @@
-//! Node `attendance-devices` routes (wave10 SQL legs).
+//! Node `attendance-devices` routes (wave10 SQL legs + TCP
+//! probe test/sync + credential encryption).
 mod dto;
 mod handlers;
+mod probe;
 mod repo;
 use axum::{
     Router,

@@ -10,6 +10,7 @@ pub mod marketing_sync;
 pub mod provider;
 mod rules;
 pub mod store;
+pub mod store_custom;
 pub mod store_write;
 #[cfg(test)]
 mod tests;

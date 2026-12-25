@@ -243,6 +243,19 @@ pub async fn finalize_dispatch_return(
     user: Option<Extension<AuthUser>>,
     Path(p1): Path<String>,
 ) -> HandlerResult {
+    // Node RTN controller passes no items (damage unreachable here).
+    finalize_dispatch_return_items(s, ctx, user, p1, Vec::new()).await
+}
+
+/// Scanner DISPATCH_RETURN leg: Node
+/// `finalizeDispatchReturn(dispatchId, actor, items)`.
+pub(crate) async fn finalize_dispatch_return_items(
+    s: RtnState,
+    ctx: Option<Extension<TenantContext>>,
+    user: Option<Extension<AuthUser>>,
+    p1: String,
+    damage_items: Vec<(String, Option<String>, i64)>,
+) -> HandlerResult {
     let t = tenant(&ctx)?;
     let actor_email = user
         .as_ref()
@@ -341,7 +354,9 @@ pub async fn finalize_dispatch_return(
                 },
                 partial_resolved,
                 consignment_id: gs(&dispatch, "consignmentId").map(str::to_string),
+                courier: gs(&dispatch, "courier").map(str::to_string),
                 actor_email: String::new(), // filled by caller
+                damage_items: Vec::new(),   // filled by caller
             })))
         })
     })
@@ -351,6 +366,7 @@ pub async fn finalize_dispatch_return(
         Gate::Run(input) => input,
     };
     input.actor_email = actor_email;
+    input.damage_items = damage_items;
     // Snapshot for the response shape (Node pre-tx reads).
     let dispatch_id = input.dispatch_id.clone();
     let old_status = input.expected_dispatch_status.clone();

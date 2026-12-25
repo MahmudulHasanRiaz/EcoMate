@@ -1,8 +1,8 @@
 //! Provider legs (wave 14+19a): authenticated test-connection via
 //! Shopify/Woo adapters (secrets only through cipher decrypt seam;
 //! cipher None + stored blob = honest 501, never faked), remote
-//! product SKU probe, sync enqueue seam. CUSTOM bridge adapter not
-//! ported here — honest 501 named. Node: stores.service
+//! product SKU probe, sync enqueue seam. CUSTOM via the bridge
+//! adapter (store_custom). Node: stores.service
 //! testConnection + product-sync findRemoteBySku.
 
 use std::collections::HashMap;
@@ -11,6 +11,7 @@ use axum::Json;
 use axum::extract::{Extension, Path, Query, State};
 use ecomate_db::with_tenant;
 use ecomate_integrations::outbound::store::{ShopifyStore, StoreProvider, StoreSecrets, WooStore};
+use ecomate_integrations::outbound::store_custom::CustomBridgeStore;
 use serde_json::{Value, json};
 
 use super::dto::{ApiError, HandlerResult};
@@ -75,7 +76,7 @@ pub(super) async fn load_store_secrets(
     Ok((store, secrets))
 }
 
-/// Run adapter probe for a store kind; CUSTOM = honest 501.
+/// Run adapter probe for a store kind (CUSTOM = bridge manifest).
 pub(super) async fn probe_store(
     kind: &str,
     secrets: &StoreSecrets,
@@ -90,9 +91,10 @@ pub(super) async fn probe_store(
             .test_connection(secrets, settings)
             .await
             .map_err(|e| ApiError::bad(e.0)),
-        "CUSTOM" => Err(ApiError::not_implemented(
-            "custom bridge store adapter not yet ported",
-        )),
+        "CUSTOM" => CustomBridgeStore::new()
+            .test_connection(secrets, settings)
+            .await
+            .map_err(|e| ApiError::bad(e.0)),
         other => Err(ApiError::bad(format!("Unknown store kind: {other}"))),
     }
 }
@@ -226,9 +228,9 @@ pub async fn remote_product(
         }
         "WOOCOMMERCE" => WooStore::new().find_by_sku(&secrets, &settings, &sku).await,
         "CUSTOM" => {
-            return Err(ApiError::not_implemented(
-                "custom bridge store adapter not yet ported",
-            ));
+            CustomBridgeStore::new()
+                .find_by_sku(&secrets, &settings, &sku)
+                .await
         }
         other => return Err(ApiError::bad(format!("Unknown store kind: {other}"))),
     };

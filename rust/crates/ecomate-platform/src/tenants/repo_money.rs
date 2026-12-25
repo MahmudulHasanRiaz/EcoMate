@@ -1,19 +1,18 @@
 //! Change-plan money SQL (Node tenants.money.drizzle.ts
 //! changePlanRow). Exact integer poisha end to end; DB decimals
-//! travel as ::text. Metered close-out preparation (pricing
-//! engine + backend usage fetch) is a named seam: when the locked
-//! state requires it, this fails BEFORE any write with a 501
-//! naming the leg, never silently skipping metered usage.
+//! travel as ::text. Metered close-out is prepared pre-tx
+//! (crate::metered) and verified against the locked subscription
+//! before any write; the usage invoice mints in this tx.
 
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::pure::{
-    ChangePlan, add_interval_ms, coupon_discount_poisha, iso_ms, now_ms, parse_poisha,
-    proration_poisha, wall_ms, whole_days_between,
+    ChangePlan, add_interval_ms, coupon_discount_poisha, iso_ms, parse_poisha, proration_poisha,
+    wall_ms, whole_days_between,
 };
-use super::repo::{db_err, setting_value, tenant_json, uuid_from_text};
+use super::repo::{db_err, tenant_json, uuid_from_text};
 use super::repo_invoice::{MintLine, insert_credit_note, mint_invoice, poisha_number};
 use super::repo_lifecycle::{bad, conflict, tenant_not_found};
 use crate::error::ApiError;
@@ -240,8 +239,9 @@ pub async fn change_plan(
     conn: &mut PgConnection,
     tenant_id: Uuid,
     dto: &ChangePlan,
+    prepared: &crate::metered::Prepared,
 ) -> Result<(Value, String, bool), ApiError> {
-    let now = now_ms();
+    let now = prepared.now_ms;
     let tenant: Option<(Value, String, Option<String>)> = {
         let sql = format!(
             r#"SELECT {} AS j, t.slug, t."planVersionId"
@@ -310,18 +310,6 @@ pub async fn change_plan(
             _ => {}
         }
     }
-    // Metered close-out seam: fail before ANY write (Node prepares
-    // it pre-tx via the pricing engine; that leg is not ported).
-    if dto.effective_at == "immediate"
-        && let Some(s) = &subscription
-        && s.old_pricing.get("metering").is_some_and(|m| !m.is_null())
-        && s.status != "TRIAL"
-        && s.period_end_ms > now
-    {
-        return Err(ApiError::not_ported(
-            "Metered close-out preparation for change-plan (pricing engine usage fetch)",
-        ));
-    }
     // Lock + snapshot verify (Node lockForPlanChange parity).
     if let Some(s) = &subscription {
         sqlx::query(r#"SELECT id FROM "Subscription" WHERE id = $1 FOR UPDATE"#)
@@ -345,7 +333,36 @@ pub async fn change_plan(
                 "Subscription changed while the plan change was being prepared — please retry",
             ));
         }
-    } else {
+    }
+    // Metered close-out verification against locked state.
+    let mint_usage = {
+        let required_now = match &subscription {
+            Some(s) => crate::metered::close_out_required(
+                &dto.effective_at,
+                &s.old_pricing,
+                &s.status,
+                s.period_end_ms,
+                now,
+            ),
+            None => false,
+        };
+        let locked = subscription.as_ref().map(|s| {
+            (
+                s.id.to_string(),
+                s.plan_version_id.to_string(),
+                s.period_start_ms,
+                s.period_end_ms,
+            )
+        });
+        crate::metered::check_locked(
+            Some(prepared),
+            required_now,
+            locked
+                .as_ref()
+                .map(|(id, pv, start, end)| (id.as_str(), pv.as_str(), *start, *end)),
+        )?
+    };
+    if subscription.is_none() {
         sqlx::query(r#"SELECT id FROM "Tenant" WHERE id = $1 FOR UPDATE"#)
             .bind(tenant_id.to_string())
             .execute(&mut *conn)
@@ -502,15 +519,8 @@ pub async fn change_plan(
                         .sum();
                     discount = coupon_discount_poisha(&coupon_type, &value, subtotal);
                 }
-                let tax_setting = setting_value(conn, "tax").await?;
-                let tax_rate = tax_setting
-                    .get("ratePercent")
-                    .and_then(Value::as_f64)
-                    .filter(|v| v.is_finite())
-                    .map(|_| tax_setting["ratePercent"].to_string())
-                    .unwrap_or_else(|| "0".to_string());
-                let tax_inclusive =
-                    tax_setting.get("inclusive").and_then(Value::as_bool) == Some(true);
+                let tax_rate = prepared.tax_rate_text.clone();
+                let tax_inclusive = prepared.tax_inclusive;
                 let metadata = match &dto.coupon_code {
                     Some(code) => json!({"couponCode": code.trim().to_uppercase()}),
                     None => json!({}),
@@ -527,6 +537,8 @@ pub async fn change_plan(
                     &tax_rate,
                     tax_inclusive,
                     now,
+                    "SUBSCRIPTION",
+                    None,
                 )
                 .await?;
                 if let Some(coupon_id) = coupon_id {
@@ -561,6 +573,40 @@ pub async fn change_plan(
             }
         }
     }
+    let mut usage_invoice = Value::Null;
+    if mint_usage
+        && let Some(close_out) = &prepared.close_out
+        && subscription.is_some()
+    {
+        let lines: Vec<MintLine> = close_out
+            .lines
+            .iter()
+            .map(|line| MintLine {
+                description: line.description.clone(),
+                quantity: 1,
+                unit_price_poisha: line.unit_price_poisha,
+            })
+            .collect();
+        usage_invoice = mint_invoice(
+            conn,
+            tenant_id,
+            None,
+            &lines,
+            0,
+            &close_out.trace,
+            Some(close_out.period_start_ms),
+            Some(now),
+            &prepared.tax_rate_text,
+            prepared.tax_inclusive,
+            now,
+            "METERED",
+            Some(&format!(
+                "Metered close-out — plan change from {} to {}",
+                close_out.old_plan_name, plan_name
+            )),
+        )
+        .await?;
+    }
     let kept = trial_selection
         .as_ref()
         .map(|(kept, _)| kept_json(kept))
@@ -569,7 +615,7 @@ pub async fn change_plan(
     if let Some(obj) = out.as_object_mut() {
         obj.insert("prorationCredit".into(), poisha_number(proration));
         obj.insert("invoice".into(), invoice);
-        obj.insert("usageInvoice".into(), Value::Null);
+        obj.insert("usageInvoice".into(), usage_invoice);
         obj.insert("keptAddOns".into(), kept);
     }
     Ok((out, slug, true))

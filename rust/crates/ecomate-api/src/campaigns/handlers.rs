@@ -1,8 +1,5 @@
 //! Thin campaign handlers (Node campaigns.service.ts).
-//! send/sendTest: email-queue enqueue leg not ported = honest 501
-//! BEFORE any claim/status flip, so no campaign strands in
-//! 'sending' (claim/finalize SQL in campaigns-send repo is ready
-//! to wire once the queue leg lands).
+//! send/sendTest live in send.rs (claim/finalize + dispatch).
 use super::dto::*;
 use super::repo;
 use crate::tenant_middleware::TenantContext;
@@ -16,12 +13,12 @@ use uuid::Uuid;
 pub struct CampaignsState {
     pub db: Arc<DbPool>,
 }
-fn tenant(ctx: &Option<Extension<TenantContext>>) -> Result<Uuid, ApiError> {
+pub(super) fn tenant(ctx: &Option<Extension<TenantContext>>) -> Result<Uuid, ApiError> {
     ctx.as_ref()
         .and_then(|Extension(c)| c.tenant_id.parse().ok())
         .ok_or_else(|| ApiError::bad("Tenant context required"))
 }
-fn ro() -> TxOptions {
+pub(super) fn ro() -> TxOptions {
     TxOptions {
         access_mode: AccessMode::ReadOnly,
         ..Default::default()
@@ -380,19 +377,4 @@ pub async fn remove(
     .await?;
     // Node service returns void.
     Ok(Json(Value::Null))
-}
-
-/// 501 leg: EmailQueueService.send enqueue per recipient (claim/
-/// finalize SQL exists in Node send repo; not run here so the
-/// campaign is never stranded in 'sending' without a queue).
-pub async fn send(Path(_id): Path<String>) -> HandlerResult {
-    Err(ApiError::not_implemented(
-        "campaigns send: email-queue enqueue leg",
-    ))
-}
-/// 501 leg: EmailQueueService.send test-email enqueue.
-pub async fn send_test(Path(_id): Path<String>) -> HandlerResult {
-    Err(ApiError::not_implemented(
-        "campaigns sendTest: email-queue enqueue leg",
-    ))
 }

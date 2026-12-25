@@ -183,6 +183,19 @@ impl tenant_backup::TenantBackupEnqueuer for TenantBackupEnqueuer {
     }
 }
 
+/// Provisioning queue-purge adapter: BullMQ removal lives in
+/// ecomate-worker (Node TenantDataService.removeTenantJobs).
+struct ProvisioningQueuePurger {
+    producer: JobProducer,
+}
+
+#[async_trait::async_trait]
+impl provisioning::QueuePurger for ProvisioningQueuePurger {
+    async fn remove_tenant_jobs(&self, tenant_id: &str) -> usize {
+        self.producer.remove_tenant_jobs(tenant_id).await
+    }
+}
+
 /// Readiness dependencies.
 #[derive(Clone)]
 struct HealthState {
@@ -647,6 +660,11 @@ async fn main() -> anyhow::Result<()> {
         }))
         .merge(provisioning::routes(provisioning::ProvisioningState {
             db: Arc::clone(&db),
+            cache: cache.clone(),
+            registry: registry.clone(),
+            queue_purger: Some(Arc::new(ProvisioningQueuePurger {
+                producer: producer.clone(),
+            })),
         }))
         .merge(rate_limit::routes())
         .merge(referrals::routes(referrals::ReferralsState {
@@ -654,6 +672,12 @@ async fn main() -> anyhow::Result<()> {
         }))
         .merge(refunds::routes(refunds::RefundsState {
             db: Arc::clone(&db),
+            cipher: cipher
+                .clone()
+                .map(|c| c as Arc<dyn ecomate_api::stores::CredentialCipher>),
+            provider: Some(Arc::new(
+                ecomate_integrations::outbound::provider::ProviderHttp::new(),
+            )),
         }))
         .merge(returns::routes(returns::ReturnsState {
             db: Arc::clone(&db),

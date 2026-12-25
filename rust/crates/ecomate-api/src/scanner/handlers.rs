@@ -1,6 +1,7 @@
 //! Thin scanner handlers (Node scanner.service.ts + purposes).
 use super::dto::*;
 use super::repo;
+use crate::guard::AuthUser;
 use crate::tenant_middleware::TenantContext;
 use axum::Json;
 use axum::extract::{Extension, State};
@@ -51,7 +52,11 @@ fn opt_purpose(body: &Value) -> Result<Option<String>, ApiError> {
 }
 
 /// Generic resolveScanIdentifier outcome (Node scanner-resolver).
-async fn generic_resolve(s: &ScannerState, t: Uuid, raw: &str) -> Result<Value, ApiError> {
+pub(super) async fn generic_resolve(
+    s: &ScannerState,
+    t: Uuid,
+    raw: &str,
+) -> Result<Value, ApiError> {
     let identifier = normalize_identifier(raw);
     let base = |status: &str, message: Option<String>| {
         let mut o = json!({"status": status, "identifier": identifier,
@@ -236,21 +241,21 @@ fn opt_uuid4_array(body: &Value, field: &str) -> Result<(), ApiError> {
     }
 }
 
-/// ScanExecuteDto validation, then honest 501: execute delegates
-/// to Dispatch/Rtn/Orders/Returns domain services (stock/money
-/// funnels) with no seam in this state.
+/// ScanExecuteDto validation, then purpose execute (execute.rs,
+/// Node ScannerService.execute + purpose handlers).
 pub async fn scan(
-    State(_s): State<ScannerState>,
+    State(s): State<ScannerState>,
     ctx: Option<Extension<TenantContext>>,
+    user: Option<Extension<AuthUser>>,
     Json(body): Json<Value>,
 ) -> HandlerResult {
-    let _t = tenant(&ctx)?;
+    let t = tenant(&ctx)?;
     let purpose = opt_purpose(&body)?.ok_or_else(|| {
         ApiError::bad(
             "purpose must be one of the following values: DISPATCH_HANDED_OVER, DISPATCH_RETURN, ORDER_STATUS, STICKER_PRINT, RETURN_RECEIVE",
         )
     })?;
-    let _identifier = req_string(&body, "identifier")?;
+    let identifier = req_string(&body, "identifier")?;
     for f in [
         "dispatchId",
         "orderId",
@@ -285,7 +290,44 @@ pub async fn scan(
             }
         }
     }
-    Err(ApiError::not_implemented(format!(
-        "not yet ported (wave13: scanner execute {purpose} — dispatch/rtn/orders/returns domain seam not in state)"
-    )))
+    let opt_id = |f: &str| body.get(f).and_then(Value::as_str).map(str::to_string);
+    let id_array = |f: &str| {
+        body.get(f)
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let params = super::execute::ScanParams {
+        purpose,
+        identifier,
+        dispatch_id: opt_id("dispatchId"),
+        dispatch_ids: id_array("dispatchIds"),
+        order_id: opt_id("orderId"),
+        order_ids: id_array("orderIds"),
+        target_status_id: opt_id("targetStatusId"),
+        return_id: opt_id("returnId"),
+        exchange_id: opt_id("exchangeId"),
+        items: body
+            .get("items")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default(),
+    };
+    let actor = super::execute::Actor {
+        user_id: user
+            .as_ref()
+            .map(|Extension(u)| u.user_id.clone())
+            .unwrap_or_default(),
+        email: user
+            .as_ref()
+            .map(|Extension(u)| u.email.clone())
+            .unwrap_or_default(),
+    };
+    let out = super::execute::execute(&s, t, &ctx, &user, &params, &actor).await?;
+    Ok(Json(out))
 }

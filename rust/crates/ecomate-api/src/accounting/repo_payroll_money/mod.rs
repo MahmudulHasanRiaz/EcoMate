@@ -17,14 +17,11 @@
 //! conditional status UPDATEs under the payslip row lock,
 //! payment void conditional on voidedAt IS NULL.
 //!
-//! NOT proven from evidence: PaymentJournalService
-//! tryPostPayrollPayment/tryReversePayrollPayment (only the
-//! post-commit call sites exist in the Node evidence; accounts,
-//! period resolution and idempotency key are absent). A payment
-//! that resolves a CoA account (the journal's cash/bank leg) or
-//! a void of a payment carrying journalEntryId therefore fails
-//! honest 501 named BEFORE any write commits — never a silent
-//! journal skip, never money moved without its journal leg.
+//! Journal legs (Node PaymentJournalService tryPost/
+//! tryReversePayrollPayment) run POST-COMMIT in the handler via
+//! repo_wave24 post_candidate/reverse_candidate: Dr salary-
+//! expense / Cr mapped asset, compensating reversal on void,
+//! outcome-logged, never breaking the money movement.
 
 use rust_decimal::Decimal;
 use serde_json::{Value, json};

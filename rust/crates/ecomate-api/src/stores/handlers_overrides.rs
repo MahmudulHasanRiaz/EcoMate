@@ -1,8 +1,8 @@
 //! Override keep/reset (Node product-sync applyOverride): keep =
 //! SQL rebase + audit; reset pushes EcoMate field values via
 //! integrations StoreProvider::upsert_product (wave 25), then
-//! rebases field state to the EcoMate hash + audit. CUSTOM bridge
-//! adapter absent = conditional 501 named. Secrets via cipher seam
+//! rebases field state to the EcoMate hash + audit. CUSTOM via
+//! the bridge adapter. Secrets via cipher seam
 //! only (load_store_secrets), never logged/returned.
 
 use axum::Json;
@@ -310,12 +310,7 @@ async fn reset_fields(
 ) -> Result<Value, ApiError> {
     let (store, product, external_id) = override_context(s, t, id, product_id).await?;
     let kind = store.get("kind").and_then(Value::as_str).unwrap_or("");
-    if kind == "CUSTOM" {
-        return Err(ApiError::not_implemented(
-            "custom bridge store adapter not yet ported",
-        ));
-    }
-    if kind != "SHOPIFY" && kind != "WOOCOMMERCE" {
+    if kind != "SHOPIFY" && kind != "WOOCOMMERCE" && kind != "CUSTOM" {
         return Err(ApiError::bad(format!("Unknown store kind: {kind}")));
     }
     let mut push = serde_json::Map::new();
@@ -338,9 +333,15 @@ async fn reset_fields(
             fields: Value::Object(push),
         };
         use ecomate_integrations::outbound::store::{ShopifyStore, StoreProvider, WooStore};
+        use ecomate_integrations::outbound::store_custom::CustomBridgeStore;
         let pushed = match kind {
             "SHOPIFY" => {
                 ShopifyStore::new()
+                    .upsert_product(&secrets, &settings, &req)
+                    .await
+            }
+            "CUSTOM" => {
+                CustomBridgeStore::new()
                     .upsert_product(&secrets, &settings, &req)
                     .await
             }
