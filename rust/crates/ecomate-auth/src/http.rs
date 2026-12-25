@@ -439,8 +439,12 @@ async fn phone_otp_verify(
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ResetRequest {
     email: String,
+    /// BA redirectTo: where the mailed link lands after token
+    /// validation (central page passes /auth/reset-password).
+    redirect_to: Option<String>,
 }
 
 async fn request_password_reset(
@@ -448,8 +452,9 @@ async fn request_password_reset(
     headers: HeaderMap,
     Json(body): Json<ResetRequest>,
 ) -> AuthResult<Response> {
+    callback_check(&state, body.redirect_to.as_deref(), "redirectTo").await?;
     rate_check(&state, &headers, "/request-password-reset")?;
-    otp::request_password_reset(&state, &body.email).await?;
+    otp::request_password_reset(&state, &body.email, body.redirect_to.as_deref()).await?;
     Ok(Json(json!({ "status": true, "message": "If this email exists in our system, check your email for the reset link" })).into_response())
 }
 
@@ -538,7 +543,7 @@ async fn reset_password_link(
     let callback = q
         .get("callbackURL")
         .cloned()
-        .unwrap_or_else(|| "/reset-password".to_string());
+        .unwrap_or_else(|| "/auth/reset-password".to_string());
     callback_check(&state, Some(&callback), "callbackURL").await?;
     let identifier = crate::formats::reset_password_identifier(&token);
     let row = repo::verification_by_identifier(&state.pool, &identifier).await?;
@@ -831,6 +836,14 @@ pub fn router(state: AuthState) -> Router {
             get(crate::http_oauth::social_app_return),
         )
         .route("/auth/two-factor", get(crate::http_oauth::two_factor_page))
+        .route(
+            "/auth/forgot-password",
+            get(crate::http_oauth::forgot_password_page),
+        )
+        .route(
+            "/auth/reset-password",
+            get(crate::http_oauth::reset_password_page),
+        )
         .nest("/api/better-auth", ba)
         .route("/internal/membership", get(internal_membership))
         .route("/internal/memberships", get(internal_memberships))

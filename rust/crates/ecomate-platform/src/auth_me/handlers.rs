@@ -33,6 +33,27 @@ fn seam(what: &str) -> ApiError {
     ))
 }
 
+/// `AUTH_SUPERADMIN_MFA_REQUIRED` (default true, same parse as
+/// auth): only an explicit `false` drops the SUPERADMIN MFA
+/// requirement, so the console frontend shows the Disable
+/// option instead of hiding it behind `mfaRequired`.
+fn mfa_required(role: &str, env: Option<&str>) -> bool {
+    role == "SUPERADMIN"
+        && !matches!(
+            env.map(|v| v.trim().to_lowercase()).as_deref(),
+            Some("false")
+        )
+}
+
+fn superadmin_mfa_required(role: &str) -> bool {
+    mfa_required(
+        role,
+        std::env::var("AUTH_SUPERADMIN_MFA_REQUIRED")
+            .ok()
+            .as_deref(),
+    )
+}
+
 fn auth_base() -> String {
     std::env::var("AUTH_INTERNAL_URL")
         .ok()
@@ -171,7 +192,10 @@ pub async fn me(
             // Console gate (live bundle): SUPERADMIN requires
             // mfaEnabled === true, else unauthenticated on reload.
             map.insert("mfaEnabled".into(), json!(op.two_factor_enabled));
-            map.insert("mfaRequired".into(), json!(op.role == "SUPERADMIN"));
+            map.insert(
+                "mfaRequired".into(),
+                json!(superadmin_mfa_required(&op.role)),
+            );
             // Shell renders initials/avatar from name/email:
             // never null (session values are the fallback).
             for (key, fallback) in [("name", &op.name), ("email", &op.email)] {
@@ -201,7 +225,7 @@ pub async fn me(
         "role": op.role, "platformRole": op.role, "status": "ACTIVE", "avatarKey": null,
         "twoFactorEnabled": op.two_factor_enabled,
         "mfaEnabled": op.two_factor_enabled,
-        "mfaRequired": op.role == "SUPERADMIN",
+        "mfaRequired": superadmin_mfa_required(&op.role),
         "lastLoginAt": null, "createdAt": null, "updatedAt": null,
     })))
 }
@@ -246,7 +270,10 @@ pub async fn update_me(
             if let Some(map) = row.as_object_mut() {
                 map.insert("twoFactorEnabled".into(), json!(op.two_factor_enabled));
                 map.insert("mfaEnabled".into(), json!(op.two_factor_enabled));
-                map.insert("mfaRequired".into(), json!(op.role == "SUPERADMIN"));
+                map.insert(
+                    "mfaRequired".into(),
+                    json!(superadmin_mfa_required(&op.role)),
+                );
                 map.insert("platformRole".into(), json!(op.role));
                 for (key, fallback) in [("name", &op.name), ("email", &op.email)] {
                     if !matches!(map.get(key), Some(Value::String(v)) if !v.is_empty()) {
@@ -294,4 +321,24 @@ pub async fn change_password(
     let (status, body, cookies) =
         central_post("/api/better-auth/change-password", &headers, payload).await?;
     central_response("change-password", status, body, cookies)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mfa_required;
+
+    #[test]
+    fn mfa_required_superadmin_by_default() {
+        assert!(mfa_required("SUPERADMIN", None));
+        assert!(mfa_required("SUPERADMIN", Some("true")));
+        assert!(mfa_required("SUPERADMIN", Some("yes")));
+        assert!(!mfa_required("BILLING", None));
+        assert!(!mfa_required("", None));
+    }
+
+    #[test]
+    fn mfa_not_required_when_env_false() {
+        assert!(!mfa_required("SUPERADMIN", Some("false")));
+        assert!(!mfa_required("SUPERADMIN", Some(" False ")));
+    }
 }

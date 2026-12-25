@@ -293,6 +293,32 @@ pub async fn social_app_return() -> Response {
     })
 }
 
+/// GET /auth/forgot-password — central forgot-password page
+/// (email form -> POST /api/better-auth/request-password-reset).
+pub async fn forgot_password_page() -> Response {
+    html_page(crate::pages::render_forgot_password_page())
+}
+
+/// reset-password page query (mailed link lands here via
+/// callbackURL=/auth/reset-password with ?token= or
+/// ?error=INVALID_TOKEN).
+#[derive(Deserialize)]
+pub struct ResetPasswordQuery {
+    token: Option<String>,
+    error: Option<String>,
+}
+
+/// GET /auth/reset-password?token= — central reset page
+/// (new password -> POST /api/better-auth/reset-password).
+pub async fn reset_password_page(Query(q): Query<ResetPasswordQuery>) -> Response {
+    let token = if q.error.is_some() {
+        None
+    } else {
+        q.token.as_deref()
+    };
+    html_page(crate::pages::render_reset_password_page(token))
+}
+
 /// GET /auth/two-factor?rt= — central 2FA page (functional port;
 /// verifies via /two-factor/verify-totp then resumes landing).
 pub async fn two_factor_page(

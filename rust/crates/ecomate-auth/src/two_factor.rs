@@ -105,9 +105,21 @@ pub async fn enable(
     }))
 }
 
+/// SUPERADMIN disable guard: forbidden only while
+/// `AUTH_SUPERADMIN_MFA_REQUIRED` holds (default true). When the
+/// env is explicitly `false` a SUPERADMIN may disable like any
+/// user — the password check in `disable` still applies.
+pub(crate) fn superadmin_disable_forbidden(
+    platform_role: Option<&str>,
+    superadmin_mfa_required: bool,
+) -> bool {
+    superadmin_mfa_required && platform_role == Some("SUPERADMIN")
+}
+
 /// POST /two-factor/disable (sensitive session + password).
 /// SUPERADMIN guard: EcoMate databaseHooks.user.update.before throws
-/// SUPERADMIN_MFA_DISABLE_FORBIDDEN — replicated here.
+/// SUPERADMIN_MFA_DISABLE_FORBIDDEN — replicated here, gated by
+/// `AUTH_SUPERADMIN_MFA_REQUIRED` (default true).
 pub async fn disable(
     state: &AuthState,
     user: &UserRow,
@@ -115,7 +127,10 @@ pub async fn disable(
     cookie_header: &str,
 ) -> AuthResult<SignInOutcome> {
     validate_user_password(state, &user.id, password).await?;
-    if user.platform_role.as_deref() == Some("SUPERADMIN") {
+    if superadmin_disable_forbidden(
+        user.platform_role.as_deref(),
+        state.config.superadmin_mfa_required,
+    ) {
         return Err(AuthError::forbidden(
             "SUPERADMIN_MFA_DISABLE_FORBIDDEN",
             "Super admins cannot disable two-factor authentication. Ask another super admin to reset it from the console.",
@@ -539,4 +554,21 @@ pub async fn verify_backup_code(
         });
     }
     valid(state, &ctx, trust_device, ip, user_agent).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::superadmin_disable_forbidden;
+
+    #[test]
+    fn superadmin_disable_forbidden_by_default() {
+        assert!(superadmin_disable_forbidden(Some("SUPERADMIN"), true));
+        assert!(!superadmin_disable_forbidden(Some("BILLING"), true));
+        assert!(!superadmin_disable_forbidden(None, true));
+    }
+
+    #[test]
+    fn superadmin_disable_allowed_when_mfa_not_required() {
+        assert!(!superadmin_disable_forbidden(Some("SUPERADMIN"), false));
+    }
 }

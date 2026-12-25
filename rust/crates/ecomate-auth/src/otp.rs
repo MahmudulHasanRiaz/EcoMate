@@ -319,9 +319,39 @@ pub async fn verify_phone_otp(
     create_session(state, &user, Some(ip), user_agent, true).await
 }
 
+/// Mailed reset-link URL: BA shape, callbackURL = the central
+/// reset page unless the caller gave a validated redirectTo.
+pub(crate) fn reset_password_mail_url(
+    public_url: &str,
+    token: &str,
+    redirect_to: Option<&str>,
+) -> String {
+    let callback = redirect_to
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or("/auth/reset-password");
+    // Simple paths stay literal (callbackURL=/auth/reset-password,
+    // previous mail shape); anything with query/fragment chars is
+    // percent-encoded so it survives as one query value.
+    let encoded;
+    let callback = if callback
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "/-._~".contains(c))
+    {
+        callback
+    } else {
+        encoded = crate::oauth_provider::form_encode(callback);
+        &encoded
+    };
+    format!("{public_url}/api/better-auth/reset-password/{token}?callbackURL={callback}")
+}
+
 /// POST /request-password-reset — always success shape (no enumeration
 /// on this path); token row + mail only when user exists.
-pub async fn request_password_reset(state: &AuthState, email: &str) -> AuthResult<()> {
+pub async fn request_password_reset(
+    state: &AuthState,
+    email: &str,
+    redirect_to: Option<&str>,
+) -> AuthResult<()> {
     let key = email.trim().to_lowercase();
     if let Some(user) = repo::user_by_email(&state.pool, &key).await? {
         let token = generate_id(24);
@@ -334,10 +364,7 @@ pub async fn request_password_reset(state: &AuthState, email: &str) -> AuthResul
             now,
         )
         .await?;
-        let url = format!(
-            "{}/api/better-auth/reset-password/{token}?callbackURL=/reset-password",
-            state.config.public_url
-        );
+        let url = reset_password_mail_url(&state.config.public_url, &token, redirect_to);
         let _ = state
             .mailer
             .send_auth_mail(&key, "reset", None, Some(&url))
@@ -404,6 +431,26 @@ pub async fn email_otp_reset_password(
 #[cfg(test)]
 mod dedupe_tests {
     use super::*;
+    #[test]
+    fn reset_mail_url_defaults_to_central_reset_page() {
+        assert_eq!(
+            reset_password_mail_url("https://auth.example", "tok", None),
+            "https://auth.example/api/better-auth/reset-password/tok?callbackURL=/auth/reset-password"
+        );
+        assert_eq!(
+            reset_password_mail_url("https://auth.example", "tok", Some("/auth/reset-password")),
+            "https://auth.example/api/better-auth/reset-password/tok?callbackURL=/auth/reset-password"
+        );
+        assert_eq!(
+            reset_password_mail_url(
+                "https://auth.example",
+                "tok",
+                Some("https://saas.example/reset?x=1")
+            ),
+            "https://auth.example/api/better-auth/reset-password/tok?callbackURL=https%3A%2F%2Fsaas.example%2Freset%3Fx%3D1"
+        );
+    }
+
     #[test]
     fn resend_window_reuses_code() {
         let t0 = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_700_000_000);

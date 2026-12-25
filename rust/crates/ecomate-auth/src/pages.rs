@@ -67,10 +67,12 @@ const PAGE_CSS: &str = r##"
   .link { display: inline-block; margin-top: 16px; font-size: 13px;
     color: #0078b5; background: none; border: 0; cursor: pointer; padding: 0; }
   .error { color: #dc2626; font-size: 13px; margin: 0 0 12px; min-height: 18px; }
+  .field { letter-spacing: normal; text-align: left; }
+  .success { color: #15803d; font-size: 14px; margin: 0 0 12px; }
   .foot { margin-top: 24px; font-size: 12px; color: #94a3b8; }
 "##;
 
-const PAGE_STRINGS_JSON: &str = r##"{"en": {"redirecting": "Redirecting to {provider}", "hint": "Connecting securely — choose your account on the next screen and you will come right back.", "tryAgain": "Try again", "cancel": "Cancel — back to sign in", "secured": "Secured by EcoMate", "twoFactorTitle": "Two-factor authentication — EcoMate", "enterCode": "Enter the 6-digit code from your authenticator app.", "verifyContinue": "Verify and continue", "useBackup": "Use a backup code instead", "useAuthenticator": "Use authenticator code instead", "backupPlaceholder": "Backup code", "verifyBackup": "Verify backup code", "sessionExpired": "Your sign-in session expired. Please sign in again.", "twoFactorRequired": "Two-factor authentication is required. Sign in with email and password.", "invalidCode": "Invalid code. Please check and try again.", "locked": "Too many attempts. Please wait a while and try again.", "signInFailed": "Sign-in failed. Please try again in a moment.", "signInUnavailable": "Sign-in is temporarily unavailable. Please try again in a moment.", "couldNotStart": "Could not start sign-in. Please try again.", "verifyFailed": "Verification failed. Please try again in a moment.", "verifyUnavailable": "Verification is temporarily unavailable. Please try again in a moment.", "timeout": "This is taking too long. Check your connection and try again.", "offline": "You appear to be offline. Check your connection and try again."}, "bn": {"redirecting": "{provider}-এ রিডাইরেক্ট হচ্ছে", "hint": "নিরাপদে কানেক্ট হচ্ছে — পরের স্ক্রিনে আপনার অ্যাকাউন্টটা সিলেক্ট করুন, তারপর এখানেই ফিরে আসবেন।", "tryAgain": "আবার চেষ্টা করুন", "cancel": "বাতিল — সাইন ইনে ফিরুন", "secured": "EcoMate দিয়ে সুরক্ষিত", "twoFactorTitle": "টু-ফ্যাক্টর অথেনটিকেশন — EcoMate", "enterCode": "অথেনটিকেটর অ্যাপের ৬ ডিজিটের কোডটা দিন।", "verifyContinue": "ভেরিফাই করে এগিয়ে যান", "useBackup": "ব্যাকআপ কোড ব্যবহার করুন", "useAuthenticator": "অথেনটিকেটর কোড ব্যবহার করুন", "backupPlaceholder": "ব্যাকআপ কোড", "verifyBackup": "ব্যাকআপ কোড ভেরিফাই করুন", "sessionExpired": "আপনার সাইন ইন সেশনের মেয়াদ শেষ। আবার সাইন ইন করুন।", "twoFactorRequired": "টু-ফ্যাক্টর অথেনটিকেশন লাগবে। ইমেইল আর পাসওয়ার্ড দিয়ে সাইন ইন করুন।", "invalidCode": "কোডটা ঠিক না। দেখে আবার চেষ্টা করুন।", "locked": "অনেকবার চেষ্টা হয়েছে। একটু অপেক্ষা করে আবার চেষ্টা করুন।", "signInFailed": "সাইন ইন হয়নি। একটু পরে আবার চেষ্টা করুন।", "signInUnavailable": "সাইন ইন এখন পাওয়া যাচ্ছে না। একটু পরে আবার চেষ্টা করুন।", "couldNotStart": "সাইন ইন শুরু করা যায়নি। আবার চেষ্টা করুন।", "verifyFailed": "ভেরিফাই হয়নি। একটু পরে আবার চেষ্টা করুন।", "verifyUnavailable": "ভেরিফাই এখন পাওয়া যাচ্ছে না। একটু পরে আবার চেষ্টা করুন।", "timeout": "অনেক সময় লাগছে। কানেকশন দেখে আবার চেষ্টা করুন।", "offline": "মনে হচ্ছে আপনি অফলাইন। কানেকশন দেখে আবার চেষ্টা করুন।"}}"##;
+const PAGE_STRINGS_JSON: &str = r##"{"en": {"redirecting": "Redirecting to {provider}", "hint": "Connecting securely — choose your account on the next screen and you will come right back.", "tryAgain": "Try again", "cancel": "Cancel — back to sign in", "secured": "Secured by EcoMate", "twoFactorTitle": "Two-factor authentication — EcoMate", "enterCode": "Enter the 6-digit code from your authenticator app.", "verifyContinue": "Verify and continue", "useBackup": "Use a backup code instead", "useAuthenticator": "Use authenticator code instead", "backupPlaceholder": "Backup code", "verifyBackup": "Verify backup code", "sessionExpired": "Your sign-in session expired. Please sign in again.", "twoFactorRequired": "Two-factor authentication is required. Sign in with email and password.", "invalidCode": "Invalid code. Please check and try again.", "locked": "Too many attempts. Please wait a while and try again.", "signInFailed": "Sign-in failed. Please try again in a moment.", "signInUnavailable": "Sign-in is temporarily unavailable. Please try again in a moment.", "couldNotStart": "Could not start sign-in. Please try again.", "verifyFailed": "Verification failed. Please try again in a moment.", "verifyUnavailable": "Verification is temporarily unavailable. Please try again in a moment.", "timeout": "This is taking too long. Check your connection and try again.", "offline": "You appear to be offline. Check your connection and try again.", "forgotTitle": "Forgot password — EcoMate", "forgotHint": "Enter your email and we will send you a password reset link.", "emailPlaceholder": "Email address", "sendResetLink": "Send reset link", "resetLinkSent": "If this email exists in our system, check your email for the reset link.", "forgotFailed": "Could not send the reset link. Please try again in a moment.", "resetTitle": "Reset password — EcoMate", "resetHint": "Enter a new password for your account.", "newPasswordPlaceholder": "New password", "resetPassword": "Reset password", "passwordResetDone": "Password reset. You can now sign in with your new password.", "resetFailed": "Password reset failed. Please try again in a moment.", "invalidResetToken": "This reset link is invalid or expired. Request a new one.", "passwordTooShort": "Password must be at least 8 characters.", "requestNewLink": "Request a new reset link"}, "bn": {"redirecting": "{provider}-এ রিডাইরেক্ট হচ্ছে", "hint": "নিরাপদে কানেক্ট হচ্ছে — পরের স্ক্রিনে আপনার অ্যাকাউন্টটা সিলেক্ট করুন, তারপর এখানেই ফিরে আসবেন।", "tryAgain": "আবার চেষ্টা করুন", "cancel": "বাতিল — সাইন ইনে ফিরুন", "secured": "EcoMate দিয়ে সুরক্ষিত", "twoFactorTitle": "টু-ফ্যাক্টর অথেনটিকেশন — EcoMate", "enterCode": "অথেনটিকেটর অ্যাপের ৬ ডিজিটের কোডটা দিন।", "verifyContinue": "ভেরিফাই করে এগিয়ে যান", "useBackup": "ব্যাকআপ কোড ব্যবহার করুন", "useAuthenticator": "অথেনটিকেটর কোড ব্যবহার করুন", "backupPlaceholder": "ব্যাকআপ কোড", "verifyBackup": "ব্যাকআপ কোড ভেরিফাই করুন", "sessionExpired": "আপনার সাইন ইন সেশনের মেয়াদ শেষ। আবার সাইন ইন করুন।", "twoFactorRequired": "টু-ফ্যাক্টর অথেনটিকেশন লাগবে। ইমেইল আর পাসওয়ার্ড দিয়ে সাইন ইন করুন।", "invalidCode": "কোডটা ঠিক না। দেখে আবার চেষ্টা করুন।", "locked": "অনেকবার চেষ্টা হয়েছে। একটু অপেক্ষা করে আবার চেষ্টা করুন।", "signInFailed": "সাইন ইন হয়নি। একটু পরে আবার চেষ্টা করুন।", "signInUnavailable": "সাইন ইন এখন পাওয়া যাচ্ছে না। একটু পরে আবার চেষ্টা করুন।", "couldNotStart": "সাইন ইন শুরু করা যায়নি। আবার চেষ্টা করুন।", "verifyFailed": "ভেরিফাই হয়নি। একটু পরে আবার চেষ্টা করুন।", "verifyUnavailable": "ভেরিফাই এখন পাওয়া যাচ্ছে না। একটু পরে আবার চেষ্টা করুন।", "timeout": "অনেক সময় লাগছে। কানেকশন দেখে আবার চেষ্টা করুন।", "offline": "মনে হচ্ছে আপনি অফলাইন। কানেকশন দেখে আবার চেষ্টা করুন।", "forgotTitle": "পাসওয়ার্ড ভুলে গেছেন — EcoMate", "forgotHint": "আপনার ইমেইলটা দিন, পাসওয়ার্ড রিসেটের লিংক পাঠিয়ে দিচ্ছি।", "emailPlaceholder": "ইমেইল অ্যাড্রেস", "sendResetLink": "রিসেট লিংক পাঠান", "resetLinkSent": "এই ইমেইলটা আমাদের সিস্টেমে থাকলে রিসেট লিংকের জন্য ইমেইল চেক করুন।", "forgotFailed": "রিসেট লিংক পাঠানো যায়নি। একটু পরে আবার চেষ্টা করুন।", "resetTitle": "পাসওয়ার্ড রিসেট — EcoMate", "resetHint": "আপনার অ্যাকাউন্টের জন্য নতুন পাসওয়ার্ড দিন।", "newPasswordPlaceholder": "নতুন পাসওয়ার্ড", "resetPassword": "পাসওয়ার্ড রিসেট করুন", "passwordResetDone": "পাসওয়ার্ড রিসেট হয়েছে। এখন নতুন পাসওয়ার্ড দিয়ে সাইন ইন করতে পারবেন।", "resetFailed": "পাসওয়ার্ড রিসেট হয়নি। একটু পরে আবার চেষ্টা করুন।", "invalidResetToken": "এই রিসেট লিংকটা ঠিক না অথবা মেয়াদ শেষ। নতুন একটা চেয়ে নিন।", "passwordTooShort": "পাসওয়ার্ড কমপক্ষে ৮ ক্যারেক্টারের হতে হবে।", "requestNewLink": "নতুন রিসেট লিংক চান"}}"##;
 
 const START_SCRIPT: &str = r##"(function () {
   var body = {
@@ -370,6 +372,184 @@ pub fn render_two_factor_page(return_to: &str) -> String {
     )
 }
 
+/// Shared BN/EN auto-detect (saved choice, else browser language;
+/// Boss: no visible switcher on auth pages) + fetch helpers, same
+/// behaviour as the inlined copies in START/TWO_FACTOR scripts.
+const PAGE_COMMON_JS: &str = r##"
+  var STRINGS = __STRINGS__;
+  var lang = 'en';
+  try {
+    var saved = window.localStorage && window.localStorage.getItem('ecomate-auth-language');
+    if (saved === 'bn' || saved === 'en') lang = saved;
+    else if (window.navigator && /^bn/i.test(window.navigator.language || '')) lang = 'bn';
+  } catch (e) { /* private mode */ }
+  function t(key) { return (STRINGS[lang] && STRINGS[lang][key]) || STRINGS.en[key] || key; }
+  function applyLang() {
+    if (document.documentElement) document.documentElement.lang = lang;
+    if (document.querySelectorAll) {
+      var nodes = document.querySelectorAll('[data-i18n]');
+      for (var i = 0; i < nodes.length; i++) {
+        nodes[i].textContent = t(nodes[i].getAttribute('data-i18n'));
+      }
+      var ph = document.querySelectorAll('[data-i18n-placeholder]');
+      for (var j = 0; j < ph.length; j++) {
+        ph[j].setAttribute('placeholder', t(ph[j].getAttribute('data-i18n-placeholder')));
+      }
+    }
+    if (document.title !== undefined && document.getElementById('page-title')) {
+      document.title = t(document.getElementById('page-title').getAttribute('data-i18n'));
+    }
+  }
+  applyLang();
+  function parseResponse(res) {
+    return res.text().then(function (text) {
+      var data = null;
+      if (text) {
+        try { data = JSON.parse(text); } catch (e) { data = null; }
+      }
+      return { res: res, data: data && typeof data === 'object' ? data : null };
+    });
+  }
+  function fetchWithTimeout(url, init) {
+    if (typeof AbortController === 'undefined') return fetch(url, init);
+    var controller = new AbortController();
+    var timer = setTimeout(function () { controller.abort(); }, 15000);
+    init = init || {};
+    init.signal = controller.signal;
+    return fetch(url, init).then(
+      function (res) { clearTimeout(timer); return res; },
+      function (err) { clearTimeout(timer); throw err; }
+    );
+  }
+  function networkErrorMessage(err, fallback) {
+    if (err && err.name === 'AbortError') return t('timeout');
+    if (err && err.name === 'TypeError') return t('offline');
+    return (err && err.message) || fallback;
+  }
+"##;
+
+const FORGOT_PASSWORD_SCRIPT: &str = r##"(function () {
+  var errorEl = document.getElementById('error');
+  var successEl = document.getElementById('success');
+  var submitBtn = document.getElementById('submit');
+  __COMMON__
+  document.getElementById('forgot-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    errorEl.textContent = '';
+    submitBtn.disabled = true;
+    fetchWithTimeout('/api/better-auth/request-password-reset', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        email: document.getElementById('email').value.trim(),
+        redirectTo: '/auth/reset-password'
+      })
+    })
+      .then(parseResponse)
+      .then(function (out) {
+        if (out.res.ok) {
+          document.getElementById('forgot-form').style.display = 'none';
+          successEl.textContent = t('resetLinkSent');
+          successEl.style.display = '';
+          return;
+        }
+        if (out.data && out.data.code === 'TOO_MANY_REQUESTS') throw new Error(t('locked'));
+        throw new Error(t('forgotFailed'));
+      })
+      .catch(function (err) {
+        errorEl.textContent = networkErrorMessage(err, t('forgotFailed'));
+        submitBtn.disabled = false;
+      });
+  });
+})();"##;
+
+const RESET_PASSWORD_SCRIPT: &str = r##"(function () {
+  var token = __TOKEN__;
+  var errorEl = document.getElementById('error');
+  var successEl = document.getElementById('success');
+  var submitBtn = document.getElementById('submit');
+  __COMMON__
+  document.getElementById('reset-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var password = document.getElementById('new-password').value;
+    if (password.length < 8) {
+      errorEl.textContent = t('passwordTooShort');
+      return;
+    }
+    errorEl.textContent = '';
+    submitBtn.disabled = true;
+    fetchWithTimeout('/api/better-auth/reset-password', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ newPassword: password, token: token })
+    })
+      .then(parseResponse)
+      .then(function (out) {
+        if (out.res.ok) {
+          document.getElementById('reset-form').style.display = 'none';
+          successEl.textContent = t('passwordResetDone');
+          successEl.style.display = '';
+          return;
+        }
+        if (out.data && out.data.code === 'INVALID_TOKEN') throw new Error(t('invalidResetToken'));
+        if (out.data && out.data.code === 'PASSWORD_TOO_SHORT') throw new Error(t('passwordTooShort'));
+        if (out.data && out.data.code === 'TOO_MANY_REQUESTS') throw new Error(t('locked'));
+        throw new Error(t('resetFailed'));
+      })
+      .catch(function (err) {
+        errorEl.textContent = networkErrorMessage(err, t('resetFailed'));
+        submitBtn.disabled = false;
+      });
+  });
+})();"##;
+
+/// GET /auth/forgot-password — central page: email form posting
+/// to /api/better-auth/request-password-reset with
+/// redirectTo=/auth/reset-password (mail link callbackURL).
+pub fn render_forgot_password_page() -> String {
+    let script = fill(
+        FORGOT_PASSWORD_SCRIPT,
+        &[
+            ("__COMMON__", PAGE_COMMON_JS.to_string()),
+            ("__STRINGS__", PAGE_STRINGS_JSON.replace('<', "\\u003c")),
+        ],
+    );
+    format!(
+        "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title id=\"page-title\" data-i18n=\"forgotTitle\">Forgot password — EcoMate</title>\n<style>{PAGE_CSS}</style></head>\n<body><main class=\"card\">\n\n<p class=\"logo\">EcoMate</p>\n<p class=\"muted\" data-i18n=\"forgotHint\">Enter your email and we will send you a password reset link.</p>\n<p class=\"error\" id=\"error\" role=\"alert\"></p>\n<p class=\"success\" id=\"success\" role=\"status\" style=\"display:none\"></p>\n<form id=\"forgot-form\">\n<input class=\"field\" id=\"email\" name=\"email\" type=\"email\" autocomplete=\"email\" placeholder=\"Email address\" data-i18n-placeholder=\"emailPlaceholder\" required autofocus>\n<button id=\"submit\" type=\"submit\" data-i18n=\"sendResetLink\">Send reset link</button>\n</form>\n<p class=\"foot\" data-i18n=\"secured\">Secured by EcoMate</p>\n</main>\n<script>{script}</script></body></html>"
+    )
+}
+
+/// GET /auth/reset-password?token= — central page: new-password
+/// form posting to /api/better-auth/reset-password. No token
+/// (or `?error=INVALID_TOKEN` from the mailed-link redirect)
+/// renders the invalid-link state with a path to request a new
+/// link, never a dead form.
+pub fn render_reset_password_page(token: Option<&str>) -> String {
+    let token = token.filter(|v| !v.trim().is_empty());
+    let script = fill(
+        RESET_PASSWORD_SCRIPT,
+        &[
+            ("__COMMON__", PAGE_COMMON_JS.to_string()),
+            ("__STRINGS__", PAGE_STRINGS_JSON.replace('<', "\\u003c")),
+            ("__TOKEN__", js_string(token.unwrap_or_default())),
+        ],
+    );
+    // data-i18n only in the invalid state: applyLang would
+    // otherwise always fill the error line, token or not.
+    let (error_text, error_i18n, form_style) = if token.is_some() {
+        ("", "", "")
+    } else {
+        (
+            "This reset link is invalid or expired. Request a new one.",
+            " data-i18n=\"invalidResetToken\"",
+            " style=\"display:none\"",
+        )
+    };
+    format!(
+        "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title id=\"page-title\" data-i18n=\"resetTitle\">Reset password — EcoMate</title>\n<style>{PAGE_CSS}</style></head>\n<body><main class=\"card\">\n\n<p class=\"logo\">EcoMate</p>\n<p class=\"muted\" data-i18n=\"resetHint\">Enter a new password for your account.</p>\n<p class=\"error\" id=\"error\" role=\"alert\"{error_i18n}>{error_text}</p>\n<p class=\"success\" id=\"success\" role=\"status\" style=\"display:none\"></p>\n<form id=\"reset-form\"{form_style}>\n<input class=\"field\" id=\"new-password\" name=\"newPassword\" type=\"password\" autocomplete=\"new-password\" minlength=\"8\" placeholder=\"New password\" data-i18n-placeholder=\"newPasswordPlaceholder\" required autofocus>\n<button id=\"submit\" type=\"submit\" data-i18n=\"resetPassword\">Reset password</button>\n</form>\n<p><a class=\"link\" href=\"/auth/forgot-password\" data-i18n=\"requestNewLink\">Request a new reset link</a></p>\n<p class=\"foot\" data-i18n=\"secured\">Secured by EcoMate</p>\n</main>\n<script>{script}</script></body></html>"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -398,5 +578,41 @@ mod tests {
         assert!(html.contains("backup-form"));
         assert!(html.contains("Verify and continue"));
         assert!(!html.contains("__RETURN_TO__"));
+    }
+
+    #[test]
+    fn forgot_password_page_bilingual_no_switcher_no_placeholders() {
+        let html = render_forgot_password_page();
+        assert!(html.contains("class=\"card\""));
+        assert!(html.contains("id=\"forgot-form\""));
+        assert!(html.contains("/api/better-auth/request-password-reset"));
+        assert!(html.contains("redirectTo: '/auth/reset-password'"));
+        assert!(html.contains("Send reset link"));
+        assert!(html.contains("রিসেট লিংক পাঠান"));
+        assert!(!html.contains("lang-switch"));
+        assert!(!html.contains("__STRINGS__"));
+        assert!(!html.contains("__COMMON__"));
+    }
+
+    #[test]
+    fn reset_password_page_with_token_posts_new_password() {
+        let html = render_reset_password_page(Some("tok123"));
+        assert!(html.contains("id=\"reset-form\""));
+        assert!(html.contains("/api/better-auth/reset-password"));
+        assert!(html.contains("newPassword: password, token: token"));
+        assert!(html.contains("var token = \"tok123\";"));
+        assert!(html.contains("Reset password"));
+        assert!(html.contains("পাসওয়ার্ড রিসেট করুন"));
+        assert!(!html.contains("__TOKEN__"));
+        assert!(!html.contains("lang-switch"));
+    }
+
+    #[test]
+    fn reset_password_page_without_token_shows_invalid_state() {
+        let html = render_reset_password_page(None);
+        assert!(html.contains("This reset link is invalid or expired."));
+        assert!(html.contains("href=\"/auth/forgot-password\""));
+        // form hidden, not a dead end
+        assert!(html.contains("id=\"reset-form\" style=\"display:none\""));
     }
 }

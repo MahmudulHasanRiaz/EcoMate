@@ -79,6 +79,22 @@ pub struct AuthConfig {
     /// request flow behind the flag is implemented for parity if
     /// Boss ever enables it. No env in Node — none invented here.
     pub change_email_enabled: bool,
+    /// `AUTH_SUPERADMIN_MFA_REQUIRED` (default true). Only an
+    /// explicit `false` lets a SUPERADMIN disable two-factor
+    /// (password still required); unset/anything else keeps the
+    /// SUPERADMIN_MFA_DISABLE_FORBIDDEN guard. Staging sets
+    /// `false` on auth + saas so the console shows Disable.
+    pub superadmin_mfa_required: bool,
+}
+
+/// Parse `AUTH_SUPERADMIN_MFA_REQUIRED`: default true, only an
+/// explicit `false` (trimmed, case-insensitive) disables it —
+/// a typo can never silently drop the SUPERADMIN MFA guard.
+pub fn parse_superadmin_mfa_required(raw: Option<&str>) -> bool {
+    !matches!(
+        raw.map(|v| v.trim().to_lowercase()).as_deref(),
+        Some("false")
+    )
 }
 
 /// One social provider's credentials (never logged; Debug redacted).
@@ -331,6 +347,10 @@ impl AuthConfig {
             social_totp_strict: get(env, "AUTH_SOCIAL_TOTP_STRICT") == Some("true"),
             trusted_proxies: split_list(env, "AUTH_TRUSTED_PROXIES", &[]),
             change_email_enabled: false,
+            superadmin_mfa_required: parse_superadmin_mfa_required(get(
+                env,
+                "AUTH_SUPERADMIN_MFA_REQUIRED",
+            )),
         })
     }
 
@@ -368,3 +388,44 @@ pub const TWO_FACTOR_CHALLENGE_TTL_SECS: i64 = 600;
 pub const TRUST_DEVICE_MAX_AGE_SECS: i64 = 2_592_000;
 /// TOTP issuer / BA appName.
 pub const APP_NAME: &str = "EcoMate";
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn env_with(extra: Option<(&str, &str)>) -> HashMap<String, String> {
+        let mut env = HashMap::from([
+            ("BETTER_AUTH_SECRET".to_string(), "s".to_string()),
+            ("INTERNAL_SERVICE_SECRET".to_string(), "i".to_string()),
+        ]);
+        if let Some((k, v)) = extra {
+            env.insert(k.to_string(), v.to_string());
+        }
+        env
+    }
+
+    #[test]
+    fn superadmin_mfa_required_defaults_true() {
+        assert!(parse_superadmin_mfa_required(None));
+        assert!(parse_superadmin_mfa_required(Some("true")));
+        assert!(parse_superadmin_mfa_required(Some("")));
+        assert!(parse_superadmin_mfa_required(Some("no")));
+        assert!(
+            AuthConfig::from_env_map(&env_with(None))
+                .unwrap()
+                .superadmin_mfa_required
+        );
+    }
+
+    #[test]
+    fn superadmin_mfa_required_explicit_false_only() {
+        assert!(!parse_superadmin_mfa_required(Some("false")));
+        assert!(!parse_superadmin_mfa_required(Some(" False ")));
+        assert!(
+            !AuthConfig::from_env_map(&env_with(Some(("AUTH_SUPERADMIN_MFA_REQUIRED", "false"))))
+                .unwrap()
+                .superadmin_mfa_required
+        );
+    }
+}
