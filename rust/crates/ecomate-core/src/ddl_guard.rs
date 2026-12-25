@@ -409,7 +409,10 @@ mod tests {
                     if name.is_empty()
                         || matches!(
                             name.as_str(),
-                            "SET" | "SELECT" | "LATERAL" | "OF" | "k" | "customer"
+                            // "OR" = trigger event list
+                            // (AFTER INSERT OR UPDATE OR DELETE),
+                            // not an UPDATE target.
+                            "SET" | "SELECT" | "LATERAL" | "OF" | "OR" | "k" | "customer"
                         )
                         || name.starts_with("pg_")
                         || name == "information_schema"
