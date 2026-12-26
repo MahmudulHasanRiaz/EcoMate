@@ -1,4 +1,5 @@
 import { apiClient } from '@/lib/api-client'
+import { formatDate, formatMoney } from '@/lib/format'
 
 export interface PlatformResponse {
   id: string
@@ -730,10 +731,13 @@ export const marketingApi = {
 
 export function money(n: number | string | null | undefined, currency = 'BDT') {
   const v = typeof n === 'string' ? parseFloat(n) : (n ?? 0)
-  return new Intl.NumberFormat('en-US', { style: 'currency', currency, minimumFractionDigits: 2 }).format(v)
+  // BDT goes through the shared formatter (৳ prefix, lakh grouping);
+  // ad-platform currencies keep their own symbol.
+  if (currency === 'BDT') return formatMoney(v, 2)
+  return new Intl.NumberFormat('en-BD', { style: 'currency', currency, minimumFractionDigits: 2 }).format(v)
 }
 
 export function fmtDate(d?: string | null) {
   if (!d) return '—'
-  return new Date(d).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'Asia/Dhaka' })
+  return formatDate(d)
 }

@@ -5,6 +5,7 @@ import {
   CalendarClock,
   CheckCircle2,
   ShieldAlert,
+  ChevronDown,
   Sparkles,
 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
@@ -361,13 +362,15 @@ export function OverviewTab({ onSelectPlans }: OverviewTabProps) {
       </Card>
 
       <Card>
-        <CardHeader>
-          <CardTitle className='text-lg'>Unlocked features</CardTitle>
-          <CardDescription>
-            {hasWildcard
-              ? 'This plan includes every feature.'
-              : `${features.length} feature${features.length === 1 ? '' : 's'} included in your plan.`}
-          </CardDescription>
+        <CardHeader className='pb-2'>
+          <CardTitle className='flex items-baseline gap-2 text-lg'>
+            Unlocked features
+            {!hasWildcard && features.length > 0 && (
+              <span className='text-sm font-medium tabular-nums text-muted-foreground'>
+                {features.length}
+              </span>
+            )}
+          </CardTitle>
         </CardHeader>
         <CardContent>
           {features.length === 0 ? (
@@ -380,13 +383,23 @@ export function OverviewTab({ onSelectPlans }: OverviewTabProps) {
               All features
             </Badge>
           ) : (
-            <div className='space-y-3'>
-              {groupFeatures(features).map((group) => (
-                <div key={group.label}>
-                  <p className='mb-1.5 text-xs font-semibold tracking-wide text-muted-foreground uppercase'>
-                    {group.label} · {group.features.length}
-                  </p>
-                  <div className='flex flex-wrap gap-1.5'>
+            /* Grouped + collapsed (cycle-7 lane A): the full feature
+               list is ~93 badges — glanceable group rows first, expand
+               only what you need. Native <details>: keyboard-safe. */
+            <div className='divide-y divide-border/60'>
+              {groupFeatures(features).map((group, index) => (
+                <details key={group.label} open={index === 0} className='group py-1'>
+                  <summary className='flex cursor-pointer list-none items-center gap-2 rounded-[4px] px-1 py-1.5 text-[13px] font-semibold hover:bg-accent focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden'>
+                    <ChevronDown
+                      aria-hidden
+                      className='size-3.5 shrink-0 text-muted-foreground transition-transform duration-150 ease-out group-open:rotate-180'
+                    />
+                    {group.label}
+                    <span className='ms-auto text-xs font-medium tabular-nums text-muted-foreground'>
+                      {group.features.length}
+                    </span>
+                  </summary>
+                  <div className='flex flex-wrap gap-1.5 px-1 pt-1.5 pb-2'>
                     {group.features.map((feature) => (
                       <Badge
                         key={feature}
@@ -397,7 +410,7 @@ export function OverviewTab({ onSelectPlans }: OverviewTabProps) {
                       </Badge>
                     ))}
                   </div>
-                </div>
+                </details>
               ))}
             </div>
           )}

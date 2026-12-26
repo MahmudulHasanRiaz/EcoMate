@@ -83,9 +83,9 @@ describe('TeamSwitcher', () => {
     setUser('admin')
     const screen = await openSwitcher()
     await expect.element(screen.getByText('Unified Inbox')).toBeVisible()
-    await expect
-      .element(screen.getByText('Messenger · WhatsApp · More'))
-      .toBeVisible()
+    // Text-less (cycle-7): name only, no subtitle; ⌘N hint instead.
+    expect(screen.getByText('Messenger · WhatsApp · More').query()).toBeNull()
+    expect(document.body.textContent).toContain('⌘1')
   })
 
   it('hides Unified Inbox without the add-on, even for admins', async () => {

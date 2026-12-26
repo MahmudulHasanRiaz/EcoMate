@@ -12,6 +12,7 @@ import * as LabelPrimitive from '@radix-ui/react-label'
 import { Slot } from '@radix-ui/react-slot'
 import { cn } from '@/lib/utils'
 import { Label } from '@/components/ui/label'
+import { PageInfo } from '@/components/page-info'
 
 const Form = FormProvider
 
@@ -77,7 +78,7 @@ function FormItem({ className, ...props }: React.ComponentProps<'div'>) {
     <FormItemContext.Provider value={{ id }}>
       <div
         data-slot='form-item'
-        className={cn('grid gap-2', className)}
+        className={cn('relative grid gap-2', className)}
         {...props}
       />
     </FormItemContext.Provider>
@@ -94,7 +95,7 @@ function FormLabel({
     <Label
       data-slot='form-label'
       data-error={!!error}
-      className={cn('data-[error=true]:text-destructive', className)}
+      className={cn('data-[error=true]:text-danger-ink', className)}
       htmlFor={formItemId}
       {...props}
     />
@@ -119,16 +120,51 @@ function FormControl({ ...props }: React.ComponentProps<typeof Slot>) {
   )
 }
 
-function FormDescription({ className, ...props }: React.ComponentProps<'p'>) {
+/**
+ * Same text-less rule as CardDescription: a plain explanatory sentence
+ * collapses to an inline info (i) pinned to the label row (never an
+ * orphan line under the field); the text stays for screen readers via
+ * the aria-describedby id. Dynamic/data children and `visible`
+ * descriptions (format hints the user must see while typing) render
+ * as before.
+ */
+function FormDescription({
+  className,
+  children,
+  visible,
+  ...props
+}: React.ComponentProps<'p'> & { visible?: boolean }) {
   const { formDescriptionId } = useFormField()
-
+  const text =
+    typeof children === 'string'
+      ? children.trim()
+      : Array.isArray(children) &&
+          children.every((c) => typeof c === 'string')
+        ? children.join('').trim()
+        : null
+  if (!visible && text && text.length >= 20) {
+    return (
+      <p
+        data-slot='form-description'
+        data-collapsed='true'
+        id={formDescriptionId}
+        className={cn('absolute end-0 top-0', className)}
+        {...props}
+      >
+        <PageInfo text={text} className='[&_svg]:h-3.5 [&_svg]:w-3.5' />
+        <span className='sr-only'>{text}</span>
+      </p>
+    )
+  }
   return (
     <p
       data-slot='form-description'
       id={formDescriptionId}
-      className={cn('text-sm text-muted-foreground', className)}
+      className={cn('text-[13px] leading-snug text-muted-foreground', className)}
       {...props}
-    />
+    >
+      {children}
+    </p>
   )
 }
 
@@ -144,7 +180,7 @@ function FormMessage({ className, ...props }: React.ComponentProps<'p'>) {
     <p
       data-slot='form-message'
       id={formMessageId}
-      className={cn('text-sm text-destructive', className)}
+      className={cn('text-[13px] font-medium leading-snug text-danger-ink', className)}
       {...props}
     >
       {body}

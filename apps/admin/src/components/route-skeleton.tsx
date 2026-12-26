@@ -56,7 +56,7 @@ export function RouteSkeleton({
           <Skeleton key={i} className='h-20' />
         ))}
       </div>
-      <div className='space-y-2 rounded-md border border-border p-3'>
+      <div className='space-y-2 rounded-md border border-border bg-surface p-3'>
         {Array.from({ length: 6 }).map((_, i) => (
           <Skeleton key={i} className='h-8 w-full' />
         ))}

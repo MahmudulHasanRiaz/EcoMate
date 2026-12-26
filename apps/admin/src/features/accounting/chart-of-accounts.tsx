@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Plus, Pencil, Trash2, ChevronRight, ChevronDown, BookOpen, Lock, Unlock, Circle } from 'lucide-react'
+import { Download, Plus, Pencil, Trash2, ChevronRight, ChevronDown, BookOpen, Lock, Unlock, Circle } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { accountingApi, type AccountResponse, type FinancialPeriodResponse } from './api'
 import { Header } from '@/components/layout/header'
@@ -21,9 +21,24 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { PageInfo } from '@/components/page-info'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
 import { QueryError } from '@/components/query-error'
+import { formatDate as formatDateLib } from '@/lib/format'
+import { downloadCsv, toCsv } from '@/lib/csv'
 
 function formatDate(dateStr: string) {
-  return new Date(dateStr).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'Asia/Dhaka' })
+  return formatDateLib(dateStr)
+}
+
+/** Keep matching accounts and their ancestors; drop the rest of the tree. */
+export function filterAccountTree(tree: AccountResponse[], q: string): AccountResponse[] {
+  const needle = q.trim().toLowerCase()
+  if (!needle) return tree
+  const walk = (nodes: AccountResponse[]): AccountResponse[] =>
+    nodes.flatMap((n) => {
+      const children = n.children ? walk(n.children) : []
+      const self = `${n.code} ${n.name} ${n.type}`.toLowerCase().includes(needle)
+      return self || children.length ? [{ ...n, children }] : []
+    })
+  return walk(tree)
 }
 
 const typeBadgeClass: Record<string, 'info' | 'warning' | 'violet' | 'success' | 'danger'> = {
@@ -58,7 +73,7 @@ function AccountTreeRow({
         <td className='py-2 px-4 text-sm' style={{ paddingLeft: `${12 + depth * 24}px` }}>
           <div className='flex items-center gap-1'>
             {hasChildren ? (
-              <button onClick={() => onToggle(account.id)} className='h-4 w-4 flex items-center justify-center'>
+              <button type='button' aria-label={isExpanded ? 'Collapse account' : 'Expand account'} aria-expanded={isExpanded} onClick={() => onToggle(account.id)} className='h-4 w-4 flex items-center justify-center'>
                 {isExpanded ? <ChevronDown className='h-3.5 w-3.5' /> : <ChevronRight className='h-3.5 w-3.5' />}
               </button>
             ) : (
@@ -84,11 +99,11 @@ function AccountTreeRow({
         </td>
         <td className='py-2 px-4 text-right'>
           <div className='flex gap-1 justify-end'>
-            <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => onEdit(account)}>
+            <Button variant='ghost' size='icon' className='h-7 w-7' aria-label='Edit account' onClick={() => onEdit(account)}>
               <Pencil className='h-3.5 w-3.5' />
             </Button>
             {!account.isGroup && !account.isSystem && (
-              <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => onDelete(account)}>
+              <Button variant='ghost' size='icon' className='h-7 w-7' aria-label='Delete account' onClick={() => onDelete(account)}>
                 <Trash2 className='h-3.5 w-3.5 text-destructive' />
               </Button>
             )}
@@ -124,6 +139,7 @@ export function ChartOfAccounts() {
     parentId: '',
     isGroup: false,
   })
+  const [search, setSearch] = useState('')
   const [periodForm, setPeriodForm] = useState({
     name: '',
     startDate: '',
@@ -261,7 +277,7 @@ export function ChartOfAccounts() {
     })
   }
 
-  const accountTree = Array.isArray(accounts) ? accounts : []
+  const accountTree = filterAccountTree(Array.isArray(accounts) ? accounts : [], search)
   const periods = Array.isArray(periodsData?.data) ? periodsData.data : []
   const flatAccountsList = Array.isArray(flatAccounts?.data) ? flatAccounts.data : []
 
@@ -279,7 +295,16 @@ export function ChartOfAccounts() {
           <div className='flex items-center gap-1.5'>
             <h2 className='text-2xl font-bold tracking-tight'>Chart of Accounts</h2>
             </div>
-          <div className='flex gap-2'>
+          <div className='flex flex-wrap gap-2'>
+            <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder='Search accounts…'
+              aria-label='Search accounts' className='h-9 w-56 text-xs' />
+            <Button size='sm' variant='outline' disabled={flatAccountsList.length === 0}
+              onClick={() => downloadCsv('chart-of-accounts.csv', toCsv(
+                ['Code', 'Name', 'Type', 'Group', 'Active'],
+                flatAccountsList.map((a) => [a.code, a.name, a.type, a.isGroup ? 'yes' : 'no', a.isActive ? 'yes' : 'no']),
+              ))}>
+              <Download className='h-4 w-4 mr-1' aria-hidden /> Export
+            </Button>
             <Button size='sm' onClick={openCreateAccount}>
               <Plus className='h-4 w-4 mr-1' /> Add Account
             </Button>
@@ -294,7 +319,6 @@ export function ChartOfAccounts() {
         <Card>
           <CardHeader>
             <CardTitle className='text-lg'>Financial Periods</CardTitle>
-            <CardDescription>Accounting periods for journal entries and reports.</CardDescription>
           </CardHeader>
           <CardContent>
             {periodsLoading ? (
@@ -344,7 +368,6 @@ export function ChartOfAccounts() {
         <Card>
           <CardHeader>
             <CardTitle className='text-lg'>Accounts</CardTitle>
-            <CardDescription>Hierarchical chart of accounts.</CardDescription>
           </CardHeader>
           <CardContent className='p-0'>
             {accountsLoading ? (
@@ -392,7 +415,7 @@ export function ChartOfAccounts() {
           </DialogHeader>
           <div className='grid gap-4 py-4'>
             <div className='grid gap-2'>
-              <Label>Code</Label>
+              <Label>Code <span aria-hidden className='text-destructive'>*</span></Label>
               <Input
                 value={accountForm.code}
                 onChange={e => setAccountForm(f => ({ ...f, code: e.target.value }))}
@@ -400,7 +423,7 @@ export function ChartOfAccounts() {
               />
             </div>
             <div className='grid gap-2'>
-              <Label>Name</Label>
+              <Label>Name <span aria-hidden className='text-destructive'>*</span></Label>
               <Input
                 value={accountForm.name}
                 onChange={e => setAccountForm(f => ({ ...f, name: e.target.value }))}
@@ -408,7 +431,7 @@ export function ChartOfAccounts() {
               />
             </div>
             <div className='grid gap-2'>
-              <Label>Type</Label>
+              <Label>Type <span aria-hidden className='text-destructive'>*</span></Label>
               <Select
                 value={accountForm.type}
                 onValueChange={v => setAccountForm(f => ({ ...f, type: v }))}
@@ -451,7 +474,13 @@ export function ChartOfAccounts() {
             <Button variant='outline' onClick={() => { setAccountDialogOpen(false); setEditingAccount(null) }}>Cancel</Button>
             <Button
               onClick={handleSaveAccount}
-              disabled={!accountForm.code || !accountForm.name || !accountForm.type || createAccountMut.isPending || updateAccountMut.isPending}
+              disabled={!accountForm.code || !accountForm.name || !accountForm.type || createAccountMut.isPending || updateAccountMut.isPending
+                || (!!editingAccount
+                  && accountForm.code === editingAccount.code
+                  && accountForm.name === editingAccount.name
+                  && accountForm.type === editingAccount.type
+                  && accountForm.parentId === (editingAccount.parentId || '')
+                  && accountForm.isGroup === editingAccount.isGroup)}
             >
               {editingAccount ? 'Save Changes' : 'Create Account'}
             </Button>
@@ -487,7 +516,7 @@ export function ChartOfAccounts() {
           </DialogHeader>
           <div className='grid gap-4 py-4'>
             <div className='grid gap-2'>
-              <Label>Name</Label>
+              <Label>Name <span aria-hidden className='text-destructive'>*</span></Label>
               <Input
                 value={periodForm.name}
                 onChange={e => setPeriodForm(f => ({ ...f, name: e.target.value }))}
@@ -496,7 +525,7 @@ export function ChartOfAccounts() {
             </div>
             <div className='grid grid-cols-2 gap-3'>
               <div className='grid gap-2'>
-                <Label>Start Date</Label>
+                <Label>Start Date <span aria-hidden className='text-destructive'>*</span></Label>
                 <Input
                   type='date'
                   value={periodForm.startDate}
@@ -504,7 +533,7 @@ export function ChartOfAccounts() {
                 />
               </div>
               <div className='grid gap-2'>
-                <Label>End Date</Label>
+                <Label>End Date <span aria-hidden className='text-destructive'>*</span></Label>
                 <Input
                   type='date'
                   value={periodForm.endDate}

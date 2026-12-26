@@ -50,6 +50,15 @@ describe('admin Bangla layer', () => {
     )
   })
 
+  it('BN numerals for UI numbers, money and dates', () => {
+    expect(translateText('৳1,00,000')).toBe('৳১,০০,০০০')
+    expect(translateText('42')).toBe('৪২')
+    expect(translateText('26 Dec 2026')).toBe('২৬ ডিসে ২০২৬')
+    expect(translateText('26 Dec 2026, 11:50 PM')).toBe('২৬ ডিসে ২০২৬, ১১:৫০ PM')
+    expect(translateText('Previous page')).toBe('আগের পেজ')
+    expect(translateText('Clear selection')).toBe('সিলেকশন মুছুন')
+  })
+
   it('never touches user data', () => {
     expect(translateText('sales@ecomate.bd')).toBe('sales@ecomate.bd')
     expect(translateText('https://example.com/orders')).toBe(

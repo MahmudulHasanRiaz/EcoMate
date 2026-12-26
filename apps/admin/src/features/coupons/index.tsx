@@ -18,11 +18,14 @@ import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { Plus, Pencil, Trash2, Percent, Eye } from 'lucide-react'
+import { Download, Plus, Pencil, Trash2, Percent, Eye } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { classifyApiError } from '@/lib/api-error'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
+import { downloadCsv, toCsv } from '@/lib/csv'
+import { formatDateTime, formatMoney } from '@/lib/format'
+import { Checkbox } from '@/components/ui/checkbox'
 
 export const DISCOUNT_CAMPAIGNS_FEATURE = 'admin_discount_campaigns'
 
@@ -47,6 +50,9 @@ export function Coupons() {
   // Discount Campaigns is a paid micro add-on; Coupons are base unlock.
   const canUseDiscountCampaigns = hasFeature(DISCOUNT_CAMPAIGNS_FEATURE)
   const [deleteTarget, setDeleteTarget] = useState<Record<string, unknown> | null>(null)
+  const [selected, setSelected] = useState<string[]>([])
+  const [formError, setFormError] = useState('')
+  const [initialForm, setInitialForm] = useState<typeof form | null>(null)
 
   const { data: coupons, isLoading, isError, error, refetch } = useQuery({ queryKey: ['coupons'], queryFn: () => couponsApi.list().then(r => r.data) })
 
@@ -68,7 +74,12 @@ export function Coupons() {
     onError: (e: any) => toast.error(e.response?.data?.message || 'Failed to delete coupon'),
   })
 
-  const resetForm = () => setForm({ code: '', type: 'flat', value: '', minOrderValue: '', maxUses: '', maxUsesPerCustomer: '', percentageCap: '', startsAt: '', expiresAt: '' })
+  const resetForm = () => {
+    const blank = { code: '', type: 'flat', value: '', minOrderValue: '', maxUses: '', maxUsesPerCustomer: '', percentageCap: '', startsAt: '', expiresAt: '' }
+    setForm(blank)
+    setInitialForm(blank)
+    setFormError('')
+  }
 
   const openEdit = (c: Record<string, unknown>) => {
     setEditing(c)
@@ -83,6 +94,16 @@ export function Coupons() {
       startsAt: c['startsAt'] ? (c['startsAt'] as string).slice(0, 16) : '',
       expiresAt: c['expiresAt'] ? (c['expiresAt'] as string).slice(0, 16) : '',
     })
+    setInitialForm({
+      code: c['code'] as string, type: c['type'] as string, value: String(c['value']),
+      minOrderValue: c['minOrderValue'] ? String(c['minOrderValue']) : '',
+      maxUses: c['maxUses'] ? String(c['maxUses']) : '',
+      maxUsesPerCustomer: c['maxUsesPerCustomer'] ? String(c['maxUsesPerCustomer']) : '',
+      percentageCap: c['percentageCap'] ? String(c['percentageCap']) : '',
+      startsAt: c['startsAt'] ? (c['startsAt'] as string).slice(0, 16) : '',
+      expiresAt: c['expiresAt'] ? (c['expiresAt'] as string).slice(0, 16) : '',
+    })
+    setFormError('')
     setOpen(true)
   }
 
@@ -100,7 +121,23 @@ export function Coupons() {
       <Main className='flex flex-1 flex-col gap-6'>
         <div className='flex items-end justify-between'>
           <h2 className='flex items-center gap-2 text-2xl font-bold tracking-tight'>Coupons & Discounts<PageInfo text='Coupon codes and automatic campaign discounts.' /></h2>
-          {tab === 'coupons' && <Button size='sm' onClick={() => { resetForm(); setEditing(null); setOpen(true) }}><Plus className='h-4 w-4 mr-1' /> Add Coupon</Button>}
+          {tab === 'coupons' && (
+            <div className='flex gap-2'>
+              <Button variant='outline' size='sm' disabled={list.length === 0}
+                onClick={() => {
+                  const rows = selected.length ? list.filter((c: Record<string, unknown>) => selected.includes(c['id'] as string)) : list
+                  downloadCsv('coupons.csv', toCsv(
+                    ['Code', 'Type', 'Value', 'Min Order', 'Max Uses', 'Per Customer', 'Active'],
+                    rows.map((c: Record<string, unknown>) => [c['code'] as string, c['type'] as string, c['value'] as number,
+                      (c['minOrderValue'] as number) ?? '', (c['maxUses'] as number) ?? '',
+                      (c['maxUsesPerCustomer'] as number) ?? '', c['isActive'] ? 'yes' : 'no']),
+                  ))
+                }}>
+                <Download className='h-4 w-4 mr-1' aria-hidden /> Export
+              </Button>
+              <Button size='sm' onClick={() => { resetForm(); setEditing(null); setOpen(true) }}><Plus className='h-4 w-4 mr-1' /> Add Coupon</Button>
+            </div>
+          )}
         </div>
         <Tabs value={tab} onValueChange={setTab}>
           {canUseDiscountCampaigns && (
@@ -116,21 +153,34 @@ export function Coupons() {
             <Button variant='outline' size='sm' onClick={() => refetch()}>Retry</Button>
           </div>
         )}
+        {selected.length > 0 && (
+          <div className='mb-2 flex items-center gap-2 rounded-[4px] border border-border/60 bg-muted/30 px-3 py-2'>
+            <span className='text-xs text-muted-foreground'>{selected.length} selected</span>
+            <Button variant='ghost' size='sm' className='h-7 text-xs' aria-label='Clear selection' onClick={() => setSelected([])}>Clear</Button>
+          </div>
+        )}
         <Card><CardContent className='p-0'>
           <Table>
-            <TableHeader><TableRow><TableHead>Code</TableHead><TableHead>Type</TableHead><TableHead>Value</TableHead><TableHead>Min Order</TableHead><TableHead>Usage</TableHead><TableHead>Per Customer</TableHead><TableHead>Active</TableHead><TableHead></TableHead></TableRow></TableHeader>
+            <TableHeader><TableRow><TableHead className='w-10'>
+              <Checkbox aria-label='Select all coupons' checked={list.length > 0 && selected.length === list.length}
+                onCheckedChange={() => setSelected(selected.length === list.length ? [] : list.map((c: Record<string, unknown>) => c['id'] as string))} />
+            </TableHead><TableHead>Code</TableHead><TableHead>Type</TableHead><TableHead>Value</TableHead><TableHead>Min Order</TableHead><TableHead>Usage</TableHead><TableHead>Per Customer</TableHead><TableHead>Active</TableHead><TableHead></TableHead></TableRow></TableHeader>
             <TableBody>
-              {isLoading ? <TableRow><TableCell colSpan={8} className='text-center py-8'><EcoMateLoader size='md' className='mx-auto' /></TableCell></TableRow> :
-               isError && !coupons ? <TableRow><TableCell colSpan={8} className='text-center py-8'>
+              {isLoading ? <TableRow><TableCell colSpan={9} className='text-center py-8'><EcoMateLoader size='md' className='mx-auto' /></TableCell></TableRow> :
+               isError && !coupons ? <TableRow><TableCell colSpan={9} className='text-center py-8'>
                   <p className='text-sm text-destructive mb-2'>{classifyApiError(error).message}</p>
                   <Button variant='outline' size='sm' onClick={() => refetch()}>Retry</Button>
                 </TableCell></TableRow> :
                list.length ? list.map((c: Record<string, unknown>) => (
                 <TableRow key={c['id'] as string}>
+                  <TableCell>
+                    <Checkbox aria-label={`Select coupon ${c['code'] as string}`} checked={selected.includes(c['id'] as string)}
+                      onCheckedChange={() => setSelected((prev) => prev.includes(c['id'] as string) ? prev.filter((i) => i !== c['id']) : [...prev, c['id'] as string])} />
+                  </TableCell>
                   <TableCell className='font-mono font-medium'>{c['code'] as string}</TableCell>
                   <TableCell><Badge variant='outline'>{c['type'] === 'percentage' ? <><Percent className='h-3 w-3' /> Percentage</> : 'Flat ৳'}</Badge></TableCell>
-                  <TableCell>{c['type'] === 'percentage' ? `${c['value']}%` : `৳${Number(c['value']).toLocaleString('en-IN')}`}</TableCell>
-                  <TableCell>{c['minOrderValue'] ? `৳${Number(c['minOrderValue']).toLocaleString('en-IN')}` : '—'}</TableCell>
+                  <TableCell>{c['type'] === 'percentage' ? `${c['value']}%` : formatMoney(Number(c['value']))}</TableCell>
+                  <TableCell>{c['minOrderValue'] ? formatMoney(Number(c['minOrderValue'])) : '—'}</TableCell>
                   <TableCell>{(c as any)._count?.usages ?? c['usedCount']}{c['maxUses'] ? ` / ${c['maxUses']}` : ''}</TableCell>
                   <TableCell>{(c['maxUsesPerCustomer'] as number | null) ?? '—'}</TableCell>
                   <TableCell><Badge className={c['isActive'] ? 'bg-green-500' : ''}>{c['isActive'] ? 'Active' : 'Inactive'}</Badge></TableCell>
@@ -140,7 +190,7 @@ export function Coupons() {
                     <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => setDeleteTarget(c as Record<string, unknown>)} title='Delete' aria-label='Delete coupon'><Trash2 className='h-3.5 w-3.5 text-destructive' /></Button>
                   </TableCell>
                 </TableRow>
-              )) : <TableRow><TableCell colSpan={8} className='text-center py-6 text-muted-foreground'>
+              )) : <TableRow><TableCell colSpan={9} className='text-center py-6 text-muted-foreground'>
                   <p className='text-sm'>No coupons yet.</p>
                   <Button variant='outline' size='sm' className='mt-2 h-8 text-xs' onClick={() => { resetForm(); setEditing(null); setOpen(true) }}>Add coupon</Button>
                 </TableCell></TableRow>}
@@ -159,8 +209,8 @@ export function Coupons() {
       <Dialog open={open} onOpenChange={v => { if (!v) { setOpen(false); setEditing(null) } }}>
         <DialogContent className='max-w-lg'>
           <DialogHeader><DialogTitle>{editing ? 'Edit Coupon' : 'New Coupon'}</DialogTitle></DialogHeader>
-          <div className='space-y-3 py-2'>
-            <div><Label>Code</Label><Input aria-invalid={!form.code} value={form.code} onChange={e => setForm({ ...form, code: e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '') })} placeholder='SUMMER2026' /></div>
+          <div className='space-y-3 py-2' data-coupon-form>
+            <div><Label>Code <span aria-hidden className='text-destructive'>*</span></Label><Input aria-invalid={!form.code} value={form.code} onChange={e => setForm({ ...form, code: e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '') })} placeholder='SUMMER2026' /></div>
             <div className='grid grid-cols-2 gap-3'>
               <div>
                 <Label>Type</Label>
@@ -174,7 +224,7 @@ export function Coupons() {
                   placeholder='Select type...'
                 />
               </div>
-              <div><Label>Value</Label><Input type='number' value={form.value} onChange={e => setForm({ ...form, value: e.target.value })} placeholder={form.type === 'percentage' ? '15' : '200'} /></div>
+              <div><Label>Value <span aria-hidden className='text-destructive'>*</span></Label><Input type='number' value={form.value} onChange={e => setForm({ ...form, value: e.target.value })} placeholder={form.type === 'percentage' ? '15' : '200'} /></div>
             </div>
             <div className='grid grid-cols-2 gap-3'>
               <div><Label>Min Order Value</Label><Input type='number' value={form.minOrderValue} onChange={e => setForm({ ...form, minOrderValue: e.target.value })} placeholder='500' /></div>
@@ -189,16 +239,29 @@ export function Coupons() {
               <div><Label>Expires At</Label><Input type='datetime-local' value={form.expiresAt} onChange={e => setForm({ ...form, expiresAt: e.target.value })} /></div>
             </div>
           </div>
+          {formError && <p role='alert' className='text-xs text-destructive'>{formError}</p>}
           <DialogFooter>
             <Button variant='outline' onClick={() => { setOpen(false); setEditing(null) }}>Cancel</Button>
-            <Button onClick={() => saveMut.mutate({
-              ...form,
-              value: parseFloat(form.value) || 0,
-              minOrderValue: form.minOrderValue ? parseFloat(form.minOrderValue) : undefined,
-              maxUses: form.maxUses ? parseInt(form.maxUses) : undefined,
-              maxUsesPerCustomer: form.maxUsesPerCustomer ? parseInt(form.maxUsesPerCustomer) : undefined,
-              percentageCap: form.percentageCap ? parseFloat(form.percentageCap) : undefined,
-            })} disabled={!form.code || !(parseFloat(form.value) > 0) || (form.type === 'percentage' && parseFloat(form.value) > 100) || saveMut.isPending}>{saveMut.isPending ? 'Saving…' : 'Save'}</Button>
+            <Button onClick={() => {
+              const missing = !form.code ? 'Coupon code is required.'
+                : !(parseFloat(form.value) > 0) ? 'Value must be greater than 0.'
+                : form.type === 'percentage' && parseFloat(form.value) > 100 ? 'A percentage coupon must be between 0 and 100.'
+                : form.startsAt && form.expiresAt && form.expiresAt <= form.startsAt ? 'Expiry must be after the start.' : ''
+              if (missing) {
+                setFormError(missing)
+                document.querySelector<HTMLElement>('[data-coupon-form] input')?.focus()
+                return
+              }
+              setFormError('')
+              saveMut.mutate({
+                ...form,
+                value: parseFloat(form.value) || 0,
+                minOrderValue: form.minOrderValue ? parseFloat(form.minOrderValue) : undefined,
+                maxUses: form.maxUses ? parseInt(form.maxUses) : undefined,
+                maxUsesPerCustomer: form.maxUsesPerCustomer ? parseInt(form.maxUsesPerCustomer) : undefined,
+                percentageCap: form.percentageCap ? parseFloat(form.percentageCap) : undefined,
+              })
+            }} disabled={saveMut.isPending || (initialForm !== null && JSON.stringify(form) === JSON.stringify(initialForm))}>{saveMut.isPending ? 'Saving…' : 'Save'}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -214,7 +277,7 @@ export function Coupons() {
                   {usageData.data?.length ? usageData.data.map((u: Record<string, unknown>) => (
                     <TableRow key={u['id'] as string}>
                       <TableCell className='font-mono'>{(u['order'] as Record<string, unknown>)?.displayId as string}</TableCell>
-                      <TableCell>{new Date(u['usedAt'] as string).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' })}</TableCell>
+                      <TableCell>{formatDateTime(u['usedAt'] as string)}</TableCell>
                       <TableCell>৳{u['discount'] as string}</TableCell>
                     </TableRow>
                   )) : <TableRow><TableCell colSpan={3} className='text-center py-4 text-muted-foreground'>No usage recorded</TableCell></TableRow>}
@@ -224,8 +287,8 @@ export function Coupons() {
                 <div className='flex items-center justify-between text-sm text-muted-foreground'>
                   <span>Page {usageData.meta.page} of {usageData.meta.totalPages}</span>
                   <div className='flex gap-2'>
-                    <Button variant='outline' size='sm' disabled={usagePage <= 1} onClick={() => setUsagePage(p => p - 1)}>Previous</Button>
-                    <Button variant='outline' size='sm' disabled={usagePage >= usageData.meta.totalPages} onClick={() => setUsagePage(p => p + 1)}>Next</Button>
+                    <Button variant='outline' size='sm' aria-label='Previous page' disabled={usagePage <= 1} onClick={() => setUsagePage(p => p - 1)}>Previous</Button>
+                    <Button variant='outline' size='sm' aria-label='Next page' disabled={usagePage >= usageData.meta.totalPages} onClick={() => setUsagePage(p => p + 1)}>Next</Button>
                   </div>
                 </div>
               )}

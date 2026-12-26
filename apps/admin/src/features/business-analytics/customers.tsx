@@ -12,7 +12,6 @@ import { StatusBadge, riseStyle, type StatusTone } from '@/components/ui/dashboa
 import { useCustomerCohorts, useCustomersList, useCustomersSummary } from './hooks'
 import {
   CLR_STATEMENT,
-  DEFAULT_FILTERS,
   UNATTRIBUTED_STATEMENT,
   formatBDT,
   formatPct,
@@ -22,13 +21,14 @@ import {
   type CustomerUnattributed,
   type KpiValue,
 } from './types'
+import { useAnalyticsFilters } from './use-filters'
 import { AnalyticsFilterBar } from './components/AnalyticsFilterBar'
 import { AnalyticsPageHeader, AnalyticsSection, InfoDisclosure, MetricMetaFooter } from './components/analytics-ui'
 import { KpiCard } from './components/KpiCard'
 import { plainLine } from './components/info-copy'
 import { DrilldownPanel, type DrilldownItem } from './components/DrilldownPanel'
 
-const COUNT_FORMAT = (v: number) => v.toLocaleString('en-US')
+const COUNT_FORMAT = (v: number) => v.toLocaleString('en-BD')
 
 const CUSTOMER_DRILLDOWN: DrilldownItem[] = [
   { label: 'New segment → customers → order history', description: 'First-time buyers in this period, down to their orders', to: '/mon/analytics/customers', params: { segment: 'new' } },
@@ -181,7 +181,7 @@ function customerHistoryHref(row: { kind: 'profile' | 'guest'; profileId: string
  * history). Recognised orders only — Delivered is the recognition event.
  */
 export default function CustomerAnalytics() {
-  const [filters, setFilters] = useState<AnalyticsFilters>(DEFAULT_FILTERS)
+  const [filters, setFilters] = useAnalyticsFilters()
   const [page, setPage] = useState(1)
   const [segment, setSegment] = useState<string>('')
   const pageSize = 20
@@ -251,14 +251,14 @@ export default function CustomerAnalytics() {
                       <p className="text-xs text-muted-foreground mt-1">{cohorts.data.data.insufficientReason ? plainLine(cohorts.data.data.insufficientReason) : null}</p>
                     </div>
                   ) : cohorts.data.data.cohorts.length === 0 ? (
-                    <div className="flex items-center justify-center py-8 text-muted-foreground text-sm">No data</div>
+                    <div className="flex items-center justify-center py-3 text-muted-foreground text-xs">No data</div>
                   ) : (
                     <CohortTable cohorts={cohorts.data.data.cohorts} months={cohorts.data.data.months} />
                   )
                 ) : cohorts.isLoading ? (
                   <Skeleton className="h-[200px] w-full rounded-lg" />
                 ) : (
-                  <div className="flex items-center justify-center py-8 text-muted-foreground text-sm">No data</div>
+                  <div className="flex items-center justify-center py-3 text-muted-foreground text-xs">No data</div>
                 )}
               </CardContent>
             </Card>
@@ -285,7 +285,7 @@ export default function CustomerAnalytics() {
               <CardContent>
                 {list.data ? (
                   list.data.data.rows.length === 0 ? (
-                    <div className="flex items-center justify-center py-8 text-muted-foreground text-sm">No data</div>
+                    <div className="flex items-center justify-center py-3 text-muted-foreground text-xs">No data</div>
                   ) : (
                     <>
                       <div className="overflow-x-auto">
@@ -333,7 +333,7 @@ export default function CustomerAnalytics() {
                 ) : list.isLoading ? (
                   <Skeleton className="h-[300px] w-full rounded-lg" />
                 ) : (
-                  <div className="flex items-center justify-center py-8 text-muted-foreground text-sm">No data</div>
+                  <div className="flex items-center justify-center py-3 text-muted-foreground text-xs">No data</div>
                 )}
               </CardContent>
             </Card>
@@ -351,7 +351,7 @@ export default function CustomerAnalytics() {
         ) : isLoading ? (
           <Skeleton className="h-[400px] w-full rounded-lg" />
         ) : (
-          <div className="flex items-center justify-center py-8 text-muted-foreground text-sm">No data</div>
+          <div className="flex items-center justify-center py-3 text-muted-foreground text-xs">No data</div>
         )}
       </WidgetShell>
     </div>

@@ -3,7 +3,6 @@ import { Button } from '@/components/ui/button'
 import {
   Tooltip,
   TooltipContent,
-  TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 
@@ -19,9 +18,8 @@ export function DataTablePagination({ page, totalPages, total, onPageChange }: P
   if (total <= 0 || totalPages <= 0) return null
   const current = Math.min(Math.max(page, 1), totalPages)
   return (
-    <TooltipProvider delayDuration={200}>
     <div className='flex items-center justify-between px-2 py-2'>
-      <p className='text-sm text-muted-foreground'>{total} total</p>
+      <p className='text-sm text-muted-foreground tabular-nums'>{total} total</p>
       <div className='flex items-center gap-2'>
         <Tooltip>
           <TooltipTrigger asChild>
@@ -37,7 +35,7 @@ export function DataTablePagination({ page, totalPages, total, onPageChange }: P
           </TooltipTrigger>
           <TooltipContent>Previous page</TooltipContent>
         </Tooltip>
-        <span className='text-sm text-muted-foreground' aria-live='polite'>
+        <span className='text-sm text-muted-foreground tabular-nums' aria-live='polite'>
           Page {current} of {totalPages}
         </span>
         <Tooltip>
@@ -56,6 +54,5 @@ export function DataTablePagination({ page, totalPages, total, onPageChange }: P
         </Tooltip>
       </div>
     </div>
-    </TooltipProvider>
   )
 }

@@ -11,7 +11,6 @@ import { WidgetShell } from '../dashboard/components/WidgetShell'
 import { useMarketingCampaigns, useMarketingSummary, useMarketingUndated } from './hooks'
 import {
   ATTRIBUTION_MISMATCH_STATEMENT,
-  DEFAULT_FILTERS,
   SPEND_DATE_BASIS_STATEMENT,
   UNDATED_ALLOCATED_AT_CAPTION,
   UNRECOGNISED_SPEND_NOTE,
@@ -21,6 +20,8 @@ import {
   type MarketingTreeCampaign,
   type MarketingUndatedData,
 } from './types'
+import { useAnalyticsFilters } from './use-filters'
+import { formatDateTime } from '@/lib/format'
 import { AnalyticsFilterBar } from './components/AnalyticsFilterBar'
 import { AnalyticsPageHeader, AnalyticsSection, EmptyState, MetricMetaFooter } from './components/analytics-ui'
 import { KpiCard } from './components/KpiCard'
@@ -28,10 +29,12 @@ import { DataCoverageBadge } from './components/badges'
 import { plainLine } from './components/info-copy'
 import { DrilldownPanel, type DrilldownItem } from './components/DrilldownPanel'
 import { MarketingKpiWidget } from '../analytics/components/MarketingKpiWidget'
+import { DATE_PRESETS } from '../dashboard/constants'
+import { toDhakaDateString } from '@/lib/dhaka-time'
 import { TrafficSourcesChart } from '../analytics/components/TrafficSourcesChart'
 import { useEntitlementsStore } from '../../stores/entitlements-store'
 
-const COUNT_FORMAT = (v: number) => v.toLocaleString('en-US')
+const COUNT_FORMAT = (v: number) => v.toLocaleString('en-BD')
 
 const MARKETING_DRILLDOWN: DrilldownItem[] = [
   { label: 'Marketing spend → undated-spend fix-list', description: 'Ad spend with no date. Add the date with sync or replay', to: '/mon/analytics/marketing', params: { view: 'undated' } },
@@ -193,7 +196,7 @@ export function UndatedFixList({
                   <td className="py-2 pr-3 tabular-nums text-right">{formatBDT(r.calculatedCost)}</td>
                   <td className="py-2 pr-3 text-xs text-muted-foreground">{r.source}</td>
                   <td className="py-2 pr-3 text-xs text-muted-foreground">
-                    {r.allocatedAt ? new Date(r.allocatedAt).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' }) : '—'}
+                    {r.allocatedAt ? formatDateTime(r.allocatedAt) : '—'}
                     <span className="block text-[10px]">For reference only. Not counted.</span>
                   </td>
                 </tr>
@@ -246,7 +249,7 @@ export function UndatedFixList({
  * insight. Campaign tree and fix-list follow below.
  */
 export default function MarketingAnalytics() {
-  const [filters, setFilters] = useState<AnalyticsFilters>(DEFAULT_FILTERS)
+  const [filters, setFilters] = useAnalyticsFilters()
   const [page, setPage] = useState(1)
   const pageSize = 20
   const { data, isLoading, error, refetch } = useMarketingSummary(filters)
@@ -255,7 +258,15 @@ export default function MarketingAnalytics() {
   const showGa4 = useEntitlementsStore((s) => s.hasFeature('integration_ga4'))
   // GA4 web-traffic sits on a session basis — never mixed with the spend-date
   // P&L cost or the recognised-revenue attribution above.
-  const ga4Range = { startDate: filters.startDate, endDate: filters.endDate }
+  // Presets must reach GA4 too — start/end only exist for custom ranges,
+  // so a preset silently left GA4 on its own default window.
+  const presetRange = DATE_PRESETS.find((p) => p.key === filters.preset)?.getRange()
+  const ga4Range =
+    filters.preset === 'custom'
+      ? { startDate: filters.startDate, endDate: filters.endDate }
+      : presetRange
+        ? { startDate: toDhakaDateString(presetRange.start), endDate: toDhakaDateString(presetRange.end) }
+        : { startDate: filters.startDate, endDate: filters.endDate }
 
   const onFilters = (n: AnalyticsFilters) => {
     setFilters(n)

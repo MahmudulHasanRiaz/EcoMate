@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useCallback } from 'react'
+import { useState, useCallback, useEffect, useRef } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { apiClient } from '@/lib/api-client'
@@ -202,17 +202,34 @@ export default function CreateEmployeePage() {
   })
   const [submitting, setSubmitting] = useState(false)
 
+  // Debounced + stale-guarded: one request per pause in typing, latest
+  // query wins, and failures collapse into ONE toast (fixed id) instead
+  // of stacking per keystroke.
+  const searchSeq = useRef(0)
   const searchUsers = useCallback(async (q: string) => {
-    if (q.length < 2) return
+    const seq = ++searchSeq.current
+    if (q.trim().length < 2) {
+      setSearchResults([])
+      setSearching(false)
+      return
+    }
     setSearching(true)
     try {
-      const res = await apiClient.get<{ data: any[] }>('/employees/search/ba-users', { params: { q } })
+      const res = await apiClient.get<{ data: any[] }>('/employees/search/ba-users', { params: { q: q.trim() } })
+      if (seq !== searchSeq.current) return
       setSearchResults(res.data.data)
     } catch {
-      toast.error('Search failed')
+      if (seq !== searchSeq.current) return
+      toast.error('Search failed', { id: 'employee-user-search' })
+    } finally {
+      if (seq === searchSeq.current) setSearching(false)
     }
-    setSearching(false)
   }, [])
+
+  useEffect(() => {
+    const t = setTimeout(() => void searchUsers(searchQuery), 300)
+    return () => clearTimeout(t)
+  }, [searchQuery, searchUsers])
 
   const basicsValid = !!selectedUser && !!basics.joiningDate
   const salaryValid = !addSalary || (num(salary.basicSalary) !== undefined && !!salary.effectiveFrom)
@@ -344,7 +361,7 @@ export default function CreateEmployeePage() {
                   className='pl-10'
                   placeholder='Search by name or email...'
                   value={searchQuery}
-                  onChange={(e) => { setSearchQuery(e.target.value); searchUsers(e.target.value) }}
+                  onChange={(e) => setSearchQuery(e.target.value)}
                 />
               </div>
               {searching && <div className='flex justify-center'><EcoMateLoader size='md' /></div>}
@@ -362,8 +379,16 @@ export default function CreateEmployeePage() {
                     <Button size='sm'>Select</Button>
                   </div>
                 ))}
-                {!searching && searchQuery.length >= 2 && searchResults.length === 0 && (
-                  <p className='text-center text-muted-foreground py-4'>No users found</p>
+                {!searching && searchQuery.trim().length >= 2 && searchResults.length === 0 && (
+                  <div className='flex flex-col items-center gap-2 py-4'>
+                    <p className='text-center text-muted-foreground'>No users found</p>
+                    {/* Invite path: no account yet → create one, then it
+                        appears in this search. (POST /users/invite is a
+                        backend stub — never fake an invite success.) */}
+                    <Button size='sm' variant='outline' onClick={() => navigate({ to: '/mon/users/create' })}>
+                      Create user account
+                    </Button>
+                  </div>
                 )}
               </div>
             </CardContent>

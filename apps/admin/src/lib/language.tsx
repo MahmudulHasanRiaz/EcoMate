@@ -196,6 +196,12 @@ const PHRASES: Record<string, string> = {
   'Export CSV': 'CSV এক্সপোর্ট',
   Select: 'সিলেক্ট করুন',
   'Select all': 'সব সিলেক্ট করুন',
+  'Previous page': 'আগের পেজ',
+  'Next page': 'পরের পেজ',
+  'Row actions': 'রো অ্যাকশন',
+  'Select all orders': 'সব অর্ডার সিলেক্ট করুন',
+  'Edit discount': 'ডিসকাউন্ট এডিট করুন',
+  'Delete discount': 'ডিসকাউন্ট মুছে ফেলুন',
   Approve: 'অ্যাপ্রুভ করুন',
   Reject: 'রিজেক্ট করুন',
   Change: 'বদলান',
@@ -1454,14 +1460,44 @@ const originals = new WeakMap<Text, string>()
 const attrOriginals = new WeakMap<Element, Map<string, string>>()
 const ATTRS = ['placeholder', 'title', 'aria-label']
 
+
+const BN_DIGITS = '০১২৩৪৫৬৭৮৯'
+const BN_MONTHS: Record<string, string> = {
+  Jan: 'জানু', Feb: 'ফেব্রু', Mar: 'মার্চ', Apr: 'এপ্রিল', May: 'মে', Jun: 'জুন',
+  Jul: 'জুলাই', Aug: 'আগস্ট', Sep: 'সেপ্টে', Oct: 'অক্টো', Nov: 'নভে', Dec: 'ডিসে',
+}
+
+/**
+ * BN numerals for UI numbers/dates. Only ever applied to strings this
+ * layer already owns (a known phrase, a fully-known compound label, or a
+ * pure number/money/date) — never to user data: a run of 7+ digits is a
+ * phone/order id, and unknown words return before this is reached.
+ * Grouping is left as rendered (en-BD/bn-BD lakh grouping upstream).
+ */
+export function toBnNumerals(text: string): string {
+  if (/\d{7,}/.test(text)) return text
+  return text
+    .replace(/\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b/g, (m) => BN_MONTHS[m])
+    .replace(/\d/g, (d) => BN_DIGITS[Number(d)])
+}
+
+/** Pure number / money / percent / date-time text (no words to translate). */
+const NUMERIC_ONLY = /^[\s\u09F3$+\-−]?[\d,]+(?:\.\d+)?\s*(?:%|\/\d+)?[\s\u09F3]*$/
+const DATE_ONLY = /^\d{1,2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4}(?:, \d{1,2}:\d{2} (?:AM|PM))?$/
+
 export function translateText(raw: string, exactOnly = false): string {
   const trimmed = raw.trim()
-  if (!trimmed || !/[A-Za-z]/.test(trimmed)) return raw
+  if (!trimmed) return raw
+  if (!/[A-Za-z]/.test(trimmed)) {
+    // Bare KPI/table numbers and ৳ amounts carry no words — still BN digits.
+    return NUMERIC_ONLY.test(trimmed) ? raw.replace(trimmed, toBnNumerals(trimmed)) : raw
+  }
+  if (DATE_ONLY.test(trimmed)) return raw.replace(trimmed, toBnNumerals(trimmed))
   if (/^\S+@\S+\.\S+$/.test(trimmed)) return raw
   if (/^(https?:\/\/|www\.)/i.test(trimmed)) return raw
   if (/^[+\d][\d\s-]{6,}$/.test(trimmed)) return raw
   const exact = PHRASES[trimmed]
-  if (exact) return raw.replace(trimmed, exact)
+  if (exact) return raw.replace(trimmed, toBnNumerals(exact))
   if (exactOnly) return raw
   // Compound label: translate only when EVERY word is known. A
   // half-known label is either user data (product/customer names) or
@@ -1480,7 +1516,7 @@ export function translateText(raw: string, exactOnly = false): string {
     return m[1] + hit + m[3]
   })
   if (known === 0 || known !== words.length) return raw
-  return raw.replace(trimmed, out.join(''))
+  return raw.replace(trimmed, toBnNumerals(out.join('')))
 }
 
 function translateNode(root: Node) {

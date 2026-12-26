@@ -77,6 +77,9 @@ describe('StatusBadge', () => {
     expect(screen.getByText('Delivered')).toBeTruthy()
     const pill = screen.getByText('Delivered').closest('span')
     expect(pill?.className).toContain('bg-success-soft')
+    // Ink step on soft tint (solid-on-soft was ~2:1) + 12px label floor.
+    expect(pill?.className).toContain('text-success-ink')
+    expect(pill?.className).toContain('text-xs')
     expect(pill?.querySelector('svg')).toBeTruthy()
   })
 })

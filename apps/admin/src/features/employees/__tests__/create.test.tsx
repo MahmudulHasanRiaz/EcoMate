@@ -79,8 +79,11 @@ describe('CreateEmployeePage — G-15 nested create flow', () => {
 
   async function pickUser() {
     await userEvent.type(document.body.querySelector('input')!, 'john')
-    const selectButton = Array.from(document.querySelectorAll('button')).find((b) => b.textContent === 'Select')
-    selectButton?.click()
+    // Search is debounced (300ms) — wait for the result, then select.
+    await vi.waitFor(() => {
+      expect(Array.from(document.querySelectorAll('button')).some((b) => b.textContent === 'Select')).toBe(true)
+    })
+    Array.from(document.querySelectorAll('button')).find((b) => b.textContent === 'Select')?.click()
   }
 
   it('walks the three steps to a review summary', async () => {

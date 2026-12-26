@@ -51,9 +51,9 @@ const THEME_OPTIONS = [
  * (StackMate/Neon pattern). Identity is real session/API data; the menu
  * contains only user-profile options — never panel, store, billing or
  * app settings. Theme lives here (System/Dark/Light), not as a
- * standalone header toggle. One utility exception: on mobile the
- * superadmin "Purge cache" entry lives here, because the desktop
- * edge tab is hidden on small screens.
+ * standalone header toggle. One utility exception: the labelled
+ * superadmin "Purge cache" entry lives here at every size (the old
+ * floating edge trash tab is gone — cycle-7 lane A).
  */
 export function HeaderUserMenu({
   placement = "header",
@@ -99,7 +99,14 @@ export function HeaderUserMenu({
   // Custom photo first, Gravatar second (d=404 -> Radix shows initials),
   // initials last — same chain as the console avatar.
   const avatarImage = employee?.betterAuthUser?.image || undefined;
-  const roleLabel = String(role).replace(/_/g, " ");
+  // Tenant-facing role names: internal keys (superadmin = the store
+  // owner) never surface as jargon in the account menu.
+  const roleLabel =
+    role === "superadmin"
+      ? "Owner"
+      : role === "admin"
+        ? "Admin"
+        : String(role).replace(/_/g, " ");
   const subtitle = employee
     ? employee.designation?.name || roleLabel
     : roleLabel;
@@ -290,7 +297,7 @@ export function HeaderUserMenu({
             )}
             {role === "superadmin" && (
               <DropdownMenuItem
-                className="rounded px-2.5 py-2 text-[13px] md:hidden"
+                className="rounded px-2.5 py-2 text-[13px]"
                 onSelect={() => setPurgeOpen(true)}
               >
                 <Trash2 className="size-4" />

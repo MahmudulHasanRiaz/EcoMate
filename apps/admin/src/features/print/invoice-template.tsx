@@ -26,7 +26,16 @@ export function InvoiceTemplate({ order }: { order: any }) {
   const customerPhone = getCustomerPhone(order)
   const customerEmail = getCustomerEmail(order)
   const customerAddress =
-    sa.address || sa.addressLine || (typeof order.shippingAddress === 'string' ? order.shippingAddress : sa.district) || ''
+    [
+      sa.address || sa.addressLine || sa.street || sa.line1,
+      sa.line2 || sa.area,
+      sa.city || sa.thana,
+      sa.zone || sa.district || sa.state,
+      sa.postcode || sa.zip,
+    ]
+      .filter(Boolean)
+      .join(', ') ||
+    (typeof order.shippingAddress === 'string' ? order.shippingAddress : '')
 
   return (
     <div className="invoice-container">
@@ -152,21 +161,19 @@ export function InvoiceTemplate({ order }: { order: any }) {
             const paid = (order.payments || [])
               .filter((p: any) => p.status === 'PAID')
               .reduce((sum: number, p: any) => sum + nm(p.amount), 0)
-            if (paid > 0 && paid < nm(order.total)) {
-              return (
-                <>
-                  <div className="flex justify-between text-green-700 font-medium pt-1">
-                    <span>Paid (Advance)</span>
-                    <span>-{currencySymbol}{fmt(paid)}</span>
-                  </div>
-                  <div className="flex justify-between font-bold text-base border-t border-black pt-1.5 text-red-600">
-                    <span>Due on Delivery</span>
-                    <span className="text-lg">{currencySymbol}{fmt(Math.max(0, nm(order.total) - paid))}</span>
-                  </div>
-                </>
-              )
-            }
-            return null
+            const due = Math.max(0, nm(order.total) - paid)
+            return (
+              <>
+                <div className="flex justify-between text-green-700 font-medium pt-1">
+                  <span>Paid</span>
+                  <span>{currencySymbol}{fmt(paid)}</span>
+                </div>
+                <div className={`flex justify-between font-bold text-base border-t border-black pt-1.5 ${due > 0 ? 'text-red-600' : 'text-green-700'}`}>
+                  <span>{due > 0 ? 'Due on Delivery (COD)' : 'Fully Paid'}</span>
+                  <span className="text-lg">{currencySymbol}{fmt(due)}</span>
+                </div>
+              </>
+            )
           })()}
         </div>
       </div>

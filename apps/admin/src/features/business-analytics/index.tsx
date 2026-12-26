@@ -1,15 +1,18 @@
 'use client'
 
 import { useState } from 'react'
-import { Scale } from 'lucide-react'
+import { Download, Scale } from 'lucide-react'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Card, CardContent } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { riseStyle } from '@/components/ui/dashboard'
 import { WidgetShell } from '../dashboard/components/WidgetShell'
 import { useBusinessOverview } from './hooks'
-import { DEFAULT_FILTERS, formatPct, type AnalyticsFilters } from './types'
+import { formatPct, type AnalyticsFilters } from './types'
+import { useAnalyticsFilters } from './use-filters'
 import { AnalyticsFilterBar } from './components/AnalyticsFilterBar'
+import { Button } from '@/components/ui/button'
+import { downloadCsv, toCsv } from '@/lib/csv'
 import { AnalyticsPageHeader, AnalyticsSection, MetricMetaFooter } from './components/analytics-ui'
 import { KpiCard } from './components/KpiCard'
 import { RecognitionStrip } from './components/RecognitionStrip'
@@ -31,7 +34,7 @@ import { DrilldownPanel } from './components/DrilldownPanel'
  * meta (§6 auditability), empty-vs-zero honored everywhere (§6).
  */
 export default function BusinessOverview() {
-  const [filters, setFilters] = useState<AnalyticsFilters>(DEFAULT_FILTERS)
+  const [filters, setFilters] = useAnalyticsFilters()
   const { data, isLoading, error, refetch } = useBusinessOverview(filters)
 
   return (
@@ -43,7 +46,42 @@ export default function BusinessOverview() {
         tileClassName="bg-success-soft text-success border-success/25"
       />
 
-      <AnalyticsFilterBar value={filters} onChange={setFilters} />
+      <div className="flex flex-wrap items-start gap-2">
+        <div className="min-w-0 flex-1">
+          <AnalyticsFilterBar value={filters} onChange={setFilters} />
+        </div>
+        <Button
+          variant="outline"
+          size="sm"
+          className="tap-h shrink-0 text-xs"
+          disabled={!data}
+          onClick={() => {
+            if (!data) return
+            const lines = data.data.pnl.lines
+            const kpiRows: [string, number | null][] = [
+              ['Net Sales', lines.netSales.value],
+              ['Gross Profit', lines.grossProfit.value],
+              ['Contribution Profit', lines.contributionProfit.value],
+              ['Net Profit', lines.netProfit.value],
+              ['Cash Collected', data.data.pnl.lenses.cashCollected.value],
+            ]
+            downloadCsv(
+              `analytics-${String(data.meta.range.start).slice(0, 10)}-to-${String(data.meta.range.end).slice(0, 10)}.csv`,
+              toCsv(
+                ['Section', 'Label', 'Value (BDT)', 'Orders'],
+                [
+                  ...kpiRows.map(([label, v]) => ['KPI', label, v ?? '', '']),
+                  ...data.data.trend.points.map((p) => ['Trend', p.label, p.netSales, p.recognisedOrders]),
+                  ...(data.data.breakdowns.byChannel ?? []).map((r) => ['By channel', r.label, r.netSales, r.orders]),
+                  ...(data.data.breakdowns.byCategory ?? []).map((r) => ['By category', r.label, r.netSales, r.orders]),
+                ],
+              ),
+            )
+          }}
+        >
+          <Download className="me-1 h-3.5 w-3.5" aria-hidden /> Export
+        </Button>
+      </div>
 
       <WidgetShell
         title="Overview"
@@ -155,7 +193,7 @@ export default function BusinessOverview() {
         ) : isLoading ? (
           <Skeleton className="h-[400px] w-full rounded-lg" />
         ) : (
-          <div className="flex items-center justify-center py-8 text-muted-foreground text-sm">No data</div>
+          <div className="flex items-center justify-center py-3 text-muted-foreground text-xs">No data</div>
         )}
       </WidgetShell>
     </div>

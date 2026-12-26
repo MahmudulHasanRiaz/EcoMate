@@ -17,8 +17,8 @@ export function MarketingKpiWidget({ dateRange }: Props) {
 
   const kpi = data?.data
   const stats = [
-    { label: 'Page Views', value: kpi ? kpi.pageViews.toLocaleString() : '-' },
-    { label: 'Unique Visitors', value: kpi ? kpi.uniqueVisitors.toLocaleString() : '-' },
+    { label: 'Page Views', value: kpi ? kpi.pageViews.toLocaleString('en-BD') : '-' },
+    { label: 'Unique Visitors', value: kpi ? kpi.uniqueVisitors.toLocaleString('en-BD') : '-' },
     { label: 'Bounce Rate', value: kpi ? `${kpi.bounceRate}%` : '-' },
     { label: 'Pages / Session', value: kpi ? kpi.pagesPerSession.toFixed(1) : '-' },
   ]

@@ -283,9 +283,11 @@ export function StickerTemplate({ order }: { order: any }) {
           }
         }
         .sticker-container {
-          width: 75mm;
-          height: 100mm;
-          max-height: 100mm;
+          /* 1mm inset: exact 75x100 clipped at label-printer edges. */
+          width: 74mm;
+          height: 99mm;
+          max-height: 99mm;
+          margin: 0 auto;
           padding: 3mm 3.5mm;
           font-family: 'Poppins', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
           color: #000;
@@ -391,7 +393,7 @@ export function StickerTemplate({ order }: { order: any }) {
           {customerAddress && (
             <div className="flex items-start gap-1.5 text-[8px] font-medium text-gray-800 leading-tight pt-0.5">
               <MapPin className="h-3.5 w-3.5 text-black flex-shrink-0 mt-0.5" strokeWidth={2} />
-              <span className="line-clamp-2">{customerAddress}</span>
+              <span className="line-clamp-3 break-words">{customerAddress}</span>
             </div>
           )}
         </div>

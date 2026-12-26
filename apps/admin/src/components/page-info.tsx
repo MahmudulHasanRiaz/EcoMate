@@ -45,7 +45,7 @@ export function PageInfo({
           aria-label={label}
           title={label}
           className={cn(
-            '-m-1 inline-flex h-8 w-8 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+            '-m-1 inline-flex h-8 w-8 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-full text-muted-foreground transition-[color,background-color,transform] duration-160 ease-out hover:bg-muted hover:text-foreground active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
             className,
           )}
         >
@@ -56,7 +56,7 @@ export function PageInfo({
         data-no-translate
         align='start'
         collisionPadding={12}
-        className='w-auto max-w-[min(20rem,calc(100vw-1.5rem))] rounded-lg p-3 text-sm'
+        className='w-auto max-w-[min(20rem,calc(100vw-1.5rem))] rounded-xl p-3 text-sm leading-relaxed'
       >
         {bn ? (textBn ?? translateText(text)) : text}
       </PopoverContent>

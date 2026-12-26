@@ -300,7 +300,7 @@ export interface UncostedResponse {
 /** ৳ formatting — never called with null (states render first). */
 export function formatBDT(v: number): string {
   const sign = v < 0 ? '-' : ''
-  return `${sign}৳${Math.abs(v).toLocaleString('en-US', { maximumFractionDigits: 0 })}`
+  return `${sign}৳${Math.abs(v).toLocaleString('en-BD', { maximumFractionDigits: 0 })}`
 }
 
 export function formatPct(v: number | null): string {
@@ -312,7 +312,7 @@ export function formatPct(v: number | null): string {
 export function formatDelta(v: number): string {
   if (v === 0) return '৳0'
   const sign = v > 0 ? '+' : '-'
-  return `${sign}৳${Math.abs(v).toLocaleString('en-US', { maximumFractionDigits: 0 })}`
+  return `${sign}৳${Math.abs(v).toLocaleString('en-BD', { maximumFractionDigits: 0 })}`
 }
 
 export function formatDeltaPct(v: number | null): string {

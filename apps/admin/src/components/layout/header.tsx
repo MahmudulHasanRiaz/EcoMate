@@ -5,6 +5,7 @@ import { SidebarTrigger } from '@/components/ui/sidebar'
 import { OrgSwitcher } from '@/components/layout/org-switcher'
 import { HeaderUserMenu } from '@/components/layout/header-user-menu'
 import { HeaderNotifications } from '@/components/layout/header-notifications'
+import { HeaderActions } from '@/components/layout/header-actions'
 import { GlobalSearchBar } from '@/components/global-search-bar'
 import { HeaderChromeContext } from '@/context/header-chrome-provider'
 import { EcoMateLogo } from '@/assets/ecomate-logo'
@@ -79,6 +80,7 @@ export function Header({ className, fixed, fallback, children, ...props }: Heade
             sidebar bottom; otherwise the account stays here — no empty
             bordered space either way. */}
         <div className='ms-auto flex shrink-0 items-center gap-1 sm:gap-1.5'>
+          <HeaderActions />
           <HeaderNotifications />
           <div data-attendance-clock-slot className='flex shrink-0 items-center empty:hidden' />
           <HeaderUserMenu />
@@ -94,7 +96,7 @@ export function Header({ className, fixed, fallback, children, ...props }: Heade
  * each page renders its own <Header> and some render none).
  *
  * The layout mounts this once; it renders the standard header — search,
- * notifications, attendance slot, account menu (language/theme inside)
+ * language/theme/help/billing, notifications, attendance slot, account menu
  * — only while the current page has NOT rendered its own. A
  * MutationObserver watches for page headers mounting/unmounting across
  * navigation, so there is never a duplicate header and never a missing

@@ -15,6 +15,7 @@ import { Calendar as CalendarComponent } from '@/components/ui/calendar'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { DATE_PRESETS } from '../../dashboard/constants'
 import { toDhakaDateString } from '@/lib/dhaka-time'
+import { formatDate } from '@/lib/format'
 import { categoriesApi } from '../../categories/api'
 import type { AnalyticsFilters } from '../types'
 
@@ -113,7 +114,7 @@ function DimSelect({
     // fit the viewport (never a fixed 144px that pushes the row out) and
     // triggers stay bottom-aligned even when a label wraps to two lines.
     <label className="flex min-w-0 flex-col justify-end gap-1 text-xs text-muted-foreground">
-      <span className="leading-tight">{label}</span>
+      <span className="leading-snug">{label}</span>
       <Select value={cleanFilterValue(value) ?? '__all'} disabled={disabled || loading} onValueChange={(v) => onPick(v === '__all' ? undefined : v)}>
         <SelectTrigger className="tap-h h-10 w-full min-w-0 cursor-pointer rounded-[4px] text-xs sm:w-36">
           <SelectValue placeholder={loading ? loadingLabel : placeholder} />
@@ -144,7 +145,7 @@ function FreeInput({
 }) {
   return (
     <label className="flex min-w-0 flex-col justify-end gap-1 text-xs text-muted-foreground">
-      <span className="leading-tight">{label}</span>
+      <span className="leading-snug">{label}</span>
       <input
         value={cleanFilterValue(value) ?? ''}
         onChange={(e) => onPick(cleanFilterValue(e.target.value))}
@@ -266,7 +267,7 @@ export function AnalyticsFilterBar({ value, onChange }: Props) {
                 }`}
               >
                 <CalendarIcon className="h-3.5 w-3.5 shrink-0" />
-                <span className="whitespace-nowrap">{value.preset === 'custom' && value.startDate && value.endDate ? `${value.startDate} – ${value.endDate}` : L('Custom', 'কাস্টম')}</span>
+                <span className="whitespace-nowrap">{value.preset === 'custom' && value.startDate && value.endDate ? `${formatDate(value.startDate, bn ? 'bn' : 'en')} – ${formatDate(value.endDate, bn ? 'bn' : 'en')}` : L('Custom', 'কাস্টম')}</span>
               </button>
             </PopoverTrigger>
             <PopoverContent className="w-auto max-w-[calc(100vw-2rem)] max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain p-4" align="start" collisionPadding={12}>

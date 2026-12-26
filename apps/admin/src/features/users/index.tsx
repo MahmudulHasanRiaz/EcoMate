@@ -13,6 +13,8 @@ import { UsersTable } from './components/users-table'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { USER_ROLES } from './constants'
 import { PageInfo } from '@/components/page-info'
+import { Input } from '@/components/ui/input'
+import { Search } from 'lucide-react'
 
 export function Users() {
   const [pagination, setPagination] = useState<PaginationState>({
@@ -20,11 +22,13 @@ export function Users() {
     pageSize: 10,
   })
   const [roleFilter, setRoleFilter] = useState<string>('all_except_customer')
+  const [search, setSearch] = useState('')
 
   const { data, isLoading, isError, refetch } = useUsersQuery({
     page: pagination.pageIndex + 1,
     perPage: pagination.pageSize,
     role: roleFilter,
+    search: search.trim() || undefined,
   })
 
   const handleRoleChange = (val: string) => {
@@ -48,7 +52,24 @@ export function Users() {
           <UsersPrimaryButtons />
         </div>
 
-        <div className='flex items-center gap-2'>
+        <div className='flex flex-wrap items-center gap-2'>
+          <div className='relative'>
+            <Search
+              aria-hidden
+              className='pointer-events-none absolute inset-s-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground'
+            />
+            <Input
+              type='search'
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value)
+                setPagination((prev) => ({ ...prev, pageIndex: 0 }))
+              }}
+              placeholder='Search name, email, phone…'
+              aria-label='Search users'
+              className='h-9 w-56 rounded-[4px] ps-8 text-[13px]'
+            />
+          </div>
           <Select value={roleFilter} onValueChange={handleRoleChange}>
             <SelectTrigger className='w-[240px]'>
               <SelectValue placeholder='Select Role' />

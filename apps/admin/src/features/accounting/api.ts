@@ -1,5 +1,6 @@
 import { apiClient } from '@/lib/api-client'
 import { fetchAllPages } from '@/lib/fetch-all-pages'
+import { formatDate } from '@/lib/format'
 
 export interface AccountResponse {
   id: string
@@ -182,4 +183,27 @@ export const accountingApi = {
 
   accountLedger: (accountId: string, periodId?: string) =>
     apiClient.get<LedgerResponse>(`/accounting/reports/ledger/${accountId}`, { params: periodId ? { periodId } : {} }),
+}
+
+/**
+ * Default period = the one containing today (current month in practice);
+ * else the most recent period that has already started; else the earliest
+ * upcoming one. Never an empty "Select period" wall on first open.
+ */
+export function pickDefaultPeriod(
+  periods: FinancialPeriodResponse[],
+  todayIso: string,
+): FinancialPeriodResponse | undefined {
+  const day = (d: string) => String(d).slice(0, 10)
+  const sorted = [...periods].sort((a, b) => day(a.startDate).localeCompare(day(b.startDate)))
+  return (
+    sorted.find((p) => day(p.startDate) <= todayIso && todayIso <= day(p.endDate)) ??
+    [...sorted].reverse().find((p) => day(p.startDate) <= todayIso) ??
+    sorted[0]
+  )
+}
+
+/** "Dec 2026 · 1 Dec 2026 – 31 Dec 2026" — a period name alone hides its dates. */
+export function periodLabel(p: FinancialPeriodResponse) {
+  return `${p.name} · ${formatDate(p.startDate)} – ${formatDate(p.endDate)}`
 }

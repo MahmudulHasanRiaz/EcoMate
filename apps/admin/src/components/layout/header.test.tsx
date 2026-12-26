@@ -13,6 +13,15 @@ vi.mock('@/components/layout/header-user-menu', () => ({
 vi.mock('@/components/layout/header-notifications', () => ({
   HeaderNotifications: () => <button type='button'>Notifications</button>,
 }))
+vi.mock('@/components/layout/header-actions', () => ({
+  HeaderActions: () => (
+    <div>
+      <button type='button'>EN</button>
+      <button type='button'>Dark theme</button>
+      <button type='button'>Help</button>
+    </div>
+  ),
+}))
 
 import { Header } from './header'
 
@@ -45,7 +54,15 @@ describe('Header', () => {
         Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy()
 
-    // No standalone theme toggle in the header.
-    expect(screen.container.textContent).not.toContain('Toggle theme')
+    // Utility cluster (language pill, theme, help) sits in the same
+    // right cluster, before the bell — visible, not buried in the
+    // account submenu (cycle-7 lane A).
+    for (const name of ['EN', 'Dark theme', 'Help']) {
+      const el = screen.getByRole('button', { name, exact: true })
+      expect(
+        el.element().compareDocumentPosition(bell.element()) &
+          Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy()
+    }
   })
 })

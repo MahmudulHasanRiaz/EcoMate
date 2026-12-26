@@ -1,13 +1,18 @@
+import { useState } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { render } from 'vitest-browser-react'
 import { page, userEvent } from 'vitest/browser'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { PurgeAllCacheButton } from '../components/purge-all-cache-button'
+import {
+  PurgeAllCacheButton,
+  PurgeCacheDialogs,
+} from '../components/purge-all-cache-button'
 import type { PurgeAllResult } from '../api'
 
 /**
- * "Purge all cache" button tests (P0 stale-bundle round, 2026-11-12):
- * superadmin-only visibility, confirmation required before any purge,
+ * "Purge all cache" tests (P0 stale-bundle round, 2026-11-12;
+ * cycle-7 lane A entry point): no floating tab, superadmin-only
+ * dialogs, confirmation required before any purge,
  * and per-layer result reporting — including the Cloudflare layer
  * reporting "Not configured" when the owner-held token is not set,
  * never a silent success.
@@ -58,16 +63,28 @@ function renderButton() {
   const qc = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
+  // The account menu owns the labelled entry and mounts the dialogs
+  // open; render that same surface directly.
+  function Harness() {
+    const [open, setOpen] = useState(true)
+    return (
+      <>
+        <PurgeAllCacheButton />
+        <PurgeCacheDialogs open={open} onOpenChange={setOpen} />
+      </>
+    )
+  }
   return render(
     <QueryClientProvider client={qc}>
-      <PurgeAllCacheButton />
+      <Harness />
     </QueryClientProvider>,
   )
 }
 
 async function openConfirm() {
-  await userEvent.click(page.getByRole('button', { name: 'Purge cache', exact: true }))
-  await userEvent.click(page.getByRole('menuitem', { name: /Purge all cache/i }))
+  await expect
+    .element(page.getByText('Purge all cache?'))
+    .toBeInTheDocument()
 }
 
 describe('PurgeAllCacheButton', () => {
@@ -81,15 +98,12 @@ describe('PurgeAllCacheButton', () => {
     authState.role = 'admin'
     renderButton()
     await expect
-      .element(page.getByRole('button', { name: 'Purge cache', exact: true }))
+      .element(page.getByText('Purge all cache?'))
       .not.toBeInTheDocument()
   })
 
-  it('renders for superadmin and asks for confirmation before purging', async () => {
+  it('asks for confirmation before purging', async () => {
     renderButton()
-    await expect
-      .element(page.getByRole('button', { name: 'Purge cache', exact: true }))
-      .toBeInTheDocument()
     await openConfirm()
     await expect
       .element(page.getByText('Purge all cache?'))
@@ -105,25 +119,11 @@ describe('PurgeAllCacheButton', () => {
     expect(mockPost).not.toHaveBeenCalled()
   })
 
-  it('stays a mini D tab — narrow and compact, never a wide tab (Boss, 2026-12-07)', async () => {
+  it('renders no floating trash tab (cycle-7 lane A)', async () => {
     renderButton()
-    const tab = page.getByRole('button', { name: 'Purge cache', exact: true })
-    await expect.element(tab).toBeInTheDocument()
-    // Browser tests render without the app stylesheet, so geometry is
-    // meaningless here — lock the size via the classes themselves.
-    const cls = tab.element().className
-    expect(cls).toContain('w-5')
-    expect(cls).toContain('h-9')
-    expect(cls).toContain('rounded-l-full')
-    // Inset with a full border in the component itself — flush right:0
-    // clipped at the viewport edge (audit 2026-12-26); no CSS hack.
-    expect(cls).toContain('right-[2px]')
-    expect(cls).not.toContain('right-0')
-    expect(cls).not.toContain('border-r-0')
-    expect(cls).not.toContain('w-7')
-    expect(cls).not.toContain('h-12')
-    const icon = tab.element().querySelector('svg')
-    expect(icon?.getAttribute('class')).toContain('h-3 w-3')
+    await expect
+      .element(page.getByRole('button', { name: 'Purge cache', exact: true }))
+      .not.toBeInTheDocument()
   })
 
   it('does not purge when the confirmation is cancelled', async () => {

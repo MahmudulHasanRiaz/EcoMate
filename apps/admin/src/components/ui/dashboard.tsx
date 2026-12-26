@@ -28,14 +28,16 @@ import { cn } from '@/lib/utils'
 export type StatusTone = 'success' | 'danger' | 'warning' | 'info' | 'violet' | 'cyan' | 'pink' | 'neutral'
 
 /** Tone → soft color utilities (bg + text + border). */
+/* Ink step for text: the solid step on its own soft tint is ~2:1
+   (warning/success) — the light-mode washout. Ink on soft is ≥4.5:1. */
 const TONE_CLASSES: Record<StatusTone, string> = {
-  success: 'bg-success-soft text-success border-success/25',
-  danger: 'bg-danger-soft text-danger border-danger/25',
-  warning: 'bg-warning-soft text-warning border-warning/25',
-  info: 'bg-info-soft text-info border-info/25',
-  violet: 'bg-accent-violet-soft text-accent-violet border-accent-violet/25',
-  cyan: 'bg-accent-cyan-soft text-accent-cyan border-accent-cyan/25',
-  pink: 'bg-accent-pink-soft text-accent-pink border-accent-pink/25',
+  success: 'bg-success-soft text-success-ink border-success-border',
+  danger: 'bg-danger-soft text-danger-ink border-danger-border',
+  warning: 'bg-warning-soft text-warning-ink border-warning-border',
+  info: 'bg-info-soft text-info-ink border-info-border',
+  violet: 'bg-accent-violet-soft text-accent-violet-ink border-accent-violet-border',
+  cyan: 'bg-accent-cyan-soft text-accent-cyan-ink border-accent-cyan-border',
+  pink: 'bg-accent-pink-soft text-accent-pink-ink border-accent-pink-border',
   neutral: 'bg-muted text-muted-foreground border-border',
 }
 
@@ -51,16 +53,7 @@ const TONE_ICONS: Record<StatusTone, LucideIcon> = {
 }
 
 /** Soft badge swatch (bg + text + border) for icon tiles — no pill shape. */
-export const TONE_SOFT_BADGE: Record<StatusTone, string> = {
-  success: 'bg-success-soft text-success border-success/25',
-  danger: 'bg-danger-soft text-danger border-danger/25',
-  warning: 'bg-warning-soft text-warning border-warning/25',
-  info: 'bg-info-soft text-info border-info/25',
-  violet: 'bg-accent-violet-soft text-accent-violet border-accent-violet/25',
-  cyan: 'bg-accent-cyan-soft text-accent-cyan border-accent-cyan/25',
-  pink: 'bg-accent-pink-soft text-accent-pink border-accent-pink/25',
-  neutral: 'bg-muted text-muted-foreground border-border',
-}
+export const TONE_SOFT_BADGE: Record<StatusTone, string> = TONE_CLASSES
 
 /**
  * Status pill: color + icon + text together (Paid/Delivered green,
@@ -79,8 +72,8 @@ export function StatusBadge({
 }) {
   const Icon = icon === null ? null : (icon ?? TONE_ICONS[tone])
   return (
-    <span className={cn('status-pill gloss-sheen inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap', TONE_CLASSES[tone], className)}>
-      {Icon ? <Icon className="h-3 w-3 shrink-0" aria-hidden /> : null}
+    <span className={cn('status-pill inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-semibold whitespace-nowrap', TONE_CLASSES[tone], className)}>
+      {Icon ? <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden /> : null}
       {children}
     </span>
   )
@@ -119,9 +112,9 @@ export function TrendChip({
   const tone = direction === 'up' ? 'success' : direction === 'down' ? 'danger' : 'neutral'
   return (
     <span
-      className={cn('status-pill gloss-sheen inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-bold tabular-nums whitespace-nowrap', TONE_CLASSES[tone], className)}
+      className={cn('status-pill inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-bold tabular-nums whitespace-nowrap', TONE_CLASSES[tone], className)}
     >
-      <Icon className="h-3 w-3 shrink-0" aria-hidden />
+      <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden />
       {children}
     </span>
   )

@@ -16,7 +16,6 @@ import { useEntitlementsStore } from '@/stores/entitlements-store'
 type Team = {
   name: string
   key: PanelType | 'packing'
-  plan: string
   route: string
   visible: boolean
   logo: LucideIcon
@@ -61,15 +60,42 @@ export function TeamSwitcher() {
     (role === 'superadmin' || role === 'admin' || role === 'packing_assistant')
 
   const allTeams: Team[] = [
-    { name: 'Operational', key: 'operational', plan: 'Orders & Catalog', route: '/op', visible: true, logo: Package },
-    { name: 'Admin', key: 'monitoring', plan: 'Settings & Overview', route: '/mon', visible: role === 'superadmin' || role === 'admin', logo: ShieldCheck },
-    { name: 'HR Management', key: 'hr', plan: 'People & Payroll', route: '/hr/overview', visible: canAccessHr, logo: Users },
-    { name: 'Unified Inbox', key: 'inbox', plan: 'Messenger · WhatsApp · More', route: '/inbox', visible: canAccessInbox, logo: MessagesSquare },
-    { name: 'Packing Workspace', key: 'packing', plan: 'Order Packing Workspace', route: '/op/packing', visible: canAccessPacking, logo: Boxes },
+    { name: 'Operational', key: 'operational', route: '/op', visible: true, logo: Package },
+    { name: 'Admin', key: 'monitoring', route: '/mon', visible: role === 'superadmin' || role === 'admin', logo: ShieldCheck },
+    { name: 'HR Management', key: 'hr', route: '/hr/overview', visible: canAccessHr, logo: Users },
+    { name: 'Unified Inbox', key: 'inbox', route: '/inbox', visible: canAccessInbox, logo: MessagesSquare },
+    { name: 'Packing Workspace', key: 'packing', route: '/op/packing', visible: canAccessPacking, logo: Boxes },
   ]
   const teams = allTeams.filter(t => t.visible)
 
   const active = teams.find(t => t.key === activePanel) || teams[0]
+
+  // ⌘1–⌘5 (Ctrl on Windows) switch workspace in menu order — the
+  // expert path; hints render beside each menu item. Never hijack
+  // typing: inputs/textareas/contentEditable keep their keys.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return
+      const index = Number(e.key) - 1
+      if (!Number.isInteger(index) || index < 0 || index >= teams.length) return
+      const target = e.target as HTMLElement | null
+      if (
+        target?.closest('input, textarea, select, [contenteditable="true"]')
+      ) {
+        return
+      }
+      e.preventDefault()
+      const team = teams[index]
+      setOpen(false)
+      setActivePanel(team.key as PanelType)
+      setOpenMobile(false)
+      navigate({ to: team.route })
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+    // teams identity changes per render; key on its stable signature.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [teams.map((t) => t.key).join(','), navigate, setActivePanel, setOpenMobile])
 
   return (
     <SidebarMenu>
@@ -87,9 +113,8 @@ export function TeamSwitcher() {
               </span>
               {/* No truncation on the top switcher (spec §4): long panel
                   names wrap instead of clipping behind an ellipsis. */}
-              <span className="grid min-w-0 flex-1 text-start leading-tight group-data-[collapsible=icon]:hidden">
-                <span className="whitespace-normal break-words text-[12px] font-semibold text-ink">{active.name}</span>
-                <span className="whitespace-normal break-words text-[10px] font-medium text-ink-muted">{active.plan}</span>
+              <span className="min-w-0 flex-1 whitespace-normal break-words text-start text-[12px] font-semibold leading-tight text-ink group-data-[collapsible=icon]:hidden">
+                {active.name}
               </span>
               <ChevronsUpDown className="size-3.5 shrink-0 text-ink-muted/70 group-data-[collapsible=icon]:hidden" aria-hidden />
             </SidebarMenuButton>
@@ -105,7 +130,7 @@ export function TeamSwitcher() {
               Switch workspace
             </DropdownMenuLabel>
             <div className="space-y-0.5">
-              {teams.map((team) => {
+              {teams.map((team, index) => {
                 const isActive = team.key === activePanel
                 return (
                   <DropdownMenuItem
@@ -123,11 +148,14 @@ export function TeamSwitcher() {
                     <span className={`flex size-6 shrink-0 items-center justify-center rounded-md ${isActive ? 'bg-primary-soft text-primary-ink' : 'bg-sunken text-ink-muted'}`}>
                       <team.logo className="size-3.5" />
                     </span>
-                    <span className="grid min-w-0 flex-1 leading-tight">
-                      <span className="truncate font-semibold">{team.name}</span>
-                      <span className="truncate text-[10px] opacity-80">{team.plan}</span>
-                    </span>
+                    <span className="min-w-0 flex-1 truncate font-semibold">{team.name}</span>
                     {isActive && <Check className="size-3.5 shrink-0" />}
+                    <kbd
+                      aria-hidden
+                      className="shrink-0 rounded border border-border/70 bg-muted/60 px-1 font-mono text-[10px] text-ink-muted"
+                    >
+                      ⌘{index + 1}
+                    </kbd>
                   </DropdownMenuItem>
                 )
               })}

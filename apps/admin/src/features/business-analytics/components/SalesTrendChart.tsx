@@ -19,7 +19,7 @@ const CustomTooltip = ({ active, payload, label }: any) => {
         <p className="text-[11px] text-muted-foreground font-medium">{label}</p>
         {payload.map((p: any) => (
           <p key={p.dataKey} className="text-sm font-bold mt-0.5" style={{ color: p.color ?? p.stroke }}>
-            {p.name}: ৳{Number(p.value).toLocaleString()}
+            {p.name}: ৳{Number(p.value).toLocaleString('en-BD')}
           </p>
         ))}
       </div>
@@ -45,12 +45,19 @@ export function SalesTrendChart({
   granularity: string
   requestedGranularity: string
 }) {
-  const merged: MergedPoint[] = booked.map((b, i) => ({
+  const now = Date.now()
+  const merged: MergedPoint[] = booked
+    .map((b, i) => ({ b, i }))
+    .filter(({ b }) => {
+      const t = Date.parse(b.bucketStart)
+      return Number.isNaN(t) || t <= now
+    })
+    .map(({ b, i }) => ({
     label: b.label,
     booked: b.amount,
     recognised: recognised[i]?.amount ?? 0,
     cash: cash[i]?.amount ?? 0,
-  }))
+    }))
   return (
     <WidgetShell
       title="Booked vs Recognised vs Cash"
@@ -60,7 +67,7 @@ export function SalesTrendChart({
       iconTone="info"
     >
       {merged.length === 0 ? (
-        <div className="flex items-center justify-center h-[250px] text-muted-foreground text-sm">No data</div>
+        <div className="flex items-center justify-center h-20 text-muted-foreground text-xs">No data</div>
       ) : (
         <ResponsiveContainer width="100%" height={250}>
           <ComposedChart data={merged} margin={{ top: 10, right: 10, left: -10, bottom: 0 }} className="chart-draw">

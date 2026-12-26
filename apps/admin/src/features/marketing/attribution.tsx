@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Target, RefreshCw, GitBranch, Save, Percent } from 'lucide-react'
+import { Download, Target, RefreshCw, GitBranch, Save, Percent } from 'lucide-react'
 import { marketingApi, money, fmtDate } from './api'
 import { systemSettingsApi } from '../settings/storage-api'
 import { Header } from '@/components/layout/header'
@@ -21,6 +21,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from '@/components/ui/select'
 import { fetchAllPages } from '@/lib/fetch-all-pages'
+import { downloadCsv, toCsv } from '@/lib/csv'
 
 const ALLOCATION_MODES = ['product_value', 'equal', 'quantity'] as const
 type AllocationMode = (typeof ALLOCATION_MODES)[number]
@@ -94,19 +95,16 @@ function CampaignMatchingPanel() {
   return (
     <Card>
       <CardContent className="space-y-4 p-4">
-        <div className="text-xs text-muted-foreground">
-          Values are matched exactly (case-insensitive, trimmed) after the campaign id and name checks.
-          Adding a mapping here does not rewrite orders that were already attributed.
-        </div>
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
           <Input
+            aria-label="utm_campaign value"
             className="sm:w-72"
             placeholder="utm_campaign value, e.g. fb_ramadan_2"
             value={draftValue}
             onChange={e => setDraftValue(e.target.value)}
           />
           <Select value={draftCampaignId} onValueChange={setDraftCampaignId}>
-            <SelectTrigger className="sm:w-72">
+            <SelectTrigger className="sm:w-72" aria-label="Campaign">
               <SelectValue placeholder="Campaign" />
             </SelectTrigger>
             <SelectContent>
@@ -149,7 +147,9 @@ function CampaignMatchingPanel() {
           </TableBody>
         </Table>
         <div className="flex justify-end">
-          <Button size="sm" disabled={saveMut.isPending} onClick={() => saveMut.mutate(rows)}>
+          <Button size="sm"
+            disabled={saveMut.isPending || JSON.stringify(rows) === JSON.stringify((aliases ?? []).map(a => ({ utmValue: a.utmValue, campaignId: a.campaignId })))}
+            onClick={() => saveMut.mutate(rows)}>
             {saveMut.isPending ? <RefreshCw className="mr-1 h-4 w-4 animate-spin" /> : <Save className="mr-1 h-4 w-4" />}
             Save mapping
           </Button>
@@ -302,9 +302,17 @@ export function MarketingAttribution() {
                 </Table>
                 <div className="flex items-center justify-between border-t p-3">
                   <p className="text-sm text-muted-foreground">Page {page} of {data?.totalPages ?? 1} · {data?.total ?? 0}</p>
+                  <Button variant="outline" size="sm" disabled={(data?.data ?? []).length === 0}
+                    onClick={() => downloadCsv('attribution.csv', toCsv(
+                      ['Order', 'Date', 'Campaign', 'Method', 'Confidence %', 'Order total'],
+                      (data?.data ?? []).map((a) => [a.order.displayId, String(a.order.createdAt).slice(0, 10),
+                        a.campaign?.name ?? '', a.method, a.confidence, a.order.total]),
+                    ))}>
+                    <Download className="me-1 h-3.5 w-3.5" aria-hidden /> Export
+                  </Button>
                   <div className="flex gap-2">
-                    <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => setPage(page - 1)}>Prev</Button>
-                    <Button variant="outline" size="sm" disabled={page >= (data?.totalPages ?? 1)} onClick={() => setPage(page + 1)}>Next</Button>
+                    <Button variant="outline" size="sm" aria-label="Previous page" disabled={page <= 1} onClick={() => setPage(page - 1)}>Prev</Button>
+                    <Button variant="outline" size="sm" aria-label="Next page" disabled={page >= (data?.totalPages ?? 1)} onClick={() => setPage(page + 1)}>Next</Button>
                   </div>
                 </div>
               </CardContent>
@@ -343,8 +351,8 @@ export function MarketingAttribution() {
                 <div className="flex items-center justify-between border-t p-3">
                   <p className="text-sm text-muted-foreground">Page {sessionPage} of {sessions?.totalPages ?? 1} · {sessions?.total ?? 0}</p>
                   <div className="flex gap-2">
-                    <Button variant="outline" size="sm" disabled={sessionPage <= 1} onClick={() => setSessionPage(sessionPage - 1)}>Prev</Button>
-                    <Button variant="outline" size="sm" disabled={sessionPage >= (sessions?.totalPages ?? 1)} onClick={() => setSessionPage(sessionPage + 1)}>Next</Button>
+                    <Button variant="outline" size="sm" aria-label="Previous page" disabled={sessionPage <= 1} onClick={() => setSessionPage(sessionPage - 1)}>Prev</Button>
+                    <Button variant="outline" size="sm" aria-label="Next page" disabled={sessionPage >= (sessions?.totalPages ?? 1)} onClick={() => setSessionPage(sessionPage + 1)}>Next</Button>
                   </div>
                 </div>
               </CardContent>

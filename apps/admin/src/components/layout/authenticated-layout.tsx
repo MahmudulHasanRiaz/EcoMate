@@ -17,7 +17,6 @@ import { dismissQueryErrorToasts } from '@/lib/query-error-handler'
 import { useBrandAccent } from '@/components/layout/brand-accent'
 import { ImpersonationBanner } from '@/components/layout/impersonation-banner'
 import { AttendanceClock } from '@/features/hr-attendance/components/attendance-clock'
-import { PurgeAllCacheButton } from '@/features/cache-purge/components/purge-all-cache-button'
 import { SkipToMain } from '@/components/skip-to-main'
 import {
   isPaymentPending,
@@ -604,11 +603,8 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
               page renders. Keeping it mounted here (not per-page) is what makes
               the clock available across the whole app. */}
           {!paymentPending && <AttendanceClock />}
-          {/* "Purge all cache" escape hatch: tiny desktop right-edge tab
-              in every workspace, superadmin-only (the component itself
-              returns null for every other role). Mobile uses the
-              account-widget utility entry instead. */}
-          {!paymentPending && <PurgeAllCacheButton />}
+          {/* Purge cache: labelled account-menu entry only — no
+              floating tab (cycle-7 lane A). */}
           <SidebarInset
             data-panel={panel}
             className={cn(

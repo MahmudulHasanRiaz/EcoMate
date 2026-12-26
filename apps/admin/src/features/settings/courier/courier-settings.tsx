@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from 'react'
+import { Link } from '@tanstack/react-router'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { apiClient } from '@/lib/api-client'
@@ -349,6 +350,9 @@ export function CourierSettings() {
               <p className='text-sm text-muted-foreground mt-1'>
                 Courier providers are not included in your current plan.
               </p>
+              <Button size='sm' className='mt-3' asChild>
+                <Link to='/mon/settings/plan'>Upgrade plan</Link>
+              </Button>
             </>
           ) : (
             <>

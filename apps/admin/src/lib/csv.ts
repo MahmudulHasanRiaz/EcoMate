@@ -4,8 +4,12 @@ export function toCsv(
   rows: Array<Array<string | number | null | undefined>>,
 ): string {
   const esc = (v: string | number | null | undefined) => {
-    const s = v == null ? '' : String(v)
-    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
+    let s = v == null ? '' : String(v)
+    // Spreadsheet formula injection: a cell starting with = + - @ (or a
+    // tab/CR smuggling one in) executes when the export is opened.
+    // Customer/product names are user data — neutralise with a quote.
+    if (typeof v === 'string' && /^[=+\-@\t\r]/.test(s)) s = `'${s}`
+    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
   }
   return [headers, ...rows].map((r) => r.map(esc).join(',')).join('\n')
 }

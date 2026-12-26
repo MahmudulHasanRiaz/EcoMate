@@ -16,7 +16,6 @@ import {
 } from './hooks'
 import {
   BUDGET_VS_ACTUAL_NOTE,
-  DEFAULT_FILTERS,
   EXPENSE_DATE_BASIS_STATEMENT,
   EXPENSE_DRILL_LABEL,
   EXPENSE_KIND_NOTE,
@@ -34,6 +33,8 @@ import {
   type ExpensesTrendData,
   type KpiValue,
 } from './types'
+import { useAnalyticsFilters } from './use-filters'
+import { formatDate } from '@/lib/format'
 import { AnalyticsFilterBar } from './components/AnalyticsFilterBar'
 import { AnalyticsPageHeader, EmptyState, InfoDisclosure, MetricMetaFooter } from './components/analytics-ui'
 import { KpiCard } from './components/KpiCard'
@@ -42,7 +43,7 @@ import { MetricUnavailable } from './components/badges'
 import { DrilldownPanel, type DrilldownItem } from './components/DrilldownPanel'
 import { buildExpensesQuery } from './api'
 
-const COUNT_FORMAT = (v: number) => v.toLocaleString('en-US')
+const COUNT_FORMAT = (v: number) => v.toLocaleString('en-BD')
 const RATIO_FORMAT = (v: number) => formatPct(v)
 
 const KIND_BADGE: Record<ExpenseKind, 'info' | 'success' | 'outline'> = {
@@ -197,7 +198,7 @@ export function ExpenseTrendChart({ trend }: { trend: ExpensesTrendData }) {
                     return (
                       <div className="rounded-lg border bg-card/90 backdrop-blur-md p-2.5 shadow-md border-border">
                         <p className="text-[11px] text-muted-foreground font-medium">{label}</p>
-                        <p className="text-sm font-bold text-foreground mt-0.5">৳{Number(payload[0].value).toLocaleString()}</p>
+                        <p className="text-sm font-bold text-foreground mt-0.5">৳{Number(payload[0].value).toLocaleString('en-BD')}</p>
                         {payload[0].payload ? (
                           <p className="text-[11px] text-muted-foreground">{payload[0].payload.expenses} expense(s)</p>
                         ) : null}
@@ -321,7 +322,7 @@ export function ExpenseListTable({ data }: { data: ExpensesListData }) {
               <tbody>
                 {data.rows.map((r) => (
                   <tr key={r.id} className="border-t border-border/50 transition-colors hover:bg-muted/40" data-testid={`expense-row-${r.id}`}>
-                    <td className="py-2 pr-3 tabular-nums sticky left-0 bg-card z-10">{new Date(r.expenseDate).toLocaleDateString('en-US', { timeZone: 'Asia/Dhaka' })}</td>
+                    <td className="py-2 pr-3 tabular-nums sticky left-0 bg-card z-10">{formatDate(r.expenseDate)}</td>
                     <td className="py-2 pr-3 font-medium">
                       {r.description}
                       {r.referenceNo ? <span className="block text-[10px] font-normal text-muted-foreground/70">{r.referenceNo}</span> : null}
@@ -401,10 +402,7 @@ export function ExpensesListSection({
  */
 export default function ExpensesAnalytics({ initialSearch }: { initialSearch?: ExpensesDrillSearch } = {}) {
   const [drill] = useState(() => resolveExpensesDrill(initialSearch ?? readExpensesDrillSearch()))
-  const [filters, setFilters] = useState<ExpenseAnalyticsFilters>(() => ({
-    ...DEFAULT_FILTERS,
-    ...(drill.categoryId ? { expenseCategoryId: drill.categoryId } : {}),
-  }))
+  const [filters, setFilters] = useAnalyticsFilters<ExpenseAnalyticsFilters>(drill.categoryId ? { expenseCategoryId: drill.categoryId } : undefined)
   const [page, setPage] = useState(1)
   const pageSize = 20
   const listRef = useRef<HTMLElement>(null)

@@ -10,7 +10,7 @@ const CustomTooltip = ({ active, payload, label }: any) => {
     return (
       <div className="rounded-lg border bg-card/90 backdrop-blur-md p-2.5 shadow-md border-border">
         <p className="text-[11px] text-muted-foreground font-medium">{label}</p>
-        <p className="text-sm font-bold text-foreground mt-0.5">৳{Number(payload[0].value).toLocaleString()}</p>
+        <p className="text-sm font-bold text-foreground mt-0.5">৳{Number(payload[0].value).toLocaleString('en-BD')}</p>
         {payload[0].payload ? (
           <p className="text-[11px] text-muted-foreground">{payload[0].payload.recognisedOrders} recognised orders</p>
         ) : null}
@@ -21,7 +21,14 @@ const CustomTooltip = ({ active, payload, label }: any) => {
 }
 
 /** Net-sales trend at the backend's auto-granularity (Dhaka buckets, §2 + §6 performance). */
-export function TrendChart({ points, granularity, requestedGranularity }: { points: TrendPoint[]; granularity: string; requestedGranularity: string }) {
+export function TrendChart({ points: allPoints, granularity, requestedGranularity }: { points: TrendPoint[]; granularity: string; requestedGranularity: string }) {
+  // Backend buckets the whole day — hours that have not happened yet are
+  // not data. Drop buckets starting in the future (keep unparseable ones).
+  const now = Date.now()
+  const points = allPoints.filter((p) => {
+    const t = Date.parse(p.bucketStart)
+    return Number.isNaN(t) || t <= now
+  })
   return (
     <WidgetShell
       title="Net Sales Trend"
@@ -31,7 +38,7 @@ export function TrendChart({ points, granularity, requestedGranularity }: { poin
       iconTone="success"
     >
       {points.length === 0 ? (
-        <div className="flex items-center justify-center h-[250px] text-muted-foreground text-sm">No data</div>
+        <div className="flex items-center justify-center h-20 text-muted-foreground text-xs">No data</div>
       ) : (
         <ResponsiveContainer width="100%" height={250}>
           <ComposedChart data={points} margin={{ top: 10, right: 10, left: -10, bottom: 0 }} className="chart-draw">
@@ -45,8 +52,8 @@ export function TrendChart({ points, granularity, requestedGranularity }: { poin
             <XAxis dataKey="label" stroke="#9ca3af" fontSize={11} tickLine={false} axisLine={false} dy={10} minTickGap={24} />
             <YAxis stroke="#9ca3af" fontSize={11} tickLine={false} axisLine={false} tickFormatter={(v) => `৳${v}`} dx={-5} />
             <Tooltip content={<CustomTooltip />} />
-            <Area type="monotone" dataKey="netSales" fill="url(#trendNetSales)" stroke="none" />
-            <Line type="monotone" dataKey="netSales" stroke="var(--success)" strokeWidth={2} dot={false} activeDot={{ r: 4 }} />
+            <Area type={points.length <= 3 ? 'linear' : 'monotone'} dataKey="netSales" fill="url(#trendNetSales)" stroke="none" />
+            <Line type={points.length <= 3 ? 'linear' : 'monotone'} dataKey="netSales" stroke="var(--success)" strokeWidth={2} dot={false} activeDot={{ r: 4 }} />
           </ComposedChart>
         </ResponsiveContainer>
       )}

@@ -29,6 +29,9 @@ import { apiClient } from '@/lib/api-client'
 import { useDispatchMutations } from './hooks'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
 import { getCourierOptions } from './data/data'
+import { getLastCourier, setLastCourier } from './last-courier'
+import { Link } from '@tanstack/react-router'
+import { Lock } from 'lucide-react'
 
 type CreateDispatchDialogProps = {
   open: boolean
@@ -94,7 +97,10 @@ export function CreateDispatchDialog({
     resolver: zodResolver(formSchema),
     defaultValues: {
       orderId: '',
-      courier: '',
+      // Last-used courier preselected; single entitled courier is the default.
+      courier:
+        getLastCourier(courierOptions.map((c) => c.value)) ||
+        (courierOptions.length === 1 ? courierOptions[0].value : ''),
       consignmentId: '',
       trackingCode: '',
       notes: '',
@@ -102,7 +108,15 @@ export function CreateDispatchDialog({
   })
 
   const resetAll = () => {
-    form.reset()
+    form.reset({
+      orderId: '',
+      courier:
+        getLastCourier(courierOptions.map((c) => c.value)) ||
+        (courierOptions.length === 1 ? courierOptions[0].value : ''),
+      consignmentId: '',
+      trackingCode: '',
+      notes: '',
+    })
     setIdentifiersOpen(false)
     setOrderSearch('')
     setOrderResultsOpen(false)
@@ -122,6 +136,7 @@ export function CreateDispatchDialog({
     if (data.trackingCode?.trim())
       payload.trackingCode = data.trackingCode.trim()
     create.mutateAsync(payload).then(() => {
+      setLastCourier(data.courier)
       onOpenChange(false)
       resetAll()
     })
@@ -238,6 +253,13 @@ export function CreateDispatchDialog({
               render={({ field }) => (
                 <FormItem>
                   <FormLabel>Courier</FormLabel>
+                  {courierOptions.length === 0 ? (
+                    <div className='flex items-center gap-2 rounded-[4px] border border-dashed px-3 py-2 text-sm text-muted-foreground'>
+                      <Lock className='h-4 w-4 shrink-0' />
+                      <span>No courier in your plan.</span>
+                      <Link to='/mon/settings/plan' className='font-medium text-primary hover:underline'>Upgrade</Link>
+                    </div>
+                  ) : (
                   <SelectDropdown
                     defaultValue={field.value}
                     onValueChange={field.onChange}
@@ -247,6 +269,7 @@ export function CreateDispatchDialog({
                       value: c.value,
                     }))}
                   />
+                  )}
                   <FormMessage />
                 </FormItem>
               )}

@@ -133,15 +133,43 @@ export function CommandPalette() {
       queryTokens.every((token) => cmd.label.toLowerCase().includes(token)),
   )
 
+  // Dedupe entity rows by id — the API can return the same record
+  // twice (e.g. order matched by id and by phone).
+  const dedupeById = <T extends { id: string }>(items: T[]) => {
+    const seen = new Set<string>()
+    return items.filter((item) => {
+      if (seen.has(item.id)) return false
+      seen.add(item.id)
+      return true
+    })
+  }
+  const apiResults = {
+    orders: dedupeById(results.orders),
+    products: dedupeById(results.products),
+    customers: dedupeById(results.customers),
+  }
   const hasApiResults =
-    results.orders.length > 0 ||
-    results.products.length > 0 ||
-    results.customers.length > 0
+    apiResults.orders.length > 0 ||
+    apiResults.products.length > 0 ||
+    apiResults.customers.length > 0
 
   const canGlobalSearch =
     features.includes('*') || features.includes('admin_global_search')
   const showApiSection =
     canGlobalSearch && query.length >= 2 && !isLoading && !error
+
+  const actions = [
+    { label: 'New order', feature: 'admin_orders', to: '/op/orders/create' },
+    { label: 'New product', feature: 'admin_products', to: '/op/products' },
+    { label: 'New coupon', feature: 'admin_coupons', to: '/op/coupons' },
+  ].filter(
+    (action) =>
+      (features.includes('*') || features.includes(action.feature)) &&
+      (!queryTokens.length ||
+        queryTokens.every((t) =>
+          `${action.label} create add`.toLowerCase().includes(t),
+        )),
+  )
 
   return (
     <CommandDialog modal shouldFilter={false} open={open} onOpenChange={setOpen} className='max-w-xl'>
@@ -176,7 +204,7 @@ export function CommandPalette() {
           )}
 
           {/* No results */}
-          {canGlobalSearch && !isLoading && !error && query.length >= 2 && !hasApiResults && matchingNav.length === 0 && themeCommands.length === 0 && (
+          {canGlobalSearch && !isLoading && !error && query.length >= 2 && !hasApiResults && matchingNav.length === 0 && themeCommands.length === 0 && actions.length === 0 && (
             <div className='flex flex-col items-center gap-2 py-8 text-sm text-muted-foreground'>
               <SearchX className='h-8 w-8' />
               <span>
@@ -188,9 +216,9 @@ export function CommandPalette() {
           {/* API Results */}
           {showApiSection && hasApiResults && (
             <>
-              {results.orders.length > 0 && (
+              {apiResults.orders.length > 0 && (
                 <CommandGroup heading='Orders'>
-                  {results.orders.map((order) => (
+                  {apiResults.orders.map((order) => (
                     <CommandItem
                       key={`order-${order.id}`}
                       value={`order-${order.displayId}`}
@@ -232,9 +260,9 @@ export function CommandPalette() {
                 </CommandGroup>
               )}
 
-              {results.products.length > 0 && (
+              {apiResults.products.length > 0 && (
                 <CommandGroup heading='Products'>
-                  {results.products.map((product) => (
+                  {apiResults.products.map((product) => (
                     <CommandItem
                       key={`product-${product.id}`}
                       value={`product-${product.name}`}
@@ -269,9 +297,9 @@ export function CommandPalette() {
                 </CommandGroup>
               )}
 
-              {results.customers.length > 0 && (
+              {apiResults.customers.length > 0 && (
                 <CommandGroup heading='Customers'>
-                  {results.customers.map((customer) => (
+                  {apiResults.customers.map((customer) => (
                     <CommandItem
                       key={`customer-${customer.id}`}
                       value={`customer-${customer.name}`}
@@ -328,18 +356,22 @@ export function CommandPalette() {
           {/* Navigation commands + theme: grouped, filtered by the
               typed query in both modes, shown with an empty query too
               so the palette is never a blank dialog. */}
-          {!isLoading && !error && (navByGroup.length > 0 || themeCommands.length > 0) && (
+          {!isLoading && !error && (navByGroup.length > 0 || themeCommands.length > 0 || actions.length > 0) && (
             <>
-              {(!queryTokens.length ||
-                queryTokens.every((t) => 'new order create'.includes(t))) && (
+              {actions.length > 0 && (
                 <CommandGroup heading='Actions'>
-                  <CommandItem
-                    value='New order'
-                    onSelect={() => runCommand(() => navigate({ to: '/op/orders/create' as never }))}
-                  >
-                    <ArrowRight className='size-3 shrink-0 text-muted-foreground/80' />
-                    <span className='truncate'>New order</span>
-                  </CommandItem>
+                  {actions.map((action) => (
+                    <CommandItem
+                      key={action.label}
+                      value={action.label}
+                      onSelect={() =>
+                        runCommand(() => navigate({ to: action.to as never }))
+                      }
+                    >
+                      <ArrowRight className='size-3 shrink-0 text-muted-foreground/80' />
+                      <span className='truncate'>{action.label}</span>
+                    </CommandItem>
+                  ))}
                 </CommandGroup>
               )}
               {navByGroup.map(([groupTitle, entries]) => (

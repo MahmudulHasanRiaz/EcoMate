@@ -10,6 +10,9 @@ import { paymentsApi, PaymentVerificationOrder, PaymentRow } from './api';
 import { useAuthStore } from '@/stores/auth-store';
 import { SAFETY_POLL_MS } from '@/lib/use-tenant-realtime';
 import { RecordRefundModal } from '@/features/orders/components/record-refund-modal';
+import { Download } from 'lucide-react';
+import { downloadCsv, toCsv } from '@/lib/csv';
+import { formatDateTime, formatMoney } from '@/lib/format';
 
 /**
  * D-B: per-row remainder = collected − Σ non-rejected linked refunds
@@ -191,7 +194,7 @@ export function PaymentVerificationPage() {
               <CardTitle className="text-base flex items-center gap-2">
                 Order #{order.displayId}
                 <Badge variant="secondary" className="text-xs">
-                  ৳{Number(order.total).toLocaleString()}
+                  ৳{Number(order.total).toLocaleString('en-BD')}
                 </Badge>
               </CardTitle>
             </div>
@@ -388,6 +391,7 @@ function AllPaymentsLedger() {
           </Button>
         )}
         <select
+          aria-label="Filter by gateway"
           className="h-9 rounded-[4px] border border-input bg-background px-3 text-xs font-medium"
           value={gatewayCode}
           onChange={(e) => { setGatewayCode(e.target.value); resetPage(); }}
@@ -412,11 +416,24 @@ function AllPaymentsLedger() {
             </Button>
           ))}
         </div>
+        <Button size="sm" variant="outline" className="h-9 text-xs" disabled={rows.length === 0}
+          onClick={() => {
+            const out = selectedRows.length > 0 ? selectedRows : rows;
+            downloadCsv('payments.csv', toCsv(
+              ['Order', 'Gateway', 'Account', 'Amount', 'Transaction ID', 'Status', 'Date'],
+              out.map((r) => [r.order?.displayId ?? r.orderId, r.gatewayCode, r.account ?? '', Number(r.amount), r.transactionId ?? '', r.status, String(r.recordedAt || r.createdAt).slice(0, 10)]),
+            ));
+          }}>
+          <Download className="me-1 h-3.5 w-3.5" aria-hidden /> Export
+        </Button>
       </div>
 
       {selectedRows.length > 0 && (
         <div className="flex flex-wrap items-center gap-2 rounded-[4px] border border-border/60 bg-muted/30 px-3 py-2">
           <span className="text-xs text-muted-foreground">{selectedRows.length} selected</span>
+          <Button size="sm" variant="ghost" className="h-7 text-xs" aria-label="Clear selection" onClick={() => setSelected([])}>
+            Clear
+          </Button>
           <Button size="sm" className="h-7 text-xs" disabled={!canRefund} onClick={() => setRefundOpen(true)}>
             Refund (৳{totalRemainder})
           </Button>
@@ -510,7 +527,7 @@ function AllPaymentsLedger() {
                         <PaymentLogo method={p.gatewayCode} size="sm" />
                       </td>
                       <td className="px-4 py-2.5 font-mono text-xs">{p.account || '—'}</td>
-                      <td className="px-4 py-2.5 text-right font-semibold">৳{Number(p.amount).toLocaleString()}</td>
+                      <td className="px-4 py-2.5 text-right font-semibold">{formatMoney(Number(p.amount))}</td>
                       <td className="px-4 py-2.5 font-mono text-xs">{p.transactionId || '—'}</td>
                       <td className="px-4 py-2.5">
                         <div className="flex items-center gap-1.5">
@@ -526,7 +543,7 @@ function AllPaymentsLedger() {
                         <VerifiedByChip row={p} />
                       </td>
                       <td className="px-4 py-2.5 text-xs text-muted-foreground whitespace-nowrap">
-                        {new Date(p.recordedAt || p.createdAt).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' })}
+                        {formatDateTime(p.recordedAt || p.createdAt)}
                       </td>
                       <td className="px-4 py-2.5">
                         {isPending ? (
@@ -572,15 +589,15 @@ function AllPaymentsLedger() {
       )}
 
       {meta && meta.totalPages > 1 && (
-        <div className="flex items-center justify-center gap-2">
-          <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => { setPage((p) => Math.max(1, p - 1)); setSelected([]); }}>
+        <nav aria-label="Pagination" className="flex items-center justify-center gap-2">
+          <Button variant="outline" size="sm" aria-label="Previous page" disabled={page <= 1} onClick={() => { setPage((p) => Math.max(1, p - 1)); setSelected([]); }}>
             Previous
           </Button>
           <span className="text-sm text-muted-foreground">Page {page} of {meta.totalPages}</span>
-          <Button variant="outline" size="sm" disabled={page >= meta.totalPages} onClick={() => { setPage((p) => p + 1); setSelected([]); }}>
+          <Button variant="outline" size="sm" aria-label="Next page" disabled={page >= meta.totalPages} onClick={() => { setPage((p) => p + 1); setSelected([]); }}>
             Next
           </Button>
-        </div>
+        </nav>
       )}
 
       {refundOpen && selectedRows.length > 0 && (

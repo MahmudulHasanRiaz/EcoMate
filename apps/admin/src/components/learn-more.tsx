@@ -2,6 +2,7 @@ import { type Root, type Content, type Trigger } from '@radix-ui/react-popover'
 import { CircleQuestionMark } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
+import { useAdminLanguage } from '@/lib/language'
 import {
   Popover,
   PopoverContent,
@@ -19,15 +20,17 @@ export function LearnMore({
   triggerProps,
   ...props
 }: LearnMoreProps) {
+  const bn = useAdminLanguage().language === 'bn'
+  const label = bn ? 'আরও জানুন' : 'Learn more'
   return (
     <Popover {...props}>
       <PopoverTrigger
         asChild
         {...triggerProps}
-        className={cn('size-5 rounded-full', triggerProps?.className)}
+        className={cn('-m-1 size-8 rounded-full', triggerProps?.className)}
       >
-        <Button variant='outline' size='icon' aria-label='Learn more' title='Learn more'>
-          <span className='sr-only'>Learn more</span>
+        <Button variant='ghost' size='icon' data-no-translate aria-label={label} title={label} className='text-muted-foreground hover:text-foreground'>
+          <span className='sr-only'>{label}</span>
           <CircleQuestionMark className='size-4 [&>circle]:hidden' />
         </Button>
       </PopoverTrigger>
@@ -35,7 +38,7 @@ export function LearnMore({
         side='top'
         align='start'
         {...contentProps}
-        className={cn('text-sm text-muted-foreground', contentProps?.className)}
+        className={cn('rounded-xl text-sm leading-relaxed text-muted-foreground', contentProps?.className)}
       >
         {children}
       </PopoverContent>

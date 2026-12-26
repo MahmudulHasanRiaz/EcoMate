@@ -19,7 +19,7 @@
   to { opacity: 1; transform: scaleY(1) translateY(0); }
 }
 @keyframes cc-shimmer {
-  0%, 100% { opacity: 0.55; }
+  0%, 100% { opacity: 0.7; }
   50% { opacity: 1; }
 }
 
@@ -35,36 +35,31 @@
       radial-gradient(120% 90% at 50% -20%, rgb(255 255 255 / 0.05), transparent 60%);
   }
 
-  /* ---- KPI / Stat card: rich accent grade wash + 2px top accent.
-     The wash uses the solid accent so every dashboard card carries
-     visible color in both modes (light: tinted grade, dark: glow grade). ---- */
+  /* ---- KPI / Stat card: neutral surface, semantic accent ONLY as the
+     2px top rule + icon chip. No tinted wash — a rainbow of pastel cards
+     washed out labels/sublabels in light mode (cycle-4 explore); numbers
+     and sublabels now sit on plain --card at full contrast. No hover
+     lift: KPI cards are not links, lift is a false affordance. ---- */
   .kpi-card {
     --kpi-accent: var(--border);
     --kpi-accent-soft: transparent;
+    --kpi-accent-border: var(--border);
+    --kpi-accent-ink: var(--ink-muted);
     position: relative;
     border-radius: var(--radius-lg);
     border: 1px solid var(--border);
     border-top: 2px solid var(--kpi-accent);
     background-color: var(--card);
-    background-image:
-      linear-gradient(165deg, color-mix(in oklab, var(--kpi-accent) 32%, transparent) 0%, transparent 58%),
-      linear-gradient(0deg, color-mix(in oklab, var(--kpi-accent) 8%, transparent), color-mix(in oklab, var(--kpi-accent) 8%, transparent));
     box-shadow: var(--shadow-card);
-    transition: transform var(--duration-base) var(--ease-out-expo),
-      box-shadow var(--duration-base) var(--ease-out-expo);
   }
-  .kpi-card:hover {
-    transform: translateY(-2px);
-    box-shadow: var(--shadow-lift);
-  }
-  .kpi-accent-success   { --kpi-accent: var(--success); --kpi-accent-soft: var(--success-soft); }
-  .kpi-accent-danger    { --kpi-accent: var(--danger);  --kpi-accent-soft: var(--danger-soft); }
-  .kpi-accent-warning   { --kpi-accent: var(--warning); --kpi-accent-soft: var(--warning-soft); }
-  .kpi-accent-info      { --kpi-accent: var(--info);    --kpi-accent-soft: var(--info-soft); }
-  .kpi-accent-primary   { --kpi-accent: var(--primary); --kpi-accent-soft: var(--primary-soft); }
-  .kpi-accent-violet    { --kpi-accent: var(--accent-violet); --kpi-accent-soft: var(--accent-violet-soft); }
-  .kpi-accent-cyan      { --kpi-accent: var(--accent-cyan);   --kpi-accent-soft: var(--accent-cyan-soft); }
-  .kpi-accent-pink      { --kpi-accent: var(--accent-pink);   --kpi-accent-soft: var(--accent-pink-soft); }
+  .kpi-accent-success   { --kpi-accent: var(--success); --kpi-accent-soft: var(--success-soft); --kpi-accent-border: var(--success-border); --kpi-accent-ink: var(--success-ink); }
+  .kpi-accent-danger    { --kpi-accent: var(--danger);  --kpi-accent-soft: var(--danger-soft);  --kpi-accent-border: var(--danger-border);  --kpi-accent-ink: var(--danger-ink); }
+  .kpi-accent-warning   { --kpi-accent: var(--warning); --kpi-accent-soft: var(--warning-soft); --kpi-accent-border: var(--warning-border); --kpi-accent-ink: var(--warning-ink); }
+  .kpi-accent-info      { --kpi-accent: var(--info);    --kpi-accent-soft: var(--info-soft);    --kpi-accent-border: var(--info-border);    --kpi-accent-ink: var(--info-ink); }
+  .kpi-accent-primary   { --kpi-accent: var(--primary); --kpi-accent-soft: var(--primary-soft); --kpi-accent-border: color-mix(in srgb, var(--primary) 25%, transparent); --kpi-accent-ink: var(--primary-ink); }
+  .kpi-accent-violet    { --kpi-accent: var(--accent-violet); --kpi-accent-soft: var(--accent-violet-soft); --kpi-accent-border: var(--accent-violet-border); --kpi-accent-ink: var(--accent-violet-ink); }
+  .kpi-accent-cyan      { --kpi-accent: var(--accent-cyan);   --kpi-accent-soft: var(--accent-cyan-soft);   --kpi-accent-border: var(--accent-cyan-border);   --kpi-accent-ink: var(--accent-cyan-ink); }
+  .kpi-accent-pink      { --kpi-accent: var(--accent-pink);   --kpi-accent-soft: var(--accent-pink-soft);   --kpi-accent-border: var(--accent-pink-border);   --kpi-accent-ink: var(--accent-pink-ink); }
 
   /* KPI number: 26-28px, 650, tabular. Zero values calm via .is-zero. */
   .kpi-value {
@@ -84,7 +79,7 @@
     width: 1.75rem;
     height: 1.75rem;
     border-radius: var(--radius-md);
-    color: var(--kpi-accent);
+    color: var(--kpi-accent-ink);
     background-color: var(--kpi-accent-soft);
     border: 1px solid var(--kpi-accent-border);
   }
@@ -107,6 +102,7 @@
   }
 
   /* ---- Dashboard table: 44px rows, hairline, no zebra, sunken sticky header ---- */
+  .dash-table { font-variant-numeric: tabular-nums; }
   .dash-table thead th {
     position: sticky;
     top: 0;
@@ -140,9 +136,9 @@
   /* ---- Control density: 36px min (Shopify-compact), 32px via size="sm" ---- */
   .tap-h { min-height: 2.25rem; }
 
-  /* ---- Press feedback: scale 0.98 ---- */
-  .press { transition: transform var(--duration-fast) var(--ease-out-expo); }
-  .press:active { transform: scale(0.98); }
+  /* ---- Press feedback: scale 0.97, 160ms ease-out ---- */
+  .press { transition: transform 160ms var(--ease-out); }
+  .press:active { transform: scale(0.97); }
 
   /* ---- Entrance helpers ---- */
   .animate-rise {
@@ -157,7 +153,7 @@
 
   /* ---- Skeleton shimmer (opacity pulse — transform/opacity only) ---- */
   .skeleton-shimmer {
-    background: var(--sunken);
+    background: var(--skeleton);
     animation: cc-shimmer 1.6s var(--ease-out-expo) infinite;
   }
 
@@ -213,7 +209,6 @@
     height: 0.375rem;
     border-radius: var(--radius-full);
     background: currentColor;
-    opacity: 0.65;
   }
 
   /* ---- Page header: icon chip + title + subtitle (+ right actions) ---- */
@@ -327,6 +322,7 @@
     width: 2.5rem;
     height: 2.5rem;
     border-radius: var(--radius-full);
+    border: 1px solid var(--border);
     background: var(--sunken);
     color: var(--ink-muted);
   }
@@ -353,4 +349,29 @@
     opacity: 1 !important;
     transform: none !important;
   }
+}
+
+/* ---- Text-less ⓘ inline, never an orphan line (cycle-2/4) ----
+   CardDescription/FormDescription collapse plain explanatory text to an
+   info button (data-collapsed). In a card header the button shares the
+   title row (right-aligned in the title column, left of any CardAction)
+   instead of adding a second grid row; in a form item it pins to the
+   label row. Unlayered on purpose: must beat Tailwind's gap utilities. */
+[data-slot='card-header']:has(> [data-slot='card-description'][data-collapsed='true']) {
+  row-gap: 0;
+}
+[data-slot='card-header']:has(> [data-slot='card-description'][data-collapsed='true'])
+  > [data-slot='card-title'] {
+  padding-inline-end: 2rem;
+}
+[data-slot='card-header']
+  > [data-slot='card-description'][data-collapsed='true'] {
+  grid-row: 1;
+  grid-column: 1;
+  justify-self: end;
+  align-self: start;
+}
+[data-slot='form-item']:has(> [data-slot='form-description'][data-collapsed='true'])
+  > [data-slot='form-label'] {
+  padding-inline-end: 2rem;
 }

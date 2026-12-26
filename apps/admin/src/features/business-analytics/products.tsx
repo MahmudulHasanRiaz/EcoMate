@@ -9,7 +9,8 @@ import { Badge } from '@/components/ui/badge'
 import { riseStyle } from '@/components/ui/dashboard'
 import { WidgetShell } from '../dashboard/components/WidgetShell'
 import { useAnalyticsProducts, useUncostedProducts } from './hooks'
-import { DEFAULT_FILTERS, type ProductAnalyticsFilters, type ProductsData } from './types'
+import { type ProductAnalyticsFilters, type ProductsData } from './types'
+import { useAnalyticsFilters } from './use-filters'
 import { buildProductsQuery } from './api'
 import { AnalyticsFilterBar } from './components/AnalyticsFilterBar'
 import { AnalyticsPageHeader, MetricMetaFooter } from './components/analytics-ui'
@@ -18,7 +19,7 @@ import { ProductPnlTable } from './components/ProductPnlTable'
 import { ContributionFloor } from './components/ContributionFloor'
 import { UncostedFixList } from './components/UncostedFixList'
 
-const COUNT_FORMAT = (v: number) => v.toLocaleString('en-US')
+const COUNT_FORMAT = (v: number) => v.toLocaleString('en-BD')
 
 /**
  * Σ-product totals as KpiCards — the unified idiom, carrying the backend
@@ -63,7 +64,7 @@ export function ProductTotalsBand({
  * behind the coverage badge.
  */
 export default function ProductAnalytics() {
-  const [filters, setFilters] = useState<ProductAnalyticsFilters>({ ...DEFAULT_FILTERS, sort: 'netSales', dir: 'desc' })
+  const [filters, setFilters] = useAnalyticsFilters<ProductAnalyticsFilters>({ sort: 'netSales', dir: 'desc' })
   const [showUncosted, setShowUncosted] = useState(false)
   const { data, isLoading, error, refetch } = useAnalyticsProducts(filters)
   const uncosted = useUncostedProducts(filters)
@@ -157,7 +158,7 @@ export default function ProductAnalytics() {
         ) : isLoading ? (
           <Skeleton className="h-[400px] w-full rounded-lg" />
         ) : (
-          <div className="flex items-center justify-center py-8 text-muted-foreground text-sm">No data</div>
+          <div className="flex items-center justify-center py-3 text-muted-foreground text-xs">No data</div>
         )}
       </WidgetShell>
     </div>

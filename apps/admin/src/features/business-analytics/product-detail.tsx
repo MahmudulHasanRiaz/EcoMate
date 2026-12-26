@@ -9,7 +9,8 @@ import { Badge } from '@/components/ui/badge'
 import { appHref } from '@/lib/app-href'
 import { WidgetShell } from '../dashboard/components/WidgetShell'
 import { useAnalyticsProductDetail } from './hooks'
-import { DEFAULT_FILTERS, formatPct, RETURN_INCIDENCE_LABEL, type ProductAnalyticsFilters, type ProductDetailData } from './types'
+import { formatPct, RETURN_INCIDENCE_LABEL, type ProductAnalyticsFilters, type ProductDetailData } from './types'
+import { useAnalyticsFilters } from './use-filters'
 import { AnalyticsFilterBar } from './components/AnalyticsFilterBar'
 import { AnalyticsSection, EmptyState, InfoDisclosure, MetricMetaFooter } from './components/analytics-ui'
 import { KpiCard } from './components/KpiCard'
@@ -19,7 +20,7 @@ import { ContributionFloor } from './components/ContributionFloor'
 import { UncostedFixList } from './components/UncostedFixList'
 import { buildOverviewQuery } from './api'
 
-const COUNT_FORMAT = (v: number) => v.toLocaleString('en-US')
+const COUNT_FORMAT = (v: number) => v.toLocaleString('en-BD')
 
 /**
  * Variant-row drill href (§4.2): the current filter params propagate onto the
@@ -91,7 +92,7 @@ export function InventoryRelationBand({ product }: { product: ProductDetailData[
  */
 export default function ProductAnalyticsDetail() {
   const { id } = useParams({ from: '/_authenticated/mon/analytics/products/$id' })
-  const [filters, setFilters] = useState<ProductAnalyticsFilters>(DEFAULT_FILTERS)
+  const [filters, setFilters] = useAnalyticsFilters<ProductAnalyticsFilters>()
   const { data, isLoading, error, refetch } = useAnalyticsProductDetail(id, filters)
 
   const inventoryQs = new URLSearchParams(buildOverviewQuery(filters)).toString()
@@ -190,7 +191,7 @@ export default function ProductAnalyticsDetail() {
         ) : isLoading ? (
           <Skeleton className="h-[400px] w-full rounded-lg" />
         ) : (
-          <div className="flex items-center justify-center py-8 text-muted-foreground text-sm">No data</div>
+          <div className="flex items-center justify-center py-3 text-muted-foreground text-xs">No data</div>
         )}
       </WidgetShell>
     </div>

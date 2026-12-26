@@ -1641,10 +1641,9 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
                         <Label>Low Stock Alert</Label>
                         <Input type='number' value={lowStockQty} onChange={e => setLowStockQty(e.target.value)} placeholder='5' />
                       </div>
-                      <div className='flex-1 bg-muted/30 border rounded-[4px] px-3 py-2'>
-                        <p className='text-xs text-muted-foreground'>
-                          Stock starts at 0. Use <strong>Inventory &gt; Stock</strong> to add stock after creation.
-                        </p>
+                      <div className='space-y-1.5 w-full sm:w-40'>
+                        <Label>Starting Stock</Label>
+                        <Input type='number' min='0' value={stock} onChange={e => setStock(e.target.value)} placeholder='0' />
                       </div>
                     </div>
                   ) : (
@@ -1653,10 +1652,9 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
                         <Label>Low Stock Alert</Label>
                         <Input type='number' value={lowStockQty} onChange={e => setLowStockQty(e.target.value)} placeholder='5' />
                       </div>
-                      <div className='flex-1 bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 rounded-[4px] px-3 py-2'>
-                        <p className='text-xs text-blue-700 dark:text-blue-300'>
-                          Starting stock cannot be set here. Please load initial quantities via the <strong>Inventory &gt; Stock</strong> page's adjustment tool after creating the product to preserve ledger audit trail integrity.
-                        </p>
+                      <div className='space-y-1.5 w-full sm:w-40'>
+                        <Label>Starting Stock</Label>
+                        <Input type='number' min='0' value={stock} onChange={e => setStock(e.target.value)} placeholder='0' />
                       </div>
                     </div>
                   )

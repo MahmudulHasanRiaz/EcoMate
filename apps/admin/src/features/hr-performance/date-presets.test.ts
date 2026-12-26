@@ -74,7 +74,7 @@ describe('getPresetDates — Dhaka business dates', () => {
   it('last_30_days spans exactly 30 days ending today', () => {
     const { from, to } = getPresetDates('last_30_days')
     expect(to).toBe(dhakaNow())
-    expect(from).toBe(shiftDhakaDays(-30))
+    expect(from).toBe(shiftDhakaDays(-29))
   })
 
   it('custom returns an empty pair so the caller can supply its own', () => {

@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { Link } from '@tanstack/react-router'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { Plus, Pencil, Trash2, ChevronLeft, ChevronRight, Receipt, BookOpen } from 'lucide-react'
@@ -133,6 +134,20 @@ export function Expenses() {
   function resetForm() {
     setForm({ description: '', categoryId: '', amount: '', taxAmount: '', expenseDate: '', paymentAccountId: '', referenceNo: '', notes: '' })
   }
+
+  const defaultPaymentAccountId =
+    paymentAccounts.find((a: any) => /cash/i.test(`${a.code} ${a.name}`))?.id ||
+    paymentAccounts[0]?.id ||
+    ''
+
+  // Accounts may load after the dialog opens — fill the default then,
+  // without overwriting a choice the user already made or an edit.
+  useEffect(() => {
+    if (dialogOpen && !editing && !form.paymentAccountId && defaultPaymentAccountId) {
+      setForm((f) => (f.paymentAccountId ? f : { ...f, paymentAccountId: defaultPaymentAccountId }))
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dialogOpen, editing, defaultPaymentAccountId])
 
   function openCreate() {
     resetForm()
@@ -490,7 +505,10 @@ export function Expenses() {
                   loading={accountTreeLoading}
                 />
               ) : accountTree ? (
-                <p className='text-xs text-muted-foreground'>No asset accounts found. Create one in Chart of Accounts.</p>
+                <p className='text-xs text-muted-foreground'>
+                  No asset accounts found.{' '}
+                  <Link to='/op/accounting' className='font-medium text-primary hover:underline'>Create account</Link>
+                </p>
               ) : (
                 <div className='flex items-center gap-2 text-sm text-muted-foreground'>
                   <EcoMateLoader size='sm' />
@@ -517,6 +535,17 @@ export function Expenses() {
             </div>
           </div>
           <DialogFooter>
+            {(() => {
+              const missing = [
+                !form.description && 'description',
+                !form.categoryId && 'category',
+                !form.amount && 'amount',
+                !form.expenseDate && 'date',
+              ].filter(Boolean)
+              return missing.length > 0 ? (
+                <span className='mr-auto text-xs text-muted-foreground'>Add {missing.join(', ')} to save.</span>
+              ) : null
+            })()}
             <Button variant='outline' onClick={() => { setDialogOpen(false); setEditing(null) }}>Cancel</Button>
             <Button
               onClick={handleSave}

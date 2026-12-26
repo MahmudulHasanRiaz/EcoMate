@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { BarChart3, TrendingUp, TrendingDown, RefreshCw, Scale } from 'lucide-react'
+import { BarChart3, Download, TrendingUp, TrendingDown, RefreshCw, Scale } from 'lucide-react'
 import { marketingApi, money, fmtDate, apiErrorMessage } from './api'
 import { DateRangeFilter, presetRange, type DateRange } from './product-assignment'
 import { apiClient } from '@/lib/api-client'
@@ -17,6 +17,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Link } from '@tanstack/react-router'
 import { MarketingAccessGate, useMarketingAccess } from './access'
+import { downloadCsv, toCsv } from '@/lib/csv'
 
 export function MarketingReports() {
   return (
@@ -100,8 +101,17 @@ function MarketingReportsPage() {
         </div>
       </Header>
       <Main>
-        <div className="mb-3">
+        <div className="mb-3 flex flex-wrap items-center gap-2">
           <DateRangeFilter value={range} onChange={setRange} />
+          <Button variant="outline" size="sm" disabled={(perf?.data ?? []).length === 0}
+            onClick={() => downloadCsv('marketing-report.csv', toCsv(
+              ['Campaign', 'Ad account', 'Status', 'Spend', 'Product', 'Budget/day', 'Attributed orders'],
+              (perf?.data ?? []).map((c) => [c.name, c.adAccount?.name ?? '', c.effectiveStatus ?? c.status,
+                c.spend ?? '', c.assignedProduct?.name ?? c.suggestedProduct?.name ?? '',
+                c.dailyBudget ?? '', c._count?.orderAttributions ?? 0]),
+            ))}>
+            <Download className="me-1 h-3.5 w-3.5" aria-hidden /> Export
+          </Button>
         </div>
         {(overviewError || kpisError || perfError || profitabilityError || fundingError) && (
           <div className="mb-3 flex items-center justify-between gap-3 rounded-[4px] border border-destructive/40 bg-destructive/5 px-3 py-2">
@@ -112,7 +122,7 @@ function MarketingReportsPage() {
         {isLoading && <p className="text-sm text-muted-foreground">Loading…</p>}
         {!isLoading && (
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            {stat('Campaign spend', kpis ? money(Number(kpis.platform?.spend ?? 0)) : '—', kpis ? `${Number(kpis.platform?.impressions ?? 0).toLocaleString()} impressions` : undefined)}
+            {stat('Campaign spend', kpis ? money(Number(kpis.platform?.spend ?? 0)) : '—', kpis ? `${Number(kpis.platform?.impressions ?? 0).toLocaleString('en-BD')} impressions` : undefined)}
             {stat('Platform revenue', kpis ? money(Number(kpis.platform?.purchaseValue ?? 0)) : '—', kpis ? `${Number(kpis.platform?.purchases ?? 0)} purchases` : undefined)}
             {stat('Order revenue', kpis ? money(Number(kpis.store?.revenue ?? 0)) : '—', kpis ? `${kpis.store?.orders ?? 0} attributed orders` : undefined)}
             {stat('Net profit', kpis ? money(Number(kpis.store?.grossProfit ?? 0)) : '—', kpis ? `ROAS ${Number(kpis.store?.roas ?? 0).toFixed(2)}` : undefined)}
@@ -123,6 +133,7 @@ function MarketingReportsPage() {
           <CardHeader className="flex-row items-center justify-between space-y-0 pb-2">
             <CardTitle className="text-sm font-semibold">{periodLabels[period] ?? 'Daily'} spend vs order revenue</CardTitle>
             <select
+              aria-label="Group by"
               className="h-8 rounded-[4px] border bg-background px-2 text-xs"
               value={period}
               onChange={(e) => setPeriod(e.target.value)}

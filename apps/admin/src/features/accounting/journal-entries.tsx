@@ -1,9 +1,9 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Plus, Trash2, Eye, FileText, X } from 'lucide-react'
+import { Download, Plus, Trash2, Eye, FileText, X } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
-import { accountingApi, type JournalEntryResponse, type JournalEntryLineResponse } from './api'
+import { accountingApi, periodLabel, type JournalEntryResponse, type JournalEntryLineResponse } from './api'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
 import { ProfileDropdown } from '@/components/profile-dropdown'
@@ -20,14 +20,15 @@ import { SearchableSelect } from '@/components/ui/searchable-select'
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@/components/ui/table'
 import { PageInfo } from '@/components/page-info'
 import { QueryError } from '@/components/query-error'
-import { formatMoney } from '@/lib/format'
+import { formatDate as formatDateLib, formatMoney } from '@/lib/format'
+import { downloadCsv, toCsv } from '@/lib/csv'
 
 function formatCurrency(amount: number) {
   return formatMoney(amount, 2)
 }
 
 function formatDate(dateStr: string) {
-  return new Date(dateStr).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'Asia/Dhaka' })
+  return formatDateLib(dateStr)
 }
 
 export function JournalEntries() {
@@ -35,6 +36,8 @@ export function JournalEntries() {
   const [page, setPage] = useState(1)
   const [perPage] = useState(20)
   const [selectedPeriodId, setSelectedPeriodId] = useState('')
+  const [search, setSearch] = useState('')
+  const [formError, setFormError] = useState('')
   const [dialogOpen, setDialogOpen] = useState(false)
   const [viewEntry, setViewEntry] = useState<JournalEntryResponse | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<JournalEntryResponse | null>(null)
@@ -63,7 +66,11 @@ export function JournalEntries() {
 
   const periods = Array.isArray(periodsData?.data) ? periodsData.data : []
   const accountsList = Array.isArray(accountsData?.data) ? accountsData.data : []
-  const entries = Array.isArray(entriesData?.data) ? entriesData.data : []
+  const allEntries = Array.isArray(entriesData?.data) ? entriesData.data : []
+  const q = search.trim().toLowerCase()
+  const entries = q
+    ? allEntries.filter((e) => `${e.entryNo} ${e.description} ${e.referenceNo ?? ''}`.toLowerCase().includes(q))
+    : allEntries
   const totalPages = entriesData?.meta?.totalPages || 1
 
   const createMut = useMutation({
@@ -116,6 +123,17 @@ export function JournalEntries() {
   const isBalanced = Math.abs(totalDebit - totalCredit) < 0.01 && form.lines.length > 0
 
   function handleCreate() {
+    const missing = !form.periodId ? 'Select a period.' : !form.entryDate ? 'Pick the entry date.'
+      : !form.description.trim() ? 'Write a description.'
+      : form.lines.length === 0 ? 'Add at least one line.'
+      : form.lines.some((l) => !l.accountId) ? 'Pick an account for every line.'
+      : !isBalanced ? 'Debit and credit must balance.' : ''
+    if (missing) {
+      setFormError(missing)
+      document.querySelector<HTMLElement>('[data-journal-form] [aria-invalid="true"], [data-journal-form] input, [data-journal-form] button')?.focus()
+      return
+    }
+    setFormError('')
     const payload = {
       periodId: form.periodId,
       entryDate: form.entryDate,
@@ -150,15 +168,24 @@ export function JournalEntries() {
           </Button>
         </div>
 
-        <div className='flex items-center gap-2'>
+        <div className='flex flex-wrap items-center gap-2'>
+          <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder='Search this page…'
+            aria-label='Search journal entries on this page' className='h-9 w-56 text-xs' />
+          <Button variant='outline' size='sm' className='h-9 text-xs' disabled={entries.length === 0}
+            onClick={() => downloadCsv('journal-entries.csv', toCsv(
+              ['Entry No.', 'Date', 'Description', 'Debit', 'Credit', 'Reference'],
+              entries.map((e) => [e.entryNo, String(e.entryDate).slice(0, 10), e.description, e.totalDebit, e.totalCredit, e.referenceNo ?? '']),
+            ))}>
+            <Download className='me-1 h-3.5 w-3.5' aria-hidden /> Export
+          </Button>
           <Select value={selectedPeriodId || 'all'} onValueChange={v => { setSelectedPeriodId(v === 'all' ? '' : v); setPage(1) }}>
-            <SelectTrigger className='w-[250px]'>
+            <SelectTrigger className='w-[340px] max-w-full' aria-label='Accounting period'>
               <SelectValue placeholder='All periods' />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value='all'>All periods</SelectItem>
               {periods.map(p => (
-                <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>
+                <SelectItem key={p.id} value={p.id}>{periodLabel(p)}</SelectItem>
               ))}
             </SelectContent>
           </Select>
@@ -217,10 +244,10 @@ export function JournalEntries() {
                       </TableCell>
                       <TableCell>
                         <div className='flex gap-1'>
-                          <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => setViewEntry(entry)}>
+                          <Button variant='ghost' size='icon' className='h-7 w-7' aria-label='View journal entry' onClick={() => setViewEntry(entry)}>
                             <Eye className='h-3.5 w-3.5' />
                           </Button>
-                          <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => setDeleteTarget(entry)}>
+                          <Button variant='ghost' size='icon' className='h-7 w-7' aria-label='Delete journal entry' onClick={() => setDeleteTarget(entry)}>
                             <Trash2 className='h-3.5 w-3.5 text-destructive' />
                           </Button>
                         </div>
@@ -248,10 +275,10 @@ export function JournalEntries() {
           <DialogHeader>
             <DialogTitle>New Journal Entry</DialogTitle>
           </DialogHeader>
-          <div className='grid gap-4 py-4'>
+          <div className='grid gap-4 py-4' data-journal-form>
             <div className='grid grid-cols-2 gap-3'>
               <div className='grid gap-2'>
-                <Label>Period</Label>
+                <Label>Period <span aria-hidden className='text-destructive'>*</span></Label>
                 <Select
                   value={form.periodId}
                   onValueChange={v => setForm(f => ({ ...f, periodId: v }))}
@@ -261,13 +288,13 @@ export function JournalEntries() {
                   </SelectTrigger>
                   <SelectContent>
                     {periods.map(p => (
-                      <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>
+                      <SelectItem key={p.id} value={p.id}>{periodLabel(p)}</SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
               </div>
               <div className='grid gap-2'>
-                <Label>Entry Date</Label>
+                <Label>Entry Date <span aria-hidden className='text-destructive'>*</span></Label>
                 <Input
                   type='date'
                   value={form.entryDate}
@@ -276,7 +303,7 @@ export function JournalEntries() {
               </div>
             </div>
             <div className='grid gap-2'>
-              <Label>Description</Label>
+              <Label>Description <span aria-hidden className='text-destructive'>*</span></Label>
               <Input
                 value={form.description}
                 onChange={e => setForm(f => ({ ...f, description: e.target.value }))}
@@ -294,7 +321,7 @@ export function JournalEntries() {
 
             <div className='space-y-2'>
               <div className='flex items-center justify-between'>
-                <Label>Entry Lines</Label>
+                <Label>Entry Lines <span aria-hidden className='text-destructive'>*</span></Label>
                 <Button variant='outline' size='sm' onClick={addLine}>
                   <Plus className='h-3.5 w-3.5 mr-1' /> Add Line
                 </Button>
@@ -358,7 +385,7 @@ export function JournalEntries() {
                         />
                       </div>
                       <div className='col-span-1 flex justify-center pt-1'>
-                        <Button variant='ghost' size='icon' className='h-6 w-6' onClick={() => removeLine(i)}>
+                        <Button variant='ghost' size='icon' className='h-6 w-6' aria-label='Remove line' onClick={() => removeLine(i)}>
                           <X className='h-3 w-3' />
                         </Button>
                       </div>
@@ -382,12 +409,10 @@ export function JournalEntries() {
               </div>
             </div>
           </div>
+          {formError && <p role='alert' className='text-xs text-destructive'>{formError}</p>}
           <DialogFooter>
             <Button variant='outline' onClick={() => setDialogOpen(false)}>Cancel</Button>
-            <Button
-              onClick={handleCreate}
-              disabled={!form.periodId || !form.entryDate || !form.description || !isBalanced || createMut.isPending}
-            >
+            <Button onClick={handleCreate} disabled={createMut.isPending}>
               Create Entry
             </Button>
           </DialogFooter>

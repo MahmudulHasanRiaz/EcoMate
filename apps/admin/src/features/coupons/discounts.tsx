@@ -14,10 +14,12 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Switch } from '@/components/ui/switch'
 import { SafeImage } from '@/components/safe-image'
-import { Plus, Pencil, Trash2, Percent, Package, X } from 'lucide-react'
+import { Download, Plus, Pencil, Trash2, Percent, Package, X } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { classifyApiError } from '@/lib/api-error'
+import { downloadCsv, toCsv } from '@/lib/csv'
+import { formatDateTime, formatMoney } from '@/lib/format'
 
 const errMsg = (e: unknown): string =>
   (e as { response?: { data?: { message?: string } } })?.response?.data?.message ||
@@ -48,14 +50,10 @@ const toISO = (local: string): string | null =>
 // Short, no-seconds dates (the old toLocaleString showed seconds, e.g.
 // "10/24/2026, 8:00:00 AM", and no timezone anywhere on this page).
 const fmtDate = (iso: string | null | undefined): string =>
-  iso
-    ? new Date(iso).toLocaleString('en-US', {
-        month: 'short', day: 'numeric', year: 'numeric',
-        hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Dhaka' })
-    : '—'
+  iso ? formatDateTime(iso) : '—'
 
 const fmtMoney = (v: number | string | null | undefined): string =>
-  v === null || v === undefined || v === '' ? '—' : `৳${Number(v).toFixed(2)}`
+  v === null || v === undefined || v === '' ? '—' : formatMoney(Number(v), 2)
 
 type Discount = Record<string, unknown> & {
   id: string
@@ -121,6 +119,7 @@ export function Discounts() {
   const [open, setOpen] = useState(false)
   const [editing, setEditing] = useState<Discount | null>(null)
   const [form, setForm] = useState(emptyForm)
+  const [initialForm, setInitialForm] = useState(emptyForm)
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [productSearch, setProductSearch] = useState('')
   // Full product rows for everything ever selected (search results are
@@ -254,6 +253,7 @@ export function Discounts() {
 
   const resetForm = () => {
     setForm(emptyForm)
+    setInitialForm(emptyForm)
     setErrors({})
   }
 
@@ -280,6 +280,19 @@ export function Discounts() {
       startsAt: toLocalInput(d.startsAt),
       endsAt: toLocalInput(d.endsAt),
       isActive: d.isActive,
+    })
+    setInitialForm({
+      title: d.title, scope: d.scope, categoryIds: d.categoryIds ?? [], productIds: d.productIds ?? [],
+      variantIds: d.variantIds ?? [], type: d.type, value: String(d.value),
+      minOrderAmount: d.minOrderAmount ? String(d.minOrderAmount) : '',
+      minQuantity: d.minQuantity ? String(d.minQuantity) : '',
+      excludeSaleItems: !!d.excludeSaleItems,
+      maxDiscountAmount: d.maxDiscountAmount ? String(d.maxDiscountAmount) : '',
+      combineWithCoupon: d.combineWithCoupon !== false,
+      maxUses: d.maxUses ? String(d.maxUses) : '',
+      maxUsesPerCustomer: d.maxUsesPerCustomer ? String(d.maxUsesPerCustomer) : '',
+      firstOrderOnly: !!d.firstOrderOnly, priority: String(d.priority ?? 0),
+      startsAt: toLocalInput(d.startsAt), endsAt: toLocalInput(d.endsAt), isActive: d.isActive,
     })
     setProductSearch('')
     setOpen(true)
@@ -310,6 +323,8 @@ export function Discounts() {
       nextErrors.dates = 'End must be after start'
     if (Object.keys(nextErrors).length > 0) {
       setErrors(nextErrors)
+      requestAnimationFrame(() =>
+        document.querySelector<HTMLElement>('[data-discount-form] input')?.focus())
       return
     }
     saveMut.mutate({
@@ -351,17 +366,20 @@ export function Discounts() {
   return (
     <>
       <div className='flex items-end justify-between'>
-        <div>
-          <h3 className='text-lg font-semibold'>Automatic Discounts</h3>
-          <p className='text-sm text-muted-foreground'>
-            Campaign discounts that apply by themselves at checkout — no code needed. Per line, only the
-            highest-priority matching discount applies (ties go to the biggest, then the oldest). A coupon
-            code stacks on top unless the discount opts out.
-          </p>
+        <h3 className='text-lg font-semibold'>Automatic Discounts</h3>
+        <div className='flex gap-2'>
+          <Button variant='outline' size='sm' disabled={list.length === 0}
+            onClick={() => downloadCsv('discounts.csv', toCsv(
+              ['Title', 'Scope', 'Type', 'Value', 'Starts', 'Ends', 'Active', 'Orders'],
+              list.map((d) => [d.title, d.scope, d.type, d.value, String(d.startsAt ?? '').slice(0, 10),
+                String(d.endsAt ?? '').slice(0, 10), d.isActive ? 'yes' : 'no', d._count?.applications ?? '']),
+            ))}>
+            <Download className='h-4 w-4 mr-1' aria-hidden /> Export
+          </Button>
+          <Button size='sm' onClick={() => { resetForm(); setEditing(null); setProductSearch(''); setOpen(true) }}>
+            <Plus className='h-4 w-4 mr-1' /> Add Discount
+          </Button>
         </div>
-        <Button size='sm' onClick={() => { resetForm(); setEditing(null); setProductSearch(''); setOpen(true) }}>
-          <Plus className='h-4 w-4 mr-1' /> Add Discount
-        </Button>
       </div>
       {isError && !!discounts && (
         <div className='flex items-center justify-between gap-3 rounded-[4px] border border-destructive/40 bg-destructive/5 px-3 py-2'>
@@ -434,8 +452,8 @@ export function Discounts() {
                   </button>
                 </TableCell>
                 <TableCell className='flex gap-1'>
-                  <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => openEdit(d)}><Pencil className='h-3.5 w-3.5' /></Button>
-                  <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => setDeleteTarget(d)}><Trash2 className='h-3.5 w-3.5 text-destructive' /></Button>
+                  <Button variant='ghost' size='icon' className='h-7 w-7' aria-label='Edit discount' onClick={() => openEdit(d)}><Pencil className='h-3.5 w-3.5' /></Button>
+                  <Button variant='ghost' size='icon' className='h-7 w-7' aria-label='Delete discount' onClick={() => setDeleteTarget(d)}><Trash2 className='h-3.5 w-3.5 text-destructive' /></Button>
                 </TableCell>
               </TableRow>
             )) : <TableRow><TableCell colSpan={9} className='text-center py-8 text-muted-foreground'>No automatic discounts yet</TableCell></TableRow>}
@@ -446,9 +464,9 @@ export function Discounts() {
       <Dialog open={open} onOpenChange={(v) => { if (!v) { setOpen(false); setEditing(null) } }}>
         <DialogContent className='max-w-lg max-h-[90vh] overflow-y-auto'>
           <DialogHeader><DialogTitle>{editing ? 'Edit Discount' : 'Add Discount'}</DialogTitle></DialogHeader>
-          <div className='space-y-3 py-2'>
+          <div className='space-y-3 py-2' data-discount-form>
             <div>
-              <Label>Title</Label>
+              <Label>Title <span aria-hidden className='text-destructive'>*</span></Label>
               <Input value={form.title} onChange={(e) => updateForm({ title: e.target.value })} placeholder='Eid Sale — 10% off Electronics' />
               {errors.title && <p className='text-xs text-destructive mt-1'>{errors.title}</p>}
             </div>
@@ -475,7 +493,6 @@ export function Discounts() {
                   onChange={(v) => updateForm({ categoryIds: v })}
                   placeholder='Pick categories...'
                 />
-                <p className='text-xs text-muted-foreground mt-1'>Every product in the picked categories — and all their subcategories — gets this discount. Picking a parent already includes its subcategories, so there is no need to pick both.</p>
               </div>
             )}
             {form.scope === 'PRODUCT' && (
@@ -565,7 +582,6 @@ export function Discounts() {
                       onChange={(v) => updateForm({ variantIds: v })}
                       placeholder='All variants...'
                     />
-                    <p className='text-xs text-muted-foreground mt-1'>Only the picked variants of the products above get this discount.</p>
                   </div>
                 )}
               </div>
@@ -604,32 +620,20 @@ export function Discounts() {
               <div>
                 <Label>Minimum Order Amount (optional)</Label>
                 <Input type='number' value={form.minOrderAmount} onChange={(e) => updateForm({ minOrderAmount: e.target.value })} placeholder='Leave empty for no condition' />
-                <p className='text-xs text-muted-foreground mt-1'>
-                  {form.scope === 'SITEWIDE'
-                    ? 'The cart subtotal must reach this amount for the discount to apply.'
-                    : 'Only the subtotal of items in scope counts toward this amount — other items do not help reach it.'}
-                </p>
               </div>
               <div>
                 <Label>Minimum Quantity (optional)</Label>
                 <Input type='number' value={form.minQuantity} onChange={(e) => updateForm({ minQuantity: e.target.value })} placeholder='Leave empty for no condition' />
-                <p className='text-xs text-muted-foreground mt-1'>
-                  {form.scope === 'SITEWIDE'
-                    ? 'The cart must contain at least this many units for the discount to apply.'
-                    : 'Total units of in-scope items only — units of other items do not count.'}
-                </p>
               </div>
             </div>
             <div className='grid grid-cols-2 gap-3'>
               <div>
                 <Label>Maximum Discount Per Order (optional)</Label>
                 <Input type='number' value={form.maxDiscountAmount} onChange={(e) => updateForm({ maxDiscountAmount: e.target.value })} placeholder='Leave empty for no cap' />
-                <p className='text-xs text-muted-foreground mt-1'>Caps the total discount from this rule per order, e.g. 20% up to ৳200.</p>
               </div>
               <div>
                 <Label>Priority</Label>
                 <Input type='number' value={form.priority} onChange={(e) => updateForm({ priority: e.target.value })} placeholder='0' />
-                <p className='text-xs text-muted-foreground mt-1'>When several discounts match a line, the highest priority wins; ties go to the biggest discount, then the oldest rule.</p>
               </div>
             </div>
             <div className='grid grid-cols-2 gap-3'>
@@ -642,46 +646,39 @@ export function Discounts() {
                 <Input type='number' value={form.maxUsesPerCustomer} onChange={(e) => updateForm({ maxUsesPerCustomer: e.target.value })} placeholder='Unlimited' />
               </div>
             </div>
-            <p className='text-xs text-muted-foreground -mt-1'>Leave empty for unlimited. Per-customer counts by account, or by phone for guest orders.</p>
             <div className='flex items-center gap-2'>
-              <Switch checked={form.excludeSaleItems} onCheckedChange={(v) => updateForm({ excludeSaleItems: v })} />
+              <Switch aria-label='Exclude sale items' checked={form.excludeSaleItems} onCheckedChange={(v) => updateForm({ excludeSaleItems: v })} />
               <div>
                 <Label>Exclude sale items</Label>
-                <p className='text-xs text-muted-foreground'>Items already on sale do not get this discount, and do not count toward its minimums.</p>
               </div>
             </div>
             <div className='flex items-center gap-2'>
-              <Switch checked={form.combineWithCoupon} onCheckedChange={(v) => updateForm({ combineWithCoupon: v })} />
+              <Switch aria-label='Combine with coupon codes' checked={form.combineWithCoupon} onCheckedChange={(v) => updateForm({ combineWithCoupon: v })} />
               <div>
                 <Label>Combine with coupon codes</Label>
-                <p className='text-xs text-muted-foreground'>Off = this discount does not apply on orders that use a coupon code.</p>
               </div>
             </div>
             <div className='flex items-center gap-2'>
-              <Switch checked={form.firstOrderOnly} onCheckedChange={(v) => updateForm({ firstOrderOnly: v })} />
+              <Switch aria-label='First orders only' checked={form.firstOrderOnly} onCheckedChange={(v) => updateForm({ firstOrderOnly: v })} />
               <div>
                 <Label>First orders only</Label>
-                <p className='text-xs text-muted-foreground'>Only customers with no previous order get this discount.</p>
               </div>
             </div>
             <div className='grid grid-cols-2 gap-3'>
               <div><Label>Starts At</Label><Input type='datetime-local' value={form.startsAt} onChange={(e) => updateForm({ startsAt: e.target.value })} /></div>
               <div><Label>Ends At</Label><Input type='datetime-local' value={form.endsAt} onChange={(e) => updateForm({ endsAt: e.target.value })} /></div>
             </div>
-            <p className='text-xs text-muted-foreground -mt-1'>Dates use your browser's local time. Leave start empty to start immediately. Leave end empty to keep it open-ended — you can set an end any time later.</p>
             {errors.dates && <p className='text-xs text-destructive -mt-1'>{errors.dates}</p>}
             <div className='flex items-center gap-2'>
-              <Switch checked={form.isActive} onCheckedChange={(v) => updateForm({ isActive: v })} />
+              <Switch aria-label='Active' checked={form.isActive} onCheckedChange={(v) => updateForm({ isActive: v })} />
               <div>
                 <Label>Active</Label>
-                <p className='text-xs text-muted-foreground'>Off = the discount never applies, even inside its dates.</p>
               </div>
             </div>
-            <p className='text-xs text-muted-foreground'>The discount applies to the price actually paid (sale price when present, otherwise regular price) including customization add-ons, but never to shipping.</p>
           </div>
           <DialogFooter>
             <Button variant='outline' onClick={() => { setOpen(false); setEditing(null) }}>Cancel</Button>
-            <Button onClick={handleSave} disabled={saveMut.isPending}>Save</Button>
+            <Button onClick={handleSave} disabled={saveMut.isPending || JSON.stringify(form) === JSON.stringify(initialForm)}>Save</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

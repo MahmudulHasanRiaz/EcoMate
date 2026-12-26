@@ -17,7 +17,6 @@ import {
   useInventoryValue,
 } from './hooks'
 import {
-  DEFAULT_FILTERS,
   INVENTORY_CLOSING_ONLY_NOTE,
   INVENTORY_DRILL_LABEL,
   INVENTORY_VALUE_BASIS_STATEMENT,
@@ -33,6 +32,8 @@ import {
   type InventoryValueData,
   type KpiValue,
 } from './types'
+import { useAnalyticsFilters } from './use-filters'
+import { formatDate } from '@/lib/format'
 import { AnalyticsFilterBar } from './components/AnalyticsFilterBar'
 import { AnalyticsPageHeader, EmptyState, InfoDisclosure, MetricMetaFooter } from './components/analytics-ui'
 import { KpiCard } from './components/KpiCard'
@@ -41,7 +42,7 @@ import { DataCoverageBadge } from './components/badges'
 import { DrilldownPanel, type DrilldownItem } from './components/DrilldownPanel'
 import { buildInventoryQuery } from './api'
 
-const COUNT_FORMAT = (v: number) => v.toLocaleString('en-US')
+const COUNT_FORMAT = (v: number) => v.toLocaleString('en-BD')
 const RATIO_FORMAT = (v: number) => `${v.toFixed(2)}×`
 const DAYS_FORMAT = (v: number) => `${v.toFixed(1)} days`
 
@@ -389,7 +390,7 @@ export function LedgerTable({ data }: { data: InventoryLedgerData }) {
               <tbody>
                 {data.rows.map((r) => (
                   <tr key={`${r.source}-${r.id}`} className="border-t border-border/50 transition-colors hover:bg-muted/40">
-                    <td className="py-2 pr-3 tabular-nums sticky left-0 bg-card z-10">{new Date(r.createdAt).toLocaleDateString('en-US', { timeZone: 'Asia/Dhaka' })}</td>
+                    <td className="py-2 pr-3 tabular-nums sticky left-0 bg-card z-10">{formatDate(r.createdAt)}</td>
                     <td className="py-2 pr-3">{r.source}</td>
                     <td className="py-2 pr-3 tabular-nums text-right">
                       {r.direction === 'OUT' ? '-' : '+'}
@@ -469,11 +470,10 @@ export function InventoryLedgerSection({
  */
 export default function InventoryAnalytics({ initialSearch }: { initialSearch?: InventoryDrillSearch } = {}) {
   const [drill] = useState(() => resolveInventoryDrill(initialSearch ?? readInventoryDrillSearch()))
-  const [filters, setFilters] = useState<AnalyticsFilters>(() => ({
-    ...DEFAULT_FILTERS,
+  const [filters, setFilters] = useAnalyticsFilters({
     ...(drill.productId ? { productId: drill.productId } : {}),
     ...(drill.variantId ? { variantId: drill.variantId } : {}),
-  }))
+  })
   const [page, setPage] = useState(1)
   const pageSize = 20
   const ledgerRef = useRef<HTMLElement>(null)

@@ -1,12 +1,16 @@
-import { useState, type JSX } from 'react'
+import { useMemo, useState, type JSX } from 'react'
 import { useLocation, useNavigate, Link } from '@tanstack/react-router'
+import { Search, SearchX } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { buttonVariants } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
@@ -27,31 +31,112 @@ type SidebarNavProps = React.HTMLAttributes<HTMLElement> & {
   groups?: SidebarNavGroup[]
 }
 
+/**
+ * Settings navigation (cycle-7 lane A): search box filters items by
+ * title (group labels stay visible while their items match), group
+ * labels render as real headings instead of aria-only dividers, and a
+ * no-match search shows an honest empty state — never a blank nav.
+ */
 export function SidebarNav({ className, items, groups, ...props }: SidebarNavProps) {
   const { pathname } = useLocation()
   const navigate = useNavigate()
   const [val, setVal] = useState(pathname ?? '')
+  const [query, setQuery] = useState('')
 
-  const allItems: SidebarNavItem[] = groups
-    ? groups.flatMap(g => g.items)
-    : items ?? []
+  const allGroups: SidebarNavGroup[] = useMemo(
+    () => groups ?? [{ groupLabel: '', items: items ?? [] }],
+    [groups, items]
+  )
+  const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  const visibleGroups = allGroups
+    .map((group) => ({
+      ...group,
+      items: tokens.length
+        ? group.items.filter((item) =>
+            tokens.every((token) =>
+              `${group.groupLabel} ${item.title}`.toLowerCase().includes(token)
+            )
+          )
+        : group.items,
+    }))
+    .filter((group) => group.items.length > 0)
+  const noMatches = tokens.length > 0 && visibleGroups.length === 0
 
   const handleSelect = (e: string) => {
     setVal(e)
     navigate({ to: e })
   }
 
+  const searchBox = (
+    <div className='relative px-1 pb-2'>
+      <Search
+        aria-hidden
+        className='pointer-events-none absolute inset-s-3 top-1/2 size-3.5 -translate-y-[calc(50%+4px)] text-muted-foreground'
+      />
+      <Input
+        type='search'
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        placeholder='Search settings…'
+        aria-label='Search settings'
+        className='h-8 rounded-[4px] ps-8 text-[13px]'
+      />
+    </div>
+  )
+
+  const emptyState = (
+    <div className='flex flex-col items-center gap-1.5 px-3 py-6 text-center text-[13px] text-muted-foreground'>
+      <SearchX aria-hidden className='size-5' />
+      <span>No settings match “{query.trim()}”</span>
+    </div>
+  )
+
+  const itemLink = (item: SidebarNavItem, extra?: string) => (
+    <Link
+      key={item.href}
+      to={item.href}
+      aria-current={pathname === item.href ? 'page' : undefined}
+      className={cn(
+        buttonVariants({ variant: 'ghost' }),
+        pathname === item.href
+          ? 'bg-muted hover:bg-accent'
+          : 'hover:bg-accent hover:underline',
+        'h-8 justify-start text-[13px]',
+        extra
+      )}
+    >
+      <span className='me-2 shrink-0'>{item.icon}</span>
+      <span className='truncate'>{item.title}</span>
+    </Link>
+  )
+
   return (
     <>
       <div className='p-1 md:hidden'>
-        <Select value={val} onValueChange={handleSelect}>
-          <SelectTrigger className='h-12 sm:w-48'>
-            <SelectValue placeholder='Select setting' />
-          </SelectTrigger>
-          <SelectContent>
-            {groups
-              ? groups.flatMap(group =>
-                  group.items.map(item => (
+        {searchBox}
+        {noMatches ? (
+          emptyState
+        ) : (
+          <Select value={val} onValueChange={handleSelect}>
+            <SelectTrigger className='h-12 w-full sm:w-48' aria-label='Select setting'>
+              <SelectValue placeholder='Select setting' />
+            </SelectTrigger>
+            <SelectContent>
+              {visibleGroups.map((group) =>
+                group.groupLabel ? (
+                  <SelectGroup key={group.groupLabel}>
+                    <SelectLabel>{group.groupLabel}</SelectLabel>
+                    {group.items.map((item) => (
+                      <SelectItem key={item.href} value={item.href}>
+                        <div className='flex gap-x-4 px-2 py-1'>
+                          <span className='scale-125'>{item.icon}</span>
+                          <span className='text-md'>{item.title}</span>
+                        </div>
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                ) : (
+                  group.items.map((item) => (
                     <SelectItem key={item.href} value={item.href}>
                       <div className='flex gap-x-4 px-2 py-1'>
                         <span className='scale-125'>{item.icon}</span>
@@ -60,141 +145,84 @@ export function SidebarNav({ className, items, groups, ...props }: SidebarNavPro
                     </SelectItem>
                   ))
                 )
-              : allItems.map(item => (
-                  <SelectItem key={item.href} value={item.href}>
-                    <div className='flex gap-x-4 px-2 py-1'>
-                      <span className='scale-125'>{item.icon}</span>
-                      <span className='text-md'>{item.title}</span>
-                    </div>
-                  </SelectItem>
-                ))}
-          </SelectContent>
-        </Select>
+              )}
+            </SelectContent>
+          </Select>
+        )}
       </div>
 
       {/* Medium screens (horizontal scroll) */}
-      <ScrollArea
-        orientation='horizontal'
-        type='always'
-        className='hidden w-full min-w-40 bg-background px-1 py-2 md:block lg:hidden'
-      >
-        <nav
-          className={cn(
-            'flex space-x-2 py-1',
-            className
-          )}
-          {...props}
-        >
-          {groups
-            ? groups.map((group, groupIndex) => (
+      <div className='hidden md:block lg:hidden'>
+        {searchBox}
+        {noMatches ? (
+          emptyState
+        ) : (
+          <ScrollArea
+            orientation='horizontal'
+            type='always'
+            className='w-full min-w-40 bg-background px-1 py-2'
+          >
+            <nav
+              className={cn('flex space-x-2 py-1', className)}
+              aria-label='Settings'
+              {...props}
+            >
+              {visibleGroups.map((group) => (
                 <div
-                  key={group.groupLabel}
+                  key={group.groupLabel || 'settings'}
                   role='group'
-                  aria-label={group.groupLabel}
-                  className={cn(
-                    'flex space-x-2',
-                    // Divider only between groups — no visual group name.
-                    groupIndex > 0 && 'border-l border-border/70 pl-2'
-                  )}
+                  aria-label={group.groupLabel || undefined}
+                  className='flex items-center space-x-2'
                 >
-                  {group.items.map(item => (
-                    <Link
-                      key={item.href}
-                      to={item.href}
-                      className={cn(
-                        buttonVariants({ variant: 'ghost' }),
-                        pathname === item.href
-                          ? 'bg-muted hover:bg-accent'
-                          : 'hover:bg-accent hover:underline',
-                        'justify-start whitespace-nowrap'
-                      )}
-                    >
-                      <span className='me-2'>{item.icon}</span>
-                      {item.title}
-                    </Link>
-                  ))}
+                  {group.groupLabel && (
+                    <span className='whitespace-nowrap ps-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground'>
+                      {group.groupLabel}
+                    </span>
+                  )}
+                  {group.items.map((item) =>
+                    itemLink(item, 'whitespace-nowrap')
+                  )}
                 </div>
-              ))
-            : allItems.map(item => (
-                <Link
-                  key={item.href}
-                  to={item.href}
-                  className={cn(
-                    buttonVariants({ variant: 'ghost' }),
-                    pathname === item.href
-                      ? 'bg-muted hover:bg-accent'
-                      : 'hover:bg-accent hover:underline',
-                    'justify-start whitespace-nowrap'
-                  )}
-                >
-                  <span className='me-2'>{item.icon}</span>
-                  {item.title}
-                </Link>
               ))}
-        </nav>
-      </ScrollArea>
+            </nav>
+          </ScrollArea>
+        )}
+      </div>
 
       {/* Large screens (vertical scrollable sidebar) */}
-      <ScrollArea
-        orientation='vertical'
-        className='hidden lg:flex lg:flex-col min-h-0 w-full min-w-40 bg-background px-1 py-2 flex-1 pr-3'
-      >
-        <nav
-          className={cn(
-            'flex flex-col space-y-1',
-            className
-          )}
-          {...props}
-        >
-          {groups
-            ? groups.map((group, groupIndex) => (
+      <div className='hidden min-h-0 w-full min-w-40 flex-1 flex-col bg-background px-1 py-2 pe-3 lg:flex'>
+        {searchBox}
+        {noMatches ? (
+          emptyState
+        ) : (
+          <ScrollArea orientation='vertical' className='min-h-0 flex-1'>
+            <nav
+              className={cn('flex flex-col space-y-1', className)}
+              aria-label='Settings'
+              {...props}
+            >
+              {visibleGroups.map((group, groupIndex) => (
                 <div
-                  key={group.groupLabel}
+                  key={group.groupLabel || 'settings'}
                   role='group'
-                  aria-label={group.groupLabel}
+                  aria-label={group.groupLabel || undefined}
                   className={cn(
                     'space-y-0.5',
-                    // Divider only between groups — the group name is
-                    // accessibility-only, never a visual heading.
                     groupIndex > 0 && 'mt-2 border-t border-border/70 pt-2'
                   )}
                 >
-                  {group.items.map(item => (
-                    <Link
-                      key={item.href}
-                      to={item.href}
-                      className={cn(
-                        buttonVariants({ variant: 'ghost' }),
-                        pathname === item.href
-                          ? 'bg-muted hover:bg-accent'
-                          : 'hover:bg-accent hover:underline',
-                        'justify-start w-full'
-                      )}
-                    >
-                      <span className='me-2'>{item.icon}</span>
-                      {item.title}
-                    </Link>
-                  ))}
-                </div>
-              ))
-            : allItems.map(item => (
-                <Link
-                  key={item.href}
-                  to={item.href}
-                  className={cn(
-                    buttonVariants({ variant: 'ghost' }),
-                    pathname === item.href
-                      ? 'bg-muted hover:bg-accent'
-                      : 'hover:bg-accent hover:underline',
-                    'justify-start w-full'
+                  {group.groupLabel && (
+                    <p className='px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground'>
+                      {group.groupLabel}
+                    </p>
                   )}
-                >
-                  <span className='me-2'>{item.icon}</span>
-                  {item.title}
-                </Link>
+                  {group.items.map((item) => itemLink(item, 'w-full'))}
+                </div>
               ))}
-        </nav>
-      </ScrollArea>
+            </nav>
+          </ScrollArea>
+        )}
+      </div>
     </>
   )
 }

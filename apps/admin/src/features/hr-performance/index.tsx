@@ -81,7 +81,8 @@ export function getPresetDates(preset: string): { from: string; to: string } {
       return { from: dk(start), to: dk(now) }
     }
     case 'last_30_days': {
-      const start = shiftDays(-30)
+      // Inclusive of today: 30 Dhaka days total, not 31.
+      const start = shiftDays(-29)
       return { from: dk(start), to: dk(now) }
     }
     default:
@@ -147,10 +148,15 @@ export function HrPerformancePage() {
                 key={p.id}
                 variant={preset === p.id ? 'default' : 'ghost'}
                 size='sm'
-                className='h-8 text-xs font-medium'
+                className='h-auto flex-col items-start gap-0 px-2.5 py-1 text-xs font-medium'
                 onClick={() => setPreset(p.id)}
               >
-                {p.label}
+                <span>{p.label}</span>
+                {p.id !== 'custom' && (
+                  <span className='text-[10px] font-normal tabular-nums opacity-70'>
+                    {(() => { const d = getPresetDates(p.id); return d.from === d.to ? d.from : `${d.from} – ${d.to}` })()}
+                  </span>
+                )}
               </Button>
             ))}
           </div>

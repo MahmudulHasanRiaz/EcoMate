@@ -33,7 +33,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Label } from '@/components/ui/label'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { ExternalLink, Printer, X, Check, ChevronLeft, ChevronRight, ArrowUpDown, Truck, ChevronRight as ChevronRightIcon, Package, MapPin, Mail, Tag, Phone, Receipt, CreditCard, MessageCircle, FileText, ClipboardCopy, MoreHorizontal, Inbox, Eye, UserCheck, Calendar, Search as SearchIcon, Send, Plus, Upload, Trash2, Ban, RotateCcw, ArrowRightLeft } from 'lucide-react'
+import { ExternalLink, Printer, X, Check, ChevronLeft, ChevronRight, ArrowUpDown, Truck, ChevronRight as ChevronRightIcon, Package, MapPin, Mail, Tag, Phone, Receipt, CreditCard, MessageCircle, FileText, ClipboardCopy, MoreHorizontal, Inbox, Eye, UserCheck, Calendar, Search as SearchIcon, Send, Plus, Upload, Trash2, Ban, RotateCcw, ArrowRightLeft, Download } from 'lucide-react'
 
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { SearchableSelect } from '@/components/ui/searchable-select'
@@ -41,12 +41,15 @@ import { OrderSourceBadges } from '@/features/orders/order-source-badge'
 import { CanonicalAttributionBadges } from '@/features/orders/canonical-attribution-badge'
 import { formatCourierDispatchToast } from '@/features/dispatch/courier-errors'
 import { useSteadfastSets } from '@/features/dispatch/steadfast-set-picker'
+import { getLastCourier, setLastCourier } from '@/features/dispatch/last-courier'
 import { BulkSteadfastDefaultWarning } from '@/features/orders/bulk-steadfast-warning'
 import { appHref } from '@/lib/app-href'
+import { downloadCsv, toCsv } from '@/lib/csv'
+import { formatDate, formatDateTime } from '@/lib/format'
 
 const fallbackStatusColors: Record<string, string> = { Pending: 'var(--warning)', Confirmed: 'var(--info)', Cancelled: 'var(--danger)', 'On Hold': 'var(--accent-violet)', 'Hold': 'var(--accent-violet)', 'Recall': 'var(--warning)', 'No Response': 'var(--muted-foreground)', Packed: 'var(--accent-cyan)', Shipped: 'var(--success)', 'Shipping': 'var(--accent-cyan)', 'In Courier': 'var(--accent-violet)', Delivered: 'var(--success)', 'Partial Return': 'var(--warning)', 'Return Pending': 'var(--accent-pink)', Returned: 'var(--danger)', Damaged: 'var(--danger)' }
 const nn = (v: number | string) => Number(v)
-const fmt = (v: number | string) => (Number.isFinite(nn(v)) ? nn(v) : 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+const fmt = (v: number | string) => (Number.isFinite(nn(v)) ? nn(v) : 0).toLocaleString('en-BD', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 
 function getStatusColor(statusName: string, statusColor?: string): string {
   if (statusColor && statusColor !== '#6B7280') return statusColor
@@ -246,7 +249,7 @@ export function AssigneeCell({ assignee }: { assignee: { id: string; firstName?:
                   </div>
                   <div className="flex items-center gap-2 text-sm">
                     <Calendar className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                    <span className="text-muted-foreground">Joined {new Date(shown.createdAt).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'Asia/Dhaka' })}</span>
+                    <span className="text-muted-foreground">Joined {formatDate(shown.createdAt)}</span>
                   </div>
                 </CardContent>
               </Card>
@@ -793,6 +796,14 @@ export function Orders() {
     (c: any) => useEntitlementsStore.getState().hasFeature(`courier_${c.courier}`)
   )
   const [dispatchCourier, setDispatchCourier] = useState('')
+  // Preselect last-used (or sole enabled) courier — bulk dispatch is then 1 click.
+  useEffect(() => {
+    if (dispatchCourier) return
+    const enabled = activeCouriers.filter((c: any) => c.enabled).map((c: any) => c.courier as string)
+    const preferred = getLastCourier(enabled) || (enabled.length === 1 ? enabled[0] : '')
+    if (preferred) setDispatchCourier(preferred)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [courierCreds])
   // MEDIUM bulk-silent: the bulk dispatch path resolves ONE Steadfast
   // profile upfront (default account) and ignores per-order overrides —
   // surface that explicitly when >1 sets exist so staff are never
@@ -815,7 +826,7 @@ export function Orders() {
       if (succeeded.length > 0) toast.success(`${succeeded.length} order(s) dispatched to courier`)
       queryClient.invalidateQueries({ queryKey: ['orders'] })
       setSelected([])
-      setDispatchCourier('')
+      // Keep courier selected for the next batch (last-used default).
     },
     onError: (e: any) => {
       // Fix 5: a whole-batch transport rejection can also carry the shaped
@@ -872,6 +883,23 @@ export function Orders() {
     return Array.from(new Set(phones))
   }, [data, selected])
   const toggleOne = (id: string) => setSelected(p => p.includes(id) ? p.filter(i => i !== id) : [...p, id])
+  // Export the selection when there is one, else the loaded page.
+  const exportOrders = () => {
+    const rows = (data?.data ?? []).filter((o: OrderResponse) => selected.length === 0 || selected.includes(o.id))
+    downloadCsv('orders.csv', toCsv(
+      ['Order', 'Date', 'Customer', 'Phone', 'Status', 'Courier', 'Items', 'Total'],
+      rows.map((o: OrderResponse) => [
+        o.displayId ?? o.id,
+        String(o.createdAt ?? '').slice(0, 10),
+        getCustomerDisplayName(o),
+        getCustomerPhone(o) ?? '',
+        o.status?.name ?? '',
+        o.courierService ?? '',
+        o.items?.length ?? '',
+        o.total ?? '',
+      ]),
+    ))
+  }
   const toggleExpand = useCallback((id: string) => setExpandedRows(prev => { const next = new Set(prev); if (next.has(id)) next.delete(id); else next.add(id); return next }), [])
 
   const clearAllFilters = () => { resetFilters(); setPage(1) }
@@ -925,6 +953,10 @@ export function Orders() {
             </p>
           </div>
           <div className='flex items-center gap-2'>
+            <Button variant='outline' size='sm' disabled={!data?.data?.length}
+              className='h-8.5 gap-1.5 rounded-[4px] border-border/70 font-medium shadow-2xs' onClick={exportOrders}>
+              <Download className='h-3.5 w-3.5' aria-hidden /> Export
+            </Button>
             {canImport && (
               <Button
                 variant='outline'
@@ -1109,7 +1141,7 @@ export function Orders() {
                 <TableHeader className='bg-muted/40 dark:bg-muted/20 sticky top-0 z-10 border-b border-border/70 backdrop-blur-xs'>
                   <TableRow className='hover:bg-transparent border-b border-border/70'>
                     <TableHead className='w-10 pl-3'>
-                      {!showTrashed && <Checkbox checked={(data?.data?.length ?? 0) > 0 && selected.length === (data?.data?.length ?? 0)} onCheckedChange={toggleAll} />}
+                      {!showTrashed && <Checkbox aria-label='Select all orders' checked={(data?.data?.length ?? 0) > 0 && selected.length === (data?.data?.length ?? 0)} onCheckedChange={toggleAll} />}
                     </TableHead>
                     <TableHead className='w-7 px-1'></TableHead>
                     <TableHead className='text-[11px] font-semibold uppercase tracking-wider text-muted-foreground'>Order</TableHead>
@@ -1158,7 +1190,7 @@ export function Orders() {
                         style={{ borderLeftWidth: 3, borderLeftColor: accentColor }}
                       >
                         <TableCell onClick={e => e.stopPropagation()} className='pl-3'>
-                          {!showTrashed && <Checkbox checked={isSelected} onCheckedChange={() => toggleOne(o.id)} />}
+                          {!showTrashed && <Checkbox aria-label={`Select order ${o.displayId ?? o.id}`} checked={isSelected} onCheckedChange={() => toggleOne(o.id)} />}
                         </TableCell>
                         <TableCell className='px-1'>
                           <div className={`transition-transform duration-200 ${isExpanded ? 'rotate-90' : ''}`}>
@@ -1226,12 +1258,12 @@ export function Orders() {
                               className='cursor-pointer text-[11px] text-muted-foreground select-none'
                               onClick={e => { e.stopPropagation(); setSort('createdAt'); setOrder(order === 'asc' ? 'desc' : 'asc') }}
                             >
-                              {new Date(o.createdAt).toLocaleDateString('en-US', { day: 'numeric', month: 'short', timeZone: 'Asia/Dhaka' })}
+                              {formatDate(o.createdAt)}
                               <span className='text-muted-foreground/60 ml-1'>{relativeTime(o.createdAt)}</span>
                             </span>
                             {showTrashed && o.trashedAt && (
-                              <span className='text-[11px] text-muted-foreground' title={new Date(o.trashedAt).toLocaleString('en-US', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Dhaka' })}>
-                                · Trashed {new Date(o.trashedAt).toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Dhaka' })} ({relativeTime(o.trashedAt)})
+                              <span className='text-[11px] text-muted-foreground' title={formatDateTime(o.trashedAt)}>
+                                · Trashed {formatDate(o.trashedAt)} ({relativeTime(o.trashedAt)})
                               </span>
                             )}
                             <CanonicalAttributionBadges
@@ -1255,7 +1287,7 @@ export function Orders() {
                           </div>
                         </TableCell>
                         <TableCell>
-                          <div className='text-xs font-semibold leading-tight text-foreground'>{getCustomerDisplayName(o)}</div>
+                          <div className='text-xs font-semibold leading-snug text-foreground'>{getCustomerDisplayName(o)}</div>
                           <div className='flex items-center gap-1.5 mt-0.5'>
                             <a
                               href={`tel:${getCustomerPhone(o)}`}
@@ -1374,7 +1406,7 @@ export function Orders() {
                           ) : (
                           <DropdownMenu>
                             <DropdownMenuTrigger asChild>
-                              <Button variant='ghost' size='icon' className='h-7 w-7 rounded-[4px] hover:bg-surface-raised'>
+                              <Button variant='ghost' size='icon' aria-label='Row actions' className='h-7 w-7 rounded-[4px] hover:bg-surface-raised'>
                                 <MoreHorizontal className='h-3.5 w-3.5 text-muted-foreground' />
                               </Button>
                             </DropdownMenuTrigger>
@@ -1425,7 +1457,7 @@ export function Orders() {
                                             </div>
                                           )}
                                           <div className='flex-1 min-w-0'>
-                                            <div className='text-xs font-semibold truncate leading-tight text-foreground'>
+                                            <div className='text-xs font-semibold truncate leading-snug text-foreground'>
                                               {item.product?.slug ? (
                                                 <Link to='/op/products' className='hover:underline hover:text-primary transition-colors' onClick={e => e.stopPropagation()}>{item.product?.name || 'Unknown Product'}</Link>
                                               ) : (item.product?.name || 'Unknown Product')}
@@ -1590,7 +1622,7 @@ export function Orders() {
               Page <span className='font-semibold text-foreground'>{page}</span> of <span className='font-semibold text-foreground'>{totalPages}</span> ({totalOrders} {showTrashed ? 'trashed orders' : 'orders'})
             </span>
             <div className='flex items-center gap-1'>
-              <Button variant='outline' size='sm' className='h-8 w-8 p-0 rounded-[4px] shadow-2xs' disabled={page <= 1} onClick={() => setPage(p => p - 1)}>
+              <Button variant='outline' size='sm' aria-label='Previous page' className='h-8 w-8 p-0 rounded-[4px] shadow-2xs' disabled={page <= 1} onClick={() => setPage(p => p - 1)}>
                 <ChevronLeft className='h-3.5 w-3.5' />
               </Button>
               {Array.from({ length: totalPages }, (_, i) => i + 1)
@@ -1602,13 +1634,15 @@ export function Orders() {
                       variant={p === page ? 'default' : 'outline'}
                       size='sm'
                       className={`h-8 w-8 p-0 text-xs rounded-[4px] font-semibold shadow-2xs ${p === page ? 'bg-primary text-primary-foreground' : ''}`}
+                      aria-label={`Page ${p}`}
+                      aria-current={p === page ? 'page' : undefined}
                       onClick={() => setPage(p)}
                     >
                       {p}
                     </Button>
                   </span>
                 ))}
-              <Button variant='outline' size='sm' className='h-8 w-8 p-0 rounded-[4px] shadow-2xs' disabled={page >= totalPages} onClick={() => setPage(p => p + 1)}>
+              <Button variant='outline' size='sm' aria-label='Next page' className='h-8 w-8 p-0 rounded-[4px] shadow-2xs' disabled={page >= totalPages} onClick={() => setPage(p => p + 1)}>
                 <ChevronRight className='h-3.5 w-3.5' />
               </Button>
             </div>
@@ -1617,8 +1651,8 @@ export function Orders() {
 
         {selected.length > 0 && (
           <div className='fixed bottom-5 left-1/2 -translate-x-1/2 bg-popover/95 backdrop-blur-md border border-border/80 shadow-2xl rounded-[4px] px-3.5 py-2 flex flex-wrap items-center gap-2.5 z-50 animate-in fade-in slide-in-from-bottom-3 duration-200'>
-            <Button variant='ghost' size='icon' className='h-7 w-7 rounded-[4px] text-muted-foreground hover:text-foreground' onClick={() => setSelected([])}>
-              <X className='h-3.5 w-3.5' />
+            <Button variant='ghost' size='sm' aria-label='Clear selection' className='h-7 gap-1 rounded-[4px] px-1.5 text-xs text-muted-foreground hover:text-foreground' onClick={() => setSelected([])}>
+              <X className='h-3.5 w-3.5' aria-hidden /> Clear
             </Button>
             <span className='inline-flex items-center rounded-full bg-primary/15 text-primary border border-primary/20 px-2 py-0.5 text-xs font-bold whitespace-nowrap shadow-2xs'>
               {selected.length} selected
@@ -1647,11 +1681,17 @@ export function Orders() {
               )}
             </div>
             <div className='h-4 w-px bg-border/60' />
+            <Button variant='outline' size='sm' className='h-8 text-xs rounded-[4px] gap-1.5' onClick={exportOrders}>
+              <Download className='h-3 w-3' aria-hidden /> Export
+            </Button>
             <Button variant='outline' size='sm' className='h-8 text-xs rounded-[4px] gap-1.5' onClick={() => { const ids = selected.join(','); window.open(appHref(`/op/print/bulk?type=sticker&ids=${ids}`), '_blank', 'noopener,noreferrer') }}>
               <Printer className='h-3 w-3' /> Stickers
             </Button>
             <Button variant='outline' size='sm' className='h-8 text-xs rounded-[4px] gap-1.5' onClick={() => { const ids = selected.join(','); window.open(appHref(`/op/print/bulk?type=invoice&ids=${ids}`), '_blank', 'noopener,noreferrer') }}>
               <Receipt className='h-3 w-3' /> Invoices
+            </Button>
+            <Button variant='outline' size='sm' className='h-8 text-xs rounded-[4px] gap-1.5' onClick={() => { const ids = selected.join(','); window.open(appHref(`/op/print/bulk?type=packing&ids=${ids}`), '_blank', 'noopener,noreferrer') }}>
+              <Printer className='h-3 w-3' /> Packing slips
             </Button>
             <Button
               variant='outline'
@@ -1672,7 +1712,7 @@ export function Orders() {
                   ))}
                 </SelectContent>
               </Select>
-              <Button size='sm' className='h-8 text-xs rounded-[4px] gap-1' disabled={!dispatchCourier || dispatchMut.isPending} onClick={() => dispatchMut.mutate({ courier: dispatchCourier, ids: selected })}>
+              <Button size='sm' className='h-8 text-xs rounded-[4px] gap-1' disabled={!dispatchCourier || dispatchMut.isPending} onClick={() => { setLastCourier(dispatchCourier); dispatchMut.mutate({ courier: dispatchCourier, ids: selected }) }}>
                 {dispatchMut.isPending ? <EcoMateLoader size="sm" className="text-white dark:text-white" /> : <Send className='h-3 w-3' />}
                 Send
               </Button>

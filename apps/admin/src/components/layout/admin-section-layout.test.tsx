@@ -19,6 +19,7 @@ vi.mock('@/components/layout/header-user-menu', () => ({
 vi.mock('@/components/global-search-bar', () => ({
   GlobalSearchBar: () => <input aria-label='Search' />,
 }))
+vi.mock('@/components/layout/header-actions', () => ({ HeaderActions: () => null }))
 vi.mock('@/components/theme-switch', () => ({ ThemeSwitch: () => null }))
 vi.mock('@/components/profile-dropdown', () => ({ ProfileDropdown: () => null }))
 vi.mock('@tanstack/react-router', () => ({

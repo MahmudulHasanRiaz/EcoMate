@@ -9,29 +9,29 @@ const badgeVariants = cva(
     variants: {
       variant: {
         default:
-          'gloss-sheen border-black/15 bg-primary text-primary-foreground [a&]:hover:bg-primary/90 dark:border-white/20',
+          'border-black/15 bg-primary text-primary-foreground [a&]:hover:bg-primary/90 dark:border-white/20',
         secondary:
-          'gloss-sheen border-transparent bg-secondary text-secondary-foreground [a&]:hover:bg-secondary/90',
+          'border-border bg-secondary text-secondary-foreground [a&]:hover:bg-secondary/90',
         destructive:
-          'gloss-sheen border-transparent bg-destructive text-white [a&]:hover:bg-destructive/90 focus-visible:ring-destructive/20 dark:focus-visible:ring-destructive/40 dark:bg-destructive/60',
+          'border-black/15 bg-danger-strong text-white [a&]:hover:bg-danger-strong/90 focus-visible:ring-destructive/20 dark:border-white/20 dark:focus-visible:ring-destructive/40',
         outline:
           'text-foreground [a&]:hover:bg-accent [a&]:hover:text-accent-foreground',
         success:
-          'gloss-sheen border-success/25 bg-success-soft text-success',
+          'border-success-border bg-success-soft text-success-ink',
         danger:
-          'gloss-sheen border-danger/25 bg-danger-soft text-danger',
+          'border-danger-border bg-danger-soft text-danger-ink',
         warning:
-          'gloss-sheen border-warning/25 bg-warning-soft text-warning',
+          'border-warning-border bg-warning-soft text-warning-ink',
         info:
-          'gloss-sheen border-info/25 bg-info-soft text-info',
+          'border-info-border bg-info-soft text-info-ink',
         muted:
-          'gloss-sheen border-transparent bg-muted text-muted-foreground',
+          'border-border bg-muted text-muted-foreground',
         violet:
-          'gloss-sheen border-accent-violet/25 bg-accent-violet-soft text-accent-violet',
+          'border-accent-violet-border bg-accent-violet-soft text-accent-violet-ink',
         cyan:
-          'gloss-sheen border-accent-cyan/25 bg-accent-cyan-soft text-accent-cyan',
+          'border-accent-cyan-border bg-accent-cyan-soft text-accent-cyan-ink',
         pink:
-          'gloss-sheen border-accent-pink/25 bg-accent-pink-soft text-accent-pink',
+          'border-accent-pink-border bg-accent-pink-soft text-accent-pink-ink',
       },
     },
     defaultVariants: {

@@ -7,7 +7,8 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { riseStyle } from '@/components/ui/dashboard'
 import { WidgetShell } from '../dashboard/components/WidgetShell'
 import { useSalesSettlement, useSalesSummary } from './hooks'
-import { DEFAULT_FILTERS, formatBDT, formatPct, type AnalyticsFilters, type SalesSummaryData } from './types'
+import { formatBDT, formatPct, type AnalyticsFilters, type SalesSummaryData } from './types'
+import { useAnalyticsFilters } from './use-filters'
 import { AnalyticsFilterBar } from './components/AnalyticsFilterBar'
 import { AnalyticsPageHeader, AnalyticsSection, InfoDisclosure, MetricMetaFooter } from './components/analytics-ui'
 import { KpiCard } from './components/KpiCard'
@@ -29,7 +30,7 @@ export const SALES_DRILLDOWN: DrilldownItem[] = [
   { label: 'Fulfillment Margin → recognised-revenue ladder', description: 'Courier cost appears once under Fulfillment Cost', to: '/mon/analytics', params: { view: 'ladder' } },
 ]
 
-const COUNT_FORMAT = (v: number) => v.toLocaleString('en-US')
+const COUNT_FORMAT = (v: number) => v.toLocaleString('en-BD')
 
 /**
  * Order volume in range — counts only. Money lives in the lens trio above,
@@ -141,7 +142,7 @@ export function EconAftermath({ economics }: { economics: SalesSummaryData['econ
  * rows — every link propagates the current filter params.
  */
 export default function SalesAnalytics() {
-  const [filters, setFilters] = useState<AnalyticsFilters>(DEFAULT_FILTERS)
+  const [filters, setFilters] = useAnalyticsFilters()
   const [page, setPage] = useState(1)
   const pageSize = 20
   const { data, isLoading, error, refetch } = useSalesSummary(filters)
@@ -279,7 +280,7 @@ export default function SalesAnalytics() {
             ) : settlement.isLoading ? (
               <Skeleton className="h-[300px] w-full rounded-lg" />
             ) : (
-              <div className="flex items-center justify-center py-8 text-muted-foreground text-sm">No data</div>
+              <div className="flex items-center justify-center py-3 text-muted-foreground text-xs">No data</div>
             )}
 
             <DrilldownPanel filters={filters} items={SALES_DRILLDOWN} />
@@ -295,7 +296,7 @@ export default function SalesAnalytics() {
         ) : isLoading ? (
           <Skeleton className="h-[400px] w-full rounded-lg" />
         ) : (
-          <div className="flex items-center justify-center py-8 text-muted-foreground text-sm">No data</div>
+          <div className="flex items-center justify-center py-3 text-muted-foreground text-xs">No data</div>
         )}
       </WidgetShell>
     </div>

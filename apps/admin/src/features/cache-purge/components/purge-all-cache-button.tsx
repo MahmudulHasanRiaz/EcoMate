@@ -1,6 +1,5 @@
 import { useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
-import { Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -13,12 +12,6 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { ConfirmDialog } from '@/components/confirm-dialog'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu'
 import { useAuthStore } from '@/stores/auth-store'
 import { rememberCacheVersion } from '@/lib/cache-version'
 import {
@@ -31,27 +24,15 @@ import {
 
 /**
  * "Purge all cache" — the manual escape hatch for stale devices
- * (P0 stale-bundle round, 2026-11-12; edge-tab redesign).
+ * (P0 stale-bundle round, 2026-11-12).
  *
- * Desktop: a mini reversed-D tab at the right edge around the
- * vertical middle — inset 2px with a full border (flush right:0 was
- * clipped by the scrollbar/viewport edge, audit 2026-12-26), a small semicircular
- * bulge into the page, one tiny trash icon, no label (Boss, 2026-12-07:
- * the D is a shape concept, not a big tab — keep it cute and compact:
- * 20px wide, 36px tall, 12px icon). Clicking it opens the options
- * menu; purging still requires the confirmation below. It sits at
- * z-40, under dialogs/toasts, so feedback is never covered by the
- * control that triggered it, and it takes no header space.
- *
- * The visible tab is deliberately narrower than the 24px minimum
- * target size, so an invisible 4px hit slop extends it leftwards
- * (transparent ::before, no visual footprint) for a 24px tap target.
- *
- * Mobile: NO floating tab (it would cover content on small screens).
- * Eligible roles reach the same flow from the account widget's
- * utility section instead (HeaderUserMenu renders the menu item and
- * mounts PurgeCacheDialogs outside the dropdown, so closing the menu
- * cannot unmount the confirmation).
+ * Entry point (cycle-7 lane A): the labelled "Purge cache" item in
+ * the account menu (HeaderUserMenu, every screen size), which mounts
+ * PurgeCacheDialogs outside its dropdown so closing the menu cannot
+ * unmount the confirmation. The old floating right-edge trash tab is
+ * gone: an unlabelled destructive-looking control floating over every
+ * page read as dangerous clutter. PurgeAllCacheButton remains as a
+ * no-op export for the layout mount.
  *
  * Superadmin-only, matching the backend @Roles('superadmin') gate;
  * confirmation before purging (it is heavy — the site is slower for
@@ -62,9 +43,9 @@ import {
  * directly. The purge clears the server/CDN layers and bumps the cache
  * version, so every device loads fresh on its next visit.
  *
- * After a successful purge this tab remembers the new version itself
- * (so the periodic version check does not reload it while the result
- * is on screen) and offers an explicit "Reload this page now" button.
+ * After a successful purge the version is remembered (so the periodic
+ * version check does not reload the tab while the result is on
+ * screen) and an explicit "Reload this page now" button is offered.
  */
 
 const LAYER_STATUS_META: Record<
@@ -90,35 +71,7 @@ const LAYER_STATUS_META: Record<
 }
 
 export function PurgeAllCacheButton() {
-  const role = useAuthStore((s) => s.auth.user?.role)
-  const [confirmOpen, setConfirmOpen] = useState(false)
-  // The role gate lives outside the mutation: non-superadmin users never
-  // mount any query machinery (this also keeps the layout usable in
-  // contexts without a QueryClientProvider, e.g. layout tests).
-  if (role !== 'superadmin') return null
-  return (
-    <>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <button
-            type='button'
-            aria-label='Purge cache'
-            title='Purge cache'
-            className='fixed right-[2px] top-1/2 z-40 hidden h-9 w-5 -translate-y-1/2 items-center justify-center rounded-l-full rounded-r-[4px] border border-border bg-background/90 text-muted-foreground shadow-sm backdrop-blur transition-colors before:absolute before:inset-y-0 before:-left-1 before:w-1 before:content-[""] hover:border-indigo-300 hover:text-indigo-600 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring dark:hover:border-indigo-700 dark:hover:text-indigo-400 md:flex'
-          >
-            <Trash2 className='h-3 w-3' aria-hidden />
-          </button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent side='left' align='center' sideOffset={6}>
-          <DropdownMenuItem onSelect={() => setConfirmOpen(true)}>
-            <Trash2 className='h-4 w-4' aria-hidden />
-            Purge all cache
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-      <PurgeCacheDialogs open={confirmOpen} onOpenChange={setConfirmOpen} />
-    </>
-  )
+  return null
 }
 
 /**

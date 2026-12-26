@@ -52,18 +52,18 @@ export function DataTableColumnHeader<TData extends RowData, TValue>({
         </DropdownMenuTrigger>
         <DropdownMenuContent align='start'>
           <DropdownMenuItem onClick={() => column.toggleSorting(false)}>
-            <ArrowUpIcon className='size-3.5 text-muted-foreground/70' />
+            <ArrowUpIcon className='size-3.5 text-muted-foreground' />
             Asc
           </DropdownMenuItem>
           <DropdownMenuItem onClick={() => column.toggleSorting(true)}>
-            <ArrowDownIcon className='size-3.5 text-muted-foreground/70' />
+            <ArrowDownIcon className='size-3.5 text-muted-foreground' />
             Desc
           </DropdownMenuItem>
           {column.getCanHide() && (
             <>
               <DropdownMenuSeparator />
               <DropdownMenuItem onClick={() => column.toggleVisibility(false)}>
-                <EyeNoneIcon className='size-3.5 text-muted-foreground/70' />
+                <EyeNoneIcon className='size-3.5 text-muted-foreground' />
                 Hide
               </DropdownMenuItem>
             </>

@@ -1,4 +1,5 @@
 import { useState, type MouseEvent } from 'react'
+import { Link } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import {
@@ -240,6 +241,9 @@ export function BackupSettings() {
             <p className='text-sm text-muted-foreground'>
               Database backup is not included in your current plan.
             </p>
+            <Button size='sm' className='mt-2' asChild>
+              <Link to='/mon/settings/plan'>Upgrade plan</Link>
+            </Button>
           </div>
         </div>
       </div>

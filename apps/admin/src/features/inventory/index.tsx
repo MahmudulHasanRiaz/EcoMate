@@ -14,7 +14,7 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Card, CardContent } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { Package, MoreHorizontal, ArrowLeftRight, Edit3, Filter, HelpCircle, AlertTriangle, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Layers } from 'lucide-react'
+import { Package, MoreHorizontal, ArrowLeftRight, Edit3, Filter, HelpCircle, AlertTriangle, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Layers, Upload } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
@@ -453,6 +453,9 @@ export function Inventory() {
             <h2 className='flex items-center gap-2 text-2xl font-bold tracking-tight'>Stock<PageInfo text={viewMode === 'PHYSICAL' ? 'Physical inventory — actual warehouse stock with bin locations.' : 'Managed stock — virtual sales availability count.'} /></h2>
           </div>
           <div className='flex items-center gap-3'>
+            <Button variant='outline' size='sm' className='h-8 text-xs' title='Import stock levels via product CSV' onClick={() => navigate({ to: '/op/import-products' } as any)}>
+              <Upload className='h-4 w-4 mr-1' /> Import
+            </Button>
             {viewMode === 'MANAGED' && (
               <Button variant='outline' size='sm' className='h-8 text-xs' onClick={() => setBulkOpen(true)}>
                 <Layers className='h-4 w-4 mr-1' /> Bulk Adjust

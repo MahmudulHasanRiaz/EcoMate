@@ -2,6 +2,7 @@ import { createFileRoute } from '@tanstack/react-router'
 import { useState, useEffect } from 'react'
 import { StickerTemplate } from '@/features/print/sticker-template'
 import { InvoiceTemplate } from '@/features/print/invoice-template'
+import { PackingSlipTemplate } from '@/features/print/packing-slip-template'
 import { apiClient } from '@/lib/api-client'
 import { Button } from '@/components/ui/button'
 import { Printer } from 'lucide-react'
@@ -57,6 +58,8 @@ function BulkPrint() {
           <div className="flex items-center justify-center h-40"><EcoMateLoader size="lg" /></div>
         ) : type === 'sticker' ? (
           orders.map((o: any) => <StickerTemplate key={o.id} order={o} />)
+        ) : type === 'packing' ? (
+          orders.map((o: any) => <PackingSlipTemplate key={o.id} order={o} />)
         ) : (
           orders.map((o: any) => (
             <InvoiceTemplate key={o.id} order={o} />
@@ -69,6 +72,8 @@ function BulkPrint() {
           .invoice-container:last-child { page-break-after: auto; }
           .sticker-container { page-break-after: always; }
           .sticker-container:last-child { page-break-after: auto; }
+          .packing-slip-container { page-break-after: always; }
+          .packing-slip-container:last-child { page-break-after: auto; }
         }
       `}</style>
     </div>

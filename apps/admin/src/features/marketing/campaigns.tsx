@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Search, Megaphone } from 'lucide-react'
+import { Download, Search, Megaphone } from 'lucide-react'
 
 import { marketingApi, money, fmtDate, apiErrorMessage, isCampaignRunning } from './api'
 import { campaignStatusLabel } from './index'
@@ -31,6 +31,8 @@ import { Link } from '@tanstack/react-router'
 import { MarketingAccessGate, useMarketingAccess } from './access'
 import { useDebouncedValue } from '@/lib/use-debounced-value'
 import { fetchAllPages } from '@/lib/fetch-all-pages'
+import { downloadCsv, toCsv } from '@/lib/csv'
+import { Checkbox } from '@/components/ui/checkbox'
 
 const STATUS_FILTERS = [
   { value: 'all', label: 'All campaigns' },
@@ -56,6 +58,7 @@ function MarketingCampaignsPage() {
   const [adAccountId, setAdAccountId] = useState('')
   const [status, setStatus] = useState('all')
   const [range, setRange] = useState<DateRange>(() => presetRange(14))
+  const [selected, setSelected] = useState<string[]>([])
   const { canManage } = useMarketingAccess()
   const perPage = 15
 
@@ -137,7 +140,7 @@ function MarketingCampaignsPage() {
             />
           </div>
           <Select value={status} onValueChange={(v) => { setStatus(v); setPage(1) }}>
-            <SelectTrigger className="w-44"><SelectValue /></SelectTrigger>
+            <SelectTrigger className="w-44" aria-label="Campaign status"><SelectValue /></SelectTrigger>
             <SelectContent>
               {STATUS_FILTERS.map((f) => (
                 <SelectItem key={f.value} value={f.value}>{f.label}</SelectItem>
@@ -151,6 +154,24 @@ function MarketingCampaignsPage() {
           >
             Reset
           </Button>
+          <Button variant="outline" size="sm" disabled={campaigns.length === 0}
+            onClick={() => {
+              const rows = selected.length ? campaigns.filter((c) => selected.includes(c.id)) : campaigns
+              downloadCsv('campaigns.csv', toCsv(
+                ['Campaign', 'Account', 'Status', 'Spend', 'Purchases', 'Orders', 'Last sync'],
+                rows.map((c) => [c.name, c.adAccount?.name ?? '', c.effectiveStatus ?? c.status,
+                  c.spend ?? '', c.purchases ?? '', c._count?.orderAttributions ?? '',
+                  String(c.lastSyncedAt ?? '').slice(0, 10)]),
+              ))
+            }}>
+            <Download className="me-1 h-3.5 w-3.5" aria-hidden /> Export
+          </Button>
+          {selected.length > 0 && (
+            <span className="flex items-center gap-1 text-xs text-muted-foreground">
+              {selected.length} selected
+              <Button variant="ghost" size="sm" className="h-7 text-xs" aria-label="Clear selection" onClick={() => setSelected([])}>Clear</Button>
+            </span>
+          )}
         </div>
 
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -168,6 +189,10 @@ function MarketingCampaignsPage() {
             <Table>
               <TableHeader>
                 <TableRow>
+                  <TableHead className="w-10">
+                    <Checkbox aria-label="Select all campaigns" checked={campaigns.length > 0 && selected.length === campaigns.length}
+                      onCheckedChange={() => setSelected(selected.length === campaigns.length ? [] : campaigns.map((c) => c.id))} />
+                  </TableHead>
                   <TableHead>On</TableHead>
                   <TableHead>Campaign</TableHead>
                   <TableHead className="hidden lg:table-cell">Account</TableHead>
@@ -181,12 +206,12 @@ function MarketingCampaignsPage() {
               </TableHeader>
               <TableBody>
                 {isLoading && (
-                  <TableRow><TableCell colSpan={9} className="py-6 text-center text-sm text-muted-foreground">
+                  <TableRow><TableCell colSpan={10} className="py-6 text-center text-sm text-muted-foreground">
                     Loading…
                   </TableCell></TableRow>
                 )}
                 {isError && (
-                  <TableRow><TableCell colSpan={9} className="py-6 text-center text-sm text-muted-foreground">
+                  <TableRow><TableCell colSpan={10} className="py-6 text-center text-sm text-muted-foreground">
                     Could not load campaigns.{' '}
                     <button type="button" className="text-primary underline" onClick={() => refetch()}>
                       Retry
@@ -194,12 +219,16 @@ function MarketingCampaignsPage() {
                   </TableCell></TableRow>
                 )}
                 {!isLoading && !isError && campaigns.length === 0 && (
-                  <TableRow><TableCell colSpan={9} className="py-6 text-center text-sm text-muted-foreground">
+                  <TableRow><TableCell colSpan={10} className="py-6 text-center text-sm text-muted-foreground">
                     No campaigns match. Sync an ad account to pull them from the platform.
                   </TableCell></TableRow>
                 )}
                 {campaigns.map((c) => (
                   <TableRow key={c.id}>
+                    <TableCell>
+                      <Checkbox aria-label={`Select campaign ${c.name}`} checked={selected.includes(c.id)}
+                        onCheckedChange={() => setSelected((prev) => prev.includes(c.id) ? prev.filter((i) => i !== c.id) : [...prev, c.id])} />
+                    </TableCell>
                     <TableCell>
                       {c.isArchived ? (
                         <Badge variant="secondary">Archived</Badge>
@@ -262,12 +291,13 @@ function MarketingCampaignsPage() {
                 Page {page} of {data?.totalPages ?? 1} · {data?.total ?? 0} campaigns
               </p>
               <div className="flex gap-2">
-                <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => setPage(page - 1)}>
+                <Button variant="outline" size="sm" aria-label="Previous page" disabled={page <= 1} onClick={() => setPage(page - 1)}>
                   Prev
                 </Button>
                 <Button
                   variant="outline"
                   size="sm"
+                  aria-label="Next page"
                   disabled={page >= (data?.totalPages ?? 1)}
                   onClick={() => setPage(page + 1)}
                 >

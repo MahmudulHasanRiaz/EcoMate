@@ -15,7 +15,7 @@ import {
 
 function money(n: number | string | null | undefined, currency: string) {
   const v = typeof n === 'string' ? parseFloat(n) : (n ?? 0)
-  return new Intl.NumberFormat('en-US', { style: 'currency', currency, minimumFractionDigits: 2 }).format(v)
+  return new Intl.NumberFormat('en-BD', { style: 'currency', currency, minimumFractionDigits: 2 }).format(v)
 }
 
 const fmtUSD = (n: number | string | null | undefined) => money(n, 'USD')

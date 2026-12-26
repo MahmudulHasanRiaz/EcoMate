@@ -8,7 +8,6 @@ import {
 } from '@tanstack/react-table'
 import { ChevronDown, ChevronUp, Package, ExternalLink } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
-import { format } from 'date-fns'
 import { useNavigate } from '@tanstack/react-router'
 import { cn } from '@/lib/utils'
 import {
@@ -36,10 +35,34 @@ import { PageInfo } from '@/components/page-info'
 import { useDebouncedValue } from '@/lib/use-debounced-value'
 import { QueryError } from '@/components/query-error'
 import { toCsv, downloadCsv } from '@/lib/csv'
-import { Download } from 'lucide-react'
+import { Download, Upload } from 'lucide-react'
+import { Checkbox } from '@/components/ui/checkbox'
+import { formatDate, formatMoney } from '@/lib/format'
 
-function makeColumns(navigate: ReturnType<typeof useNavigate>): ColumnDef<AdminTableFeatures, CustomerResponse>[] {
+function makeColumns(
+  navigate: ReturnType<typeof useNavigate>,
+  selected: string[],
+  toggle: (id: string) => void,
+  toggleAll: () => void,
+  allSelected: boolean,
+): ColumnDef<AdminTableFeatures, CustomerResponse>[] {
   return [
+    {
+      id: 'select',
+      header: () => (
+        <Checkbox aria-label='Select all customers' checked={allSelected} onCheckedChange={toggleAll} />
+      ),
+      cell: ({ row }) => (
+        <span onClick={(e) => e.stopPropagation()}>
+          <Checkbox
+            aria-label='Select customer'
+            checked={selected.includes(row.original.id)}
+            onCheckedChange={() => toggle(row.original.id)}
+          />
+        </span>
+      ),
+      enableSorting: false,
+    },
     {
       id: 'fullName',
       header: ({ column }) => (
@@ -88,7 +111,7 @@ function makeColumns(navigate: ReturnType<typeof useNavigate>): ColumnDef<AdminT
         const date = row.getValue('createdAt') as string
         return (
           <span className='text-nowrap'>
-            {date ? format(new Date(date), 'MMM d, yyyy') : '-'}
+            {date ? formatDate(date) : '-'}
           </span>
         )
       },
@@ -104,6 +127,7 @@ function makeColumns(navigate: ReturnType<typeof useNavigate>): ColumnDef<AdminT
             <Button
               variant='outline'
               size='sm'
+              aria-label='View customer'
               className='h-8 px-2'
               onClick={(e) => {
                 e.stopPropagation()
@@ -178,7 +202,7 @@ function CustomerDetail({ customer }: { customer: CustomerResponse }) {
         </CardHeader>
         <CardContent>
           <div className='text-2xl font-bold'>
-            {orderSummary?.summary ? `৳${Number(orderSummary.summary.totalSpent ?? 0).toFixed(2)}` : '—'}
+            {orderSummary?.summary ? formatMoney(Number(orderSummary.summary.totalSpent ?? 0), 2) : '—'}
           </div>
         </CardContent>
       </Card>
@@ -204,7 +228,7 @@ function CustomerDetail({ customer }: { customer: CustomerResponse }) {
         <CardContent>
           <div className='text-2xl font-bold'>
             {orderSummary?.summary?.lastOrderDate
-              ? format(new Date(orderSummary.summary.lastOrderDate), 'MMM d, yyyy')
+              ? formatDate(orderSummary.summary.lastOrderDate)
               : 'N/A'}
           </div>
         </CardContent>
@@ -244,9 +268,9 @@ function CustomerDetail({ customer }: { customer: CustomerResponse }) {
                           {order.status.name}
                         </Badge>
                       </TableCell>
-                      <TableCell>৳{Number(order.total).toFixed(2)}</TableCell>
+                      <TableCell className='tabular-nums'>{formatMoney(Number(order.total), 2)}</TableCell>
                       <TableCell className='text-nowrap'>
-                        {format(new Date(order.createdAt), 'MMM d, yyyy')}
+                        {formatDate(order.createdAt)}
                       </TableCell>
                     </TableRow>
                   ))}
@@ -270,6 +294,7 @@ export function Customers() {
   })
   const [sorting, setSorting] = useState<SortingState>([])
   const [expandedRowId, setExpandedRowId] = useState<string | null>(null)
+  const [selected, setSelected] = useState<string[]>([])
 
   const { data, isLoading, isError, refetch } = useCustomersQuery({
     page: pagination.pageIndex + 1,
@@ -277,7 +302,14 @@ export function Customers() {
     search: debouncedSearch || undefined,
   })
 
-  const columns = makeColumns(navigate)
+  const pageIds = (data?.data ?? []).map((c: CustomerResponse) => c.id)
+  const columns = makeColumns(
+    navigate,
+    selected,
+    (id) => setSelected((prev) => (prev.includes(id) ? prev.filter((i) => i !== id) : [...prev, id])),
+    () => setSelected(selected.length === pageIds.length ? [] : pageIds),
+    pageIds.length > 0 && selected.length === pageIds.length,
+  )
 
   const table = useTable({
     features: adminTableFeatures,
@@ -305,7 +337,8 @@ export function Customers() {
       <Header fixed>
         <div className='me-auto flex flex-1 items-center gap-2'>
           <Input
-            placeholder='Search by name, email, or phone...'
+            aria-label='Search customers'
+            placeholder='Search by name, email, or phone…'
             value={search}
             onChange={(e) => {
               setSearch(e.target.value)
@@ -322,6 +355,15 @@ export function Customers() {
         {isError && <QueryError message='Failed to load customers.' onRetry={() => refetch()} />}
         <div className='flex items-center justify-between gap-1.5'>
           <h2 className='text-2xl font-bold tracking-tight'>Customers</h2>
+          <div className='flex items-center gap-2'>
+          <Button
+            variant='outline'
+            size='sm'
+            title='Customer import — see help'
+            onClick={() => navigate({ to: '/op/help-center', search: { topic: 'import-products' } as any })}
+          >
+            <Upload className='me-1 h-4 w-4' /> Import
+          </Button>
           <Button
             variant='outline'
             size='sm'
@@ -330,12 +372,15 @@ export function Customers() {
               downloadCsv(
                 'customers.csv',
                 toCsv(
-                  ['Name', 'Phone', 'Email'],
-                  (data?.data || []).map((c: any) => [
-                    `${c.firstName ?? ''} ${c.lastName ?? ''}`.trim(),
-                    c.phoneNumber,
-                    c.email,
-                  ]),
+                  ['Name', 'Phone', 'Email', 'Registered'],
+                  (data?.data || [])
+                    .filter((c: any) => selected.length === 0 || selected.includes(c.id))
+                    .map((c: any) => [
+                      `${c.firstName ?? ''} ${c.lastName ?? ''}`.trim(),
+                      c.phoneNumber,
+                      c.email,
+                      String(c.createdAt ?? '').slice(0, 10),
+                    ]),
                 ),
               )
             }
@@ -343,7 +388,14 @@ export function Customers() {
             <Download className='me-1 h-4 w-4' /> Export
           </Button>
           </div>
+          </div>
 
+        {selected.length > 0 && (
+          <div className='flex items-center gap-2 rounded-[4px] border border-border/60 bg-muted/30 px-3 py-2'>
+            <span className='text-xs text-muted-foreground'>{selected.length} selected</span>
+            <Button variant='ghost' size='sm' className='h-7 text-xs' aria-label='Clear selection' onClick={() => setSelected([])}>Clear</Button>
+          </div>
+        )}
         <div className='flex flex-1 flex-col gap-4'>
           <div className='overflow-hidden rounded-[4px] border'>
             <Table>

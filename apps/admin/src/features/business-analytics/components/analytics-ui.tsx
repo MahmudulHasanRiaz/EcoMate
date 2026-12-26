@@ -236,18 +236,21 @@ export function MetricMetaFooter({
   ladderState: string
   periodDays: number
 }) {
-  return (
-    <p className="text-[11px] text-muted-foreground">
-      Worked out as {formulaVersion} · Data up to {dataAsOf} · {plainLine(dateBasis)} · Costs:{' '}
-      {plainLadderState(ladderState)} · Last {periodDays} day(s)
-    </p>
-  )
+  const parts = [
+    formulaVersion ? `Worked out as ${formulaVersion}` : null,
+    dataAsOf ? `Data up to ${dataAsOf}` : null,
+    plainLine(dateBasis),
+    ladderState ? `Costs: ${plainLadderState(ladderState)}` : null,
+    Number.isFinite(periodDays) && periodDays > 0 ? `Last ${periodDays} day(s)` : null,
+  ].filter(Boolean)
+  if (parts.length === 0) return null
+  return <p className="text-[11px] leading-snug text-muted-foreground">{parts.join(' · ')}</p>
 }
 
 /** Unified empty state — words, never a bare gap. */
 export function EmptyState({ message = 'No data', className }: { message?: string; className?: string }) {
   return (
-    <div className={cn('flex items-center justify-center py-6 text-sm text-muted-foreground', className)}>
+    <div className={cn('flex items-center justify-center py-3 text-xs text-muted-foreground', className)}>
       {message}
     </div>
   )

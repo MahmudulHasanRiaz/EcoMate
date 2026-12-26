@@ -65,7 +65,7 @@ export function KpiCard({ title, kpi, format, formulaVersion, drilldownHref, ani
           </p>
         )
       case 'no_data':
-        return <p className="kpi-value text-muted-foreground">No data</p>
+        return <p className="text-sm font-medium leading-snug text-muted-foreground">No data</p>
       case 'not_applicable':
         return <p className="kpi-value text-muted-foreground/60">—</p>
       case 'estimated':

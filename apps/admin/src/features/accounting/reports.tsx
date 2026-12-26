@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { FileSpreadsheet, FileText } from 'lucide-react'
+import { Download, FileSpreadsheet, FileText } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { accountingApi } from './api'
 import { Header } from '@/components/layout/header'
@@ -16,17 +16,32 @@ import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { PageInfo } from '@/components/page-info'
 import { QueryError } from '@/components/query-error'
-import { formatMoney } from '@/lib/format'
+import { formatDate as formatDateLib, formatMoney } from '@/lib/format'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { downloadCsv, toCsv } from '@/lib/csv'
+import { toDhakaDateString } from '@/lib/dhaka-time'
+import { periodLabel, pickDefaultPeriod } from './api'
 
 function formatCurrency(amount: number) {
   return formatMoney(amount, 2)
 }
 
 function formatDate(dateStr: string) {
-  return new Date(dateStr).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'Asia/Dhaka' })
+  return formatDateLib(dateStr)
+}
+
+function ExportButton({ filename, headers, rows }: { filename: string; headers: string[]; rows: (string | number)[][] }) {
+  return (
+    <Button variant='outline' size='sm' className='h-8 text-xs' disabled={rows.length === 0}
+      onClick={() => downloadCsv(filename, toCsv(headers, rows))}>
+      <Download className='me-1 h-3.5 w-3.5' aria-hidden /> Export
+    </Button>
+  )
 }
 
 function TrialBalanceTab({ periodId }: { periodId: string }) {
+  const [search, setSearch] = useState('')
   const { data, isLoading, error } = useQuery({
     queryKey: ['trial-balance', periodId],
     queryFn: () => accountingApi.trialBalance(periodId).then(r => r.data),
@@ -50,12 +65,22 @@ function TrialBalanceTab({ periodId }: { periodId: string }) {
     return <div className='text-center py-8 text-destructive'>Error loading trial balance</div>
   }
 
-  const rows = data?.accounts || []
+  const allRows = data?.accounts || []
+  const q = search.trim().toLowerCase()
+  const rows = q
+    ? allRows.filter((r) => `${r.account_code} ${r.account_name} ${r.type}`.toLowerCase().includes(q))
+    : allRows
   const totalDebit = data?.totalDebit || 0
   const totalCredit = data?.totalCredit || 0
 
   return (
     <div className='space-y-4'>
+      <div className='flex flex-wrap items-center gap-2'>
+        <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder='Search accounts…'
+          aria-label='Search trial balance accounts' className='h-8 w-64 text-xs' />
+        <ExportButton filename='trial-balance.csv' headers={['Account Code', 'Account Name', 'Type', 'Debit', 'Credit']}
+          rows={rows.map((r) => [r.account_code, r.account_name, r.type, parseFloat(r.total_debit) || 0, parseFloat(r.total_credit) || 0])} />
+      </div>
       <Card className='chart-card rounded-lg'>
         <CardContent className='p-0'>
           <Table className='dash-table'>
@@ -132,6 +157,14 @@ function ProfitLossTab({ periodId }: { periodId: string }) {
 
   return (
     <div className='space-y-4'>
+      <div className='flex justify-end'>
+        <ExportButton filename='profit-and-loss.csv' headers={['Section', 'Account', 'Amount']}
+          rows={[
+            ...income.map((r) => ['Income', r.account_name, Math.abs(Number(r.balance) || 0)] as (string | number)[]),
+            ...expenses.map((r) => ['Expenses', r.account_name, Math.abs(Number(r.balance) || 0)] as (string | number)[]),
+            ['Net', netProfit >= 0 ? 'Profit' : 'Loss', netProfit],
+          ]} />
+      </div>
       <Card className='chart-card rounded-lg'>
         <CardHeader><CardTitle className='text-base'>Income</CardTitle></CardHeader>
         <CardContent className='p-0'>
@@ -235,6 +268,14 @@ function BalanceSheetTab({ periodId }: { periodId: string }) {
 
   return (
     <div className='space-y-4'>
+      <div className='flex justify-end'>
+        <ExportButton filename='balance-sheet.csv' headers={['Section', 'Account', 'Amount']}
+          rows={[
+            ...assets.map((r) => ['Assets', r.account_name, Math.abs(Number(r.balance) || 0)] as (string | number)[]),
+            ...liabilities.map((r) => ['Liabilities', r.account_name, Math.abs(Number(r.balance) || 0)] as (string | number)[]),
+            ...equity.map((r) => ['Equity', r.account_name, Math.abs(Number(r.balance) || 0)] as (string | number)[]),
+          ]} />
+      </div>
       <Card className='chart-card rounded-lg'>
         <CardHeader><CardTitle className='text-base'>Assets</CardTitle></CardHeader>
         <CardContent className='p-0'>
@@ -370,10 +411,14 @@ function AccountLedgerTab({ periodId, accountId: selectedAccountId }: { periodId
 
   return (
     <div className='space-y-4'>
-      <div className='text-sm'>
+      <div className='flex flex-wrap items-center justify-between gap-2 text-sm'>
+        <span>
         <span className='text-muted-foreground'>Account:</span>{' '}
         <span className='font-medium'>{data?.account?.code} - {data?.account?.name}</span>
         <Badge variant='secondary' className='ml-2'>{data?.account?.type}</Badge>
+        </span>
+        <ExportButton filename='account-ledger.csv' headers={['Date', 'Entry No.', 'Description', 'Debit', 'Credit']}
+          rows={entries.map((e) => [String(e.entry.entryDate).slice(0, 10), e.entry.entryNo, e.entry.description, e.debit, e.credit])} />
       </div>
 
       <Card className='chart-card rounded-lg'>
@@ -438,6 +483,14 @@ export function Reports() {
   })
 
   const periods = Array.isArray(periodsData?.data) ? periodsData.data : []
+  // Land on the current month, not an empty "Select period" wall.
+  useEffect(() => {
+    if (!selectedPeriodId && periods.length > 0) {
+      const def = pickDefaultPeriod(periods, toDhakaDateString(new Date()))
+      if (def) setSelectedPeriodId(def.id)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [periodsData])
   const accountsList = Array.isArray(accountsData?.data) ? accountsData.data : []
 
   return (
@@ -458,12 +511,12 @@ export function Reports() {
 
         <div className='flex items-center gap-2'>
           <Select value={selectedPeriodId} onValueChange={setSelectedPeriodId}>
-            <SelectTrigger className='w-[250px]'>
+            <SelectTrigger className='w-[340px] max-w-full' aria-label='Accounting period'>
               <SelectValue placeholder='Select period' />
             </SelectTrigger>
             <SelectContent>
               {periods.map(p => (
-                <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>
+                <SelectItem key={p.id} value={p.id}>{periodLabel(p)}</SelectItem>
               ))}
             </SelectContent>
           </Select>
