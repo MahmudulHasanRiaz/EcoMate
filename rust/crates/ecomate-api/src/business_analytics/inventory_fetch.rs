@@ -429,3 +429,89 @@ pub(crate) fn validate_inventory(q: &FilterQuery) -> Result<(), ApiError> {
     validate(q)?;
     reject_p8(q)
 }
+
+/// Node `InventoryService.valuation(params).totalValue` (FIFO):
+/// Σ remainingQty×unitCost over CostingLots (remainingQty>0) of
+/// active products with physical qty > 0, categoryId exact,
+/// search ILIKE name/sku (wildcards escaped). Tenant-scoped
+/// (RLS + explicit tenant_id, as Node's tenant context).
+pub(crate) async fn delegated_valuation_total(
+    state: &BusinessAnalyticsState,
+    tenant_id: uuid::Uuid,
+    category_id: Option<String>,
+    search: Option<String>,
+) -> Result<Decimal, ApiError> {
+    with_tenant(&state.db, tenant_id, read_opts(), |conn| {
+        Box::pin(async move {
+            let pattern = search.as_ref().map(|s| {
+                format!(
+                    "%{}%",
+                    s.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
+                )
+            });
+            let row = sqlx::query(
+                "WITH pi_agg AS (SELECT \"productId\", SUM(quantity) AS total_qty \
+                   FROM \"PhysicalInventory\" WHERE tenant_id = $1::uuid GROUP BY \"productId\"), \
+                 cl_agg AS (SELECT \"productId\", SUM(\"remainingQty\" * \"unitCost\") AS fifo_value \
+                   FROM \"CostingLot\" WHERE tenant_id = $1::uuid AND \"remainingQty\" > 0 \
+                   GROUP BY \"productId\") \
+                 SELECT COALESCE(SUM(COALESCE(cl_agg.fifo_value, 0)), 0)::text AS total \
+                 FROM \"Product\" p \
+                 LEFT JOIN pi_agg ON pi_agg.\"productId\" = p.id \
+                 LEFT JOIN cl_agg ON cl_agg.\"productId\" = p.id \
+                 WHERE p.tenant_id = $1::uuid AND p.\"isActive\" = true \
+                   AND ($2::text IS NULL OR p.\"categoryId\" = $2) \
+                   AND ($3::text IS NULL OR p.name ILIKE $3 ESCAPE '\\' OR p.sku ILIKE $3 ESCAPE '\\') \
+                   AND COALESCE(pi_agg.total_qty, 0) > 0",
+            )
+            .bind(tenant_id)
+            .bind(&category_id)
+            .bind(&pattern)
+            .fetch_one(&mut *conn)
+            .await?;
+            Ok::<_, ApiError>(dec(&row, "total"))
+        })
+    })
+    .await
+}
+
+/// Node `reconcileInventoryBasis`: relative tolerance 0.005,
+/// scale max(1, |delegated|). Returns (basis, reason).
+pub(crate) fn reconcile_basis(
+    reconstructed: Decimal,
+    delegated: Decimal,
+) -> (&'static str, Option<String>) {
+    let scale = delegated.abs().max(Decimal::ONE);
+    if (reconstructed - delegated).abs() / scale <= Decimal::new(5, 3) {
+        ("reconstructed", None)
+    } else {
+        (
+            "closing_only",
+            Some(format!(
+                "reconstructed close (৳{reconstructed}) diverges from the FIFO valuation (৳{delegated}) — lot history is incomplete"
+            )),
+        )
+    }
+}
+
+#[cfg(test)]
+mod valuation_tests {
+    use super::*;
+    #[test]
+    fn reconcile_tolerance() {
+        assert_eq!(
+            reconcile_basis(Decimal::from(100), Decimal::from(100)).0,
+            "reconstructed"
+        );
+        assert_eq!(
+            reconcile_basis(Decimal::from(100), Decimal::ZERO).0,
+            "closing_only"
+        );
+        assert_eq!(
+            reconcile_basis(Decimal::ZERO, Decimal::ZERO).0,
+            "reconstructed"
+        );
+        let (_, reason) = reconcile_basis(Decimal::from(50), Decimal::from(100));
+        assert!(reason.unwrap().contains("lot history is incomplete"));
+    }
+}

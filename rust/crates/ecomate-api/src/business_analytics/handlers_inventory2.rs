@@ -1,24 +1,26 @@
 //! Inventory value/movement/stockouts. Node:
 //! `analytics-inventory.service.ts` getValue/getMovement/getStockouts.
 //! Unscoped value delegates closing to InventoryService.valuation()
-//! (FIFO) — that leg is absent in Rust, so unscoped value is an
-//! honest conditional 501; scoped (warehouse/product/variant)
-//! reconstructs from lots exactly as Node.
+//! (FIFO, delegated_valuation_total) and reconciles against the
+//! reconstruction exactly as Node; scoped (warehouse/product/
+//! variant) reconstructs from lots.
 use axum::extract::{Extension, Query, State};
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
-use super::context::{kpi_no_data, kpi_ok_date_basis, kpi_zero, number, resolve};
+use super::context::{kpi_no_data, kpi_ok_date_basis, kpi_unavailable, kpi_zero, number, resolve};
 use super::dto::{ApiError, FilterQuery, HandlerResult, inventory_pagination};
 use super::handlers::{BusinessAnalyticsState, respond, tenant_uuid};
 use super::inventory_fetch::{
-    MOVEMENT_RATIONALE, fetch_all, meta, names, now_iso, reconstruct, validate_inventory,
+    MOVEMENT_RATIONALE, delegated_valuation_total, fetch_all, meta, names, now_iso,
+    reconcile_basis, reconstruct, validate_inventory,
 };
 use crate::tenant_middleware::TenantContext;
 
 const VALUE_BASIS_STATEMENT: &str = "Inventory Value is reconstructed from CostingLot history: Σ over lots received on or before the valuation date of (quantity − consumed + restored) × unitCost.";
 const LOST_SALES_NOTE: &str = "Lost sales are reported only for days with stock ≤ 0 where demand is measurable (recognised sales in the period); otherwise unavailable — never zero-filled.";
+const CLOSING_ONLY_NOTE: &str = "Lot history is incomplete — value is shown on a closing-only basis from the current FIFO valuation. Opening, average, turnover and days of inventory are unavailable.";
 const DATE_BASIS_VALUE: &str = "CostingLot receivedAt ≤ valuation date; consumptions − restorations by createdAt (FIFO history)";
 const DATE_BASIS_COHORT: &str =
     "Delivered transition — the P&L cohort (net of return-event reversals)";
@@ -32,22 +34,32 @@ pub async fn inventory_value(
 ) -> HandlerResult {
     validate_inventory(&q)?;
     let scoped = q.warehouse_id.is_some() || q.product_id.is_some() || q.variant_id.is_some();
-    if !scoped {
-        return Err(ApiError::not_ported(
-            "inventory value unscoped closing delegates to InventoryService.valuation() FIFO (absent in Rust); scoped warehouse/product/variant reconstructs",
-        ));
-    }
     let tenant_id = tenant_uuid(&ctx_ext)?;
     let ctx = resolve(&q)?;
     let (start, end) = (ctx.range.start_ms, ctx.range.end_ms);
     let (lots, inactive_excluded, cohort, _series) = fetch_all(&state, tenant_id, &q, &ctx).await?;
     let (open_value, _, _) = reconstruct(&lots, start - 1);
-    let (closing_value, _, _) = reconstruct(&lots, end);
-    let average = (open_value + closing_value) / Decimal::from(2);
-    let turnover = if average > Decimal::ZERO {
-        Some(cohort.cogs / average)
+    let (reconstructed_close, _, _) = reconstruct(&lots, end);
+    // Node getValue: unscoped closing DELEGATED to FIFO valuation,
+    // reconciled vs reconstruction; scoped reconstructs.
+    let (closing_value, basis, basis_reason) = if scoped {
+        (reconstructed_close, "reconstructed", None)
+    } else {
+        let delegated =
+            delegated_valuation_total(&state, tenant_id, q.category_id.clone(), q.search.clone())
+                .await?;
+        let (basis, reason) = reconcile_basis(reconstructed_close, delegated);
+        (delegated, basis, reason)
+    };
+    let complete = basis == "reconstructed";
+    let average = if complete {
+        Some((open_value + closing_value) / Decimal::from(2))
     } else {
         None
+    };
+    let turnover = match average {
+        Some(avg) if avg > Decimal::ZERO => Some(cohort.cogs / avg),
+        _ => None,
     };
     let doi = turnover
         .filter(|t| *t > Decimal::ZERO)
@@ -59,9 +71,16 @@ pub async fn inventory_value(
             kpi_ok_date_basis(number(v), DATE_BASIS_VALUE)
         }
     };
-    let ratio = |v: Option<Decimal>, empty: &str| match v {
-        None => json!({"value": null, "state": "unavailable", "reason": empty}),
-        Some(v) => kpi_ok_date_basis(number(v), DATE_BASIS_COHORT),
+    let ratio = |v: Option<Decimal>, empty: String| match v {
+        None => kpi_unavailable(&empty),
+        Some(v) => kpi_ok_date_basis(
+            number(v),
+            if complete {
+                DATE_BASIS_COHORT
+            } else {
+                DATE_BASIS_VALUE
+            },
+        ),
     };
     let mut buckets = [
         ("0–30", 0i64, Some(30i64), 0i64, Decimal::ZERO),
@@ -90,16 +109,16 @@ pub async fn inventory_value(
     let data = json!({
         "periodDays": ctx.range.period_days,
         "reconstructedAt": now_iso(),
-        "basis": "reconstructed",
-        "basisNote": VALUE_BASIS_STATEMENT,
+        "basis": basis,
+        "basisNote": if complete { VALUE_BASIS_STATEMENT } else { CLOSING_ONLY_NOTE },
         "basisStatement": VALUE_BASIS_STATEMENT,
         "value": {
-            "opening": money(open_value),
+            "opening": if complete { money(open_value) } else { kpi_unavailable(CLOSING_ONLY_NOTE) },
             "closing": money(closing_value),
-            "average": money(average),
+            "average": match average { Some(a) => money(a), None => kpi_unavailable(CLOSING_ONLY_NOTE) },
         },
-        "turnover": ratio(turnover, "average unavailable — turnover withheld"),
-        "doi": ratio(doi, "turnover unavailable — days of inventory withheld"),
+        "turnover": ratio(turnover, basis_reason.clone().unwrap_or_else(|| "average unavailable — turnover withheld".into())),
+        "doi": ratio(doi, basis_reason.clone().unwrap_or_else(|| "turnover unavailable — days of inventory withheld".into())),
         "cogs": {"amount": number(cohort.cogs), "dateBasis": DATE_BASIS_COHORT},
         "aging": {
             "buckets": buckets.iter().map(|(label, min, max, units, value)| json!({
@@ -115,7 +134,7 @@ pub async fn inventory_value(
         },
     });
     let coverage = json!({
-        "basis": "reconstructed",
+        "basis": basis,
         "lots": lots.len(),
         "recognisedOrders": cohort.recognised_orders,
         "cogs": number(cohort.cogs),

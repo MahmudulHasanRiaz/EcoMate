@@ -4,7 +4,7 @@
 //! view_financial_summary) — enforced in the guard layer.
 //!
 //! PORTED: 29/29 routes (inventory/value unscoped delegates to
-//! the absent FIFO valuation and stays honest 501 naming the leg).
+//! the FIFO valuation + reconciliation, as Node).
 //! Rollup backfill/coverage: rollup.rs (derive + whole-day
 //! replace + coverage, platform-token gated).
 //! Coverage: rust/ANALYTICS-COVERAGE.md wave-15 section.
