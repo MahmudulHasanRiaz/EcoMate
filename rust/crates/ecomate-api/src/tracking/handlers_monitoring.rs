@@ -682,8 +682,8 @@ pub async fn monitoring(
                     None => by_attempt.push((attempt, 1)),
                 }
             }
-            by_error.sort_by(|a, b| b.1.cmp(&a.1));
-            by_attempt.sort_by(|a, b| a.0.cmp(&b.0));
+            by_error.sort_by_key(|a| std::cmp::Reverse(a.1));
+            by_attempt.sort_by_key(|a| a.0);
             json!({
                 "range": base["range"], "dead": dead,
                 "outboxByStatus": agg["outboxByStatus"],

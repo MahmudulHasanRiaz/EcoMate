@@ -7,6 +7,7 @@ use serde_json::Value;
 use sqlx::PgConnection;
 
 use super::dto::AuditQuery;
+use super::record::action_label;
 use crate::error::ApiError;
 use crate::rowjson::fetch_json;
 
@@ -77,7 +78,7 @@ fn filters(q: &AuditQuery) -> Result<Filters, ApiError> {
     if let Some(v) = q.tenant_uuid()? {
         add("a.\"tenantId\"::text = ${n}::text".into(), Some(v));
     }
-    if let Some(v) = q.search.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(v) = q.search_term() {
         let mut pattern = String::with_capacity(v.len() + 2);
         pattern.push('%');
         for c in v.chars() {
@@ -131,6 +132,10 @@ pub async fn list_audit(
     for row in &mut rows {
         if let Some(obj) = row.as_object_mut() {
             obj.remove("_total");
+            if let Some(action) = obj.get("action").and_then(Value::as_str) {
+                let label = action_label(action);
+                obj.insert("actionLabel".into(), Value::String(label));
+            }
         }
     }
     Ok((rows, total))

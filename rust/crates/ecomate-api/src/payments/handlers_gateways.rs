@@ -294,15 +294,13 @@ pub(crate) async fn list_options(
             })
         })
         .collect();
-    if !unconfigured.is_empty() {
-        if let Some(full) = rows
+    if !unconfigured.is_empty()
+        && let Some(full) = rows
             .iter_mut()
             .find(|o| o.get("type").and_then(Value::as_str) == Some("FULL_PAYMENT"))
-        {
-            if let Some(gateways) = full.get_mut("gateways").and_then(Value::as_array_mut) {
-                gateways.extend(unconfigured);
-            }
-        }
+        && let Some(gateways) = full.get_mut("gateways").and_then(Value::as_array_mut)
+    {
+        gateways.extend(unconfigured);
     }
     Ok(Json(json!(rows)))
 }

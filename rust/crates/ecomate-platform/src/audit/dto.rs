@@ -48,6 +48,14 @@ pub struct AuditQuery {
 }
 
 impl AuditQuery {
+    /// Free-text term: `search`, with `q` as accepted alias.
+    pub fn search_term(&self) -> Option<&str> {
+        self.search
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| self.q.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+    }
     pub fn page(&self) -> i64 {
         self.page
             .as_deref()

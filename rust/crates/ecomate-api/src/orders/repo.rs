@@ -125,7 +125,7 @@ pub async fn list_customers(
     .bind(limit)
     .bind(offset)
     .bind(&pattern)
-    .fetch_all(conn)
+    .fetch_all(&mut *conn)
     .await
     .map_err(|e| {
         tracing::error!(error = %e, "customers list query failed");

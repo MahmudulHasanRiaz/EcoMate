@@ -38,12 +38,12 @@ pub(super) struct CustomerRow {
 
 fn pick(row: &CsvRow, headers: &[String], aliases: &[&str]) -> Option<String> {
     for header in headers {
-        if aliases.iter().any(|a| header.eq_ignore_ascii_case(a)) {
-            if let Some(v) = row.get(header) {
-                let v = v.trim();
-                if !v.is_empty() {
-                    return Some(v.to_string());
-                }
+        if aliases.iter().any(|a| header.eq_ignore_ascii_case(a))
+            && let Some(v) = row.get(header)
+        {
+            let v = v.trim();
+            if !v.is_empty() {
+                return Some(v.to_string());
             }
         }
     }
@@ -85,10 +85,10 @@ pub(super) fn validate_row(row: &CsvRow, headers: &[String]) -> Result<CustomerR
         None => None,
     };
     let email = pick(row, headers, &["email", "emailAddress"]).map(|e| e.to_lowercase());
-    if let Some(email) = &email {
-        if !valid_email(email) {
-            return Err(format!("Invalid email: {email}"));
-        }
+    if let Some(email) = &email
+        && !valid_email(email)
+    {
+        return Err(format!("Invalid email: {email}"));
     }
     if phone.is_none() && email.is_none() {
         return Err("Phone or email is required".to_string());

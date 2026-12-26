@@ -430,6 +430,7 @@ pub(super) async fn create_manual_reservation(
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::plan_reservation;
 

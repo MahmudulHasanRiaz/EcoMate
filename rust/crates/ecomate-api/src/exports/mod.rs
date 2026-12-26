@@ -503,9 +503,9 @@ async fn stream_export(
             Self(e.to_string())
         }
     }
-    let result = with_tenant(&db, tenant, opts, |conn: &mut PgConnection| {
-        let spec = &spec;
-        let tx = tx.clone();
+    let stream_tx = tx.clone();
+    let result = with_tenant(&db, tenant, opts, move |conn: &mut PgConnection| {
+        let tx = stream_tx;
         Box::pin(async move {
             let limit_ph = spec.binds.len() + 2;
             let offset_ph = spec.binds.len() + 3;
@@ -682,7 +682,7 @@ mod tests {
     #[test]
     fn csv_cell_escapes_and_neutralises_formulas() {
         assert_eq!(csv_cell(Some("a,b")), "\"a,b\"");
-        assert_eq!(csv_cell(Some("say \"hi\"")), "\"say \"\"hi\"\"");
+        assert_eq!(csv_cell(Some("say \"hi\"")), "\"say \"\"hi\"\"\"");
         assert_eq!(
             csv_cell(Some("=HYPERLINK(\"x\")")),
             "\"'=HYPERLINK(\"\"x\"\")\""
@@ -734,8 +734,8 @@ mod tests {
             ..q()
         })
         .unwrap();
-        assert!(active.sql.contains("p.status = $2"));
-        assert!(active.sql.contains("p.\"categoryId\" = $3"));
+        assert!(active.sql.contains("p.\"categoryId\" = $2"));
+        assert!(active.sql.contains("p.status = $3"));
         let plain = products_spec(&q()).unwrap();
         assert!(plain.sql.contains("p.status <> 'draft'"));
     }
