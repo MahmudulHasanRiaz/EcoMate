@@ -18,12 +18,16 @@ use serde_json::Value;
 #[derive(Debug)]
 pub struct ApiError(pub HttpError);
 impl From<DbError> for ApiError {
-    fn from(_: DbError) -> Self {
+    fn from(e: DbError) -> Self {
+        // Never swallow: a bare http 500 with no DB error in the log
+        // hid the inventory/value root cause (2026-12-26).
+        tracing::error!(error = %e, "business-analytics db error");
         Self(HttpError::internal())
     }
 }
 impl From<sqlx::Error> for ApiError {
-    fn from(_: sqlx::Error) -> Self {
+    fn from(e: sqlx::Error) -> Self {
+        tracing::error!(error = %e, "business-analytics query failed");
         Self(HttpError::internal())
     }
 }

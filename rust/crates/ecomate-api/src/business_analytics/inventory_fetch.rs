@@ -64,6 +64,32 @@ pub(crate) struct Cohort {
     pub(crate) recognised_orders: i64,
 }
 
+/// Ledger series SQL. `ManagedStockLedger` has NO `warehouseId`
+/// column (schema.prisma + baseline DDL) — referencing it behind a
+/// `($5 = false OR ...)` guard still fails at parse time with
+/// 42703, 500ing every inventory endpoint. Emit the warehouse
+/// clause only for tables that have the column; bind count/order
+/// ($1..$8) is identical either way.
+pub(crate) fn ledger_sql(table: &str, date_col: &str, has_warehouse: bool) -> String {
+    let warehouse_clause = if has_warehouse {
+        "AND ($5::boolean = false OR e.\"warehouseId\" = $6)"
+    } else {
+        "AND ($5::boolean = false OR $6::text IS NULL)"
+    };
+    format!(
+        "SELECT e.\"productId\" AS product_id, e.\"variantId\" AS variant_id, \
+         e.\"stockAfter\"::bigint AS stock_after, {} AS at_ms \
+         FROM \"{table}\" e WHERE e.tenant_id = $1::uuid \
+         AND ($2::text IS NULL OR e.\"productId\" = $2) \
+         AND ($3::boolean = false OR e.\"variantId\" IS NOT DISTINCT FROM $4) \
+         {warehouse_clause} \
+         AND e.\"{date_col}\" >= ($7::timestamptz AT TIME ZONE 'UTC') \
+         AND e.\"{date_col}\" <= ($8::timestamptz AT TIME ZONE 'UTC') \
+         ORDER BY e.\"{date_col}\" ASC, e.id ASC",
+        epoch_ms(&format!("e.\"{date_col}\""))
+    )
+}
+
 pub(crate) async fn fetch_all(
     state: &BusinessAnalyticsState,
     tenant_id: uuid::Uuid,
@@ -296,18 +322,7 @@ pub(crate) async fn fetch_all(
                 ("PhysicalInventoryLedger", "createdAt", true),
                 ("ManagedStockLedger", "performedAt", false),
             ] {
-                let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-                    "SELECT e.\"productId\" AS product_id, e.\"variantId\" AS variant_id, \
-                     e.\"stockAfter\"::bigint AS stock_after, {} AS at_ms \
-                     FROM \"{table}\" e WHERE e.tenant_id = $1::uuid \
-                     AND ($2::text IS NULL OR e.\"productId\" = $2) \
-                     AND ($3::boolean = false OR e.\"variantId\" IS NOT DISTINCT FROM $4) \
-                     AND ($5::boolean = false OR e.\"warehouseId\" = $6) \
-                     AND e.\"{date_col}\" >= ($7::timestamptz AT TIME ZONE 'UTC') \
-                     AND e.\"{date_col}\" <= ($8::timestamptz AT TIME ZONE 'UTC') \
-                     ORDER BY e.\"{date_col}\" ASC, e.id ASC",
-                    epoch_ms(&format!("e.\"{date_col}\""))
-                )))
+                let rows = sqlx::query(sqlx::AssertSqlSafe(ledger_sql(table, date_col, warehouse)))
                 .bind(tenant_id)
                 .bind(&q.product_id)
                 .bind(q.variant_id.is_some())
@@ -435,6 +450,20 @@ pub(crate) fn validate_inventory(q: &FilterQuery) -> Result<(), ApiError> {
 /// active products with physical qty > 0, categoryId exact,
 /// search ILIKE name/sku (wildcards escaped). Tenant-scoped
 /// (RLS + explicit tenant_id, as Node's tenant context).
+pub(crate) const DELEGATED_VALUATION_SQL: &str = "WITH pi_agg AS (SELECT \"productId\", SUM(quantity) AS total_qty \
+       FROM \"PhysicalInventory\" WHERE tenant_id = $1::uuid GROUP BY \"productId\"), \
+     cl_agg AS (SELECT \"productId\", SUM(\"remainingQty\" * \"unitCost\") AS fifo_value \
+       FROM \"CostingLot\" WHERE tenant_id = $1::uuid AND \"remainingQty\" > 0 \
+       GROUP BY \"productId\") \
+     SELECT COALESCE(SUM(COALESCE(cl_agg.fifo_value, 0)), 0)::text AS total \
+     FROM \"Product\" p \
+     LEFT JOIN pi_agg ON pi_agg.\"productId\" = p.id \
+     LEFT JOIN cl_agg ON cl_agg.\"productId\" = p.id \
+     WHERE p.tenant_id = $1::uuid AND p.\"isActive\" = true \
+       AND ($2::text IS NULL OR p.\"categoryId\" = $2) \
+       AND ($3::text IS NULL OR p.name ILIKE $3 ESCAPE '\\' OR p.sku ILIKE $3 ESCAPE '\\') \
+       AND COALESCE(pi_agg.total_qty, 0) > 0";
+
 pub(crate) async fn delegated_valuation_total(
     state: &BusinessAnalyticsState,
     tenant_id: uuid::Uuid,
@@ -446,29 +475,21 @@ pub(crate) async fn delegated_valuation_total(
             let pattern = search.as_ref().map(|s| {
                 format!(
                     "%{}%",
-                    s.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
+                    s.replace('\\', "\\\\")
+                        .replace('%', "\\%")
+                        .replace('_', "\\_")
                 )
             });
-            let row = sqlx::query(
-                "WITH pi_agg AS (SELECT \"productId\", SUM(quantity) AS total_qty \
-                   FROM \"PhysicalInventory\" WHERE tenant_id = $1::uuid GROUP BY \"productId\"), \
-                 cl_agg AS (SELECT \"productId\", SUM(\"remainingQty\" * \"unitCost\") AS fifo_value \
-                   FROM \"CostingLot\" WHERE tenant_id = $1::uuid AND \"remainingQty\" > 0 \
-                   GROUP BY \"productId\") \
-                 SELECT COALESCE(SUM(COALESCE(cl_agg.fifo_value, 0)), 0)::text AS total \
-                 FROM \"Product\" p \
-                 LEFT JOIN pi_agg ON pi_agg.\"productId\" = p.id \
-                 LEFT JOIN cl_agg ON cl_agg.\"productId\" = p.id \
-                 WHERE p.tenant_id = $1::uuid AND p.\"isActive\" = true \
-                   AND ($2::text IS NULL OR p.\"categoryId\" = $2) \
-                   AND ($3::text IS NULL OR p.name ILIKE $3 ESCAPE '\\' OR p.sku ILIKE $3 ESCAPE '\\') \
-                   AND COALESCE(pi_agg.total_qty, 0) > 0",
-            )
-            .bind(tenant_id)
-            .bind(&category_id)
-            .bind(&pattern)
-            .fetch_one(&mut *conn)
-            .await?;
+            let row = sqlx::query(DELEGATED_VALUATION_SQL)
+                .bind(tenant_id)
+                .bind(&category_id)
+                .bind(&pattern)
+                .fetch_one(&mut *conn)
+                .await
+                .map_err(|e| {
+                    tracing::error!(error = %e, "delegated valuation query failed");
+                    ApiError(ecomate_core::error::HttpError::internal())
+                })?;
             Ok::<_, ApiError>(dec(&row, "total"))
         })
     })
@@ -513,5 +534,31 @@ mod valuation_tests {
         );
         let (_, reason) = reconcile_basis(Decimal::from(50), Decimal::from(100));
         assert!(matches!(reason, Some(r) if r.contains("lot history is incomplete")));
+    }
+
+    #[test]
+    fn managed_ledger_sql_never_references_warehouse_id() {
+        // ManagedStockLedger has no warehouseId column; a guarded
+        // reference still 42703s at parse time (inventory/value 500).
+        let managed = ledger_sql("ManagedStockLedger", "performedAt", false);
+        assert!(!managed.contains("warehouseId"), "{managed}");
+        assert!(managed.contains("$8"), "bind count preserved: {managed}");
+        let physical = ledger_sql("PhysicalInventoryLedger", "createdAt", true);
+        assert!(physical.contains("e.\"warehouseId\" = $6"), "{physical}");
+    }
+
+    #[test]
+    fn delegated_valuation_sql_matches_schema_columns() {
+        // CostingLot.remainingQty int, unitCost decimal(12,2);
+        // PhysicalInventory.quantity int; tenant_id uuid everywhere.
+        for frag in [
+            "\"remainingQty\" * \"unitCost\"",
+            "SUM(quantity)",
+            "tenant_id = $1::uuid",
+            "p.\"isActive\" = true",
+            "p.\"categoryId\" = $2",
+        ] {
+            assert!(DELEGATED_VALUATION_SQL.contains(frag), "missing {frag}");
+        }
     }
 }
