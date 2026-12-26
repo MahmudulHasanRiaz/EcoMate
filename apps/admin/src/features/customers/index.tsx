@@ -35,6 +35,8 @@ import { type CustomerResponse } from './api'
 import { PageInfo } from '@/components/page-info'
 import { useDebouncedValue } from '@/lib/use-debounced-value'
 import { QueryError } from '@/components/query-error'
+import { toCsv, downloadCsv } from '@/lib/csv'
+import { Download } from 'lucide-react'
 
 function makeColumns(navigate: ReturnType<typeof useNavigate>): ColumnDef<AdminTableFeatures, CustomerResponse>[] {
   return [
@@ -318,8 +320,28 @@ export function Customers() {
 
       <Main className='flex flex-1 flex-col gap-4 sm:gap-6'>
         {isError && <QueryError message='Failed to load customers.' onRetry={() => refetch()} />}
-        <div className='flex items-center gap-1.5'>
+        <div className='flex items-center justify-between gap-1.5'>
           <h2 className='text-2xl font-bold tracking-tight'>Customers</h2>
+          <Button
+            variant='outline'
+            size='sm'
+            disabled={!data?.data?.length}
+            onClick={() =>
+              downloadCsv(
+                'customers.csv',
+                toCsv(
+                  ['Name', 'Phone', 'Email'],
+                  (data?.data || []).map((c: any) => [
+                    `${c.firstName ?? ''} ${c.lastName ?? ''}`.trim(),
+                    c.phoneNumber,
+                    c.email,
+                  ]),
+                ),
+              )
+            }
+          >
+            <Download className='me-1 h-4 w-4' /> Export
+          </Button>
           </div>
 
         <div className='flex flex-1 flex-col gap-4'>
