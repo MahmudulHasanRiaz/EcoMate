@@ -14,7 +14,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Switch } from '@/components/ui/switch'
 import { SafeImage } from '@/components/safe-image'
-import { Plus, Pencil, Trash2, Percent, DollarSign, Package, X } from 'lucide-react'
+import { Plus, Pencil, Trash2, Percent, Package, X } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { classifyApiError } from '@/lib/api-error'
@@ -400,7 +400,7 @@ export function Discounts() {
                   )}
                 </TableCell>
                 <TableCell>
-                  {d.type === 'percentage' ? <><Percent className='h-3 w-3 inline' /> {d.value}%</> : <><DollarSign className='h-3 w-3 inline' /> ৳{d.value} / unit</>}
+                  {d.type === 'percentage' ? <><Percent className='h-3 w-3 inline' /> {d.value}%</> : <>৳{d.value} / unit</>}
                   {d.maxDiscountAmount ? <span className='block text-xs text-muted-foreground'>max {fmtMoney(d.maxDiscountAmount)} / order</span> : null}
                   {(d.priority ?? 0) !== 0 && <span className='block text-xs text-muted-foreground'>Priority {d.priority}</span>}
                 </TableCell>

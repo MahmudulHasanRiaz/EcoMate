@@ -101,12 +101,21 @@ export function CommandPalette() {
       ),
     [filteredNavGroups],
   )
+  const dedupedNavEntries = React.useMemo(() => {
+    const seen = new Set<string>()
+    return navEntries.filter((e) => {
+      const key = `${e.url}|${e.title}`
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
+  }, [navEntries])
   const queryTokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
   const matchingNav = queryTokens.length
-    ? navEntries.filter((entry) =>
+    ? dedupedNavEntries.filter((entry) =>
         queryTokens.every((token) => entry.keywords.toLowerCase().includes(token)),
       )
-    : navEntries
+    : dedupedNavEntries
   const navByGroup = React.useMemo(() => {
     const groups = new Map<string, typeof matchingNav>()
     for (const entry of matchingNav) {
@@ -321,6 +330,18 @@ export function CommandPalette() {
               so the palette is never a blank dialog. */}
           {!isLoading && !error && (navByGroup.length > 0 || themeCommands.length > 0) && (
             <>
+              {(!queryTokens.length ||
+                queryTokens.every((t) => 'new order create'.includes(t))) && (
+                <CommandGroup heading='Actions'>
+                  <CommandItem
+                    value='New order'
+                    onSelect={() => runCommand(() => navigate({ to: '/op/orders/create' as never }))}
+                  >
+                    <ArrowRight className='size-3 shrink-0 text-muted-foreground/80' />
+                    <span className='truncate'>New order</span>
+                  </CommandItem>
+                </CommandGroup>
+              )}
               {navByGroup.map(([groupTitle, entries]) => (
                 <CommandGroup key={groupTitle} heading={groupTitle}>
                   {entries.map((entry) => (

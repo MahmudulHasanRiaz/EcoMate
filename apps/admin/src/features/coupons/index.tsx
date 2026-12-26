@@ -59,6 +59,7 @@ export function Coupons() {
   const saveMut = useMutation({
     mutationFn: (d: Record<string, unknown>) => editing ? couponsApi.update(editing['id'] as string, d) : couponsApi.create(d),
     onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['coupons'] }); setOpen(false); setEditing(null); resetForm(); toast.success(editing ? 'Updated' : 'Created') },
+    onError: (e: any) => toast.error(e.response?.data?.message || 'Failed to save coupon'),
   })
 
   const deleteMut = useMutation({
@@ -134,9 +135,9 @@ export function Coupons() {
                   <TableCell>{(c['maxUsesPerCustomer'] as number | null) ?? '—'}</TableCell>
                   <TableCell><Badge className={c['isActive'] ? 'bg-green-500' : ''}>{c['isActive'] ? 'Active' : 'Inactive'}</Badge></TableCell>
                   <TableCell className='flex gap-1'>
-                    <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => openUsage(c as Record<string, unknown>)} title='View usage'><Eye className='h-3.5 w-3.5' /></Button>
-                    <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => openEdit(c as Record<string, unknown>)}><Pencil className='h-3.5 w-3.5' /></Button>
-                    <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => setDeleteTarget(c as Record<string, unknown>)}><Trash2 className='h-3.5 w-3.5 text-destructive' /></Button>
+                    <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => openUsage(c as Record<string, unknown>)} title='View usage' aria-label='View usage'><Eye className='h-3.5 w-3.5' /></Button>
+                    <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => openEdit(c as Record<string, unknown>)} title='Edit' aria-label='Edit coupon'><Pencil className='h-3.5 w-3.5' /></Button>
+                    <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => setDeleteTarget(c as Record<string, unknown>)} title='Delete' aria-label='Delete coupon'><Trash2 className='h-3.5 w-3.5 text-destructive' /></Button>
                   </TableCell>
                 </TableRow>
               )) : <TableRow><TableCell colSpan={8} className='text-center py-6 text-muted-foreground'>

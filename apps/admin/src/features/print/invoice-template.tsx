@@ -5,7 +5,7 @@ import { mediaUrl } from '@/lib/utils'
 import { getCustomerDisplayName, getCustomerPhone, getCustomerEmail } from '@/lib/order-display'
 import { asSnapshot } from '@/lib/customization'
 
-const nm = (v: number | string) => Number(v)
+const nm = (v: unknown) => { const n = Number(v); return Number.isFinite(n) ? n : 0 }
 const fmt = (v: number | string) => nm(v).toFixed(2)
 
 export function InvoiceTemplate({ order }: { order: any }) {
@@ -69,9 +69,9 @@ export function InvoiceTemplate({ order }: { order: any }) {
         </div>
         <div className="text-right">
           <div className="space-y-1.5 text-sm">
-            <div className="flex justify-end gap-2"><span className="text-muted-foreground">Invoice #</span><span className="font-mono font-medium">{order.displayId}</span></div>
-            <div className="flex justify-end gap-2"><span className="text-muted-foreground">Date</span><span>{new Date(order.createdAt).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Dhaka' })}</span></div>
-            <div className="flex justify-end gap-2"><span className="text-muted-foreground">Status</span><span className="font-medium">{order.status?.name}</span></div>
+            <div className="flex justify-end gap-2"><span className="text-muted-foreground">Invoice #</span><span className="font-mono font-medium">{order.displayId || order.id || '—'}</span></div>
+            <div className="flex justify-end gap-2"><span className="text-muted-foreground">Date</span><span>{(() => { const d = new Date(order.createdAt); return Number.isNaN(d.getTime()) ? '—' : d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Dhaka' }) })()}</span></div>
+            <div className="flex justify-end gap-2"><span className="text-muted-foreground">Status</span><span className="font-medium">{typeof order.status === 'string' ? order.status : order.status?.name || '—'}</span></div>
             {order.courierService && <div className="flex justify-end gap-2"><span className="text-muted-foreground">Courier</span><span className="capitalize">{order.courierService}</span></div>}
           </div>
         </div>
