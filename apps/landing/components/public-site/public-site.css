@@ -1857,3 +1857,10 @@ html{scroll-padding-top:88px}
   .header-actions .btn{padding:6px 8px}
   .logo-lockup{height:19px}
   .cc-card,.pain,.feat,.mod{padding:14px}}
+/* Absent = hidden: JS sets [hidden] on unpriced/empty chrome
+   (blog toolbar/layout, pricing finder/billing/credit-note, builder);
+   class display:flex/grid must never override it. */
+.ps-root [hidden]{display:none!important}
+/* Unavailable download platforms: labelled upfront, not a button. */
+.ps-root .plat-soon{cursor:default;opacity:.65;box-shadow:none}
+.ps-root .plat-soon:hover{border-color:var(--btn-border);background:var(--btn-bg);transform:none;box-shadow:none}

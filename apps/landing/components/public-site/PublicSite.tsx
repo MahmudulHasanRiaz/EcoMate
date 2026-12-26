@@ -195,11 +195,10 @@ function applyOfferTruth(
       .split('14 days').join(`${trialDays} days`);
   } else {
     out = out
-      .split('ফ্রি trial শুরু করুন — ১৪ দিন').join('ফ্রি trial শুরু করুন')
-      .split('১৪ দিন ফ্রি trial').join('ফ্রি trial')
+      .split('ফ্রি ট্রায়াল শুরু করুন — ১৪ দিন').join('ফ্রি ট্রায়াল শুরু করুন')
       .split('১৪ দিন ফ্রি ট্রায়াল').join('ফ্রি ট্রায়াল')
       .split('১৪ দিন ফ্রি').join('ফ্রি')
-      .split('১৪ দিন ধরে').join('trial চলাকালীন')
+      .split('১৪ দিন ধরে').join('ট্রায়াল চলাকালীন')
       .split('১৪ দিন').join('')
       .split('Start free trial — 14 days').join('Start free trial')
       .split('Start your 14-day free trial').join('Start your free trial')
@@ -227,8 +226,8 @@ function applyOfferTruth(
   // Qualify the same-features claim: core features are equal; modules
   // are separately charged and must not read as included.
   out = out
-    .split('সব plan-এ সমান feature').join('সব plan-এ সমান core feature')
-    .split('প্রতিটি plan-এ সমান feature').join('প্রতিটি plan-এ সমান core feature')
+    .split('সব প্ল্যানে সমান ফিচার').join('সব প্ল্যানে সমান কোর ফিচার')
+    .split('প্রতিটি প্ল্যানে সমান ফিচার').join('প্রতিটি প্ল্যানে সমান কোর ফিচার')
     .split('Same features in every plan').join('Same core features in every plan')
     .split('Same features on every plan').join('Same core features on every plan');
   void locale;
