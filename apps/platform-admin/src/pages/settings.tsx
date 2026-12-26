@@ -1,8 +1,9 @@
-import { Navigate, useParams } from '@tanstack/react-router';
+import { Navigate, useNavigate, useParams } from '@tanstack/react-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAuth } from '../auth';
 import { AppShell } from '../components/app-shell';
-import { ErrorNote, PageHeader, ReadOnlyNotice, Skeleton } from '../components/ui';
+import { ConfirmDialog, ErrorNote, PageHeader, ReadOnlyNotice, Skeleton } from '../components/ui';
+import { shouldWarnOnNavigate } from '../lib/settings-dirty';
 import { errorMessage, readJson } from '../lib/api';
 import type { PaymentMethod, PlatformSettings } from '../types';
 import {
@@ -26,6 +27,7 @@ import { SettingsNav, SettingsTabs } from './settings/settings-nav';
  */
 export function SettingsPage() {
   const { sectionId } = useParams({ from: '/settings/$sectionId' });
+  const navigate = useNavigate();
   const { api, session } = useAuth();
   const isSuperadmin = session?.user.role === 'SUPERADMIN';
   const [settings, setSettings] = useState<PlatformSettings | null>(null);
@@ -34,6 +36,11 @@ export function SettingsPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
+  // Unsaved-changes guard (cycle-10): dirty is visible, Discard resets
+  // the section from saved settings, and leaving asks first.
+  const [dirty, setDirty] = useState(false);
+  const [discardNonce, setDiscardNonce] = useState(0);
+  const [pendingHref, setPendingHref] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setBusy(true);
@@ -82,6 +89,7 @@ export function SettingsPage() {
   const dirtyRef = useRef(false);
   useEffect(() => {
     dirtyRef.current = false;
+    setDirty(false);
     const root = contentRef.current;
     if (!root) return;
     const apply = () => {
@@ -98,6 +106,7 @@ export function SettingsPage() {
     };
     const onEdit = () => {
       dirtyRef.current = true;
+      setDirty(true);
       apply();
     };
     // A plain click (opening a picker, expanding a card, pressing a
@@ -115,43 +124,59 @@ export function SettingsPage() {
       }
     };
     apply();
-    const onBeforeUnload = (event: BeforeUnloadEvent) => {
-      if (!dirtyRef.current) return;
-      event.preventDefault();
-    };
-    const onNavClick = (event: Event) => {
-      if (!dirtyRef.current) return;
-      const link = (event.target as HTMLElement | null)?.closest('a');
-      if (!link) return;
-      if (!window.confirm('Unsaved changes will be lost. Leave this section?')) {
-        event.preventDefault(); event.stopPropagation();
-      } else dirtyRef.current = false;
-    };
-    const onEsc = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && dirtyRef.current) {
-        if (!window.confirm('Unsaved changes will be lost. Discard them?')) {
-          event.preventDefault(); event.stopPropagation();
-        } else { dirtyRef.current = false; setRefresh((n) => n + 1); }
-      }
-    };
-    window.addEventListener('keydown', onEsc, true);
-    window.addEventListener('beforeunload', onBeforeUnload);
-    document.addEventListener('click', onNavClick, true);
     const observer = new MutationObserver(apply);
     observer.observe(root, { childList: true, subtree: true });
     root.addEventListener('input', onEdit);
     root.addEventListener('change', onEdit);
     root.addEventListener('click', onToggleClick);
     return () => {
-      window.removeEventListener('keydown', onEsc, true);
-      window.removeEventListener('beforeunload', onBeforeUnload);
-      document.removeEventListener('click', onNavClick, true);
       observer.disconnect();
       root.removeEventListener('input', onEdit);
       root.removeEventListener('change', onEdit);
       root.removeEventListener('click', onToggleClick);
     };
-  }, [sectionId, refresh, settings]);
+  }, [sectionId, refresh, settings, discardNonce]);
+
+  // Intercept in-console link clicks while dirty (settings nav, main
+  // nav, back link). ConfirmDialog, never a native dialog.
+  useEffect(() => {
+    if (!dirty) return;
+    const onClick = (event: MouseEvent) => {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey) return;
+      const anchor = (event.target as HTMLElement | null)?.closest('a');
+      const href = anchor?.getAttribute('href');
+      if (
+        shouldWarnOnNavigate({
+          dirty: true,
+          currentPath: window.location.pathname,
+          targetHref: href,
+          origin: window.location.origin,
+        })
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        setPendingHref(href ?? null);
+      }
+    };
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+    };
+    document.addEventListener('click', onClick, true);
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      document.removeEventListener('click', onClick, true);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+    };
+  }, [dirty]);
+
+  const discard = () => {
+    dirtyRef.current = false;
+    setDirty(false);
+    setNotice(null);
+    setError(null);
+    setDiscardNonce((n) => n + 1);
+    setRefresh((n) => n + 1);
+  };
 
   const section = getSettingsSection(sectionId);
   if (section?.superadminOnly && !isSuperadmin) {
@@ -176,6 +201,7 @@ export function SettingsPage() {
   return (
     <AppShell secondaryNav={<SettingsNav activeId={section.id} />}>
       <PageHeader
+        eyebrow="Settings"
         title="Platform settings"
       />
 
@@ -199,24 +225,62 @@ export function SettingsPage() {
             : ''}
         </div>
       ) : null}
-      {!settings && busy ? <Skeleton /> : null}
+      {!settings && (busy || !error) ? <Skeleton /> : null}
 
       <SettingsTabs activeId={section.id} />
+
+      {dirty ? (
+        <div className="unsaved-bar" role="status">
+          <span className="unsaved-dot" aria-hidden="true" />
+          <span>Unsaved changes</span>
+          <button
+            type="button"
+            className="button button--sm button--ghost"
+            onClick={discard}
+          >
+            Discard
+          </button>
+        </div>
+      ) : null}
 
       <div className="settings-content" ref={contentRef}>
         <fieldset className="readonly-fieldset" disabled={!isSuperadmin}>
           <Section
+            key={`${section.id}:${discardNonce}`}
             settings={settings}
             methods={methods}
             onSaved={(message) => {
               setNotice(message);
               dirtyRef.current = false;
+              setDirty(false);
               setRefresh((value) => value + 1);
             }}
             onError={(message) => setError(message || null)}
           />
         </fieldset>
       </div>
+      <ConfirmDialog
+        open={pendingHref !== null}
+        title="Leave without saving?"
+        body="This section has unsaved changes. Leaving discards them."
+        confirmLabel="Leave"
+        cancelLabel="Stay"
+        danger
+        onConfirm={() => {
+          const href = pendingHref;
+          setPendingHref(null);
+          dirtyRef.current = false;
+          setDirty(false);
+          if (href) {
+            const url = new URL(href, window.location.origin);
+            void navigate({
+              to: url.pathname,
+              search: Object.fromEntries(url.searchParams),
+            });
+          }
+        }}
+        onClose={() => setPendingHref(null)}
+      />
     </AppShell>
   );
 }

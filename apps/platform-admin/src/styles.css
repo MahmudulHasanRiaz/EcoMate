@@ -5391,3 +5391,121 @@ fieldset.readonly-fieldset:disabled{opacity:.75}
   .brand--topbar .brand-mark, .brand--topbar .brand-logo-img { width: 24px; height: 24px; }
   .brand--topbar strong { font-size: 14px; }
 }
+
+/* ---- cycle-10 residuals ---- */
+/* Visible dialog close (Modal had none). */
+.dialog-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--em-space-3);
+}
+.dialog-head h2 { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.dialog-close {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--em-border);
+  border-radius: var(--em-radius-md);
+  background: var(--em-surface);
+  color: var(--em-text-muted);
+  cursor: pointer;
+}
+.dialog-close:hover { color: var(--em-text); border-color: var(--em-border-strong); }
+
+/* Settings unsaved-changes bar. */
+.unsaved-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--em-space-2);
+  padding: 8px 12px;
+  margin-bottom: var(--em-space-3);
+  border: 1px solid var(--em-warning-border, var(--em-border));
+  border-radius: var(--em-radius-md);
+  background: var(--em-warning-bg, var(--em-surface-muted));
+  color: var(--em-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+.unsaved-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--em-warning-text, var(--em-accent));
+  flex: none;
+}
+.unsaved-bar .button { margin-left: auto; }
+
+/* Settings nav search. */
+.settings-nav-search { padding: 0 var(--em-space-1) var(--em-space-2); }
+.settings-nav-search input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 7px 10px;
+  border: 1px solid var(--em-border);
+  border-radius: var(--em-radius-md);
+  background: var(--em-surface-muted);
+  color: var(--em-text);
+  font: inherit;
+  font-size: 13px;
+}
+.settings-nav-empty {
+  padding: 8px 12px;
+  color: var(--em-text-muted);
+  font-size: 13px;
+}
+
+/* Collapsible settings panel fold button. */
+.sx-panel-fold {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--em-border);
+  border-radius: var(--em-radius-md);
+  background: var(--em-surface);
+  color: var(--em-text-muted);
+  cursor: pointer;
+}
+.sx-panel-fold svg { width: 16px; height: 16px; transition: transform 160ms ease; }
+.sx-panel-fold .sx-fold-open { transform: rotate(180deg); }
+
+/* Leads kanban: 7 columns fit wide screens; below that, a visible
+   scrollbar + edge fade is the scroll affordance (Lost/Closed were
+   silently off-screen). */
+.kanban-scroll {
+  overflow-x: auto;
+  scrollbar-width: thin;
+  padding-bottom: 6px;
+  mask-image: linear-gradient(to right, black calc(100% - 28px), transparent);
+  -webkit-mask-image: linear-gradient(to right, black calc(100% - 28px), transparent);
+}
+.kanban {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(176px, 1fr));
+  overflow-x: visible;
+}
+.kanban-column { min-width: 0; max-width: none; }
+
+/* Bangla glyph clipping: Anek Bangla ascenders/descenders need more
+   line box than Latin at the same size. */
+html[data-lang='bn'] body { line-height: 1.65; }
+html[data-lang='bn'] .badge,
+html[data-lang='bn'] .tab,
+html[data-lang='bn'] .button,
+html[data-lang='bn'] .nav-label,
+html[data-lang='bn'] .settings-nav-link,
+html[data-lang='bn'] .sx-status,
+html[data-lang='bn'] .sx-chip {
+  line-height: 1.55;
+  padding-top: 3px;
+  padding-bottom: 3px;
+}
+html[data-lang='bn'] h1,
+html[data-lang='bn'] h2,
+html[data-lang='bn'] h3 { line-height: 1.45; }

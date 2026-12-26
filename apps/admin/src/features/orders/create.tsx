@@ -838,8 +838,9 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
       customerNotes: customerNotes || null,
       officeNotes: officeNotes || null,
       paymentOptionType: paymentMode === 'cod' ? 'CASH_ON_DELIVERY' : paymentMode === 'full' ? 'FULL_PAYMENT' : paymentMode === 'partial' ? 'PARTIAL_PAYMENT' : undefined,
-      gatewayCode: paymentMethod || undefined,
-      ...(paymentAccountId ? { accountId: paymentAccountId } : {}),
+      // COD create carries no gateway/account (courier collects).
+      gatewayCode: paymentMode === 'cod' && !isEdit ? undefined : paymentMethod || undefined,
+      ...(paymentAccountId && !(paymentMode === 'cod' && !isEdit) ? { accountId: paymentAccountId } : {}),
     }
 
     if (paymentMode === 'partial' && partialAmount) {
@@ -1258,6 +1259,18 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
             </p>
           </div>
           <div className='hidden sm:flex items-center gap-2'>
+            <Button
+              variant='outline'
+              size='sm'
+              className='h-9 px-4 font-semibold text-xs'
+              onClick={() =>
+                isPrefilled
+                  ? navigate({ to: '/op/orders/$id', params: { id: orderId! } })
+                  : navigate({ to: '/op/orders' })
+              }
+            >
+              Cancel
+            </Button>
             <Button
               size='sm'
               className='h-9 px-4 font-semibold text-xs shadow-xs'
@@ -2310,7 +2323,10 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
                   </>
                 ) : (
                   <>
-                    {!showCollectedRows && (
+                    {/* COD collects via courier — no gateway, so no
+                        auto-selected gateway and no settlement-account
+                        warning triggered by our own defaults. */}
+                    {!showCollectedRows && paymentMode !== 'cod' && (
                       <PaymentGatewayAccountSelect
                         gatewayCode={paymentMethod}
                         accountId={paymentAccountId}
@@ -2499,6 +2515,17 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
             </span>
           )}
         </div>
+        <Button
+          variant='outline'
+          className='h-11 px-4 font-semibold text-sm shrink-0'
+          onClick={() =>
+            isPrefilled
+              ? navigate({ to: '/op/orders/$id', params: { id: orderId! } })
+              : navigate({ to: '/op/orders' })
+          }
+        >
+          Cancel
+        </Button>
         <Button
           className='h-11 px-6 font-semibold text-sm shadow-sm shrink-0'
           onClick={handleSubmit}

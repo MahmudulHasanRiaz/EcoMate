@@ -945,7 +945,8 @@ export function Orders() {
               ) : null}
             </div>
             <p className='text-muted-foreground text-xs mt-0.5'>
-              <span className='font-semibold text-foreground'>{totalOrders}</span> {showTrashed ? 'trashed orders' : 'orders'} found{data?.data ? ` · ৳${fmt(totalRevenue)} total` : ''}
+              <span className='font-semibold text-foreground'>{totalOrders}</span>
+              {` ${showTrashed ? 'trashed orders' : 'orders'} found${data?.data ? ` · ৳${fmt(totalRevenue)} total` : ''}`}
               {selected.length > 0 && <span className='text-primary font-semibold ml-2'>({selected.length} selected)</span>}
             </p>
           </div>

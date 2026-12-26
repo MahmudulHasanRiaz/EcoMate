@@ -176,9 +176,12 @@ pub fn shape_product(p: &mut Value) {
 
 /// Product list SQL. $4 categoryId binds as text: tenant ids are
 /// text columns, and `text = uuid` has no operator in Postgres.
-/// $9 status mirrors Node buildWhere: 'draft'/'active' filter
-/// exactly, anything else (incl. absent — the public list) hides
-/// drafts (`status <> 'draft'`). Without this, drafts leaked into
+/// $9 status: 'draft' filters drafts; 'active' (admin Published
+/// tab) is status active AND switch ON — a switch-OFF product must
+/// not sit in Published (cycle-11); 'inactive' is its own tab so
+/// switch-OFF rows stay reachable to switch back on. Anything else
+/// (incl. absent — the public list) hides drafts
+/// (`status <> 'draft'`). Without this, drafts leaked into
 /// the public total (staging: public 26 vs admin Active 22).
 /// Dashboard totalProducts is a different definition in both
 /// stacks (`isActive = true`, deactivated excluded), so it can
@@ -196,8 +199,11 @@ fn list_products_sql(order_col: &str, dir: &str) -> String {
              AND ($6::numeric IS NULL OR p."effectivePrice" <= $6)
              AND ($7::bool IS NULL OR p."isActive" = $7)
              AND ($8::bool IS NULL OR p."isFeatured" = $8)
-             AND (CASE WHEN $9::text IN ('draft', 'active')
-                       THEN p.status = $9
+             AND (CASE WHEN $9::text = 'draft' THEN p.status = 'draft'
+                       WHEN $9::text = 'active'
+                         THEN p.status = 'active' AND p."isActive" = true
+                       WHEN $9::text = 'inactive'
+                         THEN p.status = 'active' AND p."isActive" = false
                        ELSE p.status <> 'draft' END)
              AND ($10::text[] IS NULL OR p.id::text = ANY($10))
              AND ($11::text IS NULL OR EXISTS (SELECT 1 FROM "Brand" b
@@ -222,8 +228,13 @@ mod tests {
     #[test]
     fn list_hides_drafts_by_default_like_node() {
         let sql = list_products_sql("p.\"createdAt\"", "DESC");
+        assert!(sql.contains("WHEN $9::text = 'draft'"), "{sql}");
         assert!(
-            sql.contains("WHEN $9::text IN ('draft', 'active')"),
+            sql.contains("THEN p.status = 'active' AND p.\"isActive\" = true"),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("THEN p.status = 'active' AND p.\"isActive\" = false"),
             "{sql}"
         );
         assert!(sql.contains("ELSE p.status <> 'draft' END"), "{sql}");

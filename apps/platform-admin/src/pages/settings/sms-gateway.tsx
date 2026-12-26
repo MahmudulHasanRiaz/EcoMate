@@ -251,6 +251,7 @@ export function SmsGatewaySection({
       <div className="card-head">
         <div>
           <h2>SMS gateway</h2>
+          <p>Shared gateway for OTP and notifications · non-masking.</p>
         </div>
         <span className="sx-chips">
           <SxChip tone={balanceValue ? 'ready' : 'off'}>
@@ -451,8 +452,9 @@ export function SmsGatewaySection({
         />
       </SxPanel>
 
-      {/* Test SMS is its own panel, mirroring the SMTP test-email
-          sub-section: one aligned input+button row, result inline. */}
+      {/* Test SMS only exists once a provider is saved (absent =
+          hidden); the test always sends via the saved provider. */}
+      {gateway.provider ? (
       <SxPanel
         glyph="✓"
         title="Test SMS"
@@ -522,6 +524,7 @@ export function SmsGatewaySection({
         ) : null}
         {testError ? <ErrorNote message={testError} /> : null}
       </SxPanel>
+      ) : null}
     </section>
   );
 }

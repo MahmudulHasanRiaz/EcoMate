@@ -47,15 +47,57 @@ describe('audit normalisation + labels', () => {
   });
 });
 
-import { filterAuditEntries } from './audit';
-describe('filterAuditEntries', () => {
-  it('search actually filters', () => {
-    const rows = [
-      { action: 'tenant.create', entity: 'Tenant', tenant: { name: 'Canary', slug: 'canary' } },
-      { action: 'user.create', entity: 'PlatformUser', tenant: null },
-    ];
-    expect(filterAuditEntries(rows, { search: 'canary' })).toHaveLength(1);
-    expect(filterAuditEntries(rows, { search: 'zzz' })).toHaveLength(0);
-    expect(filterAuditEntries(rows, { action: 'user' })).toHaveLength(1);
+import { auditTenantLabel, dedupeAuditEntries } from './audit';
+import type { AuditLogEntry } from '../types';
+
+function entry(partial: Partial<AuditLogEntry>): AuditLogEntry {
+  return {
+    id: 'x',
+    actorType: 'system',
+    actorId: null,
+    actor: null,
+    tenantId: null,
+    tenant: null,
+    action: 'tls.renewed',
+    entity: 'Domain',
+    entityId: 'd1',
+    before: null,
+    after: null,
+    ip: null,
+    userAgent: null,
+    createdAt: '2026-12-23T10:15:30.000Z',
+    ...partial,
+  } as AuditLogEntry;
+}
+
+describe('dedupeAuditEntries + auditTenantLabel', () => {
+  it('collapses exact duplicates in the same minute with a count', () => {
+    const rows = dedupeAuditEntries([
+      entry({ id: '1' }),
+      entry({ id: '2' }),
+      entry({ id: '3', createdAt: '2026-12-23T10:16:00.000Z' }),
+      entry({ id: '4', action: 'tenant.created' }),
+    ]);
+    expect(rows.map((r) => [r.entry.id, r.count])).toEqual([
+      ['1', 2],
+      ['3', 1],
+      ['4', 1],
+    ]);
+  });
+  it('tenant column falls back to Tenant entity id', () => {
+    expect(
+      auditTenantLabel(
+        entry({
+          entity: 'Tenant',
+          entityId: '3f9a1c2e-1111-4222-8333-444455556666',
+        }),
+      ),
+    ).toBe('Tenant 3f9a1c2e…');
+    expect(
+      auditTenantLabel(
+        entry({ tenant: { id: 't', slug: 's', name: 'ZAMMAM' } }),
+      ),
+    ).toBe('ZAMMAM');
+    expect(auditTenantLabel(entry({}))).toBe('—');
   });
 });

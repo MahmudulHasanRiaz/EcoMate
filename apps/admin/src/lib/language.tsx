@@ -1280,6 +1280,36 @@ const PHRASES: Record<string, string> = {
   'Generate new recovery codes': 'নতুন রিকভারি কোড তৈরি করুন',
   'Two-factor authentication is required for your role.': 'আপনার রোলের জন্য টু-ফ্যাক্টর অথেন্টিকেশন বাধ্যতামূলক।',
   'Protect your account with two-factor authentication.': 'টু-ফ্যাক্টর অথেন্টিকেশন দিয়ে অ্যাকাউন্টটা সুরক্ষিত রাখুন।',
+  // cycle-11 residuals: enums / cohort / accounting / HR / settings
+  Guest: 'গেস্ট',
+  Simple: 'সিম্পল',
+  flat: 'ফ্ল্যাট',
+  percentage: 'পারসেন্টেজ',
+  Percentage: 'পারসেন্টেজ',
+  'Balance Sheet': 'ব্যালান্স শিট',
+  'Trial Balance': 'ট্রায়াল ব্যালান্স',
+  'Cash Flow': 'ক্যাশ ফ্লো',
+  Migration: 'মাইগ্রেশন',
+  'Canonical Domain': 'ক্যানোনিকাল ডোমেইন',
+  'App URL': 'অ্যাপ URL',
+  'Admin Email': 'অ্যাডমিন ইমেইল',
+  'Support Email': 'সাপোর্ট ইমেইল',
+  'Management Dashboard': 'ম্যানেজমেন্ট ড্যাশবোর্ড',
+  Published: 'পাবলিশ হয়েছে',
+  'New order': 'নতুন অর্ডার',
+  'New product': 'নতুন প্রোডাক্ট',
+  'New coupon': 'নতুন কুপন',
+  'New task': 'নতুন টাস্ক',
+  'Import customers': 'কাস্টমার ইমপোর্ট করুন',
+  'Light theme': 'লাইট থিম',
+  'Dark theme': 'ডার্ক থিম',
+  'System theme': 'সিস্টেম থিম',
+  'Search orders, products, customers…': 'অর্ডার, প্রোডাক্ট, কাস্টমার খুঁজুন…',
+  'Type a command or search...': 'কমান্ড লিখুন বা খুঁজুন...',
+  'Create New Order': 'নতুন অর্ডার তৈরি করুন',
+  'Acquisition Type': 'অ্যাকুইজিশনের ধরন',
+  'Payroll Payable': 'পে-রোল বকেয়া',
+  cohort: 'কোহর্ট',
 }
 
 /** Word-level fallback for compound labels: everyday transliteration. */
@@ -1424,7 +1454,7 @@ const WORDS: Record<string, string> = {
   benefits: 'সুবিধা', insufficient: 'কম আছে', managed: 'ম্যানেজড',
   controlled: 'কন্ট্রোল করা', charged: 'চার্জ করা', pricing: 'প্রাইসিং',
   overall: 'সার্বিক', advance: 'অ্যাডভান্স', mismatch: 'মিলছে না',
-  flat: 'ফ্ল্যাট', others: 'অন্য', snapshot: 'স্ন্যাপশট', payload: 'পেলোড',
+  flat: 'ফ্ল্যাট', others: 'অন্য', guest: 'গেস্ট', unassigned: 'অ্যাসাইন করা হয়নি', simple: 'সিম্পল', cohort: 'কোহর্ট', entered: 'ঢুকেছে', created2: 'তৈরি', snapshot: 'স্ন্যাপশট', payload: 'পেলোড',
   wallet: 'ওয়ালেট', settlement: 'সেটেলমেন্ট', consignment: 'কনসাইনমেন্ট',
   parcel: 'পার্সেল', parcels: 'পার্সেল', rider: 'রাইডার', hub: 'হাব',
   exception: 'এক্সেপশন', exceptions: 'এক্সেপশন', severity: 'গুরুত্ব',
@@ -1455,7 +1485,10 @@ const WORDS: Record<string, string> = {
   vs: 'বনাম', per: 'প্রতি', each: 'প্রতিটা', every: 'প্রতিটা',
 }
 
-const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'CODE', 'PRE', 'TEXTAREA', 'INPUT', 'SELECT'])
+// SELECT is NOT skipped: <option> labels (Simple/Variable, flat/
+// percentage enums) must translate; the value attribute is never
+// touched, only the visible text node.
+const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'CODE', 'PRE', 'TEXTAREA', 'INPUT'])
 const originals = new WeakMap<Text, string>()
 const attrOriginals = new WeakMap<Element, Map<string, string>>()
 const ATTRS = ['placeholder', 'title', 'aria-label']
@@ -1496,6 +1529,27 @@ export function translateText(raw: string, exactOnly = false): string {
   if (/^\S+@\S+\.\S+$/.test(trimmed)) return raw
   if (/^(https?:\/\/|www\.)/i.test(trimmed)) return raw
   if (/^[+\d][\d\s-]{6,}$/.test(trimmed)) return raw
+  // Dynamic count/page/cohort labels: one pattern, BN numerals.
+  const dyn =
+    trimmed.match(/^Page (\d+) of (\d+)$/) ??
+    trimmed.match(/^(\d[\d,]*) (orders|trashed orders|products|customers) found$/) ??
+    trimmed.match(/^(\d[\d,]*) total$/) ??
+    trimmed.match(/^(\d{1,2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)$/) ??
+    trimmed.match(/^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{1,2})$/) ??
+    trimmed.match(/^Now · (.+) cohort$/) ??
+    trimmed.match(/^(Created|Entered) · (.+)$/)
+  if (dyn) {
+    let out: string
+    if (trimmed.startsWith('Page ')) out = `পেজ ${dyn[1]} এর ${dyn[2]}`
+    else if (trimmed.endsWith('found'))
+      out = `${dyn[1]} ${dyn[2] === 'orders' ? 'অর্ডার' : dyn[2] === 'trashed orders' ? 'ট্র্যাশ করা অর্ডার' : dyn[2] === 'products' ? 'প্রোডাক্ট' : 'কাস্টমার'} পাওয়া গেছে`
+    else if (trimmed.endsWith('total')) out = `মোট ${dyn[1]}`
+    else if (trimmed.startsWith('Now ·')) out = `এখন · ${translateText(dyn[1])} কোহর্ট`
+    else if (trimmed.includes(' · '))
+      out = `${dyn[1] === 'Created' ? 'তৈরি' : 'ঢুকেছে'} · ${translateText(dyn[2])}`
+    else out = toBnNumerals(trimmed)
+    return raw.replace(trimmed, toBnNumerals(out))
+  }
   const exact = PHRASES[trimmed]
   if (exact) return raw.replace(trimmed, toBnNumerals(exact))
   if (exactOnly) return raw

@@ -87,7 +87,7 @@ export function ConsoleInboxSection({ onSaved, onError }: SettingsSectionProps) 
       // Connect Messenger/WhatsApp buttons.
       setChannels(null);
       setLoadError(
-        loadErrorMessage(err, 'Inbox channels (GET /console-inbox/channels)'),
+        loadErrorMessage(err, 'Inbox channels'),
       );
     } finally {
       setLoading(false);
@@ -333,7 +333,11 @@ export function ConsoleInboxSection({ onSaved, onError }: SettingsSectionProps) 
         </div>
       )}
 
-      {!isSuperadmin ? null : null}
+      {!isSuperadmin ? (
+        <p className="muted-note">
+          Only a superadmin can connect or disconnect inbox channels.
+        </p>
+      ) : null}
 
       <div className="progress-actions">
         <Link to="/inbox" className="button button--primary">

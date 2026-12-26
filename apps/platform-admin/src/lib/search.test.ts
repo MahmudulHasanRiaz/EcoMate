@@ -232,3 +232,56 @@ describe('normalizeSearchResponse (Rust contract)', () => {
     ]);
   });
 });
+
+import {
+  getRecentPages,
+  matchPaletteItems,
+  paletteItemForPath,
+  saveRecentPage,
+} from './search';
+
+describe('palette pages/actions (cycle-10)', () => {
+  it('settings/help/actions match, even 1 character', () => {
+    expect(matchPaletteItems('settings').length).toBeGreaterThan(0);
+    expect(
+      matchPaletteItems('settings').some((i) => i.kind === 'settings'),
+    ).toBe(true);
+    expect(matchPaletteItems('h').some((i) => i.label.includes('Help'))).toBe(
+      true,
+    );
+    expect(
+      matchPaletteItems('new coupon').some(
+        (i) => i.link === '/billing?tab=coupons&action=new-coupon',
+      ),
+    ).toBe(true);
+    expect(
+      matchPaletteItems('new invoice').some((i) => i.kind === 'action'),
+    ).toBe(true);
+    expect(
+      matchPaletteItems('new tenant').some((i) => i.link === '/tenants/new'),
+    ).toBe(true);
+  });
+  it('matches Bangla queries', () => {
+    expect(matchPaletteItems('সেটিংস').length).toBeGreaterThan(0);
+    expect(matchPaletteItems('হেল্প').some((i) => i.link === '/help')).toBe(
+      true,
+    );
+  });
+  it('empty query offers actions + help', () => {
+    const items = matchPaletteItems('');
+    expect(items.some((i) => i.kind === 'action')).toBe(true);
+    expect(items.some((i) => i.kind === 'help')).toBe(true);
+  });
+  it('recent pages round-trip, catalogued only', () => {
+    const store = fakeStore();
+    saveRecentPage('/billing', store);
+    saveRecentPage('/settings/oauth', store);
+    saveRecentPage('/tenants/some-uuid', store);
+    saveRecentPage('/billing', store);
+    expect(getRecentPages(store).map((i) => i.link)).toEqual([
+      '/billing',
+      '/settings/oauth',
+    ]);
+    expect(paletteItemForPath('/tenants/abc')).toBeUndefined();
+  });
+});

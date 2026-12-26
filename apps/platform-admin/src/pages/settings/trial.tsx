@@ -5,6 +5,7 @@ import { formatMoney } from '../../lib/format';
 import type { AddOn, TrialEndPolicy } from '../../types';
 import type { SettingsSectionProps } from './sections';
 import { SxChip, SxDisclosure, SxNote, SxPanel, SxSteps } from './settings-ui';
+import { addOnMatchesFilter } from '../../lib/settings-dirty';
 
 /** Custom Domain is never part of a trial (Boss 2026-11-19) — it is not
  * offered in the picker at all. */
@@ -26,6 +27,7 @@ export function TrialSection({
   const [addOnMode, setAddOnMode] = useState<'default' | 'custom'>('default');
   const [checkedSlugs, setCheckedSlugs] = useState<Set<string>>(new Set());
   const [addOnsBusy, setAddOnsBusy] = useState(false);
+  const [addOnFilter, setAddOnFilter] = useState('');
 
   // Trial-end policy.
   const [trialEndPolicy, setTrialEndPolicy] =
@@ -59,6 +61,11 @@ export function TrialSection({
   const trialEligible = useMemo(
     () => addOns.filter((a) => a.isActive && a.slug !== CUSTOM_DOMAIN_SLUG),
     [addOns],
+  );
+
+  const visibleAddOns = useMemo(
+    () => trialEligible.filter((a) => addOnMatchesFilter(a, addOnFilter)),
+    [trialEligible, addOnFilter],
   );
 
   const selectedTotal = useMemo(
@@ -152,13 +159,27 @@ export function TrialSection({
       <div className="card-head">
         <div>
           <h2>Trial</h2>
+          <p>Defaults, add-ons and trial-end policy.</p>
         </div>
         <span className="sx-chips">
-          <SxChip tone="info">{trialDays || '0'}d trial</SxChip>
-          <SxChip tone="info">{graceDays || '0'}d grace</SxChip>
-          <SxChip tone={addOnMode === 'default' ? 'ready' : 'info'}>
-            Add-ons: {addOnMode === 'default' ? 'all active' : `${checkedSlugs.size} picked`}
+          <SxChip tone="info">{settings.trial.trialDays}d trial</SxChip>
+          <SxChip tone="info">{settings.trial.graceDays}d grace</SxChip>
+          <SxChip
+            tone={settings.trial.trialAddOnSlugs === null ? 'ready' : 'info'}
+          >
+            Add-ons:{' '}
+            {settings.trial.trialAddOnSlugs === null
+              ? 'all active'
+              : `${settings.trial.trialAddOnSlugs.length} picked`}
           </SxChip>
+          {trialDays !== String(settings.trial.trialDays) ||
+          graceDays !== String(settings.trial.graceDays) ||
+          (addOnMode === 'default') !==
+            (settings.trial.trialAddOnSlugs === null) ||
+          trialEndPolicy !==
+            (settings.trial.trialEndPolicy ?? 'grace_then_suspend') ? (
+            <SxChip tone="incomplete">Unsaved</SxChip>
+          ) : null}
         </span>
       </div>
 
@@ -167,7 +188,7 @@ export function TrialSection({
         title="Trial and grace defaults"
         subtitle="New plans and tenants"
         tone="info"
-        statusLabel={`${trialDays || '0'} + ${graceDays || '0'} days`}
+        statusLabel={`${settings.trial.trialDays} + ${settings.trial.graceDays} days`}
       >
         <div className="domain-config-grid">
           <label className="inline-field">
@@ -217,8 +238,10 @@ export function TrialSection({
         glyph="A"
         title="Trial add-ons"
         subtitle="Free in trial, new signups only"
-        tone={addOnMode === 'default' ? 'ready' : 'info'}
-        statusLabel={addOnMode === 'default' ? 'Default' : 'Custom'}
+        tone={settings.trial.trialAddOnSlugs === null ? 'ready' : 'info'}
+        statusLabel={
+          settings.trial.trialAddOnSlugs === null ? 'Default' : 'Custom'
+        }
         segments={
           addOnMode === 'custom' && trialEligible.length > 0
             ? { done: checkedSlugs.size, total: trialEligible.length }
@@ -251,6 +274,21 @@ export function TrialSection({
             ) : trialEligible.length === 0 ? (
               <SxNote tone="incomplete">No active add-ons to choose from.</SxNote>
             ) : (
+              <>
+              {trialEligible.length > 8 ? (
+                <label className="inline-field">
+                  <span>Filter add-ons</span>
+                  <input
+                    value={addOnFilter}
+                    onChange={(event) => setAddOnFilter(event.target.value)}
+                    placeholder="Search add-ons…"
+                    aria-label="Filter trial add-ons"
+                  />
+                </label>
+              ) : null}
+              {visibleAddOns.length === 0 ? (
+                <SxNote tone="off">No add-ons match that filter.</SxNote>
+              ) : (
               <div className="table-wrap">
                 <table>
                   <thead>
@@ -281,7 +319,7 @@ export function TrialSection({
                     </tr>
                   </thead>
                   <tbody>
-                    {trialEligible.map((addOn) => (
+                    {visibleAddOns.map((addOn) => (
                       <tr key={addOn.id}>
                         <td>
                           <input
@@ -291,16 +329,15 @@ export function TrialSection({
                             aria-label={`Include ${addOn.name} in the trial`}
                           />
                         </td>
-                        <td>
-                          {addOn.name}
-                          <span className="mono sub">{addOn.slug}</span>
-                        </td>
+                        <td>{addOn.name}</td>
                         <td>{formatMoney(addOn.price, addOn.currency)}</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
+              )}
+              </>
             )}
             <span className="sx-chips">
               <SxChip tone={checkedSlugs.size > 0 ? 'ready' : 'off'}>
@@ -340,9 +377,15 @@ export function TrialSection({
         glyph="E"
         title="When a trial ends"
         subtitle="Workspace access while tenant chooses"
-        tone={trialEndPolicy === 'grace_then_suspend' ? 'info' : 'incomplete'}
+        tone={
+          (settings.trial.trialEndPolicy ?? 'grace_then_suspend') ===
+          'grace_then_suspend'
+            ? 'info'
+            : 'incomplete'
+        }
         statusLabel={
-          trialEndPolicy === 'grace_then_suspend'
+          (settings.trial.trialEndPolicy ?? 'grace_then_suspend') ===
+          'grace_then_suspend'
             ? 'Grace, then suspend'
             : 'Suspend immediately'
         }

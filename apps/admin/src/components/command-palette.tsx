@@ -89,22 +89,51 @@ export function CommandPalette() {
   // commands only existed with an empty query in command mode, so a
   // typed query searched the API alone and often returned one result
   // in a huge blank dialog (audit 2026-12-26).
-  const navEntries = React.useMemo(
-    () =>
-      filteredNavGroups.flatMap((group) =>
-        group.items.flatMap((navItem) =>
-          navItem.url
-            ? [{ group: group.title || 'Go to', title: navItem.title, url: navItem.url, keywords: `${navItem.title} ${navItem.url.replace(/[/-]/g, ' ')}${navItem.url === '/inbox' ? ' unified messenger instagram whatsapp tiktok chat messages conversations' : ''}` }]
-            : (navItem.items ?? []).filter((sub) => sub.url).map((sub) => ({
-                group: group.title || 'Go to',
-                title: `${navItem.title} › ${sub.title}`,
-                url: sub.url,
-                keywords: `${navItem.title} ${sub.title} ${(sub.url ?? '').replace(/[/-]/g, ' ')}`,
-              })),
-        ),
+  // Cross-workspace: every panel's pages are in the palette from any
+  // workspace (sidebarData carries op/hr/inbox/mon). Same-title pages
+  // in different workspaces (Dashboard ×3, Help Center ×2) get a
+  // workspace suffix so duplicates read as distinct destinations,
+  // never identical rows. Synonyms make "billing"/"plan" find
+  // Billing & Plan even though the URL says subscription.
+  const panelLabel = (url: string) =>
+    url.startsWith('/hr/')
+      ? 'HR'
+      : url.startsWith('/mon/')
+        ? 'Admin'
+        : url.startsWith('/inbox')
+          ? 'Inbox'
+          : 'Operations'
+  const synonyms = (url: string) =>
+    url === '/inbox'
+      ? ' unified messenger instagram whatsapp tiktok chat messages conversations'
+      : url === '/mon/subscription'
+        ? ' billing plan subscription invoice payment plan upgrade'
+        : url.includes('/settings')
+          ? ' settings config setup preferences'
+          : url.startsWith('/hr/')
+            ? ' hr employee staff people'
+            : ''
+  const navEntries = React.useMemo(() => {
+    const raw = filteredNavGroups.flatMap((group) =>
+      group.items.flatMap((navItem) =>
+        navItem.url
+          ? [{ group: group.title || 'Go to', title: navItem.title, url: navItem.url, keywords: `${navItem.title} ${navItem.url.replace(/[/-]/g, ' ')}${synonyms(navItem.url)}` }]
+          : (navItem.items ?? []).filter((sub) => sub.url).map((sub) => ({
+              group: group.title || 'Go to',
+              title: `${navItem.title} › ${sub.title}`,
+              url: sub.url as string,
+              keywords: `${navItem.title} ${sub.title} ${(sub.url ?? '').replace(/[/-]/g, ' ')}${synonyms(sub.url ?? '')}`,
+            })),
       ),
-    [filteredNavGroups],
-  )
+    )
+    const titleCounts = new Map<string, number>()
+    for (const e of raw) titleCounts.set(e.title, (titleCounts.get(e.title) ?? 0) + 1)
+    return raw.map((e) =>
+      (titleCounts.get(e.title) ?? 0) > 1
+        ? { ...e, title: `${e.title} · ${panelLabel(e.url)}` }
+        : e,
+    )
+  }, [filteredNavGroups])
   const dedupedNavEntries = React.useMemo(() => {
     const seen = new Set<string>()
     return navEntries.filter((e) => {
@@ -183,7 +212,11 @@ export function CommandPalette() {
   return (
     <CommandDialog modal shouldFilter={false} open={open} onOpenChange={setOpen} className='max-w-xl'>
       <CommandInput
-        placeholder={mode === 'search' ? 'Search orders, products, customers...' : 'Type a command or search...'}
+        placeholder={
+          mode === 'search' && canGlobalSearch
+            ? 'Search orders, products, customers…'
+            : 'Type a command or search...'
+        }
         value={query}
         onValueChange={search}
       />

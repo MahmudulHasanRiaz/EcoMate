@@ -118,20 +118,44 @@ export function normalizeAuditPage(payload: unknown): Page<AuditLogEntry> {
   ]);
 }
 
-/** Client filter so search actually filters even if API ignores `search`. */
-export function filterAuditEntries<T extends { action?: string; entity?: string; actorId?: string | null; tenantId?: string | null; actor?: { name?: string; email?: string } | null; tenant?: { name?: string; slug?: string } | null }>(
-  entries: T[],
-  f: { action?: string; entity?: string; actorId?: string; tenantId?: string; search?: string },
-): T[] {
-  const q = (f.search ?? '').trim().toLowerCase();
-  return entries.filter((e) => {
-    if (f.action && !(e.action ?? '').toLowerCase().includes(f.action.trim().toLowerCase())) return false;
-    if (f.entity && !(e.entity ?? '').toLowerCase().includes(f.entity.trim().toLowerCase())) return false;
-    if (f.actorId && e.actorId !== f.actorId.trim()) return false;
-    if (f.tenantId && e.tenantId !== f.tenantId.trim()) return false;
-    if (!q) return true;
-    const hay = [e.action, e.entity, e.actor?.name, e.actor?.email, e.tenant?.name, e.tenant?.slug]
-      .filter(Boolean).join(' ').toLowerCase();
-    return q.split(/\s+/).every((w) => hay.includes(w));
-  });
+/**
+ * Collapse exact duplicate rows (same action/entity/actor/tenant in
+ * the same minute — legacy tls.renewed wrote ×4 in one minute; no
+ * writer for it exists in the Rust tree, so this is display honesty,
+ * not source dedupe). Returns first row + duplicate count.
+ */
+export function dedupeAuditEntries(
+  entries: AuditLogEntry[],
+): { entry: AuditLogEntry; count: number }[] {
+  const out: { entry: AuditLogEntry; count: number }[] = [];
+  const seen = new Map<string, number>();
+  for (const entry of entries) {
+    const minute = entry.createdAt.slice(0, 16);
+    const key = [
+      entry.action,
+      entry.entity,
+      entry.entityId ?? '',
+      entry.actorId ?? '',
+      entry.tenantId ?? entry.tenant?.id ?? '',
+      minute,
+    ].join('|');
+    const index = seen.get(key);
+    if (index === undefined) {
+      seen.set(key, out.length);
+      out.push({ entry, count: 1 });
+    } else {
+      out[index]!.count += 1;
+    }
+  }
+  return out;
+}
+
+/** Tenant column: joined tenant, else a Tenant-entity row's own id
+ *  (legacy tenant.* rows carry entityId but a null tenantId). */
+export function auditTenantLabel(entry: AuditLogEntry): string {
+  if (entry.tenant?.name) return entry.tenant.name;
+  if (entry.entity === 'Tenant' && entry.entityId) {
+    return `Tenant ${shortId(entry.entityId)}`;
+  }
+  return '—';
 }

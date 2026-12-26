@@ -22,7 +22,6 @@ import {
   Modal,
   Pager,
   PageHeader,
-  showListChrome,
   Skeleton,
   useToast,
 } from '../components/ui';
@@ -46,8 +45,6 @@ import {
   moveTenantMediaAsset,
   renameTenantMediaAsset,
   resolveMediaUrl,
-  sortMedia,
-  type MediaSort,
   TENANT_MEDIA_CATEGORIES,
   TENANT_MEDIA_CATEGORY_LABELS,
   tenantScopeLabel,
@@ -106,7 +103,6 @@ export function MediaPage() {
   const [notice, setNotice] = useState<string | null>(null);
 
   const [searchInput, setSearchInput] = useState('');
-  const [sort, setSort] = useState<MediaSort>('newest');
   const [search, setSearch] = useState('');
   const [kind, setKind] = useState<MediaKind | ''>('');
   const [folder, setFolder] = useState('');
@@ -518,7 +514,7 @@ export function MediaPage() {
   }
 
   // ── Shared display rows (grid/list render both scopes) ────────────
-  const rawDisplayItems: DisplayAsset[] =
+  const displayItems: DisplayAsset[] =
     scope === 'tenant'
       ? tenantItems.map((asset) => ({
           id: asset.id,
@@ -547,7 +543,6 @@ export function MediaPage() {
           createdAt: asset.createdAt,
           contentUrl: resolveMediaUrl(asset.contentUrl),
         }));
-  const displayItems = sortMedia(rawDisplayItems, sort);
   const displayTotal = scope === 'tenant' ? tenantTotal : total;
   const totalPages = Math.max(1, Math.ceil(displayTotal / limit));
   const selectedAssets = items.filter((item) => selectedIds.has(item.id));
@@ -593,6 +588,7 @@ export function MediaPage() {
   return (
     <>
       <PageHeader
+        eyebrow={scope === 'tenant' ? 'Tenants' : 'Website'}
         title="Media library"
         description={
           scope === 'tenant'
@@ -674,7 +670,7 @@ export function MediaPage() {
             </span>
             <span>Total files</span>
             <strong>{stats.totalFiles}</strong>
-            
+            <small>Across all folders</small>
           </article>
           <article className="metric metric--tint-2">
             <span className="metric-icon" aria-hidden="true">
@@ -682,7 +678,7 @@ export function MediaPage() {
             </span>
             <span>Storage used</span>
             <strong>{formatBytes(stats.totalBytes)}</strong>
-            
+            <small>All folders</small>
           </article>
           <article className="metric metric--tint-3">
             <span className="metric-icon" aria-hidden="true">
@@ -697,8 +693,8 @@ export function MediaPage() {
               <FolderOpen size={16} strokeWidth={2} />
             </span>
             <span>Folders</span>
-            <strong>{Math.max(stats.folderCount, folders.filter(Boolean).length)}</strong>
-            
+            <strong>{stats.folderCount}</strong>
+            <small>Including the root</small>
           </article>
         </section>
       ) : null}
@@ -719,7 +715,7 @@ export function MediaPage() {
             </span>
             <span>Storage used</span>
             <strong>{formatBytes(tenantFolders.totalBytes)}</strong>
-            
+            <small>Across all categories</small>
           </article>
           <article className="metric metric--tint-3">
             <span className="metric-icon" aria-hidden="true">
@@ -735,16 +731,18 @@ export function MediaPage() {
             </span>
             <span>Folders</span>
             <strong>{tenantFolders.folders.length}</strong>
-            
+            <small>Derived from file paths</small>
           </article>
         </section>
       ) : null}
 
       <div className="toolbar">
-        {showListChrome(
-          scope === 'platform' ? (stats?.totalFiles ?? total) : (tenantFolders?.totalFiles ?? total),
-          Boolean(search || folder || kind),
-        ) ? (
+        {(scope === 'platform'
+          ? (stats?.totalFiles ?? total)
+          : (tenantFolders?.totalFiles ?? tenantTotal)) > 0 ||
+        search ||
+        folder ||
+        kind ? (
         <div className="toolbar-search">
           <input
             value={searchInput}
@@ -755,12 +753,6 @@ export function MediaPage() {
           />
         </div>
         ) : null}
-        <label className="toolbar-filter"><span>Sort</span>
-          <select value={sort} onChange={(e) => setSort(e.target.value as MediaSort)} aria-label="Sort media">
-            <option value="newest">Newest</option><option value="oldest">Oldest</option>
-            <option value="name">Name</option><option value="size">Size</option>
-          </select>
-        </label>
         {scope === 'platform' && folders.length > 1 ? (
           <select
             value={folder}
@@ -1003,7 +995,10 @@ export function MediaPage() {
             {loading ? (
               <Skeleton rows={4} />
             ) : scope === 'tenant' && !tenantId ? (
-              <EmptyState icon={Building2} title="Choose a tenant"></EmptyState>
+              <EmptyState icon={Building2} title="Choose a tenant">
+                Search and pick a tenant above to browse their media
+                library.
+              </EmptyState>
             ) : displayItems.length === 0 ? (
               <EmptyState
                 icon={Images}
@@ -1203,9 +1198,7 @@ export function MediaPage() {
             <dl className="media-detail-meta">
               <div>
                 <dt>Type</dt>
-                <dd>
-                  {MEDIA_KIND_LABELS[detail.kind]} · {detail.mimeType}
-                </dd>
+                <dd>{MEDIA_KIND_LABELS[detail.kind]}</dd>
               </div>
               <div>
                 <dt>Size</dt>
@@ -1225,27 +1218,18 @@ export function MediaPage() {
                 <dd>{detail.tags.length > 0 ? detail.tags.join(', ') : '—'}</dd>
               </div>
               <div>
-                <dt>Storage</dt>
-                <dd>{detail.driver === 'local' ? 'Local volume' : 'R2'}</dd>
-              </div>
-              <div>
                 <dt>Uploaded</dt>
                 <dd>{formatDateTime(detail.createdAt)}</dd>
               </div>
               <div>
-                <dt>Checksum</dt>
-                <dd className="media-mono">{detail.checksumSha256.slice(0, 16)}…</dd>
-              </div>
-              <div>
-                <dt>URL</dt>
+                <dt>Link</dt>
                 <dd className="media-detail-url">
-                  <span className="media-mono">{detailUrl}</span>
                   <button
                     type="button"
                     className="button button--sm"
                     onClick={() => void copyUrl(detail)}
                   >
-                    <Copy size={14} /> Copy
+                    <Copy size={14} /> Copy link
                   </button>
                 </dd>
               </div>
@@ -1313,7 +1297,12 @@ export function MediaPage() {
                   <button
                     type="button"
                     className="button button--accent button--sm"
-                    disabled={busy}
+                    disabled={
+                      busy ||
+                      (newFolder.trim()
+                        ? newFolder.trim() === detail.folder
+                        : editFolder === detail.folder)
+                    }
                     onClick={() =>
                       void saveDetail({
                         move: newFolder.trim() ? newFolder.trim() : editFolder,
@@ -1336,7 +1325,10 @@ export function MediaPage() {
                   <button
                     type="button"
                     className="button button--accent button--sm"
-                    disabled={busy}
+                    disabled={
+                      busy ||
+                      editTags.trim() === detail.tags.join(', ')
+                    }
                     onClick={() =>
                       void saveDetail({
                         tags: editTags
@@ -1391,10 +1383,12 @@ export function MediaPage() {
               )}
             </div>
             <dl className="media-detail-meta">
-              <div>
-                <dt>Tenant</dt>
-                <dd>{tenantChoice?.name ?? tenantId}</dd>
-              </div>
+              {tenantChoice ? (
+                <div>
+                  <dt>Tenant</dt>
+                  <dd>{tenantChoice.name}</dd>
+                </div>
+              ) : null}
               <div>
                 <dt>Category</dt>
                 <dd>{TENANT_MEDIA_CATEGORY_LABELS[tenantDetail.category]}</dd>
@@ -1405,9 +1399,7 @@ export function MediaPage() {
               </div>
               <div>
                 <dt>Type</dt>
-                <dd>
-                  {MEDIA_KIND_LABELS[tenantDetail.kind]} · {tenantDetail.mimeType}
-                </dd>
+                <dd>{MEDIA_KIND_LABELS[tenantDetail.kind]}</dd>
               </div>
               <div>
                 <dt>Size</dt>
@@ -1424,7 +1416,11 @@ export function MediaPage() {
                   {tenantDetail.attachments.length === 0
                     ? 'Not attached anywhere.'
                     : tenantDetail.attachments
-                        .map((a) => `${a.entityType} ${a.entityId.slice(0, 8)}…`)
+                        .map((a) =>
+                          a.entityType
+                            .replace(/[_-]+/g, ' ')
+                            .replace(/\b\w/g, (c) => c.toUpperCase()),
+                        )
                         .join(' · ')}
                 </dd>
               </div>
@@ -1433,9 +1429,8 @@ export function MediaPage() {
                 <dd>{formatDateTime(tenantDetail.createdAt)}</dd>
               </div>
               <div>
-                <dt>URL</dt>
+                <dt>Link</dt>
                 <dd className="media-detail-url">
-                  <span className="media-mono">{tenantDetail.url}</span>
                   <button
                     type="button"
                     className="button button--sm"
@@ -1503,19 +1498,18 @@ export function MediaPage() {
                   <button
                     type="button"
                     className="button button--accent button--sm"
-                    disabled={busy}
+                    disabled={
+                      busy ||
+                      (newTenantFolder.trim()
+                        ? newTenantFolder.trim() === editTenantFolder
+                        : editTenantFolder ===
+                          (tenantDetail.folder ?? ''))
+                    }
                     onClick={() => void saveTenantMove()}
                   >
                     Move
                   </button>
                 </div>
-                <p className="media-detail-note">
-                  Rename changes the file name and its URL (the extension
-                  stays the same) and is refused while the file is
-                  attached — detach it in the tenant’s admin first. Move
-                  only changes the folder; the URL stays the same.
-                  Upload lives in the tenant’s own admin.
-                </p>
                 <div className="dialog-actions">
                   <button
                     type="button"

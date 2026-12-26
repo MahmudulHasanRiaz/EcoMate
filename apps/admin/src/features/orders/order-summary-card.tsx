@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { Pencil, Check, X, DollarSign, Percent, Truck, Tag, Receipt } from 'lucide-react'
+import { Pencil, Check, X, Percent, Truck, Tag, Receipt } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -310,7 +310,7 @@ export function OrderSummaryCard({
               <div className='space-y-2 rounded-[4px] bg-muted/40 p-2.5 border'>
                 <div className='flex gap-1 border rounded-[4px] p-0.5 w-full sm:w-fit bg-background'>
                   <Button variant={draftDiscountType === 'flat' ? 'default' : 'ghost'} size='sm' className='h-6 text-xs px-3 flex-1 sm:flex-none' onClick={() => setDraftDiscountType('flat')}>
-                    <DollarSign className='h-3 w-3 mr-0.5' />Flat
+                    <span className='mr-0.5 font-semibold' aria-hidden>৳</span>Flat
                   </Button>
                   <Button variant={draftDiscountType === 'percentage' ? 'default' : 'ghost'} size='sm' className='h-6 text-xs px-3 flex-1 sm:flex-none' onClick={() => setDraftDiscountType('percentage')}>
                     <Percent className='h-3 w-3 mr-0.5' />%

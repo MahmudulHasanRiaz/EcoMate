@@ -9,18 +9,7 @@ import {
   useState,
 } from 'react';
 import { ChevronDown, Info, X, type LucideIcon } from 'lucide-react';
-import { formatCount, formatStatus, statusTone } from '../lib/format';
-
-/**
- * Sidebar active matching (audit: Users highlighted Case studies):
- * segment-boundary prefix match computed from the pathname itself —
- * '/users' matches only /users…, '/tenants' also matches
- * /tenants/$id, '/' matches only the root. Never substring/fuzzy.
- */
-export function isNavActive(pathname: string, to: string): boolean {
-  if (to === '/') return pathname === '/';
-  return pathname === to || pathname.startsWith(`${to}/`);
-}
+import { formatStatus, statusTone } from '../lib/format';
 
 export function StatusBadge({ status }: { status: string }) {
   return (
@@ -31,31 +20,22 @@ export function StatusBadge({ status }: { status: string }) {
 }
 
 /**
- * Explanatory text lives behind an info button (Boss rule: text-less,
- * expert-first — no subtitle/description garbage under headings).
- * Hover or keyboard focus previews it; click pins it; Escape, outside
- * pointer, or focus leaving closes it. Near the right edge the
- * popover flips to right-aligned so it never overlaps off-screen.
+ * Explanatory text lives behind an info button (Boss rule: no
+ * subtitle/description garbage under headings). Click toggles a
+ * small popover; the text is still reachable, never a wall.
  */
-export function InfoTooltip({ text, label = 'More information' }: { text: string; label?: string }) {
+export function InfoTip({ text, label = 'More information' }: { text: string; label?: string }) {
   const [open, setOpen] = useState(false);
-  const [pinned, setPinned] = useState(false);
-  const [alignRight, setAlignRight] = useState(false);
   const wrapRef = useRef<HTMLSpanElement>(null);
-  const show = useCallback(() => {
-    const rect = wrapRef.current?.getBoundingClientRect();
-    if (rect) setAlignRight(rect.left + 320 > window.innerWidth - 8);
-    setOpen(true);
-  }, []);
+  // ⓘ popovers close like menus: Escape, outside pointer, or focus
+  // leaving. (Route change unmounts the page, which closes it too.)
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (e: PointerEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
-        setOpen(false); setPinned(false);
-      }
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { e.stopPropagation(); setOpen(false); setPinned(false); }
+      if (e.key === 'Escape') { e.stopPropagation(); setOpen(false); }
     };
     document.addEventListener('pointerdown', onPointerDown, true);
     document.addEventListener('keydown', onKeyDown, true);
@@ -65,40 +45,20 @@ export function InfoTooltip({ text, label = 'More information' }: { text: string
     };
   }, [open ]);
   return (
-    <span
-      className="info-tip"
-      ref={wrapRef}
-      onMouseEnter={show}
-      onMouseLeave={() => { if (!pinned) setOpen(false); }}
-      onBlur={(e) => {
-        if (!wrapRef.current?.contains(e.relatedTarget as Node)) { setOpen(false); setPinned(false); }
-      }}
-    >
+    <span className="info-tip" ref={wrapRef}>
       <button
         type="button"
         className="info-tip-btn"
         aria-label={label}
         aria-expanded={open}
-        onFocus={show}
-        onClick={(event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          if (pinned) { setPinned(false); setOpen(false); }
-          else { setPinned(true); show(); }
-        }}
+        onClick={(event) => { event.stopPropagation(); setOpen(!open); }}
       >
         <Info size={14} aria-hidden="true" />
       </button>
-      {open ? (
-        <span className={`info-tip-pop${alignRight ? ' info-tip-pop--right' : ''}`} role="note">
-          {text}
-        </span>
-      ) : null}
+      {open ? <span className="info-tip-pop" role="note">{text}</span> : null}
     </span>
   );
 }
-/** Back-compat alias (existing imports). */
-export const InfoTip = InfoTooltip;
 
 /** Search/filter chrome only earns its space once a list is long
  *  enough to need it (audit: chrome for 0–1 website items). An active
@@ -109,14 +69,8 @@ export function showListChrome(count: number, active = false): boolean {
   return active || count > LIST_CHROME_THRESHOLD;
 }
 
-/**
- * Title only (Boss text-less rule, audit 2026-12-27): the eyebrow
- * triad is gone — nav already says the section — and any description
- * lives behind the ⓘ beside the title, never as a subtitle wall.
- * `eyebrow` stays in the props type so pages compile unchanged; it
- * is deliberately not rendered.
- */
 export function PageHeader({
+  eyebrow,
   title,
   description,
   actions,
@@ -128,22 +82,17 @@ export function PageHeader({
 }) {
   return (
     <header className="page-head">
-      <h1>
-        {title}
-        {description ? <InfoTooltip text={description} /> : null}
-      </h1>
+      <div>
+        {eyebrow ? <p className="eyebrow">{eyebrow}</p> : null}
+        <h1>{title}{description ? <InfoTip text={description} /> : null}</h1>
+      </div>
       {actions ? <div className="page-actions">{actions}</div> : null}
     </header>
   );
 }
 
-/**
- * ONE loading pattern console-wide (audit: three patterns + flicker):
- * skeleton bars in the content footprint, label for screen readers
- * only. Page/KPI/table variants below share the same bars.
- */
 export function Loading({ label = 'Loading…' }: { label?: string }) {
-  return <Skeleton rows={3} label={label} />;
+  return <p className="muted-note">{label}</p>;
 }
 
 /**
@@ -151,9 +100,9 @@ export function Loading({ label = 'Loading…' }: { label?: string }) {
  * bars (~24px high, gap ~16) shown while a page loads, instead of a
  * bare "Loading…" line. `rows` defaults to 5; the last bar is short.
  */
-export function Skeleton({ rows = 5, label = 'Loading' }: { rows?: number; label?: string }) {
+export function Skeleton({ rows = 5 }: { rows?: number }) {
   return (
-    <div className="skeleton" aria-label={label} aria-busy="true" role="status">
+    <div className="skeleton" aria-label="Loading" role="status">
       {Array.from({ length: rows }, (_, index) => (
         <div
           key={index}
@@ -168,7 +117,7 @@ export function Skeleton({ rows = 5, label = 'Loading' }: { rows?: number; label
  *  does not jump when numbers land. */
 export function KpiSkeleton({ tiles = 4 }: { tiles?: number }) {
   return (
-    <div className="metric-grid" aria-label="Loading" aria-busy="true" role="status">
+    <div className="metric-grid" aria-label="Loading" role="status">
       {Array.from({ length: tiles }, (_, index) => (
         <div key={index} className="metric skeleton-tile">
           <div className="skeleton-bar skeleton-bar--short" />
@@ -183,175 +132,24 @@ export function KpiSkeleton({ tiles = 4 }: { tiles?: number }) {
 /** Table skeleton inside a card footprint (billing/plans lists). */
 export function TableSkeleton({ rows = 6 }: { rows?: number }) {
   return (
-    <section className="card" aria-label="Loading" aria-busy="true" role="status">
+    <section className="card" aria-label="Loading" role="status">
       <Skeleton rows={rows} />
     </section>
   );
 }
 
 /**
- * Full-page skeleton matching the standard page footprint (title row
- * + KPI grid + table card) so first paint and loaded paint occupy the
- * same geometry — no void, no jump (chunk D: plans skeleton mismatch).
- */
-export function PageSkeleton({ kpis = 4 }: { kpis?: number }) {
-  return (
-    <div aria-label="Loading" aria-busy="true" role="status">
-      <div className="page-head" aria-hidden="true">
-        <div className="skeleton-bar skeleton-title-bar" />
-      </div>
-      {kpis > 0 ? <KpiSkeleton tiles={kpis} /> : null}
-      <TableSkeleton />
-    </div>
-  );
-}
-
-/* ------------------------------------------------------------------ */
-/* Cached paint (chunk D: bare Loading flash on every nav, incl.      */
-/* repeat visits). Module-level stale-while-revalidate cache: a page   */
-/* that adopts useCachedData paints its last data instantly on         */
-/* revisit and refetches in the background; first visit gets the      */
-/* skeleton. Cache is per-session, keyed by the caller.                */
-/* ------------------------------------------------------------------ */
-const resourceCache = new Map<string, unknown>();
-export function getCached<T>(key: string): T | undefined {
-  return resourceCache.get(key) as T | undefined;
-}
-export function setCached<T>(key: string, value: T): void {
-  resourceCache.set(key, value);
-}
-export function clearCached(key?: string): void {
-  if (key === undefined) resourceCache.clear();
-  else resourceCache.delete(key);
-}
-
-export function useCachedData<T>(
-  key: string,
-  loader: () => Promise<T>,
-): { data: T | undefined; loading: boolean; error: string; reload: () => void } {
-  const [data, setData] = useState<T | undefined>(() => getCached<T>(key));
-  const [loading, setLoading] = useState<boolean>(() => getCached<T>(key) === undefined);
-  const [error, setError] = useState('');
-  const [nonce, setNonce] = useState(0);
-  const loaderRef = useRef(loader);
-  loaderRef.current = loader;
-  useEffect(() => {
-    let alive = true;
-    const cached = getCached<T>(key);
-    if (cached !== undefined) {
-      setData(cached);
-      setLoading(false);
-    } else {
-      setLoading(true);
-    }
-    loaderRef
-      .current()
-      .then((fresh) => {
-        setCached(key, fresh);
-        if (alive) { setData(fresh); setError(''); setLoading(false); }
-      })
-      .catch((err: unknown) => {
-        // Stale paint beats an error void: only surface the error
-        // when there is nothing cached to show.
-        if (alive && getCached<T>(key) === undefined) {
-          setError(err instanceof Error ? err.message : 'Could not be loaded');
-          setLoading(false);
-        }
-      });
-    return () => { alive = false; };
-  }, [key, nonce]);
-  const reload = useCallback(() => setNonce((n) => n + 1), []);
-  return { data, loading, error, reload };
-}
-
-/**
- * Form field primitive (chunk D: required marks absent, helpers as
- * paragraphs): label + required asterisk + ⓘ for explanation +
- * inline error at the field. No helper-text slot by design.
- */
-export function Field({
-  label,
-  required = false,
-  info,
-  error,
-  children,
-}: {
-  label: string;
-  required?: boolean;
-  info?: string;
-  error?: string;
-  children: ReactNode;
-}) {
-  return (
-    <label className="field">
-      <span className="field-label">
-        {label}
-        {required ? (
-          <span className="field-required" aria-hidden="true"> *</span>
-        ) : null}
-        {info ? <InfoTooltip text={info} /> : null}
-      </span>
-      {children}
-      {error ? (
-        <span className="field-error" role="alert">{error}</span>
-      ) : null}
-    </label>
-  );
-}
-
-/**
- * Money input with the ৳ prefix inside the control (chunk D:
- * currency prefix missing — amounts read as bare numbers).
- */
-export function CurrencyInput({
-  value,
-  onChange,
-  ariaLabel,
-  placeholder = '0',
-  disabled = false,
-  required = false,
-}: {
-  value: string;
-  onChange: (value: string) => void;
-  ariaLabel: string;
-  placeholder?: string;
-  disabled?: boolean;
-  required?: boolean;
-}) {
-  return (
-    <span className="input-group">
-      <span className="input-group-prefix" aria-hidden="true">৳</span>
-      <input
-        type="number"
-        inputMode="decimal"
-        min="0"
-        step="any"
-        value={value}
-        placeholder={placeholder}
-        aria-label={ariaLabel}
-        aria-required={required || undefined}
-        disabled={disabled}
-        onChange={(e) => onChange(e.target.value)}
-      />
-    </span>
-  );
-}
-
-/**
- * Shared empty state, text-less (audit: void empties, no reset CTA):
- * icon + one-line label + optional CTA (`action`, e.g. "Clear
- * filters" / "New tenant"). Explanatory paragraphs do not belong
- * here; `children` remains for the rare inline link.
+ * Shared empty state (live StackMate pattern): centred icon + 14px
+ * semibold title + 13px muted body, ~48px top padding. The body
+ * (children) carries the explanation and any action link.
  */
 export function EmptyState({
   icon: Icon,
   title,
-  action,
   children,
 }: {
   icon: LucideIcon;
   title: string;
-  action?: ReactNode;
   children?: ReactNode;
 }) {
   return (
@@ -361,7 +159,6 @@ export function EmptyState({
       </span>
       <p className="empty-state-title">{title}</p>
       {children ? <div className="empty-state-body">{children}</div> : null}
-      {action ? <div className="empty-state-action">{action}</div> : null}
     </div>
   );
 }
@@ -386,25 +183,26 @@ export function Pager({
   onPage: (page: number) => void;
   onLimit: (limit: number) => void;
 }) {
-  const from = total === 0 ? 0 : (page - 1) * limit + 1;
+  // Absent = hidden: no pagination chrome for an empty list.
+  if (total === 0) return null;
+  const from = (page - 1) * limit + 1;
   const to = Math.min(page * limit, total);
   const last = Math.max(1, totalPages);
   return (
     <div className="pager">
       <span className="pager-count">
-        Showing {formatCount(from)}–{formatCount(to)} of {formatCount(total)}
+        Showing {from}–{to} of {total}
       </span>
       <label className="pager-size">
         <span>Rows per page</span>
         <select
-          className="em-select"
           value={limit}
           onChange={(event) => onLimit(Number(event.target.value))}
           aria-label="Rows per page"
         >
           {[10, 20, 50].map((size) => (
             <option key={size} value={size}>
-              {formatCount(size)}
+              {size}
             </option>
           ))}
         </select>
@@ -480,15 +278,7 @@ export function useDialogFocus(open: boolean) {
     return () => {
       document.removeEventListener('keydown', onKeyDown, true);
       document.body.style.overflow = prevOverflow;
-      // Restore only to a real opener: focusing <body> (⌘K from
-      // nowhere) strands keyboard users at the top of the tab order.
-      if (
-        previouslyFocused &&
-        previouslyFocused !== document.body &&
-        previouslyFocused.isConnected
-      ) {
-        previouslyFocused.focus?.();
-      }
+      previouslyFocused?.focus?.();
     };
   }, [open]);
   return ref;
@@ -573,7 +363,7 @@ export function SearchableSelect({ value, onChange, options, placeholder = 'Sele
   }, [open ]);
   if (options.length <= 5 && !onSearch) {
     return (
-      <select className="em-select" value={value} disabled={disabled} aria-label={ariaLabel}
+      <select value={value} disabled={disabled} aria-label={ariaLabel}
         onChange={(e) => onChange(e.target.value)}>
         <option value="">{placeholder}</option>
         {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
@@ -584,7 +374,6 @@ export function SearchableSelect({ value, onChange, options, placeholder = 'Sele
   return (
     <div className="searchable-select" ref={wrapRef}>
       <input role="combobox" aria-expanded={open} aria-label={ariaLabel} disabled={disabled}
-        className="searchable-select-input" autoComplete="off" spellCheck={false}
         placeholder={selected ? selected.label : placeholder}
         value={open ? query : (selected?.label ?? '')}
         onFocus={() => { setOpen(true); setQuery(''); setHighlight(0); }}
@@ -603,18 +392,6 @@ export function SearchableSelect({ value, onChange, options, placeholder = 'Sele
           else if (e.key === 'Enter' && open && filtered[highlight]) { e.preventDefault(); pick(filtered[highlight]); }
           else if (e.key === 'Escape') setOpen(false);
         }} />
-      {value && !disabled ? (
-        <button
-          type="button"
-          className="searchable-clear"
-          aria-label="Clear selection"
-          data-tooltip="Clear selection"
-          onClick={() => { onChange(''); setQuery(''); }}
-        >
-          <X size={13} aria-hidden="true" />
-        </button>
-      ) : null}
-      <ChevronDown size={14} aria-hidden="true" className="searchable-chevron" />
       {open ? (
         <ul className="searchable-options" role="listbox" aria-label={ariaLabel}>
           {filtered.length === 0 ? <li className="searchable-empty">No matches</li> : filtered.map((o, i) => (
@@ -641,7 +418,7 @@ export function SearchableSelect({ value, onChange, options, placeholder = 'Sele
 
 export type ToastTone = 'info' | 'success' | 'error';
 
-export type ToastItem = { id: number; tone: ToastTone; message: string; count: number };
+type ToastItem = { id: number; tone: ToastTone; message: string };
 
 const ToastContext = createContext<{
   pushToast: (message: string, tone?: ToastTone) => void;
@@ -651,76 +428,22 @@ export function useToast() {
   return useContext(ToastContext);
 }
 
-/** Errors linger (operator must read them); success/info clear fast.
- *  Audit: toasts persisted across tabs and stacked duplicates. */
-export const TOAST_TTL_MS: Record<ToastTone, number> = {
-  info: 4000,
-  success: 4000,
-  error: 8000,
-};
-export const TOAST_MAX = 3;
-
-/** Pure upsert: same message+tone bumps a ×n counter instead of
- *  stacking a duplicate; stack capped, oldest dropped first. */
-export function upsertToast(
-  current: ToastItem[],
-  message: string,
-  tone: ToastTone,
-  id: number,
-): ToastItem[] {
-  const existing = current.find((t) => t.message === message && t.tone === tone);
-  if (existing) {
-    return current.map((t) => (t.id === existing.id ? { ...t, count: t.count + 1 } : t));
-  }
-  return [...current, { id, tone, message, count: 1 }].slice(-TOAST_MAX);
-}
+const TOAST_TTL_MS = 5000;
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const nextId = useRef(1);
-  const timers = useRef(new Map<number, number>());
 
-  const dismiss = useCallback((id: number) => {
-    const timer = timers.current.get(id);
-    if (timer !== undefined) window.clearTimeout(timer);
-    timers.current.delete(id);
-    setToasts((current) => current.filter((toast) => toast.id !== id));
+  const pushToast = useCallback((message: string, tone: ToastTone = 'info') => {
+    const id = nextId.current++;
+    setToasts((current) => [...current, { id, tone, message }]);
+    window.setTimeout(() => {
+      setToasts((current) => current.filter((toast) => toast.id !== id));
+    }, TOAST_TTL_MS);
   }, []);
 
-  const arm = useCallback(
-    (id: number, tone: ToastTone) => {
-      const old = timers.current.get(id);
-      if (old !== undefined) window.clearTimeout(old);
-      timers.current.set(id, window.setTimeout(() => dismiss(id), TOAST_TTL_MS[tone]));
-    },
-    [dismiss],
-  );
-
-  const pushToast = useCallback(
-    (message: string, tone: ToastTone = 'info') => {
-      const id = nextId.current++;
-      setToasts((current) => {
-        const next = upsertToast(current, message, tone, id);
-        // (Re)arm the surviving toast's timer — a deduped repeat
-        // extends its life instead of expiring mid-read.
-        const survivor = next.find((t) => t.message === message && t.tone === tone);
-        if (survivor) arm(survivor.id, tone);
-        for (const dropped of current) {
-          if (!next.some((t) => t.id === dropped.id)) {
-            const timer = timers.current.get(dropped.id);
-            if (timer !== undefined) window.clearTimeout(timer);
-            timers.current.delete(dropped.id);
-          }
-        }
-        return next;
-      });
-    },
-    [arm],
-  );
-
-  useEffect(() => {
-    const map = timers.current;
-    return () => { for (const timer of map.values()) window.clearTimeout(timer); };
+  const dismiss = useCallback((id: number) => {
+    setToasts((current) => current.filter((toast) => toast.id !== id));
   }, []);
 
   const value = useMemo(() => ({ pushToast }), [pushToast]);
@@ -734,66 +457,19 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             key={toast.id}
             className={`toast${toast.tone === 'info' ? '' : ` toast--${toast.tone}`}`}
             role={toast.tone === 'error' ? 'alert' : 'status'}
-            onMouseEnter={() => {
-              const timer = timers.current.get(toast.id);
-              if (timer !== undefined) window.clearTimeout(timer);
-            }}
-            onMouseLeave={() => arm(toast.id, toast.tone)}
-            onFocus={() => {
-              const timer = timers.current.get(toast.id);
-              if (timer !== undefined) window.clearTimeout(timer);
-            }}
-            onBlur={() => arm(toast.id, toast.tone)}
           >
-            <p>
-              {toast.message}
-              {toast.count > 1 ? <span className="toast-count">×{formatCount(toast.count)}</span> : null}
-            </p>
+            <p>{toast.message}</p>
             <button
               type="button"
               onClick={() => dismiss(toast.id)}
               aria-label="Dismiss notification"
-              data-tooltip="Dismiss notification"
             >
-              <X size={14} aria-hidden="true" />
+              ×
             </button>
           </div>
         ))}
       </div>
     </ToastContext.Provider>
-  );
-}
-
-/**
- * THE switch (audit: knob semantics inconsistent — opposite meanings
- * on different surfaces). One meaning everywhere: knob RIGHT + accent
- * track = on, knob LEFT + muted track = off, role="switch" with
- * aria-checked. Pages adopt this instead of hand-rolled toggles.
- */
-export function Switch({
-  checked,
-  onChange,
-  label,
-  disabled = false,
-}: {
-  checked: boolean;
-  onChange: (checked: boolean) => void;
-  label: string;
-  disabled?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      data-on={checked ? 'true' : 'false'}
-      className="em-switch"
-      disabled={disabled}
-      onClick={() => onChange(!checked)}
-    >
-      <span className="em-switch-knob" aria-hidden="true" />
-    </button>
   );
 }
 
@@ -934,7 +610,17 @@ export function Modal({
         aria-label={title}
         onClick={(event) => event.stopPropagation()}
       >
-        <h2>{title}</h2>
+        <div className="dialog-head">
+          <h2>{title}</h2>
+          <button
+            type="button"
+            className="dialog-close"
+            aria-label="Close"
+            onClick={onClose}
+          >
+            <X size={18} strokeWidth={2} aria-hidden="true" />
+          </button>
+        </div>
         {children}
         {footer ? <div className="dialog-footer">{footer}</div> : null}
       </div>
@@ -953,20 +639,6 @@ export function Modal({
  * buttons scroll by ~80% of the visible width; keyboard users can still
  * Tab through the tab buttons (focus scrolls the strip into view).
  */
-/** Roving-tabindex target for a tablist key press (WAI-APG tabs). */
-export function nextTabIndex(
-  key: string,
-  current: number,
-  count: number,
-): number | null {
-  if (count <= 0) return null;
-  if (key === 'ArrowRight') return (current + 1) % count;
-  if (key === 'ArrowLeft') return (current - 1 + count) % count;
-  if (key === 'Home') return 0;
-  if (key === 'End') return count - 1;
-  return null;
-}
-
 export function ScrollableTabs({
   label,
   children,
@@ -977,41 +649,6 @@ export function ScrollableTabs({
   const stripRef = useRef<HTMLDivElement>(null);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
-
-  // Roving tabindex: only the selected tab is in the Tab order;
-  // ArrowLeft/Right/Home/End move between tabs (focus follows,
-  // activation stays on click/Enter/Space per manual-activation APG).
-  useEffect(() => {
-    const el = stripRef.current;
-    if (!el) return;
-    const tabs = Array.from(
-      el.querySelectorAll<HTMLElement>('[role="tab"]'),
-    );
-    const selected = tabs.findIndex(
-      (tab) => tab.getAttribute('aria-selected') === 'true',
-    );
-    tabs.forEach((tab, index) => {
-      tab.tabIndex = index === (selected >= 0 ? selected : 0) ? 0 : -1;
-    });
-  }, [children]);
-
-  const onTabKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    const el = stripRef.current;
-    if (!el) return;
-    const tabs = Array.from(
-      el.querySelectorAll<HTMLElement>('[role="tab"]:not([disabled])'),
-    );
-    const current = tabs.indexOf(document.activeElement as HTMLElement);
-    if (current < 0) return;
-    const next = nextTabIndex(event.key, current, tabs.length);
-    if (next === null) return;
-    event.preventDefault();
-    tabs.forEach((tab, index) => {
-      tab.tabIndex = index === next ? 0 : -1;
-    });
-    tabs[next].focus();
-    tabs[next].scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  };
 
   const update = useCallback(() => {
     const el = stripRef.current;
@@ -1064,7 +701,6 @@ export function ScrollableTabs({
         aria-label={label}
         ref={stripRef}
         onScroll={update}
-        onKeyDown={onTabKeyDown}
       >
         {children}
       </div>

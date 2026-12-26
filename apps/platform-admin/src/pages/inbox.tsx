@@ -194,7 +194,7 @@ export function InboxPage() {
         }
         if (overviewResult.status === 'rejected') {
           setStaleError(
-            `Inbox counts could not be refreshed (GET /console-inbox/overview): ${errorMessage(overviewResult.reason)}`,
+            `Inbox counts could not be refreshed: ${errorMessage(overviewResult.reason)}`,
           );
         } else {
           setStaleError(null);
@@ -211,7 +211,7 @@ export function InboxPage() {
           setError(
             loadErrorMessage(
               err,
-              'Inbox conversations (GET /console-inbox/conversations)',
+              'Inbox conversations',
             ),
           );
         }
@@ -303,7 +303,7 @@ export function InboxPage() {
       .catch((err) => {
         setStaff([]);
         setStaleError(
-          `Assignee list could not be loaded (GET /console-inbox/staff-candidates): ${errorMessage(err)}`,
+          `Assignee list could not be loaded: ${errorMessage(err)}`,
         );
       });
   }, [api]);

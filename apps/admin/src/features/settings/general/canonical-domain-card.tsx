@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -92,10 +92,6 @@ export function CanonicalDomainCard() {
             <Globe size={20} className='text-primary' />
             <div>
               <CardTitle>Canonical Domain</CardTitle>
-              <CardDescription>
-                The single public domain for this store — used for the sitemap, robots.txt,
-                canonical URLs and page metadata.
-              </CardDescription>
             </div>
           </div>
           {settingsLoading ? (
@@ -117,7 +113,7 @@ export function CanonicalDomainCard() {
               id='canonical-domain'
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
-              placeholder='https://demo.ecomate.bd'
+              placeholder={typeof window !== 'undefined' ? window.location.origin : 'https://your-store.com'}
               disabled={settingsLoading || isSaving}
               autoComplete='off'
               spellCheck={false}
@@ -146,11 +142,11 @@ export function CanonicalDomainCard() {
               ? `In effect: ${effective} (detected from the deployment — save a value to pin it).`
               : 'Not set — the storefront falls back to the request host.'}
         </p>
-        <p className='text-xs text-muted-foreground'>
-          Must be a public https:// URL with no port (e.g. https://demo.ecomate.bd). Changes
-          apply to the storefront within about a minute; the sitemap refreshes within an
-          hour, or immediately via Purge all cache.
-        </p>
+        {typeof window !== 'undefined' && effective && !effective.includes(window.location.host) ? (
+          <p className='text-xs text-amber-600 dark:text-amber-500'>
+            {`You are on ${window.location.host} — the saved domain above is what crawlers see.`}
+          </p>
+        ) : null}
       </CardContent>
     </Card>
   )

@@ -149,7 +149,6 @@ export function SxSaveButton({
       >
         {busy ? 'Saving…' : label}
       </button>
-
     </div>
   );
 }
@@ -176,6 +175,8 @@ export function SxPanel({
   statusLabel,
   segments,
   toggle,
+  collapsible,
+  defaultOpen = true,
   children,
 }: {
   glyph: string;
@@ -185,8 +186,12 @@ export function SxPanel({
   statusLabel?: string;
   segments?: { done: number; total: number };
   toggle?: ReactNode;
+  /** Fold the body away (off providers); head + toggle stay usable. */
+  collapsible?: boolean;
+  defaultOpen?: boolean;
   children?: ReactNode;
 }) {
+  const [open, setOpen] = useState(defaultOpen);
   return (
     <div className={`sx-panel sx-panel--${tone}`}>
       <div className="sx-panel-head">
@@ -207,9 +212,25 @@ export function SxPanel({
           ) : null}
           <SxStatus tone={tone} label={statusLabel} />
           {toggle}
+          {collapsible ? (
+            <button
+              type="button"
+              className="sx-panel-fold"
+              aria-expanded={open}
+              aria-label={`${open ? 'Collapse' : 'Expand'} ${title}`}
+              onClick={() => setOpen((value) => !value)}
+            >
+              <ChevronDown
+                aria-hidden="true"
+                className={open ? 'sx-fold-open' : undefined}
+              />
+            </button>
+          ) : null}
         </div>
       </div>
-      {children ? <div className="sx-panel-body">{children}</div> : null}
+      {children && (!collapsible || open) ? (
+        <div className="sx-panel-body">{children}</div>
+      ) : null}
     </div>
   );
 }
@@ -302,10 +323,10 @@ export function SxLabel({
   return (
     <span className="sx-label">
       {children}
-      {saved !== undefined ? (
-        <span className={saved ? 'sx-chip sx-chip--ready' : 'sx-chip sx-chip--off'} title={saved ? 'Saved — leave blank to keep it' : 'Not set'}>
-          {saved ? <Check aria-hidden="true" /> : null}
-          {saved ? 'Saved' : 'Not set'}
+      {saved ? (
+        <span className="sx-label-saved" title="Saved — leave blank to keep it">
+          <Check aria-hidden="true" />
+          Saved
         </span>
       ) : null}
     </span>

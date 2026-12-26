@@ -99,6 +99,7 @@ export function BrandingSection({
       <div className="card-head">
         <div>
           <h2>Branding</h2>
+          <p>Console, login page and platform emails.</p>
         </div>
         <span className="sx-chips">
           <SxChip tone={settings.branding.logoUrl ? 'ready' : 'incomplete'}>
@@ -151,7 +152,7 @@ export function BrandingSection({
               type="email"
               value={supportEmail}
               onChange={(event) => setSupportEmail(event.target.value)}
-              placeholder="support@ecomate.bd"
+              placeholder="Not set"
               aria-label="Support email"
             />
           </label>

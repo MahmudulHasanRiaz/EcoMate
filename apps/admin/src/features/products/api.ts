@@ -19,7 +19,7 @@ export interface ProductResponse {
   categoryId?: string | null; brandId?: string | null; tags: any; images: any; seoMeta: any;
   isFeatured: boolean; isActive: boolean; manageStock: boolean;
   availabilityMode?: string; standardCost?: number | string | null;
-  status?: 'active' | 'draft';
+  status?: 'active' | 'draft' | 'inactive';
   createdAt: string; updatedAt: string;
   category?: { id: string; name: string } | null;
   variants: ProductVariantResponse[];

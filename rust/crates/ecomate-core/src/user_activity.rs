@@ -65,10 +65,11 @@ pub fn activity_lookup(users: &[Value], id_key: &str) -> (Vec<String>, Vec<Strin
     let mut ids: Vec<String> = Vec::new();
     let mut emails: Vec<String> = Vec::new();
     for user in users {
-        if let Some(id) = user.get(id_key).and_then(Value::as_str) {
-            if !id.is_empty() && !ids.iter().any(|x| x == id) {
-                ids.push(id.to_string());
-            }
+        if let Some(id) = user.get(id_key).and_then(Value::as_str)
+            && !id.is_empty()
+            && !ids.iter().any(|x| x == id)
+        {
+            ids.push(id.to_string());
         }
         if let Some(email) = user.get("email").and_then(Value::as_str) {
             let email = email.to_ascii_lowercase();

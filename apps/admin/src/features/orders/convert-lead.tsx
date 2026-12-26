@@ -23,7 +23,7 @@ import { SearchableSelect } from '@/components/ui/searchable-select'
 import { PaymentGatewayAccountSelect } from '@/features/payments/components/payment-gateway-account-select'
 import { normalizeLegacyGatewayCode } from '@/features/payments/lib/gateway-normalize'
 import { gatewayApi } from '@/features/gateways/api'
-import { ArrowLeft, Package, DollarSign, Percent } from 'lucide-react'
+import { ArrowLeft, Package, Percent } from 'lucide-react'
 
 
 import { EcoMateLoader } from '@/assets/ecomate-loader'
@@ -445,7 +445,7 @@ export function ConvertLead({ id }: { id: string }) {
                 <div><Label className='text-xs'>Shipping Charge</Label><Input type='number' step='0.01' value={shippingCharge} onChange={e => setShippingCharge(e.target.value)} /></div>
                 <div><Label className='text-xs'>Discount</Label><Input type='number' step='0.01' value={discount} onChange={e => setDiscount(e.target.value)} /></div>
                 <div className='flex gap-1 border rounded-[4px] p-0.5 w-fit'>
-                  <Button variant={discountType === 'flat' ? 'default' : 'ghost'} size='sm' className='h-7 text-xs' onClick={() => setDiscountType('flat')}><DollarSign className='h-3 w-3 mr-1' />Flat (৳)</Button>
+                  <Button variant={discountType === 'flat' ? 'default' : 'ghost'} size='sm' className='h-7 text-xs' onClick={() => setDiscountType('flat')}><span className='mr-1 font-semibold' aria-hidden>৳</span>Flat</Button>
                   <Button variant={discountType === 'percentage' ? 'default' : 'ghost'} size='sm' className='h-7 text-xs' onClick={() => setDiscountType('percentage')}><Percent className='h-3 w-3 mr-1' />%</Button>
                 </div>
                 <div className='bg-muted/50 rounded-[4px] p-3 space-y-1.5 text-sm'>

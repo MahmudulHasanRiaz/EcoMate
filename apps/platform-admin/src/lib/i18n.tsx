@@ -1,5 +1,4 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
-import { setFormatLocale } from './format';
 export type Lang = 'en' | 'bn';
 const KEY = 'ecomate.platform.lang';
 // Shell strings stay inline so nav/account menu translate instantly;
@@ -18,32 +17,6 @@ const SHELL_BN: Record<string, string> = {
   'Search the console': 'কনসোলে খুঁজুন', 'SaaS console': 'SaaS কনসোল',
   'Expand menu': 'মেনু বড় করুন', 'Collapse menu': 'মেনু ছোট করুন',
   'Open navigation': 'নেভিগেশন খুলুন', 'Close navigation': 'নেভিগেশন বন্ধ করুন',
-  'Skip to content': 'মূল অংশে যান', 'Scroll navigation': 'নেভিগেশন স্ক্রল করুন',
-  'SaaS navigation': 'SaaS নেভিগেশন', 'More information': 'আরও তথ্য',
-  'Dismiss notification': 'নোটিফিকেশন বন্ধ করুন', 'Toggle section': 'সেকশন খুলুন/বন্ধ করুন',
-  'Rows per page': 'প্রতি পেজে সারি', Previous: 'আগের', Next: 'পরের', Retry: 'আবার চেষ্টা করুন',
-  'Recent searches': 'সাম্প্রতিক খোঁজ', 'No recent searches': 'সাম্প্রতিক খোঁজ নেই',
-  'Close search': 'খোঁজ বন্ধ করুন', 'Clear search': 'খোঁজ মুছুন',
-  'Filter by type': 'ধরন অনুযায়ী ফিল্টার', 'Filter by status': 'স্ট্যাটাস অনুযায়ী ফিল্টার',
-  'Any status': 'যেকোনো স্ট্যাটাস', 'Search results': 'খোঁজের ফলাফল', All: 'সব',
-  'No matches': 'কিছু মেলেনি', 'Select…': 'বাছুন…', Loading: 'লোড হচ্ছে',
-  'Scroll tabs left': 'ট্যাব বাঁয়ে স্ক্রল করুন', 'Scroll tabs right': 'ট্যাব ডানে স্ক্রল করুন',
-  Security: 'সিকিউরিটি', 'Keyboard shortcuts': 'কিবোর্ড শর্টকাট',
-  'Sessions & devices': 'সেশন ও ডিভাইস', 'Search settings…': 'সেটিংস খুঁজুন…',
-  'Set up two-factor': 'টু-ফ্যাক্টর চালু করুন', 'Manage two-factor': 'টু-ফ্যাক্টর ম্যানেজ করুন',
-  Name: 'নাম', Save: 'সেভ করুন', Close: 'বন্ধ করুন', Cancel: 'বাতিল করুন',
-  Revoke: 'বাতিল করুন', Required: 'বাধ্যতামূলক', Enabled: 'চালু', Disabled: 'বন্ধ',
-  Role: 'রোল', 'Back to admin': 'অ্যাডমিনে ফিরুন',
-  'Command actions': 'কমান্ড অ্যাকশন', 'Move in menus and results': 'মেনু ও ফলাফলে চলুন',
-  'Open the selected item': 'বাছাই করা আইটেম খুলুন', 'Close menu or dialog': 'মেনু বা ডায়ালগ বন্ধ করুন',
-  'Unknown device': 'অজানা ডিভাইস', 'Maintenance mode is ON': 'মেইনটেন্যান্স মোড চালু',
-  General: 'সাধারণ', Auth: 'অথ', Support: 'সাপোর্ট',
-  Email: 'ইমেইল', SMS: 'SMS',
-  Notifications: 'নোটিফিকেশন', 'No notifications': 'কোনো নোটিফিকেশন নেই',
-  unread: 'অপঠিত', 'This device': 'এই ডিভাইস',
-  'Revoke other sessions': 'অন্য সেশন বাতিল করুন',
-  'Two-factor auth is off': 'টু-ফ্যাক্টর অথ বন্ধ আছে',
-  Dismiss: 'বন্ধ করুন',
 };
 
 const MONTHS: Record<string, string> = {
@@ -54,25 +27,30 @@ const MONTHS: Record<string, string> = {
   October: 'অক্টোবর', November: 'নভেম্বর', December: 'ডিসেম্বর',
 };
 
-
 const BN_DIGITS = '০১২৩৪৫৬৭৮৯';
-/** One numeral system (audit 2026-12-27): standalone numbers in a
- *  translated string become Bengali digits. Digit runs glued to an
- *  identifier (INV-2026-0001, v2, 60s, emails, UUIDs) stay Latin —
- *  they are codes, not quantities. Pure-number / ৳ strings convert too. */
-export function toBnDigits(s: string): string {
-  return s.replace(/(?<![A-Za-z0-9_\-])\d[\d,]*(?:\.\d+)?(?![A-Za-z0-9_])/g, (run) =>
-    run.replace(/\d/g, (d) => BN_DIGITS[Number(d)]),
+/** BN numerals (cycle-10: Latin/BN digit mix on one screen). Convert
+ *  only when the string is Bangla (or purely numeric) and carries no
+ *  Latin identifier — invoice numbers, ids, emails, hosts and version
+ *  tags keep Latin digits. Common acronyms don't block conversion. */
+export function bnNumerals(text: string): string {
+  const withoutAcronyms = text.replace(
+    /\b(TLS|SSL|SMS|OTP|API|MB|GB|KB|SMTP|OAuth|URL|ID)\b/g,
+    '',
   );
+  if (/[A-Za-z]/.test(withoutAcronyms)) return text;
+  const isBangla = /[\u0980-\u09FF]/.test(text);
+  const isNumeric = /^[\d\s,.\/%\u09F3+\-\u2013\u2014:()\u00D7]+$/.test(text.trim());
+  if (!isBangla && !isNumeric) return text;
+  return text.replace(/\d/g, (d) => BN_DIGITS[Number(d)]!);
 }
 
 /** Translate one UI string: exact dictionary hit first, then safe patterns
  *  (dates, "X of Y", relative time, per-unit suffixes) for interpolated text. */
-function translateStringInner(s: string, dict: Record<string, string>): string {
+export function translateString(s: string, dict: Record<string, string>): string {
   const trimmed = s.trim();
   if (!trimmed) return s;
   const hit = dict[trimmed] ?? SHELL_BN[trimmed];
-  if (hit !== undefined) return s.replace(trimmed, hit);
+  if (hit !== undefined) return bnNumerals(s.replace(trimmed, hit));
   // Load-error sentences (Lane A): "<What> could not be loaded. The
   // server returned an internal error (500). …" — subject varies per
   // page, so pattern-translate; known subjects use the dictionary.
@@ -81,15 +59,17 @@ function translateStringInner(s: string, dict: Record<string, string>): string {
   );
   if (loadError) {
     const subject = dict[loadError[1]] ?? SHELL_BN[loadError[1]] ?? loadError[1];
-    return s.replace(
-      trimmed,
-      `${subject} লোড করা যায়নি। সার্ভার ইন্টারনাল এরর (500) দিয়েছে। একটু পরে আবার চেষ্টা করুন; বারবার হলে ব্যাকএন্ড এন্ডপয়েন্টে নজর দেওয়া দরকার।`,
+    return bnNumerals(
+      s.replace(
+        trimmed,
+        `${subject} লোড করা যায়নি। সার্ভার ইন্টারনাল এরর (500) দিয়েছে। একটু পরে আবার চেষ্টা করুন; বারবার হলে ব্যাকএন্ড এন্ডপয়েন্টে নজর দেওয়া দরকার।`,
+      ),
     );
   }
   const couldNotLoad = trimmed.match(/^(.+?) could not be loaded\.?$/);
   if (couldNotLoad) {
     const subject = dict[couldNotLoad[1]] ?? SHELL_BN[couldNotLoad[1]] ?? couldNotLoad[1];
-    return s.replace(trimmed, `${subject} লোড করা যায়নি।`);
+    return bnNumerals(s.replace(trimmed, `${subject} লোড করা যায়নি।`));
   }
   // ---- Tenant-detail interpolated strings (2026-12-27 BN fix) ----
   // Template literals / backend labels never exact-match the dict, so
@@ -107,7 +87,7 @@ function translateStringInner(s: string, dict: Record<string, string>): string {
       .replace(/\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b/g, (x) => MONTHS[x] ?? x);
   const trMoney = (v: string): string =>
     v.replace(/\(currency unknown\)/g, '(কারেন্সি জানা নেই)').replace(/\bBDT\b/g, '৳');
-  const done = (v: string): string => s.replace(trimmed, v);
+  const done = (v: string): string => bnNumerals(s.replace(trimmed, v));
   let m: RegExpMatchArray | null;
   // "N item(s) need attention" (health KPI)
   if ((m = trimmed.match(/^(\d[\d,]*) items? need attention$/)))
@@ -300,7 +280,7 @@ function translateStringInner(s: string, dict: Record<string, string>): string {
     return done(`প্রভিশনিং ${label(m[1])} (ধাপ: ${m[2]})। সফল হলেই স্টোর লাইভ হবে।`);
   // Add-on notices (name captured raw; pricing summary re-translated)
   if ((m = trimmed.match(/^(.+?) pricing saved for this tenant — (.+)\.$/)))
-    return done(`${m[1]}-এর প্রাইসিং এই টেন্যান্টের জন্য সেভ হয়েছে — ${translateStringInner(m[2], dict)}।`);
+    return done(`${m[1]}-এর প্রাইসিং এই টেন্যান্টের জন্য সেভ হয়েছে — ${translateString(m[2], dict)}।`);
   if ((m = trimmed.match(/^(.+?) reset to the default price\.$/)))
     return done(`${m[1]} ডিফল্ট দামে রিসেট হয়েছে।`);
   if ((m = trimmed.match(/^(.+?) confirmed — it bills from the next renewal\.$/)))
@@ -316,9 +296,9 @@ function translateStringInner(s: string, dict: Record<string, string>): string {
   if ((m = trimmed.match(/^Together (.+?)\/month\. They bill from the next renewal, not retroactively\.$/)))
     return done(`সব মিলিয়ে ${trMoney(m[1])}/মাস। এগুলো পরের রিনিউয়াল থেকে বিল হবে, আগের তারিখ থেকে নয়।`);
   if ((m = trimmed.match(/^Default (.+) \((from plan|from add-on)\)$/)))
-    return done(`ডিফল্ট ${translateStringInner(m[1], dict)} (${m[2] === 'from plan' ? 'প্ল্যান থেকে' : 'অ্যাড-অন থেকে'})`);
+    return done(`ডিফল্ট ${translateString(m[1], dict)} (${m[2] === 'from plan' ? 'প্ল্যান থেকে' : 'অ্যাড-অন থেকে'})`);
   if ((m = trimmed.match(/^Price \(([^)]+)\)(?: \/ (.+))?$/)))
-    return done(`দাম (${m[1] === 'BDT' ? '৳' : m[1]})${m[2] ? ` / ${translateStringInner(m[2], dict)}` : ''}`);
+    return done(`দাম (${m[1] === 'BDT' ? '৳' : m[1]})${m[2] ? ` / ${translateString(m[2], dict)}` : ''}`);
   if ((m = trimmed.match(/^Rate \/ unit \(([^)]+)\)$/)))
     return done(`রেট / ইউনিট (${m[1] === 'BDT' ? '৳' : m[1]})`);
   // Aria composites
@@ -346,6 +326,31 @@ function translateStringInner(s: string, dict: Record<string, string>): string {
   if ((m = trimmed.match(/^(\d[\d,]*) periods? at (.+)$/)))
     return done(`${m[1]} পিরিয়ড ${trMoney(m[2])}-তে`);
   if ((m = trimmed.match(/^Plan: (.+)$/))) return done(`প্ল্যান: ${m[1]}`);
+  // Palette settings rows + audit action/entity labels ("Tenant ·
+  // Created"): translate each segment word-by-word via the dictionary;
+  // only when every word is known, so user data is never mangled.
+  if (trimmed.includes(' · ')) {
+    const segments = trimmed.split(' · ');
+    const translated = segments.map((segment) => {
+      const words = segment.split(' ');
+      const mapped = words.map((word) => dict[word] ?? SHELL_BN[word]);
+      return mapped.every((word) => word !== undefined)
+        ? mapped.join(' ')
+        : null;
+    });
+    if (translated.every((segment) => segment !== null)) {
+      return done(translated.join(' · '));
+    }
+    if (segments[0] === 'Settings' && segments.length === 2) {
+      return done(`সেটিংস · ${label(segments[1]!)}`);
+    }
+  }
+  // Trial chips: "14d trial" / "7d grace"
+  if ((m = trimmed.match(/^(\d+)d (trial|grace)$/)))
+    return done(`${m[1]} দিন ${m[2] === 'trial' ? 'ট্রায়াল' : 'গ্রেস'}`);
+  // Clock suffixes in datetimes
+  if ((m = trimmed.match(/^(.+?) (AM|PM)$/)) && /\d/.test(m[1]!))
+    return done(`${trDate(m[1]!)} ${m[2] === 'AM' ? 'সকাল' : 'বিকেল'}`);
   let out = s;
   // Dates: 19 Dec 2026 / Dec 19, 2026
   out = out.replace(/\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b/g, (m) => MONTHS[m] ?? m);
@@ -361,6 +366,7 @@ function translateStringInner(s: string, dict: Record<string, string>): string {
     .replace(/\byesterday\b/gi, 'গতকাল')
     .replace(/\btoday\b/gi, 'আজ')
     .replace(/\btomorrow\b/gi, 'আগামীকাল')
+    .replace(/Showing (\d[\d,]*)–(\d[\d,]*) of (\d[\d,]*)/g, '$3-এর মধ্যে $1–$2 দেখানো হচ্ছে')
     .replace(/(\d[\d,]*)\s+of\s+(\d[\d,]*)/g, '$2-এর মধ্যে $1')
     .replace(/\/mo\b/g, '/মাস')
     .replace(/\/yr\b/g, '/বছর')
@@ -394,7 +400,6 @@ function translateStringInner(s: string, dict: Record<string, string>): string {
     .replace(/(\d[\d,]*)\s+months?\b/gi, '$1 মাস')
     .replace(/(\d[\d,]*)\s+lines?\b/gi, '$1 লাইন')
     .replace(/(\d[\d,]*)\s+selected\b/gi, '$1টি সিলেক্ট করা')
-    .replace(/Showing (\d[\d,]*)–(\d[\d,]*) of (\d[\d,]*)/g, '$3-এর মধ্যে $1–$2 দেখানো হচ্ছে')
     // Currency: BDT and ৳ mixed in the same cards; normalise to ৳.
     .replace(/\bBDT\s?(?=[\d-])/g, '৳ ')
     .replace(/\(BDT\)/g, '(৳)')
@@ -439,19 +444,7 @@ function translateStringInner(s: string, dict: Record<string, string>): string {
     .replace(/\bNot issued yet\b/g, 'এখনো ইস্যু করা হয়নি')
     .replace(/(\d[\d,]*)\s+issues?\b/gi, '$1টি সমস্যা')
     .replace(/\bIssues\b/g, 'সমস্যা');
-  return out;
-}
-
-
-export function translateString(s: string, dict: Record<string, string>): string {
-  const out = translateStringInner(s, dict);
-  // Convert numerals only when the result is actually Bangla (or a bare
-  // number / ৳ amount) — an untranslated English sentence must not gain
-  // Bengali digits and become MORE mixed.
-  if (/[\u0980-\u09FF]/.test(out) || /^\s*[\d,]+(?:\.\d+)?%?\s*$/.test(out) || out.includes('৳')) {
-    return toBnDigits(out);
-  }
-  return out;
+  return bnNumerals(out);
 }
 
 const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'CODE', 'PRE', 'TEXTAREA', 'NOSCRIPT']);
@@ -556,11 +549,7 @@ const Ctx = createContext<{ lang: Lang; setLang: (l: Lang) => void; t: (s: strin
 
 export function LanguageProvider({ children }: { children: ReactNode }) {
   const [lang, setLangState] = useState<Lang>(() => {
-    let initial: Lang = 'en';
-    try { initial = localStorage.getItem(KEY) === 'bn' ? 'bn' : 'en'; } catch { /* private mode */ }
-    // Numbers must match the language from the first paint.
-    setFormatLocale(initial);
-    return initial;
+    try { return localStorage.getItem(KEY) === 'bn' ? 'bn' : 'en'; } catch { return 'en'; }
   });
   const [dict, setDict] = useState<Record<string, string> | null>(null);
   const setLang = useCallback((l: Lang) => {
@@ -569,7 +558,6 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    setFormatLocale(lang);
     document.documentElement.lang = lang === 'bn' ? 'bn' : 'en';
     document.documentElement.dataset.lang = lang;
   }, [lang]);

@@ -285,7 +285,7 @@ export function OrderDetailPage({ id, backTo = '/op/orders', backLabel = 'Back' 
   const canViewOthersInfo = canViewOthersInfoForRole(role)
 
   const [viewLock, setViewLock] = useState<{ userName?: string | null; acquiredAt?: string | null } | null>(null)
-  const { data: order, isLoading } = useQuery({
+  const { data: order, isLoading, isError, refetch } = useQuery({
     queryKey: ['order', id],
     queryFn: async () => {
       try {
@@ -782,9 +782,32 @@ export function OrderDetailPage({ id, backTo = '/op/orders', backLabel = 'Back' 
     )
   }
 
-  if (!order) return <div className='p-6 text-muted-foreground'>Order not found</div>
+  if (!order) {
+    return (
+      <TooltipProvider>
+        <>
+          <Header fixed>
+            <Link to={backTo} className='me-auto'>
+              <Button variant='ghost'><ArrowLeft className='h-4 w-4 mr-1' /> {backLabel}</Button>
+            </Link>
+            <ThemeSwitch />
+            <ProfileDropdown />
+          </Header>
+          <Main className='flex flex-1 items-center justify-center'>
+            <div className='max-w-md w-full rounded-[4px] border border-border/70 p-8 text-center'>
+              <h2 className='text-lg font-bold mb-2'>{isError ? 'Order could not be loaded' : 'Order not found'}</h2>
+              <div className='flex justify-center gap-3'>
+                <Button variant='outline' onClick={() => window.history.back()}>Go back</Button>
+                {isError && <Button onClick={() => refetch()}>Retry</Button>}
+              </div>
+            </div>
+          </Main>
+        </>
+      </TooltipProvider>
+    )
+  }
 
-  const allowedStatuses = ((order.status.nextStatuses as string[]) || []).map((sid: string) => statusList.find((s: any) => s.id === sid)).filter(Boolean)
+  const allowedStatuses = ((order.status?.nextStatuses as string[]) || []).map((sid: string) => statusList.find((s: any) => s.id === sid)).filter(Boolean)
 
   // Cancel a DISPATCHED order (owner directive, 2026-10-21): the status
   // dialog must tell the staff what happens to the dispatch BEFORE they

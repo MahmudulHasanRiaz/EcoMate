@@ -141,6 +141,7 @@ export function SaasSmsSection({
       <div className="card-head">
         <div>
           <h2>SaaS SMS</h2>
+          <p>Shared SMS for tenants without their own gateway.</p>
         </div>
         <span className="sx-chips">
           <SxChip tone={priced ? 'ready' : 'incomplete'}>
@@ -246,6 +247,7 @@ export function SaasSmsSection({
               />
             </label>
           ) : null}
+          {expiryMode !== 'NONE' ? (
           <label className="inline-field">
             <SxLabel>Warn before expiry (days)</SxLabel>
             <input
@@ -258,6 +260,7 @@ export function SaasSmsSection({
               disabled={!isSuperadmin}
             />
           </label>
+          ) : null}
         </div>
         {priceNumber !== null && priceNumber > 0 ? (
           <SxNote tone="ready">

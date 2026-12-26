@@ -5,7 +5,6 @@ import {
   Wallet,
   Clock,
   Banknote,
-  BadgeDollarSign,
   CalendarClock,
   Coins,
   Building2,
@@ -482,7 +481,7 @@ export function HrDashboard() {
                   tone="success"
                 />
                 <StatCard
-                  icon={BadgeDollarSign}
+                  icon={Banknote}
                   title="Payroll Payable"
                   value={money(data.payroll!.payable)}
                   tone="warning"

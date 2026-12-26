@@ -86,39 +86,129 @@ pub async fn coupon_usage_count(
     .map_err(|_| HttpError::internal())
 }
 
-/// Staff customer list page, newest first.
+/// Staff customer list page, newest first. Shape mirrors the admin
+/// contract (firstName/lastName/phoneNumber/createdAt + pagination
+/// meta) — the previous {id,name,email,phone} rows rendered blank
+/// name/phone cells and "Page 1 of 0" in the admin (cycle-11).
+/// Search matches name/email/phone; `%`/`_` in the term are escaped.
 pub async fn list_customers(
     conn: &mut PgConnection,
     tenant_id: &str,
     limit: i64,
     offset: i64,
-) -> Result<Vec<Value>, HttpError> {
+    search: Option<&str>,
+) -> Result<Value, HttpError> {
+    let term = search.map(str::trim).filter(|t| !t.is_empty());
+    let pattern = term.map(|t| {
+        format!(
+            "%{}%",
+            t.replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_")
+        )
+    });
     let rows = sqlx::query(
-        "SELECT cp.id, cp.name, cp.email, cp.phone \
+        "SELECT cp.id, cp.name, cp.email, cp.phone, \
+                to_char(cp.\"createdAt\" AT TIME ZONE 'UTC', \
+                        'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS created_at, \
+                (SELECT count(*) FROM \"Order\" o \
+                  WHERE o.tenant_id = $1::uuid AND o.\"customerId\" = cp.id) \
+                  AS total_orders, \
+                count(*) OVER () AS total \
          FROM \"CustomerProfile\" cp WHERE cp.tenant_id = $1::uuid \
-         ORDER BY cp.\"createdAt\" DESC LIMIT $2 OFFSET $3",
+           AND ($4::text IS NULL OR cp.name ILIKE $4 ESCAPE '\\' \
+                OR cp.email ILIKE $4 ESCAPE '\\' \
+                OR cp.phone ILIKE $4 ESCAPE '\\') \
+         ORDER BY cp.\"createdAt\" DESC, cp.id ASC LIMIT $2 OFFSET $3",
     )
     .bind(tenant_id)
     .bind(limit)
     .bind(offset)
+    .bind(&pattern)
     .fetch_all(conn)
     .await
-    .map_err(|_| HttpError::internal())?;
-    Ok(rows
+    .map_err(|e| {
+        tracing::error!(error = %e, "customers list query failed");
+        HttpError::internal()
+    })?;
+    // count(*) OVER () is absent on an empty page; a page past the end
+    // still needs the real total for the pager, so count separately
+    // only then.
+    let total: i64 = match rows.first() {
+        Some(r) => r.try_get("total").unwrap_or(0),
+        None if offset > 0 => sqlx::query_scalar(
+            "SELECT count(*) FROM \"CustomerProfile\" cp \
+             WHERE cp.tenant_id = $1::uuid \
+               AND ($2::text IS NULL OR cp.name ILIKE $2 ESCAPE '\\' \
+                    OR cp.email ILIKE $2 ESCAPE '\\' \
+                    OR cp.phone ILIKE $2 ESCAPE '\\')",
+        )
+        .bind(tenant_id)
+        .bind(&pattern)
+        .fetch_one(conn)
+        .await
+        .map_err(|_| HttpError::internal())?,
+        None => 0,
+    };
+    let page = if limit > 0 { offset / limit + 1 } else { 1 };
+    let total_pages = if limit > 0 {
+        (total + limit - 1) / limit
+    } else {
+        0
+    };
+    let data: Vec<Value> = rows
         .iter()
         .map(|r| {
+            let name: Option<String> = r.try_get("name").ok().flatten();
+            let (first, last) = split_customer_name(name.as_deref());
             json!({
                 "id": r.try_get::<String, _>("id").unwrap_or_default(),
-                "name": r.try_get::<Option<String>, _>("name").ok().flatten(),
+                "name": name,
+                "firstName": first,
+                "lastName": last,
                 "email": r.try_get::<Option<String>, _>("email").ok().flatten(),
                 "phone": r.try_get::<Option<String>, _>("phone").ok().flatten(),
+                "phoneNumber": r.try_get::<Option<String>, _>("phone").ok().flatten(),
+                "createdAt": r.try_get::<Option<String>, _>("created_at").ok().flatten(),
+                "totalOrders": r.try_get::<i64, _>("total_orders").unwrap_or(0),
             })
         })
-        .collect())
+        .collect();
+    Ok(json!({
+        "data": data,
+        "meta": {
+            "total": total,
+            "page": page,
+            "perPage": limit,
+            "totalPages": total_pages,
+        },
+    }))
+}
+
+/// "Ayesha Rahman" -> ("Ayesha", "Rahman"); single word -> (word, "").
+fn split_customer_name(name: Option<&str>) -> (String, String) {
+    let name = name.unwrap_or("").trim();
+    match name.split_once(char::is_whitespace) {
+        Some((first, rest)) => (first.to_string(), rest.trim().to_string()),
+        None => (name.to_string(), String::new()),
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn customer_name_splits_for_admin_shape() {
+        assert_eq!(
+            super::split_customer_name(Some("Ayesha Rahman Khan")),
+            ("Ayesha".into(), "Rahman Khan".into())
+        );
+        assert_eq!(
+            super::split_customer_name(Some("Ayesha")),
+            ("Ayesha".into(), "".into())
+        );
+        assert_eq!(super::split_customer_name(None), ("".into(), "".into()));
+    }
+
     #[test]
     fn detail_shape_carries_dates_items_and_shipping() {
         let j = super::super::repo_list::list_row_json();

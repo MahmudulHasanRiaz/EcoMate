@@ -176,16 +176,17 @@ pub async fn list_customers(
         Err(e) => return err_response_pub(&e, "/api/customers"),
     };
     let (limit, offset) = q.bounds();
+    let search = q.search.clone();
     let result = with_tenant(&state.db, tid, TxOptions::default(), |conn| {
         Box::pin(async move {
-            repo::list_customers(conn, &tid.to_string(), limit, offset)
+            repo::list_customers(conn, &tid.to_string(), limit, offset, search.as_deref())
                 .await
                 .map_err(ApiErr)
         })
     })
     .await;
     match result {
-        Ok(items) => Json(json!({ "data": items })).into_response(),
+        Ok(page) => Json(page).into_response(),
         Err(ApiErr(e)) => err_response_pub(&e, "/api/customers"),
     }
 }

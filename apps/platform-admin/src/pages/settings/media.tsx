@@ -6,6 +6,7 @@ import {
   type MediaStorageSettings,
 } from '../../lib/media';
 import type { SettingsSectionProps } from './sections';
+import { Skeleton } from '../../components/ui';
 import {
   SxChip,
   SxDisclosure,
@@ -54,11 +55,10 @@ export function MediaSection({ onSaved, onError }: SettingsSectionProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api]);
 
-  if (loading || !storage) return null;
+  if (loading || !storage) return <Skeleton />;
 
   const envLocked = storage.driverSource === 'env';
-  const pathEnvLocked = storage.localPathSource === 'env';
-  const savedPieces = [Boolean(storage.driver), Boolean(storage.localPath)];
+  const savedPieces = [Boolean(storage.driver)];
 
   async function saveStorage() {
     setBusy(true);
@@ -86,6 +86,7 @@ export function MediaSection({ onSaved, onError }: SettingsSectionProps) {
       <div className="card-head">
         <div>
           <h2>Media storage</h2>
+          <p>Where newly uploaded files are stored.</p>
         </div>
         <span className="sx-chips">
           <SxChip tone="ready">
@@ -94,7 +95,7 @@ export function MediaSection({ onSaved, onError }: SettingsSectionProps) {
               : 'Cloudflare R2'}
           </SxChip>
           {envLocked ? (
-            <SxChip tone="incomplete">Env-locked</SxChip>
+            <SxChip tone="incomplete">Locked by server configuration</SxChip>
           ) : null}
         </span>
       </div>
@@ -108,7 +109,7 @@ export function MediaSection({ onSaved, onError }: SettingsSectionProps) {
             : 'New uploads land on Cloudflare R2'
         }
         tone={envLocked ? 'incomplete' : 'ready'}
-        statusLabel={envLocked ? 'Env-locked' : 'Active'}
+        statusLabel={envLocked ? 'Locked' : 'Active'}
         segments={{
           done: savedPieces.filter(Boolean).length,
           total: savedPieces.length,
@@ -141,27 +142,11 @@ export function MediaSection({ onSaved, onError }: SettingsSectionProps) {
               ) : null}
             </select>
           </label>
-          <label className="inline-field">
-            <SxLabel saved={Boolean(storage.localPath)}>
-              Local volume path
-            </SxLabel>
-            <input
-              value={storage.localPath}
-              readOnly
-              aria-label="Local volume path"
-            />
-          </label>
         </div>
 
         {envLocked ? (
           <SxNote tone="incomplete">
-            Driver is set by MEDIA_STORAGE_DRIVER in the server environment —
-            it cannot be changed here.
-          </SxNote>
-        ) : null}
-        {pathEnvLocked ? (
-          <SxNote tone="info">
-            Local path is set by MEDIA_LOCAL_PATH in the server environment.
+            Locked by server configuration — it cannot be changed here.
           </SxNote>
         ) : null}
         <SxDisclosure title="How switching works" count={3}>

@@ -482,7 +482,7 @@ export function Customers() {
               </TableBody>
             </Table>
           </div>
-          <DataTablePagination table={table} className='mt-auto' />
+          <DataTablePagination table={table} className='mt-auto' totalCount={data?.meta?.total} />
         </div>
       </Main>
       <CustomerImportDialog open={importOpen} onOpenChange={setImportOpen} />

@@ -1,10 +1,22 @@
 import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
-import { Search, Settings as SettingsIcon } from 'lucide-react';
-import { useLanguage } from '../../lib/i18n';
+import { Settings as SettingsIcon } from 'lucide-react';
 import { ScrollableTabs } from '../../components/ui';
 import { useAuth } from '../../auth';
 import { settingsGroups, visibleSettingsSections } from './sections';
+
+/** Nav search match: section label or group, any case. */
+export function settingsSectionMatches(
+  section: { label: string; group: string },
+  query: string,
+): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  return (
+    section.label.toLowerCase().includes(q) ||
+    section.group.toLowerCase().includes(q)
+  );
+}
 
 /**
  * Settings nav — StackMate SettingsShell pattern: a 240px column beside
@@ -13,61 +25,47 @@ import { settingsGroups, visibleSettingsSections } from './sections';
  * sections). Desktop only (the shell hides it ≤900px).
  * "← Back to admin" is pinned at the bottom (StackMate pattern) — the
  * main nav rail stays visible beside this column, but the explicit exit
- * link is the spec behaviour.
+ * link is the spec behaviour. Search filters sections/groups
+ * (cycle-10: 20 sections, no way to find one).
  */
 export function SettingsNav({ activeId }: { activeId: string }) {
   const { session } = useAuth();
-  const { t } = useLanguage();
   const [query, setQuery] = useState('');
-  const all = visibleSettingsSections(session?.user.role);
-  const needle = query.trim().toLowerCase();
-  const sections = needle
-    ? all.filter(
-        (section) =>
-          section.label.toLowerCase().includes(needle) ||
-          t(section.label).toLowerCase().includes(needle) ||
-          section.group.toLowerCase().includes(needle) ||
-          t(section.group).toLowerCase().includes(needle),
-      )
-    : all;
+  const sections = visibleSettingsSections(session?.user.role).filter(
+    (section) => settingsSectionMatches(section, query),
+  );
   return (
     <nav className="settings-nav" aria-label="Settings sections">
       <div className="settings-nav-brand">
         <SettingsIcon size={18} strokeWidth={2} aria-hidden="true" />
-        <span>{t('Settings')}</span>
+        <span>Settings</span>
       </div>
-      <label
-        style={{
-          display: 'flex', alignItems: 'center', gap: 6,
-          margin: '0 8px 8px', padding: '5px 8px',
-          border: '1px solid var(--em-border)', borderRadius: 4,
-        }}
-      >
-        <Search size={14} strokeWidth={2} aria-hidden="true" />
+      <div className="settings-nav-search">
         <input
-          type="search"
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder={t('Search settings…')}
-          aria-label={t('Search settings…')}
-          style={{ border: 0, outline: 0, background: 'transparent', color: 'inherit', width: '100%', font: 'inherit' }}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder="Search settings…"
+          aria-label="Search settings sections"
+          autoComplete="off"
         />
-      </label>
+      </div>
       {sections.length === 0 ? (
-        <div className="settings-nav-group-label">{t('No matches')}</div>
+        <p className="settings-nav-empty">No settings match.</p>
       ) : null}
-      {settingsGroups().filter((group) => sections.some((s) => s.group === group)).map((group) => (
-        <div
-          className="settings-nav-group"
-          key={group}
-          role="group"
-          aria-label={t(group)}
-        >
-          <div className="settings-nav-group-label" aria-hidden="true">
-            {t(group)}
-          </div>
-          {sections.filter((s) => s.group === group).map(
-            (section) => {
+      {settingsGroups().map((group) => {
+        const groupSections = sections.filter((s) => s.group === group);
+        if (groupSections.length === 0) return null;
+        return (
+          <div
+            className="settings-nav-group"
+            key={group}
+            role="group"
+            aria-label={group}
+          >
+            <div className="settings-nav-group-label" aria-hidden="true">
+              {group}
+            </div>
+            {groupSections.map((section) => {
               const Icon = section.icon;
               const active = section.id === activeId;
               return (
@@ -79,15 +77,15 @@ export function SettingsNav({ activeId }: { activeId: string }) {
                   aria-current={active ? 'page' : undefined}
                 >
                   <Icon size={16} strokeWidth={2} aria-hidden="true" />
-                  <span>{t(section.label)}</span>
+                  <span>{section.label}</span>
                 </Link>
               );
-            },
-          )}
-        </div>
-      ))}
+            })}
+          </div>
+        );
+      })}
       <Link to="/" className="settings-nav-back">
-        ← {t('Back to admin')}
+        ← Back to admin
       </Link>
     </nav>
   );
@@ -100,25 +98,40 @@ export function SettingsNav({ activeId }: { activeId: string }) {
  */
 export function SettingsTabs({ activeId }: { activeId: string }) {
   const { session } = useAuth();
-  const { t } = useLanguage();
-  const sections = visibleSettingsSections(session?.user.role);
+  const [query, setQuery] = useState('');
+  const sections = visibleSettingsSections(session?.user.role).filter(
+    (section) => settingsSectionMatches(section, query),
+  );
   return (
     <div className="settings-tabs">
-      <ScrollableTabs label="Settings sections">
-        {sections.map((section) => { const Icon = section.icon; return (
-          <Link
-            key={section.id}
-            to="/settings/$sectionId"
-            params={{ sectionId: section.id }}
-            role="tab"
-            aria-selected={section.id === activeId}
-            className="tab"
-            data-active={section.id === activeId}
-          >
-            <Icon size={14} strokeWidth={2} aria-hidden="true" /> {t(section.label)}
-          </Link>
-        ); })}
-      </ScrollableTabs>
+      <div className="settings-nav-search">
+        <input
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder="Search settings…"
+          aria-label="Search settings sections"
+          autoComplete="off"
+        />
+      </div>
+      {sections.length === 0 ? (
+        <p className="settings-nav-empty">No settings match.</p>
+      ) : (
+        <ScrollableTabs label="Settings sections">
+          {sections.map((section) => (
+            <Link
+              key={section.id}
+              to="/settings/$sectionId"
+              params={{ sectionId: section.id }}
+              role="tab"
+              aria-selected={section.id === activeId}
+              className="tab"
+              data-active={section.id === activeId}
+            >
+              {section.label}
+            </Link>
+          ))}
+        </ScrollableTabs>
+      )}
     </div>
   );
 }

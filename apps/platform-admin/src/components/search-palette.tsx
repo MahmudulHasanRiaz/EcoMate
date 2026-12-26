@@ -9,15 +9,15 @@ import {
   FileText,
   Globe,
   Layers,
+  HelpCircle,
   LayoutTemplate,
   Mail,
+  Plus,
+  Settings as SettingsIcon,
   Receipt,
   RefreshCw,
   ScrollText,
   Search as SearchIcon,
-  Plus,
-  SunMoon,
-  Languages,
   Ticket,
   UserPlus,
   Users,
@@ -32,27 +32,31 @@ import {
   buildSearchUrl,
   clearRecentSearches,
   flattenGroups,
+  getRecentPages,
   getRecentSearches,
+  matchPaletteItems,
   MIN_SEARCH_LENGTH,
   normalizeSearchResponse,
   parseConsoleLink,
+  saveRecentPage,
   saveRecentSearch,
   SEARCH_TYPES,
   TYPE_STATUSES,
+  type PaletteItem,
   type SearchGroup,
   type SearchResultItem,
 } from '../lib/search';
-import { formatCount, formatStatus, statusTone } from '../lib/format';
+import { formatStatus, statusTone } from '../lib/format';
 import { useDialogFocus } from './ui';
-import { applyTheme, nextThemeChoice, resolveThemeChoice } from '../lib/theme';
-import { useLanguage } from '../lib/i18n';
 import { ScrollableTabs } from './ui';
 
 /**
  * Global search palette (Cmd/Ctrl+K). Server-backed: every keystroke
  * debounces 250ms into GET /search. Grouped results, type filter chips,
  * a per-type status filter, keyboard navigation (↑/↓/Enter/Esc), and
- * recent searches (localStorage) when the query is empty.
+ * recent searches (localStorage) when the query is empty. Pages,
+ * settings sections, help and create-actions match locally from the
+ * first character (cycle-10: entity-only left "settings" empty).
  *
  * The status filter only appears when a single type with a status
  * vocabulary is selected — status values differ per entity, so a status
@@ -86,15 +90,11 @@ const TYPE_ICONS: Record<string, LucideIcon> = {
 function SearchPaletteInner({
   open,
   onClose,
-  actionsFirst = false,
 }: {
   open: boolean;
   onClose: () => void;
-  /** Opened via the C shortcut: actions lead, first one highlighted. */
-  actionsFirst?: boolean;
 }) {
   const { api } = useAuth();
-  const { lang, setLang } = useLanguage();
   const navigate = useNavigate();
   const pathname = useLocation({ select: (location) => location.pathname });
   const [retryNonce, setRetryNonce] = useState(0);
@@ -107,6 +107,7 @@ function SearchPaletteInner({
   const [error, setError] = useState('');
   const [activeIndex, setActiveIndex] = useState(-1);
   const [recent, setRecent] = useState<string[]>([]);
+  const [recentPages, setRecentPages] = useState<PaletteItem[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   // Hooks must run on every render, open or closed: this used to sit
@@ -115,57 +116,23 @@ function SearchPaletteInner({
   // useDialogFocus itself no-ops while closed (same pattern as
   // ConfirmDialog/Modal in ui.tsx).
   const dialogRef = useDialogFocus(open);
-  // Focus return (audit: ⌘K returned focus to the wrong place): the
-  // opener is captured at mount; on close focus goes back there, or
-  // to the topbar search trigger when ⌘K was pressed from <body>.
-  const openerRef = useRef<HTMLElement | null>(null);
-  useEffect(() => {
-    openerRef.current = document.activeElement as HTMLElement | null;
-    return () => {
-      const opener = openerRef.current;
-      if (opener && opener !== document.body && opener.isConnected) {
-        opener.focus();
-      } else {
-        document
-          .querySelector<HTMLElement>('.search-trigger:not(.search-trigger--icon)')
-          ?.focus();
-      }
-    };
-    // Mount/unmount only: the palette mounts fresh on every open.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   const flat = useMemo(() => flattenGroups(groups), [groups]);
   const trimmed = query.trim();
+  // Local pages/actions/settings/help. Empty query: recent pages +
+  // actions. A type chip narrows to entities only.
+  const paletteItems = useMemo<PaletteItem[]>(() => {
+    if (type !== 'all') return [];
+    if (!trimmed) {
+      const actions = matchPaletteItems('');
+      const seen = new Set(recentPages.map((item) => item.id));
+      return [...recentPages, ...actions.filter((item) => !seen.has(item.id))];
+    }
+    return matchPaletteItems(trimmed);
+  }, [trimmed, type, recentPages]);
+  const rowCount = paletteItems.length + flat.length;
   const statusOptions = type === 'all' ? [] : (TYPE_STATUSES[type] ?? []);
   const searching = trimmed.length >= MIN_SEARCH_LENGTH;
-
-  // Command actions (chunk D: ⌘K actions + C shortcut). Create/go
-  // actions that exist as routes today; in-page create dialogs are
-  // the pages lane's to expose as ?create=1 deep links.
-  const actions = useMemo(
-    () => [
-      { id: 'new-tenant', label: 'New tenant', hint: 'C', icon: Plus, run: () => void navigate({ to: '/tenants/new' }) },
-      { id: 'go-billing', label: 'Go to Billing', hint: '', icon: Receipt, run: () => void navigate({ to: '/billing' }) },
-      { id: 'go-plans', label: 'Go to Plans', hint: '', icon: Layers, run: () => void navigate({ to: '/plans' }) },
-      { id: 'go-settings', label: 'Go to Settings', hint: '', icon: Globe, run: () => void navigate({ to: '/settings' }) },
-      { id: 'go-users', label: 'Go to Users', hint: '', icon: Users, run: () => void navigate({ to: '/users' }) },
-      { id: 'go-audit', label: 'Go to Audit', hint: '', icon: ScrollText, run: () => void navigate({ to: '/audit' }) },
-      {
-        id: 'toggle-theme', label: 'Toggle theme', hint: '', icon: SunMoon,
-        run: () => applyTheme(nextThemeChoice(resolveThemeChoice())),
-      },
-      {
-        id: 'switch-language', label: 'Switch language', hint: '', icon: Languages,
-        run: () => setLang(lang === 'bn' ? 'en' : 'bn'),
-      },
-    ],
-    [navigate, lang, setLang],
-  );
-  const visibleActions = trimmed
-    ? actions.filter((a) => a.label.toLowerCase().includes(trimmed.toLowerCase()))
-    : actions;
-  const combinedCount = visibleActions.length + flat.length;
 
   // Fresh state on every open; focus the input.
   useEffect(() => {
@@ -176,10 +143,11 @@ function SearchPaletteInner({
     setGroups([]);
     setTotal(0);
     setError('');
-    setActiveIndex(actionsFirst ? 0 : -1);
+    setActiveIndex(-1);
     setRecent(getRecentSearches());
+    setRecentPages(getRecentPages());
     inputRef.current?.focus();
-  }, [open, actionsFirst ]);
+  }, [open ]);
 
   // Route change closes the palette (menu-dismissal rule): navigating
   // via sidebar/back while it is open must not leave it floating over
@@ -262,6 +230,14 @@ function SearchPaletteInner({
 
   if (!open) return null;
 
+  const goToPalette = (item: PaletteItem) => {
+    if (trimmed) saveRecentSearch(trimmed);
+    onClose();
+    const { to, search } = parseConsoleLink(item.link);
+    saveRecentPage(to);
+    void navigate({ to, search });
+  };
+
   const goTo = (item: SearchResultItem) => {
     saveRecentSearch(trimmed);
     setRecent(getRecentSearches());
@@ -273,17 +249,21 @@ function SearchPaletteInner({
   const onInputKeyDown = (event: React.KeyboardEvent) => {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
-      if (combinedCount === 0) return;
+      if (rowCount === 0) return;
       setActiveIndex((current) => {
-        if (current === -1) return event.key === 'ArrowDown' ? 0 : combinedCount - 1;
+        if (current === -1) return event.key === 'ArrowDown' ? 0 : rowCount - 1;
         const next = current + (event.key === 'ArrowDown' ? 1 : -1);
-        return (next + combinedCount) % combinedCount;
+        return (next + rowCount) % rowCount;
       });
     } else if (event.key === 'Enter') {
       event.preventDefault();
-      const action = visibleActions[activeIndex];
-      if (action) { onClose(); action.run(); return; }
-      const target = flat[activeIndex - visibleActions.length] ?? flat[0];
+      const index = activeIndex >= 0 ? activeIndex : 0;
+      const paletteTarget = paletteItems[index];
+      if (paletteTarget) {
+        goToPalette(paletteTarget);
+        return;
+      }
+      const target = flat[index - paletteItems.length] ?? flat[0];
       if (target) goTo(target);
     }
   };
@@ -293,7 +273,7 @@ function SearchPaletteInner({
     inputRef.current?.focus();
   };
 
-  let flatIndex = visibleActions.length - 1;
+  let flatIndex = paletteItems.length - 1;
 
   return (
     <div
@@ -316,7 +296,6 @@ function SearchPaletteInner({
             type="button"
             className="search-palette-clear"
             aria-label="Close search"
-            data-tooltip="Close search"
             onClick={onClose}
           >
             <X size={16} strokeWidth={2} />
@@ -329,12 +308,12 @@ function SearchPaletteInner({
             data-autofocus
             type="text"
             className="search-palette-input"
-            placeholder="Search tenants, invoices, users…"
+            placeholder="Search pages, actions, tenants, invoices…"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={onInputKeyDown}
             role="combobox"
-            aria-expanded={flat.length > 0}
+            aria-expanded={rowCount > 0}
             aria-controls="search-palette-results"
             aria-label="Search the console"
             autoComplete="off"
@@ -345,7 +324,6 @@ function SearchPaletteInner({
               type="button"
               className="search-palette-clear"
               aria-label="Clear search"
-              data-tooltip="Clear search"
               onClick={() => setQuery('')}
             >
               <X size={16} strokeWidth={2} />
@@ -411,32 +389,59 @@ function SearchPaletteInner({
           aria-label="Search results"
           ref={listRef}
         >
-          {visibleActions.length > 0 && !loading && !error ? (
+          {paletteItems.length > 0 ? (
             <div className="search-group">
               <div className="search-group-header">
-                <span>Actions</span>
+                <span>
+                  {trimmed
+                    ? 'Pages & actions'
+                    : recentPages.length > 0
+                      ? 'Recent & actions'
+                      : 'Actions'}
+                </span>
               </div>
-              {visibleActions.map((action, index) => {
-                const ActionIcon = action.icon;
+              {paletteItems.map((item, index) => {
+                const ItemIcon =
+                  item.kind === 'action'
+                    ? Plus
+                    : item.kind === 'settings'
+                      ? SettingsIcon
+                      : item.kind === 'help'
+                        ? HelpCircle
+                        : LayoutTemplate;
                 return (
                   <button
-                    key={action.id}
+                    key={item.id}
                     type="button"
                     role="option"
                     aria-selected={index === activeIndex}
                     data-index={index}
                     data-active={index === activeIndex}
                     className="search-result-item"
-                    onClick={() => { onClose(); action.run(); }}
+                    onClick={() => goToPalette(item)}
                     onMouseEnter={() => setActiveIndex(index)}
                   >
                     <span className="search-result-icon" aria-hidden="true">
-                      <ActionIcon size={16} strokeWidth={2} />
+                      <ItemIcon size={16} strokeWidth={2} />
                     </span>
                     <span className="search-result-text">
-                      <span className="search-result-title">{action.label}</span>
+                      <span className="search-result-title">{item.label}</span>
+                      <span className="search-result-subtitle">
+                        {item.kind === 'action'
+                          ? 'Action'
+                          : item.kind === 'settings'
+                            ? 'Settings'
+                            : item.kind === 'help'
+                              ? 'Help'
+                              : 'Page'}
+                      </span>
                     </span>
-                    {action.hint ? <kbd className="search-trigger-kbd">{action.hint}</kbd> : null}
+                    <CornerDownLeft
+                      size={14}
+                      strokeWidth={2}
+                      className="search-result-enter"
+                      aria-hidden="true"
+                    />
                   </button>
                 );
               })}
@@ -460,9 +465,11 @@ function SearchPaletteInner({
             </div>
           ) : !searching ? (
             <>
-              {trimmed.length > 0 && trimmed.length < MIN_SEARCH_LENGTH ? (
+              {trimmed.length > 0 &&
+              trimmed.length < MIN_SEARCH_LENGTH &&
+              paletteItems.length === 0 ? (
                 <div className="search-palette-state">
-                  Type at least {formatCount(MIN_SEARCH_LENGTH)} characters to search.
+                  Keep typing to search tenants, invoices and users.
                 </div>
               ) : null}
               {recent.length > 0 ? (
@@ -495,16 +502,18 @@ function SearchPaletteInner({
               ) : null}
             </>
           ) : flat.length === 0 ? (
-            <div className="search-palette-state">
-              No results for “{trimmed}”.
-            </div>
+            paletteItems.length > 0 ? null : (
+              <div className="search-palette-state">
+                No results for “{trimmed}”.
+              </div>
+            )
           ) : (
             groups.map((group) =>
               group.items.length === 0 ? null : (
                 <div className="search-group" key={group.type}>
                   <div className="search-group-header">
                     <span>
-                      {group.label} ({formatCount(group.items.length)})
+                      {group.label} ({group.items.length})
                     </span>
                   </div>
                   {group.items.map((item) => {
@@ -572,7 +581,7 @@ function SearchPaletteInner({
           </span>
           {searching && !loading && !error ? (
             <span className="search-palette-count">
-              {formatCount(total)} result{total === 1 ? '' : 's'}
+              {total} result{total === 1 ? '' : 's'}
             </span>
           ) : null}
         </div>
@@ -591,16 +600,14 @@ function SearchPaletteInner({
 export function SearchPalette({
   open,
   onClose,
-  actionsFirst = false,
 }: {
   open: boolean;
   onClose: () => void;
-  actionsFirst?: boolean;
 }) {
   if (!open) return null;
   return (
     <LaneAErrorBoundary title="Search could not be displayed" resetKey={open} onClose={onClose}>
-      <SearchPaletteInner open={open} onClose={onClose} actionsFirst={actionsFirst} />
+      <SearchPaletteInner open={open} onClose={onClose} />
     </LaneAErrorBoundary>
   );
 }

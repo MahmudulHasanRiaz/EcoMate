@@ -7,7 +7,8 @@ use serde::Deserialize;
 pub struct PageQuery {
     /// 1-based page.
     pub page: Option<i64>,
-    /// Page size, clamped 1..=100.
+    /// Page size, clamped 1..=100. Admin sends `perPage`.
+    #[serde(alias = "perPage")]
     pub per_page: Option<i64>,
     /// Search term (wired with search parity slice).
     pub search: Option<String>,

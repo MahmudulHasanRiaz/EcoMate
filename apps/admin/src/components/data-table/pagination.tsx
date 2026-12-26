@@ -34,7 +34,8 @@ export function DataTablePagination<TData extends RowData>({
   pageSizeOptions = DEFAULT_PAGE_SIZE_OPTIONS,
 }: DataTablePaginationProps<TData>) {
   const currentPage = table.store.state.pagination.pageIndex + 1
-  const totalPages = table.getPageCount()
+  // Never "Page 1 of 0": an unknown/empty page count reads as 1.
+  const totalPages = Math.max(table.getPageCount(), 1)
   const pageNumbers = getPageNumbers(currentPage, totalPages)
 
   return (
@@ -51,7 +52,7 @@ export function DataTablePagination<TData extends RowData>({
           {totalCount != null ? `${totalCount.toLocaleString()} total` : ''}
         </div>
         <div className='flex w-25 items-center justify-center text-sm font-medium @2xl/content:hidden'>
-          Page {currentPage} of {totalPages}
+          {`Page ${currentPage} of ${totalPages}`}
         </div>
         <div className='flex items-center gap-2 @max-2xl/content:flex-row-reverse'>
           <Select
@@ -77,7 +78,7 @@ export function DataTablePagination<TData extends RowData>({
 
       <div className='flex items-center sm:space-x-6 lg:space-x-8'>
         <div className='flex w-25 items-center justify-center text-sm font-medium @max-3xl/content:hidden'>
-          Page {currentPage} of {totalPages}
+          {`Page ${currentPage} of ${totalPages}`}
         </div>
         <div className='flex items-center space-x-2'>
           <Button

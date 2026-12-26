@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { toBnDigits, translateString } from './i18n';
+import { translateString } from './i18n';
 import { BN_DICT } from './bn-dict';
 
 describe('console Bangla dictionary', () => {
@@ -200,16 +200,23 @@ describe('tenant-detail BN fix (2026-12-27)', () => {
   });
 });
 
-describe('BN one numeral system (audit 2026-12-27)', () => {
-  it('converts standalone quantities, keeps identifier digits Latin', () => {
-    expect(toBnDigits('INV-2026-0001 · 30/30 · v2 · 60s')).toBe('INV-2026-0001 · ৩০/৩০ · v2 · 60s');
-    expect(translateString('42', BN_DICT)).toBe('৪২');
-    expect(translateString('৳ 1,500', BN_DICT)).toBe('৳ ১,৫০০');
-    // Untranslated English gains no Bengali digits (would mix worse).
-    expect(translateString('Retry in 5 seconds', BN_DICT)).toBe('Retry in 5 seconds');
+describe('cycle-10 BN: numerals, audit labels, palette settings', () => {
+  const t = (s: string) => translateString(s, BN_DICT);
+  it('BN numerals in Bangla strings, Latin kept in identifiers', () => {
+    expect(t('535')).toBe('৫৩৫');
+    expect(t('19 Dec 2026')).toBe('১৯ ডিসে ২০২৬');
+    expect(t('INV-2026-001')).toBe('INV-2026-001');
+    expect(t('Panjabi Club')).toBe('Panjabi Club');
+    expect(t('Showing 1–10 of 25')).toBe('২৫-এর মধ্যে ১–১০ দেখানো হচ্ছে');
   });
-  it('shell strings translate without the dictionary', () => {
-    expect(translateString('Skip to content', {})).toBe('মূল অংশে যান');
-    expect(translateString('Recent searches', {})).toBe('সাম্প্রতিক খোঁজ');
+  it('audit action/entity segment labels translate', () => {
+    expect(t('Tenant · Created')).toBe('টেন্যান্ট · তৈরি হয়েছে');
+    expect(t('Tls · Renewed')).toContain('রিনিউ');
+    expect(t('Settings · OAuth')).toBe('সেটিংস · OAuth');
+    expect(t('Past due')).toBe('বকেয়া');
+  });
+  it('trial chips and clock suffixes', () => {
+    expect(t('14d trial')).toBe('১৪ দিন ট্রায়াল');
+    expect(t('Unsaved changes')).toBe('আনসেভড পরিবর্তন');
   });
 });

@@ -3,6 +3,7 @@ import { ScrollText } from 'lucide-react';
 import { useAuth } from '../auth';
 import { CollapsibleCard, EmptyState, ErrorNote, Pager, PageHeader, Skeleton } from '../components/ui';
 import { errorMessage, loadErrorMessage, readJson } from '../lib/api';
+import { PageErrorState } from '../components/lane-a-error';
 import {
   auditActionLabel,
   auditActorLabel,
@@ -10,9 +11,10 @@ import {
   auditPayloadText,
   auditQueryString,
   auditShortId,
+  auditTenantLabel,
+  dedupeAuditEntries,
   normalizeAuditEntry,
   normalizeAuditPage,
-  filterAuditEntries,
 } from '../lib/audit';
 import { formatDateTime } from '../lib/format';
 import type { AuditLogEntry } from '../types';
@@ -69,8 +71,7 @@ export function AuditPage() {
   }
 
 
-  const [applied, setApplied] = useState({ action: '', entity: '', actorId: '', tenantId: '', from: '', to: '', search: '' });
-  const filters = applied;
+  const filters = { action, entity, actorId, tenantId, from, to, search };
 
   const load = useCallback(async () => {
     setBusy('load');
@@ -91,7 +92,7 @@ export function AuditPage() {
     // Filters are read from state at call time; the effect below re-runs
     // on refresh/page changes only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [api, page, limit, refresh, applied]);
+  }, [api, page, limit, refresh]);
 
   useEffect(() => {
     void load();
@@ -99,7 +100,6 @@ export function AuditPage() {
 
   function applyFilters(event: React.FormEvent) {
     event.preventDefault();
-    setApplied({ action, entity, actorId, tenantId, from, to, search });
     setPage(1);
     setRefresh((n) => n + 1);
   }
@@ -112,7 +112,6 @@ export function AuditPage() {
     setFrom('');
     setTo('');
     setSearch('');
-    setApplied({ action: '', entity: '', actorId: '', tenantId: '', from: '', to: '', search: '' });
     setPage(1);
     setRefresh((n) => n + 1);
   }
@@ -162,10 +161,10 @@ export function AuditPage() {
 
   return (
     <div>
-      <style>{`thead th{position:sticky;top:0;z-index:1;background:var(--surface,#fff)}`}</style>
       <PageHeader
+        eyebrow="Platform"
         title="Audit log"
-        description="Every audited platform action, newest first. Exports are capped at 5,000 rows."
+        description="Exports are capped at 5,000 rows."
         actions={
           <>
             <button
@@ -204,15 +203,49 @@ export function AuditPage() {
           onRetry={() => setRefresh((n) => n + 1)}
         />
       ) : null}
+      {error && entries.length === 0 && busy !== 'load' ? (
+        <PageErrorState
+          title="Audit log could not be loaded"
+          message={error}
+          onRetry={() => setRefresh((n) => n + 1)}
+        />
+      ) : null}
 
-      <CollapsibleCard title="Filters" description="Action, entity, actor, tenant and date range">
+      <form className="toolbar" onSubmit={applyFilters} role="search">
+        <div className="toolbar-search">
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search action, actor or tenant…"
+            aria-label="Search audit log"
+          />
+        </div>
+        <button type="submit" className="button button--accent">
+          Search
+        </button>
+        {search ? (
+          <button
+            type="button"
+            className="button button--ghost"
+            onClick={() => {
+              setSearch('');
+              setPage(1);
+              setRefresh((n) => n + 1);
+            }}
+          >
+            Clear search
+          </button>
+        ) : null}
+      </form>
+
+      <CollapsibleCard title="Filters">
         <form className="inline-form" onSubmit={applyFilters}>
           <label>
             Action
             <input
               value={action}
               onChange={(e) => setAction(e.target.value)}
-              placeholder="e.g. users.create"
+              placeholder="e.g. tenant created"
             />
           </label>
           <label>
@@ -220,7 +253,7 @@ export function AuditPage() {
             <input
               value={entity}
               onChange={(e) => setEntity(e.target.value)}
-              placeholder="e.g. PlatformUser"
+              placeholder="e.g. tenant"
             />
           </label>
           <label>
@@ -228,7 +261,7 @@ export function AuditPage() {
             <input
               value={actorId}
               onChange={(e) => setActorId(e.target.value)}
-              placeholder="Platform user UUID"
+              placeholder="Actor ID"
             />
           </label>
           <label>
@@ -236,7 +269,7 @@ export function AuditPage() {
             <input
               value={tenantId}
               onChange={(e) => setTenantId(e.target.value)}
-              placeholder="Tenant UUID"
+              placeholder="Tenant ID"
             />
           </label>
           <label>
@@ -255,14 +288,6 @@ export function AuditPage() {
               onChange={(e) => setTo(e.target.value)}
             />
           </label>
-          <label>
-            Search
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Action or entity"
-            />
-          </label>
           <div className="form-actions">
             <button type="submit" className="button button--accent">Apply filters</button>
             <button type="button" className="button button--ghost" onClick={clearFilters}>
@@ -275,8 +300,17 @@ export function AuditPage() {
       <section className="card">
         <h2>Entries</h2>
         {busy === 'load' && entries.length === 0 ? <Skeleton /> : null}
-        {filterAuditEntries(entries, applied).length === 0 && busy !== 'load' ? (
-          <EmptyState icon={ScrollText} title="No audit entries match these filters"></EmptyState>
+        {entries.length === 0 && busy !== 'load' ? (
+          <EmptyState icon={ScrollText} title="No audit entries match">
+            <p>Try widening the date range or clearing a filter.</p>
+            <button
+              type="button"
+              className="button button--sm"
+              onClick={clearFilters}
+            >
+              Clear search & filters
+            </button>
+          </EmptyState>
         ) : (
           <div className="table-wrap">
             <table className="data-table">
@@ -290,7 +324,7 @@ export function AuditPage() {
               </tr>
             </thead>
             <tbody>
-              {filterAuditEntries(entries, applied).map((entry) => (
+              {dedupeAuditEntries(entries).map(({ entry, count }) => (
                 <tr
                   key={entry.id}
                   className="clickable-row"
@@ -303,11 +337,11 @@ export function AuditPage() {
                       <span className="sub">{entry.actor.email}</span>
                     ) : null}
                   </td>
-                  <td>
+                  <td title={entry.action || undefined}>
                     {auditActionLabel(entry.action)}
-                    <span className="sub">
-                      <code>{entry.action || '—'}</code>
-                    </span>
+                    {count > 1 ? (
+                      <span className="badge badge--muted">×{count}</span>
+                    ) : null}
                   </td>
                   <td>
                     {auditEntityLabel(entry.entity)}
@@ -319,7 +353,7 @@ export function AuditPage() {
                       </div>
                     ) : null}
                   </td>
-                  <td>{entry.tenant ? entry.tenant.name : '—'}</td>
+                  <td>{auditTenantLabel(entry)}</td>
                 </tr>
               ))}
               </tbody>
@@ -345,10 +379,12 @@ export function AuditPage() {
                     </dd>
                     <dt>Recorded by</dt>
                     <dd>{auditActorLabel(entry)}</dd>
-                    <dt>Action key</dt>
-                    <dd>
-                      <code>{entry.action || '—'}</code>
+                    <dt>Action</dt>
+                    <dd title={entry.action || undefined}>
+                      {auditActionLabel(entry.action)}
                     </dd>
+                    <dt>Tenant</dt>
+                    <dd>{auditTenantLabel(entry)}</dd>
                     <dt>IP</dt>
                     <dd>{entry.ip ?? '—'}</dd>
                     <dt>User agent</dt>

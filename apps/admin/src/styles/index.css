@@ -272,6 +272,28 @@ html.admin-lang-bn .font-manrope {
   font-family: inherit;
 }
 
+/* Missing-space polish (cycle-11): Anek Bangla's space advance is
+   only 0.175em, so adjacent words/numbers read as joined at small
+   sizes in BOTH languages. A modest word-spacing restores the gap
+   without touching letterforms. (Flex containers that trim spaces
+   around text-node items are fixed in JSX with single strings.) */
+body {
+  word-spacing: 0.07em;
+}
+/* BN glyph clipping: Bangla matra/joined forms need more vertical
+   room than Latin tight leading; truncate/line-clamp otherwise cut
+   the top stroke. */
+html.admin-lang-bn body {
+  line-height: 1.55;
+}
+html.admin-lang-bn .leading-none,
+html.admin-lang-bn .leading-tight {
+  line-height: 1.45;
+}
+html.admin-lang-bn .leading-snug {
+  line-height: 1.6;
+}
+
 /* Reduced motion, globally: every primitive animation/transition (Radix
    dialog/popover/menu zooms, sheet slide, press scale, skeleton pulse)
    collapses to instant. Opacity end-states are preserved by the

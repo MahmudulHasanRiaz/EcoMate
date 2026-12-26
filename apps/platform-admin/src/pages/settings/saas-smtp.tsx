@@ -136,6 +136,7 @@ export function SaasSmtpSection({
       <div className="card-head">
         <div>
           <h2>SaaS SMTP</h2>
+          <p>Shared email for tenants without their own SMTP.</p>
         </div>
         <span className="sx-chips">
           <SxChip tone={priced ? 'ready' : 'incomplete'}>
@@ -243,6 +244,7 @@ export function SaasSmtpSection({
               />
             </label>
           ) : null}
+          {expiryMode !== 'NONE' ? (
           <label className="inline-field">
             <SxLabel>Warn before expiry (days)</SxLabel>
             <input
@@ -255,6 +257,7 @@ export function SaasSmtpSection({
               disabled={!isSuperadmin}
             />
           </label>
+          ) : null}
         </div>
         {priceNumber !== null && priceNumber > 0 ? (
           <SxNote tone="ready">

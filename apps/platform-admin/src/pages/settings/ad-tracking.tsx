@@ -157,7 +157,13 @@ function AdPlatformCard({
       title={platform.label}
       subtitle={platform.blurb}
       tone={tone}
-      statusLabel={config.configured ? 'Configured' : enabled ? 'Enabled · Incomplete' : 'Off'}
+      statusLabel={
+        config.configured
+          ? 'Configured'
+          : enabled
+            ? 'On · incomplete — not dispatching'
+            : 'Off'
+      }
       segments={{
         done: pieces.filter((piece) => piece.done).length,
         total: pieces.length,

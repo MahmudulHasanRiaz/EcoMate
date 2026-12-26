@@ -9,6 +9,7 @@ import {
   adPlatformLabel,
 } from '../lib/ad-dispatch';
 import { ApiError, errorMessage, loadErrorMessage, readJson } from '../lib/api';
+import { PageErrorState } from '../components/lane-a-error';
 import { formatDate, formatDateTime } from '../lib/format';
 import {
   isLeadClaimActive,
@@ -532,13 +533,23 @@ export function LeadsPage() {
 
   return (
     <>
-      <style>{`thead th{position:sticky;top:0;z-index:1;background:var(--surface,#fff)}`}</style>
       <PageHeader
+        eyebrow="Sales"
         title="Leads"
         description="Contact requests from the landing lead form. Open a lead to read the full message, move it through the pipeline, or convert it into a tenant."
       />
       {error ? (
         <ErrorNote
+          message={error}
+          onRetry={() => {
+            load();
+            if (view === 'kanban') loadKanban();
+          }}
+        />
+      ) : null}
+      {error && !data && !kanban && !loading && !kanbanLoading ? (
+        <PageErrorState
+          title="Leads could not be loaded"
           message={error}
           onRetry={() => {
             load();
@@ -673,11 +684,16 @@ export function LeadsPage() {
             Kanban
           </button>
         </div>
-        {canExport ? (
+        {canExport &&
+        (view === 'kanban'
+          ? Object.values(kanban ?? {}).some(
+              (column) => (column?.meta.total ?? 0) > 0,
+            )
+          : (data?.meta.total ?? 0) > 0) ? (
           <button
             type="button"
             className="button"
-            disabled={exporting || (data ? data.meta.total === 0 : true)}
+            disabled={exporting}
             onClick={() => void exportLeads()}
           >
             {exporting ? 'Exporting…' : 'Export CSV'}
@@ -695,19 +711,42 @@ export function LeadsPage() {
               <h2>
                 {data.meta.total} lead{data.meta.total === 1 ? '' : 's'}
               </h2>
-              <p>
-                Page {data.meta.page} of {Math.max(1, data.meta.totalPages)}
-              </p>
+              {data.meta.total > 0 ? (
+                <p>
+                  Page {data.meta.page} of {Math.max(1, data.meta.totalPages)}
+                </p>
+              ) : null}
             </div>
           </div>
           {data.data.length === 0 ? (
             <EmptyState
               icon={UserPlus}
-              title={status ? 'No leads match this filter' : 'No leads yet'}
+              title={
+                search || status || overdueOnly
+                  ? 'No leads match this search'
+                  : 'No leads yet'
+              }
             >
-              {status
-                ? 'Try a different search or status.'
-                : 'Leads arrive from the landing lead form.'}
+              {search || status || overdueOnly ? (
+                <>
+                  <p>Try a different search or filter.</p>
+                  <button
+                    type="button"
+                    className="button button--sm"
+                    onClick={() => {
+                      setSearchInput('');
+                      setSearch('');
+                      setStatus('');
+                      setOverdueOnly(false);
+                      setPage(1);
+                    }}
+                  >
+                    Clear search & filters
+                  </button>
+                </>
+              ) : (
+                'Leads arrive from the landing lead form.'
+              )}
             </EmptyState>
           ) : (
             <div className="table-wrap">
@@ -786,7 +825,8 @@ export function LeadsPage() {
         <>
           {kanbanLoading && !kanban ? <Skeleton /> : null}
           {kanban ? (
-            <div className="kanban" style={{ overflowX: 'auto', maxWidth: '100%' }}>
+            <div className="kanban-scroll">
+            <div className="kanban">
               {LEAD_STATUSES.map((columnStatus) => {
                 const column = kanban[columnStatus];
                 const rows = column?.data ?? [];
@@ -877,6 +917,7 @@ export function LeadsPage() {
                   </section>
                 );
               })}
+            </div>
             </div>
           ) : null}
         </>

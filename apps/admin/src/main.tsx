@@ -93,30 +93,32 @@ const router = createRouter({
   // boot skeleton (z-index 9999) covers it, so the user sees one continuous
   // loader; on client-side navigation it gives instant feedback while the
   // next route chunk loads.
+  // Top progress bar only — a full-screen white wash read as a ghost
+  // overlay over the previous workspace (and broke dark mode).
   defaultPendingComponent: () => (
     <div
+      role='status'
+      aria-label='Loading'
       style={{
         position: 'fixed',
-        inset: 0,
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        background: 'rgba(255,255,255,0.7)',
-        backdropFilter: 'blur(2px)',
-        zIndex: 50,
+        top: 0,
+        left: 0,
+        right: 0,
+        height: 2,
+        zIndex: 60,
+        overflow: 'hidden',
+        pointerEvents: 'none',
       }}
     >
       <div
         style={{
-          width: 32,
-          height: 32,
-          border: '3px solid #e2e8f0',
-          borderTopColor: '#2563eb',
-          borderRadius: '50%',
-          animation: 'spin 0.8s linear infinite',
+          height: '100%',
+          width: '40%',
+          background: 'var(--primary, #2563eb)',
+          animation: 'pending-slide 0.9s ease-in-out infinite',
         }}
       />
-      <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
+      <style>{`@keyframes pending-slide { 0% { transform: translateX(-100%);} 100% { transform: translateX(350%);} }`}</style>
     </div>
   ),
 })

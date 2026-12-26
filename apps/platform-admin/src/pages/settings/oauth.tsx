@@ -253,6 +253,10 @@ export function OAuthSection({
       <div className="card-head">
         <div>
           <h2>OAuth</h2>
+          <p>
+            One shared config per provider — shows on login pages when
+            enabled and configured.
+          </p>
         </div>
       </div>
 
@@ -280,6 +284,8 @@ export function OAuthSection({
             subtitle={provider.subtitle}
             tone={toneOf(stored.configured, fields.enabled)}
             statusLabel={stored.configured ? 'Configured' : undefined}
+            collapsible
+            defaultOpen={fields.enabled || stored.configured}
             segments={{
               done: pieces.filter((piece) => piece.done).length,
               total: pieces.length,
@@ -398,6 +404,8 @@ export function OAuthSection({
           subtitle="One-click store connect"
           tone={toneOf(shopify.configured, shopifyForm.enabled)}
           statusLabel={shopify.configured ? 'Configured' : undefined}
+          collapsible
+          defaultOpen={shopifyForm.enabled || shopify.configured}
           segments={{
             done: shopifyPieces.filter((piece) => piece.done).length,
             total: shopifyPieces.length,

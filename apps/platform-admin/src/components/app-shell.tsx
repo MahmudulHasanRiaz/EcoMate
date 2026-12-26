@@ -1,4 +1,4 @@
-import { Link, Navigate } from '@tanstack/react-router';
+import { Link, Navigate, useLocation } from '@tanstack/react-router';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   BookOpen,
@@ -37,6 +37,7 @@ import { NotificationsBell } from './notifications-bell';
 import { useLanguage } from '../lib/i18n';
 import { SessionSplash } from './session-splash';
 import { SearchPalette } from './search-palette';
+import { saveRecentPage } from '../lib/search';
 
 /* Nav icons (lucide-react 1.x: Building / ChartColumn are the current
  * names — Building2 / BarChart3 were removed as deprecated aliases).
@@ -205,6 +206,11 @@ export function AppShell({
   secondaryNav?: ReactNode;
 }) {
   const { session, sessionStatus } = useAuth();
+  const pathname = useLocation({ select: (location) => location.pathname });
+  // ⌘K recents: remember catalogued pages as the operator moves.
+  useEffect(() => {
+    saveRecentPage(pathname);
+  }, [pathname]);
   const { platformName } = useBranding();
   const { t } = useLanguage();
   const [navOpen, setNavOpen] = useState(false);

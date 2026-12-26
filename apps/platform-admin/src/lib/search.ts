@@ -304,3 +304,208 @@ export function normalizeSearchResponse(
     total: Math.max(counted, Math.trunc(asNumber(raw.total, counted))),
   };
 }
+
+/* ------------------------------------------------------------------ */
+/* Palette pages / actions / recents (cycle-10): ⌘K was entity-only —  */
+/* "settings" found nothing, 1 character was a dead end. Pages,       */
+/* settings sections, help and create-actions match locally from the  */
+/* first character; entity search still needs MIN_SEARCH_LENGTH.      */
+/* Labels carry BN so a Bangla query matches in BN mode; the DOM      */
+/* translation layer renders the EN label in Bangla via bn-dict.      */
+/* ------------------------------------------------------------------ */
+
+export type PaletteKind = 'action' | 'page' | 'settings' | 'help';
+
+export interface PaletteItem {
+  id: string;
+  kind: PaletteKind;
+  label: string;
+  bn: string;
+  link: string;
+  keywords: string;
+}
+
+const page = (
+  label: string,
+  bn: string,
+  link: string,
+  keywords = '',
+): PaletteItem => ({
+  id: `page:${link}`,
+  kind: 'page',
+  label,
+  bn,
+  link,
+  keywords,
+});
+
+const setting = (
+  id: string,
+  label: string,
+  bn: string,
+  keywords = '',
+): PaletteItem => ({
+  id: `settings:${id}`,
+  kind: 'settings',
+  label: `Settings · ${label}`,
+  bn: `সেটিংস · ${bn}`,
+  link: `/settings/${id}`,
+  keywords: `settings config ${keywords}`,
+});
+
+export const PALETTE_ITEMS: PaletteItem[] = [
+  {
+    id: 'action:new-tenant',
+    kind: 'action',
+    label: 'New tenant',
+    bn: 'নতুন টেন্যান্ট',
+    link: '/tenants/new',
+    keywords: 'create add tenant signup store',
+  },
+  {
+    id: 'action:new-invoice',
+    kind: 'action',
+    label: 'New invoice',
+    bn: 'নতুন ইনভয়েস',
+    link: '/billing?tab=invoices&action=new-invoice',
+    keywords: 'create invoice bill manual',
+  },
+  {
+    id: 'action:new-coupon',
+    kind: 'action',
+    label: 'New coupon',
+    bn: 'নতুন কুপন',
+    link: '/billing?tab=coupons&action=new-coupon',
+    keywords: 'create coupon discount code promo',
+  },
+  {
+    id: 'action:help',
+    kind: 'help',
+    label: 'Help & tutorials',
+    bn: 'হেল্প ও টিউটোরিয়াল',
+    link: '/help',
+    keywords: 'help tutorial guide documentation video',
+  },
+  page('Overview', 'ওভারভিউ', '/', 'dashboard home'),
+  page('Tenants', 'টেন্যান্ট', '/tenants', 'stores clients'),
+  page('Leads', 'লিড', '/leads', 'sales pipeline'),
+  page('Inbox', 'ইনবক্স', '/inbox', 'messages support sales chat'),
+  page('Billing', 'বিলিং', '/billing', 'invoices payments coupons proofs'),
+  page('Plans', 'প্ল্যান', '/plans', 'pricing packages'),
+  page('Features', 'ফিচার', '/features', 'catalogue flags'),
+  page('Rate cards', 'রেট কার্ড', '/pricing/rate-cards', 'pricing rates'),
+  page('Margin', 'মার্জিন', '/pricing/margin', 'pricing profit'),
+  page('What-if', 'হোয়াট-ইফ', '/pricing/what-if', 'pricing simulation'),
+  page('Approvals', 'অনুমোদন', '/pricing/approvals', 'pricing approve'),
+  page('Domains', 'ডোমেইন', '/domains', 'dns tls ssl custom domain'),
+  page('Usage', 'ব্যবহার', '/usage', 'limits meters'),
+  page('Metrics', 'মেট্রিকস', '/metrics', 'stats health'),
+  page('Add-ons', 'অ্যাড-অন', '/add-ons', 'modules extras'),
+  page('Landing', 'ল্যান্ডিং', '/landing', 'website homepage'),
+  page('Media', 'মিডিয়া', '/media', 'files images uploads library'),
+  page('Case studies', 'কেস স্টাডি', '/case-studies', 'website stories'),
+  page('Blog', 'ব্লগ', '/blog', 'posts articles website'),
+  page('Client Reviews', 'ক্লায়েন্ট রিভিউ', '/client-reviews', 'reviews website'),
+  page('Settings', 'সেটিংস', '/settings', 'config platform'),
+  page('Users', 'ইউজার', '/users', 'operators team roles'),
+  page('Audit', 'অডিট', '/audit', 'log history actions'),
+  page('Account', 'অ্যাকাউন্ট', '/account', 'profile password'),
+  setting('branding', 'Branding', 'ব্র্যান্ডিং', 'logo name colour'),
+  setting('trial', 'Trial defaults', 'ট্রায়াল ডিফল্ট', 'trial days grace add-ons'),
+  setting('organization-limit', 'Organization limit', 'অর্গানাইজেশন লিমিট', 'org limit'),
+  setting('payment-methods', 'Payment methods', 'পেমেন্ট মেথড', 'bkash nagad bank gateway'),
+  setting('tax', 'Tax', 'ট্যাক্স', 'vat'),
+  setting('smtp', 'Platform email (SMTP)', 'প্ল্যাটফর্ম ইমেইল (SMTP)', 'smtp mail email'),
+  setting('saas-smtp', 'Tenant email pricing', 'টেন্যান্ট ইমেইল প্রাইসিং', 'email price expiry'),
+  setting('sms-gateway', 'Platform SMS gateway', 'প্ল্যাটফর্ম SMS গেটওয়ে', 'sms provider sender'),
+  setting('saas-sms', 'Tenant SMS pricing', 'টেন্যান্ট SMS প্রাইসিং', 'sms price expiry'),
+  setting('oauth', 'OAuth', 'OAuth', 'google github facebook login sign-in'),
+  setting('security', 'Security', 'সিকিউরিটি', 'mfa two factor 2fa policy'),
+  setting('inbox-channels', 'Inbox channels', 'ইনবক্স চ্যানেল', 'messenger whatsapp instagram meta'),
+  setting('marketing-attribution', 'Marketing attribution', 'মার্কেটিং অ্যাট্রিবিউশন', 'ads meta attribution'),
+  setting('console-inbox', 'Sales & support inbox', 'সেলস ও সাপোর্ট ইনবক্স', 'console inbox channels'),
+  setting('maintenance', 'Maintenance', 'মেইনটেন্যান্স', 'maintenance mode'),
+  setting('retention', 'Tenant media retention', 'টেন্যান্ট মিডিয়া রিটেনশন', 'media retention delete'),
+  setting('landing', 'Landing page', 'ল্যান্ডিং পেজ', 'website landing'),
+  setting('media', 'Media storage', 'মিডিয়া স্টোরেজ', 'storage driver r2 volume'),
+  setting('ad-tracking', 'Ad tracking', 'অ্যাড ট্র্যাকিং', 'meta capi tiktok pixel token'),
+  setting('tracking', 'Own-site tracking', 'নিজের সাইট ট্র্যাকিং', 'analytics pixel gtm'),
+];
+
+/** Local page/action match — works from the first character. */
+export function matchPaletteItems(
+  query: string,
+  limit = 8,
+): PaletteItem[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return PALETTE_ITEMS.filter((item) => item.kind === 'action' || item.kind === 'help');
+  const scored: { item: PaletteItem; score: number }[] = [];
+  for (const item of PALETTE_ITEMS) {
+    const label = item.label.toLowerCase();
+    const haystack = `${label} ${item.bn} ${item.keywords}`;
+    let score = -1;
+    if (label.startsWith(q) || item.bn.startsWith(query.trim())) score = 0;
+    else if (label.split(/[\s·]+/).some((word) => word.startsWith(q))) score = 1;
+    else if (haystack.includes(q) || item.bn.includes(query.trim())) score = 2;
+    if (score >= 0) scored.push({ item, score });
+  }
+  return scored
+    .sort((a, b) => a.score - b.score)
+    .slice(0, limit)
+    .map((entry) => entry.item);
+}
+
+/* Recent pages — recorded by the shell on route change, shown in ⌘K
+ * before typing. Only catalogued pages are kept (never tenant ids). */
+export const RECENT_PAGES_KEY = 'ecomate.platform.recent-pages';
+export const MAX_RECENT_PAGES = 5;
+
+export function paletteItemForPath(pathname: string): PaletteItem | undefined {
+  const exact = PALETTE_ITEMS.find(
+    (item) => item.kind !== 'action' && item.link === pathname,
+  );
+  if (exact) return exact;
+  if (pathname.startsWith('/settings/')) {
+    return PALETTE_ITEMS.find((item) => item.link === pathname);
+  }
+  if (pathname === '/tenants/new') return undefined;
+  return undefined;
+}
+
+export function getRecentPages(
+  store: StorageLike | null = defaultStore(),
+): PaletteItem[] {
+  if (!store) return [];
+  try {
+    const parsed: unknown = JSON.parse(
+      store.getItem(RECENT_PAGES_KEY) ?? '[]',
+    );
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((id): id is string => typeof id === 'string')
+      .map((id) => PALETTE_ITEMS.find((item) => item.id === id))
+      .filter((item): item is PaletteItem => Boolean(item))
+      .slice(0, MAX_RECENT_PAGES);
+  } catch {
+    return [];
+  }
+}
+
+export function saveRecentPage(
+  pathname: string,
+  store: StorageLike | null = defaultStore(),
+): void {
+  const item = paletteItemForPath(pathname);
+  if (!item || !store) return;
+  const next = [
+    item.id,
+    ...getRecentPages(store)
+      .map((entry) => entry.id)
+      .filter((id) => id !== item.id),
+  ].slice(0, MAX_RECENT_PAGES);
+  try {
+    store.setItem(RECENT_PAGES_KEY, JSON.stringify(next));
+  } catch {
+    // Best-effort.
+  }
+}

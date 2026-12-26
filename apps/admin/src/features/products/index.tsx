@@ -60,7 +60,7 @@ export function Products() {
   // ?status=draft deep-link (import result screen, R6): open the Drafts tab
   // directly. Absent = Active tab (unchanged default).
   const { status: statusParam } = useSearch({ from: '/_authenticated/op/products/' })
-  const [listStatus, setListStatus] = useState<'active' | 'draft'>(statusParam ?? 'active')
+  const [listStatus, setListStatus] = useState<'active' | 'draft' | 'inactive'>(statusParam ?? 'active')
   const [search, setSearch] = useState('')
   // Command-palette "New product" deep link (?new=1).
   useNewParam(() => { setFormMode('add'); setEditRow(undefined); setFormOpen(true) })
@@ -142,6 +142,7 @@ export function Products() {
   // must never go stale after create/delete/publish.
   const { data: publishedCountData } = useProductsQuery({ page: 1, perPage: 1, status: 'active' })
   const { data: draftCountData } = useProductsQuery({ page: 1, perPage: 1, status: 'draft' })
+  const { data: inactiveCountData } = useProductsQuery({ page: 1, perPage: 1, status: 'inactive' })
   const hasActiveFilters = Boolean(search || filterCategoryId.length > 0)
   const clearAllFilters = () => {
     setSearch('')
@@ -349,7 +350,7 @@ export function Products() {
           <Tabs
             value={listStatus}
             onValueChange={(v) => {
-              setListStatus(v as 'active' | 'draft')
+              setListStatus(v as 'active' | 'draft' | 'inactive')
               setPagination((p) => ({ ...p, pageIndex: 0 }))
             }}
           >
@@ -359,6 +360,9 @@ export function Products() {
               </TabsTrigger>
               <TabsTrigger value='draft' className='h-7 text-xs px-3 rounded-[4px] font-medium gap-1.5 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-2xs'>
                 <FileEdit className='h-3 w-3' /> Drafts{draftCountData?.meta?.total != null ? ` (${draftCountData.meta.total})` : ''}
+              </TabsTrigger>
+              <TabsTrigger value='inactive' className='h-7 text-xs px-3 rounded-[4px] font-medium px-3 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-2xs'>
+                {`Inactive${inactiveCountData?.meta?.total != null ? ` (${inactiveCountData.meta.total})` : ''}`}
               </TabsTrigger>
             </TabsList>
           </Tabs>

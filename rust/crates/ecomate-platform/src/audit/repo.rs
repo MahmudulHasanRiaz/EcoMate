@@ -7,7 +7,6 @@ use serde_json::Value;
 use sqlx::PgConnection;
 
 use super::dto::AuditQuery;
-use super::record::action_label;
 use crate::error::ApiError;
 use crate::rowjson::fetch_json;
 
@@ -19,7 +18,10 @@ const TENANT_JSON: &str = r#"CASE WHEN t.id IS NULL THEN NULL ELSE
 /// actorId/tenantId are TEXT; compare ::text on both sides.
 const AUDIT_JOINS: &str = r#"LEFT JOIN "PlatformUser" pu
       ON pu.id::text = a."actorId"::text
-    LEFT JOIN "Tenant" t ON t.id::text = a."tenantId"::text"#;
+    LEFT JOIN "Tenant" t ON t.id::text = COALESCE(
+      a."tenantId"::text,
+      CASE WHEN a.entity = 'Tenant' OR a.action LIKE 'tenant.%'
+           THEN a."entityId" END)"#;
 
 const AUDIT_JSON: &str = r#"jsonb_build_object(
     'id', a.id, 'actorType', a."actorType"::text,
@@ -75,13 +77,7 @@ fn filters(q: &AuditQuery) -> Result<Filters, ApiError> {
     if let Some(v) = q.tenant_uuid()? {
         add("a.\"tenantId\"::text = ${n}::text".into(), Some(v));
     }
-    if let Some(v) = q
-        .search
-        .as_deref()
-        .or(q.q.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(v) = q.search.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         let mut pattern = String::with_capacity(v.len() + 2);
         pattern.push('%');
         for c in v.chars() {
@@ -92,9 +88,7 @@ fn filters(q: &AuditQuery) -> Result<Filters, ApiError> {
         }
         pattern.push('%');
         add(
-            "(a.action ILIKE ${n} ESCAPE '\\' OR a.entity ILIKE ${n} ESCAPE '\\' \
-              OR a.\"entityId\" ILIKE ${n} ESCAPE '\\' \
-              OR pu.email ILIKE ${n} ESCAPE '\\' \
+            "(a.action ILIKE ${n} ESCAPE '\\' OR pu.email ILIKE ${n} ESCAPE '\\' \
               OR pu.name ILIKE ${n} ESCAPE '\\' OR t.name ILIKE ${n} ESCAPE '\\' \
               OR t.slug ILIKE ${n} ESCAPE '\\')"
                 .into(),
@@ -138,7 +132,6 @@ pub async fn list_audit(
         if let Some(obj) = row.as_object_mut() {
             obj.remove("_total");
         }
-        add_label(row);
     }
     Ok((rows, total))
 }
@@ -156,22 +149,7 @@ pub async fn export_audit(
         actor_tenant_json(),
         f.where_sql
     );
-    let mut rows = fetch_json(conn, &sql, &f.binds).await?;
-    for row in &mut rows {
-        add_label(row);
-    }
-    Ok(rows)
-}
-
-/// `label`/`actionLabel`: server-humanised action (FE singularise
-/// produced "Tenant Statu"; consumers should prefer this field).
-fn add_label(row: &mut Value) {
-    let action = row["action"].as_str().unwrap_or_default().to_string();
-    if let Some(obj) = row.as_object_mut() {
-        let label = action_label(&action);
-        obj.insert("label".into(), Value::String(label.clone()));
-        obj.insert("actionLabel".into(), Value::String(label));
-    }
+    fetch_json(conn, &sql, &f.binds).await
 }
 
 pub async fn audit_by_id(conn: &mut PgConnection, id: &str) -> Result<Option<Value>, ApiError> {
@@ -180,9 +158,5 @@ pub async fn audit_by_id(conn: &mut PgConnection, id: &str) -> Result<Option<Val
            WHERE a.id::text = $1::text LIMIT 1"#,
         actor_tenant_json()
     );
-    let mut row = crate::rowjson::fetch_json_one(conn, &sql, &[some(id)]).await?;
-    if let Some(r) = &mut row {
-        add_label(r);
-    }
-    Ok(row)
+    crate::rowjson::fetch_json_one(conn, &sql, &[some(id)]).await
 }
