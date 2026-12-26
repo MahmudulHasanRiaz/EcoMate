@@ -9,7 +9,6 @@ import {
   adPlatformLabel,
 } from '../lib/ad-dispatch';
 import { ApiError, errorMessage, loadErrorMessage, readJson } from '../lib/api';
-import { PageErrorState } from '../components/lane-a-error';
 import { formatDate, formatDateTime } from '../lib/format';
 import {
   isLeadClaimActive,
@@ -533,23 +532,13 @@ export function LeadsPage() {
 
   return (
     <>
+      <style>{`thead th{position:sticky;top:0;z-index:1;background:var(--surface,#fff)}`}</style>
       <PageHeader
-        eyebrow="Sales"
         title="Leads"
         description="Contact requests from the landing lead form. Open a lead to read the full message, move it through the pipeline, or convert it into a tenant."
       />
       {error ? (
         <ErrorNote
-          message={error}
-          onRetry={() => {
-            load();
-            if (view === 'kanban') loadKanban();
-          }}
-        />
-      ) : null}
-      {error && !data && !kanban && !loading && !kanbanLoading ? (
-        <PageErrorState
-          title="Leads could not be loaded"
           message={error}
           onRetry={() => {
             load();
@@ -688,7 +677,7 @@ export function LeadsPage() {
           <button
             type="button"
             className="button"
-            disabled={exporting}
+            disabled={exporting || (data ? data.meta.total === 0 : true)}
             onClick={() => void exportLeads()}
           >
             {exporting ? 'Exporting…' : 'Export CSV'}
@@ -797,7 +786,7 @@ export function LeadsPage() {
         <>
           {kanbanLoading && !kanban ? <Skeleton /> : null}
           {kanban ? (
-            <div className="kanban">
+            <div className="kanban" style={{ overflowX: 'auto', maxWidth: '100%' }}>
               {LEAD_STATUSES.map((columnStatus) => {
                 const column = kanban[columnStatus];
                 const rows = column?.data ?? [];

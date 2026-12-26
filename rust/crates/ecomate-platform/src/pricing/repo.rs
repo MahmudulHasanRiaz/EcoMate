@@ -549,6 +549,20 @@ pub async fn publish_rate_card(
         .as_str()
         .unwrap_or_default()
         .to_string();
+    // 30-day notice at publish too: legacy drafts created before
+    // create-side enforcement cannot jump the notice period.
+    // Notice runs from card creation (announcement draft) — a
+    // card already 30+ days old with a future effective date is
+    // fine; one effective inside its first 30 days is not.
+    if let (Some(created), Some(effective)) = (
+        card["createdAt"].as_str().and_then(wall_ms_of),
+        wall_ms_of(&effective_wall),
+    ) && super::dto::validate_rate_notice(effective, created).is_err()
+    {
+        return Err(ApiError(HttpError::bad_request(
+            "Rate changes need at least 30 days' notice: this card takes effect              less than 30 days after it was created",
+        )));
+    }
     let now = wall_now();
     let future = effective_wall > now;
     let target = if future { "SCHEDULED" } else { "ACTIVE" };
@@ -839,4 +853,19 @@ pub async fn transition_commercial_config(
         Some(row) => Ok(config_view(row)),
         None => Err(ApiError(HttpError::conflict(message))),
     }
+}
+
+fn wall_ms_of(wall: &str) -> Option<i64> {
+    let text = wall.trim().trim_end_matches('Z');
+    let candidate = if text.len() == 19 {
+        format!("{text}.000Z")
+    } else {
+        format!("{text}Z")
+    };
+    time::OffsetDateTime::parse(
+        &candidate,
+        &time::format_description::well_known::Rfc3339,
+    )
+    .ok()
+    .map(|t| t.unix_timestamp() * 1000)
 }

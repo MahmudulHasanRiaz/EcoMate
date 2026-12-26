@@ -10,7 +10,7 @@ import {
   unknownFeatureKeys,
 } from '../lib/features';
 import type { FeatureSummary } from '../types';
-import { ErrorNote } from './ui';
+import { ErrorNote, Loading } from './ui';
 
 /**
  * Validated catalogue picker — replaces the free-text comma-separated
@@ -106,7 +106,7 @@ export function FeaturePicker({
     );
   }
   if (!catalogue) {
-    return <p className="muted-note">Loading features…</p>;
+    return <Loading label="Loading features…" />;
   }
 
   return (

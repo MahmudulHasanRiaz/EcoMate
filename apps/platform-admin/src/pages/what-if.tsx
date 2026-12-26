@@ -101,7 +101,6 @@ export function WhatIfPage() {
   return (
     <>
       <PageHeader
-        eyebrow="Pricing"
         title="What-if simulation"
         description="Fleet margin impact before publish. Simulation only — nothing is saved or published here."
       />
@@ -151,10 +150,10 @@ export function WhatIfPage() {
               >
                 Simulate
               </button>
-              {!isWhatIfValid({ planVersionId, baseFee, rate, unitCost }) ? (
-                <span className="muted-note">
-                  Enter at least one change to simulate.
-                </span>
+{[baseFee, rate, unitCost].some((v) => v.trim() !== '' && Number(v) < 0) ? (
+                <span className="field-error" role="alert">Values cannot be negative — enter zero or more.</span>
+              ) : !isWhatIfValid({ planVersionId, baseFee, rate, unitCost }) ? (
+                <span className="muted-note">Enter at least one change to simulate.</span>
               ) : null}
             </div>
           </form>

@@ -141,7 +141,6 @@ export function FeaturesPage() {
   return (
     <div>
       <PageHeader
-        eyebrow="Billing"
         title="Features"
         description={`Every feature in the catalogue, classified initial vs add-on. ${counts.initial} initial · ${counts.addOn} add-on · ${counts.total} total.`}
       />
@@ -218,9 +217,7 @@ export function FeaturesPage() {
       {loading ? <Skeleton /> : null}
 
       {!loading && groups.length === 0 ? (
-        <EmptyState icon={Layers} title="No features match this filter">
-          Try a different search, kind, or category.
-        </EmptyState>
+        <EmptyState icon={Layers} title="No features match this filter"></EmptyState>
       ) : null}
 
       {!loading &&
@@ -524,7 +521,7 @@ function FeatureDetailDialog({
               </select>
             </label>
           </div>
-          <label>
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
             Scope (EN only)
             <textarea
               value={scope}
@@ -533,7 +530,7 @@ function FeatureDetailDialog({
               placeholder="What this feature covers."
             />
           </label>
-          <label>
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
             Without access (EN only)
             <textarea
               value={withoutAccess}
@@ -577,10 +574,6 @@ function FeatureDetailDialog({
               No dependencies — this feature stands alone.
             </p>
           )}
-          <p className="muted-note">
-            Dependencies are shown for information; enforcement is per
-            feature, not per dependency.
-          </p>
 
           <h3>Plans including it</h3>
           {detail.plans.length === 0 ? (
@@ -616,12 +609,6 @@ function FeatureDetailDialog({
           {!detail.addOn ? (
             <div>
               <h3>Convert to add-on</h3>
-              <p className="muted-note">
-                Creates the add-on, attaches it to every tenant on a plan
-                that includes this feature (grandfathered — no invoice for
-                the first period), and re-versions those plans without the
-                key. Tenants keep the feature through the add-on.
-              </p>
               <div className="inline-form">
                 <label>
                   Price (BDT)

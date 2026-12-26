@@ -251,7 +251,6 @@ export function SmsGatewaySection({
       <div className="card-head">
         <div>
           <h2>SMS gateway</h2>
-          <p>Shared gateway for OTP and notifications · non-masking.</p>
         </div>
         <span className="sx-chips">
           <SxChip tone={balanceValue ? 'ready' : 'off'}>

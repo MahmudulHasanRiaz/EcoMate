@@ -51,6 +51,17 @@ pub(crate) fn pick(body: &Value, fields: &[&str]) -> Vec<(String, Value)> {
 /// Media fields with Node legacy fallback (approx: new fields
 /// win, legacy derived from thumbnail when absent).
 pub(crate) fn media_fields(body: &Value, gallery: bool) -> Vec<(String, Value)> {
+    media_fields_legacy(body, gallery, true)
+}
+
+/// `legacy` = table has featuredImageUrl/videoUrl columns
+/// (BlogPost/CaseStudy yes; ClientReview NO — always emitting
+/// them made every review insert reference missing columns: 500).
+pub(crate) fn media_fields_legacy(
+    body: &Value,
+    gallery: bool,
+    legacy: bool,
+) -> Vec<(String, Value)> {
     let thumbnail_url = opt_str(body, "thumbnailUrl").or_else(|| opt_str(body, "featuredImageUrl"));
     let thumbnail_video = opt_str(body, "thumbnailVideoUrl").or_else(|| opt_str(body, "videoUrl"));
     let mut fields = vec![
@@ -80,15 +91,17 @@ pub(crate) fn media_fields(body: &Value, gallery: bool) -> Vec<(String, Value)> 
                 json!([])
             },
         ),
-        (
+    ];
+    if legacy {
+        fields.push((
             "featuredImageUrl".into(),
             json!(opt_str(body, "featuredImageUrl").or_else(|| opt_str(body, "thumbnailUrl"))),
-        ),
-        (
+        ));
+        fields.push((
             "videoUrl".into(),
             json!(opt_str(body, "videoUrl").or_else(|| opt_str(body, "thumbnailVideoUrl"))),
-        ),
-    ];
+        ));
+    }
     if gallery {
         fields.push((
             "galleryUrls".into(),

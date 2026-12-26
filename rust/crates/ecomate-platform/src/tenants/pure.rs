@@ -55,9 +55,8 @@ pub fn int_field(body: &Value, key: &str) -> Result<Option<i64>, String> {
     }
 }
 
-/// CreateTenantDto, validated. ownerPassword is validated for shape
-/// only here; the provisioning seam decision is the handler's.
-#[derive(Debug)]
+/// CreateTenantDto, validated. No Debug derive: owner_password
+/// must never be printable.
 pub struct CreateTenant {
     pub slug: String,
     pub name: String,
@@ -65,7 +64,7 @@ pub struct CreateTenant {
     pub owner_phone: Option<String>,
     pub plan_version_id: Option<Uuid>,
     pub trial_days: Option<i64>,
-    pub has_owner_password: bool,
+    pub owner_password: Option<String>,
 }
 
 /// Slug regex ^[a-z0-9](?:[a-z0-9-]{1,28}[a-z0-9])$ (3-30 chars).
@@ -93,15 +92,64 @@ pub fn email_shape_ok(email: &str) -> bool {
 }
 
 pub fn validate_create(body: &Value) -> Result<CreateTenant, String> {
-    let slug_raw = str_field(body, "slug").ok_or("slug must be a string")?;
-    // Node DTO regex runs on the raw value, then service trims/lowers.
+    // Fewer required fields: slug derives from name, name
+    // derives from slug; only one of the two is required.
+    // ownerEmail stays required (owner identity; never faked).
+    let name_raw = str_field(body, "name").map(str::trim).filter(|v| !v.is_empty());
+    let slug_owned: String = match str_field(body, "slug").map(str::trim).filter(|v| !v.is_empty()) {
+        Some(slug) => slug.to_string(),
+        None => {
+            let Some(name) = name_raw else {
+                return Err("name or slug is required".to_string());
+            };
+            let derived: String = name
+                .to_lowercase()
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                .collect::<String>()
+                .split('-')
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join("-")
+                .chars()
+                .take(30)
+                .collect::<String>()
+                .trim_matches('-')
+                .to_string();
+            if derived.len() < 3 {
+                return Err(
+                    "slug must be 3–30 lowercase letters, numbers or hyphens, starting and ending with a letter or number"
+                        .to_string(),
+                );
+            }
+            derived
+        }
+    };
+    let slug_raw = slug_owned.as_str();
     if !slug_shape_ok(slug_raw) {
         return Err(
             "slug must be 3–30 lowercase letters, numbers or hyphens, starting and ending with a letter or number"
                 .to_string(),
         );
     }
-    let name = str_field(body, "name").ok_or("name must be a string")?;
+    let name_owned: String = match name_raw {
+        Some(name) => name.to_string(),
+        None => slug_raw
+            .split('-')
+            .filter(|part| !part.is_empty())
+            .map(|part| {
+                let mut chars = part.chars();
+                match chars.next() {
+                    Some(first) => {
+                        first.to_ascii_uppercase().to_string() + chars.as_str()
+                    }
+                    None => String::new(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+    };
+    let name = name_owned.as_str();
     if name.chars().count() < 2 {
         return Err("name must be longer than or equal to 2 characters".to_string());
     }
@@ -127,8 +175,8 @@ pub fn validate_create(body: &Value) -> Result<CreateTenant, String> {
     {
         return Err("trialDays must not be less than 1 and not greater than 365".to_string());
     }
-    let has_owner_password = match body.get("ownerPassword") {
-        None | Some(Value::Null) => false,
+    let owner_password = match body.get("ownerPassword") {
+        None | Some(Value::Null) => None,
         Some(v) => {
             let pw = v.as_str().ok_or("ownerPassword must be a string")?;
             if !(8..=72).contains(&pw.chars().count()) {
@@ -137,7 +185,7 @@ pub fn validate_create(body: &Value) -> Result<CreateTenant, String> {
                         .to_string(),
                 );
             }
-            true
+            Some(pw.to_string())
         }
     };
     Ok(CreateTenant {
@@ -147,7 +195,7 @@ pub fn validate_create(body: &Value) -> Result<CreateTenant, String> {
         owner_phone,
         plan_version_id,
         trial_days,
-        has_owner_password,
+        owner_password,
     })
 }
 

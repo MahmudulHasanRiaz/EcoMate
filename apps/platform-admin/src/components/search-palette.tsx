@@ -15,6 +15,9 @@ import {
   RefreshCw,
   ScrollText,
   Search as SearchIcon,
+  Plus,
+  SunMoon,
+  Languages,
   Ticket,
   UserPlus,
   Users,
@@ -39,8 +42,10 @@ import {
   type SearchGroup,
   type SearchResultItem,
 } from '../lib/search';
-import { formatStatus, statusTone } from '../lib/format';
+import { formatCount, formatStatus, statusTone } from '../lib/format';
 import { useDialogFocus } from './ui';
+import { applyTheme, nextThemeChoice, resolveThemeChoice } from '../lib/theme';
+import { useLanguage } from '../lib/i18n';
 import { ScrollableTabs } from './ui';
 
 /**
@@ -81,11 +86,15 @@ const TYPE_ICONS: Record<string, LucideIcon> = {
 function SearchPaletteInner({
   open,
   onClose,
+  actionsFirst = false,
 }: {
   open: boolean;
   onClose: () => void;
+  /** Opened via the C shortcut: actions lead, first one highlighted. */
+  actionsFirst?: boolean;
 }) {
   const { api } = useAuth();
+  const { lang, setLang } = useLanguage();
   const navigate = useNavigate();
   const pathname = useLocation({ select: (location) => location.pathname });
   const [retryNonce, setRetryNonce] = useState(0);
@@ -106,11 +115,57 @@ function SearchPaletteInner({
   // useDialogFocus itself no-ops while closed (same pattern as
   // ConfirmDialog/Modal in ui.tsx).
   const dialogRef = useDialogFocus(open);
+  // Focus return (audit: ⌘K returned focus to the wrong place): the
+  // opener is captured at mount; on close focus goes back there, or
+  // to the topbar search trigger when ⌘K was pressed from <body>.
+  const openerRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    openerRef.current = document.activeElement as HTMLElement | null;
+    return () => {
+      const opener = openerRef.current;
+      if (opener && opener !== document.body && opener.isConnected) {
+        opener.focus();
+      } else {
+        document
+          .querySelector<HTMLElement>('.search-trigger:not(.search-trigger--icon)')
+          ?.focus();
+      }
+    };
+    // Mount/unmount only: the palette mounts fresh on every open.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const flat = useMemo(() => flattenGroups(groups), [groups]);
   const trimmed = query.trim();
   const statusOptions = type === 'all' ? [] : (TYPE_STATUSES[type] ?? []);
   const searching = trimmed.length >= MIN_SEARCH_LENGTH;
+
+  // Command actions (chunk D: ⌘K actions + C shortcut). Create/go
+  // actions that exist as routes today; in-page create dialogs are
+  // the pages lane's to expose as ?create=1 deep links.
+  const actions = useMemo(
+    () => [
+      { id: 'new-tenant', label: 'New tenant', hint: 'C', icon: Plus, run: () => void navigate({ to: '/tenants/new' }) },
+      { id: 'go-billing', label: 'Go to Billing', hint: '', icon: Receipt, run: () => void navigate({ to: '/billing' }) },
+      { id: 'go-plans', label: 'Go to Plans', hint: '', icon: Layers, run: () => void navigate({ to: '/plans' }) },
+      { id: 'go-settings', label: 'Go to Settings', hint: '', icon: Globe, run: () => void navigate({ to: '/settings' }) },
+      { id: 'go-users', label: 'Go to Users', hint: '', icon: Users, run: () => void navigate({ to: '/users' }) },
+      { id: 'go-audit', label: 'Go to Audit', hint: '', icon: ScrollText, run: () => void navigate({ to: '/audit' }) },
+      {
+        id: 'toggle-theme', label: 'Toggle theme', hint: '', icon: SunMoon,
+        run: () => applyTheme(nextThemeChoice(resolveThemeChoice())),
+      },
+      {
+        id: 'switch-language', label: 'Switch language', hint: '', icon: Languages,
+        run: () => setLang(lang === 'bn' ? 'en' : 'bn'),
+      },
+    ],
+    [navigate, lang, setLang],
+  );
+  const visibleActions = trimmed
+    ? actions.filter((a) => a.label.toLowerCase().includes(trimmed.toLowerCase()))
+    : actions;
+  const combinedCount = visibleActions.length + flat.length;
 
   // Fresh state on every open; focus the input.
   useEffect(() => {
@@ -121,10 +176,10 @@ function SearchPaletteInner({
     setGroups([]);
     setTotal(0);
     setError('');
-    setActiveIndex(-1);
+    setActiveIndex(actionsFirst ? 0 : -1);
     setRecent(getRecentSearches());
     inputRef.current?.focus();
-  }, [open ]);
+  }, [open, actionsFirst ]);
 
   // Route change closes the palette (menu-dismissal rule): navigating
   // via sidebar/back while it is open must not leave it floating over
@@ -218,15 +273,17 @@ function SearchPaletteInner({
   const onInputKeyDown = (event: React.KeyboardEvent) => {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
-      if (flat.length === 0) return;
+      if (combinedCount === 0) return;
       setActiveIndex((current) => {
-        if (current === -1) return event.key === 'ArrowDown' ? 0 : flat.length - 1;
+        if (current === -1) return event.key === 'ArrowDown' ? 0 : combinedCount - 1;
         const next = current + (event.key === 'ArrowDown' ? 1 : -1);
-        return (next + flat.length) % flat.length;
+        return (next + combinedCount) % combinedCount;
       });
     } else if (event.key === 'Enter') {
       event.preventDefault();
-      const target = flat[activeIndex] ?? flat[0];
+      const action = visibleActions[activeIndex];
+      if (action) { onClose(); action.run(); return; }
+      const target = flat[activeIndex - visibleActions.length] ?? flat[0];
       if (target) goTo(target);
     }
   };
@@ -236,7 +293,7 @@ function SearchPaletteInner({
     inputRef.current?.focus();
   };
 
-  let flatIndex = -1;
+  let flatIndex = visibleActions.length - 1;
 
   return (
     <div
@@ -259,6 +316,7 @@ function SearchPaletteInner({
             type="button"
             className="search-palette-clear"
             aria-label="Close search"
+            data-tooltip="Close search"
             onClick={onClose}
           >
             <X size={16} strokeWidth={2} />
@@ -287,6 +345,7 @@ function SearchPaletteInner({
               type="button"
               className="search-palette-clear"
               aria-label="Clear search"
+              data-tooltip="Clear search"
               onClick={() => setQuery('')}
             >
               <X size={16} strokeWidth={2} />
@@ -352,6 +411,37 @@ function SearchPaletteInner({
           aria-label="Search results"
           ref={listRef}
         >
+          {visibleActions.length > 0 && !loading && !error ? (
+            <div className="search-group">
+              <div className="search-group-header">
+                <span>Actions</span>
+              </div>
+              {visibleActions.map((action, index) => {
+                const ActionIcon = action.icon;
+                return (
+                  <button
+                    key={action.id}
+                    type="button"
+                    role="option"
+                    aria-selected={index === activeIndex}
+                    data-index={index}
+                    data-active={index === activeIndex}
+                    className="search-result-item"
+                    onClick={() => { onClose(); action.run(); }}
+                    onMouseEnter={() => setActiveIndex(index)}
+                  >
+                    <span className="search-result-icon" aria-hidden="true">
+                      <ActionIcon size={16} strokeWidth={2} />
+                    </span>
+                    <span className="search-result-text">
+                      <span className="search-result-title">{action.label}</span>
+                    </span>
+                    {action.hint ? <kbd className="search-trigger-kbd">{action.hint}</kbd> : null}
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
           {loading ? (
             <div className="search-palette-state">Searching…</div>
           ) : error ? (
@@ -372,7 +462,7 @@ function SearchPaletteInner({
             <>
               {trimmed.length > 0 && trimmed.length < MIN_SEARCH_LENGTH ? (
                 <div className="search-palette-state">
-                  Type at least {MIN_SEARCH_LENGTH} characters to search.
+                  Type at least {formatCount(MIN_SEARCH_LENGTH)} characters to search.
                 </div>
               ) : null}
               {recent.length > 0 ? (
@@ -402,11 +492,6 @@ function SearchPaletteInner({
                     </button>
                   ))}
                 </div>
-              ) : trimmed.length === 0 ? (
-                <div className="search-palette-state">
-                  Search anything in the console — tenants, invoices,
-                  payments, users, leads, domains and more.
-                </div>
               ) : null}
             </>
           ) : flat.length === 0 ? (
@@ -419,7 +504,7 @@ function SearchPaletteInner({
                 <div className="search-group" key={group.type}>
                   <div className="search-group-header">
                     <span>
-                      {group.label} ({group.items.length})
+                      {group.label} ({formatCount(group.items.length)})
                     </span>
                   </div>
                   {group.items.map((item) => {
@@ -487,7 +572,7 @@ function SearchPaletteInner({
           </span>
           {searching && !loading && !error ? (
             <span className="search-palette-count">
-              {total} result{total === 1 ? '' : 's'}
+              {formatCount(total)} result{total === 1 ? '' : 's'}
             </span>
           ) : null}
         </div>
@@ -506,14 +591,16 @@ function SearchPaletteInner({
 export function SearchPalette({
   open,
   onClose,
+  actionsFirst = false,
 }: {
   open: boolean;
   onClose: () => void;
+  actionsFirst?: boolean;
 }) {
   if (!open) return null;
   return (
     <LaneAErrorBoundary title="Search could not be displayed" resetKey={open} onClose={onClose}>
-      <SearchPaletteInner open={open} onClose={onClose} />
+      <SearchPaletteInner open={open} onClose={onClose} actionsFirst={actionsFirst} />
     </LaneAErrorBoundary>
   );
 }

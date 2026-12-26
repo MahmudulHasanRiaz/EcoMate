@@ -136,7 +136,6 @@ export function SaasSmtpSection({
       <div className="card-head">
         <div>
           <h2>SaaS SMTP</h2>
-          <p>Shared email for tenants without their own SMTP.</p>
         </div>
         <span className="sx-chips">
           <SxChip tone={priced ? 'ready' : 'incomplete'}>

@@ -564,3 +564,17 @@ export function buildFolderTree(
   sortedRoots.forEach(sortDeep);
   return sortedRoots;
 }
+
+export type MediaSort = 'newest' | 'oldest' | 'name' | 'size';
+export function sortMedia<T extends { originalFilename?: string; filename?: string; createdAt?: string; byteSize?: number; size?: number }>(
+  items: T[], sort: MediaSort,
+): T[] {
+  const name = (i: T) => (i.originalFilename ?? i.filename ?? '').toLowerCase();
+  return [...items].sort((a, b) => {
+    if (sort === 'name') return name(a).localeCompare(name(b));
+    if (sort === 'size') return (b.byteSize ?? b.size ?? 0) - (a.byteSize ?? a.size ?? 0);
+    const ta = Date.parse(a.createdAt ?? '') || 0;
+    const tb = Date.parse(b.createdAt ?? '') || 0;
+    return sort === 'oldest' ? ta - tb : tb - ta;
+  });
+}

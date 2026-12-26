@@ -151,7 +151,6 @@ export function RateCardsPage() {
   return (
     <>
       <PageHeader
-        eyebrow="Pricing"
         title="Rate cards"
         description="Versioned unit costs that feed the floor engine. Example figures until the first measured card + Boss approval."
       />
@@ -271,10 +270,6 @@ export function RateCardsPage() {
           )}
 
           <h3 className="subhead">Provider basket</h3>
-          <p className="muted-note">
-            The targeted infrastructure cost is the median of the basket (suggestion only — never
-            auto-applied). Only renewal prices are stored, never promos.
-          </p>
           {basket && Object.keys(basket.targetedBySpec).length > 0 ? (
             <div className="table-wrap">
               <table>

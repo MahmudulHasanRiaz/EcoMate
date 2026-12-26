@@ -15,7 +15,7 @@ import {
 } from '../lib/content-media';
 import { resolveAbsoluteMediaUrl, type MediaAsset } from '../lib/media';
 import { ContentMediaFields } from './media-fields';
-import { ErrorNote } from './ui';
+import { ErrorNote, InfoTooltip } from './ui';
 import { MediaPicker } from './media-picker';
 import { RichTextEditor } from './rich-text-editor';
 
@@ -206,6 +206,7 @@ export function BlogPostEditor({
         </label>
         <label>
           Slug
+          <InfoTooltip text="Blank slug: a new post gets one from the English title; editing keeps the stored slug. Slugs must be unique among live posts — deleting a post frees its slug." />
           <input
             type="text"
             value={slug}
@@ -228,11 +229,6 @@ export function BlogPostEditor({
           />
         </label>
       </div>
-      <p className="muted-note">
-        Blank slug: a new post gets one from the English title; editing
-        keeps the stored slug. Slugs must be unique among live posts —
-        deleting a post frees its slug.
-      </p>
 
       <div className="inline-form">
         <label>
@@ -269,7 +265,10 @@ export function BlogPostEditor({
         }}
       />
 
-      <h3 className="blog-editor-section">Content (Bangla)</h3>
+      <h3 className="blog-editor-section">
+        Content (Bangla)
+        <InfoTooltip text="Empty Bangla content falls back to the English article on the public site." />
+      </h3>
       <RichTextEditor
         key={`bn-${post?.id ?? 'new'}`}
         value={contentBn}
@@ -281,10 +280,6 @@ export function BlogPostEditor({
           setPickerFor('editor');
         }}
       />
-      <p className="muted-note">
-        Empty Bangla content falls back to the English article on the
-        public site.
-      </p>
 
       <h3 className="blog-editor-section">Category &amp; tags</h3>
       <div className="inline-form">
@@ -334,7 +329,10 @@ export function BlogPostEditor({
         }}
       />
 
-      <h3 className="blog-editor-section">Publishing</h3>
+      <h3 className="blog-editor-section">
+        Publishing
+        <InfoTooltip text="Scheduled posts go live automatically when their publish time arrives. Publishing without a date stamps now. Blank read time is computed from the English content (~200 words/minute)." />
+      </h3>
       <div className="inline-form">
         <label>
           Status
@@ -367,11 +365,6 @@ export function BlogPostEditor({
           />
         </label>
       </div>
-      <p className="muted-note">
-        Scheduled posts go live automatically when their publish time
-        arrives. Publishing without a date stamps now. Blank read time
-        is computed from the English content (~200 words/minute).
-      </p>
 
       <h3 className="blog-editor-section">SEO</h3>
       <div className="inline-form">

@@ -298,6 +298,56 @@ pub async fn claim_impersonation_handoff(
     .await
 }
 
+/// Mint an impersonation handoff row (hash only at rest; UUID
+/// id, Node parity). Returns the handoff id for audit/callback.
+#[allow(clippy::too_many_arguments)]
+pub async fn insert_impersonation_handoff(
+    pool: &PgPool,
+    token_hash: &str,
+    organization_id: &str,
+    target_user_id: &str,
+    admin_user_id: &str,
+    admin_session_token_enc: &str,
+    expires_at: OffsetDateTime,
+    now: OffsetDateTime,
+) -> sqlx::Result<String> {
+    let id = uuid::Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO impersonation_handoff (id, \"tokenHash\", \
+         \"organizationId\", \"targetUserId\", \"adminUserId\", \
+         \"adminSessionTokenEnc\", \"expiresAt\", \"usedAt\", \
+         \"consumedIp\", \"consumedUserAgent\", \"createdAt\") \
+         VALUES ($1,$2,$3,$4,$5,$6,$7,NULL,NULL,NULL,$8)",
+    )
+    .bind(&id)
+    .bind(token_hash)
+    .bind(organization_id)
+    .bind(target_user_id)
+    .bind(admin_user_id)
+    .bind(admin_session_token_enc)
+    .bind(expires_at)
+    .bind(now)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+/// Owner member's user id for an org (impersonation target;
+/// oldest owner wins when several exist).
+pub async fn owner_member_user_id(
+    pool: &PgPool,
+    organization_id: &str,
+) -> sqlx::Result<Option<String>> {
+    let row: Option<(String,)> = sqlx::query_as(
+        "SELECT \"userId\" FROM member WHERE \"organizationId\" = $1 \
+         AND role = 'owner' ORDER BY \"createdAt\" ASC LIMIT 1",
+    )
+    .bind(organization_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|(u,)| u))
+}
+
 /// Member existence for (org, user), any role.
 pub async fn member_exists(pool: &PgPool, org_id: &str, user_id: &str) -> sqlx::Result<bool> {
     let row: (bool,) = sqlx::query_as(

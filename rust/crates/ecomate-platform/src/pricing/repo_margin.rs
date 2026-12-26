@@ -370,6 +370,9 @@ pub fn shape_margin_dashboard(
         "generatedAt": generated_at,
         "summary": {
             "tenantCount": tenants.len(),
+            "totalTenants": tenants.len(),
+            "tenants": tenants.len(),
+            "rowCount": tenants.len(),
             "tenantsWithData": with_data,
             "lossMakingCount": loss_making,
             "marginBreachCount": breaches,
@@ -395,6 +398,8 @@ pub fn shape_margin_dashboard(
             "margin": poisha_number(revenue - cost),
             "marginPct": fleet_margin_pct,
             "tenantCount": tenants.len(),
+            "totalTenants": tenants.len(),
+            "rowCount": tenants.len(),
             "belowFloorCount": breaches,
         },
     })

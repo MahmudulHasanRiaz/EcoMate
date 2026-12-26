@@ -25,13 +25,17 @@ import {
   type PlanChangeEffectiveAt,
 } from '../lib/plan-change-requests';
 import { subscriptionAddOnsSummary } from '../lib/subscriptions';
+import {
+  canDeleteDraftInvoice, canRecordPayment, canVoidInvoice, couponValueError,
+  creditNoteError, invoiceBalance, invoiceDisplayStatus, isSyntheticPlan,
+  normalizeJobs, plainActionError, type JobHistoryRow, type JobRow,
+} from '../lib/billing';
 import type {
   BillingSummary,
   Coupon,
   CreditNote,
   Invoice,
   InvoiceKind,
-  JobsStatus,
   Page,
   Payment,
   PaymentMethod,
@@ -176,11 +180,8 @@ function InvoiceTraceSection({ invoice }: { invoice: Invoice }) {
   const currency = invoice.currency;
   return (
     <>
+      <style>{`thead th{position:sticky;top:0;z-index:1;background:var(--surface,#fff)}`}</style>
       <h3 className="subhead">Computation trace</h3>
-      <p className="muted-note">
-        How the engine computed this invoice — the live usage read, the
-        rate and minimum with their sources, and the minimum adjustment.
-      </p>
       <dl className="facts">
         <div>
           <dt>Plan</dt>
@@ -286,6 +287,14 @@ export function BillingPage() {
   useEffect(() => {
     setTab(tabFromParam(tabParam));
   }, [tabParam]);
+  // Detail panels belong to their tab: leaving the tab unmounts them
+  // (audit: invoice detail + duplicate pagination persisted across tabs).
+  useEffect(() => {
+    if (tab === 'invoices') setRefresh((v) => v + 1);
+    if (tab !== 'invoices') setSelectedInvoice(null);
+    if (tab !== 'proofs') setSelectedProof(null);
+    setNotice(null);
+  }, [tab]);
   const [summary, setSummary] = useState<BillingSummary | null>(null);
   const [proofs, setProofs] = useState<Page<PaymentProof> | null>(null);
   const [invoices, setInvoices] = useState<Page<Invoice> | null>(null);
@@ -298,7 +307,7 @@ export function BillingPage() {
   const [coupons, setCoupons] = useState<Page<Coupon> | null>(null);
   const [plans, setPlans] = useState<Plan[]>([]);
   const [tenants, setTenants] = useState<Page<Tenant> | null>(null);
-  const [jobs, setJobs] = useState<JobsStatus | null>(null);
+  const [jobs, setJobs] = useState<{ jobs: JobRow[]; history: JobHistoryRow[] } | null>(null);
   const [methods, setMethods] = useState<PaymentMethod[]>([]);
   const [confirmApprove, setConfirmApprove] = useState<PaymentProof | null>(null);
   const [confirmApply, setConfirmApply] =
@@ -315,7 +324,7 @@ export function BillingPage() {
   const [invoiceTenantId, setInvoiceTenantId] = useState('');
   const [invoiceDescription, setInvoiceDescription] = useState('');
   const [invoiceAmount, setInvoiceAmount] = useState('');
-  const [invoiceDueAt, setInvoiceDueAt] = useState('');
+  const [invoiceDueAt, setInvoiceDueAt] = useState(() => new Date(Date.now() + 14 * 864e5).toISOString().slice(0, 10));
   const [planChoices, setPlanChoices] = useState<Record<string, string>>({});
   const [proofStatus, setProofStatus] =
     useState<(typeof PROOF_STATUSES)[number]>('PENDING');
@@ -326,6 +335,12 @@ export function BillingPage() {
   const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
   const [creditAmount, setCreditAmount] = useState('');
   const [creditReason, setCreditReason] = useState('');
+  const [creditError, setCreditError] = useState<string | null>(null);
+  const [confirmVoid, setConfirmVoid] = useState<Invoice | null>(null);
+  const [confirmDeleteDraft, setConfirmDeleteDraft] = useState<Invoice | null>(null);
+  const [payAmount, setPayAmount] = useState('');
+  const [payReference, setPayReference] = useState('');
+  const [payError, setPayError] = useState<string | null>(null);
   const [couponCode, setCouponCode] = useState('');
   const [couponType, setCouponType] = useState<'PERCENT' | 'FIXED'>('PERCENT');
   const [couponValue, setCouponValue] = useState('');
@@ -421,7 +436,7 @@ export function BillingPage() {
       api('/billing/summary').then((r) => readJson<BillingSummary>(r)),
       api('/plans').then((r) => readJson<Plan[]>(r)).then((rows) => nonNullRows<Plan>(rows)),
       api('/tenants?limit=20').then((r) => readJson<Page<Tenant>>(r)).then(cleanPage),
-      api('/jobs').then((r) => readJson<JobsStatus>(r)),
+      api('/jobs').then((r) => readJson<unknown>(r)).then(normalizeJobs),
       api('/billing/methods').then((r) => readJson<PaymentMethod[]>(r)).then((rows) => nonNullRows<PaymentMethod>(rows)),
     ]);
     const labels = ['summary', 'plans', 'tenants', 'jobs', 'payment methods'];
@@ -628,15 +643,13 @@ export function BillingPage() {
     setNotice(null);
     try {
       const response = await api(`/jobs/${name}/run`, { method: 'POST' });
-      const result = await readJson<{
-        counts: Record<string, number>;
-        errors: string[];
-      }>(response);
-      const counts = Object.entries(result.counts)
+      const raw = await readJson<unknown>(response);
+      const result = normalizeJobs({ jobs: [{ name, lastResult: raw }] }).jobs[0];
+      const counts = Object.entries(result?.counts ?? {})
         .map(([key, value]) => `${key} ${value}`)
         .join(', ');
       setNotice(
-        `Job ${name} finished${counts ? `: ${counts}` : ''}${result.errors.length > 0 ? ` — ${result.errors.length} error(s)` : ''}.`,
+        `Job ${name} finished${counts ? `: ${counts}` : ''}${(result?.errors.length ?? 0) > 0 ? ` — ${(result?.errors.length ?? 0)} error(s)` : ''}.`,
       );
       setRefresh((value) => value + 1);
     } catch (err) {
@@ -663,6 +676,7 @@ export function BillingPage() {
   }
 
   const planOptions = plans
+    .filter((plan) => !isSyntheticPlan(plan))
     .flatMap((plan) =>
       plan.versions
         .filter((version) => !version.archivedAt)
@@ -701,17 +715,55 @@ export function BillingPage() {
     }
   }
 
+  // Endpoints for Rust lane:
+  // POST /billing/invoices/:id/void {reason?} -> Invoice (OPEN/OVERDUE only)
+  // DELETE /billing/invoices/:id -> {deleted:true} (DRAFT only)
+  // POST /billing/invoices/:id/payments {amount, reference?, methodId?} -> Invoice
+  async function voidInvoice(invoice: Invoice) {
+    setBusy(`void:${invoice.id}`); setError(null);
+    try {
+      const r = await api(`/billing/invoices/${invoice.id}/void`, { method: 'POST', body: JSON.stringify({}) });
+      const updated = await readJson<Invoice>(r);
+      setSelectedInvoice(updated); setNotice(`Invoice ${invoice.number} voided.`);
+      setRefresh((v) => v + 1);
+    } catch (err) { setError(plainActionError(err, 'Could not void this invoice.')); }
+    finally { setBusy(null); setConfirmVoid(null); }
+  }
+  async function deleteDraftInvoice(invoice: Invoice) {
+    setBusy(`delete-draft:${invoice.id}`); setError(null);
+    try {
+      const r = await api(`/billing/invoices/${invoice.id}`, { method: 'DELETE' });
+      await readJson<unknown>(r);
+      setSelectedInvoice(null); setNotice(`Draft invoice ${invoice.number} deleted.`);
+      setRefresh((v) => v + 1);
+    } catch (err) { setError(plainActionError(err, 'Could not delete this draft invoice.')); }
+    finally { setBusy(null); setConfirmDeleteDraft(null); }
+  }
+  async function recordPayment() {
+    if (!selectedInvoice) return;
+    const amount = Number(payAmount);
+    const balance = invoiceBalance(selectedInvoice);
+    if (!Number.isFinite(amount) || amount <= 0) { setPayError('Enter an amount greater than zero.'); return; }
+    if (amount > balance + 0.005) { setPayError(`Payment cannot exceed the remaining balance (${balance.toFixed(2)}).`); return; }
+    setPayError(null); setBusy('record-payment'); setError(null);
+    try {
+      const r = await api(`/billing/invoices/${selectedInvoice.id}/payments`, {
+        method: 'POST',
+        body: JSON.stringify({ amount, reference: payReference.trim() || undefined }),
+      });
+      setSelectedInvoice(await readJson<Invoice>(r));
+      setPayAmount(''); setPayReference(''); setNotice('Payment recorded.');
+      setRefresh((v) => v + 1);
+    } catch (err) { setPayError(plainActionError(err, 'Could not record this payment.')); }
+    finally { setBusy(null); }
+  }
+
   async function issueCreditNote() {
     if (!selectedInvoice) return;
     const amount = Number(creditAmount);
-    if (!Number.isFinite(amount) || amount <= 0) {
-      setError('Enter a credit amount greater than zero.');
-      return;
-    }
-    if (creditReason.trim().length < 3) {
-      setError('Enter a credit note reason.');
-      return;
-    }
+    const invalid = creditNoteError(selectedInvoice, creditAmount, creditReason);
+    if (invalid) { setCreditError(invalid); return; }
+    setCreditError(null);
     setBusy('credit');
     setError(null);
     try {
@@ -740,10 +792,8 @@ export function BillingPage() {
 
   async function createCoupon() {
     const value = Number(couponValue);
-    if (!Number.isFinite(value) || value <= 0) {
-      setError('Coupon value must be greater than zero.');
-      return;
-    }
+    const couponErr = couponValueError(couponType, couponValue);
+    if (couponErr) { setError(couponErr); return; }
     setBusy('coupon:create');
     setError(null);
     try {
@@ -833,12 +883,11 @@ export function BillingPage() {
   return (
     <>
       <PageHeader
-        eyebrow="Billing"
         title="Proofs, invoices and payments"
         description="Review manual transfers, record payments and keep the ledger honest."
       />
 
-      {error ? <ErrorNote message={error} /> : null}
+      {error ? <ErrorNote message={error} onRetry={() => setRefresh((n) => n + 1)} /> : null}
       {notice ? (
         <div className="notice notice--success" role="status">
           {notice}
@@ -846,31 +895,31 @@ export function BillingPage() {
       ) : null}
 
       <section className="metric-grid">
-        <article className="metric metric--tint-1">
+        <button type="button" className="metric metric--tint-1" style={{ textAlign: 'left', cursor: 'pointer', borderRadius: 4 }} onClick={() => setTab('proofs')}>
           <span className="metric-icon" aria-hidden="true">
             <FileCheck size={16} strokeWidth={2} />
           </span>
           <span>Pending proofs</span>
           <strong>{summary?.pendingProofs ?? '—'}</strong>
-          <small>Awaiting review</small>
-        </article>
-        <article className="metric metric--tint-2">
+          
+        </button>
+        <button type="button" className="metric metric--tint-2" style={{ textAlign: 'left', cursor: 'pointer', borderRadius: 4 }} onClick={() => setTab('invoices')}>
           <span className="metric-icon" aria-hidden="true">
             <Receipt size={16} strokeWidth={2} />
           </span>
           <span>Open invoices</span>
           <strong>{summary?.openInvoices ?? '—'}</strong>
-          <small>Unpaid</small>
-        </article>
-        <article className="metric metric--tint-3">
+          
+        </button>
+        <button type="button" className="metric metric--tint-3" style={{ textAlign: 'left', cursor: 'pointer', borderRadius: 4 }} onClick={() => setTab('invoices')}>
           <span className="metric-icon" aria-hidden="true">
             <AlarmClock size={16} strokeWidth={2} />
           </span>
           <span>Overdue</span>
           <strong>{summary?.overdueInvoices ?? '—'}</strong>
-          <small>Past due date</small>
-        </article>
-        <article className="metric metric--tint-4">
+          
+        </button>
+        <button type="button" className="metric metric--tint-4" style={{ textAlign: 'left', cursor: 'pointer', borderRadius: 4 }} onClick={() => setTab('payments')}>
           <span className="metric-icon" aria-hidden="true">
             <Banknote size={16} strokeWidth={2} />
           </span>
@@ -878,8 +927,8 @@ export function BillingPage() {
           <strong>
             {summary ? formatMoney(summary.collectedAmount, summary.collectedCurrency) : '—'}
           </strong>
-          <small>All recorded payments</small>
-        </article>
+          
+        </button>
       </section>
 
       <ScrollableTabs label="Billing sections">
@@ -1107,11 +1156,12 @@ export function BillingPage() {
                 </table>
               </div>
             ) : null}
+            {proofs ? (<Pager page={pageOf('proofs')} totalPages={proofs.meta.totalPages} total={proofs.meta.total} limit={pageLimit} onPage={(page) => setPageOf('proofs', page)} onLimit={(limit) => { setPageLimit(limit); setPages({}); }} />) : null}
           </section>
         </>
       ) : null}
 
-      {selectedProof ? (
+      {selectedProof && tab === 'proofs' ? (
         <section className="card review-panel">
           <div className="card-head">
             <div>
@@ -1206,9 +1256,6 @@ export function BillingPage() {
                 : ''}
             </p>
           )}
-          {proofs ? (
-            <Pager page={pageOf('proofs')} totalPages={proofs.meta.totalPages} total={proofs.meta.total} limit={pageLimit} onPage={(page) => setPageOf('proofs', page)} onLimit={(limit) => { setPageLimit(limit); setPages({}); }} />
-          ) : null}
         </section>
       ) : null}
 
@@ -1255,11 +1302,11 @@ export function BillingPage() {
             ) : (
               <div className="form-row">
                 <label className="inline-field">
-                  <span>Tenant</span>
+                  <span>Tenant *</span>
                 <SearchableSelect value={invoiceTenantId} onChange={setInvoiceTenantId} ariaLabel="Invoice tenant" placeholder="Select a tenant" onSearch={(query) => { void api(`/tenants?limit=20${query ? `&search=${encodeURIComponent(query)}` : ''}`).then((r) => readJson<Page<Tenant>>(r)).then((rawPage) => { const page = cleanPage(rawPage); if (!page) return; setTenants((current) => { const keep = (current?.data ?? []).filter((t) => t?.id === invoiceTenantId && !page.data.some((p) => p?.id === t?.id)); return { ...page, data: [...keep, ...page.data] }; }); }).catch((err) => setError(errorMessage(err))); }} options={nonNullRows<Tenant>(tenants?.data).map((tenant) => ({ value: tenant.id, label: `${tenant.name} (${tenant.slug})` }))} />
               </label>
               <label className="inline-field">
-                <span>Description</span>
+                <span>Description *</span>
                 <input
                   type="text"
                   value={invoiceDescription}
@@ -1269,7 +1316,7 @@ export function BillingPage() {
                 />
               </label>
               <label className="inline-field">
-                <span>Amount (BDT)</span>
+                <span>Amount (৳) *</span>
                 <input
                   type="number"
                   min="0"
@@ -1308,11 +1355,10 @@ export function BillingPage() {
             <div className="card-head">
               <div>
                 <h2>Invoices</h2>
-                <p>Subscription invoices and their payment position.</p>
               </div>
             </div>
             {invoices && invoices.data.length === 0 ? (
-              <EmptyState icon={Receipt} title="No invoices yet">Create one above or wait for the next billing cycle.</EmptyState>
+              <EmptyState icon={Receipt} title="No invoices yet"></EmptyState>
             ) : null}
             {invoices && invoices.data.length > 0 ? (
               <div className="table-wrap">
@@ -1353,7 +1399,7 @@ export function BillingPage() {
                             : '—'}
                         </td>
                         <td>
-                          <StatusBadge status={invoice.status} />
+                          <StatusBadge status={invoiceDisplayStatus(invoice)} />
                         </td>
                         <td>{formatMoney(invoice.total, invoice.currency)}</td>
                         <td>{formatMoney(invoice.paidAmount ?? 0, invoice.currency)}</td>
@@ -1362,7 +1408,7 @@ export function BillingPage() {
                           <button
                             type="button"
                             className="button button--ghost"
-                            onClick={() => openInvoice(invoice)}
+                            onClick={() => openInvoice(invoice)} aria-label={`Open invoice ${invoice.number}`}
                             disabled={!!busy}
                           >
                             {busy === `invoice:${invoice.id}` ? 'Loading…' : 'Open'}
@@ -1374,18 +1420,19 @@ export function BillingPage() {
                 </table>
               </div>
             ) : null}
+            {invoices ? (<Pager page={pageOf('invoices')} totalPages={invoices.meta.totalPages} total={invoices.meta.total} limit={pageLimit} onPage={(page) => setPageOf('invoices', page)} onLimit={(limit) => { setPageLimit(limit); setPages({}); }} />) : null}
           </section>
         </>
       ) : null}
 
-      {selectedInvoice ? (
+      {selectedInvoice && tab === 'invoices' ? (
         <section className="card">
           <div className="card-head">
             <div>
               <h2>{selectedInvoice.number}</h2>
               <p>
                 {selectedInvoice.tenant?.name} ·{' '}
-                <StatusBadge status={selectedInvoice.status} />
+                <StatusBadge status={invoiceDisplayStatus(selectedInvoice)} />
               </p>
             </div>
             <div className="button-row">
@@ -1399,6 +1446,12 @@ export function BillingPage() {
                   ? 'Preparing…'
                   : 'Download PDF'}
               </button>
+              {canVoidInvoice(selectedInvoice) && canWrite ? (
+                <button type="button" className="button button--danger" onClick={() => setConfirmVoid(selectedInvoice)} disabled={!!busy}>Void</button>
+              ) : null}
+              {canDeleteDraftInvoice(selectedInvoice) && canWrite ? (
+                <button type="button" className="button button--danger" onClick={() => setConfirmDeleteDraft(selectedInvoice)} disabled={!!busy}>Delete draft</button>
+              ) : null}
               <button
                 type="button"
                 className="button button--ghost"
@@ -1445,12 +1498,7 @@ export function BillingPage() {
             <div>
               <dt>Balance</dt>
               <dd>
-                {formatMoney(
-                  selectedInvoice.remaining ??
-                    Number(selectedInvoice.total) -
-                      (selectedInvoice.paidAmount ?? 0),
-                  selectedInvoice.currency,
-                )}
+{formatMoney(invoiceBalance(selectedInvoice), selectedInvoice.currency)}
               </dd>
             </div>
             <div>
@@ -1578,13 +1626,21 @@ export function BillingPage() {
               </table>
             </div>
           )}
+          {canRecordPayment(selectedInvoice) && canWrite ? (
+            <div className="credit-form">
+              <input type="number" min="0.01" step="0.01" max={invoiceBalance(selectedInvoice)} placeholder="Amount" aria-label="Payment amount" value={payAmount} onChange={(e) => setPayAmount(e.target.value)} />
+              <input placeholder="Reference" aria-label="Payment reference" value={payReference} onChange={(e) => setPayReference(e.target.value)} />
+              <button type="button" className="button button--accent" onClick={() => void recordPayment()} disabled={!!busy}>{busy === 'record-payment' ? 'Recording…' : 'Record payment'}</button>
+              {payError ? <span className="field-error" role="alert">{payError}</span> : null}
+            </div>
+          ) : null}
           <div className="credit-form">
             <input
               type="number"
               min="0.01"
               step="0.01"
               placeholder="Amount"
-              aria-label="Credit amount"
+              aria-label="Credit amount" max={invoiceBalance(selectedInvoice)}
               value={creditAmount}
               onChange={(event) => setCreditAmount(event.target.value)}
             />
@@ -1602,10 +1658,8 @@ export function BillingPage() {
             >
               {busy === 'credit' ? 'Issuing…' : 'Issue credit note'}
             </button>
+            {creditError ? <span className="field-error" role="alert">{creditError}</span> : null}
           </div>
-          {invoices ? (
-            <Pager page={pageOf('invoices')} totalPages={invoices.meta.totalPages} total={invoices.meta.total} limit={pageLimit} onPage={(page) => setPageOf('invoices', page)} onLimit={(limit) => { setPageLimit(limit); setPages({}); }} />
-          ) : null}
         </section>
       ) : null}
 
@@ -1672,7 +1726,7 @@ export function BillingPage() {
       ) : null}
 
       {tab === 'subscriptions' ? (
-        <section className="card">
+        <section className="card" style={{ overflowX: 'auto', maxWidth: '100%' }}>
           <div className="card-head">
             <div>
               <h2>
@@ -1682,7 +1736,7 @@ export function BillingPage() {
             </div>
           </div>
           {subscriptions && subscriptions.data.length === 0 ? (
-            <EmptyState icon={Receipt} title="No subscriptions yet">Subscriptions appear when a tenant starts a plan.</EmptyState>
+            <EmptyState icon={Receipt} title="No subscriptions yet"></EmptyState>
           ) : null}
           {subscriptions && subscriptions.data.length > 0 ? (
             <div className="table-wrap">
@@ -1796,11 +1850,6 @@ export function BillingPage() {
             <div className="card-head">
               <div>
                 <h2>Plan requests</h2>
-                <p>
-                  Tenants asking to move to another public plan. Applying
-                  runs the same plan change as the operator flow —
-                  proration, metered close-out and invoicing included.
-                </p>
               </div>
             </div>
             {!requests && busy ? <Skeleton /> : null}
@@ -1977,7 +2026,7 @@ export function BillingPage() {
           <CollapsibleCard title="New coupon" description="Codes are stored uppercase and can be plan-scoped later" open={couponFormOpen} onOpenChange={setCouponFormOpen}>
             <div className="coupon-form">
               <label className="inline-field">
-                <span>Code</span>
+                <span>Code *</span>
                 <input
                   value={couponCode}
                   onChange={(event) => setCouponCode(event.target.value)}
@@ -1999,7 +2048,7 @@ export function BillingPage() {
                 </select>
               </label>
               <label className="inline-field">
-                <span>Value</span>
+                <span>Value *</span>
                 <input
                   type="number"
                   min="0.01"
@@ -2007,7 +2056,9 @@ export function BillingPage() {
                   value={couponValue}
                   onChange={(event) => setCouponValue(event.target.value)}
                   aria-label="Coupon value"
+                  max={couponType === 'PERCENT' ? 100 : undefined}
                 />
+                {couponValue && couponValueError(couponType, couponValue) ? (<span className="field-error" role="alert">{couponValueError(couponType, couponValue)}</span>) : null}
               </label>
               <label className="inline-field">
                 <span>Duration</span>
@@ -2038,6 +2089,7 @@ export function BillingPage() {
                   />
                 </label>
               ) : null}
+              <details><summary>More options</summary><div className="form-row">
               <label className="inline-field">
                 <span>Max uses</span>
                 <input
@@ -2058,12 +2110,13 @@ export function BillingPage() {
                   aria-label="Coupon expiry"
                 />
               </label>
+              </div></details>
               <button
                 type="button"
                 className="button button--accent"
                 onClick={createCoupon}
                 disabled={!!busy || !canWrite || !couponValid}
-                title={couponValid ? undefined : 'Enter a code and a value greater than zero'}
+                title={couponValid ? undefined : couponType === 'PERCENT' ? 'Enter a code and a value between 0 and 100' : 'Enter a code and a value greater than zero'}
               >
                 {busy === 'coupon:create' ? 'Creating…' : 'Create coupon'}
               </button>
@@ -2074,11 +2127,10 @@ export function BillingPage() {
             <div className="card-head">
               <div>
                 <h2>Coupons</h2>
-                <p>Active and retired discount codes.</p>
               </div>
             </div>
             {coupons && coupons.data.length === 0 ? (
-              <EmptyState icon={TicketPercent} title="No coupons yet">Create a coupon above to offer a discount code.</EmptyState>
+              <EmptyState icon={TicketPercent} title="No coupons yet"></EmptyState>
             ) : null}
             {coupons && coupons.data.length > 0 ? (
               <div className="table-wrap">
@@ -2169,11 +2221,6 @@ export function BillingPage() {
             <div className="card-head">
               <div>
                 <h2>Billing jobs</h2>
-                <p>
-                  The lifecycle runs on a schedule (hourly by default). Each
-                  job is idempotent — running it twice changes nothing the
-                  second time.
-                </p>
               </div>
               <button
                 type="button"
@@ -2207,11 +2254,12 @@ export function BillingPage() {
                             : 'Never'}
                         </td>
                         <td>
-                          {job.lastResult
-                            ? Object.entries(job.lastResult.counts)
-                                .map(([key, value]) => `${key} ${value}`)
-                                .join(', ') || 'No changes'
-                            : '—'}
+                          {Object.entries(job.counts ?? {})
+                            .map(([key, value]) => `${key} ${value}`)
+                            .join(', ') || '—'}
+                          {(job.errors?.length ?? 0) > 0 ? (
+                            <span className="sub error-text">{job.errors.join('; ')}</span>
+                          ) : null}
                           {job.lastError ? (
                             <span className="sub error-text">
                               {job.lastError}
@@ -2235,6 +2283,26 @@ export function BillingPage() {
               </div>
             )}
           </section>
+          {jobs && jobs.history.length > 0 ? (
+            <section className="card">
+              <div className="card-head"><div><h2>History</h2></div></div>
+              <div className="table-wrap" style={{ overflowX: 'auto', maxWidth: '100%' }}>
+                <table>
+                  <thead><tr><th>Job</th><th>Ran</th><th>Result</th><th>Status</th></tr></thead>
+                  <tbody>
+                    {jobs.history.map((h, i) => (
+                      <tr key={`${h.job}-${h.ranAt ?? i}`}>
+                        <td className="mono">{h.job}</td>
+                        <td>{h.ranAt ? formatDateTime(h.ranAt) : '—'}</td>
+                        <td>{Object.entries(h.counts).map(([k, v]) => `${k} ${v}`).join(', ') || (h.errors.join('; ') || '—')}</td>
+                        <td>{h.status ?? (h.errors.length ? 'Error' : 'Done')}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          ) : null}
         </>
       ) : null}
 
@@ -2243,11 +2311,6 @@ export function BillingPage() {
           <div className="card-head">
             <div>
               <h2>Payment methods</h2>
-              <p>
-                Manual payment methods. Public ones are what tenants see
-                at checkout and signup; admin-only ones stay in this
-                console. Methods are managed in Settings.
-              </p>
             </div>
             <Link to="/settings" className="button">
               Manage in Settings
@@ -2473,6 +2536,12 @@ export function BillingPage() {
           }}
           onClose={() => setConfirmRejectRequest(null)}
         />
+      ) : null}
+      {confirmVoid ? (
+        <ConfirmDialog open title={`Void ${confirmVoid.number}?`} body="The invoice stops being collectable." confirmLabel="Void invoice" danger busy={busy === `void:${confirmVoid.id}`} onConfirm={() => void voidInvoice(confirmVoid)} onClose={() => setConfirmVoid(null)} />
+      ) : null}
+      {confirmDeleteDraft ? (
+        <ConfirmDialog open title={`Delete draft ${confirmDeleteDraft.number}?`} body="The draft is removed." confirmLabel="Delete draft" danger busy={busy === `delete-draft:${confirmDeleteDraft.id}`} onConfirm={() => void deleteDraftInvoice(confirmDeleteDraft)} onClose={() => setConfirmDeleteDraft(null)} />
       ) : null}
     </>
   );

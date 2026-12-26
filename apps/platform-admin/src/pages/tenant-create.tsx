@@ -3,6 +3,7 @@ import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import { useAuth } from '../auth';
 import { ErrorNote, PageHeader, ReadOnlyNotice, Skeleton, useToast } from '../components/ui';
 import { errorMessage, readJson } from '../lib/api';
+import { plainActionError } from '../lib/billing';
 import { formatMoney } from '../lib/format';
 import type { Lead, Page, Plan, Tenant } from '../types';
 import {
@@ -284,7 +285,7 @@ export function TenantCreatePage() {
         params: { tenantId: created.id },
       });
     } catch (err) {
-      setError(errorMessage(err));
+      setError(plainActionError(err, 'Tenant creation is not available right now. Try again later.'));
     } finally {
       setBusy(false);
     }
@@ -293,7 +294,6 @@ export function TenantCreatePage() {
   return (
     <>
       <PageHeader
-        eyebrow="Tenants"
         title="New tenant"
         description="Create a store and provision it immediately. The owner signs in to their admin with the email and password below."
       />
@@ -326,7 +326,7 @@ export function TenantCreatePage() {
           <form onSubmit={submit} autoComplete="off" noValidate>
             <div className="inline-form">
               <label>
-                Store name
+                Store name *
                 <input
                   value={name}
                   onChange={(event) => {
@@ -334,7 +334,7 @@ export function TenantCreatePage() {
                     setName(next);
                     if (!slugTouched) setSlug(slugify(next));
                   }}
-                  placeholder="Acme Store"
+                  placeholder="e.g. Acme Store" required aria-required="true" onBlur={() => setFieldErrors(validateTenantCreate(values))}
                   autoComplete="off"
                   aria-invalid={liveErrors.name ? true : undefined}
                   aria-describedby={liveErrors.name ? 'tc-name-error' : undefined}
@@ -342,14 +342,14 @@ export function TenantCreatePage() {
                 {fieldError('name')}
               </label>
               <label>
-                Slug (store address)
+                Slug (store address) *
                 <input
                   value={slug}
                   onChange={(event) => {
                     setSlugTouched(true);
                     setSlug(event.target.value.toLowerCase());
                   }}
-                  placeholder="acme"
+                  placeholder="e.g. acme" required aria-required="true" onBlur={() => setFieldErrors(validateTenantCreate(values))}
                   autoComplete="off"
                   aria-invalid={
                     liveErrors.slug || slugCheck === 'taken' ? true : undefined
@@ -370,12 +370,12 @@ export function TenantCreatePage() {
                 </span>
               </label>
               <label>
-                Owner email
+                Owner email *
                 <input
                   type="email"
                   value={ownerEmail}
                   onChange={(event) => setOwnerEmail(event.target.value)}
-                  placeholder="owner@example.com"
+                  placeholder="e.g. owner@example.com" required aria-required="true" onBlur={() => setFieldErrors(validateTenantCreate(values))}
                   autoComplete="off"
                   aria-invalid={liveErrors.ownerEmail ? true : undefined}
                   aria-describedby={liveErrors.ownerEmail ? 'tc-ownerEmail-error' : undefined}
@@ -396,7 +396,7 @@ export function TenantCreatePage() {
                 {fieldError('ownerPhone')}
               </label>
               <label>
-                Owner password
+                Owner password *
                 <span style={{ display: 'flex', gap: 6 }}>
                   <input
                     type={showPassword ? 'text' : 'password'}
@@ -420,7 +420,7 @@ export function TenantCreatePage() {
                 {fieldError('ownerPassword')}
               </label>
               <label>
-                Plan
+                Plan *
                 <select
                   value={planVersionId}
                   onChange={(event) => setPlanVersionId(event.target.value)}

@@ -113,7 +113,6 @@ export function SecuritySection({ onSaved, onError }: SettingsSectionProps) {
       <div className="card-head">
         <div>
           <h2>Security</h2>
-          <p>Two-factor authentication policy.</p>
         </div>
       </div>
       <SxPanel

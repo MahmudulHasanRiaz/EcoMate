@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { translateString } from './i18n';
+import { toBnDigits, translateString } from './i18n';
 import { BN_DICT } from './bn-dict';
 
 describe('console Bangla dictionary', () => {
@@ -15,23 +15,23 @@ describe('console Bangla dictionary', () => {
   });
   it('translates date and relative patterns', () => {
     expect(translateString('19 Dec 2026', BN_DICT)).toContain('ডিসে');
-    expect(translateString('5 minutes ago', BN_DICT)).toBe('5 মিনিট আগে');
-    expect(translateString('3 of 10', BN_DICT)).toBe('10-এর মধ্যে 3');
+    expect(translateString('5 minutes ago', BN_DICT)).toBe('৫ মিনিট আগে');
+    expect(translateString('3 of 10', BN_DICT)).toBe('১০-এর মধ্যে ৩');
   });
   it('translates plural/count patterns', () => {
-    expect(translateString('5 item(s)', BN_DICT)).toBe('5টি আইটেম');
-    expect(translateString('1 item', BN_DICT)).toBe('1টি আইটেম');
-    expect(translateString('3 tenants', BN_DICT)).toBe('3টি টেন্যান্ট');
-    expect(translateString('Showing 1–10 of 25', BN_DICT)).toContain('25');
+    expect(translateString('5 item(s)', BN_DICT)).toBe('৫টি আইটেম');
+    expect(translateString('1 item', BN_DICT)).toBe('১টি আইটেম');
+    expect(translateString('3 tenants', BN_DICT)).toBe('৩টি টেন্যান্ট');
+    expect(translateString('Showing 1–10 of 25', BN_DICT)).toContain('২৫');
   });
   it('normalises BDT to ৳ and translates composite interval/limit words', () => {
-    expect(translateString('BDT0', BN_DICT)).toBe('৳ 0');
+    expect(translateString('BDT0', BN_DICT)).toBe('৳ ০');
     expect(translateString('Fee (BDT, empty = unchanged)', BN_DICT)).toContain('(৳,');
     expect(translateString('v2 · Monthly', BN_DICT)).toBe('v2 · মাসিক');
-    expect(translateString('Products 10 · Staff 5', BN_DICT)).toBe('প্রোডাক্ট 10 · স্টাফ 5');
+    expect(translateString('Products 10 · Staff 5', BN_DICT)).toBe('প্রোডাক্ট ১০ · স্টাফ ৫');
   });
   it('translates TLS/health composites and the search placeholder', () => {
-    expect(translateString('Healthy 0/1', BN_DICT)).toBe('ঠিক আছে 0/1');
+    expect(translateString('Healthy 0/1', BN_DICT)).toBe('ঠিক আছে ০/১');
     expect(translateString('TLS not issued — HTTPS may fail', BN_DICT)).toContain('TLS ইস্যু করা হয়নি');
     expect(translateString('Search tenants, users, invoices…', BN_DICT)).not.toContain('Search');
   });
@@ -44,7 +44,7 @@ describe('console Bangla dictionary', () => {
       BN_DICT,
     );
     expect(msg).toContain('লোড করা যায়নি');
-    expect(msg).toContain('500');
+    expect(msg).toContain('৫০০');
     expect(msg).not.toContain('could not be loaded');
   });
   it('leaves unknown user data untouched', () => {
@@ -58,8 +58,8 @@ describe('tenant-detail BN fix (2026-12-27)', () => {
     expect(
       t('The store is offline while suspended. Reactivating resumes the store and its subscription.'),
     ).toBe('সাসপেন্ড থাকা অবস্থায় স্টোর অফলাইন থাকে। আবার চালু করলে স্টোর ও সাবস্ক্রিপশন চলতে শুরু করবে।');
-    expect(t('3 items need attention')).toBe('3টি বিষয়ে মনোযোগ দরকার');
-    expect(t('1 item need attention')).toBe('1টি বিষয়ে মনোযোগ দরকার');
+    expect(t('3 items need attention')).toBe('৩টি বিষয়ে মনোযোগ দরকার');
+    expect(t('1 item need attention')).toBe('১টি বিষয়ে মনোযোগ দরকার');
     expect(t('Staff users is over its limit.')).toBe('স্টাফ ইউজার লিমিটের উপরে।');
     expect(t('shop.example.com TLS not issued — HTTPS may fail for customers.')).toContain('ইস্যু করা হয়নি');
     expect(t('shop.example.com TLS Pending — HTTPS not ready yet.')).toContain('পেন্ডিং');
@@ -78,7 +78,7 @@ describe('tenant-detail BN fix (2026-12-27)', () => {
     expect(t('Redirect')).toBe('রিডাইরেক্ট');
     expect(t(' — low')).toBe(' — কম');
     expect(t('Expiring soon:')).toContain('মেয়াদ');
-    expect(t('1,000 (currency unknown)')).toBe('1,000 (কারেন্সি জানা নেই)');
+    expect(t('1,000 (currency unknown)')).toBe('১,০০০ (কারেন্সি জানা নেই)');
     expect(t('Amount (BDT)')).toBe('পরিমাণ (৳)');
     expect(t('No WooCommerce, Shopify or custom-bridge store is bound to this tenant. Bindings appear here once the tenant connects one.')).toContain('যুক্ত নেই');
     expect(t('Pick a one-time fee from the plan')).toContain('এককালীন');
@@ -89,7 +89,7 @@ describe('tenant-detail BN fix (2026-12-27)', () => {
     expect(t('Trial ended 19 Dec 2026.')).toContain('।');
     expect(t('Trial ends today · 19 Dec 2026')).toContain('আজ শেষ হবে');
     expect(t('Trial ends tomorrow · 20 Dec 2026')).toContain('আগামীকাল শেষ হবে');
-    expect(t('Trial ends in 5 days · 24 Dec 2026')).toContain('5 দিনে শেষ হবে');
+    expect(t('Trial ends in 5 days · 24 Dec 2026')).toContain('৫ দিনে শেষ হবে');
     expect(t('· Period ended 19 Dec 2026')).toContain('পিরিয়ড শেষ');
     expect(t('· Next bill 19 Jan 2027')).toContain('পরের বিল');
     expect(t('next 19 Jan 2027')).toContain('পরের');
@@ -98,7 +98,7 @@ describe('tenant-detail BN fix (2026-12-27)', () => {
     expect(t(' since 19 Dec 2026')).toContain('থেকে');
   });
   it('invoices / attention metrics', () => {
-    expect(t('2 open invoices · ৳ 1,000 due.')).toBe('2টি খোলা ইনভয়েস · ৳ 1,000 বাকি।');
+    expect(t('2 open invoices · ৳ 1,000 due.')).toBe('২টি খোলা ইনভয়েস · ৳ ১,০০০ বাকি।');
     expect(t('2 open invoices · next 19 Jan 2027')).toContain('খোলা ইনভয়েস');
     expect(t('4 invoices, 3 payments — check Billing.')).toContain('বিলিং দেখুন');
     expect(t('SMS credits exhausted — 0 left. Top up or raise the limit.')).toContain('শেষ');
@@ -108,11 +108,11 @@ describe('tenant-detail BN fix (2026-12-27)', () => {
     expect(t('2 trial add-ons unconfirmed · ৳ 1,000/month pipeline at risk when the trial ends.')).toContain('ঝুঁকিতে');
   });
   it('TLS summary label + detail counts', () => {
-    expect(t('TLS healthy 1/1')).toBe('TLS ঠিক আছে 1/1');
-    expect(t('healthy 0/1')).toBe('ঠিক আছে 0/1');
-    expect(t('issuing 0/2')).toBe('ইস্যু হচ্ছে 0/2');
-    expect(t('not issued 0/1')).toBe('ইস্যু করা হয়নি 0/1');
-    expect(t('TLS failed 0/1')).toBe('TLS ব্যর্থ 0/1');
+    expect(t('TLS healthy 1/1')).toBe('TLS ঠিক আছে ১/১');
+    expect(t('healthy 0/1')).toBe('ঠিক আছে ০/১');
+    expect(t('issuing 0/2')).toBe('ইস্যু হচ্ছে ০/২');
+    expect(t('not issued 0/1')).toBe('ইস্যু করা হয়নি ০/১');
+    expect(t('TLS failed 0/1')).toBe('TLS ব্যর্থ ০/১');
     expect(t('1 domain still issuing — HTTPS is not ready there yet.')).toContain('ইস্যু হচ্ছে');
     expect(t('2 domains without working HTTPS — first: shop.example.com.')).toContain('প্রথমটি');
     expect(t('HTTPS is serving on every domain.')).toContain('HTTPS চলছে');
@@ -125,7 +125,7 @@ describe('tenant-detail BN fix (2026-12-27)', () => {
     expect(t('Last collected 19 Dec 2026, 14:30')).toContain('সর্বশেষ সংগ্রহ');
     expect(t('Confirm 3 trial add-ons?')).toContain('কনফার্ম করবেন');
     expect(t('Confirm 3 add-ons')).toContain('অ্যাড-অন কনফার্ম');
-    expect(t('Confirm 4')).toBe('4টি কনফার্ম করুন');
+    expect(t('Confirm 4')).toBe('৪টি কনফার্ম করুন');
     expect(t('Select Custom Domain for bulk confirm')).toContain('বাল্ক কনফার্মের জন্য');
     expect(t('Select all unconfirmed (4)')).toContain('সব আনকনফার্মড বাছুন');
   });
@@ -136,14 +136,14 @@ describe('tenant-detail BN fix (2026-12-27)', () => {
     expect(t('Balance adjusted by +100 SMS (now 1,100).')).toContain('ব্যালান্স');
     expect(t('Top-up invoice INV-1 created for 1,000 SMS. The SMS land in the balance once the payment proof is approved.')).toContain('টপ-আপ ইনভয়েস INV-1');
     expect(t('Deposit invoice INV-2 created — tenant pays it to activate held deposit.')).toContain('ডিপোজিট ইনভয়েস INV-2');
-    expect(t('Media retention override saved: 45 days.')).toContain('45 দিন');
+    expect(t('Media retention override saved: 45 days.')).toContain('৪৫ দিন');
     expect(t('Operator ab12cd34')).toBe('অপারেটর ab12cd34');
     expect(t('Reset code sent to owner@example.com.')).toContain('রিসেট কোড');
   });
   it('plan composites + KPI/summary fragments', () => {
     expect(t('v2 · Weekly')).toBe('v2 · সাপ্তাহিক');
     expect(t('v2 · Daily')).toBe('v2 · দৈনিক');
-    expect(t('৳ 500 one-time')).toBe('৳ 500 এককালীন');
+    expect(t('৳ 500 one-time')).toBe('৳ ৫০০ এককালীন');
     expect(t('/month · 3 attached')).toContain('যুক্ত');
     expect(t('/month at risk · 2 unconfirmed')).toContain('ঝুঁকিতে');
     expect(t('3 billed · 2 trial unconfirmed')).toContain('বিল করা');
@@ -154,9 +154,9 @@ describe('tenant-detail BN fix (2026-12-27)', () => {
     expect(t('1 over limit')).toContain('লিমিটের উপরে');
     expect(t('1 near limit')).toContain('কাছাকাছি');
     expect(t('2 credit balances low')).toContain('ক্রেডিট ব্যালান্স কম');
-    expect(t('Unlimited limits (2) — set an override to cap one')).toContain('আনলিমিটেড লিমিট (2)');
-    expect(t('7 features match.')).toBe('7টি ফিচার মিলেছে।');
-    expect(t('Staff users 5 · Products 10')).toContain('স্টাফ ইউজার 5');
+    expect(t('Unlimited limits (2) — set an override to cap one')).toContain('আনলিমিটেড লিমিট (২)');
+    expect(t('7 features match.')).toBe('৭টি ফিচার মিলেছে।');
+    expect(t('Staff users 5 · Products 10')).toContain('স্টাফ ইউজার ৫');
   });
   it('confirm dialogs + provisioning + add-on notices', () => {
     expect(t('Sign in to "Panjabi Club" as its owner for 15 minutes? This is audited.')).toContain('Panjabi Club');
@@ -176,10 +176,10 @@ describe('tenant-detail BN fix (2026-12-27)', () => {
     expect(t('Together ৳ 1,000/month. They bill from the next renewal, not retroactively.')).toContain('সব মিলিয়ে');
   });
   it('add-on pricing units + aria composites', () => {
-    expect(t('৳ 500 / every 30 days')).toContain('প্রতি 30 দিনে');
+    expect(t('৳ 500 / every 30 days')).toContain('প্রতি ৩০ দিনে');
     expect(t('৳ 500 / week')).toContain('/ সপ্তাহ');
     expect(t('৳ 500 / period')).toContain('/ পিরিয়ড');
-    expect(t('৳ 500 / month + ৳ 2/order after 100 included')).toContain('100 অন্তর্ভুক্তের পরে');
+    expect(t('৳ 500 / month + ৳ 2/order after 100 included')).toContain('১০০ অন্তর্ভুক্তের পরে');
     expect(t('৳ 2/email')).toContain('/ইমেইল');
     expect(t('৳ 2/sync')).toContain('/সিঙ্ক');
     expect(t('৳ 2/event')).toContain('/ইভেন্ট');
@@ -188,7 +188,7 @@ describe('tenant-detail BN fix (2026-12-27)', () => {
     expect(t('Override price for Custom Domain')).toContain('ওভাররাইড করুন');
     expect(t('Metered pricing for Custom Domain')).toContain('মিটারড প্রাইসিং');
     expect(t('Staff users override')).toBe('স্টাফ ইউজার ওভাররাইড');
-    expect(t('55% of recurring add-on value is billed, 45% is unconfirmed trial pipeline')).toContain('55%');
+    expect(t('55% of recurring add-on value is billed, 45% is unconfirmed trial pipeline')).toContain('৫৫%');
     expect(t('Redirects to main')).toContain('রিডাইরেক্ট করে');
     expect(t('Needs Admin HR')).toContain('দরকার');
     expect(t('Remove image 1')).toContain('সরান');
@@ -197,5 +197,19 @@ describe('tenant-detail BN fix (2026-12-27)', () => {
     expect(t('plan says')).toBe('প্ল্যানে আছে');
     expect(t('Effective:')).toBe('কার্যকর:');
     expect(t('Currently blocked:')).toBe('বর্তমানে ব্লক করা:');
+  });
+});
+
+describe('BN one numeral system (audit 2026-12-27)', () => {
+  it('converts standalone quantities, keeps identifier digits Latin', () => {
+    expect(toBnDigits('INV-2026-0001 · 30/30 · v2 · 60s')).toBe('INV-2026-0001 · ৩০/৩০ · v2 · 60s');
+    expect(translateString('42', BN_DICT)).toBe('৪২');
+    expect(translateString('৳ 1,500', BN_DICT)).toBe('৳ ১,৫০০');
+    // Untranslated English gains no Bengali digits (would mix worse).
+    expect(translateString('Retry in 5 seconds', BN_DICT)).toBe('Retry in 5 seconds');
+  });
+  it('shell strings translate without the dictionary', () => {
+    expect(translateString('Skip to content', {})).toBe('মূল অংশে যান');
+    expect(translateString('Recent searches', {})).toBe('সাম্প্রতিক খোঁজ');
   });
 });

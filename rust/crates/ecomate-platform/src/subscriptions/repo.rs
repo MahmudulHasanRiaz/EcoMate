@@ -591,9 +591,27 @@ pub async fn list_invoices(
             .as_array()
             .map(|rows| rows.iter().map(|r| money_f64(&r["amount"])).sum())
             .unwrap_or(0.0);
+        let credit = money_f64(&inv["_credit"]);
+        let total = money_f64(&inv["total"]);
+        let status = inv["status"].as_str().unwrap_or_default().to_string();
         if let Some(obj) = inv.as_object_mut() {
             obj.remove("_payments");
-            obj.insert("paidAmount".into(), num(paid));
+            obj.remove("_credit");
+            obj.insert("paidAmount".into(), num(round2(paid)));
+            obj.insert("creditAmount".into(), num(round2(credit)));
+            obj.insert(
+                "remaining".into(),
+                num(round2((total - paid - credit).max(0.0))),
+            );
+            obj.insert(
+                "effectiveStatus".into(),
+                serde_json::json!(super::repo_money::effective_status(
+                    &status,
+                    (total * 100.0).round() as i128,
+                    (paid * 100.0).round() as i128,
+                    (credit * 100.0).round() as i128,
+                )),
+            );
         }
     }
     Ok((data, total))
@@ -639,6 +657,7 @@ pub async fn invoice_detail(conn: &mut PgConnection, id: &str) -> Result<Option<
     let total = money_f64(&invoice["total"]);
     let paid: f64 = payments.iter().map(|p| money_f64(&p["amount"])).sum();
     let credit: f64 = credit_notes.iter().map(|c| money_f64(&c["amount"])).sum();
+    let status = invoice["status"].as_str().unwrap_or_default().to_string();
     if let Some(obj) = invoice.as_object_mut() {
         obj.insert("lines".into(), Value::Array(lines));
         obj.insert("payments".into(), Value::Array(payments));
@@ -650,6 +669,15 @@ pub async fn invoice_detail(conn: &mut PgConnection, id: &str) -> Result<Option<
         obj.insert(
             "remaining".into(),
             num(round2((total - paid - credit).max(0.0))),
+        );
+        obj.insert(
+            "effectiveStatus".into(),
+            serde_json::json!(super::repo_money::effective_status(
+                &status,
+                (total * 100.0).round() as i128,
+                (paid * 100.0).round() as i128,
+                (credit * 100.0).round() as i128,
+            )),
         );
     }
     Ok(Some(invoice))

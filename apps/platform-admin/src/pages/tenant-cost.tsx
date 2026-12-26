@@ -49,7 +49,6 @@ export function TenantCostPage() {
   return (
     <>
       <PageHeader
-        eyebrow="Pricing · Margin"
         title={view ? view.tenant.name : 'Tenant cost'}
         description={
           view

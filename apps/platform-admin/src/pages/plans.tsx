@@ -575,7 +575,6 @@ export function PlansPage() {
   return (
     <>
       <PageHeader
-        eyebrow="Catalog"
         title="Plans"
         description="Versioned pricing and feature sets. New versions never move existing subscriptions until you apply them."
         actions={
@@ -604,10 +603,7 @@ export function PlansPage() {
       </div>
       {loading && plans.length === 0 ? <Skeleton /> : null}
       {!loading && plans.length === 0 ? (
-        <EmptyState icon={Layers} title="No plans yet">
-          Create the first plan — signups and admin-created tenants need
-          one.
-        </EmptyState>
+        <EmptyState icon={Layers} title="No plans yet"></EmptyState>
       ) : null}
       {preview ? (
         <section className="card">
@@ -853,7 +849,7 @@ export function PlansPage() {
               <input
                 value={createName}
                 onChange={(event) => setCreateName(event.target.value)}
-                placeholder="Growth"
+                placeholder="e.g. Growth"
                 required
                 minLength={2}
               />
@@ -865,7 +861,7 @@ export function PlansPage() {
                 onChange={(event) =>
                   handleCreateSlugChange(event.target.value)
                 }
-                placeholder="growth"
+                placeholder="e.g. growth"
                 required
                 pattern="[a-z0-9](?:[a-z0-9-]{1,58}[a-z0-9])"
                 title="3–60 lowercase letters, numbers or hyphens"
@@ -876,7 +872,7 @@ export function PlansPage() {
               <input
                 value={createDescription}
                 onChange={(event) => setCreateDescription(event.target.value)}
-                placeholder="For growing stores"
+                placeholder="e.g. For growing stores"
               />
             </label>
             <label>
@@ -884,7 +880,7 @@ export function PlansPage() {
               <input
                 value={createBadge}
                 onChange={(event) => setCreateBadge(event.target.value)}
-                placeholder="Most popular"
+                placeholder="e.g. Most popular"
               />
             </label>
             <label>

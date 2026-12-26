@@ -115,12 +115,37 @@ export function SettingsPage() {
       }
     };
     apply();
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (!dirtyRef.current) return;
+      event.preventDefault();
+    };
+    const onNavClick = (event: Event) => {
+      if (!dirtyRef.current) return;
+      const link = (event.target as HTMLElement | null)?.closest('a');
+      if (!link) return;
+      if (!window.confirm('Unsaved changes will be lost. Leave this section?')) {
+        event.preventDefault(); event.stopPropagation();
+      } else dirtyRef.current = false;
+    };
+    const onEsc = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && dirtyRef.current) {
+        if (!window.confirm('Unsaved changes will be lost. Discard them?')) {
+          event.preventDefault(); event.stopPropagation();
+        } else { dirtyRef.current = false; setRefresh((n) => n + 1); }
+      }
+    };
+    window.addEventListener('keydown', onEsc, true);
+    window.addEventListener('beforeunload', onBeforeUnload);
+    document.addEventListener('click', onNavClick, true);
     const observer = new MutationObserver(apply);
     observer.observe(root, { childList: true, subtree: true });
     root.addEventListener('input', onEdit);
     root.addEventListener('change', onEdit);
     root.addEventListener('click', onToggleClick);
     return () => {
+      window.removeEventListener('keydown', onEsc, true);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      document.removeEventListener('click', onNavClick, true);
       observer.disconnect();
       root.removeEventListener('input', onEdit);
       root.removeEventListener('change', onEdit);
@@ -151,7 +176,6 @@ export function SettingsPage() {
   return (
     <AppShell secondaryNav={<SettingsNav activeId={section.id} />}>
       <PageHeader
-        eyebrow="Settings"
         title="Platform settings"
       />
 

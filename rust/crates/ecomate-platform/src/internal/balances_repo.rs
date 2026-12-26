@@ -540,14 +540,34 @@ pub async fn refund(
     allocations: &[(String, i64)],
 ) -> Result<i64, ApiError> {
     advisory_lock(conn, &relay_lock_key(kind, tenant_id, reference)).await?;
+    // Idempotent: a refund ledger row for this reference means
+    // the reversal already landed — never restore twice.
+    let already = fetch_row(
+        conn,
+        &format!(
+            "SELECT id FROM \"{}\" WHERE \"tenantId\"::text = $1::text \
+             AND note = $2 LIMIT 1",
+            kind.ledger_table()
+        ),
+        &vec![s(tenant_id), s(&format!("refund:{reference}"))],
+    )
+    .await?;
+    if already.is_some() {
+        return spendable(conn, kind, tenant_id).await;
+    }
     let cache = locked_cache(conn, kind, tenant_id).await?;
-    let units: i64 = allocations.iter().map(|(_, u)| u).sum();
-    for (lot_id, take) in allocations {
+    // Reversal order = exact reverse of consumption (last lot
+    // consumed restored first); restore capped at lot total so
+    // remaining can never exceed the lot's granted units.
+    let reversal = crate::lots::plan_reversal(allocations, None);
+    let units: i64 = reversal.iter().map(|(_, u)| u).sum();
+    for (lot_id, take) in &reversal {
         sqlx::query(sqlx::AssertSqlSafe(format!(
-            "UPDATE \"{}\" SET \"{}\" = \"{}\" + $1::int WHERE id = $2",
+            "UPDATE \"{}\" SET \"{rem}\" = LEAST(\"{tot}\", \"{rem}\" + $1::int) \
+             WHERE id = $2",
             kind.lot_table(),
-            kind.remaining_col(),
-            kind.remaining_col()
+            rem = kind.remaining_col(),
+            tot = kind.total_col()
         )))
         .bind(take.to_string())
         .bind(lot_id)
@@ -576,7 +596,7 @@ pub async fn refund(
         kind,
         tenant_id,
         "REFUND",
-        allocations,
+        &reversal,
         1,
         cache,
         reference,
@@ -600,7 +620,7 @@ pub async fn refund(
                 kind,
                 tenant_id,
                 "GRANT",
-                allocations,
+                &reversal,
                 1,
                 cache,
                 reference,

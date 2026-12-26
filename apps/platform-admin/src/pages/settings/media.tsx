@@ -86,7 +86,6 @@ export function MediaSection({ onSaved, onError }: SettingsSectionProps) {
       <div className="card-head">
         <div>
           <h2>Media storage</h2>
-          <p>Where newly uploaded files are stored.</p>
         </div>
         <span className="sx-chips">
           <SxChip tone="ready">

@@ -117,3 +117,21 @@ export function normalizeAuditPage(payload: unknown): Page<AuditLogEntry> {
     'logs',
   ]);
 }
+
+/** Client filter so search actually filters even if API ignores `search`. */
+export function filterAuditEntries<T extends { action?: string; entity?: string; actorId?: string | null; tenantId?: string | null; actor?: { name?: string; email?: string } | null; tenant?: { name?: string; slug?: string } | null }>(
+  entries: T[],
+  f: { action?: string; entity?: string; actorId?: string; tenantId?: string; search?: string },
+): T[] {
+  const q = (f.search ?? '').trim().toLowerCase();
+  return entries.filter((e) => {
+    if (f.action && !(e.action ?? '').toLowerCase().includes(f.action.trim().toLowerCase())) return false;
+    if (f.entity && !(e.entity ?? '').toLowerCase().includes(f.entity.trim().toLowerCase())) return false;
+    if (f.actorId && e.actorId !== f.actorId.trim()) return false;
+    if (f.tenantId && e.tenantId !== f.tenantId.trim()) return false;
+    if (!q) return true;
+    const hay = [e.action, e.entity, e.actor?.name, e.actor?.email, e.tenant?.name, e.tenant?.slug]
+      .filter(Boolean).join(' ').toLowerCase();
+    return q.split(/\s+/).every((w) => hay.includes(w));
+  });
+}

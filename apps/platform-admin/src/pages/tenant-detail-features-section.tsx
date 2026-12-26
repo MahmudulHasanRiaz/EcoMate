@@ -207,12 +207,12 @@ export function TenantDetailFeaturesSection({
         <div className="td-kpi td-kpi--3" data-tone={state.overrides.enabled.length > 0 ? 'warning' : undefined}>
           <span className="td-kpi-label">Override on</span>
           <strong>{state.overrides.enabled.length}</strong>
-          <small>granted beyond the plan</small>
+          
         </div>
         <div className="td-kpi td-kpi--4" data-tone={state.overrides.disabled.length > 0 ? 'danger' : undefined}>
           <span className="td-kpi-label">Override off</span>
           <strong>{state.overrides.disabled.length}</strong>
-          <small>hidden from this tenant</small>
+          
         </div>
       </div>
       {!canWrite ? (

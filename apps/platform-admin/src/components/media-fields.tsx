@@ -14,6 +14,7 @@ import {
 import { resolveAbsoluteMediaUrl, type MediaAsset } from '../lib/media';
 import { MediaPicker } from './media-picker';
 import { MediaImageField } from './media-image-field';
+import { InfoTooltip } from './ui';
 
 /**
  * The ONLY media editor (landing-cms-media-design.md §7.1) — used by
@@ -135,7 +136,16 @@ export function ContentMediaFields({
 
   return (
     <div className="media-fields">
-      <h3 className="blog-editor-section">Thumbnail</h3>
+      <h3 className="blog-editor-section">
+        Thumbnail
+        <InfoTooltip
+          text={
+            value.thumbnailType === 'video'
+              ? 'A video thumbnail needs a video and a poster image (shown before play). Switching back to Image keeps the video in the gallery below.'
+              : 'The card image for the archive, the detail hero, and the OG image. Empty is fine for a text-only item.'
+          }
+        />
+      </h3>
       <div
         className="segmented"
         role="group"
@@ -168,11 +178,6 @@ export function ContentMediaFields({
           Video
         </button>
       </div>
-      <p className="muted-note">
-        {value.thumbnailType === 'video'
-          ? 'A video thumbnail needs a video and a poster image (shown before play). Switching back to Image keeps the video in the gallery below.'
-          : 'The card image for the archive, the detail hero, and the OG image. Empty is fine for a text-only item.'}
-      </p>
 
       <MediaImageField
         label={
@@ -258,10 +263,7 @@ export function ContentMediaFields({
         Image gallery ({value.galleryImages.length} /{' '}
         {MEDIA_MAX_GALLERY_IMAGES})
       </h3>
-      <p className="muted-note">
-        Shown beside the thumbnail on the detail page — the thumbnail is
-        not a member of this gallery.
-      </p>
+      <InfoTooltip text="Shown beside the thumbnail on the detail page — the thumbnail is not a member of this gallery." />
       {value.galleryImages.length > 0 ? (
         <div className="media-gallery-list">
           {value.galleryImages.map((image, index) => (
@@ -325,6 +327,7 @@ export function ContentMediaFields({
                     })
                   }
                   aria-label={`Move image ${index + 1} up`}
+                  data-tooltip={`Move image ${index + 1} up`}
                 >
                   ↑
                 </button>
@@ -344,6 +347,7 @@ export function ContentMediaFields({
                     })
                   }
                   aria-label={`Move image ${index + 1} down`}
+                  data-tooltip={`Move image ${index + 1} down`}
                 >
                   ↓
                 </button>
@@ -382,10 +386,7 @@ export function ContentMediaFields({
       <h3 className="blog-editor-section">
         Video gallery ({value.videos.length} / {MEDIA_MAX_VIDEOS})
       </h3>
-      <p className="muted-note">
-        YouTube / Vimeo links embed on the detail page; uploaded .mp4 /
-        .webm files play inline.
-      </p>
+      <InfoTooltip text="YouTube / Vimeo links embed on the detail page; uploaded .mp4 / .webm files play inline." />
       {value.videos.length > 0 ? (
         <div className="media-gallery-list">
           {value.videos.map((video, index) => (
@@ -436,6 +437,7 @@ export function ContentMediaFields({
                     })
                   }
                   aria-label={`Move video ${index + 1} up`}
+                  data-tooltip={`Move video ${index + 1} up`}
                 >
                   ↑
                 </button>
@@ -449,6 +451,7 @@ export function ContentMediaFields({
                     })
                   }
                   aria-label={`Move video ${index + 1} down`}
+                  data-tooltip={`Move video ${index + 1} down`}
                 >
                   ↓
                 </button>

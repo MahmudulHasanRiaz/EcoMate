@@ -99,7 +99,6 @@ export function BrandingSection({
       <div className="card-head">
         <div>
           <h2>Branding</h2>
-          <p>Console, login page and platform emails.</p>
         </div>
         <span className="sx-chips">
           <SxChip tone={settings.branding.logoUrl ? 'ready' : 'incomplete'}>

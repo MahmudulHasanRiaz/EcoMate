@@ -133,6 +133,58 @@ export function deriveMfaSetupState(me: {
   };
 }
 
+export interface ProfileMfaState {
+  /** Badge copy — never contradicts the effective policy. */
+  badge: 'Enabled' | 'Required' | 'Disabled';
+  tone: 'accent' | 'danger' | 'neutral';
+  /** Short policy note beside the badge ('' when the badge says it all). */
+  note: string;
+  /** Enrolment/management action to offer (null = policy disabled). */
+  action: 'setup' | 'manage' | null;
+}
+
+/**
+ * Profile/security surfaces derive from the SAME policy derivation as
+ * sign-in (audit 2026-12-27 P0: policy said Superadmin 2FA Required
+ * while the profile dialog read the raw `mfaRequired ?? false` and
+ * showed "Disabled · Optional for your role"). Required + not enrolled
+ * is "Required" with a setup action — never Disabled/optional.
+ */
+export function profileMfaState(me: {
+  mfaEnabled?: boolean;
+  mfaRequired?: boolean;
+  mfaPolicy?: string;
+  mfaSetupPrompt?: boolean;
+  role?: string;
+}): ProfileMfaState {
+  const derived = deriveMfaSetupState(me);
+  if (derived.enrolled) {
+    return {
+      badge: 'Enabled',
+      tone: 'accent',
+      note: derived.required ? 'Required for your role.' : '',
+      action: 'manage',
+    };
+  }
+  if (derived.required) {
+    return {
+      badge: 'Required',
+      tone: 'danger',
+      note: 'Required for your role — set it up now.',
+      action: 'setup',
+    };
+  }
+  if (derived.policy === 'disabled') {
+    return { badge: 'Disabled', tone: 'neutral', note: '', action: null };
+  }
+  return {
+    badge: 'Disabled',
+    tone: 'neutral',
+    note: 'Optional for your role.',
+    action: 'setup',
+  };
+}
+
 export type LoginOutcome =
   | { kind: 'session'; user: PlatformUser }
   | {

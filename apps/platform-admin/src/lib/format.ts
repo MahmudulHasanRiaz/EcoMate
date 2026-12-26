@@ -92,30 +92,72 @@ export function statusTone(status: string): string {
   return 'neutral';
 }
 
+
+/* ------------------------------------------------------------------ */
+/* Locale-aware formatting (console audit 2026-12-27): ONE numeral     */
+/* system per language. English keeps Latin digits with BD lakh        */
+/* grouping; Bangla renders Bengali digits + Bengali month names via   */
+/* Intl 'bn-BD' — never a Latin/Bengali mix in the same row. The       */
+/* language provider (lib/i18n.tsx) sets the module locale; every      */
+/* formatter also accepts an explicit locale override for tests.      */
+/* ------------------------------------------------------------------ */
+export type FormatLocale = 'en' | 'bn';
+
+let formatLocale: FormatLocale = 'en';
+
+export function setFormatLocale(locale: FormatLocale): void {
+  formatLocale = locale;
+}
+export function getFormatLocale(): FormatLocale {
+  return formatLocale;
+}
+function intlLocale(locale?: FormatLocale): string {
+  return (locale ?? formatLocale) === 'bn' ? 'bn-BD' : 'en-BD';
+}
+function dateLocale(locale?: FormatLocale): string {
+  return (locale ?? formatLocale) === 'bn' ? 'bn-BD' : 'en-GB';
+}
+
+const ACRONYMS = new Set(['SMS', 'API', 'TLS', 'URL', 'ID', 'IP', 'DNS', 'SSL', 'MFA', 'OTP', 'PDF', 'CSV', 'MB', 'GB']);
+
+/** Human label for a machine key: snake/kebab/camelCase → words,
+ *  acronyms kept ("sms_balance" → "SMS balance", "pastDue" → "Past due").
+ *  Raw keys/UUIDs never reach the surface through this. */
+export function humanizeKey(key: string): string {
+  const words = key
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .split(/[\s_-]+/)
+    .filter(Boolean)
+    .map((w) => (ACRONYMS.has(w.toUpperCase()) ? w.toUpperCase() : w.toLowerCase()));
+  if (words.length === 0) return key;
+  const first = words[0];
+  words[0] = ACRONYMS.has(first) ? first : first.charAt(0).toUpperCase() + first.slice(1);
+  return words.join(' ');
+}
+
 export function formatStatus(status: string): string {
-  return status
-    .toLowerCase()
-    .split('_')
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+  return humanizeKey(status)
+    .split(' ')
+    .map((part) => (ACRONYMS.has(part) ? part : part.charAt(0).toUpperCase() + part.slice(1)))
     .join(' ');
 }
 
-export function formatDate(value?: string | null): string {
+export function formatDate(value?: string | null, locale?: FormatLocale): string {
   if (!value) return '—';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '—';
-  return new Intl.DateTimeFormat('en-GB', {
+  return new Intl.DateTimeFormat(dateLocale(locale), {
     day: '2-digit',
     month: 'short',
     year: 'numeric',
   }).format(date);
 }
 
-export function formatDateTime(value?: string | null): string {
+export function formatDateTime(value?: string | null, locale?: FormatLocale): string {
   if (!value) return '—';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '—';
-  return new Intl.DateTimeFormat('en-GB', {
+  return new Intl.DateTimeFormat(dateLocale(locale), {
     day: '2-digit',
     month: 'short',
     year: 'numeric',
@@ -124,25 +166,51 @@ export function formatDateTime(value?: string | null): string {
   }).format(date);
 }
 
-export function formatCount(value?: string | number | null): string {
+export function formatCount(
+  value?: string | number | null,
+  locale?: FormatLocale,
+): string {
   const amount = Number(value ?? 0);
   if (!Number.isFinite(amount)) return '—';
-  return new Intl.NumberFormat('en-BD').format(amount);
+  // -0 is 0 (audit: "৳-0" / "-0" counts).
+  return new Intl.NumberFormat(intlLocale(locale)).format(amount === 0 ? 0 : amount);
+}
+
+/** "0 emails" — count and unit always separated (audit: "0emails",
+ *  "0SMS·৳0" concatenations). Pass the already-localised unit label. */
+export function formatCountLabel(
+  value: string | number | null | undefined,
+  label: string,
+  locale?: FormatLocale,
+): string {
+  return `${formatCount(value, locale)} ${label}`;
+}
+
+export function formatPercent(
+  value?: string | number | null,
+  locale?: FormatLocale,
+): string {
+  const amount = Number(value ?? 0);
+  if (!Number.isFinite(amount)) return '—';
+  return `${formatCount(amount === 0 ? 0 : amount, locale)}%`;
 }
 
 export function formatMoney(
   value?: string | number | null,
   currency?: string | null,
+  locale?: FormatLocale,
 ): string {
-  const amount = Number(value ?? 0);
+  const raw = Number(value ?? 0);
+  // -0 and amounts that round to zero render as plain ৳ 0, never ৳-0.
+  const amount = raw === 0 || Math.abs(raw) < 0.005 ? 0 : raw;
   if (!Number.isFinite(amount)) return '—';
   // Missing currency must not silently render as BDT (invented truth):
   // show the grouped amount and say the currency is unknown.
   if (!currency) {
-    return `${new Intl.NumberFormat('en-BD', {
+    return `${new Intl.NumberFormat(intlLocale(locale), {
       minimumFractionDigits: Number.isInteger(amount) ? 0 : 2,
       maximumFractionDigits: Number.isInteger(amount) ? 0 : 2,
-    }).format(amount)} (currency unknown)`;
+    }).format(amount)} (${(locale ?? formatLocale) === 'bn' ? 'কারেন্সি জানা নেই' : 'currency unknown'})`;
   }
   // Whole amounts stay clean (no .00); a fractional amount keeps its
   // paise instead of being rounded away.
@@ -151,13 +219,13 @@ export function formatMoney(
   // "BDT0"/"BDT 1,500" depending on ICU, which mixed with ৳ amounts in
   // the same cards (audit 2026-12-26) and read as a spacing bug.
   if (currency.toUpperCase() === 'BDT') {
-    const grouped = new Intl.NumberFormat('en-BD', {
+    const grouped = new Intl.NumberFormat(intlLocale(locale), {
       minimumFractionDigits: fractionDigits,
       maximumFractionDigits: fractionDigits,
     }).format(amount);
     return amount < 0 ? `-৳ ${grouped.replace(/^-/, '')}` : `৳ ${grouped}`;
   }
-  return new Intl.NumberFormat('en-BD', {
+  return new Intl.NumberFormat(intlLocale(locale), {
     style: 'currency',
     currency,
     minimumFractionDigits: fractionDigits,
@@ -165,15 +233,38 @@ export function formatMoney(
   }).format(amount);
 }
 
-export function planLabel(version?: {
-  version: number;
-  interval: string;
-} | null): string {
-  if (!version) return 'No plan';
-  const interval =
-    version.interval === 'ONE_TIME'
-      ? 'One-time'
-      : version.interval.charAt(0) +
-        version.interval.slice(1).toLowerCase();
-  return `v${version.version} · ${interval}`;
+export function planLabel(
+  version?: {
+    version: number;
+    interval: string;
+  } | null,
+  locale?: FormatLocale,
+): string {
+  const bn = (locale ?? formatLocale) === 'bn';
+  if (!version) return bn ? 'প্ল্যান নেই' : 'No plan';
+  const intervalWords: Record<string, [string, string]> = {
+    ONE_TIME: ['One-time', 'এককালীন'],
+    MONTHLY: ['Monthly', 'মাসিক'],
+    YEARLY: ['Yearly', 'বাৎসরিক'],
+    WEEKLY: ['Weekly', 'সাপ্তাহিক'],
+    DAILY: ['Daily', 'দৈনিক'],
+  };
+  const pair = intervalWords[version.interval.toUpperCase()];
+  const interval = pair
+    ? pair[bn ? 1 : 0]
+    : version.interval.charAt(0) + version.interval.slice(1).toLowerCase();
+  return `v${formatCount(version.version, locale)} · ${interval}`;
+}
+
+/** "Trial · v1 · Monthly" — name and version always separated
+ *  (audit 2026-12-27: header rendered "Trialv1" when JSX text nodes
+ *  collapsed). No name → the bare version label. */
+export function planNameLabel(
+  name: string | null | undefined,
+  version?: { version: number; interval: string } | null,
+  locale?: FormatLocale,
+): string {
+  const label = planLabel(version, locale);
+  const trimmed = name?.trim();
+  return trimmed ? `${trimmed} · ${label}` : label;
 }

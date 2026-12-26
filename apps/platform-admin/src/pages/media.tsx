@@ -46,6 +46,8 @@ import {
   moveTenantMediaAsset,
   renameTenantMediaAsset,
   resolveMediaUrl,
+  sortMedia,
+  type MediaSort,
   TENANT_MEDIA_CATEGORIES,
   TENANT_MEDIA_CATEGORY_LABELS,
   tenantScopeLabel,
@@ -104,6 +106,7 @@ export function MediaPage() {
   const [notice, setNotice] = useState<string | null>(null);
 
   const [searchInput, setSearchInput] = useState('');
+  const [sort, setSort] = useState<MediaSort>('newest');
   const [search, setSearch] = useState('');
   const [kind, setKind] = useState<MediaKind | ''>('');
   const [folder, setFolder] = useState('');
@@ -515,7 +518,7 @@ export function MediaPage() {
   }
 
   // ── Shared display rows (grid/list render both scopes) ────────────
-  const displayItems: DisplayAsset[] =
+  const rawDisplayItems: DisplayAsset[] =
     scope === 'tenant'
       ? tenantItems.map((asset) => ({
           id: asset.id,
@@ -544,6 +547,7 @@ export function MediaPage() {
           createdAt: asset.createdAt,
           contentUrl: resolveMediaUrl(asset.contentUrl),
         }));
+  const displayItems = sortMedia(rawDisplayItems, sort);
   const displayTotal = scope === 'tenant' ? tenantTotal : total;
   const totalPages = Math.max(1, Math.ceil(displayTotal / limit));
   const selectedAssets = items.filter((item) => selectedIds.has(item.id));
@@ -589,7 +593,6 @@ export function MediaPage() {
   return (
     <>
       <PageHeader
-        eyebrow={scope === 'tenant' ? 'Tenants' : 'Website'}
         title="Media library"
         description={
           scope === 'tenant'
@@ -671,7 +674,7 @@ export function MediaPage() {
             </span>
             <span>Total files</span>
             <strong>{stats.totalFiles}</strong>
-            <small>Across all folders</small>
+            
           </article>
           <article className="metric metric--tint-2">
             <span className="metric-icon" aria-hidden="true">
@@ -679,7 +682,7 @@ export function MediaPage() {
             </span>
             <span>Storage used</span>
             <strong>{formatBytes(stats.totalBytes)}</strong>
-            <small>Local volume</small>
+            
           </article>
           <article className="metric metric--tint-3">
             <span className="metric-icon" aria-hidden="true">
@@ -694,8 +697,8 @@ export function MediaPage() {
               <FolderOpen size={16} strokeWidth={2} />
             </span>
             <span>Folders</span>
-            <strong>{stats.folderCount}</strong>
-            <small>Including the root</small>
+            <strong>{Math.max(stats.folderCount, folders.filter(Boolean).length)}</strong>
+            
           </article>
         </section>
       ) : null}
@@ -716,7 +719,7 @@ export function MediaPage() {
             </span>
             <span>Storage used</span>
             <strong>{formatBytes(tenantFolders.totalBytes)}</strong>
-            <small>Across all categories</small>
+            
           </article>
           <article className="metric metric--tint-3">
             <span className="metric-icon" aria-hidden="true">
@@ -732,7 +735,7 @@ export function MediaPage() {
             </span>
             <span>Folders</span>
             <strong>{tenantFolders.folders.length}</strong>
-            <small>Derived from file paths</small>
+            
           </article>
         </section>
       ) : null}
@@ -752,6 +755,12 @@ export function MediaPage() {
           />
         </div>
         ) : null}
+        <label className="toolbar-filter"><span>Sort</span>
+          <select value={sort} onChange={(e) => setSort(e.target.value as MediaSort)} aria-label="Sort media">
+            <option value="newest">Newest</option><option value="oldest">Oldest</option>
+            <option value="name">Name</option><option value="size">Size</option>
+          </select>
+        </label>
         {scope === 'platform' && folders.length > 1 ? (
           <select
             value={folder}
@@ -994,10 +1003,7 @@ export function MediaPage() {
             {loading ? (
               <Skeleton rows={4} />
             ) : scope === 'tenant' && !tenantId ? (
-              <EmptyState icon={Building2} title="Choose a tenant">
-                Search and pick a tenant above to browse their media
-                library.
-              </EmptyState>
+              <EmptyState icon={Building2} title="Choose a tenant"></EmptyState>
             ) : displayItems.length === 0 ? (
               <EmptyState
                 icon={Images}

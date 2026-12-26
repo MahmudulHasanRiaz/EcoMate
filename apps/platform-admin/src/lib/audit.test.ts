@@ -46,3 +46,16 @@ describe('audit normalisation + labels', () => {
     expect(normalizeAuditPage(undefined).data).toEqual([]);
   });
 });
+
+import { filterAuditEntries } from './audit';
+describe('filterAuditEntries', () => {
+  it('search actually filters', () => {
+    const rows = [
+      { action: 'tenant.create', entity: 'Tenant', tenant: { name: 'Canary', slug: 'canary' } },
+      { action: 'user.create', entity: 'PlatformUser', tenant: null },
+    ];
+    expect(filterAuditEntries(rows, { search: 'canary' })).toHaveLength(1);
+    expect(filterAuditEntries(rows, { search: 'zzz' })).toHaveLength(0);
+    expect(filterAuditEntries(rows, { action: 'user' })).toHaveLength(1);
+  });
+});

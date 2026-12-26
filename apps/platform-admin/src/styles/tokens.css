@@ -185,8 +185,14 @@
   --em-shadow-md: 0 4px 12px -2px rgba(0, 0, 0, 0.55);
   --em-shadow-lg: 0 12px 32px -8px rgba(0, 0, 0, 0.7);
 
-  /* Motion — Neon's "smooth": ~200ms. */
+  /* Motion — Neon's "smooth": ~200ms. Press feedback is faster and
+     ease-out only (Emil): scale(.97) over 160ms, never ease-in. */
   --em-transition: 200ms cubic-bezier(0.16, 1, 0.3, 1);
+  --em-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --em-press: transform 160ms var(--em-ease-out);
+  /* Skeleton bars must read in both themes (audit: pale/invisible
+     in light) — one token, stronger than surface-muted. */
+  --em-skeleton-bg: #262626;
 
   /* Z-index scale — no other z-index values. */
   --em-z-sticky: 30;
@@ -229,14 +235,18 @@
   --em-btn-primary-hover: #4f46e5;
   --em-btn-primary-hover-text: #ffffff;
 
-  --em-success-bg: rgba(16, 185, 129, 0.08);
-  --em-success-text: #0e7c5b;
-  --em-warning-bg: #fef3c7;
+  /* Semantic fills are translucent tints of the hue, never pastel
+     blocks (audit 2026-12-27: mint/mustard/pale-blue KPI + badge
+     fills read generic and clashed with the brand indigo). */
+  --em-success-bg: rgba(16, 185, 129, 0.12);
+  --em-success-text: #047857;
+  --em-warning-bg: rgba(245, 158, 11, 0.14);
   --em-warning-text: #92400e;
-  --em-danger-bg: #fee2e2;
-  --em-danger-text: #991b1b;
-  --em-info-bg: #dbeafe;
-  --em-info-text: #1e40af;
+  --em-danger-bg: rgba(244, 63, 94, 0.1);
+  --em-danger-text: #be123c;
+  --em-info-bg: rgba(14, 165, 233, 0.12);
+  --em-info-text: #0369a1;
+  --em-skeleton-bg: #cbd5e1;
   --em-danger: #be123c;
   --em-danger-hover: #9f1239;
   --em-danger-solid: #d42122;
@@ -251,23 +261,26 @@
   --em-overlay: rgba(15, 23, 42, 0.45);
   --em-focus-ring: 0 0 0 2px #4f46e5;
 
-  /* Stat-card tints, light theme — lighter washes, darker icons. */
-  --em-stat-1-wash: rgba(99, 102, 241, 0.08);
-  --em-stat-1-border: rgba(99, 102, 241, 0.3);
-  --em-stat-1-chip: rgba(99, 102, 241, 0.12);
+  /* Stat-card tints, light theme — ONE brand indigo family for every
+     tile (audit: four pastel hues = generic AI-default). Tiles are
+     white with a neutral border; only the icon chip carries accent.
+     The wash tokens stay for dark-theme/tenant-detail gradients. */
+  --em-stat-1-wash: rgba(79, 70, 229, 0.06);
+  --em-stat-1-border: #e2e8f0;
+  --em-stat-1-chip: rgba(79, 70, 229, 0.12);
   --em-stat-1-icon: #4f46e5;
-  --em-stat-2-wash: rgba(168, 85, 247, 0.07);
-  --em-stat-2-border: rgba(168, 85, 247, 0.28);
-  --em-stat-2-chip: rgba(168, 85, 247, 0.1);
-  --em-stat-2-icon: #7c3aed;
-  --em-stat-3-wash: rgba(129, 140, 248, 0.1);
-  --em-stat-3-border: rgba(129, 140, 248, 0.3);
-  --em-stat-3-chip: rgba(129, 140, 248, 0.12);
-  --em-stat-3-icon: #6366f1;
-  --em-stat-4-wash: rgba(79, 70, 229, 0.09);
-  --em-stat-4-border: rgba(79, 70, 229, 0.32);
+  --em-stat-2-wash: rgba(79, 70, 229, 0.06);
+  --em-stat-2-border: #e2e8f0;
+  --em-stat-2-chip: rgba(79, 70, 229, 0.12);
+  --em-stat-2-icon: #4f46e5;
+  --em-stat-3-wash: rgba(79, 70, 229, 0.06);
+  --em-stat-3-border: #e2e8f0;
+  --em-stat-3-chip: rgba(79, 70, 229, 0.12);
+  --em-stat-3-icon: #4f46e5;
+  --em-stat-4-wash: rgba(79, 70, 229, 0.06);
+  --em-stat-4-border: #e2e8f0;
   --em-stat-4-chip: rgba(79, 70, 229, 0.12);
-  --em-stat-4-icon: #4338ca;
+  --em-stat-4-icon: #4f46e5;
 
   --em-shadow-sm: 0 1px 2px 0 rgba(15, 23, 42, 0.05);
   --em-shadow-md: 0 4px 12px -2px rgba(15, 23, 42, 0.08);

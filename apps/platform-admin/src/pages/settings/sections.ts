@@ -23,6 +23,7 @@ import {
   Globe,
   HardDrive,
   KeyRound,
+  LayoutDashboard,
   Mail,
   Megaphone,
   MessageSquare,
@@ -72,6 +73,13 @@ export interface SettingsSectionDef {
 }
 
 export const SETTINGS_SECTIONS: SettingsSectionDef[] = [
+  {
+    id: 'overview',
+    label: 'Overview',
+    icon: LayoutDashboard,
+    group: 'General',
+    component: lazySection(() => import('./overview'), 'OverviewSection'),
+  },
   {
     id: 'branding',
     label: 'Branding',
@@ -154,15 +162,8 @@ export const SETTINGS_SECTIONS: SettingsSectionDef[] = [
     id: 'inbox-channels',
     label: 'Inbox channels',
     icon: MessagesSquare,
-    group: 'Auth',
+    group: 'Support',
     component: lazySection(() => import('./inbox-channels'), 'InboxChannelsSection'),
-  },
-  {
-    id: 'marketing-attribution',
-    label: 'Marketing attribution',
-    icon: Target,
-    group: 'Auth',
-    component: lazySection(() => import('./marketing-attribution'), 'MarketingAttributionSection'),
   },
   {
     id: 'console-inbox',
@@ -198,6 +199,13 @@ export const SETTINGS_SECTIONS: SettingsSectionDef[] = [
     icon: HardDrive,
     group: 'Website',
     component: lazySection(() => import('./media'), 'MediaSection'),
+  },
+  {
+    id: 'marketing-attribution',
+    label: 'Marketing attribution',
+    icon: Target,
+    group: 'Website',
+    component: lazySection(() => import('./marketing-attribution'), 'MarketingAttributionSection'),
   },
   {
     id: 'ad-tracking',

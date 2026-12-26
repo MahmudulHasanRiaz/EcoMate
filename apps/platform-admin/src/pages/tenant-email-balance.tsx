@@ -337,12 +337,7 @@ function TenantEmailBalanceCardInner({ tenantId }: { tenantId: string }) {
                   the current rate. Non-refundable — unused emails are
                   not refunded.
                 </p>
-              ) : (
-                <p className="muted-note">
-                  Enter an amount to see how many emails it buys.
-                  Non-refundable.
-                </p>
-              )}
+              )  : null}
             </>
           ) : null}
 
@@ -350,11 +345,6 @@ function TenantEmailBalanceCardInner({ tenantId }: { tenantId: string }) {
             <>
               <div className="section-divider" aria-hidden="true" />
               <h3 className="subsection-title">Manual adjustment</h3>
-              <p className="muted-note">
-                Operator error only — for example, refunding emails lost to
-                a platform-side send failure. Adjusts the email count, never
-                money; there is no refund path.
-              </p>
               <div className="domain-config-grid">
                 <label className="inline-field">
                   <span>Emails (+ add / − remove)</span>

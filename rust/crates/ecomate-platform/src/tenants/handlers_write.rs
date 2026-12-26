@@ -52,19 +52,24 @@ pub async fn create_tenant(
     if RESERVED_SLUGS.contains(&dto.slug.as_str()) {
         return Err(bad("This slug is reserved".to_string()));
     }
-    if dto.has_owner_password {
-        // Node provisions synchronously (synthetic signup + bcrypt
-        // + provisioning run). That seam is not ported; fail BEFORE
-        // any write rather than creating an unprovisioned tenant
-        // the caller believes is provisioned.
-        return Err(ApiError::not_ported(
-            "Tenant create with ownerPassword (synchronous provisioning leg)",
-        ));
-    }
     let tenant_id = Uuid::new_v4();
     let slug = dto.slug.clone();
+    let owner_password = dto.owner_password.clone();
+    let (name, owner_email, owner_phone) = (
+        dto.name.clone(),
+        dto.owner_email.clone(),
+        dto.owner_phone.clone(),
+    );
     let tenant = state
-        .write(&op, "tenants.create", |conn| {
+        .write_audited(
+            &op,
+            "tenants.create",
+            crate::audit::record::AuditEvent::tenant(
+                tenant_id.to_string(),
+                "Tenant",
+                tenant_id.to_string(),
+            ),
+            |conn| {
             Box::pin(async move {
                 let stored = setting_value(conn, "domains").await?;
                 let config = DomainConfig::load(Some(&stored));
@@ -84,8 +89,40 @@ pub async fn create_tenant(
                 )
                 .await
             })
-        })
+            },
+        )
         .await?;
+    // Synchronous provisioning leg when an owner password was
+    // supplied (console create): central owner account, then
+    // tenant-api bootstrap. Failure returns a plain structured
+    // PROVISIONING_UNAVAILABLE error; the tenant row exists and
+    // Retry provisioning re-runs the same idempotent leg.
+    let mut tenant = tenant;
+    if let Some(password) = &owner_password {
+        let owner_created =
+            external::ensure_central_owner(&owner_email, &name, password).await?;
+        let host = tenant["domains"][0]["host"].as_str().map(str::to_string);
+        let provisioned = external::provision_tenant(
+            tenant_id,
+            &slug,
+            &name,
+            &owner_email,
+            owner_phone.as_deref(),
+            Some(password),
+            host.as_deref(),
+        )
+        .await?;
+        if let Some(obj) = tenant.as_object_mut() {
+            obj.insert(
+                "provisioning".into(),
+                json!({
+                    "status": "SUCCEEDED",
+                    "ownerAccountCreated": owner_created,
+                    "result": provisioned,
+                }),
+            );
+        }
+    }
     // Node free email/SMS starter grants are best-effort post-create
     // (failure logged, create still succeeds). The balances grant
     // legs are not reachable from this module; name the seam.
@@ -292,18 +329,49 @@ pub async fn retry_provisioning(
     if tenant.is_none() {
         return Err(repo_lifecycle::tenant_not_found());
     }
-    let Some(job) = job else {
-        return Err(bad(
-            "This tenant has no provisioning job to retry".to_string()
-        ));
-    };
+    // No job row (console-created tenant): bootstrap is
+    // idempotent, so retry still runs it.
+    let job = job.unwrap_or_else(|| json!({}));
     match job.get("status").and_then(Value::as_str) {
         // Node: SUCCEEDED returned as-is; RUNNING reset refused by
         // SQL and current job returned.
         Some("SUCCEEDED") | Some("RUNNING") => Ok(Json(job)),
-        _ => Err(ApiError::not_ported(
-            "Provisioning job re-run (central identity + tenant bootstrap leg)",
-        )),
+        _ => {
+            // Re-run the idempotent bootstrap leg (no password:
+            // hash is dropped there; central owner links by email).
+            let (slug, _status, email) = tenant.expect("guard checked");
+            let result = external::provision_tenant(
+                id,
+                &slug,
+                &slug,
+                &email,
+                None,
+                None,
+                None,
+            )
+            .await?;
+            let _ = state
+                .write_audited(
+                    &op,
+                    "tenants.provisioning.retry",
+                    crate::audit::record::AuditEvent::tenant(
+                        id.to_string(),
+                        "Tenant",
+                        id.to_string(),
+                    ),
+                    |conn| {
+                        Box::pin(async move {
+                            repo_lifecycle::tenant_guard(conn, id).await?;
+                            Ok::<_, ApiError>(())
+                        })
+                    },
+                )
+                .await;
+            Ok(Json(json!({
+                "tenantId": id, "slug": slug,
+                "status": "SUCCEEDED", "result": result,
+            })))
+        }
     }
 }
 
@@ -349,7 +417,15 @@ pub async fn update_status(
     let _ = reason;
     let status_for_tx = status.clone();
     let (tenant, before_status, slug, _email, _name) = state
-        .write(&op, "tenants.status.update", |conn| {
+        .write_audited(
+            &op,
+            "tenants.status.update",
+            crate::audit::record::AuditEvent::tenant(
+                id.to_string(),
+                "Tenant",
+                id.to_string(),
+            ),
+            |conn| {
             Box::pin(async move {
                 repo_lifecycle::update_status(conn, id, &status_for_tx, now_ms()).await
             })
@@ -395,7 +471,15 @@ pub async fn extend_trial(
     let id = parse_id(&id)?;
     let days = validate_extend_trial(&parse_body(&body).map_err(bad)?).map_err(bad)?;
     let tenant = state
-        .write(&op, "tenants.trial.extend", |conn| {
+        .write_audited(
+            &op,
+            "tenants.trial.extend",
+            crate::audit::record::AuditEvent::tenant(
+                id.to_string(),
+                "Tenant",
+                id.to_string(),
+            ),
+            |conn| {
             Box::pin(async move { repo_lifecycle::extend_trial(conn, id, days, now_ms()).await })
         })
         .await?;
@@ -425,7 +509,15 @@ pub async fn change_plan(
     )
     .await?;
     let (out, slug, immediate) = state
-        .write(&op, "tenants.plan.change", |conn| {
+        .write_audited(
+            &op,
+            "tenants.plan.change",
+            crate::audit::record::AuditEvent::tenant(
+                id.to_string(),
+                "Tenant",
+                id.to_string(),
+            ),
+            |conn| {
             Box::pin(async move { repo_money::change_plan(conn, id, &dto, &prepared).await })
         })
         .await?;
@@ -446,7 +538,15 @@ pub async fn cancel(
     let id = parse_id(&id)?;
     let at_period_end = validate_cancel(&parse_body(&body).map_err(bad)?).map_err(bad)?;
     let out = state
-        .write(&op, "tenants.cancel", |conn| {
+        .write_audited(
+            &op,
+            "tenants.cancel",
+            crate::audit::record::AuditEvent::tenant(
+                id.to_string(),
+                "Tenant",
+                id.to_string(),
+            ),
+            |conn| {
             Box::pin(async move { repo_lifecycle::cancel(conn, id, at_period_end, now_ms()).await })
         })
         .await?;
@@ -507,4 +607,25 @@ pub async fn public_host(
     Ok(Json(json!({
         "id": id, "slug": slug, "name": name, "host": host,
     })))
+}
+
+/// POST /api/tenants/{id}/change-plan/preview (SUPERADMIN/BILLING)
+/// Body: same as change-plan. Read-only preview, no writes.
+pub async fn change_plan_preview(
+    State(state): State<PlatformState>,
+    ctx: Option<Extension<OperatorContext>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> HandlerResult {
+    let op = require_roles(&ctx, &WRITE_ROLES)?;
+    let id = parse_id(&id)?;
+    let dto = validate_change_plan(&parse_body(&body).map_err(bad)?).map_err(bad)?;
+    let out = state
+        .read(&op, "tenants.plan.change.preview", |conn| {
+            Box::pin(async move {
+                repo_money::preview_change_plan(conn, id, &dto, now_ms()).await
+            })
+        })
+        .await?;
+    Ok(Json(out))
 }

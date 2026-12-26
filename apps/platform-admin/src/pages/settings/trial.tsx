@@ -152,7 +152,6 @@ export function TrialSection({
       <div className="card-head">
         <div>
           <h2>Trial</h2>
-          <p>Defaults, add-ons and trial-end policy.</p>
         </div>
         <span className="sx-chips">
           <SxChip tone="info">{trialDays || '0'}d trial</SxChip>

@@ -55,9 +55,9 @@ pub async fn put_tenant_features(
     let op = require_roles(&ctx, &WRITE_ROLES)?;
     let id = parse_id(&id)?;
     let put = parse_put(&body)?;
-    let purpose = match &put {
+    let detail = match &put {
         PutBody::Single { key, enabled } => format!(
-            "tenants.features.write tenant={id} key={key} enabled={}",
+            "key={key} enabled={}",
             match enabled {
                 Some(true) => "true",
                 Some(false) => "false",
@@ -65,13 +65,18 @@ pub async fn put_tenant_features(
             }
         ),
         PutBody::Replace(overrides) => format!(
-            "tenants.features.write tenant={id} replace enabled={} disabled={}",
+            "replace enabled={} disabled={}",
             overrides.enabled.join(","),
             overrides.disabled.join(",")
         ),
     };
     let mut out = state
-        .write(&op, &purpose, |conn| {
+        .write_audited(
+            &op,
+            "tenants.features.write",
+            crate::audit::record::AuditEvent::tenant(id.clone(), "Tenant", id.clone())
+                .with_after(serde_json::json!({ "detail": detail })),
+            |conn| {
             Box::pin(async move { repo::put(conn, &id, &put).await })
         })
         .await?;

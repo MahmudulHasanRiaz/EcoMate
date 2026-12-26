@@ -8,7 +8,6 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../auth';
 import { errorMessage, loadErrorMessage, readJson } from '../lib/api';
-import { PageErrorState } from '../components/lane-a-error';
 import { formatDateTime } from '../lib/format';
 import {
   barWidth,
@@ -125,7 +124,6 @@ export function UsagePage() {
   return (
     <>
       <PageHeader
-        eyebrow="Usage"
         title="Plan consumption across tenants"
         description="Effective limits include per-tenant overrides. Counters come from each tenant runtime and are stored per Dhaka day."
         actions={
@@ -141,13 +139,6 @@ export function UsagePage() {
       />
       {error ? (
         <ErrorNote message={error} onRetry={() => setReload((n) => n + 1)} />
-      ) : null}
-      {error && !overview && !loading ? (
-        <PageErrorState
-          title="Usage could not be loaded"
-          message={error}
-          onRetry={() => setReload((n) => n + 1)}
-        />
       ) : null}
       {notice ? (
         <div className="notice notice--success" role="status">
@@ -172,7 +163,7 @@ export function UsagePage() {
             </span>
             <span>Over limit</span>
             <strong>{totals.overLimitMetrics}</strong>
-            <small>Metric rows above their effective limit</small>
+            
           </article>
           <article className="metric metric--tint-3">
             <span className="metric-icon" aria-hidden="true">
@@ -180,7 +171,7 @@ export function UsagePage() {
             </span>
             <span>Warnings</span>
             <strong>{totals.warningMetrics}</strong>
-            <small>At 80% or more, still under the limit</small>
+            
           </article>
           <article className="metric metric--tint-4">
             <span className="metric-icon" aria-hidden="true">
@@ -197,10 +188,6 @@ export function UsagePage() {
         <div className="card-head">
           <div>
             <h2>Per-tenant usage</h2>
-            <p>
-              Over-limit and missing rows sort first. Last collected is the
-              latest snapshot write, not a real-time counter.
-            </p>
           </div>
           {overview ? (
             <span className="muted-note">
@@ -221,7 +208,7 @@ export function UsagePage() {
           <p className="muted-note">No tenants match this search.</p>
         ) : null}
         {overview && overview.tenants.length > 0 ? (
-          <div className="table-wrap">
+          <div className="table-wrap" style={{ overflowX: 'auto', maxWidth: '100%' }}>
             <table className="usage-table">
               <thead>
                 <tr>

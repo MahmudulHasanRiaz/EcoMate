@@ -747,7 +747,15 @@ pub async fn create_credit_note(
     }
     let reason = reason.trim().to_string();
     let out = state
-        .write(&op, "billing.credit_note.create", |conn| {
+        .write_audited(
+            &op,
+            "billing.credit_note.create",
+            crate::audit::record::AuditEvent::tenant(
+                tenant_id.clone(),
+                "CreditNote",
+                applied.clone().unwrap_or_default(),
+            ),
+            |conn| {
             Box::pin(async move {
                 repo_money::create_credit_note(
                     conn,

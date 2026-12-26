@@ -98,6 +98,10 @@ pub fn router(state: PlatformState) -> Router {
             "/api/tenants/{id}/change-plan",
             post(handlers_write::change_plan),
         )
+        .route(
+            "/api/tenants/{id}/change-plan/preview",
+            post(handlers_write::change_plan_preview),
+        )
         .route("/api/tenants/{id}/cancel", post(handlers_write::cancel))
         .route(
             "/api/tenants/{id}/domains",

@@ -13,6 +13,7 @@ pub mod http;
 pub mod http_account;
 pub mod http_internal;
 pub mod http_oauth;
+pub mod impersonation_issue;
 pub mod mfa;
 pub mod model;
 pub mod oauth;

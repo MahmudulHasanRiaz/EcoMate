@@ -16,6 +16,7 @@ import {
   useToast,
 } from '../components/ui';
 import { errorMessage } from '../lib/api';
+import { plainActionError } from '../lib/billing';
 import {
   fetchCaseStudyList,
   type CaseStudy,
@@ -305,7 +306,7 @@ export function ClientReviewsPage() {
       closeEditor();
       await load();
     } catch (err) {
-      setFormError(errorMessage(err));
+      setFormError(plainActionError(err, 'Could not save this review. Check the fields and try again.'));
     } finally {
       setSaving(false);
     }
@@ -348,7 +349,6 @@ export function ClientReviewsPage() {
   return (
     <div>
       <PageHeader
-        eyebrow="Website"
         title="Client Reviews"
         description="Published reviews power the landing home page: video reviews in the slider, text and image reviews in the grid. Drafts never appear on the landing."
         actions={
@@ -747,11 +747,6 @@ export function ClientReviewsPage() {
               disabled={saving || !canManage}
               folder="client-reviews"
             />
-            <p className="muted-note">
-              The thumbnail is the reviewer photo. A video review&apos;s
-              thumbnail video plays in the slider; the poster shows
-              before play.
-            </p>
 
             {editing !== 'new' && editing ? (
               <p className="muted-note">

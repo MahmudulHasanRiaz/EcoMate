@@ -11,6 +11,7 @@ use std::sync::Arc;
 use ecomate_db::{AuditPhase, DbPool, PlatformMeta, TxFuture, TxOptions, with_platform};
 use sqlx::PgConnection;
 
+use crate::audit::record::{self as audit_record, AuditEvent};
 use crate::error::ApiError;
 use crate::operator::OperatorContext;
 
@@ -42,19 +43,72 @@ impl PlatformState {
     where
         F: for<'c> FnOnce(&'c mut PgConnection) -> TxFuture<'c, T, ApiError>,
     {
+        self.run_audited(operator_id, purpose, read_only, None, f)
+            .await
+    }
+
+    async fn run_audited<T, F>(
+        &self,
+        operator_id: String,
+        purpose: &str,
+        read_only: bool,
+        event: Option<AuditEvent>,
+        f: F,
+    ) -> Result<T, ApiError>
+    where
+        F: for<'c> FnOnce(&'c mut PgConnection) -> TxFuture<'c, T, ApiError>,
+    {
+        let record_audit = !read_only
+            && operator_id != "internal-service"
+            && audit_record::is_auditable(purpose);
+        let purpose_owned = purpose.to_string();
+        let actor_owned = operator_id.clone();
         let meta = PlatformMeta {
             operator_id,
             purpose: purpose.to_string(),
             read_only,
             opts: TxOptions::default(),
         };
-        let audit = self.audit.clone().map(|sink| {
+        let sink = self.audit.clone().map(|sink| {
             move |phase: AuditPhase| {
                 let sink = sink.clone();
                 async move { sink(phase).await }
             }
         });
-        with_platform(&self.db, meta, audit, f).await
+        let out = with_platform(&self.db, meta, sink, f).await?;
+        // Central AuditLog row for operator writes (console
+        // audit/Activity freeze root fix), inserted immediately
+        // after the mutation commits. Same-tx insertion is not
+        // possible through the TxFuture closure contract (the
+        // connection is consumed by the mutation future), so a
+        // failed audit insert is logged loudly and never turns a
+        // committed mutation into a reported failure. System
+        // writes keep their explicit in-tx audit rows.
+        if record_audit {
+            let event = event.unwrap_or_default();
+            let audit_meta = PlatformMeta {
+                operator_id: "internal-service".to_string(),
+                purpose: "audit.record".to_string(),
+                read_only: false,
+                opts: TxOptions::default(),
+            };
+            let sink = self.audit.clone().map(|sink| {
+                move |phase: AuditPhase| {
+                    let sink = sink.clone();
+                    async move { sink(phase).await }
+                }
+            });
+            let inserted = with_platform(&self.db, audit_meta, sink, move |conn| {
+                Box::pin(async move {
+                    audit_record::record(conn, &actor_owned, &purpose_owned, &event).await
+                })
+            })
+            .await;
+            if let Err(err) = inserted {
+                eprintln!("AUDIT INSERT FAILED purpose={}: {:?}", purpose, err);
+            }
+        }
+        Ok(out)
     }
 
     /// Operator read tx (READ ONLY).
@@ -76,6 +130,22 @@ impl PlatformState {
         F: for<'c> FnOnce(&'c mut PgConnection) -> TxFuture<'c, T, ApiError>,
     {
         self.run(op.id.clone(), purpose, false, f).await
+    }
+
+    /// Operator write tx with tenant/entity audit context, so
+    /// tenant Activity (tenantId-filtered) records the mutation.
+    pub async fn write_audited<T, F>(
+        &self,
+        op: &OperatorContext,
+        purpose: &str,
+        event: AuditEvent,
+        f: F,
+    ) -> Result<T, ApiError>
+    where
+        F: for<'c> FnOnce(&'c mut PgConnection) -> TxFuture<'c, T, ApiError>,
+    {
+        self.run_audited(op.id.clone(), purpose, false, Some(event), f)
+            .await
     }
 
     /// Internal-service write tx (public capture, system identity).

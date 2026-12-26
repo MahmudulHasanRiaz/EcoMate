@@ -333,7 +333,17 @@ pub fn shape_health(rows: &[Value]) -> Value {
             })
         })
         .collect();
-    json!({ "sections": sections, "totals": totals })
+    let row_count = totals["total"].clone();
+    if let Some(obj) = totals.as_object_mut() {
+        obj.insert("rows".into(), row_count.clone());
+        obj.insert("rowCount".into(), row_count.clone());
+        obj.insert("sectionCount".into(), json!(sections.len()));
+    }
+    json!({
+        "sections": sections, "totals": totals,
+        "rows": row_count, "rowCount": row_count,
+        "totalRows": row_count,
+    })
 }
 
 pub async fn revisions(conn: &mut PgConnection, id: &str) -> Result<Option<Vec<Value>>, ApiError> {

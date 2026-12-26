@@ -260,6 +260,16 @@ pub async fn issue_impersonation(
             format!("Central auth service error (HTTP {})", response.status),
         )));
     }
+    if response.status == 404 {
+        // Root (console cycle 3): auth service has no
+        // /internal/impersonation/issue route yet (only consume),
+        // so this 404 is a missing leg, not a missing tenant.
+        // Surface plain + coded instead of a bare 404.
+        return Err(ApiError(HttpError::new(
+            503,
+            "IMPERSONATION_UNAVAILABLE: Impersonation is not available right now. Please try again later.",
+        )));
+    }
     let parsed: Value = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
     let code = parsed.get("error").and_then(Value::as_str);
     let message = parsed
@@ -281,4 +291,101 @@ pub fn status_mail_seam(kind: &str, slug: &str) {
         kind,
         "status email not sent: platform mail transport seam not ported"
     );
+}
+
+/// Plain structured provisioning error: FE gates on `code`
+/// (message prefix) instead of internal jargon.
+fn provisioning_unavailable(detail: &str) -> ApiError {
+    ApiError(HttpError::new(
+        502,
+        format!(
+            "PROVISIONING_UNAVAILABLE: The tenant was created but could not be set up yet. Use Retry provisioning. ({detail})"
+        ),
+    ))
+}
+
+/// Central owner account via Better Auth sign-up (Node synthetic
+/// signup leg). Existing account is not an error — provisioning
+/// links by email. Returns whether a new account was created.
+/// The password travels only in this request body to the auth
+/// service; never logged or returned.
+pub async fn ensure_central_owner(
+    email: &str,
+    name: &str,
+    password: &str,
+) -> Result<bool, ApiError> {
+    let base = std::env::var("AUTH_INTERNAL_URL")
+        .or_else(|_| std::env::var("AUTH_SERVICE_URL"))
+        .unwrap_or_else(|_| "http://auth:4200".to_string())
+        .trim_end_matches('/')
+        .to_string();
+    let body = json!({ "email": email, "password": password, "name": name });
+    let response = proxy::forward(
+        "POST",
+        &format!("{base}/sign-up/email"),
+        &[("accept", "application/json".to_string())],
+        Some(body.to_string().into_bytes()),
+        Duration::from_millis(15_000),
+    )
+    .await
+    .map_err(|e| provisioning_unavailable(&format!("owner account service: {e}")))?;
+    match response.status {
+        200..=299 => Ok(true),
+        // Already registered: link-by-email in provisioning.
+        400 | 409 | 422 => Ok(false),
+        status => Err(provisioning_unavailable(&format!(
+            "owner account service HTTP {status}"
+        ))),
+    }
+}
+
+/// Synchronous provisioning leg: tenant-api bootstrap
+/// (POST /api/internal/provisioning) with a bcrypt passwordHash
+/// (format-checked then dropped there; central account above is
+/// the credential). Idempotent seed — safe to retry.
+pub async fn provision_tenant(
+    tenant_id: Uuid,
+    slug: &str,
+    name: &str,
+    owner_email: &str,
+    owner_phone: Option<&str>,
+    owner_password: Option<&str>,
+    canonical_domain: Option<&str>,
+) -> Result<Value, ApiError> {
+    let secret = proxy::internal_secret()
+        .ok_or_else(|| provisioning_unavailable("internal service secret not configured"))?;
+    // Retry without a password: hash is format-checked and
+    // dropped by bootstrap, so a random placeholder is safe and
+    // never becomes a credential.
+    let password_for_hash = owner_password
+        .map(str::to_string)
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    let password_hash = bcrypt::hash(&password_for_hash, 10)
+        .map_err(|_| provisioning_unavailable("password hashing failed"))?;
+    let body = json!({
+        "tenantId": tenant_id,
+        "slug": slug,
+        "name": name,
+        "ownerEmail": owner_email,
+        "ownerPhone": owner_phone,
+        "passwordHash": password_hash,
+        "canonicalDomain": canonical_domain,
+    });
+    let url = format!("{}/internal/provisioning", proxy::api_base());
+    let response = proxy::forward(
+        "POST",
+        &url,
+        &[("x-platform-service-token", secret)],
+        Some(body.to_string().into_bytes()),
+        Duration::from_millis(120_000),
+    )
+    .await
+    .map_err(|e| provisioning_unavailable(&format!("tenant service: {e}")))?;
+    if !(200..300).contains(&response.status) {
+        return Err(provisioning_unavailable(&format!(
+            "tenant service HTTP {}",
+            response.status
+        )));
+    }
+    Ok(serde_json::from_slice(&response.body).unwrap_or(Value::Null))
 }

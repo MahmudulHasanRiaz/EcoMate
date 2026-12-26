@@ -338,12 +338,7 @@ function TenantSmsBalanceCardInner({ tenantId }: { tenantId: string }) {
                   the current rate. Non-refundable — unused SMS segments are
                   not refunded.
                 </p>
-              ) : (
-                <p className="muted-note">
-                  Enter an amount to see how many SMS segments it buys.
-                  Non-refundable.
-                </p>
-              )}
+              )  : null}
             </>
           ) : null}
 
@@ -351,11 +346,6 @@ function TenantSmsBalanceCardInner({ tenantId }: { tenantId: string }) {
             <>
               <div className="section-divider" aria-hidden="true" />
               <h3 className="subsection-title">Manual adjustment</h3>
-              <p className="muted-note">
-                Operator error only — for example, refunding SMS lost to a
-                platform-side send failure. Adjusts the SMS count, never
-                money; there is no refund path.
-              </p>
               <div className="domain-config-grid">
                 <label className="inline-field">
                   <span>SMS (+ add / − remove)</span>

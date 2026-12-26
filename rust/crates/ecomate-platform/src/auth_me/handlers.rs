@@ -43,19 +43,36 @@ fn seam(what: &str) -> ApiError {
 /// follows the prompt matrix (required always, optional for
 /// platform roles, disabled never, env-off SUPERADMIN never).
 fn mfa_fields(policy: &PlatformMfaPolicy, role: &str, enrolled: bool) -> Value {
+    // Role casing must never silently downgrade the policy
+    // (unknown role -> optional in for_platform_role).
+    let role = role.trim().to_ascii_uppercase();
     let env_required = superadmin_env_required(
         std::env::var("AUTH_SUPERADMIN_MFA_REQUIRED")
             .ok()
             .as_deref(),
     );
-    let effective = effective_platform_policy(policy, role, env_required);
+    let stored = policy.for_platform_role(&role);
+    let effective = effective_platform_policy(policy, &role, env_required);
     let env_suppressed = role == "SUPERADMIN" && !env_required;
+    // Boss constraint: never hard-block the existing superadmin.
+    // Reporting is truthful in layers — stored policy (what
+    // Settings shows), effective policy (env kill switch may
+    // soften SUPERADMIN to optional), and a non-blocking
+    // enrolment prompt whenever stored policy is required and
+    // the operator is not enrolled. mfaPolicy reports the
+    // STORED policy so profile and Settings never contradict
+    // ("Required" vs "Disabled"); mfaRequired stays the
+    // effective gate truth.
     json!({
-        "mfaPolicy": effective.as_str(),
+        "mfaPolicy": stored.as_str(),
+        "mfaPolicyStored": stored.as_str(),
+        "mfaPolicyEffective": effective.as_str(),
+        "mfaEnvSuppressed": env_suppressed,
         "mfaRequired": effective == MfaPolicy::Required,
         "mfaEnabled": enrolled,
         "twoFactorEnabled": enrolled,
-        "mfaSetupPrompt": setup_prompt(effective, enrolled, true, env_suppressed),
+        "mfaSetupPrompt": setup_prompt(effective, enrolled, true, env_suppressed)
+            || (stored == MfaPolicy::Required && !enrolled),
     })
 }
 
@@ -129,6 +146,43 @@ async fn central_post(
     Ok((status, body, cookies))
 }
 
+/// GET central Better Auth with operator cookie forwarded.
+async fn central_get(
+    path: &str,
+    headers: &HeaderMap,
+) -> Result<(u16, Value, Vec<String>), ApiError> {
+    let cookie = headers
+        .get(header::COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| seam("central Better Auth session cookie"))?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_millis(10_000))
+        .build()
+        .map_err(|_| ApiError(HttpError::new(503, "Central auth service unavailable")))?;
+    let mut req = client
+        .get(format!("{}{path}", auth_base()))
+        .header(header::COOKIE, cookie)
+        .header(header::ACCEPT, "application/json");
+    for name in [header::HOST, header::ORIGIN] {
+        if let Some(value) = headers.get(&name).and_then(|v| v.to_str().ok()) {
+            req = req.header(name, value);
+        }
+    }
+    if let Some(secret) = crate::proxy::internal_secret() {
+        req = req.header("x-platform-service-token", secret);
+    }
+    let resp = req.send().await.map_err(|e| {
+        ApiError(HttpError::new(
+            503,
+            format!("Central auth service unavailable: {e}"),
+        ))
+    })?;
+    let status = resp.status().as_u16();
+    let body: Value = resp.json().await.unwrap_or(Value::Null);
+    Ok((status, body, Vec::new()))
+}
+
 /// Map a central-auth outcome to the platform response. Upstream
 /// 501 stays a named conditional 501; 4xx messages forward
 /// (message field only); 5xx is a 503, never a fake success.
@@ -194,9 +248,12 @@ pub async fn me(
     // and crashed the console shell/overview (2026-12-24).
     let id = op.id.clone();
     let email = op.email.clone();
+    // Write tx: stamps lastLoginAt (throttled in repo) so the
+    // profile last-login is truthful; purpose ends .read so the
+    // central audit writer does not log every profile fetch.
     let row = state
-        .read(&op, "auth.me.read", |conn| {
-            Box::pin(async move { repo::me_by_id_or_email(conn, &id, &email).await })
+        .write(&op, "auth.me.read", |conn| {
+            Box::pin(async move { repo::touch_last_login(conn, &id, &email).await })
         })
         .await?;
     let policy = crate::settings::mfa::load_policy(&state, &op).await?;
@@ -327,6 +384,56 @@ pub async fn change_password(
     let (status, body, cookies) =
         central_post("/api/better-auth/change-password", &headers, payload).await?;
     central_response("change-password", status, body, cookies)
+}
+
+/// GET /api/auth/me/sessions — own central sessions (tokens
+/// stripped by auth service), proxied with the operator cookie.
+pub async fn my_sessions(
+    headers: HeaderMap,
+    ctx: Option<Extension<OperatorContext>>,
+) -> HandlerResult {
+    let _op = operator(&ctx)?;
+    let (status, body, _cookies) =
+        central_get("/api/better-auth/list-sessions", &headers).await?;
+    if !(200..300).contains(&status) {
+        return Err(ApiError(HttpError::new(
+            if status >= 500 { 503 } else { status },
+            "Could not load sessions",
+        )));
+    }
+    let sessions = if body.is_array() {
+        body
+    } else {
+        json!([])
+    };
+    Ok(Json(json!({ "sessions": sessions })))
+}
+
+/// POST /api/auth/me/sessions/revoke-others — revoke every
+/// other central session, keep the current one.
+pub async fn revoke_other_sessions(
+    headers: HeaderMap,
+    ctx: Option<Extension<OperatorContext>>,
+) -> HandlerResult {
+    let _op = operator(&ctx)?;
+    let (status, body, cookies) =
+        central_post("/api/better-auth/revoke-other-sessions", &headers, json!({})).await?;
+    let response = central_response("revoke-other-sessions", status, body, cookies)?;
+    Ok(Json(json!({ "revoked": true, "status": response.status().as_u16() })))
+}
+
+/// GET /api/auth/me/notifications — no notification table exists
+/// in the platform DB; report that honestly instead of faking
+/// rows. `supported:false` lets the account page hide the panel.
+pub async fn my_notifications(
+    ctx: Option<Extension<OperatorContext>>,
+) -> HandlerResult {
+    let _op = operator(&ctx)?;
+    Ok(Json(json!({
+        "notifications": [],
+        "unreadCount": 0,
+        "supported": false,
+    })))
 }
 
 #[cfg(test)]

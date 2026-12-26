@@ -482,21 +482,11 @@ pub async fn remove_domain(
     }
     let was_primary = domain.get("isPrimary").and_then(Value::as_bool) == Some(true);
     if was_primary {
-        let (count,): (i64,) = sqlx::query_as(
-            r#"SELECT count(*) FROM "TenantDomain"
-               WHERE "tenantId"::text = $1::text AND role = 'REDIRECT'::"TenantDomainRole"
-                 AND id <> $2"#,
-        )
-        .bind(tenant_id.to_string())
-        .bind(domain_id.to_string())
-        .fetch_one(&mut *conn)
-        .await
-        .map_err(db_err)?;
-        if count > 0 {
-            return Err(conflict(
-                "Redirect domains point to this main domain — make another domain main or remove the redirects first",
-            ));
-        }
+        // FE contract: only non-primary domains can be removed;
+        // make another domain main first.
+        return Err(conflict(
+            "The primary domain cannot be removed; make another domain primary first",
+        ));
     }
     let deleted: Option<(String,)> =
         sqlx::query_as(r#"DELETE FROM "TenantDomain" WHERE id = $1 RETURNING id"#)

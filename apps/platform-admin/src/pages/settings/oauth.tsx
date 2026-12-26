@@ -253,10 +253,6 @@ export function OAuthSection({
       <div className="card-head">
         <div>
           <h2>OAuth</h2>
-          <p>
-            One shared config per provider — shows on login pages when
-            enabled and configured.
-          </p>
         </div>
       </div>
 

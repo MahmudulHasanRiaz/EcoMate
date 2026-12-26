@@ -89,6 +89,20 @@ pub fn rate_card_publish_guard(
     }
 }
 
+/// 30-day notice (console E2 rule): a rate card may only take
+/// effect at least 30 days after it is created/announced.
+/// Wall-clock ms in, plain error out.
+pub const RATE_NOTICE_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+pub fn validate_rate_notice(effective_ms: i64, announced_ms: i64) -> Result<(), String> {
+    if effective_ms < announced_ms + RATE_NOTICE_MS {
+        return Err(
+            "Rate changes need at least 30 days' notice: choose an effective date              at least 30 days from now (new purchases and top-ups only;              already-paid quota stays at the old rate)"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
 /// `includeInactive` query parse (Node: only literal 'true').
 pub fn include_inactive(raw: Option<&str>) -> bool {
     raw == Some("true")
@@ -126,6 +140,14 @@ mod tests {
             400
         );
         assert!(rate_card_publish_guard("DRAFT", None, "b").is_err());
+    }
+
+    #[test]
+    fn rate_notice_30_days() {
+        let now = 1_800_000_000_000i64;
+        assert!(validate_rate_notice(now + RATE_NOTICE_MS, now).is_ok());
+        assert!(validate_rate_notice(now + RATE_NOTICE_MS - 1, now).is_err());
+        assert!(validate_rate_notice(now, now).is_err());
     }
 
     #[test]

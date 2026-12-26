@@ -105,7 +105,6 @@ export function OverviewPage() {
   return (
     <>
       <PageHeader
-        eyebrow="Platform overview"
         title="Every store, one control plane"
         description="Live tenant state from the platform registry."
       />
@@ -118,41 +117,41 @@ export function OverviewPage() {
               SUBTLE gradient tint — indigo family only, from the landing
               palette tokens (--em-stat-1..4). No outside colors. */}
           <section className="metric-grid">
-            <article className="metric metric--tint-1">
+            <a className="metric metric--tint-1" href="/tenants" style={{ borderRadius: 4 }} >
               <span className="metric-icon" aria-hidden="true">
                 <Building size={16} strokeWidth={2} />
               </span>
               <span>Total tenants</span>
               <strong>{total}</strong>
-              <small>Across all statuses</small>
-            </article>
-            <article className="metric metric--tint-2">
+              
+            </a>
+            <a className="metric metric--tint-2" href="/tenants?status=TRIAL" style={{ borderRadius: 4 }} >
               <span className="metric-icon" aria-hidden="true">
                 <Hourglass size={16} strokeWidth={2} />
               </span>
               <span>On trial</span>
               <strong>{trial}</strong>
-              <small>Provisioned and evaluating</small>
+              
               <ShareBar part={trial} total={total} />
-            </article>
-            <article className="metric metric--tint-3">
+            </a>
+            <a className="metric metric--tint-3" href="/tenants?status=ACTIVE" style={{ borderRadius: 4 }} >
               <span className="metric-icon" aria-hidden="true">
                 <BadgeCheck size={16} strokeWidth={2} />
               </span>
               <span>Active</span>
               <strong>{active}</strong>
-              <small>Paying or converted</small>
+              
               <ShareBar part={active} total={total} />
-            </article>
-            <article className="metric metric--tint-4">
+            </a>
+            <a className="metric metric--tint-4" href="/tenants?status=PAST_DUE" style={{ borderRadius: 4 }} >
               <span className="metric-icon" aria-hidden="true">
                 <TriangleAlert size={16} strokeWidth={2} />
               </span>
               <span>Needs attention</span>
               <strong>{attention}</strong>
-              <small>Past due, suspended or mid-setup</small>
+              
               <ShareBar part={attention} total={total} />
-            </article>
+            </a>
           </section>
 
           {!emailOverview && emailError ? (
@@ -183,7 +182,7 @@ export function OverviewPage() {
                 <article className="metric metric--tint-2">
                   <span>Low-balance tenants</span>
                   <strong>{emailOverview.lowBalanceTenants.length}</strong>
-                  <small>At or below the threshold</small>
+                  
                 </article>
                 <article className="metric metric--tint-3">
                   <span>Lots expiring in 7 days</span>
@@ -277,7 +276,7 @@ export function OverviewPage() {
                 <article className="metric metric--tint-2">
                   <span>Low-balance tenants</span>
                   <strong>{smsOverview.lowBalanceTenants.length}</strong>
-                  <small>At or below the threshold</small>
+                  
                 </article>
                 <article className="metric metric--tint-3">
                   <span>Lots expiring in 7 days</span>
@@ -356,8 +355,7 @@ export function OverviewPage() {
             </div>
             {tenants.length === 0 ? (
               <EmptyState icon={Building} title="No tenants yet">
-                <Link to="/tenants/new">Create the first tenant</Link> to
-                provision a store.
+                <Link to="/tenants/new" className="button button--accent">Create tenant</Link>
               </EmptyState>
             ) : (
               <div className="table-wrap">

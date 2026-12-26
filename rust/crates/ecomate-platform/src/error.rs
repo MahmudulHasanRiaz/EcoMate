@@ -45,7 +45,40 @@ impl ApiError {
         let ts = time::OffsetDateTime::now_utc()
             .format(&time::format_description::well_known::Rfc3339)
             .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string());
-        (status, Json(self.0.body(path, &ts))).into_response()
+        // Single structured error: one message + stable `code`
+        // FE can gate on (inbox/users triple-display root was FE,
+        // but the payload must never carry the text 2-3 times).
+        let mut body = self.0.body(path, &ts);
+        if let Some(obj) = body.as_object_mut() {
+            let message = obj
+                .get("message")
+                .and_then(|m| m.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let code = message
+                .split_once(": ")
+                .map(|(head, _)| head)
+                .filter(|head| {
+                    head.len() >= 3
+                        && head
+                            .bytes()
+                            .all(|b| b.is_ascii_uppercase() || b == b'_')
+                })
+                .map(str::to_string)
+                .unwrap_or_else(|| match self.0.status {
+                    400 => "BAD_REQUEST".into(),
+                    401 => "UNAUTHORIZED".into(),
+                    403 => "FORBIDDEN".into(),
+                    404 => "NOT_FOUND".into(),
+                    409 => "CONFLICT".into(),
+                    501 => "NOT_IMPLEMENTED".into(),
+                    502 => "UPSTREAM_UNAVAILABLE".into(),
+                    503 => "SERVICE_UNAVAILABLE".into(),
+                    _ => "INTERNAL_ERROR".into(),
+                });
+            obj.insert("code".into(), serde_json::json!(code));
+        }
+        (status, Json(body)).into_response()
     }
 }
 

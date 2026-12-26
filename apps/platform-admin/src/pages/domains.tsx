@@ -373,7 +373,6 @@ export function DomainsPage() {
   return (
     <>
       <PageHeader
-        eyebrow="Domains"
         title="Routing and TLS"
         description="Platform base domains, tenant hosts and custom-domain verification."
       />
@@ -695,9 +694,7 @@ export function DomainsPage() {
           </label>
         </div>
         {domains && domains.data.length === 0 ? (
-          <EmptyState icon={Globe} title="No domains match this filter">
-            Try a different search or status.
-          </EmptyState>
+          <EmptyState icon={Globe} title="No domains match this filter"></EmptyState>
         ) : null}
         {domains && domains.data.length > 0 ? (
           <div className="table-wrap">

@@ -381,7 +381,11 @@ pub async fn detach_add_on(
 ) -> HandlerResult {
     let op = require_roles(&ctx, &WRITE_ROLES)?;
     let out = state
-        .write(&op, "pricing.tenant.add-on.detach", |conn| {
+        .write_audited(
+            &op,
+            "pricing.tenant.add-on.detach",
+            crate::audit::record::AuditEvent::tenant(id.clone(), "AddOn", add_on_id.clone()),
+            |conn| {
             Box::pin(async move { repo_write::detach_add_on(conn, &id, &add_on_id).await })
         })
         .await?;
@@ -398,7 +402,11 @@ pub async fn attach_add_on(
     let op = require_roles(&ctx, &WRITE_ROLES)?;
     let body = body_or_empty(body);
     let out = state
-        .write(&op, "pricing.tenant.add-on.attach", |conn| {
+        .write_audited(
+            &op,
+            "pricing.tenant.add-on.attach",
+            crate::audit::record::AuditEvent::tenant(id.clone(), "AddOn", add_on_id.clone()),
+            |conn| {
             Box::pin(async move { repo_write::attach_add_on(conn, &id, &add_on_id, &body).await })
         })
         .await?;
@@ -415,7 +423,11 @@ pub async fn confirm_add_on(
     let op = require_roles(&ctx, &WRITE_ROLES)?;
     let _ = body_or_empty(body);
     let out = state
-        .write(&op, "pricing.tenant.add-on.confirm", |conn| {
+        .write_audited(
+            &op,
+            "pricing.tenant.add-on.confirm",
+            crate::audit::record::AuditEvent::tenant(id.clone(), "AddOn", add_on_id.clone()),
+            |conn| {
             Box::pin(async move { repo_write::confirm_add_on(conn, &id, &add_on_id).await })
         })
         .await?;
@@ -431,7 +443,11 @@ pub async fn patch_attached_pricing(
 ) -> HandlerResult {
     let op = require_roles(&ctx, &WRITE_ROLES)?;
     let out = state
-        .write(&op, "pricing.tenant.add-on.pricing", |conn| {
+        .write_audited(
+            &op,
+            "pricing.tenant.add-on.pricing",
+            crate::audit::record::AuditEvent::tenant(id.clone(), "AddOn", add_on_id.clone()),
+            |conn| {
             Box::pin(async move {
                 repo_write::patch_attached_pricing(conn, &id, &add_on_id, &body).await
             })

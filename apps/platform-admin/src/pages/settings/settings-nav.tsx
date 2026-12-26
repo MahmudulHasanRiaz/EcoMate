@@ -1,5 +1,7 @@
 import { Link } from '@tanstack/react-router';
-import { Settings as SettingsIcon } from 'lucide-react';
+import { useState } from 'react';
+import { Search, Settings as SettingsIcon } from 'lucide-react';
+import { useLanguage } from '../../lib/i18n';
 import { ScrollableTabs } from '../../components/ui';
 import { useAuth } from '../../auth';
 import { settingsGroups, visibleSettingsSections } from './sections';
@@ -15,22 +17,54 @@ import { settingsGroups, visibleSettingsSections } from './sections';
  */
 export function SettingsNav({ activeId }: { activeId: string }) {
   const { session } = useAuth();
-  const sections = visibleSettingsSections(session?.user.role);
+  const { t } = useLanguage();
+  const [query, setQuery] = useState('');
+  const all = visibleSettingsSections(session?.user.role);
+  const needle = query.trim().toLowerCase();
+  const sections = needle
+    ? all.filter(
+        (section) =>
+          section.label.toLowerCase().includes(needle) ||
+          t(section.label).toLowerCase().includes(needle) ||
+          section.group.toLowerCase().includes(needle) ||
+          t(section.group).toLowerCase().includes(needle),
+      )
+    : all;
   return (
     <nav className="settings-nav" aria-label="Settings sections">
       <div className="settings-nav-brand">
         <SettingsIcon size={18} strokeWidth={2} aria-hidden="true" />
-        <span>Settings</span>
+        <span>{t('Settings')}</span>
       </div>
-      {settingsGroups().map((group) => (
+      <label
+        style={{
+          display: 'flex', alignItems: 'center', gap: 6,
+          margin: '0 8px 8px', padding: '5px 8px',
+          border: '1px solid var(--em-border)', borderRadius: 4,
+        }}
+      >
+        <Search size={14} strokeWidth={2} aria-hidden="true" />
+        <input
+          type="search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder={t('Search settings…')}
+          aria-label={t('Search settings…')}
+          style={{ border: 0, outline: 0, background: 'transparent', color: 'inherit', width: '100%', font: 'inherit' }}
+        />
+      </label>
+      {sections.length === 0 ? (
+        <div className="settings-nav-group-label">{t('No matches')}</div>
+      ) : null}
+      {settingsGroups().filter((group) => sections.some((s) => s.group === group)).map((group) => (
         <div
           className="settings-nav-group"
           key={group}
           role="group"
-          aria-label={group}
+          aria-label={t(group)}
         >
           <div className="settings-nav-group-label" aria-hidden="true">
-            {group}
+            {t(group)}
           </div>
           {sections.filter((s) => s.group === group).map(
             (section) => {
@@ -45,7 +79,7 @@ export function SettingsNav({ activeId }: { activeId: string }) {
                   aria-current={active ? 'page' : undefined}
                 >
                   <Icon size={16} strokeWidth={2} aria-hidden="true" />
-                  <span>{section.label}</span>
+                  <span>{t(section.label)}</span>
                 </Link>
               );
             },
@@ -53,7 +87,7 @@ export function SettingsNav({ activeId }: { activeId: string }) {
         </div>
       ))}
       <Link to="/" className="settings-nav-back">
-        ← Back to admin
+        ← {t('Back to admin')}
       </Link>
     </nav>
   );
@@ -66,11 +100,12 @@ export function SettingsNav({ activeId }: { activeId: string }) {
  */
 export function SettingsTabs({ activeId }: { activeId: string }) {
   const { session } = useAuth();
+  const { t } = useLanguage();
   const sections = visibleSettingsSections(session?.user.role);
   return (
     <div className="settings-tabs">
       <ScrollableTabs label="Settings sections">
-        {sections.map((section) => (
+        {sections.map((section) => { const Icon = section.icon; return (
           <Link
             key={section.id}
             to="/settings/$sectionId"
@@ -80,9 +115,9 @@ export function SettingsTabs({ activeId }: { activeId: string }) {
             className="tab"
             data-active={section.id === activeId}
           >
-            {section.label}
+            <Icon size={14} strokeWidth={2} aria-hidden="true" /> {t(section.label)}
           </Link>
-        ))}
+        ); })}
       </ScrollableTabs>
     </div>
   );

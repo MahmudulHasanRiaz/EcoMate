@@ -48,10 +48,6 @@ export function AdTrackingSection({
       <div className="card-head">
         <div>
           <h2>Ad tracking</h2>
-          <p>
-            Server-side lead events — an unconfigured platform never
-            dispatches.
-          </p>
         </div>
       </div>
       <SxDisclosure title="How dispatch works" count={4}>
@@ -161,7 +157,7 @@ function AdPlatformCard({
       title={platform.label}
       subtitle={platform.blurb}
       tone={tone}
-      statusLabel={config.configured ? 'Configured' : undefined}
+      statusLabel={config.configured ? 'Configured' : enabled ? 'Enabled · Incomplete' : 'Off'}
       segments={{
         done: pieces.filter((piece) => piece.done).length,
         total: pieces.length,

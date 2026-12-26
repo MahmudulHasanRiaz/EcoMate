@@ -148,7 +148,6 @@ export function PaymentMethodsSection({
         <div className="card-head">
           <div>
             <h2>Payment methods</h2>
-            <p>Manual methods tenants pay with. Public methods show at tenant checkout and signup; admin-only methods stay in this console.</p>
           </div>
           <span className="sx-chips">
             <SxChip tone={methods.some((m) => m.isActive) ? 'ready' : 'incomplete'}>

@@ -333,11 +333,7 @@ export function ConsoleInboxSection({ onSaved, onError }: SettingsSectionProps) 
         </div>
       )}
 
-      {!isSuperadmin ? (
-        <p className="muted-note">
-          Only a superadmin can connect or disconnect inbox channels.
-        </p>
-      ) : null}
+      {!isSuperadmin ? null : null}
 
       <div className="progress-actions">
         <Link to="/inbox" className="button button--primary">

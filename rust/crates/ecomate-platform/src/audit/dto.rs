@@ -43,6 +43,8 @@ pub struct AuditQuery {
     /// Free-text search: action / actor email+name / tenant
     /// name+slug (console audit filter form).
     pub search: Option<String>,
+    /// Alias some console surfaces send instead of `search`.
+    pub q: Option<String>,
 }
 
 impl AuditQuery {

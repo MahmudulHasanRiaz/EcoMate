@@ -271,7 +271,6 @@ export function CaseStudiesPage() {
   return (
     <div>
       <PageHeader
-        eyebrow="Website"
         title="Case studies"
         description="Customer stories for the public /case-studies pages. Only published studies appear on the landing and in the sitemap."
         actions={

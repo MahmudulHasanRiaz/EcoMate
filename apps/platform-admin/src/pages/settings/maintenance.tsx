@@ -62,7 +62,6 @@ export function MaintenanceSection({
         <div className="card-head">
           <div>
             <h2>Maintenance</h2>
-            <p>Block platform writes during upgrades.</p>
           </div>
           <span className="sx-chips">
             <SxChip tone={savedOn ? 'incomplete' : 'ready'}>

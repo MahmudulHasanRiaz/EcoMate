@@ -13,13 +13,21 @@ use crate::errors::{AuthError, AuthResult};
 use crate::repo;
 use crate::service::AuthState;
 
+/// Timing-safe service-token match. An empty expected secret
+/// never matches (fail closed even if config validation is
+/// bypassed); length mismatch rejects before the compare.
+pub(crate) fn service_token_ok(presented: &str, expected: &str) -> bool {
+    !expected.is_empty()
+        && presented.len() == expected.len()
+        && bool::from(presented.as_bytes().ct_eq(expected.as_bytes()))
+}
+
 fn check_internal(state: &AuthState, headers: &HeaderMap) -> AuthResult<()> {
     let presented = headers
         .get("x-platform-service-token")
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default();
-    let expected = state.config.internal_secret.as_bytes();
-    if presented.len() != expected.len() || !bool::from(presented.as_bytes().ct_eq(expected)) {
+    if !service_token_ok(presented, &state.config.internal_secret) {
         return Err(AuthError {
             status: StatusCode::UNAUTHORIZED,
             code: "unauthorized",
@@ -122,4 +130,47 @@ pub(crate) async fn internal_mfa_tenant_policy(
     let policy = ecomate_core::mfa_policy::TenantMfaPolicy::from_json(&body.policy);
     crate::mfa::mirror_tenant_policy(&state, &body.organization_id, &policy).await?;
     Ok(Json(json!({ "success": true })).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ImpersonationIssueBody {
+    organization_id: Option<String>,
+}
+
+/// POST /internal/impersonation/issue (service token + forwarded
+/// operator session cookie): mint the one-time handoff URL that
+/// GET /impersonation/consume redeems. Platform forwards
+/// `{organizationId}` with the operator's cookie/host/origin;
+/// the issued URL (raw token) is returned once, never logged.
+pub(crate) async fn internal_impersonation_issue(
+    State(state): State<AuthState>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<ImpersonationIssueBody>,
+) -> AuthResult<Response> {
+    check_internal(&state, &headers)?;
+    let cookie = crate::http::cookie_header(&headers);
+    let result = crate::impersonation_issue::impersonation_issue(
+        &state,
+        &cookie,
+        body.organization_id.as_deref().unwrap_or_default(),
+    )
+    .await?;
+    Ok(Json(result).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::service_token_ok;
+
+    #[test]
+    fn service_token_match_is_exact_and_fail_closed() {
+        assert!(service_token_ok("s3cret", "s3cret"));
+        assert!(!service_token_ok("s3creu", "s3cret"));
+        assert!(!service_token_ok("s3cret-longer", "s3cret"));
+        assert!(!service_token_ok("", "s3cret"));
+        // Empty expected secret must never authenticate anyone.
+        assert!(!service_token_ok("", ""));
+        assert!(!service_token_ok("anything", ""));
+    }
 }

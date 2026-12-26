@@ -60,9 +60,9 @@ const FeaturesPage = lazyPage(() => import('./pages/features'), 'FeaturesPage');
 const HelpPage = lazyPage(() => import('./pages/help'), 'HelpPage');
 const SettingsPage = lazyPage(() => import('./pages/settings'), 'SettingsPage');
 // First settings section id (sections.ts DEFAULT_SETTINGS_SECTION = [0],
-// 'branding'). Literal here so the login bundle does not pull every
+// 'overview'). Literal here so the login bundle does not pull every
 // settings section through the registry import.
-const DEFAULT_SETTINGS_SECTION_ID = 'branding';
+const DEFAULT_SETTINGS_SECTION_ID = 'overview';
 const TenantCreatePage = lazyPage(() => import('./pages/tenant-create'), 'TenantCreatePage');
 const TenantDetailPage = lazyPage(() => import('./pages/tenant-detail'), 'TenantDetailPage');
 const TenantsPage = lazyPage(() => import('./pages/tenants'), 'TenantsPage');

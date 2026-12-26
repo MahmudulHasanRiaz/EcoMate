@@ -426,11 +426,7 @@ export function TenantPricingCard({
       ) : (
         <>
           <h3 className="subhead">Effective pricing</h3>
-          {!version ? (
-            <p className="muted-note">
-              This tenant has no plan version yet — assign a plan first.
-            </p>
-          ) : (
+          {!version ? null : (
             <>
               <dl className="facts">
                 <div>
@@ -925,10 +921,6 @@ export function TenantPricingCard({
             </>
           )}
         </div>
-        <p className="muted-note">
-          Selling creates a one-time invoice. The effect applies once the
-          payment proof is approved — paying never extends the subscription.
-        </p>
         <div className="form-actions">
           <button
             type="button"

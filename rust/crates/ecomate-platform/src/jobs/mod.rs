@@ -15,6 +15,7 @@ pub fn router(state: PlatformState) -> Router {
     Router::new()
         .route("/api/jobs", get(handlers::list_jobs))
         .route("/api/jobs/all/run", post(handlers::run_all))
+        .route("/api/jobs/history", get(handlers::job_history))
         .route("/api/jobs/tls-health", get(handlers::tls_status))
         .route("/api/jobs/tls-health/run", post(handlers::run_tls))
         .route("/api/jobs/{name}/run", post(handlers::run_job))

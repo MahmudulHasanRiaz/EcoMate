@@ -6,7 +6,9 @@ use ecomate_core::error::HttpError;
 use serde_json::{Value, json};
 
 use super::dto;
-use super::handlers::{ListQuery, bad, check_uuid, media_fields, opt_str, pick, req_str};
+use super::handlers::{
+    ListQuery, bad, check_uuid, media_fields, media_fields_legacy, opt_str, pick, req_str,
+};
 use super::repo;
 use super::repo_studies::{self, CASE_STUDY, REVIEW};
 use crate::error::{ApiError, HandlerResult};
@@ -317,9 +319,9 @@ fn review_fields(body: &Value, create: bool) -> Result<Vec<(String, Value)>, Api
                 fields.push((name.into(), value));
             }
         }
-        fields.extend(media_fields(body, false));
+        fields.extend(media_fields_legacy(body, false, false));
     } else if body.get("thumbnailType").is_some() || body.get("videos").is_some() {
-        fields.extend(media_fields(body, false));
+        fields.extend(media_fields_legacy(body, false, false));
     }
     Ok(fields)
 }

@@ -7,7 +7,36 @@ import {
   groupSecret,
   isBaTwoFactorChallenge,
   isTotpCode,
+  profileMfaState,
 } from './mfa';
+
+describe('profileMfaState (profile never contradicts policy)', () => {
+  it('required + not enrolled: Required badge + setup, never Disabled/optional', () => {
+    const s = profileMfaState({
+      mfaEnabled: false, mfaPolicy: 'required', role: 'SUPERADMIN',
+    });
+    expect(s).toMatchObject({ badge: 'Required', tone: 'danger', action: 'setup' });
+    expect(s.note).not.toContain('Optional');
+  });
+  it('superadmin with missing policy fields still reads Required', () => {
+    expect(profileMfaState({ role: 'SUPERADMIN' }).badge).toBe('Required');
+  });
+  it('required + enrolled: Enabled + manage', () => {
+    expect(
+      profileMfaState({ mfaEnabled: true, mfaPolicy: 'required', role: 'SUPERADMIN' }),
+    ).toMatchObject({ badge: 'Enabled', action: 'manage' });
+  });
+  it('optional + not enrolled: Disabled + optional note + setup', () => {
+    expect(
+      profileMfaState({ mfaEnabled: false, mfaPolicy: 'optional', role: 'BILLING' }),
+    ).toMatchObject({ badge: 'Disabled', action: 'setup' });
+  });
+  it('disabled policy: no action offered', () => {
+    expect(
+      profileMfaState({ mfaEnabled: false, mfaPolicy: 'disabled', role: 'READONLY' }),
+    ).toMatchObject({ badge: 'Disabled', action: null });
+  });
+});
 
 describe('groupSecret', () => {
   it('groups a 32-char secret in 4s', () => {

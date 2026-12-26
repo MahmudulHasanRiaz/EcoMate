@@ -43,7 +43,7 @@ async fn read_subscription(
         i64,
         String,
         String,
-        Value,
+        Option<Value>,
         String,
     )> = sqlx::query_as(
         r#"SELECT s.id, s."planVersionId", s.status::text,
@@ -71,7 +71,7 @@ async fn read_subscription(
                 old_price_text: price,
                 old_currency: currency,
                 old_plan_name: name,
-                old_pricing: pricing,
+                old_pricing: pricing.unwrap_or(Value::Null),
             }))
         }
     }
@@ -261,8 +261,8 @@ pub async fn change_plan(
         String,
         String,
         Option<i64>,
-        Value,
-        Value,
+        Option<Value>,
+        Option<Value>,
         Option<i64>,
         String,
     )> = sqlx::query_as(
@@ -447,7 +447,8 @@ pub async fn change_plan(
     let mut invoice = Value::Null;
     if let Some(s) = &subscription {
         let snapshot = json!({
-            "features": features, "limits": limits,
+            "features": features.unwrap_or_else(|| json!([])),
+            "limits": limits.unwrap_or_else(|| json!({})),
             "changedAt": iso_ms(now),
         });
         if s.status == "TRIAL" {
@@ -619,4 +620,92 @@ pub async fn change_plan(
         obj.insert("keptAddOns".into(), kept);
     }
     Ok((out, slug, true))
+}
+
+/// Read-only change-plan preview: current vs target plan,
+/// proration credit, new price, effective timing. No writes.
+pub async fn preview_change_plan(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    dto: &ChangePlan,
+    now: i64,
+) -> Result<Value, ApiError> {
+    let tenant: Option<(String, String)> = sqlx::query_as(
+        r#"SELECT slug, status::text FROM "Tenant" WHERE id = $1 LIMIT 1"#,
+    )
+    .bind(tenant_id.to_string())
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    let (slug, tenant_status) = tenant.ok_or_else(tenant_not_found)?;
+    let version: Option<(String, String, String, String, Option<i64>, Option<i64>, String)> =
+        sqlx::query_as(
+            r#"SELECT pv.id, pv."planId", pv.price::text, pv.interval::text,
+                 pv."intervalDays",
+                 (extract(epoch from (pv."archivedAt" AT TIME ZONE 'UTC')) * 1000)::bigint,
+                 p.name
+               FROM "PlanVersion" pv JOIN "Plan" p ON p.id::text = pv."planId"::text
+               WHERE pv.id = $1 LIMIT 1"#,
+        )
+        .bind(dto.plan_version_id.to_string())
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    let (pv_id, _plan_id, price_text, interval, interval_days, archived, plan_name) =
+        version.ok_or_else(|| ApiError::not_found("Plan version"))?;
+    if archived.is_some() {
+        return Err(bad("This plan version is archived"));
+    }
+    let subscription = read_subscription(conn, tenant_id).await?;
+    let new_price = parse_poisha(&price_text).unwrap_or(0);
+    let (mut proration, mut current) = (0i128, Value::Null);
+    let mut effective_at_ms = now;
+    if let Some(sub) = &subscription {
+        current = json!({
+            "planVersionId": sub.plan_version_id,
+            "planName": sub.old_plan_name,
+            "price": poisha_number(parse_poisha(&sub.old_price_text).unwrap_or(0)),
+            "currency": sub.old_currency,
+            "status": sub.status,
+            "currentPeriodStart": iso_ms(sub.period_start_ms),
+            "currentPeriodEnd": iso_ms(sub.period_end_ms),
+        });
+        if dto.effective_at == "next_period" {
+            effective_at_ms = sub.period_end_ms;
+        } else if sub.status != "TRIAL"
+            && parse_poisha(&sub.old_price_text).unwrap_or(0) > 0
+            && sub.period_end_ms > now
+        {
+            let total_days =
+                whole_days_between(sub.period_start_ms, sub.period_end_ms).max(1);
+            let unused_days = whole_days_between(now, sub.period_end_ms);
+            proration = proration_poisha(&sub.old_price_text, unused_days, total_days);
+        }
+    }
+    let period_end_ms = if dto.effective_at == "next_period" {
+        effective_at_ms
+    } else {
+        add_interval_ms(now, &interval, interval_days)
+    };
+    Ok(json!({
+        "tenantId": tenant_id,
+        "slug": slug,
+        "tenantStatus": tenant_status,
+        "current": current,
+        "target": {
+            "planVersionId": pv_id,
+            "planName": plan_name,
+            "price": poisha_number(new_price),
+            "interval": interval,
+            "intervalDays": interval_days,
+        },
+        "effectiveAt": dto.effective_at,
+        "effectiveFrom": iso_ms(effective_at_ms),
+        "newPeriodEnd": iso_ms(period_end_ms),
+        "prorationCredit": poisha_number(proration),
+        "amountDue": poisha_number((new_price - proration).max(0)),
+        "samePlanVersion": subscription
+            .as_ref()
+            .is_some_and(|sub| sub.plan_version_id == dto.plan_version_id),
+    }))
 }

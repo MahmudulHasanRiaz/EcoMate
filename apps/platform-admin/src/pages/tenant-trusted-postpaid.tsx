@@ -224,9 +224,6 @@ export function TenantTrustedPostpaidCard({
                   />
                 </label>
               </div>
-              <p className="muted-note">
-                Example: month bill BDT 1,200 with BDT 900 held → pays BDT 1,500.
-              </p>
               <div className="progress-actions">
                 <button
                   type="button"
@@ -272,12 +269,7 @@ export function TenantTrustedPostpaidCard({
                 onClose={() => setConfirmDisable(false)}
               />
             </>
-          ) : (
-            <p className="muted-note">
-              Read-only for your role — SUPERADMIN or BILLING can change
-              this.
-            </p>
-          )}
+          )  : null}
         </>
       ) : null}
     </section>

@@ -98,6 +98,27 @@ export function TenantsPage() {
   const [planNames, setPlanNames] = useState<Map<string, string>>(new Map());
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [menuFor, setMenuFor] = useState<string | null>(null);
+  const [savedView, setSavedView] = useState<{ search: string; status: string } | null>(() => {
+    try { return JSON.parse(localStorage.getItem('tenants-view') ?? 'null'); } catch { return null; }
+  });
+  // Live search (debounced) — no Search click needed.
+  useEffect(() => {
+    const t = setTimeout(() => { if (draft.trim() !== search) { setSearch(draft.trim()); setPage(1); } }, 350);
+    return () => clearTimeout(t);
+  }, [draft, search]);
+  async function setTenantStatus(id: string, status: string) {
+    try {
+      await api(`/tenants/${id}/status`, { method: 'PATCH', body: JSON.stringify({ status, reason: 'Changed from the SaaS console' }) });
+      setMenuFor(null); setSelected(new Set());
+      const params = new URLSearchParams({ page: String(page), limit: String(limit) });
+      if (status) params.set('status', status);
+      // refetch current list
+      const r = await api(`/tenants?${new URLSearchParams({ page: String(page), limit: String(limit), ...(search ? { search } : {}) }).toString()}`);
+      setData(await readJson<Page<Tenant>>(r));
+    } catch (err) { setError(errorMessage(err)); }
+  }
   const firstWrite = useRef(true);
 
   // Persist every list-state change into the URL (replace, so the
@@ -209,7 +230,6 @@ export function TenantsPage() {
   return (
     <>
       <PageHeader
-        eyebrow="Tenants"
         title="Workspaces"
         description="Every provisioned store and its current lifecycle state."
         actions={
@@ -280,11 +300,21 @@ export function TenantsPage() {
         </label>
       </div>
 
+      <div className="toolbar">
+        <button type="button" className="button button--ghost button--sm" onClick={() => { const v = { search, status }; setSavedView(v); localStorage.setItem('tenants-view', JSON.stringify(v)); }}>Save view</button>
+        {savedView ? (<button type="button" className="button button--ghost button--sm" onClick={() => { setSearch(savedView.search); setDraft(savedView.search); setStatus(savedView.status); setPage(1); }}>Saved view</button>) : null}
+        {selected.size > 0 ? (<>
+          <span>{selected.size} selected</span>
+          <button type="button" className="button button--danger button--sm" onClick={() => void Promise.all([...selected].map((id) => setTenantStatus(id, 'SUSPENDED')))}>Suspend selected</button>
+          <button type="button" className="button button--ghost button--sm" onClick={() => setSelected(new Set())}>Clear</button>
+        </>) : null}
+      </div>
       {error ? <ErrorNote message={error} /> : null}
       {loading && !data ? <Skeleton /> : null}
+      <style>{`thead th{position:sticky;top:0;z-index:1;background:var(--surface,#fff)}`}</style>
 
       {data ? (
-        <section className="card">
+        <section className="card" aria-busy={loading} style={loading ? { opacity: 0.6 } : undefined}>
           <div className="card-head">
             <div>
               <h2>{data.meta.total} tenant{data.meta.total === 1 ? '' : 's'}</h2>
@@ -295,15 +325,12 @@ export function TenantsPage() {
               ) : null}
             </div>
           </div>
-          {data.data.length === 0 ? (
+          {data.data.length === 0 && !loading ? (
             search || status ? (
-              <EmptyState icon={Building} title="No tenants match this filter">
-                Try a different search or status.
-              </EmptyState>
+              <EmptyState icon={Building} title="No tenants match this filter"></EmptyState>
             ) : (
               <EmptyState icon={Building} title="No tenants yet">
-                <Link to="/tenants/new">Create the first tenant</Link> to
-                provision a store.
+                <Link to="/tenants/new" className="button button--accent">Create tenant</Link>
               </EmptyState>
             )
           ) : (
@@ -311,12 +338,14 @@ export function TenantsPage() {
               <table>
                 <thead>
                   <tr>
+                    <th aria-label="Select" />
                     {sortHeader('name', 'Store')}
                     {sortHeader('owner', 'Owner')}
                     {sortHeader('status', 'Status')}
                     {sortHeader('plan', 'Plan')}
                     {sortHeader('trialEndsAt', 'Trial ends')}
                     {sortHeader('createdAt', 'Created')}
+                    <th aria-label="Actions" />
                   </tr>
                 </thead>
                 <tbody>
@@ -329,6 +358,7 @@ export function TenantsPage() {
                       null;
                     return (
                       <tr key={tenant.id}>
+                        <td><input type="checkbox" aria-label={`Select ${tenant.name}`} checked={selected.has(tenant.id)} onChange={(e) => setSelected((prev) => { const n = new Set(prev); if (e.target.checked) n.add(tenant.id); else n.delete(tenant.id); return n; })} /></td>
                         <td>
                           <Link
                             to="/tenants/$tenantId"
@@ -355,6 +385,17 @@ export function TenantsPage() {
                         </td>
                         <td>{formatDate(tenant.trialEndsAt)}</td>
                         <td>{formatDate(tenant.createdAt)}</td>
+                        <td style={{ position: 'relative' }}>
+                          <button type="button" className="button button--ghost button--sm" aria-label={`Actions for ${tenant.name}`} aria-haspopup="menu" aria-expanded={menuFor === tenant.id} onClick={() => setMenuFor(menuFor === tenant.id ? null : tenant.id)}>⋯</button>
+                          {menuFor === tenant.id ? (
+                            <div role="menu" style={{ position: 'absolute', right: 0, zIndex: 5, background: 'var(--surface,#fff)', border: '1px solid var(--border,#ddd)', borderRadius: 4, padding: 4, display: 'flex', flexDirection: 'column' }}>
+                              <Link role="menuitem" className="button button--ghost button--sm" to="/tenants/$tenantId" params={{ tenantId: tenant.id }}>Open</Link>
+                              {tenant.status === 'SUSPENDED'
+                                ? <button type="button" role="menuitem" className="button button--ghost button--sm" onClick={() => void setTenantStatus(tenant.id, 'ACTIVE')}>Reactivate</button>
+                                : <button type="button" role="menuitem" className="button button--ghost button--sm" onClick={() => void setTenantStatus(tenant.id, 'SUSPENDED')}>Suspend</button>}
+                            </div>
+                          ) : null}
+                        </td>
                       </tr>
                     );
                   })}

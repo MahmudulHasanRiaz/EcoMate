@@ -149,9 +149,7 @@ export function SxSaveButton({
       >
         {busy ? 'Saving…' : label}
       </button>
-      {!dirty && !busy ? (
-        <span className="muted-note">No changes to save</span>
-      ) : null}
+
     </div>
   );
 }
@@ -304,10 +302,10 @@ export function SxLabel({
   return (
     <span className="sx-label">
       {children}
-      {saved ? (
-        <span className="sx-label-saved" title="Saved — leave blank to keep it">
-          <Check aria-hidden="true" />
-          Saved
+      {saved !== undefined ? (
+        <span className={saved ? 'sx-chip sx-chip--ready' : 'sx-chip sx-chip--off'} title={saved ? 'Saved — leave blank to keep it' : 'Not set'}>
+          {saved ? <Check aria-hidden="true" /> : null}
+          {saved ? 'Saved' : 'Not set'}
         </span>
       ) : null}
     </span>

@@ -9,7 +9,7 @@ use axum::extract::{Extension, Path, State};
 use ecomate_core::error::HttpError;
 use serde_json::{Value, json};
 
-use super::dto::{JOBS, job_name_ok, job_spec, job_status, tls_alert_days};
+use super::dto::{JOBS, job_name_ok, job_spec, job_status, run_counts_errors, tls_alert_days};
 use super::repo;
 use crate::error::{ApiError, HandlerResult};
 use crate::operator::{OperatorContext, WRITE_ROLES, require_read, require_roles};
@@ -49,13 +49,37 @@ pub async fn list_jobs(
     ctx: Option<Extension<OperatorContext>>,
 ) -> HandlerResult {
     let op = require_read(&ctx)?;
-    let counts = state
+    let (counts, history) = state
         .read(&op, "jobs.read", |conn| {
-            Box::pin(async move { repo::job_counts(conn).await })
+            Box::pin(async move {
+                let counts = repo::job_counts(conn).await?;
+                let history = repo::job_history(conn, 200).await?;
+                Ok::<_, ApiError>((counts, history))
+            })
         })
         .await?;
-    let jobs: Vec<Value> = JOBS.iter().map(|spec| job_status(spec, &env_of)).collect();
-    Ok(Json(json!({ "jobs": jobs, "counts": counts })))
+    let mut jobs: Vec<Value> = JOBS.iter().map(|spec| job_status(spec, &env_of)).collect();
+    for job in &mut jobs {
+        let name = job["name"].as_str().unwrap_or_default().to_string();
+        if let Some(last) = history.iter().find(|h| h["job"].as_str() == Some(&name)) {
+            job["lastRunAt"] = last["ranAt"].clone();
+            job["lastResult"] = json!({
+                "job": name,
+                "ranAt": last["ranAt"],
+                "counts": last["counts"],
+                "errors": last["errors"],
+            });
+            let errs = last["errors"].as_array().cloned().unwrap_or_default();
+            job["lastError"] = if errs.is_empty() {
+                Value::Null
+            } else {
+                json!(errs.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; "))
+            };
+        }
+    }
+    Ok(Json(json!({
+        "jobs": jobs, "counts": counts, "history": history,
+    })))
 }
 
 /// Run the TLS probe leg: read hosts, probe outside any tx,
@@ -106,14 +130,36 @@ async fn run_one(
     op: &OperatorContext,
     name: &str,
 ) -> Result<Value, ApiError> {
-    if name == "tls-health" {
-        return run_tls_probe(state, op).await;
-    }
-    let name_owned = name.to_string();
-    let retention = retention_days();
+    let result = if name == "tls-health" {
+        run_tls_probe(state, op).await?
+    } else if name == "usage-refresh" {
+        // Real refresh leg (same as POST /api/usage/refresh), not
+        // the freshness check that used to stand in for it.
+        crate::usage::refresh_all(state, op).await?
+    } else {
+        let name_owned = name.to_string();
+        let retention = retention_days();
+        state
+            .read(op, "jobs.run.check", |conn| {
+                Box::pin(async move { repo::run_sweep(conn, &name_owned, retention).await })
+            })
+            .await?
+    };
+    // History row (AuditLog jobs.run) in its own write tx; the
+    // central audit writer inserts it with counts/errors/result.
+    let (counts, errors) = run_counts_errors(&result);
+    let event = crate::audit::record::AuditEvent {
+        entity: Some("Job".into()),
+        entity_id: Some(name.to_string()),
+        after: Some(json!({
+            "counts": counts, "errors": errors, "result": result,
+        })),
+        ..Default::default()
+    };
+    let recorded = result.clone();
     state
-        .read(op, "jobs.run", |conn| {
-            Box::pin(async move { repo::run_sweep(conn, &name_owned, retention).await })
+        .write_audited(op, "jobs.run", event, |_conn| {
+            Box::pin(async move { Ok::<_, ApiError>(recorded) })
         })
         .await
 }
@@ -132,9 +178,14 @@ pub async fn run_job(
         .format(&time::format_description::well_known::Rfc3339)
         .unwrap_or_default();
     let result = run_one(&state, &op, &name).await?;
+    let (counts, errors) = run_counts_errors(&result);
     Ok(Json(json!({
         "name": name,
+        "job": name,
         "startedAt": started,
+        "ranAt": started,
+        "counts": counts,
+        "errors": errors,
         "result": result,
     })))
 }
@@ -149,9 +200,13 @@ pub async fn run_all(
     let mut results: Vec<Value> = Vec::with_capacity(JOBS.len());
     for spec in JOBS {
         match run_one(&state, &op, spec.name).await {
-            Ok(result) => results.push(json!({
-                "name": spec.name, "ok": true, "result": result,
-            })),
+            Ok(result) => {
+                let (counts, errors) = run_counts_errors(&result);
+                results.push(json!({
+                    "name": spec.name, "ok": true,
+                    "counts": counts, "errors": errors, "result": result,
+                }));
+            }
             Err(e) => results.push(json!({
                 "name": spec.name, "ok": false,
                 "error": e.0.message.clone(),
@@ -187,6 +242,24 @@ pub async fn run_tls(
     ctx: Option<Extension<OperatorContext>>,
 ) -> HandlerResult {
     let op = require_roles(&ctx, &WRITE_ROLES)?;
-    let result = run_tls_probe(&state, &op).await?;
-    Ok(Json(json!({ "name": "tls-health", "result": result })))
+    let result = run_one(&state, &op, "tls-health").await?;
+    let (counts, errors) = run_counts_errors(&result);
+    Ok(Json(json!({
+        "name": "tls-health", "counts": counts, "errors": errors,
+        "result": result,
+    })))
+}
+
+/// GET /api/jobs/history (READ_ROLES): recent manual run rows.
+pub async fn job_history(
+    State(state): State<PlatformState>,
+    ctx: Option<Extension<OperatorContext>>,
+) -> HandlerResult {
+    let op = require_read(&ctx)?;
+    let history = state
+        .read(&op, "jobs.history.read", |conn| {
+            Box::pin(async move { repo::job_history(conn, 100).await })
+        })
+        .await?;
+    Ok(Json(json!({ "history": history })))
 }

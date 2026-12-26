@@ -216,3 +216,16 @@ describe('tenant media — scope model', () => {
     expect(buildFolderTree([], 't-1')).toEqual([]);
   });
 });
+
+import { sortMedia } from './media';
+describe('sortMedia', () => {
+  it('sorts by name/size/date', () => {
+    const rows = [
+      { originalFilename: 'b.png', byteSize: 10, createdAt: '2026-01-02' },
+      { originalFilename: 'a.png', byteSize: 99, createdAt: '2026-01-01' },
+    ];
+    expect(sortMedia(rows, 'name')[0].originalFilename).toBe('a.png');
+    expect(sortMedia(rows, 'size')[0].originalFilename).toBe('a.png');
+    expect(sortMedia(rows, 'newest')[0].originalFilename).toBe('b.png');
+  });
+});

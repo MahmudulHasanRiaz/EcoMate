@@ -45,6 +45,7 @@ describe('settings sections registry', () => {
       'media',
       'oauth',
       'organization-limit',
+      'overview',
       'payment-methods',
       'retention',
       'saas-sms',
@@ -59,7 +60,7 @@ describe('settings sections registry', () => {
   });
 
   it('defaults to the first section and looks up by id', () => {
-    expect(DEFAULT_SETTINGS_SECTION.id).toBe('branding');
+    expect(DEFAULT_SETTINGS_SECTION.id).toBe('overview');
     expect(getSettingsSection('smtp')?.label).toBe('Platform email (SMTP)');
     expect(getSettingsSection('nope')).toBeUndefined();
     expect(getSettingsSection(undefined)).toBeUndefined();
@@ -75,6 +76,12 @@ describe('settings sections registry', () => {
       ).toBe(false);
     }
     expect(getSettingsSection('security')?.group).toBe('Auth');
+    // Audit 2026-12-27: inbox/marketing are not Auth.
+    expect(getSettingsSection('inbox-channels')?.group).toBe('Support');
+    expect(getSettingsSection('marketing-attribution')?.group).toBe('Website');
+    expect(
+      SETTINGS_SECTIONS.filter((s) => s.group === 'Auth').map((s) => s.id),
+    ).toEqual(['oauth', 'security']);
   });
 
   it('groups render in first-seen order', () => {

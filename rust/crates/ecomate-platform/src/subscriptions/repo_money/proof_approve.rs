@@ -158,6 +158,26 @@ pub async fn create_credit_note(
     if invoice.tenant_id != tenant_id {
         return Err(bad("The invoice does not belong to this tenant"));
     }
+    // Over-credit root fix (console cycle 3): applied credit may
+    // never exceed the remaining balance; checked under the
+    // invoice row lock (invoice_effect FOR UPDATE above).
+    match invoice.status.as_str() {
+        "OPEN" | "DRAFT" => {}
+        "PAID" => {
+            return Err(conflict(
+                "This invoice is already paid; issue an open credit note instead",
+            ));
+        }
+        "VOID" => return Err(conflict("This invoice is void")),
+        other => {
+            return Err(conflict(format!(
+                "Cannot apply credit to a {other} invoice"
+            )));
+        }
+    }
+    let (total, paid, prior_credit, _remaining) =
+        invoice_balance(conn, invoice_id).await?;
+    validate_applied_credit(amount_poisha, total, paid, prior_credit).map_err(bad)?;
     let was_open = invoice.status == "OPEN";
     let mut note = insert_credit_note(
         conn,
@@ -175,9 +195,21 @@ pub async fn create_credit_note(
             json!({ "id": invoice.id, "number": invoice.number }),
         );
     }
-    let (status, _transitioned, ..) = settle_invoice(conn, invoice_id).await?;
+    let (status, _transitioned, total, paid, credit) =
+        settle_invoice(conn, invoice_id).await?;
     if status == "PAID" {
         paid_effects(conn, &invoice, was_open).await?;
+    }
+    if let Some(obj) = note.as_object_mut() {
+        obj.insert("invoiceStatus".into(), json!(status));
+        obj.insert(
+            "effectiveStatus".into(),
+            json!(effective_status(&status, total, paid, credit)),
+        );
+        obj.insert(
+            "remaining".into(),
+            num_poisha((total - paid - credit).max(0)),
+        );
     }
     Ok(note)
 }

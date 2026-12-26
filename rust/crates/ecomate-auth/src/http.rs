@@ -14,7 +14,8 @@ use crate::cookies;
 use crate::errors::{AuthError, AuthResult};
 use crate::http_account::*;
 use crate::http_internal::{
-    internal_membership, internal_memberships, internal_mfa_reset, internal_mfa_tenant_policy,
+    internal_impersonation_issue, internal_membership, internal_memberships, internal_mfa_reset,
+    internal_mfa_tenant_policy,
 };
 use crate::origin::{self, OriginHeaders};
 use crate::otp;
@@ -858,6 +859,10 @@ pub fn router(state: AuthState) -> Router {
         .route(
             "/internal/mfa-policy/tenant",
             post(internal_mfa_tenant_policy),
+        )
+        .route(
+            "/internal/impersonation/issue",
+            post(internal_impersonation_issue),
         )
         .route("/health", get(health))
         .route("/health/ready", get(health_ready))

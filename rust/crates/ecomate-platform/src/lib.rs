@@ -27,6 +27,7 @@ mod features;
 mod internal;
 mod jobs;
 mod leads;
+mod lots;
 mod media;
 mod metered;
 mod operator;

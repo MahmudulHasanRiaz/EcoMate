@@ -41,12 +41,16 @@ describe('console shell viewport safety', () => {
       'max-height: calc(100dvh - var(--em-topbar-height) - 16px)',
     );
   });
-  it('account widget is profile-only; platform Settings stays in the sidebar', () => {
-    expect(accountMenu).not.toContain("navigate({ to: '/settings' })");
-    expect(accountMenu).not.toContain('SettingsIcon');
+  it('account menu carries Settings/Security/Help/Shortcuts (audit 2026-12-27)', () => {
+    expect(accountMenu).toContain("navigate({ to: '/settings' })");
+    expect(accountMenu).toContain('SettingsIcon');
+    expect(accountMenu).toContain('ShieldCheck');
+    expect(accountMenu).toContain("navigate({ to: '/help' })");
+    expect(accountMenu).toContain('ShortcutsDialog');
     expect(accountMenu).toContain('ProfileDialog');
     expect(accountMenu).toContain('ChangePasswordDialog');
     expect(appShell).toContain("{ to: '/settings', label: 'Settings'");
+    expect(appShell).toContain("to: '/help'");
   });
 
   it('theme submenu flies inward and is not clipped by the menu', () => {

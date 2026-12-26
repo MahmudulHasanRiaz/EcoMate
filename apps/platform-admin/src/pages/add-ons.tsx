@@ -200,6 +200,7 @@ export function AddOnsPage() {
   const [archiving, setArchiving] = useState<AddOn | null>(null);
   const [form, setForm] = useState<AddOnForm>(EMPTY_FORM);
   const [attachedFor, setAttachedFor] = useState<string | null>(null);
+  const [showCount, setShowCount] = useState(24);
   const [attached, setAttached] = useState<
     Array<{ tenantId: string; tenantName: string; tenantSlug: string }>
   >([]);
@@ -507,7 +508,7 @@ export function AddOnsPage() {
             onChange={(event) =>
               setForm({ ...form, name: event.target.value })
             }
-            placeholder="Unified Inbox"
+            placeholder="e.g. Unified Inbox"
             required
             minLength={2}
           />
@@ -520,7 +521,7 @@ export function AddOnsPage() {
               onChange={(event) =>
                 setForm({ ...form, slug: event.target.value.toLowerCase() })
               }
-              placeholder="unified-inbox"
+              placeholder="e.g. unified-inbox"
               required
               pattern="[a-z0-9](?:[a-z0-9-]{1,58}[a-z0-9])"
               title="3–60 lowercase letters, numbers or hyphens"
@@ -534,7 +535,7 @@ export function AddOnsPage() {
             onChange={(event) =>
               setForm({ ...form, description: event.target.value })
             }
-            placeholder="Messenger, WhatsApp and Instagram in one inbox"
+            placeholder="e.g. Messenger, WhatsApp and Instagram in one inbox"
           />
         </label>
         <label>
@@ -690,7 +691,6 @@ export function AddOnsPage() {
   return (
     <>
       <PageHeader
-        eyebrow="Catalog"
         title="Add-ons"
         description="Optional modules tenants attach on top of their plan — billed monthly, prorated when attached mid-period."
         actions={
@@ -737,13 +737,10 @@ export function AddOnsPage() {
         <p className="muted-note">No add-ons match this search.</p>
       ) : null}
       {!loading && addOns.length === 0 ? (
-        <EmptyState icon={Puzzle} title="No add-ons yet">
-          Create the first add-on, or convert an existing plan feature into
-          one.
-        </EmptyState>
+        <EmptyState icon={Puzzle} title="No add-ons yet"></EmptyState>
       ) : null}
       <section className="plan-grid">
-        {visibleAddOns.map((addOn) => (
+        {visibleAddOns.slice(0, showCount).map((addOn) => (
           <article className="card plan-card" key={addOn.id}>
             <div className="plan-head">
               <div>
@@ -949,7 +946,7 @@ export function AddOnsPage() {
                 onChange={(event) =>
                   setConvertFeatureKey(event.target.value)
                 }
-                placeholder="admin_analytics"
+                placeholder="e.g. admin_analytics"
                 required
               />
             </label>
@@ -969,7 +966,7 @@ export function AddOnsPage() {
               <input
                 value={convertName}
                 onChange={(event) => setConvertName(event.target.value)}
-                placeholder="Reports"
+                placeholder="e.g. Reports"
               />
             </label>
             <label>
@@ -1063,7 +1060,7 @@ export function AddOnsPage() {
         onClose={() => setAttaching(null)}
       >
         {attaching ? (
-          <form onSubmit={submitAttach}>
+          <div>
             <p className="muted-note muted-note--gap-bottom">
               {attaching.isPublic
                 ? 'Attaches this add-on to the tenant subscription.'
@@ -1134,8 +1131,9 @@ export function AddOnsPage() {
             </div>
             <div className="form-actions">
               <button
-                type="submit"
+                type="button"
                 className="button button--accent"
+                onClick={(e) => void submitAttach(e as unknown as React.FormEvent)}
                 disabled={busy === 'attach' || !attachTenantId}
               >
                 {busy === 'attach' ? 'Attaching…' : 'Attach'}
@@ -1148,10 +1146,15 @@ export function AddOnsPage() {
                 Cancel
               </button>
             </div>
-          </form>
+          </div>
         ) : null}
       </Modal>
 
+      {visibleAddOns.length > showCount ? (
+        <button type="button" className="button" onClick={() => setShowCount((n) => n + 24)}>
+          Show more ({visibleAddOns.length - showCount} remaining)
+        </button>
+      ) : null}
       {archiving ? (
         <ConfirmDialog
           open

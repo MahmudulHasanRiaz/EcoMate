@@ -141,7 +141,6 @@ export function SaasSmsSection({
       <div className="card-head">
         <div>
           <h2>SaaS SMS</h2>
-          <p>Shared SMS for tenants without their own gateway.</p>
         </div>
         <span className="sx-chips">
           <SxChip tone={priced ? 'ready' : 'incomplete'}>
