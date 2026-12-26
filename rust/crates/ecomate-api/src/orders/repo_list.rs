@@ -153,10 +153,14 @@ pub(super) fn list_where(plan: &OrdersListPlan, include_status: bool) -> (String
 const TS: &str = "'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'";
 
 /// List row JSON (Node ORDER_SPEC scalars + status/assignee/
-/// items/payments/dispatches/editLock/counts legs).
+/// items/payments/dispatches/editLock/counts legs). Split into
+/// two merged objects: Postgres caps function arguments at 100,
+/// and 64 key/value pairs in one call is 128 arguments — the
+/// query fails at plan time ("cannot pass more than 100
+/// arguments to a function") for every tenant.
 fn list_row_json() -> String {
     format!(
-        r#"jsonb_build_object(
+        r#"(jsonb_build_object(
           'id', o.id, 'displayId', o."displayId",
           'kind', o.kind::text, 'exchangeScope', o."exchangeScope",
           'returnOfOrderId', o."returnOfOrderId",
@@ -199,7 +203,8 @@ fn list_row_json() -> String {
           'customerCity', o."customerCity",
           'customerState', o."customerState",
           'customerZip', o."customerZip",
-          'customerCountry', o."customerCountry",
+          'customerCountry', o."customerCountry"
+          ) || jsonb_build_object(
           'paymentOptionType', o."paymentOptionType"::text,
           'paymentStatus', o."paymentStatus"::text,
           'partialAmount', o."partialAmount"::text,
@@ -278,7 +283,7 @@ fn list_row_json() -> String {
             FROM "Dispatch" d
             WHERE d.tenant_id = o.tenant_id AND d."orderId" = o.id),
             '[]'::jsonb)
-        )"#
+        ))"#
     )
 }
 
@@ -469,7 +474,7 @@ pub async fn list_orders_page(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::{list_where, transform_list_row};
+    use super::{list_row_json, list_where, transform_list_row};
     use crate::orders::dto::{OrdersListPlan, OrdersListQuery};
     use serde_json::json;
 
@@ -546,6 +551,26 @@ mod tests {
         let (stats, stats_params) = list_where(&p, false);
         assert!(!stats.contains("\"statusId\" ="), "{stats}");
         assert!(!stats_params.iter().any(|v| v == "s1"), "{stats_params:?}");
+    }
+    #[test]
+    fn list_row_json_merges_chunks_under_arg_cap() {
+        // 64 pairs in one call = 128 arguments, over Postgres'
+        // 100-argument function cap: the list 500'd at plan
+        // time for every tenant (2026-12-26). Two merged
+        // objects, every key still present exactly once.
+        let sql = list_row_json();
+        assert_eq!(sql.matches("jsonb_build_object(").count(), 10, "{sql}");
+        assert!(sql.contains(") || jsonb_build_object("), "{sql}");
+        for key in [
+            "'assignee'",
+            "'paymentOptionType'",
+            "'activeReturnCount'",
+            "'editLock'",
+            "'items'",
+            "'dispatches'",
+        ] {
+            assert_eq!(sql.matches(key).count(), 1, "{key}: {sql}");
+        }
     }
     #[test]
     fn transform_snapshot_customer_and_expired_lock() {

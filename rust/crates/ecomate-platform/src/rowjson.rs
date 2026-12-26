@@ -59,9 +59,18 @@ pub fn cols_json(alias: &str, specs: &[Col]) -> String {
         .join(", ")
 }
 
-/// `jsonb_build_object(...)` for a col spec.
+/// `jsonb_build_object(...)` for a col spec. Specs over 40 pairs
+/// are merged from chunked objects: Postgres caps function
+/// arguments at 100, so one call holds at most 50 pairs.
 pub fn obj_json(alias: &str, specs: &[Col]) -> String {
-    format!("jsonb_build_object({})", cols_json(alias, specs))
+    if specs.len() <= 40 {
+        return format!("jsonb_build_object({})", cols_json(alias, specs));
+    }
+    let chunks: Vec<String> = specs
+        .chunks(40)
+        .map(|chunk| format!("jsonb_build_object({})", cols_json(alias, chunk)))
+        .collect();
+    format!("({})", chunks.join(" || "))
 }
 
 /// Joined relation object, or SQL NULL when the join missed
@@ -268,5 +277,16 @@ mod tests {
         let s = obj_json("p.", &[("id", Kind::V), ("amount", Kind::M)]);
         assert!(s.contains("'id', p.\"id\""));
         assert!(s.contains("regexp_replace"));
+    }
+
+    #[test]
+    fn obj_json_chunks_past_postgres_arg_cap() {
+        // 82 pairs = 164 arguments in one call: over the
+        // 100-argument function cap, so it must merge chunks.
+        let specs: Vec<Col> = vec![("col", Kind::V); 82];
+        let s = obj_json("o.", &specs);
+        assert_eq!(s.matches("jsonb_build_object(").count(), 3, "{s}");
+        assert!(s.starts_with('(') && s.ends_with(')'), "{s}");
+        assert_eq!(s.matches("'col', o.\"col\"").count(), 82, "{s}");
     }
 }

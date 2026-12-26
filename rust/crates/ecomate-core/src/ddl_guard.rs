@@ -459,4 +459,86 @@ mod tests {
             bad.join("\n")
         );
     }
+
+    /// Top-level argument counts of every literal
+    /// jsonb_build_object call in `src` (nested calls counted
+    /// separately, quotes honoured, Rust-escaped quotes folded).
+    fn jsonb_arg_counts(src: &str) -> Vec<usize> {
+        let cleaned = src.replace("\\\"", "\"");
+        let bytes = cleaned.as_bytes();
+        let needle = b"jsonb_build_object(";
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i + needle.len() <= bytes.len() {
+            if &bytes[i..i + needle.len()] != needle {
+                i += 1;
+                continue;
+            }
+            let mut k = i + needle.len();
+            let mut depth = 1usize;
+            let mut commas = 0usize;
+            let mut quote: Option<u8> = None;
+            while k < bytes.len() && depth > 0 {
+                let c = bytes[k];
+                match quote {
+                    Some(q) => {
+                        if c == q {
+                            // SQL '' escape inside a literal.
+                            if q == b'\'' && bytes.get(k + 1) == Some(&b'\'') {
+                                k += 1;
+                            } else {
+                                quote = None;
+                            }
+                        }
+                    }
+                    None => match c {
+                        b'\'' | b'"' => quote = Some(c),
+                        b'(' => depth += 1,
+                        b')' => depth -= 1,
+                        b',' if depth == 1 => commas += 1,
+                        _ => {}
+                    },
+                }
+                k += 1;
+            }
+            out.push(commas + 1);
+            i += needle.len();
+        }
+        out
+    }
+
+    /// Postgres caps function arguments at 100: a row object
+    /// with more than 50 key/value pairs in one call fails at
+    /// plan time for every tenant (orders list, 2026-12-26).
+    /// Wide objects must merge chunked calls with `||`.
+    /// Spec-generated calls show as one placeholder argument
+    /// here; their builders chunk (rowjson::obj_json).
+    #[test]
+    fn jsonb_build_object_arg_cap_sweep() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut files = Vec::new();
+        rs_files(&root.join("crates"), &mut files);
+        rs_files(&root.join("bins"), &mut files);
+        assert!(files.len() > 500, "sweep must see sources");
+        let mut bad = Vec::new();
+        let mut seen = 0usize;
+        for f in &files {
+            if f.ends_with("ddl_guard.rs") {
+                continue;
+            }
+            let src = std::fs::read_to_string(f).unwrap_or_default();
+            for n in jsonb_arg_counts(&src) {
+                seen += 1;
+                if n > 100 {
+                    bad.push(format!("{}: {n} arguments", f.display()));
+                }
+            }
+        }
+        assert!(seen > 100, "sweep must see calls, saw {seen}");
+        assert!(
+            bad.is_empty(),
+            "jsonb_build_object over Postgres 100-arg cap:\n{}",
+            bad.join("\n")
+        );
+    }
 }
