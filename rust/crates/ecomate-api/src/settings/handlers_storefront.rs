@@ -479,15 +479,21 @@ mod tests {
             "https://shop.example.org"
         );
         assert_eq!(
-            validate_canonical_domain("http://shop.example.org").err().unwrap_or_default(),
+            validate_canonical_domain("http://shop.example.org")
+                .err()
+                .unwrap_or_default(),
             "canonical_domain must use https:// (got http://shop.example.org)"
         );
         assert_eq!(
-            validate_canonical_domain("https://shop.example.org:8443").err().unwrap_or_default(),
+            validate_canonical_domain("https://shop.example.org:8443")
+                .err()
+                .unwrap_or_default(),
             "canonical_domain must not include a port (got :8443)"
         );
         assert_eq!(
-            validate_canonical_domain("shop.example.org").err().unwrap_or_default(),
+            validate_canonical_domain("shop.example.org")
+                .err()
+                .unwrap_or_default(),
             "canonical_domain must be a valid URL, e.g. https://demo.ecomate.bd"
         );
         assert!(validate_canonical_domain("https://example.com").is_err());
