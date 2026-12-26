@@ -103,14 +103,12 @@ export function LeaveTypeDialog({ type }: { type?: LeaveType | null }) {
           <div className='flex items-center justify-between rounded-lg border p-3'>
             <div>
               <Label>Paid Leave</Label>
-              <p className='text-xs text-muted-foreground'>Employees are paid during this leave.</p>
             </div>
             <Switch checked={isPaid} onCheckedChange={setIsPaid} />
           </div>
           <div className='flex items-center justify-between rounded-lg border p-3'>
             <div>
               <Label>Active</Label>
-              <p className='text-xs text-muted-foreground'>Inactive types cannot be requested.</p>
             </div>
             <Switch checked={isActive} onCheckedChange={setIsActive} />
           </div>

@@ -262,6 +262,27 @@ export interface EmployeesQuery {
   sortOrder?: 'asc' | 'desc'
 }
 
+/** Internal shadow/synthetic test rows never surface as people or codes. */
+export function isSyntheticEmployee(e: {
+  employeeId?: string | null
+  betterAuthUser?: { name?: string | null; email?: string | null } | null
+}): boolean {
+  return /shadow|synthetic|synth/i.test(
+    `${e.employeeId ?? ''} ${e.betterAuthUser?.name ?? ''} ${e.betterAuthUser?.email ?? ''}`,
+  )
+}
+
+/** "EMP-1 · Name", or just the name when the code is an internal id. */
+export function employeeLabel(
+  code?: string | null,
+  name?: string | null,
+): string {
+  const cleanName = name && !/shadow|synthetic|synth/i.test(name) ? name : null
+  const cleanCode = code && !/shadow|synthetic|synth/i.test(code) ? code : null
+  if (cleanCode && cleanName) return `${cleanCode} · ${cleanName}`
+  return cleanName ?? cleanCode ?? '—'
+}
+
 export const employeesApi = {
   list: (query?: EmployeesQuery) =>
     apiClient.get<PaginatedResponse<EmployeeResponse>>('/employees', { params: query }),

@@ -43,7 +43,7 @@ const KNOWN_ERRORS: KnownError[] = [
     en: 'Template messages are only supported on WhatsApp',
   },
   {
-    match: /channel is not connected|not connected/i,
+    match: /not[_ ]connected|channel[_ ]disconnected/i,
     bn: 'চ্যানেল কানেক্ট করা নেই — আগে কানেক্ট করুন',
     en: 'Channel is not connected — connect it first',
   },
@@ -114,6 +114,13 @@ export function localizeProviderError(
   const prefix = code ? `${code} ` : ''
   const known = KNOWN_ERRORS.find((entry) => entry.match.test(text))
   if (known) return `${prefix}${bn ? known.bn : known.en}`
+  // A bare machine code (WHATSAPP_NOT_CONNECTED style) is never
+  // shown raw in either language.
+  if (/^[A-Z][A-Z0-9_]+$/.test(text)) {
+    return bn
+      ? `${prefix}পাঠানো যায়নি — আবার চেষ্টা করুন`
+      : `${prefix}Could not send — please try again`
+  }
   // Unknown: English mode keeps the raw text for diagnosis; Bangla
   // mode must not mix — generic Bangla + code only.
   return bn ? `${prefix}পাঠানো যায়নি — আবার চেষ্টা করুন` : text

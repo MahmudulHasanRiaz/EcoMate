@@ -20,9 +20,12 @@ const statusLabel = (s: string) =>
 export function DispatchMetrics({
   params,
   filtered,
+  suppressError,
 }: {
   params?: any
   filtered?: boolean
+  /** List already shows the single error+retry; don't stack a second one. */
+  suppressError?: boolean
 }) {
   const { data, isLoading, isError, error, refetch } = useDispatchMetrics(params)
 
@@ -38,7 +41,7 @@ export function DispatchMetrics({
 
   // A metrics failure must not silently blank the strip while the table
   // below still shows rows — show an explicit retryable chip instead.
-  if (isError && !data) {
+  if (isError && !data && !suppressError) {
     return (
       <div className='flex flex-wrap items-center gap-2'>
         <span className='inline-flex h-8 items-center gap-2 rounded-[4px] border border-destructive/40 bg-destructive/5 px-3 text-sm text-destructive'>
@@ -55,7 +58,7 @@ export function DispatchMetrics({
     )
   }
 
-  if (!data) return null
+  if (!data) return null // error (if any) is the list's single banner
 
   const courierCounts = data.byCourier ?? []
   const statusCounts = (data.byStatus ?? []).filter((s) => s.count > 0)

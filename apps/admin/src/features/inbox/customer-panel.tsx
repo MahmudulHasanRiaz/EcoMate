@@ -6,19 +6,18 @@ import type { CustomerPanelData } from './api'
 import { ChannelIdentityBadge, type ChannelIdentity } from './shared'
 
 function ratio(part?: number, total?: number): string {
-  if (part === undefined || !total) return '—'
-  return `${Math.round((part / total) * 100)}%`
+  if (part === undefined || !total) return ''
+  return ` ${Math.round((part / total) * 100)}%`
 }
 
 function money(value?: number): string {
-  if (value === undefined) return '—'
-  return `৳${Number(value).toLocaleString()}`
+  return `৳${Number(value ?? 0).toLocaleString()}`
 }
 
 function shortDate(iso?: string | null): string {
-  if (!iso) return '—'
+  if (!iso) return ''
   const date = new Date(iso)
-  if (Number.isNaN(date.getTime())) return '—'
+  if (Number.isNaN(date.getTime())) return ''
   return date.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Dhaka' })
 }
 
@@ -40,8 +39,8 @@ function Stat({ label, value }: { label: string; value: string }) {
 /**
  * Customer at a glance: who they are, how much they are worth, where to
  * deliver, and what they last ordered — no scrolling to understand the
- * customer. Everything shown comes from the API payload; missing
- * figures render as a dash, never invented.
+ * customer. Everything shown comes from the API payload; absent
+ * figures are hidden, never dashed or invented.
  */
 export function CustomerPanel({
   customer,
@@ -100,40 +99,55 @@ export function CustomerPanel({
         </p>
       )}
 
-      {/* Value at a glance */}
-      <div className='grid grid-cols-3 gap-2 rounded-md border px-2.5 py-2'>
-        <Stat label='Orders' value={total !== undefined ? String(total) : '—'} />
-        <Stat label='Total spent' value={money(customer.totalSpent)} />
-        <Stat label='Avg order' value={money(avg)} />
-      </div>
-      <div className='grid grid-cols-3 gap-2'>
-        <Stat
-          label={`Delivered ${ratio(customer.deliveredOrders, total)}`}
-          value={customer.deliveredOrders !== undefined ? String(customer.deliveredOrders) : '—'}
-        />
-        <Stat
-          label={`Returned ${ratio(customer.returnedOrders, total)}`}
-          value={customer.returnedOrders !== undefined ? String(customer.returnedOrders) : '—'}
-        />
-        <Stat
-          label='Chats'
-          value={customer.totalConversations !== undefined ? String(customer.totalConversations) : '—'}
-        />
-      </div>
+      {/* Value at a glance — absent stats hidden, never '—' */}
+      {(total !== undefined || customer.totalSpent !== undefined || avg !== undefined) && (
+        <div className='grid grid-cols-3 gap-2 rounded-[4px] border px-2.5 py-2'>
+          {total !== undefined && <Stat label='Orders' value={String(total)} />}
+          {customer.totalSpent !== undefined && (
+            <Stat label='Total spent' value={money(customer.totalSpent)} />
+          )}
+          {avg !== undefined && <Stat label='Avg order' value={money(avg)} />}
+        </div>
+      )}
+      {(customer.deliveredOrders !== undefined ||
+        customer.returnedOrders !== undefined ||
+        customer.totalConversations !== undefined) && (
+        <div className='grid grid-cols-3 gap-2'>
+          {customer.deliveredOrders !== undefined && (
+            <Stat
+              label={`Delivered${ratio(customer.deliveredOrders, total)}`}
+              value={String(customer.deliveredOrders)}
+            />
+          )}
+          {customer.returnedOrders !== undefined && (
+            <Stat
+              label={`Returned${ratio(customer.returnedOrders, total)}`}
+              value={String(customer.returnedOrders)}
+            />
+          )}
+          {customer.totalConversations !== undefined && (
+            <Stat label='Chats' value={String(customer.totalConversations)} />
+          )}
+        </div>
+      )}
 
       {/* Delivery + recency */}
       {(customer.address || customer.lastOrderAt || customer.firstSeenAt) && (
-        <div className='flex flex-col gap-1.5 rounded-md border px-2.5 py-2 text-xs'>
+        <div className='flex flex-col gap-1.5 rounded-[4px] border px-2.5 py-2 text-xs'>
           {customer.address && (
             <p className='flex items-start gap-1.5'>
               <MapPin className='mt-0.5 size-3.5 shrink-0 text-muted-foreground' aria-hidden />
               <span className='min-w-0'>{customer.address}</span>
             </p>
           )}
-          <p className='text-muted-foreground'>
-            Last order {shortDate(customer.lastOrderAt)}
-            {customer.firstOrderAt ? ` · First ${shortDate(customer.firstOrderAt)}` : ''}
-          </p>
+          {(customer.lastOrderAt || customer.firstOrderAt) && (
+            <p className='text-muted-foreground'>
+              {customer.lastOrderAt ? `Last order ${shortDate(customer.lastOrderAt)}` : ''}
+              {customer.firstOrderAt
+                ? `${customer.lastOrderAt ? ' · ' : ''}First ${shortDate(customer.firstOrderAt)}`
+                : ''}
+            </p>
+          )}
           {customer.lastSeenAt && (
             <p className='text-muted-foreground'>Last chat {shortDate(customer.lastSeenAt)}</p>
           )}
@@ -141,18 +155,15 @@ export function CustomerPanel({
       )}
 
       {/* Recent orders */}
+      {customer.recentOrders.length > 0 && (
       <div className='min-w-0'>
         <p className='mb-1.5 text-xs font-semibold'>Recent orders</p>
-        {customer.recentOrders.length === 0 ? (
-          <p className='text-xs text-muted-foreground'>
-            No orders on record for this customer.
-          </p>
-        ) : (
+        {(
           <ul className='flex flex-col gap-1'>
             {customer.recentOrders.map((order) => (
               <li
                 key={order.id || order.label}
-                className='flex items-center justify-between gap-2 rounded-md border px-2 py-1.5 text-xs'
+                className='flex items-center justify-between gap-2 rounded-[4px] border px-2 py-1.5 text-xs'
               >
                 <span className='min-w-0'>
                   <span className='block truncate font-medium'>{order.label}</span>
@@ -173,6 +184,7 @@ export function CustomerPanel({
           </ul>
         )}
       </div>
+      )}
 
       {/* The orders route has no search-param filter, so this links to
           the orders list itself rather than a filtered view. */}

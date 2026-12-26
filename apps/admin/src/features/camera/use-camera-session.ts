@@ -220,7 +220,12 @@ export function useCameraSession(options: CameraSessionOptions): CameraSession {
           failed = true
           if (import.meta.env.DEV) console.error('Camera scanner error', err)
           setStatus('error')
-          setError('Camera is currently in use or not responding.')
+          setError(
+            (err as { name?: string })?.name === 'NotAllowedError' ||
+              /permission|notallowed/i.test(String((err as Error)?.message ?? err))
+              ? 'Camera permission denied. Allow camera access, then retry.'
+              : 'Camera is currently in use or not responding.',
+          )
           onErrorRef.current?.(err)
         },
       },

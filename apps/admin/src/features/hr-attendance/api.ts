@@ -76,6 +76,11 @@ export interface DayState {
  * so the UI can hide check-in outright instead of showing a button that 400s.
  */
 export interface MyDayState extends DayState {
+  /** Today's assigned shift, when the API provides it — never guessed. */
+  shiftName?: string | null
+  shiftStart?: string | null
+  shiftEnd?: string | null
+  scheduledMinutes?: number | null
   /** False when system mode or the employee's method blocks app attendance. */
   appAllowed?: boolean
   appMethod?: AttendanceMethod

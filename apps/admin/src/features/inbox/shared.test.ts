@@ -59,6 +59,18 @@ describe('channelIdentityLabel', () => {
     ).toBe('@panjabiclub')
   })
 
+  it('humanises platform-subdomain chips, keeps custom domains', () => {
+    expect(
+      channelIdentityLabel({
+        channel: 'WEBSITE',
+        storeDomain: 'features-test-store.staging.faah.net',
+      }),
+    ).toBe('Features Test Store')
+    expect(
+      channelIdentityLabel({ channel: 'WEBSITE', entityName: 'Panjabi Club', storeDomain: 'x.faah.net' }),
+    ).toBe('Panjabi Club')
+  })
+
   it('falls back to the plain channel label when no identity exists', () => {
     expect(channelIdentityLabel({ channel: 'WEBSITE', storeDomain: '' })).toBe(
       'Website',

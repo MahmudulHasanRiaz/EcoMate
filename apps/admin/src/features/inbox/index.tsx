@@ -19,16 +19,16 @@ import {
 } from '@/components/ui/popover'
 import { SearchableSelect } from '@/components/ui/searchable-select'
 import { useAuthStore } from '@/stores/auth-store'
-import { useEntitlementsStore } from '@/stores/entitlements-store'
 import { cn } from '@/lib/utils'
 import { useAdminLanguage } from '@/lib/language'
 import {
   CHANNEL_LABELS,
   CONVERSATION_STATUSES,
-  INBOX_CHANNELS,
-  INBOX_CHANNEL_FEATURES,
   applyInboxMessage,
   inboxApi,
+  overviewTotal,
+  sortConversations,
+  subscribeInboxConnection,
   subscribeInboxEvents,
   type InboxChannel,
 } from './api'
@@ -47,7 +47,7 @@ import { InboxInstallButton, useInboxPwaManifest } from './install-button'
 import { useInboxSelection } from './use-inbox-selection'
 
 const selectClass =
-  'h-8 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+  'h-8 min-w-0 flex-1 rounded-[4px] border border-input bg-background px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
 
 const QUEUES = [
   { id: 'all', label: 'All' },
@@ -85,13 +85,6 @@ function ConversationList({
   // the same store, so mobile keeps its filter path.
   const channel = useInboxChannelFilter((s) => s.channel)
   const setChannel = useInboxChannelFilter((s) => s.setChannel)
-  const hasFeature = useEntitlementsStore((s) => s.hasFeature)
-  const entitlementsLoaded = useEntitlementsStore((s) => s.loaded)
-  // Per-channel micros: only offer channels included in the plan
-  // (all channels while entitlements are still loading).
-  const filterChannels = INBOX_CHANNELS.filter(
-    (c) => !entitlementsLoaded || hasFeature(INBOX_CHANNEL_FEATURES[c]),
-  )
   // Encoded `entity:<id>` or `connection:<id>`; entity selection also
   // works from All channels and then sets the channel.
   const [account, setAccount] = useState('')
@@ -106,6 +99,7 @@ function ConversationList({
   const [orderState, setOrderState] = useState('')
   const [unreadOnly, setUnreadOnly] = useState(false)
   const [checked, setChecked] = useState<Set<string>>(new Set())
+  const [filtersOpen, setFiltersOpen] = useState(false)
   // Mobile selection mode: no checkbox column until a long-press enters
   // it (desktop keeps the hover checkbox). Clear / bulk-bar close exits.
   const [selectionMode, setSelectionMode] = useState(false)
@@ -256,27 +250,36 @@ function ConversationList({
   const filterKey = JSON.stringify(filters)
   const conversations = useMemo(() => {
     if (orderRef.current.key !== filterKey) {
-      orderRef.current = {
-        key: filterKey,
-        ids: rawConversations.map((c) => c.id),
-      }
-      return rawConversations
+      // Establish the order chronologically (Newest = latest first)
+      // even if the page arrived unsorted; an empty first paint
+      // (query pending) must not freeze an empty order.
+      if (rawConversations.length === 0) return rawConversations
+      const sorted = sortConversations(rawConversations, sort)
+      orderRef.current = { key: filterKey, ids: sorted.map((c) => c.id) }
+      return sorted
     }
     const known = new Set(orderRef.current.ids)
     const fresh = rawConversations.filter((c) => !known.has(c.id))
     if (fresh.length > 0) {
-      orderRef.current.ids = [
-        ...fresh.map((c) => c.id),
-        ...orderRef.current.ids,
-      ]
+      const byIdAll = new Map(rawConversations.map((c) => [c.id, c]))
+      const merged = sortConversations(
+        [...orderRef.current.ids, ...fresh.map((c) => c.id)]
+          .map((id) => byIdAll.get(id))
+          .filter((c): c is NonNullable<typeof c> => !!c),
+        sort,
+      )
+      orderRef.current.ids = merged.map((c) => c.id)
     }
     const byId = new Map(rawConversations.map((c) => [c.id, c]))
     return orderRef.current.ids
       .map((id) => byId.get(id))
       .filter((c): c is NonNullable<typeof c> => !!c)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rawConversations, filterKey])
+  }, [rawConversations, filterKey, sort])
   const total = conversationsQuery.data?.pages[0]?.total
+  const whatsappConnected = (channelsQuery.data ?? []).some(
+    (c) => c.channel === 'WHATSAPP' && c.connected,
+  )
   const staff = staffQuery.data ?? []
   const tags = tagsQuery.data ?? []
 
@@ -423,6 +426,9 @@ function ConversationList({
     return () => window.removeEventListener('keydown', onKey)
   }, [conversations, selectedId, onSelect])
 
+  const [realtimeConnected, setRealtimeConnected] = useState<boolean | null>(null)
+  useEffect(() => subscribeInboxConnection(setRealtimeConnected), [])
+
   const queueCount = (id: string) =>
     overview?.queues?.[id as keyof NonNullable<typeof overview.queues>]
 
@@ -432,7 +438,24 @@ function ConversationList({
         <div className='flex items-center gap-2'>
           <h2 className='text-sm font-semibold'>Conversations</h2>
           {total !== undefined && (
-            <span className='text-[11px] text-muted-foreground tabular-nums'>{total}</span>
+            <span className='text-[11px] text-muted-foreground tabular-nums'>
+              {hasFilters && overviewTotal(overview) !== undefined && overviewTotal(overview) !== total
+                ? `${total} of ${overviewTotal(overview)}`
+                : total}
+            </span>
+          )}
+          {realtimeConnected !== null && (
+            <span
+              className='inline-flex items-center gap-1 text-[10px] font-medium text-muted-foreground'
+              role='status'
+              title={realtimeConnected ? 'Realtime connected — new messages arrive instantly' : 'Realtime disconnected — reconnecting…'}
+            >
+              <span
+                className={cn('size-1.5 rounded-full', realtimeConnected ? 'bg-success' : 'bg-destructive')}
+                aria-hidden
+              />
+              {realtimeConnected ? 'Live' : 'Offline'}
+            </span>
           )}
           <span className='flex-1' />
           <InboxInstallButton />
@@ -460,7 +483,7 @@ function ConversationList({
               )}
             >
               {q.label}
-              {queueCount(q.id) !== undefined && (
+              {queueCount(q.id) !== undefined && queueCount(q.id)! > 0 && (
                 <span className='ml-1 tabular-nums'>{queueCount(q.id)}</span>
               )}
             </button>
@@ -489,14 +512,24 @@ function ConversationList({
             <PopoverContent align='end' className='w-[min(300px,calc(100vw-16px))] p-3'>
               <div className='flex flex-col gap-2'>
                 <p className='text-xs font-semibold'>New WhatsApp conversation</p>
-                <Input value={newPhone} onChange={(e) => setNewPhone(e.target.value)} placeholder='01XXXXXXXXX' aria-label='Phone number' className='h-8 text-sm' />
-                <Input value={newTemplate} onChange={(e) => setNewTemplate(e.target.value)} placeholder='Template name' aria-label='Template name' className='h-8 text-sm' />
-                <Button size='sm' disabled={!newPhone.trim() || startMut.isPending} onClick={() => startMut.mutate()}>Send template</Button>
-                <p className='text-[11px] text-muted-foreground'>First message outside 24h must be an approved template.</p>
+                {!whatsappConnected && !channelsQuery.isPending ? (
+                  <p className='text-[11px] text-muted-foreground' role='status'>
+                    WhatsApp is not connected. Connect it in Channels first.
+                  </p>
+                ) : (
+                  <>
+                    <Input value={newPhone} onChange={(e) => setNewPhone(e.target.value)} placeholder='01XXXXXXXXX' aria-label='Phone number' className='h-8 text-sm' />
+                    <label className='flex flex-col gap-1 text-[11px] font-medium'>
+                      Approved template
+                      <Input value={newTemplate} onChange={(e) => setNewTemplate(e.target.value)} placeholder='Template name' aria-label='Template name' title='First message outside 24h must be an approved template.' className='h-8 text-sm' />
+                    </label>
+                    <Button size='sm' disabled={!newPhone.trim() || !whatsappConnected || startMut.isPending} onClick={() => startMut.mutate()}>Send template</Button>
+                  </>
+                )}
               </div>
             </PopoverContent>
           </Popover>
-          <Popover>
+          <Popover open={filtersOpen} onOpenChange={setFiltersOpen}>
             <PopoverTrigger asChild>
               <Button size='sm' variant='outline' className='relative h-8 shrink-0 px-2 text-xs' aria-label='Filters'>
                 <SlidersHorizontal className='size-3.5' aria-hidden />
@@ -519,26 +552,14 @@ function ConversationList({
                   )}
                 </div>
                 <label className='flex flex-col gap-1 text-[11px] font-medium'>
-                  Channel
-                  <select aria-label='Filter by channel' className={selectClass} value={channel} onChange={(e) => { setChannel(e.target.value as InboxChannel | ''); setAccount('') }}>
-                    <option value=''>All channels</option>
-                    {filterChannels.map((c) => (
-                      <option key={c} value={c}>
-                        {CHANNEL_LABELS[c]}
-                        {overview?.byChannel?.[c] !== undefined ? ` (${overview.byChannel[c]})` : ''}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className='flex flex-col gap-1 text-[11px] font-medium'>
-                  Account / entity
+                  Shop / Page account
                   <SearchableSelect
                     options={accountOptions}
                     value={account}
                     onChange={pickAccount}
-                    placeholder={channel ? 'All accounts in channel' : 'All accounts / entities'}
-                    searchPlaceholder='Search page, account, entity…'
-                    emptyMessage='No connected entity or account'
+                    placeholder={channel ? 'All accounts in channel' : 'All shops / pages'}
+                    searchPlaceholder='Search page, account…'
+                    emptyMessage='No connected shop / page or account'
                     loading={entitiesQuery.isPending || channelsQuery.isPending}
                   />
                 </label>
@@ -628,6 +649,15 @@ function ConversationList({
                   <input type='checkbox' checked={unreadOnly} onChange={(e) => setUnreadOnly(e.target.checked)} />
                   Unread only
                 </label>
+                <div className='flex items-center gap-2 border-t pt-2'>
+                  <Button size='sm' variant='ghost' className='h-7 px-2 text-xs' disabled={filterCount === 0} onClick={clearAll}>
+                    Clear
+                  </Button>
+                  <span className='flex-1' />
+                  <Button size='sm' className='h-7 px-3 text-xs' onClick={() => setFiltersOpen(false)}>
+                    Done
+                  </Button>
+                </div>
               </div>
             </PopoverContent>
           </Popover>
@@ -717,9 +747,6 @@ function ConversationList({
             ) : (
               <>
                 <p className='text-sm font-medium'>No conversations yet</p>
-                <p className='text-sm text-muted-foreground'>
-                  Connect a channel and customer messages will appear here.
-                </p>
                 <Link to='/inbox/channels' className='text-sm font-medium text-primary-ink hover:underline'>
                   Set up channels
                 </Link>
@@ -971,9 +998,6 @@ export function InboxWorkspace() {
                 <MessagesSquare className='size-6 text-muted-foreground' aria-hidden />
                 <p className='text-sm text-muted-foreground'>
                   Select a conversation to read and reply.
-                </p>
-                <p className='text-xs text-muted-foreground'>
-                  Waiting and unassigned queues keep ownership clear.
                 </p>
               </div>
             )}

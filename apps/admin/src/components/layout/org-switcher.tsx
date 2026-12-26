@@ -1,3 +1,5 @@
+import { useEffect, useState } from 'react'
+import { useRouter } from '@tanstack/react-router'
 import { Check, ChevronsUpDown } from 'lucide-react'
 import { toast } from 'sonner'
 import { authClient } from '@/lib/better-auth-client'
@@ -44,6 +46,25 @@ export function orgHostUrl(host: string, slug: string): string | null {
 export function OrgSwitcher() {
   const { data: organizations } = authClient.useListOrganizations()
   const { data: activeOrganization } = authClient.useActiveOrganization()
+  // Controlled: never sticks open over the destination page.
+  const [open, setOpen] = useState(false)
+  // Optional router: this switcher must not crash when rendered outside a
+  // RouterProvider (tests, isolated shells). Close on navigate via the
+  // router event when present, plus popstate/hashchange as the fallback.
+  const router = useRouter({ warn: false }) as
+    | ReturnType<typeof useRouter>
+    | null
+  useEffect(() => {
+    const close = () => setOpen(false)
+    const unsubscribe = router?.subscribe('onBeforeNavigate', close)
+    window.addEventListener('popstate', close)
+    window.addEventListener('hashchange', close)
+    return () => {
+      unsubscribe?.()
+      window.removeEventListener('popstate', close)
+      window.removeEventListener('hashchange', close)
+    }
+  }, [router])
 
   if (!organizations || organizations.length < 2) return null
 
@@ -74,7 +95,7 @@ export function OrgSwitcher() {
   }
 
   return (
-    <DropdownMenu>
+    <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>
         <Button
           variant='outline'
@@ -101,7 +122,7 @@ export function OrgSwitcher() {
           return (
             <DropdownMenuItem
               key={org.id}
-              onClick={() => handleSelect(org.id, org.slug)}
+              onClick={() => { setOpen(false); handleSelect(org.id, org.slug) }}
               className='flex items-center gap-2 rounded-md px-2 py-1.5 text-xs font-medium'
             >
               <span className='grid min-w-0 flex-1 leading-tight'>

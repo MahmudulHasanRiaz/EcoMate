@@ -44,8 +44,16 @@ export function percentDiscountPaisa(subtotalPaisa: number, percent: number): nu
 }
 
 export function formatTaka(paisa: number): string {
-  return fromPaisa(paisa).toLocaleString(undefined, {
+  // -0 paisa (a fully-refunded/zeroed drawer) must read 0.00, never -0.00.
+  const safe = Number.isFinite(paisa) && paisa !== 0 ? paisa : 0;
+  return fromPaisa(safe).toLocaleString(undefined, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
+}
+
+/** Taka amount for display: NaN/-0 collapse to 0 — never "৳-0". */
+export function formatTakaAmount(amount: number): string {
+  const safe = Number.isFinite(amount) && amount !== 0 ? amount : 0;
+  return `৳${safe.toLocaleString('en-BD', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
 }

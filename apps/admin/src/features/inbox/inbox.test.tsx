@@ -413,6 +413,7 @@ describe('InboxWorkspace', () => {
           unreadCount: 0,
           tags: [],
           messages: [{ id: 'm2', body: 'Latest message', kind: 'inbound' }],
+          totalMessages: 2,
           customer: { name: 'Visitor', recentOrders: [] },
         }}
         onBack={() => {}}

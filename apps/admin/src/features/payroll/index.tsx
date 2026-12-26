@@ -15,7 +15,6 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
 import { Input } from '@/components/ui/input'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@/components/ui/table'
 import { DataTablePagination } from '@/components/data-table-pagination'
 import { formatDhakaDate } from '@/lib/dhaka-time'
@@ -23,9 +22,10 @@ import { classifyApiError } from '@/lib/api-error'
 import { payrollApi, type PayslipResponse } from './api'
 import { PayrollSummaryBar } from './components/payroll-summary-bar'
 import { PAYSLIP_STATUS_BADGE } from './components/payslip-status-badge'
-import { PageInfo } from '@/components/page-info'
 import { SearchableSelect } from '@/components/ui/searchable-select'
-import { employeesApi } from '@/features/employees/api'
+import { employeesApi, employeeLabel, isSyntheticEmployee } from '@/features/employees/api'
+import { formatMoney } from '@/lib/format'
+import { Link } from '@tanstack/react-router'
 
 export function Payroll() {
   const queryClient = useQueryClient()
@@ -40,8 +40,10 @@ export function Payroll() {
   const { data: generateEmployees } = useQuery({
     queryKey: ['employees', 'payroll-generate-picker'],
     queryFn: () => employeesApi.listAll(),
-    enabled: generateOpen,
   })
+  const realEmployees = (generateEmployees ?? []).filter(
+    (e) => !isSyntheticEmployee(e),
+  )
   const generateMut = useMutation({
     mutationFn: () => {
       const [year, month] = generatePeriod.split('-').map(Number)
@@ -118,7 +120,7 @@ export function Payroll() {
           </Card>
         ) : (
           <>
-            <PayrollSummaryBar summary={data?.meta?.summary} />
+            <PayrollSummaryBar summary={data?.meta?.summary} employeeCount={generateEmployees ? realEmployees.length : undefined} />
             <Card>
             <CardHeader>
               <div className='flex flex-wrap items-center justify-between gap-4'>
@@ -154,9 +156,15 @@ export function Payroll() {
               {payslips.length === 0 ? (
                 <div className='space-y-3 py-12 text-center text-muted-foreground'>
                   <p>No payslips generated yet</p>
-                  <Button size='sm' onClick={() => setGenerateOpen(true)}>
-                    <Plus className='mr-1 h-4 w-4' /> Generate payslip
-                  </Button>
+                  {generateEmployees && realEmployees.length === 0 ? (
+                    <Button size='sm' asChild>
+                      <Link to='/hr/employees'>Add employee</Link>
+                    </Button>
+                  ) : (
+                    <Button size='sm' onClick={() => setGenerateOpen(true)}>
+                      <Plus className='mr-1 h-4 w-4' /> Generate payslip
+                    </Button>
+                  )}
                 </div>
               ) : (
                 <Table>
@@ -175,14 +183,14 @@ export function Payroll() {
                     {payslips.map(ps => (
                       <TableRow key={ps.id}>
                         <TableCell className='font-medium'>
-  {ps.employee ? `${ps.employee.employeeId} · ${ps.employee.betterAuthUser?.name || '—'}` : '—'}
+  {ps.employee ? employeeLabel(ps.employee.employeeId, ps.employee.betterAuthUser?.name) : '—'}
 </TableCell>
                         <TableCell className='text-sm text-muted-foreground'>
                           {formatDhakaDate(ps.periodStart)} - {formatDhakaDate(ps.periodEnd)}
                         </TableCell>
-                        <TableCell>{Number(ps.totalEarnings).toLocaleString()} ৳</TableCell>
-                        <TableCell className='text-destructive'>{Number(ps.totalDeductions).toLocaleString()} ৳</TableCell>
-                        <TableCell className='font-semibold'>{Number(ps.netPay).toLocaleString()} ৳</TableCell>
+                        <TableCell className='tabular-nums'>{formatMoney(Number(ps.totalEarnings))}</TableCell>
+                        <TableCell className={`tabular-nums ${Number(ps.totalDeductions) > 0 ? 'text-destructive' : 'text-muted-foreground'}`}>{formatMoney(Number(ps.totalDeductions))}</TableCell>
+                        <TableCell className='font-semibold tabular-nums'>{formatMoney(Number(ps.netPay))}</TableCell>
                         <TableCell>
                           {(() => {
                             // Same labelled badge the detail views use — the
@@ -228,17 +236,10 @@ export function Payroll() {
             <div className='space-y-1.5'>
               <Label>Employee *</Label>
               <SearchableSelect
-                options={(generateEmployees ?? [])
-                  .filter(
-                    (e) =>
-                      !/shadow|synthetic|synth/i.test(
-                        `${e.employeeId} ${e.betterAuthUser?.name ?? ''}`,
-                      ),
-                  )
-                  .map((e) => ({
-                    id: e.id,
-                    label: `${e.employeeId} · ${e.betterAuthUser?.name ?? ''}`,
-                  }))}
+                options={realEmployees.map((e) => ({
+                  id: e.id,
+                  label: employeeLabel(e.employeeId, e.betterAuthUser?.name),
+                }))}
                 value={generateEmployeeId || undefined}
                 onChange={setGenerateEmployeeId}
                 placeholder='Select employee'

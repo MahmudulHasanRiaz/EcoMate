@@ -84,7 +84,7 @@ function MediaUnavailable({ kind, blocked }: { kind: string; blocked: boolean })
             ? 'sticker'
             : 'photo'
   return (
-    <span className='mb-1 block rounded-md bg-muted px-2 py-1.5 text-xs text-muted-foreground'>
+    <span className='mb-1 block rounded-[4px] bg-muted px-2 py-1.5 text-xs text-muted-foreground'>
       {blocked ? `This ${label} was removed by the store.` : `This ${label} is no longer available.`}
     </span>
   )
@@ -243,7 +243,7 @@ function AttachmentView({ message }: { message: InboxMessage }) {
   // like every other admin media surface (mediaUrl).
   const src = attachment.url ? mediaUrl(attachment.url) : ''
   const cardClass =
-    'flex max-w-64 items-center gap-2 rounded-md bg-background/70 px-2 py-1.5 text-xs text-foreground'
+    'flex max-w-64 items-center gap-2 rounded-[4px] bg-background/70 px-2 py-1.5 text-xs text-foreground'
   let content: ReactNode = null
   if (kind === 'location') {
     const hasCoords = attachment.latitude != null && attachment.longitude != null
@@ -338,7 +338,7 @@ function AttachmentView({ message }: { message: InboxMessage }) {
     )
   } else if (kind === 'video') {
     content = (
-      <video src={src} controls preload='metadata' className='max-h-56 max-w-full rounded-md' onError={() => setFailed(true)}>
+      <video src={src} controls preload='metadata' className='max-h-56 max-w-full rounded-[4px]' onError={() => setFailed(true)}>
         Your browser cannot play this video.
       </video>
     )
@@ -497,7 +497,7 @@ function CollectChip({
   }
 
   return (
-    <span className='my-1 block rounded-md border border-border bg-background px-2 py-1.5 text-xs text-foreground shadow-sm select-text [-webkit-touch-callout:default]'>
+    <span className='my-1 block rounded-[4px] border border-border bg-background px-2 py-1.5 text-xs text-foreground shadow-sm select-text [-webkit-touch-callout:default]'>
       <span className='block font-medium'>{item.suggestion}</span>
       <span className='mt-1 flex items-center gap-1'>
         <Input
@@ -697,7 +697,7 @@ export function CatalogCard({
   const price = selected?.price ?? item.price
   return (
     <span
-      className='flex w-56 shrink-0 flex-col overflow-hidden rounded-md border bg-background text-foreground'
+      className='flex w-56 shrink-0 flex-col overflow-hidden rounded-[4px] border bg-background text-foreground'
       onClick={(e) => e.stopPropagation()}
     >
       {item.imageUrl ? (
@@ -713,7 +713,7 @@ export function CatalogCard({
         {variants.length > 1 && (
           <select
             aria-label={`Variant for ${item.name}`}
-            className='h-7 w-full rounded-md border border-input bg-background px-1.5 text-xs outline-none'
+            className='h-7 w-full rounded-[4px] border border-input bg-background px-1.5 text-xs outline-none'
             value={variantId ?? ''}
             onChange={(e) => setVariantId(e.target.value || null)}
           >
@@ -726,7 +726,7 @@ export function CatalogCard({
         )}
         {onOrder && !ordered ? (
           <span className='flex items-center gap-1.5'>
-            <span className='flex items-center rounded-md border'>
+            <span className='flex items-center rounded-[4px] border'>
               <button
                 type='button'
                 aria-label='Decrease quantity'
@@ -888,7 +888,7 @@ export function MessageBody({
         </span>
       )}
       {message.catalogOrder && (
-        <span className='block rounded-md bg-success/15 px-2 py-1 text-xs font-medium'>
+        <span className='block rounded-[4px] bg-success/15 px-2 py-1 text-xs font-medium'>
           Order {message.catalogOrder.displayId ?? ''} placed ·{' '}
           {money(message.catalogOrder.total)}
         </span>

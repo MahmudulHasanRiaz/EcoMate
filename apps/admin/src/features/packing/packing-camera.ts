@@ -1,4 +1,4 @@
-export type PackingTab = 'scan' | 'packed' | 'held'
+export type PackingTab = 'scan' | 'packed' | 'held' | 'queue'
 
 /**
  * Is the packing camera session supposed to be live?
@@ -19,5 +19,9 @@ export function packingCameraActive(opts: {
   scannerActive: boolean
   cameraId: string
 }): boolean {
-  return opts.activeTab === 'scan' && opts.scannerActive && !!opts.cameraId
+  // No cameraId gate: when permission is not yet granted getCameras()
+  // rejects and no device id exists — gating on it made "Start Camera"
+  // a dead button. The session falls back to facingMode:'environment',
+  // which is what actually triggers the permission prompt.
+  return opts.activeTab === 'scan' && opts.scannerActive
 }

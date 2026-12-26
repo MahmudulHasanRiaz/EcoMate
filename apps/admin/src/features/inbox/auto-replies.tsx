@@ -33,7 +33,7 @@ const EMPTY_DRAFT: Draft = {
 }
 
 const selectClass =
-  'h-8 min-w-0 rounded-md border border-input bg-background px-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+  'h-8 min-w-0 rounded-[4px] border border-input bg-background px-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
 
 function AutoRepliesBody() {
   const queryClient = useQueryClient()
@@ -120,10 +120,7 @@ function AutoRepliesBody() {
   return (
     <div className='min-h-0 flex-1 overflow-y-auto'>
       <div className='mb-3 flex flex-wrap items-center gap-2'>
-        <p className='min-w-0 flex-1 text-sm text-muted-foreground'>
-          Only rules you create and turn on here reply automatically.
-          Nothing is sent on your behalf without a rule you configured.
-        </p>
+        <span className='min-w-0 flex-1' />
         {!draft && (
           <Button size='sm' className='h-8' onClick={() => setDraft(EMPTY_DRAFT)}>
             <Plus className='size-3.5' aria-hidden />
@@ -134,7 +131,7 @@ function AutoRepliesBody() {
 
       {draft && (
         <form
-          className='mb-3 flex flex-col gap-2 rounded-md border bg-card p-3'
+          className='mb-3 flex flex-col gap-2 rounded-[4px] border bg-card p-3'
           onSubmit={(e) => {
             e.preventDefault()
             if (draft.name.trim() && draft.body.trim()) {
@@ -227,7 +224,7 @@ function AutoRepliesBody() {
       )}
 
       {query.data.length === 0 && !draft ? (
-        <div className='flex flex-col items-center gap-2 rounded-md border border-dashed p-6 text-center'>
+        <div className='flex flex-col items-center gap-2 rounded-[4px] border border-dashed p-6 text-center'>
           <Zap className='size-6 text-muted-foreground' aria-hidden />
           <p className='text-sm font-medium'>No auto-reply rules</p>
           <p className='text-sm text-muted-foreground'>
@@ -239,7 +236,7 @@ function AutoRepliesBody() {
           {query.data.map((rule) => (
             <li
               key={rule.id}
-              className='flex items-start gap-2 rounded-md border bg-card p-3'
+              className='flex items-start gap-2 rounded-[4px] border bg-card p-3'
             >
               <div className='min-w-0 flex-1'>
                 <p className='truncate text-sm font-medium'>

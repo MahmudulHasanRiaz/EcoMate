@@ -96,7 +96,7 @@ export function SessionSelectPage({ onSelected }: Props) {
 
         <div className="max-h-[50vh] space-y-3.5 overflow-y-auto pr-1">
           {loadError ? (
-            <div className="glass-dark rounded-2xl p-10 text-center border border-slate-800" role="alert">
+            <div className="glass-dark rounded-md p-10 text-center border border-slate-800" role="alert">
               <Building2 size={40} className="mx-auto mb-3.5 text-rose-400" />
               <p className="text-sm text-slate-300 max-w-xs mx-auto">
                 Could not load showrooms. Check the connection and try again.
@@ -110,31 +110,35 @@ export function SessionSelectPage({ onSelected }: Props) {
               </button>
             </div>
           ) : filteredShowrooms.length === 0 ? (
-            <div className="glass-dark rounded-2xl p-10 text-center border border-slate-800">
+            <div className="glass-dark rounded-md p-10 text-center border border-slate-800">
               <Building2 size={40} className="mx-auto mb-3.5 text-slate-600" />
-              <h3 className="text-base font-semibold text-slate-300">No Showrooms Found</h3>
-              <p className="mt-1 text-sm text-slate-500 max-w-xs mx-auto">
-                Create a warehouse with type "showroom" and activate it in the admin panel first.
-              </p>
+              <h3 className="text-base font-semibold text-slate-300">
+                {searchQuery ? 'No showroom matches your search' : 'No showroom yet'}
+              </h3>
+              {!searchQuery && (
+                <p className="mt-1 text-sm text-slate-500 max-w-xs mx-auto">
+                  <span title="Add a showroom in Sales Channels → Point of Sale" aria-label="Add a showroom in Sales Channels, Point of Sale">ⓘ</span>
+                </p>
+              )}
             </div>
           ) : (
             filteredShowrooms.map((s) => (
               <button
                 key={s.id}
                 onClick={() => selectShowroom(s)}
-                className="glass-dark group flex w-full items-center justify-between rounded-2xl p-5 text-left transition hover:border-emerald-500/40 hover:bg-slate-900/40 active:scale-[0.99] cursor-pointer"
+                className="glass-dark group flex w-full items-center justify-between rounded-md p-5 text-left transition hover:border-emerald-500/40 hover:bg-slate-900/40 active:scale-[0.99] cursor-pointer"
               >
                 <div className="flex items-start gap-4">
                   <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-emerald-500/10 text-emerald-400 group-hover:bg-emerald-500/20 group-hover:text-emerald-300 transition">
                     <Building2 size={22} />
                   </div>
                   <div>
-                    <h3 className="text-base font-bold text-slate-100 group-hover:text-emerald-400 transition">{s.name}</h3>
+                    <h3 className="text-base font-bold text-slate-100 group-hover:text-emerald-400 transition" data-no-translate>{s.name}</h3>
                     <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-400">
                       {s.address && (
                         <span className="flex items-center gap-1">
                           <MapPin size={12} className="text-slate-500" />
-                          <span>{s.address}</span>
+                          <span data-no-translate>{s.address}</span>
                         </span>
                       )}
                       {s.phone && (

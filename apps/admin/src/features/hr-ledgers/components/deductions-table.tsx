@@ -3,7 +3,7 @@ import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { RotateCcw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@/components/ui/table'
 import { formatDhakaDate } from '@/lib/dhaka-time'
 import { useDeductionsQuery, useApproveDeductionMutation } from '../hooks'
@@ -51,7 +51,6 @@ export function DeductionsTable({ employeeId, page: initialPage }: { employeeId:
         <div className='flex flex-wrap items-center justify-between gap-2'>
           <div>
             <CardTitle>Deductions</CardTitle>
-            <CardDescription>Fines and other deductions from salary.</CardDescription>
           </div>
           <DeductionDialog employeeId={employeeId} />
         </div>

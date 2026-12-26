@@ -13,6 +13,7 @@ import {
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { createPortal } from 'react-dom'
 import { useAuthStore } from '@/stores/auth-store'
+import { useAdminLanguage } from '@/lib/language'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { cn } from '@/lib/utils'
@@ -58,6 +59,21 @@ const STATE_LABEL: Record<DayStateValue, string> = {
   working: 'Working',
   on_break: 'On Break',
   checked_out: 'Checked Out',
+}
+
+const STATE_LABEL_BN: Record<DayStateValue, string> = {
+  none: 'চেক ইন হয়নি',
+  before_work: 'চেক ইন হয়নি',
+  working: 'কাজ চলছে',
+  on_break: 'বিরতিতে আছেন',
+  checked_out: 'চেক আউট হয়েছে',
+}
+
+const ACTION_LABEL_BN: Record<MyAttendanceAction, string> = {
+  checkIn: 'চেক ইন',
+  breakStart: 'বিরতি শুরু',
+  breakEnd: 'বিরতি শেষ',
+  checkOut: 'চেক আউট',
 }
 
 /**
@@ -134,6 +150,8 @@ function ClockBody() {
   const today = useMyAttendanceTodayQuery(isEmployee)
   const mutate = useMyAttendanceActionMutation()
   const { now, label: clock } = useDhakaClock()
+  const bn = useAdminLanguage().language === 'bn'
+  const stateLabel = (s: DayStateValue) => (bn ? STATE_LABEL_BN[s] : STATE_LABEL[s])
 
   const day: MyDayState | undefined = today.data
   // Never index the label/tone maps with an unrecognised state string: a
@@ -152,11 +170,11 @@ function ClockBody() {
 
   const actions = actionsFor(state)
   const busy = mutate.isPending
-  const shiftMinutes = 480 // 8 hours standard full-time shift
+  const shiftMinutes = day?.scheduledMinutes ?? null
   // Elapsed from the clock-in timestamp, ticking with `now` — server
   // totals alone showed 4h 9m for a 1:40 PM start at 23:50.
   const { workedMinutes, breakMinutes } = liveDayMinutes(day, now)
-  const progressPct = Math.min(100, Math.round((workedMinutes / shiftMinutes) * 100))
+  const progressPct = shiftMinutes ? Math.min(100, Math.round((workedMinutes / shiftMinutes) * 100)) : 0
 
   return (
     <Popover>
@@ -179,7 +197,7 @@ function ClockBody() {
 
           <span
             className={cn(
-              'inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-semibold border transition-colors shadow-2xs',
+              'inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold border transition-colors shadow-2xs',
               STATE_TONE[state]
             )}
           >
@@ -196,7 +214,7 @@ function ClockBody() {
             ) : (
               <span className={cn('size-1.5 rounded-full', STATE_DOT[state])} />
             )}
-            {STATE_LABEL[state]}
+            {stateLabel(state)}
           </span>
         </button>
       </PopoverTrigger>
@@ -206,63 +224,25 @@ function ClockBody() {
         sideOffset={6}
         className='w-80 sm:w-[360px] p-0 overflow-hidden rounded-[6px] border border-border/80 shadow-2xl backdrop-blur-xl bg-popover/95'
       >
-        {/* Dynamic State Header */}
-        <div
-          className={cn(
-            'px-4 pt-4 pb-3.5 border-b transition-colors',
-            state === 'working'
-              ? 'bg-gradient-to-br from-emerald-500/15 via-emerald-500/5 to-transparent border-emerald-500/20'
-              : state === 'on_break'
-              ? 'bg-gradient-to-br from-amber-500/15 via-amber-500/5 to-transparent border-amber-500/20'
-              : state === 'checked_out'
-              ? 'bg-gradient-to-br from-sky-500/15 via-sky-500/5 to-transparent border-sky-500/20'
-              : 'bg-gradient-to-br from-primary/10 via-muted/30 to-transparent border-border/60'
+        {/* One state line only: the chip already carries state + time,
+            the metrics grid below carries worked/break. */}
+        <div className='border-b border-border/60 px-4 pb-3 pt-4'>
+          <p className='flex flex-wrap items-center gap-x-2 gap-y-1 text-sm font-semibold text-foreground'>
+            <span className={cn('size-2 shrink-0 rounded-full', STATE_DOT[state])} aria-hidden />
+            {stateLabel(state)}
+            {day?.checkInAt && state !== 'checked_out' && (
+              <span className='text-xs font-normal tabular-nums text-muted-foreground'>
+                {bn ? 'শুরু' : 'since'} {formatTime(day.checkInAt)}
+              </span>
+            )}
+          </p>
+          {(day?.shiftName || day?.shiftStart) && (
+            <p className='mt-1 text-xs tabular-nums text-muted-foreground'>
+              {[day.shiftName, day.shiftStart && day.shiftEnd ? `${formatTime(day.shiftStart)} – ${formatTime(day.shiftEnd)}` : null]
+                .filter(Boolean)
+                .join(' · ')}
+            </p>
           )}
-        >
-          <div className='flex items-center justify-between gap-2 mb-2'>
-            <span
-              className={cn(
-                'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border shadow-2xs',
-                STATE_TONE[state]
-              )}
-            >
-              {state === 'working' ? (
-                <span className='relative flex size-2 items-center justify-center'>
-                  <span className='absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75' />
-                  <span className='relative inline-flex size-1.5 rounded-full bg-emerald-500' />
-                </span>
-              ) : state === 'on_break' ? (
-                <span className='relative flex size-2 items-center justify-center'>
-                  <span className='absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-400 opacity-75' />
-                  <span className='relative inline-flex size-1.5 rounded-full bg-amber-500' />
-                </span>
-              ) : (
-                <span className={cn('size-1.5 rounded-full', STATE_DOT[state])} />
-              )}
-              {STATE_LABEL[state]}
-            </span>
-
-            <div className='flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-background/80 border border-border/60 text-[11px] font-medium tabular-nums text-foreground/80 shadow-2xs'>
-              <Clock className='size-3 text-muted-foreground' />
-              <span>{clock}</span>
-              <span className='text-[10px] text-muted-foreground font-mono'>BST</span>
-            </div>
-          </div>
-
-          <div>
-            <p className='text-sm font-semibold text-foreground flex items-center gap-1.5'>
-              {state === 'checked_out' ? 'Checked Out' : STATE_LABEL[state]}
-              {day?.checkInAt && state !== 'checked_out' && (
-                <span className='font-normal text-muted-foreground text-xs'>
-                  since {formatTime(day.checkInAt)}
-                </span>
-              )}
-            </p>
-            <p className='mt-0.5 text-xs text-muted-foreground'>
-              Worked {formatDuration(workedMinutes)} · Break{' '}
-              {formatDuration(breakMinutes)}
-            </p>
-          </div>
         </div>
 
         {/* Popover Body */}
@@ -275,7 +255,7 @@ function ClockBody() {
               </div>
               <div className='min-w-0'>
                 <span className='text-[10px] font-medium uppercase tracking-wider text-muted-foreground block'>
-                  Worked
+                  {bn ? 'কাজ' : 'Worked'}
                 </span>
                 <p className='text-sm font-bold tabular-nums text-foreground truncate'>
                   {formatDuration(workedMinutes)}
@@ -289,7 +269,7 @@ function ClockBody() {
               </div>
               <div className='min-w-0'>
                 <span className='text-[10px] font-medium uppercase tracking-wider text-muted-foreground block'>
-                  Break
+                  {bn ? 'বিরতি' : 'Break'}
                 </span>
                 <p className='text-sm font-bold tabular-nums text-foreground truncate'>
                   {formatDuration(breakMinutes)}
@@ -299,12 +279,12 @@ function ClockBody() {
           </div>
 
           {/* Shift Progress Bar */}
-          {state !== 'none' && state !== 'before_work' && (
+          {shiftMinutes != null && state !== 'none' && state !== 'before_work' && (
             <div className='space-y-1.5 pt-0.5'>
               <div className='flex items-center justify-between text-[11px] text-muted-foreground'>
                 <span className='flex items-center gap-1 font-medium'>
                   <Sparkles className='size-3 text-amber-500' />
-                  Shift Progress (8h)
+                  {bn ? 'শিফট' : 'Shift'} ({formatDuration(shiftMinutes)})
                 </span>
                 <span className='font-semibold tabular-nums text-foreground'>
                   {progressPct}%
@@ -315,8 +295,8 @@ function ClockBody() {
                   className={cn(
                     'h-full rounded-full transition-all duration-500',
                     state === 'working' || state === 'checked_out'
-                      ? 'bg-gradient-to-r from-emerald-500 to-teal-400'
-                      : 'bg-gradient-to-r from-amber-500 to-amber-400'
+                      ? 'bg-emerald-500'
+                      : 'bg-amber-500'
                   )}
                   style={{ width: `${progressPct}%` }}
                 />
@@ -358,7 +338,7 @@ function ClockBody() {
                     ) : (
                       <Icon className='h-4 w-4 mr-1.5' />
                     )}
-                    {label}
+                    {bn ? ACTION_LABEL_BN[action] : label}
                   </Button>
                 )
               })}
@@ -366,7 +346,7 @@ function ClockBody() {
           ) : (
             <div className='rounded-[4px] border border-border/60 bg-muted/30 p-3 text-xs text-muted-foreground flex items-center gap-2.5'>
               <CheckCircle2 className='size-4 text-emerald-600 dark:text-emerald-400 shrink-0' />
-              <span>Your attendance for today is complete.</span>
+              <span>{bn ? 'আজকের উপস্থিতি সম্পূর্ণ।' : 'Your attendance for today is complete.'}</span>
             </div>
           )}
 
@@ -380,7 +360,7 @@ function ClockBody() {
               to='/op/my-profile'
               className='inline-flex items-center gap-1 font-medium text-primary hover:underline hover:text-primary/80 transition-colors'
             >
-              <span>My Attendance & Leaves</span>
+              <span>{bn ? 'আমার উপস্থিতি ও ছুটি' : 'My Attendance & Leaves'}</span>
               <ArrowUpRight className='size-3' />
             </Link>
           </div>

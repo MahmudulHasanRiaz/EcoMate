@@ -66,13 +66,33 @@ export interface DispatchFacets {
   courier: Record<string, number>
 }
 
+/**
+ * Rust list contract: `{ data, meta: { total, page, perPage }, facets }`
+ * and the query field is `per_page`. Reading a top-level `total` (absent)
+ * made pagination render "Page 1 of 0" with rows on screen, and sending
+ * `perPage` was silently ignored (server default 20 vs UI 10).
+ */
+export function normalizeDispatchList(raw: any): { data: DispatchResponse[]; total: number; facets?: DispatchFacets } {
+  const data = Array.isArray(raw?.data) ? raw.data : []
+  const total = typeof raw?.total === 'number' ? raw.total
+    : typeof raw?.meta?.total === 'number' ? raw.meta.total : data.length
+  return { data, total, facets: raw?.facets }
+}
+export function normalizeDispatchMetrics(raw: any): DispatchMetricsResponse {
+  return {
+    total: typeof raw?.total === 'number' ? raw.total : 0,
+    byCourier: Array.isArray(raw?.byCourier) ? raw.byCourier : [],
+    byStatus: Array.isArray(raw?.byStatus) ? raw.byStatus : [],
+  }
+}
+
 export const dispatchApi = {
-  list: (params?: any) =>
-    apiClient.get<{
-      data: DispatchResponse[]
-      total: number
-      facets?: DispatchFacets
-    }>('/dispatch', { params }),
+  list: (params?: any) => {
+    const { perPage, ...rest } = params ?? {}
+    return apiClient
+      .get('/dispatch', { params: { ...rest, ...(perPage ? { per_page: perPage } : {}) } })
+      .then((r) => ({ ...r, data: normalizeDispatchList(r.data) }))
+  },
   get: (id: string) => apiClient.get<DispatchResponse>(`/dispatch/${id}`),
   create: (data: any) => apiClient.post<DispatchResponse>('/dispatch', data),
   updateStatus: (id: string, status: string) =>
@@ -97,5 +117,5 @@ export const dispatchApi = {
   // Filter-aware overview: pass the same params as the list so the figures
   // describe the filtered set, not the global totals.
   getMetrics: (params?: any) =>
-    apiClient.get<DispatchMetricsResponse>('/dispatch/metrics', { params }),
+    apiClient.get('/dispatch/metrics', { params }).then((r) => ({ ...r, data: normalizeDispatchMetrics(r.data) })),
 }

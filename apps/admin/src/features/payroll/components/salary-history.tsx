@@ -4,7 +4,6 @@ import { Button } from '@/components/ui/button'
 import {
   Card,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
@@ -43,9 +42,6 @@ export function SalaryHistoryCard({
       <CardHeader>
         <div>
           <CardTitle>Salary History</CardTitle>
-          <CardDescription>
-            Effective-dated salary windows for this employee.
-          </CardDescription>
         </div>
       </CardHeader>
       <CardContent className='space-y-4'>

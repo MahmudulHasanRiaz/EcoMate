@@ -21,7 +21,6 @@ import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@
 import { useDepartmentsQuery } from '@/features/departments/hooks'
 import { useDesignationsQuery } from '@/features/designations/hooks'
 import { EditEmployeeDialog } from './components/edit-employee-dialog'
-import { PageInfo } from '@/components/page-info'
 import { formatMoney } from '@/lib/format'
 
 const STATUS_BADGE: Record<EmployeeStatus, string> = {
@@ -305,12 +304,15 @@ export function Employees() {
                           >
                             <Eye className='h-3.5 w-3.5' />
                           </Button>
-                          <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => openEdit(employee)}>
+                          <Button variant='ghost' size='icon' className='h-7 w-7' aria-label='Edit employee' title='Edit' onClick={() => openEdit(employee)}>
                             <Pencil className='h-3.5 w-3.5' />
                           </Button>
-                          <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => setDeleteTarget(employee)}>
-                            <Trash2 className='h-3.5 w-3.5 text-destructive' />
-                          </Button>
+                          {/* The owner can never be deleted — no icon. */}
+                          {employee.betterAuthUser?.role !== 'superadmin' && (
+                            <Button variant='ghost' size='icon' className='h-7 w-7' aria-label='Delete employee' title='Delete' onClick={() => setDeleteTarget(employee)}>
+                              <Trash2 className='h-3.5 w-3.5 text-destructive' />
+                            </Button>
+                          )}
                         </div>
                       </TableCell>
                     </TableRow>

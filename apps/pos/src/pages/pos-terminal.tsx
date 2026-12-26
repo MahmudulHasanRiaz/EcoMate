@@ -13,6 +13,7 @@ import { BrandMark } from '../components/brand-mark'
 import { toast } from 'sonner'
 import { LogOut, ShoppingCart, User, Wifi, Menu, X, BarChart3, ChevronRight, Store, PieChart } from 'lucide-react'
 import { productImageUrl, variantImageUrl, resolveImageUrl } from '../lib/media'
+import { normaliseProductsPage, cashierDisplayName, classifyLoadError } from '../lib/pos-contract'
 
 interface Props { onCloseSession: () => void }
 
@@ -31,7 +32,8 @@ export function PosTerminalPage({ onCloseSession }: Props) {
   const [selectedProduct, setSelectedProduct] = useState<any | null>(null)
   const [variantModalOpen, setVariantModalOpen] = useState(false)
   
-  const { showroomName, showroomId, cashierName } = useSessionStore()
+  const { showroomName, showroomId, cashierName, identityName } = useSessionStore()
+  const cashierLabel = cashierDisplayName(cashierName, identityName)
   const { items } = useCartStore()
   const [brandFavicon, setBrandFavicon] = useState<string | undefined>(undefined)
   // Real connectivity (was a hardcoded "Online" pill): stock validation,
@@ -63,6 +65,18 @@ export function PosTerminalPage({ onCloseSession }: Props) {
     return () => { alive = false }
   }, [])
 
+  // Escape closes the topmost drawer/popover.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      if (isProfileOpen) setIsProfileOpen(false)
+      else if (isCartOpen) setIsCartOpen(false)
+      else if (isSidebarOpen) setIsSidebarOpen(false)
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [isProfileOpen, isCartOpen, isSidebarOpen])
+
   // Close profile popover on outside click
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -83,7 +97,7 @@ export function PosTerminalPage({ onCloseSession }: Props) {
     try {
       // Query POS products with the query string as a barcode/SKU parameter
       const res = await getPosProducts({ barcode: query })
-      const products = res.data?.data || []
+      const products = normaliseProductsPage(res.data).products
       
       if (products.length > 0) {
         const product = products[0]
@@ -162,7 +176,14 @@ export function PosTerminalPage({ onCloseSession }: Props) {
         toast.error(`No product found for Barcode/SKU: ${query}`)
       }
     } catch (err) {
-      toast.error('Search barcode lookup failed')
+      const kind = classifyLoadError(err, navigator.onLine)
+      toast.error(
+        kind === 'offline'
+          ? 'You are offline — barcode lookup unavailable'
+          : kind === 'permission'
+            ? 'This account does not have permission to load POS products'
+            : 'Barcode lookup failed — server error, retry',
+      )
     }
   }
 
@@ -243,7 +264,7 @@ export function PosTerminalPage({ onCloseSession }: Props) {
               <div className="flex h-6 w-6 items-center justify-center rounded-lg bg-emerald-500 text-white font-black text-[11px] shadow-sm">
                 <User size={12} />
               </div>
-              <span className="hidden text-xs font-bold lg:block max-w-[80px] truncate">{cashierName || 'Cashier'}</span>
+              <span className="hidden text-xs font-bold lg:block max-w-[80px] truncate">{cashierLabel}</span>
             </button>
 
             {/* Popover Dropdown */}
@@ -256,10 +277,10 @@ export function PosTerminalPage({ onCloseSession }: Props) {
                       <User size={14} />
                     </div>
                     <div className="min-w-0">
-                      <p className="text-sm font-bold text-slate-900 truncate">{cashierName || 'Cashier'}</p>
+                      <p className="text-sm font-bold text-slate-900 truncate">{cashierLabel}</p>
                       <div className="flex items-center gap-1 mt-0.5">
                         <Store size={10} className="text-slate-400 shrink-0" />
-                        <p className="text-[11px] text-slate-500 truncate">{showroomName}</p>
+                        <p className="text-[11px] text-slate-500 truncate" data-no-translate>{showroomName}</p>
                       </div>
                     </div>
                   </div>

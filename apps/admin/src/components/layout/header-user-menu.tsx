@@ -221,11 +221,12 @@ export function HeaderUserMenu({
                   <span className="rounded bg-muted px-1.5 py-0.5 capitalize">
                     {subtitle}
                   </span>
-                  {employee?.employeeId && (
-                    <span className="rounded bg-muted px-1.5 py-0.5 font-mono">
-                      {employee.employeeId}
-                    </span>
-                  )}
+                  {employee?.employeeId &&
+                    !/shadow|synthetic|synth/i.test(employee.employeeId) && (
+                      <span className="rounded bg-muted px-1.5 py-0.5 font-mono">
+                        {employee.employeeId}
+                      </span>
+                    )}
                 </span>
               </div>
             </div>

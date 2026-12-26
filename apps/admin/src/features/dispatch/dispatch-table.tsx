@@ -454,7 +454,7 @@ export function DispatchTable({
     value: c.value,
   }))
 
-  const pageCount = Math.ceil(total / pagination.pageSize)
+  const pageCount = Math.max(1, Math.ceil(total / pagination.pageSize)) // empty = Page 1 of 1, never 1 of 0
 
   const table = useTable({
     features: adminTableFeatures,

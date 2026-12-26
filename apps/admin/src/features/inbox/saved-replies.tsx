@@ -97,9 +97,7 @@ function SavedRepliesBody() {
   return (
     <div className='min-h-0 flex-1 overflow-y-auto'>
       <div className='mb-3 flex flex-wrap items-center gap-2'>
-        <p className='min-w-0 flex-1 text-sm text-muted-foreground'>
-          Reusable answers your team can insert while replying.
-        </p>
+        <span className='min-w-0 flex-1' />
         {query.data.length > 0 && (
           <Input
             value={search}
@@ -119,7 +117,7 @@ function SavedRepliesBody() {
 
       {draft && (
         <form
-          className='mb-3 flex flex-col gap-2 rounded-md border bg-card p-3'
+          className='mb-3 flex flex-col gap-2 rounded-[4px] border bg-card p-3'
           onSubmit={(e) => {
             e.preventDefault()
             if (draft.title.trim() && draft.body.trim()) {
@@ -182,7 +180,7 @@ function SavedRepliesBody() {
       )}
 
       {query.data.length === 0 && !draft ? (
-        <div className='flex flex-col items-center gap-2 rounded-md border border-dashed p-6 text-center'>
+        <div className='flex flex-col items-center gap-2 rounded-[4px] border border-dashed p-6 text-center'>
           <Bookmark className='size-6 text-muted-foreground' aria-hidden />
           <p className='text-sm font-medium'>No saved replies yet</p>
           <p className='text-sm text-muted-foreground'>
@@ -190,7 +188,7 @@ function SavedRepliesBody() {
           </p>
         </div>
       ) : visibleReplies.length === 0 ? (
-        <p className='rounded-md border border-dashed p-6 text-center text-sm text-muted-foreground'>
+        <p className='rounded-[4px] border border-dashed p-6 text-center text-sm text-muted-foreground'>
           No saved reply matches that search.
         </p>
       ) : (
@@ -198,7 +196,7 @@ function SavedRepliesBody() {
           {visibleReplies.map((reply) => (
             <li
               key={reply.id}
-              className='flex items-start gap-2 rounded-md border bg-card p-3'
+              className='flex items-start gap-2 rounded-[4px] border bg-card p-3'
             >
               <div className='min-w-0 flex-1'>
                 <p className='truncate text-sm font-medium'>

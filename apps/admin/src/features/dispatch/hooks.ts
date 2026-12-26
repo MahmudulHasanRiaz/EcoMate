@@ -5,6 +5,11 @@ import { dispatchApi } from './api'
 import { SAFETY_POLL_MS } from '@/lib/use-tenant-realtime'
 import type { DispatchSyncSummary } from './api'
 import { formatCourierDispatchToast } from './courier-errors'
+import { classifyApiError, humanServerMessage } from '@/lib/api-error'
+
+/** Human single-line error: server copy only when it reads human, else classified. Raw endpoints/status dumps never toast. */
+export const dispatchErrorMessage = (e: any, fallback: string) =>
+  humanServerMessage(e?.response?.data?.message) ?? (e?.response?.status >= 500 || !e?.response ? classifyApiError(e).message : fallback)
 
 export function useDispatchList(params?: any) {
   return useQuery({
@@ -37,7 +42,7 @@ export function useDispatchMutations() {
         const d = e?.response?.data
         toast.error(
           formatCourierDispatchToast({
-            message: d?.message || 'Failed to create dispatch',
+            message: dispatchErrorMessage(e, 'Failed to create dispatch'),
             errors: d?.errors,
           }),
           { duration: 8000 },
@@ -52,7 +57,7 @@ export function useDispatchMutations() {
         qc.invalidateQueries({ queryKey: ['dispatches'] })
       },
       onError: (e: any) =>
-        toast.error(e?.response?.data?.message || 'Failed to update dispatch status'),
+        toast.error(dispatchErrorMessage(e, 'Failed to update dispatch status')),
     }),
     remove: useMutation({
       mutationFn: dispatchApi.remove,
@@ -61,7 +66,7 @@ export function useDispatchMutations() {
         qc.invalidateQueries({ queryKey: ['dispatches'] })
       },
       onError: (e: any) =>
-        toast.error(e?.response?.data?.message || 'Failed to delete dispatch'),
+        toast.error(dispatchErrorMessage(e, 'Failed to delete dispatch')),
     }),
     confirmPanelCancel: useMutation({
       mutationFn: (id: string) => dispatchApi.confirmPanelCancel(id),
@@ -72,7 +77,7 @@ export function useDispatchMutations() {
       },
       onError: (e: any) =>
         toast.error(
-          e?.response?.data?.message || 'Failed to confirm panel cancellation',
+          dispatchErrorMessage(e, 'Failed to confirm panel cancellation'),
         ),
     }),
   }
@@ -221,7 +226,7 @@ export function useDispatchSync() {
       qc.invalidateQueries({ queryKey: ['dispatch-metrics'] })
     },
     onError: (e: any) =>
-      toast.error(e?.response?.data?.message || 'Failed to sync courier status'),
+      toast.error(dispatchErrorMessage(e, 'Failed to sync courier status')),
   })
 
   return {

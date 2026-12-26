@@ -39,6 +39,10 @@ import {
   uploadInboxMedia,
   sendInboxMessageRealtime,
   subscribeInboxEvents,
+  isEmptyInboxMessage,
+  overviewChannelCount,
+  overviewTotal,
+  sortConversations,
 } from './api'
 
 describe('inboxApi paths', () => {
@@ -1039,5 +1043,58 @@ describe('reactions, edit/delete, typing', () => {
       '/inbox/conversations/c1/messages',
       expect.objectContaining({ body: 'hi', clientMessageId: 'cm3' }),
     )
+  })
+})
+
+describe('cycle-8 counts, sort, empty rows, identity fallback', () => {
+  beforeEach(() => { vi.clearAllMocks() })
+
+  it('overview is the single count source: missing channel = 0, total derived', async () => {
+    mockApi.get.mockResolvedValue({
+      data: { byChannel: { WEBSITE: 3, whatsapp: 1 } },
+    })
+    const overview = await inboxApi.overview()
+    expect(overviewChannelCount(overview, 'WEBSITE')).toBe(3)
+    expect(overviewChannelCount(overview, 'WHATSAPP')).toBe(1)
+    expect(overviewChannelCount(overview, 'TIKTOK')).toBe(0)
+    expect(overviewTotal(overview)).toBe(4)
+    expect(overviewChannelCount(undefined, 'TIKTOK')).toBeUndefined()
+  })
+
+  it('sortConversations: newest is chronological, oldest reversed', () => {
+    const rows = [
+      { id: 'a', lastMessageAt: '2026-12-01T10:00:00Z' },
+      { id: 'b', lastMessageAt: '2026-12-03T10:00:00Z' },
+      { id: 'c', lastMessageAt: '2026-12-02T10:00:00Z' },
+    ] as never[]
+    expect(sortConversations(rows, 'newest').map((r: any) => r.id)).toEqual(['b', 'c', 'a'])
+    expect(sortConversations(rows, 'oldest').map((r: any) => r.id)).toEqual(['a', 'c', 'b'])
+  })
+
+  it('empty message rows are detected; failed rows kept for their label', () => {
+    expect(isEmptyInboxMessage({ id: '1', body: '', kind: 'reply' })).toBe(true)
+    expect(isEmptyInboxMessage({ id: '2', body: '', kind: 'reply', failed: true })).toBe(false)
+    expect(isEmptyInboxMessage({ id: '3', body: 'hi', kind: 'reply' })).toBe(false)
+    expect(isEmptyInboxMessage({ id: '4', body: '', kind: 'inbound', attachment: { kind: 'image', url: 'x' } })).toBe(false)
+  })
+
+  it('generic Customer falls back to phone, then handle', async () => {
+    mockApi.get.mockResolvedValue({
+      data: { items: [
+        { id: 'c1', channel: 'WHATSAPP', customerName: 'Customer', customerPhone: '01712345678', unreadCount: 0 },
+        { id: 'c2', channel: 'INSTAGRAM', customerName: 'Customer', customerUsername: 'ayesha.shop', unreadCount: 0 },
+        { id: 'c3', channel: 'WEBSITE', customerName: 'Rahim', customerPhone: '01700000000', unreadCount: 0 },
+      ] },
+    })
+    const rows = await inboxApi.conversations()
+    expect(rows.map((r) => r.customerName)).toEqual(['01712345678', '@ayesha.shop', 'Rahim'])
+  })
+
+  it('conversationsPage always sends sort, including newest', async () => {
+    mockApi.get.mockResolvedValue({ data: { items: [], total: 0 } })
+    await inboxApi.conversationsPage({ sort: 'newest' })
+    expect(mockApi.get).toHaveBeenCalledWith('/inbox/conversations', {
+      params: { sort: 'newest' },
+    })
   })
 })

@@ -4,7 +4,7 @@ import { Main } from '@/components/layout/main'
 import { ProfileDropdown } from '@/components/profile-dropdown'
 import { ThemeSwitch } from '@/components/theme-switch'
 import { GlobalSearchBar } from '@/components/global-search-bar'
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 import { usePermission } from '@/lib/permissions'
 import { TodayState } from './components/today-state'
@@ -16,7 +16,6 @@ import { SettingsTab } from './components/settings-tab'
 import { AddDayAction } from './components/add-day'
 import { AttendanceSummaryTab } from '@/features/hr-performance/components/attendance-summary-tab'
 import { dhakaTodayDate, type AttendanceStatus } from './api'
-import { PageInfo } from '@/components/page-info'
 
 const SUB_TABS = [
   { value: 'today', label: 'Today' },
@@ -85,7 +84,6 @@ export function AttendancePage({ initialTab }: { initialTab?: string }) {
             <Card>
               <CardHeader>
                 <CardTitle>Attendance Records</CardTitle>
-                <CardDescription>Filter by date, employee, status, or department.</CardDescription>
               </CardHeader>
               <CardContent>
                 <AttendanceTable

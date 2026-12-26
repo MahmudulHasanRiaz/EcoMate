@@ -19,6 +19,8 @@ import {
   INBOX_CHANNEL_FEATURES,
   groupChannels,
   inboxApi,
+  overviewChannelCount,
+  overviewTotal,
   type ChannelState,
   type ConnectIntentResult,
   type InboxChannel,
@@ -84,7 +86,7 @@ function HintInfo({
           <Info className='size-3.5' aria-hidden />
         </button>
       </PopoverTrigger>
-      <PopoverContent align='end' collisionPadding={12} className='w-auto max-w-[min(20rem,calc(100vw-1.5rem))] rounded-lg p-3'>
+      <PopoverContent align='end' collisionPadding={12} className='w-auto max-w-[min(20rem,calc(100vw-1.5rem))] rounded-[6px] p-3'>
         <ul className='flex flex-col gap-1.5 text-xs leading-snug text-muted-foreground'>
           {items.map((line) => (
             <li key={line}>{line}</li>
@@ -171,8 +173,8 @@ function EntityPicker({
         searchPlaceholder={bn ? 'এনটিটি খুঁজুন…' : 'Search entities…'}
         emptyMessage={
           bn
-            ? 'এই চ্যানেলের কোনো এনটিটি নেই'
-            : 'No listed entity for this channel'
+            ? 'এই চ্যানেলের কোনো শপ / পেজ নেই'
+            : 'No shop / page listed for this channel'
         }
       />
     )
@@ -244,7 +246,7 @@ function ConnectionRow({
       inboxApi.linkConnectionEntity(state.connectionId as string, entityId),
     onSuccess: () => {
       toast.success(
-        bn ? 'অ্যাকাউন্টের এনটিটি লিংক আপডেট হয়েছে।' : 'Account entity link updated.',
+        bn ? 'শপ / পেজ লিংক আপডেট হয়েছে।' : 'Shop / Page link updated.',
       )
       setLinkEntityId('')
       invalidate()
@@ -385,11 +387,11 @@ function ConnectionRow({
               <p className='text-[11px] font-medium'>
                 {state.salesChannelEntity
                   ? bn
-                    ? `এনটিটি: ${state.salesChannelEntity.name}`
-                    : `Entity: ${state.salesChannelEntity.name}`
+                    ? `শপ / পেজ: ${state.salesChannelEntity.name}`
+                    : `Shop / Page: ${state.salesChannelEntity.name}`
                   : bn
-                    ? 'সেলস চ্যানেল এনটিটিতে লিংক করা নেই'
-                    : 'Not linked to a Sales Channels entity'}
+                    ? 'শপ / পেজে লিংক করা নেই'
+                    : 'Not linked to a shop / page'}
               </p>
               <div className='flex flex-wrap items-center gap-1.5'>
                 <EntityPicker
@@ -400,11 +402,11 @@ function ConnectionRow({
                   label={
                     state.salesChannelEntity
                       ? bn
-                        ? 'এনটিটি বদলান…'
-                        : 'Change entity…'
+                        ? 'শপ / পেজ বদলান…'
+                        : 'Change shop / page…'
                       : bn
-                        ? 'এনটিটি সিলেক্ট করুন…'
-                        : 'Select entity…'
+                        ? 'শপ / পেজ সিলেক্ট করুন…'
+                        : 'Select shop / page…'
                   }
                 />
                 <Button
@@ -414,7 +416,7 @@ function ConnectionRow({
                   disabled={!linkEntityId || linkMutation.isPending}
                   onClick={() => linkMutation.mutate(linkEntityId)}
                 >
-                  {bn ? 'এনটিটি লিংক করুন' : 'Link entity'}
+                  {bn ? 'শপ / পেজ লিংক করুন' : 'Link shop / page'}
                 </Button>
                 {state.salesChannelEntity && (
                   <Button
@@ -526,8 +528,8 @@ function ChannelCard({
     onSuccess: (entity) => {
       toast.success(
         bn
-          ? `সেলস চ্যানেলে “${entity.name}” এনটিটি তৈরি হয়েছে।`
-          : `Entity “${entity.name}” created in Sales Channels.`,
+          ? `“${entity.name}” শপ / পেজ তৈরি হয়েছে।`
+          : `Shop / Page “${entity.name}” created.`,
       )
       setSelectedEntityId(entity.id)
       setCreating(false)
@@ -536,7 +538,7 @@ function ChannelCard({
       invalidate()
     },
     onError: () =>
-      toast.error(bn ? 'এনটিটি তৈরি করা যায়নি।' : 'Could not create the entity.'),
+      toast.error(bn ? 'শপ / পেজ তৈরি করা যায়নি।' : 'Could not create the shop / page.'),
   })
 
   const connectMutation = useMutation({
@@ -615,7 +617,7 @@ function ChannelCard({
   return (
     <section
       className='flex flex-col gap-2 overflow-hidden rounded-[4px] border bg-card p-3'
-      style={{ borderTop: `3px solid ${brand.color}` }}
+      style={{ borderTop: '3px solid var(--primary)' }}
     >
       <div className='flex items-start gap-2.5'>
         <span
@@ -639,8 +641,8 @@ function ChannelCard({
               bn ? CHANNEL_HINTS[channel].bn : CHANNEL_HINTS[channel].en,
               !isWebsite &&
                 (bn
-                  ? 'এনটিটি সিলেক্ট না করলে অ্যাকাউন্টের নামে নতুন এনটিটি তৈরি হবে। সিলেক্ট করলে সেটাতেই লিংক হবে।'
-                  : 'No entity selected: a new entity named after the account will be created. Select an entity to link to that one instead.'),
+                  ? 'শপ / পেজ সিলেক্ট না করলে অ্যাকাউন্টের নামে নতুন শপ / পেজ তৈরি হবে। সিলেক্ট করলে সেটাতেই লিংক হবে।'
+                  : 'No shop / page selected: a new one named after the account will be created. Select one to link to that instead.'),
               bn
                 ? 'কানেক্টের পর: ১) টেস্ট মেসেজ পাঠান ২) কে রিপ্লাই দেবে ঠিক করুন ৩) অটো-রিপ্লাইয়ের অবস্থা দেখুন।'
                 : 'After connecting: 1) send a test message 2) assign who replies 3) check the auto-reply status.',
@@ -711,8 +713,8 @@ function ChannelCard({
             className='flex cursor-pointer touch-manipulation items-center gap-1 self-start py-0.5 text-[11px] font-medium text-muted-foreground hover:text-foreground'
           >
             {bn
-              ? 'সেলস চ্যানেল এনটিটি (অপশনাল)'
-              : 'Sales Channels entity (optional)'}
+              ? 'শপ / পেজ (ঐচ্ছিক)'
+              : 'Shop / Page (optional)'}
             <ChevronDown
               className={cn('size-3.5 transition-transform', (entityOpen || selectedEntityId) && 'rotate-180')}
               aria-hidden
@@ -728,8 +730,8 @@ function ChannelCard({
               onChange={setSelectedEntityId}
               label={
                 bn
-                  ? 'এনটিটি সিলেক্ট করুন (বা অটো তৈরি হবে)'
-                  : 'Select entity (or auto-create)'
+                  ? 'শপ / পেজ সিলেক্ট করুন (বা অটো তৈরি হবে)'
+                  : 'Select shop / page (or auto-create)'
               }
             />
             <Button
@@ -738,7 +740,7 @@ function ChannelCard({
               className='h-7 rounded-[4px] px-2 text-xs'
               onClick={() => setCreating((v) => !v)}
             >
-              {bn ? 'এনটিটি তৈরি করুন' : 'Create entity'}
+              {bn ? 'শপ / পেজ তৈরি করুন' : 'Create shop / page'}
             </Button>
           </div>
           {creating && (
@@ -747,9 +749,9 @@ function ChannelCard({
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
                 placeholder={
-                  bn ? 'এনটিটির নাম, যেমন পেজের নাম' : 'Entity name, e.g. Page name'
+                  bn ? 'শপ / পেজের নাম' : 'Shop / Page name'
                 }
-                aria-label={bn ? 'নতুন এনটিটির নাম' : 'New entity name'}
+                aria-label={bn ? 'নতুন শপ / পেজের নাম' : 'New shop / page name'}
                 className='h-8 text-sm'
               />
               <Input
@@ -770,8 +772,8 @@ function ChannelCard({
                       ? 'WhatsApp নাম্বার'
                       : 'WhatsApp number'
                     : bn
-                      ? 'এনটিটির ইউজারনেম'
-                      : 'Entity username'
+                      ? 'শপ / পেজের ইউজারনেম'
+                      : 'Shop / Page username'
                 }
                 className='h-8 text-sm'
               />
@@ -874,6 +876,14 @@ function ChannelsBody() {
     queryFn: () => inboxApi.channelEntities(),
     staleTime: 30_000,
   })
+  // Same overview source as the sidebar platform counts — tab counts
+  // are conversations, identical numbers on both surfaces (they used
+  // to count connected accounts here and contradicted the sidebar).
+  const overviewQuery = useQuery({
+    queryKey: ['inbox-overview'],
+    queryFn: inboxApi.overview,
+    staleTime: 30_000,
+  })
 
   if (query.isPending) {
     return (
@@ -920,10 +930,8 @@ function ChannelsBody() {
           {(['ALL', ...groups.map((g) => g.channel)] as const).map((key) => {
             const count =
               key === 'ALL'
-                ? totalAccounts
-                : groups
-                    .find((g) => g.channel === key)
-                    ?.connections.filter((c) => c.connectionId).length ?? 0
+                ? overviewTotal(overviewQuery.data)
+                : overviewChannelCount(overviewQuery.data, key)
             const active = tab === key
             return (
               <button
@@ -940,7 +948,7 @@ function ChannelsBody() {
                 )}
               >
                 {key === 'ALL' ? (bn ? 'সব' : 'All') : CHANNEL_LABELS[key]}
-                {count > 0 && <span className='opacity-70'> {count}</span>}
+                {count !== undefined && count > 0 && <span className='opacity-70'> {count}</span>}
               </button>
             )
           })}

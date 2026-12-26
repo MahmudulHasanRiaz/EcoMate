@@ -4,11 +4,12 @@ import { RotateCcw, LogIn, LogOut, Coffee, CircleAlert } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Link } from '@tanstack/react-router'
 import { Label } from '@/components/ui/label'
 import { SearchableSelect } from '@/components/ui/searchable-select'
 import { DatePicker } from '@/components/date-picker'
-import { employeesApi, type EmployeeResponse } from '@/features/employees/api'
+import { employeesApi, employeeLabel, isSyntheticEmployee, type EmployeeResponse } from '@/features/employees/api'
 import {
   ATTENDANCE_METHOD_LABELS,
   ATTENDANCE_STATUS_BADGE,
@@ -21,6 +22,7 @@ import {
   type AttendanceMethod,
   type AttendanceStatus,
   type DayStateValue,
+  hrAttendanceApi,
 } from '../api'
 import { formatDhakaDate } from '@/lib/dhaka-time'
 import {
@@ -65,10 +67,20 @@ export function TodayState({
   })
 
   const realEmployees = (employees || []).filter(
-    (e: EmployeeResponse) =>
-      !/shadow|synthetic|synth/i.test(
-        `${e.employeeId} ${e.betterAuthUser?.name ?? ''}`,
-      ),
+    (e: EmployeeResponse) => !isSyntheticEmployee(e),
+  )
+  // Today's roster: every employee with their day status, visible
+  // without picking someone first (cycle-8: selection was demanded).
+  const { data: rosterRows } = useQuery({
+    queryKey: ['hr-attendance-roster', dateKey],
+    queryFn: () =>
+      hrAttendanceApi
+        .listAttendance({ date: dateKey, page: 1, perPage: 100 })
+        .then((r) => r.data.data),
+    enabled: !hideEmployeeSelect,
+  })
+  const rosterStatus = new Map(
+    (rosterRows ?? []).map((r) => [r.employeeId, r.status]),
   )
   // Default the picker to the first employee instead of an empty state.
   useEffect(() => {
@@ -239,7 +251,6 @@ export function TodayState({
     <Card>
       <CardHeader>
         <CardTitle>Today's State</CardTitle>
-        <CardDescription>Check in/out and breaks for one employee on a date.</CardDescription>
       </CardHeader>
       <CardContent className='grid gap-4'>
         <div className='grid gap-3 sm:grid-cols-2 lg:grid-cols-3'>
@@ -251,7 +262,7 @@ export function TodayState({
                 onChange={onEmployeeIdChange}
                 options={realEmployees.map((e: EmployeeResponse) => ({
                   id: e.id,
-                  label: `${e.employeeId} · ${e.betterAuthUser?.name || '—'}`,
+                  label: employeeLabel(e.employeeId, e.betterAuthUser?.name),
                 }))}
                 placeholder='Select employee'
                 searchPlaceholder='Search employees…'
@@ -279,6 +290,46 @@ export function TodayState({
             </div>
           )}
         </div>
+        {!hideEmployeeSelect &&
+          (employeesLoading ? null : realEmployees.length === 0 ? (
+            <div className='flex items-center gap-3 py-4 text-sm text-muted-foreground'>
+              No employees yet.
+              <Button size='sm' asChild>
+                <Link to='/hr/employees'>Add employee</Link>
+              </Button>
+            </div>
+          ) : (
+            <ul className='divide-y divide-border/60 rounded-[4px] border' aria-label="Today's roster">
+              {realEmployees.map((e: EmployeeResponse) => {
+                const status = rosterStatus.get(e.id)
+                return (
+                  <li key={e.id}>
+                    <button
+                      type='button'
+                      onClick={() => onEmployeeIdChange(e.id)}
+                      aria-pressed={e.id === employeeId}
+                      className={`flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                        e.id === employeeId ? 'bg-muted/60 font-medium' : ''
+                      }`}
+                    >
+                      <span className='min-w-0 truncate'>
+                        {employeeLabel(e.employeeId, e.betterAuthUser?.name)}
+                      </span>
+                      {status ? (
+                        <Badge className={`shrink-0 border-transparent ${ATTENDANCE_STATUS_BADGE[status]}`}>
+                          {ATTENDANCE_STATUS_LABELS[status]}
+                        </Badge>
+                      ) : (
+                        <Badge variant='outline' className='shrink-0 text-muted-foreground'>
+                          Not Checked In
+                        </Badge>
+                      )}
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
+          ))}
         {renderBody()}
       </CardContent>
     </Card>

@@ -17,8 +17,11 @@ describe('packing camera session', () => {
     expect(packingCameraActive({ activeTab: 'scan', scannerActive: true, cameraId: 'cam-1' })).toBe(true)
   })
 
-  it('is off before a camera source is resolved', () => {
-    expect(packingCameraActive({ activeTab: 'scan', scannerActive: true, cameraId: '' })).toBe(false)
+  it('starts without a resolved camera source (permission not yet granted)', () => {
+    // Gating on cameraId made Start a dead button exactly when permission
+    // was denied/pending: getCameras() rejects, no id exists, session
+    // never starts. facingMode fallback must get its chance.
+    expect(packingCameraActive({ activeTab: 'scan', scannerActive: true, cameraId: '' })).toBe(true)
   })
 
   it('is off when the operator pauses the camera', () => {

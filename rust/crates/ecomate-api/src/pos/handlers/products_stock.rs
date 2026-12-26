@@ -29,16 +29,41 @@ pub async fn products_list(
     );
     let out = with_tenant(&s.db, t, repo::ro(), |conn| {
         Box::pin(async move {
+            // Product has basePrice/salePrice (no `price`, no `barcode`
+            // column — referencing either made every POS product load
+            // a 500 the terminal mislabelled "offline"). Barcode scan
+            // matches product or variant SKU. Variants ride along so
+            // variable products open the variant picker, not a
+            // simple sale at the parent price.
             let sql = format!(
-                "SELECT ({}||jsonb_build_object('price',p.price::text,\
+                "SELECT ({}||jsonb_build_object(\
+                 'price',COALESCE(p.\"salePrice\",p.\"basePrice\")::text,\
+                 'managedStockQuantity',p.stock,\
+                 'variants',COALESCE((SELECT jsonb_agg(\
+                   ((to_jsonb(v)-'tenant_id')||jsonb_build_object(\
+                     'managedStockQuantity',v.stock,\
+                     'attributeValues',COALESCE((SELECT jsonb_agg(jsonb_build_object(\
+                         'attributeValue',CASE WHEN av.id IS NULL THEN NULL ELSE \
+                           jsonb_build_object('id',av.id,'value',av.value,\
+                             'attribute',CASE WHEN a.id IS NULL THEN NULL ELSE \
+                               jsonb_build_object('id',a.id,'name',a.name) END) END)\
+                         ORDER BY av.\"attributeId\",av.\"sortOrder\",pvav.id)\
+                       FROM \"ProductVariantAttributeValue\" pvav\
+                       LEFT JOIN \"AttributeValue\" av ON av.id=pvav.\"attributeValueId\" AND av.tenant_id=v.tenant_id\
+                       LEFT JOIN \"Attribute\" a ON a.id=av.\"attributeId\" AND a.tenant_id=v.tenant_id\
+                       WHERE pvav.tenant_id=v.tenant_id AND pvav.\"variantId\"=v.id),'[]'::jsonb)))\
+                   ORDER BY v.\"sortOrder\",v.id)\
+                   FROM \"ProductVariant\" v WHERE v.\"productId\"=p.id AND v.tenant_id=p.tenant_id),'[]'::jsonb),\
                  'showroomStock',COALESCE((SELECT sum(pi.quantity-pi.\"reservedQuantity\") \
                    FROM \"PhysicalInventory\" pi WHERE pi.tenant_id=$1::uuid \
                      AND pi.\"productId\"=p.id AND ($5::text IS NULL OR pi.\"warehouseId\"=$5)),0))) AS j, \
                  count(*) OVER() AS total \
                  FROM \"Product\" p WHERE p.tenant_id=$1::uuid \
+                 AND p.\"isActive\"=true AND p.status<>'draft' \
                  AND ($2::text IS NULL OR p.name ILIKE $2 ESCAPE '\\' OR p.sku ILIKE $2 ESCAPE '\\') \
                  AND ($3::text IS NULL OR p.\"categoryId\"=$3) \
-                 AND ($4::text IS NULL OR p.barcode=$4 OR p.sku=$4) \
+                 AND ($4::text IS NULL OR p.sku=$4 OR EXISTS(SELECT 1 FROM \"ProductVariant\" v \
+                   WHERE v.tenant_id=p.tenant_id AND v.\"productId\"=p.id AND v.sku=$4)) \
                  ORDER BY p.name ASC, p.id ASC LIMIT $6 OFFSET $7",
                 repo::jrow("p")
             );

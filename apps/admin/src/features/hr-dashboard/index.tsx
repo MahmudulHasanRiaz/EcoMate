@@ -24,7 +24,8 @@ import { Main } from '@/components/layout/main'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Skeleton } from '@/components/ui/skeleton'
-import { riseStyle, type KpiAccent } from '@/components/ui/dashboard'
+import { riseStyle } from '@/components/ui/dashboard'
+import { employeeLabel } from '@/features/employees/api'
 import { cn } from '@/lib/utils'
 import { formatDhakaDate } from '@/lib/dhaka-time'
 import { hasPayrollPermission, useHrOverviewQuery, useHrWorkforceOverviewQuery } from './hooks'
@@ -36,39 +37,75 @@ function money(value: number) {
   return formatMoney(value || 0)
 }
 
+type Tone = 'neutral' | 'success' | 'warning' | 'danger' | 'info'
+
+const TONE_ICON: Record<Tone, string> = {
+  neutral: 'bg-muted text-muted-foreground',
+  success: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400',
+  warning: 'bg-amber-500/10 text-amber-600 dark:text-amber-400',
+  danger: 'bg-rose-500/10 text-rose-600 dark:text-rose-400',
+  info: 'bg-sky-500/10 text-sky-600 dark:text-sky-400',
+}
+
 function StatCard({
   icon: Icon,
   title,
   value,
   sub,
-  accent,
+  tone = 'neutral',
 }: {
   icon: React.ElementType
   title: string
   value: string | number
+  /** Data only (a count/period), never explanatory subtitle text. */
   sub?: string
-  accent: KpiAccent
+  tone?: Tone
 }) {
+  // Flat semantic card (no gradient wash); a zero value is neutral
+  // whatever the tone — nothing has happened to colour yet.
+  const isZero = value === 0 || value === formatMoney(0)
   return (
-    <Card className={cn('kpi-card', `kpi-accent-${accent}`)}>
-      <CardContent className="p-4 flex items-start justify-between gap-2">
+    <Card className="rounded-[4px] shadow-none">
+      <CardContent className="p-3.5 flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+          <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
             {title}
           </p>
-          <p className="kpi-value mt-1.5 truncate" title={String(value)}>
+          <p
+            className={cn(
+              'mt-1 truncate text-xl font-bold tabular-nums',
+              isZero && 'text-muted-foreground',
+            )}
+            title={String(value)}
+          >
             {value}
           </p>
           {sub ? (
-            <p className="mt-1 text-xs leading-snug text-muted-foreground" title={sub}>{sub}</p>
+            <p className="mt-0.5 truncate text-xs tabular-nums text-muted-foreground" title={sub}>{sub}</p>
           ) : null}
         </div>
-        <span className="kpi-icon-badge shrink-0" aria-hidden>
-          <Icon className="size-4.5" />
+        <span
+          className={cn(
+            'flex size-8 shrink-0 items-center justify-center rounded-[4px]',
+            isZero ? TONE_ICON.neutral : TONE_ICON[tone],
+          )}
+          aria-hidden
+        >
+          <Icon className="size-4" />
         </span>
       </CardContent>
     </Card>
   )
+}
+
+/** Staff not in any of Present/Absent/On Leave — the overview must sum. */
+export function unaccountedStaff(
+  total: number,
+  present: number,
+  absent: number,
+  onLeave: number,
+): number {
+  return Math.max(0, total - present - absent - onLeave)
 }
 
 export function HrDashboard() {
@@ -187,53 +224,68 @@ export function HrDashboard() {
                   title="Total Staff"
                   value={data.employees.total}
                   sub={`${data.employees.active} active`}
-                  accent="info"
+                  tone="info"
                 />
                 <StatCard
                   icon={UserCheck}
                   title="Present"
                   value={att?.present ?? 0}
-                  sub="checked-in today"
-                  accent="success"
+                  tone="success"
                 />
                 <StatCard
                   icon={Clock}
                   title="Working Now"
                   value={att?.currentlyWorking ?? 0}
-                  sub="active sessions"
-                  accent="success"
+                  tone="success"
                 />
                 <StatCard
                   icon={Coffee}
                   title="On Break"
                   value={att?.onBreak ?? 0}
-                  sub="paused / lunch"
-                  accent="cyan"
+                  tone="info"
                 />
                 <StatCard
                   icon={UserX}
                   title="Absent"
                   value={att?.absent ?? 0}
-                  accent="danger"
+                  tone="danger"
                 />
                 <StatCard
                   icon={CalendarClock}
                   title="On Leave"
                   value={att?.onLeave ?? data.employees.on_leave}
-                  accent="warning"
+                  tone="warning"
                 />
                 <StatCard
                   icon={AlertCircle}
                   title="Late"
                   value={att?.late ?? 0}
-                  accent="warning"
+                  tone="warning"
                 />
                 <StatCard
                   icon={AlertTriangle}
                   title="Missing Checkout"
                   value={att?.missingCheckout ?? 0}
-                  accent="danger"
+                  tone="danger"
                 />
+                {unaccountedStaff(
+                  data.employees.total,
+                  att?.present ?? 0,
+                  att?.absent ?? 0,
+                  att?.onLeave ?? data.employees.on_leave,
+                ) > 0 && (
+                  <StatCard
+                    icon={UserX}
+                    title="Not Checked In"
+                    value={unaccountedStaff(
+                      data.employees.total,
+                      att?.present ?? 0,
+                      att?.absent ?? 0,
+                      att?.onLeave ?? data.employees.on_leave,
+                    )}
+                    tone="warning"
+                  />
+                )}
               </div>
             </div>
 
@@ -415,27 +467,25 @@ export function HrDashboard() {
                   title="Payroll Last Period"
                   value={money(data.payroll!.lastPeriodNet)}
                   sub={data.payroll!.lastPeriodKey ?? 'No paid period yet'}
-                  accent="violet"
+                  tone="info"
                 />
                 <StatCard
                   icon={Clock}
                   title="Pending Approvals"
                   value={data.payroll!.pendingApprovals}
-                  sub="payslips in draft/review"
-                  accent="warning"
+                  tone="warning"
                 />
                 <StatCard
                   icon={Banknote}
                   title="Paid This Month"
                   value={money(data.payroll!.paidThisMonth)}
-                  accent="success"
+                  tone="success"
                 />
                 <StatCard
                   icon={BadgeDollarSign}
                   title="Payroll Payable"
                   value={money(data.payroll!.payable)}
-                  sub="approved, awaiting payment"
-                  accent="warning"
+                  tone="warning"
                 />
               </div>
             </div>
@@ -469,10 +519,12 @@ export function HrDashboard() {
                       >
                         <div className="min-w-0">
                           <p className="truncate text-sm font-semibold">
-                            {p.employeeName}
+                            {employeeLabel(null, p.employeeName)}
                           </p>
                           <p className="text-xs text-muted-foreground">
-                            {p.employeeId} · {p.periodKey ?? '—'}
+                            {[employeeLabel(p.employeeId, null) !== '—' ? p.employeeId : null, p.periodKey]
+                              .filter(Boolean)
+                              .join(' · ') || '—'}
                           </p>
                         </div>
                         <div className="flex items-center gap-2">

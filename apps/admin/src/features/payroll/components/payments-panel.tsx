@@ -3,7 +3,7 @@ import { RotateCcw, Ban } from 'lucide-react'
 
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@/components/ui/table'
 import { Badge } from '@/components/ui/badge'
 import {
@@ -43,9 +43,6 @@ export function PaymentsPanel({ employeeId }: { employeeId: string }) {
     <Card>
       <CardHeader>
         <CardTitle>Payments</CardTitle>
-        <CardDescription>
-          Select an approved payslip to record or review payments.
-        </CardDescription>
       </CardHeader>
       <CardContent className='space-y-4'>
         {isLoading ? (

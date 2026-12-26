@@ -8,6 +8,10 @@ import { productImageUrl, variantImageUrl } from '../lib/media'
 import { StockIndicator } from './stock-indicator'
 import { StockLocationsModal, StockLookupTarget } from './stock-locations-modal'
 import { toast } from 'sonner'
+import {
+  normaliseProductsPage, classifyLoadError, loadErrorMessage,
+  type LoadErrorKind,
+} from '../lib/pos-contract'
 
 interface Props {
   categoryId: string | null
@@ -20,7 +24,7 @@ interface Props {
 export function ProductGrid({ categoryId, searchQuery, barcodeInput, onBarcodeSubmit, showroomId }: Props) {
   const [products, setProducts] = useState<any[]>([])
   const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<LoadErrorKind | null>(null)
   const [selectedProduct, setSelectedProduct] = useState<any | null>(null)
   const [variantModalOpen, setVariantModalOpen] = useState(false)
   // Cross-location lookup only means something under physical inventory —
@@ -49,15 +53,16 @@ export function ProductGrid({ categoryId, searchQuery, barcodeInput, onBarcodeSu
       if (showroomId) params.showroomId = showroomId
       const res = await getPosProducts(params)
       if (seq !== requestSeq.current) return
-      const rows = res.data.data || []
-      setProducts((prev) => (nextPage === 1 ? rows : [...prev, ...rows]))
-      setTotal(typeof res.data?.total === 'number' ? res.data.total : rows.length)
+      const pageData = normaliseProductsPage(res.data)
+      setProducts((prev) => (nextPage === 1 ? pageData.products : [...prev, ...pageData.products]))
+      setTotal(pageData.total)
       setPage(nextPage)
-      setInventoryManagement(res.data?.inventoryManagement === true)
+      setInventoryManagement(pageData.inventoryManagement)
     } catch (err: any) {
       if (seq !== requestSeq.current) return
-      // If we have cached products, keep showing them — don't clear on error
-      setError(err?.message || 'Failed to load products')
+      // Keep showing whatever is already loaded (the true cached set);
+      // classify honestly — a server 500 is not "offline".
+      setError(classifyLoadError(err, typeof navigator === 'undefined' || navigator.onLine))
     } finally {
       if (seq === requestSeq.current) {
         setLoading(false)
@@ -174,7 +179,7 @@ export function ProductGrid({ categoryId, searchQuery, barcodeInput, onBarcodeSu
     return (
       <div className="grid grid-cols-2 gap-2 p-3 sm:gap-3 sm:p-4 min-[480px]:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 animate-pulse">
         {Array.from({ length: 12 }).map((_, idx) => (
-          <div key={idx} className="flex flex-col items-center rounded-2xl bg-white p-4 border border-slate-100 shadow-xs">
+          <div key={idx} className="flex flex-col items-center rounded bg-white p-4 border border-slate-100 shadow-xs">
             <div className="mb-3 w-full aspect-square max-w-[96px] rounded-xl bg-slate-100" />
             <div className="h-3 w-16 rounded bg-slate-100" />
             <div className="mt-2 h-4 w-12 rounded bg-slate-100" />
@@ -193,8 +198,8 @@ export function ProductGrid({ categoryId, searchQuery, barcodeInput, onBarcodeSu
             <WifiOff size={28} className="opacity-60" />
           </div>
           <h3 className="text-base font-bold text-slate-700">Unable to load products</h3>
-          <p className="mt-1 text-sm text-slate-400 max-w-xs">
-            You appear to be offline or the server is unreachable. Previously cached products will still be available.
+          <p className="mt-1 text-sm text-slate-400 max-w-xs" role="alert">
+            {loadErrorMessage(error, 0)}
           </p>
           <button
             onClick={() => fetchProducts(1)}
@@ -225,8 +230,8 @@ export function ProductGrid({ categoryId, searchQuery, barcodeInput, onBarcodeSu
       {error && (
         <div className="mx-4 mt-4 flex items-center gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm">
           <WifiOff size={16} className="shrink-0 text-amber-500" />
-          <span className="text-amber-800">
-            Showing cached products. The server is unreachable.{' '}
+          <span className="text-amber-800" role="alert">
+            {loadErrorMessage(error, products.length)}{' '}
             <button onClick={() => fetchProducts(1)} className="ml-1 font-semibold underline hover:text-amber-900">
               Retry
             </button>
@@ -242,7 +247,7 @@ export function ProductGrid({ categoryId, searchQuery, barcodeInput, onBarcodeSu
             <button
               key={p.id}
               onClick={() => handleProductClick(p)}
-              className="group relative flex flex-col items-stretch overflow-hidden rounded-2xl bg-white border border-slate-100 shadow-xs hover:border-emerald-500/30 hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all duration-200 cursor-pointer pb-3.5"
+              className="group relative flex flex-col items-stretch overflow-hidden rounded bg-white border border-slate-100 shadow-xs hover:border-emerald-500/30 hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all duration-200 cursor-pointer pb-3.5"
             >
               {/* Type Indicator Tag */}
               {isVariable && (

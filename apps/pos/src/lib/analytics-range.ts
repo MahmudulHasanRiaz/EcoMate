@@ -65,7 +65,8 @@ export function rangeLabel(preset: PosAnalyticsPreset, from?: string, to?: strin
 }
 
 export function formatBDT(amount: number): string {
-  return `৳${Number(amount || 0).toLocaleString('en-BD', { minimumFractionDigits: 0 })}`;
+  const safe = Number.isFinite(amount) && amount !== 0 ? amount : 0;
+  return `৳${safe.toLocaleString('en-BD', { minimumFractionDigits: 0 })}`;
 }
 
 export function formatReportDateTime(iso: string): { date: string; time: string } {

@@ -999,7 +999,6 @@ export default function ScannerPage() {
           </span>
           <div className="min-w-0">
             <h1 className="text-lg font-bold tracking-tight leading-tight">Scanner</h1>
-            <p className="hidden sm:block text-[11px] text-muted-foreground leading-tight truncate">Scan dispatches and orders to perform operational actions.</p>
           </div>
         </div>
         <div className="ms-auto flex items-center gap-2">
@@ -1038,9 +1037,8 @@ export default function ScannerPage() {
               </div>
               <Dialog>
                 <DialogTrigger asChild>
-                  <Button variant="outline" size="sm" className="tap-h press shrink-0" title="How scanning works">
-                    <CircleHelp className="h-4 w-4 sm:mr-1" />
-                    <span className="hidden sm:inline">How it works</span>
+                  <Button variant="outline" size="sm" className="tap-h press shrink-0" title="How scanning works" aria-label="How scanning works">
+                    <CircleHelp className="h-4 w-4" aria-hidden />
                   </Button>
                 </DialogTrigger>
                 <DialogContent className="max-w-sm">
@@ -1078,9 +1076,9 @@ export default function ScannerPage() {
                     {help.title}
                   </h2>
                   {showBatchToggle && (
-                    <label className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground cursor-pointer" title="Stage scans and apply one action to all of them at once. Off = every scan runs at once.">
-                      <Switch checked={batchMode} onCheckedChange={(v) => { setBatchMode(v); setQueue([]) }} aria-label="Batch mode" />
-                      Batch
+                    <label className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground cursor-pointer">
+                      <Switch checked={batchMode} onCheckedChange={(v) => { setBatchMode(v); setQueue([]) }} aria-label="Batch mode: stage scans, then apply one action to all" />
+                      <span>Batch <span className="hidden sm:inline font-normal">(stage, then apply{batchMode && queue.length > 0 ? ` · ${queue.length} staged` : ''})</span></span>
                     </label>
                   )}
                 </div>
@@ -1135,7 +1133,8 @@ export default function ScannerPage() {
                     aria-pressed={cameraActive}
                     aria-label={cameraActive ? 'Close camera scanner' : 'Open camera scanner'}
                   >
-                    {cameraActive ? <CameraOff className="h-4 w-4" /> : <Camera className="h-4 w-4" />}
+                    {cameraActive ? <CameraOff className="h-4 w-4" aria-hidden /> : <Camera className="h-4 w-4" aria-hidden />}
+                    <span className="hidden sm:inline text-xs font-semibold">Camera</span>
                   </Button>
                 </div>
                 <div className="flex items-center gap-2 px-0.5">
@@ -1454,8 +1453,7 @@ export default function ScannerPage() {
                       <ScanLine className="h-4 w-4" />
                     </span>
                     <p className="min-w-0 flex-1 text-xs text-muted-foreground">
-                      <span className="font-semibold text-foreground">Ready to scan.</span>{' '}
-                      {help.accept}
+                      <span className="font-semibold text-foreground">Ready to scan.</span>
                     </p>
                   </div>
                 )}

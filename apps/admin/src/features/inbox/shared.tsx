@@ -1,14 +1,5 @@
 import type { ReactNode } from 'react'
-import { Bookmark, Lock, MessagesSquare, Plug, Settings, ShieldAlert, Timer, TrendingUp, Zap } from 'lucide-react'
-import { Link } from '@tanstack/react-router'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu'
+import { Lock, MessagesSquare, ShieldAlert, Timer } from 'lucide-react'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
 import { Button } from '@/components/ui/button'
@@ -118,8 +109,21 @@ export function channelIdentityLabel(input: ChannelIdentity): string {
     return null
   }
   switch (channel) {
-    case 'WEBSITE':
-      return pick(input.storeDomain) ?? label
+    case 'WEBSITE': {
+      const named = pick(input.entityName, input.accountName)
+      if (named) return named
+      const domain = pick(input.storeDomain)
+      if (!domain) return label
+      const platform = /^([a-z0-9-]+)\.(?:staging\.)?(?:faah\.net|ecomate\.bd)$/i.exec(domain)
+      if (platform) {
+        return platform[1]
+          .split('-')
+          .filter(Boolean)
+          .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+          .join(' ')
+      }
+      return domain
+    }
     case 'INSTAGRAM': {
       const handle = pick(input.entityUsername)
       if (handle) return handle.startsWith('@') ? handle : `@${handle}`
@@ -265,36 +269,6 @@ export function InboxShell({
             {title}
           </span>
           <span className='min-w-0 flex-1' />
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                size='sm'
-                variant='ghost'
-                className='size-8 shrink-0 px-0'
-                aria-label='Inbox settings'
-                title='Inbox settings'
-              >
-                <Settings className='size-4' aria-hidden />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align='end' className='w-[min(240px,calc(100vw-16px))]'>
-              <DropdownMenuLabel>Inbox settings</DropdownMenuLabel>
-              <DropdownMenuSeparator />
-              {[
-                { title: 'Channels', url: '/inbox/channels', icon: Plug },
-                { title: 'Saved Replies', url: '/inbox/saved-replies', icon: Bookmark },
-                { title: 'Auto Replies', url: '/inbox/auto-replies', icon: Zap },
-                { title: 'Analytics & Performance', url: '/inbox/performance', icon: TrendingUp },
-              ].map((link) => (
-                <DropdownMenuItem key={link.url} asChild>
-                  <Link to={link.url} className='flex items-center gap-2'>
-                    <link.icon className='size-3.5' aria-hidden />
-                    {link.title}
-                  </Link>
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
         </div>
       </Header>
       <Main
@@ -324,7 +298,7 @@ function CenteredState({
 }) {
   return (
     <div className='flex min-h-0 flex-1 items-center justify-center p-6'>
-      <div className='flex w-full max-w-sm flex-col items-center gap-2 rounded-md border bg-card p-5 text-center'>
+      <div className='flex w-full max-w-sm flex-col items-center gap-2 rounded-[4px] border bg-card p-5 text-center'>
         <span className='flex size-9 items-center justify-center rounded-full bg-muted text-muted-foreground'>
           {icon}
         </span>

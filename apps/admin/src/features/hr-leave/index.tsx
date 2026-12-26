@@ -9,7 +9,7 @@ import { GlobalSearchBar } from '@/components/global-search-bar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
-  Card, CardContent, CardHeader, CardTitle, CardDescription,
+  Card, CardContent, CardHeader, CardTitle,
 } from '@/components/ui/card'
 import {
   Table, TableHeader, TableRow, TableHead, TableBody, TableCell,
@@ -37,9 +37,8 @@ import { LeaveBalanceTable } from './components/leave-balance-table'
 import { LeaveCalendar } from './components/leave-calendar'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { useQuery } from '@tanstack/react-query'
-import { employeesApi, type EmployeeResponse } from '@/features/employees/api'
+import { employeesApi, employeeLabel, isSyntheticEmployee, type EmployeeResponse } from '@/features/employees/api'
 import type { LeaveRequest, LeaveStatus, LeaveType } from './api'
-import { PageInfo } from '@/components/page-info'
 
 const TYPE_PAID_BADGE = 'bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300'
 
@@ -47,7 +46,9 @@ function TypesTab() {
   const { data: types, isLoading, isError, refetch } = useLeaveTypesQuery({})
   const deleteMut = useDeleteTypeMutation()
   const [deleteTarget, setDeleteTarget] = useState<LeaveType | null>(null)
-  const rows: LeaveType[] = Array.isArray(types) ? types : []
+  const rows: LeaveType[] = Array.isArray(types)
+    ? [...new Map(types.map((t) => [t.code.toLowerCase(), t])).values()]
+    : []
 
   return (
     <Card>
@@ -55,7 +56,6 @@ function TypesTab() {
         <div className='flex flex-wrap items-center justify-between gap-2'>
           <div>
             <CardTitle>Leave Types</CardTitle>
-            <CardDescription>Define paid and unpaid leave categories.</CardDescription>
           </div>
           <LeaveTypeDialog />
         </div>
@@ -164,7 +164,6 @@ function RequestsTab() {
           <div className='flex flex-wrap items-center justify-between gap-2'>
             <div>
               <CardTitle>Leave Requests</CardTitle>
-              <CardDescription>Review and manage employee leave requests.</CardDescription>
             </div>
             <LeaveRequestDialog />
           </div>
@@ -178,10 +177,12 @@ function RequestsTab() {
                 onChange={(v) => { setEmployeeId(v === 'all' || v === '' ? '' : v); setPage(1) }}
                 options={[
                   { id: 'all', label: 'All employees' },
-                  ...(employees || []).map((e: EmployeeResponse) => ({
-                    id: e.id,
-                    label: `${e.employeeId} · ${e.betterAuthUser?.name || '—'}`,
-                  })),
+                  ...(employees || [])
+                    .filter((e: EmployeeResponse) => !isSyntheticEmployee(e))
+                    .map((e: EmployeeResponse) => ({
+                      id: e.id,
+                      label: employeeLabel(e.employeeId, e.betterAuthUser?.name),
+                    })),
                 ]}
                 placeholder='All employees'
                 searchPlaceholder='Search employees…'
@@ -217,7 +218,6 @@ function RequestsTab() {
       <Card>
         <CardHeader>
           <CardTitle>Calendar</CardTitle>
-          <CardDescription>Approved leaves for the selected employee this month.</CardDescription>
         </CardHeader>
         <CardContent>
           <LeaveCalendar
@@ -272,16 +272,17 @@ function BalancesTab() {
         <div className='flex flex-wrap items-center justify-between gap-2'>
           <div>
             <CardTitle>Leave Balances</CardTitle>
-            <CardDescription>Remaining entitlement per leave type.</CardDescription>
           </div>
           <div className='w-72'>
             <SearchableSelect
               value={employeeId || undefined}
               onChange={(v) => setEmployeeId(v || '')}
-              options={(employees || []).map((e: EmployeeResponse) => ({
-                id: e.id,
-                label: `${e.employeeId} · ${e.betterAuthUser?.name || '—'}`,
-              }))}
+              options={(employees || [])
+                .filter((e: EmployeeResponse) => !isSyntheticEmployee(e))
+                .map((e: EmployeeResponse) => ({
+                  id: e.id,
+                  label: employeeLabel(e.employeeId, e.betterAuthUser?.name),
+                }))}
               placeholder='Select employee'
               searchPlaceholder='Search employees…'
               emptyMessage='No employees found'

@@ -4,7 +4,7 @@ import { RotateCcw, Plus, Pencil, Trash2, Plug, RefreshCw, Link2, X } from 'luci
 import { useQuery } from '@tanstack/react-query'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import {
   Dialog,
   DialogContent,
@@ -373,9 +373,6 @@ export function DevicesTab() {
         <div className='flex flex-wrap items-center justify-between gap-2'>
           <div>
             <CardTitle>Devices</CardTitle>
-            <CardDescription>
-              Attendance machines, connection status, and employee mappings.
-            </CardDescription>
           </div>
           <Button size='sm' onClick={() => setAddOpen(true)}>
             <Plus className='h-4 w-4 mr-1.5' /> Add Device

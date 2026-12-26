@@ -10,6 +10,8 @@ import {
   INBOX_CHANNELS,
   INBOX_CHANNEL_FEATURES,
   inboxApi,
+  overviewChannelCount,
+  overviewTotal,
   type InboxChannel,
 } from './api'
 import { CHANNEL_BRAND, CHANNEL_ICON_COMPONENTS } from './channel-icons'
@@ -44,11 +46,13 @@ export function InboxPlatformFilter() {
   const platforms = INBOX_CHANNELS.filter(
     (c) =>
       (!entitlementsLoaded || hasFeature(INBOX_CHANNEL_FEATURES[c])) &&
-      // 0-count platforms are hidden; the selected one stays so the
+      // 0-count platforms are hidden (a channel missing from
+      // byChannel is 0 once the overview loaded — it used to stay
+      // visible with no count); the selected one stays so the
       // active filter never vanishes under the user.
-      (channel === c ||
-        overview?.byChannel?.[c] === undefined ||
-        overview.byChannel[c] > 0),
+      channel === c ||
+        overviewChannelCount(overview, c) === undefined ||
+        (overviewChannelCount(overview, c) ?? 0) > 0,
   )
 
   const pick = (next: InboxChannel | '') => {
@@ -91,7 +95,7 @@ export function InboxPlatformFilter() {
         <span className='min-w-0 flex-1 truncate text-left group-data-[collapsible=icon]:hidden'>
           {label}
         </span>
-        {count !== undefined && (
+        {count !== undefined && count > 0 && (
           <span
             className={cn(
               'shrink-0 rounded-full px-1.5 py-px text-[10px] font-semibold tabular-nums group-data-[collapsible=icon]:hidden',
@@ -114,7 +118,7 @@ export function InboxPlatformFilter() {
         {row(
           '',
           bn ? 'সব' : 'All',
-          overview?.totalConversations ?? overview?.queues?.all,
+          overviewTotal(overview),
           <span
             className={cn(
               'flex size-5 shrink-0 items-center justify-center rounded-[4px]',
@@ -135,7 +139,7 @@ export function InboxPlatformFilter() {
             platform === 'WEBSITE' && bn
               ? 'ওয়েবসাইট'
               : CHANNEL_LABELS[platform],
-            overview?.byChannel?.[platform],
+            overviewChannelCount(overview, platform),
             <span
               className='flex size-5 shrink-0 items-center justify-center rounded-[4px] text-white'
               style={{ background: brand?.gradient }}

@@ -19,6 +19,15 @@ import { useSessionStore } from '../stores/session-store'
 export interface PosProfile {
   role?: string
   permissions?: string[]
+  name?: string
+  firstName?: string
+  lastName?: string
+  email?: string
+}
+
+export function profileDisplayName(profile: PosProfile): string {
+  const full = [profile.firstName, profile.lastName].filter(Boolean).join(' ').trim()
+  return (profile.name || '').trim() || full || (profile.email || '').trim()
 }
 
 export type PosAccessResult =
@@ -66,6 +75,7 @@ export async function checkPosAccess(): Promise<PosAccessResult> {
   useSessionStore.getState().setAccess({
     role: profile.role ?? null,
     permissions: Array.isArray(profile.permissions) ? profile.permissions : [],
+    identityName: profileDisplayName(profile) || null,
   })
   return { status: 'allowed', profile }
 }

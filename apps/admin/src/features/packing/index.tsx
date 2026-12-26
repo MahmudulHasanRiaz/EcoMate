@@ -2,7 +2,7 @@ import { useEffect, useCallback, useState, useRef } from 'react'
 import { QueryError } from '@/components/query-error'
 import { useNavigate } from '@tanstack/react-router'
 import { useAuthStore } from '@/stores/auth-store'
-import { usePackingQueuePage, usePackingStats, useOpenOrder, useOrderDetail, useMarkDone, useMarkHold, usePackingHistory, useReleaseLock, useCheckOrderStatus } from './hooks'
+import { usePackingQueuePage, useOpenOrder, useOrderDetail, useMarkDone, useMarkHold, usePackingHistory, useReleaseLock, useCheckOrderStatus } from './hooks'
 import { HoldModal } from './HoldModal'
 import { Input } from '@/components/ui/input'
 import { Html5Qrcode, type CameraDevice } from 'html5-qrcode'
@@ -45,7 +45,7 @@ import type { QueueItem, HoldFormData, HistoryEntry, ProductPhotoCatalogEntry } 
 import { getCustomerDisplayName, getCustomerPhone } from '@/lib/order-display'
 import { appHref } from '@/lib/app-href'
 
-type TabType = 'scan' | 'packed' | 'held'
+type TabType = 'scan' | 'packed' | 'held' | 'queue'
 
 // Stable empty array so `queue` keeps a constant identity between polls.
 const EMPTY_QUEUE: QueueItem[] = []
@@ -95,7 +95,6 @@ export function PackingWorkspace() {
   const [scannerActive, setScannerActive] = useState(true)
   const [cameras, setCameras] = useState<CameraDevice[]>([])
   const [selectedCameraId, setSelectedCameraId] = useState<string>('')
-  const [scannerError, setScannerError] = useState<string | null>(null)
 
   // The queue is polled every 15s. Mirroring it into a ref keeps
   // `onScanSuccess` (and therefore the camera effect that depends on it) from
@@ -195,7 +194,6 @@ export function PackingWorkspace() {
       : { ...(queuePhotoCatalog ?? {}), ...(outOfPageCatalog ?? {}) }
   const queueTotal = queuePage?.total ?? queue.length
   const isQueueTruncated = queueTotal > queue.length
-  const { data: stats } = usePackingStats()
   const { data: history = [], isLoading: isHistoryLoading } = usePackingHistory(currentPackerId)
 
   const openOrder = useOpenOrder()
@@ -445,13 +443,14 @@ export function PackingWorkspace() {
         if (devices && devices.length > 0) {
           setCameras(devices)
           setSelectedCameraId(pickDefaultCamera(devices))
-        } else {
-          setScannerError("No cameras detected on this device.")
         }
+        // No devices / rejection is NOT an error state by itself:
+        // getCameras() rejects before permission is granted, and the
+        // session (facingMode fallback) is what prompts for it. The
+        // session's own error is the single truth shown to the operator.
       })
       .catch(err => {
         if (import.meta.env.DEV) console.error("Camera detection error", err)
-        setScannerError("Camera permission denied or unavailable.")
       })
   }, [])
 
@@ -575,10 +574,13 @@ export function PackingWorkspace() {
   }
 
   // Handle manual input search
-  const handleManualSearchSubmit = (e: React.FormEvent) => {
+  const handleManualSearchSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!manualSearch.trim()) return
-    onScanSuccess(manualSearch.trim())
+    // Clear on every outcome (loaded, not found, already packed) — a
+    // retained fake ID looked like the error had not registered and
+    // blocked the next entry. Same rule as the scanner page.
+    try { await onScanSuccess(manualSearch.trim()) } finally { setManualSearch('') }
   }
 
   const openZoom = useCallback((src: string, fallbackSrc?: string | null) => {
@@ -589,10 +591,15 @@ export function PackingWorkspace() {
   // history entries — filtering on `h.status` matched nothing and left the
   // Packed tab permanently empty.
   const packedLogs = history.filter(h => h.statusName === 'Packed')
-  // Single source: header stat and Packed tab both read the stats API
-  // count; the log list is detail, not a second counter.
-  const packedCount = stats?.packed ?? packedLogs.length
+  // Single source of truth: every count (stat card + tab badge) derives
+  // from the exact list the operator can open. The /stats endpoint counts
+  // only orders assigned to / packed by the caller, while history/queue
+  // show the whole desk — mixing them showed Packed 0 beside Packed (1)
+  // and Queue 2 with no Queue tab.
+  const packedCount = packedLogs.length
   const heldLogs = queue.filter(o => o.statusName === 'Packing Hold')
+  const heldCount = heldLogs.length
+  const queueCount = queueTotal
 
   // Verification helper variables (read from the ref, which is always in sync
   // with the persisted checklist even before a re-render lands)
@@ -768,6 +775,16 @@ export function PackingWorkspace() {
     }
   }, [selectedOrderId])
 
+  // ONE camera state drives overlay, banner and toggle — never
+  // "paused" + "permission denied" + "Pause Scanner" at once.
+  const cameraState: 'live' | 'starting' | 'error' | 'paused' | 'off' =
+    cameraSession.isLive ? 'live'
+    : cameraSession.error ? 'error'
+    : cameraSession.status === 'starting' ? 'starting'
+    : !scannerActive ? 'paused'
+    : 'off'
+  const startCamera = () => { setScannerActive(true); if (cameraState === 'error' || cameraState === 'off') cameraSession.restart() }
+
   return (
     <div className="flex h-full min-h-0 w-full max-w-full flex-col overflow-hidden bg-[var(--canvas)] text-[var(--ink)] font-sans select-none">
       
@@ -775,13 +792,10 @@ export function PackingWorkspace() {
       <header className="h-12 shrink-0 px-3 border-b border-[var(--border)] bg-[var(--surface)] flex items-center justify-between select-none">
         {/* Left: Brand/Logo */}
         <div className="flex flex-col text-start justify-center min-w-0">
-          <h1 className="text-xs sm:text-sm font-black text-white tracking-tight flex items-center gap-1 sm:gap-1.5 truncate">
+          <h1 className="text-xs sm:text-sm font-black text-[var(--ink)] tracking-tight flex items-center gap-1 sm:gap-1.5 truncate">
             <Package className="h-3.5 w-3.5 text-info shrink-0" />
             <span className="truncate">EcoMate Pack</span>
           </h1>
-          <span className="text-[9px] text-[var(--ink-muted)] truncate max-w-[90px] sm:max-w-[180px]">
-            {currentUser?.email}
-          </span>
         </div>
 
         {/* Right: Actions and Mode Selector */}
@@ -792,7 +806,7 @@ export function PackingWorkspace() {
             <select
               value={verificationMode}
               onChange={(e) => handleSetVerificationMode(e.target.value as any)}
-              className="bg-transparent font-extrabold text-[var(--ink-muted)] outline-none cursor-pointer focus:text-white border-none p-0 pr-0.5 text-[10px] md:text-xs"
+              className="bg-transparent font-extrabold text-[var(--ink-muted)] outline-none cursor-pointer focus:text-[var(--ink)] border-none p-0 pr-0.5 text-[10px] md:text-xs"
             >
               <option value="strict_scan" className="bg-[var(--canvas)] text-foreground">Strict</option>
               <option value="manual_allowed" className="bg-[var(--canvas)] text-foreground">Manual</option>
@@ -803,7 +817,7 @@ export function PackingWorkspace() {
           {currentPackerRole !== 'packing_assistant' && (
             <button
               onClick={() => navigate({ to: '/op/overview' })}
-              className="inline-flex h-8 items-center gap-1 px-2 text-[10px] md:text-xs font-semibold rounded border border-[var(--border)] hover:border-[var(--border)] bg-[var(--canvas)] text-[var(--ink-muted)] hover:text-white transition-all cursor-pointer shrink-0"
+              className="inline-flex h-8 items-center gap-1 px-2 text-[10px] md:text-xs font-semibold rounded border border-[var(--border)] hover:border-[var(--border)] bg-[var(--canvas)] text-[var(--ink-muted)] hover:text-[var(--ink)] transition-all cursor-pointer shrink-0"
             >
               <LogOut className="h-3 w-3" />
               <span>Exit</span>
@@ -814,6 +828,9 @@ export function PackingWorkspace() {
 
       {/* 2. Main Content Viewport */}
       <main className="flex-1 overflow-y-auto flex flex-col relative bg-[var(--canvas)]">
+        {isQueueError && !queuePage && activeTab !== 'scan' && !selectedOrderId && (
+          <div className="mx-auto w-full max-w-lg p-3"><QueryError message='Failed to load packing queue.' onRetry={() => refetchQueue()} /></div>
+        )}
         
         {/* TAB A: Live QR/Barcode Camera Scanner */}
         {activeTab === 'scan' && (
@@ -861,9 +878,16 @@ export function PackingWorkspace() {
                     {!selectedOrderId && (
                       <>
                         <p className="text-[var(--ink-muted)] text-sm font-semibold">
-                          {cameraSession.status === 'starting' ? 'Starting camera…' : 'Camera is paused'}
+                          {cameraState === 'starting' ? 'Starting camera…'
+                            : cameraState === 'error' ? 'Camera unavailable'
+                            : cameraState === 'paused' ? 'Camera paused'
+                            : 'Camera off'}
                         </p>
-                        <p className="text-muted-foreground text-xs">Tap start below to enable scanning</p>
+                        {(cameraState === 'paused' || cameraState === 'off' || cameraState === 'error') && (
+                          <button onClick={startCamera} className="mt-1 inline-flex items-center gap-1.5 rounded bg-info px-3 py-1.5 text-xs font-bold text-white cursor-pointer">
+                            <Play className="h-3.5 w-3.5" /> {cameraState === 'error' ? 'Retry camera' : 'Start camera'}
+                          </button>
+                        )}
                       </>
                     )}
                   </div>
@@ -909,17 +933,11 @@ export function PackingWorkspace() {
             {!selectedOrderId && (
               <>
                 {/* Error logs */}
-                {(scannerError ?? cameraSession.error) && (
-                  <div className="p-2.5 bg-danger-soft border border-danger/30 rounded text-xs text-danger font-semibold text-center select-text space-y-2">
-                    <p>{scannerError ?? cameraSession.error}</p>
+                {cameraState === 'error' && (
+                  <div className="p-2.5 bg-danger-soft border border-danger/30 rounded text-xs text-danger font-semibold text-center select-text space-y-2" role="alert">
+                    <p>{cameraSession.error}</p>
                     <button
-                      onClick={() => {
-                        // Clear the error AND re-arm the scanner. The shared
-                        // session restarts cleanly (the device is released
-                        // first), so the viewport never stays painted white.
-                        setScannerError(null)
-                        cameraSession.restart()
-                      }}
+                      onClick={startCamera}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-danger/15 border border-danger/40 text-danger hover:bg-danger/25 font-bold text-xs cursor-pointer"
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
@@ -932,22 +950,23 @@ export function PackingWorkspace() {
                 <div className="flex min-w-0 gap-2">
                   {/* Start/Stop toggle button */}
                   <button
-                    onClick={() => setScannerActive(!scannerActive)}
+                    onClick={() => (cameraState === 'live' || cameraState === 'starting' ? setScannerActive(false) : startCamera())}
+                    aria-pressed={cameraState === 'live'}
                     className={`flex h-11 min-w-0 flex-1 items-center justify-center gap-1.5 rounded border px-2 text-[13px] font-bold cursor-pointer transition-all sm:px-3 sm:text-sm ${
-                      scannerActive 
-                        ? 'bg-[var(--surface)] border-[var(--border)] text-[var(--ink-muted)] hover:text-white hover:bg-[var(--surface-raised)]' 
+                      cameraState === 'live' || cameraState === 'starting'
+                        ? 'bg-[var(--surface)] border-[var(--border)] text-[var(--ink-muted)] hover:bg-[var(--surface-raised)]'
                         : 'bg-info border-info hover:bg-blue-700 text-white'
                     }`}
                   >
-                    {scannerActive ? (
+                    {cameraState === 'live' || cameraState === 'starting' ? (
                       <>
                         <Pause className="h-4 w-4 shrink-0 text-warning" />
                         <span className="truncate whitespace-nowrap">Pause Scanner</span>
                       </>
                     ) : (
                       <>
-                        <Play className="h-4 w-4 shrink-0 text-success" />
-                        <span className="truncate whitespace-nowrap">Start Camera</span>
+                        <Play className="h-4 w-4 shrink-0" />
+                        <span className="truncate whitespace-nowrap">{cameraState === 'error' ? 'Retry Camera' : 'Start Camera'}</span>
                       </>
                     )}
                   </button>
@@ -992,7 +1011,7 @@ export function PackingWorkspace() {
                       />
                       <button
                         type="submit"
-                        className="h-10 shrink-0 px-3 bg-[var(--surface)] border border-[var(--border)] rounded text-xs font-bold text-white hover:bg-[var(--surface-raised)] cursor-pointer"
+                        className="h-10 shrink-0 px-3 bg-[var(--surface)] border border-[var(--border)] rounded text-xs font-bold text-[var(--ink)] hover:bg-[var(--surface-raised)] cursor-pointer"
                       >
                         Load
                       </button>
@@ -1011,11 +1030,11 @@ export function PackingWorkspace() {
                       <span className="w-full truncate text-[8px] sm:text-[9px] text-[var(--ink-muted)] font-bold uppercase tracking-wider">Packed</span>
                     </div>
                     <div className="flex min-w-0 flex-col rounded bg-warning-soft border border-warning/25 px-1 py-2 text-center">
-                      <span className="text-warning text-base font-black leading-tight">{stats?.held ?? 0}</span>
+                      <span className="text-warning text-base font-black leading-tight">{heldCount}</span>
                       <span className="w-full truncate text-[8px] sm:text-[9px] text-[var(--ink-muted)] font-bold uppercase tracking-wider">Held</span>
                     </div>
                     <div className="flex min-w-0 flex-col rounded bg-info-soft border border-info/25 px-1 py-2 text-center">
-                      <span className="text-info text-base font-black leading-tight">{stats?.pending ?? 0}</span>
+                      <span className="text-info text-base font-black leading-tight">{queueCount}</span>
                       <span className="w-full truncate text-[8px] sm:text-[9px] text-[var(--ink-muted)] font-bold uppercase tracking-wider">Queue</span>
                     </div>
                   </div>
@@ -1028,7 +1047,7 @@ export function PackingWorkspace() {
         {/* TAB B: Packed Order Logs (History) */}
         {activeTab === 'packed' && (
           <div className="flex-1 flex min-h-0 w-full max-w-lg flex-col space-y-2.5 overflow-y-auto p-3 sm:p-4 mx-auto">
-            <h2 className="text-sm font-bold text-white">Packed Orders Today</h2>
+            <h2 className="text-sm font-bold text-[var(--ink)]">Packed Orders Today</h2>
             {isHistoryLoading ? (
               <div className="text-center py-10 text-[var(--ink-muted)] text-sm">Loading packed logs...</div>
             ) : packedLogs.length === 0 ? (
@@ -1046,7 +1065,7 @@ export function PackingWorkspace() {
                     className="flex min-w-0 items-center justify-between gap-2 rounded border border-[var(--border)] bg-[var(--surface)] p-3 cursor-pointer transition-all active:scale-[0.99]"
                   >
                     <div className="flex flex-col text-start">
-                      <span className="font-mono text-sm font-bold text-white">{log.displayId}</span>
+                      <span className="font-mono text-sm font-bold text-[var(--ink)]">{log.displayId}</span>
                       <span className="text-[10px] text-[var(--ink-muted)] mt-0.5">
                         {new Date(log.updatedAt).toLocaleTimeString(undefined, { timeZone: 'Asia/Dhaka' })}
                       </span>
@@ -1064,10 +1083,36 @@ export function PackingWorkspace() {
           </div>
         )}
 
+        {/* TAB Queue: exists whenever the queue is non-empty */}
+        {activeTab === 'queue' && (
+          <div className="flex-1 flex min-h-0 w-full max-w-lg flex-col space-y-2.5 overflow-y-auto p-3 sm:p-4 mx-auto">
+            <h2 className="text-sm font-bold text-[var(--ink)]">Queue ({queueCount})</h2>
+            {isQueueLoading ? (
+              <div className="text-center py-10 text-[var(--ink-muted)] text-sm">Loading queue…</div>
+            ) : queue.length === 0 ? (
+              <div className="text-center py-8 border border-dashed border-[var(--border)] rounded p-4 text-[var(--ink-muted)] text-sm">Queue is empty</div>
+            ) : (
+              <div className="space-y-2.5">
+                {queue.map((order) => (
+                  <button key={order.id} onClick={() => { setActiveTab('scan'); openAndSelect(order) }}
+                    className="flex w-full min-w-0 items-center justify-between gap-2 rounded border border-[var(--border)] bg-[var(--surface)] p-3 text-start cursor-pointer transition-all active:scale-[0.99]">
+                    <span className="flex flex-col">
+                      <span className="font-mono text-sm font-bold text-[var(--ink)]">{order.displayId}</span>
+                      <span className="text-[10px] text-[var(--ink-muted)] mt-0.5">{order.statusName} · {order.totalItems} items</span>
+                    </span>
+                    <ChevronRight className="h-4 w-4 text-[var(--ink-muted)]" />
+                  </button>
+                ))}
+                {isQueueTruncated && <p className="text-center text-[11px] text-[var(--ink-muted)]">Showing {queue.length} of {queueTotal} — scan or type any order ID to open it.</p>}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* TAB C: Held Order Logs (Packing Holds) */}
         {activeTab === 'held' && (
           <div className="flex-1 flex min-h-0 w-full max-w-lg flex-col space-y-2.5 overflow-y-auto p-3 sm:p-4 mx-auto">
-            <h2 className="text-sm font-bold text-white">Currently Held Orders</h2>
+            <h2 className="text-sm font-bold text-[var(--ink)]">Currently Held Orders</h2>
             {isQueueLoading ? (
               <div className="text-center py-10 text-[var(--ink-muted)] text-sm">Loading hold list...</div>
             ) : heldLogs.length === 0 ? (
@@ -1085,7 +1130,7 @@ export function PackingWorkspace() {
                     className="flex min-w-0 items-center justify-between gap-2 rounded border border-[var(--border)] bg-[var(--surface)] p-3 cursor-pointer transition-all active:scale-[0.99]"
                   >
                     <div className="flex flex-col text-start">
-                      <span className="font-mono text-sm font-bold text-white">{order.displayId}</span>
+                      <span className="font-mono text-sm font-bold text-[var(--ink)]">{order.displayId}</span>
                       <span className="text-[10px] text-warning/80 font-medium mt-0.5 flex items-center gap-1">
                         <Clock className="h-3 w-3" />
                         On hold ({order.totalItems} items)
@@ -1111,14 +1156,14 @@ export function PackingWorkspace() {
             <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] bg-zinc-900/60 px-3">
               <button
                 onClick={handleBackAndRelease}
-                className="flex shrink-0 items-center justify-center rounded border border-[var(--border)] px-1.5 py-1.5 text-muted-foreground transition-colors hover:bg-[var(--surface-raised)] hover:text-white cursor-pointer"
+                className="flex shrink-0 items-center justify-center rounded border border-[var(--border)] px-1.5 py-1.5 text-muted-foreground transition-colors hover:bg-[var(--surface-raised)] hover:text-[var(--ink)] cursor-pointer"
               >
                 <ChevronLeft className="h-4 w-4" />
                 <span className="text-xs font-semibold pr-1">Back</span>
               </button>
 
               <div className="flex min-w-0 flex-col text-center">
-                <span className="truncate font-mono text-sm font-extrabold text-white sm:text-base">
+                <span className="truncate font-mono text-sm font-extrabold text-[var(--ink)] sm:text-base">
                   Order {activeOrder.displayId}
                 </span>
                 <span className="text-[9px] font-bold text-[var(--ink-muted)]">
@@ -1198,7 +1243,7 @@ export function PackingWorkspace() {
                         {zoomSource && (
                           <button 
                             onClick={() => zoomSource && openZoom(zoomSource, fallbackImage)}
-                            className="absolute right-2 bottom-2 p-1.5 rounded bg-black/60 text-[var(--ink-muted)] border border-[var(--border)] hover:text-white transition-colors cursor-pointer"
+                            className="absolute right-2 bottom-2 p-1.5 rounded bg-black/60 text-zinc-300 border border-[var(--border)] hover:text-white transition-colors cursor-pointer"
                           >
                             <Maximize2 className="h-3.5 w-3.5" />
                           </button>
@@ -1207,7 +1252,7 @@ export function PackingWorkspace() {
 
                       {/* Product details text container */}
                       <div className="flex flex-1 flex-col justify-center space-y-1.5">
-                        <h3 className="text-[15px] font-black leading-tight text-white sm:text-base md:text-lg">
+                        <h3 className="text-[15px] font-black leading-tight text-[var(--ink)] sm:text-base md:text-lg">
                           {item.productName}
                         </h3>
 
@@ -1326,7 +1371,7 @@ export function PackingWorkspace() {
               <div className="shrink-0 overflow-hidden rounded border border-[var(--border)] bg-zinc-900/20">
                 <button
                   onClick={() => setShowCustomerDetails(!showCustomerDetails)}
-                  className="flex w-full items-center justify-between px-3 py-2.5 text-[11px] font-extrabold uppercase tracking-wider text-muted-foreground transition-all hover:text-white cursor-pointer"
+                  className="flex w-full items-center justify-between px-3 py-2.5 text-[11px] font-extrabold uppercase tracking-wider text-muted-foreground transition-all hover:text-[var(--ink)] cursor-pointer"
                 >
                   <span className="flex items-center gap-1.5">
                     <Info className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
@@ -1355,7 +1400,7 @@ export function PackingWorkspace() {
                 {/* Print */}
                 <button
                   onClick={() => window.open(appHref(`/op/print/sticker/${activeOrder.id}`), '_blank', 'noopener,noreferrer')}
-                  className="shrink-0 rounded border border-[var(--border)] bg-[var(--canvas)] p-3 text-muted-foreground hover:text-white cursor-pointer"
+                  className="shrink-0 rounded border border-[var(--border)] bg-[var(--canvas)] p-3 text-muted-foreground hover:text-[var(--ink)] cursor-pointer"
                   title="Print sticker label"
                 >
                   <Printer className="h-4 w-4" />
@@ -1379,9 +1424,9 @@ export function PackingWorkspace() {
                     : false)
                 }
                 onClick={() => handleDone(activeOrder.id)}
-                className={`flex h-11 min-w-0 flex-1 items-center justify-center gap-1.5 rounded px-3 text-sm font-extrabold text-white shadow transition-all cursor-pointer active:scale-[0.98] disabled:opacity-60 ${
+                className={`flex h-11 min-w-0 flex-1 items-center justify-center gap-1.5 rounded px-3 text-sm font-extrabold text-[var(--ink)] shadow transition-all cursor-pointer active:scale-[0.98] disabled:opacity-60 ${
                   isAllVerified
-                    ? 'bg-green-600 hover:bg-green-700 animate-pulse-subtle'
+                    ? 'bg-green-600 hover:bg-green-700 text-white animate-pulse-subtle'
                     : 'bg-[var(--surface-raised)] hover:bg-[var(--surface-raised)] text-[var(--ink-muted)] border border-zinc-700/50'
                 }`}
               >
@@ -1407,6 +1452,13 @@ export function PackingWorkspace() {
             <span className="max-w-full truncate text-[10px] leading-tight">Scan & Pack</span>
           </button>
 
+          {(queueCount > 0 || activeTab === 'queue') && (
+            <button onClick={() => setActiveTab('queue')} aria-current={activeTab === 'queue' ? 'page' : undefined}
+              className={`flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 px-1 py-2 cursor-pointer transition-colors ${activeTab === 'queue' ? 'text-blue-500 font-bold' : 'text-[var(--ink-muted)]'}`}>
+              <Package className="h-[18px] w-[18px] shrink-0" />
+              <span className="max-w-full truncate text-[10px] leading-tight">Queue ({queueCount})</span>
+            </button>
+          )}
           {/* Tab 2: Packed Logs */}
           <button
             onClick={() => setActiveTab('packed')}
@@ -1426,7 +1478,7 @@ export function PackingWorkspace() {
             }`}
           >
             <AlertTriangle className="h-[18px] w-[18px] shrink-0" />
-            <span className="max-w-full truncate text-[10px] leading-tight">Held ({heldLogs.length})</span>
+            <span className="max-w-full truncate text-[10px] leading-tight">Held ({heldCount})</span>
           </button>
         </nav>
       )}
@@ -1436,7 +1488,7 @@ export function PackingWorkspace() {
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs select-text" onClick={() => setViewedPackedOrder(null)}>
           <div className="w-full max-w-md space-y-3 rounded-[4px] border border-[var(--border)] bg-[var(--surface)] p-4 shadow-2xl" onClick={(e) => e.stopPropagation()}>
             <div className="flex justify-between items-center border-b border-[var(--border)] pb-2.5">
-              <span className="font-mono font-bold text-white">Packed Details {viewedPackedOrder.displayId}</span>
+              <span className="font-mono font-bold text-[var(--ink)]">Packed Details {viewedPackedOrder.displayId}</span>
               <button onClick={() => setViewedPackedOrder(null)} className="p-1 rounded-full hover:bg-[var(--surface-raised)] text-[var(--ink-muted)] select-none cursor-pointer">
                 <X className="h-4.5 w-4.5" />
               </button>
@@ -1449,7 +1501,7 @@ export function PackingWorkspace() {
             <div className="border-t border-[var(--border)] pt-2 text-start select-none">
               <button 
                 onClick={() => setViewedPackedOrder(null)}
-                className="h-10 w-full rounded bg-[var(--surface-raised)] text-xs font-semibold hover:bg-[var(--surface-raised)] text-white cursor-pointer"
+                className="h-10 w-full rounded bg-[var(--surface-raised)] text-xs font-semibold hover:bg-[var(--surface-raised)] text-[var(--ink)] cursor-pointer"
               >
                 Close Logs
               </button>
@@ -1463,7 +1515,7 @@ export function PackingWorkspace() {
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs select-text" onClick={() => setViewedHeldOrder(null)}>
           <div className="w-full max-w-md space-y-3 rounded-[4px] border border-[var(--border)] bg-[var(--surface)] p-4 shadow-2xl" onClick={(e) => e.stopPropagation()}>
             <div className="flex justify-between items-center border-b border-[var(--border)] pb-2.5">
-              <span className="font-mono font-bold text-white">Held Details {viewedHeldOrder.displayId}</span>
+              <span className="font-mono font-bold text-[var(--ink)]">Held Details {viewedHeldOrder.displayId}</span>
               <button onClick={() => setViewedHeldOrder(null)} className="p-1 rounded-full hover:bg-[var(--surface-raised)] text-muted-foreground select-none cursor-pointer">
                 <X className="h-4.5 w-4.5" />
               </button>
@@ -1513,7 +1565,7 @@ export function PackingWorkspace() {
         <div className="fixed inset-0 z-50 bg-black flex items-center justify-center p-4 select-none" onClick={() => setZoomImage(null)}>
           <button 
             onClick={() => setZoomImage(null)}
-            className="absolute right-4 top-4 p-2 rounded-full bg-[var(--surface)] border border-[var(--border)] text-[var(--ink-muted)] hover:text-white cursor-pointer"
+            className="absolute right-4 top-4 p-2 rounded-full bg-[var(--surface)] border border-[var(--border)] text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer"
           >
             <X className="h-6 w-6" />
           </button>

@@ -5,6 +5,7 @@ import { Link } from '@tanstack/react-router'
 import { toast } from 'sonner'
 import { AlertTriangle, Check, Download, ExternalLink, Globe, ImageIcon, MessageCircle, Minus, Phone, Plus, Search, Store, Trash2, X } from 'lucide-react'
 import { apiClient } from '@/lib/api-client'
+import { getPosUrl } from '@/lib/utils'
 import { ProductSkuCombobox } from '@/features/inventory/components/product-sku-combobox'
 import { MediaPicker } from '@/components/media-picker'
 import { SafeImage } from '@/components/safe-image'
@@ -374,6 +375,7 @@ export function PosPage() {
       <div className="relative flex-1"><Search className="absolute left-2 top-2.5 h-4 w-4 text-muted-foreground" />
         <Input autoComplete="off" name="showroom-search" className="h-9 rounded-[4px] pl-8" placeholder="Search showrooms…" value={q} onChange={e => setQ(e.target.value)} /></div>
       <Button className="h-9 rounded-[4px]" onClick={() => { setForm({}); setOpen(true) }}><Plus className="mr-1 h-4 w-4" />Add showroom</Button>
+      <Button className="h-9 rounded-[4px]" asChild><a href={getPosUrl()} target="_blank" rel="noopener noreferrer" title="Launch POS (opens in a new tab)">Launch POS<ExternalLink className="ml-1 h-4 w-4" aria-hidden /></a></Button>
     </div>
     <Card className="rounded-[4px] shadow-none"><CardContent className="p-0">
       <div className="flex items-center gap-2 border-b px-3 py-2"><h2 className="text-[13px] font-extrabold">Showrooms</h2>

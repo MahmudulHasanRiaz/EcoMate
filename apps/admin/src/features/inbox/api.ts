@@ -328,6 +328,9 @@ export interface CustomerPanelData {
 export interface ConversationDetail extends ConversationSummary {
   messages: InboxMessage[]
   customer: CustomerPanelData
+  /** Total messages in the thread when the backend reports it —
+   * drives "Load older" visibility (absent = unknown). */
+  totalMessages?: number
 }
 
 export interface StaffCandidate {
@@ -441,12 +444,29 @@ export function normalizeConversation(rawInput: unknown): ConversationSummary {
     id: String(pick(raw, ['id', 'conversationId']) ?? ''),
     channel: asString(raw.channel) ?? 'WEBSITE',
     status: asString(raw.status) ?? 'OPEN',
-    customerName:
-      asString(pick(raw, ['customerName', 'name', 'contactName'])) ??
-      asString(pick(customer, ['name', 'customerName'])) ??
-      asString(pick(raw, ['customerPhone', 'phone'])) ??
-      asString(customer.phone) ??
-      'Customer',
+    customerName: (() => {
+      // A generic placeholder ("Customer"/"Unknown") carries no
+      // identity — fall back to phone, then @handle, then email so
+      // two different people never read as the same "Customer".
+      const named =
+        asString(pick(raw, ['customerName', 'name', 'contactName'])) ??
+        asString(pick(customer, ['name', 'customerName']))
+      if (named && !/^(customer|unknown|visitor|guest)$/i.test(named.trim())) {
+        return named
+      }
+      const handle =
+        asString(pick(raw, ['customerUsername', 'username', 'handle'])) ??
+        asString(pick(customer, ['username', 'handle']))
+      return (
+        asString(pick(raw, ['customerPhone', 'phone'])) ??
+        asString(customer.phone) ??
+        (handle ? (handle.startsWith('@') ? handle : `@${handle}`) : undefined) ??
+        asString(pick(raw, ['customerEmail', 'email'])) ??
+        asString(customer.email) ??
+        named ??
+        'Customer'
+      )
+    })(),
     customerPhone:
       asString(pick(raw, ['customerPhone', 'phone'])) ??
       asString(customer.phone),
@@ -976,6 +996,31 @@ export function subscribeInboxEvents(
   }
 }
 
+/**
+ * Live connection state of the shared realtime socket, for the
+ * workspace indicator. Reports the current state immediately, then
+ * every connect/disconnect. Refcounted like event subscriptions so
+ * the indicator alone never keeps (or kills) the socket.
+ */
+export function subscribeInboxConnection(
+  onChange: (connected: boolean) => void,
+): () => void {
+  const socket = getInboxSocket()
+  inboxSocketUsers += 1
+  const onConnect = () => onChange(true)
+  const onDisconnect = () => onChange(false)
+  socket.on('connect', onConnect)
+  socket.on('disconnect', onDisconnect)
+  socket.on('connect_error', onDisconnect)
+  onChange(socket.connected)
+  return () => {
+    socket.off('connect', onConnect)
+    socket.off('disconnect', onDisconnect)
+    socket.off('connect_error', onDisconnect)
+    releaseInboxSocket()
+  }
+}
+
 /** Join a thread room (presence/typing/message fan-out) + durable resume. */
 export interface JoinResult {
   messages: InboxMessage[]
@@ -1305,6 +1350,69 @@ export function isEchoDuplicate(a: InboxMessage, b: InboxMessage): boolean {
   return kindOf(a) === kindOf(b)
 }
 
+/** Conversation count for one channel from the overview (missing = 0
+ * once the overview has loaded; undefined while it has not). */
+export function overviewChannelCount(
+  overview: InboxOverview | undefined,
+  channel: InboxChannel,
+): number | undefined {
+  if (!overview) return undefined
+  return overview.byChannel?.[channel] ?? 0
+}
+
+/** Total conversations from the same overview source. */
+export function overviewTotal(
+  overview: InboxOverview | undefined,
+): number | undefined {
+  if (!overview) return undefined
+  return overview.totalConversations ?? overview.queues?.all
+}
+
+/**
+ * Chronological order the list promises: Newest = latest activity
+ * first, Oldest = earliest first, Waiting = longest wait first,
+ * Unread = most unread first. Applied client-side so the visible
+ * order is true even if a page arrives unsorted.
+ */
+export function sortConversations<T extends ConversationSummary>(
+  list: T[],
+  sort: string,
+): T[] {
+  const time = (c: ConversationSummary) =>
+    c.lastMessageAt ? Date.parse(c.lastMessageAt) || 0 : 0
+  const byNewest = (a: T, b: T) => time(b) - time(a)
+  const sorted = [...list]
+  switch (sort) {
+    case 'oldest':
+      sorted.sort((a, b) => time(a) - time(b))
+      break
+    case 'waiting':
+      sorted.sort(
+        (a, b) => (b.waitingMinutes ?? -1) - (a.waitingMinutes ?? -1) || byNewest(a, b),
+      )
+      break
+    case 'unread':
+      sorted.sort((a, b) => b.unreadCount - a.unreadCount || byNewest(a, b))
+      break
+    default:
+      sorted.sort(byNewest)
+  }
+  return sorted
+}
+
+/** A message with nothing to show: no body, media, catalog or quote.
+ * Failed rows are kept — their human error label is the content. */
+export function isEmptyInboxMessage(message: InboxMessage): boolean {
+  if (message.failed || message.deletedAt) return false
+  return (
+    !message.body?.trim() &&
+    !message.attachment &&
+    !message.catalog?.products?.length &&
+    !message.catalogOrder &&
+    !message.quoted
+  )
+}
+
 export function applyInboxMessage(
   messages: InboxMessage[],
   incoming: InboxMessage,
@@ -1554,11 +1662,28 @@ export const inboxApi = {
   overview: () =>
     apiClient.get('/inbox/overview').then((res) => {
       const raw = unwrapObject(res.data, ['overview'])
+      // Single source for every platform count in the UI (sidebar,
+      // Channels tabs, Filters): byChannel keys normalised to the
+      // canonical channel ids, missing channel = 0, and the total
+      // derived from the same numbers when the backend omits it —
+      // surfaces can no longer contradict each other.
+      const byChannelRaw = asRecord(raw.byChannel)
+      const byChannel: Record<string, number> = {}
+      for (const channel of INBOX_CHANNELS) {
+        const value =
+          asNumber(byChannelRaw[channel]) ??
+          asNumber(byChannelRaw[channel.toLowerCase()])
+        if (value !== undefined) byChannel[channel] = value
+      }
+      const queues = asRecord(raw.queues)
+      const channelSum = Object.values(byChannel).reduce((a, b) => a + b, 0)
       return {
         ...raw,
-        totalConversations: asNumber(
-          pick(raw, ['totalConversations', 'total', 'conversations']),
-        ),
+        byChannel: Object.keys(byChannel).length ? byChannel : undefined,
+        totalConversations:
+          asNumber(pick(raw, ['totalConversations', 'total', 'conversations'])) ??
+          asNumber(queues.all) ??
+          (Object.keys(byChannel).length ? channelSum : undefined),
         openCount:
           asNumber(pick(raw, ['openCount', 'open'])) ??
           asNumber(asRecord(raw.byStatus).OPEN),
@@ -1711,9 +1836,9 @@ export const inboxApi = {
             ? { customerState: filters.customerState }
             : {}),
           ...(filters.orderState ? { orderState: filters.orderState } : {}),
-          ...(filters.sort && filters.sort !== 'newest'
-            ? { sort: filters.sort }
-            : {}),
+          // Always explicit — omitting 'newest' let the backend
+          // default decide, and the list was not chronological.
+          ...(filters.sort ? { sort: filters.sort } : {}),
           ...(filters.cursor ? { cursor: filters.cursor } : {}),
           ...(filters.limit ? { limit: filters.limit } : {}),
         },
@@ -1758,6 +1883,9 @@ export const inboxApi = {
         ...summary,
         messages: unwrapList(raw.messages).map(normalizeMessage),
         customer: normalizeCustomer(raw, summary),
+        totalMessages: asNumber(
+          pick(raw, ['totalMessages', 'messageCount', 'messagesTotal']),
+        ),
       } as ConversationDetail
     }),
 

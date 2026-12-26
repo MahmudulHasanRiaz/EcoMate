@@ -24,6 +24,7 @@ import {
 import { sidebarData } from './layout/data/sidebar-data'
 import { filterNavItems } from './layout/data/sidebar-filter'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
+import { useAuthStore } from '@/stores/auth-store'
 import { ScrollArea } from './ui/scroll-area'
 import { formatMoney, humanizeEnum } from '@/lib/format'
 
@@ -35,6 +36,9 @@ export function CommandPalette() {
   const navigate = useNavigate()
   const { setTheme } = useTheme()
   const features = useEntitlementsStore((s) => s.features)
+  // Permissions must reach the nav filter or permission-gated pages
+  // (Inbox: view_inbox) vanish from ⌘K while showing in the sidebar.
+  const permissions = useAuthStore((s) => s.auth.user?.permissions)
   const {
     open,
     setOpen,
@@ -59,9 +63,9 @@ export function CommandPalette() {
 
   const filteredNavGroups = React.useMemo(
     () => sidebarData.navGroups
-      .map((g) => ({ ...g, items: filterNavItems(g.items, features) }))
+      .map((g) => ({ ...g, items: filterNavItems(g.items, features, permissions ?? []) }))
       .filter((g) => g.items.length > 0),
-    [features],
+    [features, permissions],
   )
 
   const handleSelect = (
@@ -90,7 +94,7 @@ export function CommandPalette() {
       filteredNavGroups.flatMap((group) =>
         group.items.flatMap((navItem) =>
           navItem.url
-            ? [{ group: group.title || 'Go to', title: navItem.title, url: navItem.url, keywords: `${navItem.title} ${navItem.url.replace(/[/-]/g, ' ')}` }]
+            ? [{ group: group.title || 'Go to', title: navItem.title, url: navItem.url, keywords: `${navItem.title} ${navItem.url.replace(/[/-]/g, ' ')}${navItem.url === '/inbox' ? ' unified messenger instagram whatsapp tiktok chat messages conversations' : ''}` }]
             : (navItem.items ?? []).filter((sub) => sub.url).map((sub) => ({
                 group: group.title || 'Go to',
                 title: `${navItem.title} › ${sub.title}`,

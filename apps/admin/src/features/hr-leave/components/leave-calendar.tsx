@@ -107,7 +107,6 @@ export function LeaveCalendar({
           )
         })}
       </div>
-      <p className='mt-3 text-xs text-muted-foreground'>Green days are approved leaves (hover for type).</p>
     </div>
   )
 }

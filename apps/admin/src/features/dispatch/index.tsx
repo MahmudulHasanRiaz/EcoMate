@@ -89,7 +89,9 @@ export function DispatchPage() {
             Dispatch
             <PageInfo text='Courier dispatches for orders — create, assign, track and sync with the courier panel.' />
           </h2>
-          <Button size='sm' className='shrink-0 gap-1' onClick={() => setCreateOpen(true)}>
+          <Button size='sm' className='shrink-0 gap-1' disabled={isError && !data}
+            title={isError && !data ? 'Unavailable — dispatches could not be loaded. Retry first.' : undefined}
+            onClick={() => setCreateOpen(true)}>
             <Plus size={16} /> <span>Create dispatch</span>
           </Button>
         </div>
@@ -100,6 +102,7 @@ export function DispatchPage() {
         <DispatchMetrics
           params={filterParams}
           filtered={activeFilterCount > 0 || !!debouncedSearch}
+          suppressError={isError && !data}
         />
 
         <DispatchTable

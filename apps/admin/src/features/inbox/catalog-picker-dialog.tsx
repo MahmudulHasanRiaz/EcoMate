@@ -103,7 +103,7 @@ export function CatalogPickerDialog({
             </p>
           )}
           {results.length > 0 && (
-            <ul className='max-h-48 overflow-y-auto rounded-md border'>
+            <ul className='max-h-48 overflow-y-auto rounded-[4px] border'>
               {results.map((product) => (
                 <li key={product.id}>
                   <button

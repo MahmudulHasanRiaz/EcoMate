@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link2 } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { toast } from 'sonner'
+import { dispatchErrorMessage } from './hooks'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import {
@@ -56,7 +57,7 @@ export function AssignDispatchDialog({
       onOpenChange(false)
     },
     onError: (e: any) =>
-      toast.error(e?.response?.data?.message || 'Failed to assign dispatch'),
+      toast.error(dispatchErrorMessage(e, 'Failed to assign dispatch')),
   })
 
   return (

@@ -4,14 +4,20 @@ import { useSessionStore } from '../stores/session-store'
 import { type ReceiptData } from '../lib/receipt'
 import { ThermalReceiptModal } from './thermal-receipt-modal'
 import { toast } from 'sonner'
-import { X, TrendingUp, ShoppingBag, DollarSign, Clock, Package, ChevronRight, BarChart3, RefreshCw, Printer, Loader2 } from 'lucide-react'
+import { X, TrendingUp, ShoppingBag, DollarSign, Clock, Package, BarChart3, RefreshCw, Printer, Loader2, RotateCcw, User } from 'lucide-react'
+import { orderTotal, cashierDisplayName, isStaleSession, sessionAgeLabel } from '../lib/pos-contract'
+import { formatTakaAmount } from '../lib/money'
+import { ReturnDialog } from './return-dialog'
 
 interface Order {
   id: string
   displayId: string
-  totalAmount: number
+  total?: number | string
+  totalAmount?: number
   createdAt: string
-  items: { id: string; quantity: number; price: number }[]
+  guestName?: string | null
+  guestPhone?: string | null
+  items: { id: string; quantity: number; price: number; productId?: string | null; variantId?: string | null; manualName?: string | null; skuSnapshot?: string | null }[]
   payments: { method: string; amount: number }[]
   customer?: { firstName?: string; phoneNumber?: string } | null
 }
@@ -25,9 +31,7 @@ function formatTime(dateStr: string) {
   return new Date(dateStr).toLocaleTimeString('en-BD', { hour: '2-digit', minute: '2-digit' })
 }
 
-function formatCurrency(amount: number) {
-  return `৳${Number(amount).toLocaleString('en-BD', { minimumFractionDigits: 0 })}`
-}
+const formatCurrency = formatTakaAmount
 
 function timeSince(dateStr: string) {
   const sec = Math.floor((Date.now() - new Date(dateStr).getTime()) / 1000)
@@ -38,7 +42,12 @@ function timeSince(dateStr: string) {
 }
 
 export function CashierDashboard({ open, onOpenChange }: Props) {
-  const { sessionId, showroomName, cashierName, openedAt } = useSessionStore()
+  const { sessionId, showroomName, cashierName, identityName, role, openedAt } = useSessionStore()
+  const cashierLabel = cashierDisplayName(cashierName, identityName)
+  // Returns API accepts superadmin/admin/employee only — hide the
+  // entry for pure cashiers instead of offering a dead button.
+  const canReturn = role === 'superadmin' || role === 'admin' || role === 'employee'
+  const [returnOrder, setReturnOrder] = useState<Order | null>(null)
   const [orders, setOrders] = useState<Order[]>([])
   const [loading, setLoading] = useState(false)
   const [lastFetched, setLastFetched] = useState<Date | null>(null)
@@ -66,6 +75,13 @@ export function CashierDashboard({ open, onOpenChange }: Props) {
     }
   }, [open, fetchOrders])
 
+  useEffect(() => {
+    if (!open) return
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onOpenChange(false) }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [open, onOpenChange])
+
   // Reprint any order from this session as an 80mm thermal invoice.
   const handlePrint = async (order: Order) => {
     if (printingId) return
@@ -75,7 +91,7 @@ export function CashierDashboard({ open, onOpenChange }: Props) {
       setReceipt(
         await buildPosReceipt(res.data, {
           showroomName: showroomName || undefined,
-          cashierName: cashierName || undefined,
+          cashierName: cashierLabel,
         }),
       )
       setReceiptOpen(true)
@@ -86,7 +102,7 @@ export function CashierDashboard({ open, onOpenChange }: Props) {
     }
   }
 
-  const totalRevenue = orders.reduce((s, o) => s + Number(o.totalAmount || 0), 0)
+  const totalRevenue = orders.reduce((s, o) => s + orderTotal(o), 0)
   const totalOrders = orders.length
   const avgOrderValue = totalOrders > 0 ? totalRevenue / totalOrders : 0
   const totalItems = orders.reduce((s, o) => s + o.items.reduce((si, i) => si + i.quantity, 0), 0)
@@ -124,7 +140,7 @@ export function CashierDashboard({ open, onOpenChange }: Props) {
             </div>
             <div>
               <p className="text-sm font-bold text-slate-900 leading-tight">Session Dashboard</p>
-              <p className="text-[11px] text-slate-400 font-medium">{showroomName}</p>
+              <p className="text-[11px] text-slate-400 font-medium" data-no-translate>{showroomName}</p>
             </div>
           </div>
           <div className="flex items-center gap-2">
@@ -148,12 +164,17 @@ export function CashierDashboard({ open, onOpenChange }: Props) {
         {/* Cashier Info Strip */}
         <div className="flex items-center gap-3 px-5 py-3 bg-gradient-to-r from-emerald-50 to-slate-50 border-b border-slate-100">
           <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-emerald-500 text-white font-black text-sm shadow-sm">
-            {cashierName ? cashierName.charAt(0).toUpperCase() : '?'}
+            {cashierLabel !== 'Cashier' ? cashierLabel.charAt(0).toUpperCase() : <User size={14} />}
           </div>
           <div className="flex-1 min-w-0">
-            <p className="text-xs font-bold text-slate-800 truncate">{cashierName || 'Cashier'}</p>
+            <p className="text-xs font-bold text-slate-800 truncate">{cashierLabel}</p>
             <p className="text-[10px] text-slate-500 font-medium">
               {sessionStart ? `Session started ${timeSince(sessionStart.toISOString())}` : 'Active Session'}
+              {isStaleSession(openedAt) && (
+                <span className="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 font-bold text-amber-700">
+                  Stale · {sessionAgeLabel(openedAt)}
+                </span>
+              )}
             </p>
           </div>
           <div className="flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-1">
@@ -168,7 +189,7 @@ export function CashierDashboard({ open, onOpenChange }: Props) {
 
         {/* Stats Grid */}
         <div className="grid grid-cols-2 gap-3 p-4 border-b border-slate-100">
-          <div className="rounded-2xl bg-slate-50 border border-slate-100 p-3.5">
+          <div className="rounded bg-slate-50 border border-slate-100 p-3.5">
             <div className="flex items-center gap-2 mb-1.5">
               <div className="rounded-lg bg-blue-500/10 p-1.5">
                 <ShoppingBag size={13} className="text-blue-500" />
@@ -179,7 +200,7 @@ export function CashierDashboard({ open, onOpenChange }: Props) {
             <p className="text-[10px] text-slate-400 mt-0.5">{totalItems} items sold</p>
           </div>
 
-          <div className="rounded-2xl bg-slate-50 border border-slate-100 p-3.5">
+          <div className="rounded bg-slate-50 border border-slate-100 p-3.5">
             <div className="flex items-center gap-2 mb-1.5">
               <div className="rounded-lg bg-emerald-500/10 p-1.5">
                 <DollarSign size={13} className="text-emerald-500" />
@@ -250,14 +271,14 @@ export function CashierDashboard({ open, onOpenChange }: Props) {
                     </div>
                     <div className="flex-1 min-w-0">
                       <p className="text-xs font-bold text-slate-800">
-                        {order.customer?.firstName || order.customer?.phoneNumber || 'Walk-in'}
+                        {order.customer?.firstName || order.guestName || order.customer?.phoneNumber || order.guestPhone || 'Walk-in'}
                       </p>
                       <p className="text-[10px] text-slate-400">
                         {order.items.length} items · {formatTime(order.createdAt)}
                       </p>
                     </div>
                     <div className="text-right shrink-0">
-                      <p className="text-xs font-black text-slate-900">{formatCurrency(order.totalAmount)}</p>
+                      <p className="text-xs font-black text-slate-900">{formatCurrency(orderTotal(order))}</p>
                       <p className="text-[10px] text-slate-400 capitalize">{order.payments?.[0]?.method || 'cash'}</p>
                     </div>
                     <button
@@ -272,7 +293,16 @@ export function CashierDashboard({ open, onOpenChange }: Props) {
                         <Printer size={14} />
                       )}
                     </button>
-                    <ChevronRight size={14} className="text-slate-300 shrink-0" />
+                    {canReturn && (
+                      <button
+                        onClick={() => setReturnOrder(order)}
+                        title="Return / refund"
+                        aria-label="Return / refund"
+                        className="rounded-lg p-1.5 text-slate-400 hover:bg-emerald-50 hover:text-emerald-600 transition cursor-pointer"
+                      >
+                        <RotateCcw size={14} />
+                      </button>
+                    )}
                   </div>
                 ))}
               </div>
@@ -293,6 +323,12 @@ export function CashierDashboard({ open, onOpenChange }: Props) {
         open={receiptOpen}
         onOpenChange={setReceiptOpen}
         receipt={receipt}
+      />
+      <ReturnDialog
+        open={returnOrder !== null}
+        onOpenChange={(o) => { if (!o) setReturnOrder(null) }}
+        order={returnOrder}
+        onDone={fetchOrders}
       />
     </>
   )

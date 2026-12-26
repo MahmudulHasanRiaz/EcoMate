@@ -166,7 +166,8 @@ describe('AttendancePage', () => {
 
     await userEvent.click(getByRole('tab', { name: 'Adjustments' }))
 
-    await expect.element(getByText('Audit-trailed corrections to attendance days')).toBeInTheDocument()
+    // Text-less UI: no description line — title, empty state, action only.
+    await expect.element(getByText('No adjustments found.')).toBeInTheDocument()
     await expect.element(getByRole('button', { name: /Add Adjustment/i })).toBeInTheDocument()
   })
 

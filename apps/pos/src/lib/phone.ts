@@ -9,14 +9,20 @@ export function normalizePhone(input: string): string | null {
     if (num.startsWith('880') && num.length === 13) return digits;
     if (num.length === 11 && num.startsWith('1')) return '+880' + num.slice(1);
     if (num.length === 12 && num.startsWith('880')) return '+' + num;
-    return digits;
+    return null; // e.g. "+123" is not a BD number — never tick it valid
   }
   if (digits.startsWith('00')) {
     digits = digits.slice(2);
     if (digits.startsWith('880') && digits.length === 13) return '+' + digits;
   }
   if (digits.startsWith('880') && digits.length === 13) return '+' + digits;
-  if (digits.startsWith('0') && digits.length === 11) return '+880' + digits.slice(1);
-  if (digits.length === 10) return '+880' + digits;
+  if (digits.startsWith('01') && digits.length === 11) return '+880' + digits.slice(1);
+  if (digits.startsWith('1') && digits.length === 10) return '+880' + digits;
   return null;
+}
+
+/** Canonical +8801[3-9]XXXXXXXX mobile check for inline validation. */
+export function isValidBdPhone(input: string): boolean {
+  const n = normalizePhone(input);
+  return n !== null && /^\+8801[3-9]\d{8}$/.test(n);
 }

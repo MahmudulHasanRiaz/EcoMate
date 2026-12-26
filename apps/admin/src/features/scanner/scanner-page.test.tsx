@@ -1498,12 +1498,13 @@ describe('Scanner page — page-level nits', () => {
     expect(kbd?.textContent).toContain('Enter')
   })
 
-  it('shows a COMPACT Recent-scans empty state whose hint matches the task hint', async () => {
+  it('shows a COMPACT text-less Recent-scans empty state', async () => {
     const page = await renderPage()
     const strip = document.querySelector('[data-testid="recent-scans-empty"]') as HTMLElement
     expect(strip).not.toBeNull()
-    // The hint copy is the TASK hint (it used to omit "tracking code").
-    expect(strip.textContent).toContain('tracking code')
+    // Text-less copy: no explanatory hint, just the ready state.
+    expect(strip.textContent).toContain('Ready to scan.')
+    expect(strip.textContent).not.toContain('tracking code')
     // A compact strip, not a ~250px empty box.
     expect(strip.getBoundingClientRect().height).toBeLessThan(90)
   })

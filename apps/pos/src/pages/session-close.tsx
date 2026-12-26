@@ -8,7 +8,7 @@ import { fromPaisa, parseMoneyInput } from '../lib/money'
 interface Props { onClosed: () => void; onBack: () => void }
 
 export function SessionClosePage({ onClosed, onBack }: Props) {
-  const { sessionId, showroomName, clearSession } = useSessionStore()
+  const { sessionId, showroomName, openedAt, clearSession } = useSessionStore()
   const [closingBalance, setClosingBalance] = useState('')
   const [notes, setNotes] = useState('')
   const [loading, setLoading] = useState(false)
@@ -45,7 +45,7 @@ export function SessionClosePage({ onClosed, onBack }: Props) {
       <div className="absolute -bottom-20 -right-20 h-96 w-96 rounded-full bg-red-500/5 blur-[120px]" />
 
       <div 
-        className="glass-dark relative z-10 w-full max-w-md rounded-2xl p-5 sm:p-8 text-white shadow-2xl transition-all duration-300 animate-in fade-in zoom-in-95 duration-200"
+        className="glass-dark relative z-10 w-full max-w-md rounded-md p-5 sm:p-8 text-white shadow-2xl transition-all duration-300 animate-in fade-in zoom-in-95 duration-200"
       >
         <button 
           type="button"
@@ -56,11 +56,16 @@ export function SessionClosePage({ onClosed, onBack }: Props) {
         </button>
 
         <div className="mb-8 flex flex-col items-center mt-4">
-          <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-orange-500/20 text-orange-400 ring-1 ring-orange-500/30">
+          <div className="flex h-14 w-14 items-center justify-center rounded-md bg-orange-500/20 text-orange-400 ring-1 ring-orange-500/30">
             <Landmark size={26} />
           </div>
           <h1 className="mt-4 text-2xl font-bold tracking-tight text-slate-100">Close Session</h1>
-          <p className="mt-1.5 text-sm text-slate-400 text-center">{showroomName}</p>
+          <p className="mt-1.5 text-sm text-slate-400 text-center" data-no-translate>{showroomName}</p>
+          {openedAt && (
+            <p className="mt-1 text-xs text-slate-500 text-center">
+              Opened {new Date(openedAt).toLocaleString('en-BD', { timeZone: 'Asia/Dhaka' })}
+            </p>
+          )}
         </div>
 
         {/* Warning alert panel */}

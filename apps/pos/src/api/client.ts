@@ -83,7 +83,7 @@ export const createPosOrder = (data: any, idempotencyKey?: string) =>
 export const getPosOrderById = (id: string) =>
   api.get(`/pos/orders/${id}`);
 
-export const getPosProducts = (params: { search?: string; categoryId?: string; barcode?: string; page?: number }) =>
+export const getPosProducts = (params: { search?: string; categoryId?: string; barcode?: string; page?: number; perPage?: number; showroomId?: string }) =>
   api.get('/pos/products', { params });
 
 export const getCategoryTree = () =>
@@ -281,3 +281,17 @@ export const exportPosAnalyticsExcel = (
     responseType: 'blob',
     ...(onDownloadProgress ? { onDownloadProgress } : {}),
   });
+
+/**
+ * Return/refund entry: the existing tenant returns API
+ * (POST /returns, roles superadmin/admin/employee + admin_orders).
+ * The terminal only shows the entry to those roles; a 403 surfaces
+ * honestly in the dialog instead of a dead button for cashiers.
+ */
+export const createReturn = (data: {
+  orderId: string
+  type: 'FULL' | 'PARTIAL'
+  items: { productId: string; variantId?: string; quantity: number }[]
+  reason?: string
+  source: 'STAFF'
+}) => api.post('/returns', data);

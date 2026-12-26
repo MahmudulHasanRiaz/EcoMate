@@ -252,7 +252,7 @@ export function CreateOrderDialog({
             </p>
           )}
           {results.length > 0 && (
-            <ul className='max-h-44 overflow-y-auto rounded-md border'>
+            <ul className='max-h-44 overflow-y-auto rounded-[4px] border'>
               {results.map((product) => (
                 <li key={product.id}>
                   <button
@@ -274,7 +274,7 @@ export function CreateOrderDialog({
           )}
 
           {pendingProduct && (
-            <div className='rounded-md border p-2'>
+            <div className='rounded-[4px] border p-2'>
               <p className='mb-1.5 text-xs font-medium'>
                 Choose a variant — {pendingProduct.name}
               </p>
@@ -300,7 +300,7 @@ export function CreateOrderDialog({
           ) : (
             <ul className='flex flex-col gap-1.5'>
               {lines.map((line, index) => (
-                <li key={`${line.productId}-${line.variantId ?? ''}`} className='flex items-center gap-2 rounded-md border px-2 py-1.5'>
+                <li key={`${line.productId}-${line.variantId ?? ''}`} className='flex items-center gap-2 rounded-[4px] border px-2 py-1.5'>
                   <span className='min-w-0 flex-1 truncate text-sm'>{line.name}</span>
                   <Input
                     type='number'

@@ -64,3 +64,16 @@ describe('provider error localisation (Boss 2026-12-17)', () => {
     expect(localizeProviderError(undefined, true)).toBe('')
   })
 })
+
+describe('machine error codes never render raw (cycle-8)', () => {
+  it('WHATSAPP_NOT_CONNECTED humanises in both languages', () => {
+    expect(localizeProviderError('WHATSAPP_NOT_CONNECTED', false)).toBe(
+      'Channel is not connected — connect it first',
+    )
+    expect(localizeProviderError('WHATSAPP_NOT_CONNECTED', true)).toContain('কানেক্ট করা নেই')
+    expect(failedMessageLabel('Error: WHATSAPP_NOT_CONNECTED', false)).not.toContain('WHATSAPP_NOT_CONNECTED')
+  })
+  it('unknown SCREAMING_SNAKE code humanises', () => {
+    expect(localizeProviderError('SOME_NEW_CODE', false)).not.toContain('SOME_NEW_CODE')
+  })
+})

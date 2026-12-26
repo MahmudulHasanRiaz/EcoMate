@@ -3,7 +3,7 @@ import { RotateCcw } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@/components/ui/table'
 import { formatDhakaDate } from '@/lib/dhaka-time'
 import { useEarningsQuery, useApproveEarningMutation } from '../hooks'
@@ -53,7 +53,6 @@ export function EarningsTable({ employeeId, page: initialPage }: { employeeId: s
         <div className='flex flex-wrap items-center justify-between gap-2'>
           <div>
             <CardTitle>Earnings</CardTitle>
-            <CardDescription>Bonus, incentive, commission and other earnings.</CardDescription>
           </div>
           <EarningDialog employeeId={employeeId} />
         </div>

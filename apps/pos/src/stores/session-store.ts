@@ -13,7 +13,11 @@ interface SessionState {
   // backend re-checks every request; this never grants anything.
   role: string | null;
   permissions: string[];
-  setAccess: (access: { role: string | null; permissions: string[] }) => void;
+  // Signed-in identity (name or email) from /auth/me. The session
+  // payload carries no cashierName, so this is the cashier label
+  // fallback — never '?'.
+  identityName: string | null;
+  setAccess: (access: { role: string | null; permissions: string[]; identityName?: string | null }) => void;
   clearAccess: () => void;
   setSession: (session: { id: string; showroomId: string; showroomName: string; cashierName: string; openedAt?: string }) => void;
   clearSession: () => void;
@@ -29,8 +33,9 @@ export const useSessionStore = create<SessionState>()(
       openedAt: null,
       role: null,
       permissions: [],
-      setAccess: (access) => set({ role: access.role, permissions: access.permissions }),
-      clearAccess: () => set({ role: null, permissions: [] }),
+      identityName: null,
+      setAccess: (access) => set({ role: access.role, permissions: access.permissions, identityName: access.identityName ?? null }),
+      clearAccess: () => set({ role: null, permissions: [], identityName: null }),
       setSession: (session) => {
         // A different session (or a fresh open) must never inherit the
         // previous cashier's cart, customer, discount or notes. Reload

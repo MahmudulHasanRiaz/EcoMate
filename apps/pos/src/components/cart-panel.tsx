@@ -12,6 +12,7 @@ import { toast } from 'sonner'
 import { Trash2, Percent, ShoppingCart, X, CreditCard, ChevronDown, Award, FileText, AlertTriangle, Loader2 } from 'lucide-react'
 import { SafeImage } from './safe-image'
 import { canGiveFullDiscount } from '../lib/pos-access'
+import { normaliseStockValidation } from '../lib/pos-contract'
 
 interface Props {
   onCloseSession: () => void
@@ -82,7 +83,7 @@ export function CartPanel({ onCloseSession, isMobileDrawer = false, onCloseDrawe
           quantity: i.quantity,
         })),
       })
-      const validation = res.data
+      const validation = normaliseStockValidation(res.data)
 
       if (validation.allAvailable) return 'ok'
 
@@ -345,6 +346,12 @@ export function CartPanel({ onCloseSession, isMobileDrawer = false, onCloseDrawe
             <span>Subtotal</span>
             <span>৳{subtotal().toLocaleString()}</span>
           </div>
+          {orderDiscount > 0 && items.length === 0 && (
+            <div className="flex justify-between text-emerald-600 font-semibold">
+              <span className="flex items-center gap-1"><Award size={12} /> Discount kept</span>
+              <span>{orderDiscountType === 'percentage' ? `${orderDiscount}%` : `৳${orderDiscount.toLocaleString()}`}</span>
+            </div>
+          )}
           {totalDiscount() > 0 && (
             <div className="flex justify-between text-emerald-600 font-semibold">
               <span className="flex items-center gap-1"><Award size={12} /> Discount</span>
@@ -362,7 +369,9 @@ export function CartPanel({ onCloseSession, isMobileDrawer = false, onCloseDrawe
         <div className="grid grid-cols-4 gap-2">
           <button
             onClick={() => setDiscountOpen(true)}
-            className={`col-span-1 flex min-h-12 items-center justify-center rounded-xl border transition-all duration-200 cursor-pointer active:scale-95 ${
+            disabled={items.length === 0}
+            aria-disabled={items.length === 0}
+            className={`col-span-1 flex min-h-12 items-center justify-center rounded-xl border transition-all duration-200 cursor-pointer active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed ${
               orderDiscount > 0
                 ? 'bg-emerald-50 border-emerald-200 text-emerald-600'
                 : 'bg-white border-slate-200 text-slate-500 hover:bg-slate-50 hover:text-slate-800'

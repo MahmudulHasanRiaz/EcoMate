@@ -76,7 +76,7 @@ function StatefulTodayState() {
 
 async function selectEmployee(screen: any) {
   await screen.getByRole('combobox').click()
-  await screen.getByRole('button', { name: /EMP-001 · John Doe/i }).click()
+  await screen.getByRole('button', { name: 'EMP-001 · John Doe', exact: true }).click()
 }
 
 describe('TodayState', () => {
@@ -87,11 +87,14 @@ describe('TodayState', () => {
     mockGetRoutes()
   })
 
-  it('prompts for an employee when none is selected', async () => {
-    const { getByText } = await wrap(<TodayState employeeId='' onEmployeeIdChange={() => {}} />)
+  it('shows today roster by default, no selection demanded', async () => {
+    const { getByRole } = await wrap(<TodayState employeeId='' onEmployeeIdChange={() => {}} />)
 
     await expect
-      .element(getByText(/Select an employee to view today's attendance state/i))
+      .element(getByRole('list', { name: "Today's roster" }))
+      .toBeInTheDocument()
+    await expect
+      .element(getByRole('button', { name: /EMP-002 · Jane Roe/i }))
       .toBeInTheDocument()
   })
 
@@ -100,7 +103,7 @@ describe('TodayState', () => {
 
     await selectEmployee({ getByText, getByRole })
 
-    await expect.element(getByText('Not Checked In')).toBeInTheDocument()
+    await expect.element(getByText('Not Checked In').first()).toBeInTheDocument()
 
     await userEvent.click(getByRole('button', { name: /Check In/i }))
 
@@ -177,7 +180,7 @@ describe('TodayState', () => {
     const { getByRole, getByText } = await wrap(<StatefulTodayState />)
 
     await getByRole('combobox').click()
-    await getByRole('button', { name: /EMP-002 · Jane Roe/i }).click()
+    await getByRole('button', { name: 'EMP-002 · Jane Roe', exact: true }).click()
 
     await expect.element(getByText('Machine attendance')).toBeInTheDocument()
   })

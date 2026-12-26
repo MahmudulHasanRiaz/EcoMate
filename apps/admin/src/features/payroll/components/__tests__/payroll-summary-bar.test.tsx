@@ -20,17 +20,34 @@ describe('PayrollSummaryBar', () => {
     await expect.element(getByText('Employees')).toBeInTheDocument()
     await expect.element(getByText('12', { exact: true })).toBeInTheDocument()
     await expect.element(getByText('Gross Earnings')).toBeInTheDocument()
-    await expect.element(getByText('500,000 ৳')).toBeInTheDocument()
+    await expect.element(getByText('৳500,000')).toBeInTheDocument()
     await expect.element(getByText('Commission')).toBeInTheDocument()
-    await expect.element(getByText('45,000 ৳')).toBeInTheDocument()
+    await expect.element(getByText('৳45,000')).toBeInTheDocument()
     await expect.element(getByText('Deductions')).toBeInTheDocument()
-    await expect.element(getByText('60,000 ৳')).toBeInTheDocument()
+    await expect.element(getByText('৳60,000')).toBeInTheDocument()
     await expect.element(getByText('Net Pay')).toBeInTheDocument()
-    await expect.element(getByText('440,000 ৳')).toBeInTheDocument()
+    await expect.element(getByText('৳440,000')).toBeInTheDocument()
     await expect.element(getByText('Paid')).toBeInTheDocument()
-    await expect.element(getByText('300,000 ৳')).toBeInTheDocument()
+    await expect.element(getByText('৳300,000')).toBeInTheDocument()
     await expect.element(getByText('Outstanding')).toBeInTheDocument()
-    await expect.element(getByText('140,000 ৳')).toBeInTheDocument()
+    await expect.element(getByText('৳140,000')).toBeInTheDocument()
+  })
+
+  it('headcount comes from the employees list, zeros are neutral ৳0', async () => {
+    const zero = { ...summary, employeeCount: 0, totalDeductions: 0, totalPaid: 0 }
+    const { getByText, container } = await render(
+      <PayrollSummaryBar summary={zero} employeeCount={2} />,
+    )
+    await expect.element(getByText('2', { exact: true })).toBeInTheDocument()
+    const zeros = [...container.querySelectorAll('p')].filter(
+      (p) => p.textContent === '৳0',
+    )
+    expect(zeros).toHaveLength(2)
+    for (const z of zeros) {
+      expect(z.className).toContain('text-muted-foreground')
+      expect(z.className).not.toContain('text-destructive')
+      expect(z.className).not.toContain('text-emerald')
+    }
   })
 
   it('renders nothing when there is no summary', async () => {

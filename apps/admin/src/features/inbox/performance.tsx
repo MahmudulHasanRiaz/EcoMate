@@ -52,7 +52,7 @@ function OverviewCounts() {
         {QUEUES.filter(
           ([key]) => key === 'all' || (queues?.[key] ?? 0) > 0,
         ).map(([key, label]) => (
-          <div key={key} className='rounded-md border bg-card px-3 py-2'>
+          <div key={key} className='rounded-[4px] border bg-card px-3 py-2'>
             <p className='text-xs text-muted-foreground'>{label}</p>
             <p className='text-lg font-semibold leading-tight'>
               {cell(queues?.[key])}
@@ -100,7 +100,7 @@ function StaffPerformance() {
   }
   if (query.data.length === 0) {
     return (
-      <div className='flex flex-col items-center gap-2 rounded-md border border-dashed p-6 text-center'>
+      <div className='flex flex-col items-center gap-2 rounded-[4px] border border-dashed p-6 text-center'>
         <TrendingUp className='size-6 text-muted-foreground' aria-hidden />
         <p className='text-sm font-medium'>No staff activity yet</p>
         <p className='text-sm text-muted-foreground'>
@@ -112,7 +112,7 @@ function StaffPerformance() {
   }
 
   return (
-    <div className='min-h-0 overflow-auto rounded-md border bg-card'>
+    <div className='min-h-0 overflow-auto rounded-[4px] border bg-card'>
       <table className='w-full min-w-[560px] text-sm'>
         <thead>
           <tr className='border-b text-left text-xs text-muted-foreground'>

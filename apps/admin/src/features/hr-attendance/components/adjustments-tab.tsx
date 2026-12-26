@@ -3,7 +3,7 @@ import { RotateCcw, Plus, AlertCircle } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import {
   Dialog,
   DialogContent,
@@ -252,9 +252,6 @@ export function AdjustmentsTab() {
         <div className='flex flex-wrap items-center justify-between gap-2'>
           <div>
             <CardTitle>Adjustments</CardTitle>
-            <CardDescription>
-              Audit-trailed corrections to attendance days (status / worked / break minutes).
-            </CardDescription>
           </div>
           <Button size='sm' onClick={() => setDialogOpen(true)}>
             <Plus className='h-4 w-4 mr-1.5' /> Add Adjustment

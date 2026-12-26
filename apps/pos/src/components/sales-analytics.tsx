@@ -43,7 +43,7 @@ function KpiCard({ icon, label, value, sub, accent }: {
   icon: React.ReactNode; label: string; value: string; sub?: string; accent?: boolean
 }) {
   return (
-    <div className={`rounded-2xl border p-3.5 ${accent ? 'border-emerald-200 bg-emerald-50' : 'border-slate-100 bg-slate-50'}`}>
+    <div className={`rounded border p-3.5 ${accent ? 'border-emerald-200 bg-emerald-50' : 'border-slate-100 bg-slate-50'}`}>
       <div className="flex items-center gap-2 mb-1.5">
         {icon}
         <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">{label}</span>
@@ -94,7 +94,11 @@ export function SalesAnalytics({ open, onOpenChange }: Props) {
   const [printingId, setPrintingId] = useState<string | null>(null)
 
   // Guards out-of-order responses when scope/range flips quickly.
-  const reqSeq = useRef(0)
+  // Separate sequences: overview + transactions run in parallel;
+  // a shared counter made the first response discard itself and
+  // its skeleton never resolve.
+  const kpiSeq = useRef(0)
+  const txSeq = useRef(0)
 
   // ESC closes (full-screen overlay, no router).
   useEffect(() => {
@@ -112,7 +116,7 @@ export function SalesAnalytics({ open, onOpenChange }: Props) {
 
   const fetchOverview = useCallback(async () => {
     if (invalidCustom) return
-    const seq = ++reqSeq.current
+    const seq = ++kpiSeq.current
     setKpiLoading(true)
     setKpiError(null)
     try {
@@ -120,12 +124,14 @@ export function SalesAnalytics({ open, onOpenChange }: Props) {
         ? { scope, preset, from: customFrom, to: customTo }
         : { scope, preset }
       const res = await getPosAnalyticsOverview(params)
-      if (seq !== reqSeq.current) return
+      if (seq !== kpiSeq.current) return
       setKpis(res.data?.data ?? null)
     } catch (err) {
-      if (seq !== reqSeq.current) return
+      if (seq !== kpiSeq.current) return
       const status = errStatus(err)
-      if (status === 401 || status === 403) {
+      if (status === 403) {
+        setKpiError('This account does not have permission to view POS analytics.')
+      } else if (status === 401) {
         toast.error('Session expired — please log in again.')
         setKpiError('Session expired — please log in again.')
       } else {
@@ -133,13 +139,13 @@ export function SalesAnalytics({ open, onOpenChange }: Props) {
         setKpiError('Could not load sales overview. Check your connection and retry.')
       }
     } finally {
-      if (seq === reqSeq.current) setKpiLoading(false)
+      if (seq === kpiSeq.current) setKpiLoading(false)
     }
   }, [scope, preset, customActive, customFrom, customTo, invalidCustom])
 
   const fetchTransactions = useCallback(async (targetPage: number, targetSortKey: string) => {
     if (invalidCustom) return
-    const seq = ++reqSeq.current
+    const seq = ++txSeq.current
     setTxLoading(true)
     setTxError(null)
     try {
@@ -154,16 +160,18 @@ export function SalesAnalytics({ open, onOpenChange }: Props) {
         order: opt.order,
       }
       const res = await getPosAnalyticsTransactions(params)
-      if (seq !== reqSeq.current) return
+      if (seq !== txSeq.current) return
       setRows(Array.isArray(res.data?.data) ? res.data.data : [])
       const meta = parseTransactionsMeta(res.data?.meta)
       setPage(meta.page)
       setTotal(meta.total)
       setTotalPages(meta.totalPages)
     } catch (err) {
-      if (seq !== reqSeq.current) return
+      if (seq !== txSeq.current) return
       const status = errStatus(err)
-      if (status === 401 || status === 403) {
+      if (status === 403) {
+        setTxError('This account does not have permission to view POS analytics.')
+      } else if (status === 401) {
         toast.error('Session expired — please log in again.')
         setTxError('Session expired — please log in again.')
       } else {
@@ -171,7 +179,7 @@ export function SalesAnalytics({ open, onOpenChange }: Props) {
         setTxError('Could not load transactions. Check your connection and retry.')
       }
     } finally {
-      if (seq === reqSeq.current) setTxLoading(false)
+      if (seq === txSeq.current) setTxLoading(false)
     }
   }, [scope, preset, customActive, customFrom, customTo, invalidCustom])
 
@@ -332,7 +340,7 @@ export function SalesAnalytics({ open, onOpenChange }: Props) {
       {/* Body */}
       <div className="flex-1 overflow-y-auto px-4 py-4 md:px-6">
         {/* Range controls */}
-        <div className="rounded-2xl border border-slate-200 bg-white p-3.5">
+        <div className="rounded border border-slate-200 bg-white p-3.5">
           <div className="flex flex-wrap gap-2">
             {ANALYTICS_PRESETS.map((p) => (
               <button
@@ -379,11 +387,11 @@ export function SalesAnalytics({ open, onOpenChange }: Props) {
           {kpiLoading ? (
             <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
               {Array.from({ length: 4 }).map((_, i) => (
-                <div key={i} className="animate-pulse rounded-2xl bg-slate-200/70 h-24" />
+                <div key={i} className="animate-pulse rounded bg-slate-200/70 h-24" />
               ))}
             </div>
           ) : kpiError ? (
-            <div className="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-center">
+            <div className="rounded border border-rose-200 bg-rose-50 p-4 text-center">
               <p className="text-xs font-semibold text-rose-700">{kpiError}</p>
               <button
                 onClick={retry}
@@ -429,7 +437,7 @@ export function SalesAnalytics({ open, onOpenChange }: Props) {
                 label="Refunds"
                 value={formatBDT(kpis.refundsTotal)}
               />
-              <div className="col-span-2 md:col-span-2 rounded-2xl border border-slate-100 bg-slate-50 p-3.5 flex items-center gap-2">
+              <div className="col-span-2 md:col-span-2 rounded border border-slate-100 bg-slate-50 p-3.5 flex items-center gap-2">
                 <BadgePercent size={13} className="text-slate-400 shrink-0" />
                 <p className="text-[11px] font-semibold text-slate-500">
                   Net = gross ({formatBDT(kpis.grossSales)}) − approved refunds ({formatBDT(kpis.refundsTotal)}).
@@ -441,7 +449,7 @@ export function SalesAnalytics({ open, onOpenChange }: Props) {
         </div>
 
         {/* Transactions */}
-        <div className="mt-4 rounded-2xl border border-slate-200 bg-white">
+        <div className="mt-4 rounded border border-slate-200 bg-white">
           <div className="flex flex-col gap-2 border-b border-slate-100 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
             <p className="text-xs font-black text-slate-800">
               Transactions <span className="font-semibold text-slate-400">· {total} · {label}</span>
@@ -458,7 +466,7 @@ export function SalesAnalytics({ open, onOpenChange }: Props) {
               </select>
               <button
                 onClick={handleExport}
-                disabled={exporting}
+                disabled={exporting || total === 0 || txLoading || !!txError}
                 title="Export Excel"
                 className="flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-extrabold text-white hover:bg-emerald-400 transition cursor-pointer disabled:opacity-50 disabled:cursor-wait"
               >

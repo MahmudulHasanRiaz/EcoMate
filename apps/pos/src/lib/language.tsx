@@ -35,9 +35,9 @@ const PHRASES: Record<string, string> = {
   'Enter password': 'পাসওয়ার্ড দিন',
   'Launch POS Terminal': 'POS টার্মিনাল চালু করুন',
   'Signing you in...': 'সাইন ইন হচ্ছে...',
-  'Sign in with OTP': 'OTP দিয়ে লগইন',
+  'Sign in with OTP': 'OTP দিয়ে সাইন ইন করুন',
   '— a 6-digit code was sent to this email. The code is valid for 15 minutes.':
-    '— এই ইমেইলে একটা ৬ ডিজিটের কোড পাঠানো হয়েছে। কোডটা ১৫ মিনিট পর্যন্ত valid।',
+    '— এই ইমেইলে একটা ৬ ডিজিটের কোড পাঠানো হয়েছে। কোডটা ১৫ মিনিট পর্যন্ত চলবে।',
   'A 6-digit code will be sent to your email. Sign in with the code — no password needed.':
     'আপনার ইমেইলে একটা ৬ ডিজিটের কোড পাঠানো হবে। কোড দিয়ে সাইন ইন করুন — পাসওয়ার্ড লাগবে না।',
   'Send OTP': 'OTP পাঠান',
@@ -93,8 +93,8 @@ const PHRASES: Record<string, string> = {
   'Loading showrooms...': 'শোরুম লোড হচ্ছে...',
   'Search by showroom name or location...': 'শোরুমের নাম বা জায়গা দিয়ে খুঁজুন...',
   'No Showrooms Found': 'কোনো শোরুম পাওয়া যায়নি',
-  'Create a warehouse with type "showroom" and activate it in the admin panel first.':
-    'আগে অ্যাডমিন প্যানেলে "showroom" টাইপের একটা ওয়্যারহাউস বানিয়ে চালু করুন।',
+  'No showroom matches your search': 'আপনার সার্চে কোনো শোরুম মেলেনি',
+  'No showroom yet': 'এখনো কোনো শোরুম নেই',
   'Could not load showrooms. Check the connection and try again.':
     'শোরুম লোড করা যায়নি। কানেকশন দেখে আবার চেষ্টা করুন।',
   'Log out': 'লগ আউট',
@@ -297,6 +297,25 @@ const PHRASES: Record<string, string> = {
   'Unknown item': 'অজানা আইটেম',
   'Session expired — please log in again.': 'সেশনের মেয়াদ শেষ — আবার লগইন করুন।',
   'Request failed': 'রিকোয়েস্ট হয়নি',
+  'Previous session still open': 'আগের সেশন এখনো খোলা আছে',
+  'Resume this session': 'এই সেশনটাই আবার শুরু করুন',
+  'or close it': 'অথবা এটা বন্ধ করুন',
+  'Close old session & start new': 'পুরোনো সেশন বন্ধ করে নতুন শুরু করুন',
+  'Return': 'রিটার্ন',
+  'Create return': 'রিটার্ন তৈরি করুন',
+  'Return / refund': 'রিটার্ন / রিফান্ড',
+  'Reason (optional)': 'কারণ (ঐচ্ছিক)',
+  'Return created': 'রিটার্ন তৈরি হয়েছে',
+  'Search customer': 'কাস্টমার খুঁজুন',
+  'Discount kept': 'ডিসকাউন্ট রাখা আছে',
+  'This account does not have permission to view POS analytics.':
+    'এই অ্যাকাউন্টের POS অ্যানালিটিক্স দেখার অনুমতি নেই।',
+  'This account does not have permission to load POS products.':
+    'এই অ্যাকাউন্টের POS প্রোডাক্ট লোড করার অনুমতি নেই।',
+  'The server returned an error loading products. This is not a connection problem — retry, and report it if it persists.':
+    'প্রোডাক্ট লোড করতে সার্ভারে এরর হয়েছে। এটা কানেকশনের সমস্যা না — আবার চেষ্টা করুন, বারবার হলে জানান।',
+  'You are offline and no products are cached yet.':
+    'আপনি অফলাইন, আর এখনো কোনো প্রোডাক্ট ক্যাশ করা নেই।',
 }
 
 const WORDS: Record<string, string> = {

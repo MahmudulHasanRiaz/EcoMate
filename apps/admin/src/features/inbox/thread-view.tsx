@@ -58,6 +58,7 @@ import {
   type InboxMessage,
   type MessageAttachment,
   type SavedReply,
+  isEmptyInboxMessage,
 } from './api'
 import { CatalogPickerDialog } from './catalog-picker-dialog'
 import { CreateOrderDialog } from './create-order-dialog'
@@ -88,7 +89,7 @@ import {
 } from './shared'
 
 const selectClass =
-  'h-8 min-w-0 rounded-md border border-input bg-background px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+  'h-8 min-w-0 rounded-[4px] border border-input bg-background px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
 
 /** Saved-reply search: shortcut matches first, then title/body. */
 function filterSavedReplies(replies: SavedReply[], query: string, includeBody = true): SavedReply[] {
@@ -674,6 +675,9 @@ export function ThreadView({
       if (!clientIds.has(message.clientMessageId ?? message.id)) byId.set(message.id, message)
     }
     return [...byId.values()]
+      // No empty bubbles: rows with no body/media/catalog/quote
+      // (e.g. failed template placeholders) never render blank.
+      .filter((message) => !isEmptyInboxMessage(message))
       .map((message) =>
         messagePatches[message.id]
           ? { ...message, ...messagePatches[message.id] }
@@ -1406,7 +1410,12 @@ export function ThreadView({
           ref={scrollRef}
           className='min-h-0 flex-1 overflow-y-auto px-2.5 py-2'
         >
-          {nextCursor !== null && visibleMessages.length > 0 && (
+          {visibleMessages.length > 0 &&
+            (typeof nextCursor === 'string' ||
+              (nextCursor === undefined &&
+                ((conversation.totalMessages !== undefined &&
+                  conversation.totalMessages > visibleMessages.length) ||
+                  conversation.messages.length >= 50))) && (
             <div className='mb-2 flex justify-center'>
               <Button
                 size='sm'
@@ -1661,7 +1670,7 @@ export function ThreadView({
                               }
                             }}
                             className={cn(
-                              'min-w-0 cursor-pointer rounded-md px-2.5 py-1.5 text-sm whitespace-pre-wrap break-words outline-none select-none [-webkit-touch-callout:none] focus-visible:ring-2 focus-visible:ring-ring/50',
+                              'min-w-0 cursor-pointer rounded-[4px] px-2.5 py-1.5 text-sm whitespace-pre-wrap break-words outline-none select-none [-webkit-touch-callout:none] focus-visible:ring-2 focus-visible:ring-ring/50',
                               inbound && 'bg-muted text-foreground',
                               !inbound &&
                                 !note &&
@@ -1753,6 +1762,10 @@ export function ThreadView({
                                   </Button>
                                 </span>
                               </span>
+                            ) : message.failed && !message.body?.trim() && !message.attachment ? (
+                              <span className='block text-xs font-medium'>
+                                {failedMessageLabel(message.lastError, bn)}
+                              </span>
                             ) : (
                               <MessageBody
                                 message={message}
@@ -1819,7 +1832,7 @@ export function ThreadView({
                     {(showMeta || statusLabel) && (
                       <span className={cn('mt-0.5 max-w-[85%] px-1 text-[10px] break-words sm:max-w-[70%]', message.failed ? 'text-destructive' : 'text-muted-foreground')}>
                         {[
-                          message.failed
+                          message.failed && message.body?.trim()
                             ? failedMessageLabel(message.lastError, bn)
                             : null,
                           showMeta ? relativeTime(message.createdAt) : null,
@@ -1852,7 +1865,7 @@ export function ThreadView({
         {!locked && (
         <div className='shrink-0 border-t px-2.5 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]'>
           <div className='mb-1.5 flex h-6 items-center gap-1'>
-            <div className='flex shrink-0 items-center rounded-md bg-muted p-0.5' role='group' aria-label='Message type'>
+            <div className='flex shrink-0 items-center rounded-[4px] bg-muted p-0.5' role='group' aria-label='Message type'>
               {(['reply', 'note'] as const).map((option) => (
                 <button
                   key={option}
@@ -1871,7 +1884,7 @@ export function ThreadView({
               ))}
             </div>
             {replyTarget && kind === 'reply' && (
-              <span className='flex min-w-0 flex-1 items-center gap-1 rounded-md bg-muted px-2 py-0.5 text-[11px]'>
+              <span className='flex min-w-0 flex-1 items-center gap-1 rounded-[4px] bg-muted px-2 py-0.5 text-[11px]'>
                 <span className='min-w-0 flex-1 truncate'>
                   <span className='font-semibold'>Replying to</span>{' '}
                   {replyTarget.body || (replyTarget.attachment ? 'a media message' : 'a catalog')}
@@ -1889,7 +1902,7 @@ export function ThreadView({
           </div>
           {quickReplyQuery !== null && savedReplies.length > 0 && (
             <div
-              className='mb-1.5 overflow-hidden rounded-md border'
+              className='mb-1.5 overflow-hidden rounded-[4px] border'
               role='listbox'
               aria-label='Quick replies'
             >
@@ -2104,7 +2117,9 @@ export function ThreadView({
               disabled={replyBlocked}
               placeholder={
                 replyBlocked
-                  ? disconnectText
+                  ? bn
+                    ? 'ডিসকানেক্ট — রিপ্লাই বন্ধ'
+                    : 'Disconnected — replies off'
                   : kind === 'note'
                   ? bn
                     ? 'ইন্টারনাল নোট — কাস্টমার এটা দেখবে না…'
