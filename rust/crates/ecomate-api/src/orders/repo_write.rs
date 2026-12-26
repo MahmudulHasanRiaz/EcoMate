@@ -48,6 +48,17 @@ impl Col {
     }
 }
 
+/// Timestamp bind value: empty/blank string means "not set" (admin
+/// forms submit `startsAt: ""` for untouched datetime inputs; Node
+/// maps falsy to null). Binding "" with a ::timestamptz cast errors
+/// in Postgres (22007) and surfaced as coupon-create 500.
+fn ts_value(v: &Value) -> Option<String> {
+    v.as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 fn dec(v: &Value) -> Option<Decimal> {
     match v {
         Value::Number(n) => n.to_string().parse().ok(),
@@ -60,7 +71,8 @@ macro_rules! bind_col {
     ($q:expr, $kind:expr, $v:expr) => {{
         let v: &Value = $v;
         match $kind {
-            Col::Text | Col::Ts => $q.bind(v.as_str().map(str::to_string)),
+            Col::Text => $q.bind(v.as_str().map(str::to_string)),
+            Col::Ts => $q.bind(ts_value(v)),
             Col::Money => $q.bind(dec(v)),
             Col::Int => $q.bind(v.as_i64()),
             Col::Bool => $q.bind(v.as_bool()),
@@ -591,4 +603,27 @@ pub async fn bulk_patch_leads(
         }
     }
     Ok(count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ts_value;
+    use serde_json::json;
+
+    #[test]
+    fn ts_value_empty_string_is_null() {
+        // Admin coupon form submits startsAt/expiresAt as "" when the
+        // datetime inputs are untouched; must bind NULL, not "".
+        assert_eq!(ts_value(&json!("")), None);
+        assert_eq!(ts_value(&json!("   ")), None);
+        assert_eq!(ts_value(&json!(null)), None);
+    }
+
+    #[test]
+    fn ts_value_keeps_real_timestamp() {
+        assert_eq!(
+            ts_value(&json!("2026-12-26T10:00")),
+            Some("2026-12-26T10:00".to_string())
+        );
+    }
 }

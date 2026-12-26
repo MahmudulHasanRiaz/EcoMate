@@ -99,3 +99,53 @@ pub fn substitute(text: &str, seed: &BTreeMap<String, String>) -> String {
     }
     out
 }
+
+/// Substitute `{seed.key}` placeholders in every string (keys and
+/// values) of a JSON body, recursively. Non-string leaves untouched.
+pub fn substitute_body(
+    body: &serde_json::Value,
+    seed: &BTreeMap<String, String>,
+) -> serde_json::Value {
+    match body {
+        serde_json::Value::String(s) => serde_json::Value::String(substitute(s, seed)),
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.iter().map(|v| substitute_body(v, seed)).collect())
+        }
+        serde_json::Value::Object(map) => serde_json::Value::Object(
+            map.iter()
+                .map(|(k, v)| (substitute(k, seed), substitute_body(v, seed)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn body_placeholders_substituted_recursively() {
+        let seed: BTreeMap<String, String> = [
+            ("productId".into(), "p-1".into()),
+            ("staffEmail".into(), "a@b.c".into()),
+        ]
+        .into();
+        let body = json!({
+            "items": [{"productId": "{seed.productId}", "quantity": 2}],
+            "email": "{seed.staffEmail}",
+            "note": "for {seed.staffEmail} / {seed.unknown}",
+            "flag": true,
+            "total": "450.25"
+        });
+        let out = substitute_body(&body, &seed);
+        assert_eq!(out["items"][0]["productId"], "p-1");
+        assert_eq!(out["items"][0]["quantity"], 2);
+        assert_eq!(out["email"], "a@b.c");
+        // Unknown placeholders stay literal (visible in diff, never silent).
+        assert_eq!(out["note"], "for a@b.c / {seed.unknown}");
+        assert_eq!(out["flag"], true);
+        assert_eq!(out["total"], "450.25");
+    }
+}

@@ -50,6 +50,13 @@ const BASE_RAW = __ENV.BASE_URL || '';
 const TENANT_HOST = (__ENV.TENANT_HOST || '').toLowerCase();
 const STAFF_COOKIE = __ENV.STAFF_COOKIE || '';
 const PRODUCT_ID = __ENV.PRODUCT_ID || '00000000-0000-4000-8000-000000000111';
+// Slug of a live, active product on the target tenant. Default is the
+// Features Test Store fixture verified 200 on 2026-12-26; the old
+// hardcoded 'parity-product' 404s there and would abort the run.
+const PRODUCT_SLUG = __ENV.PRODUCT_SLUG || 'stock-proof-cooldown';
+if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(PRODUCT_SLUG)) {
+  refuse('PRODUCT_SLUG must be a plain slug, got: ' + PRODUCT_SLUG);
+}
 const INCLUDE_WRITES = __ENV.INCLUDE_WRITES === '1';
 
 if (!BASE_RAW || !TENANT_HOST) refuse('BASE_URL and TENANT_HOST are required (no defaults)');
@@ -177,7 +184,7 @@ export default function () {
   // 1. Storefront read (public, stripped) — hottest read path.
   record(http.get(`${BASE}/api/products?perPage=20`, pub), [200]);
   // 2. Product detail by slug.
-  record(http.get(`${BASE}/api/products/slug/parity-product`, pub), [200]);
+  record(http.get(`${BASE}/api/products/slug/${encodeURIComponent(PRODUCT_SLUG)}`, pub), [200]);
   // 3. Admin orders list (staff session).
   if (STAFF_COOKIE) record(http.get(`${BASE}/api/orders?perPage=20`, staff), [200]);
   // 4. Inbox conversations list (staff).

@@ -231,7 +231,8 @@ const COUPON_COLS: &[(&str, &str, Col)] = &[
     ("startsAt", "startsAt", Col::Ts),
     ("expiresAt", "expiresAt", Col::Ts),
     ("isActive", "isActive", Col::Bool),
-    ("description", "description", Col::Text),
+    // No "description" column on Coupon (schema.prisma model Coupon);
+    // allowlisting it 500s any create/patch that sends the key.
 ];
 
 /// GET /api/coupons
