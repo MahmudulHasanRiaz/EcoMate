@@ -336,9 +336,6 @@ pub fn shape_health(rows: &[Value]) -> Value {
     json!({ "sections": sections, "totals": totals })
 }
 
-#[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 pub async fn revisions(conn: &mut PgConnection, id: &str) -> Result<Option<Vec<Value>>, ApiError> {
     if landing_by_id(conn, id).await?.is_none() {
         return Ok(None);
@@ -393,6 +390,8 @@ pub async fn revision_by_id(
     fetch_json_one(conn, &sql, &[some(revision_id), some(landing_id)]).await
 }
 
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod health_tests {
     use super::*;
 
