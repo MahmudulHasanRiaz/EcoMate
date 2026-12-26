@@ -13,12 +13,27 @@ import { errorMessage, readJson } from './api';
 export type PublicBranding = {
   platformName: string;
   logoUrl: string | null;
+  logoUrlLight: string | null;
+  logoUrlDark: string | null;
   faviconUrl: string | null;
 };
+
+/** Theme-aware logo: dark theme prefers logoUrlDark, light prefers
+ *  logoUrlLight, each falling back to the shared logoUrl. */
+export function logoForTheme(
+  b: Pick<PublicBranding, 'logoUrl' | 'logoUrlLight' | 'logoUrlDark'>,
+  theme: string | null,
+): string | null {
+  return theme === 'light'
+    ? (b.logoUrlLight ?? b.logoUrl ?? b.logoUrlDark)
+    : (b.logoUrlDark ?? b.logoUrl ?? b.logoUrlLight);
+}
 
 export const DEFAULT_BRANDING: PublicBranding = {
   platformName: 'EcoMate',
   logoUrl: null,
+  logoUrlLight: null,
+  logoUrlDark: null,
   faviconUrl: null,
 };
 
@@ -52,6 +67,8 @@ export function BrandingProvider({ children }: { children: ReactNode }) {
       setBranding({
         platformName: next.platformName || DEFAULT_BRANDING.platformName,
         logoUrl: next.logoUrl ?? null,
+        logoUrlLight: next.logoUrlLight ?? null,
+        logoUrlDark: next.logoUrlDark ?? null,
         faviconUrl: next.faviconUrl ?? null,
       });
       setBrandingError(null);
@@ -80,9 +97,28 @@ export function BrandingProvider({ children }: { children: ReactNode }) {
     if (link.href !== href) link.href = href;
   }, [branding]);
 
+  const [theme, setTheme] = useState<string | null>(() =>
+    typeof document === 'undefined'
+      ? null
+      : document.documentElement.getAttribute('data-theme'),
+  );
+  useEffect(() => {
+    const el = document.documentElement;
+    const obs = new MutationObserver(() =>
+      setTheme(el.getAttribute('data-theme')),
+    );
+    obs.observe(el, { attributes: true, attributeFilter: ['data-theme'] });
+    return () => obs.disconnect();
+  }, []);
+
   const value = useMemo(
-    () => ({ ...branding, refresh, brandingError }),
-    [branding, refresh, brandingError],
+    () => ({
+      ...branding,
+      logoUrl: logoForTheme(branding, theme),
+      refresh,
+      brandingError,
+    }),
+    [branding, theme, refresh, brandingError],
   );
 
   return (

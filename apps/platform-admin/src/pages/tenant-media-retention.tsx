@@ -8,6 +8,7 @@ import {
   parseMediaRetentionInput,
 } from '../lib/retention';
 import type { Tenant } from '../types';
+import { InfoTip } from '../components/ui';
 
 /**
  * Media retention card for the tenant detail page (Slice 3): the
@@ -85,12 +86,10 @@ export function TenantMediaRetentionCard({
     <section className="card">
       <div className="card-head">
         <div>
-          <h2>Media retention</h2>
-          <p>
-            How long this tenant&apos;s inbox media (photos, videos, voice
-            messages) is kept. The message text is never deleted — only the
-            media file expires.
-          </p>
+          <h2>
+            Media retention
+            <InfoTip text="How long this tenant's inbox media (photos, videos, voice messages) is kept. The message text is never deleted — only the media file expires." />
+          </h2>
         </div>
       </div>
       {error ? <p className="muted-note">{error}</p> : null}
@@ -128,6 +127,11 @@ export function TenantMediaRetentionCard({
           className="button button--accent"
           onClick={() => void save()}
           disabled={busy || days.trim() === (tenant.mediaRetentionDays == null ? '' : String(tenant.mediaRetentionDays))}
+          title={
+            days.trim() === (tenant.mediaRetentionDays == null ? '' : String(tenant.mediaRetentionDays))
+              ? 'No changes to save yet'
+              : undefined
+          }
         >
           {busy ? 'Saving…' : 'Save media retention'}
         </button>

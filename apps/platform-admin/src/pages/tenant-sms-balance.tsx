@@ -1,7 +1,7 @@
 import { Component, useEffect, useState, type ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useAuth } from '../auth';
-import { ConfirmDialog, ErrorNote, Pager, Skeleton, StatusBadge } from '../components/ui';
+import { ConfirmDialog, ErrorNote, InfoTip, Pager, Skeleton, StatusBadge } from '../components/ui';
 import { errorMessage, readJson } from '../lib/api';
 import { formatDate, formatDateTime, formatMoney } from '../lib/format';
 import type { SaasSmsSettings, SmsBalance } from '../types';
@@ -229,13 +229,9 @@ function TenantSmsBalanceCardInner({ tenantId }: { tenantId: string }) {
     <section className="card">
       <div className="card-head">
         <div>
-          <h2>SMS balance</h2>
-          <p>
-            Sendable SMS for the shared EcoMate SMS gateway — a count of
-            segments, never a money balance. The tenant tops up from their
-            SMS page; operators can create a top-up or adjust the count
-            here.
-          </p>
+          <h2>SMS balance
+            <InfoTip text="Sendable SMS for the shared EcoMate SMS gateway — a count of segments, never a money balance. The tenant tops up from their SMS page; operators can create a top-up or adjust the count here." />
+          </h2>
         </div>
         {balance ? (
           <span
@@ -257,15 +253,13 @@ function TenantSmsBalanceCardInner({ tenantId }: { tenantId: string }) {
       ) : balance ? (
         <>
           {(balance.expiringSoon ?? []).length > 0 ? (
-            <p className="muted-note">
-              Expiring soon:{' '}
-              {(balance.expiringSoon ?? [])
-                .map(
-                  (lot) =>
-                    `${(lot.smsRemaining ?? 0).toLocaleString('en-BD')} on ${formatDate(lot.expiresAt)}`,
-                )
-                .join(', ')}
-              .
+            <p className="muted-note" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+              Expiring soon:
+              {(balance.expiringSoon ?? []).map((lot, index) => (
+                <span key={index} className="badge badge--warning">
+                  {(lot.smsRemaining ?? 0).toLocaleString('en-BD')} on {formatDate(lot.expiresAt)}
+                </span>
+              ))}
             </p>
           ) : null}
           {(balance.lots ?? []).length > 0 ? (
@@ -305,7 +299,7 @@ function TenantSmsBalanceCardInner({ tenantId }: { tenantId: string }) {
               <h3 className="subsection-title">Create a top-up</h3>
               <div className="test-row">
                 <label className="inline-field">
-                  <span>Amount (৳)</span>
+                  <span>Amount (BDT)</span>
                   <input
                     type="number"
                     min="0"
@@ -321,18 +315,35 @@ function TenantSmsBalanceCardInner({ tenantId }: { tenantId: string }) {
                   className="button button--accent"
                   onClick={() => void createTopUp()}
                   disabled={topUpBusy || previewSms < 1}
+                  title={
+                    !rate?.pricePerUnit
+                      ? 'No rate is set — configure it in Settings first'
+                      : previewSms < 1
+                        ? 'Enter an amount that buys at least 1'
+                        : undefined
+                  }
                 >
                   {topUpBusy ? 'Creating…' : 'Create top-up invoice'}
                 </button>
               </div>
-              {topUpAmount.trim() !== '' && Number(topUpAmount) > 0 ? (
-                <p className="muted-note">
-                  {rate?.pricePerUnit
-                    ? `This buys ${previewSms.toLocaleString('en-BD')} SMS segments at the current rate. `
-                    : 'No rate is set — top-ups are disabled until the rate is configured in Settings → SaaS SMS. '}
-                  Non-refundable — unused SMS are not refunded.
+              {!rate?.pricePerUnit ? (
+                <p className="muted-note" role="note">
+                  Top-ups are disabled: no rate is set. Configure the rate
+                  in <Link to="/settings">Settings → SaaS SMS</Link>, then
+                  top-ups can be created here.
                 </p>
-              ) : null}
+              ) : topUpAmount.trim() !== '' && Number(topUpAmount) > 0 ? (
+                <p className="muted-note">
+                  This buys {previewSms.toLocaleString('en-BD')} SMS segments at
+                  the current rate. Non-refundable — unused SMS segments are
+                  not refunded.
+                </p>
+              ) : (
+                <p className="muted-note">
+                  Enter an amount to see how many SMS segments it buys.
+                  Non-refundable.
+                </p>
+              )}
             </>
           ) : null}
 

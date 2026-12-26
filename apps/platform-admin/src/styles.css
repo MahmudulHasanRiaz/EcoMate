@@ -849,7 +849,7 @@ kbd,
   max-height: min(86dvh, 780px);
   background: var(--em-dialog-bg);
   border: 1px solid var(--em-border);
-  border-radius: var(--em-radius-xl);
+  border-radius: var(--em-radius-dialog);
   box-shadow: var(--em-shadow-lg);
   display: flex;
   flex-direction: column;
@@ -1168,7 +1168,7 @@ kbd,
    tint (owner decision 2026-11-18: each card its own tint, but ONLY
    tonal variations of the landing indigo palette — see tokens.css).
    The wash fades from the top-left; the border and icon chip carry the
-   same tint. Radius 8 (live StackMate). */
+   same tint. Radius 4px (console token cap). */
 .metric {
   position: relative;
   background: var(--em-bg);
@@ -2976,7 +2976,7 @@ button.table-link {
 .dialog {
   background: var(--em-dialog-bg);
   border: 1px solid var(--em-border);
-  border-radius: var(--em-radius-xl);
+  border-radius: var(--em-radius-dialog);
   box-shadow: var(--em-shadow-lg);
   width: min(480px, 100%);
   max-height: calc(100dvh - 32px);
@@ -5202,3 +5202,153 @@ fieldset.readonly-fieldset:disabled{opacity:.75}
 .td-timeline-meta{color:var(--em-text-muted);font-size:12.5px;overflow-wrap:anywhere}
 .td-timeline time{white-space:nowrap;font-variant-numeric:tabular-nums}
 @media(max-width:640px){.td-timeline time{white-space:normal}}
+
+/* ---------- Lane C console fixes (2026-12-26 audit) ---------- */
+/* Sidebar + settings group labels: visible, glanceable (audit: 24 flat
+   items, Settings/Users/Audit below the fold with no grouping cue). */
+.nav-group-label,
+.settings-nav-group-label {
+  padding: 2px var(--em-space-3) 0;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--em-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (min-width: 901px) {
+  .shell[data-nav-collapsed='true'] .nav-group-label { display: none; }
+  .shell[data-nav-collapsed='true']:not([data-secondary-nav='true']):not([data-flyout-suppressed='true']) .sidebar:hover .nav-group-label,
+  .shell[data-nav-collapsed='true']:not([data-secondary-nav='true']):not([data-flyout-suppressed='true']) .sidebar:focus-within .nav-group-label { display: block; }
+  /* Collapsed rail tooltip (secondary-nav pages keep the rail, so hover
+     does not expand there — the label must still be readable). */
+  .shell[data-nav-collapsed='true'][data-secondary-nav='true'] .nav-link { position: relative; }
+  .shell[data-nav-collapsed='true'][data-secondary-nav='true'] .nav-link:hover::after,
+  .shell[data-nav-collapsed='true'][data-secondary-nav='true'] .nav-link:focus-visible::after {
+    content: attr(data-tooltip);
+    position: absolute;
+    left: calc(100% + 8px);
+    top: 50%;
+    transform: translateY(-50%);
+    z-index: var(--em-z-dropdown);
+    padding: 4px 8px;
+    border: 1px solid var(--em-border);
+    border-radius: var(--em-radius-md);
+    background: var(--em-surface-raised);
+    color: var(--em-text);
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+    box-shadow: var(--em-shadow-md);
+    pointer-events: none;
+  }
+}
+/* Nav error/count badge slot (rendered only when real data exists). */
+.nav-badge {
+  margin-left: auto;
+  min-width: 20px;
+  padding: 1px 6px;
+  border-radius: var(--em-radius-pill);
+  background: var(--em-danger-bg);
+  color: var(--em-danger-text);
+  font-size: 11px;
+  font-weight: 700;
+  text-align: center;
+}
+/* Scroll affordance: fade + chevron button when nav can scroll down. */
+.sidebar-wrap { position: relative; display: flex; min-height: 0; }
+.nav-scroll-hint {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  justify-content: center;
+  width: 100%;
+  padding: 2px 0;
+  border: 0;
+  background: linear-gradient(transparent, var(--em-surface) 55%);
+  color: var(--em-text-muted);
+  cursor: pointer;
+}
+/* Compact settings nav (19 sections grouped, not flat). */
+.settings-nav-link { padding: 5px var(--em-space-3); }
+.settings-nav-group { display: grid; gap: 2px; }
+/* Dialog sticky footer + sticky form actions inside dialogs. */
+.dialog-footer,
+.dialog .form-actions {
+  position: sticky;
+  bottom: calc(-1 * var(--em-space-6));
+  margin: var(--em-space-4) calc(-1 * var(--em-space-6)) calc(-1 * var(--em-space-6));
+  padding: var(--em-space-3) var(--em-space-6);
+  background: var(--em-dialog-bg);
+  border-top: 1px solid var(--em-border);
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  z-index: 1;
+}
+/* Skeleton KPI tiles keep the metric footprint. */
+.skeleton-tile { display: grid; gap: 10px; align-content: start; min-height: 104px; }
+.skeleton-tile-value { height: 32px; width: 45%; }
+/* KPI share-of-total bar: labelled, denominator is the real total. */
+.metric-share { margin-top: 8px; display: grid; gap: 4px; }
+.metric-share-track { height: 6px; border-radius: var(--em-radius-pill); background: var(--em-surface-muted); overflow: hidden; }
+.metric-share-fill { display: block; height: 100%; border-radius: var(--em-radius-pill); background: var(--em-accent); }
+.metric-share-label { font-size: 12px; color: var(--em-text-muted); }
+/* Tab count badge with its semantics spelled out ("0 open"). */
+.tab .tab-badge-label { font-weight: 600; white-space: nowrap; }
+/* Toolbar search must not truncate its placeholder: the input takes the
+   free width (min ~320px) instead of shrinking to the icon row. */
+.toolbar-search { flex: 1 1 320px; min-width: min(320px, 100%); }
+.toolbar-search input:not([type='checkbox']) { width: 100%; min-width: 0; }
+.toolbar > input[type='search'] { flex: 1 1 320px; min-width: min(320px, 100%); }
+
+/* Lane A/B shared: usage table alignment + search error retry + id chip.
+   .usage-tenant-cell is the tenant column (min-width + ellipsis) so
+   usage.tsx can drop its inline styles for these classes. */
+.usage-table th,
+.usage-table td { white-space: nowrap; }
+.usage-table .usage-tenant-cell {
+  min-width: 180px;
+  max-width: 260px;
+  white-space: nowrap;
+}
+.usage-table .usage-tenant-cell .table-link,
+.usage-table .usage-tenant-cell .sub {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.search-palette-state--error {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+}
+.search-palette-state--error .button { margin-top: 2px; }
+.id-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 1px 7px;
+  border: 1px solid var(--em-border);
+  border-radius: var(--em-radius-pill);
+  background: var(--em-surface-muted);
+  color: var(--em-text-muted);
+  font-family: var(--em-font-mono, monospace);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Console audit fix pass (2026-12-26): Lane B integration */
+.sort-header-btn{display:inline-flex;align-items:center;gap:4px;background:none;border:0;padding:0;color:inherit;font:inherit;font-weight:inherit;cursor:pointer}
+.sort-header-btn:hover{color:var(--em-accent-text,var(--em-text))}
+.field-error{color:var(--em-danger-text);font-size:12px;margin-top:4px}
+.chip-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.td-menu>button{cursor:pointer}
+.feature-group-nav{position:sticky;top:118px;z-index:20}

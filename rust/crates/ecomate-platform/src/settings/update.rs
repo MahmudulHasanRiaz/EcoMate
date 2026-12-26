@@ -247,6 +247,8 @@ pub fn update_branding(rows: &Rows, body: &Map<String, Value>) -> Result<Value, 
     let name = get("platformName", 100)?;
     let support = get("supportEmail", 255)?;
     let logo = get("logoUrl", super::dto::BRANDING_IMAGE_MAX_LENGTH)?;
+    let logo_light = get("logoUrlLight", super::dto::BRANDING_IMAGE_MAX_LENGTH)?;
+    let logo_dark = get("logoUrlDark", super::dto::BRANDING_IMAGE_MAX_LENGTH)?;
     let favicon = get("faviconUrl", super::dto::BRANDING_IMAGE_MAX_LENGTH)?;
     if name.is_empty() || js_len(&name) > 100 {
         return Err(bad(
@@ -256,7 +258,12 @@ pub fn update_branding(rows: &Rows, body: &Map<String, Value>) -> Result<Value, 
     if !support.is_empty() && !is_email(&support) {
         return Err(bad("supportEmail must be a valid email"));
     }
-    for (value, field_name) in [(&logo, "logoUrl"), (&favicon, "faviconUrl")] {
+    for (value, field_name) in [
+        (&logo, "logoUrl"),
+        (&logo_light, "logoUrlLight"),
+        (&logo_dark, "logoUrlDark"),
+        (&favicon, "faviconUrl"),
+    ] {
         if !value.is_empty() && !is_branding_image_url(value) {
             return Err(bad(format!(
                 "{field_name} must be an http(s) URL or a data:image/* URL no longer than {} characters",
@@ -266,7 +273,8 @@ pub fn update_branding(rows: &Rows, body: &Map<String, Value>) -> Result<Value, 
     }
     Ok(json!({
         "platformName": name, "supportEmail": support,
-        "logoUrl": logo, "faviconUrl": favicon,
+        "logoUrl": logo, "logoUrlLight": logo_light, "logoUrlDark": logo_dark,
+        "faviconUrl": favicon,
     }))
 }
 

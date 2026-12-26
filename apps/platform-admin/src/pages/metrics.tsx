@@ -11,7 +11,8 @@ import {
   UserX,
 } from 'lucide-react';
 import { useAuth } from '../auth';
-import { errorMessage, readJson } from '../lib/api';
+import { loadErrorMessage, readJson } from '../lib/api';
+import { PageErrorState } from '../components/lane-a-error';
 import { formatDateTime, formatMoney } from '../lib/format';
 import {
   WINDOW_PRESETS,
@@ -21,6 +22,7 @@ import {
   primaryRevenueRow,
   rangeLabel,
   seriesBarWidth,
+  normalizeMetricsOverview,
   sharePercent,
 } from '../lib/metrics';
 import type { MetricsOverview } from '../types';
@@ -36,8 +38,9 @@ const STATUS_ORDER = [
 ] as const;
 
 function monthLabel(month: string): string {
-  const [year, monthNumber] = month.split('-');
+  const [year, monthNumber] = String(month ?? '').split('-');
   const date = new Date(Number(year), Number(monthNumber) - 1, 1);
+  if (Number.isNaN(date.getTime())) return month || '—';
   return new Intl.DateTimeFormat('en-GB', { month: 'short' }).format(date);
 }
 
@@ -47,20 +50,21 @@ export function MetricsPage() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [window, setWindow] = useState(30);
+  const [reload, setReload] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     api(`/metrics/overview?window=${window}`)
-      .then((response) => readJson<MetricsOverview>(response))
-      .then((result) => {
+      .then((response) => readJson<unknown>(response))
+      .then((payload) => {
         if (!cancelled) {
-          setOverview(result);
+          setOverview(normalizeMetricsOverview(payload));
           setError(null);
         }
       })
       .catch((err) => {
-        if (!cancelled) setError(errorMessage(err));
+        if (!cancelled) setError(loadErrorMessage(err, 'Metrics'));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -68,7 +72,7 @@ export function MetricsPage() {
     return () => {
       cancelled = true;
     };
-  }, [api, window]);
+  }, [api, window, reload]);
 
   const [metricsSearch, setMetricsSearch] = useState('');
   const headline = overview ? primaryRevenueRow(overview.revenue.byCurrency) : null;
@@ -105,7 +109,16 @@ export function MetricsPage() {
           </div>
         }
       />
-      {error ? <ErrorNote message={error} /> : null}
+      {error ? (
+        <ErrorNote message={error} onRetry={() => setReload((n) => n + 1)} />
+      ) : null}
+      {error && !overview && !loading ? (
+        <PageErrorState
+          title="Metrics could not be loaded"
+          message={error}
+          onRetry={() => setReload((n) => n + 1)}
+        />
+      ) : null}
       <div className="toolbar">
         <label className="toolbar-search">
           <span className="sr-only">Search plans and tenants</span>

@@ -73,7 +73,10 @@ pub fn router(state: PlatformState) -> Router {
             "/api/billing/coupons",
             get(handlers::list_coupons).post(handlers::create_coupon),
         )
-        .route("/api/billing/coupons/{id}", patch(handlers::update_coupon))
+        .route(
+            "/api/billing/coupons/{id}",
+            patch(handlers::update_coupon).delete(handlers::delete_coupon),
+        )
         .route(
             "/api/billing/enforcement/postpaid/{tenantId}",
             get(handlers::list_grants),

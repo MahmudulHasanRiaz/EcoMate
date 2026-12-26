@@ -39,7 +39,7 @@ import {
 import { errorMessage, readJson } from '../lib/api';
 import { formatDate, formatMoney } from '../lib/format';
 import type { SubscriptionAddOn } from '../types';
-import { ConfirmDialog, ErrorNote, Skeleton } from '../components/ui';
+import { ConfirmDialog, ErrorNote, InfoTip, Skeleton } from '../components/ui';
 
 /* ------------------------------------------------------------------ */
 /* Types                                                               */
@@ -737,6 +737,13 @@ export function TenantDetailAddOnsSection({
               </label>
             </div>
 
+            {!draft.override && !readOnly ? (
+              <p className="tdao-hint" role="note">
+                Price fields are disabled because this tenant uses the
+                default price. Turn on <strong>Override</strong> above to
+                set a tenant-specific price.
+              </p>
+            ) : null}
             <fieldset disabled={readOnly || !draft.override} className="tdao-fields">
               <div className="tdao-field tdao-field--period">
                 <span className="tdao-label">Billing period</span>
@@ -901,6 +908,10 @@ export function TenantDetailAddOnsSection({
                     type="button"
                     className="button button--accent button--sm"
                     disabled={!!busy || !draftDirty || !!draftProblem}
+                    title={
+                      draftProblem ??
+                      (!draftDirty ? 'No changes to save yet' : undefined)
+                    }
                     onClick={() => void savePricing(item)}
                   >
                     {busy === `pricing:${row.addOnId}`
@@ -931,12 +942,10 @@ export function TenantDetailAddOnsSection({
       <style>{TDAO_CSS}</style>
       <div className="card-head">
         <div>
-          <h2>Add-ons</h2>
-          <p>
-            Trial add-ons are free until confirmed — they are never billed
-            before that. Expand a row to set this tenant&apos;s own price,
-            billing period or metered rate.
-          </p>
+          <h2>
+            Add-ons
+            <InfoTip text="Trial add-ons are free until confirmed — they are never billed before that. Expand a row to set this tenant's own price, billing period or metered rate." />
+          </h2>
         </div>
       </div>
 
@@ -1108,9 +1117,19 @@ export function TenantDetailAddOnsSection({
         <ConfirmDialog
           open
           title={`Confirm ${selectedItems.length} trial add-on${selectedItems.length === 1 ? '' : 's'}?`}
-          body={`${selectedItems
-            .map((i) => i.row.addOn?.name ?? i.row.addOnId)
-            .join(', ')} — together ${formatMoney(selectedMonthly, currency)}/month. They bill from the next renewal, not retroactively.`}
+          body={
+            <>
+              <span style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
+                {selectedItems.map((i) => (
+                  <span key={i.row.id} className="badge badge--neutral">
+                    {i.row.addOn?.name ?? i.row.addOnId}
+                  </span>
+                ))}
+              </span>
+              Together {formatMoney(selectedMonthly, currency)}/month. They
+              bill from the next renewal, not retroactively.
+            </>
+          }
           confirmLabel={`Confirm ${selectedItems.length}`}
           busy={busy === 'confirm:bulk'}
           onConfirm={() => void confirmBulk()}

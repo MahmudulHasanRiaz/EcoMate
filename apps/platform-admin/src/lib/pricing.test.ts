@@ -6,6 +6,7 @@ import {
   meteringExampleLine,
   parsePricingDocument,
   pricingSummary,
+  previewWithAddOns,
   SELECTABLE_BLOCKING_AREAS,
   traceSourceLabel,
 } from './pricing';
@@ -138,5 +139,50 @@ describe('R-4 selectable blocking areas', () => {
   it('keeps the full set for display of stored values', () => {
     expect(BLOCKING_AREAS).toContain('orders');
     expect(BLOCKING_AREAS).toContain('storefront_checkout');
+  });
+});
+
+describe('previewWithAddOns (audit: preview listed only Custom Domain)', () => {
+  const preview = {
+    bill: {
+      lines: [
+        { description: 'Base fee', quantity: 1, unitPrice: 2000 },
+        { description: 'Custom Domain add-on', quantity: 1, unitPrice: 300 },
+      ],
+      total: 2300,
+    },
+    addOns: [{ name: 'Custom Domain' }],
+  };
+  const row = (name: string, price: number, extra: object = {}) => ({
+    startedAt: '2026-12-01T00:00:00Z',
+    addOn: { name, price, interval: 'MONTHLY' },
+    ...extra,
+  });
+
+  it('appends every active billed add-on the backend omitted', () => {
+    const result = previewWithAddOns(preview, [
+      row('Custom Domain', 300),
+      row('SMS Pack', 500),
+      row('HR Suite', 12000, { addOn: { name: 'HR Suite', price: 12000, interval: 'YEARLY' } }),
+    ]);
+    expect(result.extraLines).toEqual([
+      { description: 'SMS Pack add-on', amount: 500 },
+      { description: 'HR Suite add-on', amount: 1000 },
+    ]);
+    expect(result.total).toBe(3800);
+  });
+
+  it('excludes trial-unconfirmed, scheduled, ended and one-time rows; override price wins', () => {
+    const result = previewWithAddOns(preview, [
+      row('Trial Thing', 900, { trialGranted: true, confirmedAt: null }),
+      row('Future Thing', 900, { state: 'SCHEDULED' }),
+      row('Old Thing', 900, { endedAt: '2026-12-01T00:00:00Z' }),
+      row('Setup Thing', 900, { addOn: { name: 'Setup Thing', price: 900, interval: 'ONE_TIME' } }),
+      row('Discounted', 900, { priceOverride: 250 }),
+    ], new Date('2026-12-26T00:00:00Z').getTime());
+    expect(result.extraLines).toEqual([
+      { description: 'Discounted add-on', amount: 250 },
+    ]);
+    expect(result.total).toBe(2550);
   });
 });

@@ -50,6 +50,13 @@ import {
   Skeleton,
   StatusBadge,
 } from '../components/ui';
+import {
+  activityLabel,
+  actorLabel,
+  derivedTenantState,
+  tlsSummary,
+  tlsTone,
+} from './tenant-logic';
 const TenantEmailBalanceCard = lazy(() => import('./tenant-email-balance').then((m) => ({ default: m.TenantEmailBalanceCard })));
 const TenantMediaRetentionCard = lazy(() => import('./tenant-media-retention').then((m) => ({ default: m.TenantMediaRetentionCard })));
 const TenantPricingCard = lazy(() => import('./tenant-pricing').then((m) => ({ default: m.TenantPricingCard })));
@@ -81,16 +88,6 @@ interface AttentionItem {
   text: string;
   tone: AttentionTone;
   tab?: TabKey;
-}
-
-/** TLS states that mean HTTPS is actually serving. Anything else is
- *  surfaced (pending = amber, failed/expired/missing = red) instead of
- *  rendering as plain neutral text. */
-function tlsTone(status: string | null | undefined): AttentionTone | 'success' {
-  const value = (status ?? '').toUpperCase();
-  if (/ACTIVE|ISSUED|VALID|READY|ENABLED|OK/.test(value)) return 'success';
-  if (/PENDING|PROVISION|ISSUING|REQUESTED|CHECKING/.test(value)) return 'warning';
-  return 'danger';
 }
 
 /** Activity action → badge tone: destructive red, granting green,
@@ -173,6 +170,7 @@ export function TenantDetailPage() {
   // reset, switching from a deep-scrolled Overview to a shorter tab
   // left the viewport mid-page (or clamped past the new content).
   function switchTab(next: TabKey) {
+    setMenuOpen(false);
     setTab(next);
     requestAnimationFrame(() => {
       window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
@@ -191,12 +189,39 @@ export function TenantDetailPage() {
   const [activityLoadingMore, setActivityLoadingMore] = useState(false);
   const [activityMoreError, setActivityMoreError] = useState(false);
   const [activityQuery, setActivityQuery] = useState('');
+  const [activityEntity, setActivityEntity] = useState('');
+  const [activityEntities, setActivityEntities] = useState<string[]>([]);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const activityLoadedFor = useRef<string | null>(null);
   const [usageQuery, setUsageQuery] = useState('');
   const [usageStatus, setUsageStatus] = useState<
     'all' | 'over' | 'near' | 'healthy' | 'unlimited' | 'override'
   >('all');
   const [addOnsLoading, setAddOnsLoading] = useState(true);
+
+  // ⋯ menu closes on Escape, outside click, tab switch (above)
+  // and route change (tenantId) — it used to stay open over Billing.
+  useEffect(() => {
+    setMenuOpen(false);
+  }, [tenantId]);
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMenuOpen(false);
+    };
+    const onPointer = (event: MouseEvent) => {
+      if (!menuRef.current?.contains(event.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    document.addEventListener('mousedown', onPointer);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('mousedown', onPointer);
+    };
+  }, [menuOpen]);
 
   useEffect(() => {
     let cancelled = false;
@@ -302,22 +327,48 @@ export function TenantDetailPage() {
     };
   }, [api, tenantId, usageReload]);
 
+  // Activity: server-side type (entity) + search filters — the
+  // /audit API supports action/entity/search (lib/audit.ts), so
+  // filtering covers the whole log, not only the loaded 30.
+  const [activitySearch, setActivitySearch] = useState('');
+  useEffect(() => {
+    const timer = setTimeout(() => setActivitySearch(activityQuery.trim()), 400);
+    return () => clearTimeout(timer);
+  }, [activityQuery]);
+
+  function activityUrl(page: number) {
+    const params = new URLSearchParams({
+      tenantId,
+      page: String(page),
+      limit: '30',
+    });
+    if (activityEntity) params.set('entity', activityEntity);
+    if (activitySearch) params.set('search', activitySearch);
+    return `/audit?${params.toString()}`;
+  }
+
   useEffect(() => {
     if (tab !== 'activity') return;
-    // First visit loads once per tenant; Refresh/Retry bump the
-    // reload counter. activityState is output only, never a dep.
-    if (activityLoadedFor.current === `${tenantId}:${activityReload}`) return;
+    const key = `${tenantId}:${activityReload}:${activityEntity}:${activitySearch}`;
+    if (activityLoadedFor.current === key) return;
     let cancelled = false;
     setActivityState('loading');
     setActivityMoreError(false);
-    api(`/audit?tenantId=${encodeURIComponent(tenantId)}&page=1&limit=30`)
+    api(activityUrl(1))
       .then((response) => readJson<Page<AuditLogEntry>>(response))
       .then((result) => {
         if (cancelled) return;
-        activityLoadedFor.current = `${tenantId}:${activityReload}`;
+        activityLoadedFor.current = key;
         setActivity(result.data);
         setActivityPage(result.meta?.page ?? 1);
         setActivityTotal(result.meta?.total ?? result.data.length);
+        setActivityEntities((current) => {
+          const seen = new Set(current);
+          for (const entry of result.data) {
+            if (entry.entity) seen.add(entry.entity);
+          }
+          return [...seen].sort();
+        });
         setActivityState('ready');
       })
       .catch(() => {
@@ -326,7 +377,9 @@ export function TenantDetailPage() {
     return () => {
       cancelled = true;
     };
-  }, [api, tab, tenantId, activityReload]);
+    // activityUrl reads the filter state named in the deps.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [api, tab, tenantId, activityReload, activityEntity, activitySearch]);
 
   async function loadMoreActivity() {
     if (activityLoadingMore) return;
@@ -334,9 +387,7 @@ export function TenantDetailPage() {
     setActivityMoreError(false);
     try {
       const nextPage = activityPage + 1;
-      const response = await api(
-        `/audit?tenantId=${encodeURIComponent(tenantId)}&page=${nextPage}&limit=30`,
-      );
+      const response = await api(activityUrl(nextPage));
       const result = await readJson<Page<AuditLogEntry>>(response);
       setActivity((current) => {
         const seen = new Set(current.map((entry) => entry.id));
@@ -776,7 +827,7 @@ export function TenantDetailPage() {
     });
   else if ((tenant._count?.invoices ?? 0) > (tenant._count?.payments ?? 0))
     attention.push({
-      text: `${tenant._count?.invoices ?? 0} invoice(s), ${tenant._count?.payments ?? 0} payment(s) — check Billing.`,
+      text: `${tenant._count?.invoices ?? 0} invoices, ${tenant._count?.payments ?? 0} payments — check Billing.`,
       tone: 'warning',
       tab: 'billing',
     });
@@ -784,7 +835,7 @@ export function TenantDetailPage() {
     attention.push({ text: `${trialLabel}.`, tone: trialTone });
   if (trialAddOns.length > 0 && trialTone)
     attention.push({
-      text: `${trialAddOns.length} trial add-on(s) unconfirmed · ${formatMoney(trialPipeline, 'BDT')}/month pipeline at risk when the trial ends.`,
+      text: `${trialAddOns.length} trial add-on${trialAddOns.length === 1 ? '' : 's'} unconfirmed · ${formatMoney(trialPipeline, 'BDT')}/month pipeline at risk when the trial ends.`,
       tone: trialTone === 'danger' ? 'danger' : 'warning',
       tab: 'addons',
     });
@@ -878,18 +929,11 @@ export function TenantDetailPage() {
   const visibleCappedMetrics = cappedMetrics.filter(matchesUsage);
   const visibleUnlimitedMetrics = unlimitedMetrics.filter(matchesUsage);
 
-  const activityNeedle = activityQuery.trim().toLowerCase();
-  const visibleActivity = activityNeedle
-    ? activity.filter((entry) =>
-        `${entry.action} ${formatStatus(entry.action)} ${entry.entity} ${entry.actor?.email ?? ''} ${entry.actorType}`
-          .toLowerCase()
-          .includes(activityNeedle),
-      )
-    : activity;
+  const visibleActivity = activity;
 
-  const tlsOkCount = (tenant.domains ?? []).filter(
-    (domain) => tlsTone(domain.tlsStatus) === 'success',
-  ).length;
+  const tls = tlsSummary(tenant.domains);
+  const derived = derivedTenantState(tenant);
+  const suspended = tenant.status === 'SUSPENDED';
   const syncErrorCount = (tenant.externalStoreBindings ?? []).filter(
     (binding) => binding.lastError,
   ).length;
@@ -1102,10 +1146,17 @@ export function TenantDetailPage() {
               <p>
                 {tenant.slug} · {tenant.ownerEmail}
                 {currentPlanName ? ` · ${currentPlanName} ${planLabel(version)}` : ''}
-                {nextBill ? ` · Next bill ${formatDate(nextBill)}` : ''}
+                {nextBill
+                  ? derived.kind === 'period-ended' || derived.kind === 'trial-expired'
+                    ? ` · Period ended ${formatDate(nextBill)}`
+                    : ` · Next bill ${formatDate(nextBill)}`
+                  : ''}
               </p>
             </div>
             <StatusBadge status={tenant.status} />
+            {derived.kind === 'trial-expired' || derived.kind === 'period-ended' ? (
+              <span className="badge badge--danger">{derived.label}</span>
+            ) : null}
             {trialLabel && trialTone ? (
               <span className={`badge badge--${trialTone === 'danger' ? 'danger' : 'warning'}`}>
                 <CalendarClock size={13} aria-hidden="true" />
@@ -1114,7 +1165,17 @@ export function TenantDetailPage() {
             ) : null}
           </div>
           <div className="head-actions">
-            {primaryDomain ? (
+            {suspended ? (
+              <button
+                type="button"
+                className="button button--primary"
+                onClick={() => setConfirm('suspend')}
+                disabled={!!busy}
+              >
+                {busy === 'status' ? 'Reactivating…' : 'Reactivate tenant'}
+              </button>
+            ) : null}
+            {primaryDomain && !suspended ? (
               <a
                 className="button button--ghost"
                 href={`https://${primaryDomain.host}`}
@@ -1141,7 +1202,7 @@ export function TenantDetailPage() {
               >
                 {busy === 'restore' ? 'Restoring…' : 'Restore'}
               </button>
-            ) : (
+            ) : suspended ? null : (
               <button
                 type="button"
                 className="button"
@@ -1153,30 +1214,47 @@ export function TenantDetailPage() {
               </button>
             )}
             {!deleted ? (
-              <details className="td-menu">
-                <summary className="button button--ghost" aria-label="More tenant actions">
+              <div className="td-menu" ref={menuRef}>
+                <button
+                  type="button"
+                  className="button button--ghost"
+                  aria-label="More tenant actions"
+                  aria-haspopup="menu"
+                  aria-expanded={menuOpen}
+                  onClick={() => setMenuOpen((open) => !open)}
+                >
                   ⋯
-                </summary>
-                <div className="td-menu-list">
-                  <button
-                    type="button"
-                    onClick={() => setConfirm('suspend')}
-                    disabled={!!busy}
-                  >
-                    {tenant.status === 'SUSPENDED'
-                      ? 'Reactivate tenant'
-                      : 'Suspend tenant'}
-                  </button>
-                  <button
-                    type="button"
-                    className="td-menu-danger"
-                    onClick={() => setConfirm('delete')}
-                    disabled={!!busy}
-                  >
-                    Soft-delete tenant
-                  </button>
-                </div>
-              </details>
+                </button>
+                {menuOpen ? (
+                  <div className="td-menu-list" role="menu">
+                    {!suspended ? (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          setConfirm('suspend');
+                        }}
+                        disabled={!!busy}
+                      >
+                        Suspend tenant
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="td-menu-danger"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        setConfirm('delete');
+                      }}
+                      disabled={!!busy}
+                    >
+                      Soft-delete tenant
+                    </button>
+                  </div>
+                ) : null}
+              </div>
             ) : null}
           </div>
         </div>
@@ -1216,6 +1294,30 @@ export function TenantDetailPage() {
           ))}
         </nav>
       </div>
+
+      {derived.kind ? (
+        <div
+          className={`notice ${derived.kind === 'suspended' || derived.kind === 'trial-expired' || derived.kind === 'period-ended' ? 'notice--error' : 'notice--warning'}`}
+          role="alert"
+        >
+          <strong>{derived.label}</strong>
+          {derived.since ? ` since ${formatDate(derived.since)}` : ''} —{' '}
+          {derived.detail}
+          {suspended ? (
+            <>
+              {' '}
+              <button
+                type="button"
+                className="button button--primary button--sm"
+                onClick={() => setConfirm('suspend')}
+                disabled={!!busy}
+              >
+                Reactivate tenant
+              </button>
+            </>
+          ) : null}
+        </div>
+      ) : null}
 
       {actionError ? <ErrorNote message={actionError} /> : null}
       {notice ? (
@@ -1285,7 +1387,7 @@ export function TenantDetailPage() {
               <div className="td-bar" role="progressbar" aria-valuenow={healthScore} aria-valuemin={0} aria-valuemax={100} aria-label="Tenant health">
                 <i style={{ width: `${healthScore}%` }} />
               </div>
-              <small>{attention.length ? `${attention.length} item(s) need attention` : 'No open warnings'}</small>
+              <small>{attention.length ? `${attention.length} item${attention.length === 1 ? '' : 's'} need attention` : 'No open warnings'}</small>
             </div>
             <div className="td-kpi td-kpi--2">
               <span className="td-kpi-label"><Puzzle size={14} aria-hidden="true" /> Billed add-ons</span>
@@ -1305,15 +1407,15 @@ export function TenantDetailPage() {
             </div>
             <div className="td-kpi td-kpi--4" data-tone={amountDue > 0 ? 'danger' : 'success'}>
               <span className="td-kpi-label"><Banknote size={14} aria-hidden="true" /> Amount due</span>
-              <strong>{openInvoices.length ? formatMoney(amountDue, openInvoices[0]?.currency) : '৳0'}</strong>
+              <strong>{formatMoney(amountDue, openInvoices[0]?.currency ?? version?.currency ?? 'BDT')}</strong>
               <div className="td-bar" aria-hidden="true">
                 <i style={{ width: amountDue > 0 ? '100%' : '0%' }} />
               </div>
-              <small>{openInvoices.length} open invoice(s){nextBill ? ` · next ${formatDate(nextBill)}` : ''}</small>
+              <small>{openInvoices.length} open invoice{openInvoices.length === 1 ? '' : 's'}{nextBill ? ` · next ${formatDate(nextBill)}` : ''}</small>
             </div>
           </div>
           {/* No Amount due / Next bill cells here: the KPI strip above
-              owns those numbers (the old row disagreed, ৳0 vs —). */}
+              owns those numbers (the old row disagreed with it). */}
           <dl className="tenant-summary" aria-label="Tenant summary">
             <div>
               <dt>Plan</dt>
@@ -1430,6 +1532,23 @@ export function TenantDetailPage() {
         }
       >
         <div className="action-grid">
+          {suspended ? (
+            <div className="action-block">
+              <h3>Reactivate tenant</h3>
+              <p className="muted-note">
+                The store is offline while suspended. Reactivating resumes
+                the store and its subscription.
+              </p>
+              <button
+                type="button"
+                className="button button--primary"
+                onClick={() => setConfirm('suspend')}
+                disabled={!!busy}
+              >
+                {busy === 'status' ? 'Reactivating…' : 'Reactivate tenant'}
+              </button>
+            </div>
+          ) : null}
           <div className="action-block">
             <h3>Change plan</h3>
             <p className="muted-note">
@@ -1484,7 +1603,7 @@ export function TenantDetailPage() {
             </select>
             <button
               type="button"
-              className="button button--danger"
+              className={suspended ? 'button button--ghost' : 'button button--danger'}
               onClick={() => setConfirm('cancel')}
               disabled={
                 !!busy ||
@@ -1574,7 +1693,7 @@ export function TenantDetailPage() {
             </p>
             <button
               type="button"
-              className="button button--danger"
+              className={suspended ? 'button button--ghost' : 'button button--danger'}
               onClick={() => setConfirm('delete')}
               disabled={!!busy || deleted}
             >
@@ -1635,7 +1754,10 @@ export function TenantDetailPage() {
           <dl className="facts facts--tiles">
             <div>
               <dt>Plan</dt>
-              <dd>{planLabel(version)}</dd>
+              <dd>
+                {currentPlanName ? `${currentPlanName} · ` : ''}
+                {planLabel(version)}
+              </dd>
             </div>
             <div>
               <dt>Subscription</dt>
@@ -1727,15 +1849,10 @@ export function TenantDetailPage() {
           <strong>{tenant.domains?.length ?? 0}</strong>
           <small>{primaryDomain?.host ?? '—'}</small>
         </div>
-        <div className="td-kpi td-kpi--2" data-tone={badTlsDomains.length > 0 ? 'warning' : 'success'}>
-          <span className="td-kpi-label">TLS healthy</span>
-          <strong>{tlsOkCount}/{tenant.domains?.length ?? 0}</strong>
-          <small>HTTPS serving</small>
-        </div>
-        <div className="td-kpi td-kpi--3" data-tone={badTlsDomains.length > 0 ? 'danger' : 'success'}>
-          <span className="td-kpi-label">TLS issues</span>
-          <strong>{badTlsDomains.length}</strong>
-          <small>{badTlsDomains[0]?.host ?? '—'}</small>
+        <div className="td-kpi td-kpi--2" data-tone={tls.tone}>
+          <span className="td-kpi-label">TLS</span>
+          <strong>{tls.label.replace(/^TLS /, '')}</strong>
+          <small>{tls.detail}</small>
         </div>
         <div className="td-kpi td-kpi--4" data-tone={syncErrorCount > 0 ? 'danger' : 'success'}>
           <span className="td-kpi-label">External stores</span>
@@ -1743,6 +1860,18 @@ export function TenantDetailPage() {
           <small>{syncErrorCount > 0 ? <>{syncErrorCount} sync errors</> : 'No sync errors'}</small>
         </div>
       </div>
+      {!tenant.externalStoreBindings ||
+      tenant.externalStoreBindings.length === 0 ? (
+        <details className="card" style={{ padding: '10px 14px' }}>
+          <summary style={{ cursor: 'pointer' }}>
+            External stores — none bound
+          </summary>
+          <p className="muted-note">
+            No WooCommerce, Shopify or custom-bridge store is bound to this
+            tenant. Bindings appear here once the tenant connects one.
+          </p>
+        </details>
+      ) : (
       <section className="card">
         <div className="card-head">
           <div>
@@ -1752,10 +1881,7 @@ export function TenantDetailPage() {
             </h2>
           </div>
         </div>
-        {!tenant.externalStoreBindings ||
-        tenant.externalStoreBindings.length === 0 ? (
-          <p className="muted-note">No external stores bound.</p>
-        ) : (
+        {(
           <div className="table-wrap">
             <table>
               <thead>
@@ -1823,6 +1949,7 @@ export function TenantDetailPage() {
           </div>
         )}
       </section>
+      )}
 
         </>
       ) : null}
@@ -1904,7 +2031,7 @@ export function TenantDetailPage() {
               ) : null}
               {lowCreditMetrics.length > 0 ? (
                 <span className="badge badge--danger">
-                  {lowCreditMetrics.length} credit balance(s) low
+                  {lowCreditMetrics.length} credit balance{lowCreditMetrics.length === 1 ? '' : 's'} low
                 </span>
               ) : null}
             </div>
@@ -2004,6 +2131,61 @@ export function TenantDetailPage() {
       ) : null}
       {tab === 'billing' ? (
         <>
+      <section className="card">
+        <div className="card-head">
+          <div>
+            <h2>Billing footprint</h2>
+          </div>
+          <div className="head-actions">
+            <Link className="button button--ghost" to="/billing">
+              Open billing queue
+            </Link>
+            <button
+              type="button"
+              className="button button--ghost"
+              onClick={() => switchTab('addons')}
+            >
+              View add-ons
+            </button>
+          </div>
+        </div>
+        {/* Status strip first on Billing (audit: it sat at the
+            bottom). Add-on money lives in the Add-ons tab and the
+            preview bill — here only a count + link, no duplicate. */}
+        <div className="td-kpis" aria-label="Billing footprint">
+          <div className="td-kpi td-kpi--4" data-tone={amountDue > 0 ? 'danger' : 'success'}>
+            <span className="td-kpi-label"><Banknote size={14} aria-hidden="true" /> Amount due</span>
+            <strong>{formatMoney(amountDue, openInvoices[0]?.currency ?? version?.currency ?? 'BDT')}</strong>
+            <small>{nextBill ? `next ${formatDate(nextBill)}` : '—'}</small>
+          </div>
+          <div className="td-kpi td-kpi--3" data-tone={openInvoices.length > 0 ? 'warning' : 'success'}>
+            <span className="td-kpi-label"><Receipt size={14} aria-hidden="true" /> Open invoices</span>
+            <strong>{openInvoices.length}</strong>
+            <small>{tenant._count?.invoices ?? 0} invoices total</small>
+          </div>
+          <div className="td-kpi td-kpi--1">
+            <span className="td-kpi-label"><Banknote size={14} aria-hidden="true" /> Payments</span>
+            <strong>{tenant._count?.payments ?? 0}</strong>
+            <small>{tenant._count?.invoices ?? 0} invoices total</small>
+          </div>
+          <div className="td-kpi td-kpi--2">
+            <span className="td-kpi-label"><Puzzle size={14} aria-hidden="true" /> Add-ons</span>
+            <strong>{addOnsLoading ? '…' : liveAddOns.length}</strong>
+            <small>
+              {billedAddOns.length} billed
+              {trialAddOns.length > 0 ? ` · ${trialAddOns.length} trial unconfirmed` : ''}{' '}
+              <button
+                type="button"
+                className="button button--ghost button--sm"
+                onClick={() => switchTab('addons')}
+              >
+                Manage in Add-ons tab
+              </button>
+            </small>
+          </div>
+        </div>
+      </section>
+
       <Suspense fallback={null}><TenantTrustedPostpaidCard tenantId={tenantId} /></Suspense>
 
       <Suspense fallback={null}>
@@ -2013,7 +2195,7 @@ export function TenantDetailPage() {
         />
       </Suspense>
 
-      <Suspense fallback={null}><TenantPricingCard tenant={tenant} /></Suspense>
+      <Suspense fallback={null}><TenantPricingCard tenant={tenant} onOpenAddOns={() => switchTab('addons')} /></Suspense>
 
         </>
       ) : null}
@@ -2075,58 +2257,6 @@ export function TenantDetailPage() {
 
         </>
       ) : null}
-      {tab === 'billing' ? (
-        <>
-      <section className="card">
-        <div className="card-head">
-          <div>
-            <h2>Billing footprint</h2>
-          </div>
-          <div className="head-actions">
-            <Link className="button button--ghost" to="/billing">
-              Open billing queue
-            </Link>
-            <button
-              type="button"
-              className="button button--ghost"
-              onClick={() => switchTab('addons')}
-            >
-              View add-ons
-            </button>
-          </div>
-        </div>
-        {/* Stat tiles own the numbers; add-ons live in their own tab,
-            Billing only summarises and links there. */}
-        <div className="td-kpis" aria-label="Billing footprint">
-          <div className="td-kpi td-kpi--4" data-tone={amountDue > 0 ? 'danger' : 'success'}>
-            <span className="td-kpi-label"><Banknote size={14} aria-hidden="true" /> Amount due</span>
-            <strong>{openInvoices.length ? formatMoney(amountDue, openInvoices[0]?.currency) : '৳0'}</strong>
-            <small>{nextBill ? `next ${formatDate(nextBill)}` : '—'}</small>
-          </div>
-          <div className="td-kpi td-kpi--3" data-tone={openInvoices.length > 0 ? 'warning' : 'success'}>
-            <span className="td-kpi-label"><Receipt size={14} aria-hidden="true" /> Open invoices</span>
-            <strong>{openInvoices.length}</strong>
-            <small>{tenant._count?.invoices ?? 0} invoices total</small>
-          </div>
-          <div className="td-kpi td-kpi--1">
-            <span className="td-kpi-label"><Banknote size={14} aria-hidden="true" /> Payments</span>
-            <strong>{tenant._count?.payments ?? 0}</strong>
-            <small>{tenant._count?.invoices ?? 0} invoices total</small>
-          </div>
-          <div className="td-kpi td-kpi--2">
-            <span className="td-kpi-label"><Puzzle size={14} aria-hidden="true" /> Billed add-ons</span>
-            <strong>{addOnsLoading ? '…' : formatMoney(addOnSubtotal, 'BDT')}</strong>
-            <small>/month · {billedAddOns.length} attached</small>
-          </div>
-          <div className="td-kpi td-kpi--3" data-tone={trialAddOns.length > 0 ? 'warning' : 'success'}>
-            <span className="td-kpi-label"><CalendarClock size={14} aria-hidden="true" /> Trial pipeline</span>
-            <strong>{addOnsLoading ? '…' : formatMoney(trialPipeline, 'BDT')}</strong>
-            <small>/month · {trialAddOns.length} unconfirmed</small>
-          </div>
-        </div>
-      </section>
-        </>
-      ) : null}
       {tab === 'activity' ? (
         <section className="card" aria-label="Tenant activity">
           <div className="card-head">
@@ -2172,7 +2302,7 @@ export function TenantDetailPage() {
                 Retry
               </button>
             </div>
-          ) : activity.length === 0 ? (
+          ) : activity.length === 0 && !activityEntity && !activitySearch ? (
             <p className="muted-note">
               No audited activity for this tenant yet.{' '}
               <button
@@ -2196,6 +2326,18 @@ export function TenantDetailPage() {
                     aria-label="Search activity"
                   />
                 </label>
+                <select
+                  value={activityEntity}
+                  onChange={(event) => setActivityEntity(event.target.value)}
+                  aria-label="Activity type"
+                >
+                  <option value="">All types</option>
+                  {activityEntities.map((entity) => (
+                    <option key={entity} value={entity}>
+                      {activityLabel(entity)}
+                    </option>
+                  ))}
+                </select>
                 <span className="td-toolbar-count">
                   {visibleActivity.length}
                   {' / '}
@@ -2203,7 +2345,19 @@ export function TenantDetailPage() {
                 </span>
               </div>
               {visibleActivity.length === 0 ? (
-                <p className="muted-note">No activity matches your search.</p>
+                <p className="muted-note">
+                  No activity matches this filter.{' '}
+                  <button
+                    type="button"
+                    className="button button--ghost button--sm"
+                    onClick={() => {
+                      setActivityEntity('');
+                      setActivityQuery('');
+                    }}
+                  >
+                    Clear filter
+                  </button>
+                </p>
               ) : (
                 <ol className="td-timeline">
                   {visibleActivity.map((entry) => (
@@ -2211,11 +2365,17 @@ export function TenantDetailPage() {
                       <span className="td-timeline-dot" aria-hidden="true" />
                       <div className="td-timeline-main">
                         <span className={`badge badge--${actionTone(entry.action)}`}>
-                          {formatStatus(entry.action)}
+                          {activityLabel(entry.action, entry.entity)}
                         </span>
                         <span className="td-timeline-meta">
-                          {entry.actor?.email ?? entry.actorType}
-                          {entry.entity ? ` · ${formatStatus(entry.entity)}` : ''}
+                          <span className="badge badge--neutral">
+                            {actorLabel(entry)}
+                          </span>{' '}
+                          {entry.entity ? (
+                            <span className="badge badge--neutral">
+                              {activityLabel(entry.entity)}
+                            </span>
+                          ) : null}
                         </span>
                       </div>
                       <time>{formatDateTime(entry.createdAt)}</time>

@@ -10,6 +10,7 @@ import {
   Pager,
   PageHeader,
   ScrollableTabs,
+  showListChrome,
   Skeleton,
   StatusBadge,
   useToast,
@@ -495,6 +496,7 @@ export function BlogPage() {
 
       {tab === 'posts' && (
         <section>
+          {showListChrome(posts?.meta.total ?? 0, Boolean(search || statusFilter || showDeleted)) ? (
           <div className="toolbar">
             <div className="toolbar-search">
               <input
@@ -548,6 +550,7 @@ export function BlogPage() {
               Show deleted
             </label>
           </div>
+          ) : null}
 
           {postsError && <ErrorNote message={postsError} />}
           {postsLoading ? (

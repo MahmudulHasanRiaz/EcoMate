@@ -48,3 +48,42 @@ describe('metrics ui helpers', () => {
     expect(seriesBarWidth(4, 0)).toBe(0);
   });
 });
+
+import { normalizeMarginDashboard, normalizeMetricsOverview } from './metrics';
+
+describe('metrics/margin normalisation (black-screen roots)', () => {
+  it('rebuilds a metrics overview from an empty/garbled payload', () => {
+    const overview = normalizeMetricsOverview(null);
+    expect(overview.revenue.byCurrency).toEqual([]);
+    expect(overview.subscriptions.counts.ACTIVE).toBe(0);
+    expect(overview.series.months).toEqual([]);
+    expect(overview.topPlans).toEqual([]);
+    expect(overview.churn.rate).toBeNull();
+    const partial = normalizeMetricsOverview({
+      revenue: { byCurrency: [{ currency: 'BDT', mrr: '12000' }] },
+      topPlans: [{ plan: null, mrr: '5' }],
+      churn: { tenants: [{ tenantId: 't1' }] },
+    });
+    expect(partial.revenue.byCurrency[0].mrr).toBe(12000);
+    expect(partial.topPlans[0].plan).toBe('Unnamed plan');
+    expect(partial.churn.tenants[0].tenantName).toBe('Unnamed tenant');
+    expect(primaryRevenueRow(undefined as never)).toBeNull();
+    expect(maxOf(undefined as never)).toBe(0);
+  });
+
+  it('rebuilds a margin dashboard with string/null money fields', () => {
+    const dashboard = normalizeMarginDashboard({
+      tenants: [
+        { tenantId: 't1', revenueBdt: '100.5', marginPct: null, alerts: null },
+      ],
+      notes: ['ok', null, 5],
+    });
+    expect(dashboard.alerts).toEqual([]);
+    expect(dashboard.summary.fleetMarginPct).toBeNull();
+    expect(dashboard.tenants[0].revenueBdt).toBe(100.5);
+    expect(dashboard.tenants[0].marginPct).toBeNull();
+    expect(dashboard.tenants[0].alerts).toEqual([]);
+    expect(dashboard.notes).toEqual(['ok', '5']);
+    expect(normalizeMarginDashboard('Internal server error').tenants).toEqual([]);
+  });
+});

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from '@tanstack/react-router';
+import { useLocation, useNavigate } from '@tanstack/react-router';
 import {
   BadgeCheck,
   Building,
@@ -23,13 +23,15 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { useAuth } from '../auth';
-import { errorMessage, readJson } from '../lib/api';
+import { loadErrorMessage, readJson } from '../lib/api';
+import { LaneAErrorBoundary } from './lane-a-error';
 import {
   buildSearchUrl,
   clearRecentSearches,
   flattenGroups,
   getRecentSearches,
   MIN_SEARCH_LENGTH,
+  normalizeSearchResponse,
   parseConsoleLink,
   saveRecentSearch,
   SEARCH_TYPES,
@@ -76,7 +78,7 @@ const TYPE_ICONS: Record<string, LucideIcon> = {
   invite: Mail,
   landing: LayoutTemplate,
 };
-export function SearchPalette({
+function SearchPaletteInner({
   open,
   onClose,
 }: {
@@ -85,6 +87,8 @@ export function SearchPalette({
 }) {
   const { api } = useAuth();
   const navigate = useNavigate();
+  const pathname = useLocation({ select: (location) => location.pathname });
+  const [retryNonce, setRetryNonce] = useState(0);
   const [query, setQuery] = useState('');
   const [type, setType] = useState('all');
   const [status, setStatus] = useState('');
@@ -122,6 +126,22 @@ export function SearchPalette({
     inputRef.current?.focus();
   }, [open ]);
 
+  // Route change closes the palette (menu-dismissal rule): navigating
+  // via sidebar/back while it is open must not leave it floating over
+  // the new page. The open-transition itself is not a route change.
+  const openPathnameRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!open) {
+      openPathnameRef.current = null;
+      return;
+    }
+    if (openPathnameRef.current === null) {
+      openPathnameRef.current = pathname;
+    } else if (openPathnameRef.current !== pathname) {
+      onClose();
+    }
+  }, [open, pathname, onClose]);
+
   // Esc closes (backdrop click too, below). The palette is a dialog, not
   // a native popup — everything renders in-app.
   useEffect(() => {
@@ -150,9 +170,12 @@ export function SearchPalette({
       void api(buildSearchUrl(trimmed, type, status), {
         signal: controller.signal,
       })
-        .then((r) => readJson<{ groups: SearchGroup[]; total: number }>(r))
-        .then((data) => {
+        .then((r) => readJson<unknown>(r))
+        .then((payload) => {
           if (controller.signal.aborted) return;
+          // Boundary normalisation: malformed groups/items/status
+          // degrade to empty/labelled rows, never a render throw.
+          const data = normalizeSearchResponse(payload, trimmed);
           setGroups(data.groups);
           setTotal(data.total);
           setError('');
@@ -160,7 +183,7 @@ export function SearchPalette({
         })
         .catch((err: unknown) => {
           if (controller.signal.aborted) return;
-          setError(errorMessage(err));
+          setError(loadErrorMessage(err, 'Search results'));
           setGroups([]);
           setTotal(0);
         })
@@ -172,7 +195,7 @@ export function SearchPalette({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [open, searching, trimmed, type, status, api]);
+  }, [open, searching, trimmed, type, status, api, retryNonce]);
 
   // Keep the active row visible while arrow-keying through results.
   useEffect(() => {
@@ -332,8 +355,18 @@ export function SearchPalette({
           {loading ? (
             <div className="search-palette-state">Searching…</div>
           ) : error ? (
-            <div className="search-palette-state search-palette-state--error">
-              {error}
+            <div
+              className="search-palette-state search-palette-state--error"
+              role="alert"
+            >
+              <p>{error}</p>
+              <button
+                type="button"
+                className="button button--sm"
+                onClick={() => setRetryNonce((n) => n + 1)}
+              >
+                Retry search
+              </button>
             </div>
           ) : !searching ? (
             <>
@@ -460,5 +493,27 @@ export function SearchPalette({
         </div>
       </div>
     </div>
+  );
+}
+
+/**
+ * Public palette: isolated by an error boundary so a render throw
+ * inside search can never take the shell down with it (the ⌘K
+ * "canary" black screen). The boundary resets on each open; its
+ * fallback offers Retry in place. When closed it renders nothing —
+ * the boundary must not mount the inner palette (hooks/focus) early.
+ */
+export function SearchPalette({
+  open,
+  onClose,
+}: {
+  open: boolean;
+  onClose: () => void;
+}) {
+  if (!open) return null;
+  return (
+    <LaneAErrorBoundary title="Search could not be displayed" resetKey={open} onClose={onClose}>
+      <SearchPaletteInner open={open} onClose={onClose} />
+    </LaneAErrorBoundary>
   );
 }

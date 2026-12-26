@@ -9,6 +9,7 @@ import {
   Modal,
   Pager,
   PageHeader,
+  showListChrome,
   Skeleton,
   useToast,
 } from '../components/ui';
@@ -286,15 +287,17 @@ export function CaseStudiesPage() {
         }
       />
 
-      <div className="toolbar">
-        <input
-          type="search"
-          value={searchInput}
-          onChange={(event) => setSearchInput(event.target.value)}
-          placeholder="Search title, slug or client…"
-          aria-label="Search case studies"
-        />
-      </div>
+      {showListChrome(total, Boolean(search)) ? (
+        <div className="toolbar">
+          <input
+            type="search"
+            value={searchInput}
+            onChange={(event) => setSearchInput(event.target.value)}
+            placeholder="Search title, slug or client…"
+            aria-label="Search case studies"
+          />
+        </div>
+      ) : null}
 
       {error ? <ErrorNote message={error} /> : null}
 

@@ -10,6 +10,7 @@ import {
   fetchFeatures,
   filterFeatures,
   groupFeaturesByCategory,
+  humanFeatureName,
   kindBadgeTone,
   kindLabel,
   updateFeature,
@@ -230,11 +231,13 @@ export function FeaturesPage() {
             <section className="card" key={group.category}>
               <div className="card-head">
                 <div>
-                  <h2>{group.category}</h2>
-                  <p>
-                    {group.features.length} feature
-                    {group.features.length === 1 ? '' : 's'}
-                  </p>
+                  <h2>
+                    {group.category}{' '}
+                    <span className="badge badge--neutral">
+                      {group.features.length} feature
+                      {group.features.length === 1 ? '' : 's'}
+                    </span>
+                  </h2>
                 </div>
                 <button
                   type="button"
@@ -271,12 +274,11 @@ export function FeaturesPage() {
                             type="checkbox"
                             checked={selected.has(feature.key)}
                             onChange={() => toggleSelect(feature.key)}
-                            aria-label={`Select ${feature.name}`}
+                            aria-label={`Select ${humanFeatureName(feature.name)}`}
                           />
                         </td>
                         <td>
-                          {feature.name}
-                          <span className="mono sub">{feature.key}</span>
+                          {humanFeatureName(feature.name)}
                         </td>
                         <td>
                           <span
@@ -287,8 +289,12 @@ export function FeaturesPage() {
                         </td>
                         <td>
                           {feature.dependencies.length > 0 ? (
-                            <span className="mono sub">
-                              {feature.dependencies.join(', ')}
+                            <span style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                              {feature.dependencies.map((dep) => (
+                                <span key={dep} className="badge badge--neutral">
+                                  {humanFeatureName(dep.replace(/[_.-]+/g, ' '))}
+                                </span>
+                              ))}
                             </span>
                           ) : (
                             <span className="muted-note">—</span>
@@ -314,7 +320,7 @@ export function FeaturesPage() {
                           <button
                             type="button"
                             className="button button--sm"
-                            aria-label={`Details for ${feature.name}`}
+                            aria-label={`Details for ${humanFeatureName(feature.name)}`}
                             onClick={() => setDetailKey(feature.key)}
                           >
                             <Info size={14} aria-hidden="true" />
@@ -492,13 +498,13 @@ function FeatureDetailDialog({
       withoutAccess.trim() !== (detail.withoutAccess ?? ''));
 
   return (
-    <Modal open title={detail ? detail.name : featureKey} onClose={onClose} wide>
+    <Modal open title={detail ? humanFeatureName(detail.name) : humanFeatureName(featureKey.replace(/[_.-]+/g, ' '))} onClose={onClose} wide>
       {loading ? <Skeleton /> : null}
       {error ? <ErrorNote message={error} /> : null}
       {detail ? (
         <div>
           <p className="muted-note">
-            <span className="mono">{detail.key}</span> · {detail.category} ·{' '}
+            {detail.category} ·{' '}
             <span className={`badge badge--${kindBadgeTone(detail.kind)}`}>
               {kindLabel(detail.kind)}
             </span>
@@ -544,6 +550,13 @@ function FeatureDetailDialog({
               type="button"
               className="button button--accent"
               disabled={!dirty || saving || !canWrite}
+              title={
+                !canWrite
+                  ? 'Read-only for your role'
+                  : !dirty
+                    ? 'No changes to save yet'
+                    : undefined
+              }
               onClick={() => void save()}
             >
               {saving ? 'Saving…' : 'Save'}
@@ -552,7 +565,13 @@ function FeatureDetailDialog({
 
           <h3>Depends on</h3>
           {detail.dependencies.length > 0 ? (
-            <p className="mono sub">{detail.dependencies.join(', ')}</p>
+            <p style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+              {detail.dependencies.map((dep) => (
+                <span key={dep} className="badge badge--neutral">
+                  {humanFeatureName(dep.replace(/[_.-]+/g, ' '))}
+                </span>
+              ))}
+            </p>
           ) : (
             <p className="muted-note">
               No dependencies — this feature stands alone.
@@ -704,7 +723,7 @@ function FeatureDetailDialog({
 
       <ConfirmDialog
         open={convertConfirm}
-        title={`Convert "${detail?.name ?? featureKey}" to a paid add-on?`}
+        title={`Convert "${humanFeatureName(detail?.name ?? featureKey.replace(/[_.-]+/g, ' '))}" to a paid add-on?`}
         body={
           <p>
             The add-on will be created at{' '}

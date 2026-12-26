@@ -11,6 +11,7 @@ import {
   Pager,
   PageHeader,
   SearchableSelect,
+  showListChrome,
   Skeleton,
   useToast,
 } from '../components/ui';
@@ -363,6 +364,7 @@ export function ClientReviewsPage() {
         }
       />
 
+      {showListChrome(total, Boolean(search || statusFilter)) ? (
       <div className="toolbar">
         <input
           type="search"
@@ -384,6 +386,7 @@ export function ClientReviewsPage() {
           <option value="draft">Draft</option>
         </select>
       </div>
+      ) : null}
 
       {error ? <ErrorNote message={error} /> : null}
 

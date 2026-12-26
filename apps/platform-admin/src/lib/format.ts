@@ -147,6 +147,16 @@ export function formatMoney(
   // Whole amounts stay clean (no .00); a fractional amount keeps its
   // paise instead of being rounded away.
   const fractionDigits = Number.isInteger(amount) ? 0 : 2;
+  // BDT always renders as ৳ with a separating space. Intl en-BD renders
+  // "BDT0"/"BDT 1,500" depending on ICU, which mixed with ৳ amounts in
+  // the same cards (audit 2026-12-26) and read as a spacing bug.
+  if (currency.toUpperCase() === 'BDT') {
+    const grouped = new Intl.NumberFormat('en-BD', {
+      minimumFractionDigits: fractionDigits,
+      maximumFractionDigits: fractionDigits,
+    }).format(amount);
+    return amount < 0 ? `-৳ ${grouped.replace(/^-/, '')}` : `৳ ${grouped}`;
+  }
   return new Intl.NumberFormat('en-BD', {
     style: 'currency',
     currency,

@@ -163,7 +163,6 @@
   --em-settings-nav-width: 240px;
   --em-topbar-height: 48px;
 
-  /* Radii — live StackMate: inputs/buttons 6px; cards/dialogs 8px. */
   /* Neon radius system (StackMate tokens.css): 4px max everywhere —
      the look is almost radiusless. Only dialogs get 6px, and only
      status pills/dots/spinners get 999px. Do NOT raise these: an
@@ -173,7 +172,13 @@
   --em-radius-sm: 4px;
   --em-radius-md: 4px;
   --em-radius-lg: 4px;
+  /* Dialogs only. --em-radius-xl is the legacy name for the same token;
+     new code uses --em-radius-dialog so a 6px radius cannot sneak onto
+     cards/menus/inputs by picking the "xl" step. */
+  --em-radius-dialog: 6px;
   --em-radius-xl: 6px;
+  /* Pills, dots, toggles and progress tracks only. */
+  --em-radius-pill: 999px;
 
   /* Elevation — minimal in dark (Neon: borders do the work, not shadows). */
   --em-shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.4);

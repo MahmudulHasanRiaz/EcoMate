@@ -140,3 +140,70 @@ export function unknownFeatureKeys(
   const known = new Set(catalogue.map((feature) => feature.key));
   return selected.filter((key) => !known.has(key));
 }
+
+/**
+ * Human feature name (audit: "Admin Hr / Ga4 / Tiktok / Whatsapp").
+ * The catalogue label is title-cased mechanically, so known brand /
+ * acronym words are restored; everything else is left untouched.
+ */
+const FEATURE_WORDS: Record<string, string> = {
+  hr: 'HR',
+  ga4: 'GA4',
+  tiktok: 'TikTok',
+  whatsapp: 'WhatsApp',
+  sms: 'SMS',
+  api: 'API',
+  seo: 'SEO',
+  pos: 'POS',
+  bkash: 'bKash',
+  nagad: 'Nagad',
+  ssl: 'SSL',
+  tls: 'TLS',
+  ai: 'AI',
+  crm: 'CRM',
+  otp: 'OTP',
+  pwa: 'PWA',
+  pdf: 'PDF',
+  csv: 'CSV',
+  url: 'URL',
+  facebook: 'Facebook',
+  instagram: 'Instagram',
+  youtube: 'YouTube',
+  google: 'Google',
+  woocommerce: 'WooCommerce',
+  shopify: 'Shopify',
+  wordpress: 'WordPress',
+};
+
+export function humanFeatureName(label: string | null | undefined): string {
+  if (!label) return '';
+  return label
+    .split(/(\s+|-)/)
+    .map((part) => FEATURE_WORDS[part.toLowerCase()] ?? part)
+    .join('');
+}
+
+/**
+ * ⓘ text for a feature: the human description (plus dependencies by
+ * human name), or null when there is nothing human to show — the
+ * caller hides the ⓘ instead of showing the raw key (audit defect).
+ */
+export function featureInfoText(row: {
+  description?: string | null;
+  dependencies?: string[];
+}): string | null {
+  const parts: string[] = [];
+  const description = row.description?.trim();
+  // A description that is just the key (or key-shaped) is not human.
+  if (description && !/^[a-z0-9]+(?:[_.-][a-z0-9]+)+$/.test(description)) {
+    parts.push(description);
+  }
+  const deps = (row.dependencies ?? [])
+    .map((dep) => {
+      const name = humanFeatureName(dep.replace(/[_.-]+/g, ' '));
+      return name.charAt(0).toUpperCase() + name.slice(1);
+    })
+    .filter(Boolean);
+  if (deps.length > 0) parts.push(`Needs ${deps.join(', ')}`);
+  return parts.length > 0 ? parts.join(' — ') : null;
+}

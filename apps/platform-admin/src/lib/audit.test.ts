@@ -17,3 +17,32 @@ describe('auditPayloadText', () => {
     expect(auditPayloadText({ a: 1 })).toBe('{\n  "a": 1\n}');
   });
 });
+
+import {
+  auditActionLabel,
+  auditActorLabel,
+  normalizeAuditPage,
+} from './audit';
+
+describe('audit normalisation + labels', () => {
+  it('accepts missing meta and humanises raw keys / UUID actors', () => {
+    const page = normalizeAuditPage({
+      data: [
+        {
+          id: 'e1',
+          action: 'users.create',
+          entity: 'PlatformUser',
+          actorId: '3f9a1c2e-1111-4222-8333-444455556666',
+          actor: null,
+        },
+      ],
+    });
+    expect(page.meta.total).toBe(1);
+    expect(auditActionLabel(page.data[0].action)).toBe('Users · Create');
+    expect(auditActorLabel(page.data[0])).toBe('3f9a1c2e…');
+    expect(
+      auditActorLabel({ actor: { name: 'Boss', email: 'b@x', id: '1' } }),
+    ).toBe('Boss');
+    expect(normalizeAuditPage(undefined).data).toEqual([]);
+  });
+});

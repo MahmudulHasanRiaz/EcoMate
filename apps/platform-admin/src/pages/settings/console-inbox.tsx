@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useAuth } from '../../auth';
-import { errorMessage, readJson } from '../../lib/api';
+import { errorMessage, loadErrorMessage, readJson } from '../../lib/api';
+import { PageErrorState } from '../../components/lane-a-error';
+import { humanizeKey } from '../../lib/lane-a-guards';
 import { formatDateTime } from '../../lib/format';
 import {
   CONSOLE_CHANNEL_LABELS,
@@ -66,21 +68,31 @@ export function ConsoleInboxSection({ onSaved, onError }: SettingsSectionProps) 
   const [loading, setLoading] = useState(true);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [disconnectTarget, setDisconnectTarget] =
     useState<ConsoleChannelState | null>(null);
 
   const load = useCallback(async () => {
+    setLoading(true);
     try {
       const payload = await api('/console-inbox/channels').then((r) =>
         readJson<unknown>(r),
       );
       setChannels(normalizeChannels(payload));
+      setLoadError(null);
     } catch (err) {
-      onError(errorMessage(err));
+      // Local error state (not the parent banner): while the backend
+      // is erroring, Connect actions must not be shown at all — the
+      // audit found "Internal server error" as content beside live
+      // Connect Messenger/WhatsApp buttons.
+      setChannels(null);
+      setLoadError(
+        loadErrorMessage(err, 'Inbox channels (GET /console-inbox/channels)'),
+      );
     } finally {
       setLoading(false);
     }
-  }, [api, onError]);
+  }, [api]);
 
   useEffect(() => {
     void load();
@@ -113,7 +125,7 @@ export function ConsoleInboxSection({ onSaved, onError }: SettingsSectionProps) 
         setNote(
           intent.message ??
             (intent.status
-              ? `${CONSOLE_CHANNEL_LABELS[channel]}: ${intent.status}`
+              ? `${CONSOLE_CHANNEL_LABELS[channel]}: ${humanizeKey(intent.status, 'Not ready')}`
               : `${CONSOLE_CHANNEL_LABELS[channel]} connect is not ready yet. Check the app credentials in Inbox channels settings.`),
         );
       }
@@ -199,7 +211,13 @@ export function ConsoleInboxSection({ onSaved, onError }: SettingsSectionProps) 
         </div>
       ) : null}
 
-      {loading && !channels ? (
+      {loadError && !channels ? (
+        <PageErrorState
+          title="Inbox channels could not be loaded"
+          message={loadError}
+          onRetry={() => void load()}
+        />
+      ) : loading && !channels ? (
         <Skeleton rows={5} />
       ) : (
         <div className="domain-config-grid">

@@ -26,8 +26,26 @@ export function StatusBadge({ status }: { status: string }) {
  */
 export function InfoTip({ text, label = 'More information' }: { text: string; label?: string }) {
   const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLSpanElement>(null);
+  // ⓘ popovers close like menus: Escape, outside pointer, or focus
+  // leaving. (Route change unmounts the page, which closes it too.)
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.stopPropagation(); setOpen(false); }
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [open ]);
   return (
-    <span className="info-tip">
+    <span className="info-tip" ref={wrapRef}>
       <button
         type="button"
         className="info-tip-btn"
@@ -40,6 +58,15 @@ export function InfoTip({ text, label = 'More information' }: { text: string; la
       {open ? <span className="info-tip-pop" role="note">{text}</span> : null}
     </span>
   );
+}
+
+/** Search/filter chrome only earns its space once a list is long
+ *  enough to need it (audit: chrome for 0–1 website items). An active
+ *  search/filter always keeps the chrome, or the operator could not
+ *  clear it. */
+export const LIST_CHROME_THRESHOLD = 8;
+export function showListChrome(count: number, active = false): boolean {
+  return active || count > LIST_CHROME_THRESHOLD;
 }
 
 export function PageHeader({
@@ -83,6 +110,31 @@ export function Skeleton({ rows = 5 }: { rows?: number }) {
         />
       ))}
     </div>
+  );
+}
+
+/** KPI-tile skeleton: same grid/footprint as .metric-grid so the page
+ *  does not jump when numbers land. */
+export function KpiSkeleton({ tiles = 4 }: { tiles?: number }) {
+  return (
+    <div className="metric-grid" aria-label="Loading" role="status">
+      {Array.from({ length: tiles }, (_, index) => (
+        <div key={index} className="metric skeleton-tile">
+          <div className="skeleton-bar skeleton-bar--short" />
+          <div className="skeleton-bar skeleton-tile-value" />
+          <div className="skeleton-bar skeleton-bar--short" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** Table skeleton inside a card footprint (billing/plans lists). */
+export function TableSkeleton({ rows = 6 }: { rows?: number }) {
+  return (
+    <section className="card" aria-label="Loading" role="status">
+      <Skeleton rows={rows} />
+    </section>
   );
 }
 
@@ -239,12 +291,19 @@ export function useDialogFocus(open: boolean) {
  * sits beside the title instead of being pushed to the centre by
  * space-between. `summary` keeps a collapsed card glanceable.
  */
-export function CollapsibleCard({ title, description, summary, defaultOpen = false, children }: {
+export function CollapsibleCard({ title, description, summary, defaultOpen = false, open: openProp, onOpenChange, children }: {
   title: string; description?: string; summary?: ReactNode;
-  defaultOpen?: boolean; children: ReactNode;
+  defaultOpen?: boolean;
+  /** Controlled mode: caller owns open state (e.g. close on success). */
+  open?: boolean; onOpenChange?: (open: boolean) => void;
+  children: ReactNode;
 }) {
-  const [open, setOpen] = useState(defaultOpen);
-  const toggle = () => setOpen(!open);
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen);
+  const open = openProp ?? uncontrolledOpen;
+  const toggle = () => {
+    if (openProp === undefined) setUncontrolledOpen(!open);
+    onOpenChange?.(!open);
+  };
   return (
     <section className="card collapsible-card">
       <div className="collapsible-head">
@@ -510,12 +569,17 @@ export function Modal({
   onClose,
   children,
   wide = false,
+  footer,
 }: {
   open: boolean;
   title: string;
   onClose: () => void;
   children: ReactNode;
   wide?: boolean;
+  /** Sticky action bar pinned to the dialog bottom while the body
+   *  scrolls (long forms: New plan). Forms using it keep their submit
+   *  button here via form="…" or a plain onClick. */
+  footer?: ReactNode;
 }) {
   const dialogRef = useDialogFocus(open);
   useEffect(() => {
@@ -546,6 +610,7 @@ export function Modal({
       >
         <h2>{title}</h2>
         {children}
+        {footer ? <div className="dialog-footer">{footer}</div> : null}
       </div>
     </div>
   );

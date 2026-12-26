@@ -3,11 +3,12 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useRef,
   useState,
   type ReactNode,
 } from 'react';
-import { useNavigate } from '@tanstack/react-router';
+import { useLocation, useNavigate } from '@tanstack/react-router';
 import {
   Check,
   ChevronDown,
@@ -38,8 +39,18 @@ import { ChangePasswordDialog, ProfileDialog } from './account-dialogs';
 /* close. Any MenuItem click closes the menu after its action runs.    */
 /* ------------------------------------------------------------------ */
 
-const MenuContext = createContext<{ close: () => void }>({
+const MenuContext = createContext<{
+  close: () => void;
+  /** Id of the one open submenu (null = none). Submenus are coordinated
+   *  here so Theme and Language can never stack/swap: previously each
+   *  MenuSub owned its state, both fly-outs occupied the same spot, and
+   *  a click aimed at "Light" landed on "বাংলা" (audit 2026-12-26). */
+  openSubId: string | null;
+  setOpenSubId: (id: string | null) => void;
+}>({
   close: () => undefined,
+  openSubId: null,
+  setOpenSubId: () => undefined,
 });
 
 export function Menu({
@@ -54,13 +65,23 @@ export function Menu({
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
+  const [openSubId, setOpenSubId] = useState<string | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const location = useLocation();
 
   const close = useCallback(() => {
     setOpen(false);
+    setOpenSubId(null);
     triggerRef.current?.focus();
   }, []);
+
+  // Menus never survive navigation (audit: ⋯ menu stayed over Billing).
+  const pathname = location.pathname;
+  useEffect(() => {
+    setOpen(false);
+    setOpenSubId(null);
+  }, [pathname]);
 
   const menuItems = useCallback(
     () =>
@@ -87,6 +108,7 @@ export function Menu({
     const onPointerDown = (e: PointerEvent) => {
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
         setOpen(false);
+        setOpenSubId(null);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
@@ -131,7 +153,13 @@ export function Menu({
         {trigger}
       </button>
       {open ? (
-        <MenuContext.Provider value={{ close: () => setOpen(false) }}>
+        <MenuContext.Provider
+          value={{
+            close: () => { setOpen(false); setOpenSubId(null); },
+            openSubId,
+            setOpenSubId,
+          }}
+        >
           <div className="menu" role="menu" aria-label={triggerLabel}>
             {children}
           </div>
@@ -210,39 +238,80 @@ export function MenuSub({
   label: string;
   children: ReactNode;
 }) {
-  const [open, setOpen] = useState(false);
+  const { openSubId, setOpenSubId } = useContext(MenuContext);
+  const id = useId();
+  const open = openSubId === id;
+  const openTimer = useRef<number | null>(null);
   const closeTimer = useRef<number | null>(null);
+  // How the submenu was opened: a click on a hover-opened submenu PINS
+  // it (must not toggle-close under the pointer — Boss bug); a second
+  // click closes. Click-opened submenus toggle on click as usual.
+  const pinnedRef = useRef(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
 
-  const cancelClose = useCallback(() => {
-    if (closeTimer.current !== null) {
-      window.clearTimeout(closeTimer.current);
-      closeTimer.current = null;
-    }
+  const clearTimers = useCallback(() => {
+    if (openTimer.current !== null) window.clearTimeout(openTimer.current);
+    if (closeTimer.current !== null) window.clearTimeout(closeTimer.current);
+    openTimer.current = null;
+    closeTimer.current = null;
   }, []);
-  const scheduleClose = useCallback(() => {
-    cancelClose();
-    closeTimer.current = window.setTimeout(() => setOpen(false), 150);
-  }, [cancelClose]);
-  const openSub = useCallback(() => {
-    cancelClose();
-    setOpen(true);
-  }, [cancelClose]);
+  useEffect(() => clearTimers, [clearTimers]);
+  useEffect(() => { if (!open) pinnedRef.current = false; }, [open]);
 
-  useEffect(
-    () => () => {
-      if (closeTimer.current !== null) {
-        window.clearTimeout(closeTimer.current);
-      }
-    },
-    [],
-  );
+  const openNow = useCallback(() => {
+    clearTimers();
+    setOpenSubId(id);
+  }, [clearTimers, id, setOpenSubId]);
+  const closeNow = useCallback(() => {
+    clearTimers();
+    pinnedRef.current = false;
+    if (openSubId === id) setOpenSubId(null);
+  }, [clearTimers, id, openSubId, setOpenSubId]);
+
+  // Hover intent: crossing the sibling row on the way elsewhere must not
+  // swap submenus — open only after a short dwell, close after a grace
+  // period that bridges the 4px gap to the fly-out.
+  const onMouseEnter = () => {
+    if (closeTimer.current !== null) window.clearTimeout(closeTimer.current);
+    if (open) return;
+    openTimer.current = window.setTimeout(() => setOpenSubId(id), 140);
+  };
+  const onMouseLeave = () => {
+    if (openTimer.current !== null) window.clearTimeout(openTimer.current);
+    if (pinnedRef.current) return;
+    closeTimer.current = window.setTimeout(() => {
+      if (openSubId === id) setOpenSubId(null);
+    }, 260);
+  };
+
+  const onTriggerClick = () => {
+    if (!open) {
+      pinnedRef.current = true;
+      openNow();
+    } else if (!pinnedRef.current) {
+      pinnedRef.current = true; // pin the hover-opened submenu
+      clearTimers();
+    } else {
+      closeNow();
+    }
+  };
+
+  const openAndFocus = () => {
+    pinnedRef.current = true;
+    openNow();
+    window.requestAnimationFrame(() => {
+      panelRef.current
+        ?.querySelector<HTMLElement>('[role="menuitem"], [role="menuitemradio"]')
+        ?.focus();
+    });
+  };
 
   return (
     <div
       className="menu-sub-wrap"
-      onMouseEnter={openSub}
-      onMouseLeave={scheduleClose}
+      onMouseEnter={onMouseEnter}
+      onMouseLeave={onMouseLeave}
     >
       <button
         type="button"
@@ -251,14 +320,14 @@ export function MenuSub({
         aria-haspopup="menu"
         aria-expanded={open}
         className="menu-item"
-        onClick={openSub} /* hover already opens; click must not toggle-close (Boss bug) */
+        onClick={onTriggerClick}
         onKeyDown={(e) => {
           if (e.key === 'ArrowLeft' || e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
-            openSub();
+            openAndFocus();
           } else if (e.key === 'ArrowRight') {
             e.preventDefault();
-            setOpen(false);
+            closeNow();
           }
         }}
       >
@@ -273,13 +342,14 @@ export function MenuSub({
       </button>
       {open ? (
         <div
+          ref={panelRef}
           className="menu-sub"
           role="menu"
           aria-label={label}
           onKeyDown={(e) => {
             if (e.key === 'ArrowRight') {
               e.preventDefault();
-              setOpen(false);
+              closeNow();
               triggerRef.current?.focus();
             }
           }}

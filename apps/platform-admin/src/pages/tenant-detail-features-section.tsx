@@ -16,8 +16,9 @@
  * then replaces local state (it may auto-enable prerequisites).
  */
 import { useEffect, useMemo, useState } from 'react';
-import { RotateCcw, Search } from 'lucide-react';
+import { Check, RotateCcw, Search } from 'lucide-react';
 import { errorMessage, readJson } from '../lib/api';
+import { featureInfoText, humanFeatureName } from '../lib/features';
 import { ErrorNote, InfoTip, ReadOnlyNotice, Skeleton } from '../components/ui';
 
 type ApiFetch = (path: string, init?: RequestInit) => Promise<Response>;
@@ -80,6 +81,9 @@ export function TenantDetailFeaturesSection({
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [onlyOverrides, setOnlyOverrides] = useState(false);
+  // Per-toggle save feedback: the page-level notice sits far above
+  // a ~100-row list, so the row itself confirms the save.
+  const [savedKey, setSavedKey] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -125,6 +129,11 @@ export function TenantDetailFeaturesSection({
       });
       const data = await readJson<TenantFeaturesState>(response);
       setState(data);
+      setSavedKey(body.key);
+      window.setTimeout(
+        () => setSavedKey((current) => (current === body.key ? null : current)),
+        4000,
+      );
       onNotice(
         body.enabled === null
           ? 'Feature override cleared.'
@@ -163,6 +172,14 @@ export function TenantDetailFeaturesSection({
     return error ? <ErrorNote message={error} /> : <Skeleton />;
   }
 
+  const groupCounts = new Map<string, { on: number; total: number }>();
+  for (const row of state.features) {
+    const entry = groupCounts.get(row.category) ?? { on: 0, total: 0 };
+    entry.total += 1;
+    if (row.effective) entry.on += 1;
+    groupCounts.set(row.category, entry);
+  }
+  const visibleCount = groups.reduce((sum, [, rows]) => sum + rows.length, 0);
   const onCount = state.features.filter((row) => row.effective).length;
   const offCount = state.features.length - onCount;
 
@@ -228,17 +245,70 @@ export function TenantDetailFeaturesSection({
           Only overrides
         </label>
       </div>
+      <nav
+        aria-label="Feature groups"
+        style={{
+          position: 'sticky',
+          top: 118,
+          zIndex: 5,
+          display: 'flex',
+          flexWrap: 'wrap',
+          gap: 6,
+          padding: '8px 0',
+          background: 'var(--em-surface)',
+        }}
+      >
+        {[...groupCounts.entries()].map(([category, counts]) => (
+          <button
+            key={category}
+            type="button"
+            className="button button--ghost button--sm"
+            onClick={() =>
+              document
+                .getElementById(`tf-group-${category}`)
+                ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+            }
+          >
+            {category} · {counts.on}/{counts.total} on
+          </button>
+        ))}
+      </nav>
+      {search.trim() || onlyOverrides ? (
+        <p className="muted-note" role="status">
+          {visibleCount} feature{visibleCount === 1 ? '' : 's'} match.{' '}
+          <button
+            type="button"
+            className="button button--ghost button--sm"
+            onClick={() => {
+              setSearch('');
+              setOnlyOverrides(false);
+            }}
+          >
+            Clear search
+          </button>
+        </p>
+      ) : null}
       {groups.length === 0 ? (
-        <p className="muted-note">No features match.</p>
+        <p className="muted-note">No features match this search.</p>
       ) : (
         groups.map(([category, rows]) => (
-          <div key={category} className="tf-group">
-            <h3 className="tf-group-title">{category}</h3>
+          <div
+            key={category}
+            className="tf-group"
+            id={`tf-group-${category}`}
+            style={{ scrollMarginTop: 170 }}
+          >
+            <h3 className="tf-group-title">
+              {category}{' '}
+              <span className="badge badge--neutral">
+                {rows.filter((row) => row.effective).length}/{rows.length} on
+              </span>
+            </h3>
             <ul className="tf-list">
               {rows.map((row) => (
                 <li key={row.key} className="tf-row">
                   <div className="tf-main">
-                    <span className="tf-label">{row.label}</span>
+                    <span className="tf-label">{humanFeatureName(row.label)}</span>
                     <span className={`badge badge--${SOURCE_TONE[row.source]}`}>
                       {SOURCE_LABEL[row.source]}
                     </span>
@@ -249,17 +319,18 @@ export function TenantDetailFeaturesSection({
                           : 'Override off'}
                       </span>
                     ) : null}
-                    <InfoTip
-                      text={[
-                        row.key,
-                        row.description,
-                        row.dependencies.length > 0
-                          ? `Needs ${row.dependencies.join(', ')}`
-                          : null,
-                      ]
-                        .filter(Boolean)
-                        .join(' — ')}
-                    />
+                    {featureInfoText(row) ? (
+                      <InfoTip text={featureInfoText(row) as string} />
+                    ) : null}
+                    {busyKey === row.key ? (
+                      <span className="badge badge--neutral" role="status">
+                        Saving…
+                      </span>
+                    ) : savedKey === row.key ? (
+                      <span className="badge badge--success" role="status">
+                        <Check size={12} aria-hidden="true" /> Saved
+                      </span>
+                    ) : null}
                   </div>
                   {row.override && canWrite ? (
                     <button
@@ -276,7 +347,7 @@ export function TenantDetailFeaturesSection({
                     type="button"
                     role="switch"
                     aria-checked={row.enabled}
-                    aria-label={`${row.label} for this tenant`}
+                    aria-label={`${humanFeatureName(row.label)} for this tenant`}
                     className="tf-switch"
                     data-on={row.enabled}
                     disabled={!canWrite || busyKey === row.key}

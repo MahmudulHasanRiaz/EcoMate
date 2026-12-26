@@ -8,6 +8,7 @@ import { LanguageProvider } from './lib/i18n';
 import { applyTheme, resolveThemeChoice } from './lib/theme';
 import { initOwnTracking } from './lib/own-tracking';
 import { router } from './router';
+import { LaneAErrorBoundary } from './components/lane-a-error';
 import './styles.css';
 
 // The theme is also applied by an inline script in index.html BEFORE
@@ -29,7 +30,12 @@ createRoot(root).render(
     <AuthProvider>
       <LanguageProvider><BrandingProvider>
         <ToastProvider>
-          <RouterProvider router={router} />
+          {/* Last-resort boundary: route errorComponents keep the
+              shell for page failures; this only catches a throw in
+              the shell/router itself instead of a black screen. */}
+          <LaneAErrorBoundary title="The console could not be displayed">
+            <RouterProvider router={router} />
+          </LaneAErrorBoundary>
         </ToastProvider>
       </BrandingProvider></LanguageProvider>
     </AuthProvider>

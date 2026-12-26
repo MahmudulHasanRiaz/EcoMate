@@ -2,10 +2,20 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ScrollText } from 'lucide-react';
 import { useAuth } from '../auth';
 import { CollapsibleCard, EmptyState, ErrorNote, Pager, PageHeader, Skeleton } from '../components/ui';
-import { errorMessage, readJson } from '../lib/api';
-import { auditPayloadText, auditQueryString } from '../lib/audit';
+import { errorMessage, loadErrorMessage, readJson } from '../lib/api';
+import { PageErrorState } from '../components/lane-a-error';
+import {
+  auditActionLabel,
+  auditActorLabel,
+  auditEntityLabel,
+  auditPayloadText,
+  auditQueryString,
+  auditShortId,
+  normalizeAuditEntry,
+  normalizeAuditPage,
+} from '../lib/audit';
 import { formatDateTime } from '../lib/format';
-import type { AuditLogEntry, Page } from '../types';
+import type { AuditLogEntry } from '../types';
 
 export function AuditPage() {
   const { api } = useAuth();
@@ -43,9 +53,12 @@ export function AuditPage() {
     if (detailById[entry.id] || detailLoadingId === entry.id) return;
     setDetailLoadingId(entry.id);
     api(`/audit/${encodeURIComponent(entry.id)}`)
-      .then((r) => readJson<AuditLogEntry>(r))
-      .then((detail) =>
-        setDetailById((prev) => ({ ...prev, [entry.id]: detail })),
+      .then((r) => readJson<unknown>(r))
+      .then((payload) =>
+        setDetailById((prev) => ({
+          ...prev,
+          [entry.id]: normalizeAuditEntry(payload),
+        })),
       )
       .catch((err) => setError(errorMessage(err)))
       .finally(() =>
@@ -62,13 +75,15 @@ export function AuditPage() {
     setBusy('load');
     setError(null);
     try {
-      const result = await api(
-        `/audit${auditQueryString({ ...filters, page, limit })}`,
-      ).then((r) => readJson<Page<AuditLogEntry>>(r));
+      const result = normalizeAuditPage(
+        await api(
+          `/audit${auditQueryString({ ...filters, page, limit })}`,
+        ).then((r) => readJson<unknown>(r)),
+      );
       setEntries(result.data);
       setMeta(result.meta);
     } catch (err) {
-      setError(errorMessage(err));
+      setError(loadErrorMessage(err, 'Audit log'));
     } finally {
       setBusy(null);
     }
@@ -180,7 +195,19 @@ export function AuditPage() {
       />
 
       {notice ? <div className="notice notice--success">{notice}</div> : null}
-      {error ? <ErrorNote message={error} /> : null}
+      {error ? (
+        <ErrorNote
+          message={error}
+          onRetry={() => setRefresh((n) => n + 1)}
+        />
+      ) : null}
+      {error && entries.length === 0 && busy !== 'load' ? (
+        <PageErrorState
+          title="Audit log could not be loaded"
+          message={error}
+          onRetry={() => setRefresh((n) => n + 1)}
+        />
+      ) : null}
 
       <CollapsibleCard title="Filters" description="Action, entity, actor, tenant and date range">
         <form className="inline-form" onSubmit={applyFilters}>
@@ -277,20 +304,28 @@ export function AuditPage() {
                 >
                   <td className="nowrap">{formatDateTime(entry.createdAt)}</td>
                   <td className="nowrap">
-                    {entry.actor
-                      ? `${entry.actor.name} (${entry.actor.email})`
-                      : entry.actorId ?? 'System'}
-                  </td>
-                  <td>
-                    <code>{entry.action}</code>
-                  </td>
-                  <td>
-                    {entry.entity}
-                    {entry.entityId ? (
-                      <div className="muted-note mono break">{entry.entityId}</div>
+                    {auditActorLabel(entry)}
+                    {entry.actor?.email && entry.actor.name !== entry.actor.email ? (
+                      <span className="sub">{entry.actor.email}</span>
                     ) : null}
                   </td>
-                  <td>{entry.tenant ? entry.tenant.slug : '—'}</td>
+                  <td>
+                    {auditActionLabel(entry.action)}
+                    <span className="sub">
+                      <code>{entry.action || '—'}</code>
+                    </span>
+                  </td>
+                  <td>
+                    {auditEntityLabel(entry.entity)}
+                    {entry.entityId ? (
+                      <div>
+                        <span className="badge badge--muted" title={entry.entityId}>
+                          {auditShortId(entry.entityId)}
+                        </span>
+                      </div>
+                    ) : null}
+                  </td>
+                  <td>{entry.tenant ? entry.tenant.name : '—'}</td>
                 </tr>
               ))}
               </tbody>
@@ -306,12 +341,20 @@ export function AuditPage() {
               const entry = detailById[listed.id] ?? listed;
               return (
                 <>
-                  <h3>{entry.action}</h3>
+                  <h3>{auditActionLabel(entry.action)}</h3>
                   <dl className="detail-list">
                     <dt>ID</dt>
-                    <dd>{entry.id}</dd>
-                    <dt>Actor type</dt>
-                    <dd>{entry.actorType}</dd>
+                    <dd>
+                      <span className="badge badge--muted" title={entry.id}>
+                        {auditShortId(entry.id)}
+                      </span>
+                    </dd>
+                    <dt>Recorded by</dt>
+                    <dd>{auditActorLabel(entry)}</dd>
+                    <dt>Action key</dt>
+                    <dd>
+                      <code>{entry.action || '—'}</code>
+                    </dd>
                     <dt>IP</dt>
                     <dd>{entry.ip ?? '—'}</dd>
                     <dt>User agent</dt>

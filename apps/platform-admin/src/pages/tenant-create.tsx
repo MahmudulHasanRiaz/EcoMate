@@ -4,7 +4,12 @@ import { useAuth } from '../auth';
 import { ErrorNote, PageHeader, ReadOnlyNotice, Skeleton, useToast } from '../components/ui';
 import { errorMessage, readJson } from '../lib/api';
 import { formatMoney } from '../lib/format';
-import type { Lead, Plan, Tenant } from '../types';
+import type { Lead, Page, Plan, Tenant } from '../types';
+import {
+  slugProblem,
+  validateTenantCreate,
+  type TenantCreateErrors,
+} from './tenant-logic';
 
 function slugify(value: string): string {
   return value
@@ -53,6 +58,15 @@ export function TenantCreatePage() {
   const [trialDays, setTrialDays] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [fieldErrors, setFieldErrors] = useState<TenantCreateErrors>({});
+  const [submitted, setSubmitted] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+  // Slug availability: no dedicated endpoint exists in the console
+  // API surface, so this checks the tenants search (name/slug/email)
+  // for an exact slug match — best-effort, labelled as such.
+  const [slugCheck, setSlugCheck] = useState<
+    'idle' | 'checking' | 'taken' | 'free' | 'unknown'
+  >('idle');
 
   useEffect(() => {
     if (!leadId) return;
@@ -129,8 +143,93 @@ export function TenantCreatePage() {
     [plans],
   );
 
+  // Why the plan select may offer only Trial: every other plan is
+  // inactive, archived, or has no usable version. Say it plainly
+  // instead of leaving a one-option select unexplained (audit).
+  const planNote = useMemo(() => {
+    if (plansLoading) return null;
+    const inactive = plans.filter((plan) => !plan.isActive).length;
+    const noUsableVersion = plans.filter(
+      (plan) =>
+        plan.isActive &&
+        !plan.versions.some((version) => !version.archivedAt),
+    ).length;
+    const excluded = inactive + noUsableVersion;
+    if (planOptions.length === 0) {
+      return 'No plan can be selected: every plan is inactive or has no unarchived version. Activate a plan under Plans first.';
+    }
+    if (planOptions.length === 1 && excluded > 0) {
+      return `Only one plan can be selected right now — ${excluded} other plan${excluded === 1 ? ' is' : 's are'} inactive or ${excluded === 1 ? 'has' : 'have'} no unarchived version. Manage plans under Plans.`;
+    }
+    if (excluded > 0) {
+      return `${excluded} plan${excluded === 1 ? '' : 's'} not shown — inactive or no unarchived version.`;
+    }
+    return null;
+  }, [plans, plansLoading, planOptions.length]);
+
+  // Debounced slug availability (format first, then exact-match
+  // search). A failed check never blocks creation — the API still
+  // rejects a duplicate slug on submit.
+  useEffect(() => {
+    const value = slug.trim().toLowerCase();
+    if (slugProblem(value)) {
+      setSlugCheck('idle');
+      return;
+    }
+    setSlugCheck('checking');
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      api(`/tenants?limit=20&search=${encodeURIComponent(value)}`)
+        .then((response) => readJson<Page<Tenant>>(response))
+        .then((page) => {
+          if (cancelled) return;
+          setSlugCheck(
+            page.data.some((tenant) => tenant.slug === value)
+              ? 'taken'
+              : 'free',
+          );
+        })
+        .catch(() => {
+          if (!cancelled) setSlugCheck('unknown');
+        });
+    }, 450);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [api, slug]);
+
+  const values = {
+    name,
+    slug,
+    ownerEmail,
+    ownerPhone,
+    ownerPassword,
+    planVersionId,
+    trialDays,
+  };
+  const liveErrors = submitted ? validateTenantCreate(values) : fieldErrors;
+  const fieldError = (key: keyof TenantCreateErrors) =>
+    liveErrors[key] ? (
+      <span className="td-sem td-sem--danger" role="alert" id={`tc-${key}-error`}>
+        {liveErrors[key]}
+      </span>
+    ) : null;
+
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
+    setSubmitted(true);
+    const errors = validateTenantCreate(values);
+    setFieldErrors(errors);
+    if (Object.keys(errors).length > 0) {
+      setError('Fix the highlighted fields, then create the tenant.');
+      return;
+    }
+    if (slugCheck === 'taken') {
+      setFieldErrors({ slug: 'That slug is already taken by another tenant.' });
+      setError('Fix the highlighted fields, then create the tenant.');
+      return;
+    }
     setError(null);
     setBusy(true);
     try {
@@ -224,7 +323,7 @@ export function TenantCreatePage() {
         <Skeleton />
       ) : (
         <section className="card form-narrow">
-          <form onSubmit={submit} autoComplete="off">
+          <form onSubmit={submit} autoComplete="off" noValidate>
             <div className="inline-form">
               <label>
                 Store name
@@ -236,10 +335,11 @@ export function TenantCreatePage() {
                     if (!slugTouched) setSlug(slugify(next));
                   }}
                   placeholder="Acme Store"
-                  required
-                  minLength={2}
                   autoComplete="off"
+                  aria-invalid={liveErrors.name ? true : undefined}
+                  aria-describedby={liveErrors.name ? 'tc-name-error' : undefined}
                 />
+                {fieldError('name')}
               </label>
               <label>
                 Slug (store address)
@@ -250,11 +350,24 @@ export function TenantCreatePage() {
                     setSlug(event.target.value.toLowerCase());
                   }}
                   placeholder="acme"
-                  required
-                  pattern="[a-z0-9](?:[a-z0-9-]{1,28}[a-z0-9])"
-                  title="3–30 lowercase letters, numbers or hyphens, starting and ending with a letter or number"
                   autoComplete="off"
+                  aria-invalid={
+                    liveErrors.slug || slugCheck === 'taken' ? true : undefined
+                  }
+                  aria-describedby="tc-slug-status"
                 />
+                {fieldError('slug')}
+                <span id="tc-slug-status" role="status" className="muted-note">
+                  {slugCheck === 'checking'
+                    ? 'Checking slug availability…'
+                    : slugCheck === 'taken'
+                      ? 'That slug is already taken by another tenant.'
+                      : slugCheck === 'free'
+                        ? 'No existing tenant uses this slug.'
+                        : slugCheck === 'unknown'
+                          ? 'Slug availability could not be checked — the API will reject a duplicate on create.'
+                          : '3–30 lowercase letters, numbers or hyphens. The slug cannot change after creation.'}
+                </span>
               </label>
               <label>
                 Owner email
@@ -263,9 +376,11 @@ export function TenantCreatePage() {
                   value={ownerEmail}
                   onChange={(event) => setOwnerEmail(event.target.value)}
                   placeholder="owner@example.com"
-                  required
                   autoComplete="off"
+                  aria-invalid={liveErrors.ownerEmail ? true : undefined}
+                  aria-describedby={liveErrors.ownerEmail ? 'tc-ownerEmail-error' : undefined}
                 />
+                {fieldError('ownerEmail')}
               </label>
               <label>
                 Owner phone (optional)
@@ -275,27 +390,42 @@ export function TenantCreatePage() {
                   onChange={(event) => setOwnerPhone(event.target.value)}
                   placeholder="+8801XXXXXXXXX"
                   autoComplete="off"
+                  aria-invalid={liveErrors.ownerPhone ? true : undefined}
+                  aria-describedby={liveErrors.ownerPhone ? 'tc-ownerPhone-error' : undefined}
                 />
+                {fieldError('ownerPhone')}
               </label>
               <label>
                 Owner password
-                <input
-                  type="password"
-                  value={ownerPassword}
-                  onChange={(event) => setOwnerPassword(event.target.value)}
-                  placeholder="At least 8 characters"
-                  required
-                  minLength={8}
-                  maxLength={72}
-                  autoComplete="new-password"
-                />
+                <span style={{ display: 'flex', gap: 6 }}>
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    value={ownerPassword}
+                    onChange={(event) => setOwnerPassword(event.target.value)}
+                    placeholder="At least 8 characters"
+                    autoComplete="new-password"
+                    aria-invalid={liveErrors.ownerPassword ? true : undefined}
+                    aria-describedby={liveErrors.ownerPassword ? 'tc-ownerPassword-error' : undefined}
+                    style={{ flex: 1, minWidth: 0 }}
+                  />
+                  <button
+                    type="button"
+                    className="button button--ghost button--sm"
+                    onClick={() => setShowPassword((value) => !value)}
+                    aria-pressed={showPassword}
+                  >
+                    {showPassword ? 'Hide' : 'Show'}
+                  </button>
+                </span>
+                {fieldError('ownerPassword')}
               </label>
               <label>
                 Plan
                 <select
                   value={planVersionId}
                   onChange={(event) => setPlanVersionId(event.target.value)}
-                  required
+                  aria-invalid={liveErrors.planVersionId ? true : undefined}
+                  aria-describedby={liveErrors.planVersionId ? 'tc-planVersionId-error' : undefined}
                 >
                   <option value="" disabled>
                     {planOptions.length === 0
@@ -308,6 +438,8 @@ export function TenantCreatePage() {
                     </option>
                   ))}
                 </select>
+                {fieldError('planVersionId')}
+                {planNote ? <span className="muted-note">{planNote}</span> : null}
               </label>
               <label>
                 Trial days (optional override)
@@ -319,7 +451,10 @@ export function TenantCreatePage() {
                   min={1}
                   max={365}
                   autoComplete="off"
+                  aria-invalid={liveErrors.trialDays ? true : undefined}
+                  aria-describedby={liveErrors.trialDays ? 'tc-trialDays-error' : undefined}
                 />
+                {fieldError('trialDays')}
               </label>
             </div>
             <p className="muted-note muted-note--gap-top">

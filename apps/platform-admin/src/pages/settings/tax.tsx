@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useAuth } from '../../auth';
 import { errorMessage, readJson } from '../../lib/api';
 import type { SettingsSectionProps } from './sections';
-import { SxChip, SxNote, SxPanel, SxToggle } from './settings-ui';
+import { SxChip, SxNote, SxPanel, SxSaveButton, SxToggle } from './settings-ui';
 
 export function TaxSection({
   settings,
@@ -13,6 +13,7 @@ export function TaxSection({
   const [taxRate, setTaxRate] = useState('0');
   const [taxLabel, setTaxLabel] = useState('');
   const [taxInclusive, setTaxInclusive] = useState(false);
+  const [taxEnabled, setTaxEnabled] = useState(false);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -20,6 +21,7 @@ export function TaxSection({
     setTaxRate(String(settings.tax.ratePercent));
     setTaxLabel(settings.tax.label);
     setTaxInclusive(settings.tax.inclusive);
+    setTaxEnabled(settings.tax.ratePercent > 0);
   }, [settings]);
 
   if (!settings) return null;
@@ -31,7 +33,7 @@ export function TaxSection({
       await api('/settings/tax', {
         method: 'PATCH',
         body: JSON.stringify({
-          ratePercent: Number(taxRate),
+          ratePercent: taxEnabled ? Number(taxRate) : 0,
           label: taxLabel.trim(),
           inclusive: taxInclusive,
         }),
@@ -45,7 +47,13 @@ export function TaxSection({
   }
 
   const rate = Number(taxRate);
-  const hasRate = Number.isFinite(rate) && rate > 0;
+  const hasRate = taxEnabled && Number.isFinite(rate) && rate > 0;
+  const dirty =
+    taxEnabled !== (settings.tax.ratePercent > 0) ||
+    (taxEnabled &&
+      (taxRate !== String(settings.tax.ratePercent) ||
+        taxLabel !== settings.tax.label ||
+        taxInclusive !== settings.tax.inclusive));
 
   return (
     <section className="card">
@@ -72,9 +80,9 @@ export function TaxSection({
         statusLabel={hasRate ? `${taxRate}%` : 'No tax'}
         toggle={
           <SxToggle
-            checked={taxInclusive}
-            onChange={setTaxInclusive}
-            label="Prices include tax"
+            checked={taxEnabled}
+            onChange={setTaxEnabled}
+            label="Tax on invoices"
           />
         }
       >
@@ -89,6 +97,7 @@ export function TaxSection({
               value={taxRate}
               onChange={(event) => setTaxRate(event.target.value)}
               aria-label="Tax rate percent"
+              disabled={!taxEnabled}
             />
           </label>
           <label className="inline-field">
@@ -98,24 +107,32 @@ export function TaxSection({
               onChange={(event) => setTaxLabel(event.target.value)}
               placeholder="VAT"
               aria-label="Tax label"
+              disabled={!taxEnabled}
             />
           </label>
         </div>
+        <label className="inline-field">
+          <span>Prices include tax</span>
+          <SxToggle
+            checked={taxInclusive}
+            onChange={setTaxInclusive}
+            label="Prices include tax"
+            disabled={!taxEnabled}
+          />
+        </label>
         <SxNote tone="off">
-          {taxInclusive
-            ? 'Prices include tax — nothing added at invoice time.'
-            : 'Tax is added on top of prices on new invoices.'}
+          {!taxEnabled
+            ? 'Turn tax on to edit the rate and label.'
+            : taxInclusive
+              ? 'Prices include tax — nothing added at invoice time.'
+              : 'Tax is added on top of prices on new invoices.'}
         </SxNote>
-        <div className="progress-actions">
-          <button
-            type="button"
-            className="button button--accent"
-            onClick={() => void saveTax()}
-            disabled={busy}
-          >
-            {busy ? 'Saving…' : 'Save tax settings'}
-          </button>
-        </div>
+        <SxSaveButton
+          label="Save tax settings"
+          busy={busy}
+          dirty={dirty && (!taxEnabled || (Number.isFinite(rate) && rate > 0))}
+          onClick={() => void saveTax()}
+        />
       </SxPanel>
     </section>
   );

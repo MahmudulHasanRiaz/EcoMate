@@ -12,6 +12,7 @@ import {
   SxMissing,
   SxNote,
   SxPanel,
+  SxSaveButton,
   SxSteps,
   type SxTone,
 } from './settings-ui';
@@ -436,16 +437,19 @@ export function SmsGatewaySection({
           English.
         </SxNote>
         {!isSuperadmin ? <SxNote tone="off">Superadmin only.</SxNote> : null}
-        <div className="progress-actions">
-          <button
-            type="button"
-            className="button button--accent"
-            onClick={() => void saveGateway()}
-            disabled={!!busy || !isSuperadmin}
-          >
-            {busy === 'sms' ? 'Saving…' : 'Save SMS gateway settings'}
-          </button>
-        </div>
+        <SxSaveButton
+          label="Save SMS gateway settings"
+          busy={busy === 'sms'}
+          dirty={
+            provider !== (gateway.provider ?? '') ||
+            senderId !== (gateway.senderId ?? '') ||
+            endpoint !== (gateway.endpoint ?? '') ||
+            apiKey.trim() !== '' ||
+            username.trim() !== ''
+          }
+          disabled={!isSuperadmin}
+          onClick={() => void saveGateway()}
+        />
       </SxPanel>
 
       {/* Test SMS is its own panel, mirroring the SMTP test-email
@@ -471,6 +475,11 @@ export function SmsGatewaySection({
               : 'Not configured'
         }
       >
+        {!selected ? (
+          <SxNote tone="off">
+            Choose a provider and save it before sending a test SMS.
+          </SxNote>
+        ) : (
         <div className="test-row">
           <label className="inline-field">
             <span>Send a test SMS to</span>
@@ -494,6 +503,7 @@ export function SmsGatewaySection({
             {busy === 'sms-test' ? 'Sending…' : 'Send test SMS'}
           </button>
         </div>
+        )}
         {!gateway.configured && !isPendingProvider ? (
           <SxNote tone="incomplete">
             Not configured yet — sending shows the setup error until it

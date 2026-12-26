@@ -9,7 +9,7 @@ import {
   type TenantForcePolicy,
 } from '../../lib/mfa';
 import type { SettingsSectionProps } from './sections';
-import { SxNote, SxPanel } from './settings-ui';
+import { SxNote, SxPanel, SxSaveButton } from './settings-ui';
 
 const PLATFORM_ROLES = [
   { key: 'SUPERADMIN', label: 'Superadmin' },
@@ -38,6 +38,7 @@ export function SecuritySection({ onSaved, onError }: SettingsSectionProps) {
     DEFAULT_PLATFORM_MFA_POLICY,
   );
   const [loaded, setLoaded] = useState(false);
+  const [savedForm, setSavedForm] = useState<PlatformMfaPolicySettings | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -47,7 +48,9 @@ export function SecuritySection({ onSaved, onError }: SettingsSectionProps) {
       .then((r) => readJson<unknown>(r))
       .then((body) => {
         if (cancelled) return;
-        setForm(normalizePlatformMfaPolicy(body));
+        const normalized = normalizePlatformMfaPolicy(body);
+        setForm(normalized);
+        setSavedForm(normalized);
         setLoaded(true);
       })
       .catch((err) => {
@@ -70,7 +73,9 @@ export function SecuritySection({ onSaved, onError }: SettingsSectionProps) {
         method: 'PATCH',
         body: JSON.stringify(form),
       }).then((r) => readJson<unknown>(r));
-      setForm(normalizePlatformMfaPolicy(body ?? form));
+      const normalized = normalizePlatformMfaPolicy(body ?? form);
+      setForm(normalized);
+      setSavedForm(normalized);
       setLoaded(true);
       onSaved('Security settings saved.');
     } catch (err) {
@@ -194,16 +199,17 @@ export function SecuritySection({ onSaved, onError }: SettingsSectionProps) {
           Inherit leaves the tenant policy in charge. Grace days delay a
           required enrolment prompt after the policy starts applying.
         </SxNote>
-        <div className="progress-actions">
-          <button
-            type="button"
-            className="button button--accent"
-            onClick={() => void save()}
-            disabled={busy || !loaded}
-          >
-            {busy ? 'Saving…' : 'Save security settings'}
-          </button>
-        </div>
+        <SxSaveButton
+          label="Save security settings"
+          busy={busy}
+          dirty={
+            loaded &&
+            savedForm !== null &&
+            JSON.stringify(form) !== JSON.stringify(savedForm)
+          }
+          disabled={!loaded}
+          onClick={() => void save()}
+        />
       </SxPanel>
     </section>
   );

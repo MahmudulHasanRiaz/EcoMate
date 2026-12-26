@@ -17,6 +17,7 @@ import {
   ErrorNote,
   Modal,
   PageHeader,
+  ReadOnlyNotice,
   SearchableSelect,
   Skeleton,
   StatusBadge,
@@ -717,6 +718,9 @@ export function AddOnsPage() {
         }
       />
       {error ? <ErrorNote message={error} /> : null}
+      {!canWrite ? (
+        <ReadOnlyNotice text="Read-only for your role — SUPERADMIN or BILLING can change add-on prices." />
+      ) : null}
       {notice ? (
         <div className="notice notice--success" role="status">
           {notice}

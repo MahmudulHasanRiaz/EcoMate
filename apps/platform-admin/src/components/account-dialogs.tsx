@@ -318,7 +318,17 @@ export function ChangePasswordDialog({
           <button
             type="submit"
             className="button button--accent"
-            disabled={busy}
+            disabled={
+              busy ||
+              currentPassword === '' ||
+              newPassword.length < 12 ||
+              newPassword !== confirmPassword
+            }
+            title={
+              newPassword !== '' && newPassword !== confirmPassword
+                ? 'The new passwords do not match.'
+                : undefined
+            }
           >
             {busy ? 'Changing…' : 'Change password'}
           </button>

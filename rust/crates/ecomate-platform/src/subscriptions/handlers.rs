@@ -542,6 +542,21 @@ pub async fn update_coupon(
     Ok(Json(out))
 }
 
+/// DELETE /api/billing/coupons/{id}
+pub async fn delete_coupon(
+    State(state): State<PlatformState>,
+    ctx: Option<Extension<OperatorContext>>,
+    Path(id): Path<String>,
+) -> HandlerResult {
+    let op = require_roles(&ctx, &WRITE_ROLES)?;
+    let out = state
+        .write(&op, "billing.coupon.delete", |conn| {
+            Box::pin(async move { repo::delete_coupon(conn, &id).await })
+        })
+        .await?;
+    Ok(Json(out))
+}
+
 /// GET /api/billing/enforcement/postpaid/{tenantId}
 pub async fn list_grants(
     State(state): State<PlatformState>,

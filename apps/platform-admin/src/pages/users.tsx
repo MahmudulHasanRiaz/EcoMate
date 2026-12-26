@@ -3,11 +3,16 @@ import { useAuth } from '../auth';
 import { Avatar } from '../components/avatar';
 import { Mail, ShieldCheck } from 'lucide-react';
 import { CollapsibleCard, ConfirmDialog, EmptyState, ErrorNote, PageHeader, Pager, ReadOnlyNotice, Skeleton, StatusBadge } from '../components/ui';
-import { errorMessage, readJson } from '../lib/api';
+import { errorMessage, loadErrorMessage, readJson } from '../lib/api';
+import { PageErrorState } from '../components/lane-a-error';
 import { formatDateTime } from '../lib/format';
 import { userAvatarUrl } from '../lib/media';
 import {
   accessLabel,
+  normalizePlatformSessions,
+  normalizeRoleMatrix,
+  normalizeUserInvites,
+  normalizeUsersPage,
   PLATFORM_ROLES,
   roleLabel,
   sessionDeviceLabel,
@@ -76,30 +81,41 @@ export function UsersPage() {
   const [busy, setBusy] = useState<string | null>(null);
   const [refresh, setRefresh] = useState(0);
 
+  const [loadError, setLoadError] = useState<string | null>(null);
   const load = useCallback(async () => {
     setBusy('load');
     setError(null);
-    try {
-      const [nextUsers, nextInvites, nextRoles] = await Promise.all([
+    setLoadError(null);
+    // allSettled: one failing endpoint must not blank the other two
+    // (Promise.all did), and each failure names its endpoint.
+    const [usersResult, invitesResult, rolesResult] =
+      await Promise.allSettled([
         api(`/users?page=${userPage}&limit=${userLimit}${userSearch ? `&search=${encodeURIComponent(userSearch)}` : ''}`).then((r) =>
-          readJson<Page<PlatformUser>>(r),
+          readJson<unknown>(r),
         ),
-        api('/users/invites').then((r) =>
-          readJson<{ data: PlatformUserInvite[] }>(r),
-        ),
-        api('/users/roles').then((r) =>
-          readJson<{ roles: RoleMatrixEntry[] }>(r),
-        ),
+        api('/users/invites').then((r) => readJson<unknown>(r)),
+        api('/users/roles').then((r) => readJson<unknown>(r)),
       ]);
-      setUsers(nextUsers.data);
-      setUsersMeta(nextUsers.meta);
-      setInvites(nextInvites.data);
-      setRoles(nextRoles.roles);
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusy(null);
+    const failures: string[] = [];
+    if (usersResult.status === 'fulfilled') {
+      const page = normalizeUsersPage(usersResult.value);
+      setUsers(page.data);
+      setUsersMeta(page.meta);
+    } else {
+      failures.push(loadErrorMessage(usersResult.reason, 'Platform users (GET /users)'));
     }
+    if (invitesResult.status === 'fulfilled') {
+      setInvites(normalizeUserInvites(invitesResult.value));
+    } else {
+      failures.push(loadErrorMessage(invitesResult.reason, 'Invites (GET /users/invites)'));
+    }
+    if (rolesResult.status === 'fulfilled') {
+      setRoles(normalizeRoleMatrix(rolesResult.value));
+    } else {
+      failures.push(loadErrorMessage(rolesResult.reason, 'Role matrix (GET /users/roles)'));
+    }
+    if (failures.length > 0) setLoadError(failures.join(' '));
+    setBusy(null);
   }, [api, userPage, userLimit, userSearch]);
 
   useEffect(() => {
@@ -290,10 +306,10 @@ export function UsersPage() {
     setSessionsLoading(true);
     setError(null);
     try {
-      const result = await api(`/users/${user.id}/sessions`).then((r) =>
-        readJson<{ data: PlatformSession[] }>(r),
+      const payload = await api(`/users/${user.id}/sessions`).then((r) =>
+        readJson<unknown>(r),
       );
-      setSessions(result.data);
+      setSessions(normalizePlatformSessions(payload));
     } catch (err) {
       setError(errorMessage(err));
       setSessions([]);
@@ -355,6 +371,16 @@ export function UsersPage() {
 
       {notice ? <div className="notice notice--success">{notice}</div> : null}
       {error ? <ErrorNote message={error} /> : null}
+      {loadError ? (
+        <ErrorNote message={loadError} onRetry={() => void load()} />
+      ) : null}
+      {loadError && users.length === 0 && busy !== 'load' ? (
+        <PageErrorState
+          title="Users could not be loaded"
+          message={loadError}
+          onRetry={() => void load()}
+        />
+      ) : null}
       {tempPassword ? (
         <div className="notice notice--warning" role="alert">
           Temporary password for {tempPasswordFor}:{' '}
@@ -618,6 +644,8 @@ export function UsersPage() {
         </section>
       ) : null}
 
+      {!(loadError && users.length === 0) ? (
+        <>
       <CollapsibleCard title="Create user" description="Account with a password you set — prefer invites when they should choose their own">
         <form className="inline-form" onSubmit={createUser}>
           <label>
@@ -779,6 +807,9 @@ export function UsersPage() {
           </div>
         )}
       </CollapsibleCard>
+
+        </>
+      ) : null}
 
       <section className="card">
         <h2>Role matrix</h2>

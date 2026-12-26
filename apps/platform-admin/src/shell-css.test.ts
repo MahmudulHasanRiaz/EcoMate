@@ -23,9 +23,9 @@ describe('console shell viewport safety', () => {
     expect(css).toContain('env(safe-area-inset-bottom)');
   });
 
-  it('separates sidebar groups with dividers only, no visual group labels', () => {
-    expect(css).not.toContain('.nav-group-label');
-    expect(css).not.toContain('.settings-nav-group-label');
+  it('shows visible sidebar/settings group labels (audit 2026-12-26)', () => {
+    expect(css).toContain('.nav-group-label');
+    expect(css).toContain('.settings-nav-group-label');
     expect(css).toContain('.nav-group + .nav-group');
     expect(css).toContain('.settings-nav-group + .settings-nav-group');
   });

@@ -1,3 +1,13 @@
+import {
+  asArray,
+  asNumber,
+  asRecord,
+  asString,
+  humanizeKey,
+  listFrom,
+  pick,
+} from './lane-a-guards';
+
 /**
  * Global search helpers (console topbar + Cmd/Ctrl+K palette).
  *
@@ -103,7 +113,14 @@ export function buildSearchUrl(
 
 /** Flatten groups into one list, in display order, for keyboard nav. */
 export function flattenGroups(groups: SearchGroup[]): SearchResultItem[] {
-  return groups.flatMap((group) => group.items);
+  // Defensive: a malformed group/item from the API must not throw here
+  // (this runs in useMemo on every palette render).
+  return asArray(groups).flatMap((group) =>
+    asArray(asRecord(group).items).filter(
+      (item): item is SearchResultItem =>
+        Boolean(item) && typeof item === 'object',
+    ),
+  );
 }
 
 /**
@@ -114,7 +131,21 @@ export function parseConsoleLink(link: string): {
   to: string;
   search?: Record<string, string>;
 } {
-  const [to, query] = link.split('?');
+  const safe = typeof link === 'string' ? link.trim() : '';
+  // Only in-console paths are navigable; anything else (missing link,
+  // absolute URL, javascript:) lands on the overview instead of
+  // throwing inside the router.
+  let path = safe;
+  if (/^https?:\/\//i.test(safe)) {
+    try {
+      const url = new URL(safe);
+      path = `${url.pathname}${url.search}`;
+    } catch {
+      path = '/';
+    }
+  }
+  if (!path.startsWith('/')) path = '/';
+  const [to, query] = path.split('?');
   if (!query) return { to };
   const search: Record<string, string> = {};
   for (const [key, value] of new URLSearchParams(query)) {
@@ -178,4 +209,64 @@ export function clearRecentSearches(
   } catch {
     // Best-effort.
   }
+}
+
+/**
+ * Normalise a GET /search payload at the data boundary.
+ *
+ * Crash root (2026-12-26): the palette cast the response to
+ * `{ groups, total }` and rendered `group.items.length`,
+ * `formatStatus(item.status)` (`.toLowerCase()` on the status) and
+ * `item.title/subtitle/link` unchecked. Any drift — a group without
+ * `items`, a null/non-string status, a missing link, `groups` absent
+ * entirely — threw during render and, with no boundary around the
+ * palette, black-screened the whole console. This normaliser accepts
+ * the documented shape plus the usual envelope/alias variants and
+ * always returns render-safe groups.
+ */
+export function normalizeSearchResponse(
+  payload: unknown,
+  query = '',
+): SearchResponse {
+  const raw = asRecord(payload);
+  const groupRows = listFrom(payload, ['groups', 'results']);
+  const groups: SearchGroup[] = groupRows.map((group) => {
+    const type = asString(pick(group, ['type', 'kind', 'entity']), 'result');
+    const items: SearchResultItem[] = listFrom(group, ['items', 'results', 'hits']).map(
+      (item, index) => {
+        const statusRaw = pick(item, ['status', 'state']);
+        const status =
+          typeof statusRaw === 'string' && statusRaw.trim()
+            ? statusRaw
+            : undefined;
+        return {
+          type: asString(pick(item, ['type', 'kind']), type),
+          id: asString(pick(item, ['id', 'key']), `${type}-${index}`),
+          title:
+            asString(pick(item, ['title', 'name', 'label']), '').trim() ||
+            'Untitled result',
+          subtitle: asString(
+            pick(item, ['subtitle', 'description', 'detail', 'email', 'slug']),
+            '',
+          ),
+          status,
+          link: asString(pick(item, ['link', 'url', 'href', 'path']), '/'),
+        };
+      },
+    );
+    return {
+      type,
+      label:
+        asString(pick(group, ['label', 'title', 'name']), '').trim() ||
+        SEARCH_TYPE_LABELS[type] ||
+        humanizeKey(type, 'Results'),
+      items,
+    };
+  });
+  const counted = groups.reduce((sum, group) => sum + group.items.length, 0);
+  return {
+    q: asString(raw.q, query),
+    groups,
+    total: Math.max(counted, Math.trunc(asNumber(raw.total, counted))),
+  };
 }

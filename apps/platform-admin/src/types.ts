@@ -851,6 +851,8 @@ export interface BrandingSettings {
   platformName: string;
   supportEmail: string;
   logoUrl: string;
+  logoUrlLight?: string;
+  logoUrlDark?: string;
   faviconUrl: string;
 }
 

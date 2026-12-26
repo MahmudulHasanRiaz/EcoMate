@@ -11,7 +11,7 @@ import {
   toDhakaDateInput,
 } from '../lib/pricing-console';
 import type { BasketOverview, RateCard } from '../types';
-import { ErrorNote, PageHeader, Skeleton } from '../components/ui';
+import { ErrorNote, PageHeader, ReadOnlyNotice, Skeleton } from '../components/ui';
 
 /**
  * Rate cards (B2) + provider basket (B2) + basket reminders (D2b).
@@ -160,6 +160,9 @@ export function RateCardsPage() {
         publishes a price to any customer.
       </p>
       {error ? <ErrorNote message={error} /> : null}
+      {!isSuperAdmin ? (
+        <ReadOnlyNotice text="Read-only for your role — only a superadmin can draft or publish rate cards." />
+      ) : null}
       {notice ? <p className="notice notice--success">{notice}</p> : null}
       {loading ? (
         <Skeleton />

@@ -9,7 +9,9 @@ import {
 import { Link } from '@tanstack/react-router';
 import { MessagesSquare, Plus, RefreshCw, Send } from 'lucide-react';
 import { useAuth } from '../auth';
-import { errorMessage, readJson } from '../lib/api';
+import { errorMessage, loadErrorMessage, readJson } from '../lib/api';
+import { PageErrorState } from '../components/lane-a-error';
+import { humanizeKey } from '../lib/lane-a-guards';
 import { formatDateTime } from '../lib/format';
 import {
   CONSOLE_CHANNEL_LABELS,
@@ -60,7 +62,7 @@ const channelBadgeTone: Record<string, string> = {
 function channelLabel(channel: string): string {
   return (
     CONSOLE_CHANNEL_LABELS[channel as keyof typeof CONSOLE_CHANNEL_LABELS] ??
-    channel
+    humanizeKey(channel, 'Channel')
   );
 }
 
@@ -192,7 +194,7 @@ export function InboxPage() {
         }
         if (overviewResult.status === 'rejected') {
           setStaleError(
-            `Inbox counts could not be refreshed: ${errorMessage(overviewResult.reason)}`,
+            `Inbox counts could not be refreshed (GET /console-inbox/overview): ${errorMessage(overviewResult.reason)}`,
           );
         } else {
           setStaleError(null);
@@ -206,7 +208,12 @@ export function InboxPage() {
             `Live updates are failing — showing the last loaded inbox. ${errorMessage(err)}`,
           );
         } else {
-          setError(errorMessage(err));
+          setError(
+            loadErrorMessage(
+              err,
+              'Inbox conversations (GET /console-inbox/conversations)',
+            ),
+          );
         }
       } finally {
         setLoading(false);
@@ -296,7 +303,7 @@ export function InboxPage() {
       .catch((err) => {
         setStaff([]);
         setStaleError(
-          `Assignee list could not be loaded: ${errorMessage(err)}`,
+          `Assignee list could not be loaded (GET /console-inbox/staff-candidates): ${errorMessage(err)}`,
         );
       });
   }, [api]);
@@ -428,6 +435,11 @@ export function InboxPage() {
     }
   }
 
+  // Backend-error state: with nothing loaded, the two empty workspace
+  // boxes + "Connect a channel / New WhatsApp chat" actions are
+  // replaced by one real error state with Retry (2026-12-26 audit).
+  const loadFailed = Boolean(error) && conversations.length === 0 && !loading;
+
   const unreadTotal =
     overview?.unreadCount ??
     conversations.reduce((sum, c) => sum + c.unreadCount, 0);
@@ -449,13 +461,15 @@ export function InboxPage() {
             >
               <RefreshCw size={15} aria-hidden="true" /> Refresh
             </button>
-            <button
-              type="button"
-              className="button button--primary"
-              onClick={() => setNewOpen(true)}
-            >
-              <Plus size={15} aria-hidden="true" /> New WhatsApp chat
-            </button>
+            {!loadFailed ? (
+              <button
+                type="button"
+                className="button button--primary"
+                onClick={() => setNewOpen(true)}
+              >
+                <Plus size={15} aria-hidden="true" /> New WhatsApp chat
+              </button>
+            ) : null}
           </>
         }
       />
@@ -470,6 +484,14 @@ export function InboxPage() {
         </div>
       ) : null}
 
+      {loadFailed ? (
+        <PageErrorState
+          title="Inbox could not be loaded"
+          message={error}
+          onRetry={() => void loadList()}
+        />
+      ) : (
+        <>
       <p className="muted-note" style={{ marginBottom: 12 }}>
         {overview?.openCount !== undefined
           ? `${overview.openCount} open · `
@@ -875,6 +897,9 @@ export function InboxPage() {
           )}
         </section>
       </div>
+
+        </>
+      )}
 
       <Modal
         open={newOpen}

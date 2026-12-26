@@ -3,6 +3,8 @@ import {
   featuresQueryString,
   filterFeatures,
   groupFeaturesByCategory,
+  humanFeatureName,
+  featureInfoText,
   kindBadgeTone,
   kindLabel,
   unknownFeatureKeys,
@@ -120,5 +122,27 @@ describe('unknownFeatureKeys', () => {
     expect(
       unknownFeatureKeys(['storefront'], [feature('storefront')]),
     ).toEqual([]);
+  });
+});
+
+describe('humanFeatureName / featureInfoText (audit: Hr/Ga4/Tiktok, raw-key info)', () => {
+  it('restores brand and acronym casing', () => {
+    expect(humanFeatureName('Admin Hr')).toBe('Admin HR');
+    expect(humanFeatureName('Ga4 Analytics')).toBe('GA4 Analytics');
+    expect(humanFeatureName('Tiktok Pixel')).toBe('TikTok Pixel');
+    expect(humanFeatureName('Whatsapp Inbox')).toBe('WhatsApp Inbox');
+    expect(humanFeatureName('Gateway Bkash')).toBe('Gateway bKash');
+    expect(humanFeatureName('Products')).toBe('Products');
+  });
+
+  it('info text is the human description, never the raw key', () => {
+    expect(
+      featureInfoText({ description: 'Take bKash payments at checkout.' }),
+    ).toBe('Take bKash payments at checkout.');
+    expect(featureInfoText({ description: 'gateway_bkash' })).toBeNull();
+    expect(featureInfoText({ description: null })).toBeNull();
+    expect(
+      featureInfoText({ description: null, dependencies: ['admin_hr'] }),
+    ).toBe('Needs Admin HR');
   });
 });

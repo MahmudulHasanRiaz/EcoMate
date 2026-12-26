@@ -1,6 +1,16 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../auth';
-import { ApiError, errorMessage, readJson } from '../lib/api';
+import { ApiError, errorMessage, loadErrorMessage, readJson } from '../lib/api';
+import { PageErrorState } from '../components/lane-a-error';
+import { humanizeKey, shortId } from '../lib/lane-a-guards';
+import {
+  conflictChangedKeys,
+  normalizeLandingHealth,
+  normalizeLandingRevisions,
+  normalizeLandingRow,
+  normalizeLandingRowsPage,
+  previewRevisionValue,
+} from '../lib/lane-a-landing';
 import {
   CAPABILITY_KEYS,
   CAPABILITY_LABELS,
@@ -31,7 +41,6 @@ import type {
   LandingContentHealth,
   LandingContentRevision,
   LandingContentRow,
-  Page,
 } from '../types';
 import {
   ConfirmDialog,
@@ -57,9 +66,11 @@ async function fetchAllLandingRows(
   const rows: LandingContentRow[] = [];
   let page = 1;
   for (;;) {
-    const result = await api(
-      `/landing-content${landingContentQueryString({ section, limit: 100, page })}`,
-    ).then((r) => readJson<Page<LandingContentRow>>(r));
+    const result = normalizeLandingRowsPage(
+      await api(
+        `/landing-content${landingContentQueryString({ section, limit: 100, page })}`,
+      ).then((r) => readJson<unknown>(r)),
+    );
     rows.push(...result.data);
     if (page >= result.meta.totalPages || result.data.length === 0) break;
     page += 1;
@@ -68,12 +79,6 @@ async function fetchAllLandingRows(
 }
 
 type ApiFn = (path: string, init?: RequestInit) => Promise<Response>;
-
-/** One-line preview of a revision payload (strings as-is, objects as compact JSON). */
-function previewRevisionValue(value: unknown): string {
-  const text = typeof value === 'string' ? value : JSON.stringify(value);
-  return text.length > 120 ? `${text.slice(0, 120)}…` : text;
-}
 
 /** One editable locale column inside a row card. */
 function LocaleEditor({
@@ -409,17 +414,17 @@ function LandingRowCard({
       // A 409 is a resolvable conflict, not a page error: show the
       // banner in this editor instead of the page-level error note.
       if (err instanceof ApiError && err.status === 409) {
-        const body = (err.body ?? {}) as {
-          currentVersion?: number;
-          changedKeys?: string[];
-        };
+        const body = (err.body ?? {}) as { currentVersion?: number };
         setConflict((current) => ({
           ...current,
           [locale]: {
-            currentVersion: body.currentVersion ?? row?.version ?? 0,
-            changedKeys: Array.isArray(body.changedKeys)
-              ? body.changedKeys
-              : [],
+            currentVersion:
+              typeof body.currentVersion === 'number'
+                ? body.currentVersion
+                : (row?.version ?? 0),
+            changedKeys: conflictChangedKeys(err.body).map((key) =>
+              humanizeKey(key, key),
+            ),
           },
         }));
       } else {
@@ -456,10 +461,14 @@ function LandingRowCard({
     if (!row) return;
     setHistory({ locale, revisions: null, loading: true });
     try {
-      const result = await api(
+      const payload = await api(
         `/landing-content/${row.id}/revisions`,
-      ).then((r) => readJson<LandingContentRevision[]>(r));
-      setHistory({ locale, revisions: result, loading: false });
+      ).then((r) => readJson<unknown>(r));
+      setHistory({
+        locale,
+        revisions: normalizeLandingRevisions(payload),
+        loading: false,
+      });
     } catch (err) {
       setHistory(null);
       onError(errorMessage(err));
@@ -624,6 +633,14 @@ function LandingRowCard({
                     ) : (
                       <p className="muted-note">Published snapshot</p>
                     )}
+                    {revision.actorId ? (
+                      <p className="muted-note">
+                        Recorded by{' '}
+                        <span className="badge badge--muted" title={revision.actorId}>
+                          {shortId(revision.actorId)}
+                        </span>
+                      </p>
+                    ) : null}
                     <code className="revision-preview">
                       {previewRevisionValue(revision.value)}
                     </code>
@@ -884,17 +901,19 @@ function VisibilityTab({
           }),
         }).then((r) => readJson(r));
       } else {
-        const created = await api('/landing-content', {
-          method: 'POST',
-          body: JSON.stringify({
-            section: 'visibility',
-            key: id,
-            locale: 'en',
-            value: { visible },
-            sortOrder,
-            isActive: true,
-          }),
-        }).then((r) => readJson<LandingContentRow>(r));
+        const created = normalizeLandingRow(
+          await api('/landing-content', {
+            method: 'POST',
+            body: JSON.stringify({
+              section: 'visibility',
+              key: id,
+              locale: 'en',
+              value: { visible },
+              sortOrder,
+              isActive: true,
+            }),
+          }).then((r) => readJson<unknown>(r)),
+        );
         rowId = created.id;
       }
       await publishRow(rowId!);
@@ -1018,7 +1037,7 @@ function LegalTab({
       ),
     )
       .then((entries) => setRowsBySection(Object.fromEntries(entries)))
-      .catch((err) => onError(errorMessage(err)))
+      .catch((err) => onError(loadErrorMessage(err, 'Legal documents')))
       .finally(() => setLoading(false));
   };
 
@@ -1134,16 +1153,16 @@ export function LandingPage() {
     setLoading(true);
     fetchAllLandingRows(api, section)
       .then((rows) => setRows(rows))
-      .catch((err) => setError(errorMessage(err)))
+      .catch((err) => setError(loadErrorMessage(err, 'Landing content')))
       .finally(() => setLoading(false));
   };
 
   const [healthError, setHealthError] = useState<string | null>(null);
   const loadHealth = () => {
     api('/landing-content/health')
-      .then((response) => readJson<LandingContentHealth>(response))
-      .then((result) => {
-        setHealth(result);
+      .then((response) => readJson<unknown>(response))
+      .then((payload) => {
+        setHealth(normalizeLandingHealth(payload));
         setHealthError(null);
       })
       .catch((err) => {
@@ -1172,7 +1191,7 @@ export function LandingPage() {
         body: JSON.stringify({}),
       });
       const result = await readJson<{ revalidated?: string[] }>(response);
-      const tags = result.revalidated ?? [];
+      const tags = Array.isArray(result?.revalidated) ? result.revalidated : [];
       setNotice(
         tags.length > 0
           ? `Landing cache purged (${tags.join(', ')}) — edits are live now.`
@@ -1272,7 +1291,27 @@ export function LandingPage() {
           </span>
         </div>
       ) : null}
-      {error ? <ErrorNote message={error} /> : null}
+      {error ? (
+        <ErrorNote
+          message={error}
+          onRetry={() => {
+            setError(null);
+            load();
+            loadHealth();
+          }}
+        />
+      ) : null}
+      {error && rows.length === 0 && !loading && section !== 'legal' ? (
+        <PageErrorState
+          title="Landing content could not be loaded"
+          message={error}
+          onRetry={() => {
+            setError(null);
+            load();
+            loadHealth();
+          }}
+        />
+      ) : null}
       {notice ? (
         <div className="notice notice--success" role="status">
           {notice}

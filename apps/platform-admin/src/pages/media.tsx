@@ -22,6 +22,7 @@ import {
   Modal,
   Pager,
   PageHeader,
+  showListChrome,
   Skeleton,
   useToast,
 } from '../components/ui';
@@ -737,6 +738,10 @@ export function MediaPage() {
       ) : null}
 
       <div className="toolbar">
+        {showListChrome(
+          scope === 'platform' ? (stats?.totalFiles ?? total) : (tenantFolders?.totalFiles ?? total),
+          Boolean(search || folder || kind),
+        ) ? (
         <div className="toolbar-search">
           <input
             value={searchInput}
@@ -746,7 +751,8 @@ export function MediaPage() {
             autoComplete="off"
           />
         </div>
-        {scope === 'platform' ? (
+        ) : null}
+        {scope === 'platform' && folders.length > 1 ? (
           <select
             value={folder}
             onChange={(event) => {
@@ -815,7 +821,9 @@ export function MediaPage() {
           >
             All categories
           </button>
-          {TENANT_MEDIA_CATEGORIES.map((c) => (
+          {TENANT_MEDIA_CATEGORIES.filter(
+            (c) => tenantCategory === c || tenantCategoryCount(c) > 0,
+          ).map((c) => (
             <button
               key={c}
               type="button"
@@ -839,7 +847,18 @@ export function MediaPage() {
         >
           All
         </button>
-        {(scope === 'tenant' ? TENANT_KINDS : MEDIA_KINDS).map((k) => (
+        {(scope === 'tenant' ? TENANT_KINDS : MEDIA_KINDS)
+          .filter((k) => {
+            if (kind === k) return true;
+            const count =
+              scope === 'platform'
+                ? stats?.byKind[k].files
+                : tenantFolders && k in tenantFolders.byKind
+                  ? tenantFolders.byKind[k as 'image' | 'video' | 'audio' | 'other']
+                  : undefined;
+            return count === undefined || count > 0;
+          })
+          .map((k) => (
           <button
             key={k}
             type="button"

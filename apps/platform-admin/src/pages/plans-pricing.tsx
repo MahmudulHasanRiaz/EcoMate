@@ -551,7 +551,12 @@ export function PricingFields({
           <div className="inline-form">
             <label>
               Metric
-              <select value="orders_per_month" disabled>
+              <select
+                value="orders_per_month"
+                disabled
+                title="Orders is the only priced meter today — other meters are defined, not yet priced."
+                aria-label="Metering metric (orders only today)"
+              >
                 {METER_DEFS.map((meter) => (
                   <option key={meter.key} value={meter.key} disabled={!meter.priced}>
                     {meter.label}

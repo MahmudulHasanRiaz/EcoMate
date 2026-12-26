@@ -979,6 +979,38 @@ pub async fn update_coupon(
     }
 }
 
+/// DELETE /api/billing/coupons/{id} — only never-redeemed coupons
+/// delete; redeemed ones keep their history (disable instead).
+pub async fn delete_coupon(conn: &mut PgConnection, id: &str) -> Result<Value, ApiError> {
+    let counts = fetch_json_one(
+        conn,
+        "SELECT jsonb_build_object(\
+         'exists', (SELECT count(*) FROM \"Coupon\" WHERE id = $1), \
+         'redemptions', (SELECT count(*) FROM \"CouponRedemption\" WHERE \"couponId\" = $1))",
+        &[some(id)],
+    )
+    .await?
+    .unwrap_or_else(|| json!({}));
+    if counts["exists"].as_i64().unwrap_or(0) == 0 {
+        return Err(ApiError::not_found("Coupon"));
+    }
+    if counts["redemptions"].as_i64().unwrap_or(0) > 0 {
+        return Err(ApiError(HttpError::conflict(
+            "Coupon has redemptions; disable it instead of deleting",
+        )));
+    }
+    let deleted = fetch_json_one(
+        conn,
+        "DELETE FROM \"Coupon\" WHERE id = $1 RETURNING to_jsonb(id)",
+        &[some(id)],
+    )
+    .await?;
+    if deleted.is_none() {
+        return Err(ApiError::not_found("Coupon"));
+    }
+    Ok(json!({ "id": id, "deleted": true }))
+}
+
 /// GET enforcement/postpaid/{tenantId} — grants newest first.
 pub async fn list_grants(conn: &mut PgConnection, tenant_id: &str) -> Result<Vec<Value>, ApiError> {
     let sql = format!(

@@ -76,7 +76,9 @@ describe('format', () => {
   });
 
   it('formats money and plan labels', () => {
-    expect(formatMoney('1500', 'BDT')).toContain('1,500');
+    expect(formatMoney('1500', 'BDT')).toBe('৳ 1,500');
+    expect(formatMoney(0, 'BDT')).toBe('৳ 0');
+    expect(formatMoney('1500', 'BDT')).not.toContain('BDT');
     expect(formatMoney('1500', 'BDT')).not.toContain('.00');
     expect(formatMoney('1500.50', 'BDT')).toContain('1,500.50');
     expect(formatMoney(null)).toContain('0');

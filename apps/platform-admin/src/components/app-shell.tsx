@@ -1,5 +1,5 @@
 import { Link, Navigate } from '@tanstack/react-router';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   BookOpen,
   Building,
@@ -18,6 +18,7 @@ import {
   Quote,
   Scale,
   ScrollText,
+  ChevronDown,
   Search as SearchIcon,
   Settings as SettingsIcon,
   ShieldCheck,
@@ -37,12 +38,13 @@ import { SearchPalette } from './search-palette';
 
 /* Nav icons (lucide-react 1.x: Building / ChartColumn are the current
  * names — Building2 / BarChart3 were removed as deprecated aliases).
- * Sidebar groups are separated by a clean divider only — no visual
- * group-name label (Boss, 2026-12-06); the group name survives as the
- * group's aria-label for screen readers. */
+ * Group labels are VISIBLE (audit 2026-12-26: 24 flat items, admin
+ * pages below the fold with no grouping cue). `badge` is the error/
+ * count slot: set it only from real data — no shell-level counts
+ * exist yet, so no item carries one today. */
 const NAV_GROUPS: {
   label: string;
-  items: { to: string; label: string; icon: LucideIcon }[];
+  items: { to: string; label: string; icon: LucideIcon; badge?: number; badgeLabel?: string }[];
 }[] = [
   {
     label: 'Overview',
@@ -101,6 +103,8 @@ const NAV_GROUPS: {
     ],
   },
 ];
+
+let savedNavScrollTop = 0;
 
 function BrandMark() {
   const { platformName, logoUrl } = useBranding();
@@ -213,6 +217,24 @@ export function AppShell({
   // (the element after the toggle in tab order), so an aside-only focus
   // handler would leave the flyout suppressed for a whole Tab cycle.
   const [flyoutSuppressed, setFlyoutSuppressed] = useState(false);
+  const sidebarRef = useRef<HTMLElement>(null);
+  const [navCanScrollDown, setNavCanScrollDown] = useState(false);
+  const updateNavScrollHint = () => {
+    const el = sidebarRef.current;
+    if (!el) return;
+    // Remember across the per-route shell remount (router renders a
+    // fresh AppShell per route) so the nav does not jump to the top.
+    savedNavScrollTop = el.scrollTop;
+    setNavCanScrollDown(el.scrollTop + el.clientHeight < el.scrollHeight - 4);
+  };
+  useEffect(() => {
+    const el = sidebarRef.current;
+    if (el && savedNavScrollTop > 0) el.scrollTop = savedNavScrollTop;
+    updateNavScrollHint();
+    window.addEventListener('resize', updateNavScrollHint);
+    return () => window.removeEventListener('resize', updateNavScrollHint);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Cmd/Ctrl+K opens the search palette from anywhere in the console.
   // Skipped while typing in a text field, so it never hijacks input.
@@ -265,19 +287,21 @@ export function AppShell({
       <button
         type="button"
         className="sidebar-backdrop"
-        aria-label="Close navigation"
+        aria-label={t('Close navigation')}
         onClick={() => setNavOpen(false)}
       />
       <aside
         id="console-nav"
         className="sidebar"
+        ref={sidebarRef}
+        onScroll={updateNavScrollHint}
         onMouseLeave={() => setFlyoutSuppressed(false)}
       >
         <Link to="/" className="brand" onClick={() => setNavOpen(false)}>
           <BrandMark />
           <span className="brand-name">
             <strong>{platformName}</strong>
-            <small>SaaS console</small>
+            <small>{t('SaaS console')}</small>
           </span>
         </Link>
         <nav className="nav" aria-label="SaaS navigation">
@@ -288,6 +312,9 @@ export function AppShell({
               role="group"
               aria-label={t(group.label)}
             >
+              <div className="nav-group-label" aria-hidden="true">
+                {t(group.label)}
+              </div>
               {group.items.map((item) => {
                 const Icon = item.icon;
                 return (
@@ -297,22 +324,42 @@ export function AppShell({
                     activeOptions={{ exact: item.to === '/' }}
                     className="nav-link"
                     aria-label={t(item.label)}
-                    title={t(item.label)}
+                    data-tooltip={t(item.label)}
                     activeProps={{ className: 'nav-link nav-link--active' }}
                     onClick={() => setNavOpen(false)}
                   >
                     <Icon size={16} strokeWidth={2} aria-hidden="true" />
                     <span className="nav-label">{t(item.label)}</span>
+                    {item.badge ? (
+                      <span
+                        className="nav-badge"
+                        aria-label={item.badgeLabel ?? String(item.badge)}
+                      >
+                        {item.badge}
+                      </span>
+                    ) : null}
                   </Link>
                 );
               })}
             </div>
           ))}
         </nav>
+        {navCanScrollDown ? (
+          <button
+            type="button"
+            className="nav-scroll-hint"
+            aria-label={t('Scroll navigation')}
+            onClick={() =>
+              sidebarRef.current?.scrollBy({ top: 240, behavior: 'smooth' })
+            }
+          >
+            <ChevronDown size={16} strokeWidth={2} aria-hidden="true" />
+          </button>
+        ) : null}
         <button
           type="button"
           className="nav-collapse-btn"
-          aria-label={navCollapsed ? 'Expand menu' : 'Collapse menu'}
+          aria-label={navCollapsed ? t('Expand menu') : t('Collapse menu')}
           aria-expanded={!navCollapsed}
           onClick={(event) => {
             toggleCollapsed();
@@ -332,7 +379,7 @@ export function AppShell({
         >
           {navCollapsed ? <SidebarExpandIcon /> : <SidebarCollapseIcon />}
           <span className="nav-label">
-            {navCollapsed ? 'Expand menu' : 'Collapse menu'}
+            {navCollapsed ? t('Expand menu') : t('Collapse menu')}
           </span>
         </button>
       </aside>
@@ -341,7 +388,7 @@ export function AppShell({
           <button
             type="button"
             className="hamburger"
-            aria-label={navOpen ? 'Close navigation' : 'Open navigation'}
+            aria-label={navOpen ? t('Close navigation') : t('Open navigation')}
             aria-expanded={navOpen}
             aria-controls="console-nav"
             onClick={() => setNavOpen((open) => !open)}
@@ -356,18 +403,18 @@ export function AppShell({
             <BrandMark />
             <span>
               <strong>{platformName}</strong>
-              <small>SaaS console</small>
+              <small>{t('SaaS console')}</small>
             </span>
           </Link>
           <div className="topbar-search">
             <button
               type="button"
               className="search-trigger"
-              aria-label="Search the console"
+              aria-label={t('Search the console')}
               onClick={() => setSearchOpen(true)}
             >
               <SearchIcon size={16} strokeWidth={2} aria-hidden="true" />
-              <span className="search-trigger-label">Search tenants, users, invoices…</span>
+              <span className="search-trigger-label">{t('Search tenants, users, invoices…')}</span>
               <kbd className="search-trigger-kbd">⌘K</kbd>
             </button>
           </div>
@@ -375,7 +422,7 @@ export function AppShell({
             <button
               type="button"
               className="search-trigger search-trigger--icon"
-              aria-label="Search the console"
+              aria-label={t('Search the console')}
               onClick={() => setSearchOpen(true)}
             >
               <SearchIcon size={16} strokeWidth={2} aria-hidden="true" />
@@ -393,7 +440,7 @@ export function AppShell({
         )}
         <footer className="shell-footer">
           <span>
-            {platformName} · SaaS console
+            {platformName} · {t('SaaS console')}
           </span>
         </footer>
       </div>

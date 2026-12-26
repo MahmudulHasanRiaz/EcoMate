@@ -323,6 +323,8 @@ pub async fn public_branding(State(state): State<PlatformState>) -> HandlerResul
     Ok(Json(json!({
         "platformName": branding["platformName"],
         "logoUrl": opt(&branding["logoUrl"]),
+        "logoUrlLight": opt(&branding["logoUrlLight"]),
+        "logoUrlDark": opt(&branding["logoUrlDark"]),
         "faviconUrl": opt(&branding["faviconUrl"]),
     })))
 }

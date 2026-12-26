@@ -7,6 +7,8 @@ import {
 } from '@tanstack/react-router';
 import { lazy, Suspense, type ComponentType, type FunctionComponent } from 'react';
 import { SessionSplash } from './components/session-splash';
+import { PageErrorState } from './components/lane-a-error';
+import { errorMessage } from './lib/api';
 
 /**
  * Route-level code splitting (2026-12-19): every page except Login was
@@ -82,26 +84,85 @@ function RouteFallback({ title, body }: { title: string; body: string }) {
   );
 }
 
+/**
+ * Lane A (2026-12-26 audit): every in-shell route gets this
+ * errorComponent so a page render throw keeps the sidebar/header
+ * mounted with an in-page Retry (router `reset`), instead of
+ * propagating to the shell-less root fallback — the black screen
+ * seen on Leads/Margin/Metrics/Landing/Audit and ⌘K search.
+ */
+function ShellRouteError({
+  error,
+  reset,
+}: {
+  error: unknown;
+  reset: () => void;
+}) {
+  return (
+    <AppShell>
+      <PageErrorState
+        title="This page could not be displayed"
+        message={errorMessage(error)}
+        onRetry={reset}
+      />
+    </AppShell>
+  );
+}
+
+function PlainRouteError({
+  error,
+  reset,
+}: {
+  error: unknown;
+  reset: () => void;
+}) {
+  return (
+    <main className="route-fallback">
+      <PageErrorState
+        title="This page could not be displayed"
+        message={errorMessage(error)}
+        onRetry={reset}
+      />
+    </main>
+  );
+}
+
 const rootRoute = createRootRoute({
   component: () => <Outlet />,
   notFoundComponent: () => (
     <RouteFallback title="Page not found" body="This console page does not exist." />
   ),
-  errorComponent: () => (
-    <RouteFallback
-      title="Something went wrong"
-      body="This page failed to load — a reload usually fixes it after a deploy."
-    />
+  errorComponent: ({ reset }: { reset: () => void }) => (
+    <main className="route-fallback">
+      <PageErrorState
+        title="Something went wrong"
+        message="This page failed to load — retry, or reload after a deploy."
+        onRetry={reset}
+      />
+      <p>
+        <a href="/">Go to overview</a>
+        {' · '}
+        <button
+          type="button"
+          className="link-button"
+          onClick={() => window.location.reload()}
+        >
+          Reload
+        </button>
+      </p>
+    </main>
   ),
 });
 
 const loginRoute = createRoute({
+  errorComponent: PlainRouteError,
   getParentRoute: () => rootRoute,
   path: '/login',
   component: LoginPage,
 });
 
 const overviewRoute = createRoute({
+  errorComponent: ShellRouteError,
   getParentRoute: () => rootRoute,
   path: '/',
   component: () => (
@@ -112,6 +173,7 @@ const overviewRoute = createRoute({
 });
 
 const tenantsRoute = createRoute({
+  errorComponent: ShellRouteError,
   getParentRoute: () => rootRoute,
   path: '/tenants',
   component: () => (
@@ -122,6 +184,7 @@ const tenantsRoute = createRoute({
 });
 
 const tenantRoute = createRoute({
+  errorComponent: ShellRouteError,
   getParentRoute: () => rootRoute,
   path: '/tenants/$tenantId',
   component: () => (
@@ -135,6 +198,7 @@ const tenantRoute = createRoute({
 // reaches the detail page (previously it did — "uuid is expected", F1).
 // ?leadId= pre-fills the form from a lead (Batch 1, C1 convert flow).
 const tenantCreateRoute = createRoute({
+  errorComponent: ShellRouteError,
   getParentRoute: () => rootRoute,
   path: '/tenants/new',
   validateSearch: (search: Record<string, unknown>): { leadId?: string } => ({
@@ -151,6 +215,7 @@ const tenantCreateRoute = createRoute({
 });
 
 const plansRoute = createRoute({
+  errorComponent: ShellRouteError,
   getParentRoute: () => rootRoute,
   path: '/plans',
   component: () => (
@@ -161,6 +226,7 @@ const plansRoute = createRoute({
 });
 
 const featuresRoute = createRoute({
+  errorComponent: ShellRouteError,
   getParentRoute: () => rootRoute,
   path: '/features',
   component: () => (
@@ -171,6 +237,7 @@ const featuresRoute = createRoute({
 });
 
 const addOnsRoute = createRoute({
+  errorComponent: ShellRouteError,
   getParentRoute: () => rootRoute,
   path: '/add-ons',
   component: () => (
@@ -181,6 +248,7 @@ const addOnsRoute = createRoute({
 });
 
 const leadsRoute = createRoute({
+  errorComponent: ShellRouteError,
   getParentRoute: () => rootRoute,
   path: '/leads',
   component: () => (
@@ -191,6 +259,7 @@ const leadsRoute = createRoute({
 });
 
 const inboxRoute = createRoute({
+  errorComponent: ShellRouteError,
   getParentRoute: () => rootRoute,
   path: '/inbox',
   component: () => (
@@ -201,6 +270,7 @@ const inboxRoute = createRoute({
 });
 
 const blogRoute = createRoute({
+  errorComponent: ShellRouteError,
   getParentRoute: () => rootRoute,
   path: '/blog',
   component: () => (
@@ -211,6 +281,7 @@ const blogRoute = createRoute({
 });
 
 const landingRoute = createRoute({
+  errorComponent: ShellRouteError,
   getParentRoute: () => rootRoute,
   path: '/landing',
   component: () => (
@@ -221,6 +292,7 @@ const landingRoute = createRoute({
 });
 
 const mediaRoute = createRoute({
+  errorComponent: ShellRouteError,
   getParentRoute: () => rootRoute,
   path: '/media',
   component: () => (
@@ -231,6 +303,7 @@ const mediaRoute = createRoute({
 });
 
 const caseStudiesRoute = createRoute({
+  errorComponent: ShellRouteError,
   getParentRoute: () => rootRoute,
   path: '/case-studies',
   component: () => (
@@ -241,6 +314,7 @@ const caseStudiesRoute = createRoute({
 });
 
 const clientReviewsRoute = createRoute({
+  errorComponent: ShellRouteError,
   getParentRoute: () => rootRoute,
   path: '/client-reviews',
   component: () => (
@@ -251,6 +325,7 @@ const clientReviewsRoute = createRoute({
 });
 
 const billingRoute = createRoute({
+  errorComponent: ShellRouteError,
   getParentRoute: () => rootRoute,
   path: '/billing',
   component: () => (
@@ -261,6 +336,7 @@ const billingRoute = createRoute({
 });
 
 const domainsRoute = createRoute({
+  errorComponent: ShellRouteError,
   getParentRoute: () => rootRoute,
   path: '/domains',
   component: () => (
@@ -271,6 +347,7 @@ const domainsRoute = createRoute({
 });
 
 const usageRoute = createRoute({
+  errorComponent: ShellRouteError,
   getParentRoute: () => rootRoute,
   path: '/usage',
   component: () => (
@@ -281,6 +358,7 @@ const usageRoute = createRoute({
 });
 
 const metricsRoute = createRoute({
+  errorComponent: ShellRouteError,
   getParentRoute: () => rootRoute,
   path: '/metrics',
   component: () => (
@@ -293,6 +371,7 @@ const metricsRoute = createRoute({
 // Pricing console (2B): rate cards, margin dashboard, per-tenant cost,
 // what-if simulation, publish approvals.
 const rateCardsRoute = createRoute({
+  errorComponent: ShellRouteError,
   getParentRoute: () => rootRoute,
   path: '/pricing/rate-cards',
   component: () => (
@@ -303,6 +382,7 @@ const rateCardsRoute = createRoute({
 });
 
 const marginDashboardRoute = createRoute({
+  errorComponent: ShellRouteError,
   getParentRoute: () => rootRoute,
   path: '/pricing/margin',
   component: () => (
@@ -313,6 +393,7 @@ const marginDashboardRoute = createRoute({
 });
 
 const tenantCostRoute = createRoute({
+  errorComponent: ShellRouteError,
   getParentRoute: () => rootRoute,
   path: '/pricing/margin/tenants/$tenantId',
   component: () => (
@@ -323,6 +404,7 @@ const tenantCostRoute = createRoute({
 });
 
 const whatIfRoute = createRoute({
+  errorComponent: ShellRouteError,
   getParentRoute: () => rootRoute,
   path: '/pricing/what-if',
   component: () => (
@@ -333,6 +415,7 @@ const whatIfRoute = createRoute({
 });
 
 const publishApprovalsRoute = createRoute({
+  errorComponent: ShellRouteError,
   getParentRoute: () => rootRoute,
   path: '/pricing/approvals',
   component: () => (
@@ -346,6 +429,7 @@ const publishApprovalsRoute = createRoute({
 // renders the section (SettingsPage renders its own AppShell so it can
 // pass the settings nav column as secondaryNav).
 const settingsRoute = createRoute({
+  errorComponent: ShellRouteError,
   getParentRoute: () => rootRoute,
   path: '/settings',
   component: () => (
@@ -357,12 +441,14 @@ const settingsRoute = createRoute({
 });
 
 const settingsSectionRoute = createRoute({
+  errorComponent: ShellRouteError,
   getParentRoute: () => rootRoute,
   path: '/settings/$sectionId',
   component: SettingsPage,
 });
 
 const usersRoute = createRoute({
+  errorComponent: ShellRouteError,
   getParentRoute: () => rootRoute,
   path: '/users',
   component: () => (
@@ -373,6 +459,7 @@ const usersRoute = createRoute({
 });
 
 const auditRoute = createRoute({
+  errorComponent: ShellRouteError,
   getParentRoute: () => rootRoute,
   path: '/audit',
   component: () => (
@@ -383,6 +470,7 @@ const auditRoute = createRoute({
 });
 
 const accountRoute = createRoute({
+  errorComponent: ShellRouteError,
   getParentRoute: () => rootRoute,
   path: '/account',
   component: () => (
@@ -393,6 +481,7 @@ const accountRoute = createRoute({
 });
 
 const acceptInviteRoute = createRoute({
+  errorComponent: PlainRouteError,
   getParentRoute: () => rootRoute,
   path: '/accept-invite',
   component: AcceptInvitePage,

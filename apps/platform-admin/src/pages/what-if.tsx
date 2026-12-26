@@ -5,6 +5,24 @@ import { formatMoney2dp } from '../lib/pricing';
 import type { MarginDashboard, WhatIfResult } from '../types';
 import { ErrorNote, PageHeader, Skeleton } from '../components/ui';
 
+/** Simulate needs a plan and at least one valid change; empty fields
+ *  mean "unchanged", so all-empty is not a simulation. */
+export function isWhatIfValid(input: {
+  planVersionId: string;
+  baseFee: string;
+  rate: string;
+  unitCost: string;
+}): boolean {
+  if (input.planVersionId.trim() === '') return false;
+  const fields = [input.baseFee, input.rate, input.unitCost];
+  if (fields.every((value) => value.trim() === '')) return false;
+  return fields.every((value) => {
+    if (value.trim() === '') return true;
+    const n = Number(value);
+    return Number.isFinite(n) && n >= 0;
+  });
+}
+
 function money(value: number | null): string {
   return value === null ? '—' : formatMoney2dp(value);
 }
@@ -118,9 +136,26 @@ export function WhatIfPage() {
               </label>
             </div>
             <div className="button-row">
-              <button type="submit" className="button button--primary button--sm" disabled={busy}>
+              <button
+                type="submit"
+                className="button button--primary button--sm"
+                disabled={
+                  busy ||
+                  !isWhatIfValid({ planVersionId, baseFee, rate, unitCost })
+                }
+                title={
+                  isWhatIfValid({ planVersionId, baseFee, rate, unitCost })
+                    ? undefined
+                    : 'Enter at least one change to simulate.'
+                }
+              >
                 Simulate
               </button>
+              {!isWhatIfValid({ planVersionId, baseFee, rate, unitCost }) ? (
+                <span className="muted-note">
+                  Enter at least one change to simulate.
+                </span>
+              ) : null}
             </div>
           </form>
 

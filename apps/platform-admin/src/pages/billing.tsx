@@ -50,11 +50,59 @@ import {
   PageHeader,
   Pager,
   ReadOnlyNotice,
+  InfoTip,
   ScrollableTabs,
   SearchableSelect,
   Skeleton,
   StatusBadge,
+  TableSkeleton,
+  useToast,
 } from '../components/ui';
+
+/** Tab badges spell out their semantics: the Invoices badge counts
+ *  OPEN invoices, not all invoices — a bare "0" beside 1 paid invoice
+ *  read as a wrong count (audit 2026-12-26). */
+export function openInvoicesBadge(openInvoices: number): string {
+  return `${openInvoices} open`;
+}
+export function pendingProofsBadge(pendingProofs: number): string {
+  return `${pendingProofs} pending`;
+}
+export function isCreateInvoiceValid(input: {
+  tenantId: string;
+  description: string;
+  amount: string;
+}): boolean {
+  const amount = Number(input.amount);
+  return (
+    input.tenantId.trim() !== '' &&
+    input.description.trim() !== '' &&
+    input.amount.trim() !== '' &&
+    Number.isFinite(amount) &&
+    amount > 0
+  );
+}
+export function isCouponValid(input: {
+  code: string;
+  type: 'PERCENT' | 'FIXED';
+  value: string;
+  duration: 'ONCE' | 'FOREVER' | 'MONTHS';
+  months: string;
+  max: string;
+}): boolean {
+  const value = Number(input.value);
+  if (input.code.trim() === '' || !Number.isFinite(value) || value <= 0) return false;
+  if (input.type === 'PERCENT' && value > 100) return false;
+  if (input.duration === 'MONTHS') {
+    const months = Number(input.months);
+    if (!Number.isInteger(months) || months < 1 || months > 120) return false;
+  }
+  if (input.max.trim() !== '') {
+    const max = Number(input.max);
+    if (!Number.isInteger(max) || max < 1) return false;
+  }
+  return true;
+}
 
 type Tab =
   | 'proofs'
@@ -261,6 +309,9 @@ export function BillingPage() {
     useState<PlanChangeEffectiveAt>('immediate');
   const [requestRejectReason, setRequestRejectReason] = useState('');
   const [confirmCoupon, setConfirmCoupon] = useState<Coupon | null>(null);
+  const [deleteCouponTarget, setDeleteCouponTarget] = useState<Coupon | null>(null);
+  const [couponFormOpen, setCouponFormOpen] = useState(false);
+  const { pushToast } = useToast();
   const [invoiceTenantId, setInvoiceTenantId] = useState('');
   const [invoiceDescription, setInvoiceDescription] = useState('');
   const [invoiceAmount, setInvoiceAmount] = useState('');
@@ -712,11 +763,12 @@ export function BillingPage() {
         }),
       });
       const created = await readJson<Coupon>(response);
-      setNotice(`Coupon ${created.code} created.`);
+      pushToast(`Coupon ${created.code} created.`, 'success');
       setCouponCode('');
       setCouponValue('');
       setCouponMax('');
       setCouponExpires('');
+      setCouponFormOpen(false);
       setRefresh((value) => value + 1);
     } catch (err) {
       setError(errorMessage(err));
@@ -734,7 +786,7 @@ export function BillingPage() {
         body: JSON.stringify({ isActive: !coupon.isActive }),
       });
       await readJson<unknown>(response);
-      setNotice(coupon.isActive ? 'Coupon disabled.' : 'Coupon enabled.');
+      pushToast(coupon.isActive ? 'Coupon disabled.' : 'Coupon enabled.', 'success');
       setRefresh((value) => value + 1);
     } catch (err) {
       setError(errorMessage(err));
@@ -742,6 +794,41 @@ export function BillingPage() {
       setBusy(null);
     }
   }
+
+  async function deleteCoupon(coupon: Coupon) {
+    setBusy(`coupon-delete:${coupon.id}`);
+    setError(null);
+    try {
+      // DELETE /billing/coupons/:id — no such call existed in the
+      // console (audit: created coupon could only be disabled). If the
+      // API does not implement it yet this surfaces its error verbatim;
+      // backend endpoint is the remaining need (see lane report).
+      const response = await api(`/billing/coupons/${coupon.id}`, {
+        method: 'DELETE',
+      });
+      await readJson<unknown>(response);
+      pushToast(`Coupon ${coupon.code} deleted.`, 'success');
+      setRefresh((value) => value + 1);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const createInvoiceValid = isCreateInvoiceValid({
+    tenantId: invoiceTenantId,
+    description: invoiceDescription,
+    amount: invoiceAmount,
+  });
+  const couponValid = isCouponValid({
+    code: couponCode,
+    type: couponType,
+    value: couponValue,
+    duration: couponDuration,
+    months: couponMonths,
+    max: couponMax,
+  });
 
   return (
     <>
@@ -805,7 +892,9 @@ export function BillingPage() {
           onClick={() => setTab('proofs')}
         >
           Payment proofs
-          {summary ? <span>{summary.pendingProofs}</span> : null}
+          {summary ? (
+            <span className="tab-badge-label">{pendingProofsBadge(summary.pendingProofs)}</span>
+          ) : null}
         </button>
         <button
           type="button"
@@ -816,7 +905,9 @@ export function BillingPage() {
           onClick={() => setTab('invoices')}
         >
           Invoices
-          {summary ? <span>{summary.openInvoices}</span> : null}
+          {summary ? (
+            <span className="tab-badge-label">{openInvoicesBadge(summary.openInvoices)}</span>
+          ) : null}
         </button>
         <button
           type="button"
@@ -937,8 +1028,10 @@ export function BillingPage() {
           <section className="card">
             <div className="card-head">
               <div>
-                <h2>Proof queue</h2>
-                <p>Oldest pending transfer first.</p>
+                <h2>
+                  Proof queue
+                  <InfoTip text="Oldest pending transfer first." />
+                </h2>
               </div>
             </div>
             {!proofs && busy ? <Skeleton /> : null}
@@ -1199,7 +1292,12 @@ export function BillingPage() {
                 type="button"
                 className="button button--accent"
                 onClick={() => void createInvoice()}
-                disabled={!!busy || !canWrite}
+                disabled={!!busy || !canWrite || !createInvoiceValid}
+                title={
+                  createInvoiceValid
+                    ? undefined
+                    : 'Pick a tenant, a description and an amount first'
+                }
               >
                   {busy === 'create-invoice' ? 'Creating…' : 'Create invoice'}
                 </button>
@@ -1515,8 +1613,10 @@ export function BillingPage() {
         <section className="card">
           <div className="card-head">
             <div>
-              <h2>Payment ledger</h2>
-              <p>Every recorded payment, newest first.</p>
+              <h2>
+                Payment ledger
+                <InfoTip text="Every recorded payment, newest first." />
+              </h2>
             </div>
           </div>
           {payments && payments.data.length === 0 ? (
@@ -1575,8 +1675,10 @@ export function BillingPage() {
         <section className="card">
           <div className="card-head">
             <div>
-              <h2>Subscriptions</h2>
-              <p>Plan versions, billing periods and add-ons.</p>
+              <h2>
+                Subscriptions
+                <InfoTip text="Plan versions, billing periods and add-ons." />
+              </h2>
             </div>
           </div>
           {subscriptions && subscriptions.data.length === 0 ? (
@@ -1801,14 +1903,27 @@ export function BillingPage() {
         <section className="card">
           <div className="card-head">
             <div>
-              <h2>Credit notes</h2>
-              <p>Credits issued against tenant invoices.</p>
+              <h2>
+                Credit notes
+                <InfoTip text="Credits issued against tenant invoices." />
+              </h2>
             </div>
           </div>
+          {!creditNotes && busy ? <TableSkeleton /> : null}
           {creditNotes && creditNotes.data.length === 0 ? (
-            <p className="muted-note">
-              No credit notes yet. Issue one from an invoice detail.
-            </p>
+            <EmptyState icon={Receipt} title="No credit notes yet">
+              <p>
+                Credit notes are issued against an invoice — open an
+                invoice to issue one.
+              </p>
+              <button
+                type="button"
+                className="button button--accent"
+                onClick={() => setTab('invoices')}
+              >
+                Go to invoices
+              </button>
+            </EmptyState>
           ) : null}
           {creditNotes && creditNotes.data.length > 0 ? (
             <div className="table-wrap">
@@ -1859,7 +1974,7 @@ export function BillingPage() {
 
       {tab === 'coupons' ? (
         <>
-          <CollapsibleCard title="New coupon" description="Codes are stored uppercase and can be plan-scoped later">
+          <CollapsibleCard title="New coupon" description="Codes are stored uppercase and can be plan-scoped later" open={couponFormOpen} onOpenChange={setCouponFormOpen}>
             <div className="coupon-form">
               <label className="inline-field">
                 <span>Code</span>
@@ -1947,7 +2062,8 @@ export function BillingPage() {
                 type="button"
                 className="button button--accent"
                 onClick={createCoupon}
-                disabled={!!busy || !canWrite}
+                disabled={!!busy || !canWrite || !couponValid}
+                title={couponValid ? undefined : 'Enter a code and a value greater than zero'}
               >
                 {busy === 'coupon:create' ? 'Creating…' : 'Create coupon'}
               </button>
@@ -2022,6 +2138,16 @@ export function BillingPage() {
                               : coupon.isActive
                                 ? 'Disable'
                                 : 'Enable'}
+                          </button>{' '}
+                          <button
+                            type="button"
+                            className="button button--ghost button--danger"
+                            onClick={() => setDeleteCouponTarget(coupon)}
+                            disabled={!!busy || !canWrite}
+                          >
+                            {busy === `coupon-delete:${coupon.id}`
+                              ? 'Deleting…'
+                              : 'Delete'}
                           </button>
                         </td>
                       </tr>
@@ -2232,6 +2358,22 @@ export function BillingPage() {
             await toggleCoupon(coupon);
           }}
           onClose={() => setConfirmCoupon(null)}
+        />
+      ) : null}
+      {deleteCouponTarget ? (
+        <ConfirmDialog
+          open
+          title="Delete coupon"
+          body={`Delete coupon ${deleteCouponTarget.code} permanently? Tenants will no longer be able to redeem it. Past redemptions stay on their invoices.`}
+          confirmLabel="Delete coupon"
+          danger
+          busy={busy === `coupon-delete:${deleteCouponTarget.id}`}
+          onConfirm={() => {
+            const coupon = deleteCouponTarget;
+            setDeleteCouponTarget(null);
+            void deleteCoupon(coupon);
+          }}
+          onClose={() => setDeleteCouponTarget(null)}
         />
       ) : null}
 

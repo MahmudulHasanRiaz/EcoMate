@@ -128,3 +128,47 @@ describe('search vocabularies', () => {
     }
   });
 });
+
+import { normalizeSearchResponse } from './search';
+
+describe('normalizeSearchResponse (⌘K crash root)', () => {
+  it('survives the payloads that black-screened the palette', () => {
+    // No groups at all, group without items, null status, missing link/title.
+    expect(normalizeSearchResponse(null, 'canary')).toEqual({
+      q: 'canary',
+      groups: [],
+      total: 0,
+    });
+    expect(normalizeSearchResponse({ total: '3' }).total).toBe(3);
+    const result = normalizeSearchResponse({
+      groups: [
+        { type: 'tenant' },
+        {
+          type: 'tenant',
+          items: [
+            { id: 7, title: 'Canary', status: null },
+            { name: 'No link', status: 42, subtitle: { x: 1 } },
+            null,
+            'junk',
+          ],
+        },
+        null,
+      ],
+    });
+    expect(result.groups[0].items).toEqual([]);
+    expect(result.groups[0].label).toBe('Tenants');
+    expect(result.groups[1].items).toHaveLength(2);
+    expect(result.groups[1].items[0]).toMatchObject({
+      id: '7',
+      title: 'Canary',
+      link: '/',
+    });
+    expect(result.groups[1].items[0].status).toBeUndefined();
+    expect(result.groups[1].items[1].subtitle).toBe('');
+    expect(result.total).toBe(2);
+    expect(() => flattenGroups(result.groups)).not.toThrow();
+    expect(flattenGroups(undefined as never)).toEqual([]);
+    expect(parseConsoleLink(undefined as never)).toEqual({ to: '/' });
+    expect(parseConsoleLink('javascript:alert(1)')).toEqual({ to: '/' });
+  });
+});

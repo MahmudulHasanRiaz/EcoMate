@@ -1,17 +1,26 @@
 import { useEffect, useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useAuth } from '../auth';
-import { errorMessage, readJson } from '../lib/api';
+import { errorMessage, loadErrorMessage, readJson } from '../lib/api';
+import { normalizeMarginDashboard } from '../lib/metrics';
+import { humanizeKey } from '../lib/lane-a-guards';
+import { PageErrorState } from '../components/lane-a-error';
 import { formatMoney2dp } from '../lib/pricing';
 import type { MarginDashboard } from '../types';
 import { ErrorNote, PageHeader, Skeleton } from '../components/ui';
 
 function money(value: number | null): string {
-  return value === null ? '—' : formatMoney2dp(value);
+  return value === null || !Number.isFinite(value)
+    ? '—'
+    : formatMoney2dp(value);
 }
 
 function margin(value: number | null): string {
-  return value === null ? '—' : `${value.toFixed(1)}%`;
+  // toFixed on a string/null was a crash root; normalisation already
+  // coerces, this guard keeps render safe regardless.
+  return value === null || !Number.isFinite(value)
+    ? '—'
+    : `${value.toFixed(1)}%`;
 }
 
 /**
@@ -30,20 +39,21 @@ export function MarginDashboardPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [reload, setReload] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     api(`/pricing/margin/dashboard?days=${days}`)
-      .then((r) => readJson<MarginDashboard>(r))
-      .then((result) => {
+      .then((r) => readJson<unknown>(r))
+      .then((payload) => {
         if (!cancelled) {
-          setDashboard(result);
+          setDashboard(normalizeMarginDashboard(payload));
           setError(null);
         }
       })
       .catch((err) => {
-        if (!cancelled) setError(errorMessage(err));
+        if (!cancelled) setError(loadErrorMessage(err, 'Margin dashboard'));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -51,7 +61,7 @@ export function MarginDashboardPage() {
     return () => {
       cancelled = true;
     };
-  }, [api, days]);
+  }, [api, days, reload]);
 
   async function download(format: 'csv' | 'pdf', windowDays: number) {
     if (busy) return;
@@ -88,7 +98,16 @@ export function MarginDashboardPage() {
         EXAMPLE figures — not measured yet. Do not quote these numbers
         until the first measured rate card + Boss approval.
       </p>
-      {error ? <ErrorNote message={error} /> : null}
+      {error ? (
+        <ErrorNote message={error} onRetry={() => setReload((n) => n + 1)} />
+      ) : null}
+      {error && !dashboard && !loading ? (
+        <PageErrorState
+          title="Margin dashboard could not be loaded"
+          message={error}
+          onRetry={() => setReload((n) => n + 1)}
+        />
+      ) : null}
       {notice ? <p className="notice notice--success">{notice}</p> : null}
       <div className="inline-form">
         <label>
@@ -120,7 +139,7 @@ export function MarginDashboardPage() {
                   key={index}
                   className={`notice ${alert.severity === 'CRITICAL' ? 'notice--error' : 'notice--warning'}`}
                 >
-                  [{alert.severity}] {alert.message}
+                  [{humanizeKey(alert.severity, 'Alert')}] {alert.message}
                 </p>
               ))}
             </>
@@ -192,7 +211,7 @@ export function MarginDashboardPage() {
                       <td>{money(row.revenueBdt)}</td>
                       <td>{money(row.costBdt)}</td>
                       <td>{margin(row.marginPct)}</td>
-                      <td>{row.alerts.length === 0 ? '—' : row.alerts.map((a) => a.kind).join(', ')}</td>
+                      <td>{row.alerts.length === 0 ? '—' : row.alerts.map((a) => humanizeKey(a.kind, 'Alert')).join(', ')}</td>
                     </tr>
                   ))}
                 </tbody>

@@ -13,6 +13,8 @@
  * difference does not blank the workspace.
  */
 
+import { humanizeKey } from './lane-a-guards';
+
 export const CONSOLE_INBOX_CHANNELS = [
   'MESSENGER',
   'INSTAGRAM',
@@ -54,7 +56,7 @@ export function conversationStatusLabel(status: string): string {
     case 'RESOLVED':
       return 'Resolved';
     default:
-      return status;
+      return humanizeKey(status, 'Unknown');
   }
 }
 

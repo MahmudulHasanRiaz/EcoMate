@@ -7,12 +7,16 @@ import {
   TriangleAlert,
 } from 'lucide-react';
 import { useAuth } from '../auth';
-import { errorMessage, readJson } from '../lib/api';
+import { errorMessage, loadErrorMessage, readJson } from '../lib/api';
+import { PageErrorState } from '../components/lane-a-error';
 import { formatDateTime } from '../lib/format';
 import {
   barWidth,
   formatLimit,
   formatUsagePercent,
+  normalizeUsageOverview,
+  usageMetricColumns,
+  usageMetricForColumn,
   usageTone,
 } from '../lib/usage';
 import type { UsageMetricRow, UsageOverview } from '../types';
@@ -56,15 +60,15 @@ export function UsagePage() {
     let cancelled = false;
     setLoading(true);
     api('/usage/overview?days=30')
-      .then((response) => readJson<UsageOverview>(response))
-      .then((result) => {
+      .then((response) => readJson<unknown>(response))
+      .then((payload) => {
         if (!cancelled) {
-          setOverview(result);
+          setOverview(normalizeUsageOverview(payload));
           setError(null);
         }
       })
       .catch((err) => {
-        if (!cancelled) setError(errorMessage(err));
+        if (!cancelled) setError(loadErrorMessage(err, 'Usage'));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -81,11 +85,16 @@ export function UsagePage() {
     setError(null);
     try {
       const response = await api('/usage/refresh', { method: 'POST' });
-      const result = await readJson<{
-        total: number;
-        refreshed: number;
-        failed: Array<{ tenantId: string; error: string }>;
+      const rawResult = await readJson<{
+        total?: number;
+        refreshed?: number;
+        failed?: Array<{ tenantId: string; error: string }>;
       }>(response);
+      const result = {
+        total: rawResult?.total ?? 0,
+        refreshed: rawResult?.refreshed ?? 0,
+        failed: Array.isArray(rawResult?.failed) ? rawResult.failed : [],
+      };
       if (result.failed.length > 0) {
         setError(
           `Collected ${result.refreshed}/${result.total} tenants. ` +
@@ -109,6 +118,9 @@ export function UsagePage() {
     `${tenant.name} ${tenant.slug ?? ''}`.toLowerCase().includes(tenantSearch.trim().toLowerCase()),
   );
   const totals = overview?.totals;
+  // One column per metric the API actually returns (was: 4 hardcoded
+  // headers over up to 8 metric cells — values under wrong headers).
+  const metricColumns = usageMetricColumns(overview?.tenants);
 
   return (
     <>
@@ -127,7 +139,16 @@ export function UsagePage() {
           </button>
         }
       />
-      {error ? <ErrorNote message={error} /> : null}
+      {error ? (
+        <ErrorNote message={error} onRetry={() => setReload((n) => n + 1)} />
+      ) : null}
+      {error && !overview && !loading ? (
+        <PageErrorState
+          title="Usage could not be loaded"
+          message={error}
+          onRetry={() => setReload((n) => n + 1)}
+        />
+      ) : null}
       {notice ? (
         <div className="notice notice--success" role="status">
           {notice}
@@ -204,12 +225,13 @@ export function UsagePage() {
             <table className="usage-table">
               <thead>
                 <tr>
-                  <th>Tenant</th>
-                  <th>Products</th>
-                  <th>Staff</th>
-                  <th>Orders / month</th>
-                  <th>Storage MB</th>
-                  <th>Last collected</th>
+                  <th style={{ whiteSpace: 'nowrap' }}>Tenant</th>
+                  {metricColumns.map((column) => (
+                    <th key={column.key} style={{ whiteSpace: 'nowrap' }}>
+                      {column.label}
+                    </th>
+                  ))}
+                  <th style={{ whiteSpace: 'nowrap' }}>Last collected</th>
                   <th aria-label="Actions" />
                 </tr>
               </thead>
@@ -219,15 +241,30 @@ export function UsagePage() {
                     key={tenant.id}
                     className={tenant.over ? 'usage-row--over' : undefined}
                   >
-                    <td>
+                    <td style={{ whiteSpace: 'nowrap', minWidth: 180 }}>
                       <Link
                         to="/tenants/$tenantId"
                         params={{ tenantId: tenant.id }}
                         className="table-link"
+                        style={{
+                          display: 'block',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                        title={tenant.name}
                       >
                         {tenant.name}
                       </Link>
-                      <span className="sub">
+                      <span
+                        className="sub"
+                        style={{
+                          display: 'block',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
                         {tenant.slug} · {tenant.planName ?? 'No plan'}
                       </span>
                       <span className="usage-row-badges">
@@ -241,11 +278,14 @@ export function UsagePage() {
                         ) : null}
                       </span>
                     </td>
-                    {tenant.metrics.map((metric) => (
-                      <td key={metric.key}>
-                        <MetricCell metric={metric} />
-                      </td>
-                    ))}
+                    {metricColumns.map((column) => {
+                      const metric = usageMetricForColumn(tenant, column.key);
+                      return (
+                        <td key={column.key}>
+                          {metric ? <MetricCell metric={metric} /> : '—'}
+                        </td>
+                      );
+                    })}
                     <td>
                       {tenant.lastCollectedAt
                         ? formatDateTime(tenant.lastCollectedAt)

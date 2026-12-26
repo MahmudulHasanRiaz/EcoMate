@@ -207,3 +207,105 @@ export function parsePricingDocument(
       : {}),
   };
 }
+
+/* ------------------------------------------------------------------ */
+/* Next-bill preview: every active add-on, not only Custom Domain     */
+/* ------------------------------------------------------------------ */
+
+export interface PreviewAddOnRow {
+  startedAt: string;
+  endedAt?: string | null;
+  state?: 'ACTIVE' | 'SCHEDULED' | 'ENDED';
+  trialGranted?: boolean;
+  confirmedAt?: string | null;
+  priceOverride?: string | number | null;
+  addOn?: {
+    name: string;
+    price: string | number;
+    currency?: string;
+    interval?: string;
+    intervalDays?: number | null;
+  } | null;
+}
+
+export interface PreviewLine {
+  description: string;
+  amount: number;
+}
+
+/** Monthly equivalent of a recurring add-on price; null = one-time. */
+function addOnMonthly(price: number, interval: string, intervalDays?: number | null): number | null {
+  switch (interval.toUpperCase()) {
+    case 'ONE_TIME':
+      return null;
+    case 'YEARLY':
+    case 'ANNUAL':
+      return price / 12;
+    case 'WEEKLY':
+      return (price * 52) / 12;
+    case 'DAILY':
+      return (price * 365) / 12;
+    case 'CUSTOM':
+      return intervalDays && intervalDays > 0
+        ? (price * 365) / 12 / intervalDays
+        : price;
+    default:
+      return price;
+  }
+}
+
+/**
+ * Reconcile the backend preview bill with the tenant's attached
+ * add-ons. The audit preview listed only Custom Domain while 16
+ * add-ons were active, so any active, billed, recurring add-on the
+ * backend lines do not already name is appended at its monthly
+ * equivalent (override price wins). Trial-unconfirmed add-ons are
+ * never billed yet, scheduled/ended rows are not on the next bill,
+ * and one-time add-ons were invoiced at attach — all excluded.
+ * Returns the extra lines plus the corrected total.
+ */
+export function previewWithAddOns(
+  preview: {
+    bill: { lines: Array<{ description: string; quantity: number; unitPrice: number }>; total: number };
+    addOns?: Array<{ name: string }>;
+  },
+  attached: PreviewAddOnRow[],
+  now: number = Date.now(),
+): { extraLines: PreviewLine[]; total: number } {
+  const named = new Set<string>();
+  for (const line of preview.bill.lines) named.add(line.description.toLowerCase());
+  for (const addOn of preview.addOns ?? []) named.add(addOn.name.toLowerCase());
+
+  const extraLines: PreviewLine[] = [];
+  for (const row of attached) {
+    if (!row.addOn?.name) continue;
+    if (row.endedAt && new Date(row.endedAt).getTime() <= now) continue;
+    const scheduled =
+      row.state === 'SCHEDULED' ||
+      (!row.state && new Date(row.startedAt).getTime() > now);
+    if (scheduled || row.state === 'ENDED') continue;
+    if (row.trialGranted && !row.confirmedAt) continue;
+    const name = row.addOn.name;
+    const lower = name.toLowerCase();
+    const alreadyListed = [...named].some(
+      (entry) => entry.includes(lower) || lower.includes(entry),
+    );
+    if (alreadyListed) continue;
+    const price = Number(row.priceOverride ?? row.addOn.price ?? 0);
+    if (!Number.isFinite(price)) continue;
+    const monthly = addOnMonthly(price, row.addOn.interval ?? 'MONTHLY', row.addOn.intervalDays);
+    if (monthly === null) continue;
+    extraLines.push({
+      description: `${name} add-on`,
+      amount: Math.round(monthly * 100) / 100,
+    });
+    named.add(lower);
+  }
+  const total =
+    Math.round(
+      (preview.bill.total +
+        extraLines.reduce((sum, line) => sum + line.amount, 0)) *
+        100,
+    ) / 100;
+  return { extraLines, total };
+}

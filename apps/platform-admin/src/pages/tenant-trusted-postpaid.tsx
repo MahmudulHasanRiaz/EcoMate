@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useAuth } from '../auth';
-import { ConfirmDialog, ErrorNote, Skeleton } from '../components/ui';
+import { ConfirmDialog, ErrorNote, InfoTip, Skeleton } from '../components/ui';
 import { errorMessage, readJson } from '../lib/api';
 import { formatDate, formatMoney } from '../lib/format';
 import {
@@ -123,8 +123,10 @@ export function TenantTrustedPostpaidCard({
     <section className="card">
       <div className="card-head">
         <div>
-          <h2>Trusted postpaid</h2>
-          <p>Pays monthly in arrears against a held deposit.</p>
+          <h2>
+            Trusted postpaid
+            <InfoTip text="Pays monthly in arrears against a held deposit." />
+          </h2>
         </div>
         {status ? (
           <span
@@ -188,8 +190,8 @@ export function TenantTrustedPostpaidCard({
                 <label className="inline-field">
                   <span>
                     {enabled
-                      ? 'New required deposit (৳)'
-                      : 'Initial estimated deposit (৳)'}
+                      ? 'New required deposit (BDT)'
+                      : 'Initial estimated deposit (BDT)'}
                   </span>
                   <input
                     type="number"
@@ -223,7 +225,7 @@ export function TenantTrustedPostpaidCard({
                 </label>
               </div>
               <p className="muted-note">
-                Example: month bill ৳1,200 with ৳900 held → pays ৳1,500.
+                Example: month bill BDT 1,200 with BDT 900 held → pays BDT 1,500.
               </p>
               <div className="progress-actions">
                 <button

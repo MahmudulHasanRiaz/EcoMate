@@ -8,7 +8,8 @@ import {
   adDispatchTone,
   adPlatformLabel,
 } from '../lib/ad-dispatch';
-import { ApiError, errorMessage, readJson } from '../lib/api';
+import { ApiError, errorMessage, loadErrorMessage, readJson } from '../lib/api';
+import { PageErrorState } from '../components/lane-a-error';
 import { formatDate, formatDateTime } from '../lib/format';
 import {
   isLeadClaimActive,
@@ -18,6 +19,11 @@ import {
   LEAD_TRIAGE_STATUSES,
   leadStatusLabel,
   leadsQueryString,
+  normalizeAdDispatches,
+  normalizeLead,
+  normalizeLeadAssignees,
+  normalizeLeadClaimState,
+  normalizeLeadsPage,
 } from '../lib/leads';
 import type {
   AdDispatch,
@@ -135,9 +141,9 @@ export function LeadsPage() {
     api(
       `/leads${leadsQueryString({ status, search, page, limit, overdue: overdueOnly || undefined })}`,
     )
-      .then((response) => readJson<Page<Lead>>(response))
-      .then((result) => setData(result))
-      .catch((err) => setError(errorMessage(err)))
+      .then((response) => readJson<unknown>(response))
+      .then((payload) => setData(normalizeLeadsPage(payload)))
+      .catch((err) => setError(loadErrorMessage(err, 'Leads')))
       .finally(() => setLoading(false));
   };
 
@@ -152,7 +158,8 @@ export function LeadsPage() {
     api(
       `/leads${leadsQueryString({ status: columnStatus, search, page: nextPage, limit: 100, overdue: overdueOnly || undefined })}`,
     )
-      .then((response) => readJson<Page<Lead>>(response))
+      .then((response) => readJson<unknown>(response))
+      .then((payload) => normalizeLeadsPage(payload))
       .then((result) =>
         setKanban((current) =>
           current
@@ -176,10 +183,13 @@ export function LeadsPage() {
         api(
           `/leads${leadsQueryString({ status: columnStatus, search, limit: 100, overdue: overdueOnly || undefined })}`,
         )
-          .then((response) => readJson<Page<Lead>>(response))
+          .then((response) => readJson<unknown>(response))
           .then(
-            (result) =>
-              [columnStatus, result] as [LeadStatus, Page<Lead>],
+            (payload) =>
+              [columnStatus, normalizeLeadsPage(payload)] as [
+                LeadStatus,
+                Page<Lead>,
+              ],
           ),
       ),
     )
@@ -220,8 +230,8 @@ export function LeadsPage() {
   useEffect(() => {
     if (!selected || assignees !== null) return;
     api('/leads/assignees')
-      .then((response) => readJson<LeadAssignee[]>(response))
-      .then((result) => setAssignees(result))
+      .then((response) => readJson<unknown>(response))
+      .then((payload) => setAssignees(normalizeLeadAssignees(payload)))
       .catch((err) => setRosterError(errorMessage(err)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, selected]);
@@ -238,8 +248,8 @@ export function LeadsPage() {
     setDispatchesLoading(true);
     setDispatchError(null);
     api(`/ad-dispatch/leads/${selected.id}`)
-      .then((response) => readJson<AdDispatch[]>(response))
-      .then((result) => setDispatches(result))
+      .then((response) => readJson<unknown>(response))
+      .then((payload) => setDispatches(normalizeAdDispatches(payload)))
       .catch((err) => {
         // A dispatch-list failure must not break the lead drawer —
         // the error shows inline in the ad section instead.
@@ -275,8 +285,8 @@ export function LeadsPage() {
     setNotifySent(false);
     if (!canConvert) return;
     api(`/leads/${lead.id}/claim`, { method: 'POST' })
-      .then((response) => readJson<LeadClaimState>(response))
-      .then((result) => setClaim(result))
+      .then((response) => readJson<unknown>(response))
+      .then((payload) => setClaim(normalizeLeadClaimState(payload)))
       .catch((err) => {
         const conflict = claimFromConflict(err);
         if (conflict) {
@@ -312,8 +322,8 @@ export function LeadsPage() {
     const leadId = selected.id;
     const timer = window.setInterval(() => {
       api(`/leads/${leadId}/claim/heartbeat`, { method: 'POST' })
-        .then((response) => readJson<LeadClaimState>(response))
-        .then((result) => setClaim(result))
+        .then((response) => readJson<unknown>(response))
+        .then((payload) => setClaim(normalizeLeadClaimState(payload)))
         .catch((err) => {
           const conflict = claimFromConflict(err);
           if (conflict) {
@@ -348,10 +358,10 @@ export function LeadsPage() {
     setClaimBusy(true);
     setError(null);
     try {
-      const result = await api(`/leads/${selected.id}/claim/force-open`, {
+      const payload = await api(`/leads/${selected.id}/claim/force-open`, {
         method: 'POST',
-      }).then((response) => readJson<LeadClaimState>(response));
-      setClaim(result);
+      }).then((response) => readJson<unknown>(response));
+      setClaim(normalizeLeadClaimState(payload));
       setClaimLost(false);
       setNotifySent(false);
       setNotice(`You took over the lead from ${selected.name}.`);
@@ -391,10 +401,10 @@ export function LeadsPage() {
       setNotice(
         `${adPlatformLabel(dispatch.platform)} dispatch requeued — it will send on the next run.`,
       );
-      const result = await api(`/ad-dispatch/leads/${selected.id}`).then(
-        (r) => readJson<AdDispatch[]>(r),
+      const payload = await api(`/ad-dispatch/leads/${selected.id}`).then(
+        (r) => readJson<unknown>(r),
       );
-      setDispatches(result);
+      setDispatches(normalizeAdDispatches(payload));
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -410,7 +420,7 @@ export function LeadsPage() {
         method: 'PATCH',
         body: JSON.stringify({ status: next }),
       });
-      const updated = await readJson<Lead>(response);
+      const updated = normalizeLead(await readJson<unknown>(response));
       setNotice(
         `Lead from ${lead.name} marked ${leadStatusLabel(next).toLowerCase()}.`,
       );
@@ -444,7 +454,7 @@ export function LeadsPage() {
         await api(`/leads/${lead.id}/assign`, {
           method: 'PATCH',
           body: JSON.stringify({ assignedToId: nextAssignee }),
-        }).then((response) => readJson<Lead>(response));
+        }).then((response) => readJson<unknown>(response));
       }
       const nextFollowUp = draftFollowUp
         ? new Date(draftFollowUp).toISOString()
@@ -456,17 +466,19 @@ export function LeadsPage() {
         await api(`/leads/${lead.id}/follow-up`, {
           method: 'PATCH',
           body: JSON.stringify({ followUpAt: nextFollowUp }),
-        }).then((response) => readJson<Lead>(response));
+        }).then((response) => readJson<unknown>(response));
       }
       const nextNotes = draftNotes.trim() ? draftNotes.trim() : null;
       if (nextNotes !== (lead.internalNotes ?? null)) {
         await api(`/leads/${lead.id}/notes`, {
           method: 'PATCH',
           body: JSON.stringify({ internalNotes: nextNotes }),
-        }).then((response) => readJson<Lead>(response));
+        }).then((response) => readJson<unknown>(response));
       }
-      const refreshed = await api(`/leads/${lead.id}`).then((response) =>
-        readJson<Lead>(response),
+      const refreshed = normalizeLead(
+        await api(`/leads/${lead.id}`).then((response) =>
+          readJson<unknown>(response),
+        ),
       );
       setSelected(refreshed);
       setNotice(`Follow-up details saved for ${lead.name}.`);
@@ -526,7 +538,25 @@ export function LeadsPage() {
         title="Leads"
         description="Contact requests from the landing lead form. Open a lead to read the full message, move it through the pipeline, or convert it into a tenant."
       />
-      {error ? <ErrorNote message={error} /> : null}
+      {error ? (
+        <ErrorNote
+          message={error}
+          onRetry={() => {
+            load();
+            if (view === 'kanban') loadKanban();
+          }}
+        />
+      ) : null}
+      {error && !data && !kanban && !loading && !kanbanLoading ? (
+        <PageErrorState
+          title="Leads could not be loaded"
+          message={error}
+          onRetry={() => {
+            load();
+            if (view === 'kanban') loadKanban();
+          }}
+        />
+      ) : null}
       {notice ? (
         <div className="notice notice--success" role="status">
           {notice}

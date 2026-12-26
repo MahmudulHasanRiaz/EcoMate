@@ -16,7 +16,7 @@ describe('role labels', () => {
     ]);
     expect(roleLabel('SUPERADMIN')).toBe('Superadmin');
     expect(roleLabel('READONLY')).toBe('Read-only');
-    expect(roleLabel('UNKNOWN')).toBe('UNKNOWN');
+    expect(roleLabel('UNKNOWN')).toBe('Unknown');
   });
 
   it('labels all four access levels', () => {
@@ -51,5 +51,28 @@ describe('session device labels', () => {
     expect(sessionDeviceLabel('')).toBe('Unknown device');
     expect(sessionDeviceLabel('curl/8.0')).toBe('curl/8.0');
     expect(sessionDeviceLabel('x'.repeat(60))).toBe(`${'x'.repeat(45)}…`);
+  });
+});
+
+import {
+  normalizeRoleMatrix,
+  normalizeUserInvites,
+  normalizeUsersPage,
+} from './users';
+
+describe('users normalisation', () => {
+  it('survives missing meta / envelopes / null fields', () => {
+    const page = normalizeUsersPage({
+      items: [{ id: 'u1', email: 'a@b.c', name: null, role: null, status: null }],
+    });
+    expect(page.data[0]).toMatchObject({
+      name: 'a@b.c',
+      role: 'SUPPORT',
+      status: 'ACTIVE',
+    });
+    expect(page.meta.total).toBe(1);
+    expect(normalizeUserInvites(null)).toEqual([]);
+    expect(normalizeRoleMatrix({ roles: [{ role: 'SUPPORT' }] })[0].capabilities).toEqual([]);
+    expect(roleLabel('UNKNOWN_ROLE')).toBe('Unknown Role');
   });
 });

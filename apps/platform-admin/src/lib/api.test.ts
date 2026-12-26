@@ -74,3 +74,23 @@ describe('errorMessage', () => {
     );
   });
 });
+
+import { loadErrorMessage } from './api';
+
+describe('loadErrorMessage', () => {
+  it('frames a raw Internal server error as a load failure with status', () => {
+    const text = loadErrorMessage(
+      new ApiError('Internal server error', 500),
+      'Users',
+    );
+    expect(text).toContain('Users could not be loaded.');
+    expect(text).toContain('(500)');
+    expect(text).not.toBe('Internal server error');
+  });
+
+  it('keeps specific server messages intact', () => {
+    expect(
+      loadErrorMessage(new ApiError('SMTP authentication failed', 502), 'Settings'),
+    ).toContain('SMTP authentication failed');
+  });
+});

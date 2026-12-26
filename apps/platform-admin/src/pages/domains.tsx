@@ -15,6 +15,7 @@ import {
   ConfirmDialog,
   EmptyState,
   ErrorNote,
+  InfoTip,
   PageHeader,
   Pager,
   ReadOnlyNotice,
@@ -391,12 +392,9 @@ export function DomainsPage() {
         <section className="card">
           <div className="card-head">
             <div>
-              <h2>Domain configuration</h2>
-              <p>
-                Persisted in PlatformSetting.domains and applied without a
-                deploy. Primary must lead the base list. The app domain and
-                the tenant domain must stay fully separate.
-              </p>
+              <h2>Domain configuration
+              <InfoTip text="Persisted in PlatformSetting.domains and applied without a deploy. Primary must lead the base list. The app domain and the tenant domain must stay fully separate." />
+            </h2>
             </div>
           </div>
           <h3 className="domain-group-title">Tenant domains</h3>
@@ -591,10 +589,9 @@ export function DomainsPage() {
       <section className="card">
         <div className="card-head">
           <div>
-            <h2>Add tenant domain</h2>
-            <p>
-              Normal setup is a subdomain (www/shop/etc.) with exactly one CNAME + one TXT; no extra DNS record is required. Root/apex A/AAAA—or ALIAS/ANAME/CNAME flattening where supported—is only an optional alternative for tenants who explicitly want root. EcoMate handles routing, TLS, canonical redirects, and PWA identity after verification.
-            </p>
+            <h2>Add tenant domain
+              <InfoTip text="Normal setup is a subdomain (www/shop/etc.) with exactly one CNAME + one TXT; no extra DNS record is required. Root/apex A/AAAA—or ALIAS/ANAME/CNAME flattening where supported—is only an optional alternative for tenants who explicitly want root. EcoMate handles routing, TLS, canonical redirects, and PWA identity after verification." />
+            </h2>
           </div>
         </div>
         <div className="domain-add">
@@ -637,8 +634,9 @@ export function DomainsPage() {
       <section className="card">
         <div className="card-head">
           <div>
-            <h2>Tenant domains</h2>
-            <p>Verification and TLS state across every workspace.</p>
+            <h2>Tenant domains
+              <InfoTip text="Verification and TLS state across every workspace." />
+            </h2>
           </div>
         </div>
         <div className="toolbar">
@@ -742,7 +740,7 @@ export function DomainsPage() {
                       <span className="sub">{domain.tenant?.slug}</span>
                     </td>
                     <td>
-                      {domain.type}
+                      {formatStatus(domain.type)}
                       {domain.isPrimary ? (
                         <span className="sub">Main</span>
                       ) : domain.role === 'REDIRECT' ? (
@@ -758,7 +756,9 @@ export function DomainsPage() {
                       {domain.tlsStatus ? (
                         <StatusBadge status={domain.tlsStatus} />
                       ) : (
-                        '—'
+                        <span className="badge badge--danger">
+                          Not issued yet
+                        </span>
                       )}
                     </td>
                     <td>{formatDateTime(domain.lastCheckedAt)}</td>
@@ -824,7 +824,7 @@ export function DomainsPage() {
             </table>
           </div>
         ) : null}
-        {domains ? (
+        {domains && domains.meta.totalPages > 1 ? (
           <Pager page={domainPage} totalPages={domains.meta.totalPages} total={domains.meta.total} limit={domainLimit} onPage={setDomainPage} onLimit={(limit) => { setDomainLimit(limit); setDomainPage(1); }} />
         ) : null}
       </section>

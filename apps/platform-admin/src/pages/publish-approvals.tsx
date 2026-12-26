@@ -4,7 +4,7 @@ import { Link } from '@tanstack/react-router';
 import { useAuth } from '../auth';
 import { errorMessage, readJson } from '../lib/api';
 import type { CommercialConfigView, RateCard } from '../types';
-import { ErrorNote, PageHeader, Skeleton } from '../components/ui';
+import { ErrorNote, PageHeader, ReadOnlyNotice, Skeleton } from '../components/ui';
 
 /**
  * Publish approvals (B5/E1, two-person rule).
@@ -103,6 +103,9 @@ export function PublishApprovalsPage() {
         description="Two-person rule: a different superadmin approves every publish. The maker cannot approve their own item."
       />
       {error ? <ErrorNote message={error} /> : null}
+      {!isSuperAdmin ? (
+        <ReadOnlyNotice text="Read-only for your role — only a superadmin can approve a publish." />
+      ) : null}
       {notice ? <p className="notice notice--success">{notice}</p> : null}
       {loading ? (
         <Skeleton />

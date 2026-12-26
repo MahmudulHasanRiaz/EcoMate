@@ -10,7 +10,28 @@ import { useAuth } from '../auth';
 import { errorMessage, readJson } from '../lib/api';
 import { formatDate, formatMoney, planLabel } from '../lib/format';
 import type { EmailBalanceOverview, SmsBalanceOverview, Tenant } from '../types';
-import { EmptyState, ErrorNote, PageHeader, Skeleton, StatusBadge } from '../components/ui';
+import { EmptyState, ErrorNote, InfoTip, KpiSkeleton, PageHeader, StatusBadge } from '../components/ui';
+
+/** Share of the real tenant total — the only honest bar here: the
+ *  summary carries counts, no time series, so no delta/sparkline is
+ *  invented. Returns null when there is no denominator. */
+export function shareOfTotal(part: number, total: number): number | null {
+  if (!Number.isFinite(part) || !Number.isFinite(total) || total <= 0) return null;
+  return Math.max(0, Math.min(100, Math.round((part / total) * 100)));
+}
+
+function ShareBar({ part, total }: { part: number; total: number }) {
+  const share = shareOfTotal(part, total);
+  if (share === null) return null;
+  return (
+    <span className="metric-share">
+      <span className="metric-share-track" aria-hidden="true">
+        <span className="metric-share-fill" style={{ width: `${share}%` }} />
+      </span>
+      <span className="metric-share-label">{`${share}% of all tenants`}</span>
+    </span>
+  );
+}
 
 export function OverviewPage() {
   const { api } = useAuth();
@@ -90,7 +111,7 @@ export function OverviewPage() {
       />
       {error ? <ErrorNote message={error} onRetry={() => setReload((n) => n + 1)} /> : null}
       {loading ? (
-        <Skeleton />
+        <KpiSkeleton />
       ) : (
         <>
           {/* Colored stat cards (Boss 2026-11-18): each card its own
@@ -112,6 +133,7 @@ export function OverviewPage() {
               <span>On trial</span>
               <strong>{trial}</strong>
               <small>Provisioned and evaluating</small>
+              <ShareBar part={trial} total={total} />
             </article>
             <article className="metric metric--tint-3">
               <span className="metric-icon" aria-hidden="true">
@@ -120,6 +142,7 @@ export function OverviewPage() {
               <span>Active</span>
               <strong>{active}</strong>
               <small>Paying or converted</small>
+              <ShareBar part={active} total={total} />
             </article>
             <article className="metric metric--tint-4">
               <span className="metric-icon" aria-hidden="true">
@@ -128,6 +151,7 @@ export function OverviewPage() {
               <span>Needs attention</span>
               <strong>{attention}</strong>
               <small>Past due, suspended or mid-setup</small>
+              <ShareBar part={attention} total={total} />
             </article>
           </section>
 
@@ -148,11 +172,12 @@ export function OverviewPage() {
             <section className="card">
               <div className="card-head">
                 <div>
-                  <h2>Email balance</h2>
-                  <p>
-                    Shared SMTP usage across tenants. Low means at or below
-                    the {emailOverview.threshold}-email warning threshold.
-                  </p>
+                  <h2>
+                    Email balance
+                    <InfoTip
+                      text={`Shared SMTP usage across tenants. Low means at or below the ${emailOverview.threshold}-email warning threshold.`}
+                    />
+                  </h2>
                 </div>
               </div>              <div className="metric-grid">
                 <article className="metric metric--tint-2">
@@ -240,12 +265,12 @@ export function OverviewPage() {
             <section className="card">
               <div className="card-head">
                 <div>
-                  <h2>SMS balance</h2>
-                  <p>
-                    Shared SMS usage across tenants, in segments. Low means
-                    at or below the {smsOverview.threshold}-SMS warning
-                    threshold.
-                  </p>
+                  <h2>
+                    SMS balance
+                    <InfoTip
+                      text={`Shared SMS usage across tenants, in segments. Low means at or below the ${smsOverview.threshold}-SMS warning threshold.`}
+                    />
+                  </h2>
                 </div>
               </div>
               <div className="metric-grid">
@@ -320,8 +345,10 @@ export function OverviewPage() {
           <section className="card">
             <div className="card-head">
               <div>
-                <h2>Recent tenants</h2>
-                <p>Newest workspaces first.</p>
+                <h2>
+                  Recent tenants
+                  <InfoTip text="Newest workspaces first." />
+                </h2>
               </div>
               <Link to="/tenants" className="button button--ghost">
                 All tenants

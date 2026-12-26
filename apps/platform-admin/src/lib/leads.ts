@@ -1,4 +1,18 @@
-import type { LeadStatus } from '../types';
+import type { AdDispatch, Lead, LeadAssignee, LeadClaimState, LeadStatus, Page } from '../types';
+import {
+  asArray,
+  asBoolean,
+  asNullableString,
+  asOptionalString,
+  asRecord,
+  asString,
+  humanizeKey,
+  asNumber,
+  listFrom,
+  normalizePage,
+  pick,
+  type RawRecord,
+} from './lane-a-guards';
 
 export const LEAD_STATUSES: LeadStatus[] = [
   'NEW',
@@ -70,7 +84,7 @@ export function isLeadClaimActive(
 
 /** Holder initials for the claim avatar tile (name only, D5). */
 export function leadHolderInitials(name: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
+  const parts = asString(name, '').trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) return '?';
   return parts
     .slice(0, 2)
@@ -80,7 +94,8 @@ export function leadHolderInitials(name: string): string {
 
 export function leadStatusLabel(status: string): string {
   return (
-    (LEAD_STATUS_LABELS as Record<string, string>)[status] ?? status
+    (LEAD_STATUS_LABELS as Record<string, string>)[status] ??
+    humanizeKey(status, 'Unknown')
   );
 }
 
@@ -103,4 +118,117 @@ export function leadsQueryString(filters: {
   }
   const query = params.toString();
   return query ? `?${query}` : '';
+}
+
+/* ------------------------------------------------------------------ */
+/* Data-boundary normalisation (Lane A P0, 2026-12-26).                */
+/* Leads black-screened because the page cast GET /leads to           */
+/* Page<Lead> and rendered data.meta.total / data.data.map /          */
+/* StatusBadge(lead.status) unchecked — a missing meta, a bare-array  */
+/* or {items} envelope, or a null status threw in render.             */
+/* ------------------------------------------------------------------ */
+
+function personRef(value: unknown): { id: string; name: string; email: string } | null {
+  const raw = asRecord(value);
+  const id = asOptionalString(raw.id);
+  const name = asOptionalString(raw.name);
+  if (!id && !name) return null;
+  return { id: id ?? '', name: name ?? 'Unknown operator', email: asString(raw.email, '') };
+}
+
+export function normalizeLead(rowInput: unknown): Lead {
+  const row: RawRecord = asRecord(rowInput);
+  const statusRaw = asString(row.status, 'NEW').toUpperCase();
+  const converted = personRef(row.convertedTenant);
+  const assigned = personRef(row.assignedTo);
+  const claimed = personRef(row.claimedBy);
+  return {
+    ...(row as Partial<Lead>),
+    id: asString(row.id, ''),
+    name: asString(pick(row, ['name', 'fullName']), '').trim() || 'Unnamed lead',
+    contact: asString(pick(row, ['contact', 'email', 'phone']), ''),
+    contactType: row.contactType === 'phone' ? 'phone' : 'email',
+    message: asNullableString(row.message),
+    monthlyOrders: asNullableString(row.monthlyOrders),
+    source: humanizeKey(asString(row.source, ''), 'Unknown source'),
+    status: ((LEAD_STATUSES as string[]).includes(statusRaw)
+      ? statusRaw
+      : 'NEW') as LeadStatus,
+    consentGiven: asBoolean(row.consentGiven),
+    consentText: asNullableString(row.consentText),
+    utmSource: asNullableString(row.utmSource),
+    utmCampaign: asNullableString(row.utmCampaign),
+    convertedTenantId: asNullableString(row.convertedTenantId),
+    convertedTenant: converted
+      ? { id: converted.id, name: converted.name, slug: asString(asRecord(row.convertedTenant).slug, '') }
+      : null,
+    assignedToId: asNullableString(row.assignedToId),
+    assignedTo: assigned,
+    followUpAt: asNullableString(row.followUpAt),
+    internalNotes: asNullableString(row.internalNotes),
+    claimedById: asNullableString(row.claimedById),
+    claimedBy: claimed ? { id: claimed.id, name: claimed.name } : null,
+    claimedAt: asNullableString(row.claimedAt),
+    claimExpiresAt: asNullableString(row.claimExpiresAt),
+    createdAt: asString(row.createdAt, ''),
+    updatedAt: asString(row.updatedAt, ''),
+  } as Lead;
+}
+
+export function normalizeLeadsPage(payload: unknown): Page<Lead> {
+  return normalizePage(payload, (row) => normalizeLead(row), ['leads']);
+}
+
+export function normalizeLeadAssignees(payload: unknown): LeadAssignee[] {
+  return listFrom(payload, ['assignees', 'users', 'operators'])
+    .map((row) => ({
+      id: asString(row.id, ''),
+      name: asString(row.name, '').trim() || 'Unknown operator',
+      email: asString(row.email, ''),
+      role: asString(row.role, ''),
+    }))
+    .filter((row) => row.id.length > 0);
+}
+
+export function normalizeLeadClaimState(payload: unknown): LeadClaimState {
+  const raw = asRecord(asRecord(payload).claim ?? payload);
+  return {
+    claimedById: asNullableString(raw.claimedById),
+    holderName: asNullableString(pick(raw, ['holderName', 'claimedByName'])),
+    claimedAt: asNullableString(raw.claimedAt),
+    claimExpiresAt: asNullableString(raw.claimExpiresAt),
+    isHolder: asBoolean(raw.isHolder),
+    pendingRequests: asArray(raw.pendingRequests)
+      .map((entry) => {
+        const request = asRecord(entry);
+        return {
+          id: asString(request.id, ''),
+          requestedById: asString(request.requestedById, ''),
+          requestedByName:
+            asString(request.requestedByName, '').trim() || 'Another operator',
+          createdAt: asString(request.createdAt, ''),
+        };
+      })
+      .filter((request) => request.id.length > 0 || request.requestedById.length > 0),
+  };
+}
+
+export function normalizeAdDispatches(payload: unknown): AdDispatch[] {
+  return listFrom(payload, ['dispatches'])
+    .map((row) => ({
+      id: asString(row.id, ''),
+      leadId: asString(row.leadId, ''),
+      platform: asString(row.platform, ''),
+      eventName: humanizeKey(asString(row.eventName, ''), 'Lead event'),
+      status: (['pending', 'sent', 'failed'].includes(asString(row.status, ''))
+        ? asString(row.status, 'pending')
+        : 'pending') as AdDispatch['status'],
+      attempts: asNumber(row.attempts),
+      lastError: asNullableString(row.lastError),
+      nextRetryAt: asNullableString(row.nextRetryAt),
+      sentAt: asNullableString(row.sentAt),
+      createdAt: asString(row.createdAt, ''),
+      updatedAt: asString(row.updatedAt, ''),
+    }))
+    .filter((row) => row.id.length > 0);
 }

@@ -10,6 +10,7 @@ import {
   SxLabel,
   SxMissing,
   SxPanel,
+  SxSaveButton,
   SxSteps,
 } from './settings-ui';
 
@@ -32,6 +33,7 @@ export function BrandingSection({
   const [platformName, setPlatformName] = useState('');
   const [supportEmail, setSupportEmail] = useState('');
   const [logoUrl, setLogoUrl] = useState('');
+  const [logoUrlDark, setLogoUrlDark] = useState('');
   const [faviconUrl, setFaviconUrl] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -40,6 +42,12 @@ export function BrandingSection({
     setPlatformName(settings.branding.platformName);
     setSupportEmail(settings.branding.supportEmail);
     setLogoUrl(settings.branding.logoUrl);
+    // Both-theme logos: the settings payload does not carry a dark
+    // variant yet (backend need, lane report) — read it if present so
+    // the field is live the moment the API returns it.
+    setLogoUrlDark(
+      (settings.branding as { logoUrlDark?: string }).logoUrlDark ?? '',
+    );
     setFaviconUrl(settings.branding.faviconUrl ?? '');
   }, [settings]);
 
@@ -72,6 +80,8 @@ export function BrandingSection({
           platformName: platformName.trim(),
           supportEmail: supportEmail.trim(),
           logoUrl: logoUrl.trim(),
+          logoUrlLight: logoUrl.trim(),
+          logoUrlDark: logoUrlDark.trim(),
           faviconUrl: faviconUrl.trim(),
         }),
       }).then((r) => readJson(r));
@@ -147,13 +157,28 @@ export function BrandingSection({
             />
           </label>
           <div className="inline-field">
-            <SxLabel saved={Boolean(settings.branding.logoUrl)}>Logo</SxLabel>
+            <SxLabel saved={Boolean(settings.branding.logoUrl)}>
+              Logo (light theme)
+            </SxLabel>
             <MediaImageField
               title="Choose a logo"
               value={logoUrl}
               onChange={setLogoUrl}
               mimes={BRANDING_IMAGE_MIMES}
               folder="branding"
+            />
+          </div>
+          <div className="inline-field">
+            <SxLabel saved={Boolean(logoUrlDark)}>
+              Logo (dark theme)
+            </SxLabel>
+            <MediaImageField
+              title="Choose a dark-theme logo"
+              value={logoUrlDark}
+              onChange={setLogoUrlDark}
+              mimes={BRANDING_IMAGE_MIMES}
+              folder="branding"
+              hint="Optional — falls back to the light-theme logo."
             />
           </div>
           <div className="inline-field">
@@ -180,16 +205,19 @@ export function BrandingSection({
             ]}
           />
         </SxDisclosure>
-        <div className="progress-actions">
-          <button
-            type="button"
-            className="button button--accent"
-            onClick={() => void saveBranding()}
-            disabled={busy}
-          >
-            {busy ? 'Saving…' : 'Save branding'}
-          </button>
-        </div>
+        <SxSaveButton
+          label="Save branding"
+          busy={busy}
+          dirty={
+            platformName !== settings.branding.platformName ||
+            supportEmail !== settings.branding.supportEmail ||
+            logoUrl !== settings.branding.logoUrl ||
+            logoUrlDark !==
+              ((settings.branding as { logoUrlDark?: string }).logoUrlDark ?? '') ||
+            faviconUrl !== (settings.branding.faviconUrl ?? '')
+          }
+          onClick={() => void saveBranding()}
+        />
       </SxPanel>
     </section>
   );

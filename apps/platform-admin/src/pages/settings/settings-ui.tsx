@@ -123,6 +123,39 @@ export function SxMissing({ items }: { items: string[] }) {
   );
 }
 
+/** The one Save pattern for settings sections: accent button, disabled
+ *  until the form is dirty (Tax pattern), "Saving…" while busy. */
+export function SxSaveButton({
+  label,
+  busy,
+  dirty,
+  disabled,
+  onClick,
+}: {
+  label: string;
+  busy?: boolean;
+  dirty: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <div className="progress-actions">
+      <button
+        type="button"
+        className="button button--accent"
+        onClick={onClick}
+        disabled={busy || disabled || !dirty}
+        title={!dirty && !busy ? 'No changes to save' : undefined}
+      >
+        {busy ? 'Saving…' : label}
+      </button>
+      {!dirty && !busy ? (
+        <span className="muted-note">No changes to save</span>
+      ) : null}
+    </div>
+  );
+}
+
 export function SxChip({
   tone = 'off',
   children,

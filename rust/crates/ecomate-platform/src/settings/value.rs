@@ -206,6 +206,8 @@ pub fn branding_view(rows: &Rows) -> Value {
         "platformName": if name.is_empty() { "EcoMate" } else { name },
         "supportEmail": as_string(b.and_then(|m| m.get("supportEmail"))),
         "logoUrl": as_string(b.and_then(|m| m.get("logoUrl"))),
+        "logoUrlLight": as_string(b.and_then(|m| m.get("logoUrlLight"))),
+        "logoUrlDark": as_string(b.and_then(|m| m.get("logoUrlDark"))),
         "faviconUrl": as_string(b.and_then(|m| m.get("faviconUrl"))),
     })
 }

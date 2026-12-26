@@ -22,6 +22,7 @@ import {
   splitLimits,
 } from '../lib/limits';
 import {
+  CollapsibleCard,
   ConfirmDialog,
   EmptyState,
   ErrorNote,
@@ -234,6 +235,33 @@ function VersionFields({
   );
 }
 
+/** Synthetic/test plans stay out of the main list: inactive plans, and
+ *  clearly-marked test/demo plans priced at ৳1 or less. A real ৳0/৳1
+ *  public plan is NOT hidden — price alone is not proof of test data. */
+export function isArchivedOrTestPlan(plan: Plan): boolean {
+  if (!plan.isActive) return true;
+  const marked = /\b(test|synthetic|demo|sample|seed)\b/i.test(
+    `${plan.slug} ${plan.name}`,
+  );
+  const version = plan.currentVersion ?? plan.versions[0] ?? null;
+  const price = version ? Number(version.price) : Number.NaN;
+  return marked && Number.isFinite(price) && price <= 1;
+}
+
+/** An inactive (or archived-version) plan can never be signup default. */
+export function signupDefaultBlockReason(
+  plan: Plan,
+  version: PlanVersion,
+): string | null {
+  if (!plan.isActive) {
+    return 'Activate the plan before making it the signup default.';
+  }
+  if (version.archivedAt) {
+    return 'This version is archived and cannot be the signup default.';
+  }
+  return null;
+}
+
 export function PlansPage() {
   const { api, session } = useAuth();
   const canWrite = session?.user.role === 'SUPERADMIN' || session?.user.role === 'BILLING';
@@ -262,7 +290,7 @@ export function PlansPage() {
   const [createSlug, setCreateSlug] = useState('');
   const [createName, setCreateName] = useState('');
   const [createDescription, setCreateDescription] = useState('');
-  const [createPublic, setCreatePublic] = useState(true);
+  const [createPublic, setCreatePublic] = useState(false);
   const [createFree, setCreateFree] = useState(false);
   const [createBadge, setCreateBadge] = useState('');
   const [createSortOrder, setCreateSortOrder] = useState('');
@@ -361,6 +389,11 @@ export function PlansPage() {
   }
 
   function requestDefaultVersion(plan: Plan, version: PlanVersion) {
+    const blocked = signupDefaultBlockReason(plan, version);
+    if (blocked) {
+      setError(blocked);
+      return;
+    }
     // A private plan as the signup default is allowed but usually a
     // mistake (new signups land on a plan nobody can see) — warn first.
     if (!plan.isPublic) {
@@ -374,7 +407,7 @@ export function PlansPage() {
     setCreateSlug('');
     setCreateName('');
     setCreateDescription('');
-    setCreatePublic(true);
+    setCreatePublic(false);
     setCreateFree(false);
     setCreateBadge('');
     setCreateSortOrder('');
@@ -626,12 +659,13 @@ export function PlansPage() {
           )}
         </section>
       ) : null}
-      <section className="plan-grid">
-        {plans
-          .filter((plan) =>
-            `${plan.name} ${plan.slug}`.toLowerCase().includes(planSearch.trim().toLowerCase()),
-          )
-          .map((plan) => {
+      {(() => {
+        const searched = plans.filter((plan) =>
+          `${plan.name} ${plan.slug}`.toLowerCase().includes(planSearch.trim().toLowerCase()),
+        );
+        const mainPlans = searched.filter((plan) => !isArchivedOrTestPlan(plan));
+        const archivedPlans = searched.filter(isArchivedOrTestPlan);
+        const renderPlanCard = (plan: Plan) => {
           const version = plan.currentVersion ?? plan.versions[0] ?? null;
           return (
             <article className="card plan-card" key={plan.id}>
@@ -720,16 +754,28 @@ export function PlansPage() {
                     {v.isDefault ? (
                       <span className="badge badge--accent">Signup default</span>
                     ) : !v.archivedAt ? (
-                      <button
-                        type="button"
-                        className="button button--ghost button--sm"
-                        onClick={() => requestDefaultVersion(plan, v)}
-                        disabled={!canWrite || !!busy}
-                      >
-                        {busy === `default:${v.id}`
-                          ? 'Setting…'
-                          : 'Set as signup default'}
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          className="button button--ghost button--sm"
+                          onClick={() => requestDefaultVersion(plan, v)}
+                          disabled={
+                            !canWrite ||
+                            !!busy ||
+                            signupDefaultBlockReason(plan, v) !== null
+                          }
+                          title={signupDefaultBlockReason(plan, v) ?? undefined}
+                        >
+                          {busy === `default:${v.id}`
+                            ? 'Setting…'
+                            : 'Set as signup default'}
+                        </button>
+                        {signupDefaultBlockReason(plan, v) ? (
+                          <span className="sub">
+                            {signupDefaultBlockReason(plan, v)}
+                          </span>
+                        ) : null}
+                      </>
                     ) : null}
                   </li>
                 ))}
@@ -776,8 +822,23 @@ export function PlansPage() {
               ) : null}
             </article>
           );
-        })}
-      </section>
+        };
+        return (
+          <>
+            <section className="plan-grid">{mainPlans.map(renderPlanCard)}</section>
+            {archivedPlans.length > 0 ? (
+              <CollapsibleCard
+                title={`Archived / test plans (${archivedPlans.length})`}
+                description="Inactive and test plans are kept out of the main list."
+              >
+                <section className="plan-grid">
+                  {archivedPlans.map(renderPlanCard)}
+                </section>
+              </CollapsibleCard>
+            ) : null}
+          </>
+        );
+      })()}
 
       <Modal
         open={creating}

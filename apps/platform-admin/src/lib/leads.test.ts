@@ -28,7 +28,7 @@ describe('lead status labels', () => {
     expect(leadStatusLabel('WON')).toBe('Won');
     expect(leadStatusLabel('LOST')).toBe('Lost');
     expect(leadStatusLabel('CLOSED')).toBe('Closed');
-    expect(leadStatusLabel('UNKNOWN')).toBe('UNKNOWN');
+    expect(leadStatusLabel('UNKNOWN')).toBe('Unknown');
   });
 
   it('triage statuses are all statuses except NEW', () => {
@@ -139,5 +139,36 @@ describe('lead claim lock (D5)', () => {
     expect(leadHolderInitials('Operator A')).toBe('OA');
     expect(leadHolderInitials('Boss')).toBe('B');
     expect(leadHolderInitials('  ')).toBe('?');
+  });
+});
+
+import {
+  normalizeLead,
+  normalizeLeadAssignees,
+  normalizeLeadClaimState,
+  normalizeLeadsPage,
+} from './leads';
+
+describe('leads normalisation (black-screen root)', () => {
+  it('accepts bare array / items envelope / missing meta', () => {
+    expect(normalizeLeadsPage(null).data).toEqual([]);
+    expect(normalizeLeadsPage(null).meta.total).toBe(0);
+    const page = normalizeLeadsPage({
+      items: [{ id: '1', name: null, status: null, source: 'landing_form' }],
+    });
+    expect(page.data[0].name).toBe('Unnamed lead');
+    expect(page.data[0].status).toBe('NEW');
+    expect(page.data[0].source).toBe('Landing Form');
+    expect(page.meta).toMatchObject({ page: 1, total: 1, totalPages: 1 });
+  });
+
+  it('normalises claim state and assignees defensively', () => {
+    expect(normalizeLeadClaimState(null).pendingRequests).toEqual([]);
+    expect(
+      normalizeLeadClaimState({ pendingRequests: [null, { id: 'r1' }] })
+        .pendingRequests[0].requestedByName,
+    ).toBe('Another operator');
+    expect(normalizeLeadAssignees({ data: [{ name: 'No id' }] })).toEqual([]);
+    expect(normalizeLead({ claimedBy: 'uuid-string' }).claimedBy).toBeNull();
   });
 });

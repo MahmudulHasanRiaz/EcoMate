@@ -3,8 +3,8 @@ import { useAuth } from '../auth';
 import {
   ConfirmDialog,
   ErrorNote,
+  InfoTip,
   Modal,
-  SearchableSelect,
   Skeleton,
   StatusBadge,
 } from '../components/ui';
@@ -17,11 +17,11 @@ import {
   formatMoney2dp,
   OVERRIDE_LABELS,
   parsePricingDocument,
+  previewWithAddOns,
   SELECTABLE_BLOCKING_AREAS,
   traceSourceLabel,
 } from '../lib/pricing';
 import type {
-  AddOn,
   BlockingArea,
   BlockingMode,
   OneTimeFee,
@@ -64,7 +64,13 @@ function sourceNote(source: string | undefined): string | null {
  * attached add-ons, the blocking override, and free periods remaining.
  * Writes are SUPERADMIN/BILLING only (mirrors the API roles).
  */
-export function TenantPricingCard({ tenant }: { tenant: Tenant }) {
+export function TenantPricingCard({
+  tenant,
+  onOpenAddOns,
+}: {
+  tenant: Tenant;
+  onOpenAddOns?: () => void;
+}) {
   const { api, session } = useAuth();
   const tenantId = tenant.id;
   const canWrite =
@@ -81,7 +87,6 @@ export function TenantPricingCard({ tenant }: { tenant: Tenant }) {
   const [purchases, setPurchases] = useState<TenantPurchase[]>([]);
   const [blocking, setBlocking] = useState<BlockingResponse | null>(null);
   const [attached, setAttached] = useState<SubscriptionAddOn[]>([]);
-  const [addOns, setAddOns] = useState<AddOn[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -106,12 +111,6 @@ export function TenantPricingCard({ tenant }: { tenant: Tenant }) {
   const [customRate, setCustomRate] = useState('');
   const [customFeatures, setCustomFeatures] = useState<string[]>([]);
   const [cancelling, setCancelling] = useState<TenantPurchase | null>(null);
-  // Add-on attach state.
-  const [attachAddOnId, setAttachAddOnId] = useState('');
-  const [attachEffectiveAt, setAttachEffectiveAt] = useState<
-    'immediate' | 'next_period'
-  >('immediate');
-  const [detaching, setDetaching] = useState<SubscriptionAddOn | null>(null);
   // Blocking override editor state.
   const [blockingMode, setBlockingMode] =
     useState<BlockingMode>('grace_then_block');
@@ -142,7 +141,6 @@ export function TenantPricingCard({ tenant }: { tenant: Tenant }) {
       api(`/tenants/${tenantId}/add-ons`).then((r) =>
         readJson<SubscriptionAddOn[]>(r),
       ),
-      api('/add-ons').then((r) => readJson<AddOn[]>(r)),
     ])
       .then(
         ([
@@ -151,7 +149,6 @@ export function TenantPricingCard({ tenant }: { tenant: Tenant }) {
           purchasesResult,
           blockingResult,
           attachedResult,
-          addOnsResult,
         ]) => {
           if (cancelled) return;
           setPreview(previewResult);
@@ -159,7 +156,6 @@ export function TenantPricingCard({ tenant }: { tenant: Tenant }) {
           setPurchases(purchasesResult);
           setBlocking(blockingResult);
           setAttached(attachedResult);
-          setAddOns(addOnsResult);
           setOverrideInputs(
             Object.fromEntries(
               (overridesResult.overrides ?? []).map((row) => [
@@ -334,83 +330,6 @@ export function TenantPricingCard({ tenant }: { tenant: Tenant }) {
     }
   }
 
-  async function attachAddOn() {
-    if (!attachAddOnId) {
-      setError('Pick an add-on to attach.');
-      return;
-    }
-    setBusy('attach');
-    setError(null);
-    setNotice(null);
-    try {
-      const result = await api(
-        `/tenants/${tenantId}/add-ons/${attachAddOnId}/attach`,
-        {
-          method: 'POST',
-          body: JSON.stringify({ effectiveAt: attachEffectiveAt }),
-        },
-      ).then((r) => readJson<SubscriptionAddOn>(r));
-      // State follows the RESULT, never the invoice's presence: an
-      // immediate attach in a trial (or free add-on) is active now with
-      // no invoice — calling that "takes effect next period" was a lie
-      // (live bug 2026-12-04).
-      const effectiveAt = result.effectiveAt ?? attachEffectiveAt;
-      if (effectiveAt === 'next_period') {
-        setNotice(
-          `Add-on scheduled — it takes effect on ${formatDate(
-            result.effectiveFrom ?? result.startedAt,
-          )}. No invoice now.`,
-        );
-      } else if (result.invoice) {
-        setNotice(
-          `Add-on attached and active now — prorated invoice ${result.invoice.number} (${formatMoney(result.invoice.total, 'BDT')}) created for the rest of this period.`,
-        );
-      } else {
-        const reason =
-          result.noInvoiceReason === 'trial'
-            ? 'the tenant is in its trial period'
-            : result.noInvoiceReason === 'zero_price'
-              ? 'the add-on price is ৳0 — nothing to prorate'
-              : result.noInvoiceReason === 'no_remaining_period'
-                ? 'no time remains in the current period'
-                : 'no proration applies';
-        setNotice(
-          `Add-on attached and active now — no prorated invoice created (${reason}).`,
-        );
-      }
-      setAttachAddOnId('');
-      setReload((n) => n + 1);
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  async function detachAddOn() {
-    if (!detaching) return;
-    setBusy(`detach:${detaching.addOnId}`);
-    setError(null);
-    setNotice(null);
-    try {
-      const result = await api(`/tenants/${tenantId}/add-ons/${detaching.addOnId}`, {
-        method: 'DELETE',
-        body: JSON.stringify({ effectiveAt: 'immediate' }),
-      }).then((r) => readJson<SubscriptionAddOn>(r));
-      setNotice(
-        result.cancelledScheduled
-          ? `Scheduled add-on "${detaching.addOn?.name ?? ''}" cancelled — it never took effect.`
-          : `Add-on "${detaching.addOn?.name ?? ''}" detached.`,
-      );
-      setDetaching(null);
-      setReload((n) => n + 1);
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusy(null);
-    }
-  }
-
   async function saveBlocking() {
     setBusy('blocking');
     setError(null);
@@ -455,23 +374,45 @@ export function TenantPricingCard({ tenant }: { tenant: Tenant }) {
   const minNote = sourceNote(preview?.sources.minimumMonthly);
   const baseNote = sourceNote(preview?.sources.baseFee);
   const planFees: OneTimeFee[] = pricing?.oneTimeFees ?? [];
-  const attachable = addOns.filter(
-    (addOn) =>
-      addOn.isActive &&
-      !attached.some(
-        (row) => row.addOnId === addOn.id && !row.endedAt,
-      ),
+  // Next-bill preview must name every active billed add-on, not
+  // only the ones the backend preview remembered (audit: Custom
+  // Domain alone while 16 were active).
+  const reconciledPreview = preview
+    ? previewWithAddOns(preview, attached)
+    : null;
+  // Sell one-time stays disabled until the form can actually
+  // succeed (audit: enabled submit with empty/invalid fields).
+  const sellProblem =
+    sellMode === 'fee'
+      ? !sellFeeKey
+        ? 'Pick a one-time fee from the plan'
+        : null
+      : !customLabel.trim()
+        ? 'Give the custom fee a label'
+        : !(Number(customAmount) >= 0) || customAmount.trim() === ''
+          ? 'Enter an amount of 0 or more'
+          : customType === 'limit_increase' &&
+              (!Number.isInteger(Number(customLimitDelta)) ||
+                Number(customLimitDelta) <= 0)
+            ? 'Enter a positive whole-number limit increase'
+            : customType === 'rate_tier' &&
+                (customRate.trim() === '' || !(Number(customRate) >= 0))
+              ? 'Enter a per-order rate of 0 or more'
+              : customType === 'feature_unlock' && customFeatures.length === 0
+                ? 'Pick at least one feature to unlock'
+                : null;
+  const activeAttached = attached.filter(
+    (row) => !row.endedAt || new Date(row.endedAt).getTime() > Date.now(),
   );
 
   return (
     <section className="card">
       <div className="card-head">
         <div>
-          <h2>Pricing</h2>
-          <p>
-            Effective pricing, per-client overrides, one-time purchases,
-            add-ons and strict blocking.
-          </p>
+          <h2>
+            Pricing
+            <InfoTip text="Effective pricing, per-client overrides, one-time purchases and strict blocking. Add-ons are managed in the Add-ons tab; their charges are included in the preview bill below." />
+          </h2>
         </div>
       </div>
       {error ? <ErrorNote message={error} /> : null}
@@ -561,7 +502,7 @@ export function TenantPricingCard({ tenant }: { tenant: Tenant }) {
                   <dd>
                     {freePeriods === undefined || freePeriods === null
                       ? '—'
-                      : `${freePeriods} period${freePeriods === 1 ? '' : 's'} at ৳0`}
+                      : `${freePeriods} period${freePeriods === 1 ? '' : 's'} at ${formatMoney(0, version.currency)}`}
                   </dd>
                 </div>
               </dl>
@@ -577,24 +518,27 @@ export function TenantPricingCard({ tenant }: { tenant: Tenant }) {
                   />
                 </label>
               </div>
-              {preview ? (
+              {preview && reconciledPreview ? (
                 <ul className="td-invoice-list" aria-label="Preview bill lines">
                   {preview.bill.lines.map((line, i) => (
                     <li key={`${line.description}-${i}`}><span>{line.description}</span>
                       <strong>{formatMoney2dp(line.quantity * line.unitPrice, effective?.baseFee?.currency ?? version.currency)}</strong></li>
                   ))}
+                  {reconciledPreview.extraLines.map((line) => (
+                    <li key={line.description}><span>{line.description}</span>
+                      <strong>{formatMoney2dp(line.amount, effective?.baseFee?.currency ?? version.currency)}</strong></li>
+                  ))}
                   <li><span><strong>Total</strong></span>
-                    <strong>{formatMoney2dp(preview.bill.total, effective?.baseFee?.currency ?? version.currency)}</strong></li>
+                    <strong>{formatMoney2dp(reconciledPreview.total, effective?.baseFee?.currency ?? version.currency)}</strong></li>
                 </ul>
               ) : null}
             </>
           )}
 
-          <h3 className="subhead">Per-client overrides</h3>
-          <p className="muted-note">
-            A per-client rate or minimum replaces the plan value for this
-            tenant only, even on the same public plan. Changes are audited.
-          </p>
+          <h3 className="subhead">
+            Per-client overrides
+            <InfoTip text="A per-client rate or minimum replaces the plan value for this tenant only, even on the same public plan. Changes are audited." />
+          </h3>
           {(['per_order_rate', 'minimum_monthly', 'base_fee'] as const).map((key) => {
             const input = overrideInputs[key] ?? { value: '', note: '' };
             const planValue = overrides?.planValues[key];
@@ -733,96 +677,21 @@ export function TenantPricingCard({ tenant }: { tenant: Tenant }) {
           )}
 
           <h3 className="subhead">Add-ons</h3>
-          {attached.filter((row) => !row.endedAt).length === 0 ? (
-            <p className="muted-note">No add-ons attached.</p>
-          ) : (
-            <div className="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Add-on</th>
-                    <th>Price</th>
-                    <th>Effective</th>
-                    <th />
-                  </tr>
-                </thead>
-                <tbody>
-                  {attached
-                    .filter((row) => !row.endedAt)
-                    .map((row) => {
-                      // The list exposes the row's real state; older API
-                      // responses fall back to the start date.
-                      const scheduled =
-                        row.state === 'SCHEDULED' ||
-                        (!row.state &&
-                          new Date(row.startedAt).getTime() > Date.now());
-                      return (
-                        <tr key={row.id}>
-                          <td>{row.addOn?.name ?? row.addOnId}</td>
-                          <td>
-                            {row.addOn
-                              ? `${formatMoney(row.addOn.price, row.addOn.currency)}/${row.addOn.interval === 'YEARLY' ? 'yr' : 'mo'}`
-                              : '—'}
-                          </td>
-                          <td>
-                            {scheduled
-                              ? `Scheduled — starts ${formatDate(row.startedAt)}`
-                              : `Active since ${formatDate(row.startedAt)}`}
-                          </td>
-                          <td>
-                            {canWrite ? (
-                              <button
-                                type="button"
-                                className="button button--ghost button--sm"
-                                onClick={() => setDetaching(row)}
-                                disabled={!!busy}
-                              >
-                                {scheduled ? 'Cancel scheduled' : 'Detach'}
-                              </button>
-                            ) : null}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                </tbody>
-              </table>
-            </div>
-          )}
-          {canWrite && attachable.length > 0 ? (
-            <div className="inline-form">
-              <label>
-                Attach add-on
-                <SearchableSelect value={attachAddOnId} onChange={setAttachAddOnId} ariaLabel="Attach add-on" placeholder="Pick an add-on…"
-                  options={attachable.map((addOn) => ({ value: addOn.id, label: `${addOn.name} — ${formatMoney(addOn.price, addOn.currency)}/${addOn.interval === 'YEARLY' ? 'yr' : 'mo'}` }))} />
-              </label>
-              <label>
-                Effective
-                <select
-                  value={attachEffectiveAt}
-                  onChange={(event) =>
-                    setAttachEffectiveAt(
-                      event.target.value as 'immediate' | 'next_period',
-                    )
-                  }
-                >
-                  <option value="immediate">
-                    Immediately (prorated invoice)
-                  </option>
-                  <option value="next_period">Next period (no invoice)</option>
-                </select>
-              </label>
-              <div className="button-row">
-                <button
-                  type="button"
-                  className="button button--accent"
-                  onClick={() => void attachAddOn()}
-                  disabled={busy === 'attach' || !attachAddOnId}
-                >
-                  {busy === 'attach' ? 'Attaching…' : 'Attach'}
-                </button>
-              </div>
-            </div>
-          ) : null}
+          <p className="muted-note">
+            {activeAttached.length} add-on{activeAttached.length === 1 ? '' : 's'}{' '}
+            attached — attach, detach, confirm and per-tenant pricing live
+            in the Add-ons tab. Active billed add-ons are already included
+            in the preview bill above.{' '}
+            {onOpenAddOns ? (
+              <button
+                type="button"
+                className="button button--ghost button--sm"
+                onClick={onOpenAddOns}
+              >
+                Open Add-ons tab
+              </button>
+            ) : null}
+          </p>
 
           <h3 className="subhead">Strict blocking</h3>
           <p className="muted-note">
@@ -1065,7 +934,8 @@ export function TenantPricingCard({ tenant }: { tenant: Tenant }) {
             type="button"
             className="button button--accent"
             onClick={() => void sellPurchase()}
-            disabled={busy === 'sell'}
+            disabled={busy === 'sell' || sellProblem !== null}
+            title={sellProblem ?? undefined}
           >
             {busy === 'sell' ? 'Creating…' : 'Create purchase + invoice'}
           </button>
@@ -1092,18 +962,6 @@ export function TenantPricingCard({ tenant }: { tenant: Tenant }) {
         />
       ) : null}
 
-      {detaching ? (
-        <ConfirmDialog
-          open
-          title={`Detach "${detaching.addOn?.name ?? 'add-on'}"?`}
-          body="The add-on stops billing immediately and its features and limits leave the tenant at once."
-          confirmLabel="Detach add-on"
-          danger
-          busy={busy === `detach:${detaching.addOnId}`}
-          onConfirm={() => void detachAddOn()}
-          onClose={() => setDetaching(null)}
-        />
-      ) : null}
     </section>
   );
 }
