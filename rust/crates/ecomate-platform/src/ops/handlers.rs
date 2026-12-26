@@ -10,7 +10,7 @@ use ecomate_core::error::HttpError;
 use serde::Deserialize;
 use serde_json::json;
 
-use super::dto::{prometheus_text, validate_search_q};
+use super::dto::{clamp_search_limit, clamp_window_days, prometheus_text, validate_search_q};
 use super::repo;
 use crate::error::{ApiError, HandlerResult};
 use crate::operator::{OperatorContext, require_read};
@@ -63,7 +63,7 @@ pub async fn metrics(
     let op = require_read(&ctx)?;
     let overview = state
         .read(&op, "ops.metrics", |conn| {
-            Box::pin(async move { repo::overview(conn).await })
+            Box::pin(async move { repo::overview(conn, 30).await })
         })
         .await?;
     Ok((
@@ -77,27 +77,40 @@ pub async fn metrics(
         .into_response())
 }
 
-/// GET /api/metrics/overview: JSON aggregates (READ_ROLES).
+/// Metrics overview query (?window=days, Node clamp 1..=365).
+#[derive(Deserialize)]
+pub struct OverviewQuery {
+    window: Option<String>,
+}
+
+/// GET /api/metrics/overview?window=.. (READ_ROLES).
 pub async fn metrics_overview(
     State(state): State<PlatformState>,
     ctx: Option<Extension<OperatorContext>>,
+    Query(q): Query<OverviewQuery>,
 ) -> HandlerResult {
     let op = require_read(&ctx)?;
+    let window_days = clamp_window_days(q.window.as_deref());
     let overview = state
         .read(&op, "ops.metrics", |conn| {
-            Box::pin(async move { repo::overview(conn).await })
+            Box::pin(async move { repo::overview(conn, window_days).await })
         })
         .await?;
     Ok(Json(overview))
 }
 
-/// Search query.
+/// Search query (?q=&type=&status=&limit=).
 #[derive(Deserialize)]
 pub struct SearchQuery {
     q: Option<String>,
+    #[serde(rename = "type")]
+    type_filter: Option<String>,
+    status: Option<String>,
+    limit: Option<String>,
 }
 
-/// GET /api/search?q=.. (READ_ROLES, q 2-100 chars).
+/// GET /api/search (READ_ROLES, q 2-100 chars). Unknown type ->
+/// empty groups; status upper-cased (Node), limit clamp 1..=50.
 pub async fn search(
     State(state): State<PlatformState>,
     ctx: Option<Extension<OperatorContext>>,
@@ -106,9 +119,30 @@ pub async fn search(
     let op = require_read(&ctx)?;
     let term =
         validate_search_q(q.q.as_deref()).map_err(|m| ApiError(HttpError::bad_request(m)))?;
+    let type_filter = q
+        .type_filter
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string);
+    let status = q
+        .status
+        .as_deref()
+        .map(|s| s.trim().to_uppercase())
+        .filter(|s| !s.is_empty());
+    let limit = clamp_search_limit(q.limit.as_deref());
     let out = state
         .read(&op, "ops.search", |conn| {
-            Box::pin(async move { repo::search(conn, &term).await })
+            Box::pin(async move {
+                repo::search(
+                    conn,
+                    &term,
+                    type_filter.as_deref(),
+                    status.as_deref(),
+                    limit,
+                )
+                .await
+            })
         })
         .await?;
     Ok(Json(out))

@@ -48,7 +48,7 @@ pub async fn operator_profile(
     operator_id: &str,
 ) -> RepoResult<Option<(String, String, String, String)>> {
     sqlx::query_as(
-        r#"SELECT id, "firstName", "lastName", status FROM "User"
+        r#"SELECT id, "firstName", "lastName", status::text AS status FROM "User"
            WHERE tenant_id = $1::uuid AND "betterAuthUserId" = $2 LIMIT 1"#,
     )
     .bind(tenant_id)
@@ -175,7 +175,7 @@ pub async fn website_connection_status(
     tenant_id: &str,
 ) -> RepoResult<Option<String>> {
     sqlx::query_scalar(
-        r#"SELECT status FROM "InboxChannelConnection"
+        r#"SELECT status::text AS status FROM "InboxChannelConnection"
            WHERE tenant_id = $1::uuid AND channel = 'WEBSITE'
              AND "externalAccountId" = 'website' LIMIT 1"#,
     )
@@ -459,7 +459,7 @@ pub async fn resolve_quote(
     reply_to: &str,
 ) -> RepoResult<Option<(String, String, String)>> {
     sqlx::query_as(
-        r#"SELECT body, direction,
+        r#"SELECT body, direction::text AS direction,
              CASE WHEN direction = 'INBOUND' THEN 'Customer' ELSE 'Staff' END
            FROM "InboxMessage"
            WHERE tenant_id = $1::uuid AND "conversationId" = $2 AND id = $3
@@ -482,7 +482,7 @@ pub async fn visitor_message_guard(
     message_id: &str,
 ) -> RepoResult<Option<(String, Option<String>)>> {
     let sql = format!(
-        r#"SELECT direction,
+        r#"SELECT direction::text AS direction,
              to_char("deletedAt" AT TIME ZONE 'UTC', {TS})
            FROM "InboxMessage"
            WHERE tenant_id = $1::uuid AND "conversationId" = $2 AND id = $3 LIMIT 1"#
@@ -590,7 +590,7 @@ pub async fn reactions_for_message(
     message_id: &str,
 ) -> RepoResult<Vec<Value>> {
     sqlx::query_scalar(
-        r#"SELECT jsonb_build_object('emoji', emoji, 'actorType', "actorType",
+        r#"SELECT jsonb_build_object('emoji', emoji, 'actorType', "actorType"::text,
              'actorKey', "actorKey", 'actorUserId', "actorUserId")
            FROM "InboxMessageReaction"
            WHERE tenant_id = $1::uuid AND "messageId" = $2
@@ -1009,7 +1009,7 @@ pub async fn start_operator_conversation(
     operator_profile_id: &str,
 ) -> RepoResult<(Value, bool)> {
     let existing: Option<Value> = sqlx::query_scalar(
-        r#"SELECT jsonb_build_object('id', id, 'status', status,
+        r#"SELECT jsonb_build_object('id', id, 'status', status::text,
              'assignedToUserId', "assignedToUserId")
            FROM "InboxConversation"
            WHERE tenant_id = $1::uuid AND "connectionId" = $2

@@ -124,7 +124,9 @@ fn margin_view(
         "tenantId": tenant["id"],
         "tenantName": tenant["name"],
         "tenantSlug": tenant["slug"],
+        "tenantStatus": tenant["tenantStatus"],
         "planName": tenant["planName"],
+        "planVersionId": tenant["planVersionId"],
         "revenue": poisha_number(revenue_poisha),
         "cost": poisha_number(cost_poisha),
         "margin": poisha_number(margin_poisha),
@@ -139,6 +141,7 @@ async fn tenant_margins(
     conn: &mut PgConnection,
     ctx: &MarginContext,
     only_tenant: Option<&str>,
+    days: i64,
 ) -> Result<Vec<Value>, ApiError> {
     let (where_sql, binds): (String, Vec<Option<String>>) = match only_tenant {
         Some(id) => ("WHERE t.id::text = $1::text ".to_string(), vec![some(id)]),
@@ -149,6 +152,8 @@ async fn tenant_margins(
     };
     let sql = format!(
         "SELECT jsonb_build_object('id', t.id, 'name', t.name, 'slug', t.slug, \
+           'tenantStatus', t.status::text, \
+           'planVersionId', COALESCE(s.\"planVersionId\", t.\"planVersionId\")::text, \
            'planName', p.name, 'price', pv.price::text, \
            'interval', pv.interval::text, 'intervalDays', pv.\"intervalDays\", \
            'subscriptionId', s.id, \
@@ -168,19 +173,26 @@ async fn tenant_margins(
          {where_sql}ORDER BY t.name ASC, t.id ASC LIMIT 1000"
     );
     let tenants = crate::rowjson::fetch_json(conn, &sql, &binds).await?;
-    // Usage cost per tenant (bounded recent rows).
-    let usage_sql = match only_tenant {
-        Some(_) => {
+    // Usage cost per tenant inside the requested window
+    // (?days=, Node windowStart = now - days; UsageDaily.date is
+    // the day bucket). Bounded recent rows.
+    let (usage_sql, usage_binds): (&str, Vec<Option<String>>) = match only_tenant {
+        Some(id) => (
             "SELECT to_jsonb(u) || jsonb_build_object('tenantId', u.\"tenantId\"::text) \
              FROM \"UsageDaily\" u WHERE u.\"tenantId\"::text = $1::text \
-             ORDER BY u.date DESC, u.\"updatedAt\" DESC LIMIT 5000"
-        }
-        None => {
+               AND u.date >= CURRENT_DATE - $2::int \
+             ORDER BY u.date DESC, u.\"updatedAt\" DESC LIMIT 5000",
+            vec![some(id), some(&days.to_string())],
+        ),
+        None => (
             "SELECT to_jsonb(u) || jsonb_build_object('tenantId', u.\"tenantId\"::text) \
-             FROM \"UsageDaily\" u ORDER BY u.date DESC, u.\"updatedAt\" DESC LIMIT 20000"
-        }
+             FROM \"UsageDaily\" u \
+             WHERE u.date >= CURRENT_DATE - $1::int \
+             ORDER BY u.date DESC, u.\"updatedAt\" DESC LIMIT 20000",
+            vec![some(&days.to_string())],
+        ),
     };
-    let usage = crate::rowjson::fetch_json(conn, usage_sql, &binds).await?;
+    let usage = crate::rowjson::fetch_json(conn, usage_sql, &usage_binds).await?;
     let mut cost_by_tenant: BTreeMap<String, Decimal> = BTreeMap::new();
     for row in &usage {
         if let Some(tid) = row["tenantId"].as_str() {
@@ -222,55 +234,193 @@ async fn tenant_margins(
     Ok(views)
 }
 
-fn pct_of(view: &Value) -> Decimal {
-    decimal_of(&view["marginPct"]).unwrap_or(Decimal::ZERO)
-}
-
-/// GET /api/pricing/margin/dashboard
-pub async fn margin_dashboard(conn: &mut PgConnection) -> Result<Value, ApiError> {
-    let ctx = margin_context(conn).await?;
-    let mut tenants = tenant_margins(conn, &ctx, None).await?;
-    tenants.sort_by_key(pct_of);
-    let revenue: i128 = tenants
-        .iter()
-        .map(|t| parse_poisha(&t["revenue"].to_string()).unwrap_or(0))
-        .sum();
-    let cost: i128 = tenants
-        .iter()
-        .map(|t| parse_poisha(&t["cost"].to_string()).unwrap_or(0))
-        .sum();
-    let below = tenants
-        .iter()
-        .filter(|t| t["belowFloor"].as_bool() == Some(true))
-        .count();
-    let margin_pct = if revenue > 0 {
-        (Decimal::from_i128_with_scale(revenue - cost, 0) * Decimal::from(100)
-            / Decimal::from_i128_with_scale(revenue, 0))
-        .round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero)
+/// Pure shape builder: per-tenant margin views (margin_view) ->
+/// Node MarginDashboard contract {generatedAt, summary, alerts,
+/// tenants, notes} (lib/metrics.ts normalizeMarginDashboard).
+/// Mapping: revenue->revenueBdt, cost->costBdt, belowFloor (with
+/// data) -> marginBreach, revenue-cost<0 -> lossMaking. A tenant
+/// with no revenue and no cost has marginPct null (Node no-data
+/// row) and sorts last; loss-makers first, then margin ascending
+/// (Node sortMarginRows). meters stays [] — per-meter usage is
+/// aggregated into cost upstream and not broken out here; the
+/// note says so instead of inventing meter numbers. Legacy keys
+/// (totals/costKnown/versions, per-tenant revenue/cost/belowFloor)
+/// retained for the CSV export + what-if page.
+pub fn shape_margin_dashboard(
+    views: Vec<Value>,
+    minimum_margin_pct: Decimal,
+    rate_card_version: Option<i64>,
+    commercial_config_version: &Value,
+    days: i64,
+    generated_at: &str,
+) -> Value {
+    let mut tenants: Vec<Value> = Vec::new();
+    let mut alerts: Vec<Value> = Vec::new();
+    let (mut revenue, mut cost) = (0i128, 0i128);
+    let (mut with_data, mut loss_making, mut breaches) = (0i64, 0i64, 0i64);
+    for view in &views {
+        let rev = parse_poisha(&view["revenue"].to_string()).unwrap_or(0);
+        let cst = parse_poisha(&view["cost"].to_string()).unwrap_or(0);
+        revenue += rev;
+        cost += cst;
+        let has_data = rev > 0 || cst > 0;
+        let loss = has_data && rev - cst < 0;
+        let breach = has_data && view["belowFloor"].as_bool() == Some(true);
+        if has_data {
+            with_data += 1;
+        }
+        if loss {
+            loss_making += 1;
+        }
+        if breach {
+            breaches += 1;
+        }
+        // Node marginPct: null without data; -100 when revenue is
+        // 0 but cost is not; else the computed percentage.
+        let margin_pct = if !has_data {
+            Value::Null
+        } else if rev == 0 {
+            json!(-100)
+        } else {
+            view["marginPct"].clone()
+        };
+        let name = view["tenantName"].as_str().unwrap_or_default();
+        let pct_text = match &margin_pct {
+            Value::Number(n) => n.to_string(),
+            _ => "0".to_string(),
+        };
+        let mut tenant_alerts: Vec<Value> = Vec::new();
+        if loss {
+            tenant_alerts.push(json!({
+                "severity": "CRITICAL",
+                "kind": "LOSS_MAKING",
+                "tenantId": view["tenantId"].clone(),
+                "tenantName": view["tenantName"].clone(),
+                "message": format!("{name} is loss-making (margin {pct_text}%)."),
+            }));
+        }
+        if breach {
+            tenant_alerts.push(json!({
+                "severity": "CRITICAL",
+                "kind": "MARGIN_BREACH",
+                "tenantId": view["tenantId"].clone(),
+                "tenantName": view["tenantName"].clone(),
+                "message": format!(
+                    "{name} margin {pct_text}% is below the P1 minimum {}%.",
+                    decimal_number(minimum_margin_pct)
+                ),
+            }));
+        }
+        alerts.extend(tenant_alerts.iter().cloned());
+        let mut tenant = view.clone();
+        if let Some(obj) = tenant.as_object_mut() {
+            obj.insert("revenueBdt".into(), view["revenue"].clone());
+            obj.insert("costBdt".into(), view["cost"].clone());
+            obj.insert("marginPct".into(), margin_pct);
+            obj.insert("lossMaking".into(), json!(loss));
+            obj.insert("alerts".into(), json!(tenant_alerts));
+            obj.insert("meters".into(), json!([]));
+        }
+        tenants.push(tenant);
+    }
+    tenants.sort_by(|a, b| {
+        let loss_a = a["lossMaking"].as_bool() == Some(true);
+        let loss_b = b["lossMaking"].as_bool() == Some(true);
+        loss_b.cmp(&loss_a).then_with(|| {
+            let pa = decimal_of(&a["marginPct"]);
+            let pb = decimal_of(&b["marginPct"]);
+            match (pa, pb) {
+                (Some(x), Some(y)) => x.cmp(&y),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            }
+        })
+    });
+    // CRITICAL first (Node getDashboard); stable within severity.
+    alerts.sort_by_key(|a| {
+        if a["severity"].as_str() == Some("CRITICAL") {
+            0
+        } else {
+            1
+        }
+    });
+    let fleet_margin_pct = if revenue > 0 {
+        json!(decimal_number(
+            (Decimal::from_i128_with_scale(revenue - cost, 0) * Decimal::from(100)
+                / Decimal::from_i128_with_scale(revenue, 0))
+            .round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero)
+        ))
     } else {
-        Decimal::ZERO
+        Value::Null
     };
-    Ok(json!({
-        "commercialConfigVersion": ctx.config["version"],
-        "minimumMarginPct": decimal_number(ctx.minimum_margin_pct),
-        "rateCardVersion": ctx.rate_card_version,
-        "costKnown": ctx.rate_card_version.is_some(),
+    let mut notes = vec![
+        "Per-meter breakdown is not available from this endpoint; \
+         costBdt is the aggregated metered cost for the window."
+            .to_string(),
+        "Revenue is monthly-normalised plan + add-on price; cost is \
+         metered usage inside the window."
+            .to_string(),
+    ];
+    if rate_card_version.is_none() {
+        notes
+            .push("No ACTIVE rate card — costs are unknown until a card is published.".to_string());
+    }
+    json!({
+        "generatedAt": generated_at,
+        "summary": {
+            "tenantCount": tenants.len(),
+            "tenantsWithData": with_data,
+            "lossMakingCount": loss_making,
+            "marginBreachCount": breaches,
+            "totalRevenueBdt": poisha_number(revenue),
+            "totalCostBdt": poisha_number(cost),
+            "fleetMarginPct": fleet_margin_pct,
+            "minimumMarginPct": decimal_number(minimum_margin_pct),
+            "rateCardVersion": rate_card_version,
+            "commercialConfigVersion": commercial_config_version,
+            "windowDays": days,
+        },
+        "alerts": alerts,
+        "tenants": tenants,
+        "notes": notes,
+        // Legacy keys (CSV export / older readers).
+        "commercialConfigVersion": commercial_config_version,
+        "minimumMarginPct": decimal_number(minimum_margin_pct),
+        "rateCardVersion": rate_card_version,
+        "costKnown": rate_card_version.is_some(),
         "totals": {
             "revenue": poisha_number(revenue),
             "cost": poisha_number(cost),
             "margin": poisha_number(revenue - cost),
-            "marginPct": decimal_number(margin_pct),
+            "marginPct": fleet_margin_pct,
             "tenantCount": tenants.len(),
-            "belowFloorCount": below,
+            "belowFloorCount": breaches,
         },
-        "tenants": tenants,
-    }))
+    })
+}
+
+/// GET /api/pricing/margin/dashboard?days=
+pub async fn margin_dashboard(conn: &mut PgConnection, days: i64) -> Result<Value, ApiError> {
+    let ctx = margin_context(conn).await?;
+    let tenants = tenant_margins(conn, &ctx, None, days).await?;
+    let generated_at = time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string());
+    Ok(shape_margin_dashboard(
+        tenants,
+        ctx.minimum_margin_pct,
+        ctx.rate_card_version,
+        &ctx.config["version"],
+        days,
+        &generated_at,
+    ))
 }
 
 /// GET /api/pricing/margin/tenants/{id}
 pub async fn margin_tenant(conn: &mut PgConnection, tenant_id: &str) -> Result<Value, ApiError> {
     let ctx = margin_context(conn).await?;
-    let views = tenant_margins(conn, &ctx, Some(tenant_id)).await?;
+    let views = tenant_margins(conn, &ctx, Some(tenant_id), 30).await?;
     let mut view = views
         .into_iter()
         .next()
@@ -287,8 +437,8 @@ pub async fn margin_tenant(conn: &mut PgConnection, tenant_id: &str) -> Result<V
 }
 
 /// CSV body for GET /api/pricing/margin/export.
-pub async fn margin_export_csv(conn: &mut PgConnection) -> Result<String, ApiError> {
-    let dashboard = margin_dashboard(conn).await?;
+pub async fn margin_export_csv(conn: &mut PgConnection, days: i64) -> Result<String, ApiError> {
+    let dashboard = margin_dashboard(conn, days).await?;
     let cell = |v: &Value| -> String {
         let text = match v {
             Value::Null => String::new(),
@@ -332,7 +482,7 @@ async fn scenario_base(
     body: &Value,
 ) -> Result<(Value, i128, i128), ApiError> {
     if let Some(tenant_id) = body["tenantId"].as_str() {
-        let views = tenant_margins(conn, ctx, Some(tenant_id)).await?;
+        let views = tenant_margins(conn, ctx, Some(tenant_id), 30).await?;
         let view = views
             .into_iter()
             .next()
@@ -430,4 +580,46 @@ pub async fn margin_floor_check(conn: &mut PgConnection, body: &Value) -> Result
         "commercialConfigVersion": ctx.config["version"],
         "rateCardVersion": ctx.rate_card_version,
     }))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dashboard_contract_shape() {
+        let views = vec![
+            json!({"tenantId": "t1", "tenantName": "Loss Co", "tenantSlug": "loss",
+                   "tenantStatus": "ACTIVE", "planName": "Pro", "planVersionId": "pv1",
+                   "revenue": 100, "cost": 150, "margin": -50, "marginPct": -50,
+                   "minimumMarginPct": 20, "belowFloor": true, "floorPrice": 187.5}),
+            json!({"tenantId": "t2", "tenantName": "Idle Co", "tenantSlug": "idle",
+                   "tenantStatus": "TRIAL", "planName": null, "planVersionId": null,
+                   "revenue": 0, "cost": 0, "margin": 0, "marginPct": 0,
+                   "minimumMarginPct": 20, "belowFloor": true, "floorPrice": 0}),
+        ];
+        let out = shape_margin_dashboard(
+            views,
+            Decimal::from(20),
+            Some(3),
+            &json!(7),
+            30,
+            "2026-12-27T00:00:00Z",
+        );
+        assert_eq!(out["summary"]["tenantCount"], json!(2));
+        assert_eq!(out["summary"]["tenantsWithData"], json!(1));
+        assert_eq!(out["summary"]["lossMakingCount"], json!(1));
+        assert_eq!(out["summary"]["marginBreachCount"], json!(1));
+        assert_eq!(out["summary"]["totalRevenueBdt"], json!(100));
+        assert_eq!(out["summary"]["windowDays"], json!(30));
+        assert_eq!(out["tenants"][0]["tenantId"], json!("t1"));
+        assert_eq!(out["tenants"][0]["lossMaking"], json!(true));
+        assert_eq!(out["tenants"][0]["revenueBdt"], json!(100));
+        assert_eq!(out["tenants"][0]["meters"], json!([]));
+        assert_eq!(out["tenants"][1]["marginPct"], Value::Null);
+        assert_eq!(out["alerts"].as_array().map(Vec::len), Some(2));
+        assert_eq!(out["alerts"][0]["kind"], json!("LOSS_MAKING"));
+        assert!(!out["notes"].as_array().unwrap().is_empty());
+    }
 }

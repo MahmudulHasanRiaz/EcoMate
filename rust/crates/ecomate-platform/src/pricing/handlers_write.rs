@@ -256,15 +256,25 @@ pub async fn preview_config(
     Ok(Json(out))
 }
 
-/// GET /api/pricing/margin/dashboard
+/// ?days= window (default 30, clamp 1..=365).
+fn margin_days(q: &HashMap<String, String>) -> i64 {
+    q.get("days")
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .unwrap_or(30)
+        .clamp(1, 365)
+}
+
+/// GET /api/pricing/margin/dashboard?days=
 pub async fn margin_dashboard(
     State(state): State<PlatformState>,
     ctx: Option<Extension<OperatorContext>>,
+    Query(q): Query<HashMap<String, String>>,
 ) -> HandlerResult {
     let op = require_read(&ctx)?;
+    let days = margin_days(&q);
     let out = state
         .read(&op, "pricing.margin.dashboard", |conn| {
-            Box::pin(async move { repo_margin::margin_dashboard(conn).await })
+            Box::pin(async move { repo_margin::margin_dashboard(conn, days).await })
         })
         .await?;
     Ok(Json(out))
@@ -274,11 +284,13 @@ pub async fn margin_dashboard(
 pub async fn margin_export(
     State(state): State<PlatformState>,
     ctx: Option<Extension<OperatorContext>>,
+    Query(q): Query<HashMap<String, String>>,
 ) -> Result<Response, ApiError> {
+    let days = margin_days(&q);
     let op = require_read(&ctx)?;
     let csv = state
         .read(&op, "pricing.margin.export", |conn| {
-            Box::pin(async move { repo_margin::margin_export_csv(conn).await })
+            Box::pin(async move { repo_margin::margin_export_csv(conn, days).await })
         })
         .await?;
     let stamp: String = crate::rowjson::wall_now()

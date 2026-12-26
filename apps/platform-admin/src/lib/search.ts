@@ -6,13 +6,15 @@ import {
   humanizeKey,
   listFrom,
   pick,
+  type RawRecord,
 } from './lane-a-guards';
 
 /**
  * Global search helpers (console topbar + Cmd/Ctrl+K palette).
  *
- * The backend endpoint is GET /search?q=&type=&status=&limit= — see
- * apps/platform-api/src/search/. These helpers are the frontend half:
+ * The backend endpoint is GET /search?q=&type=&status=&limit= (Rust
+ * ops::search; only tenant/user/invoice/lead are searchable — chips
+ * must not advertise types the backend cannot return). These helpers are the frontend half:
  * the type list and per-type status vocabularies (mirrors of the backend
  * enums — keep them in sync when a status is added), recent searches,
  * and link parsing for navigation.
@@ -45,20 +47,8 @@ export interface SearchResponse {
 export const SEARCH_TYPES: { type: string; label: string }[] = [
   { type: 'tenant', label: 'Tenants' },
   { type: 'user', label: 'Users' },
-  { type: 'plan', label: 'Plans' },
   { type: 'invoice', label: 'Invoices' },
-  { type: 'payment', label: 'Payments' },
-  { type: 'proof', label: 'Payment proofs' },
-  { type: 'subscription', label: 'Subscriptions' },
-  { type: 'coupon', label: 'Coupons' },
-  { type: 'credit-note', label: 'Credit notes' },
-  { type: 'method', label: 'Payment methods' },
-  { type: 'job', label: 'Billing jobs' },
   { type: 'lead', label: 'Leads' },
-  { type: 'domain', label: 'Domains' },
-  { type: 'audit', label: 'Audit entries' },
-  { type: 'invite', label: 'Invites' },
-  { type: 'landing', label: 'Landing content' },
 ];
 
 export const SEARCH_TYPE_LABELS: Record<string, string> = Object.fromEntries(
@@ -82,15 +72,8 @@ export const TYPE_STATUSES: Record<string, string[]> = {
     'DELETED',
   ],
   user: ['ACTIVE', 'DISABLED'],
-  plan: ['ACTIVE', 'INACTIVE'],
   invoice: ['DRAFT', 'OPEN', 'PAID', 'VOID', 'UNCOLLECTIBLE'],
-  subscription: ['TRIAL', 'ACTIVE', 'PAST_DUE', 'SUSPENDED', 'CANCELLED', 'EXPIRED'],
-  proof: ['PENDING', 'APPROVED', 'REJECTED'],
-  coupon: ['ACTIVE', 'INACTIVE'],
-  job: ['OK', 'ERROR', 'NEVER'],
   lead: ['NEW', 'CONTACTED', 'QUALIFIED', 'DEMO_SCHEDULED', 'WON', 'LOST', 'CLOSED'],
-  domain: ['PENDING', 'VERIFIED', 'ACTIVE', 'FAILED', 'DISABLED'],
-  invite: ['PENDING', 'USED', 'EXPIRED'],
 };
 
 /** Minimum query length the backend accepts. */
@@ -229,7 +212,58 @@ export function normalizeSearchResponse(
   query = '',
 ): SearchResponse {
   const raw = asRecord(payload);
-  const groupRows = listFrom(payload, ['groups', 'results']);
+  let groupRows = listFrom(payload, ['groups', 'results']);
+  if (groupRows.length === 0) {
+    // Rust ops::search legacy shape: { query, tenants[], users[],
+    // invoices[], leads[] } raw rows (no groups/title/link). Synthesise
+    // groups so a shape drift can never silently zero the palette.
+    const rustGroups: {
+      key: string;
+      type: string;
+      map: (row: RawRecord) => RawRecord;
+    }[] = [
+      {
+        key: 'tenants',
+        type: 'tenant',
+        map: (row) => ({
+          title: row.name,
+          subtitle: asString(row.slug) || asString(row.ownerEmail),
+          link: `/tenants/${asString(row.id)}`,
+        }),
+      },
+      {
+        key: 'users',
+        type: 'user',
+        map: (row) => ({ title: row.name, subtitle: row.email, link: '/users' }),
+      },
+      {
+        key: 'invoices',
+        type: 'invoice',
+        map: (row) => ({
+          title: row.number,
+          subtitle: [row.currency, row.total]
+            .filter((v) => v !== undefined && v !== null && v !== '')
+            .join(' '),
+          link: '/billing?tab=invoices',
+        }),
+      },
+      {
+        key: 'leads',
+        type: 'lead',
+        map: (row) => ({
+          title: row.name,
+          subtitle: asString(row.contact) || asString(row.source),
+          link: '/leads',
+        }),
+      },
+    ];
+    groupRows = rustGroups
+      .map(({ key, type, map }) => ({
+        type,
+        items: listFrom(raw, [key]).map((row) => ({ ...row, ...map(row) })),
+      }))
+      .filter((group) => group.items.length > 0);
+  }
   const groups: SearchGroup[] = groupRows.map((group) => {
     const type = asString(pick(group, ['type', 'kind', 'entity']), 'result');
     const items: SearchResultItem[] = listFrom(group, ['items', 'results', 'hits']).map(
@@ -265,7 +299,7 @@ export function normalizeSearchResponse(
   });
   const counted = groups.reduce((sum, group) => sum + group.items.length, 0);
   return {
-    q: asString(raw.q, query),
+    q: asString(raw.q ?? raw.query, query),
     groups,
     total: Math.max(counted, Math.trunc(asNumber(raw.total, counted))),
   };

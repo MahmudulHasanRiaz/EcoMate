@@ -59,14 +59,33 @@ export function normalizeLandingHealth(
 ): LandingContentHealth {
   const raw = asRecord(asRecord(payload).data ?? payload);
   const totals = asRecord(raw.totals);
-  const sections = listFrom(raw.sections).map((row) => ({
-    section: asString(row.section, ''),
-    total: asNumber(row.total),
-    published: asNumber(row.published),
-    draft: asNumber(row.draft),
-    missingEn: asNumber(row.missingEn),
-    missingBn: asNumber(row.missingBn),
-  }));
+  // Rust legacy shape: sections is an object map
+  // { hero: { total, active, published, locales: { en, bn } } }.
+  const sectionRows: Record<string, unknown>[] = Array.isArray(raw.sections)
+    ? listFrom(raw.sections)
+    : Object.entries(asRecord(raw.sections)).map(([section, value]) => ({
+        section,
+        ...asRecord(value),
+      }));
+  const sections = sectionRows.map((row) => {
+    const total = asNumber(row.total);
+    const published = asNumber(row.published);
+    const locales = asRecord(row.locales);
+    return {
+      section: asString(row.section, ''),
+      total,
+      published,
+      draft: asNumber(row.draft, Math.max(0, total - published)),
+      missingEn: asNumber(
+        row.missingEn,
+        locales.en === undefined ? 0 : Math.max(0, total - asNumber(locales.en)),
+      ),
+      missingBn: asNumber(
+        row.missingBn,
+        locales.bn === undefined ? 0 : Math.max(0, total - asNumber(locales.bn)),
+      ),
+    };
+  });
   const sum = (key: 'total' | 'published' | 'draft' | 'missingEn' | 'missingBn') =>
     sections.reduce((acc, section) => acc + section[key], 0);
   return {

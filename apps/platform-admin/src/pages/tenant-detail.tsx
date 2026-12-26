@@ -1359,8 +1359,7 @@ export function TenantDetailPage() {
       ) : tenant.status === 'PROVISIONING' ? (
         <div className="provision-banner" role="status">
           <p>
-            This tenant is still provisioning. The store becomes live once
-            provisioning succeeds.
+            {'This tenant is still provisioning. The store becomes live once provisioning succeeds.'}
           </p>
         </div>
       ) : null}
@@ -1395,7 +1394,7 @@ export function TenantDetailPage() {
               <div className="td-bar" aria-hidden="true">
                 <i style={{ width: `${addOnSubtotal + trialPipeline > 0 ? Math.round((addOnSubtotal / (addOnSubtotal + trialPipeline)) * 100) : 0}%` }} />
               </div>
-              <small>/month · {billedAddOns.length} attached</small>
+              <small>{`/month · ${billedAddOns.length} attached`}</small>
             </div>
             <div className="td-kpi td-kpi--3" data-tone={trialAddOns.length > 0 ? 'warning' : 'success'}>
               <span className="td-kpi-label"><CalendarClock size={14} aria-hidden="true" /> Trial pipeline</span>
@@ -1403,7 +1402,7 @@ export function TenantDetailPage() {
               <div className="td-bar" aria-hidden="true">
                 <i style={{ width: `${addOnSubtotal + trialPipeline > 0 ? Math.round((trialPipeline / (addOnSubtotal + trialPipeline)) * 100) : 0}%` }} />
               </div>
-              <small>/month at risk · {trialAddOns.length} unconfirmed</small>
+              <small>{`/month at risk · ${trialAddOns.length} unconfirmed`}</small>
             </div>
             <div className="td-kpi td-kpi--4" data-tone={amountDue > 0 ? 'danger' : 'success'}>
               <span className="td-kpi-label"><Banknote size={14} aria-hidden="true" /> Amount due</span>
@@ -1411,7 +1410,7 @@ export function TenantDetailPage() {
               <div className="td-bar" aria-hidden="true">
                 <i style={{ width: amountDue > 0 ? '100%' : '0%' }} />
               </div>
-              <small>{openInvoices.length} open invoice{openInvoices.length === 1 ? '' : 's'}{nextBill ? ` · next ${formatDate(nextBill)}` : ''}</small>
+              <small>{`${openInvoices.length} open invoice${openInvoices.length === 1 ? '' : 's'}${nextBill ? ` · next ${formatDate(nextBill)}` : ''}`}</small>
             </div>
           </div>
           {/* No Amount due / Next bill cells here: the KPI strip above
@@ -1536,8 +1535,7 @@ export function TenantDetailPage() {
             <div className="action-block">
               <h3>Reactivate tenant</h3>
               <p className="muted-note">
-                The store is offline while suspended. Reactivating resumes
-                the store and its subscription.
+                {'The store is offline while suspended. Reactivating resumes the store and its subscription.'}
               </p>
               <button
                 type="button"
@@ -1802,8 +1800,7 @@ export function TenantDetailPage() {
               <div>
                 <dt>Pending plan</dt>
                 <dd>
-                  Change scheduled for{' '}
-                  {formatDate(tenant.subscription.pendingPlanEffectiveAt)}
+                  {`Change scheduled for ${formatDate(tenant.subscription.pendingPlanEffectiveAt)}`}
                 </dd>
               </div>
             ) : null}
@@ -1811,8 +1808,7 @@ export function TenantDetailPage() {
               <div>
                 <dt>Cancels</dt>
                 <dd>
-                  At period end (
-                  {formatDate(tenant.subscription.currentPeriodEnd)})
+                  {`At period end (${formatDate(tenant.subscription.currentPeriodEnd)})`}
                 </dd>
               </div>
             ) : null}
@@ -1857,7 +1853,7 @@ export function TenantDetailPage() {
         <div className="td-kpi td-kpi--4" data-tone={syncErrorCount > 0 ? 'danger' : 'success'}>
           <span className="td-kpi-label">External stores</span>
           <strong>{tenant.externalStoreBindings?.length ?? 0}</strong>
-          <small>{syncErrorCount > 0 ? <>{syncErrorCount} sync errors</> : 'No sync errors'}</small>
+          <small>{syncErrorCount > 0 ? `${syncErrorCount} sync errors` : 'No sync errors'}</small>
         </div>
       </div>
       {!tenant.externalStoreBindings ||
@@ -1867,8 +1863,7 @@ export function TenantDetailPage() {
             External stores — none bound
           </summary>
           <p className="muted-note">
-            No WooCommerce, Shopify or custom-bridge store is bound to this
-            tenant. Bindings appear here once the tenant connects one.
+            {'No WooCommerce, Shopify or custom-bridge store is bound to this tenant. Bindings appear here once the tenant connects one.'}
           </p>
         </details>
       ) : (
@@ -2009,29 +2004,26 @@ export function TenantDetailPage() {
             <div className="td-usage-summary" role="status">
               <span className="badge badge--neutral">
                 <Gauge size={13} aria-hidden="true" />
-                {cappedMetrics.length} capped
+                {`${cappedMetrics.length} capped`}
               </span>
               <span className="badge badge--success">
                 <InfinityIcon size={13} aria-hidden="true" />
-                {unlimitedMetrics.length} unlimited
-                {unlimitedMetrics.length > 0
-                  ? `: ${unlimitedMetrics.map((metric) => metric.label).join(', ')}`
-                  : ''}
+                {`${unlimitedMetrics.length} unlimited${unlimitedMetrics.length > 0 ? `: ${unlimitedMetrics.map((metric) => metric.label).join(', ')}` : ''}`}
               </span>
               {cappedMetrics.some((metric) => metric.over) ? (
                 <span className="badge badge--danger">
-                  {cappedMetrics.filter((metric) => metric.over).length} over limit
+                  {`${cappedMetrics.filter((metric) => metric.over).length} over limit`}
                 </span>
               ) : cappedMetrics.some((metric) => metric.warning) ? (
                 <span className="badge badge--warning">
-                  {cappedMetrics.filter((metric) => metric.warning).length} near limit
+                  {`${cappedMetrics.filter((metric) => metric.warning).length} near limit`}
                 </span>
               ) : cappedMetrics.length > 0 ? (
                 <span className="badge badge--success">All capped limits healthy</span>
               ) : null}
               {lowCreditMetrics.length > 0 ? (
                 <span className="badge badge--danger">
-                  {lowCreditMetrics.length} credit balance{lowCreditMetrics.length === 1 ? '' : 's'} low
+                  {`${lowCreditMetrics.length} credit balance${lowCreditMetrics.length === 1 ? '' : 's'} low`}
                 </span>
               ) : null}
             </div>
@@ -2099,8 +2091,7 @@ export function TenantDetailPage() {
                 open={usageFiltering}
               >
                 <summary>
-                  Unlimited limits ({visibleUnlimitedMetrics.length}) — set an
-                  override to cap one
+                  {`Unlimited limits (${visibleUnlimitedMetrics.length}) — set an override to cap one`}
                 </summary>
                 <div className="table-wrap">
                   <table className="usage-detail-table">
@@ -2161,19 +2152,18 @@ export function TenantDetailPage() {
           <div className="td-kpi td-kpi--3" data-tone={openInvoices.length > 0 ? 'warning' : 'success'}>
             <span className="td-kpi-label"><Receipt size={14} aria-hidden="true" /> Open invoices</span>
             <strong>{openInvoices.length}</strong>
-            <small>{tenant._count?.invoices ?? 0} invoices total</small>
+            <small>{`${tenant._count?.invoices ?? 0} invoices total`}</small>
           </div>
           <div className="td-kpi td-kpi--1">
             <span className="td-kpi-label"><Banknote size={14} aria-hidden="true" /> Payments</span>
             <strong>{tenant._count?.payments ?? 0}</strong>
-            <small>{tenant._count?.invoices ?? 0} invoices total</small>
+            <small>{`${tenant._count?.invoices ?? 0} invoices total`}</small>
           </div>
           <div className="td-kpi td-kpi--2">
             <span className="td-kpi-label"><Puzzle size={14} aria-hidden="true" /> Add-ons</span>
             <strong>{addOnsLoading ? '…' : liveAddOns.length}</strong>
             <small>
-              {billedAddOns.length} billed
-              {trialAddOns.length > 0 ? ` · ${trialAddOns.length} trial unconfirmed` : ''}{' '}
+              {`${billedAddOns.length} billed${trialAddOns.length > 0 ? ` · ${trialAddOns.length} trial unconfirmed` : ''}`}{' '}
               <button
                 type="button"
                 className="button button--ghost button--sm"

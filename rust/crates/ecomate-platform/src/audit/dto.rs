@@ -40,6 +40,9 @@ pub struct AuditQuery {
     pub from: Option<String>,
     pub to: Option<String>,
     pub format: Option<String>,
+    /// Free-text search: action / actor email+name / tenant
+    /// name+slug (console audit filter form).
+    pub search: Option<String>,
 }
 
 impl AuditQuery {

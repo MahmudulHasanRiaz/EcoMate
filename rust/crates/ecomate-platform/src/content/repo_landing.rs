@@ -252,35 +252,116 @@ pub async fn public_legal(
     Ok(json!(blocks))
 }
 
-/// Content health: per-section counts + locales present
-/// (shape provisional — service file rate-limited).
+/// Content health (lib/lane-a-landing.ts contract):
+/// {sections: [{section,total,published,draft,missingEn,
+/// missingBn}], totals: {...same sums}}. published = status
+/// 'published' AND isActive; draft = status 'draft';
+/// missingEn/missingBn = distinct keys in the section with no
+/// row in that locale. Sections present in data only, sorted.
 pub async fn health(conn: &mut PgConnection) -> Result<Value, ApiError> {
     let rows = fetch_json(
         conn,
         "SELECT jsonb_build_object('section', section, 'key', key, 'locale', locale, \
-         'isActive', \"isActive\", 'status', status) FROM \"LandingContent\" \
+         'isActive', \"isActive\", 'status', status::text) FROM \"LandingContent\" \
          ORDER BY section ASC, key ASC, locale ASC, id ASC",
         &[],
     )
     .await?;
-    let mut sections = json!({});
-    for row in &rows {
-        let section = row["section"].as_str().unwrap_or_default();
-        let entry = &mut sections[section];
-        if !entry.is_object() {
-            *entry = json!({"total": 0, "active": 0, "published": 0, "locales": {}});
-        }
-        entry["total"] = json!(entry["total"].as_i64().unwrap_or(0) + 1);
-        if row["isActive"].as_bool() == Some(true) {
-            entry["active"] = json!(entry["active"].as_i64().unwrap_or(0) + 1);
-        }
-        if row["status"].as_str() == Some("published") {
-            entry["published"] = json!(entry["published"].as_i64().unwrap_or(0) + 1);
-        }
-        let locale = row["locale"].as_str().unwrap_or_default();
-        entry["locales"][locale] = json!(entry["locales"][locale].as_i64().unwrap_or(0) + 1);
+    Ok(shape_health(&rows))
+}
+
+/// Pure health shaper (see health()).
+pub fn shape_health(rows: &[Value]) -> Value {
+    use std::collections::{BTreeMap, BTreeSet};
+    #[derive(Default)]
+    struct Acc {
+        total: i64,
+        published: i64,
+        draft: i64,
+        en_keys: BTreeSet<String>,
+        bn_keys: BTreeSet<String>,
+        all_keys: BTreeSet<String>,
     }
-    Ok(json!({"sections": sections, "total": rows.len()}))
+    let mut by_section: BTreeMap<String, Acc> = BTreeMap::new();
+    for row in rows {
+        let section = row["section"].as_str().unwrap_or_default().to_string();
+        let key = row["key"].as_str().unwrap_or_default().to_string();
+        let acc = by_section.entry(section).or_default();
+        acc.total += 1;
+        match row["status"].as_str() {
+            Some("published") if row["isActive"].as_bool() == Some(true) => {
+                acc.published += 1;
+            }
+            Some("draft") => acc.draft += 1,
+            _ => {}
+        }
+        match row["locale"].as_str() {
+            Some("en") => {
+                acc.en_keys.insert(key.clone());
+            }
+            Some("bn") => {
+                acc.bn_keys.insert(key.clone());
+            }
+            _ => {}
+        }
+        acc.all_keys.insert(key);
+    }
+    let mut totals = json!({
+        "total": 0, "published": 0, "draft": 0, "missingEn": 0, "missingBn": 0,
+    });
+    let sections: Vec<Value> = by_section
+        .into_iter()
+        .map(|(section, acc)| {
+            let missing_en = acc.all_keys.difference(&acc.en_keys).count() as i64;
+            let missing_bn = acc.all_keys.difference(&acc.bn_keys).count() as i64;
+            for (k, v) in [
+                ("total", acc.total),
+                ("published", acc.published),
+                ("draft", acc.draft),
+                ("missingEn", missing_en),
+                ("missingBn", missing_bn),
+            ] {
+                totals[k] = json!(totals[k].as_i64().unwrap_or(0) + v);
+            }
+            json!({
+                "section": section,
+                "total": acc.total,
+                "published": acc.published,
+                "draft": acc.draft,
+                "missingEn": missing_en,
+                "missingBn": missing_bn,
+            })
+        })
+        .collect();
+    json!({ "sections": sections, "totals": totals })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod health_tests {
+    use super::*;
+
+    #[test]
+    fn health_shape() {
+        let rows = vec![
+            json!({"section": "hero", "key": "title", "locale": "en",
+                   "isActive": true, "status": "published"}),
+            json!({"section": "hero", "key": "title", "locale": "bn",
+                   "isActive": false, "status": "published"}),
+            json!({"section": "hero", "key": "sub", "locale": "en",
+                   "isActive": true, "status": "draft"}),
+        ];
+        let out = shape_health(&rows);
+        assert_eq!(out["sections"][0]["section"], json!("hero"));
+        assert_eq!(out["sections"][0]["total"], json!(3));
+        // published requires isActive: bn title excluded.
+        assert_eq!(out["sections"][0]["published"], json!(1));
+        assert_eq!(out["sections"][0]["draft"], json!(1));
+        assert_eq!(out["sections"][0]["missingEn"], json!(0));
+        assert_eq!(out["sections"][0]["missingBn"], json!(1));
+        assert_eq!(out["totals"]["total"], json!(3));
+        assert_eq!(shape_health(&[])["sections"], json!([]));
+    }
 }
 
 pub async fn revisions(conn: &mut PgConnection, id: &str) -> Result<Option<Vec<Value>>, ApiError> {

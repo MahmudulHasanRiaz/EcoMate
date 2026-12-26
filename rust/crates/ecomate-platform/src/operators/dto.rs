@@ -3,7 +3,7 @@
 //! exclude credential columns; Better Auth owns credentials).
 
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::error::ApiError;
 use ecomate_core::error::HttpError;
@@ -174,6 +174,94 @@ pub fn parse_accept(body: &Value) -> Result<AcceptInvite, ApiError> {
 /// ResetMfaDto reason (audit metadata only).
 pub fn parse_reset_mfa(body: &Value) -> Result<Option<String>, ApiError> {
     opt_str(body, "reason", 0, 500)
+}
+
+/// Node ROLE_MATRIX (apps/platform-api/src/users/role-matrix.ts
+/// on main), ported verbatim: descriptive data for the console;
+/// the route guards enforce it. `note` omitted when absent (Node
+/// optional field), never null.
+pub fn role_matrix() -> Value {
+    let cap = |area: &str, access: &str, note: Option<&str>| {
+        let mut v = json!({ "area": area, "access": access });
+        if let Some(note) = note {
+            v["note"] = json!(note);
+        }
+        v
+    };
+    json!([
+        {
+            "role": "SUPERADMIN",
+            "description": "Full platform control: every read, write and admin action.",
+            "capabilities": [
+                cap("Tenants", "full", None),
+                cap("Billing", "full", None),
+                cap("Plans", "full", None),
+                cap("Domains", "full", None),
+                cap("Usage", "full", None),
+                cap("Metrics", "full", None),
+                cap("Settings", "full", None),
+                cap("Users", "full", None),
+                cap("Audit", "full", Some("Includes CSV/JSON export.")),
+                cap("Leads", "full", None),
+                cap("Landing", "full", None),
+                cap("Media", "full", None),
+            ],
+        },
+        {
+            "role": "BILLING",
+            "description": "Money operations: billing, plans and usage writes.",
+            "capabilities": [
+                cap("Tenants", "write", Some("No delete, purge, impersonate, restore or owner-password reset.")),
+                cap("Billing", "write", None),
+                cap("Plans", "write", None),
+                cap("Domains", "write", Some("Tenant domains only; no platform domain config.")),
+                cap("Usage", "write", None),
+                cap("Metrics", "read", None),
+                cap("Settings", "read", None),
+                cap("Users", "none", None),
+                cap("Audit", "read", Some("Includes CSV/JSON export.")),
+                cap("Leads", "write", None),
+                cap("Landing", "write", None),
+                cap("Media", "write", None),
+            ],
+        },
+        {
+            "role": "SUPPORT",
+            "description": "Customer operations: tenant help actions and reads.",
+            "capabilities": [
+                cap("Tenants", "write", Some("Includes restore, impersonate and owner-password reset. No delete, purge, plan change or domain delete.")),
+                cap("Billing", "write", Some("Approve/reject payment proofs only; no invoice, method, coupon or credit-note writes.")),
+                cap("Plans", "read", None),
+                cap("Domains", "write", Some("Tenant domains add and verify only; no config, no delete.")),
+                cap("Usage", "read", None),
+                cap("Metrics", "read", None),
+                cap("Settings", "read", None),
+                cap("Users", "none", None),
+                cap("Audit", "read", Some("Search only; no export.")),
+                cap("Leads", "write", Some("Status triage only.")),
+                cap("Landing", "read", None),
+                cap("Media", "read", None),
+            ],
+        },
+        {
+            "role": "READONLY",
+            "description": "Login and own profile only; every other endpoint is 403.",
+            "capabilities": [
+                cap("Tenants", "none", None),
+                cap("Billing", "none", None),
+                cap("Plans", "none", None),
+                cap("Domains", "none", None),
+                cap("Usage", "none", None),
+                cap("Metrics", "none", None),
+                cap("Settings", "none", None),
+                cap("Users", "none", None),
+                cap("Audit", "none", None),
+                cap("Leads", "none", None),
+                cap("Landing", "none", None),
+                cap("Media", "none", None),
+            ],
+        },
+    ])
 }
 
 #[cfg(test)]

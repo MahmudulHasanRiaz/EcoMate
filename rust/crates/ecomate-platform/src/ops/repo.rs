@@ -30,8 +30,14 @@ fn like_pattern(q: &str) -> String {
 const MONEY_SUM: &str = "regexp_replace(regexp_replace(COALESCE(sum(total),0)::text, \
     '(\\.[0-9]*[1-9])0+$', '\\1'), '\\.0+$', '')";
 
-/// One-shot overview aggregate (single read tx).
-pub async fn overview(conn: &mut PgConnection) -> Result<Value, ApiError> {
+/// Metrics overview: Node MetricsOverview contract (generatedAt,
+/// windowDays, revenue/subscriptions/tenants/trials/churn/
+/// conversion/collections/series/topPlans — semantics ported from
+/// Node metrics.service.ts + metrics.compute.ts on main) merged
+/// over the legacy aggregate keys the Prometheus exposition reads
+/// (tenants.byStatus, invoices, operators, leads, domains, jobs,
+/// auditLast24h). Extra keys are ignored by the FE normaliser.
+pub async fn overview(conn: &mut PgConnection, window_days: i64) -> Result<Value, ApiError> {
     let sql = format!(
         r#"SELECT jsonb_build_object(
           'tenants', jsonb_build_object(
@@ -45,16 +51,16 @@ pub async fn overview(conn: &mut PgConnection) -> Result<Value, ApiError> {
               (SELECT status::text AS status, count(*) AS n
                FROM "Subscription" GROUP BY status) s), '{{}}'::jsonb)),
           'invoices', jsonb_build_object(
-            'open', (SELECT count(*) FROM "Invoice" WHERE status = 'OPEN'),
-            'openTotal', (SELECT {MONEY_SUM} FROM "Invoice" WHERE status = 'OPEN'),
-            'paidTotal', (SELECT {MONEY_SUM} FROM "Invoice" WHERE status = 'PAID'),
+            'open', (SELECT count(*) FROM "Invoice" WHERE status::text = 'OPEN'),
+            'openTotal', (SELECT {MONEY_SUM} FROM "Invoice" WHERE status::text = 'OPEN'),
+            'paidTotal', (SELECT {MONEY_SUM} FROM "Invoice" WHERE status::text = 'PAID'),
             'overdue', (SELECT count(*) FROM "Invoice"
-                        WHERE status = 'OPEN' AND "dueAt" IS NOT NULL
+                        WHERE status::text = 'OPEN' AND "dueAt" IS NOT NULL
                           AND "dueAt" < CURRENT_TIMESTAMP)),
           'operators', jsonb_build_object(
             'total', (SELECT count(*) FROM "PlatformUser"),
             'active', (SELECT count(*) FROM "PlatformUser"
-                       WHERE status = 'ACTIVE')),
+                       WHERE status::text = 'ACTIVE')),
           'leads', jsonb_build_object(
             'total', (SELECT count(*) FROM "Lead"),
             'new', (SELECT count(*) FROM "Lead" WHERE status::text = 'NEW')),
@@ -77,7 +83,8 @@ pub async fn overview(conn: &mut PgConnection) -> Result<Value, ApiError> {
         ) AS j"#
     );
     let row = fetch_json_one(conn, &sql, &[]).await?;
-    Ok(shape_overview(row.unwrap_or_else(|| json!({}))))
+    let legacy = shape_overview(row.unwrap_or_else(|| json!({})));
+    overview_contract(conn, legacy, window_days).await
 }
 
 /// Frontend-safe metrics overview: every nested section exists,
@@ -177,75 +184,659 @@ pub fn shape_overview(overview: Value) -> Value {
 pub async fn domain_counts(conn: &mut PgConnection) -> Result<Value, ApiError> {
     let sql = r#"SELECT jsonb_build_object(
         'total', count(*),
-        'active', count(*) FILTER (WHERE status = 'ACTIVE'),
-        'pending', count(*) FILTER (WHERE status = 'PENDING'),
+        'active', count(*) FILTER (WHERE status::text = 'ACTIVE'),
+        'pending', count(*) FILTER (WHERE status::text = 'PENDING'),
         'failed', count(*) FILTER (WHERE status::text = 'FAILED'),
-        'tlsActive', count(*) FILTER (WHERE "tlsStatus" = 'ACTIVE'),
-        'tlsFailed', count(*) FILTER (WHERE "tlsStatus" = 'FAILED')
+        'tlsActive', count(*) FILTER (WHERE "tlsStatus"::text = 'ACTIVE'),
+        'tlsFailed', count(*) FILTER (WHERE "tlsStatus"::text = 'FAILED')
       ) AS j FROM "TenantDomain""#;
     Ok(fetch_json_one(conn, sql, &[])
         .await?
         .unwrap_or_else(|| json!({})))
 }
 
-/// Console search: grouped, capped per group, newest first.
-pub async fn search(conn: &mut PgConnection, q: &str) -> Result<Value, ApiError> {
+/// Console search over the 4 real types, Node contract
+/// {q, groups, total} (dto::search_groups). `type_filter`:
+/// None/"all" = every type; a known type = that group only;
+/// anything else = empty groups (never an error). `status`
+/// (upper-cased by caller) narrows via status::text = $2 and
+/// skips types whose vocabulary lacks it (Node defs filter).
+/// ILIKE fields unchanged from the prior Rust search; tenant
+/// system row excluded (Node parity).
+pub async fn search(
+    conn: &mut PgConnection,
+    q: &str,
+    type_filter: Option<&str>,
+    status: Option<&str>,
+    limit: i64,
+) -> Result<Value, ApiError> {
     let pattern = like_pattern(q);
-    let tenants = fetch_json(
+    let binds: Vec<Option<String>> = vec![
+        some(&pattern),
+        status.map(str::to_string),
+        some(&limit.to_string()),
+    ];
+    let wanted = |type_id: &str, statuses: &[&str]| -> bool {
+        let type_ok = match type_filter {
+            None | Some("all") => true,
+            Some(t) => t == type_id,
+        };
+        let status_ok = match status {
+            None => true,
+            Some(st) => statuses.contains(&st),
+        };
+        type_ok && status_ok
+    };
+    let mut rows_by_type: Vec<(&str, Vec<Value>)> = Vec::new();
+    for (type_id, _label, statuses) in super::dto::SEARCH_TYPES {
+        if !wanted(type_id, statuses) {
+            continue;
+        }
+        let sql = match type_id {
+            "tenant" => {
+                "SELECT jsonb_build_object('id', id::text, 'title', name, \
+                   'subtitle', slug, 'status', status::text) AS j \
+                 FROM \"Tenant\" \
+                 WHERE (name ILIKE $1 ESCAPE '\\' OR slug ILIKE $1 ESCAPE '\\' \
+                    OR \"ownerEmail\" ILIKE $1 ESCAPE '\\') \
+                   AND ($2::text IS NULL OR status::text = $2) \
+                   AND COALESCE(\"isSystem\", false) = false \
+                 ORDER BY \"createdAt\" DESC LIMIT $3::int"
+            }
+            "user" => {
+                "SELECT jsonb_build_object('id', id::text, 'title', name, \
+                   'subtitle', email, 'status', status::text) AS j \
+                 FROM \"PlatformUser\" \
+                 WHERE (name ILIKE $1 ESCAPE '\\' OR email ILIKE $1 ESCAPE '\\') \
+                   AND ($2::text IS NULL OR status::text = $2) \
+                 ORDER BY \"createdAt\" DESC LIMIT $3::int"
+            }
+            "invoice" => {
+                "SELECT jsonb_build_object('id', i.id::text, 'title', i.number, \
+                   'subtitle', i.currency || ' ' || \
+                     regexp_replace(regexp_replace(i.total::text, \
+                       '(\\.[0-9]*[1-9])0+$', '\\1'), '\\.0+$', ''), \
+                   'status', i.status::text) AS j \
+                 FROM \"Invoice\" i \
+                 WHERE i.number ILIKE $1 ESCAPE '\\' \
+                   AND ($2::text IS NULL OR i.status::text = $2) \
+                 ORDER BY i.\"createdAt\" DESC LIMIT $3::int"
+            }
+            _ => {
+                "SELECT jsonb_build_object('id', id::text, 'title', name, \
+                   'subtitle', COALESCE(NULLIF(contact, ''), source, ''), \
+                   'status', status::text) AS j \
+                 FROM \"Lead\" \
+                 WHERE (name ILIKE $1 ESCAPE '\\' OR contact ILIKE $1 ESCAPE '\\') \
+                   AND ($2::text IS NULL OR status::text = $2) \
+                 ORDER BY \"createdAt\" DESC LIMIT $3::int"
+            }
+        };
+        rows_by_type.push((type_id, fetch_json(conn, sql, &binds).await?));
+    }
+    Ok(super::dto::search_groups(q, &rows_by_type))
+}
+
+/// Days from civil date (Howard Hinnant algorithm), for ISO
+/// timestamp -> epoch-ms without a date crate dependency here.
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// Parse the SQL to_char UTC format 'YYYY-MM-DDTHH24:MI:SS.MSZ'
+/// (also accepts a bare 'YYYY-MM-DD' day) to epoch ms.
+fn iso_ms(s: &str) -> Option<i64> {
+    let num = |a: usize, b: usize| s.get(a..b)?.parse::<i64>().ok();
+    let (y, mo, d) = (num(0, 4)?, num(5, 7)?, num(8, 10)?);
+    let days = days_from_civil(y, mo, d);
+    if s.len() < 19 {
+        return Some(days * 86_400_000);
+    }
+    let (h, mi, sec) = (num(11, 13)?, num(14, 16)?, num(17, 19)?);
+    let ms = if s.len() >= 23 && s.as_bytes().get(19) == Some(&b'.') {
+        num(20, 23).unwrap_or(0)
+    } else {
+        0
+    };
+    Some(((days * 24 + h) * 60 + mi) * 60_000 + sec * 1000 + ms)
+}
+
+/// Asia/Dhaka (UTC+6, no DST) month key 'YYYY-MM' for epoch ms —
+/// Node monthKey() via Intl Asia/Dhaka.
+fn dhaka_month(ms: i64) -> String {
+    let shifted = ms + 6 * 3_600_000;
+    let (y, m, _d) = civil_from_days(shifted.div_euclid(86_400_000));
+    format!("{y:04}-{m:02}")
+}
+
+fn round_money(v: f64) -> Value {
+    let r = if v.is_finite() {
+        (v * 100.0).round() / 100.0
+    } else {
+        0.0
+    };
+    serde_json::Number::from_f64(r).map_or(json!(0), Value::Number)
+}
+
+fn money_f64(v: &Value) -> f64 {
+    match v {
+        Value::Number(n) => n.as_f64().unwrap_or(0.0),
+        Value::String(s) => s.parse().unwrap_or(0.0),
+        _ => 0.0,
+    }
+}
+
+/// Node monthlyEquivalentCents: YEARLY/12, CUSTOM normalised to
+/// 30 days (no day count = monthly), ONE_TIME = 0.
+fn monthly_cents(price: &Value, interval: &str, interval_days: Option<i64>) -> i64 {
+    let v = money_f64(price);
+    if !v.is_finite() || v < 0.0 {
+        return 0;
+    }
+    let cents = (v * 100.0).round() as i64;
+    if cents == 0 {
+        return 0;
+    }
+    match interval {
+        "ONE_TIME" => 0,
+        "YEARLY" => (cents as f64 / 12.0).round() as i64,
+        "CUSTOM" => match interval_days {
+            Some(days) if days > 0 => (cents as f64 * 30.0 / days as f64).round() as i64,
+            _ => cents,
+        },
+        _ => cents,
+    }
+}
+
+/// Node revenueState: terminal subscription = none; ACTIVE
+/// subscription = paying; else tenant ACTIVE = paying; else
+/// PAST_DUE (subscription, then tenant) = at-risk.
+/// Returns (state, source): state 2=paying 1=at-risk 0=none.
+fn revenue_state(status: &str, tenant_status: &str) -> (u8, &'static str) {
+    if matches!(status, "CANCELLED" | "EXPIRED" | "SUSPENDED") {
+        return (0, "");
+    }
+    if status == "ACTIVE" {
+        return (2, "subscription");
+    }
+    if tenant_status == "ACTIVE" {
+        return (2, "tenant");
+    }
+    if status == "PAST_DUE" {
+        return (1, "subscription");
+    }
+    if tenant_status == "PAST_DUE" {
+        return (1, "tenant");
+    }
+    (0, "")
+}
+
+const TS_FMT: &str = "'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'";
+
+/// Node MetricsOverview contract computed from real rows:
+/// subscriptions (+tenant/plan), payments in window, open
+/// invoices, tenant/subscription creation + payment days for the
+/// 6-month Dhaka series. Merged over the legacy aggregate.
+async fn overview_contract(
+    conn: &mut PgConnection,
+    legacy: Value,
+    window_days: i64,
+) -> Result<Value, ApiError> {
+    let subs_sql = format!(
+        "SELECT jsonb_build_object( \
+           'tenantId', s.\"tenantId\"::text, 'tenantName', t.name, \
+           'tenantSlug', t.slug, 'tenantStatus', t.status::text, \
+           'status', s.status::text, 'planName', p.name, \
+           'planVersionId', pv.id::text, 'planVersion', pv.version, \
+           'price', pv.price::text, \
+           'currency', COALESCE(pv.currency, 'BDT'), \
+           'interval', COALESCE(pv.interval::text, 'MONTHLY'), \
+           'intervalDays', pv.\"intervalDays\", \
+           'startedAt', to_char(s.\"startedAt\" AT TIME ZONE 'UTC', {TS_FMT}), \
+           'trialEndsAt', to_char(s.\"trialEndsAt\" AT TIME ZONE 'UTC', {TS_FMT}), \
+           'endedAt', to_char(s.\"endedAt\" AT TIME ZONE 'UTC', {TS_FMT}), \
+           'canceledAt', to_char(s.\"canceledAt\" AT TIME ZONE 'UTC', {TS_FMT})) AS j \
+         FROM \"Subscription\" s \
+         LEFT JOIN \"Tenant\" t ON t.id = s.\"tenantId\" \
+         LEFT JOIN \"PlanVersion\" pv ON pv.id = s.\"planVersionId\" \
+         LEFT JOIN \"Plan\" p ON p.id = pv.\"planId\""
+    );
+    let subs = fetch_json(conn, &subs_sql, &[]).await?;
+    let collected = fetch_json(
         conn,
-        r#"SELECT jsonb_build_object(
-             'id', id::text, 'slug', slug, 'name', name,
-             'status', status::text, 'ownerEmail', "ownerEmail") AS j
-           FROM "Tenant"
-           WHERE name ILIKE $1 ESCAPE '\' OR slug ILIKE $1 ESCAPE '\'
-              OR "ownerEmail" ILIKE $1 ESCAPE '\'
-           ORDER BY "createdAt" DESC LIMIT 10"#,
-        &[some(&pattern)],
+        "SELECT jsonb_build_object('currency', COALESCE(currency, 'BDT'), \
+           'amount', COALESCE(sum(amount), 0)::text, 'payments', count(*)) AS j \
+         FROM \"Payment\" \
+         WHERE \"receivedAt\" >= CURRENT_TIMESTAMP - ($1::int * interval '1 day') \
+         GROUP BY currency",
+        &[some(&window_days.to_string())],
     )
     .await?;
-    let users = fetch_json(
+    let outstanding = fetch_json(
         conn,
-        r#"SELECT jsonb_build_object(
-             'id', id::text, 'email', email, 'name', name,
-             'role', role::text, 'status', status::text) AS j
-           FROM "PlatformUser"
-           WHERE name ILIKE $1 ESCAPE '\' OR email ILIKE $1 ESCAPE '\'
-           ORDER BY "createdAt" DESC LIMIT 10"#,
-        &[some(&pattern)],
+        "SELECT jsonb_build_object('currency', COALESCE(currency, 'BDT'), \
+           'openCount', count(*), 'openAmount', COALESCE(sum(total), 0)::text, \
+           'overdueCount', count(*) FILTER (WHERE \"dueAt\" IS NOT NULL \
+             AND \"dueAt\" < CURRENT_TIMESTAMP), \
+           'overdueAmount', COALESCE(sum(total) FILTER (WHERE \"dueAt\" IS NOT NULL \
+             AND \"dueAt\" < CURRENT_TIMESTAMP), 0)::text) AS j \
+         FROM \"Invoice\" WHERE status::text = 'OPEN' GROUP BY currency",
+        &[],
     )
     .await?;
-    let invoices = fetch_json(
+    // Series inputs bucketed by UTC day in SQL, Dhaka month in Rust.
+    let payment_days = fetch_json(
         conn,
-        r#"SELECT jsonb_build_object(
-             'id', i.id::text, 'number', i.number,
-             'tenantId', i."tenantId"::text, 'status', i.status::text,
-             'total', regexp_replace(regexp_replace(i.total::text,
-               '(\.[0-9]*[1-9])0+$', '\1'), '\.0+$', ''),
-             'currency', i.currency) AS j
-           FROM "Invoice" i
-           WHERE i.number ILIKE $1 ESCAPE '\'
-           ORDER BY i."createdAt" DESC LIMIT 10"#,
-        &[some(&pattern)],
+        "SELECT jsonb_build_object( \
+           'day', to_char(\"receivedAt\" AT TIME ZONE 'UTC', 'YYYY-MM-DD'), \
+           'currency', COALESCE(currency, 'BDT'), \
+           'amount', COALESCE(sum(amount), 0)::text) AS j \
+         FROM \"Payment\" \
+         WHERE \"receivedAt\" >= CURRENT_TIMESTAMP - interval '200 days' \
+         GROUP BY 1, currency",
+        &[],
     )
     .await?;
-    let leads = fetch_json(
+    let tenant_days = fetch_json(
         conn,
-        r#"SELECT jsonb_build_object(
-             'id', id::text, 'name', name, 'contact', contact,
-             'status', status::text, 'source', source) AS j
-           FROM "Lead"
-           WHERE name ILIKE $1 ESCAPE '\' OR contact ILIKE $1 ESCAPE '\'
-           ORDER BY "createdAt" DESC LIMIT 10"#,
-        &[some(&pattern)],
+        "SELECT jsonb_build_object( \
+           'day', to_char(\"createdAt\" AT TIME ZONE 'UTC', 'YYYY-MM-DD'), \
+           'n', count(*)) AS j \
+         FROM \"Tenant\" \
+         WHERE \"createdAt\" >= CURRENT_TIMESTAMP - interval '200 days' \
+         GROUP BY 1",
+        &[],
     )
     .await?;
-    Ok(json!({
-        "query": q,
-        "tenants": tenants,
-        "users": users,
-        "invoices": invoices,
-        "leads": leads,
-    }))
+
+    let now = time::OffsetDateTime::now_utc();
+    let now_ms = now.unix_timestamp() * 1000;
+    let window_start_ms = now_ms - window_days * 86_400_000;
+    let generated_at = now
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string());
+
+    // Revenue (Node buildRevenue) + counts + trials + churn +
+    // topPlans + series subscription legs, one pass over subs.
+    let mut by_currency: Vec<Value> = Vec::new();
+    let mut currency_idx: Vec<String> = Vec::new();
+    let (mut paying, mut at_risk) = (0i64, 0i64);
+    let mut basis = [0i64; 4]; // paySub, payTenant, riskSub, riskTenant
+    let mut counts = [0i64; 6]; // ACTIVE TRIAL PAST_DUE SUSPENDED CANCELLED EXPIRED
+    let (mut trial_active, mut trial_soon, mut trial_expired) = (0i64, 0i64, 0i64);
+    let (mut churned, mut churn_base) = (0i64, 0i64);
+    let mut churn_tenants: Vec<(String, Value)> = Vec::new();
+    let mut plan_rows: Vec<Value> = Vec::new();
+    let mut plan_keys: Vec<String> = Vec::new();
+    // Series months: last 6 Dhaka months ending current.
+    let mut month_keys: Vec<String> = Vec::new();
+    {
+        let (y, m, _d) = civil_from_days((now_ms + 6 * 3_600_000).div_euclid(86_400_000));
+        for back in (0..6).rev() {
+            let total = y * 12 + (m - 1) - back;
+            month_keys.push(format!("{:04}-{:02}", total / 12, total % 12 + 1));
+        }
+    }
+    let month_pos = |key: &str| month_keys.iter().position(|k| k == key);
+    let mut series_new_subs = [0i64; 6];
+    let mut series_churned = [0i64; 6];
+
+    for sub in &subs {
+        let status = sub["status"].as_str().unwrap_or_default();
+        let tenant_status = sub["tenantStatus"].as_str().unwrap_or_default();
+        match status {
+            "ACTIVE" => counts[0] += 1,
+            "TRIAL" => counts[1] += 1,
+            "PAST_DUE" => counts[2] += 1,
+            "SUSPENDED" => counts[3] += 1,
+            "CANCELLED" => counts[4] += 1,
+            "EXPIRED" => counts[5] += 1,
+            _ => {}
+        }
+        let cents = monthly_cents(
+            &sub["price"],
+            sub["interval"].as_str().unwrap_or("MONTHLY"),
+            sub["intervalDays"].as_i64(),
+        );
+        let (state, source) = revenue_state(status, tenant_status);
+        if state != 0 {
+            let currency = sub["currency"].as_str().unwrap_or("BDT").to_string();
+            let idx = match currency_idx.iter().position(|c| *c == currency) {
+                Some(i) => i,
+                None => {
+                    currency_idx.push(currency.clone());
+                    by_currency.push(json!({
+                        "currency": currency, "mrrCents": 0, "subscriptions": 0,
+                        "atRiskCents": 0,
+                    }));
+                    by_currency.len() - 1
+                }
+            };
+            if state == 2 {
+                paying += 1;
+                by_currency[idx]["subscriptions"] =
+                    json!(by_currency[idx]["subscriptions"].as_i64().unwrap_or(0) + 1);
+                by_currency[idx]["mrrCents"] =
+                    json!(by_currency[idx]["mrrCents"].as_i64().unwrap_or(0) + cents);
+                basis[if source == "subscription" { 0 } else { 1 }] += 1;
+                // topPlans (paying only).
+                let plan = sub["planName"].as_str().unwrap_or("No plan");
+                let version = sub["planVersion"].as_i64().unwrap_or(1);
+                let key = format!(
+                    "{plan}#{version}#{}",
+                    sub["currency"].as_str().unwrap_or("BDT")
+                );
+                let pidx = match plan_keys.iter().position(|k| *k == key) {
+                    Some(i) => i,
+                    None => {
+                        plan_keys.push(key);
+                        plan_rows.push(json!({
+                            "plan": plan, "version": version,
+                            "currency": sub["currency"].as_str().unwrap_or("BDT"),
+                            "tenants": 0, "mrrCents": 0,
+                        }));
+                        plan_rows.len() - 1
+                    }
+                };
+                plan_rows[pidx]["tenants"] =
+                    json!(plan_rows[pidx]["tenants"].as_i64().unwrap_or(0) + 1);
+                plan_rows[pidx]["mrrCents"] =
+                    json!(plan_rows[pidx]["mrrCents"].as_i64().unwrap_or(0) + cents);
+            } else {
+                at_risk += 1;
+                by_currency[idx]["atRiskCents"] =
+                    json!(by_currency[idx]["atRiskCents"].as_i64().unwrap_or(0) + cents);
+                basis[if source == "subscription" { 2 } else { 3 }] += 1;
+            }
+        }
+        if status == "TRIAL" {
+            trial_active += 1;
+            if let Some(ends) = sub["trialEndsAt"].as_str().and_then(iso_ms) {
+                if ends < now_ms {
+                    trial_expired += 1;
+                } else if ends <= now_ms + 7 * 86_400_000 {
+                    trial_soon += 1;
+                }
+            }
+        }
+        let started = sub["startedAt"].as_str().and_then(iso_ms);
+        let ended_raw = sub["endedAt"]
+            .as_str()
+            .or_else(|| sub["canceledAt"].as_str());
+        let ended = ended_raw.and_then(iso_ms);
+        // Node churnStats base: started <= end && (no end || end >= start).
+        if started.is_some_and(|s| s <= now_ms) && ended.is_none_or(|e| e >= window_start_ms) {
+            churn_base += 1;
+        }
+        if let Some(e) = ended {
+            if e >= window_start_ms && e <= now_ms {
+                churned += 1;
+                let ended_at = ended_raw.unwrap_or_default().to_string();
+                churn_tenants.push((
+                    ended_at.clone(),
+                    json!({
+                        "tenantId": sub["tenantId"].as_str().unwrap_or_default(),
+                        "tenantSlug": sub["tenantSlug"].as_str().unwrap_or_default(),
+                        "tenantName": sub["tenantName"].as_str()
+                            .unwrap_or_else(|| sub["tenantId"].as_str().unwrap_or_default()),
+                        "tenantStatus": tenant_status,
+                        "planVersionId": sub["planVersionId"],
+                        "planName": sub["planName"],
+                        "endedAt": ended_at,
+                        "cause": if sub["endedAt"].is_string() { "ended" } else { "canceled" },
+                    }),
+                ));
+            }
+            if let Some(i) = month_pos(&dhaka_month(e)) {
+                series_churned[i] += 1;
+            }
+        }
+        if let Some(s) = started {
+            if let Some(i) = month_pos(&dhaka_month(s)) {
+                series_new_subs[i] += 1;
+            }
+        }
+    }
+    churn_tenants.sort_by(|a, b| a.0.cmp(&b.0));
+
+    by_currency.sort_by(|a, b| {
+        a["currency"]
+            .as_str()
+            .unwrap_or_default()
+            .cmp(b["currency"].as_str().unwrap_or_default())
+    });
+    let revenue_rows: Vec<Value> = by_currency
+        .iter()
+        .map(|r| {
+            let mrr_cents = r["mrrCents"].as_i64().unwrap_or(0);
+            json!({
+                "currency": r["currency"],
+                "mrr": round_money(mrr_cents as f64 / 100.0),
+                "arr": round_money(mrr_cents as f64 * 12.0 / 100.0),
+                "subscriptions": r["subscriptions"],
+                "atRiskMrr": round_money(r["atRiskCents"].as_i64().unwrap_or(0) as f64 / 100.0),
+            })
+        })
+        .collect();
+
+    // Collections + outstanding (Node sorting/primary rules).
+    let mut collected_rows: Vec<Value> = collected
+        .iter()
+        .map(|r| {
+            json!({
+                "currency": r["currency"].as_str().unwrap_or("BDT"),
+                "amount": round_money(money_f64(&r["amount"])),
+                "payments": r["payments"].as_i64().unwrap_or(0),
+            })
+        })
+        .collect();
+    collected_rows.sort_by(|a, b| {
+        money_f64(&b["amount"])
+            .partial_cmp(&money_f64(&a["amount"]))
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| {
+                a["currency"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .cmp(b["currency"].as_str().unwrap_or_default())
+            })
+    });
+    let collected_count: i64 = collected_rows
+        .iter()
+        .map(|r| r["payments"].as_i64().unwrap_or(0))
+        .sum();
+    let mut outstanding_rows: Vec<Value> = outstanding
+        .iter()
+        .map(|r| {
+            json!({
+                "currency": r["currency"].as_str().unwrap_or("BDT"),
+                "openCount": r["openCount"].as_i64().unwrap_or(0),
+                "openAmount": round_money(money_f64(&r["openAmount"])),
+                "overdueCount": r["overdueCount"].as_i64().unwrap_or(0),
+                "overdueAmount": round_money(money_f64(&r["overdueAmount"])),
+            })
+        })
+        .collect();
+    outstanding_rows.sort_by(|a, b| {
+        money_f64(&b["openAmount"])
+            .partial_cmp(&money_f64(&a["openAmount"]))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    // Node: primaryCurrency = revenue.byCurrency[0] (currency-sorted)
+    // ?? outstanding[0] ?? 'BDT'.
+    let primary_currency = revenue_rows
+        .first()
+        .and_then(|r| r["currency"].as_str())
+        .or_else(|| {
+            outstanding_rows
+                .first()
+                .and_then(|r| r["currency"].as_str())
+        })
+        .unwrap_or("BDT")
+        .to_string();
+    let primary_outstanding = outstanding_rows.first().cloned().unwrap_or_else(|| {
+        json!({"currency": primary_currency.clone(), "openCount": 0, "openAmount": 0,
+               "overdueCount": 0, "overdueAmount": 0})
+    });
+
+    // Series collected (primary currency) + new tenants.
+    let mut series_collected = [0f64; 6];
+    for row in &payment_days {
+        if row["currency"].as_str().unwrap_or("BDT") != primary_currency {
+            continue;
+        }
+        if let Some(ms) = row["day"].as_str().and_then(iso_ms) {
+            // Day bucket is UTC midnight; +12h lands inside the same
+            // Dhaka day for month attribution of that UTC day's sum.
+            if let Some(i) = month_pos(&dhaka_month(ms + 12 * 3_600_000)) {
+                series_collected[i] += money_f64(&row["amount"]);
+            }
+        }
+    }
+    let mut series_new_tenants = [0i64; 6];
+    for row in &tenant_days {
+        if let Some(ms) = row["day"].as_str().and_then(iso_ms) {
+            if let Some(i) = month_pos(&dhaka_month(ms + 12 * 3_600_000)) {
+                series_new_tenants[i] += row["n"].as_i64().unwrap_or(0);
+            }
+        }
+    }
+    let months: Vec<Value> = month_keys
+        .iter()
+        .enumerate()
+        .map(|(i, month)| {
+            json!({
+                "month": month,
+                "collected": round_money(series_collected[i]),
+                "newTenants": series_new_tenants[i],
+                "newSubscriptions": series_new_subs[i],
+                "churned": series_churned[i],
+            })
+        })
+        .collect();
+
+    plan_rows.sort_by(|a, b| {
+        b["mrrCents"]
+            .as_i64()
+            .unwrap_or(0)
+            .cmp(&a["mrrCents"].as_i64().unwrap_or(0))
+            .then_with(|| {
+                a["plan"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .cmp(b["plan"].as_str().unwrap_or_default())
+            })
+    });
+    let top_plans: Vec<Value> = plan_rows
+        .iter()
+        .map(|r| {
+            json!({
+                "plan": r["plan"], "version": r["version"],
+                "currency": r["currency"], "tenants": r["tenants"],
+                "mrr": round_money(r["mrrCents"].as_i64().unwrap_or(0) as f64 / 100.0),
+            })
+        })
+        .collect();
+
+    let by_status = &legacy["tenants"]["byStatus"];
+    let tcount = |k: &str| by_status[k].as_i64().unwrap_or(0);
+    let total_subs = subs.len() as i64;
+    let mut out = legacy.clone();
+    out["generatedAt"] = json!(generated_at);
+    out["windowDays"] = json!(window_days);
+    out["revenue"] = json!({
+        "byCurrency": revenue_rows,
+        "paying": paying,
+        "atRisk": at_risk,
+        "primaryCurrency": primary_currency.clone(),
+        "basis": {
+            "payingFromSubscription": basis[0],
+            "payingFromTenant": basis[1],
+            "atRiskFromSubscription": basis[2],
+            "atRiskFromTenant": basis[3],
+        },
+    });
+    out["subscriptions"] = json!({
+        "total": total_subs,
+        "counts": {
+            "ACTIVE": counts[0], "TRIAL": counts[1], "PAST_DUE": counts[2],
+            "SUSPENDED": counts[3], "CANCELLED": counts[4], "EXPIRED": counts[5],
+        },
+        "byStatus": legacy["subscriptions"]["byStatus"].clone(),
+    });
+    out["tenants"] = json!({
+        "total": legacy["tenants"]["total"].clone(),
+        "byStatus": legacy["tenants"]["byStatus"].clone(),
+        "active": tcount("ACTIVE"),
+        "trial": tcount("TRIAL"),
+        "pastDue": tcount("PAST_DUE"),
+        "suspended": tcount("SUSPENDED"),
+        "pending": tcount("PENDING_VERIFICATION") + tcount("PROVISIONING"),
+        "cancelled": tcount("CANCELLED"),
+        "deleted": tcount("DELETED"),
+    });
+    out["trials"] = json!({
+        "active": trial_active, "endingSoon": trial_soon, "expired": trial_expired,
+    });
+    out["churn"] = json!({
+        "churned": churned,
+        "base": churn_base,
+        "rate": if churn_base > 0 {
+            json!((churned as f64 / churn_base as f64 * 100.0).round() as i64)
+        } else {
+            Value::Null
+        },
+        "tenants": churn_tenants.into_iter().map(|(_, v)| v).collect::<Vec<_>>(),
+    });
+    out["conversion"] = json!({
+        "paying": paying,
+        "total": total_subs,
+        "rate": if total_subs > 0 {
+            json!((paying as f64 / total_subs as f64 * 100.0).round() as i64)
+        } else {
+            Value::Null
+        },
+    });
+    out["collections"] = json!({
+        "windowDays": window_days,
+        "payments": collected_count,
+        "byCurrency": collected_rows,
+        "outstanding": {
+            "open": {
+                "count": primary_outstanding["openCount"].clone(),
+                "amount": primary_outstanding["openAmount"].clone(),
+                "currency": primary_outstanding["currency"].clone(),
+            },
+            "overdue": {
+                "count": primary_outstanding["overdueCount"].clone(),
+                "amount": primary_outstanding["overdueAmount"].clone(),
+                "currency": primary_outstanding["currency"].clone(),
+            },
+            "byCurrency": outstanding_rows,
+        },
+    });
+    out["series"] = json!({ "primaryCurrency": primary_currency, "months": months });
+    out["topPlans"] = json!(top_plans);
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -253,7 +844,7 @@ pub async fn search(conn: &mut PgConnection, q: &str) -> Result<Value, ApiError>
 mod tests {
     use serde_json::json;
 
-    use super::shape_overview;
+    use super::{dhaka_month, iso_ms, monthly_cents, revenue_state, shape_overview};
 
     #[test]
     fn overview_frontend_safe() {
@@ -269,6 +860,14 @@ mod tests {
         assert_eq!(out["operators"]["active"], json!(0));
         assert_eq!(out["domains"]["byTlsStatus"], json!({}));
         assert_eq!(out["auditLast24h"], json!(0));
+        assert_eq!(iso_ms("1970-01-02"), Some(86_400_000));
+        assert_eq!(iso_ms("2026-12-27T00:00:00.000Z"), Some(1_798_329_600_000));
+        // 2026-12-31 20:00 UTC = 2027-01-01 02:00 Dhaka.
+        assert_eq!(dhaka_month(1_798_747_200_000), "2027-01");
+        assert_eq!(monthly_cents(&json!("1200"), "YEARLY", None), 10_000);
+        assert_eq!(monthly_cents(&json!("500"), "ONE_TIME", None), 0);
+        assert_eq!(revenue_state("TRIAL", "ACTIVE"), (2, "tenant"));
+        assert_eq!(revenue_state("CANCELLED", "ACTIVE"), (0, ""));
         let empty = shape_overview(json!(null));
         assert_eq!(empty["tenants"]["total"], json!(0));
         assert_eq!(empty["jobs"]["outboxPending"], json!(0));

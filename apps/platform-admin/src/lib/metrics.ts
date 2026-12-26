@@ -99,7 +99,8 @@ export function normalizeMetricsOverview(payload: unknown): MetricsOverview {
   const revenue = asRecord(raw.revenue);
   const basis = asRecord(revenue.basis);
   const subscriptions = asRecord(raw.subscriptions);
-  const counts = asRecord(subscriptions.counts);
+  // Rust legacy shape used byStatus; never silently zero the counts.
+  const counts = asRecord(subscriptions.counts ?? subscriptions.byStatus);
   const tenants = asRecord(raw.tenants);
   const trials = asRecord(raw.trials);
   const churn = asRecord(raw.churn);
@@ -136,16 +137,29 @@ export function normalizeMetricsOverview(payload: unknown): MetricsOverview {
         EXPIRED: count('EXPIRED'),
       },
     },
-    tenants: {
-      total: asNumber(tenants.total),
-      active: asNumber(tenants.active),
-      trial: asNumber(tenants.trial),
-      pastDue: asNumber(pick(tenants, ['pastDue', 'past_due'])),
-      suspended: asNumber(tenants.suspended),
-      pending: asNumber(tenants.pending),
-      cancelled: asNumber(tenants.cancelled),
-      deleted: asNumber(tenants.deleted),
-    },
+    tenants: (() => {
+      // Rust legacy shape: tenants.byStatus { ACTIVE: n, ... }.
+      const byStatus = asRecord(tenants.byStatus);
+      const pickCount = (flat: unknown, ...keys: string[]) =>
+        flat !== undefined && flat !== null
+          ? asNumber(flat)
+          : keys.reduce((acc, key) => acc + asNumber(byStatus[key]), 0);
+      return {
+        total: asNumber(tenants.total),
+        active: pickCount(tenants.active, 'ACTIVE'),
+        trial: pickCount(tenants.trial, 'TRIAL'),
+        pastDue: pickCount(pick(tenants, ['pastDue', 'past_due']), 'PAST_DUE'),
+        suspended: pickCount(tenants.suspended, 'SUSPENDED'),
+        pending: pickCount(
+          tenants.pending,
+          'PENDING_VERIFICATION',
+          'PROVISIONING',
+          'PAYMENT_PENDING',
+        ),
+        cancelled: pickCount(tenants.cancelled, 'CANCELLED'),
+        deleted: pickCount(tenants.deleted, 'DELETED'),
+      };
+    })(),
     trials: {
       active: asNumber(trials.active),
       endingSoon: asNumber(trials.endingSoon),
@@ -224,6 +238,9 @@ export function normalizeMetricsOverview(payload: unknown): MetricsOverview {
 export function normalizeMarginDashboard(payload: unknown): MarginDashboard {
   const raw = asRecord(asRecord(payload).data ?? payload);
   const summary = asRecord(raw.summary);
+  // Rust legacy shape: totals{revenue,cost,marginPct,tenantCount,
+  // belowFloorCount} + top-level versions. Alias, never zero.
+  const totals = asRecord(raw.totals);
   const alerts = (value: unknown) =>
     listFrom(value).map((row) => ({
       severity: asString(row.severity, 'WARNING').toUpperCase(),
@@ -235,16 +252,16 @@ export function normalizeMarginDashboard(payload: unknown): MarginDashboard {
   return {
     generatedAt: asString(raw.generatedAt, ''),
     summary: {
-      tenantCount: asNumber(summary.tenantCount),
+      tenantCount: asNumber(summary.tenantCount ?? totals.tenantCount),
       tenantsWithData: asNumber(summary.tenantsWithData),
-      lossMakingCount: asNumber(summary.lossMakingCount),
-      marginBreachCount: asNumber(summary.marginBreachCount),
-      totalRevenueBdt: asNumber(summary.totalRevenueBdt),
-      totalCostBdt: asNumber(summary.totalCostBdt),
-      fleetMarginPct: asNullableNumber(summary.fleetMarginPct),
-      minimumMarginPct: asNullableNumber(summary.minimumMarginPct),
-      rateCardVersion: asNullableNumber(summary.rateCardVersion),
-      commercialConfigVersion: asNullableNumber(summary.commercialConfigVersion),
+      lossMakingCount: asNumber(summary.lossMakingCount ?? totals.lossMakingCount),
+      marginBreachCount: asNumber(summary.marginBreachCount ?? totals.belowFloorCount),
+      totalRevenueBdt: asNumber(summary.totalRevenueBdt ?? totals.revenue),
+      totalCostBdt: asNumber(summary.totalCostBdt ?? totals.cost),
+      fleetMarginPct: asNullableNumber(summary.fleetMarginPct ?? totals.marginPct),
+      minimumMarginPct: asNullableNumber(summary.minimumMarginPct ?? raw.minimumMarginPct),
+      rateCardVersion: asNullableNumber(summary.rateCardVersion ?? raw.rateCardVersion),
+      commercialConfigVersion: asNullableNumber(summary.commercialConfigVersion ?? raw.commercialConfigVersion),
       windowDays: asNumber(summary.windowDays, 30),
     },
     alerts: alerts(raw.alerts),
@@ -257,10 +274,13 @@ export function normalizeMarginDashboard(payload: unknown): MarginDashboard {
         typeof row.planVersionId === 'string' ? row.planVersionId : null,
       planName:
         typeof row.planName === 'string' && row.planName ? row.planName : null,
-      revenueBdt: asNullableNumber(row.revenueBdt),
-      costBdt: asNullableNumber(row.costBdt),
+      revenueBdt: asNullableNumber(row.revenueBdt ?? row.revenue),
+      costBdt: asNullableNumber(row.costBdt ?? row.cost),
       marginPct: asNullableNumber(row.marginPct),
-      lossMaking: row.lossMaking === true,
+      lossMaking:
+        row.lossMaking === true ||
+        (row.lossMaking === undefined &&
+          (row.belowFloor === true || asNumber(row.margin, 0) < 0)),
       alerts: alerts(row.alerts),
       meters: listFrom(row.meters).map((meter) => ({
         meterKey: asString(meter.meterKey, ''),

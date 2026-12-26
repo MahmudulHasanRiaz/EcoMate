@@ -87,3 +87,58 @@ describe('metrics/margin normalisation (black-screen roots)', () => {
     expect(normalizeMarginDashboard('Internal server error').tenants).toEqual([]);
   });
 });
+
+describe('Rust contract shapes (drift must not silently zero)', () => {
+  it('metrics overview: byStatus counts + tenant flattening', () => {
+    const result = normalizeMetricsOverview({
+      tenants: { total: 3, byStatus: { ACTIVE: 1, TRIAL: 1, SUSPENDED: 1 } },
+      subscriptions: { total: 2, byStatus: { ACTIVE: 1, TRIAL: 1 } },
+    });
+    expect(result.tenants).toMatchObject({ total: 3, active: 1, trial: 1, suspended: 1 });
+    expect(result.subscriptions.counts).toMatchObject({ ACTIVE: 1, TRIAL: 1 });
+  });
+
+  it('margin dashboard: totals/top-level versions/revenue aliases', () => {
+    const result = normalizeMarginDashboard({
+      commercialConfigVersion: 2,
+      minimumMarginPct: 20,
+      rateCardVersion: 3,
+      totals: {
+        revenue: 1000,
+        cost: 1200,
+        margin: -200,
+        marginPct: -20,
+        tenantCount: 1,
+        belowFloorCount: 1,
+      },
+      tenants: [
+        {
+          tenantId: 't-1',
+          tenantName: 'Canary',
+          tenantSlug: 'canary',
+          planName: 'Trial',
+          revenue: 1000,
+          cost: 1200,
+          margin: -200,
+          marginPct: -20,
+          belowFloor: true,
+        },
+      ],
+    });
+    expect(result.summary).toMatchObject({
+      tenantCount: 1,
+      marginBreachCount: 1,
+      totalRevenueBdt: 1000,
+      totalCostBdt: 1200,
+      fleetMarginPct: -20,
+      minimumMarginPct: 20,
+      rateCardVersion: 3,
+      commercialConfigVersion: 2,
+    });
+    expect(result.tenants[0]).toMatchObject({
+      revenueBdt: 1000,
+      costBdt: 1200,
+      lossMaking: true,
+    });
+  });
+});

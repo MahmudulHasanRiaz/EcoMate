@@ -197,7 +197,7 @@ export function TenantDetailFeaturesSection({
         <div className="td-kpi td-kpi--1" data-tone="success">
           <span className="td-kpi-label">Features on</span>
           <strong>{onCount}</strong>
-          <small>{state.features.length} total</small>
+          <small>{`${state.features.length} total`}</small>
         </div>
         <div className="td-kpi td-kpi--2">
           <span className="td-kpi-label">Features off</span>
@@ -220,8 +220,7 @@ export function TenantDetailFeaturesSection({
       ) : null}
       {state.paymentPending ? (
         <div className="notice notice--warning" role="status">
-          This tenant is payment-pending, so no feature is live yet. Toggles
-          are saved and take effect once payment is approved.
+          {'This tenant is payment-pending, so no feature is live yet. Toggles are saved and take effect once payment is approved.'}
         </div>
       ) : null}
       {error ? <ErrorNote message={error} /> : null}
@@ -269,13 +268,13 @@ export function TenantDetailFeaturesSection({
                 ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
             }
           >
-            {category} · {counts.on}/{counts.total} on
+            {`${category} · ${counts.on}/${counts.total} on`}
           </button>
         ))}
       </nav>
       {search.trim() || onlyOverrides ? (
         <p className="muted-note" role="status">
-          {visibleCount} feature{visibleCount === 1 ? '' : 's'} match.{' '}
+          {`${visibleCount} feature${visibleCount === 1 ? '' : 's'} match.`}{' '}
           <button
             type="button"
             className="button button--ghost button--sm"
@@ -301,7 +300,7 @@ export function TenantDetailFeaturesSection({
             <h3 className="tf-group-title">
               {category}{' '}
               <span className="badge badge--neutral">
-                {rows.filter((row) => row.effective).length}/{rows.length} on
+                {`${rows.filter((row) => row.effective).length}/${rows.length} on`}
               </span>
             </h3>
             <ul className="tf-list">

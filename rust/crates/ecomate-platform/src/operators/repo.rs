@@ -32,8 +32,8 @@ pub async fn list_operators(
     let sql = format!(
         r#"SELECT {json} AS j, count(*) OVER () AS total
            FROM "PlatformUser" u
-           WHERE ($1::text IS NULL OR u.role = $1)
-             AND ($2::text IS NULL OR u.status = $2)
+           WHERE ($1::text IS NULL OR u.role::text = $1)
+             AND ($2::text IS NULL OR u.status::text = $2)
              AND ($3::text IS NULL OR u.name ILIKE $3 ESCAPE '\'
                   OR u.email ILIKE $3 ESCAPE '\')
            ORDER BY u."createdAt" DESC, u.id DESC

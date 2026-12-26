@@ -1,6 +1,6 @@
 //! Ops pure rules (Node search.controller.ts + metrics shaping).
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// Search q: required, 2–100 chars (Node contract comment).
 pub fn validate_search_q(q: Option<&str>) -> Result<String, &'static str> {
@@ -9,6 +9,101 @@ pub fn validate_search_q(q: Option<&str>) -> Result<String, &'static str> {
         return Err("q must be 2-100 characters");
     }
     Ok(q.to_string())
+}
+
+/// Search limit: Node default 5; task contract clamps 1..=50.
+pub fn clamp_search_limit(raw: Option<&str>) -> i64 {
+    raw.and_then(|v| v.trim().parse::<i64>().ok())
+        .unwrap_or(5)
+        .clamp(1, 50)
+}
+
+/// Metrics window: Node windowDays() — default 30, clamp 1..=365.
+pub fn clamp_window_days(raw: Option<&str>) -> i64 {
+    raw.and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite())
+        .map(|v| v.floor() as i64)
+        .unwrap_or(30)
+        .clamp(1, 365)
+}
+
+/// Searchable types (the 4 real ones) with console labels, in
+/// palette order. Status vocabularies mirror the backend enums
+/// (Node TYPE_DEFS / FE TYPE_STATUSES).
+pub const SEARCH_TYPES: [(&str, &str, &[&str]); 4] = [
+    (
+        "tenant",
+        "Tenants",
+        &[
+            "PENDING_VERIFICATION",
+            "PROVISIONING",
+            "TRIAL",
+            "ACTIVE",
+            "PAST_DUE",
+            "SUSPENDED",
+            "CANCELLED",
+            "DELETED",
+        ],
+    ),
+    ("user", "Users", &["ACTIVE", "DISABLED"]),
+    (
+        "invoice",
+        "Invoices",
+        &["DRAFT", "OPEN", "PAID", "VOID", "UNCOLLECTIBLE"],
+    ),
+    (
+        "lead",
+        "Leads",
+        &[
+            "NEW",
+            "CONTACTED",
+            "QUALIFIED",
+            "DEMO_SCHEDULED",
+            "WON",
+            "LOST",
+            "CLOSED",
+        ],
+    ),
+];
+
+/// Pure shape builder: raw rows ({id,title,subtitle,status}) per
+/// type -> Node contract {q, groups:[{type,label,items:[{type,id,
+/// title,subtitle,status,link}]}], total}. Empty groups omitted
+/// (Node parity); unknown types in the input are ignored.
+pub fn search_groups(q: &str, rows_by_type: &[(&str, Vec<Value>)]) -> Value {
+    let mut groups: Vec<Value> = Vec::new();
+    let mut total: i64 = 0;
+    for (type_id, label, _statuses) in SEARCH_TYPES {
+        let Some((_, rows)) = rows_by_type.iter().find(|(t, _)| *t == type_id) else {
+            continue;
+        };
+        if rows.is_empty() {
+            continue;
+        }
+        let items: Vec<Value> = rows
+            .iter()
+            .map(|row| {
+                let id = row["id"].as_str().unwrap_or_default();
+                let link = match type_id {
+                    "tenant" => format!("/tenants/{id}"),
+                    "user" => "/users".to_string(),
+                    "invoice" => "/billing?tab=invoices".to_string(),
+                    _ => "/leads".to_string(),
+                };
+                json!({
+                    "type": type_id,
+                    "id": id,
+                    "title": row["title"].as_str().unwrap_or_default(),
+                    "subtitle": row["subtitle"].as_str().unwrap_or_default(),
+                    "status": row["status"].as_str().unwrap_or_default(),
+                    "link": link,
+                })
+            })
+            .collect();
+        total += items.len() as i64;
+        groups.push(json!({ "type": type_id, "label": label, "items": items }));
+    }
+    json!({ "q": q, "groups": groups, "total": total })
 }
 
 fn label_value(v: &str) -> String {
@@ -150,6 +245,43 @@ mod tests {
         assert!(validate_search_q(Some("a")).is_err());
         assert!(validate_search_q(None).is_err());
         assert!(validate_search_q(Some(&"x".repeat(101))).is_err());
+    }
+
+    #[test]
+    fn search_shape_and_clamps() {
+        let out = search_groups(
+            "ab",
+            &[
+                (
+                    "tenant",
+                    vec![json!({"id": "t1", "title": "Acme", "subtitle": "acme",
+                                "status": "ACTIVE"})],
+                ),
+                ("user", vec![]),
+                (
+                    "invoice",
+                    vec![json!({"id": "i1", "title": "INV-1",
+                                "subtitle": "BDT 499", "status": "OPEN"})],
+                ),
+                ("bogus", vec![json!({"id": "x"})]),
+            ],
+        );
+        assert_eq!(out["q"], json!("ab"));
+        assert_eq!(out["total"], json!(2));
+        assert_eq!(out["groups"].as_array().map(Vec::len), Some(2));
+        assert_eq!(out["groups"][0]["label"], json!("Tenants"));
+        assert_eq!(out["groups"][0]["items"][0]["link"], json!("/tenants/t1"));
+        assert_eq!(
+            out["groups"][1]["items"][0]["link"],
+            json!("/billing?tab=invoices")
+        );
+        assert_eq!(clamp_search_limit(None), 5);
+        assert_eq!(clamp_search_limit(Some("0")), 1);
+        assert_eq!(clamp_search_limit(Some("999")), 50);
+        assert_eq!(clamp_window_days(None), 30);
+        assert_eq!(clamp_window_days(Some("7")), 7);
+        assert_eq!(clamp_window_days(Some("9999")), 365);
+        assert_eq!(clamp_window_days(Some("junk")), 30);
     }
 
     #[test]

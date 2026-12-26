@@ -10,6 +10,16 @@ use super::dto::AuditQuery;
 use crate::error::ApiError;
 use crate::rowjson::fetch_json;
 
+const ACTOR_JSON: &str = r#"CASE WHEN pu.id IS NULL THEN NULL ELSE
+    jsonb_build_object('id', pu.id::text, 'name', pu.name, 'email', pu.email) END"#;
+const TENANT_JSON: &str = r#"CASE WHEN t.id IS NULL THEN NULL ELSE
+    jsonb_build_object('id', t.id::text, 'name', t.name, 'slug', t.slug) END"#;
+/// Joins for actor/tenant display objects + search filter.
+/// actorId/tenantId are TEXT; compare ::text on both sides.
+const AUDIT_JOINS: &str = r#"LEFT JOIN "PlatformUser" pu
+      ON pu.id::text = a."actorId"::text
+    LEFT JOIN "Tenant" t ON t.id::text = a."tenantId"::text"#;
+
 const AUDIT_JSON: &str = r#"jsonb_build_object(
     'id', a.id, 'actorType', a."actorType"::text,
     'actorId', a."actorId", 'tenantId', a."tenantId"::text,
@@ -25,6 +35,10 @@ const AUDIT_JSON_LIST: &str = r#"jsonb_build_object(
     'action', a.action, 'entity', a.entity, 'entityId', a."entityId",
     'ip', a.ip, 'userAgent', a."userAgent",
     'createdAt', to_char(a."createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))"#;
+
+fn actor_tenant_json() -> String {
+    format!("jsonb_build_object('actor', {ACTOR_JSON}, 'tenant', {TENANT_JSON})")
+}
 
 fn some(s: &str) -> Option<String> {
     Some(s.to_string())
@@ -60,6 +74,24 @@ fn filters(q: &AuditQuery) -> Result<Filters, ApiError> {
     if let Some(v) = q.tenant_uuid()? {
         add("a.\"tenantId\"::text = ${n}::text".into(), Some(v));
     }
+    if let Some(v) = q.search.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let mut pattern = String::with_capacity(v.len() + 2);
+        pattern.push('%');
+        for c in v.chars() {
+            if matches!(c, '%' | '_' | '\\') {
+                pattern.push('\\');
+            }
+            pattern.push(c);
+        }
+        pattern.push('%');
+        add(
+            "(a.action ILIKE ${n} ESCAPE '\\' OR pu.email ILIKE ${n} ESCAPE '\\' \
+              OR pu.name ILIKE ${n} ESCAPE '\\' OR t.name ILIKE ${n} ESCAPE '\\' \
+              OR t.slug ILIKE ${n} ESCAPE '\\')"
+                .into(),
+            Some(pattern),
+        );
+    }
     let (from, to) = q.range()?;
     if let Some(v) = from {
         add("a.\"createdAt\" >= ${n}::timestamp".into(), Some(v));
@@ -84,10 +116,11 @@ pub async fn list_audit(
     let limit = q.limit();
     let offset = (q.page() - 1) * limit;
     let sql = format!(
-        r#"SELECT ({AUDIT_JSON_LIST} || jsonb_build_object(
+        r#"SELECT ({AUDIT_JSON_LIST} || {} || jsonb_build_object(
                '_total', count(*) OVER ())) AS j
-           FROM "AuditLog" a {} ORDER BY a."createdAt" DESC, a.id DESC
+           FROM "AuditLog" a {AUDIT_JOINS} {} ORDER BY a."createdAt" DESC, a.id DESC
            LIMIT {limit} OFFSET {offset}"#,
+        actor_tenant_json(),
         f.where_sql
     );
     let mut rows = fetch_json(conn, &sql, &f.binds).await?;
@@ -108,8 +141,9 @@ pub async fn export_audit(
 ) -> Result<Vec<Value>, ApiError> {
     let f = filters(q)?;
     let sql = format!(
-        r#"SELECT {AUDIT_JSON} AS j FROM "AuditLog" a {}
+        r#"SELECT ({AUDIT_JSON} || {}) AS j FROM "AuditLog" a {AUDIT_JOINS} {}
            ORDER BY a."createdAt" DESC, a.id DESC LIMIT {cap}"#,
+        actor_tenant_json(),
         f.where_sql
     );
     fetch_json(conn, &sql, &f.binds).await
@@ -117,8 +151,9 @@ pub async fn export_audit(
 
 pub async fn audit_by_id(conn: &mut PgConnection, id: &str) -> Result<Option<Value>, ApiError> {
     let sql = format!(
-        r#"SELECT {AUDIT_JSON} AS j FROM "AuditLog" a
-           WHERE a.id::text = $1::text LIMIT 1"#
+        r#"SELECT ({AUDIT_JSON} || {}) AS j FROM "AuditLog" a {AUDIT_JOINS}
+           WHERE a.id::text = $1::text LIMIT 1"#,
+        actor_tenant_json()
     );
     crate::rowjson::fetch_json_one(conn, &sql, &[some(id)]).await
 }

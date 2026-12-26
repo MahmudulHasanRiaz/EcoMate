@@ -36,3 +36,18 @@ describe('landing normalisation (black-screen roots)', () => {
     expect(conflictChangedKeys(null)).toEqual([]);
   });
 });
+
+describe('landing health Rust contract', () => {
+  it('object-map sections with locales', () => {
+    const result = normalizeLandingHealth({
+      sections: {
+        hero: { total: 4, active: 3, published: 3, locales: { en: 4, bn: 2 } },
+      },
+      total: 4,
+    });
+    expect(result.sections).toEqual([
+      { section: 'hero', total: 4, published: 3, draft: 1, missingEn: 0, missingBn: 2 },
+    ]);
+    expect(result.totals.total).toBe(4);
+  });
+});

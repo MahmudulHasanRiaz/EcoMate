@@ -172,3 +172,63 @@ describe('normalizeSearchResponse (⌘K crash root)', () => {
     expect(parseConsoleLink('javascript:alert(1)')).toEqual({ to: '/' });
   });
 });
+
+describe('normalizeSearchResponse (Rust contract)', () => {
+  it('maps the real Rust /search shape (plural keys, no groups)', () => {
+    const result = normalizeSearchResponse(
+      {
+        query: 'canary',
+        tenants: [
+          {
+            id: 't-1',
+            slug: 'canary-test-store',
+            name: 'Canary Test Store',
+            status: 'TRIAL',
+            ownerEmail: 'owner@example.com',
+          },
+        ],
+        users: [],
+        invoices: [
+          {
+            id: 'i-1',
+            number: 'INV-1',
+            tenantId: 't-1',
+            status: 'OPEN',
+            total: '499.5',
+            currency: 'BDT',
+          },
+        ],
+        leads: [
+          {
+            id: 'l-1',
+            name: 'Canary Lead',
+            contact: '01',
+            status: 'NEW',
+            source: 'web',
+          },
+        ],
+      },
+      'canary',
+    );
+    expect(result.q).toBe('canary');
+    expect(result.total).toBe(3);
+    expect(result.groups[0]).toMatchObject({ type: 'tenant', label: 'Tenants' });
+    expect(result.groups[0].items[0]).toMatchObject({
+      title: 'Canary Test Store',
+      subtitle: 'canary-test-store',
+      status: 'TRIAL',
+      link: '/tenants/t-1',
+    });
+    expect(result.groups[1].items[0].title).toBe('INV-1');
+    expect(flattenGroups(result.groups)).toHaveLength(3);
+  });
+
+  it('only advertises types the backend can return', () => {
+    expect(SEARCH_TYPES.map((t) => t.type)).toEqual([
+      'tenant',
+      'user',
+      'invoice',
+      'lead',
+    ]);
+  });
+});

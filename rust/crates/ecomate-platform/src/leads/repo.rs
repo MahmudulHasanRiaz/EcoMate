@@ -639,7 +639,7 @@ pub async fn retry_dispatch(conn: &mut PgConnection, id: &str) -> Result<Value, 
     // Lost a concurrent transition: report the fresh state.
     let fresh = fetch_json_one(
         conn,
-        "SELECT jsonb_build_object('status', status) FROM \"AdDispatch\" \
+        "SELECT jsonb_build_object('status', status::text) FROM \"AdDispatch\" \
          WHERE id::text = $1::text LIMIT 1",
         &[some(id)],
     )

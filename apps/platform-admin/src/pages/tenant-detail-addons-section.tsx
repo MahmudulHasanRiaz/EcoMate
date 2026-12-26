@@ -708,8 +708,7 @@ export function TenantDetailAddOnsSection({
               <div>
                 <strong>Pricing for this tenant</strong>
                 <span>
-                  Default {pricingSummary(fallback, rowCurrency)}
-                  {defaults?.[row.addOnId] ? ' (from plan)' : ' (from add-on)'}
+                  {`Default ${pricingSummary(fallback, rowCurrency)}${defaults?.[row.addOnId] ? ' (from plan)' : ' (from add-on)'}`}
                 </span>
               </div>
               <label className="tdao-switch">
@@ -739,9 +738,7 @@ export function TenantDetailAddOnsSection({
 
             {!draft.override && !readOnly ? (
               <p className="tdao-hint" role="note">
-                Price fields are disabled because this tenant uses the
-                default price. Turn on <strong>Override</strong> above to
-                set a tenant-specific price.
+                {'Price fields are disabled because this tenant uses the default price. Turn on Override above to set a tenant-specific price.'}
               </p>
             ) : null}
             <fieldset disabled={readOnly || !draft.override} className="tdao-fields">
@@ -781,10 +778,7 @@ export function TenantDetailAddOnsSection({
 
               <label className="tdao-field">
                 <span className="tdao-label">
-                  Price ({rowCurrency})
-                  {draft.interval !== 'ONE_TIME'
-                    ? ` / ${perLabel(draftPricing(draft))}`
-                    : ''}
+                  {`Price (${rowCurrency})${draft.interval !== 'ONE_TIME' ? ` / ${perLabel(draftPricing(draft))}` : ''}`}
                 </span>
                 <input
                   type="number"
@@ -830,7 +824,7 @@ export function TenantDetailAddOnsSection({
                       </select>
                     </label>
                     <label>
-                      <span className="tdao-label">Rate / unit ({rowCurrency})</span>
+                      <span className="tdao-label">{`Rate / unit (${rowCurrency})`}</span>
                       <input
                         type="number"
                         min={0}
@@ -857,8 +851,7 @@ export function TenantDetailAddOnsSection({
                   </div>
                 ) : (
                   <p className="tdao-hint">
-                    Flat price only. Turn on to charge per order, contact,
-                    message, conversation, SMS or email on top.
+                    {'Flat price only. Turn on to charge per order, contact, message, conversation, SMS or email on top.'}
                   </p>
                 )}
               </div>
@@ -962,23 +955,21 @@ export function TenantDetailAddOnsSection({
           <span>Billed add-ons</span>
           <strong>{loading ? '…' : `${formatMoney(totals.billed, currency)}/mo`}</strong>
           <small>
-            {(counts.get('billed') ?? 0) + (counts.get('trial-confirmed') ?? 0)}{' '}
-            billing from next renewal
+            {`${(counts.get('billed') ?? 0) + (counts.get('trial-confirmed') ?? 0)} billing from next renewal`}
           </small>
         </div>
         <div className="tdao-kpi tdao-kpi--trial">
           <span>Trial pipeline</span>
           <strong>{loading ? '…' : `${formatMoney(totals.trial, currency)}/mo`}</strong>
           <small>
-            {counts.get('trial-unconfirmed') ?? 0} unconfirmed — at risk
+            {`${counts.get('trial-unconfirmed') ?? 0} unconfirmed — at risk`}
           </small>
         </div>
         <div className="tdao-kpi tdao-kpi--extra">
           <span>One-time + metered</span>
           <strong>{loading ? '…' : formatMoney(totals.oneTime, currency)}</strong>
           <small>
-            one-time total · {totals.metered} metered rate
-            {totals.metered === 1 ? '' : 's'} on top
+            {`one-time total · ${totals.metered} metered rate${totals.metered === 1 ? '' : 's'} on top`}
           </small>
         </div>
       </div>
@@ -1055,12 +1046,12 @@ export function TenantDetailAddOnsSection({
                 })
               }
             />
-            Select all unconfirmed ({confirmable.length})
+            {`Select all unconfirmed (${confirmable.length})`}
           </label>
           {selectedItems.length > 0 ? (
             <>
               <span>
-                {selectedItems.length} selected ·{' '}
+                {`${selectedItems.length} selected ·`}{' '}
                 <strong>{formatMoney(selectedMonthly, currency)}/month</strong>
               </span>
               <button
@@ -1070,8 +1061,7 @@ export function TenantDetailAddOnsSection({
                 onClick={() => setBulkConfirmOpen(true)}
               >
                 <CheckCheck size={14} aria-hidden="true" />
-                Confirm {selectedItems.length} add-on
-                {selectedItems.length === 1 ? '' : 's'}
+                {`Confirm ${selectedItems.length} add-on${selectedItems.length === 1 ? '' : 's'}`}
               </button>
             </>
           ) : null}
@@ -1102,7 +1092,7 @@ export function TenantDetailAddOnsSection({
                   {STATUS_META[status].group}
                 </span>
                 <span>
-                  {group.length} · {formatMoney(groupMonthly, currency)}/month
+                  {`${group.length} · ${formatMoney(groupMonthly, currency)}/month`}
                 </span>
               </h3>
               <ul className="tdao-list">{group.map(renderRow)}</ul>
@@ -1126,8 +1116,7 @@ export function TenantDetailAddOnsSection({
                   </span>
                 ))}
               </span>
-              Together {formatMoney(selectedMonthly, currency)}/month. They
-              bill from the next renewal, not retroactively.
+              {`Together ${formatMoney(selectedMonthly, currency)}/month. They bill from the next renewal, not retroactively.`}
             </>
           }
           confirmLabel={`Confirm ${selectedItems.length}`}

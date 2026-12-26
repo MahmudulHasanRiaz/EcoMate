@@ -6,7 +6,7 @@ use ecomate_core::error::HttpError;
 use serde_json::json;
 use uuid::Uuid;
 
-use super::dto::{OperatorListQuery, PLATFORM_ROLES};
+use super::dto::{OperatorListQuery, role_matrix};
 use super::repo;
 use crate::error::{ApiError, HandlerResult};
 use crate::operator::{OperatorContext, require_roles};
@@ -19,11 +19,12 @@ fn require_superadmin(
     require_roles(ctx, &["SUPERADMIN"])
 }
 
-/// GET /api/users/roles (SUPERADMIN) — role names; Node returns
-/// {roles: ROLE_MATRIX} (matrix body remaining, coverage doc).
+/// GET /api/users/roles (SUPERADMIN) — Node {roles: ROLE_MATRIX}:
+/// matrix objects {role, description, capabilities[{area, access,
+/// note?}]} (dto::role_matrix, ported verbatim from Node main).
 pub async fn roles(ctx: Option<Extension<OperatorContext>>) -> HandlerResult {
     require_superadmin(&ctx)?;
-    Ok(Json(json!({ "roles": PLATFORM_ROLES })))
+    Ok(Json(json!({ "roles": role_matrix() })))
 }
 
 /// GET /api/users (SUPERADMIN)

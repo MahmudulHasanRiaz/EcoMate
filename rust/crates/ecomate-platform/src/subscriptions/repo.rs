@@ -1112,7 +1112,7 @@ async fn list_by_status(
     let (sql, binds) = match status {
         Some(s) => (
             format!(
-                "SELECT {} FROM \"{table}\" WHERE status = $1 \
+                "SELECT {} FROM \"{table}\" WHERE status::text = $1 \
                  ORDER BY \"createdAt\" DESC, id DESC LIMIT 200",
                 obj_json("", cols)
             ),
