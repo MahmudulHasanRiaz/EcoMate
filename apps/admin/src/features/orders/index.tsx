@@ -257,13 +257,16 @@ export function AssigneeCell({ assignee }: { assignee: { id: string; firstName?:
 }
 
 function CourierQuickView({ phone }: { phone: string }) {
-  const { data: courierData, isLoading, isError } = useQuery({ 
-    queryKey: ['courier-search', phone], 
+  // /courier/search needs admin_courier — without it, render nothing and
+  // never fire the call (no 403 toast on row expand).
+  const hasCourierFeature = useEntitlementsStore(s => s.hasFeature('admin_courier'))
+  const { data: courierData, isLoading, isError } = useQuery({
+    queryKey: ['courier-search', phone],
     queryFn: () => apiClient.get(`/courier/search?phone=${phone}`).then(r => r.data),
-    enabled: !!phone
+    enabled: !!phone && hasCourierFeature
   })
 
-  if (!phone) return null;
+  if (!phone || !hasCourierFeature) return null;
   if (isLoading) return <div className='text-xs text-muted-foreground flex items-center gap-1.5 py-1'><EcoMateLoader size="sm" /> Loading courier history...</div>
   
   // Never invent courier history: a failed lookup used to render dummy
@@ -709,9 +712,21 @@ export function Orders() {
     return () => window.removeEventListener('keydown', handler)
   }, [])
 
-  const { data: statuses } = useQuery({ queryKey: ['order-statuses'], queryFn: () => apiClient.get('/order-statuses').then(r => r.data as any[]) })
+  // Feature gates (Boss rule: no-access UI is hidden, never a 403 toast).
+  // /order-statuses + /orders/staff/list + the orders list need
+  // admin_orders; courier credentials/dispatch need admin_courier.
+  // hasFeature() is cache-hydrated synchronously and flips reactively
+  // when /entitlements/me lands, so `enabled` never fires a doomed call
+  // and never stays off for an entitled tenant.
+  const hasOrdersFeature = useEntitlementsStore(s => s.hasFeature('admin_orders'))
+  const hasCourierFeature = useEntitlementsStore(s => s.hasFeature('admin_courier'))
+  // A persisted courier filter must not silently filter the list when the
+  // courier UI is hidden (feature removed after the filter was saved).
+  const effectiveCourierFilter = hasCourierFeature ? courierFilter : 'all'
+
+  const { data: statuses } = useQuery({ queryKey: ['order-statuses'], queryFn: () => apiClient.get('/order-statuses').then(r => r.data as any[]), enabled: hasOrdersFeature })
   const statusList = (Array.isArray(statuses) ? statuses : []) as any[]
-  const { data: staffList } = useQuery({ queryKey: ['staff-list'], queryFn: () => apiClient.get('/orders/staff/list').then(r => r.data as any[]) })
+  const { data: staffList } = useQuery({ queryKey: ['staff-list'], queryFn: () => apiClient.get('/orders/staff/list').then(r => r.data as any[]), enabled: hasOrdersFeature })
   const staff = (Array.isArray(staffList) ? staffList : []) as any[]
 
   // isError/error/refetch: query failures must surface an explicit error
@@ -719,10 +734,11 @@ export function Orders() {
   const { data, isLoading, isFetching, isError, error, refetch } = useQuery({
     queryKey: showTrashed
       ? ['orders', 'trashed', page, perPage, debouncedSearch]
-      : ['orders', page, perPage, debouncedSearch, statusFilter, courierFilter, assigneeFilter, sort, order, kindFilter],
+      : ['orders', page, perPage, debouncedSearch, statusFilter, effectiveCourierFilter, assigneeFilter, sort, order, kindFilter],
     queryFn: () => showTrashed
       ? ordersApi.list({ page, perPage, search: debouncedSearch || undefined, includeTrashed: true, trashedOnly: true }).then(r => r.data)
-      : ordersApi.list({ page, perPage, search: debouncedSearch || undefined, statusId: statusFilter !== 'all' ? statusFilter : undefined, courier: courierFilter !== 'all' ? courierFilter : undefined, assignedToId: assigneeFilter !== 'all' ? assigneeFilter : undefined, sort, order, kind: kindFilter !== 'all' ? kindFilter : undefined }).then(r => r.data),
+      : ordersApi.list({ page, perPage, search: debouncedSearch || undefined, statusId: statusFilter !== 'all' ? statusFilter : undefined, courier: effectiveCourierFilter !== 'all' ? effectiveCourierFilter : undefined, assignedToId: assigneeFilter !== 'all' ? assigneeFilter : undefined, sort, order, kind: kindFilter !== 'all' ? kindFilter : undefined }).then(r => r.data),
+    enabled: hasOrdersFeature,
   })
 
   const statusMut = useMutation({
@@ -765,7 +781,7 @@ export function Orders() {
     onError: (e: any) => toast.error(e?.response?.data?.message || 'Assignment failed'),
   })
 
-  const { data: courierCreds } = useQuery({ queryKey: ['courier-creds'], queryFn: () => apiClient.get('/couriers/credentials').then(r => r.data as any[]) })
+  const { data: courierCreds } = useQuery({ queryKey: ['courier-creds'], queryFn: () => apiClient.get('/couriers/credentials').then(r => r.data as any[]), enabled: hasCourierFeature })
   const activeCouriers = ((Array.isArray(courierCreds) ? courierCreds : []) as any[]).filter(
     (c: any) => useEntitlementsStore.getState().hasFeature(`courier_${c.courier}`)
   )
@@ -775,7 +791,7 @@ export function Orders() {
   // surface that explicitly when >1 sets exist so staff are never
   // surprised. (Single-order dispatch keeps its per-order set picker.)
   const { data: steadfastSets = [] } = useSteadfastSets()
-  const showBulkDefaultWarn = dispatchCourier === 'steadfast' && steadfastSets.length > 1
+  const showBulkDefaultWarn = hasCourierFeature && dispatchCourier === 'steadfast' && steadfastSets.length > 1
 
   const dispatchMut = useMutation({
     mutationFn: ({ courier, ids }: { courier: string; ids: string[] }) => apiClient.post(`/couriers/dispatch/${courier}`, { orderIds: ids }),
@@ -858,7 +874,7 @@ export function Orders() {
   // and no Reset button. In trash mode only search filters the list.
   const hasActiveFilters = showTrashed
     ? !!search
-    : !!(search || statusFilter !== 'all' || courierFilter !== 'all' || assigneeFilter !== 'all' || kindFilter !== 'all')
+    : !!(search || statusFilter !== 'all' || effectiveCourierFilter !== 'all' || assigneeFilter !== 'all' || kindFilter !== 'all')
 
   const statusCountMap = useMemo(() => {
     return data?.meta?.statusCounts || {} as Record<string, number>
@@ -963,7 +979,7 @@ export function Orders() {
               )}
             </div>
 
-            {!showTrashed && (
+            {!showTrashed && hasCourierFeature && (
               <div className='w-[135px]'>
                 <Select value={courierFilter} onValueChange={v => { setCourierFilter(v); setPage(1) }}>
                   <SelectTrigger className='h-8.5 text-xs bg-background/80 focus:bg-background border-border/60 shadow-2xs rounded-lg'>
@@ -1042,7 +1058,7 @@ export function Orders() {
                   <X className='h-3 w-3 ml-0.5 text-muted-foreground' />
                 </button>
               )}
-              {!showTrashed && courierFilter !== 'all' && (
+              {!showTrashed && effectiveCourierFilter !== 'all' && (
                 <button onClick={() => { setCourierFilter('all'); setPage(1) }} className='inline-flex items-center gap-1.5 rounded-full bg-background/90 px-2.5 py-0.5 text-[11px] font-medium border border-border/70 shadow-2xs hover:bg-surface-raised transition-colors'>
                   <Truck className='h-3 w-3 text-muted-foreground' />
                   <span className='capitalize'>{courierFilter}</span>
@@ -1638,6 +1654,7 @@ export function Orders() {
             >
               <Ban className='h-3 w-3' /> Block Phones
             </Button>
+            {hasCourierFeature && (
             <div className='flex items-center gap-1.5 border-l border-border/60 pl-2.5'>
               <Select value={dispatchCourier} onValueChange={setDispatchCourier}>
                 <SelectTrigger className='h-8 w-[115px] text-xs rounded-lg'><SelectValue placeholder='Courier' /></SelectTrigger>
@@ -1652,6 +1669,7 @@ export function Orders() {
                 Send
               </Button>
             </div>
+            )}
             {showBulkDefaultWarn && (
               <BulkSteadfastDefaultWarning
                 courier={dispatchCourier}

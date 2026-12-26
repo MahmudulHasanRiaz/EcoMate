@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { apiClient } from '@/lib/api-client'
+import { useEntitlementsStore } from '@/stores/entitlements-store'
 import { Label } from '@/components/ui/label'
 import { SelectDropdown } from '@/components/select-dropdown'
 
@@ -13,6 +14,12 @@ export interface SteadfastSetMeta {
 }
 
 export function useSteadfastSets() {
+  // /couriers/credential-sets needs admin_courier. Gate here, in the hook,
+  // so every caller (Orders bulk dispatch, courier settings) is safe:
+  // tenants without the feature never fire the call and never see a 403
+  // toast. hasFeature() is cache-hydrated and flips reactively when
+  // entitlements land, so entitled tenants are not stuck disabled.
+  const hasCourierFeature = useEntitlementsStore((s) => s.hasFeature('admin_courier'))
   return useQuery({
     queryKey: ['steadfast-credential-sets'],
     queryFn: async (): Promise<SteadfastSetMeta[]> => {
@@ -20,6 +27,7 @@ export function useSteadfastSets() {
       const body = (res as any)?.data
       return (Array.isArray(body) ? body : body?.data ?? []) as SteadfastSetMeta[]
     },
+    enabled: hasCourierFeature,
   })
 }
 
