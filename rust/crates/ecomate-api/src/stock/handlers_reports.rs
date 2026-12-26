@@ -111,9 +111,7 @@ pub async fn valuation(
             .fetch_all(&mut *conn)
             .await
             .map_err(repo::db_err)?;
-            let managed_value = repo::dec(
-                managed.first().and_then(|r| r.0.as_deref()),
-            );
+            let managed_value = repo::dec(managed.first().and_then(|r| r.0.as_deref()));
             Ok::<_, ApiError>(json!({
                 "items": items.clone(),
                 "totalValue": repo::dec_num(total_value + managed_value),

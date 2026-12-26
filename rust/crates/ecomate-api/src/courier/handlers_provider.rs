@@ -152,9 +152,7 @@ async fn geo(s: &CourierState, ctx: &Ctx, city: Option<String>) -> HandlerResult
         tracing::warn!(kind, error = ?last_err, "courier geo lookup failed for all configured couriers");
         return Err(ApiError(ecomate_core::error::HttpError::new(
             503,
-            format!(
-                "Courier {kind} are temporarily unavailable. Please try again in a moment."
-            ),
+            format!("Courier {kind} are temporarily unavailable. Please try again in a moment."),
         )));
     }
     Ok(Json(
