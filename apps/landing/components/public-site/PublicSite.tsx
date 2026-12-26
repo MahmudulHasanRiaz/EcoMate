@@ -144,6 +144,7 @@ const PS_EL_SHIM = `
 var __psDummyCache = {};
 function __psDummy(){
   var d = {
+    nodeType:0,
     innerHTML:'', textContent:'', value:'0', min:'0', max:'100',
     hidden:true, checked:false, disabled:false, className:'',
     style:{ setProperty:function(){}, removeProperty:function(){} },
@@ -213,7 +214,15 @@ function applyOfferTruth(
              .replace(/See pricing — from ৳[0-9,]+\/month/g, `See pricing — ${en}`);
   } else {
     out = out.replace(/দাম দেখুন — ৳[০-৯,]+\/মাস থেকে/g, 'দাম দেখুন')
-             .replace(/See pricing — from ৳[0-9,]+\/month/g, 'See pricing');
+             .replace(/See pricing — from ৳[0-9,]+\/month/g, 'See pricing')
+             .split(' — দাম শুরু দিনে মাত্র ৳৩৩ থেকে।').join('।')
+             .split(' — prices start at just ৳33 a day.').join('.');
+  }
+  if (fromPrice !== null) {
+    const perDay = Math.max(1, Math.round(fromPrice / 30));
+    out = out
+      .split('দিনে মাত্র ৳৩৩ থেকে').join(`দিনে মাত্র ৳${toBnDigits(String(perDay))} থেকে`)
+      .split('just ৳33 a day').join(`just ৳${perDay} a day`);
   }
   // Qualify the same-features claim: core features are equal; modules
   // are separately charged and must not read as included.
@@ -229,9 +238,11 @@ function applyOfferTruth(
 export async function PublicSite({
   view,
   postSlug,
+  legalDoc,
 }: {
   view: PublicView;
   postSlug?: string;
+  legalDoc?: 'privacy' | 'terms';
 }) {
   const locale = await resolveLocale();
   const needsPlans = true; // trial/from-price truth appears in header+hero copy
@@ -558,6 +569,27 @@ if(location.hash){var map={"#demo":"#demoForm","#modules":"#modules"};
 var sel=map[location.hash];var el=sel?document.querySelector(sel):null;
 if(el)setTimeout(function(){el.scrollIntoView({behavior:"smooth"});},60);}})();`;
 
+  if (view === 'legal' && legalDoc) {
+    const drop = legalDoc === 'privacy' ? 'legal-terms' : 'legal-privacy';
+    const keep = legalDoc === 'privacy' ? 'legal-privacy' : 'legal-terms';
+    const dropRe = new RegExp(`<h2 id="${drop}">[\\s\\S]*?(?=<h2 id="${keep}">|<section aria-labelledby="legal-cta-h">)`);
+    html = html.replace(dropRe, '');
+  }
+  js += `\n(function(){var en=__PS.locale==="en";
+var nav={home:["হোম","Home"],features:["ফিচার","Features"],pricing:["দাম","Pricing"],blog:["ব্লগ","Blog"],docs:["গাইড","Documentation"],brand:["ব্র্যান্ড গাইডলাইন","Brand Guideline"],faq:["প্রশ্নোত্তর","FAQ"],about:["আমাদের সম্পর্কে","About"],download:["অ্যাপ ডাউনলোড","Download Apps"],contact:["যোগাযোগ","Contact"]};
+document.querySelectorAll(".main-nav [data-nav], .mobile-menu [data-nav], .foot-col [data-nav]").forEach(function(a){var k=a.getAttribute("data-nav");
+  if(a.getAttribute("data-goto")==="modules"){a.textContent=en?"Modules":"মডিউল";return;}
+  if(a.getAttribute("data-goto")==="privacy"){a.textContent=en?"Privacy Policy":"গোপনীয়তা নীতি";return;}
+  if(a.getAttribute("data-goto")==="terms"){a.textContent=en?"Terms of Service":"সেবার শর্ত";return;}
+  if(nav[k]&&a.children.length===0)a.textContent=nav[k][en?1:0];});
+document.querySelectorAll('a[href="/sign-in"]').forEach(function(a){if(a.children.length===0)a.textContent=en?"Sign in":"লগইন";});
+var sl=document.getElementById("footSlogan");if(sl)sl.textContent=en?"The Operating System for Modern Commerce":"আধুনিক ব্যবসার অপারেটিং সিস্টেম";
+var dh=document.getElementById("docsH1");if(dh)dh.textContent=en?"Documentation":"গাইড";
+var bh=document.getElementById("brandH1");if(bh)bh.innerHTML=en?"EcoMate <em>Brand Guideline</em>":"EcoMate <em>ব্র্যান্ড গাইডলাইন</em>";
+var lh=document.getElementById("legalH1");if(lh)lh.innerHTML=en?"Privacy Policy & <em>Terms</em>":"গোপনীয়তা নীতি ও <em>সেবার শর্ত</em>";
+var lp=document.getElementById("legal-privacy");if(lp)lp.textContent=en?"Privacy Policy":"গোপনীয়তা নীতি";
+var lt=document.getElementById("legal-terms");if(lt)lt.textContent=en?"Terms of Service":"সেবার শর্ত";
+})();`;
   const script = `window.__PS_DATA=${JSON.stringify(data).replace(/</g, '\\u003c')};\n${js}`;
 
   return (

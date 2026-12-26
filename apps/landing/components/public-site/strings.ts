@@ -974,9 +974,16 @@ export const PUBLIC_SITE_BN: string[] = [
  "যোগাযোগ বার ছোট করুন",
  "Module-এর দাম দেখুন",
  "পিছনে যান",
- "পণ্য"
+ "পণ্য",
+ "অর্ডার ও কাস্টমার",
+ "ইনভেন্টরি",
+ "কুরিয়ার ও প্যাকিং",
+ "পেমেন্ট",
+ "ট্র্যাকিং",
+ "মার্কেটিং",
+ "রিপোর্ট ও অ্যানালিটিক্স",
+ "নিরাপত্তা"
 ];
-
 export const PUBLIC_SITE_EN: string[] = [
  "Skip to main content",
  "BN",
@@ -1953,5 +1960,13 @@ export const PUBLIC_SITE_EN: string[] = [
  "Minimize contact bar",
  "See module pricing",
  "Back",
- "Product"
+ "Product",
+ "Orders & Customers",
+ "Inventory",
+ "Courier & Packing",
+ "Payments",
+ "Tracking",
+ "Marketing",
+ "Reports & Analytics",
+ "Security"
 ];

@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import Script from 'next/script';
 import { cookies } from 'next/headers';
 import {
-  Hind_Siliguri,
+  Anek_Bangla,
   Instrument_Serif,
   Inter,
   JetBrains_Mono,
@@ -80,11 +80,11 @@ const serif = Instrument_Serif({
   display: 'swap',
   variable: '--font-instrument-serif',
 });
-const bangla = Hind_Siliguri({
+const bangla = Anek_Bangla({
   subsets: ['bengali', 'latin'],
-  weight: ['400', '500', '600', '700'],
+  weight: ['400', '500', '600', '700', '800'],
   display: 'swap',
-  variable: '--font-hind-siliguri',
+  variable: '--font-anek-bangla',
 });
 const mono = JetBrains_Mono({
   subsets: ['latin'],

@@ -20,7 +20,13 @@ import {
 } from '@/lib/subdomain-availability';
 import { Turnstile } from './turnstile';
 import type { PublicAddOn, PublicPlan } from '@/lib/plans';
-import { addOnMonthlyCost, formatBdt, planBaseMonthly, resolveModuleAddOn } from '@/lib/plans';
+import {
+  addOnMonthlyCost,
+  formatBdt,
+  planBaseMonthly,
+  resolveModuleAddOn,
+  trialDaysForPlans,
+} from '@/lib/plans';
 import { trackConversion } from '@/lib/track-event';
 import {
   RESEND_UNAVAILABLE_MESSAGE,
@@ -52,6 +58,26 @@ const INITIAL: FormState = {
   acceptTerms: false,
 };
 
+/** Field order for focus-first-invalid; step each field lives on. */
+const FIELD_ORDER = [
+  'tenantName',
+  'slug',
+  'ownerEmail',
+  'ownerPhone',
+  'password',
+  'confirmPassword',
+  'acceptTerms',
+] as const;
+const FIELD_STEP: Record<(typeof FIELD_ORDER)[number], Step> = {
+  tenantName: 1,
+  slug: 1,
+  ownerEmail: 2,
+  ownerPhone: 2,
+  password: 2,
+  confirmPassword: 2,
+  acceptTerms: 3,
+};
+
 function serverMessage(data: unknown, fallback: string): string {
   if (!data || typeof data !== 'object') return fallback;
   const message = (data as { message?: string | string[] }).message;
@@ -61,34 +87,137 @@ function serverMessage(data: unknown, fallback: string): string {
 }
 
 /**
+ * Server messages are English-only; on the BN surface showing one would
+ * mix languages, so BN always gets the localized fallback (the specific
+ * server detail is traded for a single-language surface — Boss rule).
+ */
+function localizedServerMessage(bn: boolean, data: unknown, fallback: string): string {
+  return bn ? fallback : serverMessage(data, fallback);
+}
+
+const BN_DIGITS = '০১২৩৪৫৬৭৮৯';
+function toBnDigits(value: string): string {
+  return value.replace(/[0-9]/g, (d) => BN_DIGITS[Number(d)]);
+}
+
+/**
  * Honest unavailable state: verification is not configured, so there is
  * no challenge to complete — never show the fake "complete the
  * challenge" error. Links to the lead form so visitors can still reach
  * us (a human can set their store up).
  */
-function SignupUnavailable() {
+function SignupUnavailable({ bn }: { bn: boolean }) {
   return (
     <div className="wizard">
       <div className="success-panel">
         <div className="success-mark success-mark--danger" aria-hidden>
           !
         </div>
-        <h2>{SIGNUP_UNAVAILABLE_HEADING}</h2>
-        <p>{SIGNUP_UNAVAILABLE_BODY}</p>
+        <h2>{bn ? 'সাইনআপ আপাতত বন্ধ আছে' : SIGNUP_UNAVAILABLE_HEADING}</h2>
+        <p>
+          {bn
+            ? 'এই মুহূর্তে নতুন সাইনআপ যাচাই করা যাচ্ছে না — ভুয়া অ্যাকাউন্ট ঠেকানোর যাচাইটি আমাদের দিকে এখনো চালু হয়নি। কিছুক্ষণ পরে আবার চেষ্টা করুন।'
+            : SIGNUP_UNAVAILABLE_BODY}
+        </p>
         <p className="center-note">
-          In a hurry?{' '}
+          {bn ? 'তাড়া থাকলে ' : 'In a hurry? '}
           <Link className="inline-link" href="/#demo">
-            Contact us
-          </Link>{' '}
-          and we will set your store up for you.
+            {bn ? 'আমাদের জানান' : 'Contact us'}
+          </Link>
+          {bn ? ', আমরা আপনার স্টোর তৈরি করে দেব।' : ' and we will set your store up for you.'}
         </p>
       </div>
     </div>
   );
 }
 
+/** Password input with a compact show/hide toggle (radius 4px). */
+function PasswordField({
+  id,
+  label,
+  value,
+  onChange,
+  error,
+  hint,
+  bn,
+  autoFocus,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  error?: string;
+  hint?: string;
+  bn: boolean;
+  autoFocus?: boolean;
+}) {
+  const [visible, setVisible] = useState(false);
+  const describedBy = error ? `err-${id}` : hint ? `hint-${id}` : undefined;
+  return (
+    <div className="field">
+      <label htmlFor={id}>{label}</label>
+      <div style={{ position: 'relative' }}>
+        <input
+          id={id}
+          className="input"
+          type={visible ? 'text' : 'password'}
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+          autoComplete="new-password"
+          minLength={12}
+          maxLength={72}
+          autoFocus={autoFocus}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={describedBy}
+          style={{ paddingRight: 72, borderRadius: 4 }}
+        />
+        <button
+          type="button"
+          className="inline-link"
+          onClick={() => setVisible((v) => !v)}
+          aria-label={
+            visible
+              ? bn
+                ? 'পাসওয়ার্ড লুকান'
+                : 'Hide password'
+              : bn
+                ? 'পাসওয়ার্ড দেখান'
+                : 'Show password'
+          }
+          aria-pressed={visible}
+          style={{
+            position: 'absolute',
+            right: 6,
+            top: '50%',
+            transform: 'translateY(-50%)',
+            background: 'transparent',
+            border: 'none',
+            borderRadius: 4,
+            padding: '4px 8px',
+            fontSize: 12,
+            cursor: 'pointer',
+          }}
+        >
+          {visible ? (bn ? 'লুকান' : 'Hide') : bn ? 'দেখান' : 'Show'}
+        </button>
+      </div>
+      {error ? (
+        <p className="error" id={`err-${id}`} role="alert">
+          {error}
+        </p>
+      ) : hint ? (
+        <p className="hint" id={`hint-${id}`}>
+          {hint}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}, locale = 'en' }: { tenantDomain: string; plans?: PublicPlan[]; addOns?: PublicAddOn[]; query?: Record<string,string>; locale?: 'en' | 'bn' }) {
   const bn = locale === 'bn';
+  const num = (n: number) => n.toLocaleString(bn ? 'bn-BD' : 'en-US');
+  const money = (n: number) => (bn ? toBnDigits(formatBdt(n)) : formatBdt(n));
   const intent = query.intent === 'purchase' ? 'purchase' : 'trial';
   const billingMonths = query.billing === 'y12' ? 12 : query.billing === 'y24' ? 24 : 1;
   const payMonths = billingMonths === 12 ? 11 : billingMonths === 24 ? 22 : 1;
@@ -107,7 +236,7 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
       ...m,
       // Send the canonical console slug to provisioning.
       submitId: addOn?.slug ?? def?.slug ?? m.id,
-      name: addOn?.name ?? def?.name ?? 'Module',
+      name: addOn?.name ?? def?.name ?? (bn ? 'মডিউল' : 'Module'),
       monthly: available ? addOnMonthlyCost(addOn) * m.quantity : 0,
       available,
     };
@@ -117,6 +246,33 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
   const extraMonthly = extraCredits * (plan?.perOrderRate ?? 0);
   const monthlyTotal = (plan ? planMonthly + extraMonthly : 0) + moduleRows.reduce((t,m)=>t+m.monthly,0);
   const periodTotal = monthlyTotal * payMonths;
+  // Exact trial terms, config-sourced only: days from the cheapest
+  // trial-bearing public plan (same derivation as the landing copy in
+  // lib/plans.ts) or the env fallback; credits from that plan's
+  // includedOrders. Unknown parts are omitted, never invented.
+  const trialPlan =
+    plans
+      .filter((p) => p.trialDays > 0)
+      .sort((a, b) => (a.price ?? 0) - (b.price ?? 0) || a.sortOrder - b.sortOrder)[0] ?? null;
+  const trialDays = trialDaysForPlans(plans, process.env.NEXT_PUBLIC_TRIAL_DAYS);
+  const trialCredits =
+    trialPlan?.includedOrders && trialPlan.includedOrders > 0
+      ? trialPlan.includedOrders
+      : null;
+  const trialTerms = [
+    trialDays
+      ? bn
+        ? `${num(trialDays)} দিনের ফ্রি ট্রায়াল`
+        : `${num(trialDays)}-day free trial`
+      : bn
+        ? 'ফ্রি ট্রায়াল'
+        : 'Free trial',
+    ...(trialCredits
+      ? [bn ? `${num(trialCredits)} অর্ডার ক্রেডিট` : `${num(trialCredits)} order credits`]
+      : []),
+    bn ? 'কার্ড লাগবে না' : 'No card needed',
+    bn ? 'যেকোনো সময় প্যাকেজ কেনা যাবে' : 'Buy a plan anytime',
+  ].join(' · ');
   // Mirrors the platform's fail-closed rule: in production without a
   // Turnstile site key no challenge can render, so the wizard never
   // opens (see lib/verification.ts). Direct member accesses — only
@@ -126,6 +282,18 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
     NEXT_PUBLIC_TURNSTILE_SITE_KEY:
       process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY,
   });
+  // No site key (local dev): no challenge can ever produce a token, so
+  // Create must not wait for one. In production the unavailable state
+  // above already covers the missing-key case.
+  const captchaRequired = Boolean(
+    (process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY ?? '').trim(),
+  );
+  const takenMessage = bn
+    ? 'এই স্টোর ঠিকানাটি ইতিমধ্যে নেওয়া হয়েছে। অন্য একটি চেষ্টা করুন।'
+    : SUBDOMAIN_TAKEN_MESSAGE;
+  const checkFailedMessage = bn
+    ? 'পাওয়া যাচ্ছে কিনা যাচাই করা যায়নি — এগিয়ে যেতে পারেন, সাইনআপের সময় নিশ্চিত করা হবে।'
+    : SUBDOMAIN_CHECK_FAILED_MESSAGE;
   const [step, setStep] = useState<Step>(1);
   const [form, setForm] = useState<FormState>(INITIAL);
   const [slugTouched, setSlugTouched] = useState(false);
@@ -164,7 +332,7 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
   // against the API; anything else is answered locally, instantly.
   const slugLocallyValid =
     SLUG_PATTERN.test(normalisedSlug) && !RESERVED_SLUGS.has(normalisedSlug);
-  // The auto-slugify from the store name (update() above) changes
+  // The auto-slugify from the store name (update() below) changes
   // normalisedSlug too, so typing a store name checks the derived slug
   // without the user touching the field.
   useEffect(() => {
@@ -212,18 +380,29 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
     });
   };
 
+  /** Move to the first invalid field's step and focus it. */
+  const focusFirstError = (nextErrors: FieldErrors) => {
+    const field = FIELD_ORDER.find((f) => nextErrors[f]);
+    if (!field) return;
+    setStep(FIELD_STEP[field]);
+    window.setTimeout(() => document.getElementById(field)?.focus(), 30);
+  };
+
   const next = () => {
     const nextErrors =
       step === 1
-        ? validateStoreStep(form)
-        : validateAccountStep(form);
+        ? validateStoreStep(form, locale)
+        : validateAccountStep(form, locale);
     // A taken slug blocks exactly like a reserved one, through the same
     // errors.slug mechanism — so step-1 and submit validation both see it.
     if (step === 1 && isTakenForCurrentSlug) {
-      nextErrors.slug = SUBDOMAIN_TAKEN_MESSAGE;
+      nextErrors.slug = takenMessage;
     }
     setErrors(nextErrors);
-    if (Object.keys(nextErrors).length > 0) return;
+    if (Object.keys(nextErrors).length > 0) {
+      focusFirstError(nextErrors);
+      return;
+    }
     setServerError('');
     setStep((current) => Math.min(3, current + 1) as Step);
   };
@@ -253,14 +432,14 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
       const data = await response.json().catch(() => null);
       if (!response.ok) {
         setCouponQuote(null);
-        setCouponError(serverMessage(data, 'This coupon could not be applied.'));
+        setCouponError(localizedServerMessage(bn, data, bn ? 'এই কুপনটি প্রয়োগ করা যায়নি।' : 'This coupon could not be applied.'));
         return false;
       }
       setCouponQuote({ code, couponDiscount: Number(data.couponDiscount) || 0, total: Number(data.total) || 0 });
       return true;
     } catch {
       setCouponQuote(null);
-      setCouponError('Could not check the coupon. Please try again.');
+      setCouponError(bn ? 'কুপন যাচাই করা যায়নি। আবার চেষ্টা করুন।' : 'Could not check the coupon. Please try again.');
       return false;
     } finally {
       setCouponChecking(false);
@@ -270,19 +449,19 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     setSubmitAttempted(true);
-    const nextErrors = validateSignup(form);
+    const nextErrors = validateSignup(form, locale);
     if (isTakenForCurrentSlug) {
-      nextErrors.slug = SUBDOMAIN_TAKEN_MESSAGE;
-      setErrors(nextErrors);
-      // The slug field lives on step 1 — take the user back there so the
-      // block is visible instead of a silent no-op on step 3.
-      setStep(1);
-      return;
+      nextErrors.slug = takenMessage;
     }
     setErrors(nextErrors);
-    if (Object.keys(nextErrors).length > 0) return;
+    if (Object.keys(nextErrors).length > 0) {
+      // Take the user to the step holding the first invalid field so
+      // the block is visible and focused instead of a silent no-op.
+      focusFirstError(nextErrors);
+      return;
+    }
     if (hasUnavailableModule) {
-      setServerError('One of the selected modules is not available for purchase right now. Please go back to pricing and choose again.');
+      setServerError(bn ? 'নির্বাচিত মডিউলগুলোর একটি এখন কেনা যাচ্ছে না। মূল্যের পাতায় ফিরে আবার বেছে নিন।' : 'One of the selected modules is not available for purchase right now. Please go back to pricing and choose again.');
       return;
     }
     // A typed-but-unapplied coupon is validated before signup, so an
@@ -326,7 +505,7 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
           return;
         }
         setServerError(
-          serverMessage(data, 'Signup could not be completed. Please try again.'),
+          localizedServerMessage(bn, data, bn ? 'সাইনআপ শেষ করা যায়নি। আবার চেষ্টা করুন।' : 'Signup could not be completed. Please try again.'),
         );
         return;
       }
@@ -345,7 +524,7 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
       });
       setResult({ email: form.ownerEmail.trim().toLowerCase() });
     } catch {
-      setServerError('Could not reach the server. Please try again.');
+      setServerError(bn ? 'সার্ভারে পৌঁছানো যায়নি। আবার চেষ্টা করুন।' : 'Could not reach the server. Please try again.');
     } finally {
       setSubmitting(false);
     }
@@ -369,22 +548,23 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
       const data = await response.json().catch(() => null);
       if (!response.ok) {
         if (isCaptchaNotConfiguredError(data)) {
-          setResendError(RESEND_UNAVAILABLE_MESSAGE);
+          setResendError(bn ? 'এই মুহূর্তে ইমেইল পাঠানো যাচ্ছে না, কারণ আমাদের দিকে যাচাই চালু নেই। কিছুক্ষণ পরে আবার চেষ্টা করুন।' : RESEND_UNAVAILABLE_MESSAGE);
           return;
         }
         setResendError(
-          serverMessage(data, 'Could not resend the email. Please try again.'),
+          localizedServerMessage(bn, data, bn ? 'ইমেইল আবার পাঠানো যায়নি। আবার চেষ্টা করুন।' : 'Could not resend the email. Please try again.'),
         );
         return;
       }
       setResendMessage(
-        serverMessage(
+        localizedServerMessage(
+          bn,
           data,
-          'If a pending signup exists for this email, a new link has been sent.',
+          bn ? 'এই ইমেইলের জন্য অপেক্ষমাণ সাইনআপ থাকলে নতুন লিংক পাঠানো হয়েছে।' : 'If a pending signup exists for this email, a new link has been sent.',
         ),
       );
     } catch {
-      setResendError('Could not reach the server. Please try again.');
+      setResendError(bn ? 'সার্ভারে পৌঁছানো যায়নি। আবার চেষ্টা করুন।' : 'Could not reach the server. Please try again.');
     } finally {
       setResending(false);
     }
@@ -394,7 +574,7 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
   // said verification is not configured: show the honest state instead
   // of the form. No submit is ever attempted from this state.
   if (!verificationAvailable || verificationUnavailable) {
-    return <SignupUnavailable />;
+    return <SignupUnavailable bn={bn} />;
   }
 
   if (result) {
@@ -404,10 +584,21 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
           <div className="success-mark" aria-hidden>
             ✓
           </div>
-          <h2>{bn ? 'Inbox দেখুন' : 'Check your inbox'}</h2>
+          <h2>{bn ? 'ইনবক্স দেখুন' : 'Check your inbox'}</h2>
           <p>
-            We sent a verification link to <strong>{result.email}</strong>. It
-            expires in 24 hours. Open it to finish setting up your store.
+            {bn ? (
+              <>
+                <strong>{result.email}</strong> ঠিকানায় যাচাইয়ের লিংক পাঠানো
+                হয়েছে। লিংকটি {num(24)} ঘণ্টা পর্যন্ত কাজ করবে। স্টোর তৈরি
+                শেষ করতে লিংকটি খুলুন।
+              </>
+            ) : (
+              <>
+                We sent a verification link to <strong>{result.email}</strong>.
+                It expires in 24 hours. Open it to finish setting up your
+                store.
+              </>
+            )}
           </p>
           <Turnstile onToken={onResendToken} />
           <button
@@ -416,7 +607,7 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
             onClick={resend}
             disabled={resending}
           >
-            {resending ? (bn ? 'পাঠানো হচ্ছে…' : 'Sending…') : (bn ? 'Verification email আবার পাঠান' : 'Resend verification email')}
+            {resending ? (bn ? 'পাঠানো হচ্ছে…' : 'Sending…') : bn ? 'যাচাইয়ের ইমেইল আবার পাঠান' : 'Resend verification email'}
           </button>
           {resendMessage && <p className="hint">{resendMessage}</p>}
           {resendError && (
@@ -425,9 +616,9 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
             </p>
           )}
           <p className="center-note">
-            Wrong email?{' '}
+            {bn ? 'ভুল ইমেইল? ' : 'Wrong email? '}
             <Link className="inline-link" href="/signup">
-              Start again
+              {bn ? 'আবার শুরু করুন' : 'Start again'}
             </Link>
           </p>
         </div>
@@ -435,48 +626,83 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
     );
   }
 
+  // Builder selection is always shown back — plan, modules and extra
+  // credits carried in from pricing, for trial as well as purchase.
+  // Prices only where money is due now (purchase); trial rows carry no
+  // price claim.
   const packageSummary = (
-    <div className="summary" aria-label="Selected package"><dl>
-      <dt>Package</dt><dd>{intent === 'purchase' ? `${plan?.name ?? query.plan ?? 'Selected'} plan — direct purchase (not trial)` : 'Free trial package'}</dd>
-      {intent === 'purchase' && plan && (<><dt>Base plan</dt><dd>{plan.name} plan{plan.includedOrders ? ` (${plan.includedOrders.toLocaleString()} order credits)` : ''} — {formatBdt(planMonthly)}/month</dd></>)}
-      {intent === 'purchase' && moduleRows.map((m)=>(<Fragment key={m.id}><dt>{m.name}</dt><dd>{m.available ? <>× {m.quantity} — {formatBdt(m.monthly)}/month</> : 'Not available for purchase right now'}</dd></Fragment>))}
-      {intent === 'purchase' && extraCredits > 0 && (<><dt>Extra credit</dt><dd>+{extraCredits.toLocaleString()} — {formatBdt(extraMonthly)}/month</dd></>)}
-      {intent === 'purchase' && hasUnavailableModule && (<><dt>Modules</dt><dd>One selected module is unavailable, so this package cannot be bought as shown. Please choose again from pricing.</dd></>)}
-      {intent === 'purchase' && !hasUnavailableModule && (<><dt>Total</dt><dd>{formatBdt(monthlyTotal)}/month{billingMonths>1 ? ` · ${formatBdt(periodTotal)} for ${billingMonths} months (${billingMonths-payMonths} month free)` : ''}</dd>
-      {couponQuote && (<><dt>Coupon {couponQuote.code}</dt><dd>−{formatBdt(couponQuote.couponDiscount)} · payable {formatBdt(couponQuote.total)}{billingMonths>1 ? ` for ${billingMonths} months` : ''}</dd></>)}
-      <dt>Payment</dt><dd>Invoice after signup — manual payment or coupon; activates when paid (100% coupon immediately).</dd></>)}
-      {intent === 'trial' && (<><dt>Trial</dt><dd>Free trial package with its configured limits/features. No card needed; buy a plan anytime.</dd></>)}
+    <div className="summary" aria-label={bn ? 'নির্বাচিত প্যাকেজ' : 'Selected package'}><dl>
+      {intent === 'purchase' ? (
+        <>
+          <dt>{bn ? 'প্যাকেজ' : 'Package'}</dt>
+          <dd>
+            {plan
+              ? bn
+                ? `${plan.name} প্যাকেজ — সরাসরি কেনা (ট্রায়াল নয়)`
+                : `${plan.name} plan — direct purchase (not trial)`
+              : bn
+                ? 'নির্বাচিত প্যাকেজ — সরাসরি কেনা (ট্রায়াল নয়)'
+                : 'Selected plan — direct purchase (not trial)'}
+          </dd>
+          {plan && (<><dt>{bn ? 'মূল প্যাকেজ' : 'Base plan'}</dt><dd>{plan.name}{plan.includedOrders ? (bn ? ` (${num(plan.includedOrders)} অর্ডার ক্রেডিট)` : ` (${num(plan.includedOrders)} order credits)`) : ''} — {money(planMonthly)}{bn ? '/মাস' : '/month'}</dd></>)}
+          {moduleRows.map((m)=>(<Fragment key={m.id}><dt>{m.name}</dt><dd>{m.available ? <>× {num(m.quantity)} — {money(m.monthly)}{bn ? '/মাস' : '/month'}</> : bn ? 'এখন কেনা যাচ্ছে না' : 'Not available for purchase right now'}</dd></Fragment>))}
+          {extraCredits > 0 && (<><dt>{bn ? 'বাড়তি ক্রেডিট' : 'Extra credit'}</dt><dd>+{num(extraCredits)} — {money(extraMonthly)}{bn ? '/মাস' : '/month'}</dd></>)}
+          {hasUnavailableModule && (<><dt>{bn ? 'মডিউল' : 'Modules'}</dt><dd>{bn ? 'নির্বাচিত একটি মডিউল এখন পাওয়া যাচ্ছে না, তাই এই প্যাকেজ এভাবে কেনা যাবে না। মূল্যের পাতা থেকে আবার বেছে নিন।' : 'One selected module is unavailable, so this package cannot be bought as shown. Please choose again from pricing.'}</dd></>)}
+          {!hasUnavailableModule && (<><dt>{bn ? 'মোট' : 'Total'}</dt><dd>{money(monthlyTotal)}{bn ? '/মাস' : '/month'}{billingMonths>1 ? (bn ? ` · ${num(billingMonths)} মাসে ${money(periodTotal)} (${num(billingMonths-payMonths)} মাস ফ্রি)` : ` · ${money(periodTotal)} for ${num(billingMonths)} months (${num(billingMonths-payMonths)} month free)`) : ''}</dd>
+          {couponQuote && (<><dt>{bn ? 'কুপন' : 'Coupon'} {couponQuote.code}</dt><dd>−{money(couponQuote.couponDiscount)} · {bn ? 'দিতে হবে' : 'payable'} {money(couponQuote.total)}{billingMonths>1 ? (bn ? ` (${num(billingMonths)} মাসের জন্য)` : ` for ${num(billingMonths)} months`) : ''}</dd></>)}
+          <dt>{bn ? 'পেমেন্ট' : 'Payment'}</dt><dd>{bn ? 'সাইনআপের পরে ইনভয়েস — ম্যানুয়াল পেমেন্ট বা কুপন; পেমেন্ট হলেই চালু হবে (১০০% কুপনে সঙ্গে সঙ্গে)।' : 'Invoice after signup — manual payment or coupon; activates when paid (100% coupon immediately).'}</dd></>)}
+        </>
+      ) : (
+        <>
+          <dt>{bn ? 'ট্রায়াল' : 'Trial'}</dt><dd>{trialTerms}</dd>
+          {plan && (<><dt>{bn ? 'নির্বাচিত প্যাকেজ' : 'Selected plan'}</dt><dd>{plan.name}</dd></>)}
+          {moduleRows.map((m)=>(<Fragment key={m.id}><dt>{m.name}</dt><dd>× {num(m.quantity)}</dd></Fragment>))}
+          {extraCredits > 0 && (<><dt>{bn ? 'বাড়তি ক্রেডিট' : 'Extra credit'}</dt><dd>+{num(extraCredits)} {bn ? 'অর্ডার ক্রেডিট' : 'order credits'}</dd></>)}
+        </>
+      )}
     </dl>
     {intent === 'purchase' && !hasUnavailableModule && (
-      <div className="field">
-        <label htmlFor="couponCode">{bn ? 'Coupon code (ঐচ্ছিক)' : 'Coupon code (optional)'}</label>
+      <div className="field" style={{ marginTop: 14, marginBottom: 0 }}>
+        <label htmlFor="couponCode">{bn ? 'কুপন কোড (ঐচ্ছিক)' : 'Coupon code (optional)'}</label>
         <div className="row">
-          <input id="couponCode" className="input" value={couponCode} onChange={(e)=>{ setCouponCode(e.target.value.toUpperCase()); setCouponQuote(null); setCouponError(''); }} placeholder="Coupon code" autoComplete="off" maxLength={64} />
-          <button type="button" className="button button--ghost" onClick={applyCoupon} disabled={couponChecking || !couponCode.trim()}>{couponChecking ? (bn ? 'যাচাই হচ্ছে…' : 'Checking…') : (bn ? 'প্রয়োগ করুন' : 'Apply')}</button>
+          <input id="couponCode" className="input" value={couponCode} onChange={(e)=>{ setCouponCode(e.target.value.toUpperCase()); setCouponQuote(null); setCouponError(''); }} placeholder={bn ? 'কুপন কোড' : 'Coupon code'} autoComplete="off" maxLength={64} aria-invalid={couponError ? true : undefined} aria-describedby={couponError ? 'err-couponCode' : undefined} style={{ borderRadius: 4 }} />
+          <button type="button" className="button button--ghost" onClick={applyCoupon} disabled={couponChecking || !couponCode.trim()}>{couponChecking ? (bn ? 'যাচাই হচ্ছে…' : 'Checking…') : bn ? 'প্রয়োগ করুন' : 'Apply'}</button>
         </div>
-        {couponQuote && <p className="hint">Coupon applied — {formatBdt(couponQuote.couponDiscount)} off. Payable: {formatBdt(couponQuote.total)}.</p>}
-        {couponError && <p className="error" role="alert">{couponError}</p>}
+        {couponError && <p className="error" id="err-couponCode" role="alert">{couponError}</p>}
       </div>
     )}
     </div>
   );
 
+  const slugError = isTakenForCurrentSlug ? takenMessage : errors.slug;
+  const normalizedPhone = form.ownerPhone ? normalizeBdPhone(form.ownerPhone) : null;
+  // Why Create is disabled, in words — never a dead button with no reason.
+  const createBlockers = [
+    ...(!form.acceptTerms
+      ? [bn ? 'শর্তে সম্মতি দিলে তৈরি করা যাবে' : 'Agree to the terms to create your account']
+      : []),
+    ...(captchaRequired && !captchaToken
+      ? [bn ? 'যাচাই চলছে — শেষ হলেই বোতামটি চালু হবে' : 'Verifying — the button enables when verification finishes']
+      : []),
+  ];
+
   return (
     <form className="wizard" onSubmit={submit} noValidate>
-      <div className="stepper" aria-label="Signup progress">
+      <div className="stepper" aria-label={bn ? 'সাইনআপের ধাপ' : 'Signup progress'}>
         {(
           [
-            [1, 'Store'],
-            [2, 'Account'],
-            [3, 'Review'],
+            [1, bn ? 'স্টোর' : 'Store'],
+            [2, bn ? 'অ্যাকাউন্ট' : 'Account'],
+            [3, bn ? 'যাচাই' : 'Review'],
           ] as const
         ).map(([number, label]) => (
           <span
             className="step-pill"
             data-active={step === number}
+            aria-current={step === number ? 'step' : undefined}
             key={number}
           >
-            <span aria-hidden>{number}</span>
+            <span aria-hidden>{bn ? num(number) : number}</span>
             {label}
           </span>
         ))}
@@ -492,26 +718,29 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
       {step === 1 && (
         <>
           <div className="field">
-            <label htmlFor="tenantName">{bn ? 'Store-এর নাম' : 'Store name'}</label>
+            <label htmlFor="tenantName">{bn ? 'স্টোরের নাম' : 'Store name'}</label>
             <input
               id="tenantName"
               className="input"
               value={form.tenantName}
               onChange={(event) => update('tenantName', event.target.value)}
-              placeholder="Acme Store"
+              placeholder={bn ? 'আপনার স্টোরের নাম' : 'Your store name'}
               autoComplete="organization"
               maxLength={80}
               autoFocus
+              aria-invalid={errors.tenantName ? true : undefined}
+              aria-describedby={errors.tenantName ? 'err-tenantName' : undefined}
+              style={{ borderRadius: 4 }}
             />
             {errors.tenantName && (
-              <p className="error" role="alert">
+              <p className="error" id="err-tenantName" role="alert">
                 {errors.tenantName}
               </p>
             )}
           </div>
 
           <div className="field">
-            <label htmlFor="slug">{bn ? 'Store address' : 'Store address'}</label>
+            <label htmlFor="slug">{bn ? 'স্টোর ঠিকানা' : 'Store address'}</label>
             <input
               id="slug"
               className="input"
@@ -520,35 +749,46 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
                 setSlugTouched(true);
                 update('slug', event.target.value.toLowerCase());
               }}
-              placeholder="acme-store"
+              placeholder="your-store"
               autoComplete="off"
+              autoCapitalize="none"
+              autoCorrect="off"
               spellCheck={false}
               maxLength={30}
+              aria-invalid={slugError ? true : undefined}
+              aria-describedby={slugError ? 'err-slug' : 'hint-slug'}
+              style={{ borderRadius: 4 }}
             />
-            <p className="hint">
-              3–30 lowercase letters, numbers or hyphens. This becomes your
-              subdomain; you can connect a custom domain later.
-            </p>
-            {slugLocallyValid && (
-              <p className="hint">
-                {normalisedSlug}.{tenantDomain}
+            {/* One status line only: the error replaces the helper text
+                instead of repeating it underneath. */}
+            {slugError ? (
+              <p className="error" id="err-slug" role="alert">
+                {slugError}
+              </p>
+            ) : (
+              <p className="hint" id="hint-slug">
+                {slugLocallyValid ? (
+                  <>
+                    {normalisedSlug}.{tenantDomain}
+                    {isCheckingForCurrentSlug
+                      ? bn
+                        ? ' · পাওয়া যাচ্ছে কিনা দেখছি…'
+                        : ' · Checking availability…'
+                      : isAvailableForCurrentSlug
+                        ? bn
+                          ? ' · পাওয়া যাচ্ছে'
+                          : ' · Available'
+                        : isCheckFailedForCurrentSlug
+                          ? ` · ${checkFailedMessage}`
+                          : ''}
+                  </>
+                ) : bn ? (
+                  '৩–৩০টি ছোট হাতের ইংরেজি অক্ষর, সংখ্যা বা হাইফেন। পরে নিজের ডোমেইন যোগ করা যাবে।'
+                ) : (
+                  '3–30 lowercase letters, numbers or hyphens. You can connect a custom domain later.'
+                )}
               </p>
             )}
-            {isTakenForCurrentSlug ? (
-              <p className="error" role="alert">
-                {SUBDOMAIN_TAKEN_MESSAGE}
-              </p>
-            ) : errors.slug ? (
-              <p className="error" role="alert">
-                {errors.slug}
-              </p>
-            ) : isCheckingForCurrentSlug ? (
-              <p className="hint">{bn ? 'পাওয়া যাচ্ছে কিনা দেখছি…' : 'Checking availability…'}</p>
-            ) : isAvailableForCurrentSlug ? (
-              <p className="hint">{bn ? 'পাওয়া যাচ্ছে' : 'Available'}</p>
-            ) : isCheckFailedForCurrentSlug ? (
-              <p className="hint">{SUBDOMAIN_CHECK_FAILED_MESSAGE}</p>
-            ) : null}
           </div>
         </>
       )}
@@ -556,7 +796,7 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
       {step === 2 && (
         <>
           <div className="field">
-            <label htmlFor="ownerEmail">{bn ? 'মালিকের email' : 'Owner email'}</label>
+            <label htmlFor="ownerEmail">{bn ? 'মালিকের ইমেইল' : 'Owner email'}</label>
             <input
               id="ownerEmail"
               className="input"
@@ -567,16 +807,19 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
               autoComplete="email"
               maxLength={254}
               autoFocus
+              aria-invalid={errors.ownerEmail ? true : undefined}
+              aria-describedby={errors.ownerEmail ? 'err-ownerEmail' : undefined}
+              style={{ borderRadius: 4 }}
             />
             {errors.ownerEmail && (
-              <p className="error" role="alert">
+              <p className="error" id="err-ownerEmail" role="alert">
                 {errors.ownerEmail}
               </p>
             )}
           </div>
 
           <div className="field">
-            <label htmlFor="ownerPhone">{bn ? 'Phone (ঐচ্ছিক)' : 'Phone (optional)'}</label>
+            <label htmlFor="ownerPhone">{bn ? 'ফোন (ঐচ্ছিক)' : 'Phone (optional)'}</label>
             <input
               id="ownerPhone"
               className="input"
@@ -586,54 +829,43 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
               placeholder="+880 1700 000000"
               autoComplete="tel"
               maxLength={30}
+              aria-invalid={errors.ownerPhone ? true : undefined}
+              aria-describedby={
+                errors.ownerPhone
+                  ? 'err-ownerPhone'
+                  : normalizedPhone && normalizedPhone !== form.ownerPhone.trim()
+                    ? 'hint-ownerPhone'
+                    : undefined
+              }
+              style={{ borderRadius: 4 }}
             />
-            {form.ownerPhone && normalizeBdPhone(form.ownerPhone) && <p className="hint">{normalizeBdPhone(form.ownerPhone)}</p>}
-            {errors.ownerPhone && (
-              <p className="error" role="alert">
+            {errors.ownerPhone ? (
+              <p className="error" id="err-ownerPhone" role="alert">
                 {errors.ownerPhone}
               </p>
-            )}
+            ) : normalizedPhone && normalizedPhone !== form.ownerPhone.trim() ? (
+              <p className="hint" id="hint-ownerPhone">{bn ? toBnDigits(normalizedPhone) : normalizedPhone}</p>
+            ) : null}
           </div>
 
           <div className="row">
-            <div className="field">
-              <label htmlFor="password">{bn ? 'Password' : 'Password'}</label>
-              <input
-                id="password"
-                className="input"
-                type="password"
-                value={form.password}
-                onChange={(event) => update('password', event.target.value)}
-                autoComplete="new-password"
-                minLength={12}
-                maxLength={72}
-              />
-              {errors.password && (
-                <p className="error" role="alert">
-                  {errors.password}
-                </p>
-              )}
-            </div>
-            <div className="field">
-              <label htmlFor="confirmPassword">{bn ? 'Password আবার দিন' : 'Confirm password'}</label>
-              <input
-                id="confirmPassword"
-                className="input"
-                type="password"
-                value={form.confirmPassword}
-                onChange={(event) =>
-                  update('confirmPassword', event.target.value)
-                }
-                autoComplete="new-password"
-                minLength={12}
-                maxLength={72}
-              />
-              {errors.confirmPassword && (
-                <p className="error" role="alert">
-                  {errors.confirmPassword}
-                </p>
-              )}
-            </div>
+            <PasswordField
+              id="password"
+              label={bn ? 'পাসওয়ার্ড' : 'Password'}
+              value={form.password}
+              onChange={(value) => update('password', value)}
+              error={errors.password}
+              hint={bn ? 'কমপক্ষে ১২টি অক্ষর।' : 'At least 12 characters.'}
+              bn={bn}
+            />
+            <PasswordField
+              id="confirmPassword"
+              label={bn ? 'পাসওয়ার্ড আবার দিন' : 'Confirm password'}
+              value={form.confirmPassword}
+              onChange={(value) => update('confirmPassword', value)}
+              error={errors.confirmPassword}
+              bn={bn}
+            />
           </div>
         </>
       )}
@@ -642,22 +874,22 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
         <>
           <div className="summary">
             <dl>
-              <dt>Store</dt>
+              <dt>{bn ? 'স্টোর' : 'Store'}</dt>
               <dd>{form.tenantName}</dd>
-              <dt>Store address</dt>
+              <dt>{bn ? 'স্টোর ঠিকানা' : 'Store address'}</dt>
               <dd>
                 {normalisedSlug}.{tenantDomain}
               </dd>
-              <dt>Owner email</dt>
+              <dt>{bn ? 'মালিকের ইমেইল' : 'Owner email'}</dt>
               <dd>{form.ownerEmail}</dd>
               {form.ownerPhone && (
                 <>
-                  <dt>Phone</dt>
-                  <dd>{normalizeBdPhone(form.ownerPhone) || form.ownerPhone}</dd>
+                  <dt>{bn ? 'ফোন' : 'Phone'}</dt>
+                  <dd>{normalizedPhone ? (bn ? toBnDigits(normalizedPhone) : normalizedPhone) : form.ownerPhone}</dd>
                 </>
               )}
             </dl>
-            <p className="hint"><button type="button" className="inline-link" onClick={()=>setStep(1)}>{bn ? 'Store বদলান' : 'Edit store'}</button>{' · '}<button type="button" className="inline-link" onClick={()=>setStep(2)}>{bn ? 'Account বদলান' : 'Edit account'}</button></p>
+            <p className="hint"><button type="button" className="inline-link" onClick={()=>setStep(1)} style={{ background: 'none', border: 'none', borderRadius: 4, padding: 0, cursor: 'pointer', font: 'inherit' }}>{bn ? 'স্টোর বদলান' : 'Edit store'}</button>{' · '}<button type="button" className="inline-link" onClick={()=>setStep(2)} style={{ background: 'none', border: 'none', borderRadius: 4, padding: 0, cursor: 'pointer', font: 'inherit' }}>{bn ? 'অ্যাকাউন্ট বদলান' : 'Edit account'}</button></p>
           </div>
           <div className="checkbox-row">
             <input
@@ -665,21 +897,39 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
               type="checkbox"
               checked={form.acceptTerms}
               onChange={(event) => update('acceptTerms', event.target.checked)}
+              aria-invalid={submitAttempted && errors.acceptTerms ? true : undefined}
+              aria-describedby={submitAttempted && errors.acceptTerms ? 'err-acceptTerms' : undefined}
             />
             <label htmlFor="acceptTerms">
-              I agree to the{' '}
-              <a href="/terms" target="_blank" rel="noreferrer">
-                terms of service
-              </a>{' '}
-              and{' '}
-              <a href="/privacy" target="_blank" rel="noreferrer">
-                privacy policy
-              </a>
-              , and to receive account email for this workspace.
+              {bn ? (
+                <>
+                  আমি{' '}
+                  <a className="inline-link" href="/terms" target="_blank" rel="noreferrer">
+                    সেবার শর্ত
+                  </a>{' '}
+                  ও{' '}
+                  <a className="inline-link" href="/privacy" target="_blank" rel="noreferrer">
+                    গোপনীয়তা নীতিতে
+                  </a>{' '}
+                  সম্মত এবং এই ওয়ার্কস্পেসের অ্যাকাউন্ট ইমেইল পেতে রাজি।
+                </>
+              ) : (
+                <>
+                  I agree to the{' '}
+                  <a className="inline-link" href="/terms" target="_blank" rel="noreferrer">
+                    terms of service
+                  </a>{' '}
+                  and{' '}
+                  <a className="inline-link" href="/privacy" target="_blank" rel="noreferrer">
+                    privacy policy
+                  </a>
+                  , and to receive account email for this workspace.
+                </>
+              )}
             </label>
           </div>
           {submitAttempted && errors.acceptTerms && (
-            <p className="error" role="alert">
+            <p className="error" id="err-acceptTerms" role="alert">
               {errors.acceptTerms}
             </p>
           )}
@@ -696,6 +946,11 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
           </div>
 
           <Turnstile onToken={onToken} />
+          {createBlockers.length > 0 && (
+            <p className="hint" id="create-hint" aria-live="polite">
+              {createBlockers.join(' · ')}
+            </p>
+          )}
         </>
       )}
 
@@ -717,8 +972,13 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
             {bn ? 'এগিয়ে যান' : 'Continue'}
           </button>
         ) : (
-          <button className="button" type="submit" disabled={submitting || !form.acceptTerms || !captchaToken}>
-            {submitting ? (bn ? 'তৈরি হচ্ছে…' : 'Creating…') : (bn ? 'Account তৈরি করুন' : 'Create account')}
+          <button
+            className="button"
+            type="submit"
+            disabled={submitting || createBlockers.length > 0}
+            aria-describedby={createBlockers.length > 0 ? 'create-hint' : undefined}
+          >
+            {submitting ? (bn ? 'তৈরি হচ্ছে…' : 'Creating…') : bn ? 'অ্যাকাউন্ট তৈরি করুন' : 'Create account'}
           </button>
         )}
       </div>
