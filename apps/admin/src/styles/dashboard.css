@@ -375,3 +375,14 @@
   > [data-slot='form-label'] {
   padding-inline-end: 2rem;
 }
+
+/* ---- Lane D 2026-12-27: mobile drawer touch rows ----
+   Sidebar nav rows are 30/26px desktop-density; in the mobile drawer
+   they are touch targets, so floor them at 40px below md. Unlayered
+   on purpose: must beat the Tailwind min-h utilities on the rows. */
+@media (max-width: 767px) {
+  .nav-item,
+  .nav-sub-item {
+    min-height: 40px;
+  }
+}

@@ -111,6 +111,11 @@ export interface AttendanceDayRow {
   earlyLeaveMinutes?: number | null
   /** Work happened entirely outside the assigned shift window. */
   outsideShift?: boolean
+  /** Assigned shift for this row's date (null = unassigned, hidden). */
+  shiftName?: string | null
+  /** Wall-clock HH:mm in Asia/Dhaka. */
+  shiftStartTime?: string | null
+  shiftEndTime?: string | null
   note: string | null
   createdAt: string
   updatedAt: string

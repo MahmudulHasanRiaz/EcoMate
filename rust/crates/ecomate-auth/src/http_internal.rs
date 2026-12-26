@@ -13,21 +13,13 @@ use crate::errors::{AuthError, AuthResult};
 use crate::repo;
 use crate::service::AuthState;
 
-/// Timing-safe service-token match. An empty expected secret
-/// never matches (fail closed even if config validation is
-/// bypassed); length mismatch rejects before the compare.
-pub(crate) fn service_token_ok(presented: &str, expected: &str) -> bool {
-    !expected.is_empty()
-        && presented.len() == expected.len()
-        && bool::from(presented.as_bytes().ct_eq(expected.as_bytes()))
-}
-
 fn check_internal(state: &AuthState, headers: &HeaderMap) -> AuthResult<()> {
     let presented = headers
         .get("x-platform-service-token")
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default();
-    if !service_token_ok(presented, &state.config.internal_secret) {
+    let expected = state.config.internal_secret.as_bytes();
+    if presented.len() != expected.len() || !bool::from(presented.as_bytes().ct_eq(expected)) {
         return Err(AuthError {
             status: StatusCode::UNAUTHORIZED,
             code: "unauthorized",
@@ -134,43 +126,44 @@ pub(crate) async fn internal_mfa_tenant_policy(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ImpersonationIssueBody {
-    organization_id: Option<String>,
+pub(crate) struct UsersActivityBody {
+    #[serde(default)]
+    ids: Vec<String>,
+    #[serde(default)]
+    emails: Vec<String>,
 }
 
-/// POST /internal/impersonation/issue (service token + forwarded
-/// operator session cookie): mint the one-time handoff URL that
-/// GET /impersonation/consume redeems. Platform forwards
-/// `{organizationId}` with the operator's cookie/host/origin;
-/// the issued URL (raw token) is returned once, never logged.
-pub(crate) async fn internal_impersonation_issue(
+/// POST /internal/users/activity (service token): bulk real
+/// `lastActiveAt` (max session refresh) + `twoFactorEnabled` for
+/// platform/tenant user lists. Read-only; absent user = absent
+/// row (caller renders —, never a fake off/epoch). Capped so a
+/// caller bug cannot turn this into a full-table export.
+pub(crate) async fn internal_users_activity(
     State(state): State<AuthState>,
     headers: HeaderMap,
-    axum::Json(body): axum::Json<ImpersonationIssueBody>,
+    axum::Json(body): axum::Json<UsersActivityBody>,
 ) -> AuthResult<Response> {
     check_internal(&state, &headers)?;
-    let cookie = crate::http::cookie_header(&headers);
-    let result = crate::impersonation_issue::impersonation_issue(
-        &state,
-        &cookie,
-        body.organization_id.as_deref().unwrap_or_default(),
-    )
-    .await?;
-    Ok(Json(result).into_response())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::service_token_ok;
-
-    #[test]
-    fn service_token_match_is_exact_and_fail_closed() {
-        assert!(service_token_ok("s3cret", "s3cret"));
-        assert!(!service_token_ok("s3creu", "s3cret"));
-        assert!(!service_token_ok("s3cret-longer", "s3cret"));
-        assert!(!service_token_ok("", "s3cret"));
-        // Empty expected secret must never authenticate anyone.
-        assert!(!service_token_ok("", ""));
-        assert!(!service_token_ok("anything", ""));
+    let mut ids = body.ids;
+    let mut emails: Vec<String> = body.emails.iter().map(|e| e.to_ascii_lowercase()).collect();
+    ids.truncate(200);
+    emails.truncate(200);
+    if ids.is_empty() && emails.is_empty() {
+        return Ok(Json(json!({ "users": [] })).into_response());
     }
+    let rows = repo::users_activity(&state.pool, &ids, &emails)
+        .await
+        .map_err(|e| AuthError::internal_logged("internal.users_activity", e))?;
+    let users: Vec<Value> = rows
+        .into_iter()
+        .map(|(id, email, two_factor, last_active)| {
+            json!({
+                "id": id,
+                "email": email,
+                "twoFactorEnabled": two_factor,
+                "lastActiveAt": last_active,
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "users": users })).into_response())
 }

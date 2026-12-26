@@ -18,6 +18,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ProviderHeader, PurchaseTimingFields } from './tracking-ui'
 import { OrderSourcePolicy } from './order-source-policy'
 import { PageInfo } from '@/components/page-info'
+import { SecretInput } from '../components/secret-input'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
 
 // Google Ads pre-purchase conversion labels, one tenant setting per
@@ -51,6 +52,7 @@ export function TrackingSettings() {
   const [tiktokEnabled, setTiktokEnabled] = useState(false)
   const [tiktokPixelCode, setTiktokPixelCode] = useState('')
   const [tiktokAccessToken, setTiktokAccessToken] = useState('')
+  const [tiktokAccessTokenSet, setTiktokAccessTokenSet] = useState(false)
   const [tiktokTestCode, setTiktokTestCode] = useState('')
   const [tiktokTestMode, setTiktokTestMode] = useState(false)
   const [metaPurchaseMode, setMetaPurchaseMode] = useState('validated')
@@ -96,7 +98,8 @@ export function TrackingSettings() {
       setMetaValidatedStatus(settings.tracking_meta_validated_status || 'Confirmed')
       setTiktokEnabled(settings.tracking_tiktok_enabled === 'true')
       setTiktokPixelCode(settings.tracking_tiktok_pixel_code || '')
-      setTiktokAccessToken(settings.tracking_tiktok_access_token || '')
+      setTiktokAccessToken('')
+      setTiktokAccessTokenSet(settings.tracking_tiktok_access_token_set === 'true')
       setTiktokTestCode(settings.tracking_tiktok_test_code || '')
       setTiktokTestMode(settings.tracking_tiktok_test_mode === 'true')
       setTiktokPurchaseMode(settings.tracking_tiktok_purchase_mode || 'validated')
@@ -129,7 +132,7 @@ export function TrackingSettings() {
     metaDestinations !== (settings.tracking_meta_destinations || '') ||
     tiktokEnabled !== (settings.tracking_tiktok_enabled === 'true') ||
     tiktokPixelCode !== (settings.tracking_tiktok_pixel_code || '') ||
-    tiktokAccessToken !== (settings.tracking_tiktok_access_token || '') ||
+    tiktokAccessToken !== '' ||
     tiktokTestCode !== (settings.tracking_tiktok_test_code || '') ||
     tiktokTestMode !== (settings.tracking_tiktok_test_mode === 'true') ||
     tiktokPurchaseMode !== (settings.tracking_tiktok_purchase_mode || 'validated') ||
@@ -376,17 +379,7 @@ export function TrackingSettings() {
                     className='bg-background/50'
                   />
                 </div>
-                <div className='space-y-2'>
-                  <Label htmlFor='tiktok-access-token'>Access Token</Label>
-                  <Input
-                    id='tiktok-access-token'
-                    type='password'
-                    value={tiktokAccessToken}
-                    onChange={e => setTiktokAccessToken(e.target.value)}
-                    placeholder='tt...'
-                    className='bg-background/50'
-                  />
-                </div>
+                <SecretInput id='tiktok-access-token' label='Access Token' value={tiktokAccessToken} onChange={setTiktokAccessToken} saved={tiktokAccessTokenSet} placeholder='tt...' />
               </div>
               <div className='grid gap-4 sm:grid-cols-2'>
                 <div className='space-y-2'>
@@ -449,17 +442,7 @@ export function TrackingSettings() {
                     className='bg-background/50'
                   />
                 </div>
-                <div className='space-y-2'>
-                  <Label htmlFor='ga4-api-secret'>API Secret (server events)</Label>
-                  <Input
-                    id='ga4-api-secret'
-                    type='password'
-                    value={ga4ApiSecret}
-                    onChange={e => setGa4ApiSecret(e.target.value)}
-                    placeholder={ga4ApiSecretSet ? '•••••••• (stored)' : 'Measurement Protocol API secret'}
-                    className='bg-background/50'
-                  />
-                </div>
+                <SecretInput id='ga4-api-secret' label='API Secret (server events)' value={ga4ApiSecret} onChange={setGa4ApiSecret} saved={ga4ApiSecretSet} placeholder='Measurement Protocol API secret' />
               </div>
               <div className='flex items-center justify-between rounded-lg border bg-background/50 px-3 py-2'>
                 <div className='space-y-0.5'>

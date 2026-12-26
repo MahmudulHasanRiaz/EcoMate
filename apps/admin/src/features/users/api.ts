@@ -10,6 +10,10 @@ export interface UserResponse {
   status: string
   role: string
   moduleAccess?: string[]
+  /** Max central session refresh (null = never/no session). */
+  lastActiveAt?: string | null
+  /** Central TOTP enrolment (null = unknown, never fake off). */
+  twoFactorEnabled?: boolean | null
   createdAt: string
   updatedAt: string
 }

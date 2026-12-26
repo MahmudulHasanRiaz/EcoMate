@@ -63,3 +63,17 @@ export const tenantBackupApi = {
       .post(`/tenant-backup/${encodeURIComponent(id)}/lock`, { locked })
       .then((r) => r.data),
 }
+
+/** Active longer than this with no completion = stale/stuck
+ *  (audit: "Running 7%" since 19 Dec). Backend watchdog reaps at
+ *  the same threshold; this mirrors it for display before reap. */
+export const BACKUP_STALE_AFTER_MS = 30 * 60 * 1000
+
+export function isStaleBackup(
+  backup: Pick<TenantBackup, 'status' | 'createdAt'>,
+  now: number,
+): boolean {
+  if (!isActiveBackup(backup)) return false
+  const started = new Date(backup.createdAt).getTime()
+  return Number.isFinite(started) && now - started > BACKUP_STALE_AFTER_MS
+}

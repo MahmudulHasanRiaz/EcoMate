@@ -38,7 +38,7 @@ export function LowStockAlert(_props: WidgetProps) {
       error={error ?? undefined} hasData={data != null}
       onRetry={() => refetch()}
       icon={<Boxes className="h-4 w-4" />}
-      iconTone="violet"
+      iconTone="warning"
       action={
         <Link to="/op/inventory" aria-label="View inventory">
           <Button variant="ghost" size="sm" className="tap-h text-xs font-semibold px-2 hover:bg-muted text-primary">

@@ -1,4 +1,17 @@
 import { apiClient } from '@/lib/api-client'
+import {
+  normalizeCoverage,
+  normalizeDedup,
+  normalizeFailures,
+  normalizeFreshness,
+  normalizeHealthScore,
+  normalizeMirror,
+  normalizeOverview,
+  normalizeQuality,
+  normalizeReconciliation,
+  normalizeTimeline,
+  normalizeWatchdog,
+} from './monitoring-normalize'
 
 export interface VolumeByEventTypeRow {
   eventType: string
@@ -225,6 +238,8 @@ export interface PurchaseReconciliation {
   // Metadata
   metaPurchaseMode: string
   metaValidatedStatus: string
+  /** Flat/legacy payload: classification not measured — hide those sections. */
+  partial?: boolean
   range: { from: string; to: string }
 }
 
@@ -249,31 +264,31 @@ function buildRangeQuery(params?: DateRangeParams): string {
 
 export const monitoringApi = {
   overview: (params?: DateRangeParams) =>
-    apiClient.get<OverviewResponse>(`/tracking/admin/monitoring/overview?${buildRangeQuery(params)}`).then((r) => r.data),
+    apiClient.get(`/tracking/admin/monitoring/overview?${buildRangeQuery(params)}`).then((r) => normalizeOverview(r.data)),
   failures: (limit = 10) =>
-    apiClient.get<FailuresResponse>(`/tracking/admin/monitoring/failures?limit=${limit}`).then((r) => r.data),
+    apiClient.get(`/tracking/admin/monitoring/failures?limit=${limit}`).then((r) => normalizeFailures(r.data)),
   freshness: (params?: DateRangeParams) =>
-    apiClient.get<FreshnessResponse>(`/tracking/admin/monitoring/freshness?${buildRangeQuery(params)}`).then((r) => r.data),
+    apiClient.get(`/tracking/admin/monitoring/freshness?${buildRangeQuery(params)}`).then((r) => normalizeFreshness(r.data)),
   dedup: (params?: DateRangeParams) =>
-    apiClient.get<DedupResponse>(`/tracking/admin/monitoring/dedup?${buildRangeQuery(params)}`).then((r) => r.data),
+    apiClient.get(`/tracking/admin/monitoring/dedup?${buildRangeQuery(params)}`).then((r) => normalizeDedup(r.data)),
   health: () =>
     apiClient.get<HealthResponse>(`/tracking/admin/monitoring/health`).then((r) => r.data),
   mirrorCapture: (params?: DateRangeParams) =>
-    apiClient.get<{ mirrorCapture: MirrorCaptureStats }>(`/tracking/admin/monitoring/mirror-capture?${buildRangeQuery(params)}`).then((r) => r.data),
+    apiClient.get(`/tracking/admin/monitoring/mirror-capture?${buildRangeQuery(params)}`).then((r) => normalizeMirror(r.data)),
   emq: (params?: DateRangeParams) =>
     apiClient.get<{ emq: EmqProxy }>(`/tracking/admin/monitoring/emq?${buildRangeQuery(params)}`).then((r) => r.data),
   quality: (params?: DateRangeParams) =>
-    apiClient.get<QualityResponse>(`/tracking/admin/monitoring/quality?${buildRangeQuery(params)}`).then((r) => r.data),
+    apiClient.get(`/tracking/admin/monitoring/quality?${buildRangeQuery(params)}`).then((r) => normalizeQuality(r.data)),
   coverage: (params?: DateRangeParams) =>
-    apiClient.get<CoverageResponse>(`/tracking/admin/monitoring/coverage?${buildRangeQuery(params)}`).then((r) => r.data),
+    apiClient.get(`/tracking/admin/monitoring/coverage?${buildRangeQuery(params)}`).then((r) => normalizeCoverage(r.data)),
   watchdog: (params?: DateRangeParams) =>
-    apiClient.get<WatchdogResponse>(`/tracking/admin/monitoring/watchdog?${buildRangeQuery(params)}`).then((r) => r.data),
+    apiClient.get(`/tracking/admin/monitoring/watchdog?${buildRangeQuery(params)}`).then((r) => normalizeWatchdog(r.data)),
   healthScore: (params?: DateRangeParams) =>
-    apiClient.get<HealthScoreResponse>(`/tracking/admin/monitoring/health-score?${buildRangeQuery(params)}`).then((r) => r.data),
+    apiClient.get(`/tracking/admin/monitoring/health-score?${buildRangeQuery(params)}`).then((r) => normalizeHealthScore(r.data)),
   purchaseReconciliation: (params?: DateRangeParams) =>
-    apiClient.get<PurchaseReconciliationResponse>(`/tracking/admin/monitoring/purchase-reconciliation?${buildRangeQuery(params)}`).then((r) => r.data),
+    apiClient.get(`/tracking/admin/monitoring/purchase-reconciliation?${buildRangeQuery(params)}`).then((r) => normalizeReconciliation(r.data)),
   timeline: (eventId: string) =>
     apiClient
-      .get<TimelineResponse>(`/tracking/admin/monitoring/timeline?eventId=${encodeURIComponent(eventId)}`)
-      .then((r) => r.data),
+      .get(`/tracking/admin/monitoring/timeline?eventId=${encodeURIComponent(eventId)}`)
+      .then((r) => normalizeTimeline(r.data)),
 }

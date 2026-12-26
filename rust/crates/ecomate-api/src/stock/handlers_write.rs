@@ -6,7 +6,8 @@ use super::handlers::{StockState, email, tenant};
 use super::repo;
 use super::repo_adjust::{AdjustInput, adjust as adjust_op};
 use super::repo_ops::{
-    PhysicalAdjust, assert_not_variable, physical_adjust_item, release_reservation,
+    ManualReservation, PhysicalAdjust, assert_not_variable, create_manual_reservation,
+    physical_adjust_item, release_reservation,
 };
 use super::repo_transfer::{
     TransferInput, approve_transfer_request, reject_transfer_request, transfer as transfer_op,
@@ -292,6 +293,38 @@ pub async fn physical_bulk_adjust(
         .await?;
     }
     Ok(Json(json!({"ok": true})))
+}
+
+pub async fn create_reservation_handler(
+    State(s): State<StockState>,
+    ctx: Option<Extension<TenantContext>>,
+    user: Option<Extension<AuthUser>>,
+    Json(body): Json<CreateReservationBody>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let quantity = int_qty(&body.quantity, "quantity")?;
+    if quantity < 1 {
+        return Err(ApiError::bad("quantity must not be less than 1"));
+    }
+    if let Some(key) = &body.idempotency_key
+        && key.trim().is_empty()
+    {
+        return Err(ApiError::bad("idempotencyKey should not be empty"));
+    }
+    let input = ManualReservation {
+        product_id: req_string(&body.product_id, "productId")?,
+        variant_id: body.variant_id.clone().filter(|v| !v.trim().is_empty()),
+        warehouse_id: req_string(&body.warehouse_id, "warehouseId")?,
+        quantity,
+        note: body.note.clone(),
+        idempotency_key: body.idempotency_key.clone(),
+        performed_by: email(&user),
+    };
+    let out = with_tenant(&s.db, t, TxOptions::default(), |conn| {
+        Box::pin(async move { create_manual_reservation(conn, t, &input).await })
+    })
+    .await?;
+    Ok(Json(out))
 }
 
 pub async fn release_reservation_handler(

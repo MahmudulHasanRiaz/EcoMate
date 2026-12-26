@@ -36,6 +36,7 @@ import {
 import { useAnalyticsFilters } from './use-filters'
 import { formatDate } from '@/lib/format'
 import { AnalyticsFilterBar } from './components/AnalyticsFilterBar'
+import { AnalyticsExportButton } from './components/AnalyticsExportButton'
 import { AnalyticsPageHeader, EmptyState, InfoDisclosure, MetricMetaFooter } from './components/analytics-ui'
 import { KpiCard } from './components/KpiCard'
 import { plainLine } from './components/info-copy'
@@ -190,8 +191,8 @@ export function ExpenseTrendChart({ trend }: { trend: ExpensesTrendData }) {
                 </linearGradient>
               </defs>
               <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border)" strokeOpacity={0.6} />
-              <XAxis dataKey="label" stroke="#9ca3af" fontSize={11} tickLine={false} axisLine={false} dy={10} minTickGap={24} />
-              <YAxis stroke="#9ca3af" fontSize={11} tickLine={false} axisLine={false} tickFormatter={(v) => `৳${v}`} dx={-5} />
+              <XAxis dataKey="label" stroke="var(--ink-muted)" fontSize={11} tickLine={false} axisLine={false} dy={10} minTickGap={24} />
+              <YAxis stroke="var(--ink-muted)" fontSize={11} tickLine={false} axisLine={false} tickFormatter={(v) => `৳${v}`} dx={-5} />
               <Tooltip
                 content={({ active, payload, label }: any) => {
                   if (active && payload?.length) {
@@ -431,7 +432,12 @@ export default function ExpensesAnalytics({ initialSearch }: { initialSearch?: E
         tileClassName="bg-danger-soft text-danger border-danger/25"
       />
 
-      <AnalyticsFilterBar value={filters} onChange={onFilters} />
+      <div className="flex flex-wrap items-start gap-2">
+        <div className="min-w-0 flex-1">
+        <AnalyticsFilterBar value={filters} onChange={onFilters} />
+        </div>
+        <AnalyticsExportButton page="expenses" filters={filters} sections={{ Summary: data, Trend: trend.data, Categories: categories.data, Expenses: list.data }} />
+      </div>
 
       <WidgetShell
         title="Expenses"

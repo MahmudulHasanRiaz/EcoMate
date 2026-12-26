@@ -34,7 +34,10 @@ import { type CustomerResponse } from './api'
 import { PageInfo } from '@/components/page-info'
 import { useDebouncedValue } from '@/lib/use-debounced-value'
 import { QueryError } from '@/components/query-error'
-import { toCsv, downloadCsv } from '@/lib/csv'
+import { downloadServerCsv } from '@/lib/export-download'
+import { useActionParam } from '@/lib/use-new-param'
+import { CustomerImportDialog } from './import-dialog'
+import { toast } from 'sonner'
 import { Download, Upload } from 'lucide-react'
 import { Checkbox } from '@/components/ui/checkbox'
 import { formatDate, formatMoney } from '@/lib/format'
@@ -295,6 +298,9 @@ export function Customers() {
   const [sorting, setSorting] = useState<SortingState>([])
   const [expandedRowId, setExpandedRowId] = useState<string | null>(null)
   const [selected, setSelected] = useState<string[]>([])
+  const [importOpen, setImportOpen] = useState(false)
+  // Command-palette "Import customers" deep link (?import=1).
+  useActionParam('import', () => setImportOpen(true))
 
   const { data, isLoading, isError, refetch } = useCustomersQuery({
     page: pagination.pageIndex + 1,
@@ -359,31 +365,22 @@ export function Customers() {
           <Button
             variant='outline'
             size='sm'
-            title='Customer import — see help'
-            onClick={() => navigate({ to: '/op/help-center', search: { topic: 'import-products' } as any })}
+            onClick={() => setImportOpen(true)}
           >
             <Upload className='me-1 h-4 w-4' /> Import
           </Button>
           <Button
             variant='outline'
             size='sm'
-            disabled={!data?.data?.length}
-            onClick={() =>
-              downloadCsv(
-                'customers.csv',
-                toCsv(
-                  ['Name', 'Phone', 'Email', 'Registered'],
-                  (data?.data || [])
-                    .filter((c: any) => selected.length === 0 || selected.includes(c.id))
-                    .map((c: any) => [
-                      `${c.firstName ?? ''} ${c.lastName ?? ''}`.trim(),
-                      c.phoneNumber,
-                      c.email,
-                      String(c.createdAt ?? '').slice(0, 10),
-                    ]),
-                ),
-              )
-            }
+            disabled={!data?.data?.length && selected.length === 0}
+            onClick={() => {
+              // Full filtered export from the server (all matching
+              // customers, not just this page); a selection exports
+              // exactly the checked rows.
+              downloadServerCsv('customers', 'customers.csv', {
+                search: debouncedSearch || undefined,
+              }, selected).catch((e: Error) => toast.error(e.message || 'Export failed'))
+            }}
           >
             <Download className='me-1 h-4 w-4' /> Export
           </Button>
@@ -488,6 +485,7 @@ export function Customers() {
           <DataTablePagination table={table} className='mt-auto' />
         </div>
       </Main>
+      <CustomerImportDialog open={importOpen} onOpenChange={setImportOpen} />
     </>
   )
 }

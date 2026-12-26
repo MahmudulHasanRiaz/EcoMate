@@ -173,6 +173,12 @@ export function AttendanceTable({
                   </TableCell>
                   <TableCell className='text-right text-sm text-muted-foreground tabular-nums'>
                     {formatDuration(row.scheduledMinutes)}
+                    {row.shiftName && (
+                      <div className='text-[10px] whitespace-nowrap' title={row.shiftStartTime && row.shiftEndTime ? `${row.shiftStartTime} – ${row.shiftEndTime}` : undefined}>
+                        {row.shiftName}
+                        {row.shiftStartTime && row.shiftEndTime ? ` · ${row.shiftStartTime}–${row.shiftEndTime}` : ''}
+                      </div>
+                    )}
                   </TableCell>
                   <TableCell className='text-right'>
                     {/* Overtime and out-of-shift work are shown separately:

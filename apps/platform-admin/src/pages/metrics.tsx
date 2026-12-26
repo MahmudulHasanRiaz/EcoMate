@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../auth';
 import { loadErrorMessage, readJson } from '../lib/api';
+import { PageErrorState } from '../components/lane-a-error';
 import { formatDateTime, formatMoney } from '../lib/format';
 import {
   WINDOW_PRESETS,
@@ -30,6 +31,7 @@ import { ErrorNote, PageHeader, Skeleton, StatusBadge } from '../components/ui';
 const STATUS_ORDER = [
   'ACTIVE',
   'TRIAL',
+  'PAYMENT_PENDING',
   'PAST_DUE',
   'SUSPENDED',
   'CANCELLED',
@@ -85,6 +87,7 @@ export function MetricsPage() {
   return (
     <>
       <PageHeader
+        eyebrow="Metrics"
         title="Recurring revenue, trials and churn"
         description="Every figure is derived from stored subscriptions, tenants, payments and invoices — currencies are reported separately, never summed."
         actions={
@@ -110,6 +113,13 @@ export function MetricsPage() {
       {error ? (
         <ErrorNote message={error} onRetry={() => setReload((n) => n + 1)} />
       ) : null}
+      {error && !overview && !loading ? (
+        <PageErrorState
+          title="Metrics could not be loaded"
+          message={error}
+          onRetry={() => setReload((n) => n + 1)}
+        />
+      ) : null}
       <div className="toolbar">
         <label className="toolbar-search">
           <span className="sr-only">Search plans and tenants</span>
@@ -121,25 +131,25 @@ export function MetricsPage() {
       {overview ? (
         <>
           <section className="metric-grid" aria-label="Headline metrics">
-            <a className="metric metric--tint-1" href="/billing?tab=subscriptions" style={{ borderRadius: 4 }}>
+            <article className="metric metric--tint-1">
               <span className="metric-icon" aria-hidden="true">
                 <TrendingUp size={16} strokeWidth={2} />
               </span>
               <span>MRR ({currency})</span>
               <strong>{formatMoney(headline?.mrr ?? 0, currency)}</strong>
               <small>
-                {`${headline?.subscriptions ?? 0} paying subscription${(headline?.subscriptions ?? 0) === 1 ? '' : 's'}`}
+                {`${headline?.subscriptions ?? 0} paying subscription${(headline?.subscriptions ?? 0) === 1 ? '' : 's'}${(headline?.addOnMrr ?? 0) > 0 ? ` · incl. ${formatMoney(headline?.addOnMrr ?? 0, currency)} billed add-ons` : ''}`}
               </small>
-            </a>
-            <a className="metric metric--tint-2" href="/billing?tab=subscriptions" style={{ borderRadius: 4 }}>
+            </article>
+            <article className="metric metric--tint-2">
               <span className="metric-icon" aria-hidden="true">
                 <CalendarRange size={16} strokeWidth={2} />
               </span>
               <span>ARR ({currency})</span>
               <strong>{formatMoney(headline?.arr ?? 0, currency)}</strong>
-              
-            </a>
-            <a className="metric metric--tint-3" href="/billing?tab=subscriptions" style={{ borderRadius: 4 }}>
+              <small>Annualised from the same MRR</small>
+            </article>
+            <article className="metric metric--tint-3">
               <span className="metric-icon" aria-hidden="true">
                 <CreditCard size={16} strokeWidth={2} />
               </span>
@@ -150,8 +160,8 @@ export function MetricsPage() {
                   ? 'No subscriptions yet'
                   : `${overview.conversion.rate}% conversion of ${overview.conversion.total}`}
               </small>
-            </a>
-            <a className="metric metric--tint-4" href="/billing?tab=invoices" style={{ borderRadius: 4 }}>
+            </article>
+            <article className="metric metric--tint-4">
               <span className="metric-icon" aria-hidden="true">
                 <TriangleAlert size={16} strokeWidth={2} />
               </span>
@@ -160,24 +170,24 @@ export function MetricsPage() {
               <small>
                 {`${overview.revenue.atRisk} subscription${overview.revenue.atRisk === 1 ? '' : 's'} — never counted in MRR`}
               </small>
-            </a>
-            <a className="metric metric--tint-1" href="/tenants?status=TRIAL" style={{ borderRadius: 4 }}>
+            </article>
+            <article className="metric metric--tint-1">
               <span className="metric-icon" aria-hidden="true">
                 <Hourglass size={16} strokeWidth={2} />
               </span>
               <span>Active trials</span>
               <strong>{overview.trials.active}</strong>
               <small>{overview.trials.endingSoon} ending within 7 days</small>
-            </a>
-            <a className="metric metric--tint-2" href="/tenants?status=TRIAL" style={{ borderRadius: 4 }}>
+            </article>
+            <article className="metric metric--tint-2">
               <span className="metric-icon" aria-hidden="true">
                 <UserX size={16} strokeWidth={2} />
               </span>
               <span>Trials ended unconverted</span>
               <strong>{overview.trials.expired}</strong>
-              
-            </a>
-            <a className="metric metric--tint-3" href="/tenants" style={{ borderRadius: 4 }}>
+              <small>Trial date passed while still on trial</small>
+            </article>
+            <article className="metric metric--tint-3">
               <span className="metric-icon" aria-hidden="true">
                 <TrendingDown size={16} strokeWidth={2} />
               </span>
@@ -186,8 +196,8 @@ export function MetricsPage() {
               <small>
                 {`${overview.churn.churned} of ${overview.churn.base} live at window start`}
               </small>
-            </a>
-            <a className="metric metric--tint-4" href="/billing?tab=invoices" style={{ borderRadius: 4 }}>
+            </article>
+            <article className="metric metric--tint-4">
               <span className="metric-icon" aria-hidden="true">
                 <Receipt size={16} strokeWidth={2} />
               </span>
@@ -196,13 +206,17 @@ export function MetricsPage() {
               <small>
                 {`${formatMoney(outstanding?.open.amount ?? 0, outstanding?.open.currency ?? currency)} · ${outstanding && outstanding.overdue.count > 0 ? `${outstanding.overdue.count} overdue` : 'none overdue'}`}
               </small>
-            </a>
+            </article>
           </section>
 
           <section className="card">
             <div className="card-head">
               <div>
                 <h2>Revenue by currency</h2>
+                <p>
+                  Monthly-equivalent plan price plus billed add-ons of each
+                  paying subscription. Currencies are never added together.
+                </p>
               </div>
               <span className="muted-note">
                 Generated {formatDateTime(overview.generatedAt)}
@@ -220,6 +234,11 @@ export function MetricsPage() {
                       <th>Currency</th>
                       <th>MRR</th>
                       <th>ARR</th>
+                      {overview.revenue.byCurrency.some(
+                        (row) => row.addOnMrr > 0,
+                      ) ? (
+                        <th>of which billed add-ons</th>
+                      ) : null}
                       <th>Paying subs</th>
                       <th>Past due (at risk)</th>
                     </tr>
@@ -235,6 +254,15 @@ export function MetricsPage() {
                         </td>
                         <td>{formatMoney(row.mrr, row.currency)}</td>
                         <td>{formatMoney(row.arr, row.currency)}</td>
+                        {overview.revenue.byCurrency.some(
+                          (r) => r.addOnMrr > 0,
+                        ) ? (
+                          <td>
+                            {row.addOnMrr > 0
+                              ? formatMoney(row.addOnMrr, row.currency)
+                              : '—'}
+                          </td>
+                        ) : null}
                         <td>{row.subscriptions}</td>
                         <td>
                           {row.atRiskMrr > 0
@@ -261,6 +289,7 @@ export function MetricsPage() {
               <div className="card-head">
                 <div>
                   <h2>Subscription status</h2>
+                  <p>Every subscription row, by lifecycle state.</p>
                 </div>
                 <span className="muted-note">{statusTotal} total</span>
               </div>
@@ -306,6 +335,7 @@ export function MetricsPage() {
               <div className="card-head">
                 <div>
                   <h2>Collections · {rangeLabel(overview.windowDays)}</h2>
+                  <p>Payments received inside the window, per currency.</p>
                 </div>
                 <span className="muted-note">
                   {overview.collections.payments} payment
@@ -428,6 +458,7 @@ export function MetricsPage() {
               <div className="card-head">
                 <div>
                   <h2>Top plans by MRR</h2>
+                  <p>Paying subscriptions grouped by plan version.</p>
                 </div>
               </div>
               {overview.topPlans.length === 0 ? (
@@ -467,6 +498,10 @@ export function MetricsPage() {
               <div className="card-head">
                 <div>
                   <h2>Churn · {rangeLabel(overview.windowDays)}</h2>
+                  <p>
+                    Subscriptions that ended or were cancelled inside the
+                    window.
+                  </p>
                 </div>
                 <span className="muted-note">
                   {churnRateLabel(overview.churn.rate)} of{' '}

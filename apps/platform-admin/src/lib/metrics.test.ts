@@ -20,8 +20,8 @@ describe('metrics ui helpers', () => {
 
   it('picks the currency with the highest MRR as the headline', () => {
     const rows = [
-      { currency: 'BDT', mrr: 12000, arr: 144000, subscriptions: 4, atRiskMrr: 0 },
-      { currency: 'USD', mrr: 300, arr: 3600, subscriptions: 2, atRiskMrr: 0 },
+      { currency: 'BDT', mrr: 12000, arr: 144000, addOnMrr: 0, subscriptions: 4, atRiskMrr: 0 },
+      { currency: 'USD', mrr: 300, arr: 3600, addOnMrr: 0, subscriptions: 2, atRiskMrr: 0 },
     ];
 
     expect(primaryRevenueRow(rows)?.currency).toBe('BDT');
@@ -140,5 +140,29 @@ describe('Rust contract shapes (drift must not silently zero)', () => {
       costBdt: 1200,
       lossMaking: true,
     });
+  });
+});
+
+describe('metrics billing-truth counts (2026-12-27)', () => {
+  it('keeps PAYMENT_PENDING, folds CANCELED, carries add-on MRR', () => {
+    const overview = normalizeMetricsOverview({
+      revenue: {
+        byCurrency: [
+          { currency: 'BDT', mrr: 2045, arr: 24540, addOnMrr: 2045, subscriptions: 1 },
+        ],
+        paying: 1,
+      },
+      subscriptions: {
+        total: 3,
+        counts: { TRIAL: 1, PAYMENT_PENDING: 1, CANCELED: 1 },
+      },
+      trials: { active: 1 },
+      collections: { payments: 1, byCurrency: [{ currency: 'BDT', amount: 999, payments: 1 }] },
+    });
+    expect(overview.revenue.byCurrency[0].addOnMrr).toBe(2045);
+    expect(overview.subscriptions.counts.PAYMENT_PENDING).toBe(1);
+    expect(overview.subscriptions.counts.CANCELLED).toBe(1);
+    expect(overview.trials.active).toBe(1);
+    expect(overview.collections.byCurrency[0].amount).toBe(999);
   });
 });

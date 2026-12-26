@@ -5,6 +5,7 @@ import { Badge } from '@/components/ui/badge'
 import { Checkbox } from '@/components/ui/checkbox'
 import { DataTableColumnHeader } from '@/components/data-table'
 import { LongText } from '@/components/long-text'
+import { formatDateTime } from '@/lib/format'
 import { callTypes, roles } from '../data/data'
 import { type UserResponse } from '../api'
 import { DataTableRowActions } from './data-table-row-actions'
@@ -131,6 +132,36 @@ export const usersColumns: ColumnDef<AdminTableFeatures, UserResponse>[] = [
     },
     enableSorting: false,
     enableHiding: false,
+  },
+  {
+    accessorKey: 'lastActiveAt',
+    header: ({ column }) => (
+      <DataTableColumnHeader column={column} title='Last active' />
+    ),
+    // Real central session refresh; absent renders — (formatDateTime).
+    cell: ({ row }) => (
+      <div className='text-nowrap'>
+        {formatDateTime(row.original.lastActiveAt)}
+      </div>
+    ),
+    enableSorting: false,
+  },
+  {
+    accessorKey: 'twoFactorEnabled',
+    header: ({ column }) => (
+      <DataTableColumnHeader column={column} title='2FA' />
+    ),
+    // null = unknown (—), only a real boolean shows On/Off.
+    cell: ({ row }) => (
+      <div>
+        {row.original.twoFactorEnabled == null
+          ? '—'
+          : row.original.twoFactorEnabled
+            ? 'On'
+            : 'Off'}
+      </div>
+    ),
+    enableSorting: false,
   },
   {
     id: 'actions',

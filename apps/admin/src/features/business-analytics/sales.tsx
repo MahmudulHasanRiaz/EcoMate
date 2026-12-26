@@ -10,6 +10,7 @@ import { useSalesSettlement, useSalesSummary } from './hooks'
 import { formatBDT, formatPct, type AnalyticsFilters, type SalesSummaryData } from './types'
 import { useAnalyticsFilters } from './use-filters'
 import { AnalyticsFilterBar } from './components/AnalyticsFilterBar'
+import { AnalyticsExportButton } from './components/AnalyticsExportButton'
 import { AnalyticsPageHeader, AnalyticsSection, InfoDisclosure, MetricMetaFooter } from './components/analytics-ui'
 import { KpiCard } from './components/KpiCard'
 import { plainLine } from './components/info-copy'
@@ -162,7 +163,12 @@ export default function SalesAnalytics() {
         tileClassName="bg-success-soft text-success border-success/25"
       />
 
-      <AnalyticsFilterBar value={filters} onChange={onFilters} />
+      <div className="flex flex-wrap items-start gap-2">
+        <div className="min-w-0 flex-1">
+        <AnalyticsFilterBar value={filters} onChange={onFilters} />
+        </div>
+        <AnalyticsExportButton page="sales" filters={filters} sections={{ Summary: data, Settlement: settlement.data }} />
+      </div>
 
       <WidgetShell
         title="Sales & Orders"

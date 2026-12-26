@@ -100,13 +100,13 @@ const STATUS_PRESENTATION: Record<string, StatusPresentation> = {
     pipelineTooltip: 'Orders created in the selected period, currently in Pending status',
   },
   'Payment Pending': { label: 'Payment Pending', icon: Wallet, accent: 'warning' },
-  'Payment Verifying': { label: 'Payment Verifying', icon: CreditCard, accent: 'violet' },
+  'Payment Verifying': { label: 'Payment Verifying', icon: CreditCard, accent: 'info' },
   Hold: { label: 'Hold', icon: PauseCircle, accent: 'warning' },
   // E: the call-center pre-confirmation pair.
   Recall: { label: 'Recall', icon: PhoneCall, accent: 'warning' },
-  'No Response': { label: 'No Response', icon: PhoneOff, accent: 'violet' },
+  'No Response': { label: 'No Response', icon: PhoneOff, accent: 'warning' },
   Confirmed: { label: 'Confirmed', icon: PackageCheck, accent: 'info' },
-  Packed: { label: 'Packed', icon: Package, accent: 'cyan' },
+  Packed: { label: 'Packed', icon: Package, accent: 'info' },
   'Packing Hold': { label: 'Packing Hold', icon: PackageX, accent: 'warning' },
   Shipping: {
     label: 'Shipping',
@@ -415,9 +415,9 @@ export function OperationalKpiStrip({ dateRange, preset, view = 'activity' }: Wi
                 aria-hidden
                 className="kpi-card min-w-0 animate-pulse p-2.5 sm:p-3"
               >
-                <div className="h-3 w-2/3 rounded bg-muted" />
-                <div className="mt-4 h-6 w-1/2 rounded bg-muted" />
-                <div className="mt-2 h-2.5 w-3/4 rounded bg-muted" />
+                <div className="h-3 w-2/3 rounded bg-skeleton" />
+                <div className="mt-4 h-6 w-1/2 rounded bg-skeleton" />
+                <div className="mt-2 h-2.5 w-3/4 rounded bg-skeleton" />
               </div>
             ))
           : allTiles.map((tile, i) => {

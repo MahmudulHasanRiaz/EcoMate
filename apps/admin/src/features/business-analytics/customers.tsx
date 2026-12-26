@@ -23,6 +23,7 @@ import {
 } from './types'
 import { useAnalyticsFilters } from './use-filters'
 import { AnalyticsFilterBar } from './components/AnalyticsFilterBar'
+import { AnalyticsExportButton } from './components/AnalyticsExportButton'
 import { AnalyticsPageHeader, AnalyticsSection, InfoDisclosure, MetricMetaFooter } from './components/analytics-ui'
 import { KpiCard } from './components/KpiCard'
 import { plainLine } from './components/info-copy'
@@ -207,7 +208,12 @@ export default function CustomerAnalytics() {
         tileClassName="bg-accent-cyan-soft text-accent-cyan border-accent-cyan/25"
       />
 
-      <AnalyticsFilterBar value={filters} onChange={onFilters} />
+      <div className="flex flex-wrap items-start gap-2">
+        <div className="min-w-0 flex-1">
+        <AnalyticsFilterBar value={filters} onChange={onFilters} />
+        </div>
+        <AnalyticsExportButton page="customers" filters={filters} sections={{ Summary: data, Cohorts: cohorts.data, Customers: list.data }} />
+      </div>
 
       <WidgetShell
         title="Customers"

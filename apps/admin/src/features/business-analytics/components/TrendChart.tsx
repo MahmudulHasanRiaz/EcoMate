@@ -49,8 +49,8 @@ export function TrendChart({ points: allPoints, granularity, requestedGranularit
               </linearGradient>
             </defs>
             <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border)" strokeOpacity={0.6} />
-            <XAxis dataKey="label" stroke="#9ca3af" fontSize={11} tickLine={false} axisLine={false} dy={10} minTickGap={24} />
-            <YAxis stroke="#9ca3af" fontSize={11} tickLine={false} axisLine={false} tickFormatter={(v) => `৳${v}`} dx={-5} />
+            <XAxis dataKey="label" stroke="var(--ink-muted)" fontSize={11} tickLine={false} axisLine={false} dy={10} minTickGap={24} />
+            <YAxis stroke="var(--ink-muted)" fontSize={11} tickLine={false} axisLine={false} tickFormatter={(v) => `৳${v}`} dx={-5} />
             <Tooltip content={<CustomTooltip />} />
             <Area type={points.length <= 3 ? 'linear' : 'monotone'} dataKey="netSales" fill="url(#trendNetSales)" stroke="none" />
             <Line type={points.length <= 3 ? 'linear' : 'monotone'} dataKey="netSales" stroke="var(--success)" strokeWidth={2} dot={false} activeDot={{ r: 4 }} />

@@ -100,6 +100,10 @@ export function normalizePlatformUser(rowInput: unknown): PlatformUser {
     status: asString(row.status, 'ACTIVE') || 'ACTIVE',
     avatarKey: asNullableString(row.avatarKey),
     lastLoginAt: asNullableString(row.lastLoginAt),
+    lastActiveAt: asNullableString(row.lastActiveAt),
+    // null stays null (unknown) — only a real boolean renders.
+    twoFactorEnabled:
+      typeof row.twoFactorEnabled === 'boolean' ? row.twoFactorEnabled : null,
     createdAt: asString(row.createdAt, ''),
   } as PlatformUser;
 }
@@ -149,25 +153,7 @@ export function normalizePlatformSessions(
       lastUsedAt: asNullableString(pick(row, ['lastUsedAt', 'updatedAt'])),
       expiresAt: asNullableString(row.expiresAt),
       revoked: asBoolean(row.revoked),
-      current:
-        asBoolean(pick(row, ['current', 'isCurrent', 'currentSession'])) ||
-        undefined,
     }))
     .filter((row) => row.id.length > 0);
 }
 
-
-/** Active own sessions other than the current one — the only rows
- *  "revoke other sessions" may touch. The current session is never
- *  in this list, so it can never be revoked from the UI. */
-export function otherActiveSessions(
-  sessions: PlatformSession[] | null | undefined,
-): PlatformSession[] {
-  return (sessions ?? []).filter((row) => !row.revoked && !row.current);
-}
-
-export function canRevokeOtherSessions(
-  sessions: PlatformSession[] | null | undefined,
-): boolean {
-  return otherActiveSessions(sessions).length > 0;
-}

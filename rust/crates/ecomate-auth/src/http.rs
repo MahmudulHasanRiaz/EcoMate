@@ -14,8 +14,8 @@ use crate::cookies;
 use crate::errors::{AuthError, AuthResult};
 use crate::http_account::*;
 use crate::http_internal::{
-    internal_impersonation_issue, internal_membership, internal_memberships, internal_mfa_reset,
-    internal_mfa_tenant_policy,
+    internal_membership, internal_memberships, internal_mfa_reset, internal_mfa_tenant_policy,
+    internal_users_activity,
 };
 use crate::origin::{self, OriginHeaders};
 use crate::otp;
@@ -225,15 +225,8 @@ async fn revoke_other_sessions(
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct RevokeSession {
-    /// Better Auth contract field. Optional here: the console
-    /// never receives tokens (list-sessions strips them), so it
-    /// revokes by `sessionId` instead.
-    #[serde(default)]
-    token: Option<String>,
-    #[serde(default)]
-    session_id: Option<String>,
+    token: String,
 }
 
 async fn revoke_session(
@@ -242,28 +235,10 @@ async fn revoke_session(
     Json(body): Json<RevokeSession>,
 ) -> AuthResult<Response> {
     let (_s, user) = service::require_session(&state, &cookie_header(&headers)).await?;
-    // Exactly one selector; both/neither is a client error, never
-    // a silent no-op success. Ownership is enforced in SQL /
-    // by the token row's userId, so another user's session can
-    // never be revoked here. Token values are never logged or
-    // returned.
-    match (body.session_id.as_deref(), body.token.as_deref()) {
-        (Some(session_id), None) if !session_id.trim().is_empty() => {
-            repo::delete_session_by_id_for_user(&state.pool, session_id, &user.id).await?;
-        }
-        (None, Some(token)) if !token.is_empty() => {
-            if let Some(target) = repo::session_by_token(&state.pool, token).await?
-                && target.user_id == user.id
-            {
-                repo::delete_session_by_token(&state.pool, token).await?;
-            }
-        }
-        _ => {
-            return Err(AuthError::bad_request(
-                "SESSION_SELECTOR_REQUIRED",
-                "Provide exactly one of sessionId or token",
-            ));
-        }
+    if let Some(target) = repo::session_by_token(&state.pool, &body.token).await?
+        && target.user_id == user.id
+    {
+        repo::delete_session_by_token(&state.pool, &body.token).await?;
     }
     Ok(Json(json!({ "status": true })).into_response())
 }
@@ -881,13 +856,10 @@ pub fn router(state: AuthState) -> Router {
         .route("/internal/membership", get(internal_membership))
         .route("/internal/memberships", get(internal_memberships))
         .route("/internal/mfa/reset", post(internal_mfa_reset))
+        .route("/internal/users/activity", post(internal_users_activity))
         .route(
             "/internal/mfa-policy/tenant",
             post(internal_mfa_tenant_policy),
-        )
-        .route(
-            "/internal/impersonation/issue",
-            post(internal_impersonation_issue),
         )
         .route("/health", get(health))
         .route("/health/ready", get(health_ready))

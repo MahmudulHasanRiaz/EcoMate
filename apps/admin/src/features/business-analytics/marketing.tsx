@@ -23,6 +23,7 @@ import {
 import { useAnalyticsFilters } from './use-filters'
 import { formatDateTime } from '@/lib/format'
 import { AnalyticsFilterBar } from './components/AnalyticsFilterBar'
+import { AnalyticsExportButton } from './components/AnalyticsExportButton'
 import { AnalyticsPageHeader, AnalyticsSection, EmptyState, MetricMetaFooter } from './components/analytics-ui'
 import { KpiCard } from './components/KpiCard'
 import { DataCoverageBadge } from './components/badges'
@@ -282,7 +283,12 @@ export default function MarketingAnalytics() {
         tileClassName="bg-accent-pink-soft text-accent-pink border-accent-pink/25"
       />
 
-      <AnalyticsFilterBar value={filters} onChange={onFilters} />
+      <div className="flex flex-wrap items-start gap-2">
+        <div className="min-w-0 flex-1">
+        <AnalyticsFilterBar value={filters} onChange={onFilters} />
+        </div>
+        <AnalyticsExportButton page="marketing" filters={filters} sections={{ Summary: data, Campaigns: campaigns.data, Undated: undated.data }} />
+      </div>
 
       <WidgetShell
         title="Marketing"

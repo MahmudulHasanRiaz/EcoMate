@@ -85,10 +85,13 @@ export function CreateReturnDialog({
   order,
   open,
   onClose,
+  onCreated,
 }: {
   order: any
   open: boolean
   onClose: () => void
+  /** Fired once on successful creation (list picker closes fully). */
+  onCreated?: () => void
 }) {
   const queryClient = useQueryClient()
   const [kind, setKind] = useState<'PARTIAL' | 'FULL'>('PARTIAL')
@@ -155,6 +158,7 @@ export function CreateReturnDialog({
       queryClient.invalidateQueries({ queryKey: ['order', order.id] })
       queryClient.invalidateQueries({ queryKey: ['returns'] })
       queryClient.invalidateQueries({ queryKey: ['order-returns', order.id] })
+      onCreated?.()
       onClose()
       setQtys({})
       setReason('')

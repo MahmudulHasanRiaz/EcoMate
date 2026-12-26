@@ -8,7 +8,6 @@ import { HeaderNotifications } from '@/components/layout/header-notifications'
 import { HeaderActions } from '@/components/layout/header-actions'
 import { GlobalSearchBar } from '@/components/global-search-bar'
 import { HeaderChromeContext } from '@/context/header-chrome-provider'
-import { EcoMateLogo } from '@/assets/ecomate-logo'
 
 type HeaderProps = React.HTMLAttributes<HTMLElement> & {
   fixed?: boolean
@@ -52,8 +51,8 @@ export function Header({ className, fixed, fallback, children, ...props }: Heade
       {/* One non-wrapping row at every width: page content (search, titles,
           actions) shrinks/truncates in the flexible middle, while the
           attendance + user cluster on the right never wraps or conflicts. */}
-      <div className='relative flex h-full min-w-0 flex-nowrap items-center gap-2 px-2.5 sm:gap-3 sm:px-4'>
-        <SidebarTrigger className='size-8 shrink-0' />
+      <div className='relative flex h-full min-w-0 flex-nowrap items-center gap-1.5 px-2 sm:gap-3 sm:px-4'>
+        <SidebarTrigger className='size-10 shrink-0 sm:size-8' />
         <Separator orientation='vertical' className='hidden h-5 shrink-0 min-[420px]:block' />
         {/* Page-supplied header content is marked "chrome already provided" so
             a screen that still renders its own ThemeSwitch/ProfileDropdown
@@ -66,12 +65,10 @@ export function Header({ className, fixed, fallback, children, ...props }: Heade
           {/* Org (store) switcher — only renders for multi-org users. */}
           <OrgSwitcher />
         </div>
-        {/* Mobile centre: EcoMate logo + wordmark (search collapses to
-            an icon on the left). Desktop keeps the page content. */}
-        <div className='pointer-events-none absolute left-1/2 flex -translate-x-1/2 items-center gap-1.5 md:hidden' aria-hidden='true'>
-          <EcoMateLogo className='size-5 text-primary' />
-          <span className='text-sm font-bold tracking-tight'>EcoMate</span>
-        </div>
+        {/* No absolute centre brand: at 360px it sat on top of the
+            search/org switcher and the right cluster (visual overlap,
+            pointer-events-none so it also masked nothing). Store
+            identity is the org switcher + sidebar drawer brand. */}
         {/* Right-hand cluster, outermost right: attendance (employees only,
             portalled into the slot) immediately left of the single account
             entry point. No standalone theme toggle — theme lives inside
@@ -79,7 +76,7 @@ export function Header({ className, fixed, fallback, children, ...props }: Heade
             profile): compact clock pill stays here, account moves to the
             sidebar bottom; otherwise the account stays here — no empty
             bordered space either way. */}
-        <div className='ms-auto flex shrink-0 items-center gap-1 sm:gap-1.5'>
+        <div className='ms-auto flex shrink-0 items-center gap-0.5 sm:gap-1.5'>
           <HeaderActions />
           <HeaderNotifications />
           <div data-attendance-clock-slot className='flex shrink-0 items-center empty:hidden' />

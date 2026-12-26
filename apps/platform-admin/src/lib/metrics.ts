@@ -89,6 +89,7 @@ function currencyRows(value: unknown): MetricsCurrencyRow[] {
     currency: asString(row.currency, 'BDT') || 'BDT',
     mrr: asNumber(row.mrr),
     arr: asNumber(row.arr),
+    addOnMrr: asNumber(row.addOnMrr),
     subscriptions: asNumber(row.subscriptions),
     atRiskMrr: asNumber(pick(row, ['atRiskMrr', 'atRisk'])),
   }));
@@ -133,8 +134,10 @@ export function normalizeMetricsOverview(payload: unknown): MetricsOverview {
         TRIAL: count('TRIAL'),
         PAST_DUE: count('PAST_DUE'),
         SUSPENDED: count('SUSPENDED'),
-        CANCELLED: count('CANCELLED'),
+        // Legacy CANCELED spelling folds into CANCELLED.
+        CANCELLED: count('CANCELLED') + count('CANCELED'),
         EXPIRED: count('EXPIRED'),
+        PAYMENT_PENDING: count('PAYMENT_PENDING'),
       },
     },
     tenants: (() => {

@@ -25,6 +25,7 @@ import { Search, CalendarDays, XCircle } from 'lucide-react'
 
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { PageInfo } from '@/components/page-info'
+import { CreateReservationDialog } from './create-reservation-dialog'
 
 interface Reservation {
   id: string
@@ -121,9 +122,12 @@ export function ReservationDashboard() {
               <h1 className='text-2xl font-bold tracking-tight'>Reservations</h1>
             </div>
           </div>
-          <div className='flex items-center gap-2 text-sm text-muted-foreground'>
-            <CalendarDays className='h-4 w-4' />
-            <span>{filtered.length} items reserved ({totalReserved} units)</span>
+          <div className='flex items-center gap-3'>
+            <div className='flex items-center gap-2 text-sm text-muted-foreground'>
+              <CalendarDays className='h-4 w-4' />
+              <span>{filtered.length} items reserved ({totalReserved} units)</span>
+            </div>
+            <CreateReservationDialog warehouses={warehouses || []} />
           </div>
         </div>
 

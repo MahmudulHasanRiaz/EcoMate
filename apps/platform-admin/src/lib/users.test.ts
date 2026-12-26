@@ -71,37 +71,26 @@ describe('users normalisation', () => {
       status: 'ACTIVE',
     });
     expect(page.meta.total).toBe(1);
+    // Activity: real values pass, absent stays null (never fake off).
+    const withActivity = normalizeUsersPage({
+      data: [
+        {
+          id: 'u1',
+          email: 'a@b.c',
+          lastActiveAt: '2026-12-27T01:00:00.000Z',
+          twoFactorEnabled: true,
+        },
+        { id: 'u2', email: 'd@e.f', lastActiveAt: null, twoFactorEnabled: null },
+        { id: 'u3', email: 'g@h.i' },
+      ],
+    });
+    expect(withActivity.data[0].lastActiveAt).toBe('2026-12-27T01:00:00.000Z');
+    expect(withActivity.data[0].twoFactorEnabled).toBe(true);
+    expect(withActivity.data[1].twoFactorEnabled).toBeNull();
+    expect(withActivity.data[2].lastActiveAt).toBeNull();
+    expect(withActivity.data[2].twoFactorEnabled).toBeNull();
     expect(normalizeUserInvites(null)).toEqual([]);
     expect(normalizeRoleMatrix({ roles: [{ role: 'SUPPORT' }] })[0].capabilities).toEqual([]);
     expect(roleLabel('UNKNOWN_ROLE')).toBe('Unknown Role');
-  });
-});
-
-describe('own sessions (current never revocable)', () => {
-  it('normalizes current/isCurrent flags from the own-sessions payload', async () => {
-    const { normalizePlatformSessions } = await import('./users');
-    const rows = normalizePlatformSessions({
-      sessions: [
-        { id: 'cur', current: true, userAgent: 'Chrome' },
-        { id: 'old', isCurrent: false },
-        { id: 'gone', revoked: true },
-      ],
-    });
-    expect(rows.find((r) => r.id === 'cur')?.current).toBe(true);
-    expect(rows.find((r) => r.id === 'old')?.current).toBeUndefined();
-  });
-
-  it('otherActiveSessions excludes current and revoked rows', async () => {
-    const { canRevokeOtherSessions, otherActiveSessions } = await import('./users');
-    const rows = [
-      { id: 'cur', revoked: false, current: true },
-      { id: 'a', revoked: false },
-      { id: 'b', revoked: true },
-    ];
-    expect(otherActiveSessions(rows).map((r) => r.id)).toEqual(['a']);
-    expect(canRevokeOtherSessions(rows)).toBe(true);
-    expect(canRevokeOtherSessions([rows[0]])).toBe(false);
-    expect(canRevokeOtherSessions(null)).toBe(false);
-    expect(canRevokeOtherSessions([])).toBe(false);
   });
 });

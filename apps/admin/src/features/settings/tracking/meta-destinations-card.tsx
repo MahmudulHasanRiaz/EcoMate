@@ -6,6 +6,7 @@ import { Switch } from '@/components/ui/switch'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Pencil, Plus, Radio, Trash2, Undo2 } from 'lucide-react'
+import { SecretInput } from '../components/secret-input'
 
 /**
  * Step 3 — Meta destination editor (multiple Pixels + their CAPI credentials).
@@ -317,21 +318,7 @@ export function MetaDestinationsCard({ raw, onChange, disabled }: Props) {
                   </div>
 
                   <div className='grid gap-4 sm:grid-cols-2'>
-                    <div className='space-y-2'>
-                      <Label>Access Token</Label>
-                      <Input
-                        type='password'
-                        value={d.accessToken}
-                        onChange={(e) => update(index, { accessToken: e.target.value })}
-                        placeholder={d.hasAccessToken ? '•••••••• (stored)' : 'EAA...'}
-                        disabled={disabled}
-                      />
-                      <p className='text-xs text-muted-foreground'>
-                        {d.hasAccessToken
-                          ? 'A token is stored. Leave blank to keep it.'
-                          : 'Required when the destination is enabled.'}
-                      </p>
-                    </div>
+                    <SecretInput label='Access Token' value={d.accessToken} onChange={(v) => update(index, { accessToken: v })} saved={Boolean(d.hasAccessToken)} placeholder='EAA...' disabled={disabled} />
                     <div className='space-y-2'>
                       <Label>Test Event Code</Label>
                       <Input

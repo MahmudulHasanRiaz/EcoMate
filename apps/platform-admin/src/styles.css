@@ -303,70 +303,46 @@ button {
    only reveals labels, and nothing on screen moves. (Position changes
    on expand are bad UX: the item under the cursor must stay put.)
    Hovering (or keyboard-focusing into) the rail temporarily expands the
-   FULL sidebar as an overlay (audit 2026-12-27 supersedes the
-   2026-11-18 push: content must not move). Rail tooltips cover the
-   states where the overlay is suppressed.
+   FULL sidebar — and the expansion PUSHES the canvas aside: the grid's
+   first column widens to the full sidebar width, so the content shifts
+   right and nothing ever sits underneath the expanded sidebar. (Boss,
+   2026-11-18: even a hover-expand must move the canvas, not overlay it.
+   The earlier overlay flyout was replaced for exactly this reason.)
+   NO tooltips on the rail: hover expands the sidebar instead.
    The hover expansion is SUPPRESSED on pages with a secondary nav
    (Settings): the push would shift the secondary nav column under the
    pointer — moving toward a section link collapses the sidebar again
    and the link jumps away. On those pages the rail stays a rail and the
    toggle still expands the sidebar. */
 @media (min-width: 901px) {
+  /* Smooth push: the grid column animates between the 64px rail and the
+     full 248px sidebar on hover-expand AND on toggle. */
+  .shell {
+    transition: grid-template-columns 0.18s ease;
+  }
   .shell[data-nav-collapsed='true'] {
     grid-template-columns: var(--em-sidebar-rail-width) minmax(0, 1fr);
   }
-  /* Hover/focus expands the rail as an OVERLAY: the grid column stays
-     rail-width and the canvas never moves (audit 2026-12-27 — the old
-     in-flow push shoved content sideways under the pointer). The
-     sidebar grows over the content with elevation; labels reveal in
-     place, icons never jump. */
-  .shell[data-nav-collapsed='true'] .sidebar {
-    transition: width 180ms var(--em-ease-out), box-shadow 180ms var(--em-ease-out);
-  }
-  .shell[data-nav-collapsed='true']:not([data-secondary-nav='true']):not([data-flyout-suppressed='true']):has(.sidebar:hover) .sidebar,
-  .shell[data-nav-collapsed='true']:not([data-secondary-nav='true']):not([data-flyout-suppressed='true']):has(.sidebar:focus-within) .sidebar {
-    width: var(--em-sidebar-width);
-    box-shadow: var(--em-shadow-lg);
+  /* Hover (or keyboard focus) expands the sidebar IN FLOW: the grid
+     column widens and the canvas shifts aside — the sidebar never
+     overlays the content. :has() lets the grid respond to the sidebar's
+     hover state; the sidebar itself stays in its grid cell. */
+  .shell[data-nav-collapsed='true']:not([data-secondary-nav='true']):not([data-flyout-suppressed='true']):has(.sidebar:hover),
+  .shell[data-nav-collapsed='true']:not([data-secondary-nav='true']):not([data-flyout-suppressed='true']):has(.sidebar:focus-within) {
+    grid-template-columns: var(--em-sidebar-width) minmax(0, 1fr);
   }
   .shell[data-nav-collapsed='true'] .sidebar .brand-name,
   .shell[data-nav-collapsed='true'] .nav-label {
     display: none;
   }
+  /* The expansion is also gated on data-flyout-suppressed: after a toggle
+     click the pointer still rests over the rail, and without the gate the
+     hover would re-expand at once and mask the collapse. */
   .shell[data-nav-collapsed='true']:not([data-secondary-nav='true']):not([data-flyout-suppressed='true']) .sidebar:hover .brand-name,
   .shell[data-nav-collapsed='true']:not([data-secondary-nav='true']):not([data-flyout-suppressed='true']) .sidebar:focus-within .brand-name,
   .shell[data-nav-collapsed='true']:not([data-secondary-nav='true']):not([data-flyout-suppressed='true']) .sidebar:hover .nav-label,
   .shell[data-nav-collapsed='true']:not([data-secondary-nav='true']):not([data-flyout-suppressed='true']) .sidebar:focus-within .nav-label {
     display: initial;
-  }
-  /* Rail tooltips whenever the overlay is suppressed (secondary-nav
-     pages, or right after a toggle click): icon-only must still say
-     what it is, on hover AND keyboard focus. */
-  .shell[data-nav-collapsed='true'][data-secondary-nav='true'] .nav-link,
-  .shell[data-nav-collapsed='true'][data-flyout-suppressed='true'] .nav-link,
-  .shell[data-nav-collapsed='true'] .nav-collapse-btn {
-    position: relative;
-  }
-  .shell[data-nav-collapsed='true'][data-secondary-nav='true'] .nav-link:hover::after,
-  .shell[data-nav-collapsed='true'][data-secondary-nav='true'] .nav-link:focus-visible::after,
-  .shell[data-nav-collapsed='true'][data-flyout-suppressed='true'] .nav-link:hover::after,
-  .shell[data-nav-collapsed='true'][data-flyout-suppressed='true'] .nav-link:focus-visible::after {
-    content: attr(data-tooltip);
-    position: absolute;
-    left: calc(100% + 8px);
-    top: 50%;
-    transform: translateY(-50%);
-    z-index: var(--em-z-dropdown);
-    padding: 4px 8px;
-    border: 1px solid var(--em-border);
-    border-radius: var(--em-radius-md);
-    background: var(--em-surface-raised);
-    color: var(--em-text);
-    font-size: 12px;
-    font-weight: 600;
-    line-height: 1.5;
-    white-space: nowrap;
-    box-shadow: var(--em-shadow-md);
-    pointer-events: none;
   }
 }
 
@@ -717,8 +693,6 @@ kbd,
 .menu-sub {
   position: absolute;
   right: calc(100% + 4px);
-  /* Invisible bridge across the 4px gap so the fly-out reads attached
-     and the pointer never falls through (audit: detached submenu). */
   top: 0;
   min-width: min(200px, calc(100vw - 16px));
   max-width: calc(100vw - 16px);
@@ -1095,6 +1069,7 @@ kbd,
   font-weight: 700;
   line-height: 32px;
   letter-spacing: -0.01em;
+  margin-top: 6px;
 }
 
 .page-sub {
@@ -1231,24 +1206,29 @@ kbd,
     var(--em-bg);
   border-color: var(--em-stat-4-border);
 }
-/* Light theme — flat white tiles, neutral border, accent icon chip
-   only (audit 2026-12-27: pastel KPI washes killed). Dark keeps the
-   subtle indigo gradient above. */
+/* Light theme — FLAT pale washes, not gradients (live StackMate: flat
+   pale mint in light vs a subtle top gradient in dark). The wash tokens
+   are already paler in light; the flat layer keeps the card evenly
+   tinted instead of fading to white. */
 [data-theme='light'] .metric--tint-1 {
-  background: #ffffff;
-  border-color: var(--em-border);
+  background:
+    linear-gradient(var(--em-stat-1-wash), var(--em-stat-1-wash)),
+    #ffffff;
 }
 [data-theme='light'] .metric--tint-2 {
-  background: #ffffff;
-  border-color: var(--em-border);
+  background:
+    linear-gradient(var(--em-stat-2-wash), var(--em-stat-2-wash)),
+    #ffffff;
 }
 [data-theme='light'] .metric--tint-3 {
-  background: #ffffff;
-  border-color: var(--em-border);
+  background:
+    linear-gradient(var(--em-stat-3-wash), var(--em-stat-3-wash)),
+    #ffffff;
 }
 [data-theme='light'] .metric--tint-4 {
-  background: #ffffff;
-  border-color: var(--em-border);
+  background:
+    linear-gradient(var(--em-stat-4-wash), var(--em-stat-4-wash)),
+    #ffffff;
 }
 
 /* Icon chip, top-right of the card — tinted bg + tinted icon. */
@@ -2070,7 +2050,7 @@ input[type='file']::file-selector-button:hover {
   align-items: center;
   gap: 6px;
   border: 1px solid var(--em-accent);
-  border-radius: var(--em-radius-md);
+  border-radius: 999px;
   background: var(--em-accent-soft);
   color: var(--em-text);
   font-size: 12px;
@@ -2180,7 +2160,7 @@ input[type='file']::file-selector-button:hover {
 
 .tab span {
   min-width: 20px;
-  border-radius: var(--em-radius-md);
+  border-radius: 999px;
   background: var(--em-surface-muted);
   color: var(--em-text-muted);
   font-size: 11px;
@@ -3556,7 +3536,7 @@ input[type='checkbox']:disabled {
 .skeleton-bar {
   height: 24px;
   border-radius: var(--em-radius-md);
-  background: var(--em-skeleton-bg);
+  background: var(--em-surface-muted);
   animation: skeleton-pulse 1.6s ease-in-out infinite;
 }
 .skeleton-bar--short {
@@ -4230,7 +4210,7 @@ button.media-card:hover,
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: var(--em-radius-md);
+  border-radius: 999px;
   background: var(--em-accent-10);
   color: var(--em-accent);
   font-size: 12px;
@@ -4717,8 +4697,8 @@ tr[data-deleted] {
   border-radius: 999px; background: var(--em-text-muted);
   transition: transform 0.15s ease, background 0.15s ease;
 }
-.sx-toggle--on { background: var(--em-accent); border-color: var(--em-accent); }
-.sx-toggle--on .sx-toggle-knob { transform: translateX(20px); background: #ffffff; }
+.sx-toggle--on { background: var(--em-success-bg); border-color: var(--em-success-border); }
+.sx-toggle--on .sx-toggle-knob { transform: translateX(20px); background: var(--em-success-text); }
 .sx-toggle:disabled { opacity: 0.45; cursor: not-allowed; }
 .sx-toggle:focus-visible { outline: none; box-shadow: var(--em-focus-ring); }
 .sx-segments { display: inline-flex; align-items: center; gap: 3px; }
@@ -4825,7 +4805,7 @@ tr[data-deleted] {
 /* ===== Console UI deep-audit fix (2026-12-10) — one system ===== */
 /* Toggle: geometry locked, knob always inside track */
 button.sx-toggle{width:44px;min-width:44px;height:24px;min-height:24px;padding:0;border-radius:999px;overflow:hidden;background:var(--em-surface-muted)}
-button.sx-toggle.sx-toggle--on{background:var(--em-accent)}
+button.sx-toggle.sx-toggle--on{background:var(--em-success-bg)}
 .sx-toggle:focus-visible{border-radius:999px}
 .sx-toggle-wrap{display:inline-flex;align-items:center;gap:8px}
 .sx-toggle-label{font-size:12px;font-weight:600;color:var(--em-text-muted);white-space:nowrap}
@@ -4927,7 +4907,7 @@ th{background:var(--em-surface-raised)}
 .collapsible-body{margin-top:14px}
 .searchable-select{position:relative;min-width:0}
 .searchable-select>input{width:100%}
-.searchable-options{position:absolute;z-index:60;top:calc(100% + 4px);left:0;right:0;max-height:260px;overflow:auto;margin:0;padding:4px;list-style:none;background:var(--em-surface-raised);border:1px solid var(--em-border);border-radius:4px;box-shadow:var(--em-shadow-md)}
+.searchable-options{position:absolute;z-index:60;top:calc(100% + 4px);left:0;right:0;max-height:260px;overflow:auto;margin:0;padding:4px;list-style:none;background:var(--em-surface-raised);border:1px solid var(--em-border);border-radius:4px;box-shadow:0 12px 32px rgba(0,0,0,.35)}
 .searchable-options button{display:block;width:100%;padding:7px 9px;background:none;border:0;border-radius:4px;color:inherit;text-align:left;cursor:pointer;font:inherit}
 .searchable-options button.is-highlighted,.searchable-options button:hover{background:rgba(91,140,255,.16)}
 .searchable-empty{padding:8px 9px;color:var(--em-text-muted);font-size:13px}
@@ -5005,10 +4985,9 @@ th{background:var(--em-surface-raised)}
 .td-menu summary{list-style:none;cursor:pointer}
 .td-menu summary::-webkit-details-marker{display:none}
 .td-menu-list{position:absolute;right:0;top:calc(100% + 6px);z-index:40;min-width:200px;padding:6px;background:var(--em-surface-raised);border:1px solid var(--em-border);border-radius:4px;box-shadow:var(--em-shadow-sm)}
-.td-menu-list button{display:flex;align-items:center;gap:8px;width:100%;text-align:left;background:none;border:0;border-radius:4px;padding:8px 10px;color:inherit;font:inherit;cursor:pointer}
+.td-menu-list button{display:block;width:100%;text-align:left;background:none;border:0;border-radius:4px;padding:8px 10px;color:inherit;font:inherit;cursor:pointer}
 .td-menu-list button:hover:not(:disabled){background:var(--em-surface-muted)}
 .td-menu-danger{color:var(--em-danger-text)}
-.td-menu-list button.td-menu-danger:hover:not(:disabled){background:var(--em-danger-bg)}
 .td-attention-list{margin:0;padding-left:18px;display:grid;gap:6px;font-size:13.5px}
 .td-timeline{list-style:none;margin:0;padding:0;display:grid}
 .td-timeline li{display:grid;grid-template-columns:12px minmax(0,1fr) auto;gap:12px;align-items:baseline;padding:10px 0;border-bottom:1px solid var(--em-border)}
@@ -5054,7 +5033,7 @@ th{background:var(--em-surface-raised)}
 @media(max-width:640px){.td-sticky{margin:-16px -12px 12px;padding:10px 12px 0}.td-identity{flex-wrap:wrap}}
 
 /* Tab count badges carry severity, not neutral grey. */
-.td-tab-badge{min-width:20px;border-radius:4px;font-size:11px;font-weight:700;padding:1px 6px;text-align:center}
+.td-tab-badge{min-width:20px;border-radius:999px;font-size:11px;font-weight:700;padding:1px 6px;text-align:center}
 .td-tab-badge--danger{background:var(--em-danger-bg);color:var(--em-danger-text)}
 .td-tab-badge--warning{background:var(--em-warning-bg);color:var(--em-warning-text)}
 
@@ -5165,7 +5144,7 @@ input[type='checkbox']:disabled{opacity:.45;cursor:not-allowed}
   color:var(--em-text-muted);font-size:inherit;font-weight:400;white-space:normal;
 }
 .info-tip-btn:hover,.card .info-tip-btn:hover:not(:disabled){color:var(--em-text);background:var(--em-surface-muted)}
-.info-tip-pop{position:absolute;z-index:70;top:calc(100% + 6px);left:0;width:min(320px,80vw);padding:10px 12px;border:1px solid var(--em-border);border-radius:4px;background:var(--em-surface-raised);color:var(--em-text);font-size:13px;font-weight:400;line-height:1.5;box-shadow:var(--em-shadow-md);white-space:normal;text-align:left}
+.info-tip-pop{position:absolute;z-index:70;top:calc(100% + 6px);left:0;width:min(320px,80vw);padding:10px 12px;border:1px solid var(--em-border);border-radius:4px;background:var(--em-surface-raised);color:var(--em-text);font-size:13px;font-weight:400;line-height:1.5;box-shadow:0 12px 32px rgba(0,0,0,.35);white-space:normal;text-align:left}
 .tab:disabled,.link-button:disabled,.searchable-options button:disabled,.tabs-scroll-btn:disabled{opacity:.45;cursor:not-allowed;pointer-events:none}
 .notice--error{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 fieldset.readonly-fieldset{border:0;margin:0;padding:0;min-width:0}
@@ -5193,8 +5172,8 @@ fieldset.readonly-fieldset:disabled{opacity:.75}
 .tf-deps{flex-basis:100%;font-size:12px;color:var(--em-text-muted)}
 .tf-switch{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--em-border);border-radius:999px;padding:3px 10px 3px 3px;background:var(--em-surface-muted);color:var(--em-text-muted);font:inherit;font-size:12px;font-weight:600;cursor:pointer}
 .tf-switch-thumb{width:18px;height:18px;border-radius:999px;background:var(--em-surface);border:1px solid var(--em-border);transition:transform .15s ease}
-.tf-switch[data-on='true']{background:var(--em-accent-soft);color:var(--em-accent);flex-direction:row-reverse;padding:3px 3px 3px 10px;border-color:var(--em-accent)}
-.tf-switch[data-on='true'] .tf-switch-thumb{background:var(--em-accent);border-color:var(--em-accent)}
+.tf-switch[data-on='true']{background:var(--em-accent-soft);color:var(--em-accent)}
+.tf-switch[data-on='true'] .tf-switch-thumb{transform:translateX(2px);background:var(--em-accent)}
 .tf-switch:disabled{opacity:.55;cursor:not-allowed}
 
 /* Tenant-detail glanceability round (2026-12-26): KPI strips inside
@@ -5271,7 +5250,7 @@ fieldset.readonly-fieldset:disabled{opacity:.75}
   margin-left: auto;
   min-width: 20px;
   padding: 1px 6px;
-  border-radius: var(--em-radius-md);
+  border-radius: var(--em-radius-pill);
   background: var(--em-danger-bg);
   color: var(--em-danger-text);
   font-size: 11px;
@@ -5356,7 +5335,7 @@ fieldset.readonly-fieldset:disabled{opacity:.75}
   max-width: 100%;
   padding: 1px 7px;
   border: 1px solid var(--em-border);
-  border-radius: var(--em-radius-md);
+  border-radius: var(--em-radius-pill);
   background: var(--em-surface-muted);
   color: var(--em-text-muted);
   font-family: var(--em-font-mono, monospace);
@@ -5374,527 +5353,41 @@ fieldset.readonly-fieldset:disabled{opacity:.75}
 .td-menu>button{cursor:pointer}
 .feature-group-nav{position:sticky;top:118px;z-index:20}
 
-/* ===== Console text-less + UX batch (audit 2026-12-27) ===== */
-
-/* Skip to content: first tab stop, visible on focus only. */
-.skip-link {
-  position: fixed;
-  top: 8px;
-  left: 8px;
-  z-index: var(--em-z-toast);
-  padding: 8px 12px;
-  border-radius: var(--em-radius-md);
-  background: var(--em-accent);
-  color: #ffffff;
-  font-size: 13px;
-  font-weight: 600;
-  transform: translateY(-200%);
-  transition: transform 160ms var(--em-ease-out);
+/* Lane D 2026-12-27: 360px topbar + KPI palette trim.
+   Topbar targets were 32/36px, brand min-height 49px overflowed the
+   48px bar, and a long platform name could wrap/clip instead of
+   truncating. Help/search/account/hamburger are 40px on mobile;
+   brand shrinks with ellipsis; no horizontal scroll at 360px. */
+.search-trigger--help { width: 40px; height: 40px; padding: 0; justify-content: center; text-decoration: none; flex: none; }
+.metric--state-warning {
+  background: linear-gradient(135deg, var(--em-warning-bg) 0%, transparent 70%), var(--em-bg);
+  border-color: var(--em-warning-border);
 }
-.skip-link:focus-visible {
-  transform: none;
-  box-shadow: var(--em-focus-ring);
+[data-theme='light'] .metric--state-warning {
+  background: linear-gradient(135deg, var(--em-warning-bg) 0%, transparent 70%), #ffffff;
 }
-.main:focus { outline: none; }
-
-/* Icon-only tooltips: [data-tooltip] on hover/focus-visible, themed,
-   300ms intent delay so sweeping the topbar does not strobe labels.
-   (Rail nav has its own rule above; this covers topbar/dialog icons.) */
-[data-tooltip] { position: relative; }
-[data-tooltip]:hover::after,
-[data-tooltip]:focus-visible::after {
-  content: attr(data-tooltip);
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: var(--em-z-dropdown);
-  padding: 4px 8px;
-  border: 1px solid var(--em-border);
-  border-radius: var(--em-radius-md);
-  background: var(--em-surface-raised);
-  color: var(--em-text);
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1.5;
-  white-space: nowrap;
-  box-shadow: var(--em-shadow-md);
-  pointer-events: none;
-  animation: tooltip-in 125ms var(--em-ease-out) 300ms backwards;
-}
-@keyframes tooltip-in {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-/* Nav rail tooltips sit right of the item, never under it. */
-.nav-link[data-tooltip]:hover::after,
-.nav-link[data-tooltip]:focus-visible::after { content: none; }
-@media (min-width: 901px) {
-  .shell[data-nav-collapsed='true'][data-secondary-nav='true'] .nav-link[data-tooltip]:hover::after,
-  .shell[data-nav-collapsed='true'][data-secondary-nav='true'] .nav-link[data-tooltip]:focus-visible::after,
-  .shell[data-nav-collapsed='true'][data-flyout-suppressed='true'] .nav-link[data-tooltip]:hover::after,
-  .shell[data-nav-collapsed='true'][data-flyout-suppressed='true'] .nav-link[data-tooltip]:focus-visible::after {
-    content: attr(data-tooltip);
-    left: calc(100% + 8px);
-    top: 50%;
-    transform: translateY(-50%);
-  }
-}
-
-/* Press feedback (Emil): scale(.97), 160ms ease-out, transform only.
-   Disabled controls never press; reduced-motion drops the movement. */
-button:not(:disabled),
-.button,
-a.nav-link,
-a.settings-nav-link,
-.tab:not(:disabled),
-.menu-item,
-.search-result-item,
-.search-recent-item {
-  transition: transform 160ms var(--em-ease-out), background var(--em-transition), color var(--em-transition), border-color var(--em-transition);
-}
-button:not(:disabled):active,
-.button:active,
-a.nav-link:active,
-a.settings-nav-link:active,
-.tab:not(:disabled):active,
-.menu-item:active,
-.search-result-item:active,
-.search-recent-item:active {
-  transform: scale(0.97);
-}
-@media (prefers-reduced-motion: reduce) {
-  button:not(:disabled):active,
-  .button:active,
-  a.nav-link:active,
-  .tab:not(:disabled):active,
-  .menu-item:active { transform: none; }
-  [data-tooltip]:hover::after,
-  [data-tooltip]:focus-visible::after { animation: none; }
-}
-
-/* Focus-visible: one ring everywhere, never colour-change alone. */
-.menu-item:focus-visible,
-.search-result-item:focus-visible,
-.search-recent-item:focus-visible,
-.tab:focus-visible,
-select:focus-visible,
-input:focus-visible,
-textarea:focus-visible {
-  outline: none;
-  box-shadow: var(--em-focus-ring);
-}
-
-/* Native selects: themed chevron + explicit colours (audit: raw OS
-   selects, mint tracks). Applies to .em-select and bare selects in
-   form chrome; option list follows color-scheme from theme.ts. */
-select {
-  appearance: none;
-  -webkit-appearance: none;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 8px center;
-  background-size: 14px;
-  padding-right: 28px;
-  color: var(--em-text);
-  background-color: var(--em-surface);
-}
-select option {
-  background: var(--em-surface-raised);
-  color: var(--em-text);
-}
-select:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-
-/* THE switch (components/ui.tsx Switch): knob right + accent = on. */
-.em-switch {
-  position: relative;
-  width: 44px;
-  min-width: 44px;
-  height: 24px;
-  padding: 0;
-  border: 1px solid var(--em-border-strong);
-  border-radius: var(--em-radius-pill);
-  background: var(--em-surface-muted);
-  cursor: pointer;
-  flex: none;
-  transition: background var(--em-transition), border-color var(--em-transition), transform 160ms var(--em-ease-out);
-}
-.em-switch-knob {
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 18px;
-  height: 18px;
-  border-radius: var(--em-radius-pill);
-  background: var(--em-text-muted);
-  transition: transform 160ms var(--em-ease-out), background var(--em-transition);
-}
-.em-switch[data-on='true'] {
-  background: var(--em-accent);
-  border-color: var(--em-accent);
-}
-.em-switch[data-on='true'] .em-switch-knob {
-  transform: translateX(20px);
-  background: #ffffff;
-}
-.em-switch:disabled { opacity: 0.45; cursor: not-allowed; }
-.em-switch:focus-visible { outline: none; box-shadow: var(--em-focus-ring); }
-
-/* Empty state CTA slot + compact footprint. */
-.empty-state-action {
-  margin-top: 12px;
-  display: flex;
-  justify-content: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-/* Toast: dedupe counter + enter motion (transform/opacity only). */
-.toast { animation: toast-in 200ms var(--em-ease-out); }
-@keyframes toast-in {
-  from { opacity: 0; transform: translateY(8px); }
-  to { opacity: 1; transform: none; }
-}
-.toast-count {
-  margin-left: 6px;
-  padding: 0 6px;
-  border-radius: var(--em-radius-md);
-  background: var(--em-surface-muted);
-  color: var(--em-text-muted);
-  font-size: 11px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-}
-.toast button {
-  display: inline-grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  border-radius: var(--em-radius-md);
-}
-.toast button:hover { background: var(--em-surface-muted); }
-
-/* ⌘K palette: stable height — results area never collapses/jumps
-   between empty, recents, loading and results (audit). */
-.search-palette-results {
-  min-height: min(320px, 50dvh);
-  max-height: min(520px, 60dvh);
-}
-@media (max-width: 640px) {
-  .search-palette-results { min-height: min(240px, 45dvh); }
-}
-
-/* Info popover: right-edge flip + above sticky bars, below dialogs. */
-.info-tip-pop { z-index: var(--em-z-dropdown); }
-.info-tip-pop--right { left: auto; right: 0; }
-
-/* Account submenu: close the 4px fly-out gap visually + for the
-   pointer (audit: detached submenu) without changing its anchor. */
-.menu-sub { transform: translateX(4px); }
-@media (max-width: 640px), (max-height: 520px) {
-  .menu-sub { transform: none; }
-}
-
-/* Light theme: tenant KPI tiles flat like .metric (no pastel wash),
-   disabled buttons stay readable (audit: invisible disabled Save). */
-[data-theme='light'] .td-kpi {
-  background: #ffffff;
-  border-color: var(--em-border);
-}
-[data-theme='light'] .button:disabled,
-[data-theme='light'] .button--primary:disabled,
-[data-theme='light'] .button--accent:disabled {
-  opacity: 1;
-  background: var(--em-surface-muted);
-  color: var(--em-text-muted);
-  border: 1px solid var(--em-border-strong);
-}
-
-/* Bangla typography (audit: glyph clipping from tracking/uppercase/
-   tight line-height): no letter-spacing, no uppercase transform,
-   line-height >= 1.5 on text surfaces. Anek Bangla throughout. */
-html[data-lang='bn'] body { line-height: 1.6; }
-html[data-lang='bn'] * {
-  letter-spacing: normal !important;
-  text-transform: none !important;
-}
-html[data-lang='bn'] :is(
-  h1, h2, h3, p, li, td, th, label, small, strong, dt, dd,
-  .nav-link, .menu-item, .badge, .button, .tab,
-  .metric span, .metric strong, .page-head h1, .card h2,
-  .empty-state-title, .empty-state-body, .muted-note, .sub,
-  .nav-group-label, .settings-nav-group-label, .brand small,
-  .search-result-title, .search-result-subtitle, .toast
-) {
-  line-height: 1.5;
-}
-
-/* ===== Chunk D: load/forms/dialog motion (2026-12-27) ===== */
-
-/* Skeleton anti-flash: invisible for 150ms, then fades in. Fast or
-   cached paints never flash a skeleton; slow loads still get one. */
-.skeleton, .metric-grid[aria-busy='true'], .card[aria-busy='true'] {
-  animation: skeleton-appear 200ms var(--em-ease-out) 150ms backwards;
-}
-@keyframes skeleton-appear {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-.skeleton-title-bar { width: min(280px, 60%); height: 28px; }
-
-/* Settings sidebar swap: secondary nav slides/fades in, content
-   settles — no hard cut when entering/leaving Settings. */
-.settings-nav {
-  animation: secondary-nav-in 200ms var(--em-ease-out);
-}
-@keyframes secondary-nav-in {
-  from { opacity: 0; transform: translateX(-8px); }
-  to { opacity: 1; transform: none; }
-}
-.shell-body .main {
-  animation: main-settle 200ms var(--em-ease-out);
-}
-@keyframes main-settle {
-  from { opacity: 0.4; }
-  to { opacity: 1; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .settings-nav, .shell-body .main, .skeleton,
-  .metric-grid[aria-busy='true'], .card[aria-busy='true'] { animation: none; }
-}
-
-/* Dialog motion: backdrop fades, panel scales .97 -> 1 (never from
-   0), 200ms ease-out. Press states are in the batch above. */
-.dialog-backdrop { animation: backdrop-in 200ms var(--em-ease-out); }
-@keyframes backdrop-in {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-.dialog, .search-palette {
-  animation: dialog-in 200ms var(--em-ease-out);
-  transform-origin: center;
-}
-@keyframes dialog-in {
-  from { opacity: 0; transform: scale(0.97); }
-  to { opacity: 1; transform: none; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .dialog, .search-palette, .dialog-backdrop { animation: none; }
-}
-
-/* Native controls themed (chunk D): accent-color drives radio/range/
-   progress; date/time/number/search inputs match text inputs. */
-:root { accent-color: var(--em-accent); }
-input[type='radio'] {
-  width: 16px;
-  height: 16px;
-  margin: 0;
-  flex: none;
-  cursor: pointer;
-}
-input[type='range'] { accent-color: var(--em-accent); }
-progress { accent-color: var(--em-accent); }
-input[type='date'], input[type='time'], input[type='datetime-local'],
-input[type='month'], input[type='week'], input[type='number'],
-input[type='search'] {
-  color-scheme: inherit;
-}
-input[type='search']::-webkit-search-cancel-button { cursor: pointer; }
-input::placeholder, textarea::placeholder {
-  color: var(--em-text-muted);
-  opacity: 0.65;
-}
-
-/* Form primitives: required mark, currency prefix group, field label. */
-.field-label { display: inline-flex; align-items: center; gap: 2px; }
-.field-required { color: var(--em-danger-text); font-weight: 700; }
-.input-group {
-  display: flex;
-  align-items: stretch;
-  border: 1px solid var(--em-border-strong);
-  border-radius: var(--em-radius-md);
-  background: var(--em-surface);
-  overflow: hidden;
-  min-height: 36px;
-}
-.input-group:focus-within {
-  border-color: var(--em-accent);
-  box-shadow: var(--em-focus-ring);
-}
-.input-group-prefix {
-  display: inline-flex;
-  align-items: center;
-  padding: 0 10px;
-  background: var(--em-surface-muted);
-  color: var(--em-text-muted);
-  font-weight: 600;
-  border-right: 1px solid var(--em-border);
-  flex: none;
-}
-.input-group input {
-  flex: 1;
-  min-width: 0;
-  border: 0;
-  background: transparent;
-  color: var(--em-text);
-  padding: 0 12px;
-  font: inherit;
-  font-variant-numeric: tabular-nums;
-}
-.input-group input:focus { outline: none; box-shadow: none; }
-
-/* Searchable select: chevron + clear, same chrome as native select,
-   options never clipped by the field (z above cards/dialogs body). */
-.searchable-select-input { padding-right: 52px; }
-.searchable-chevron {
-  position: absolute;
-  right: 10px;
-  top: 50%;
-  transform: translateY(-50%);
-  color: var(--em-text-muted);
-  pointer-events: none;
-}
-.searchable-clear {
-  position: absolute;
-  right: 28px;
-  top: 50%;
-  transform: translateY(-50%);
-  display: inline-grid;
-  place-items: center;
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--em-radius-md);
-  background: transparent;
-  color: var(--em-text-muted);
-  cursor: pointer;
-}
-.searchable-clear:hover { background: var(--em-surface-muted); color: var(--em-text); }
-.searchable-options { z-index: var(--em-z-dropdown); }
-
-/* ---------- notifications bell + MFA banner (config-gated) ---------- */
-.notif-bell { position: relative; flex: none; }
-.notif-bell-btn {
-  width: 36px; padding: 0; justify-content: center; position: relative;
-}
-.notif-bell-badge {
-  position: absolute; top: -4px; right: -4px;
-  min-width: 16px; height: 16px; padding: 0 4px;
-  display: inline-flex; align-items: center; justify-content: center;
-  border-radius: 999px; background: var(--em-danger, #dc2626);
-  color: #fff; font-size: 10px; font-weight: 700; line-height: 1;
-}
-.notif-panel {
-  position: absolute; right: 0; top: calc(100% + 8px);
-  width: min(360px, calc(100vw - 16px));
-  max-height: min(480px, calc(100dvh - var(--em-topbar-height) - 16px));
-  overflow-y: auto; z-index: var(--em-z-dropdown);
-  background: var(--em-surface-raised, var(--em-surface));
-  border: 1px solid var(--em-border); border-radius: var(--em-radius-md);
-  box-shadow: var(--em-shadow-lg); padding: 8px;
-}
-.notif-panel-head {
-  display: flex; align-items: center; justify-content: space-between;
-  gap: 8px; padding: 4px 8px 8px; font-size: 13px;
-}
-.notif-empty { margin: 0; padding: 12px 8px; color: var(--em-text-muted); font-size: 13px; }
-.notif-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
-.notif-row {
-  display: flex; gap: 8px; align-items: flex-start;
-  padding: 8px; border-radius: 4px; color: var(--em-text);
-  text-decoration: none; font-size: 13px; line-height: 18px;
-}
-a.notif-row:hover { background: var(--em-surface-hover); }
-.notif-dot {
-  flex: none; width: 8px; height: 8px; margin-top: 5px;
-  border-radius: 999px; background: var(--em-accent);
-}
-.notif-dot--read { background: transparent; }
-.notif-row-main { display: grid; gap: 1px; min-width: 0; }
-.notif-row-title { font-weight: 600; overflow-wrap: anywhere; }
-.notif-row-body { color: var(--em-text-muted); overflow-wrap: anywhere; }
-.notif-row-time { color: var(--em-text-muted); font-size: 11.5px; }
-
-.mfa-banner {
-  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-  border: 1px solid var(--em-warning-border, var(--em-border));
-  background: var(--em-warning-bg, var(--em-surface-muted));
-  border-radius: 4px; padding: 8px 12px; margin-bottom: 14px;
-  font-size: 13px; color: var(--em-text);
-}
-.mfa-banner-text { font-weight: 600; margin-right: auto; }
-.mfa-banner-dismiss {
-  display: inline-grid; place-items: center; width: 28px; height: 28px;
-  border: 0; border-radius: 4px; background: transparent;
-  color: var(--em-text-muted); cursor: pointer; flex: none;
-}
-.mfa-banner-dismiss:hover { background: var(--em-surface-hover); color: var(--em-text); }
-
-/* ---------- narrow / mobile responsive layer ----------
-   Responsive only, no redesign: tables keep horizontal scroll but
-   gain a sticky first column + edge-shadow affordance, tab strips
-   tighten, kanban snap-scrolls with a peek of the next column,
-   dialogs/panels fit small screens, header never overflows. */
-.td-tabs .tabs { margin-bottom: 0; }
+.metric--state-warning .metric-icon { background: var(--em-warning-bg); color: var(--em-warning-text); }
+/* Light KPI: gradient fade like dark, not a flat pastel block. */
+[data-theme='light'] .metric--tint-1 { background: linear-gradient(135deg, var(--em-stat-1-wash) 0%, transparent 70%), #ffffff; }
+[data-theme='light'] .metric--tint-2 { background: linear-gradient(135deg, var(--em-stat-2-wash) 0%, transparent 70%), #ffffff; }
+[data-theme='light'] .metric--tint-3 { background: linear-gradient(135deg, var(--em-stat-3-wash) 0%, transparent 70%), #ffffff; }
+[data-theme='light'] .metric--tint-4 { background: linear-gradient(135deg, var(--em-stat-4-wash) 0%, transparent 70%), #ffffff; }
+/* Skeleton must read on both themes (was surface-muted on near-black). */
+.skeleton-bar { background: var(--em-skeleton, var(--em-surface-muted)); }
 @media (max-width: 900px) {
-  .table-wrap {
-    -webkit-overflow-scrolling: touch;
-    overscroll-behavior-x: contain;
-    /* Scroll affordance: edge shadows that appear only while more
-       table is hidden on that side (local vs scroll attachment). */
-    background:
-      linear-gradient(to right, var(--em-surface) 30%, transparent) left center / 32px 100% no-repeat local,
-      linear-gradient(to left, var(--em-surface) 30%, transparent) right center / 32px 100% no-repeat local,
-      radial-gradient(farthest-side at 0 50%, rgb(0 0 0 / 0.16), transparent) left center / 14px 100% no-repeat scroll,
-      radial-gradient(farthest-side at 100% 50%, rgb(0 0 0 / 0.16), transparent) right center / 14px 100% no-repeat scroll;
-  }
-  /* Sticky first column: row identity stays visible while scrolling. */
-  .table-wrap th:first-child,
-  .table-wrap td:first-child {
-    position: sticky; left: 0; z-index: 2;
-    background: var(--em-surface);
-    box-shadow: 1px 0 0 var(--em-border);
-    max-width: 46vw;
-  }
-  .table-wrap thead th:first-child { z-index: 3; }
-  .table-wrap tbody tr:hover td:first-child { background: var(--em-surface-muted); }
-  .tabs { gap: 16px; }
-  .kanban {
-    scroll-snap-type: x proximity;
-    -webkit-overflow-scrolling: touch;
-    overscroll-behavior-x: contain;
-    padding-right: 24px;
-  }
-  .kanban-column { scroll-snap-align: start; }
-}
-@media (max-width: 640px) {
-  .topbar { padding: 0 10px; gap: 8px; }
-  .brand--topbar { min-width: 0; }
-  .brand--topbar strong {
-    display: block; max-width: 34vw; overflow: hidden;
-    text-overflow: ellipsis; white-space: nowrap;
-  }
+  .topbar { gap: 8px; padding: 0 8px; }
+  .hamburger { width: 40px; height: 40px; }
+  .brand--topbar { min-height: 0; min-width: 0; flex: 1 1 auto; overflow: hidden; }
+  .brand--topbar > span { min-width: 0; }
+  .brand--topbar strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .topbar-right { gap: 4px; }
-  .dialog-backdrop { padding: 8px; align-items: flex-end; }
-  .dialog {
-    width: 100%; max-height: calc(100dvh - 16px);
-    padding: 16px; border-radius: var(--em-radius-dialog);
-  }
-  .dialog-actions { justify-content: stretch; }
-  .dialog-actions .button { flex: 1 1 auto; justify-content: center; }
-  .page-actions { display: flex; flex-wrap: wrap; gap: 8px; width: 100%; }
-  .toolbar-search { min-width: 0; width: 100%; }
-  .reject-box { min-width: 0; flex-wrap: wrap; }
-  .pager { justify-content: flex-start; }
-  .kanban-column {
-    flex-basis: min(260px, 84vw); min-width: min(260px, 84vw);
-  }
-  .notif-panel { position: fixed; right: 8px; top: calc(var(--em-topbar-height) + 4px); }
-  .mfa-banner-text { margin-right: 0; flex: 1 1 100%; }
-  .tabs-scroll-btn { width: 28px; }
-  .tabs-scroll .tabs { scroll-padding: 0 32px; }
+  .search-trigger--icon { width: 40px; height: 40px; }
+  .account-btn { min-width: 40px; min-height: 40px; justify-content: center; padding: 4px; }
+  /* Drawer nav rows are touch targets on mobile. */
+  .sidebar .nav-link { min-height: 40px; }
+}
+@media (max-width: 400px) {
+  /* 360px: keep hamburger+brand+search+help+account in one row. */
+  .brand--topbar .brand-mark, .brand--topbar .brand-logo-img { width: 24px; height: 24px; }
+  .brand--topbar strong { font-size: 14px; }
 }

@@ -27,9 +27,9 @@ mod features;
 mod internal;
 mod jobs;
 mod leads;
-mod lots;
 mod media;
 mod metered;
+mod notifications;
 mod operator;
 mod operators;
 mod ops;
@@ -86,6 +86,7 @@ pub fn router(state: PlatformState) -> Router {
         .merge(auth_me::router(state.clone()))
         .merge(own_tracking::router(state.clone()))
         .merge(audit::router(state.clone()))
+        .merge(notifications::router(state.clone()))
         .merge(ops::router(state))
 }
 

@@ -311,6 +311,9 @@ export function CourierSettings() {
   if (isLoading) return <div className='flex justify-center py-12'><EcoMateLoader size='lg' /></div>
 
   if (isError) {
+    const rawMessage =
+      (error as any)?.response?.data?.message || (error as any)?.message || ''
+    const planGated = /not included in (your|the current) plan/i.test(rawMessage)
     return (
       <div>
         <div className='flex items-center justify-between mb-6'>
@@ -320,13 +323,23 @@ export function CourierSettings() {
         </div>
         <div className='flex flex-col items-center justify-center p-8 border border-dashed rounded-lg bg-red-50/50 border-red-200 text-center max-w-lg mx-auto mt-8'>
           <XCircle className='h-10 w-10 text-red-500 mb-3' />
-          <h3 className='text-base font-semibold text-red-900'>Failed to load courier credentials</h3>
-          <p className='text-sm text-red-700 mt-1 mb-4 font-mono text-xs'>
-            {(error as any)?.response?.data?.message || (error as any)?.message || 'An unknown error occurred while communicating with the backend API.'}
-          </p>
-          <Button size='sm' onClick={() => refetch()} className='gap-2'>
-            <RefreshCw className='h-3.5 w-3.5' /> Retry Connection
-          </Button>
+          <h3 className='text-base font-semibold text-red-900'>
+            {planGated ? 'Courier is not in your plan' : 'Failed to load courier credentials'}
+          </h3>
+          {!planGated && (
+            <p className='text-sm text-red-700 mt-1 mb-4 font-mono text-xs'>
+              {rawMessage || 'An unknown error occurred while communicating with the backend API.'}
+            </p>
+          )}
+          {planGated ? (
+            <Button size='sm' className='mt-3' asChild>
+              <Link to='/mon/settings/plan'>Upgrade plan</Link>
+            </Button>
+          ) : (
+            <Button size='sm' onClick={() => refetch()} className='gap-2'>
+              <RefreshCw className='h-3.5 w-3.5' /> Retry Connection
+            </Button>
+          )}
         </div>
       </div>
     )

@@ -24,6 +24,7 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { classifyApiError } from '@/lib/api-error'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
 import { downloadCsv, toCsv } from '@/lib/csv'
+import { useNewParam } from '@/lib/use-new-param'
 import { formatDateTime, formatMoney } from '@/lib/format'
 import { Checkbox } from '@/components/ui/checkbox'
 
@@ -55,6 +56,8 @@ export function Coupons() {
   const [initialForm, setInitialForm] = useState<typeof form | null>(null)
 
   const { data: coupons, isLoading, isError, error, refetch } = useQuery({ queryKey: ['coupons'], queryFn: () => couponsApi.list().then(r => r.data) })
+  // Command-palette "New coupon" deep link (?new=1).
+  useNewParam(() => { resetForm(); setEditing(null); setOpen(true) })
 
   const { data: usageData, isError: usageIsError, error: usageError, refetch: refetchUsage } = useQuery({
     queryKey: ['coupon-usage', usageCoupon?.id, usagePage],

@@ -2,7 +2,11 @@ import { describe, expect, it, vi } from 'vitest'
 import { render } from 'vitest-browser-react'
 
 vi.mock('@/components/ui/sidebar', () => ({
-  SidebarTrigger: () => <button type='button'>Toggle sidebar</button>,
+  SidebarTrigger: ({ className }: { className?: string }) => (
+    <button type='button' className={className}>
+      Toggle sidebar
+    </button>
+  ),
 }))
 vi.mock('@/components/layout/org-switcher', () => ({
   OrgSwitcher: () => <button type='button'>Switch store</button>,
@@ -57,6 +61,14 @@ describe('Header', () => {
     // Utility cluster (language pill, theme, help) sits in the same
     // right cluster, before the bell — visible, not buried in the
     // account submenu (cycle-7 lane A).
+    // 360px: 40px sidebar touch target, no absolute centre brand
+    // overlaying search/org/right cluster.
+    expect(
+      screen.getByRole('button', { name: 'Toggle sidebar' }).element()
+        .className
+    ).toContain('size-10')
+    expect(screen.container.querySelector('header .absolute')).toBeNull()
+
     for (const name of ['EN', 'Dark theme', 'Help']) {
       const el = screen.getByRole('button', { name, exact: true })
       expect(

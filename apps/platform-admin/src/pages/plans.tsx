@@ -12,7 +12,18 @@ import {
   pricingFormFrom,
   type PricingForm,
 } from './plans-pricing';
-import { FeaturePicker } from '../components/feature-picker';
+import {
+  FeaturePicker,
+  type FeaturePickerState,
+} from '../components/feature-picker';
+import {
+  archiveBlockReason,
+  isArchivedOrTestPlan,
+  planCardAction,
+  signupDefaultBlockReason,
+} from '../lib/plan-guards';
+
+export { isArchivedOrTestPlan, signupDefaultBlockReason };
 import { LimitsFields } from '../components/limits-fields';
 import {
   emptyLimitValues,
@@ -147,11 +158,13 @@ function VersionFields({
   onChange,
   pricing,
   onPricingChange,
+  onPickerState,
 }: {
   form: VersionForm;
   onChange: (next: VersionForm) => void;
   pricing: PricingForm;
   onPricingChange: (next: PricingForm) => void;
+  onPickerState?: (state: FeaturePickerState) => void;
 }) {
   const set = (patch: Partial<VersionForm>) => onChange({ ...form, ...patch });
   return (
@@ -217,6 +230,7 @@ function VersionFields({
           <FeaturePicker
             value={form.features}
             onChange={(features) => set({ features })}
+            onStateChange={onPickerState}
           />
         </div>
         <LimitsFields
@@ -233,33 +247,6 @@ function VersionFields({
       />
     </>
   );
-}
-
-/** Synthetic/test plans stay out of the main list: inactive plans, and
- *  clearly-marked test/demo plans priced at ৳1 or less. A real ৳0/৳1
- *  public plan is NOT hidden — price alone is not proof of test data. */
-export function isArchivedOrTestPlan(plan: Plan): boolean {
-  if (!plan.isActive) return true;
-  const marked = /\b(test|synthetic|demo|sample|seed)\b/i.test(
-    `${plan.slug} ${plan.name}`,
-  );
-  const version = plan.currentVersion ?? plan.versions[0] ?? null;
-  const price = version ? Number(version.price) : Number.NaN;
-  return marked && Number.isFinite(price) && price <= 1;
-}
-
-/** An inactive (or archived-version) plan can never be signup default. */
-export function signupDefaultBlockReason(
-  plan: Plan,
-  version: PlanVersion,
-): string | null {
-  if (!plan.isActive) {
-    return 'Activate the plan before making it the signup default.';
-  }
-  if (version.archivedAt) {
-    return 'This version is archived and cannot be the signup default.';
-  }
-  return null;
 }
 
 export function PlansPage() {
@@ -311,6 +298,18 @@ export function PlansPage() {
   const [versionForm, setVersionForm] = useState<VersionForm>(EMPTY_VERSION);
   const [versionPricing, setVersionPricing] =
     useState<PricingForm>(EMPTY_PRICING_FORM);
+
+  // Feature-picker load/stale state per form: Create stays
+  // disabled while the catalogue loads and while stale keys
+  // would make the save fail.
+  const [createPicker, setCreatePicker] = useState<FeaturePickerState>({
+    loading: true,
+    unknown: [],
+  });
+  const [versionPicker, setVersionPicker] = useState<FeaturePickerState>({
+    loading: true,
+    unknown: [],
+  });
 
   const load = () => {
     setLoading(true);
@@ -414,6 +413,7 @@ export function PlansPage() {
     setCreateVersion(EMPTY_VERSION);
     setCreatePricing(EMPTY_PRICING_FORM);
     setError(null);
+    setCreatePicker({ loading: true, unknown: [] });
     setCreating(true);
   }
 
@@ -523,6 +523,7 @@ export function PlansPage() {
         : EMPTY_PRICING_FORM,
     );
     setError(null);
+    setVersionPicker({ loading: true, unknown: [] });
     setNewVersionFor(plan);
   }
 
@@ -572,9 +573,32 @@ export function PlansPage() {
     }
   }
 
+  async function restorePlan(plan: Plan) {
+    setBusy(`restore:${plan.id}`);
+    setError(null);
+    setNotice(null);
+    try {
+      await api(`/plans/${plan.id}/restore`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      }).then((r) => readJson(r));
+      setNotice(
+        plan.isPublic
+          ? `Plan "${plan.name}" restored and active.`
+          : `Plan "${plan.name}" restored and active — still private; publish it via Edit plan when ready.`,
+      );
+      load();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
   return (
     <>
       <PageHeader
+        eyebrow="Catalog"
         title="Plans"
         description="Versioned pricing and feature sets. New versions never move existing subscriptions until you apply them."
         actions={
@@ -603,7 +627,10 @@ export function PlansPage() {
       </div>
       {loading && plans.length === 0 ? <Skeleton /> : null}
       {!loading && plans.length === 0 ? (
-        <EmptyState icon={Layers} title="No plans yet"></EmptyState>
+        <EmptyState icon={Layers} title="No plans yet">
+          Create the first plan — signups and admin-created tenants need
+          one.
+        </EmptyState>
       ) : null}
       {preview ? (
         <section className="card">
@@ -793,15 +820,32 @@ export function PlansPage() {
                 >
                   New version
                 </button>
-                <button
-                  type="button"
-                  className="button button--danger"
-                  onClick={() => setArchiving(plan)}
-                  disabled={!canWrite || !!busy}
-                >
-                  Archive
-                </button>
+                {planCardAction(plan) === 'restore' ? (
+                  <button
+                    type="button"
+                    className="button button--accent"
+                    onClick={() => void restorePlan(plan)}
+                    disabled={!canWrite || !!busy}
+                  >
+                    {busy === `restore:${plan.id}` ? 'Restoring…' : 'Restore'}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="button button--danger"
+                    onClick={() => setArchiving(plan)}
+                    disabled={
+                      !canWrite || !!busy || archiveBlockReason(plan) !== null
+                    }
+                    title={archiveBlockReason(plan) ?? undefined}
+                  >
+                    Archive
+                  </button>
+                )}
               </div>
+              {archiveBlockReason(plan) && plan.isActive ? (
+                <p className="muted-note">{archiveBlockReason(plan)}</p>
+              ) : null}
               {plan.versions.length > 1 && version ? (
                 <div className="button-row">
                   <button
@@ -849,7 +893,7 @@ export function PlansPage() {
               <input
                 value={createName}
                 onChange={(event) => setCreateName(event.target.value)}
-                placeholder="e.g. Growth"
+                placeholder="Growth"
                 required
                 minLength={2}
               />
@@ -861,7 +905,7 @@ export function PlansPage() {
                 onChange={(event) =>
                   handleCreateSlugChange(event.target.value)
                 }
-                placeholder="e.g. growth"
+                placeholder="growth"
                 required
                 pattern="[a-z0-9](?:[a-z0-9-]{1,58}[a-z0-9])"
                 title="3–60 lowercase letters, numbers or hyphens"
@@ -872,7 +916,7 @@ export function PlansPage() {
               <input
                 value={createDescription}
                 onChange={(event) => setCreateDescription(event.target.value)}
-                placeholder="e.g. For growing stores"
+                placeholder="For growing stores"
               />
             </label>
             <label>
@@ -880,7 +924,7 @@ export function PlansPage() {
               <input
                 value={createBadge}
                 onChange={(event) => setCreateBadge(event.target.value)}
-                placeholder="e.g. Most popular"
+                placeholder="Most popular"
               />
             </label>
             <label>
@@ -918,14 +962,29 @@ export function PlansPage() {
             onChange={setCreateVersion}
             pricing={createPricing}
             onPricingChange={setCreatePricing}
+            onPickerState={setCreatePicker}
           />
+          {createPicker.unknown.length > 0 ? (
+            <p className="muted-note" role="alert">
+              Remove stale feature keys before creating:{' '}
+              {createPicker.unknown.join(', ')}
+            </p>
+          ) : null}
           <div className="form-actions">
             <button
               type="submit"
               className="button button--accent"
-              disabled={busy === 'create'}
+              disabled={
+                busy === 'create' ||
+                createPicker.loading ||
+                createPicker.unknown.length > 0
+              }
             >
-              {busy === 'create' ? 'Creating…' : 'Create plan'}
+              {busy === 'create'
+                ? 'Creating…'
+                : createPicker.loading
+                  ? 'Loading features…'
+                  : 'Create plan'}
             </button>
             <button
               type="button"
@@ -1049,14 +1108,29 @@ export function PlansPage() {
               onChange={setVersionForm}
               pricing={versionPricing}
               onPricingChange={setVersionPricing}
+              onPickerState={setVersionPicker}
             />
+            {versionPicker.unknown.length > 0 ? (
+              <p className="muted-note" role="alert">
+                Remove stale feature keys before creating:{' '}
+                {versionPicker.unknown.join(', ')}
+              </p>
+            ) : null}
             <div className="form-actions">
               <button
                 type="submit"
                 className="button button--accent"
-                disabled={busy === 'version'}
+                disabled={
+                  busy === 'version' ||
+                  versionPicker.loading ||
+                  versionPicker.unknown.length > 0
+                }
               >
-                {busy === 'version' ? 'Creating…' : 'Create version'}
+                {busy === 'version'
+                  ? 'Creating…'
+                  : versionPicker.loading
+                    ? 'Loading features…'
+                    : 'Create version'}
               </button>
               <button
                 type="button"

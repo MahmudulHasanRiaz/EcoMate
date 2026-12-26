@@ -46,6 +46,7 @@ import {
 } from '@/components/ui/alert-dialog'
 import {
   isActiveBackup,
+  isStaleBackup,
   tenantBackupApi,
   type BackupScope,
   type TenantBackup,
@@ -84,15 +85,6 @@ function formatDate(value?: string | null): string {
     hour: 'numeric',
     minute: '2-digit',
   }).format(date)
-}
-
-/** Active longer than this with no completion = stale/stuck (audit: "Running 7%" for days). */
-const STALE_AFTER_MS = 30 * 60 * 1000
-
-function isStaleBackup(backup: TenantBackup, now: number): boolean {
-  if (!isActiveBackup(backup)) return false
-  const started = new Date(backup.createdAt).getTime()
-  return Number.isFinite(started) && now - started > STALE_AFTER_MS
 }
 
 function scopeLabel(scope: string): string {
@@ -442,17 +434,20 @@ export function BackupSettings() {
                             Retry backup
                           </Button>
                         )}
+                        {completed && (
                         <Button
                           size='sm'
                           variant='ghost'
                           className='h-8 w-8 p-0'
                           title='Download'
                           aria-label='Download backup'
-                          disabled={!completed || busy}
+                          disabled={busy}
                           onClick={() => downloadMut.mutate(backup.id)}
                         >
                           <Download className='h-4 w-4' />
                         </Button>
+                        )}
+                        {(!active || stale) && (
                         <Button
                           size='sm'
                           variant='ghost'
@@ -461,7 +456,7 @@ export function BackupSettings() {
                           aria-label={
                             backup.locked ? 'Unlock backup' : 'Lock backup'
                           }
-                          disabled={(active && !stale) || busy}
+                          disabled={busy}
                           onClick={() =>
                             lockMut.mutate({
                               id: backup.id,
@@ -475,13 +470,15 @@ export function BackupSettings() {
                             <Lock className='h-4 w-4' />
                           )}
                         </Button>
+                        )}
+                        {completed && (
                         <Button
                           size='sm'
                           variant='ghost'
                           className='h-8 w-8 p-0'
                           title='Restore'
                           aria-label='Restore backup'
-                          disabled={!completed || busy}
+                          disabled={busy}
                           onClick={() => {
                             setConfirmSlug('')
                             setRestoreTarget(backup)
@@ -489,6 +486,8 @@ export function BackupSettings() {
                         >
                           <RotateCcw className='h-4 w-4' />
                         </Button>
+                        )}
+                        {(!active || stale) && !backup.locked && (
                         <Button
                           size='sm'
                           variant='ghost'
@@ -499,11 +498,12 @@ export function BackupSettings() {
                               : 'Delete'
                           }
                           aria-label='Delete backup'
-                          disabled={(active && !stale) || backup.locked || busy}
+                          disabled={busy}
                           onClick={() => setDeleteTarget(backup)}
                         >
                           <Trash2 className='h-4 w-4' />
                         </Button>
+                        )}
                       </div>
                     </TableCell>
                   </TableRow>

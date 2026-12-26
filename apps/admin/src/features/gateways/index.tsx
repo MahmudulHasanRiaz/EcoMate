@@ -13,7 +13,7 @@ import { Switch } from '@/components/ui/switch'
 import { Card, CardContent, CardDescription, CardTitle } from '@/components/ui/card'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Separator } from '@/components/ui/separator'
-import { Save, ChevronDown, ChevronUp, Phone, Settings2, Info, CheckCircle2, Truck, ShieldCheck, Zap, ImagePlus, X } from 'lucide-react'
+import { Save, ChevronDown, ChevronUp, Phone, Settings2, Info, CheckCircle2, Truck, ShieldCheck, Zap, ImagePlus, X, AlertTriangle } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { MediaPicker } from '@/components/media-picker'
 import { cn } from '@/lib/utils'
@@ -21,7 +21,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import { accountingApi } from '@/features/accounting/api'
 import { flattenEligibleAssetAccounts } from '@/features/payments/lib/eligible-accounts'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
-import { gatewayFeatureFor, paymentOptionFeatureFor } from './gateway-feature'
+import { ENTITLED_GATEWAY_CATALOGUE, gatewayFeatureFor, optionNeedsGatewayWarning, paymentOptionFeatureFor } from './gateway-feature'
 
 /**
  * D (owner-locked): Global payment defaults. These are the S1/S2 values every
@@ -165,6 +165,35 @@ export function GatewaySettings() {
       ...o,
       gateways: (o.gateways || []).filter((g: any) => hasFeature(gatewayFeatureFor(g))),
     }))
+  // Entitled providers with no gateway row yet: honest unconfigured
+  // cards (same entitlement source Billing lists), never invisible.
+  // Saving one creates the row through the existing upsert.
+  const presentCodes = new Set(
+    optionsData.flatMap((o: any) => (o.gateways || []).map((g: any) => String(g.code).toLowerCase())),
+  )
+  const unconfigured = ENTITLED_GATEWAY_CATALOGUE.filter(
+    (c) => hasFeature(c.feature) && !presentCodes.has(c.code),
+  ).map((c, i) => ({
+    id: `unconfigured:${c.code}`,
+    code: c.code,
+    name: c.name,
+    type: c.type,
+    paymentOptionType: 'FULL_PAYMENT',
+    paymentOptionName: 'Full Payment',
+    enabled: false,
+    mode: c.type === 'api' ? 'sandbox' : 'personal',
+    phoneNumber: null,
+    credentialKeys: [],
+    sortOrder: 100 + i,
+    unconfigured: true,
+  }))
+  if (unconfigured.length > 0) {
+    const full = optionsData.find((o: any) => o.type === 'FULL_PAYMENT')
+    if (full) full.gateways = [...(full.gateways || []), ...unconfigured]
+  }
+  const anyEnabledOnlineGateway = optionsData.some(
+    (o: any) => o.type !== 'CASH_ON_DELIVERY' && (o.gateways || []).some((g: any) => g.enabled),
+  )
 
   // D: effective settings (global + per-gateway) — used for the tri-state
   // hints inside manual gateway cards. Single source with the backend gate.
@@ -401,6 +430,11 @@ export function GatewaySettings() {
                       {option.description && (
                         <CardDescription className='text-[11px]'>{option.description}</CardDescription>
                       )}
+                      {optionNeedsGatewayWarning(option, anyEnabledOnlineGateway) && (
+                        <span className='inline-flex items-center gap-1 rounded-[4px] bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 ring-1 ring-inset ring-amber-600/20 dark:bg-amber-950 dark:text-amber-300'>
+                          <AlertTriangle className='h-3 w-3' /> No gateway enabled
+                        </span>
+                      )}
                     </div>
                   </div>
                   <div className='flex items-center gap-2.5 shrink-0'>
@@ -505,6 +539,9 @@ export function GatewaySettings() {
                         <div className='space-y-0.5'>
                           <CardTitle className='text-sm flex items-center gap-2'>
                             {g.name}
+                            {(g as any).unconfigured && (
+                              <Badge variant='outline' className='rounded-[4px] text-[10px] font-medium'>Not configured</Badge>
+                            )}
                             {g.enabled && <CheckCircle2 className='h-3 w-3 text-green-500' />}
                             {noSettlementBadge(g)}
                           </CardTitle>

@@ -1,4 +1,4 @@
-import { Link, Navigate, useLocation } from '@tanstack/react-router';
+import { Link, Navigate } from '@tanstack/react-router';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   BookOpen,
@@ -33,12 +33,10 @@ import { useAuth } from '../auth';
 import { useBranding } from '../lib/branding';
 import { readNavCollapsed, writeNavCollapsed } from '../lib/nav-collapse';
 import { AccountMenu } from './account-menu';
-import { MfaSetupBanner } from './mfa-setup-banner';
 import { NotificationsBell } from './notifications-bell';
 import { useLanguage } from '../lib/i18n';
 import { SessionSplash } from './session-splash';
 import { SearchPalette } from './search-palette';
-import { isNavActive } from './ui';
 
 /* Nav icons (lucide-react 1.x: Building / ChartColumn are the current
  * names — Building2 / BarChart3 were removed as deprecated aliases).
@@ -190,11 +188,9 @@ function SidebarCollapseIcon() {
  *   it. Only an explicit toggle press persists (StackMate pin rule). The
  *   hover expansion is suppressed on these pages (data-secondary-nav):
  *   the push would shift the secondary nav's links under the pointer.
- * - Hovering the collapsed rail expands the sidebar as an OVERLAY
- *   (audit 2026-12-27: the in-flow push shoved content sideways and
- *   the rail had no tooltips). The grid column stays rail-width, the
- *   canvas never moves, and rail items carry tooltips whenever the
- *   overlay is suppressed (secondary-nav pages / right after toggle).
+ * - Hovering the collapsed rail expands the sidebar IN FLOW — the grid
+ *   column widens and the canvas shifts aside (Boss, 2026-11-18: even a
+ *   hover-expand must move the canvas, never overlay it).
  * - After a toggle click the hover expansion is suppressed until the
  *   pointer leaves the sidebar (data-flyout-suppressed): without this,
  *   collapsing leaves the pointer resting over the rail, the hover
@@ -211,10 +207,8 @@ export function AppShell({
   const { session, sessionStatus } = useAuth();
   const { platformName } = useBranding();
   const { t } = useLanguage();
-  const pathname = useLocation({ select: (location) => location.pathname });
   const [navOpen, setNavOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [searchActionsFirst, setSearchActionsFirst] = useState(false);
   const [navCollapsed, setNavCollapsed] = useState<boolean>(() =>
     secondaryNav ? true : readNavCollapsed(),
   );
@@ -263,28 +257,6 @@ export function AppShell({
           return;
         }
         event.preventDefault();
-        setSearchActionsFirst(false);
-        setSearchOpen(true);
-        return;
-      }
-      // C = command/actions palette (chunk D), only when not typing
-      // and no modifier is held, so it never hijacks text or shortcuts.
-      if (
-        event.key.toLowerCase() === 'c' &&
-        !event.metaKey && !event.ctrlKey && !event.altKey
-      ) {
-        const target = event.target as HTMLElement | null;
-        if (
-          target &&
-          (target.tagName === 'INPUT' ||
-            target.tagName === 'TEXTAREA' ||
-            target.tagName === 'SELECT' ||
-            target.isContentEditable)
-        ) {
-          return;
-        }
-        event.preventDefault();
-        setSearchActionsFirst(true);
         setSearchOpen(true);
       }
     };
@@ -315,9 +287,6 @@ export function AppShell({
       data-flyout-suppressed={flyoutSuppressed ? 'true' : 'false'}
       onFocus={() => setFlyoutSuppressed(false)}
     >
-      <a className="skip-link" href="#main-content">
-        {t('Skip to content')}
-      </a>
       <button
         type="button"
         className="sidebar-backdrop"
@@ -335,9 +304,10 @@ export function AppShell({
           <BrandMark />
           <span className="brand-name">
             <strong>{platformName}</strong>
+            <small>{t('SaaS console')}</small>
           </span>
         </Link>
-        <nav className="nav" aria-label={t('SaaS navigation')}>
+        <nav className="nav" aria-label="SaaS navigation">
           {NAV_GROUPS.map((group) => (
             <div
               className="nav-group"
@@ -354,10 +324,11 @@ export function AppShell({
                   <Link
                     key={item.to}
                     to={item.to}
-                    className={`nav-link${isNavActive(pathname, item.to) ? ' nav-link--active' : ''}`}
-                    aria-current={isNavActive(pathname, item.to) ? 'page' : undefined}
+                    activeOptions={{ exact: item.to === '/' }}
+                    className="nav-link"
                     aria-label={t(item.label)}
                     data-tooltip={t(item.label)}
+                    activeProps={{ className: 'nav-link nav-link--active' }}
                     onClick={() => setNavOpen(false)}
                   >
                     <Icon size={16} strokeWidth={2} aria-hidden="true" />
@@ -392,7 +363,6 @@ export function AppShell({
           type="button"
           className="nav-collapse-btn"
           aria-label={navCollapsed ? t('Expand menu') : t('Collapse menu')}
-          data-tooltip={navCollapsed ? t('Expand menu') : t('Collapse menu')}
           aria-expanded={!navCollapsed}
           onClick={(event) => {
             toggleCollapsed();
@@ -436,6 +406,7 @@ export function AppShell({
             <BrandMark />
             <span>
               <strong>{platformName}</strong>
+              <small>{t('SaaS console')}</small>
             </span>
           </Link>
           <div className="topbar-search">
@@ -443,7 +414,7 @@ export function AppShell({
               type="button"
               className="search-trigger"
               aria-label={t('Search the console')}
-              onClick={() => { setSearchActionsFirst(false); setSearchOpen(true); }}
+              onClick={() => setSearchOpen(true)}
             >
               <SearchIcon size={16} strokeWidth={2} aria-hidden="true" />
               <span className="search-trigger-label">{t('Search tenants, users, invoices…')}</span>
@@ -455,16 +426,15 @@ export function AppShell({
               type="button"
               className="search-trigger search-trigger--icon"
               aria-label={t('Search the console')}
-              onClick={() => { setSearchActionsFirst(false); setSearchOpen(true); }}
+              onClick={() => setSearchOpen(true)}
             >
               <SearchIcon size={16} strokeWidth={2} aria-hidden="true" />
             </button>
             <Link
               to="/help"
-              className="search-trigger"
-              style={{ width: 36, padding: 0, justifyContent: 'center', textDecoration: 'none' }}
+className="search-trigger search-trigger--help"
               aria-label={t('Help & tutorials')}
-              data-tooltip={t('Help & tutorials')}
+              title={t('Help & tutorials')}
             >
               <HelpCircle size={16} strokeWidth={2} aria-hidden="true" />
             </Link>
@@ -475,16 +445,10 @@ export function AppShell({
         {secondaryNav ? (
           <div className="shell-body">
             {secondaryNav}
-            <main className="main" id="main-content" tabIndex={-1}>
-              <MfaSetupBanner />
-              {children}
-            </main>
+            <main className="main">{children}</main>
           </div>
         ) : (
-          <main className="main" id="main-content" tabIndex={-1}>
-            <MfaSetupBanner />
-            {children}
-          </main>
+          <main className="main">{children}</main>
         )}
         <footer className="shell-footer">
           <span>
@@ -492,7 +456,7 @@ export function AppShell({
           </span>
         </footer>
       </div>
-      <SearchPalette open={searchOpen} actionsFirst={searchActionsFirst} onClose={() => setSearchOpen(false)} />
+      <SearchPalette open={searchOpen} onClose={() => setSearchOpen(false)} />
     </div>
   );
 }

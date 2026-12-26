@@ -372,7 +372,9 @@ fn monthly_cents(price: &Value, interval: &str, interval_days: Option<i64>) -> i
 /// PAST_DUE (subscription, then tenant) = at-risk.
 /// Returns (state, source): state 2=paying 1=at-risk 0=none.
 fn revenue_state(status: &str, tenant_status: &str) -> (u8, &'static str) {
-    if matches!(status, "CANCELLED" | "EXPIRED" | "SUSPENDED") {
+    // Both spellings occur in stored data (legacy enum CANCELED,
+    // console CANCELLED); either is terminal, never revenue.
+    if matches!(status, "CANCELLED" | "CANCELED" | "EXPIRED" | "SUSPENDED") {
         return (0, "");
     }
     if status == "ACTIVE" {
@@ -390,6 +392,63 @@ fn revenue_state(status: &str, tenant_status: &str) -> (u8, &'static str) {
     (0, "")
 }
 
+/// Subscription-count bucket index for a stored status, or None
+/// for a status the console does not bucket. PAYMENT_PENDING is
+/// a real billing state (manual-payment gate) — omitting it made
+/// live subscriptions vanish from Metrics while Billing listed
+/// them. CANCELED folds into the CANCELLED bucket.
+fn count_bucket(status: &str) -> Option<usize> {
+    match status {
+        "ACTIVE" => Some(0),
+        "TRIAL" => Some(1),
+        "PAST_DUE" => Some(2),
+        "SUSPENDED" => Some(3),
+        "CANCELLED" | "CANCELED" => Some(4),
+        "EXPIRED" => Some(5),
+        "PAYMENT_PENDING" => Some(6),
+        _ => None,
+    }
+}
+
+/// A trial is live when either leg says so: the subscription row
+/// or the tenant row (operator-activated tenants can carry a
+/// non-TRIAL subscription while the tenant is still trialling,
+/// and vice versa). Counting only the subscription leg reported
+/// 0 active trials beside a TRIAL tenant.
+fn is_trial(status: &str, tenant_status: &str) -> bool {
+    status == "TRIAL" || tenant_status == "TRIAL"
+}
+
+/// Monthly-equivalent cents for one billed add-on row: effective
+/// price (tenant override already coalesced in SQL) normalised
+/// like plan prices, times quantity. Trial-unconfirmed rows are
+/// filtered in SQL (never billed); one-time add-ons contribute 0.
+fn billed_addon_cents(
+    price: &Value,
+    interval: &str,
+    interval_days: Option<i64>,
+    quantity: i64,
+) -> i64 {
+    monthly_cents(price, interval, interval_days) * quantity.max(1)
+}
+
+/// Index of the currency row, creating it on first sight. Billed
+/// add-ons can introduce a currency no paying plan row created
+/// (trial tenant paying only for add-ons).
+fn currency_row_idx(rows: &mut Vec<Value>, idx: &mut Vec<String>, currency: &str) -> usize {
+    match idx.iter().position(|c| c == currency) {
+        Some(i) => i,
+        None => {
+            idx.push(currency.to_string());
+            rows.push(json!({
+                "currency": currency, "mrrCents": 0, "addOnMrrCents": 0,
+                "subscriptions": 0, "atRiskCents": 0,
+            }));
+            rows.len() - 1
+        }
+    }
+}
+
 const TS_FMT: &str = "'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'";
 
 /// Node MetricsOverview contract computed from real rows:
@@ -403,6 +462,7 @@ async fn overview_contract(
 ) -> Result<Value, ApiError> {
     let subs_sql = format!(
         "SELECT jsonb_build_object( \
+           'id', s.id::text, \
            'tenantId', s.\"tenantId\"::text, 'tenantName', t.name, \
            'tenantSlug', t.slug, 'tenantStatus', t.status::text, \
            'status', s.status::text, 'planName', p.name, \
@@ -421,12 +481,44 @@ async fn overview_contract(
          LEFT JOIN \"Plan\" p ON p.id = pv.\"planId\""
     );
     let subs = fetch_json(conn, &subs_sql, &[]).await?;
+    // Billed add-ons are recurring revenue billing actually
+    // charges (tenant billing preview), even on a trial plan —
+    // plan-price-only MRR reported ৳0 beside ৳2,045/mo of billed
+    // add-ons. Same live/billed definition as the tenant
+    // add-ons section: started, not ended, not trial-unconfirmed.
+    // Effective price/interval = tenant override else catalogue.
+    let now_text = crate::rowjson::wall_now();
+    let billed_addons = fetch_json(
+        conn,
+        "SELECT jsonb_build_object( \
+           'subscriptionId', sa.\"subscriptionId\"::text, \
+           'status', s.status::text, 'tenantStatus', t.status::text, \
+           'price', COALESCE(sa.\"priceOverride\", a.price)::text, \
+           'currency', COALESCE(a.currency, 'BDT'), \
+           'interval', COALESCE(sa.\"intervalOverride\", a.interval::text, 'MONTHLY'), \
+           'intervalDays', COALESCE(sa.\"intervalDaysOverride\", a.\"intervalDays\"), \
+           'quantity', COALESCE(sa.quantity, 1)) AS j \
+         FROM \"SubscriptionAddOn\" sa \
+         JOIN \"AddOn\" a ON a.id = sa.\"addOnId\" \
+         JOIN \"Subscription\" s ON s.id = sa.\"subscriptionId\" \
+         LEFT JOIN \"Tenant\" t ON t.id = s.\"tenantId\" \
+         WHERE sa.\"startedAt\" <= $1::timestamp \
+           AND (sa.\"endedAt\" IS NULL OR sa.\"endedAt\" > $1::timestamp) \
+           AND NOT (sa.\"trialGranted\" = true AND sa.\"confirmedAt\" IS NULL)",
+        &[some(&now_text)],
+    )
+    .await?;
+    // Collections share Billing's source (every Payment row);
+    // the window keys on receivedAt, falling back to createdAt
+    // so a payment recorded without receivedAt still counts in
+    // the window it was recorded in instead of vanishing.
     let collected = fetch_json(
         conn,
         "SELECT jsonb_build_object('currency', COALESCE(currency, 'BDT'), \
            'amount', COALESCE(sum(amount), 0)::text, 'payments', count(*)) AS j \
          FROM \"Payment\" \
-         WHERE \"receivedAt\" >= CURRENT_TIMESTAMP - ($1::int * interval '1 day') \
+         WHERE COALESCE(\"receivedAt\", \"createdAt\") >= \
+               CURRENT_TIMESTAMP - ($1::int * interval '1 day') \
          GROUP BY currency",
         &[some(&window_days.to_string())],
     )
@@ -447,11 +539,11 @@ async fn overview_contract(
     let payment_days = fetch_json(
         conn,
         "SELECT jsonb_build_object( \
-           'day', to_char(\"receivedAt\" AT TIME ZONE 'UTC', 'YYYY-MM-DD'), \
+           'day', to_char(COALESCE(\"receivedAt\", \"createdAt\") AT TIME ZONE 'UTC', 'YYYY-MM-DD'), \
            'currency', COALESCE(currency, 'BDT'), \
            'amount', COALESCE(sum(amount), 0)::text) AS j \
          FROM \"Payment\" \
-         WHERE \"receivedAt\" >= CURRENT_TIMESTAMP - interval '200 days' \
+         WHERE COALESCE(\"receivedAt\", \"createdAt\") >= CURRENT_TIMESTAMP - interval '200 days' \
          GROUP BY 1, currency",
         &[],
     )
@@ -479,9 +571,14 @@ async fn overview_contract(
     // topPlans + series subscription legs, one pass over subs.
     let mut by_currency: Vec<Value> = Vec::new();
     let mut currency_idx: Vec<String> = Vec::new();
-    let (mut paying, mut at_risk) = (0i64, 0i64);
+    // Paying = distinct subscriptions paying for the plan OR for
+    // billed add-ons (a trial-plan tenant with billed add-ons is
+    // paying, whatever the plan leg says).
+    let mut paying_ids: Vec<String> = Vec::new();
+    let mut at_risk = 0i64;
     let mut basis = [0i64; 4]; // paySub, payTenant, riskSub, riskTenant
-    let mut counts = [0i64; 6]; // ACTIVE TRIAL PAST_DUE SUSPENDED CANCELLED EXPIRED
+    // ACTIVE TRIAL PAST_DUE SUSPENDED CANCELLED EXPIRED PAYMENT_PENDING
+    let mut counts = [0i64; 7];
     let (mut trial_active, mut trial_soon, mut trial_expired) = (0i64, 0i64, 0i64);
     let (mut churned, mut churn_base) = (0i64, 0i64);
     let mut churn_tenants: Vec<(String, Value)> = Vec::new();
@@ -503,14 +600,8 @@ async fn overview_contract(
     for sub in &subs {
         let status = sub["status"].as_str().unwrap_or_default();
         let tenant_status = sub["tenantStatus"].as_str().unwrap_or_default();
-        match status {
-            "ACTIVE" => counts[0] += 1,
-            "TRIAL" => counts[1] += 1,
-            "PAST_DUE" => counts[2] += 1,
-            "SUSPENDED" => counts[3] += 1,
-            "CANCELLED" => counts[4] += 1,
-            "EXPIRED" => counts[5] += 1,
-            _ => {}
+        if let Some(bucket) = count_bucket(status) {
+            counts[bucket] += 1;
         }
         let cents = monthly_cents(
             &sub["price"],
@@ -520,19 +611,12 @@ async fn overview_contract(
         let (state, source) = revenue_state(status, tenant_status);
         if state != 0 {
             let currency = sub["currency"].as_str().unwrap_or("BDT").to_string();
-            let idx = match currency_idx.iter().position(|c| *c == currency) {
-                Some(i) => i,
-                None => {
-                    currency_idx.push(currency.clone());
-                    by_currency.push(json!({
-                        "currency": currency, "mrrCents": 0, "subscriptions": 0,
-                        "atRiskCents": 0,
-                    }));
-                    by_currency.len() - 1
-                }
-            };
+            let idx = currency_row_idx(&mut by_currency, &mut currency_idx, &currency);
             if state == 2 {
-                paying += 1;
+                let sub_id = sub["id"].as_str().unwrap_or_default().to_string();
+                if !paying_ids.contains(&sub_id) {
+                    paying_ids.push(sub_id);
+                }
                 by_currency[idx]["subscriptions"] =
                     json!(by_currency[idx]["subscriptions"].as_i64().unwrap_or(0) + 1);
                 by_currency[idx]["mrrCents"] =
@@ -568,7 +652,7 @@ async fn overview_contract(
                 basis[if source == "subscription" { 2 } else { 3 }] += 1;
             }
         }
-        if status == "TRIAL" {
+        if is_trial(status, tenant_status) {
             trial_active += 1;
             if let Some(ends) = sub["trialEndsAt"].as_str().and_then(iso_ms) {
                 if ends < now_ms {
@@ -616,6 +700,49 @@ async fn overview_contract(
     }
     churn_tenants.sort_by(|a, b| a.0.cmp(&b.0));
 
+    // Billed add-on MRR leg (see query above): past-due legs are
+    // at-risk like plan price; terminal subscriptions bill
+    // nothing; every other live billed add-on is MRR and makes
+    // its subscription a paying subscription.
+    for addon in &billed_addons {
+        let status = addon["status"].as_str().unwrap_or_default();
+        let tenant_status = addon["tenantStatus"].as_str().unwrap_or_default();
+        let (state, _) = revenue_state(status, tenant_status);
+        if matches!(status, "CANCELLED" | "CANCELED" | "EXPIRED" | "SUSPENDED") {
+            continue;
+        }
+        let cents = billed_addon_cents(
+            &addon["price"],
+            addon["interval"].as_str().unwrap_or("MONTHLY"),
+            addon["intervalDays"].as_i64(),
+            addon["quantity"].as_i64().unwrap_or(1),
+        );
+        if cents <= 0 {
+            continue;
+        }
+        let currency = addon["currency"].as_str().unwrap_or("BDT").to_string();
+        let idx = currency_row_idx(&mut by_currency, &mut currency_idx, &currency);
+        if state == 1 {
+            by_currency[idx]["atRiskCents"] =
+                json!(by_currency[idx]["atRiskCents"].as_i64().unwrap_or(0) + cents);
+        } else {
+            by_currency[idx]["mrrCents"] =
+                json!(by_currency[idx]["mrrCents"].as_i64().unwrap_or(0) + cents);
+            by_currency[idx]["addOnMrrCents"] =
+                json!(by_currency[idx]["addOnMrrCents"].as_i64().unwrap_or(0) + cents);
+            let sub_id = addon["subscriptionId"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            if !paying_ids.contains(&sub_id) {
+                paying_ids.push(sub_id);
+                by_currency[idx]["subscriptions"] =
+                    json!(by_currency[idx]["subscriptions"].as_i64().unwrap_or(0) + 1);
+            }
+        }
+    }
+    let paying = paying_ids.len() as i64;
+
     by_currency.sort_by(|a, b| {
         a["currency"]
             .as_str()
@@ -630,6 +757,11 @@ async fn overview_contract(
                 "currency": r["currency"],
                 "mrr": round_money(mrr_cents as f64 / 100.0),
                 "arr": round_money(mrr_cents as f64 * 12.0 / 100.0),
+                // The billed add-on share of MRR, named so the
+                // console never presents it as plan revenue.
+                "addOnMrr": round_money(
+                    r["addOnMrrCents"].as_i64().unwrap_or(0) as f64 / 100.0
+                ),
                 "subscriptions": r["subscriptions"],
                 "atRiskMrr": round_money(r["atRiskCents"].as_i64().unwrap_or(0) as f64 / 100.0),
             })
@@ -780,6 +912,7 @@ async fn overview_contract(
         "counts": {
             "ACTIVE": counts[0], "TRIAL": counts[1], "PAST_DUE": counts[2],
             "SUSPENDED": counts[3], "CANCELLED": counts[4], "EXPIRED": counts[5],
+            "PAYMENT_PENDING": counts[6],
         },
         "byStatus": legacy["subscriptions"]["byStatus"].clone(),
     });
@@ -790,8 +923,9 @@ async fn overview_contract(
         "trial": tcount("TRIAL"),
         "pastDue": tcount("PAST_DUE"),
         "suspended": tcount("SUSPENDED"),
-        "pending": tcount("PENDING_VERIFICATION") + tcount("PROVISIONING"),
-        "cancelled": tcount("CANCELLED"),
+        "pending": tcount("PENDING_VERIFICATION") + tcount("PROVISIONING")
+            + tcount("PAYMENT_PENDING"),
+        "cancelled": tcount("CANCELLED") + tcount("CANCELED"),
         "deleted": tcount("DELETED"),
     });
     out["trials"] = json!({
@@ -844,7 +978,10 @@ async fn overview_contract(
 mod tests {
     use serde_json::json;
 
-    use super::{dhaka_month, iso_ms, monthly_cents, revenue_state, shape_overview};
+    use super::{
+        billed_addon_cents, count_bucket, currency_row_idx, dhaka_month, is_trial, iso_ms,
+        monthly_cents, revenue_state, shape_overview,
+    };
 
     #[test]
     fn overview_frontend_safe() {
@@ -868,6 +1005,31 @@ mod tests {
         assert_eq!(monthly_cents(&json!("500"), "ONE_TIME", None), 0);
         assert_eq!(revenue_state("TRIAL", "ACTIVE"), (2, "tenant"));
         assert_eq!(revenue_state("CANCELLED", "ACTIVE"), (0, ""));
+        // Metrics-vs-billing truth (2026-12-27): PAYMENT_PENDING
+        // subscriptions and CANCELED spelling must not vanish,
+        // a TRIAL tenant counts as an active trial, and billed
+        // add-ons carry monthly-equivalent MRR.
+        assert_eq!(revenue_state("CANCELED", "ACTIVE"), (0, ""));
+        assert_eq!(count_bucket("PAYMENT_PENDING"), Some(6));
+        assert_eq!(count_bucket("CANCELED"), count_bucket("CANCELLED"));
+        assert_eq!(count_bucket("WHATEVER"), None);
+        assert!(is_trial("PAYMENT_PENDING", "TRIAL"));
+        assert!(is_trial("TRIAL", "ACTIVE"));
+        assert!(!is_trial("ACTIVE", "ACTIVE"));
+        assert_eq!(
+            billed_addon_cents(&json!("499"), "MONTHLY", None, 1),
+            49_900
+        );
+        assert_eq!(
+            billed_addon_cents(&json!("1200"), "YEARLY", None, 2),
+            20_000
+        );
+        assert_eq!(billed_addon_cents(&json!("999"), "ONE_TIME", None, 1), 0);
+        let mut rows = Vec::new();
+        let mut idx = Vec::new();
+        assert_eq!(currency_row_idx(&mut rows, &mut idx, "BDT"), 0);
+        assert_eq!(currency_row_idx(&mut rows, &mut idx, "BDT"), 0);
+        assert_eq!(rows[0]["addOnMrrCents"], json!(0));
         let empty = shape_overview(json!(null));
         assert_eq!(empty["tenants"]["total"], json!(0));
         assert_eq!(empty["jobs"]["outboxPending"], json!(0));

@@ -35,12 +35,12 @@ use ecomate_api::{
     access_presets, activity_logs, app_root, attendance_devices, billing, blocked_entries,
     business_analytics, cache_purge, campaigns, channel_entities, cod_mismatch, courier_extra,
     delivery_areas, departments, designations, dispatch, entitlements, exchange,
-    expense_categories, hr_extra, hr_ledgers, hr_schedule, import, inbox_extra, job_applications,
-    job_postings, marketing, media, notifications, observability, order_sms, orders_extra, packing,
-    permissions, pos_analytics, provisioning, rate_limit, referrals, refunds, returns, reviews,
-    rtn, sales_channel, scanner, search, security, security_dashboard, settings, shipment,
-    shipping, store_locations, tasks, tenancy, tenant_auth, tenant_backup, tenant_domains,
-    tenant_migration, tenant_subscription, tracking, users,
+    expense_categories, exports, hr_extra, hr_ledgers, hr_schedule, import, inbox_extra,
+    job_applications, job_postings, marketing, media, notifications, observability, order_sms,
+    orders_extra, packing, permissions, pos_analytics, provisioning, rate_limit, referrals,
+    refunds, returns, reviews, rtn, sales_channel, scanner, search, security, security_dashboard,
+    settings, shipment, shipping, store_locations, tasks, tenancy, tenant_auth, tenant_backup,
+    tenant_domains, tenant_migration, tenant_subscription, tracking, users,
 };
 use ecomate_api::{courier, hr, payments, pos, realtime, settlement, stock, stores, warehouses};
 use ecomate_cache::Cache;
@@ -620,6 +620,9 @@ async fn main() -> anyhow::Result<()> {
             db: Arc::clone(&db),
         }))
         .merge(import::routes(import::ImportState {
+            db: Arc::clone(&db),
+        }))
+        .merge(exports::routes(exports::ExportsState {
             db: Arc::clone(&db),
         }))
         .merge(inbox_extra::routes(Arc::clone(&inbox_state)))

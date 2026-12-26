@@ -244,6 +244,66 @@ pub(crate) async fn list_options(
             gateways.retain(|g| gateway_entitled(&ctx, g));
         }
     }
+    // Entitled providers with no PaymentGateway row yet must still
+    // be visible as honest unconfigured cards (audit cycle-10:
+    // Billing listed bKash/Nagad/… while Gateways showed only
+    // Bank+COD because options were ensured but gateway rows were
+    // never seeded). Saving a card creates the row via the
+    // existing PUT /gateways/:code upsert. Same entitlement source
+    // (held features) Billing reports.
+    let held = held_features(&ctx);
+    let present: HashSet<String> = rows
+        .iter()
+        .filter_map(|o| o.get("gateways").and_then(Value::as_array))
+        .flatten()
+        .filter_map(|g| g.get("code").and_then(Value::as_str))
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    const CATALOGUE: &[(&str, &str, &str)] = &[
+        ("bkash", "bKash", "api"),
+        ("nagad", "Nagad", "api"),
+        ("rocket", "Rocket", "api"),
+        ("sslcommerz", "SSLCommerz", "api"),
+        ("surjopay", "ShurjoPay", "api"),
+        ("aamarpay", "AamarPay", "api"),
+        ("piprapay", "PipraPay", "api"),
+        ("bank", "Bank", "manual"),
+    ];
+    let unconfigured: Vec<Value> = CATALOGUE
+        .iter()
+        .enumerate()
+        .filter(|(_, (code, _, ty))| {
+            !present.contains(*code) && gateway_entitled_held(&held, code, Some(ty))
+        })
+        .map(|(i, (code, name, ty))| {
+            json!({
+                "id": format!("unconfigured:{code}"),
+                "code": code,
+                "name": name,
+                "type": ty,
+                "paymentOptionType": "FULL_PAYMENT",
+                "paymentOptionName": "Full Payment",
+                "enabled": false,
+                "mode": if *ty == "api" { "sandbox" } else { "personal" },
+                "phoneNumber": null,
+                "accountId": null,
+                "account": null,
+                "credentialKeys": [],
+                "sortOrder": 100 + i as i64,
+                "unconfigured": true,
+            })
+        })
+        .collect();
+    if !unconfigured.is_empty() {
+        if let Some(full) = rows
+            .iter_mut()
+            .find(|o| o.get("type").and_then(Value::as_str) == Some("FULL_PAYMENT"))
+        {
+            if let Some(gateways) = full.get_mut("gateways").and_then(Value::as_array_mut) {
+                gateways.extend(unconfigured);
+            }
+        }
+    }
     Ok(Json(json!(rows)))
 }
 

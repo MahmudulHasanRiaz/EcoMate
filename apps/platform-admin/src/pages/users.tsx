@@ -4,6 +4,7 @@ import { Avatar } from '../components/avatar';
 import { Mail, ShieldCheck } from 'lucide-react';
 import { CollapsibleCard, ConfirmDialog, EmptyState, ErrorNote, PageHeader, Pager, ReadOnlyNotice, Skeleton, StatusBadge } from '../components/ui';
 import { errorMessage, loadErrorMessage, readJson } from '../lib/api';
+import { PageErrorState } from '../components/lane-a-error';
 import { formatDateTime } from '../lib/format';
 import { userAvatarUrl } from '../lib/media';
 import {
@@ -362,16 +363,23 @@ export function UsersPage() {
 
   return (
     <div>
-      <style>{`thead th{position:sticky;top:0;z-index:1;background:var(--surface,#fff)}`}</style>
       <PageHeader
+        eyebrow="Platform"
         title="Users & roles"
         description="Operator accounts for the SaaS console. Only superadmins manage users."
       />
 
       {notice ? <div className="notice notice--success">{notice}</div> : null}
-      {error ? <ErrorNote message={error} onRetry={() => setRefresh((n) => n + 1)} /> : null}
+      {error ? <ErrorNote message={error} /> : null}
       {loadError ? (
         <ErrorNote message={loadError} onRetry={() => void load()} />
+      ) : null}
+      {loadError && users.length === 0 && busy !== 'load' ? (
+        <PageErrorState
+          title="Users could not be loaded"
+          message={loadError}
+          onRetry={() => void load()}
+        />
       ) : null}
       {tempPassword ? (
         <div className="notice notice--warning" role="alert">
@@ -409,7 +417,8 @@ export function UsersPage() {
                   <th>Name</th>
                   <th>Role</th>
                   <th>Status</th>
-                  <th>Last login</th>
+                  <th>Last active</th>
+                  <th>2FA</th>
                   <th>Actions</th>
                 </tr>
               </thead>
@@ -431,7 +440,8 @@ export function UsersPage() {
                   <td>
                     <StatusBadge status={user.status ?? 'ACTIVE'} />
                   </td>
-                  <td>{formatDateTime(user.lastLoginAt)}</td>
+                  <td>{formatDateTime(user.lastActiveAt)}</td>
+                  <td>{user.twoFactorEnabled == null ? '—' : user.twoFactorEnabled ? 'On' : 'Off'}</td>
                   <td className="row-actions">
                     <button
                       type="button"
@@ -563,6 +573,11 @@ export function UsersPage() {
       {sessionsUser ? (
         <section className="card">
           <h2>Sessions for {sessionsUser.email}</h2>
+          <p className="muted-note">
+            One row per signed-in device. Revoking a session signs that
+            device out everywhere it refreshed from. Last used tracks the
+            last sign-in or token refresh, not the last page view.
+          </p>
           {sessionsLoading ? (
             <Skeleton />
           ) : sessions.length === 0 ? (
@@ -758,7 +773,7 @@ export function UsersPage() {
 
         <h3>Pending invites</h3>
         {invites.length === 0 ? (
-          <EmptyState icon={Mail} title="No pending invites"></EmptyState>
+          <EmptyState icon={Mail} title="No pending invites">Invites you send will appear here until accepted or expired.</EmptyState>
         ) : (
           <div className="table-wrap">
             <table className="data-table">
@@ -800,8 +815,11 @@ export function UsersPage() {
 
       <section className="card">
         <h2>Role matrix</h2>
+        <p className="muted-note">
+          What each role can do, as enforced by the platform API.
+        </p>
         {roles.length === 0 ? (
-          <EmptyState icon={ShieldCheck} title="Role matrix unavailable"></EmptyState>
+          <EmptyState icon={ShieldCheck} title="Role matrix unavailable">The platform API did not return role capabilities.</EmptyState>
         ) : (
           <div className="table-wrap">
             <table className="data-table">

@@ -328,7 +328,7 @@ fn error_body_shapes() {
 fn route_meta_table_lookup() {
     use super::metadata::lookup_route_meta;
     // Generated table: every tenant-api route, decorator-merged.
-    assert_eq!(super::route_meta_table::ROUTE_META_TABLE.len(), 1185);
+    assert_eq!(super::route_meta_table::ROUTE_META_TABLE.len(), 1192);
     // Guest checkout: public + revenue write, deliberately NO
     // billing area / limit (never-pause; the CSV captured the
     // comment mentioning them, the decorators are absent).
@@ -358,6 +358,16 @@ fn route_meta_table_lookup() {
     // SkipTenant + SkipSubscription install landing.
     let install = lookup_route_meta("GET", "/api/store-install").expect("install");
     assert!(install.meta.public && install.meta.skip_tenant && install.meta.skip_subscription);
+    // Hand-added Lane C export/import routes mirror their list
+    // routes' roles/features (products export is staff-only even
+    // though the product list is public).
+    let exp = lookup_route_meta("GET", "/api/exports/products").expect("products export");
+    assert!(!exp.meta.public);
+    assert_eq!(exp.meta.roles, &["superadmin", "admin", "employee"]);
+    assert_eq!(exp.meta.required_features(), vec!["admin_products"]);
+    let imp = lookup_route_meta("POST", "/api/import/customers").expect("customers import");
+    assert_eq!(imp.meta.permissions, &["run_import"]);
+    assert_eq!(imp.meta.required_features(), vec!["admin_customers"]);
     // Unknown route: no meta (caller fails closed / 404).
     assert!(lookup_route_meta("GET", "/api/not-a-route").is_none());
     // Every non-public route carries a declaration (Node default-deny

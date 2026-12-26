@@ -10,7 +10,7 @@ import {
   unknownFeatureKeys,
 } from '../lib/features';
 import type { FeatureSummary } from '../types';
-import { ErrorNote, Loading } from './ui';
+import { ErrorNote } from './ui';
 
 /**
  * Validated catalogue picker — replaces the free-text comma-separated
@@ -27,14 +27,23 @@ import { ErrorNote, Loading } from './ui';
  * - The emitted value is catalogue-ordered (stable diffs), unknown keys
  *   appended in their original order.
  */
+export interface FeaturePickerState {
+  /** Catalogue still loading — submit must stay disabled. */
+  loading: boolean;
+  /** Saved keys absent from the catalogue; saving with them fails. */
+  unknown: string[];
+}
+
 export function FeaturePicker({
   value,
   onChange,
   disabled = false,
+  onStateChange,
 }: {
   value: string[];
   onChange: (keys: string[]) => void;
   disabled?: boolean;
+  onStateChange?: (state: FeaturePickerState) => void;
 }) {
   const { api } = useAuth();
   const [catalogue, setCatalogue] = useState<FeatureSummary[] | null>(null);
@@ -56,10 +65,26 @@ export function FeaturePicker({
   }, [api]);
 
   const selected = useMemo(() => new Set(value), [value]);
+  // '*' is the wildcard and survives a save; every other
+  // non-catalogue key is stale and blocks it.
   const unknown = useMemo(
-    () => (catalogue ? unknownFeatureKeys(value, catalogue) : []),
+    () =>
+      catalogue
+        ? unknownFeatureKeys(value, catalogue).filter((key) => key !== '*')
+        : [],
     [value, catalogue],
   );
+  // Report load/stale state so the host form can keep Create
+  // disabled while loading and while stale keys would make the
+  // save fail — never an enabled-but-will-fail submit.
+  const unknownKey = unknown.join(',');
+  useEffect(() => {
+    onStateChange?.({
+      loading: !catalogue && !error,
+      unknown: unknownKey ? unknownKey.split(',') : [],
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [catalogue, error, unknownKey]);
   const groups = useMemo(
     () =>
       catalogue
@@ -106,7 +131,7 @@ export function FeaturePicker({
     );
   }
   if (!catalogue) {
-    return <Loading label="Loading features…" />;
+    return <p className="muted-note">Loading features…</p>;
   }
 
   return (
@@ -138,14 +163,15 @@ export function FeaturePicker({
           Clear
         </button>
         <span className="muted-note">
-          {selected.size} of {catalogue.length} selected
+          {selected.size - unknown.length} of {catalogue.length} selected
+          {unknown.length > 0 ? ` · ${unknown.length} stale` : ''}
         </span>
       </div>
 
       {unknown.length > 0 ? (
         <p className="muted-note">
-          Not in the catalogue — remove before saving (only &apos;*&apos;
-          is kept; any other key makes the save fail):{' '}
+          Stale keys not in the catalogue — saving is blocked until
+          they are removed (only &apos;*&apos; is kept):{' '}
           {unknown.map((key) => (
             <span key={key} className="filter-chip">
               <span className="mono">{key}</span>
@@ -162,7 +188,19 @@ export function FeaturePicker({
                 ×
               </button>
             </span>
-          ))}
+          ))}{' '}
+          <button
+            type="button"
+            className="button button--sm"
+            disabled={disabled}
+            onClick={() => {
+              const next = new Set(selected);
+              for (const key of unknown) next.delete(key);
+              emit(next);
+            }}
+          >
+            Remove all stale keys
+          </button>
         </p>
       ) : null}
 

@@ -172,8 +172,8 @@ export function kpiAccentForTitle(title: string): KpiAccent {
   const t = title.toLowerCase()
   if (/pending|awaiting|hold|pipeline|unclassified|missing|gap|budget|not yet|in fulfil|undated|unavailable/.test(t)) return 'warning'
   if (/expense|cost|loss|refund|return|due|cancel|spend/.test(t)) return 'danger'
-  if (/customer|cohort|segment|retention|visitor|traffic/.test(t)) return 'cyan'
-  if (/stock|inventory|warehouse/.test(t)) return 'violet'
+  if (/customer|cohort|segment|retention|visitor|traffic/.test(t)) return 'info'
+  if (/stock|inventory|warehouse/.test(t)) return 'primary'
   if (/profit|revenue|sales|cash|collect|income|paid|deliver|booked|recognis|aov|margin|growth/.test(t)) return 'success'
   if (/order|payment|channel|source|categor/.test(t)) return 'info'
   return 'info'
@@ -200,15 +200,16 @@ export function kpiIconForTitle(title: string): LucideIcon {
   return Banknote
 }
 
-/** Shared chart palette — at most ~6 hues per screen, token-backed. */
+/** Shared chart palette — one accent + state hues + neutral only.
+ *  No violet/pink/cyan series (rainbow = defect, Boss 2026-12-27);
+ *  categories beyond the state hues cycle accent/neutral steps. */
 export const CHART_PALETTE = [
-  'var(--success)',
+  'var(--primary)',
   'var(--info)',
+  'var(--success)',
   'var(--warning)',
   'var(--danger)',
-  'var(--accent-violet)',
-  'var(--accent-pink)',
-  'var(--accent-cyan)',
+  'var(--ink-muted)',
 ]
 
 /** Status/category name → chart fill (income green, cost red, same everywhere). */
@@ -218,7 +219,6 @@ export function chartFillForName(name: string, index: number): string {
   if (/pending|await|hold|unclassified|missing|unpaid|partial/.test(n)) return 'var(--warning)'
   if (/cancel|fail|return|refund|damage|due|loss|critical/.test(n)) return 'var(--danger)'
   if (/process|ship|transit|pick|confirm|dispatch/.test(n)) return 'var(--info)'
-  if (/violet|hold/.test(n)) return 'var(--accent-violet)'
   return CHART_PALETTE[index % CHART_PALETTE.length]
 }
 

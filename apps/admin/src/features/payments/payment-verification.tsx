@@ -11,7 +11,7 @@ import { useAuthStore } from '@/stores/auth-store';
 import { SAFETY_POLL_MS } from '@/lib/use-tenant-realtime';
 import { RecordRefundModal } from '@/features/orders/components/record-refund-modal';
 import { Download } from 'lucide-react';
-import { downloadCsv, toCsv } from '@/lib/csv';
+import { downloadServerCsv } from '@/lib/export-download';
 import { formatDateTime, formatMoney } from '@/lib/format';
 
 /**
@@ -416,13 +416,15 @@ function AllPaymentsLedger() {
             </Button>
           ))}
         </div>
-        <Button size="sm" variant="outline" className="h-9 text-xs" disabled={rows.length === 0}
+        <Button size="sm" variant="outline" className="h-9 text-xs" disabled={rows.length === 0 && selected.length === 0}
           onClick={() => {
-            const out = selectedRows.length > 0 ? selectedRows : rows;
-            downloadCsv('payments.csv', toCsv(
-              ['Order', 'Gateway', 'Account', 'Amount', 'Transaction ID', 'Status', 'Date'],
-              out.map((r) => [r.order?.displayId ?? r.orderId, r.gatewayCode, r.account ?? '', Number(r.amount), r.transactionId ?? '', r.status, String(r.recordedAt || r.createdAt).slice(0, 10)]),
-            ));
+            // Full filtered export from the server; a selection
+            // exports exactly the checked rows.
+            downloadServerCsv('payments', 'payments.csv', {
+              gatewayCode: gatewayCode || undefined,
+              status: statusParam,
+              orderNumber: orderNumber || undefined,
+            }, selected).catch((e: Error) => toast.error(e.message || 'Export failed'));
           }}>
           <Download className="me-1 h-3.5 w-3.5" aria-hidden /> Export
         </Button>

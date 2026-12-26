@@ -42,6 +42,29 @@ pub async fn today(
             .map_err(repo::db_err)?;
             let mode = mode.map(|r| r.0).unwrap_or_else(|| "APP".into());
             let gate = app_gate(method.as_deref(), &mode);
+            // Today's assigned shift (ShiftAssignment rotation for this
+            // weekday, still effective on `date`). The clock UI renders
+            // shiftName/shiftStart/shiftEnd + scheduledMinutes progress;
+            // absent assignment = nulls (hidden), never guessed.
+            let shift_row: Option<(String, String, String, i64, bool)> = sqlx::query_as(
+                "SELECT sp.name, sp.\"startTime\", sp.\"endTime\", \
+                 sp.\"standardMinutes\"::bigint, sp.overnight \
+                 FROM \"ShiftAssignment\" sa \
+                 JOIN \"ShiftPreset\" sp ON sp.id=sa.\"shiftPresetId\" \
+                   AND sp.tenant_id=$1::uuid AND sp.\"isActive\" \
+                 WHERE sa.tenant_id=$1::uuid AND sa.\"employeeId\"=$2 \
+                   AND sa.\"dayOfWeek\"=extract(dow from $3::date)::int \
+                   AND sa.\"effectiveFrom\"::date<=$3::date \
+                   AND (sa.\"effectiveTo\" IS NULL OR sa.\"effectiveTo\"::date>$3::date) \
+                 ORDER BY sa.\"createdAt\" DESC LIMIT 1",
+            )
+            .bind(t)
+            .bind(&employee_id)
+            .bind(&date)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            let shift = shift_fields(&date, shift_row.as_ref());
             let sql = format!(
                 "SELECT {DAY_J} AS j FROM \"AttendanceDay\" d \
                  WHERE d.tenant_id=$1::uuid AND d.\"employeeId\"=$2 AND d.date=$3::date"
@@ -58,9 +81,11 @@ pub async fn today(
                 // "not_checked_in"), metrics keys always present.
                 let mut v = json!({"state":"none","workedMinutes":0,
                     "breakMinutes":0,"workedSeconds":0,"breakSeconds":0,
-                    "missingCheckout":false,"scheduledMinutes":null,
+                    "missingCheckout":false,
+                    "scheduledMinutes":shift["scheduledMinutes"].clone(),
                     "overtimeMinutes":null,"lateMinutes":null,
                     "earlyLeaveMinutes":null,"outsideShift":false});
+                merge_shift(&mut v, &shift);
                 if let (Some(o), Some(g)) = (v.as_object_mut(), gate.as_object()) {
                     for (k, val) in g {
                         o.insert(k.clone(), val.clone());
@@ -108,10 +133,15 @@ pub async fn today(
             let mut v = json!({"state":state,"day":day,"missingCheckout":missing,
                 "workedMinutes":worked_minutes,"breakMinutes":break_minutes,
                 "workedSeconds":worked_seconds,"breakSeconds":break_seconds,
-                "scheduledMinutes":day["scheduledMinutes"],
+                "scheduledMinutes":if day["scheduledMinutes"].is_null() {
+                    shift["scheduledMinutes"].clone()
+                } else {
+                    day["scheduledMinutes"].clone()
+                },
                 "overtimeMinutes":day["overtimeMinutes"],"lateMinutes":day["lateMinutes"],
                 "earlyLeaveMinutes":day["earlyLeaveMinutes"],
                 "outsideShift":day["outsideShift"]});
+            merge_shift(&mut v, &shift);
             if let Some(o) = open {
                 v["checkInAt"] = o["checkInAt"].clone();
                 if let Some(b) = o["breaks"]
@@ -164,7 +194,7 @@ pub async fn attendance_list(
                    COALESCE(NULLIF(TRIM(COALESCE(up.\"firstName\",'')||' '||COALESCE(up.\"lastName\",'')),'') ,'')),\
                  'department',CASE WHEN dep.id IS NULL THEN NULL ELSE jsonb_build_object('name',dep.name) END,\
                  'designation',CASE WHEN des.id IS NULL THEN NULL ELSE jsonb_build_object('name',des.name) END) END,\
-                 '_count',jsonb_build_object('sessions',jsonb_array_length({DAY_J}->'sessions')))) AS j, \
+                 '_count',jsonb_build_object('sessions',jsonb_array_length({DAY_J}->'sessions')),{SHIFT_COLS})) AS j, \
                  count(*) OVER() AS total \
                  FROM \"AttendanceDay\" d \
                  LEFT JOIN \"Employee\" e ON e.id=d.\"employeeId\" AND e.tenant_id=$1::uuid \
@@ -241,7 +271,7 @@ pub async fn history(
     let out = with_tenant(&s.db, t, repo::ro(), |conn| {
         Box::pin(async move {
             let sql = format!(
-                "SELECT {DAY_J} AS j FROM \"AttendanceDay\" d \
+                "SELECT ({DAY_J}||jsonb_build_object({SHIFT_COLS})) AS j FROM \"AttendanceDay\" d \
                  WHERE d.tenant_id=$1::uuid AND d.\"employeeId\"=$2 \
                  AND ($3::text IS NULL OR d.date>=$3::date) \
                  AND ($4::text IS NULL OR d.date<=$4::date) \
@@ -272,6 +302,101 @@ pub async fn history(
     .await?;
     Ok(Json(out))
 }
+
+/// Shift context for one business date: preset wall-clock times become
+/// Asia/Dhaka ISO instants (overnight end rolls to the next date) so the
+/// clock's formatTime renders them in Dhaka time. No assignment = all
+/// nulls — the UI hides the line instead of inventing a shift.
+fn shift_fields(date: &str, row: Option<&(String, String, String, i64, bool)>) -> Value {
+    let Some((name, start, end, standard, overnight)) = row else {
+        return json!({"shiftName":null,"shiftStart":null,"shiftEnd":null,
+            "scheduledMinutes":null});
+    };
+    let end_date = if *overnight {
+        next_date(date).unwrap_or_else(|| date.to_string())
+    } else {
+        date.to_string()
+    };
+    json!({"shiftName":name,
+        "shiftStart":format!("{date}T{}:00+06:00", pad_wall(start)),
+        "shiftEnd":format!("{end_date}T{}:00+06:00", pad_wall(end)),
+        "scheduledMinutes":standard})
+}
+
+/// "9:00" -> "09:00" (JS Date rejects single-digit ISO hours).
+fn pad_wall(v: &str) -> String {
+    match v.split_once(':') {
+        Some((h, m)) => format!("{h:0>2}:{m:0>2}"),
+        None => v.to_string(),
+    }
+}
+
+fn merge_shift(v: &mut Value, shift: &Value) {
+    if let (Some(o), Some(g)) = (v.as_object_mut(), shift.as_object()) {
+        for k in ["shiftName", "shiftStart", "shiftEnd"] {
+            if let Some(val) = g.get(k) {
+                o.insert(k.to_string(), val.clone());
+            }
+        }
+    }
+}
+
+/// YYYY-MM-DD + 1 day (civil arithmetic, no tz database needed).
+fn next_date(date: &str) -> Option<String> {
+    let y: i64 = date.get(0..4)?.parse().ok()?;
+    let m: i64 = date.get(5..7)?.parse().ok()?;
+    let d: i64 = date.get(8..10)?.parse().ok()?;
+    let days = days_from_civil(y, m, d) + 1;
+    let (y, m, d) = civil_from_days(days);
+    Some(format!("{y:04}-{m:02}-{d:02}"))
+}
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// Correlated shift-name/window columns for day rows (list/history):
+/// the rotation effective on each row's own date, null when unassigned.
+const SHIFT_COLS: &str = "'shiftName',(SELECT sp.name FROM \"ShiftAssignment\" sa \
+ JOIN \"ShiftPreset\" sp ON sp.id=sa.\"shiftPresetId\" AND sp.tenant_id=$1::uuid \
+ WHERE sa.tenant_id=$1::uuid AND sa.\"employeeId\"=d.\"employeeId\" \
+ AND sa.\"dayOfWeek\"=extract(dow from d.date)::int \
+ AND sa.\"effectiveFrom\"::date<=d.date \
+ AND (sa.\"effectiveTo\" IS NULL OR sa.\"effectiveTo\"::date>d.date) \
+ ORDER BY sa.\"createdAt\" DESC LIMIT 1),\
+ 'shiftStartTime',(SELECT sp.\"startTime\" FROM \"ShiftAssignment\" sa \
+ JOIN \"ShiftPreset\" sp ON sp.id=sa.\"shiftPresetId\" AND sp.tenant_id=$1::uuid \
+ WHERE sa.tenant_id=$1::uuid AND sa.\"employeeId\"=d.\"employeeId\" \
+ AND sa.\"dayOfWeek\"=extract(dow from d.date)::int \
+ AND sa.\"effectiveFrom\"::date<=d.date \
+ AND (sa.\"effectiveTo\" IS NULL OR sa.\"effectiveTo\"::date>d.date) \
+ ORDER BY sa.\"createdAt\" DESC LIMIT 1),\
+ 'shiftEndTime',(SELECT sp.\"endTime\" FROM \"ShiftAssignment\" sa \
+ JOIN \"ShiftPreset\" sp ON sp.id=sa.\"shiftPresetId\" AND sp.tenant_id=$1::uuid \
+ WHERE sa.tenant_id=$1::uuid AND sa.\"employeeId\"=d.\"employeeId\" \
+ AND sa.\"dayOfWeek\"=extract(dow from d.date)::int \
+ AND sa.\"effectiveFrom\"::date<=d.date \
+ AND (sa.\"effectiveTo\" IS NULL OR sa.\"effectiveTo\"::date>d.date) \
+ ORDER BY sa.\"createdAt\" DESC LIMIT 1)";
 
 /// Node effectiveMethod gate as spread into getDayState:
 /// {appAllowed, appMethod, appBlockedReason?}. The old Rust names
@@ -730,6 +855,35 @@ mod tests {
         assert_eq!(r["days"][0]["present"], true);
         assert_eq!(r["days"][2]["leave"], true);
         assert!(r.get("totalDays").is_none());
+    }
+    #[test]
+    fn shift_fields_absent_and_overnight() {
+        let none = shift_fields("2026-12-27", None);
+        assert_eq!(none["shiftName"], Value::Null);
+        assert_eq!(none["scheduledMinutes"], Value::Null);
+        let row = (
+            "Morning".to_string(),
+            "09:00".to_string(),
+            "17:00".to_string(),
+            420,
+            false,
+        );
+        let v = shift_fields("2026-12-27", Some(&row));
+        assert_eq!(v["shiftStart"], "2026-12-27T09:00:00+06:00");
+        assert_eq!(v["shiftEnd"], "2026-12-27T17:00:00+06:00");
+        assert_eq!(v["scheduledMinutes"], 420);
+        let night = (
+            "Night".to_string(),
+            "22:00".to_string(),
+            "06:00".to_string(),
+            420,
+            true,
+        );
+        let v = shift_fields("2026-12-31", Some(&night));
+        assert_eq!(v["shiftEnd"], "2027-01-01T06:00:00+06:00");
+        assert_eq!(next_date("2024-02-28").unwrap(), "2024-02-29");
+        assert_eq!(next_date("2026-02-28").unwrap(), "2026-03-01");
+        assert_eq!(pad_wall("9:05"), "09:05");
     }
     #[test]
     fn open_break_excluded_from_worked() {

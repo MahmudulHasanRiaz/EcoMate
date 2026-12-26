@@ -100,7 +100,7 @@ export function OrgSwitcher() {
         <Button
           variant='outline'
           size='sm'
-          className='h-8 min-w-0 max-w-[min(160px,30vw)] shrink gap-1.5 rounded-md px-2 text-xs font-medium sm:max-w-[min(280px,38vw)] sm:shrink-0 lg:max-w-[min(360px,40vw)]'
+          className='h-10 min-w-0 max-w-[min(120px,26vw)] shrink gap-1 rounded-md px-1.5 text-xs font-medium sm:h-8 sm:max-w-[min(280px,38vw)] sm:shrink-0 sm:gap-1.5 sm:px-2 lg:max-w-[min(360px,40vw)]'
           aria-label='Switch store'
         >
           <span title={active?.name} className='min-w-0 truncate'>
@@ -123,7 +123,7 @@ export function OrgSwitcher() {
             <DropdownMenuItem
               key={org.id}
               onClick={() => { setOpen(false); handleSelect(org.id, org.slug) }}
-              className='flex items-center gap-2 rounded-md px-2 py-1.5 text-xs font-medium'
+              className='flex min-h-10 items-center gap-2 rounded-md px-2 py-1.5 text-xs font-medium sm:min-h-0'
             >
               <span className='grid min-w-0 flex-1 leading-tight'>
                 <span title={org.name} className='break-words font-semibold'>{org.name}</span>

@@ -35,6 +35,7 @@ import {
 import { useAnalyticsFilters } from './use-filters'
 import { formatDate } from '@/lib/format'
 import { AnalyticsFilterBar } from './components/AnalyticsFilterBar'
+import { AnalyticsExportButton } from './components/AnalyticsExportButton'
 import { AnalyticsPageHeader, EmptyState, InfoDisclosure, MetricMetaFooter } from './components/analytics-ui'
 import { KpiCard } from './components/KpiCard'
 import { plainLine } from './components/info-copy'
@@ -508,7 +509,12 @@ export default function InventoryAnalytics({ initialSearch }: { initialSearch?: 
         tileClassName="bg-accent-violet-soft text-accent-violet border-accent-violet/25"
       />
 
-      <AnalyticsFilterBar value={filters} onChange={onFilters} />
+      <div className="flex flex-wrap items-start gap-2">
+        <div className="min-w-0 flex-1">
+        <AnalyticsFilterBar value={filters} onChange={onFilters} />
+        </div>
+        <AnalyticsExportButton page="inventory" filters={filters} sections={{ Value: data, Movement: movement.data, Stockouts: stockouts.data, Ledger: ledger.data }} />
+      </div>
 
       <div className="flex flex-wrap items-center gap-2">
         <InventoryWarehouseScope value={filters} onChange={onFilters} />

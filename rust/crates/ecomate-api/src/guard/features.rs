@@ -34,11 +34,60 @@ pub fn can_use(held: &HashSet<String>, feature: &str) -> bool {
     can_use_with_ancestors(held, feature, &mut Vec::new())
 }
 
+/// Legacy umbrella keys still present on some plan snapshots
+/// (Billing lists them, the catalogue split them into micros).
+/// `courier_integration` = every courier provider + the courier
+/// module; holding any provider also holds the module key the
+/// credentials routes require (`admin_courier`) — otherwise a
+/// plan that includes couriers errors "not in your plan" on the
+/// Courier settings page (audit cycle-10).
+pub const COURIER_PROVIDERS: &[&str] = &[
+    "courier_steadfast",
+    "courier_pathao",
+    "courier_redx",
+    "courier_carrybee",
+];
+
+fn held_via_alias(held: &HashSet<String>, feature: &str) -> bool {
+    if held.contains("courier_integration")
+        && (feature == "admin_courier" || COURIER_PROVIDERS.contains(&feature))
+    {
+        return true;
+    }
+    feature == "admin_courier" && COURIER_PROVIDERS.iter().any(|p| held.contains(*p))
+}
+
+/// Expand umbrella aliases into micros for entitlement reporting
+/// (entitlements/me), so nav/route gates see the same truth Billing
+/// lists. Order-preserving, deduped.
+pub fn expand_aliases(features: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for f in features {
+        if !out.contains(f) {
+            out.push(f.clone());
+        }
+    }
+    if features.iter().any(|f| f == "courier_integration") {
+        for extra in COURIER_PROVIDERS.iter().chain(["admin_courier"].iter()) {
+            if !out.iter().any(|f| f == extra) {
+                out.push(extra.to_string());
+            }
+        }
+    } else if COURIER_PROVIDERS
+        .iter()
+        .any(|p| features.iter().any(|f| f == p))
+        && !out.iter().any(|f| f == "admin_courier")
+    {
+        out.push("admin_courier".to_string());
+    }
+    out
+}
+
 fn can_use_with_ancestors(held: &HashSet<String>, feature: &str, path: &mut Vec<String>) -> bool {
     if held.contains("*") && !EXPLICIT_ONLY.contains(&feature) {
         return true;
     }
-    if !held.contains(feature) {
+    if !held.contains(feature) && !held_via_alias(held, feature) {
         return false;
     }
     if path.iter().any(|p| p == feature) {
@@ -74,7 +123,7 @@ pub fn active_features(features: Option<&[String]>, is_system: bool) -> Vec<Stri
             Vec::new()
         };
     };
-    let mut active: Vec<String> = features.to_vec();
+    let mut active: Vec<String> = expand_aliases(features);
     if is_system {
         // Node dedupes the whole union via Set, order-preserving.
         let mut seen: HashSet<String> = HashSet::new();
@@ -106,5 +155,40 @@ pub fn validate_dependencies(features: &[String]) -> Vec<String> {
             return next;
         }
         result = next;
+    }
+}
+
+#[cfg(test)]
+mod alias_tests {
+    use super::*;
+
+    fn held(features: &[&str]) -> HashSet<String> {
+        features.iter().map(|f| f.to_string()).collect()
+    }
+
+    #[test]
+    fn courier_integration_umbrella_grants_providers_and_module() {
+        let h = held(&["courier_integration", "admin_products", "admin_orders"]);
+        assert!(can_use(&h, "admin_courier"));
+        assert!(can_use(&h, "courier_steadfast"));
+        assert!(can_use(&h, "courier_pathao"));
+        assert!(!can_use(&h, "gateway_bkash"));
+    }
+
+    #[test]
+    fn provider_alone_grants_admin_courier_module() {
+        let h = held(&["courier_redx", "admin_products", "admin_orders"]);
+        assert!(can_use(&h, "admin_courier"));
+        assert!(!can_use(&h, "courier_pathao"));
+    }
+
+    #[test]
+    fn expand_aliases_reports_micros() {
+        let out = expand_aliases(&["courier_integration".to_string()]);
+        assert!(out.iter().any(|f| f == "courier_steadfast"));
+        assert!(out.iter().any(|f| f == "admin_courier"));
+        let out = expand_aliases(&["courier_redx".to_string()]);
+        assert!(out.iter().any(|f| f == "admin_courier"));
+        assert!(!out.iter().any(|f| f == "courier_pathao"));
     }
 }

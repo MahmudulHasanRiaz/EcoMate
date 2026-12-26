@@ -1,4 +1,4 @@
-
+import { useEffect, useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import {
   BadgeCheck,
@@ -10,7 +10,7 @@ import { useAuth } from '../auth';
 import { errorMessage, readJson } from '../lib/api';
 import { formatDate, formatMoney, planLabel } from '../lib/format';
 import type { EmailBalanceOverview, SmsBalanceOverview, Tenant } from '../types';
-import { EmptyState, ErrorNote, InfoTip, KpiSkeleton, PageHeader, StatusBadge, useCachedData } from '../components/ui';
+import { EmptyState, ErrorNote, InfoTip, KpiSkeleton, PageHeader, StatusBadge } from '../components/ui';
 
 /** Share of the real tenant total — the only honest bar here: the
  *  summary carries counts, no time series, so no delta/sparkline is
@@ -33,65 +33,67 @@ function ShareBar({ part, total }: { part: number; total: number }) {
   );
 }
 
-interface OverviewBundle {
-  tenants: Tenant[];
-  total: number;
-  counts: Record<string, number>;
-  emailOverview: EmailBalanceOverview | null;
-  smsOverview: SmsBalanceOverview | null;
-  emailError: string | null;
-  smsError: string | null;
-}
-
 export function OverviewPage() {
   const { api } = useAuth();
-  // Cached paint: repeat visits paint the last bundle instantly and
-  // refetch behind it — KpiSkeleton only on the very first visit.
-  // Each source still settles independently so one failure does not
-  // blank the whole dashboard; a summary failure throws (and keeps
-  // the stale paint when there is one).
-  const { data, loading, error, reload } = useCachedData<OverviewBundle>(
-    'overview-bundle',
-    async () => {
-      const [summaryResult, emailResult, smsResult] = await Promise.allSettled([
-        api('/tenants/summary').then((response) =>
-          readJson<{ total: number; counts: Record<string, number>; recent: Tenant[] }>(response),
-        ),
-        api('/email-balance/overview').then((response) =>
-          readJson<EmailBalanceOverview>(response),
-        ),
-        api('/sms-balance/overview').then((response) =>
-          readJson<SmsBalanceOverview>(response),
-        ),
-      ]);
-      if (summaryResult.status === 'rejected') {
-        throw new Error(errorMessage(summaryResult.reason));
+  const [tenants, setTenants] = useState<Tenant[]>([]);
+  const [total, setTotal] = useState(0);
+  const [counts, setCounts] = useState<Record<string, number>>({});
+  const [emailOverview, setEmailOverview] =
+    useState<EmailBalanceOverview | null>(null);
+  const [smsOverview, setSmsOverview] =
+    useState<SmsBalanceOverview | null>(null);
+  // A failed balance fetch must show as an error card, not silently
+  // vanish (which read as "nothing to see").
+  const [emailError, setEmailError] = useState<string | null>(null);
+  const [smsError, setSmsError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  const [reload, setReload] = useState(0);
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    // One summary call for tenant counts/recent + the two balance
+    // overviews; each settles independently so one failure does not
+    // blank the whole dashboard.
+    Promise.allSettled([
+      api('/tenants/summary').then((response) =>
+        readJson<{ total: number; counts: Record<string, number>; recent: Tenant[] }>(response),
+      ),
+      api('/email-balance/overview').then((response) =>
+        readJson<EmailBalanceOverview>(response),
+      ),
+      api('/sms-balance/overview').then((response) =>
+        readJson<SmsBalanceOverview>(response),
+      ),
+    ]).then(([summaryResult, emailResult, smsResult]) => {
+      if (cancelled) return;
+      if (summaryResult.status === 'fulfilled') {
+        setTenants(summaryResult.value.recent);
+        setTotal(summaryResult.value.total);
+        setCounts(summaryResult.value.counts);
+        setError(null);
+      } else {
+        setError(errorMessage(summaryResult.reason));
       }
-      return {
-        tenants: summaryResult.value.recent,
-        total: summaryResult.value.total,
-        counts: summaryResult.value.counts,
-        emailOverview:
-          emailResult.status === 'fulfilled' ? emailResult.value : null,
-        smsOverview: smsResult.status === 'fulfilled' ? smsResult.value : null,
-        emailError:
-          emailResult.status === 'rejected'
-            ? errorMessage(emailResult.reason)
-            : null,
-        smsError:
-          smsResult.status === 'rejected'
-            ? errorMessage(smsResult.reason)
-            : null,
-      };
-    },
-  );
-  const tenants = data?.tenants ?? [];
-  const total = data?.total ?? 0;
-  const counts = data?.counts ?? {};
-  const emailOverview = data?.emailOverview ?? null;
-  const smsOverview = data?.smsOverview ?? null;
-  const emailError = data?.emailError ?? null;
-  const smsError = data?.smsError ?? null;
+      if (emailResult.status === 'fulfilled') {
+        setEmailOverview(emailResult.value);
+        setEmailError(null);
+      } else {
+        setEmailError(errorMessage(emailResult.reason));
+      }
+      if (smsResult.status === 'fulfilled') {
+        setSmsOverview(smsResult.value);
+        setSmsError(null);
+      } else {
+        setSmsError(errorMessage(smsResult.reason));
+      }
+      setLoading(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [api, reload]);
 
   const trial = counts.TRIAL ?? 0;
   const active = counts.ACTIVE ?? 0;
@@ -103,11 +105,12 @@ export function OverviewPage() {
   return (
     <>
       <PageHeader
+        eyebrow="Platform overview"
         title="Every store, one control plane"
         description="Live tenant state from the platform registry."
       />
-      {error ? <ErrorNote message={error} onRetry={reload} /> : null}
-      {loading && !data ? (
+      {error ? <ErrorNote message={error} onRetry={() => setReload((n) => n + 1)} /> : null}
+      {loading ? (
         <KpiSkeleton />
       ) : (
         <>
@@ -115,41 +118,41 @@ export function OverviewPage() {
               SUBTLE gradient tint — indigo family only, from the landing
               palette tokens (--em-stat-1..4). No outside colors. */}
           <section className="metric-grid">
-            <a className="metric metric--tint-1" href="/tenants" style={{ borderRadius: 4 }} >
+            <article className="metric metric--tint-1">
               <span className="metric-icon" aria-hidden="true">
                 <Building size={16} strokeWidth={2} />
               </span>
               <span>Total tenants</span>
               <strong>{total}</strong>
-              
-            </a>
-            <a className="metric metric--tint-2" href="/tenants?status=TRIAL" style={{ borderRadius: 4 }} >
+              <small>Across all statuses</small>
+            </article>
+            <article className="metric metric--tint-2">
               <span className="metric-icon" aria-hidden="true">
                 <Hourglass size={16} strokeWidth={2} />
               </span>
               <span>On trial</span>
               <strong>{trial}</strong>
-              
+              <small>Provisioned and evaluating</small>
               <ShareBar part={trial} total={total} />
-            </a>
-            <a className="metric metric--tint-3" href="/tenants?status=ACTIVE" style={{ borderRadius: 4 }} >
+            </article>
+            <article className="metric metric--tint-3">
               <span className="metric-icon" aria-hidden="true">
                 <BadgeCheck size={16} strokeWidth={2} />
               </span>
               <span>Active</span>
               <strong>{active}</strong>
-              
+              <small>Paying or converted</small>
               <ShareBar part={active} total={total} />
-            </a>
-            <a className="metric metric--tint-4" href="/tenants?status=PAST_DUE" style={{ borderRadius: 4 }} >
+            </article>
+            <article className="metric metric--state-warning">
               <span className="metric-icon" aria-hidden="true">
                 <TriangleAlert size={16} strokeWidth={2} />
               </span>
               <span>Needs attention</span>
               <strong>{attention}</strong>
-              
+              <small>Past due, suspended or mid-setup</small>
               <ShareBar part={attention} total={total} />
-            </a>
+            </article>
           </section>
 
           {!emailOverview && emailError ? (
@@ -180,7 +183,7 @@ export function OverviewPage() {
                 <article className="metric metric--tint-2">
                   <span>Low-balance tenants</span>
                   <strong>{emailOverview.lowBalanceTenants.length}</strong>
-                  
+                  <small>At or below the threshold</small>
                 </article>
                 <article className="metric metric--tint-3">
                   <span>Lots expiring in 7 days</span>
@@ -274,7 +277,7 @@ export function OverviewPage() {
                 <article className="metric metric--tint-2">
                   <span>Low-balance tenants</span>
                   <strong>{smsOverview.lowBalanceTenants.length}</strong>
-                  
+                  <small>At or below the threshold</small>
                 </article>
                 <article className="metric metric--tint-3">
                   <span>Lots expiring in 7 days</span>
@@ -353,7 +356,8 @@ export function OverviewPage() {
             </div>
             {tenants.length === 0 ? (
               <EmptyState icon={Building} title="No tenants yet">
-                <Link to="/tenants/new" className="button button--accent">Create tenant</Link>
+                <Link to="/tenants/new">Create the first tenant</Link> to
+                provision a store.
               </EmptyState>
             ) : (
               <div className="table-wrap">

@@ -13,6 +13,7 @@ import { type ProductAnalyticsFilters, type ProductsData } from './types'
 import { useAnalyticsFilters } from './use-filters'
 import { buildProductsQuery } from './api'
 import { AnalyticsFilterBar } from './components/AnalyticsFilterBar'
+import { AnalyticsExportButton } from './components/AnalyticsExportButton'
 import { AnalyticsPageHeader, MetricMetaFooter } from './components/analytics-ui'
 import { KpiCard } from './components/KpiCard'
 import { ProductPnlTable } from './components/ProductPnlTable'
@@ -94,7 +95,12 @@ export default function ProductAnalytics() {
 
       <ContributionFloor />
 
-      <AnalyticsFilterBar value={filters} onChange={(n) => setFilters((f) => ({ ...f, ...n }))} />
+      <div className="flex flex-wrap items-start gap-2">
+        <div className="min-w-0 flex-1">
+        <AnalyticsFilterBar value={filters} onChange={(n) => setFilters((f) => ({ ...f, ...n }))} />
+        </div>
+        <AnalyticsExportButton page="products" filters={filters} sections={{ Products: data, Uncosted: uncosted.data }} />
+      </div>
 
       <div className="flex flex-wrap gap-2" data-testid="product-table-controls">
         <Input

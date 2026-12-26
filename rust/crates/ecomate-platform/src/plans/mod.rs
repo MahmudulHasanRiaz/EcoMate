@@ -38,6 +38,10 @@ pub fn router(state: PlatformState) -> Router {
             post(handlers_write::archive_plan),
         )
         .route(
+            "/api/plans/{id}/restore",
+            post(handlers_write::restore_plan),
+        )
+        .route(
             "/api/plans/{id}/versions/{versionId}/apply",
             post(handlers_write::apply_version),
         )

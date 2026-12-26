@@ -2,141 +2,189 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Bell } from 'lucide-react';
 import { useAuth } from '../auth';
 import { readJson } from '../lib/api';
-import { formatDateTime } from '../lib/format';
 import { useLanguage } from '../lib/i18n';
 import {
-  normalizeNotifications,
-  showNotificationsBell,
+  normalizeNotificationsState,
+  unreadBadge,
   type NotificationsState,
 } from '../lib/notifications';
 
+interface NotificationItem {
+  id: string;
+  title: string;
+  body?: string | null;
+  href?: string | null;
+  readAt?: string | null;
+}
+
 /**
- * Header notifications bell (config-truth): renders NOTHING until
- * GET /api/auth/me/notifications answers `supported: true` — absent,
- * unsupported, or failed all stay hidden, and the badge shows only a
- * real unread count. Text-less panel: title + time, unread dot.
- * Refetches on open so the list is never stale when looked at.
+ * Header bell — renders ONLY when the backend reports
+ * `supported:true` (today: honest supported:false, no
+ * PlatformNotification table yet — absent = hidden, never a
+ * fake badge or dead button). When supported: real unread
+ * badge, one-click list, mark-all-read.
  */
 export function NotificationsBell() {
   const { api } = useAuth();
   const { t } = useLanguage();
-  const [state, setState] = useState<NotificationsState | null>(null);
+  const [state, setState] = useState<NotificationsState>({
+    supported: false,
+    unreadCount: null,
+  });
   const [open, setOpen] = useState(false);
-  const wrapRef = useRef<HTMLDivElement>(null);
+  const [items, setItems] = useState<NotificationItem[]>([]);
+  const rootRef = useRef<HTMLDivElement>(null);
 
-  const load = useCallback(() => {
-    api('/auth/me/notifications')
-      .then((r) => readJson<unknown>(r))
-      .then((payload) => setState(normalizeNotifications(payload)))
-      .catch(() => {
-        // Absent = hidden. A failed refetch keeps the last good state
-        // only if the bell was already proven supported.
-        setState((prev) => (prev?.supported ? prev : null));
-      });
+  const refresh = useCallback(async () => {
+    try {
+      const payload = await api('/notifications/unread-count').then((r) =>
+        readJson<unknown>(r),
+      );
+      setState(normalizeNotificationsState(payload));
+    } catch {
+      // Unknown stays hidden — never guess a badge.
+      setState({ supported: false, unreadCount: null });
+    }
   }, [api]);
 
   useEffect(() => {
-    load();
-  }, [load]);
+    void refresh();
+  }, [refresh]);
 
   useEffect(() => {
     if (!open) return;
-    const onPointerDown = (e: PointerEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
+    const onDown = (e: MouseEvent) => {
+      if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
     };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
-    };
-    document.addEventListener('pointerdown', onPointerDown, true);
-    document.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown, true);
-      document.removeEventListener('keydown', onKeyDown, true);
-    };
-  }, [open ]);
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [open]);
 
-  if (!showNotificationsBell(state) || !state) return null;
+  if (!state.supported) return null;
+  const badge = unreadBadge(state);
 
-  const unread = state.unreadCount;
+  async function toggle() {
+    const next = !open;
+    setOpen(next);
+    if (!next) return;
+    try {
+      const payload = await api('/notifications').then((r) =>
+        readJson<{ data?: NotificationItem[] }>(r),
+      );
+      setItems(Array.isArray(payload.data) ? payload.data : []);
+    } catch {
+      setItems([]);
+    }
+  }
+
+  async function markAllRead() {
+    try {
+      await api('/notifications/read-all', { method: 'POST' }).then((r) =>
+        readJson(r),
+      );
+      const readAt = new Date().toISOString();
+      setItems((rows) => rows.map((row) => ({ ...row, readAt })));
+      await refresh();
+    } catch {
+      // Leave the badge as-is; a failed write must not fake read.
+    }
+  }
+
   return (
-    <div className="notif-bell" ref={wrapRef}>
+    <div ref={rootRef} style={{ position: 'relative' }}>
       <button
         type="button"
-        className="search-trigger notif-bell-btn"
-        aria-label={
-          unread > 0
-            ? `${t('Notifications')} · ${unread} ${t('unread')}`
-            : t('Notifications')
-        }
+        className="search-trigger"
+        style={{ width: 36, padding: 0, justifyContent: 'center' }}
+        aria-label={t('Notifications')}
+        title={t('Notifications')}
         aria-expanded={open}
-        aria-haspopup="true"
-        data-tooltip={t('Notifications')}
-        onClick={() => {
-          setOpen((v) => !v);
-          if (!open) load();
-        }}
+        onClick={() => void toggle()}
       >
         <Bell size={16} strokeWidth={2} aria-hidden="true" />
-        {unread > 0 ? (
-          <span className="notif-bell-badge" aria-hidden="true">
-            {unread > 99 ? '99+' : unread}
+        {badge ? (
+          <span
+            aria-hidden="true"
+            style={{
+              position: 'absolute',
+              top: -4,
+              insetInlineEnd: -4,
+              minWidth: 16,
+              height: 16,
+              padding: '0 4px',
+              borderRadius: 999,
+              background: 'var(--em-danger, #dc2626)',
+              color: '#fff',
+              fontSize: 10,
+              lineHeight: '16px',
+              textAlign: 'center',
+            }}
+          >
+            {badge}
           </span>
         ) : null}
       </button>
       {open ? (
-        <div className="notif-panel" role="menu" aria-label={t('Notifications')}>
-          <div className="notif-panel-head">
-            <strong>{t('Notifications')}</strong>
-            {unread > 0 ? (
-              <span className="badge badge--accent">
-                {unread} {t('unread')}
-              </span>
-            ) : null}
-          </div>
-          {state.items.length === 0 ? (
-            <p className="notif-empty">{t('No notifications')}</p>
+        <div
+          role="menu"
+          style={{
+            position: 'absolute',
+            top: 'calc(100% + 6px)',
+            insetInlineEnd: 0,
+            width: 320,
+            maxWidth: '90vw',
+            maxHeight: 400,
+            overflowY: 'auto',
+            background: 'var(--em-surface-raised)',
+            border: '1px solid var(--em-border)',
+            borderRadius: 6,
+            boxShadow: 'var(--em-shadow-lg, 0 12px 32px rgb(0 0 0 / 0.18))',
+            zIndex: 60,
+            padding: 6,
+          }}
+        >
+          {items.length === 0 ? (
+            <p className="muted-note" style={{ margin: 8 }}>
+              {t('Notifications')}
+            </p>
           ) : (
-            <ul className="notif-list">
-              {state.items.map((item) => {
-                const row = (
-                  <>
-                    <span
-                      className={`notif-dot${item.read ? ' notif-dot--read' : ''}`}
-                      aria-hidden="true"
-                    />
-                    <span className="notif-row-main">
-                      <span className="notif-row-title">{item.title}</span>
-                      {item.body ? (
-                        <span className="notif-row-body">{item.body}</span>
-                      ) : null}
-                      {item.createdAt ? (
-                        <time className="notif-row-time">
-                          {formatDateTime(item.createdAt)}
-                        </time>
-                      ) : null}
-                    </span>
-                  </>
-                );
-                return (
-                  <li key={item.id}>
-                    {item.href ? (
-                      <a
-                        className="notif-row"
-                        href={item.href}
-                        onClick={() => setOpen(false)}
-                      >
-                        {row}
-                      </a>
-                    ) : (
-                      <span className="notif-row">{row}</span>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
+            items.map((item) => {
+              const row = (
+                <>
+                  <strong style={{ fontWeight: item.readAt ? 400 : 600 }}>
+                    {item.title}
+                  </strong>
+                  {item.body ? <div className="muted-note">{item.body}</div> : null}
+                </>
+              );
+              const style = {
+                display: 'block',
+                padding: '8px 10px',
+                borderRadius: 4,
+                color: 'inherit',
+                textDecoration: 'none',
+              } as const;
+              return item.href ? (
+                <a key={item.id} href={item.href} style={style}>
+                  {row}
+                </a>
+              ) : (
+                <div key={item.id} style={style}>
+                  {row}
+                </div>
+              );
+            })
           )}
+          {badge ? (
+            <button
+              type="button"
+              className="button button--ghost button--sm"
+              style={{ width: '100%' }}
+              onClick={() => void markAllRead()}
+            >
+              {t('Mark all read')}
+            </button>
+          ) : null}
         </div>
       ) : null}
     </div>

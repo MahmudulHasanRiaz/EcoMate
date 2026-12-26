@@ -202,6 +202,16 @@ pub struct PhysicalBulkBody {
 }
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CreateReservationBody {
+    pub product_id: Option<String>,
+    pub variant_id: Option<String>,
+    pub warehouse_id: Option<String>,
+    pub quantity: Option<Value>,
+    pub note: Option<String>,
+    pub idempotency_key: Option<String>,
+}
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ReconcileBody {
     pub confirmed: Option<bool>,
     pub backup_id: Option<String>,

@@ -208,3 +208,26 @@ pub async fn reset_mfa(user_id: &str, email: &str, actor_id: &str) -> Result<Val
     assert_ok(status, &body, &[200], "reset central MFA")?;
     Ok(body)
 }
+
+/// POST /internal/users/activity — bulk real `lastActiveAt` +
+/// `twoFactorEnabled`. BEST-EFFORT (unlike member_roles): any
+/// failure returns no rows and the caller renders null/—, so an
+/// enrichment outage never blanks the users list.
+pub async fn users_activity(ids: &[String], emails: &[String]) -> Vec<Value> {
+    if secret().is_none() || (ids.is_empty() && emails.is_empty()) {
+        return Vec::new();
+    }
+    let Ok((status, body)) = request(
+        reqwest::Method::POST,
+        "/internal/users/activity",
+        Some(json!({ "ids": ids, "emails": emails })),
+    )
+    .await
+    else {
+        return Vec::new();
+    };
+    if status != 200 {
+        return Vec::new();
+    }
+    body["users"].as_array().cloned().unwrap_or_default()
+}

@@ -4,6 +4,10 @@
 //!     --routes-csv <inventory/routes.csv> \
 //!     --out crates/ecomate-api/src/guard/route_meta_table.rs
 //!
+//! Hand-added after generation (no Node source): /api/exports/*
+//! and /api/import/customers (residual sweep Lane C) — keep them
+//! when regenerating.
+//!
 //! Merge semantics mirror the Node guards: handler overrides
 //! class (getAllAndOverride); RequiresFeature unions both levels.
 
@@ -5374,6 +5378,91 @@ pub static ROUTE_META_TABLE: &[RouteMetaEntry] = &[
     },
     RouteMetaEntry {
         method: "GET",
+        path: "/api/exports/customers",
+        meta: RouteMeta {
+            public: false,
+            roles: &["superadmin", "admin", "employee"],
+            permissions: &[],
+            permissions_any: &[],
+            own_scoped: false,
+            features: &[("admin_customers", &[])],
+            billing_areas: &[],
+            revenue_write: false,
+            skip_subscription: false,
+            skip_tenant: false,
+            requires_limit: None,
+        },
+    },
+    RouteMetaEntry {
+        method: "GET",
+        path: "/api/exports/orders",
+        meta: RouteMeta {
+            public: false,
+            roles: &["superadmin", "admin", "employee"],
+            permissions: &[],
+            permissions_any: &[],
+            own_scoped: false,
+            features: &[],
+            billing_areas: &[],
+            revenue_write: false,
+            skip_subscription: false,
+            skip_tenant: false,
+            requires_limit: None,
+        },
+    },
+    RouteMetaEntry {
+        method: "GET",
+        path: "/api/exports/payments",
+        meta: RouteMeta {
+            public: false,
+            roles: &["superadmin", "admin", "employee"],
+            permissions: &[],
+            permissions_any: &[],
+            own_scoped: false,
+            features: &[("admin_payments", &[])],
+            billing_areas: &[],
+            revenue_write: false,
+            skip_subscription: false,
+            skip_tenant: false,
+            requires_limit: None,
+        },
+    },
+    RouteMetaEntry {
+        method: "GET",
+        path: "/api/exports/products",
+        meta: RouteMeta {
+            public: false,
+            roles: &["superadmin", "admin", "employee"],
+            permissions: &[],
+            permissions_any: &[],
+            own_scoped: false,
+            features: &[("admin_products", &[])],
+            billing_areas: &[],
+            revenue_write: false,
+            skip_subscription: false,
+            skip_tenant: false,
+            requires_limit: None,
+        },
+    },
+    RouteMetaEntry {
+        method: "GET",
+        path: "/api/exports/refunds",
+        meta: RouteMeta {
+            public: false,
+            roles: &["superadmin", "admin", "employee"],
+            permissions: &[],
+            permissions_any: &[],
+            own_scoped: false,
+            features: &[("admin_refunds", &[])],
+            billing_areas: &[],
+            revenue_write: false,
+            skip_subscription: false,
+            skip_tenant: false,
+            requires_limit: None,
+        },
+    },
+    RouteMetaEntry {
+        method: "GET",
         path: "/api/expense-categories",
         meta: RouteMeta {
             public: false,
@@ -7984,6 +8073,23 @@ pub static ROUTE_META_TABLE: &[RouteMetaEntry] = &[
     },
     RouteMetaEntry {
         method: "POST",
+        path: "/api/import/customers",
+        meta: RouteMeta {
+            public: false,
+            roles: &[],
+            permissions: &["run_import"],
+            permissions_any: &[],
+            own_scoped: false,
+            features: &[("admin_customers", &[])],
+            billing_areas: &[],
+            revenue_write: false,
+            skip_subscription: false,
+            skip_tenant: false,
+            requires_limit: None,
+        },
+    },
+    RouteMetaEntry {
+        method: "POST",
         path: "/api/import/orders",
         meta: RouteMeta {
             public: false,
@@ -9820,6 +9926,23 @@ pub static ROUTE_META_TABLE: &[RouteMetaEntry] = &[
     },
     RouteMetaEntry {
         method: "GET",
+        path: "/api/inventory/physical/reservations",
+        meta: RouteMeta {
+            public: false,
+            roles: &["superadmin", "admin", "employee"],
+            permissions: &[],
+            permissions_any: &[],
+            own_scoped: false,
+            features: &[("admin_advanced_inventory", &["admin_inventory"])],
+            billing_areas: &[],
+            revenue_write: false,
+            skip_subscription: false,
+            skip_tenant: false,
+            requires_limit: None,
+        },
+    },
+    RouteMetaEntry {
+        method: "POST",
         path: "/api/inventory/physical/reservations",
         meta: RouteMeta {
             public: false,

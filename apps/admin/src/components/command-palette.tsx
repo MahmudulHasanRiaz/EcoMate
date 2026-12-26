@@ -162,10 +162,15 @@ export function CommandPalette() {
   const showApiSection =
     canGlobalSearch && query.length >= 2 && !isLoading && !error
 
+  // Create actions deep-link with ?new=1: the list page auto-opens
+  // its create dialog and consumes the param (useNewParam). Order
+  // create is a full page, so it navigates straight there.
   const actions = [
-    { label: 'New order', feature: 'admin_orders', to: '/op/orders/create' },
-    { label: 'New product', feature: 'admin_products', to: '/op/products' },
-    { label: 'New coupon', feature: 'admin_coupons', to: '/op/coupons' },
+    { label: 'New order', feature: 'admin_orders', to: '/op/orders/create', search: undefined },
+    { label: 'New product', feature: 'admin_products', to: '/op/products', search: { new: 1 } },
+    { label: 'New coupon', feature: 'admin_coupons', to: '/op/coupons', search: { new: 1 } },
+    { label: 'New task', feature: 'admin_tasks', to: '/op/tasks', search: { new: 1 } },
+    { label: 'Import customers', feature: 'admin_customers', to: '/op/customers', search: { import: 1 } },
   ].filter(
     (action) =>
       (features.includes('*') || features.includes(action.feature)) &&
@@ -369,7 +374,12 @@ export function CommandPalette() {
                       key={action.label}
                       value={action.label}
                       onSelect={() =>
-                        runCommand(() => navigate({ to: action.to as never }))
+                        runCommand(() =>
+                          navigate({
+                            to: action.to as never,
+                            search: action.search as never,
+                          }),
+                        )
                       }
                     >
                       <ArrowRight className='size-3 shrink-0 text-muted-foreground/80' />

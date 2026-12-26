@@ -2,10 +2,13 @@ import { useTaskMutations } from '../hooks'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { TasksMutateDrawer } from './tasks-mutate-drawer'
 import { useTasks } from './tasks-provider'
+import { useNewParam } from '@/lib/use-new-param'
 
 export function TasksDialogs() {
   const { open, setOpen, currentRow, setCurrentRow } = useTasks()
   const { deleteTask } = useTaskMutations()
+  // Command-palette "New task" deep link (?new=1).
+  useNewParam(() => { if (open !== 'create') setOpen('create') })
 
   return (
     <>

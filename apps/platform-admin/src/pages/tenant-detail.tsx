@@ -6,13 +6,8 @@ import {
   CalendarClock,
   CheckCircle2,
   Gauge,
-  Copy,
   HeartPulse,
   Infinity as InfinityIcon,
-  MessageSquare,
-  Pencil,
-  Trash2,
-  UserRoundSearch,
   Loader2,
   Puzzle,
   Receipt,
@@ -23,13 +18,11 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../auth';
 import { errorMessage, readJson } from '../lib/api';
-import { isSyntheticPlan, plainActionError } from '../lib/billing';
-import { filterAuditEntries } from '../lib/audit';
 import {
   formatDate,
   formatDateTime,
   formatMoney,
-  planNameLabel,
+  planLabel,
   formatStatus,
 } from '../lib/format';
 import {
@@ -53,11 +46,13 @@ import {
   ConfirmDialog,
   ErrorNote,
   InfoTip,
-  ScrollableTabs,
+  Modal,
   SearchableSelect,
   Skeleton,
   StatusBadge,
 } from '../components/ui';
+import { addOnCounts, addOnCountsLabel } from '../lib/add-on-counts';
+import { typedConfirmMatches } from '../lib/danger-confirm';
 import {
   activityLabel,
   actorLabel,
@@ -163,12 +158,12 @@ export function TenantDetailPage() {
   const [usageBusy, setUsageBusy] = useState<string | null>(null);
   const [usageReload, setUsageReload] = useState(0);
   const [confirm, setConfirm] = useState<ConfirmKind>(null);
+  const [typedConfirm, setTypedConfirm] = useState('');
+  const openConfirm = (kind: ConfirmKind) => {
+    setTypedConfirm('');
+    setConfirm(kind);
+  };
   const [repairPassword, setRepairPassword] = useState('');
-  const [newDomain, setNewDomain] = useState('');
-  const [domainError, setDomainError] = useState<string | null>(null);
-  const [catalogueAddOns, setCatalogueAddOns] = useState<Array<{ id: string; name: string; price: string | number; currency?: string }>>([]);
-  const [attachAddOnId, setAttachAddOnId] = useState('');
-  const [attachEffectiveAt, setAttachEffectiveAt] = useState<'immediate' | 'next_period'>('immediate');
   const [unbindStoreId, setUnbindStoreId] = useState<string | null>(null);
   const [overrideInputs, setOverrideInputs] = useState<
     Record<string, string>
@@ -205,7 +200,6 @@ export function TenantDetailPage() {
   const [activityEntity, setActivityEntity] = useState('');
   const [activityEntities, setActivityEntities] = useState<string[]>([]);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [opsOpen, setOpsOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const activityLoadedFor = useRef<string | null>(null);
   const [usageQuery, setUsageQuery] = useState('');
@@ -288,7 +282,6 @@ export function TenantDetailPage() {
       .then((result) => {
         if (cancelled) return;
         const options = result
-          .filter((plan) => !isSyntheticPlan(plan) || plan.versions.some((v) => v.id === (tenant?.subscription?.planVersion?.id ?? tenant?.planVersion?.id)))
           .flatMap((plan) =>
             plan.versions
               .filter((version) => !version.archivedAt)
@@ -432,7 +425,7 @@ export function TenantDetailPage() {
       setNotice(success);
       setRefresh((value) => value + 1);
     } catch (err) {
-      setActionError(plainActionError(err, 'That action could not be completed. Try again.'));
+      setActionError(errorMessage(err));
     } finally {
       setBusy(null);
     }
@@ -684,38 +677,10 @@ export function TenantDetailPage() {
       );
       setImpersonationUrl(data.url);
     } catch (err) {
-      setActionError(plainActionError(err, 'Impersonation is not available right now.'));
+      setActionError(errorMessage(err));
     } finally {
       setBusy(null);
     }
-  }
-
-  // Endpoints for Rust lane:
-  // POST /tenants/:id/domains {host} -> TenantDomain; DELETE /tenants/:id/domains/:domainId -> {deleted:true}
-  // POST /tenants/:id/add-ons/:addOnId/attach {effectiveAt} (existing, add-ons page)
-  async function addDomain() {
-    const host = newDomain.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/$/, '');
-    if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(host)) { setDomainError('Enter a valid domain, e.g. shop.example.com.'); return; }
-    setDomainError(null);
-    await runAction('domain-add', async () => {
-      const r = await api(`/tenants/${tenantId}/domains`, { method: 'POST', body: JSON.stringify({ host }) });
-      await readJson<unknown>(r); setNewDomain('');
-    }, `Domain ${host} added.`);
-  }
-  async function removeDomain(domainId: string, host: string) {
-    await runAction(`domain-remove:${domainId}`, async () => {
-      const r = await api(`/tenants/${tenantId}/domains/${domainId}`, { method: 'DELETE' });
-      await readJson<unknown>(r);
-    }, `Domain ${host} removed.`);
-  }
-  async function attachAddOn() {
-    if (!attachAddOnId) return;
-    await runAction('addon-attach', async () => {
-      const r = await api(`/tenants/${tenantId}/add-ons/${attachAddOnId}/attach`, {
-        method: 'POST', body: JSON.stringify({ effectiveAt: attachEffectiveAt }),
-      });
-      await readJson<unknown>(r); setAttachAddOnId('');
-    }, 'Add-on attached.');
   }
 
   async function exportTenant() {
@@ -809,6 +774,9 @@ export function TenantDetailPage() {
   const trialAddOns = liveAddOns.filter(
     (row) => row.trialGranted && !row.confirmedAt,
   );
+  // One labelled count model for badge/footprint/KPIs (see
+  // lib/add-on-counts) — never three unlabelled numbers again.
+  const counts = addOnCounts(attachedAddOns);
   const addOnSubtotal = billedAddOns.reduce(
     (sum, row) => sum + Number(row.addOn?.price ?? 0), 0);
   const trialPipeline = trialAddOns.reduce(
@@ -972,16 +940,7 @@ export function TenantDetailPage() {
   const visibleCappedMetrics = cappedMetrics.filter(matchesUsage);
   const visibleUnlimitedMetrics = unlimitedMetrics.filter(matchesUsage);
 
-  const visibleActivity = filterAuditEntries(activity, {
-    search: activitySearch, entity: activityEntity,
-  });
-  useEffect(() => {
-    if (tab !== 'addons' || catalogueAddOns.length > 0) return;
-    api('/add-ons').then((r) => readJson<unknown>(r)).then((raw) => {
-      const rows = Array.isArray(raw) ? raw : ((raw as { data?: unknown[] })?.data ?? []);
-      setCatalogueAddOns(rows.filter((r): r is { id: string; name: string; price: string | number } => !!r && typeof r === 'object'));
-    }).catch(() => undefined);
-  }, [api, tab, catalogueAddOns.length]);
+  const visibleActivity = activity;
 
   const tls = tlsSummary(tenant.domains);
   const derived = derivedTenantState(tenant);
@@ -1161,11 +1120,13 @@ export function TenantDetailPage() {
       danger: true,
     },
     plan: {
-      title: 'Change plan — preview',
+      title: 'Change plan',
       body: selectedPlan
-        ? `${currentPlanName ?? 'Current plan'} ${version ? formatMoney(version.price, version.currency) : ''} → ${selectedPlan.planName} v${selectedPlan.version.version} ${formatMoney(selectedPlan.version.price, selectedPlan.version.currency)} · ${planEffectiveAt === 'next_period' ? `starts ${nextBill ? formatDate(nextBill) : 'next period'}, no charge now` : 'starts now, unused paid days become credit, prorated invoice may be created'} · Add-ons stay attached.`
+        ? planEffectiveAt === 'next_period'
+          ? `Switch "${tenant.name}" to ${selectedPlan.planName} v${selectedPlan.version.version} at the next billing period. Nothing changes until renewal.`
+          : `Switch "${tenant.name}" to ${selectedPlan.planName} v${selectedPlan.version.version} immediately. Unused paid days become credit and a new billing period starts.`
         : 'Switch the plan for this tenant.',
-      confirmLabel: 'Confirm change',
+      confirmLabel: 'Change plan',
       danger: false,
     },
     unbind: {
@@ -1180,7 +1141,7 @@ export function TenantDetailPage() {
 
   return (
     <>
-      <div className="td-sticky" style={{ top: 0, zIndex: 6 }}>
+      <div className="td-sticky">
         <p className="breadcrumb td-breadcrumb">
           <Link to="/tenants">Tenants</Link>
           <span>/</span>
@@ -1195,7 +1156,7 @@ export function TenantDetailPage() {
               <h1>{tenant.name}</h1>
               <p>
                 {tenant.slug} · {tenant.ownerEmail}
-                {currentPlanName ? ` · ${planNameLabel(currentPlanName, version)}` : ''}
+                {currentPlanName ? ` · ${currentPlanName} ${planLabel(version)}` : ''}
                 {nextBill
                   ? derived.kind === 'period-ended' || derived.kind === 'trial-expired'
                     ? ` · Period ended ${formatDate(nextBill)}`
@@ -1225,12 +1186,6 @@ export function TenantDetailPage() {
                 {busy === 'status' ? 'Reactivating…' : 'Reactivate tenant'}
               </button>
             ) : null}
-            <span style={{ display: 'inline-flex', gap: 4, alignItems: 'center' }}>
-              <select value={planVersionId} onChange={(e) => setPlanVersionId(e.target.value)} aria-label="Change plan to" style={{ maxWidth: 200 }}>
-                {plans.map((o) => (<option key={o.version.id} value={o.version.id}>{o.planName} v{o.version.version}</option>))}
-              </select>
-              <button type="button" className="button button--ghost" disabled={!!busy || !planVersionId || planVersionId === version?.id} onClick={() => setConfirm('plan')}>Change plan</button>
-            </span>
             {primaryDomain && !suspended ? (
               <a
                 className="button button--ghost"
@@ -1282,61 +1237,7 @@ export function TenantDetailPage() {
                   ⋯
                 </button>
                 {menuOpen ? (
-                  <div className="td-menu-list" role="menu" aria-label="More tenant actions">
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setMenuOpen(false);
-                        switchTab('overview');
-                        setOpsOpen(true);
-                        window.requestAnimationFrame(() =>
-                          document.getElementById('tenant-operations')?.scrollIntoView({ block: 'start' }),
-                        );
-                      }}
-                      disabled={!!busy}
-                    >
-                      <Pencil size={15} aria-hidden="true" /> Edit tenant
-                    </button>
-                    {!suspended ? (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setMenuOpen(false);
-                          setConfirm('impersonate');
-                        }}
-                        disabled={!!busy}
-                        title="Sign in as the owner for 15 minutes — audited"
-                      >
-                        <UserRoundSearch size={15} aria-hidden="true" />
-                        {busy === 'impersonate' ? 'Issuing…' : 'Impersonate'}
-                      </button>
-                    ) : null}
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setMenuOpen(false);
-                        void navigator.clipboard?.writeText(tenant.id).then(
-                          () => setNotice('Tenant ID copied.'),
-                          () => setActionError('Could not copy the tenant ID.'),
-                        );
-                      }}
-                    >
-                      <Copy size={15} aria-hidden="true" /> Copy tenant ID
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setMenuOpen(false);
-                        void navigate({ to: '/inbox' });
-                      }}
-                    >
-                      <MessageSquare size={15} aria-hidden="true" /> Message owner
-                    </button>
-                    <div className="menu-divider" role="separator" />
+                  <div className="td-menu-list" role="menu">
                     {!suspended ? (
                       <button
                         type="button"
@@ -1356,11 +1257,11 @@ export function TenantDetailPage() {
                       className="td-menu-danger"
                       onClick={() => {
                         setMenuOpen(false);
-                        setConfirm('delete');
+                        openConfirm('delete');
                       }}
                       disabled={!!busy}
                     >
-                      <Trash2 size={15} aria-hidden="true" /> Soft-delete tenant
+                      Soft-delete tenant
                     </button>
                   </div>
                 ) : null}
@@ -1368,8 +1269,7 @@ export function TenantDetailPage() {
             ) : null}
           </div>
         </div>
-        <div className="td-tabs">
-        <ScrollableTabs label="Tenant sections">
+        <nav className="tabs td-tabs" aria-label="Tenant sections">
           {tabs.map(([key, label]) => (
             <button
               key={key}
@@ -1388,9 +1288,17 @@ export function TenantDetailPage() {
                 <span className="td-tab-badge td-tab-badge--danger">
                   {openInvoices.length}
                 </span>
-              ) : key === 'addons' && trialAddOns.length > 0 ? (
-                <span className="td-tab-badge td-tab-badge--warning">
-                  {trialAddOns.length}
+              ) : key === 'addons' && counts.live > 0 ? (
+                <span
+                  className={
+                    counts.trial > 0
+                      ? 'td-tab-badge td-tab-badge--warning'
+                      : 'td-tab-badge'
+                  }
+                  title={`${counts.live} live add-ons (${addOnCountsLabel(counts)})`}
+                  aria-label={`${counts.live} live add-ons: ${addOnCountsLabel(counts)}`}
+                >
+                  {counts.live}
                 </span>
               ) : key === 'usage' && usageAlertCount > 0 ? (
                 <span className="td-tab-badge td-tab-badge--warning">
@@ -1403,8 +1311,7 @@ export function TenantDetailPage() {
               ) : null}
             </button>
           ))}
-        </ScrollableTabs>
-        </div>
+        </nav>
       </div>
 
       {derived.kind ? (
@@ -1415,7 +1322,19 @@ export function TenantDetailPage() {
           <strong>{derived.label}</strong>
           {derived.since ? ` since ${formatDate(derived.since)}` : ''} —{' '}
           {derived.detail}
-
+          {suspended ? (
+            <>
+              {' '}
+              <button
+                type="button"
+                className="button button--primary button--sm"
+                onClick={() => setConfirm('suspend')}
+                disabled={!!busy}
+              >
+                Reactivate tenant
+              </button>
+            </>
+          ) : null}
         </div>
       ) : null}
 
@@ -1464,7 +1383,45 @@ export function TenantDetailPage() {
         </div>
       ) : null}
 
-      {confirm ? (
+      {confirm === 'delete' || confirm === 'cancel' ? (
+        <Modal
+          open
+          title={confirmCopy[confirm].title}
+          onClose={() => setConfirm(null)}
+        >
+          <p>{confirmCopy[confirm].body}</p>
+          <label>
+            Type <strong className="mono">{tenant.slug}</strong> to confirm
+            <input
+              value={typedConfirm}
+              onChange={(event) => setTypedConfirm(event.target.value)}
+              placeholder={tenant.slug}
+              aria-label={`Type ${tenant.slug} to confirm`}
+              autoComplete="off"
+            />
+          </label>
+          <div className="form-actions">
+            <button
+              type="button"
+              className="button"
+              onClick={() => setConfirm(null)}
+              disabled={!!busy}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="button button--danger-solid"
+              onClick={() => void confirmAction()}
+              disabled={
+                !!busy || !typedConfirmMatches(typedConfirm, tenant.slug)
+              }
+            >
+              {busy ? 'Working…' : confirmCopy[confirm].confirmLabel}
+            </button>
+          </div>
+        </Modal>
+      ) : confirm ? (
         <ConfirmDialog
           open
           title={confirmCopy[confirm].title}
@@ -1494,7 +1451,7 @@ export function TenantDetailPage() {
               <div className="td-bar" aria-hidden="true">
                 <i style={{ width: `${addOnSubtotal + trialPipeline > 0 ? Math.round((addOnSubtotal / (addOnSubtotal + trialPipeline)) * 100) : 0}%` }} />
               </div>
-              <small>{`/month · ${billedAddOns.length} attached`}</small>
+              <small>{`/month · ${counts.billed} billed`}</small>
             </div>
             <div className="td-kpi td-kpi--3" data-tone={trialAddOns.length > 0 ? 'warning' : 'success'}>
               <span className="td-kpi-label"><CalendarClock size={14} aria-hidden="true" /> Trial pipeline</span>
@@ -1502,7 +1459,7 @@ export function TenantDetailPage() {
               <div className="td-bar" aria-hidden="true">
                 <i style={{ width: `${addOnSubtotal + trialPipeline > 0 ? Math.round((trialPipeline / (addOnSubtotal + trialPipeline)) * 100) : 0}%` }} />
               </div>
-              <small>{`/month at risk · ${trialAddOns.length} unconfirmed`}</small>
+              <small>{`/month at risk · ${counts.trial} trial unconfirmed`}</small>
             </div>
             <div className="td-kpi td-kpi--4" data-tone={amountDue > 0 ? 'danger' : 'success'}>
               <span className="td-kpi-label"><Banknote size={14} aria-hidden="true" /> Amount due</span>
@@ -1519,7 +1476,8 @@ export function TenantDetailPage() {
             <div>
               <dt>Plan</dt>
               <dd>
-                {planNameLabel(currentPlanName, version)}
+                {currentPlanName ? `${currentPlanName} ` : ''}
+                {planLabel(version)}
               </dd>
             </div>
             <div>
@@ -1610,10 +1568,7 @@ export function TenantDetailPage() {
               </p>
             )}
           </section>
-      <div id="tenant-operations">
       <CollapsibleCard
-        open={opsOpen}
-        onOpenChange={setOpsOpen}
         title="Operations"
         description="Plan, trial and owner-access actions — audited on the platform"
         summary={
@@ -1621,7 +1576,7 @@ export function TenantDetailPage() {
             <StatusBadge status={tenant.status} />
             {currentPlanName ? (
               <span className="badge badge--neutral">
-                {planNameLabel(currentPlanName, version)}
+                {currentPlanName} {planLabel(version)}
               </span>
             ) : null}
             {trialLabel ? (
@@ -1633,9 +1588,29 @@ export function TenantDetailPage() {
         }
       >
         <div className="action-grid">
+          {suspended ? (
+            <div className="action-block">
+              <h3>Reactivate tenant</h3>
+              <p className="muted-note">
+                {'The store is offline while suspended. Reactivating resumes the store and its subscription.'}
+              </p>
+              <button
+                type="button"
+                className="button button--primary"
+                onClick={() => setConfirm('suspend')}
+                disabled={!!busy}
+              >
+                {busy === 'status' ? 'Reactivating…' : 'Reactivate tenant'}
+              </button>
+            </div>
+          ) : null}
           <div className="action-block">
             <h3>Change plan</h3>
-            <div style={{ minWidth: 260, flex: '1 1 260px' }}><SearchableSelect value={planVersionId} onChange={setPlanVersionId} disabled={!!busy} ariaLabel="Plan version" placeholder="Select a plan version" options={plans.map((option) => ({ value: option.version.id, label: `${option.planName} · v${option.version.version} · ${formatMoney(option.version.price, option.version.currency)}` }))} /></div>
+            <p className="muted-note">
+              Immediate changes prorate the unused days as credit and start a
+              new billing period. Next-period changes apply at renewal.
+            </p>
+            <SearchableSelect value={planVersionId} onChange={setPlanVersionId} disabled={!!busy} ariaLabel="Plan version" placeholder="Select a plan version" options={plans.map((option) => ({ value: option.version.id, label: `${option.planName} · v${option.version.version} · ${formatMoney(option.version.price, option.version.currency)}` }))} />
             <select
               value={planEffectiveAt}
               onChange={(event) =>
@@ -1661,41 +1636,6 @@ export function TenantDetailPage() {
               }
             >
               {busy === 'plan' ? 'Changing…' : 'Change plan'}
-            </button>
-          </div>
-
-          <div className="action-block action-block--danger">
-            <h3>Cancel subscription</h3>
-            <select
-              value={cancelAtPeriodEnd ? 'period' : 'immediate'}
-              onChange={(event) =>
-                setCancelAtPeriodEnd(event.target.value === 'period')
-              }
-              disabled={!!busy}
-              aria-label="When the cancellation takes effect"
-            >
-              <option value="period">Cancel at period end</option>
-              <option value="immediate">Cancel immediately</option>
-            </select>
-            <button
-              type="button"
-              className={suspended ? 'button button--ghost' : 'button button--danger'}
-              onClick={() => setConfirm('cancel')}
-              disabled={
-                !!busy ||
-                !tenant?.subscription ||
-                tenant.subscription.status === 'CANCELLED' ||
-                tenant.subscription.cancelAtPeriodEnd
-              }
-              title={
-                tenant.subscription?.cancelAtPeriodEnd
-                  ? 'Already cancelling at period end'
-                  : tenant.subscription?.status === 'CANCELLED'
-                    ? 'Subscription is already cancelled'
-                    : undefined
-              }
-            >
-              {busy === 'cancel' ? 'Cancelling…' : 'Cancel subscription'}
             </button>
           </div>
 
@@ -1727,6 +1667,10 @@ export function TenantDetailPage() {
 
           <div className="action-block">
             <h3>Owner access</h3>
+            <p className="muted-note">
+              Sends the tenant&apos;s 6-digit reset code to the owner email. No
+              password is set from the platform.
+            </p>
             <button
               type="button"
               className="button"
@@ -1735,8 +1679,14 @@ export function TenantDetailPage() {
             >
               {busy === 'reset' ? 'Sending…' : 'Send password reset'}
             </button>
+            <p className="muted-note">
+              Owner cannot sign in at all (no account / staff 0)? Repair
+              creates the owner account + organization and relinks it.
+              Optionally set the owner password here.
+            </p>
             <input
               type="password"
+              aria-label="Owner password (optional)"
               value={repairPassword}
               onChange={(event) => setRepairPassword(event.target.value)}
               placeholder="Owner password (optional)"
@@ -1752,20 +1702,67 @@ export function TenantDetailPage() {
             </button>
           </div>
 
+        </div>
+        <section className="action-block action-block--danger" aria-label="Danger zone" style={{ marginTop: 16 }}>
+          <h3>Danger zone</h3>
+          <div className="action-grid">
           <div className="action-block action-block--danger">
-            <h3>Delete tenant</h3>
+            <h3>Cancel subscription</h3>
+            <p className="muted-note">
+              At period end the tenant keeps access until the period closes.
+              Immediate cancellation stops access now.
+            </p>
+            <select
+              value={cancelAtPeriodEnd ? 'period' : 'immediate'}
+              onChange={(event) =>
+                setCancelAtPeriodEnd(event.target.value === 'period')
+              }
+              disabled={!!busy}
+              aria-label="When the cancellation takes effect"
+            >
+              <option value="period">Cancel at period end</option>
+              <option value="immediate">Cancel immediately</option>
+            </select>
             <button
               type="button"
               className={suspended ? 'button button--ghost' : 'button button--danger'}
-              onClick={() => setConfirm('delete')}
+              onClick={() => openConfirm('cancel')}
+              disabled={
+                !!busy ||
+                !tenant?.subscription ||
+                tenant.subscription.status === 'CANCELLED' ||
+                tenant.subscription.cancelAtPeriodEnd
+              }
+              title={
+                tenant.subscription?.cancelAtPeriodEnd
+                  ? 'Already cancelling at period end'
+                  : tenant.subscription?.status === 'CANCELLED'
+                    ? 'Subscription is already cancelled'
+                    : undefined
+              }
+            >
+              {busy === 'cancel' ? 'Cancelling…' : 'Cancel subscription'}
+            </button>
+          </div>
+
+          <div className="action-block action-block--danger">
+            <h3>Delete tenant</h3>
+            <p className="muted-note">
+              Soft-deletes the workspace and stops routing immediately. The
+              export/purge window is 30 days.
+            </p>
+            <button
+              type="button"
+              className={suspended ? 'button button--ghost' : 'button button--danger'}
+              onClick={() => openConfirm('delete')}
               disabled={!!busy || deleted}
             >
               {busy === 'delete' ? 'Deleting…' : 'Soft-delete tenant'}
             </button>
           </div>
-        </div>
+          </div>
+        </section>
       </CollapsibleCard>
-      </div>
 
       <section className="detail-grid">
         <article className="card">
@@ -1819,7 +1816,8 @@ export function TenantDetailPage() {
             <div>
               <dt>Plan</dt>
               <dd>
-                {planNameLabel(currentPlanName, version)}
+                {currentPlanName ? `${currentPlanName} · ` : ''}
+                {planLabel(version)}
               </dd>
             </div>
             <div>
@@ -1892,26 +1890,6 @@ export function TenantDetailPage() {
         /></Suspense>
       ) : null}
       {tab === 'addons' ? (
-        <>
-        <section className="card">
-          <div className="card-head"><div><h2>Attach add-on</h2></div></div>
-          <div className="form-row" style={{ flexWrap: 'wrap' }}>
-            <label className="inline-field"><span>Add-on</span>
-              <input list="attach-addon-list" value={catalogueAddOns.find((a) => a.id === attachAddOnId)?.name ?? ''} onChange={(e) => setAttachAddOnId(catalogueAddOns.find((a) => a.name === e.target.value)?.id ?? '')} placeholder="Search add-on…" aria-label="Add-on to attach" style={{ minWidth: 220 }} />
-              <datalist id="attach-addon-list">
-                {catalogueAddOns.filter((a) => !attachedAddOns.some((x) => x.addOnId === a.id && !x.endedAt)).map((a) => (
-                  <option key={a.id} value={a.name}>{formatMoney(a.price, a.currency ?? 'BDT')}</option>
-                ))}
-              </datalist>
-            </label>
-            <label className="inline-field"><span>Effective</span>
-              <select value={attachEffectiveAt} onChange={(e) => setAttachEffectiveAt(e.target.value as 'immediate' | 'next_period')} aria-label="Attach effective">
-                <option value="immediate">Immediately</option><option value="next_period">Next period</option>
-              </select>
-            </label>
-            <button type="button" className="button button--accent" disabled={!!busy || !attachAddOnId} onClick={() => void attachAddOn()}>{busy === 'addon-attach' ? 'Attaching…' : 'Attach'}</button>
-          </div>
-        </section>
         <Suspense fallback={<Skeleton />}><TenantDetailAddOnsSection
           tenantId={tenantId}
           rows={attachedAddOns}
@@ -1921,7 +1899,6 @@ export function TenantDetailPage() {
           onChanged={() => setRefresh((n) => n + 1)}
           onNotice={setNotice}
         /></Suspense>
-        </>
       ) : null}
       {tab === 'domains' ? (
         <>
@@ -2246,10 +2223,10 @@ export function TenantDetailPage() {
             <small>{`${tenant._count?.invoices ?? 0} invoices total`}</small>
           </div>
           <div className="td-kpi td-kpi--2">
-            <span className="td-kpi-label"><Puzzle size={14} aria-hidden="true" /> Add-ons</span>
-            <strong>{addOnsLoading ? '…' : liveAddOns.length}</strong>
+            <span className="td-kpi-label"><Puzzle size={14} aria-hidden="true" /> Live add-ons</span>
+            <strong>{addOnsLoading ? '…' : counts.live}</strong>
             <small>
-              {`${billedAddOns.length} billed${trialAddOns.length > 0 ? ` · ${trialAddOns.length} trial unconfirmed` : ''}`}{' '}
+              {addOnCountsLabel(counts) || 'none attached'}{' '}
               <button
                 type="button"
                 className="button button--ghost button--sm"
@@ -2286,15 +2263,8 @@ export function TenantDetailPage() {
             </h2>
           </div>
         </div>
-        <div className="form-row" style={{ flexWrap: 'wrap' }}>
-          <label className="inline-field"><span>Domain</span>
-            <input value={newDomain} onChange={(e) => setNewDomain(e.target.value)} placeholder="e.g. shop.example.com" aria-label="New domain" />
-          </label>
-          <button type="button" className="button button--accent" onClick={() => void addDomain()} disabled={!!busy || !newDomain.trim()}>{busy === 'domain-add' ? 'Adding…' : 'Add domain'}</button>
-          {domainError ? <span className="field-error" role="alert">{domainError}</span> : null}
-        </div>
         {tenant.domains && tenant.domains.length > 0 ? (
-          <div className="table-wrap" style={{ overflowX: 'auto', maxWidth: '100%' }}>
+          <div className="table-wrap">
             <table>
               <thead>
                 <tr>
@@ -2302,7 +2272,7 @@ export function TenantDetailPage() {
                   <th>Type</th>
                   <th>Status</th>
                   <th>TLS</th>
-                  <th>Role</th><th aria-label="Actions" />
+                  <th>Role</th>
                 </tr>
               </thead>
               <tbody>
@@ -2328,7 +2298,6 @@ export function TenantDetailPage() {
                       </span>
                     </td>
                     <td>{domain.isPrimary ? 'Main' : domain.role === 'REDIRECT' ? `Redirects to ${domain.redirectToHost ?? 'main'}` : '—'}</td>
-                    <td>{!domain.isPrimary ? (<button type="button" className="button button--ghost button--danger" disabled={!!busy} onClick={() => void removeDomain(domain.id, domain.host)}>{busy === `domain-remove:${domain.id}` ? 'Removing…' : 'Remove'}</button>) : null}</td>
                   </tr>
                 ))}
               </tbody>

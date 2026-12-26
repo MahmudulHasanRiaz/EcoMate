@@ -1,7 +1,7 @@
 import { useState, useMemo, useEffect, useRef } from 'react'
 import type { PaginationState } from '@tanstack/react-table'
 import { Link, useSearch } from '@tanstack/react-router'
-import { Plus, Upload, Trash2, CheckCircle, XCircle, Package, Printer, Rocket, FileEdit, Search as SearchIcon, X } from 'lucide-react'
+import { Plus, Upload, Download, Trash2, CheckCircle, XCircle, Package, Printer, Rocket, FileEdit, Search as SearchIcon, X } from 'lucide-react'
 
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Header } from '@/components/layout/header'
@@ -27,6 +27,8 @@ import { PushToStoreDialog } from '@/features/channels/push-to-store-dialog'
 import { isManagedAdjustableProduct } from './lib/managed-stock'
 import { PriceLabelOptionsModal } from '@/features/print/components/price-label-options-modal'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
+import { useNewParam } from '@/lib/use-new-param'
+import { downloadServerCsv } from '@/lib/export-download'
 
 export function Products() {
   const queryClient = useQueryClient()
@@ -60,6 +62,8 @@ export function Products() {
   const { status: statusParam } = useSearch({ from: '/_authenticated/op/products/' })
   const [listStatus, setListStatus] = useState<'active' | 'draft'>(statusParam ?? 'active')
   const [search, setSearch] = useState('')
+  // Command-palette "New product" deep link (?new=1).
+  useNewParam(() => { setFormMode('add'); setEditRow(undefined); setFormOpen(true) })
 
   useEffect(() => {
     if (statusParam && statusParam !== listStatus) {
@@ -313,6 +317,24 @@ export function Products() {
                 <Link to='/op/import-products'><Upload className='h-3.5 w-3.5' /> Import</Link>
               </Button>
             )}
+            <Button
+              variant='outline'
+              size='sm'
+              className='h-8.5 gap-1.5 rounded-[4px] border-border/70 hover:bg-surface-raised font-medium shadow-2xs'
+              disabled={!data?.data?.length && selectedIds.length === 0}
+              onClick={() => {
+                // Full filtered export from the server (all rows,
+                // not just this page); selection exports exactly
+                // the checked rows.
+                downloadServerCsv('products', 'products.csv', {
+                  search: debouncedSearch || undefined,
+                  categoryId: filterCategoryId[0] || undefined,
+                  status: listStatus,
+                }, selectedIds).catch((e: Error) => toast.error(e.message || 'Export failed'))
+              }}
+            >
+              <Download className='h-3.5 w-3.5' /> Export
+            </Button>
             <Button
               size='sm'
               className='h-8.5 gap-1.5 rounded-[4px] bg-primary hover:bg-primary/90 text-primary-foreground font-semibold shadow-xs'

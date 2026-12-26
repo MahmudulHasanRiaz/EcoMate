@@ -14,7 +14,10 @@ import {
 } from '@/components/ui/tooltip'
 
 /**
- * Header utility cluster, identical in every workspace (cycle-7 lane A):
+ * Header utility cluster, identical in every workspace (cycle-7 lane A).
+ * Below sm the theme/help icons defer to the account menu (Theme
+ * submenu + Help item): at 360px menu+search+org+language+bell+
+ * clock/account cannot all fit at 40px targets without clipping.
  * EN | বাংলা pill, theme toggle, help, billing. Language/theme used to
  * hide two clicks deep in the account submenu; billing/help had no
  * header entry at all. Billing is permission-gated exactly like the
@@ -35,7 +38,7 @@ export function HeaderActions() {
 
   return (
     <TooltipProvider delayDuration={200}>
-      <div className='flex shrink-0 items-center gap-1 sm:gap-1.5'>
+      <div className='flex shrink-0 items-center gap-0.5 sm:gap-1.5'>
         {/* Language names are never translated (data-no-translate): the
             pill itself is the one place both scripts legitimately sit
             side by side. */}
@@ -43,7 +46,7 @@ export function HeaderActions() {
           data-no-translate
           role='group'
           aria-label='Language'
-          className='flex h-8 shrink-0 items-center rounded-md border border-border/70 p-0.5'
+          className='flex h-10 shrink-0 items-center rounded-md border border-border/70 p-0.5 sm:h-8'
         >
           {(
             [
@@ -57,7 +60,7 @@ export function HeaderActions() {
               aria-pressed={language === value}
               onClick={() => setLanguage(value)}
               className={cn(
-                'h-7 rounded-[4px] px-1.5 text-[11px] font-semibold transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring sm:px-2',
+                'h-full min-w-9 rounded-[4px] px-1.5 text-[11px] font-semibold transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring sm:min-w-0 sm:px-2',
                 language === value
                   ? 'bg-primary-soft text-primary-ink'
                   : 'text-muted-foreground hover:text-foreground'
@@ -76,7 +79,7 @@ export function HeaderActions() {
               size='icon'
               aria-label={dark ? 'Light theme' : 'Dark theme'}
               title={dark ? 'Light theme' : 'Dark theme'}
-              className='size-8 shrink-0 rounded-md transition-transform duration-150 ease-out active:scale-[0.97]'
+              className='hidden size-8 shrink-0 rounded-md transition-transform duration-150 ease-out active:scale-[0.97] sm:inline-flex'
               onClick={() => setTheme(dark ? 'light' : 'dark')}
             >
               {dark ? (
@@ -95,7 +98,7 @@ export function HeaderActions() {
               asChild
               variant='ghost'
               size='icon'
-              className='size-8 shrink-0 rounded-md'
+              className='hidden size-8 shrink-0 rounded-md sm:inline-flex'
             >
               <Link to={helpTo} aria-label='Help' title='Help'>
                 <CircleHelp className='size-4' aria-hidden />

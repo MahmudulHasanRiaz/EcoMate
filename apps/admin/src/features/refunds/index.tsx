@@ -17,7 +17,7 @@ import { Download, Undo2 } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { DataTablePagination } from '@/components/data-table-pagination'
 import { classifyApiError } from '@/lib/api-error'
-import { downloadCsv, toCsv } from '@/lib/csv'
+import { downloadServerCsv } from '@/lib/export-download'
 import { formatDate, formatMoney, humanizeEnum } from '@/lib/format'
 import { Checkbox } from '@/components/ui/checkbox'
 
@@ -80,13 +80,13 @@ export function Refunds() {
               placeholder='Order number (optional)'
               className='h-8 w-48 text-xs'
             />
-            <Button variant='outline' size='sm' disabled={refunds.length === 0}
+            <Button variant='outline' size='sm' disabled={refunds.length === 0 && selected.length === 0}
               onClick={() => {
-                const rows = selected.length ? refunds.filter((r) => selected.includes(r.id)) : refunds
-                downloadCsv('refunds.csv', toCsv(
-                  ['Order', 'Amount', 'Reason', 'Status', 'Date'],
-                  rows.map((r) => [r.order?.displayId || r.orderId, r.amount, r.reason ?? '', r.status, String(r.createdAt ?? '').slice(0, 10)]),
-                ))
+                // Full export from the server (all refunds, not
+                // just this page); a selection exports exactly the
+                // checked rows.
+                downloadServerCsv('refunds', 'refunds.csv', {}, selected)
+                  .catch((e: Error) => toast.error(e.message || 'Export failed'))
               }}>
               <Download className='h-4 w-4 mr-1' aria-hidden /> Export
             </Button>

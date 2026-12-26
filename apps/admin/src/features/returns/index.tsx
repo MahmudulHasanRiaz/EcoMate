@@ -15,6 +15,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { RotateCcw } from 'lucide-react'
+import { CreateReturnFromList } from './create-return-from-list'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 
 // DELIVERED = courier delivered the return to us; NOT received — stock stays
@@ -136,6 +137,7 @@ export function ReturnsList() {
           <RotateCcw className='h-5 w-5 text-muted-foreground' />
           <h2 className='text-2xl font-bold tracking-tight'>Returns</h2>
           <span className='text-xs text-muted-foreground'>{total} total</span>
+          <span className='ms-auto'><CreateReturnFromList /></span>
         </div>
 
         <div className='rounded-[4px] border border-border/70 bg-card/60 p-2.5 shadow-2xs space-y-2'>

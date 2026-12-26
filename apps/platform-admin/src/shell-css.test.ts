@@ -41,16 +41,12 @@ describe('console shell viewport safety', () => {
       'max-height: calc(100dvh - var(--em-topbar-height) - 16px)',
     );
   });
-  it('account menu carries Settings/Security/Help/Shortcuts (audit 2026-12-27)', () => {
-    expect(accountMenu).toContain("navigate({ to: '/settings' })");
-    expect(accountMenu).toContain('SettingsIcon');
-    expect(accountMenu).toContain('ShieldCheck');
-    expect(accountMenu).toContain("navigate({ to: '/help' })");
-    expect(accountMenu).toContain('ShortcutsDialog');
+  it('account widget is profile-only; platform Settings stays in the sidebar', () => {
+    expect(accountMenu).not.toContain("navigate({ to: '/settings' })");
+    expect(accountMenu).not.toContain('SettingsIcon');
     expect(accountMenu).toContain('ProfileDialog');
     expect(accountMenu).toContain('ChangePasswordDialog');
     expect(appShell).toContain("{ to: '/settings', label: 'Settings'");
-    expect(appShell).toContain("to: '/help'");
   });
 
   it('theme submenu flies inward and is not clipped by the menu', () => {
@@ -59,6 +55,26 @@ describe('console shell viewport safety', () => {
     expect(css).toContain('right: calc(100% + 4px)');
     // Short viewports: menu scrolls, submenu expands inline instead.
     expect(css).toContain('@media (max-height: 520px)');
+  });
+
+  it('360px topbar: 40px targets, truncating brand, no 36px help', () => {
+    expect(css).toContain('.search-trigger--help { width: 40px; height: 40px;');
+    expect(css).toContain('.hamburger { width: 40px; height: 40px; }');
+    expect(css).toContain('.search-trigger--icon { width: 40px; height: 40px; }');
+    expect(css).toContain('.account-btn { min-width: 40px; min-height: 40px;');
+    expect(css).toContain('.brand--topbar { min-height: 0; min-width: 0;');
+    expect(appShell).not.toContain('width: 36');
+  });
+
+  it('KPI palette is one accent hue + state colour, skeleton visible', () => {
+    const tokens = readFileSync(
+      new URL('./styles/tokens.css', import.meta.url),
+      'utf8',
+    );
+    expect(tokens).not.toContain('168, 85, 247');
+    expect(css).toContain('.metric--state-warning');
+    expect(css).toContain('background: var(--em-skeleton');
+    expect(tokens).toContain('--em-skeleton:');
   });
 
   it('toggle excluded from generic card button rule, no undefined muted token', () => {

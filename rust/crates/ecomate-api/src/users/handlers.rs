@@ -56,6 +56,39 @@ fn with_role(mut profile: Value, role: &str) -> Value {
     profile
 }
 
+/// Stamp real `lastActiveAt` + `twoFactorEnabled` from central
+/// auth (best-effort; absent = null, never fake). The central id
+/// stays internal — only the two activity fields are copied back.
+async fn enrich_activity(rows: &mut [(Value, Option<String>)]) {
+    let mut shadow: Vec<Value> = rows
+        .iter()
+        .map(|(profile, ba)| {
+            json!({
+                "betterAuthUserId": ba,
+                "email": profile.get("email").cloned().unwrap_or(Value::Null),
+            })
+        })
+        .collect();
+    let (ids, emails) = ecomate_core::user_activity::activity_lookup(&shadow, "betterAuthUserId");
+    let activity = central::users_activity(&ids, &emails).await;
+    ecomate_core::user_activity::merge_activity(&mut shadow, &activity, "betterAuthUserId");
+    for ((profile, _), merged) in rows.iter_mut().zip(shadow.iter()) {
+        if let Some(o) = profile.as_object_mut() {
+            o.insert(
+                "lastActiveAt".into(),
+                merged.get("lastActiveAt").cloned().unwrap_or(Value::Null),
+            );
+            o.insert(
+                "twoFactorEnabled".into(),
+                merged
+                    .get("twoFactorEnabled")
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            );
+        }
+    }
+}
+
 pub async fn list(
     State(s): State<UsersState>,
     ctx: Option<Extension<TenantContext>>,
@@ -122,7 +155,7 @@ pub async fn list(
             },
         )
         .await?;
-        let mut filtered: Vec<Value> = Vec::new();
+        let mut filtered: Vec<(Value, Option<String>)> = Vec::new();
         for (profile, ba) in rows {
             let role = ba
                 .as_deref()
@@ -131,16 +164,18 @@ pub async fn list(
                 .map(|r| r.as_str())
                 .unwrap_or("customer");
             if role == want {
-                filtered.push(with_role(profile, role));
+                filtered.push((with_role(profile, role), ba));
             }
         }
         let total = filtered.len() as i64;
         let start = ((page - 1) * per) as usize;
-        let data: Vec<Value> = filtered
+        let mut page_rows: Vec<(Value, Option<String>)> = filtered
             .into_iter()
             .skip(start)
             .take(per as usize)
             .collect();
+        enrich_activity(&mut page_rows).await;
+        let data: Vec<Value> = page_rows.into_iter().map(|(p, _)| p).collect();
         return Ok(Json(
             json!({"data": data, "meta": repo::meta(total, page, per)}),
         ));
@@ -185,11 +220,13 @@ pub async fn list(
         None if page > 1 => recount(&s, t, pat2, status2).await?,
         None => 0,
     };
-    let mut data = Vec::with_capacity(rows.len());
+    let mut page_rows: Vec<(Value, Option<String>)> = Vec::with_capacity(rows.len());
     for (profile, ba, _) in rows {
         let role = role_for(t, ba.as_deref()).await?;
-        data.push(with_role(profile, role));
+        page_rows.push((with_role(profile, role), ba));
     }
+    enrich_activity(&mut page_rows).await;
+    let data: Vec<Value> = page_rows.into_iter().map(|(p, _)| p).collect();
     Ok(Json(
         json!({"data": data, "meta": repo::meta(total, page, per)}),
     ))
@@ -245,7 +282,15 @@ async fn one(s: &UsersState, t: Uuid, column: &'static str, value: String) -> Ha
     )
     .await?;
     let role = role_for(t, row.1.as_deref()).await?;
-    Ok(Json(with_role(row.0, role)))
+    let mut page_rows = vec![(with_role(row.0, role), row.1)];
+    enrich_activity(&mut page_rows).await;
+    Ok(Json(
+        page_rows
+            .into_iter()
+            .next()
+            .map(|(p, _)| p)
+            .unwrap_or(Value::Null),
+    ))
 }
 pub async fn get_one(
     State(s): State<UsersState>,

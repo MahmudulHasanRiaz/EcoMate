@@ -40,6 +40,8 @@ import { errorMessage, readJson } from '../lib/api';
 import { formatDate, formatMoney } from '../lib/format';
 import type { SubscriptionAddOn } from '../types';
 import { ConfirmDialog, ErrorNote, InfoTip, Skeleton } from '../components/ui';
+import { addOnCounts, addOnCountsLabel } from '../lib/add-on-counts';
+import { isPlaceholderPricedAddOn } from '../lib/add-on-placeholder';
 
 /* ------------------------------------------------------------------ */
 /* Types                                                               */
@@ -676,6 +678,14 @@ export function TenantDetailAddOnsSection({
             <i aria-hidden="true" />
             {STATUS_META[status].label}
           </span>
+          {!overridden && row.addOn && isPlaceholderPricedAddOn(row.addOn) ? (
+            <span
+              className="badge badge--warning"
+              title="Flat ৳149 seed price with template description — price not yet approved"
+            >
+              Placeholder price
+            </span>
+          ) : null}
 
           <div className="tdao-actions">
             {canWrite && status === 'trial-unconfirmed' ? (
@@ -939,6 +949,11 @@ export function TenantDetailAddOnsSection({
             Add-ons
             <InfoTip text="Trial add-ons are free until confirmed — they are never billed before that. Expand a row to set this tenant's own price, billing period or metered rate." />
           </h2>
+          {!loading && rows.length > 0 ? (
+            <p className="muted-note">
+              {`${addOnCounts(rows).live} live · ${addOnCountsLabel(addOnCounts(rows))}`}
+            </p>
+          ) : null}
         </div>
       </div>
 

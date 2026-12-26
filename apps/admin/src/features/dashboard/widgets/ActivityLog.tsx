@@ -30,7 +30,7 @@ export function ActivityLog(_props: WidgetProps) {
       error={error ?? undefined} hasData={data != null}
       onRetry={() => refetch()}
       icon={<Activity className="h-4 w-4" />}
-      iconTone="violet"
+      iconTone="info"
     >
       {activities.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center py-4 text-center">

@@ -22,7 +22,11 @@ import {
   Skeleton,
   StatusBadge,
 } from '../components/ui';
-import { FeaturePicker } from '../components/feature-picker';
+import {
+  FeaturePicker,
+  type FeaturePickerState,
+} from '../components/feature-picker';
+import { placeholderPricedAddOnIds } from '../lib/add-on-placeholder';
 import { LimitsFields } from '../components/limits-fields';
 import {
   emptyLimitValues,
@@ -186,10 +190,20 @@ export function AddOnsPage() {
     session?.user.role === 'SUPERADMIN' || session?.user.role === 'BILLING';
   const [addOns, setAddOns] = useState<AddOn[]>([]);
   const [addOnSearch, setAddOnSearch] = useState('');
-  const visibleAddOns = addOns.filter((addOn) =>
-    `${addOn.name} ${addOn.slug} ${addOn.description ?? ''}`
-      .toLowerCase()
-      .includes(addOnSearch.trim().toLowerCase()),
+  const [placeholderOnly, setPlaceholderOnly] = useState(false);
+  const [picker, setPicker] = useState<FeaturePickerState>({
+    loading: true,
+    unknown: [],
+  });
+  // Seed placeholder prices (flat ৳149 + template copy) are
+  // flagged, never repriced here — see lib/add-on-placeholder.
+  const placeholderIds = placeholderPricedAddOnIds(addOns);
+  const visibleAddOns = addOns.filter(
+    (addOn) =>
+      `${addOn.name} ${addOn.slug} ${addOn.description ?? ''}`
+        .toLowerCase()
+        .includes(addOnSearch.trim().toLowerCase()) &&
+      (!placeholderOnly || placeholderIds.has(addOn.id)),
   );
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -200,7 +214,6 @@ export function AddOnsPage() {
   const [archiving, setArchiving] = useState<AddOn | null>(null);
   const [form, setForm] = useState<AddOnForm>(EMPTY_FORM);
   const [attachedFor, setAttachedFor] = useState<string | null>(null);
-  const [showCount, setShowCount] = useState(24);
   const [attached, setAttached] = useState<
     Array<{ tenantId: string; tenantName: string; tenantSlug: string }>
   >([]);
@@ -241,12 +254,14 @@ export function AddOnsPage() {
 
   function openCreate() {
     setForm(EMPTY_FORM);
+    setPicker({ loading: true, unknown: [] });
     setError(null);
     setCreating(true);
   }
 
   function openEdit(addOn: AddOn) {
     setForm(formFrom(addOn));
+    setPicker({ loading: true, unknown: [] });
     setError(null);
     setEditing(addOn);
   }
@@ -508,7 +523,7 @@ export function AddOnsPage() {
             onChange={(event) =>
               setForm({ ...form, name: event.target.value })
             }
-            placeholder="e.g. Unified Inbox"
+            placeholder="Unified Inbox"
             required
             minLength={2}
           />
@@ -521,7 +536,7 @@ export function AddOnsPage() {
               onChange={(event) =>
                 setForm({ ...form, slug: event.target.value.toLowerCase() })
               }
-              placeholder="e.g. unified-inbox"
+              placeholder="unified-inbox"
               required
               pattern="[a-z0-9](?:[a-z0-9-]{1,58}[a-z0-9])"
               title="3–60 lowercase letters, numbers or hyphens"
@@ -535,7 +550,7 @@ export function AddOnsPage() {
             onChange={(event) =>
               setForm({ ...form, description: event.target.value })
             }
-            placeholder="e.g. Messenger, WhatsApp and Instagram in one inbox"
+            placeholder="Messenger, WhatsApp and Instagram in one inbox"
           />
         </label>
         <label>
@@ -600,6 +615,7 @@ export function AddOnsPage() {
             onChange={(features) =>
               setForm({ ...form, features })
             }
+            onStateChange={setPicker}
           />
         </div>
         <LimitsFields
@@ -691,6 +707,7 @@ export function AddOnsPage() {
   return (
     <>
       <PageHeader
+        eyebrow="Catalog"
         title="Add-ons"
         description="Optional modules tenants attach on top of their plan — billed monthly, prorated when attached mid-period."
         actions={
@@ -731,16 +748,34 @@ export function AddOnsPage() {
           <span className="sr-only">Search add-ons</span>
           <input value={addOnSearch} onChange={(event) => setAddOnSearch(event.target.value)} placeholder="Search add-ons" aria-label="Search add-ons" />
         </label>
+        {placeholderIds.size > 0 ? (
+          <button
+            type="button"
+            className={
+              placeholderOnly
+                ? 'button button--accent-outline button--sm'
+                : 'button button--sm'
+            }
+            aria-pressed={placeholderOnly}
+            onClick={() => setPlaceholderOnly((on) => !on)}
+            title="Flat ৳149 seed price with template description — price not yet approved"
+          >
+            Placeholder price ({placeholderIds.size})
+          </button>
+        ) : null}
       </div>
       {loading && addOns.length === 0 ? <Skeleton /> : null}
       {!loading && addOns.length > 0 && visibleAddOns.length === 0 ? (
         <p className="muted-note">No add-ons match this search.</p>
       ) : null}
       {!loading && addOns.length === 0 ? (
-        <EmptyState icon={Puzzle} title="No add-ons yet"></EmptyState>
+        <EmptyState icon={Puzzle} title="No add-ons yet">
+          Create the first add-on, or convert an existing plan feature into
+          one.
+        </EmptyState>
       ) : null}
       <section className="plan-grid">
-        {visibleAddOns.slice(0, showCount).map((addOn) => (
+        {visibleAddOns.map((addOn) => (
           <article className="card plan-card" key={addOn.id}>
             <div className="plan-head">
               <div>
@@ -760,6 +795,14 @@ export function AddOnsPage() {
               <span className="badge badge--neutral">
                 {addOn.isPublic ? 'Public' : 'Private'}
               </span>
+              {placeholderIds.has(addOn.id) ? (
+                <span
+                  className="badge badge--warning"
+                  title="Flat ৳149 seed price with template description — price not yet approved"
+                >
+                  Placeholder price
+                </span>
+              ) : null}
             </div>
             <p className="muted-note">
               {addOn.description || 'No description'}
@@ -878,9 +921,15 @@ export function AddOnsPage() {
             <button
               type="submit"
               className="button button--accent"
-              disabled={busy === 'create'}
+              disabled={
+                busy === 'create' || picker.loading || picker.unknown.length > 0
+              }
             >
-              {busy === 'create' ? 'Creating…' : 'Create add-on'}
+              {busy === 'create'
+                ? 'Creating…'
+                : picker.loading
+                  ? 'Loading features…'
+                  : 'Create add-on'}
             </button>
             <button
               type="button"
@@ -909,9 +958,15 @@ export function AddOnsPage() {
               <button
                 type="submit"
                 className="button button--accent"
-                disabled={busy === 'edit'}
+                disabled={
+                  busy === 'edit' || picker.loading || picker.unknown.length > 0
+                }
               >
-                {busy === 'edit' ? 'Saving…' : 'Save changes'}
+                {busy === 'edit'
+                  ? 'Saving…'
+                  : picker.loading
+                    ? 'Loading features…'
+                    : 'Save changes'}
               </button>
               <button
                 type="button"
@@ -946,7 +1001,7 @@ export function AddOnsPage() {
                 onChange={(event) =>
                   setConvertFeatureKey(event.target.value)
                 }
-                placeholder="e.g. admin_analytics"
+                placeholder="admin_analytics"
                 required
               />
             </label>
@@ -966,7 +1021,7 @@ export function AddOnsPage() {
               <input
                 value={convertName}
                 onChange={(event) => setConvertName(event.target.value)}
-                placeholder="e.g. Reports"
+                placeholder="Reports"
               />
             </label>
             <label>
@@ -1060,7 +1115,7 @@ export function AddOnsPage() {
         onClose={() => setAttaching(null)}
       >
         {attaching ? (
-          <div>
+          <form onSubmit={submitAttach}>
             <p className="muted-note muted-note--gap-bottom">
               {attaching.isPublic
                 ? 'Attaches this add-on to the tenant subscription.'
@@ -1131,9 +1186,8 @@ export function AddOnsPage() {
             </div>
             <div className="form-actions">
               <button
-                type="button"
+                type="submit"
                 className="button button--accent"
-                onClick={(e) => void submitAttach(e as unknown as React.FormEvent)}
                 disabled={busy === 'attach' || !attachTenantId}
               >
                 {busy === 'attach' ? 'Attaching…' : 'Attach'}
@@ -1146,15 +1200,10 @@ export function AddOnsPage() {
                 Cancel
               </button>
             </div>
-          </div>
+          </form>
         ) : null}
       </Modal>
 
-      {visibleAddOns.length > showCount ? (
-        <button type="button" className="button" onClick={() => setShowCount((n) => n + 24)}>
-          Show more ({visibleAddOns.length - showCount} remaining)
-        </button>
-      ) : null}
       {archiving ? (
         <ConfirmDialog
           open

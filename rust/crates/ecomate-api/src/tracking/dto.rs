@@ -53,4 +53,7 @@ pub struct RangeQuery {
     pub preset: Option<String>,
     pub hours: Option<String>,
     pub limit: Option<String>,
+    /// Monitoring timeline search (FE sends ?eventId=…).
+    #[serde(rename = "eventId")]
+    pub event_id: Option<String>,
 }

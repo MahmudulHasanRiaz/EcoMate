@@ -246,6 +246,24 @@ pub(super) async fn update_metadata(
     Ok(row.map(|r| r.0))
 }
 
+/// True when any version of the plan is the signup default.
+/// Archiving (or deactivating) that plan would leave signups
+/// with no default to provision onto — callers refuse it.
+pub(super) async fn plan_has_default_version(
+    conn: &mut PgConnection,
+    plan_id: Uuid,
+) -> Result<bool, ApiError> {
+    let row: Option<(bool,)> = sqlx::query_as(
+        r#"SELECT EXISTS (SELECT 1 FROM "PlanVersion"
+           WHERE "planId"::text = $1 AND "isDefault" = true)"#,
+    )
+    .bind(plan_id.to_string())
+    .fetch_optional(conn)
+    .await
+    .map_err(db_err)?;
+    Ok(row.is_some_and(|r| r.0))
+}
+
 /// Version guard row: (planId, version, archived, planIsActive, features, limits)
 pub(super) async fn version_guard(
     conn: &mut PgConnection,

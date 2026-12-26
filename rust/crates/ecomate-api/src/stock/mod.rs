@@ -103,7 +103,7 @@ pub fn routes(state: StockState) -> Router {
         )
         .route(
             "/api/inventory/physical/reservations",
-            get(handlers_physical::reservations),
+            get(handlers_physical::reservations).post(handlers_write::create_reservation_handler),
         )
         .route(
             "/api/inventory/physical/reservations/{id}",

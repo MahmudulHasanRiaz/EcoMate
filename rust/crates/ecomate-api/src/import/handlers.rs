@@ -3,7 +3,7 @@
 //! run in background with job progress/completion/failure in the
 //! in-memory registry.
 use super::dto::*;
-use super::{orders, products, repo};
+use super::{customers, orders, products, repo};
 use crate::tenant_middleware::TenantContext;
 use axum::Json;
 use axum::body::Bytes;
@@ -141,4 +141,25 @@ pub async fn get_job_status(
         // Node: BadRequestException, not 404.
         None => Err(ApiError::bad("Job not found")),
     }
+}
+
+/// POST /api/import/customers — synchronous capped import with a
+/// created/skipped/errors report (idempotent re-import). No job
+/// registry: the dialog renders the report directly.
+pub async fn import_customers(
+    State(s): State<ImportState>,
+    ctx: Option<Extension<TenantContext>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let (csv, _rows) = validated_csv(&headers, &body)?;
+    let ctx = Ctx {
+        db: s.db.clone(),
+        tenant: t,
+    };
+    let report = customers::import_customers_csv(&ctx, &csv)
+        .await
+        .map_err(|e| ApiError::bad(e.0))?;
+    Ok(Json(report))
 }

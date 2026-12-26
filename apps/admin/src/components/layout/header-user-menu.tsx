@@ -3,6 +3,7 @@ import { Link, useLocation } from "@tanstack/react-router";
 import {
   Check,
   ChevronDown,
+  CircleHelp,
   CircleUser,
   Download,
   KeyRound,
@@ -152,7 +153,7 @@ export function HeaderUserMenu({
             className={
               placement === "sidebar"
                 ? "h-10 w-full justify-start gap-2 rounded-md px-2 hover:bg-accent data-[state=open]:bg-accent"
-                : "h-8 shrink-0 gap-1.5 rounded-md px-1 hover:bg-accent data-[state=open]:bg-accent sm:px-1.5"
+                : "h-10 min-w-10 shrink-0 justify-center gap-1.5 rounded-md px-1 hover:bg-accent data-[state=open]:bg-accent sm:h-8 sm:min-w-0 sm:px-1.5"
             }
           >
             <PersonAvatar
@@ -305,6 +306,23 @@ export function HeaderUserMenu({
                 Purge cache
               </DropdownMenuItem>
             )}
+            {/* Help lives here too: below sm the header help icon is
+                hidden for the 360px budget, so this is its entry. */}
+            <DropdownMenuItem
+              asChild
+              className="rounded px-2.5 py-2 text-[13px]"
+            >
+              <Link
+                to={
+                  typeof pathname === "string" && pathname.startsWith("/mon")
+                    ? "/mon/help-center"
+                    : "/op/help-center"
+                }
+              >
+                <CircleHelp className="size-4" />
+                Help
+              </Link>
+            </DropdownMenuItem>
             <DropdownMenuSub>
               <DropdownMenuSubTrigger className="rounded px-2.5 py-2 text-[13px]">
                 <Languages className="size-4" />

@@ -1,9 +1,10 @@
 import { useState, useEffect, useCallback } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Copy, Check, Eye, EyeOff } from 'lucide-react'
+import { Copy, Check } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { SecretInput } from '@/features/settings/components/secret-input'
 import { Label } from '@/components/ui/label'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
@@ -32,7 +33,6 @@ function copyToClipboard(text: string) {
 export default function AuthSettingsPage() {
   const queryClient = useQueryClient()
   const [secrets, setSecrets] = useState<Record<string, string>>({})
-  const [visible, setVisible] = useState<Record<string, boolean>>({})
   const [copied, setCopied] = useState(false)
 
   const { data: settings, isLoading } = useQuery({
@@ -83,7 +83,10 @@ export default function AuthSettingsPage() {
       const map: Record<string, string> = {}
       for (const s of settings) {
         map[`clientId:${s.providerName}`] = s.clientId
-        map[`clientSecret:${s.providerName}`] = s.clientSecret
+        // Secret is write-only: never echo the stored value into
+        // the form. Presence is shown as a masked chip instead;
+        // blank on blur keeps the stored secret (see handleBlur).
+        map[`clientSecret:${s.providerName}`] = ''
       }
       setSecrets(map)
     }
@@ -108,6 +111,7 @@ export default function AuthSettingsPage() {
   const handleBlur = useCallback(
     (provider: string, field: 'clientId' | 'clientSecret') => {
       const value = secrets[`${field}:${provider}`]
+      if (field === 'clientSecret' && !value) return
       if (value !== undefined) {
         upsertMutation.mutate({ provider, data: { [field]: value || '' } })
       }
@@ -121,7 +125,7 @@ export default function AuthSettingsPage() {
   const missingCredentials = (provider: string) => {
     const s = getSetting(provider)
     if (!s?.isEnabled) return false
-    return !secrets[`clientId:${provider}`] || !secrets[`clientSecret:${provider}`]
+    return !secrets[`clientId:${provider}`] || (!secrets[`clientSecret:${provider}`] && !s?.clientSecret)
   }
 
   const handleCopy = () => {
@@ -146,7 +150,7 @@ export default function AuthSettingsPage() {
             <EcoMateLoader size='lg' />
           </div>
         ) : (
-          <div className='grid gap-6'>
+          <div className='grid min-w-0 gap-6'>
             {systemSettings ? (
               <LoginMethodsCard
                 value={loginMethods}
@@ -157,7 +161,7 @@ export default function AuthSettingsPage() {
             {PROVIDERS.map(({ key, label }) => {
               const s = getSetting(key)
               return (
-                <Card key={key}>
+                <Card key={key} className='min-w-0 rounded-[4px]'>
                   <CardHeader className='flex flex-row items-center justify-between space-y-0 pb-4'>
                     <div>
                       <CardTitle className='flex items-center gap-2 text-lg'>
@@ -168,7 +172,6 @@ export default function AuthSettingsPage() {
                           </span>
                         )}
                       </CardTitle>
-                      <CardDescription>Enable sign-in with {label}</CardDescription>
                     </div>
                     <Switch
                       checked={s?.isEnabled ?? false}
@@ -196,28 +199,15 @@ export default function AuthSettingsPage() {
                         placeholder='Enter Client ID'
                       />
                     </div>
-                    <div className='space-y-2'>
-                      <Label htmlFor={`clientSecret-${key}`}>Client Secret</Label>
-                      <div className='flex gap-2'>
-                        <Input
-                          id={`clientSecret-${key}`}
-                          type={visible[`clientSecret:${key}`] ? 'text' : 'password'}
-                          value={secrets[`clientSecret:${key}`] ?? ''}
-                          onChange={(e) => setSecrets((prev) => ({ ...prev, [`clientSecret:${key}`]: e.target.value }))}
-                          onBlur={() => handleBlur(key, 'clientSecret')}
-                          placeholder='Enter Client Secret'
-                          className='font-mono'
-                        />
-                        <Button
-                          variant='outline'
-                          size='icon'
-                          onClick={() => setVisible((prev) => ({ ...prev, [`clientSecret:${key}`]: !prev[`clientSecret:${key}`] }))}
-                          className='shrink-0'
-                        >
-                          {visible[`clientSecret:${key}`] ? <EyeOff className='h-4 w-4' /> : <Eye className='h-4 w-4' />}
-                        </Button>
-                      </div>
-                    </div>
+                    <SecretInput
+                      id={`clientSecret-${key}`}
+                      label='Client Secret'
+                      value={secrets[`clientSecret:${key}`] ?? ''}
+                      saved={Boolean(s?.clientSecret)}
+                      onChange={(v) => setSecrets((prev) => ({ ...prev, [`clientSecret:${key}`]: v }))}
+                      onBlur={() => handleBlur(key, 'clientSecret')}
+                      placeholder='Enter Client Secret'
+                    />
                   </CardContent>
                   ) : null}
                 </Card>

@@ -389,6 +389,10 @@ export interface PlatformUser {
   /** Custom avatar object key (null = Gravatar/initials fallback). */
   avatarKey?: string | null;
   lastLoginAt?: string | null;
+  /** Max central session refresh (null = never/no session). */
+  lastActiveAt?: string | null;
+  /** Central TOTP enrolment (null = unknown, never fake off). */
+  twoFactorEnabled?: boolean | null;
   createdAt?: string;
   /** TOTP MFA enrolled (from /auth/me). */
   mfaEnabled?: boolean;
@@ -413,9 +417,6 @@ export interface PlatformSession {
   lastUsedAt?: string | null;
   expiresAt?: string | null;
   revoked: boolean;
-  /** The session making the request (own-sessions endpoint marks it;
-   *  it is never revocable from the sessions UI). */
-  current?: boolean;
 }
 
 export interface PlatformUserInvite {
@@ -725,6 +726,8 @@ export interface MetricsCurrencyRow {
   currency: string;
   mrr: number;
   arr: number;
+  /** Billed add-on share of MRR (0 when none). */
+  addOnMrr: number;
   subscriptions: number;
   atRiskMrr: number;
 }
@@ -753,6 +756,7 @@ export interface MetricsOverview {
       SUSPENDED: number;
       CANCELLED: number;
       EXPIRED: number;
+      PAYMENT_PENDING: number;
     };
   };
   tenants: {

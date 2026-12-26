@@ -45,9 +45,9 @@ describe('kpiAccentForTitle', () => {
   it('routes pending topics to warning', () => {
     expect(kpiAccentForTitle('Pending Payments')).toBe('warning')
   })
-  it('routes stock topics to violet and customer topics to cyan', () => {
-    expect(kpiAccentForTitle('Low Stock')).toBe('violet')
-    expect(kpiAccentForTitle('New Customers')).toBe('cyan')
+  it('routes stock topics to primary and customer topics to info (no rainbow accents)', () => {
+    expect(kpiAccentForTitle('Low Stock')).toBe('primary')
+    expect(kpiAccentForTitle('New Customers')).toBe('info')
   })
 })
 
@@ -66,8 +66,11 @@ describe('chartFillForName', () => {
     expect(chartFillForName('Processing', 0)).toBe('var(--info)')
   })
   it('cycles the shared palette for unknown names', () => {
-    expect(chartFillForName('Facebook', 0)).toBe('var(--success)')
+    expect(chartFillForName('Facebook', 0)).toBe('var(--primary)')
     expect(chartFillForName('TikTok', 1)).toBe('var(--info)')
+    for (let i = 0; i < 12; i++) {
+      expect(chartFillForName('Category', i)).not.toMatch(/violet|pink|cyan/)
+    }
   })
 })
 

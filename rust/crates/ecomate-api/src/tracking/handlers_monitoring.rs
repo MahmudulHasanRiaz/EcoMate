@@ -317,6 +317,12 @@ pub async fn monitoring(
         .unwrap_or(100)
         .clamp(1, 500);
     let (from, to) = (range.from.clone(), range.to.clone());
+    let event_id = q
+        .event_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .map(str::to_string);
     let data = with_tenant(&s.db, t, ro(), |conn| {
         Box::pin(async move {
             let agg: (Value,) = sqlx::query_as(
@@ -414,7 +420,29 @@ pub async fn monitoring(
                   'lastSnapshotAt',(SELECT to_char(max("createdAt"),'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
                     FROM "TrackingSnapshot" WHERE tenant_id=$1::uuid),
                   'lastDispatchEventAt',(SELECT to_char(max("createdAt"),'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
-                    FROM "TrackingDispatchEvent" WHERE tenant_id=$1::uuid)
+                    FROM "TrackingDispatchEvent" WHERE tenant_id=$1::uuid),
+                  'dispatchFunnelRows',COALESCE((SELECT jsonb_agg(jsonb_build_object(
+                      'provider',provider,'status',status,'count',c))
+                    FROM (SELECT COALESCE(provider,'unknown') AS provider,
+                            "toStatus" AS status, count(*) AS c
+                          FROM "TrackingDispatchEvent"
+                          WHERE tenant_id=$1::uuid AND "createdAt">=$2::timestamp
+                            AND "createdAt"<=$3::timestamp
+                          GROUP BY COALESCE(provider,'unknown'),"toStatus") x),'[]'::jsonb),
+                  'freshnessAvgSec',(SELECT COALESCE(avg(extract(epoch FROM
+                      (de."createdAt" - sn."createdAt"))),0)::float8
+                    FROM "TrackingDispatchEvent" de
+                    JOIN "TrackingSnapshot" sn
+                      ON sn.tenant_id=$1::uuid AND sn.id=de."snapshotId"
+                    WHERE de.tenant_id=$1::uuid AND de."createdAt">=$2::timestamp
+                      AND de."createdAt"<=$3::timestamp),
+                  'freshnessP95Sec',(SELECT COALESCE(percentile_cont(0.95) WITHIN GROUP
+                      (ORDER BY extract(epoch FROM (de."createdAt" - sn."createdAt"))),0)::float8
+                    FROM "TrackingDispatchEvent" de
+                    JOIN "TrackingSnapshot" sn
+                      ON sn.tenant_id=$1::uuid AND sn.id=de."snapshotId"
+                    WHERE de.tenant_id=$1::uuid AND de."createdAt">=$2::timestamp
+                      AND de."createdAt"<=$3::timestamp)
                 )"#,
             )
             .bind(t)
@@ -473,11 +501,31 @@ pub async fn monitoring(
             .fetch_all(&mut *conn)
             .await
             .map_err(repo::db_err)?;
-            Ok::<_, ApiError>((agg.0, timeline, failures, missing_orders))
+            let events: Vec<Value> = match &event_id {
+                Some(eid) => sqlx::query_scalar(
+                    r#"SELECT jsonb_build_object(
+                         'id',id,'snapshotId',"snapshotId",'eventId',"eventId",
+                         'orderId',"orderId",'ctxId',"ctxId",'provider',provider,
+                         'queueJobId',"queueJobId",'fromStatus',"fromStatus",
+                         'toStatus',"toStatus",'attempt',attempt,'message',message,
+                         'createdAt',to_char("createdAt",'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+                       FROM "TrackingDispatchEvent"
+                       WHERE tenant_id=$1::uuid AND "eventId"=$2
+                       ORDER BY "createdAt" ASC, id ASC LIMIT $3"#,
+                )
+                .bind(t)
+                .bind(eid)
+                .bind(limit)
+                .fetch_all(&mut *conn)
+                .await
+                .map_err(repo::db_err)?,
+                None => Vec::new(),
+            };
+            Ok::<_, ApiError>((agg.0, timeline, failures, missing_orders, events))
         })
     })
     .await?;
-    let (agg, timeline, failures, missing_orders) = data;
+    let (agg, timeline, failures, missing_orders, events) = data;
     let snapshots = gi(&agg, "snapshots");
     let identity_any = agg["identity"]["any"].as_i64().unwrap_or(0);
     let dead = gi(&agg, "outboxDeadNow");
@@ -492,6 +540,92 @@ pub async fn monitoring(
         "outboxByStatus": agg["outboxByStatus"],
         "dispatchByStatus": agg["dispatchByStatus"],
     });
+    // Nested shapes the admin page renders (audit cycle-10: flat
+    // aggregates crashed it). Derived only from measured agg fields.
+    let volume_by_event_type: Vec<Value> = agg["byEventType"]
+        .as_object()
+        .map(|o| {
+            let mut rows: Vec<Value> = o
+                .iter()
+                .map(|(k, v)| json!({"eventType": k, "count": v.as_i64().unwrap_or(0)}))
+                .collect();
+            rows.sort_by(|a, b| {
+                b["count"]
+                    .as_i64()
+                    .unwrap_or(0)
+                    .cmp(&a["count"].as_i64().unwrap_or(0))
+            });
+            rows
+        })
+        .unwrap_or_default();
+    let mut dispatch_funnel = serde_json::Map::new();
+    if let Some(rows) = agg["dispatchFunnelRows"].as_array() {
+        for row in rows {
+            let provider = row["provider"].as_str().unwrap_or("unknown").to_string();
+            let status = row["status"]
+                .as_str()
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            let key = match status.as_str() {
+                "pending" | "claimed" => "pending",
+                "sending" => "sending",
+                "sent" => "sent",
+                "retry" => "retry",
+                "failed" => "failed",
+                "dead" => "dead",
+                "skipped" => "skipped",
+                "deduped" => "deduped",
+                _ => continue,
+            };
+            let entry = dispatch_funnel.entry(provider).or_insert_with(|| {
+                json!({"pending":0,"sending":0,"sent":0,"retry":0,
+                       "failed":0,"dead":0,"skipped":0,"deduped":0})
+            });
+            entry[key] =
+                json!(entry[key].as_i64().unwrap_or(0) + row["count"].as_i64().unwrap_or(0));
+        }
+    }
+    let dispatch_events_total: i64 = agg["dispatchEventsByStatus"]
+        .as_object()
+        .map(|o| o.values().filter_map(Value::as_i64).sum())
+        .unwrap_or(0);
+    let ev = |status: &str| agg["dispatchEventsByStatus"][status].as_i64().unwrap_or(0);
+    let mirror = {
+        let by_source = &agg["byActionSource"];
+        let browser: i64 = by_source
+            .as_object()
+            .map(|o| {
+                o.iter()
+                    .filter(|(k, _)| {
+                        let k = k.to_ascii_lowercase();
+                        k.contains("browser") || k.contains("website")
+                    })
+                    .filter_map(|(_, v)| v.as_i64())
+                    .sum()
+            })
+            .unwrap_or(0);
+        json!({
+            "totalSnapshots": snapshots,
+            "browserOrigin": browser,
+            "serverOrigin": (snapshots - browser).max(0),
+            "browserMirrorRatio": if snapshots > 0 {
+                browser as f64 / snapshots as f64
+            } else { 0.0 },
+        })
+    };
+    let identity_rows: Vec<Value> = ["email", "phone", "firstName", "any"]
+        .iter()
+        .map(|field| {
+            let count = agg["identity"][*field].as_i64().unwrap_or(0);
+            json!({
+                "field": field, "base": "snapshot", "count": count,
+                "total": snapshots,
+                "coverage": if snapshots > 0 {
+                    count as f64 / snapshots as f64
+                } else { 0.0 },
+            })
+        })
+        .collect();
     let out = match kind.as_str() {
         "coverage" => json!({
             "range": base["range"], "snapshots": snapshots,
@@ -503,12 +637,17 @@ pub async fn monitoring(
             "ordersWithPurchase": gi(&agg, "ordersWithPurchase"),
             "purchaseCoveragePct": pct(gi(&agg, "ordersWithPurchase"), gi(&agg, "orders")),
             "contexts": gi(&agg, "contexts"), "pageViews": gi(&agg, "pageViews"),
+            "identityCoverage": identity_rows,
         }),
         "dedup" => json!({
             "range": base["range"], "snapshots": snapshots,
             "distinctEventIds": gi(&agg, "distinctEventIds"),
             "duplicateSnapshots": snapshots - gi(&agg, "distinctEventIds"),
             "dedupedEvents": gi(&agg, "deduped"),
+            "keyUsage": [
+                {"key": "event_id", "events": gi(&agg, "distinctEventIds")},
+                {"key": "context_external_id", "events": gi(&agg, "contexts")},
+            ],
         }),
         "emq" => json!({
             "range": base["range"], "snapshots": snapshots,
@@ -517,13 +656,47 @@ pub async fn monitoring(
             "phonePct": pct(agg["identity"]["phone"].as_i64().unwrap_or(0), snapshots),
             "firstNamePct": pct(agg["identity"]["firstName"].as_i64().unwrap_or(0), snapshots),
             "anyIdentityPct": pct(identity_any, snapshots),
+            "emq": {
+                "windowedDispatches": dispatch_events_total,
+                "qualityFlagged": 0,
+                "noEmPhShare": if snapshots > 0 {
+                    1.0 - identity_any as f64 / snapshots as f64
+                } else { 0.0 },
+            },
         }),
-        "failures" => json!({
-            "range": base["range"], "dead": dead,
-            "outboxByStatus": agg["outboxByStatus"],
-            "dispatchEventsByStatus": agg["dispatchEventsByStatus"],
-            "failures": failures,
-        }),
+        "failures" => {
+            let mut by_error: Vec<(String, i64)> = Vec::new();
+            let mut by_attempt: Vec<(i64, i64)> = Vec::new();
+            for f in &failures {
+                let msg = f["lastError"]
+                    .as_str()
+                    .unwrap_or("Unknown error")
+                    .to_string();
+                match by_error.iter_mut().find(|(m, _)| *m == msg) {
+                    Some(e) => e.1 += 1,
+                    None => by_error.push((msg, 1)),
+                }
+                let attempt = f["attemptCount"].as_i64().unwrap_or(0);
+                match by_attempt.iter_mut().find(|(a, _)| *a == attempt) {
+                    Some(e) => e.1 += 1,
+                    None => by_attempt.push((attempt, 1)),
+                }
+            }
+            by_error.sort_by(|a, b| b.1.cmp(&a.1));
+            by_attempt.sort_by(|a, b| a.0.cmp(&b.0));
+            json!({
+                "range": base["range"], "dead": dead,
+                "outboxByStatus": agg["outboxByStatus"],
+                "dispatchEventsByStatus": agg["dispatchEventsByStatus"],
+                "failures": failures,
+                "topFailures": by_error.iter()
+                    .map(|(m, c)| json!({"errorMsg": m, "count": c}))
+                    .collect::<Vec<_>>(),
+                "retryHistogram": by_attempt.iter()
+                    .map(|(a, c)| json!({"attemptCount": a, "count": c}))
+                    .collect::<Vec<_>>(),
+            })
+        }
         "freshness" => json!({
             "range": base["range"],
             "lastSnapshotAt": agg["lastSnapshotAt"],
@@ -531,6 +704,8 @@ pub async fn monitoring(
             "pendingNow": gi(&agg, "outboxPendingNow"),
             "claimedNow": gi(&agg, "outboxClaimedNow"),
             "overdueNow": gi(&agg, "outboxOverdueNow"),
+            "avgCaptureToDispatchSec": agg["freshnessAvgSec"].as_f64().unwrap_or(0.0),
+            "p95CaptureToDispatchSec": agg["freshnessP95Sec"].as_f64().unwrap_or(0.0),
         }),
         "health-score" | "quality" => {
             // Deterministic score: identity 40 + purchase coverage
@@ -546,6 +721,31 @@ pub async fn monitoring(
                 ) * 0.3
             };
             let score = ((identity_pts + purchase_pts + delivery_pts) * 100.0).round() / 100.0;
+            let grade = if score >= 90.0 {
+                "A"
+            } else if score >= 75.0 {
+                "B"
+            } else if score >= 60.0 {
+                "C"
+            } else if score >= 40.0 {
+                "D"
+            } else {
+                "F"
+            };
+            let mut penalties: Vec<Value> = Vec::new();
+            if snapshots > 0 && pct(identity_any, snapshots) < 100.0 {
+                penalties.push(json!({
+                    "code": "identity_coverage",
+                    "points": ((100.0 - pct(identity_any, snapshots)) * 0.4).round(),
+                    "message": format!("Identity coverage {}%", pct(identity_any, snapshots)),
+                }));
+            }
+            if dead > 0 {
+                penalties.push(json!({
+                    "code": "dead_outbox", "points": dead,
+                    "message": format!("{dead} dead dispatch(es)"),
+                }));
+            }
             json!({
                 "range": base["range"], "score": score,
                 "components": {
@@ -554,6 +754,33 @@ pub async fn monitoring(
                     "deadOutbox": dead, "outboxTotal": outbox_total,
                 },
                 "snapshots": snapshots,
+                "healthScore": {"score": score, "grade": grade, "penalties": penalties},
+                "quality": {
+                    "windowedDispatches": dispatch_events_total,
+                    "sent": ev("SENT"),
+                    "deduped": ev("DEDUPED"),
+                    "failed": ev("FAILED"),
+                    "dead": ev("DEAD"),
+                    "retried": ev("RETRY"),
+                    "dedupedCaptures": (snapshots - gi(&agg, "distinctEventIds")).max(0),
+                    "capturedSnapshots": snapshots,
+                    "replayed": ev("REPLAYED"),
+                    "dedupRate": if snapshots > 0 {
+                        (snapshots - gi(&agg, "distinctEventIds")).max(0) as f64
+                            / snapshots as f64
+                    } else { 0.0 },
+                    "retryRate": if dispatch_events_total > 0 {
+                        ev("RETRY") as f64 / dispatch_events_total as f64
+                    } else { 0.0 },
+                    "emq": {
+                        "windowedDispatches": dispatch_events_total,
+                        "qualityFlagged": 0,
+                        "noEmPhShare": if snapshots > 0 {
+                            1.0 - identity_any as f64 / snapshots as f64
+                        } else { 0.0 },
+                    },
+                    "mirror": mirror,
+                },
             })
         }
         "mirror-capture" => json!({
@@ -563,6 +790,7 @@ pub async fn monitoring(
             "pageViews": gi(&agg, "pageViews"),
             "pageViewSnapshots": agg["byEventType"]["PageView"].as_i64().unwrap_or(0),
             "contexts": gi(&agg, "contexts"),
+            "mirrorCapture": mirror,
         }),
         "purchase-reconciliation" => json!({
             "range": base["range"],
@@ -572,11 +800,45 @@ pub async fn monitoring(
             "purchaseValue": agg["purchaseValue"],
             "ordersWithPurchase": gi(&agg, "ordersWithPurchase"),
             "missingOrders": gi(&agg, "orders") - gi(&agg, "ordersWithPurchase"),
-            "missingOrderIds": missing_orders,
+            "missingOrderIds": missing_orders.clone(),
             "duplicatePurchaseSnapshots": gi(&agg, "purchases") - gi(&agg, "purchaseOrders"),
+            "reconciliation": {
+                "newOrders": gi(&agg, "orders"),
+                "confirmedOrders": 0,
+                "deliveredOrders": 0,
+                "confirmedBySource": {
+                    "DIRECT_WEBSITE": 0, "POS": 0,
+                    "INCOMPLETE_CONVERSION": 0, "MANUAL": 0,
+                },
+                "eligibleConfirmed": gi(&agg, "orders"),
+                "configExcludedConfirmed": 0,
+                "configExcludedBreakdown": [],
+                "expectedPurchases": gi(&agg, "orders"),
+                "canonicalPurchases": gi(&agg, "purchases"),
+                "matchedPurchases": gi(&agg, "ordersWithPurchase"),
+                "missingEligiblePurchases":
+                    (gi(&agg, "orders") - gi(&agg, "ordersWithPurchase")).max(0),
+                "unexpectedPurchases": 0,
+                "dedupedPurchases":
+                    (gi(&agg, "purchases") - gi(&agg, "purchaseOrders")).max(0),
+                "instantPurchases": 0,
+                "validatedPurchases": 0,
+                "offlinePurchases": 0,
+                "browserPurchases": 0,
+                "replayedEvents": 0,
+                "providerReconciliation": [],
+                "missingOrderIds": missing_orders,
+                "unexpectedOrderIds": [],
+                "configExcludedOrderIds": [],
+                "metaPurchaseMode": "",
+                "metaValidatedStatus": "",
+                "range": {"from": range.from, "to": range.to},
+                "partial": true,
+            },
         }),
         "timeline" => json!({
             "range": base["range"], "bucket": "hour", "points": timeline,
+            "eventType": null, "status": null, "events": events,
         }),
         "watchdog" => {
             let mut alerts: Vec<Value> = Vec::new();
@@ -591,8 +853,30 @@ pub async fn monitoring(
                 alerts.push(json!({"kind": "claimed_in_flight",
                     "count": gi(&agg, "outboxClaimedNow")}));
             }
+            let violations: Vec<Value> = alerts
+                .iter()
+                .map(|a| {
+                    let kind = a["kind"].as_str().unwrap_or_default();
+                    let count = a["count"].as_i64().unwrap_or(0);
+                    json!({
+                        "severity": match kind {
+                            "dead_outbox" => "critical",
+                            "overdue_pending" => "warning",
+                            _ => "info",
+                        },
+                        "code": kind,
+                        "message": match kind {
+                            "dead_outbox" =>
+                                format!("{count} dead dispatch(es) need attention"),
+                            "overdue_pending" =>
+                                format!("{count} dispatch(es) overdue"),
+                            _ => format!("{count} dispatch(es) in flight"),
+                        },
+                    })
+                })
+                .collect();
             json!({
-                "range": base["range"], "alerts": alerts,
+                "range": base["range"], "alerts": alerts, "violations": violations,
                 "pendingNow": gi(&agg, "outboxPendingNow"),
                 "claimedNow": gi(&agg, "outboxClaimedNow"),
                 "deadNow": dead, "overdueNow": gi(&agg, "outboxOverdueNow"),
@@ -613,6 +897,9 @@ pub async fn monitoring(
             "orders": gi(&agg, "orders"),
             "contexts": gi(&agg, "contexts"), "pageViews": gi(&agg, "pageViews"),
             "lastSnapshotAt": agg["lastSnapshotAt"],
+            "volumeByEventType": volume_by_event_type,
+            "dispatchFunnel": Value::Object(dispatch_funnel),
+            "deadStats": {"deadCount": dead, "dlqDepth": dead},
         }),
     };
     Ok(Json(out))

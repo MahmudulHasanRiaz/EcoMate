@@ -12,6 +12,7 @@ import { Cloud, HardDrive, ShieldCheck, Save } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Separator } from '@/components/ui/separator'
 import { PageInfo } from '@/components/page-info'
+import { SecretInput } from '../components/secret-input'
 
 export function StorageSettings() {
   const queryClient = useQueryClient()
@@ -32,7 +33,8 @@ export function StorageSettings() {
       setProvider(settings.storage_provider || 'local')
       setR2Endpoint(settings.storage_r2_endpoint || '')
       setR2AccessKey(settings.storage_r2_access_key || '')
-      setR2SecretKey(settings.storage_r2_secret_key || '')
+      // Write-only: server redacts the secret, presence via _set flag.
+      setR2SecretKey('')
       setR2Bucket(settings.storage_r2_bucket || '')
       setR2PublicUrl(settings.storage_r2_public_url || '')
     }
@@ -48,7 +50,8 @@ export function StorageSettings() {
       { key: 'storage_provider', value: provider },
       { key: 'storage_r2_endpoint', value: r2Endpoint },
       { key: 'storage_r2_access_key', value: r2AccessKey },
-      { key: 'storage_r2_secret_key', value: r2SecretKey },
+      // Blank = keep stored secret; only send when a new one is typed.
+      ...(r2SecretKey ? [{ key: 'storage_r2_secret_key', value: r2SecretKey }] : []),
       { key: 'storage_r2_bucket', value: r2Bucket },
       { key: 'storage_r2_public_url', value: r2PublicUrl },
     ]
@@ -61,7 +64,7 @@ export function StorageSettings() {
     provider !== (settings.storage_provider || 'local') ||
     r2Endpoint !== (settings.storage_r2_endpoint || '') ||
     r2AccessKey !== (settings.storage_r2_access_key || '') ||
-    r2SecretKey !== (settings.storage_r2_secret_key || '') ||
+    r2SecretKey !== '' ||
     r2Bucket !== (settings.storage_r2_bucket || '') ||
     r2PublicUrl !== (settings.storage_r2_public_url || '')
   )
@@ -111,10 +114,7 @@ export function StorageSettings() {
                   <Label htmlFor='r2-access'>Access Key ID</Label>
                   <Input id='r2-access' value={r2AccessKey} onChange={e => setR2AccessKey(e.target.value)} placeholder='Enter Access Key' className='bg-background/50' />
                 </div>
-                <div className='space-y-2'>
-                  <Label htmlFor='r2-secret'>Secret Access Key</Label>
-                  <Input id='r2-secret' type='password' value={r2SecretKey} onChange={e => setR2SecretKey(e.target.value)} placeholder='••••••••••••••••' className='bg-background/50' />
-                </div>
+                <SecretInput id='r2-secret' label='Secret Access Key' value={r2SecretKey} onChange={setR2SecretKey} saved={settings?.storage_r2_secret_key_set === 'true'} />
               </div>
               <div className='space-y-2'>
                 <Label htmlFor='r2-public'>Public URL (legacy, optional)</Label>
@@ -137,10 +137,7 @@ export function StorageSettings() {
                   <Label htmlFor='s3-access'>Access Key ID</Label>
                   <Input id='s3-access' value={r2AccessKey} onChange={e => setR2AccessKey(e.target.value)} placeholder='Enter Access Key' className='bg-background/50' />
                 </div>
-                <div className='space-y-2'>
-                  <Label htmlFor='s3-secret'>Secret Access Key</Label>
-                  <Input id='s3-secret' type='password' value={r2SecretKey} onChange={e => setR2SecretKey(e.target.value)} placeholder='••••••••••••••••' className='bg-background/50' />
-                </div>
+                <SecretInput id='s3-secret' label='Secret Access Key' value={r2SecretKey} onChange={setR2SecretKey} saved={settings?.storage_r2_secret_key_set === 'true'} />
               </div>
               <p className='text-[11px] text-muted-foreground italic px-1'>Any S3-compatible storage (e.g. local MinIO). Same signed-URL rules as R2: the bucket must be private, and the endpoint must be reachable from browsers for presigned-URL delivery — otherwise use Local Server.</p>
             </TabsContent>

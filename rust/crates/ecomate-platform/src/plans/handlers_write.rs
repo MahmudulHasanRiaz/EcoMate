@@ -193,6 +193,18 @@ async fn update_inner(
                 if repo_write::plan_by_id(conn, id).await?.is_none() {
                     return Err(not_found_plan());
                 }
+                // The signup-default plan can never be archived or
+                // deactivated (archive endpoint and PATCH alike):
+                // new signups would have no version to provision
+                // onto. Move the default first, then archive.
+                if patch.is_active == Some(false)
+                    && repo_write::plan_has_default_version(conn, id).await?
+                {
+                    return Err(bad(
+                        "This plan is the signup default and cannot be archived. \
+                         Set another version as the signup default first.",
+                    ));
+                }
                 repo_write::update_metadata(conn, id, &patch)
                     .await?
                     .ok_or_else(not_found_plan)
@@ -225,6 +237,25 @@ pub async fn archive_plan(
     let patch = UpdatePlan {
         is_active: Some(false),
         is_public: Some(false),
+        ..Default::default()
+    };
+    Ok(created(update_inner(&state, &op, id, patch).await?))
+}
+
+/// POST /api/plans/{id}/restore (WRITE_ROLES, 201). Inverse of
+/// archive: reactivates the plan. Visibility is NOT restored —
+/// archive forced isPublic=false and silently republishing a
+/// plan to signup would be a pricing decision, so the operator
+/// re-publishes explicitly via Edit when ready.
+pub async fn restore_plan(
+    State(state): State<PlatformState>,
+    ctx: Option<Extension<OperatorContext>>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let op = write_op(&ctx)?;
+    let id = uuid_param(&id)?;
+    let patch = UpdatePlan {
+        is_active: Some(true),
         ..Default::default()
     };
     Ok(created(update_inner(&state, &op, id, patch).await?))

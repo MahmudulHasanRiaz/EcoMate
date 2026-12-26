@@ -38,11 +38,14 @@ export function Settings() {
   const showGateways = [
     'gateway_bkash', 'gateway_nagad', 'gateway_rocket',
     'gateway_sslcommerz', 'gateway_surjopay', 'gateway_aamarpay',
+    'gateway_piprapay', 'gateway_manual', 'gateway_cod',
   ].some((key) => hasFeature(key))
   const showInventorySettings = hasFeature('admin_inventory')
   // Courier settings route requires any courier provider feature.
   const showCourier = [
     'courier_steadfast', 'courier_pathao', 'courier_redx', 'courier_carrybee',
+    // Legacy umbrella + module key: plans carrying either include couriers.
+    'courier_integration', 'admin_courier',
   ].some((key) => hasFeature(key))
   const showShipping = hasFeature('admin_shipments')
   const showTracking = [

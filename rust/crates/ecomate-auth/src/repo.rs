@@ -152,22 +152,6 @@ pub async fn delete_session_by_token(pool: &PgPool, token: &str) -> sqlx::Result
     Ok(r.rows_affected())
 }
 
-/// Delete one session by id, scoped to its owner. The console
-/// lists sessions without tokens, so single-session revoke must
-/// work by id — a token must never round-trip to the client.
-pub async fn delete_session_by_id_for_user(
-    pool: &PgPool,
-    session_id: &str,
-    user_id: &str,
-) -> sqlx::Result<u64> {
-    let r = sqlx::query("DELETE FROM session WHERE id = $1 AND \"userId\" = $2")
-        .bind(session_id)
-        .bind(user_id)
-        .execute(pool)
-        .await?;
-    Ok(r.rows_affected())
-}
-
 /// Delete all sessions of a user (reset / revoke-sessions).
 pub async fn delete_user_sessions(pool: &PgPool, user_id: &str) -> sqlx::Result<u64> {
     let r = sqlx::query("DELETE FROM session WHERE \"userId\" = $1")
@@ -561,4 +545,31 @@ pub async fn verify_auth_schema(pool: &PgPool) -> sqlx::Result<(String, Vec<&'st
         }
     }
     Ok((database, missing))
+}
+
+/// Bulk real activity for user lists (residual sweep lane B):
+/// `twoFactorEnabled` from the user row, `lastActiveAt` =
+/// max(session.updatedAt) — the sliding-refresh touch, so last
+/// sign-in/refresh, never a page view. No session row (revoked/
+/// never signed in) = NULL, never a fabricated time. Matched by
+/// id OR lowercased email (social-session id drift).
+pub async fn users_activity(
+    pool: &PgPool,
+    ids: &[String],
+    emails: &[String],
+) -> sqlx::Result<Vec<(String, String, bool, Option<String>)>> {
+    sqlx::query_as(
+        r#"SELECT u.id, u.email,
+                  COALESCE(u."twoFactorEnabled", false),
+                  to_char(max(s."updatedAt")::timestamptz AT TIME ZONE 'UTC',
+                          'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+           FROM "user" u
+           LEFT JOIN session s ON s."userId" = u.id
+           WHERE u.id = ANY($1) OR lower(u.email) = ANY($2)
+           GROUP BY u.id, u.email, u."twoFactorEnabled""#,
+    )
+    .bind(ids)
+    .bind(emails)
+    .fetch_all(pool)
+    .await
 }

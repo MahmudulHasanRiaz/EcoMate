@@ -192,6 +192,32 @@ export function TrackingMonitoring() {
       <TrackingTabs />
       <Separator className='my-6' />
 
+      {(() => {
+        const failed = [
+          overview, failures, freshness, dedup, health, mirrorCapture,
+          quality, coverage, watchdog, healthScore, reconciliation,
+        ].filter((q) => q.isError)
+        if (failed.length === 0) return null
+        return (
+          <div
+            role='alert'
+            className='flex flex-wrap items-center justify-between gap-3 rounded-[4px] border border-destructive/40 bg-destructive/5 px-3 py-2'
+          >
+            <p className='text-sm text-destructive'>
+              Some monitoring data could not be loaded.
+            </p>
+            <Button
+              size='sm'
+              variant='outline'
+              className='rounded-[4px]'
+              onClick={() => failed.forEach((q) => void q.refetch())}
+            >
+              Retry
+            </Button>
+          </div>
+        )
+      })()}
+
       {/* Business ↔ Tracking Reconciliation */}
       <Card className='border-primary/20'>
         <CardHeader className='pb-3'>
@@ -224,7 +250,8 @@ export function TrackingMonitoring() {
                 </div>
               </div>
 
-              {/* Source / Configuration */}
+              {/* Source / Configuration — only when the server measured it */}
+              {!reconciliation.data.reconciliation.partial && (
               <div>
                 <h4 className='text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-3'>Source / Configuration</h4>
                 <div className='grid grid-cols-2 gap-4 md:grid-cols-4 mb-3'>
@@ -271,6 +298,7 @@ export function TrackingMonitoring() {
                   </div>
                 </div>
               </div>
+              )}
 
               {/* Tracking Result */}
               <div>
@@ -302,7 +330,7 @@ export function TrackingMonitoring() {
               </div>
 
               {/* Provider Delivery */}
-              {reconciliation.data.reconciliation.providerReconciliation.length > 0 && (
+              {(reconciliation.data.reconciliation.providerReconciliation ?? []).length > 0 && (
                 <div>
                   <h4 className='text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-3'>Provider Delivery</h4>
                   <Table>
@@ -318,7 +346,7 @@ export function TrackingMonitoring() {
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {reconciliation.data.reconciliation.providerReconciliation.map((p) => (
+                      {(reconciliation.data.reconciliation.providerReconciliation ?? []).map((p) => (
                         <TableRow key={p.provider}>
                           <TableCell className='font-medium'>{p.provider}</TableCell>
                           <TableCell>{p.expected}</TableCell>
@@ -335,6 +363,7 @@ export function TrackingMonitoring() {
               )}
 
               {/* Trigger Mode Breakdown */}
+              {!reconciliation.data.reconciliation.partial && (
               <div>
                 <h4 className='text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-3'>Trigger Mode</h4>
                 <div className='grid grid-cols-2 gap-4 md:grid-cols-5'>
@@ -360,48 +389,49 @@ export function TrackingMonitoring() {
                   </div>
                 </div>
               </div>
+              )}
 
               {/* Anomaly Drill-down */}
-              {(reconciliation.data.reconciliation.missingOrderIds.length > 0 ||
-                reconciliation.data.reconciliation.unexpectedOrderIds.length > 0 ||
-                reconciliation.data.reconciliation.configExcludedOrderIds.length > 0) && (
+              {((reconciliation.data.reconciliation.missingOrderIds ?? []).length > 0 ||
+                (reconciliation.data.reconciliation.unexpectedOrderIds ?? []).length > 0 ||
+                (reconciliation.data.reconciliation.configExcludedOrderIds ?? []).length > 0) && (
                 <div>
                   <h4 className='text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-3'>Drill-down</h4>
                   <div className='space-y-3'>
-                    {reconciliation.data.reconciliation.missingOrderIds.length > 0 && (
+                    {(reconciliation.data.reconciliation.missingOrderIds ?? []).length > 0 && (
                       <div className='rounded-md border border-danger-border bg-danger-soft p-3'>
                         <p className='text-sm font-semibold text-danger-ink mb-2'>
-                          Missing Eligible Purchase ({reconciliation.data.reconciliation.missingOrderIds.length})
+                          Missing Eligible Purchase ({(reconciliation.data.reconciliation.missingOrderIds ?? []).length})
                         </p>
                         <div className='flex flex-wrap gap-1'>
-                          {reconciliation.data.reconciliation.missingOrderIds.slice(0, 20).map((id) => (
+                          {(reconciliation.data.reconciliation.missingOrderIds ?? []).slice(0, 20).map((id) => (
                             <code key={id} className='text-xs bg-danger-soft px-1.5 py-0.5 rounded'>{id}</code>
                           ))}
-                          {reconciliation.data.reconciliation.missingOrderIds.length > 20 && (
-                            <span className='text-xs text-danger'>+{reconciliation.data.reconciliation.missingOrderIds.length - 20} more</span>
+                          {(reconciliation.data.reconciliation.missingOrderIds ?? []).length > 20 && (
+                            <span className='text-xs text-danger'>+{(reconciliation.data.reconciliation.missingOrderIds ?? []).length - 20} more</span>
                           )}
                         </div>
                       </div>
                     )}
-                    {reconciliation.data.reconciliation.unexpectedOrderIds.length > 0 && (
+                    {(reconciliation.data.reconciliation.unexpectedOrderIds ?? []).length > 0 && (
                       <div className='rounded-md border border-warning-border bg-warning-soft p-3'>
                         <p className='text-sm font-semibold text-warning-ink mb-2'>
-                          Unexpected Purchase ({reconciliation.data.reconciliation.unexpectedOrderIds.length})
+                          Unexpected Purchase ({(reconciliation.data.reconciliation.unexpectedOrderIds ?? []).length})
                         </p>
                         <div className='flex flex-wrap gap-1'>
-                          {reconciliation.data.reconciliation.unexpectedOrderIds.slice(0, 20).map((id) => (
+                          {(reconciliation.data.reconciliation.unexpectedOrderIds ?? []).slice(0, 20).map((id) => (
                             <code key={id} className='text-xs bg-warning-soft px-1.5 py-0.5 rounded'>{id}</code>
                           ))}
                         </div>
                       </div>
                     )}
-                    {reconciliation.data.reconciliation.configExcludedOrderIds.length > 0 && (
+                    {(reconciliation.data.reconciliation.configExcludedOrderIds ?? []).length > 0 && (
                       <div className='rounded-md border p-3'>
                         <p className='text-sm font-semibold text-muted-foreground mb-2'>
-                          Configuration Excluded ({reconciliation.data.reconciliation.configExcludedOrderIds.length})
+                          Configuration Excluded ({(reconciliation.data.reconciliation.configExcludedOrderIds ?? []).length})
                         </p>
                         <div className='flex flex-wrap gap-1'>
-                          {reconciliation.data.reconciliation.configExcludedOrderIds.slice(0, 20).map((item) => (
+                          {(reconciliation.data.reconciliation.configExcludedOrderIds ?? []).slice(0, 20).map((item) => (
                             <code key={item.orderId} className='text-xs bg-muted px-1.5 py-0.5 rounded'>
                               {item.orderId} ({item.source})
                             </code>
@@ -573,9 +603,9 @@ export function TrackingMonitoring() {
                 {healthScore.data?.healthScore.grade ?? ''}
               </span>
             </div>
-            {healthScore.data?.healthScore.penalties.length ? (
+            {healthScore.data?.healthScore?.penalties?.length ? (
               <ul className='mt-4 space-y-2'>
-                {healthScore.data.healthScore.penalties.map((p) => (
+                {(healthScore.data.healthScore.penalties ?? []).map((p) => (
                   <li key={p.code} className='flex items-start justify-between gap-4 border-b pb-2 last:border-0'>
                     <span className='text-sm break-words'>{p.message}</span>
                     <span className='text-sm font-semibold text-destructive'>−{p.points}</span>
@@ -599,7 +629,7 @@ export function TrackingMonitoring() {
               <p className='text-sm text-muted-foreground'>No violations. All quiet.</p>
             ) : (
               <ul className='space-y-2'>
-                {watchdog.data?.violations.map((v) => (
+                {(watchdog.data?.violations ?? []).map((v) => (
                   <li
                     key={v.code}
                     className={`flex items-start gap-3 rounded-md border p-2.5 ${
@@ -679,15 +709,15 @@ export function TrackingMonitoring() {
               <p className='text-sm text-muted-foreground'>EMQ match-key gap</p>
               <p
                 className={`text-2xl font-bold ${
-                  (quality.data?.quality.emq.noEmPhShare ?? 0) >= 0.5 ? 'text-warning' : ''
+                  (quality.data?.quality?.emq?.noEmPhShare ?? 0) >= 0.5 ? 'text-warning' : ''
                 }`}
               >
-                {((quality.data?.quality.emq.noEmPhShare ?? 0) * 100).toFixed(1)}%
+                {((quality.data?.quality?.emq?.noEmPhShare ?? 0) * 100).toFixed(1)}%
               </p>
             </div>
             <div>
               <p className='text-sm text-muted-foreground'>EMQ-flagged dispatches</p>
-              <p className='text-2xl font-bold'>{quality.data?.quality.emq.qualityFlagged ?? 0}</p>
+              <p className='text-2xl font-bold'>{quality.data?.quality?.emq?.qualityFlagged ?? 0}</p>
             </div>
             <div>
               <p className='text-sm text-muted-foreground'>Sent</p>
@@ -722,7 +752,7 @@ export function TrackingMonitoring() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {coverage.data?.identityCoverage.map((row) => (
+              {(coverage.data?.identityCoverage ?? []).map((row) => (
                 <TableRow key={`${row.base}-${row.field}`}>
                   <TableCell className='font-medium'>{row.field}</TableCell>
                   <TableCell>{row.base}</TableCell>
@@ -941,7 +971,7 @@ export function TrackingMonitoring() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {timeline.data.events.map((ev) => (
+                    {(timeline.data.events ?? []).map((ev) => (
                       <TableRow key={ev.id}>
                         <TableCell>{ev.fromStatus ?? '—'}</TableCell>
                         <TableCell>{ev.toStatus}</TableCell>

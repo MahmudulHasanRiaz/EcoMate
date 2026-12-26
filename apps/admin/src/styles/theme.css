@@ -71,20 +71,24 @@
   --info-border: #0ea5e940;
   --info-ink: #0369a1;
 
-  --accent-violet: #8b5cf6;
-  --accent-violet-soft: #8b5cf61f;
-  --accent-violet-border: #8b5cf640;
-  --accent-violet-ink: #6d28d9;
+  /* Legacy accent names aliased to the one-accent palette (Boss
+     2026-12-27: rainbow/pastel KPI = defect). Callers keep the class
+     names; violet renders as primary, cyan as info, pink as primary
+     ink — colour is state/accent only, never decoration. */
+  --accent-violet: var(--primary);
+  --accent-violet-soft: var(--primary-soft);
+  --accent-violet-border: #4660e040;
+  --accent-violet-ink: var(--primary-ink);
 
-  --accent-cyan: #14b8a6;
-  --accent-cyan-soft: #14b8a61f;
-  --accent-cyan-border: #14b8a640;
-  --accent-cyan-ink: #0f766e;
+  --accent-cyan: var(--info);
+  --accent-cyan-soft: var(--info-soft);
+  --accent-cyan-border: var(--info-border);
+  --accent-cyan-ink: var(--info-ink);
 
-  --accent-pink: #ec4899;
-  --accent-pink-soft: #ec48991f;
-  --accent-pink-border: #ec489940;
-  --accent-pink-ink: #be185d;
+  --accent-pink: var(--primary);
+  --accent-pink-soft: var(--primary-soft);
+  --accent-pink-border: #4660e040;
+  --accent-pink-ink: var(--primary-ink);
 
   /* ---- Radius: Boss rule 4px controls/cards, 6px dialogs, pills round.
      styles/admin-theme.css re-asserts the same scale after index.css. ---- */
@@ -130,7 +134,7 @@
   --sunken: #0a0f22;
   --border: #2a3460;
   --input: #3a4670;
-  --skeleton: #1c2447;
+  --skeleton: #2a3766;
   --ink: #e8ecfa;
   --ink-muted: #aab4d4;
 
@@ -161,20 +165,20 @@
   --info-border: #0ea5e940;
   --info-ink: #7dd3fc;
 
-  --accent-violet: #a78bfa;
-  --accent-violet-soft: #8b5cf61f;
-  --accent-violet-border: #8b5cf640;
-  --accent-violet-ink: #c4b5fd;
+  --accent-violet: #818cf8;
+  --accent-violet-soft: var(--primary-soft);
+  --accent-violet-border: #4660e066;
+  --accent-violet-ink: var(--primary-ink);
 
-  --accent-cyan: #2dd4bf;
-  --accent-cyan-soft: #14b8a61f;
-  --accent-cyan-border: #14b8a640;
-  --accent-cyan-ink: #5eead4;
+  --accent-cyan: var(--info);
+  --accent-cyan-soft: var(--info-soft);
+  --accent-cyan-border: var(--info-border);
+  --accent-cyan-ink: var(--info-ink);
 
-  --accent-pink: #f472b6;
-  --accent-pink-soft: #ec48991f;
-  --accent-pink-border: #ec489940;
-  --accent-pink-ink: #f9a8d4;
+  --accent-pink: #818cf8;
+  --accent-pink-soft: var(--primary-soft);
+  --accent-pink-border: #4660e066;
+  --accent-pink-ink: var(--primary-ink);
 
   --shadow-card: none;
   --shadow-pop: none;

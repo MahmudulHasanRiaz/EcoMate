@@ -44,7 +44,7 @@ import { useSteadfastSets } from '@/features/dispatch/steadfast-set-picker'
 import { getLastCourier, setLastCourier } from '@/features/dispatch/last-courier'
 import { BulkSteadfastDefaultWarning } from '@/features/orders/bulk-steadfast-warning'
 import { appHref } from '@/lib/app-href'
-import { downloadCsv, toCsv } from '@/lib/csv'
+import { downloadServerCsv } from '@/lib/export-download'
 import { formatDate, formatDateTime } from '@/lib/format'
 
 const fallbackStatusColors: Record<string, string> = { Pending: 'var(--warning)', Confirmed: 'var(--info)', Cancelled: 'var(--danger)', 'On Hold': 'var(--accent-violet)', 'Hold': 'var(--accent-violet)', 'Recall': 'var(--warning)', 'No Response': 'var(--muted-foreground)', Packed: 'var(--accent-cyan)', Shipped: 'var(--success)', 'Shipping': 'var(--accent-cyan)', 'In Courier': 'var(--accent-violet)', Delivered: 'var(--success)', 'Partial Return': 'var(--warning)', 'Return Pending': 'var(--accent-pink)', Returned: 'var(--danger)', Damaged: 'var(--danger)' }
@@ -883,22 +883,19 @@ export function Orders() {
     return Array.from(new Set(phones))
   }, [data, selected])
   const toggleOne = (id: string) => setSelected(p => p.includes(id) ? p.filter(i => i !== id) : [...p, id])
-  // Export the selection when there is one, else the loaded page.
+  // Full filtered export from the server: ALL rows matching the
+  // current filters (not just this page); a selection exports
+  // exactly the checked rows.
   const exportOrders = () => {
-    const rows = (data?.data ?? []).filter((o: OrderResponse) => selected.length === 0 || selected.includes(o.id))
-    downloadCsv('orders.csv', toCsv(
-      ['Order', 'Date', 'Customer', 'Phone', 'Status', 'Courier', 'Items', 'Total'],
-      rows.map((o: OrderResponse) => [
-        o.displayId ?? o.id,
-        String(o.createdAt ?? '').slice(0, 10),
-        getCustomerDisplayName(o),
-        getCustomerPhone(o) ?? '',
-        o.status?.name ?? '',
-        o.courierService ?? '',
-        o.items?.length ?? '',
-        o.total ?? '',
-      ]),
-    ))
+    downloadServerCsv('orders', 'orders.csv', showTrashed
+      ? { search: debouncedSearch || undefined, includeTrashed: true, trashedOnly: true }
+      : {
+          search: debouncedSearch || undefined,
+          statusId: statusFilter !== 'all' ? statusFilter : undefined,
+          courier: effectiveCourierFilter !== 'all' ? effectiveCourierFilter : undefined,
+          assignedToId: assigneeFilter !== 'all' ? assigneeFilter : undefined,
+          kind: kindFilter !== 'all' ? kindFilter : undefined,
+        }, selected).catch((e: Error) => toast.error(e.message || 'Export failed'))
   }
   const toggleExpand = useCallback((id: string) => setExpandedRows(prev => { const next = new Set(prev); if (next.has(id)) next.delete(id); else next.add(id); return next }), [])
 

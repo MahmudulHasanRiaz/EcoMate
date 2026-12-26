@@ -8,6 +8,7 @@ pub mod mfa_policy;
 pub mod money;
 pub mod observability;
 pub mod perf;
+pub mod user_activity;
 
 /// Crate name, for boot log / metrics labels.
 pub const CRATE_NAME: &str = "ecomate-core";
