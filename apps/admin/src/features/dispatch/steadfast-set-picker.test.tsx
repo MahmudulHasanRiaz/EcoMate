@@ -3,6 +3,7 @@ import { render } from 'vitest-browser-react'
 import { userEvent } from 'vitest/browser'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { SteadfastSetPicker } from './steadfast-set-picker'
+import { useEntitlementsStore } from '@/stores/entitlements-store'
 
 const mockGet = vi.hoisted(() => vi.fn())
 
@@ -26,6 +27,13 @@ function renderPicker(onChange = vi.fn()) {
 describe('SteadfastSetPicker', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    // Picker query is feature-gated (admin_courier); seed entitlements
+    // so it fetches like an entitled tenant.
+    useEntitlementsStore.setState({
+      features: ['admin_orders', 'admin_courier'],
+      previousFeatures: ['admin_orders', 'admin_courier'],
+      loaded: true,
+    })
   })
 
   it('hides the picker when a single set is configured', async () => {

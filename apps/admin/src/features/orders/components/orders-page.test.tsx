@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { render } from 'vitest-browser-react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Orders } from '../index'
+import { useEntitlementsStore } from '@/stores/entitlements-store'
 
 vi.mock('@tanstack/react-router', () => ({
   useNavigate: () => vi.fn(),
@@ -108,6 +109,13 @@ describe('Orders page', () => {
   beforeEach(() => {
     vi.resetAllMocks()
     localStorage.clear()
+    // Orders queries are feature-gated (admin_orders/admin_courier);
+    // seed entitlements so the page fetches like an entitled tenant.
+    useEntitlementsStore.setState({
+      features: ['admin_orders', 'admin_courier'],
+      previousFeatures: ['admin_orders', 'admin_courier'],
+      loaded: true,
+    })
   })
 
   it('renders page heading', async () => {

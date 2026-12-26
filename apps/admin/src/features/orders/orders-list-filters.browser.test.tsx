@@ -4,6 +4,7 @@ import { userEvent } from 'vitest/browser'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Orders, EmptyState } from './index'
 import { ORDER_FILTER_DEFAULTS, useOrdersFilterStore } from '@/stores/orders-filter-store'
+import { useEntitlementsStore } from '@/stores/entitlements-store'
 // Source text for the "no permanent-delete" guard (same `?raw` pattern as
 // the sibling convert-lead test — browser mode has no node:fs).
 import ordersIndexSource from './index.tsx?raw'
@@ -151,6 +152,13 @@ describe('Orders list — kind filter Reset + Trash view', () => {
     vi.clearAllMocks()
     sessionStorage.clear()
     useOrdersFilterStore.setState({ ...ORDER_FILTER_DEFAULTS })
+    // Orders queries are feature-gated (admin_orders/admin_courier);
+    // seed entitlements so the page fetches like an entitled tenant.
+    useEntitlementsStore.setState({
+      features: ['admin_orders', 'admin_courier'],
+      previousFeatures: ['admin_orders', 'admin_courier'],
+      loaded: true,
+    })
     mockGet.mockImplementation((url: string) => {
       if (url === '/order-statuses') return Promise.resolve({ data: STATUSES })
       if (url === '/orders/staff/list') return Promise.resolve({ data: STAFF })
