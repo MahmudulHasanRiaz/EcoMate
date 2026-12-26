@@ -5,6 +5,8 @@ import { ReturnDetail } from './detail'
 
 vi.mock('@tanstack/react-router', () => ({
   useNavigate: () => vi.fn(),
+  // Header → OrgSwitcher subscribes to navigation to close its menu.
+  useRouter: () => ({ subscribe: () => () => {} }),
   useLocation: () => ({ href: '/admin/op/overview', pathname: '/op/overview' }),
   useParams: () => ({ id: 'ret-1' }),
   Link: ({ children, to, ...rest }: { children?: React.ReactNode; to: string }) => (

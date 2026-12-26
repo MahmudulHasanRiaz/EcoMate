@@ -5,6 +5,8 @@ import { ExchangesList } from './index'
 
 vi.mock('@tanstack/react-router', () => ({
   useNavigate: () => vi.fn(),
+  // Header → OrgSwitcher subscribes to navigation to close its menu.
+  useRouter: () => ({ subscribe: () => () => {} }),
   useLocation: () => ({ href: '/admin/op/overview', pathname: '/op/overview' }),
   Link: ({ children, to, ...rest }: { children?: React.ReactNode; to: string }) => (
     <a href={to} {...rest}>{children}</a>

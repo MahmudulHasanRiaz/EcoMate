@@ -28,6 +28,8 @@ vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: v
 // primitives are mocked exactly like the sibling orders-page tests.
 vi.mock('@tanstack/react-router', () => ({
   useNavigate: () => vi.fn(),
+  // Header → OrgSwitcher subscribes to navigation to close its menu.
+  useRouter: () => ({ subscribe: () => () => {} }),
   useLocation: () => ({ href: '/admin/op/overview', pathname: '/op/overview' }),
   Link: ({ children, to, ...rest }: { children?: React.ReactNode; to: string }) => (
     <a href={to} {...rest}>

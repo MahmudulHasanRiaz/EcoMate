@@ -87,6 +87,8 @@ vi.mock('@/components/profile-dropdown', () => ({ ProfileDropdown: () => null })
 vi.mock('@tanstack/react-router', () => ({
   useParams: () => ({ id: 'store-1' }),
   useNavigate: () => vi.fn(),
+  // Header → OrgSwitcher subscribes to navigation to close its menu.
+  useRouter: () => ({ subscribe: () => () => {} }),
   useLocation: () => ({ pathname: '/op/channels/stores/store-1/import' }),
   Link: ({ to, search, params, children, ...rest }: any) => (
     // eslint-disable-next-line jsx-a11y/anchor-has-content
