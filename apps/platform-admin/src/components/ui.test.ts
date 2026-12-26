@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clearCached, getCached, isNavActive, setCached, TOAST_MAX, TOAST_TTL_MS, upsertToast, type ToastItem } from './ui';
+import { clearCached, getCached, isNavActive, nextTabIndex, setCached, TOAST_MAX, TOAST_TTL_MS, upsertToast, type ToastItem } from './ui';
 
 describe('toast dedupe/timeout (audit 2026-12-27)', () => {
   it('same message+tone bumps count instead of stacking', () => {
@@ -48,5 +48,16 @@ describe('nav active matching (Users highlight bug)', () => {
     expect(isNavActive('/settings/billing', '/settings')).toBe(true);
     expect(isNavActive('/pricing/margin/tenants/x', '/pricing/margin')).toBe(true);
     expect(isNavActive('/pricing/margin', '/pricing/rate-cards')).toBe(false);
+  });
+});
+
+describe('roving tabindex tabs (chunk 7)', () => {
+  it('arrows wrap, Home/End jump, other keys ignored', () => {
+    expect(nextTabIndex('ArrowRight', 2, 3)).toBe(0);
+    expect(nextTabIndex('ArrowLeft', 0, 3)).toBe(2);
+    expect(nextTabIndex('Home', 2, 3)).toBe(0);
+    expect(nextTabIndex('End', 0, 3)).toBe(2);
+    expect(nextTabIndex('Tab', 0, 3)).toBeNull();
+    expect(nextTabIndex('ArrowRight', 0, 0)).toBeNull();
   });
 });

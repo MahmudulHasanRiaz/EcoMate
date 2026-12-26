@@ -953,6 +953,20 @@ export function Modal({
  * buttons scroll by ~80% of the visible width; keyboard users can still
  * Tab through the tab buttons (focus scrolls the strip into view).
  */
+/** Roving-tabindex target for a tablist key press (WAI-APG tabs). */
+export function nextTabIndex(
+  key: string,
+  current: number,
+  count: number,
+): number | null {
+  if (count <= 0) return null;
+  if (key === 'ArrowRight') return (current + 1) % count;
+  if (key === 'ArrowLeft') return (current - 1 + count) % count;
+  if (key === 'Home') return 0;
+  if (key === 'End') return count - 1;
+  return null;
+}
+
 export function ScrollableTabs({
   label,
   children,
@@ -963,6 +977,41 @@ export function ScrollableTabs({
   const stripRef = useRef<HTMLDivElement>(null);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
+
+  // Roving tabindex: only the selected tab is in the Tab order;
+  // ArrowLeft/Right/Home/End move between tabs (focus follows,
+  // activation stays on click/Enter/Space per manual-activation APG).
+  useEffect(() => {
+    const el = stripRef.current;
+    if (!el) return;
+    const tabs = Array.from(
+      el.querySelectorAll<HTMLElement>('[role="tab"]'),
+    );
+    const selected = tabs.findIndex(
+      (tab) => tab.getAttribute('aria-selected') === 'true',
+    );
+    tabs.forEach((tab, index) => {
+      tab.tabIndex = index === (selected >= 0 ? selected : 0) ? 0 : -1;
+    });
+  }, [children]);
+
+  const onTabKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const el = stripRef.current;
+    if (!el) return;
+    const tabs = Array.from(
+      el.querySelectorAll<HTMLElement>('[role="tab"]:not([disabled])'),
+    );
+    const current = tabs.indexOf(document.activeElement as HTMLElement);
+    if (current < 0) return;
+    const next = nextTabIndex(event.key, current, tabs.length);
+    if (next === null) return;
+    event.preventDefault();
+    tabs.forEach((tab, index) => {
+      tab.tabIndex = index === next ? 0 : -1;
+    });
+    tabs[next].focus();
+    tabs[next].scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  };
 
   const update = useCallback(() => {
     const el = stripRef.current;
@@ -1015,6 +1064,7 @@ export function ScrollableTabs({
         aria-label={label}
         ref={stripRef}
         onScroll={update}
+        onKeyDown={onTabKeyDown}
       >
         {children}
       </div>
